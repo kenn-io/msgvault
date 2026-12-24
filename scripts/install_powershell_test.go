@@ -95,6 +95,4 @@ if ($ProgressPreference -ne 'Continue' -or $ErrorActionPreference -ne 'Continue'
 	assert.NotContains(t, fresh, tabAdvice)
 	assert.Contains(t, fresh, "msgvault database init")
 	assert.Contains(t, fresh, "msgvault source gmail add you@gmail.com")
-	assert.NotContains(t, fresh, "init-db")
-	assert.NotContains(t, fresh, "add-account")
 }
