@@ -1117,3 +1117,10 @@ func TestSingleQuoteBoundaries(t *testing.T) {
 	assert.Equal(t, []string{"o'neil smith"}, Parse("-from:'O'Neil Smith'").Exclude.FromAddrs)
 	assert.Equal(t, []string{"annual plan"}, Parse("subject:'annual plan'").SubjectTerms)
 }
+
+func TestSlashDateReadings(t *testing.T) {
+	require.ErrorContains(t, Parse("after:02/05/2026").Err(), "YYYY-MM-DD")
+	for _, v := range []string{"20/05/2026", "05/20/2026", "05/05/2026"} {
+		require.NoError(t, Parse("before:"+v).Err())
+	}
+}

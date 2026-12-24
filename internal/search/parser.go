@@ -993,12 +993,16 @@ func parseDate(value string) *time.Time {
 	}
 
 	value = strings.TrimSpace(value)
+	var result *time.Time
 	for _, format := range formats {
 		if t, err := time.Parse(format, value); err == nil {
-			return &t
+			if result != nil && !result.Equal(t) {
+				return nil
+			}
+			result = &t
 		}
 	}
-	return nil
+	return result
 }
 
 // parseRelativeDate parses relative dates like 7d, 2w, 1m, 1y relative to now.
