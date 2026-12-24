@@ -645,6 +645,9 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 			consistent := len(metadata) == 0 || (len(metadata) == 1 && matches)
 			families[slug] = consistent
 		}
+		if evidence.messenger && len(families) == 0 {
+			families["facebookgo"] = true
+		}
 		return families, errors.Join(rows.Err(), rows.Close())
 	}
 	var fromBridge, intoBridge bridgeEvidence
@@ -698,18 +701,13 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 	for name := range known {
 		_, l := left[name]
 		_, r := right[name]
-		if l && r && reason == "" {
-			return nil
-		}
-		leftKnown = leftKnown || l
-		rightKnown = rightKnown || r
+		leftKnown, rightKnown = leftKnown || l, rightKnown || r
 	}
-	// A shared opaque slug cannot override two recognized networks.
-	if reason == "" && (!leftKnown || !rightKnown) {
-		for name := range left {
-			if _, ok := right[name]; ok {
-				return nil
-			}
+	// With Messenger, a shared opaque slug cannot override two recognized networks.
+	strict := (leftMessenger || rightMessenger) && leftKnown && rightKnown
+	for name := range left {
+		if _, ok := right[name]; ok && reason == "" && (!strict || known[name]) {
+			return nil
 		}
 	}
 	describe := func(families map[string]bool) ([]string, string) {

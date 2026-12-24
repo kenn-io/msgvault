@@ -6979,8 +6979,8 @@ source and preview the merge again.
 Network errors list recognized names on each side and group other names under
 `unknown` to avoid exposing account identifiers. For Messenger, they also say
 whether Messenger evidence is missing or a conflicting type is recorded.
-Sharing an unrecognized name does not let sources with different recognized
-networks merge.
+Sharing an unrecognized name does not let Messenger history merge with another
+recognized network.
 
 The merge namespaces incoming provider message and conversation IDs and hides
 only unambiguous duplicate pairs matched by an email `Message-ID` or a full
