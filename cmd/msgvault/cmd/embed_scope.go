@@ -92,8 +92,7 @@ func resolveEmbedScopeFlags(ctx context.Context, s *store.Store, accounts, colle
 
 // resolveEmbedAccountList resolves embedding account selectors. Unlike
 // collection-management inputs, durable embedding configuration must never
-// accept numeric source IDs: SQLite may reuse an ID after an account is
-// removed.
+// accept numeric source IDs: they identify rows in one archive only.
 //
 // requireIdentifier restricts matches to the account's CANONICAL identifier
 // (rejecting display-name matches) and must be set for durable
@@ -137,7 +136,7 @@ func resolveEmbedAccountList(ctx context.Context, s *store.Store, accounts []str
 
 // configuredEmbedBuildScope resolves the durable account configuration anew.
 // It is used by each daemon job run (and the search preflight's drift check)
-// to detect source-ID reuse before the cached worker can send any message
+// to detect account changes before the cached worker can send any message
 // content to the embedding endpoint. A DETERMINISTIC resolution failure — a
 // configured account removed, ambiguous, or malformed — is wrapped with
 // vector.ErrScopeUnresolvable so callers latch vector search stale instead
