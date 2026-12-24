@@ -524,6 +524,7 @@ import (
 // 5.132.0 reports matched and skipped counts when staging deletions by message ID.
 // 5.133.0 marks people list rows whose saved profile covers another row.
 // 5.134.0 preserves fractional seconds in message summaries and details.
+// 5.135.0 tells users how to grant missing provider consent for person briefs.
 // 5.140.0 adds optional chat handle publication for the CardDAV write target.
 const APISchemaVersion = "5.140.0"
 
