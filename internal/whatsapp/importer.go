@@ -665,7 +665,7 @@ func mediaMetadata(messageType int, media waMedia) store.AttachmentWrite {
 	if media.MediaDuration.Valid && media.MediaDuration.Int64 > 0 {
 		write.DurationMS = media.MediaDuration.Int64 * 1000
 	}
-	return write
+	return write.Normalized()
 }
 
 // lookupMessageByKeyID looks up a previously imported message by its WhatsApp key_id.

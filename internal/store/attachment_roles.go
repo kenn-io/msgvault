@@ -106,7 +106,8 @@ func AttachmentRoleFromMIME(
 	}
 }
 
-func (w AttachmentWrite) normalized() AttachmentWrite {
+// Normalized returns the attachment metadata as the store saves it.
+func (w AttachmentWrite) Normalized() AttachmentWrite {
 	if w.Role == "" {
 		w.Role = AttachmentRoleUnknown
 	}
@@ -150,7 +151,7 @@ func (s *Store) UpsertAttachmentRecord(
 	messageID int64,
 	write AttachmentWrite,
 ) error {
-	write = write.normalized()
+	write = write.Normalized()
 	if err := write.validate(); err != nil {
 		return err
 	}
@@ -174,7 +175,7 @@ func (s *Store) UpsertAttachmentRecordPreservingStored(
 	messageID int64,
 	write AttachmentWrite,
 ) error {
-	write = write.normalized()
+	write = write.Normalized()
 	if err := write.validate(); err != nil {
 		return err
 	}
@@ -219,7 +220,7 @@ func (s *Store) UpsertAttachmentRecordPreservingStored(
 func (s *Store) UpsertAttachmentRecordWithStats(
 	ctx context.Context, messageID int64, write AttachmentWrite, invalidateCache bool,
 ) error {
-	write = write.normalized()
+	write = write.Normalized()
 	if err := write.validate(); err != nil {
 		return err
 	}
@@ -247,7 +248,7 @@ func (s *Store) UpdateAttachmentMediaMetadataContext(
 	messageID int64,
 	write AttachmentWrite,
 ) error {
-	write = write.normalized()
+	write = write.Normalized()
 	return s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
 		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
@@ -574,7 +575,7 @@ func (s *Store) replaceMIMEAttachmentsWith(
 		return err
 	}
 	for _, attachment := range *replacement {
-		attachment = attachment.normalized()
+		attachment = attachment.Normalized()
 		if err := attachment.validate(); err != nil {
 			return err
 		}

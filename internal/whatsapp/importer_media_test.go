@@ -431,6 +431,11 @@ func TestImportMediaCaptionSnippet(t *testing.T) {
 func TestImportMediaCacheRevision(t *testing.T) {
 	ctx := t.Context()
 	path, opts := createStoredMediaFixture(t)
+	waDB, err := sql.Open("sqlite3", path)
+	require.NoError(t, err)
+	_, err = waDB.ExecContext(ctx, "UPDATE message_media SET width = 2147483648 WHERE message_row_id = 101")
+	require.NoError(t, err)
+	require.NoError(t, waDB.Close())
 	st := testutil.NewTestStore(t)
 	imp := NewImporter(st, nil)
 	revision := func() int64 {
@@ -449,7 +454,7 @@ func TestImportMediaCacheRevision(t *testing.T) {
 	initial := revision()
 	assert.Equal(t, initial, run())
 	assert.Equal(t, initial, run())
-	_, err := st.DB().ExecContext(ctx, "UPDATE messages SET attachment_count = 0 WHERE source_message_id = 'document-message'")
+	_, err = st.DB().ExecContext(ctx, "UPDATE messages SET attachment_count = 0 WHERE source_message_id = 'document-message'")
 	require.NoError(t, err)
 	repaired := run()
 	assert.Greater(t, repaired, initial)
