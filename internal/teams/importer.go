@@ -1384,8 +1384,8 @@ var hostedPathRe = regexp.MustCompile(`^(/v1\.0)?/(chats/[^/?#%]+|teams/[^/?#%]+
 // version segment. The stored URLs are absolute and version-qualified
 // (".../v1.0/chats/.../hostedContents/.../$value"); since the client already
 // prepends baseURL (".../v1.0"), passing u.Path verbatim yields
-// ".../v1.0/v1.0/..." and 404s every fetch. Returns "" if rawURL is not the
-// address of an inline image on that host.
+// ".../v1.0/v1.0/..." and 404s every fetch. Returns "" if rawURL is not on
+// that host. Check the path with isHostedImagePath before a request.
 func hostedFetchPath(baseURL, rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -1409,10 +1409,14 @@ func hostedFetchPath(baseURL, rawURL string) string {
 			p = "/"
 		}
 	}
-	if u.RawQuery != "" || !hostedPathRe.MatchString(p) || path.Clean(p) != p {
-		return ""
+	if u.RawQuery != "" {
+		p += "?" + u.RawQuery
 	}
 	return p
+}
+
+func isHostedImagePath(p string) bool {
+	return hostedPathRe.MatchString(p) && path.Clean(p) == p
 }
 
 // downloadInlineImages scans bodyHTML for Graph hostedContents $value URLs and
@@ -1463,6 +1467,11 @@ func (imp *Importer) downloadInlineImages(ctx context.Context, messageID int64, 
 		sourceAttachmentID := "teams:inline:" + fetchPath
 		if previous, ok := existing[sourceAttachmentID]; ok && previous.ContentHash != "" {
 			refs = append(refs, previous)
+			continue
+		}
+		if !isHostedImagePath(fetchPath) {
+			sum.Errors++
+			replacementComplete = false
 			continue
 		}
 		marker := store.AttachmentRef{

@@ -1006,7 +1006,7 @@ func TestHostedFetchPath(t *testing.T) {
 		"/teams/t/channels/19:c@thread.tacv2/messages/1/hostedContents/abc==/$value",
 		"/teams/t/channels/19:c@thread.tacv2/messages/1/replies/2/hostedContents/abc/$value",
 	} {
-		assert.Equal(path, hostedFetchPath("https://graph.microsoft.com/v1.0", "https://graph.microsoft.com/v1.0"+path))
+		assert.True(isHostedImagePath(hostedFetchPath("https://graph.microsoft.com/v1.0", "https://graph.microsoft.com/v1.0"+path)), path)
 	}
 
 	// Another person writes the text, so it must not choose what is requested.
@@ -1019,7 +1019,7 @@ func TestHostedFetchPath(t *testing.T) {
 		"/chats/%252e%252e/messages/b/hostedContents/1/$value",
 		"/chats/a/messages/b/hostedContents/1/$value?x=1",
 	} {
-		assert.Empty(hostedFetchPath("https://graph.microsoft.com/v1.0", "https://graph.microsoft.com/v1.0"+path), path)
+		assert.False(isHostedImagePath(hostedFetchPath("https://graph.microsoft.com/v1.0", "https://graph.microsoft.com/v1.0"+path)), path)
 	}
 	assert.Empty(hostedFetchPath("https://graph.microsoft.com/v1.0", "https://graph.microsoft.com/v1.0https://attacker.example/hostedContents/1/$value"))
 }
@@ -1040,12 +1040,21 @@ func TestInlineImagesRequestOnlyImages(t *testing.T) {
 	require.NoError(t, err)
 	msgID, err := st.UpsertMessage(&store.Message{ConversationID: convID, SourceID: src.ID, SourceMessageID: "m", MessageType: "teams"})
 	require.NoError(t, err)
-	body := srv.URL + `/v1.0/me/chats?x=/hostedContents/1/$value <img src="` + srv.URL + image + `">`
+	// An earlier version stored the answer to this link.
+	const stored = "/me/chats?old=/hostedContents/1/$value"
+	require.NoError(t, st.ReplaceMessageInlineAttachments(t.Context(), msgID, []store.AttachmentRef{{
+		StoragePath: "aa/aa", ContentHash: "aa", Size: 1, SourceAttachmentID: "teams:inline:" + stored, State: attachmentpolicy.StateStored,
+	}}, false))
+	body := srv.URL + "/v1.0" + stored + " " + srv.URL + `/v1.0/me/chats?x=/hostedContents/1/$value <img src="` + srv.URL + image + `">`
 	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, unlimited)
 	sum := &ImportSummary{}
 	NewImporter(st, client).downloadInlineImages(t.Context(), msgID, body, ImportOptions{AttachmentsDir: t.TempDir()}, sum)
 	assert.Equal(t, []string{image}, requested)
 	assert.EqualValues(t, 1, sum.InlineImagesCopied, "the real image is still stored")
+	attachments, err := st.MessageTeamsInlineAttachments(t.Context(), msgID)
+	require.NoError(t, err)
+	assert.Len(t, attachments, 2)
+	assert.Equal(t, "aa", attachments["teams:inline:"+stored].ContentHash, "an archived attachment is kept")
 }
 
 // fakeLimitChatGraph returns a fake Graph server that serves a single chat
