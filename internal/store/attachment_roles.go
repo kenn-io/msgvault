@@ -176,18 +176,19 @@ func (s *Store) UpsertAttachmentRecordPreservingStored(
 			}
 		}
 		if write.StoragePath == "" && write.ContentHash == "" {
-			var storagePath, contentHash, state, skipReason, mimeType, mediaType string
+			var filename, storagePath, contentHash, state, skipReason, mimeType, mediaType string
 			var size int64
 			err := tx.QueryRowContext(ctx, `
-				SELECT storage_path, COALESCE(content_hash, ''), COALESCE(size, 0),
+				SELECT COALESCE(filename, ''), storage_path, COALESCE(content_hash, ''), COALESCE(size, 0),
 				       COALESCE(attachment_state, ''), COALESCE(attachment_skip_reason, ''),
 				       COALESCE(mime_type, ''), COALESCE(media_type, '')
 				FROM attachments WHERE message_id = ? AND source_part_key = ?
 			`, messageID, write.SourcePartKey).Scan(
-				&storagePath, &contentHash, &size, &state, &skipReason, &mimeType, &mediaType,
+				&filename, &storagePath, &contentHash, &size, &state, &skipReason, &mimeType, &mediaType,
 			)
 			switch {
 			case err == nil && storagePath != "" && contentHash != "":
+				write.Filename = cmp.Or(filename, write.Filename)
 				write.StoragePath = storagePath
 				write.ContentHash = contentHash
 				write.Size = size

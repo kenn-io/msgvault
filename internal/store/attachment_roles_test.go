@@ -216,7 +216,7 @@ func TestUpsertAttachmentRecordPreservingStoredKeepsBlobForMissingResync(t *test
 		&id, &filename, &mimeType, &storagePath, &contentHash, &size, &state, &skipReason,
 	))
 	assert.Equal(fileID, id)
-	assert.Equal("after.jpg", filename)
+	assert.Equal("before.jpg", filename)
 	assert.Equal("image/jpeg", mimeType)
 	assert.Equal(hash[:2]+"/"+hash, storagePath)
 	assert.Equal(hash, contentHash)

@@ -322,6 +322,7 @@ func importAttachments(
 		if !found {
 			missing++
 		} else if convertedExt != "" {
+			write.Filename = strings.TrimSuffix(write.Filename, path.Ext(write.Filename)) + convertedExt
 			write.MIMEType = normalizeAttachmentMIME("", convertedExt)
 			write.MediaType = attachmentMediaType(write.MIMEType)
 		}

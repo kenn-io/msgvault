@@ -2329,7 +2329,8 @@ func TestImporterStoresAttachmentsBesideCSV(t *testing.T) {
 		{"Alice", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "photo", ref, "image/heic"},
 	})
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "attachments", ref), 0o700))
-	writeTestFile(t, filepath.Join(root, "csv", "2024-06-01 12 00 00 - Alice - IMG_0001.jpg"), "converted")
+	converted := filepath.Join(root, "csv", "2024-06-01 12 00 00 - Alice - IMG_0001.jpg")
+	writeTestFile(t, converted, "converted")
 
 	dest := t.TempDir()
 	importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC", AttachmentsDir: dest})
@@ -2338,11 +2339,17 @@ func TestImporterStoresAttachmentsBesideCSV(t *testing.T) {
 	assert.Equal(t, 1, result.AttachmentsStored)
 	assert.Zero(t, result.AttachmentsMissing)
 	attachment := singleImportedAttachment(t, st)
-	assert.Equal(t, ref, attachment.filename)
+	assert.Equal(t, "IMG_0001.jpg", attachment.filename)
 	assert.Equal(t, "image/jpeg", attachment.mimeType)
 	data, err := os.ReadFile(filepath.Join(dest, attachment.storagePath))
 	require.NoError(t, err)
 	assert.Equal(t, []byte("converted"), data)
+
+	require.NoError(t, os.Remove(converted))
+	require.NoError(t, os.RemoveAll(filepath.Join(root, "attachments")))
+	_, err = importer.ImportPath(t.Context(), root)
+	require.NoError(t, err)
+	assert.Equal(t, attachment, singleImportedAttachment(t, st))
 }
 
 func TestImporterAttachmentLookupOrder(t *testing.T) {
