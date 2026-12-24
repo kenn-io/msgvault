@@ -1531,12 +1531,14 @@ func TestPatchSettingsKeepsAPIKeyEnvOnTheSameServer(t *testing.T) {
 	t.Parallel()
 	srv, path := newSettingsTestServer(t,
 		"[vector.embeddings]\nendpoint = \"https://embed.example.com/v1\"\napi_key_env = \"MSGVAULT_EMBED_API_KEY\"\n")
-	resp := patchSettings(t, srv,
-		`{"updates":[{"key":"vector.embeddings.endpoint","value":{"string":"https://embed.example.com/v2"}}]}`)
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	got, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Contains(t, string(got), `api_key_env = "MSGVAULT_EMBED_API_KEY"`)
+	for _, endpoint := range []string{"https://embed.example.com/v2", "https://embed.example.com:443/v2"} {
+		resp := patchSettings(t, srv,
+			`{"updates":[{"key":"vector.embeddings.endpoint","value":{"string":"`+endpoint+`"}}]}`)
+		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Contains(t, string(got), `api_key_env = "MSGVAULT_EMBED_API_KEY"`)
+	}
 }
 
 func TestEnrichmentProviderKeepsAnEnvironmentKeyOnItsServer(t *testing.T) {
@@ -1549,7 +1551,7 @@ func TestEnrichmentProviderKeepsAnEnvironmentKeyOnItsServer(t *testing.T) {
 		want                int
 	}{
 		{"another server", "secret", "https://elsewhere.example/search", http.StatusConflict},
-		{"same server", "secret", "https://api.exa.ai/v2/search", http.StatusOK},
+		{"same server", "secret", "https://api.exa.ai:443/v2/search", http.StatusOK},
 		{"no key in the environment", "", "https://elsewhere.example/search", http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
