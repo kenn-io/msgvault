@@ -1517,9 +1517,6 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		return nil, err
 	}
 	cfg.People.Enrichment.ApplyDefaults()
-	if err := cfg.People.Enrichment.Validate(); err != nil {
-		return nil, err
-	}
 	cfg.People.IdentityScoring.ApplyDefaults()
 	cfg.deferDaemonError(cfg.People.IdentityScoring.Validate())
 	cfg.deferDaemonError(cfg.People.Tiers.Validate())

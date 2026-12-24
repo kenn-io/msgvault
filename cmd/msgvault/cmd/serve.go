@@ -705,7 +705,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			Suppression: personEnrichmentEnvironmentLookup(cfg),
 			Provider:    personEnrichmentProviderCredentialLookup(cfg),
 		}); err != nil {
-		return fmt.Errorf("schedule person enrichment: %w", err)
+		logger.Error("Person enrichment is off until its setup is fixed and msgvault restarts", "error", err)
 	}
 
 	beeperJobRegistered := false
@@ -1256,6 +1256,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		cacheJobs:              cacheJobs,
 		personEnrichmentConfig: cfg.People.Enrichment,
 		lookupEnv:              personEnrichmentEnvironmentLookup(cfg),
+		lookupProvider:         personEnrichmentProviderCredentialLookup(cfg),
 	}
 	schedAdapter := &schedulerAdapter{scheduler: sched, media: mediaSched}
 
@@ -1320,25 +1321,6 @@ func runServe(cmd *cobra.Command, args []string) error {
 				if connection.Enabled && connection.Schedule != "" {
 					if err := scheduler.ValidateCronExpr(connection.Schedule); err != nil {
 						return fmt.Errorf("CardDAV connection %q: %w", name, err)
-					}
-				}
-			}
-			if fresh.People.Enrichment.Enabled {
-				if err := scheduler.ValidateCronExpr(fresh.People.Enrichment.Schedule); err != nil {
-					return err
-				}
-				if _, err := personEnrichmentScheduleSuppressionHasher(personEnrichmentEnvironmentLookup(fresh), fresh.People.Enrichment.SuppressionKeyEnv); err != nil {
-					return err
-				}
-				catalog, err := s.BuildPersonFactCatalogContext(ctx, true)
-				if err != nil {
-					return fmt.Errorf("build person enrichment target catalog: %w", err)
-				}
-				for _, provider := range fresh.People.Enrichment.Providers {
-					if provider.Enabled {
-						if _, err := provider.Profile(catalog); err != nil {
-							return fmt.Errorf("build person enrichment profile %q: %w", provider.Name, err)
-						}
 					}
 				}
 			}
@@ -2464,6 +2446,7 @@ type storeAPIAdapter struct {
 	cacheJobs              *cacheBuildJobs
 	personEnrichmentConfig personenrichment.Config
 	lookupEnv              personenrichment.CredentialLookup
+	lookupProvider         personenrichment.ProviderCredentialLookup
 }
 
 // publishedConfig applies live mail clients and vector activation without adopting
@@ -4872,18 +4855,38 @@ type personEnrichmentRuntimeCredentials struct {
 	Provider    personenrichment.ProviderCredentialLookup
 }
 
-func personEnrichmentScheduleSuppressionHasher(lookup personenrichment.CredentialLookup, keyEnv string) (*personenrichment.SuppressionHasher, error) {
-	suppressionKey, ok := lookup(keyEnv)
-	if !ok || suppressionKey == "" {
-		return nil, fmt.Errorf("person enrichment suppression key environment %q is not set", keyEnv)
+func (a *storeAPIAdapter) PersonEnrichmentProviderStatesContext(ctx context.Context, cfg personenrichment.Config) ([]store.PersonEnrichmentProviderState, error) {
+	states, _, err := personEnrichmentStates(ctx, a.store, cfg, a.lookupEnv, a.lookupProvider)
+	return states, err
+}
+
+func preparePersonEnrichment(ctx context.Context, st *store.Store, cfg personenrichment.Config, lookup personenrichment.CredentialLookup) (*personenrichment.SuppressionHasher, map[string]personenrichment.ProviderProfile, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, nil, err
 	}
-	keyBytes := []byte(suppressionKey)
-	defer clear(keyBytes)
-	hasher, err := personenrichment.NewSuppressionHasher(keyBytes)
+	if !cfg.Enabled {
+		return nil, nil, nil
+	}
+	hasher, err := loadPersonEnrichmentSuppressionHasher(ctx, st, cfg, lookup)
 	if err != nil {
-		return nil, fmt.Errorf("load person enrichment suppression key: %w", err)
+		return nil, nil, err
 	}
-	return hasher, nil
+	catalog, err := st.BuildPersonFactCatalogContext(ctx, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	profiles := make(map[string]personenrichment.ProviderProfile)
+	for _, provider := range cfg.Providers {
+		if !provider.Enabled {
+			continue
+		}
+		profile, err := st.ResolvePersonEnrichmentProfile(ctx, provider, catalog)
+		if err != nil {
+			return nil, nil, fmt.Errorf("provider %q: %w", provider.Name, err)
+		}
+		profiles[provider.Name] = profile
+	}
+	return hasher, profiles, nil
 }
 
 func registerPersonEnrichmentJob(
@@ -4893,6 +4896,16 @@ func registerPersonEnrichmentJob(
 	enrichmentConfig personenrichment.Config,
 	credentials personEnrichmentRuntimeCredentials,
 ) error {
+	if enrichmentConfig.Enabled && (sched == nil || st == nil) {
+		return errors.New("person enrichment schedule requires scheduler and store")
+	}
+	if enrichmentConfig.Enabled && (credentials.Suppression == nil || credentials.Provider == nil) {
+		return errors.New("person enrichment schedule requires suppression and provider credential lookups")
+	}
+	hasher, profiles, err := preparePersonEnrichment(ctx, st, enrichmentConfig, credentials.Suppression)
+	if err != nil {
+		return err
+	}
 	if !enrichmentConfig.Enabled {
 		if st == nil {
 			return nil
@@ -4902,35 +4915,15 @@ func registerPersonEnrichmentJob(
 		}
 		return nil
 	}
-	if sched == nil || st == nil {
-		return errors.New("person enrichment schedule requires scheduler and store")
-	}
-	if err := enrichmentConfig.Validate(); err != nil {
-		return err
-	}
-	if credentials.Suppression == nil || credentials.Provider == nil {
-		return errors.New("person enrichment schedule requires suppression and provider credential lookups")
-	}
-	hasher, err := personEnrichmentScheduleSuppressionHasher(credentials.Suppression, enrichmentConfig.SuppressionKeyEnv)
-	if err != nil {
-		return err
-	}
-	catalog, err := st.BuildPersonFactCatalogContext(ctx, true)
-	if err != nil {
-		return fmt.Errorf("build person enrichment target catalog: %w", err)
-	}
 	factories := make(map[string]personenrichment.ProviderFactory)
 	providerConfigs := make(map[string]personenrichment.ProviderConfig)
 	providerFingerprints := make(map[string]string)
 	activeFingerprints := make([]string, 0, len(enrichmentConfig.Providers))
 	for _, configured := range enrichmentConfig.Providers {
 		provider := configured
-		if !provider.Enabled {
+		profile, ok := profiles[provider.Name]
+		if !ok {
 			continue
-		}
-		profile, err := provider.Profile(catalog)
-		if err != nil {
-			return fmt.Errorf("build person enrichment profile %q: %w", provider.Name, err)
 		}
 		if _, err := st.EnsurePersonEnrichmentProfile(ctx, profile); err != nil {
 			return fmt.Errorf("ensure person enrichment profile %q: %w", provider.Name, err)

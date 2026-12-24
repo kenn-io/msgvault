@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -222,6 +223,9 @@ var attributeDefinitionRenameCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if body.Description != nil {
+			warnEnrichmentProviders(cmd, client, current.JSON200.UniversalID, false)
+		}
 		return writeCLIAttributeDefinition(cmd, resp.JSON200)
 	},
 }
@@ -263,9 +267,29 @@ var attributeDefinitionDeleteCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		warnEnrichmentProviders(cmd, client, current.JSON200.UniversalID, true)
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted attribute definition %d\n", id)
 		return nil
 	},
+}
+
+func warnEnrichmentProviders(cmd *cobra.Command, client *daemonclient.Client, key string, deleted bool) {
+	resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.GetSettingsResp, error) {
+		return api.GetSettingsWithResponse(cmd.Context())
+	})
+	if err != nil || resp.JSON200 == nil {
+		return
+	}
+	for _, p := range resp.JSON200.PersonEnrichmentProviders {
+		if !slices.Contains(p.TargetKeys, key) {
+			continue
+		}
+		if deleted {
+			fmt.Fprintf(cmd.ErrOrStderr(), "%s uses the deleted field %s\n", p.Name, key)
+		} else if p.Notice != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", p.Name, *p.Notice)
+		}
+	}
 }
 
 func attributeObjectTypeArg(cmd *cobra.Command) (string, error) {

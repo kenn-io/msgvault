@@ -18,8 +18,10 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -921,6 +923,23 @@ func (s *Server) buildSettingsResponse(
 	providers, err := personEnrichmentProviderSettings(cfg, credentials)
 	if err != nil {
 		return SettingsResponse{}, err
+	}
+	if len(providers) > 0 {
+		if reader, ok := s.store.(interface {
+			PersonEnrichmentProviderStatesContext(context.Context, personenrichment.Config) ([]store.PersonEnrichmentProviderState, error)
+		}); ok {
+			states, err := reader.PersonEnrichmentProviderStatesContext(ctx, cfg.People.Enrichment)
+			if err != nil {
+				return SettingsResponse{}, err
+			}
+			for _, state := range states {
+				for i := range providers {
+					if providers[i].Name == state.Name && providers[i].Notice == "" {
+						providers[i].Notice = state.Notice
+					}
+				}
+			}
+		}
 	}
 	return SettingsResponse{
 		Groups: append([]SettingGroup(nil), settingsGroups...), Settings: settings,

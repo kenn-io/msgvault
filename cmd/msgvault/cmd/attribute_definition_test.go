@@ -223,3 +223,22 @@ func TestAttributeDefinitionClearDescriptionSendsEmptyString(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(`""`, string(description))
 }
+
+func TestAttributeDefinitionDeleteWarnsEnrichmentProvider(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/api/v1/settings":
+			_, _ = w.Write([]byte(`{"person_enrichment_providers":[{"name":"primary","target_keys":["93c658a1-2346-4a6e-98c2-abfa29209334"],"enabled":false}]}`))
+		default:
+			_, _ = w.Write([]byte(testAttributeDefinitionJSON))
+		}
+	}))
+	t.Cleanup(server.Close)
+	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
+	out, err := runAttributeCommand(ctx, t, attributeDefinitionDeleteCmd, "3")
+	require.NoError(t, err)
+	assert.Contains(t, out, "primary uses the deleted field")
+}

@@ -499,7 +499,7 @@ func TestPersonEnrichmentManualRunPersistsAndReusesRunIDBeforeWork(t *testing.T)
 	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
 	now := time.Date(2026, 8, 23, 20, 0, 0, 0, time.UTC)
 	deps.clock = func() time.Time { return now }
-	deps.newManualWorker = func(_ context.Context, st *store.Store, _ personenrichment.Config) (personEnrichmentScheduleWorker, error) {
+	deps.newManualWorker = func(st *store.Store, _ manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
 		return personEnrichmentManualWorkerFunc(func(ctx context.Context, runID int64) (bool, error) {
 			run, getErr := st.GetPersonEnrichmentRunContext(ctx, runID)
 			require.NoError(t, getErr)
@@ -550,7 +550,7 @@ func TestPersonEnrichmentManualRunRejectsUntrackedPersonWithoutRunOrWork(t *test
 	requirements.NoError(err)
 	config := personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}
 	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
-	deps.newManualWorker = func(context.Context, *store.Store, personenrichment.Config) (personEnrichmentScheduleWorker, error) {
+	deps.newManualWorker = func(*store.Store, manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
 		require.FailNow(t, "untracked manual run must not construct a worker")
 		return nil, errors.New("unreachable test worker construction")
 	}
@@ -587,7 +587,7 @@ func TestPersonEnrichmentManualRunRejectsGloballyDisabledEnrichment(t *testing.T
 	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
 		`SELECT COUNT(*) FROM person_enrichment_work WHERE person_id = ?`), person.ID).Scan(&workBefore))
 	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
-	deps.newManualWorker = func(context.Context, *store.Store, personenrichment.Config) (personEnrichmentScheduleWorker, error) {
+	deps.newManualWorker = func(*store.Store, manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
 		require.FailNow(t, "disabled manual enrichment must not construct a worker")
 		return nil, errors.New("unreachable test worker construction")
 	}
@@ -627,7 +627,7 @@ func TestPersonEnrichmentManualRunKeepsRunIDOnLeaseAndAttemptAndReportsFinalCoun
 	}
 	var attemptID, durableRunID int64
 	var calls int
-	deps.newManualWorker = func(_ context.Context, st *store.Store, _ personenrichment.Config) (personEnrichmentScheduleWorker, error) {
+	deps.newManualWorker = func(st *store.Store, _ manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
 		return personEnrichmentManualWorkerFunc(func(ctx context.Context, runID int64) (bool, error) {
 			calls++
 			if calls > 1 {
@@ -739,6 +739,11 @@ func testPersonEnrichmentCommandDeps(
 	t.Cleanup(func() { cfg = saved })
 	cfg = providerCredentialTestConfig(t)
 	deps := defaultPersonEnrichmentCommandDeps()
+	deps.lookupProvider = personEnrichmentProviderCredentialLookup(cfg)
+	enrichment.ApplyDefaults()
+	if enrichment.SuppressionKeyEnv == "TEST_SUPPRESSION_KEY" {
+		t.Setenv("TEST_SUPPRESSION_KEY", strings.Repeat("s", 32))
+	}
 	deps.config = func() personenrichment.Config { return enrichment }
 	deps.openStore = func() (*store.Store, func(), error) { return st, func() {}, nil }
 	deps.isDaemonSubprocess = func() bool { return true }
