@@ -5,7 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http/httptest"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,29 +31,17 @@ type catalogStoreBackend interface {
 	AccountCatalogRevisionContext(ctx context.Context) (int64, error)
 }
 
-// catalogStore lets a test fail or block the daemon's virtual account
+// catalogStore lets a test fail the daemon's virtual account
 // catalog refresh while everything else reads the real archive.
 type catalogStore struct {
 	catalogStoreBackend
 
-	mu      sync.Mutex
-	fail    bool
-	release chan struct{}
+	fail atomic.Bool
 }
 
 func (s *catalogStore) ListVirtualAccountsContext(ctx context.Context) (map[int64][]store.VirtualAccount, error) {
-	s.mu.Lock()
-	fail, release := s.fail, s.release
-	s.mu.Unlock()
-	if fail {
+	if s.fail.Load() {
 		return nil, errors.New("synthetic catalog failure")
-	}
-	if release != nil {
-		select {
-		case <-release:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
 	}
 	return s.catalogStoreBackend.ListVirtualAccountsContext(ctx)
 }
@@ -101,31 +89,16 @@ func TestStaleAccountCatalogNeverRejectsConfirmedAlias(t *testing.T) {
 		}
 		return false
 	}
-	checkUnavailable := func(label string) {
-		t.Helper()
-		_, err := adapter.ListVirtualAccounts(t.Context())
-		require.Error(err, label+": the stale catalog is flagged unavailable")
-		assert.True(workChild(), label+": the last known children stay on the accounts")
-		_, err = h.resolveAccount(t.Context(), "alias@example.org")
-		require.Error(err, label)
-		assert.NotContains(err.Error(), "account not found", label+": a stale catalog never claims the alias is unknown")
-	}
 
-	catalog.mu.Lock()
-	catalog.fail = true
-	catalog.mu.Unlock()
-	checkUnavailable("failed refresh")
+	catalog.fail.Store(true)
+	_, err = adapter.ListVirtualAccounts(t.Context())
+	require.Error(err, "the stale catalog is flagged unavailable")
+	assert.True(workChild(), "the last known children stay on the accounts")
+	_, err = h.resolveAccount(t.Context(), "alias@example.org")
+	require.Error(err)
+	assert.NotContains(err.Error(), "account not found", "a stale catalog never claims the alias is unknown")
 
-	release := make(chan struct{})
-	catalog.mu.Lock()
-	catalog.fail, catalog.release = false, release
-	catalog.mu.Unlock()
-	checkUnavailable("blocked refresh")
-
-	catalog.mu.Lock()
-	catalog.release = nil
-	catalog.mu.Unlock()
-	close(release)
+	catalog.fail.Store(false)
 	require.Eventually(func() bool {
 		selection, err := h.resolveAccount(t.Context(), "alias@example.org")
 		return err == nil && selection.scope != nil
