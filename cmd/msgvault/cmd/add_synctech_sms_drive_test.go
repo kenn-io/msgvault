@@ -160,6 +160,7 @@ func TestSynctechSMSDriveRunRecordsZeroSelectedPoll(t *testing.T) {
 	f := storetest.New(t)
 	src := synctechDriveTestSource()
 	src.StableAfter = "1h"
+	src.IncludeSMS, src.IncludeMMS = false, false
 	client := fakeSynctechDriveClient{
 		files: []synctechsms.DriveFile{{
 			ID:           "backup-1",
@@ -181,6 +182,18 @@ func TestSynctechSMSDriveRunRecordsZeroSelectedPoll(t *testing.T) {
 	assert.Equal(int64(0), run.MessagesAdded, "messages added")
 	assert.True(getSynctechSource(t, f.Store, src.OwnerPhone).LastSyncAt.Valid, "last_sync_at should be touched")
 	assertSourceMessageCount(t, f.Store, source.ID, 0)
+
+	syncs, err := f.Store.LastSourceSyncsContext(testCtx)
+	require.NoError(err)
+	require.Contains(syncs, source.ID)
+	assert.True(syncs[source.ID].LastSuccessAt.IsZero(), "calls alone must not make messages current")
+
+	src.IncludeSMS = true
+	_, err = runSynctechSMSDriveSourceWithClient(testCtx, f.Store, src, synctechImportOptions(src, cfg), client)
+	require.NoError(err)
+	syncs, err = f.Store.LastSourceSyncsContext(testCtx)
+	require.NoError(err)
+	assert.False(syncs[source.ID].LastSuccessAt.IsZero(), "an SMS poll counts even without new files")
 }
 
 func TestSynctechSMSDriveRunMarksOuterSyncFailedOnDownloadError(t *testing.T) {

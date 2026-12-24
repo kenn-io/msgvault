@@ -157,7 +157,7 @@ type Call struct {
 }
 
 type ImportOptions struct {
-	RunType            string // Defaults to AdapterName for configured syncs.
+	RunType            string // Defaults to AdapterName when empty.
 	OwnerPhone         string
 	AttachmentsDir     string
 	MaxAttachmentBytes int64

@@ -53,8 +53,10 @@ all your accounts, even when you list one person's loops.
 
 Only a successful message sync counts, even a partial one such as
 `sync-full --before` or `--limit`, which can leave an account that is missing
-newer messages unnamed for up to 24 hours. Attachment downloads and Gmail label
-refreshes don't, so Sources may show a later time.
+newer messages unnamed for up to 24 hours. Attachment downloads, Gmail label
+refreshes, and calls-only Synctech syncs don't count, so Sources may show a
+later time. Older versions recorded calls-only syncs as message syncs, so
+after you enable SMS or MMS the warning may take up to 24 hours to appear.
 
 These are never named:
 

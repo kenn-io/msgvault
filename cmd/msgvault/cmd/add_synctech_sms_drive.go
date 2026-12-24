@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -247,7 +248,7 @@ func runSynctechSMSDriveSourceWithClient(ctx context.Context, st *store.Store, s
 	if err != nil {
 		return summary, err
 	}
-	syncID, err := st.StartSync(source.ID, synctechsms.AdapterName)
+	syncID, err := st.StartSync(source.ID, cmp.Or(opts.RunType, synctechsms.AdapterName))
 	if err != nil {
 		return summary, fmt.Errorf("start sync: %w", err)
 	}
@@ -438,7 +439,7 @@ func synctechImportOptions(src config.SynctechSMSSource, cfg *config.Config) syn
 	if cfg != nil {
 		attachmentsDir = cfg.AttachmentsDir()
 	}
-	return synctechsms.ImportOptions{
+	opts := synctechsms.ImportOptions{
 		OwnerPhone:         src.OwnerPhone,
 		AttachmentsDir:     attachmentsDir,
 		IncludeSMS:         src.IncludeSMS,
@@ -446,6 +447,11 @@ func synctechImportOptions(src config.SynctechSMSSource, cfg *config.Config) syn
 		IncludeCalls:       src.IncludeCalls,
 		IncludeAttachments: src.IncludeAttachments,
 	}
+	if !src.IncludeSMS && !src.IncludeMMS {
+		// The import- prefix keeps calls-only polls out of message freshness checks.
+		opts.RunType = "import-synctech-sms-calls"
+	}
+	return opts
 }
 
 func init() {
