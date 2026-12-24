@@ -41,7 +41,8 @@ type SQLiteEngine struct {
 	searchWalkWindowOverride   int // test-only override for searchWalkWindow when > 0
 }
 
-// The portable marker survives subsets that cannot retain full merge provenance.
+// ArchiveOnlyDeletionTargetGuard checks the portable marker that survives
+// subsets without full merge provenance.
 const ArchiveOnlyDeletionTargetGuard = `NOT EXISTS (
 	SELECT 1 FROM source_merge_archive_only_messages marker
 	WHERE marker.message_id = m.id

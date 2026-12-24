@@ -12,8 +12,8 @@ type SavedViewScopeCount struct {
 	Count int64  `json:"count"`
 }
 
-// Count once over the same filtered keys as the listing. Collapse unselected
-// conversations into one bucket per source, even for a whole-account view.
+// ReadScopeCounts counts the same filtered keys as the listing. It groups
+// unselected conversations into one bucket per source, even for a whole-account view.
 // Overlapping selectors each receive credit without duplicating result rows.
 func (r ExploreRequest) ReadScopeCounts(ctx context.Context,
 	query func(context.Context, string, ...any) (*sql.Rows, error), keys, table string, args []any,

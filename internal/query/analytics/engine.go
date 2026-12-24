@@ -11,6 +11,7 @@ import (
 // Engine adds the archive's analytical views to the DuckDB message engine.
 type Engine struct {
 	*query.DuckDBEngine
+
 	// exploreFastPathDisabled forces Explore and SearchFiles onto the
 	// single-pass legacy listing queries. Test hook only: the fast-path
 	// equivalence tests compare both shapes on the same engine.
