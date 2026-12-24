@@ -382,6 +382,9 @@ msgvault person directory --last-contact-after 2026-06-01 --last-contact-before 
 
 `--query` runs the Directory's lexical search over current curated names,
 contact points, and organizations, and works without semantic search.
+Search without Latin accents: `zoe` finds Zoë, and `nunez` finds Núñez.
+For Chinese, Japanese, and Korean names, you can also match part of a name, such as `小龙` in 李小龙.
+With `--sort name`, Émilie sorts under E and Øyvind under O.
 `--address` matches a literal, case-insensitive substring of addresses and
 identifiers on the person's currently bound participants or current curated
 contact points, with `%`, `_`, and backslash treated as ordinary characters.

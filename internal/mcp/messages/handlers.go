@@ -1553,16 +1553,6 @@ func contextWindow(bodyLen, pos, termLen, contextChars int) (start, end int) {
 	return start, end
 }
 
-func lineNumberAt(body string, byteOffset int) int {
-	if byteOffset <= 0 {
-		return 1
-	}
-	if byteOffset > len(body) {
-		byteOffset = len(body)
-	}
-	return 1 + strings.Count(body[:byteOffset], "\n")
-}
-
 type GetMessageResponse struct {
 	senderclass.Readout
 

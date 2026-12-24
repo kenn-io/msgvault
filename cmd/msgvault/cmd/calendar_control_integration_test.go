@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/gcal"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"golang.org/x/oauth2"
 )
@@ -79,7 +80,6 @@ func TestCalendarControlClassifiesDaemonSetupFailures(t *testing.T) {
 func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	st := testutil.NewTestStore(t)
 	gate := api.NewSerialOperationGate()
 	var creates atomic.Int64
 	var reader atomic.Bool
@@ -122,18 +122,92 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 		}
 	}))
 	t.Cleanup(provider.Close)
-	cfg := &config.Config{Server: config.ServerConfig{APIKey: "synthetic-owner-key", AgentAccess: true}, GCal: []config.GCalSource{{Email: "Person@Example.COM", Enabled: true, WriteCalendars: []string{"team@example.com", "other@example.com"}}}}
-	adapter := &storeAPIAdapter{store: st, config: cfg, logger: slog.New(slog.DiscardHandler), calendarClientFactory: func(_ context.Context, source config.GCalSource, write bool) (gcal.ControlAPI, error) {
-		assert.Equal(t, "person@example.com", source.Email)
-		writeClient.Store(write)
-		return gcal.NewClient(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "synthetic-calendar-token"}), gcal.WithBaseURL(provider.URL)), nil
-	}}
-	server := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: adapter, Logger: slog.New(slog.DiscardHandler), OperationGate: gate})
-	daemon := httptest.NewServer(server.Router())
-	t.Cleanup(daemon.Close)
-	owner, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, APIKey: cfg.Server.APIKey, AllowInsecure: true, HTTPClient: daemon.Client()})
+	const ownerKey = "synthetic-owner-key"
+	newDaemon := func(t *testing.T, st *store.Store, inviteCalendars ...string) (*api.Server, *httptest.Server, *daemonclient.Client) {
+		t.Helper()
+		cfg := &config.Config{
+			Server: config.ServerConfig{APIKey: ownerKey, AgentAccess: true},
+			GCal: []config.GCalSource{{
+				Email: "Person@Example.COM", Enabled: true,
+				WriteCalendars: []string{"team@example.com", "other@example.com"}, InviteCalendars: inviteCalendars,
+			}},
+		}
+		cfg.HomeDir = t.TempDir()
+		cfg.Data.DataDir = cfg.HomeDir
+		adapter := &storeAPIAdapter{store: st, config: cfg, logger: slog.New(slog.DiscardHandler), calendarClientFactory: func(_ context.Context, source config.GCalSource, write bool) (gcal.ControlAPI, error) {
+			assert.Equal(t, "person@example.com", source.Email)
+			writeClient.Store(write)
+			return gcal.NewClient(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "synthetic-calendar-token"}), gcal.WithBaseURL(provider.URL)), nil
+		}}
+		server := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: adapter, Logger: slog.New(slog.DiscardHandler), OperationGate: gate})
+		daemon := httptest.NewServer(server.Router())
+		t.Cleanup(daemon.Close)
+		owner, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, APIKey: cfg.Server.APIKey, AllowInsecure: true, HTTPClient: daemon.Client()})
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, owner.Close()) })
+		return server, daemon, owner
+	}
+
+	for _, policy := range []store.DeliveryPolicy{store.DeliveryOff, store.DeliveryDraftOnly} {
+		for _, updates := range []string{"all", "externalOnly"} {
+			for _, scope := range []string{"calendar config", "calendar identifier", "Gmail before sync", "Gmail after sync", "Gmail without a type"} {
+				t.Run(fmt.Sprintf("source %s %s %s", policy, updates, scope), func(t *testing.T) {
+					const account, calendar = "person@example.com", "team@example.com"
+					const syncConfig = `{"account_email":"person@example.com","calendar_id":"team@example.com"}`
+					st := testutil.NewTestStore(t)
+					kind, identifier := sourceTypeCalendar, account+"/"+calendar
+					if scope == "calendar config" {
+						// Older calendars keep a mixed-case identifier, so only their config matches.
+						identifier = "Person@Example.COM/Team@Example.COM"
+					}
+					if scope == "Gmail after sync" {
+						synced, err := st.GetOrCreateSourceContext(t.Context(), kind, identifier)
+						require.NoError(t, err)
+						require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), synced.ID, syncConfig))
+					}
+					if scope == "Gmail before sync" || scope == "Gmail after sync" {
+						kind, identifier = sourceTypeGmail, "Person@Example.COM"
+					}
+					if scope == "Gmail without a type" {
+						kind, identifier = "", "Person@Example.COM"
+					}
+					source, err := st.GetOrCreateSourceContext(t.Context(), kind, identifier)
+					require.NoError(t, err)
+					if scope == "calendar config" {
+						require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), source.ID, syncConfig))
+					}
+					_, err = st.SetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyWrite{
+						SourceID: source.ID, Policy: policy, ExpectedRevision: 1, Actor: "owner", Reason: "pause",
+					})
+					require.NoError(t, err)
+					_, _, owner := newDaemon(t, st, calendar)
+					before := creates.Load()
+					for _, dryRun := range []bool{true, false} {
+						cmd := newCalendarControlCmd(owner.ControlCalendar)
+						cmd.SetArgs([]string{"create", calendar, "--account", account, "--summary", "Planning",
+							"--from", "2026-10-02T09:00:00Z", "--to", "2026-10-02T10:00:00Z",
+							"--attendees", "guest@example.test", "--send-updates", updates, fmt.Sprintf("--dry-run=%t", dryRun)})
+						var denied *daemonclient.APIError
+						if assert.ErrorAs(t, cmd.ExecuteContext(t.Context()), &denied) {
+							assert.Equal(t, "calendar_denied", denied.Code)
+							assert.Contains(t, denied.Message, "set send_allowed or remove the account rule")
+						}
+						assert.Equal(t, before, creates.Load(), "account rule must prevent provider writes")
+					}
+				})
+			}
+		}
+	}
+
+	st := testutil.NewTestStore(t)
+	// A Google account veto still permits writes that don't notify guests.
+	mail, err := st.GetOrCreateSourceContext(t.Context(), sourceTypeGmail, "person@example.com")
 	requirements.NoError(err)
-	t.Cleanup(func() { assert.NoError(t, owner.Close()) })
+	_, err = st.SetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyWrite{
+		SourceID: mail.ID, Policy: store.DeliveryOff, ExpectedRevision: 1, Actor: "owner", Reason: "pause",
+	})
+	requirements.NoError(err)
+	server, daemon, owner := newDaemon(t, st)
 	title := "Planning"
 	start := gcal.EventDateTime{DateTime: time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)}
 	end := gcal.EventDateTime{DateTime: start.DateTime.Add(time.Hour)}
@@ -245,7 +319,7 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 	waitCtx, cancel := context.WithCancel(t.Context())
 	blocked := httptest.NewRequestWithContext(waitCtx, http.MethodPost, "/api/v1/calendar/control", bytes.NewReader(body))
 	blocked.Header.Set("Content-Type", "application/json")
-	blocked.Header.Set("X-Api-Key", cfg.Server.APIKey)
+	blocked.Header.Set("X-Api-Key", ownerKey)
 	response := httptest.NewRecorder()
 	blockedDone := make(chan struct{})
 	go func() {

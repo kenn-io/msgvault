@@ -51,19 +51,3 @@ func TestChunkHitsToMatches_minScoreAndTruncation(t *testing.T) {
 	assert.InDelta(0.8, *matches[0].Score, 0.001)
 	assert.True(truncated)
 }
-
-func TestExtractContextMatches_keywordShape(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-
-	body := "Line one\nLine two with TARGET here\nLine three"
-	matches := extractContextMatches(body, []string{"TARGET"}, 80)
-	require.NotEmpty(matches)
-	assert.Contains(matches[0].Snippet, "TARGET")
-	require.NotNil(matches[0].CharOffset)
-	require.NotNil(matches[0].Line)
-	assert.Positive(*matches[0].CharOffset)
-	assert.Equal(2, *matches[0].Line)
-	assert.Nil(matches[0].Score)
-}
