@@ -147,23 +147,6 @@ func TestExploreIdentityFilterEmptyDirectionNormalizesToAny(t *testing.T) {
 	assert.Equal(query.IdentityDirectionAny, ctx.Identity.Direction)
 }
 
-func TestExploreRequestTimezoneReachesDayBounds(t *testing.T) {
-	t.Parallel()
-	base := newExploreDuckDBFixture(t)
-	engine := &recordingExploreEngine{Engine: base, Explorer: base}
-	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
-		Store:  testutil.NewSQLiteTestStore(t), Engine: engine, Logger: testLogger(),
-	})
-
-	response := postExploreJSON(t, srv, "/api/v1/participants/1/timeline", `{"timezone":"America/New_York"}`)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	assert.Equal(t, "America/New_York", engine.request.Context.Timezone)
-
-	response = postExploreJSON(t, srv, "/api/v1/participants/1/timeline", `{"timezone":"Nowhere/Special"}`)
-	assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
-}
-
 func TestExploreIdentityFilterResolvesConfirmedEmailCaseInsensitively(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)

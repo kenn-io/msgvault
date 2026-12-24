@@ -1418,7 +1418,11 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			require.NoError(fresh.Store.ReplaceMessageRecipients(seriesID, "to", []int64{colleaguePart}, []string{"Former Colleague"}))
 
 		}
-		seed("Lunch", time.Date(2023, 3, 1, 15, 0, 0, 0, time.UTC), rule)
+		start := time.Date(2023, 3, 1, 15, 0, 0, 0, time.UTC)
+		if rule == "FREQ=MONTHLY" && !dated {
+			start = time.Date(2026, 10, 1, 15, 0, 0, 0, time.UTC)
+		}
+		seed("Lunch", start, rule)
 		for i := range future {
 			seed(fmt.Sprintf("future-%d", i), time.Date(2027, 10, 22, 18, 0, 0, 0, time.UTC), "FREQ=MONTHLY")
 		}

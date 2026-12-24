@@ -44,10 +44,12 @@ it('shows person messages without selection controls', async () => {
   } finally { view.unmount(); }
 });
 it.each([
-  { name: 'opened after the first result page', paged: true, period: undefined },
-  { name: 'with its selected calendar day window', paged: false, period: { after: '2026-07-18T00:00:00.000Z', before: '2026-07-19T00:00:00.000Z' } },
-])('restores a reader $name', async ({ paged, period }) => {
-  const row = period ? { ...saved, key: 'conversation:2', kind: 'conversation', message_type: 'slack', conversation_type: 'chat', source_type: 'slack' } : saved;
+  { name: 'opened after the first result page', paged: true, period: undefined, row: saved },
+  { name: 'with its selected calendar day window', paged: false, period: { after: '2026-07-18T00:00:00.000Z', before: '2026-07-19T00:00:00.000Z' },
+    row: { ...saved, key: 'conversation:2', kind: 'conversation', message_type: 'slack', conversation_type: 'chat', source_type: 'slack' } },
+  { name: 'without local midnight bounds for an all-day event', paged: false, period: { after: '2026-07-18T04:00:00.000Z', before: '2026-07-19T04:00:00.000Z' },
+    row: { ...saved, kind: 'event', message_type: 'calendar_event', conversation_type: 'calendar', all_day_date: '2026-07-18' } },
+])('restores a reader $name', async ({ paged, period, row }) => {
   const { props, requests } = setup(paged, row);
   let view = render(PersonMessages, { props: { ...props, period } });
   try {
@@ -55,17 +57,19 @@ it.each([
     if (paged) { await within(grid).findByText('First page message'); await fireEvent.keyDown(grid, { key: 'End' }); }
     await fireEvent.click(await within(grid).findByText('Saved message'));
     await screen.findByText('Restored body');
-    await waitFor(() => expect(window.history.state[RELATIONSHIP_READER_HISTORY_KEY]?.selection.row.key).toBe(period ? 'conversation:2' : 'message:2'));
+    await waitFor(() => expect(window.history.state[RELATIONSHIP_READER_HISTORY_KEY]?.selection.row.key).toBe(row.key));
     view.unmount();
     if (period) row.anchor_message_id = 99;
     view = render(PersonMessages, { props });
     if (paged) await screen.findByText('First page message');
     await screen.findByText('Restored body');
     if (period) {
-      const conversation = requests.filter(request => new URL(request.url).pathname === '/api/v1/conversations/2').at(-1)!;
-      expect(new URL(conversation.url).searchParams.get('start')).toBe(period.after);
-      expect(new URL(conversation.url).searchParams.get('end')).toBe(period.before);
-      expect(new URL(conversation.url).searchParams.get('anchor')).toBe('2');
+      const conversations = requests.filter(request => new URL(request.url).pathname === '/api/v1/conversations/2');
+      for (const conversation of conversations) {
+        expect(new URL(conversation.url).searchParams.get('start')).toBe(row.kind === 'event' ? null : period.after);
+        expect(new URL(conversation.url).searchParams.get('end')).toBe(row.kind === 'event' ? null : period.before);
+      }
+      expect(new URL(conversations.at(-1)!.url).searchParams.get('anchor')).toBe('2');
     }
   } finally { view.unmount(); }
 });
@@ -83,19 +87,6 @@ it('clears the previous reader on a period change and opens the first clicked co
     await fireEvent.click(await within(grid).findByText('Saved message'));
     await screen.findByText('Restored body');
     expect(requests.filter(request => new URL(request.url).pathname.endsWith('/timeline'))).toHaveLength(2);
-  } finally { view.unmount(); }
-});
-
-it('opens an all-day event from its selected day without cutting it off at local midnight', async () => {
-  const { props, requests } = setup(false, { ...saved, kind: 'event', message_type: 'calendar_event', conversation_type: 'calendar', all_day_date: '2026-07-18' });
-  const view = render(PersonMessages, { props: { ...props, period: { after: '2026-07-18T04:00:00.000Z', before: '2026-07-19T04:00:00.000Z' } } });
-  try {
-    const grid = await screen.findByRole('grid', { name: 'Messages results' });
-    await fireEvent.click(await within(grid).findByText('Saved message'));
-    await screen.findByText('Restored body');
-    const conversation = requests.find(request => new URL(request.url).pathname === '/api/v1/conversations/2')!;
-    expect(new URL(conversation.url).searchParams.get('start')).toBeNull();
-    expect(new URL(conversation.url).searchParams.get('end')).toBeNull();
   } finally { view.unmount(); }
 });
 

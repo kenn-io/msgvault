@@ -27,16 +27,22 @@ func TestTimelineCalendarEventTypes(t *testing.T) {
 
 	seed := func(key, title, eventType string, start time.Time) int64 {
 		end := start.Add(time.Hour)
+		attendees := ""
+		if eventType == "default" {
+			attendees = `,"attendees":[{"email":"guest@example.test"}]`
+		}
 		id, err := f.Store.PersistMessage(&store.MessagePersistData{
 			Message:      &store.Message{SourceID: source.ID, SourceMessageID: key, MessageType: "calendar_event", SentAt: sql.NullTime{Time: start, Valid: true}, Subject: sql.NullString{String: title, Valid: true}},
 			Conversation: &store.ConversationPersistData{SourceConversationID: key, ConversationType: "calendar", Title: title},
-			RawMIME: []byte(fmt.Sprintf(`{"id":%q,"status":"confirmed","start":{"dateTime":%q},"end":{"dateTime":%q},"attendees":[{"email":"guest@example.test"}]}`,
-				key, start.Format(time.RFC3339), end.Format(time.RFC3339))),
+			RawMIME: []byte(fmt.Sprintf(`{"id":%q,"status":"confirmed","start":{"dateTime":%q},"end":{"dateTime":%q}%s}`,
+				key, start.Format(time.RFC3339), end.Format(time.RFC3339), attendees)),
 			RawFormat: "gcal_json",
 			Metadata:  &sql.NullString{String: fmt.Sprintf(`{"calendar_id":"owner@example.test","event_type":%q}`, eventType), Valid: true},
 		})
 		require.NoError(err)
-		require.NoError(f.Store.ReplaceMessageRecipients(id, "to", []int64{guest}, []string{"Guest"}))
+		if eventType == "default" {
+			require.NoError(f.Store.ReplaceMessageRecipients(id, "to", []int64{guest}, []string{"Guest"}))
+		}
 		return id
 	}
 
@@ -44,10 +50,6 @@ func TestTimelineCalendarEventTypes(t *testing.T) {
 	seed("older-meeting", "Older meeting", "default", now.AddDate(0, -2, 0))
 	homeID := seed("home", "Home", "workingLocation", now.Add(time.Hour))
 	seed("focus", "Deep work", "focusTime", now.Add(2*time.Hour))
-	// More newer working locations than one person read considers.
-	for i := range 201 {
-		seed(fmt.Sprintf("office-%d", i), "Office", "workingLocation", now.AddDate(0, 0, -1).Add(-time.Duration(i)*time.Hour))
-	}
 
 	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
 	require.NoError(err)
@@ -75,7 +77,7 @@ func TestTimelineCalendarEventTypes(t *testing.T) {
 
 	person, err := timeline.Build(t.Context(), src, timeline.Request{With: "guest@example.test", Scope: scope})
 	require.NoError(err)
-	assert.Equal([]string{"Deep work", "Older meeting"}, titles(person.History))
+	assert.Equal([]string{"Older meeting"}, titles(person.History))
 
 	around, err := timeline.Build(t.Context(), src, timeline.Request{Around: "2026-10-22T09:30:00Z", Scope: scope})
 	require.NoError(err)

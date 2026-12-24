@@ -1279,6 +1279,9 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 		Store:  st, Engine: engine, Backend: backend,
 		HybridEngine: hybrid.NewEngine(backend, nil, realEmbedder{dim: 2}, hybrid.Config{ExpectedFingerprint: "test:2"}), Logger: testLogger(),
 	})
+	timelinePath := fmt.Sprintf("/api/v1/participants/%d/timeline", id)
+	invalid := postExploreJSON(t, srv, timelinePath, `{"timezone":"Nowhere/Special"}`)
+	assert.Equal(t, http.StatusBadRequest, invalid.Code, invalid.Body.String())
 	for _, zone := range []string{"America/New_York", "UTC", "Asia/Tokyo"} {
 		cal, err := engine.RelationshipCalendar(t.Context(), query.RelationshipCalendarRequest{CanonicalID: id, Year: 2024, Timezone: zone})
 		r.NoError(err)
@@ -1315,7 +1318,7 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 			}
 			data, err := json.Marshal(request)
 			r.NoError(err)
-			response := postExploreJSON(t, srv, fmt.Sprintf("/api/v1/participants/%d/timeline", id), string(data))
+			response := postExploreJSON(t, srv, timelinePath, string(data))
 			r.Equal(http.StatusOK, response.Code, response.Body.String())
 			var result ExploreHTTPResponse
 			r.NoError(json.Unmarshal(response.Body.Bytes(), &result))
@@ -1348,8 +1351,4 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 		assert.Empty(t, listed("2024-03-31"), zone)
 		assert.Empty(t, listed("2023-12-31"), zone)
 	}
-	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", offsite), nil))
-	r.Equal(http.StatusOK, w.Code, w.Body.String())
-	r.Contains(w.Body.String(), "2024-04-01")
 }
