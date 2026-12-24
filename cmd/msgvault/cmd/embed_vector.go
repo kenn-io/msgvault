@@ -456,11 +456,6 @@ type embedGenerationOpts struct {
 // rebuildInProgress is true whenever the target is a building
 // generation; activation is considered only in that case.
 func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embedGenerationOpts) (vector.GenerationID, bool, error) {
-	if opts.SetupIfNeeded {
-		if _, err := setupActiveGeneration(ctx, backend, opts.Fingerprint); err != nil {
-			return 0, false, err
-		}
-	}
 	// Check building first. The order here matters in two directions:
 	//
 	//  1. A matching in-flight rebuild gets drained even if an
@@ -468,7 +463,7 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 	//     `msgvault embeddings build` would top up the active index forever and
 	//     leave the new build stranded in `building`.
 	//
-	//  2. A mismatched in-flight rebuild is rejected immediately,
+	//  2. An incremental run rejects a mismatched build,
 	//     regardless of whether an active generation matches the
 	//     config. If we deferred to the active path on a config-match
 	//     here, the user could keep embedding into an active index
@@ -477,6 +472,14 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 	building, bErr := backend.BuildingGeneration(ctx)
 	if bErr != nil {
 		return 0, false, fmt.Errorf("lookup building generation: %w", bErr)
+	}
+	var serving *vector.Generation
+	if opts.SetupIfNeeded || (building != nil && building.Fingerprint != opts.Fingerprint) {
+		var err error
+		serving, err = setupActiveGeneration(ctx, backend, opts.Fingerprint)
+		if err != nil {
+			return 0, false, err
+		}
 	}
 	if opts.FullRebuild && opts.Confirm != nil && !opts.Confirm() {
 		return 0, false, errors.New("aborted")
@@ -494,15 +497,20 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 				building.ID, building.Fingerprint)
 			return building.ID, true, nil
 		}
-		if !opts.SetupIfNeeded && !opts.FullRebuild {
-			return 0, false, fmt.Errorf("in-progress rebuild has fingerprint=%q, config has %q — run with --full-rebuild to replace the unfinished index", building.Fingerprint, opts.Fingerprint)
+		if err := refuseNewerBuilding(building); err != nil {
+			return 0, false, fmt.Errorf("in-progress rebuild has fingerprint=%q, config has %q — %w", building.Fingerprint, opts.Fingerprint, err)
 		}
-		if err := refuseNewerBuilding(building, opts.Fingerprint); err != nil {
-			return 0, false, err
+		if !opts.SetupIfNeeded && !opts.FullRebuild {
+			advice := "run msgvault embeddings build --full-rebuild to replace the unfinished index"
+			if serving != nil && serving.Fingerprint == opts.Fingerprint {
+				advice = fmt.Sprintf("run msgvault embeddings retire %d to keep using the active index", building.ID)
+			}
+			return 0, false, fmt.Errorf("in-progress rebuild has fingerprint=%q, config has %q — %s", building.Fingerprint, opts.Fingerprint, advice)
 		}
 		if err := backend.RetireGeneration(ctx, building.ID, false); err != nil {
 			return 0, false, fmt.Errorf("retire unfinished generation: %w", err)
 		}
+		_, _ = fmt.Fprintf(opts.Stderr, "Discarded unfinished generation %d (%s).\n", building.ID, building.Fingerprint)
 	}
 
 	if opts.FullRebuild {

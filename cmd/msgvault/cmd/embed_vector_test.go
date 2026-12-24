@@ -749,12 +749,14 @@ func TestSetupGenerationReplacesInterruptedBuild(t *testing.T) {
 			active, err := backend.CreateGeneration(ctx, "active", 4, "active:4:p1-111111:c100:e1")
 			require.NoError(t, err)
 			require.NoError(t, backend.ActivateGeneration(ctx, active, true))
-			_, err = backend.CreateGeneration(ctx, "old", 4, "old:4:p1-111111:c100:e1")
+			old, err := backend.CreateGeneration(ctx, "old", 4, "old:4:p1-111111:c100:e1")
+			var stderr bytes.Buffer
 			require.NoError(t, err)
-			opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: setup, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
+			opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: setup, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: &stderr}
 			_, building, err := pickEmbedGeneration(ctx, backend, opts)
 			require.NoError(t, err)
 			assert.True(t, building)
+			assert.Contains(t, stderr.String(), fmt.Sprintf("Discarded unfinished generation %d (old:4:p1-111111:c100:e1).", old))
 			current, err := backend.ActiveGeneration(ctx)
 			require.NoError(t, err)
 			assert.Equal(t, active, current.ID)
@@ -777,6 +779,22 @@ func TestSetupGenerationPreservesNewerBuildingPolicy(t *testing.T) {
 			assert.Equal(t, original, building.ID)
 		})
 	}
+}
+
+func TestFullRebuildPreservesNewerActiveAndInterruptedBuild(t *testing.T) {
+	ctx := t.Context()
+	backend := openTestBackend(t)
+	active, err := backend.CreateGeneration(ctx, "active", 4, "active:4:p2-111111:c100:e1")
+	require.NoError(t, err)
+	require.NoError(t, backend.ActivateGeneration(ctx, active, true))
+	old, err := backend.CreateGeneration(ctx, "old", 4, "old:4:p1-111111:c100:e1")
+	require.NoError(t, err)
+	_, _, err = pickEmbedGeneration(ctx, backend, embedGenerationOpts{FullRebuild: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)})
+	require.ErrorContains(t, err, "unknown or newer embedding policy")
+	building, err := backend.BuildingGeneration(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, building)
+	assert.Equal(t, old, building.ID)
 }
 
 func TestReviewSwitchRejectsNewerActiveGeneration(t *testing.T) {
@@ -870,7 +888,7 @@ func TestPickEmbedGeneration_NoGenerations_HintsFullRebuild(t *testing.T) {
 func TestPickEmbedGeneration_ResumeFingerprintMismatch(t *testing.T) {
 	ctx := t.Context()
 	b := openTestBackend(t)
-	_, err := b.CreateGeneration(ctx, "old-model", 4, "")
+	_, err := b.CreateGeneration(ctx, "old-model", 4, "old-model:4:p1-111111:c100:e1")
 	require.NoError(t, err, "CreateGeneration")
 
 	_, _, err = pickEmbedGeneration(ctx, b, embedGenerationOpts{
@@ -882,6 +900,7 @@ func TestPickEmbedGeneration_ResumeFingerprintMismatch(t *testing.T) {
 	})
 	require.Error(t, err, "expected fingerprint mismatch error")
 	require.ErrorContains(t, err, "fingerprint", "error should mention fingerprint")
+	require.ErrorContains(t, err, "msgvault embeddings build --full-rebuild")
 }
 
 // TestPickEmbedGeneration_PrefersBuildingOverActive_MatchingFingerprint
@@ -1018,7 +1037,7 @@ func TestPickEmbedGeneration_ActivePlusMismatchedBuildingRejected(t *testing.T) 
 	matchingActive, err := b.CreateGeneration(ctx, "fake", 4, "")
 	require.NoError(err, "CreateGeneration (active)")
 	require.NoError(b.ActivateGeneration(ctx, matchingActive, true), "ActivateGeneration")
-	_, err = b.CreateGeneration(ctx, "old-model", 4, "")
+	old, err := b.CreateGeneration(ctx, "old-model", 4, "old-model:4:p1-111111:c100:e1")
 	require.NoError(err, "CreateGeneration (stale building)")
 
 	_, _, err = pickEmbedGeneration(ctx, b, embedGenerationOpts{
@@ -1030,6 +1049,7 @@ func TestPickEmbedGeneration_ActivePlusMismatchedBuildingRejected(t *testing.T) 
 	})
 	require.Error(err, "expected error when a mismatched building exists alongside matching active")
 	require.ErrorContains(err, "fingerprint", "error should mention fingerprint")
+	require.ErrorContains(err, fmt.Sprintf("msgvault embeddings retire %d", old))
 }
 
 // TestPickEmbedGeneration_FullRebuildAbortsWhenDeclined verifies the

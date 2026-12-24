@@ -286,7 +286,7 @@ func (s *Server) resolveSearchCoverageGeneration(
 		_, detail = s.VectorStatus()
 		building, buildingErr := backend.BuildingGeneration(ctx)
 		fullBuildAvailable := buildingErr == nil && !s.embeddingBuildRequested() && !s.embeddingJobActive() &&
-			(building == nil || building.Fingerprint == expectedFingerprint || !vector.NewerGenerationPolicy(building.Fingerprint))
+			!vector.NewerGenerationPolicy(generation.Fingerprint) && (building == nil || !vector.NewerGenerationPolicy(building.Fingerprint))
 		return SearchCoverageStale, detail, &generation, fullBuildAvailable && cachedStaleAdvice(detail) == vectorRebuildAdvice
 	case errors.Is(err, vector.ErrIndexBuilding), errors.Is(err, vector.ErrNotEnabled):
 		// An unfinished generation survives a failed pass or a daemon restart.
