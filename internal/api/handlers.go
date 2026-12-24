@@ -938,7 +938,12 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusNotFound, "not_found", "Message not found")
 				return
 			}
-			s.maskMessageDetail(r, qMsg)
+			if s.refuseCalendarEvent(w, r, qMsg.MessageType) {
+				return
+			}
+			if !s.maskMessageDetail(w, r, qMsg) {
+				return
+			}
 			detail := messageDetailFromQuery(qMsg)
 			detail.SenderAuth = s.senderAuth(r.Context(), id, qMsg.SourceID, qMsg.MessageType, detail.FromEmail)
 			detail.Readout = s.senderClass(r.Context(), id, detail.FromEmail, detail.SenderAuth)
@@ -974,7 +979,12 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "Message not found")
 		return
 	}
-	s.maskStoreMessage(r, msg)
+	if s.refuseCalendarEvent(w, r, msg.MessageType) {
+		return
+	}
+	if !s.maskStoreMessage(w, r, msg) {
+		return
+	}
 	detail := MessageDetail{
 		ImportedRecords:   msg.ImportedRecords,
 		LinkedMessageIDs:  msg.LinkedMessageIDs,
@@ -1744,6 +1754,9 @@ func (s *Server) executeHybridSearch(
 		}
 		s.logger.Warn("hydrate hybrid hits failed", "ids", len(hitIDs), "error", err)
 		summaries = nil
+	}
+	if !maskForeignStoreMessages(s, w, r, summaries) {
+		return "", true
 	}
 	byID := make(map[int64]APIMessage, len(summaries))
 	for _, m := range summaries {

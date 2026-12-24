@@ -91,6 +91,19 @@ func TestHandleMediaFile(t *testing.T) {
 		assert.Equal(t, wantHash, hash)
 	})
 
+	t.Run("does not follow a folder out of the media folder", func(t *testing.T) {
+		opts := newOpts(t)
+		outside := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0o600))
+		if err := os.Symlink(outside, filepath.Join(opts.MediaDir, "docs")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		summary := &ImportSummary{}
+		_, hash, _ := imp.handleMediaFile(t.Context(), media("docs/secret.txt"), opts, summary)
+		assert.Empty(t, hash)
+		assert.Equal(t, int64(1), summary.MediaMissing)
+	})
+
 	t.Run("returns empty for missing media file", func(t *testing.T) {
 		opts := newOpts(t)
 		summary := &ImportSummary{}

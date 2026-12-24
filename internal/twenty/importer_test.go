@@ -296,6 +296,19 @@ func TestImportTwentyPaginationFiltersAndLimit(t *testing.T) {
 	require.NoError(err)
 	assert.Zero(sum.MeetingsProcessed)
 }
+func TestImportTwentyStopsWhenPagesRepeat(t *testing.T) {
+	st, f, opts := newImportFixture(t)
+	f.pages[""] = &Page{HasMore: true, NextCursor: "a", Records: []Recording{recordingFixture(t, "r1", `[]`)}}
+	f.pages["a"] = &Page{HasMore: true, NextCursor: "b"}
+	f.pages["b"] = &Page{HasMore: true, NextCursor: "a"}
+	f.listHook = func(string) {
+		require.LessOrEqual(t, len(f.since), 3, "a repeated page is not requested again")
+	}
+	_, err := NewImporter(st, f).Import(t.Context(), opts)
+	require.ErrorContains(t, err, "repeats a page")
+	assert.NotZero(t, archivedID(t, st, "r1"))
+}
+
 func TestImportTwentyFailsWithoutOverwritingEvidence(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
