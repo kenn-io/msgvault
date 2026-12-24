@@ -384,7 +384,9 @@ enabled with an endpoint. An mbox-only archive still includes search, messages,
 attachments, people, and Saved Views. After you add a source or integration,
 reconnect to refresh the tool list, including on the native daemon endpoints.
 If you connected while an upgrade was replacing the old daemon, the list can
-include tools your archive can't use until you reconnect.
+include tools your archive can't use and omit how to
+[cite Docbank transcripts](kata-issues.md#cite-a-docbank-transcript) until you
+reconnect.
 Each discovery read has its own 10-second deadline. If a read fails, MCP hides
 its families while keeping tools from successful reads available. Family
 discovery controls which tools appear in listings; HTTP calls still use the
