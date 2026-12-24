@@ -1060,19 +1060,29 @@ func TestBeeperGhostLinksUndoPreservesIndependentCardDAVBinding(t *testing.T) {
 }
 
 func TestBeeperGhostLinksCardDAVAfterUnassignedBatch(t *testing.T) {
-	s, account, book := newCardDAVResourceStore(t)
-	a := addGhost(t, s, "old", "@twitter_123:beeper.com", "x", "")
-	b := addGhost(t, s, "new", "@sh-twitter_123:beeper.local", "x", "")
-	batch := ghostApply(t, s)
-	require.Zero(t, batch.Memberships)
-	recordGhostEmail(t, s, a, "alias@example.test")
-	card := remoteResource(book.CanonicalURL+"alias.vcf", "alias", "Alias", "alias@example.test", "one")
-	applyParticipantBindingCards(t, s, account, book, card)
-	require.ElementsMatch(t, []int64{a.id, b.id}, bindingCardPerson(t, s, book, card.Href).ParticipantIDs)
-	actual := ghostUndo(t, s, batch)
-	assert.Zero(t, actual.Memberships)
-	assert.Equal(t, []int64{a.id}, bindingCardPerson(t, s, book, card.Href).ParticipantIDs)
-	assert.True(t, bindingOwned(t, s, a.id))
+	for _, unlinked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unlinked=%t", unlinked), func(t *testing.T) {
+			s, account, book := newCardDAVResourceStore(t)
+			a := addGhost(t, s, "old", "@twitter_123:beeper.com", "x", "")
+			b := addGhost(t, s, "new", "@sh-twitter_123:beeper.local", "x", "")
+			batch := ghostApply(t, s)
+			require.Zero(t, batch.Memberships)
+			recordGhostEmail(t, s, a, "alias@example.test")
+			card := remoteResource(book.CanonicalURL+"alias.vcf", "alias", "Alias", "alias@example.test", "one")
+			applyParticipantBindingCards(t, s, account, book, card)
+			require.ElementsMatch(t, []int64{a.id, b.id}, bindingCardPerson(t, s, book, card.Href).ParticipantIDs)
+			if unlinked {
+				_, err := s.UnlinkParticipants(a.id, b.id)
+				require.NoError(t, err)
+				require.Len(t, bindingCardPerson(t, s, book, card.Href).ParticipantIDs, 2)
+			}
+			actual := ghostUndo(t, s, batch)
+			assert.Positive(t, actual.IdentityRevision, "undo changed a person, so caches must refresh")
+			assert.Zero(t, actual.Memberships)
+			assert.Equal(t, []int64{a.id}, bindingCardPerson(t, s, book, card.Href).ParticipantIDs)
+			assert.True(t, bindingOwned(t, s, a.id))
+		})
+	}
 }
 
 func TestBeeperGhostLinksDisconnectedChain(t *testing.T) {

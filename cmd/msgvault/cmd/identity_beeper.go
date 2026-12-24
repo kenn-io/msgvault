@@ -101,9 +101,9 @@ func writeBeeperGhostLinks(w io.Writer, dryRun, undo bool, r *generated.BeeperGh
 	var err error
 	switch {
 	case undo && dryRun:
-		_, err = fmt.Fprintf(w, "Batch %d · would remove %d links and %d memberships, leave %d links unchanged. link-beeper won't propose removed links again unless you accept their matches.\n", r.BatchID, r.Links, r.Memberships, r.Kept)
+		_, err = fmt.Fprintf(w, "Batch %d · would remove %d links and %d memberships this batch added, leave %d links unchanged. Address-book matches that relied on this batch's links may also be removed. link-beeper won't propose removed links again unless you accept their matches.\n", r.BatchID, r.Links, r.Memberships, r.Kept)
 	case undo:
-		_, err = fmt.Fprintf(w, "Undid batch %d · removed %d links and %d memberships, left %d links unchanged. link-beeper won't propose removed links again unless you accept their matches.\n", r.BatchID, r.Links, r.Memberships, r.Kept)
+		_, err = fmt.Fprintf(w, "Undid batch %d · removed %d links and %d memberships this batch added, left %d links unchanged. Address-book matches that relied on this batch's links may also have been removed. link-beeper won't propose removed links again unless you accept their matches.\n", r.BatchID, r.Links, r.Memberships, r.Kept)
 	case r.Links == 0:
 		_, err = fmt.Fprintln(w, "No new links.")
 	case dryRun:

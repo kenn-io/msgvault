@@ -104,7 +104,6 @@ type ghostWithdrawal struct {
 	candidate int64
 	edge      linkEdge
 	reason    string
-	ownsLink  bool
 }
 
 // A spanning-tree rebuild can omit a redundant system assertion without
@@ -119,13 +118,13 @@ func ghostWithdrawals(ctx context.Context, tx *loggedTx, batch int64) ([]ghostWi
 		 WHEN l.participant_a IS NULL THEN 'already_gone'
 		 WHEN l.identity_match_candidate_id IS NULL OR c.decided_by='user' THEN 'confirmed'
 		 WHEN c.state<>'accepted' THEN 'other_evidence'
-		 ELSE '' END, COALESCE(l.identity_match_candidate_id,0)=e.candidate_id AS owns_link
+		 ELSE '' END
 		FROM beeper_ghost_link_edges e JOIN identity_match_candidates c ON c.id=e.candidate_id
 		LEFT JOIN participant_links l ON l.participant_a=c.left_id AND l.participant_b=c.right_id
 		WHERE e.batch_id=?
-		ORDER BY owns_link, e.candidate_id DESC`, func(row scanner) (*ghostWithdrawal, error) {
+		ORDER BY COALESCE(l.identity_match_candidate_id,0)=e.candidate_id, e.candidate_id DESC`, func(row scanner) (*ghostWithdrawal, error) {
 		var item ghostWithdrawal
-		err := row.Scan(&item.candidate, &item.edge.a, &item.edge.b, &item.reason, &item.ownsLink)
+		err := row.Scan(&item.candidate, &item.edge.a, &item.edge.b, &item.reason)
 		return &item, err
 	}, batch)
 }
@@ -184,6 +183,10 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 	if err != nil || done {
 		return err
 	}
+	before, err := s.currentIdentityRevisionTxContext(ctx, tx)
+	if err != nil {
+		return err
+	}
 	items, err := ghostWithdrawals(ctx, tx, result.BatchID)
 	if err != nil {
 		return err
@@ -202,13 +205,11 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 			return err
 		}
 	}
-	var linkChanged bool
 	for _, item := range items {
 		if item.reason != "" {
 			continue
 		}
 		withdraw[item.edge] = append(withdraw[item.edge], item.candidate)
-		linkChanged = linkChanged || item.ownsLink
 		if !dryRun {
 			if _, _, err := s.decideIdentityMatchCandidateTx(ctx, tx, item.candidate,
 				IdentityMatchStateRejected, string(ProvenanceUser), new("Undid Beeper link batch"), nil); err != nil {
@@ -260,12 +261,14 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 	if _, err := tx.ExecContext(ctx, "DELETE FROM beeper_ghost_link_members WHERE batch_id=?", result.BatchID); err != nil {
 		return err
 	}
-	// Replacing an owner advances the revision even if the link survives.
-	if linkChanged || result.Memberships > 0 {
-		result.IdentityRevision, err = s.currentIdentityRevisionTxContext(ctx, tx)
-		if err != nil {
-			return err
-		}
+	// Replacing a link's owner or cleaning up address-book matches advances the
+	// revision even when no link or batch membership is removed.
+	after, err := s.currentIdentityRevisionTxContext(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if after != before {
+		result.IdentityRevision = after
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM beeper_ghost_link_edges WHERE batch_id=?", result.BatchID); err != nil {
 		return err
