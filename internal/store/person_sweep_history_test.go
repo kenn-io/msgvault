@@ -705,3 +705,24 @@ func TestPersonSweepShowNamesStatusRetirement(t *testing.T) {
 		})
 	}
 }
+
+func TestPersonSweepShowBoundStatusAtSharedStart(t *testing.T) {
+	ctx := t.Context()
+	f, worker, _ := newProjectionFreshnessSweep(t)
+	prior, err := f.store.ListPersonSweepAttempts(ctx, peoplesweep.AttemptFilter{Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, prior, 1)
+
+	require.NoError(t, f.store.MarkMessageDeletedBySourceMessageID(ctx, f.sourceID, false, "M1"))
+	run := runFreshnessSweep(t, worker, f.alicePersonID)
+	require.Len(t, run.People, 1)
+	deletion, err := f.store.GetPersonSweepAttemptChangesContext(ctx, run.People[0].AttemptID)
+	require.NoError(t, err)
+	require.NotNil(t, deletion.Generation.ID)
+	require.Len(t, deletion.EvidenceStatusEvents, 1)
+
+	extraction, err := f.store.GetPersonSweepAttemptChangesContext(ctx, prior[0].ID)
+	require.NoError(t, err)
+	require.True(t, extraction.StartedAt.Equal(deletion.StartedAt))
+	assert.Empty(t, extraction.EvidenceStatusEvents)
+}

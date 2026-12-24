@@ -368,7 +368,7 @@ func (s *Store) appendSweepStatusWorkTx(ctx context.Context, tx *loggedTx, out *
 	rows, err := tx.QueryContext(ctx, `SELECT g.id, other.id FROM person_sweep_attempts a
 		JOIN person_fact_generations g ON g.person_id = a.person_id AND g.provider = ? AND `+match+`
 		LEFT JOIN person_sweep_attempts other ON other.person_id = a.person_id AND other.id <> a.id AND other.started_at = a.started_at
-		WHERE a.id = ? AND (a.generation_id IS NULL OR g.id <> a.generation_id)
+		WHERE a.id = ? AND NOT EXISTS (SELECT 1 FROM person_sweep_attempts bound WHERE bound.generation_id = g.id)
 		ORDER BY g.id, other.id`, append(args, out.ID)...)
 	if err != nil {
 		return fmt.Errorf("read sweep status generations: %w", err)
