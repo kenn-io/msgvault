@@ -559,6 +559,7 @@ func TestFindBoundary_ToleratesWhitespaceAroundEquals(t *testing.T) {
 	assert := assert.New(t)
 	for _, tc := range []struct{ header, want string }{
 		{`Content-Type: multipart/mixed; boundary="=-b"`, "=-b"},
+		{`Content-Type: multipart/mixed; name="boundary=wrong"; boundary="=-b"`, "=-b"},
 		{`Content-Type: multipart/mixed; boundary=plain`, "plain"},
 		{`Content-Type: multipart/mixed; boundary = "spaced"`, "spaced"},
 		{`Content-Type: multipart/mixed; boundary= tab`, "tab"},
@@ -566,4 +567,72 @@ func TestFindBoundary_ToleratesWhitespaceAroundEquals(t *testing.T) {
 	} {
 		assert.Equal(tc.want, findBoundary([]string{tc.header}), tc.header)
 	}
+}
+
+func TestParseFile_NestedCachedAttachment(t *testing.T) {
+	raw := "Content-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain\r\n\r\nplain\r\n--a\r\n" +
+		placeholderMIME("\n", "inner", "invoice.pdf", 7) + "\r\n--a--\r\n"
+	path := writePartial(t, t.TempDir(), 1, raw, map[string][]byte{"2.2/invoice.pdf": []byte("invoice")})
+	msg, err := ParseFile(path, 1<<20)
+	require.NoError(t, err)
+	require.Equal(t, 1, msg.RestoredAttachments)
+	assert.Equal(t, "2.2", msg.RestorationParts[0].Key)
+	assert.Contains(t, string(msg.Raw), "aW52b2ljZQ==\n--inner--")
+	assert.True(t, bytes.HasSuffix(msg.Raw, []byte("\r\n--a--\r\n")))
+}
+
+func TestParseFile_AttachedMessageAndQuotedBoundary(t *testing.T) {
+	const wrapper = "Content-Type: message/rfc822\r\n\r\n"
+	for _, tc := range []struct{ name, wrapper, boundary, key string }{
+		{"quoted space", "", "inner boundary", "1.2"},
+		{"attached email", wrapper, "inner", "1.2"},
+		{"email inside attached email", wrapper + wrapper, "inner", "1.1.2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := "Content-Type: multipart/mixed; boundary=outer\r\n\r\n--outer\r\n" + tc.wrapper +
+				placeholderMIME("\r\n", tc.boundary, "invoice.pdf", 7) + "\r\n--outer--\r\n"
+			path := writePartial(t, t.TempDir(), 1, raw, map[string][]byte{tc.key + "/invoice.pdf": []byte("invoice")})
+			msg, err := ParseFile(path, 1<<20)
+			require.NoError(t, err)
+			require.Equal(t, 1, msg.RestoredAttachments)
+			assert.Equal(t, tc.key, msg.RestorationParts[0].Key)
+			assert.Contains(t, string(msg.Raw), tc.wrapper+"From: alice@example.com")
+			assert.Contains(t, string(msg.Raw), "aW52b2ljZQ==")
+		})
+	}
+}
+
+func TestCountPlaceholdersIgnoresMessageText(t *testing.T) {
+	const text = "Content-Type: text/plain\n\nX-Apple-Content-Length: 42\n"
+	assert.Zero(t, CountPlaceholders([]byte(text)))
+	assert.Zero(t, CountPlaceholders([]byte("Content-Type: multipart/mixed; boundary=b\n\n--b\n"+text+"--b--\nX-Apple-Content-Length: 9\n")))
+}
+
+func TestAttachedMessageSingleAttachment(t *testing.T) {
+	const raw = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: message/rfc822\r\n\r\nFrom: alice@example.com\r\nContent-Type: application/pdf\r\nX-Apple-Content-Length: 7\r\n\r\n--b--\r\n"
+	path := writePartial(t, t.TempDir(), 1, raw, map[string][]byte{"1.1/invoice.pdf": []byte("invoice")})
+	msg, err := ParseFile(path, 1<<20)
+	require.NoError(t, err)
+	require.Equal(t, 1, msg.RestoredAttachments)
+	assert.Equal(t, "1.1", msg.RestorationParts[0].Key)
+	assert.Equal(t, strings.Replace(raw, "X-Apple-Content-Length: 7\r\n\r\n", "Content-Transfer-Encoding: base64\r\n\r\naW52b2ljZQ==\r\n", 1), string(msg.Raw))
+	other := strings.Replace(raw, "application/pdf", "image/png", 1)
+	_, err = MergeAttachments([]byte(raw), msg.Raw, []byte(other), msg.RestorationParts, 1<<20, nil, nil)
+	require.ErrorContains(t, err, "incompatible EMLX part")
+}
+
+func TestEmptyCacheKeepsPlaceholder(t *testing.T) {
+	raw := placeholderMIME("\n", "inner", "invoice.pdf", 7)
+	path := writePartial(t, t.TempDir(), 1, raw, map[string][]byte{"2/invoice.pdf": {}})
+	msg, err := ParseFile(path, 1<<20)
+	require.NoError(t, err)
+	assert.Zero(t, msg.RestoredAttachments)
+	assert.Equal(t, []RestorationPart{{Key: "2", State: RestorationMissing}}, msg.RestorationParts)
+	assert.Equal(t, raw, string(msg.Raw))
+}
+
+func TestNestedMessageBoundaryAfterHeaders(t *testing.T) {
+	const wrapper = "Content-Type: message/rfc822\n\n"
+	raw := strings.Repeat(wrapper, 128) + "Content-Type: multipart/mixed; boundary=b\n--b--\n\n--b\nX-Apple-Content-Length: 7\n\n--b--\n"
+	assert.Equal(t, int64(1), CountPlaceholders([]byte(raw)))
 }
