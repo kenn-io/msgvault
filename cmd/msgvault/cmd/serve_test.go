@@ -3635,3 +3635,34 @@ func TestScheduledDiscordGuildFailureDoesNotBlockLaterGuild(t *testing.T) {
 	assert.Equal([]string{first.Identifier, second.Identifier}, rebuilt,
 		"each scheduled guild invocation rebuilds its cache exactly once")
 }
+
+func TestDeletionMarkQueuesCacheRefresh(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		for _, args := range [][]string{
+			{"deletion", "mark", "--ids", "101"},
+			{"deletion", "mark", "--ids", "101", "--undo"},
+		} {
+			cfg := lifecycleTestConfig(t.TempDir())
+			cfg.Analytics.AutoBuildCache = auto
+			var modes []buildCacheMode
+			jobs := newCacheBuildJobs(t.Context(), nil, func(_ context.Context, mode buildCacheMode) error {
+				modes = append(modes, mode)
+				return nil
+			})
+			adapter := &storeAPIAdapter{config: cfg, cacheJobs: jobs}
+			err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: args}, nil,
+				func(context.Context, []string, map[string]string, string, func(string, string) error) error {
+					return nil
+				})
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
+			require.True(t, jobs.waitContext(ctx))
+			cancel()
+			if auto {
+				assert.Equal(t, []buildCacheMode{buildCacheModeAuto}, modes, "%v", args)
+			} else {
+				assert.Empty(t, modes, "%v", args)
+			}
+		}
+	}
+}

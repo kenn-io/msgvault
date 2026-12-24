@@ -521,7 +521,8 @@ import (
 // 5.129.0 adds the sender's participant ID to activity entries.
 // 5.130.0 reports multiple deletion accounts during Explore preflight.
 // 5.131.0 reports in visual status whether the built-in model runs locally.
-const APISchemaVersion = "5.131.0"
+// 5.132.0 reports matched and skipped counts when staging deletions by message ID.
+const APISchemaVersion = "5.132.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
