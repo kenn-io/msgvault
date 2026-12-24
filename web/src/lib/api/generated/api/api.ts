@@ -1965,7 +1965,7 @@ export const getHealth = (
   );
 };
 /**
- * @summary Preview, apply or undo a reviewed batch of Beeper participant links
+ * @summary Preview, apply, or undo links between Beeper participants on different bridges
  */
 export const linkBeeperGhostParticipants = (
   beeperGhostLinkOptions: BeeperGhostLinkOptions,

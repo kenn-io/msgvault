@@ -252,53 +252,55 @@ details in them. For the matching CLI and token-guarded API, see the
 
 ### Link Beeper participants across bridges
 
-After moving a chat network to a different Beeper bridge, preview the old and
-new participants together. This local operation uses archived evidence and
-makes no provider or model calls.
+After you move a chat network to a different Beeper bridge, the same contact can
+appear as two participants. Preview the matches, then apply them with the token
+the preview prints. Both steps use only your archive and make no provider or
+model calls.
 
 ```bash
 msgvault identity matches link-beeper --dry-run
 msgvault identity matches link-beeper --review-token <token>
 ```
 
-Check the name, messages sent, source IDs and saved person for each participant.
-Rows with the same component ID are already linked. A row with no source IDs
-is an existing peer that would come along with its component. A name shows
-only when a conversation set to Full, or a non-chat record, supports it. The
-preview omits raw handles and provider IDs. To inspect an ID privately, run
-`msgvault timeline --with participant:42` or `msgvault person card person:7`
-with the corresponding ID. If the reviewed groups change, preview again.
+Check each participant's name, messages sent, source IDs, and saved person.
+Rows with the same component ID are already linked to each other. A row with no
+source IDs joins the group only because it's already linked to a participant in
+it. A name appears only when a conversation set to Full, or a record other than
+a chat, supports it. The preview leaves out handles and provider IDs. To look
+closer, run `msgvault timeline --with participant:42` or
+`msgvault person card person:7` with an ID from the preview. If the groups
+change before you apply, preview again.
 
-Each side needs a current Full observation proving its own Beeper account
-and service. The network and stable provider ID must match exactly across
-accounts. Supported networks are X, Telegram, Discord, Messenger (including
-Facebook) and Signal (UUID only). Phone numbers and `imessagecloud` ghosts
-are outside this operation. Phone matching belongs to exact CardDAV binding
-with a retained card.
+Participants match when their network and provider ID are the same. A current
+record from a conversation set to Full must confirm each one's Beeper account
+and service. Supported networks are X, Telegram, Discord, Messenger (including
+Facebook), and Signal accounts identified by UUID. Participants identified by
+phone number, including `imessagecloud` IDs, are excluded.
+[CardDAV](people-carddav.md#connect-cards-to-archived-identities) can match
+phone numbers to your contact cards.
 
-A group with one saved person extends that person's membership. A group
-without a person stays a linked cluster. The command skips competing profiles
-(`two_people`), ambiguous IDs (`multiple_keys`), prior rejections or conflicts
-(`declined`) and existing matches awaiting separate review (`existing_candidate`).
-For `overlapping_cluster`, apply the first proposal and preview again.
-See the [CLI reference](../cli-reference.md#identity-matches) for all skip
-reasons, including `phone_based`. Keep the batch ID to undo the links later.
+If one participant in a group belongs to a saved person, the others join that
+person. If none does, the participants are linked without creating a person.
+Groups that would join two saved people are skipped, as are groups you've
+already rejected. The [CLI reference](../cli-reference.md#identity-matches)
+lists every skip reason.
+
+To undo a batch, use the batch ID printed when you applied it:
 
 ```bash
 msgvault identity matches link-beeper --undo --batch <id> --dry-run
 msgvault identity matches link-beeper --undo --batch <id>
 ```
 
-Undo records your rejection of each system match the batch still owns.
-`link-beeper` skips proposals that would reconnect the separated groups,
-even through another participant. Other importers can link them through
-separate matches. You can inspect and accept the rejected match with its
-current review token. Once you relink the groups, a new preview can propose
-additional participants.
+Undo removes the links and person memberships the batch added. A link stays if
+you confirmed it or another match supports it. A membership added later stays,
+unless it came from a contact card that no longer matches. Undoing a batch twice
+has no further effect.
 
-Undo removes unchanged person memberships the batch added. It keeps memberships
-added later, except for automatic CardDAV assignments that no longer match.
-Manually unlinking participants keeps their assignments. Repeating undo has no effect.
+Undo also rejects the batch's matches, so `link-beeper` won't reconnect those
+participants, even through someone else. Other imports can still link them. To
+restore a link, find its match with `msgvault identity matches list --state rejected`,
+then show and accept it.
 
 ## Optional identity scoring
 

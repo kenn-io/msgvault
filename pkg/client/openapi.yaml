@@ -26069,7 +26069,7 @@ paths:
           description: Error
       security:
         - apiKey: []
-      summary: Preview, apply or undo a reviewed batch of Beeper participant links
+      summary: Preview, apply, or undo links between Beeper participants on different bridges
       tags:
         - API
   /api/v1/identity/cache-refresh:

@@ -12941,7 +12941,7 @@ func (c *Client) GetHealthWithResponse(ctx context.Context, reqEditors ...runtim
 	}
 }
 
-// LinkBeeperGhostParticipants Preview, apply or undo a reviewed batch of Beeper participant links
+// LinkBeeperGhostParticipants Preview, apply, or undo links between Beeper participants on different bridges
 func (c *Client) LinkBeeperGhostParticipantsWithResponse(ctx context.Context, options *LinkBeeperGhostParticipantsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*LinkBeeperGhostParticipantsResp, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{

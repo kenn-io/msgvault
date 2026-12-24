@@ -1,3 +1,3 @@
 ### New features
 
-- Preview, apply and undo links between Beeper participants who share a network and stable provider ID across bridge changes with `identity matches link-beeper`. Phone-based participants are excluded.
+- If you moved a chat network to a different Beeper bridge, `identity matches link-beeper` links the old and new participants for the same contact. You can preview the links first and undo them later. Participants identified by phone number are excluded.

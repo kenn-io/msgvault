@@ -14,7 +14,7 @@ type beeperGhostLinkStore interface {
 }
 
 func registerBeeperGhostLinkRoute(api huma.API) {
-	op := rawAPIV1Operation("linkBeeperGhostParticipants", http.MethodPost, "/identity/beeper-links", "Preview, apply or undo a reviewed batch of Beeper participant links")
+	op := rawAPIV1Operation("linkBeeperGhostParticipants", http.MethodPost, "/identity/beeper-links", "Preview, apply, or undo links between Beeper participants on different bridges")
 	op.RequestBody = jsonRequestBodyFor[store.BeeperGhostLinkOptions](api)
 	op.RequestBody.Required = true
 	op.Responses = jsonResponsesFor[store.BeeperGhostLinkResult](api)

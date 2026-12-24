@@ -559,7 +559,7 @@ type ClientInterface interface {
 	GetHealth(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetHealthResponse, error)
 	GetHealthWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetHealthResp, error)
 
-	// LinkBeeperGhostParticipants Preview, apply or undo a reviewed batch of Beeper participant links
+	// LinkBeeperGhostParticipants Preview, apply, or undo links between Beeper participants on different bridges
 	LinkBeeperGhostParticipants(ctx context.Context, options *LinkBeeperGhostParticipantsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*LinkBeeperGhostParticipantsResponse, error)
 	LinkBeeperGhostParticipantsWithResponse(ctx context.Context, options *LinkBeeperGhostParticipantsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*LinkBeeperGhostParticipantsResp, error)
 
@@ -9439,7 +9439,7 @@ func (c *Client) GetHealth(ctx context.Context, reqEditors ...runtime.RequestEdi
 	return responseParser(ctx, resp)
 }
 
-// LinkBeeperGhostParticipants Preview, apply or undo a reviewed batch of Beeper participant links
+// LinkBeeperGhostParticipants Preview, apply, or undo links between Beeper participants on different bridges
 func (c *Client) LinkBeeperGhostParticipants(ctx context.Context, options *LinkBeeperGhostParticipantsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*LinkBeeperGhostParticipantsResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{

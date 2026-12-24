@@ -797,24 +797,27 @@ codes, including `person_merge_required` when separate profiles need a merge
 review. The older `.../{id}/accept` and `.../{id}/reject` routes are gone, so
 clients must use the reviewed routes with a token.
 
-Owners can post `{"dry_run":true}` to `POST /api/v1/identity/beeper-links` to
-[review Beeper bridge changes](usage/people.md#link-beeper-participants-across-bridges).
-The response includes `clusters`, `skipped`, link and membership counts, and
-a `review_token`. Participant rows give archive IDs, names when available, and live Full
-message counts. A zero `person_id` means no saved person. Phone-based matches are
-excluded. Submit `{"review_token":"<token>"}` to apply. A changed preview
-returns HTTP 409 with `identity_match_review_stale`. A nonempty batch returns
-a positive `batch_id`.
+To [link Beeper participants across bridges](usage/people.md#link-beeper-participants-across-bridges),
+owners post `{"dry_run":true}` to `POST /api/v1/identity/beeper-links`.
+The response has `clusters`, `skipped`, `links` and `memberships` counts, and a
+`review_token`. Each participant row has archive IDs, a name when available, and
+`messages_sent`, which counts undeleted messages in conversations set to Full.
+A `person_id` of 0 means no saved person.
 
-Submit `{"undo":true,"batch_id":7}` to undo batch 7. Add `"dry_run":true` to
-preview the withdrawal. The counts cover links and memberships removed from the batch and
-links left unchanged (`kept`). They exclude separate cleanup of stale CardDAV assignments. Invalid combinations return HTTP 400 and
-unknown batches return HTTP 404.
+Post `{"review_token":"<token>"}` to apply the preview. If the groups have
+changed, the request returns HTTP 409 with `identity_match_review_stale`. A
+`batch_id` of 0 means there was nothing to link.
 
-When apply or undo advances the identity revision, the response includes
-`identity_revision` and `cache_state` (`ready` or `stale`). Replacing a link's
-owner can advance the revision even when the removal counts are zero.
-A stale cache does not reverse a committed change.
+Post `{"undo":true,"batch_id":7}` to undo batch 7, and add `"dry_run":true` to
+preview the undo. `links` and `memberships` count what the undo removes, and
+`kept` counts the links it leaves in place. CardDAV memberships removed because
+their card no longer matches aren't counted. Invalid field combinations return
+HTTP 400, and an unknown batch returns HTTP 404.
+
+When an apply or undo changes links, the response includes `identity_revision`
+and `cache_state` (`ready` or `stale`). The change is saved even when the cache
+is stale. An undo can return a new revision with zero counts when another match
+still supports the link.
 
 Identity scoring runs only when you request it. Call
 `GET /api/v1/identity/scoring/status` to check `ready`, `blocker`, credential
