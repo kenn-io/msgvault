@@ -411,3 +411,79 @@ func TestMCPOperationsLocalRecoveryFailure(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"error":"daemon_unavailable","operation_may_have_completed":false}`, string(data))
 }
+
+func TestMCPBusyDisclosure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    map[string]any
+		history bool
+	}{
+		{"sync_source", map[string]any{"account": "sender@example.com", "source_type": "gmail"}, false},
+		{"set_person_attribute", map[string]any{"person_id": 1, "slug": "channel", "value": map[string]any{"type": "text", "text": "email"}}, false},
+		{"clear_person_attribute", map[string]any{"person_id": 1, "slug": "channel"}, false},
+		{"delete_attribute_definition", map[string]any{"definition_id": 1, "etag": "x"}, false},
+		{"delete_person_relationship", map[string]any{"id": 1, "etag": "x"}, false},
+		{"update_slack_sync_policy", map[string]any{"etag": "x", "dms": false}, false},
+		{"set_person_display_name", map[string]any{"person_id": 1, "etag": "x", "display_name": "Alex"}, false},
+		{"update_enrichment_policy", map[string]any{"name": "example", "etag": "x", "enabled": false}, false},
+		{"resolve_carddav_conflict", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
+		{"unpublish_carddav_person", map[string]any{"person_id": 1}, false},
+		{"update_carddav_book_roles", map[string]any{"book_id": 1}, false},
+		{"decide_person_merge_candidate", map[string]any{"person_id": 1, "merge_id": 2, "candidate_id": 3, "decision": "reject", "etag": "x"}, false},
+		{"patch_person_record", map[string]any{"person_id": 1, "etag": "x", "patch": map[string]any{"names": map[string]any{"supersede": []int64{2}}}}, false},
+		{"patch_person_record", map[string]any{"person_id": 1, "etag": "x", "patch": map[string]any{"names": map[string]any{"supersede": []int64{2}}}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if tc.history && strings.HasSuffix(r.URL.Path, "/profile") {
+					w.Header().Set("ETag", "x")
+					_, _ = w.Write([]byte("{}"))
+					return
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"operation_in_progress","message":"backup running for 19s"}`))
+			})
+			client.SetBusyWaitLimit(-1)
+			backend := &daemonMCPOperations{client: client, supported: []string{tc.name}}
+			_, err := backend.OperationDisclosure(t.Context(), tc.name, tc.args)
+			var refusal *mcpserver.OperationRefusalError
+			require.ErrorAs(t, err, &refusal)
+			assert.Equal(t, "operation_in_progress", refusal.Code)
+			assert.Equal(t, "daemon busy: backup running for 19s; retry later", refusal.Text)
+		})
+	}
+}
+
+func TestMCPBusyExecution(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"export_person_messages", map[string]any{"person_id": 1, "start": "2026-07-20T00:00:00Z", "end": "2026-07-21T00:00:00Z"}},
+		{"update_enrichment_policy", map[string]any{"name": "example", "etag": "x", "enabled": false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"operation_in_progress","message":"backup running for 19s"}`))
+			})
+			client.SetBusyWaitLimit(-1)
+			backend := &daemonMCPOperations{client: client, supported: []string{tc.name}}
+			result, err := backend.ExecuteOperation(t.Context(), tc.name, tc.args)
+			require.NoError(t, err)
+			assert.Equal(t, operationFailureOutput{Error: "operation_in_progress"}, result.Output)
+			assert.Equal(t, "daemon busy: backup running for 19s; retry later", result.Text)
+		})
+	}
+}
+
+func TestMCPBusyMissingMessage(t *testing.T) {
+	client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"operation_in_progress"}`))
+	})
+	result, err := readMCPOperationJSON[slackSettingsResponse](t.Context(), client, http.MethodGet, "/api/v1/settings", nil, http.StatusOK)
+	require.NoError(t, err)
+	assert.Equal(t, operationFailureOutput{Error: "operation_in_progress"}, result.Output)
+	assert.Empty(t, result.Text)
+}

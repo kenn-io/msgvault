@@ -191,7 +191,7 @@ func (b *daemonMCPOperations) personRecordDisclosure(ctx context.Context, name s
 		return "", true, err
 	}
 	if current == nil || current.IsError {
-		return "", true, &mcpserver.OperationRefusalError{Code: "operation_context_unavailable"}
+		return "", true, busyOrRefusal(current, operationContextUnavailable)
 	}
 	if current.ETag != input.ETag {
 		return "", true, &mcpserver.OperationRefusalError{Code: "person_revision_conflict"}
@@ -258,7 +258,7 @@ func (b *daemonMCPOperations) personRecordDisclosure(ctx context.Context, name s
 			return "", true, err
 		}
 		if failure != nil {
-			return "", true, &mcpserver.OperationRefusalError{Code: "operation_context_unavailable"}
+			return "", true, busyOrRefusal(failure, operationContextUnavailable)
 		}
 		var history personDisclosureProfile
 		if err := json.Unmarshal(data, &history); err != nil {

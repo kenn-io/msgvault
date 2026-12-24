@@ -12,6 +12,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/vector"
 )
 
 type draftTestRunner struct {
@@ -338,7 +339,7 @@ func TestDraftToolResultShapes(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 		clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
-		serverSession, err := newMCPServer(ServeOptions{Drafts: &draftTestRunner{err: errors.New("private transport detail")}, DraftCommands: []string{"draft-get"}, DelegatedOnly: true}, true).Connect(t.Context(), serverTransport, nil)
+		serverSession, err := newMCPServer(ServeOptions{Drafts: &draftTestRunner{err: errors.Join(errors.New("private transport detail"), vector.ErrNotEnabled)}, DraftCommands: []string{"draft-get"}, DelegatedOnly: true}, true).Connect(t.Context(), serverTransport, nil)
 		require.NoError(err)
 		t.Cleanup(func() { _ = serverSession.Close() })
 		client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "draft-error-test", Version: "1"}, nil)

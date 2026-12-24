@@ -221,7 +221,7 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 	case "resolve_carddav_conflict":
 		r, _, e := b.executeCardDAVOperation(ctx, "get_carddav_conflict", map[string]any{"conflict_id": a.ConflictID})
 		if e != nil || r == nil || r.IsError {
-			return "", true, &mcpserver.OperationRefusalError{Code: operationContextUnavailable}
+			return "", true, busyOrRefusal(r, operationContextUnavailable)
 		}
 		v, ok := r.Output.(generated.CardDAVConflictDetailResponse)
 		if !ok {
@@ -231,7 +231,7 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 	case "unpublish_carddav_person":
 		r, e := readMCPOperationJSON[generated.CardDAVPublicationResponse](ctx, b.client, "GET", "/api/v1/carddav/publications/{person_id}", &generated.GetCardDAVPublicationRequestOptions{PathParams: &generated.GetCardDAVPublicationPath{PersonID: a.PersonID}}, 200)
 		if e != nil || r == nil || r.IsError {
-			return "", true, &mcpserver.OperationRefusalError{Code: operationContextUnavailable}
+			return "", true, busyOrRefusal(r, operationContextUnavailable)
 		}
 		v, ok := r.Output.(generated.CardDAVPublicationResponse)
 		if !ok || v.AddressBook == nil {
@@ -241,7 +241,7 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 	}
 	r, _, e := b.executeCardDAVOperation(ctx, "list_carddav_books", nil)
 	if e != nil || r == nil || r.IsError {
-		return "", true, &mcpserver.OperationRefusalError{Code: operationContextUnavailable}
+		return "", true, busyOrRefusal(r, operationContextUnavailable)
 	}
 	books, ok := r.Output.(generated.CardDAVBooksResponse)
 	if !ok {

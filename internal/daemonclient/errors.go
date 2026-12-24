@@ -153,7 +153,8 @@ func (e *OperationInProgressError) APIErrorCode() string {
 	return operationInProgressCode
 }
 
-func operationInProgressFromBody(body []byte) error {
+// OperationInProgressFromBody recognizes a busy response with a message naming the holder.
+func OperationInProgressFromBody(body []byte) *OperationInProgressError {
 	var apiErr apiErrorBody
 	if json.Unmarshal(body, &apiErr) == nil &&
 		apiErr.Error == operationInProgressCode && apiErr.Message != "" {
@@ -180,7 +181,7 @@ func handleRawErrorResponse(
 }
 
 func handleErrorBody(status int, body []byte) error {
-	if err := operationInProgressFromBody(body); err != nil {
+	if err := OperationInProgressFromBody(body); err != nil {
 		return err
 	}
 	message, code, _ := apiErrorMessage(body)
@@ -190,7 +191,7 @@ func handleErrorBody(status int, body []byte) error {
 }
 
 func handleCLIErrorBody(status int, body []byte) error {
-	if err := operationInProgressFromBody(body); err != nil {
+	if err := OperationInProgressFromBody(body); err != nil {
 		return err
 	}
 	message, code, decoded := apiErrorMessage(body)

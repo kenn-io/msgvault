@@ -45,7 +45,7 @@ func decodeMessageTagResponse[T any](resp *http.Response, operation string, resp
 		return nil, responseError(fmt.Errorf("read %s response: %w", operation, err))
 	}
 	if resp.StatusCode != http.StatusOK {
-		if busy := operationInProgressFromBody(body); busy != nil {
+		if busy := OperationInProgressFromBody(body); busy != nil {
 			return nil, busy
 		}
 		var failure emailtags.MessageTagError

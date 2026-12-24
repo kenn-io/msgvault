@@ -263,7 +263,7 @@ func TestMCPAttributeDefinitionMissingETagAfterWrite(t *testing.T) {
 	data, err := json.Marshal(result.Output)
 	require.NoError(err)
 	assert.JSONEq(`{"error":"operation_receipt_unavailable","operation_may_have_completed":true}`, string(data))
-	assert.Equal("operation_context_unavailable", attributeContextRefusal(result).Code)
+	assert.Equal("operation_context_unavailable", operationContextRefusal(result).Code)
 	definition, err := st.GetAttributeDefinitionBySlugContext(t.Context(), store.AttributeObjectPerson, "favorite_tea")
 	require.NoError(err)
 	assert.Equal("Favorite tea", definition.Label)
