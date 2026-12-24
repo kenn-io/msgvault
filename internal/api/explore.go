@@ -1681,7 +1681,7 @@ func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) boo
 	}
 	// Search sees stored UTC midnights. Keep candidates for the exact
 	// viewer-time comparison in Explore without widening query operators.
-	if filters.Timezone != "" {
+	if filters.Timezone != "" && filters.Timezone != "UTC" {
 		if filters.After != nil {
 			after := filters.After.Add(-24 * time.Hour)
 			filters.After = &after
