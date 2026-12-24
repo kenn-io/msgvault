@@ -395,6 +395,10 @@ func filterBeeperReanchorMarkedAccounts(
 	accountIDs []string,
 	imp *beeper.Importer,
 ) ([]string, error) {
+	// Share one short deadline across recovery probes. Source lookups and
+	// healthy accounts keep the rest of the scheduled job's budget.
+	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	eligible := make([]string, 0, len(accountIDs))
 	for _, accountID := range accountIDs {
 		source, err := s.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, accountID)
@@ -408,11 +412,22 @@ func filterBeeperReanchorMarkedAccounts(
 		if err != nil {
 			return nil, err
 		}
-		if marked && (imp == nil || imp.ClearVerifiedReanchor(ctx, source.ID, accountID) != nil) {
+		if marked {
+			hint := syncalert.ReanchorHint(source.ID, accountID)
+			if imp != nil {
+				err := imp.ClearVerifiedReanchor(probeCtx, source.ID, accountID)
+				if err == nil {
+					eligible = append(eligible, accountID)
+					continue
+				}
+				if !errors.Is(err, beeper.ErrNeedsReanchor) {
+					reason, hint = err.Error(), recoveryHint(err)
+				}
+			}
 			slog.Warn("skipping scheduled Beeper sync until saved message IDs can be verified",
 				"source_id", source.ID,
 				"account", accountID,
-				"hint", syncalert.ReanchorHint(source.ID, accountID),
+				"hint", hint,
 				"reason", reason)
 			continue
 		}
@@ -510,9 +525,7 @@ func runConfiguredBeeperSync(ctx context.Context, s *store.Store) error {
 		imp = beeper.NewImporter(s, beeperClient(cfg, token))
 	}
 	deadline := time.Now().Add(scheduledBeeperBudget - 15*time.Second)
-	probeCtx, cancel := context.WithDeadline(ctx, deadline)
-	accountIDs, err = filterBeeperReanchorMarkedAccounts(probeCtx, s, accountIDs, imp)
-	cancel()
+	accountIDs, err = filterBeeperReanchorMarkedAccounts(ctx, s, accountIDs, imp)
 	if err != nil {
 		return err
 	}
@@ -525,6 +538,7 @@ func runConfiguredBeeperSync(ctx context.Context, s *store.Store) error {
 		}
 		return err
 	}
+
 	shouldStop := func() bool {
 		return time.Now().After(deadline) || jobctx.PreemptionRequested(ctx)
 	}
