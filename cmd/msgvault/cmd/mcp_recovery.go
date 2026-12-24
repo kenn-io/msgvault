@@ -53,7 +53,8 @@ func mcpDaemonUpgradePending(ctx context.Context, cfg *config.Config) bool {
 	}
 	found := false
 	for _, rec := range records {
-		if runtimeRecordIdentityMismatched(rec) {
+		// Only startup records can survive a mismatch without proving identity.
+		if rec.Metadata[runtimeStartupPhase] != "" && runtimeRecordIdentityMismatched(rec) {
 			continue
 		}
 		rt := daemonRuntimeFromRecord(rec)
@@ -69,7 +70,7 @@ func mcpDaemonUpgradePending(ctx context.Context, cfg *config.Config) bool {
 	return found
 }
 
-func openUpgradingMCPStore(ctx context.Context, cancel context.CancelCauseFunc) (*daemonclient.Client, error) {
+func openUpgradingMCPStore(ctx context.Context, cancel context.CancelCauseFunc) (*daemonclient.Client, func(), error) {
 	state := invocationFromContext(ctx)
 	// Port zero forces the first request through local recovery without
 	// sending credentials or a request to the retiring daemon.
@@ -78,35 +79,26 @@ func openUpgradingMCPStore(ctx context.Context, cancel context.CancelCauseFunc) 
 		HTTPClient: provedDaemonHTTPClient(currentDaemonRecords(state.cfg.Data.DataDir)),
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	resolve := mcpDaemonResolver(state, nil)
 	ready := make(chan struct{})
-	var endpoint daemonclient.LocalDaemonEndpoint
-	var startupErr error
 	go func() {
 		defer close(ready)
-		endpoint, startupErr = resolve(ctx)
-		if startupErr != nil {
-			cancel(fmt.Errorf("open daemon: %w", startupErr))
+		if _, err := resolve(ctx); err != nil {
+			cancel(fmt.Errorf("open daemon: %w", err))
 		}
 	}()
-	// Recovery serializes calls. Consume the startup result once, then
-	// rediscover normally on subsequent restarts.
-	first := true
 	client.EnableLocalDaemonRecovery(func(ctx context.Context) (daemonclient.LocalDaemonEndpoint, error) {
-		if !first {
-			return resolve(ctx)
-		}
 		select {
 		case <-ctx.Done():
 			return daemonclient.LocalDaemonEndpoint{}, ctx.Err()
 		case <-ready:
-			first = false
-			return endpoint, startupErr
+			// The replacement may have restarted before the first tool call.
+			return resolve(ctx)
 		}
 	})
-	return client, nil
+	return client, func() { <-ready }, nil
 }
 
 func mcpDaemonResolver(invocation *invocation, keyChanged func(error)) func(context.Context) (daemonclient.LocalDaemonEndpoint, error) {

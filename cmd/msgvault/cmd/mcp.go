@@ -106,8 +106,9 @@ Add to Claude Desktop config:
 		upgrading := httpAddr == "" && !isAgentMode(state) && !isRemoteModeFor(state) && mcpDaemonUpgradePending(ctx, cfg)
 		var st *daemonclient.Client
 		var info HTTPStoreInfo
+		var waitForUpgrade func()
 		if upgrading {
-			st, err = openUpgradingMCPStore(ctx, cancel)
+			st, waitForUpgrade, err = openUpgradingMCPStore(ctx, cancel)
 		} else {
 			st, info, err = openMCPHTTPStore(cmd.Context(), keyChanged)
 		}
@@ -153,8 +154,12 @@ Add to Claude Desktop config:
 			return err
 		}
 		err = serveMCPStdioWithOptions(ctx, opts)
-		if upgrading && context.Cause(ctx) != nil {
-			return context.Cause(ctx)
+		if upgrading {
+			// A disconnect must not abandon the archive after stopping its owner.
+			waitForUpgrade()
+			if cause := context.Cause(ctx); cause != nil {
+				return cause
+			}
 		}
 		return err
 	},

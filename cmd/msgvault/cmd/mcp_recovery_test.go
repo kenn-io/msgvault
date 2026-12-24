@@ -388,6 +388,71 @@ func TestMCPConnectsDuringDaemonUpgrade(t *testing.T) {
 	require.NoError(t, mcpCmd.RunE(cmd, nil))
 }
 
+func TestMCPDisconnectWaitsForDaemonUpgrade(t *testing.T) {
+	cfg, _, _ := mcpUpgradeFixture(t)
+	ctx, cancel := context.WithTimeout(withStoreResolverConfig(t, cfg), 10*time.Second)
+	defer cancel()
+	stopping, disconnected := make(chan struct{}), make(chan struct{})
+	failure := errors.New("upgrade failed after disconnect")
+	stubStopDaemonRuntimeForUpgrade(t, func(config.Config, *DaemonRuntime, *slog.Logger) error {
+		close(stopping)
+		select {
+		case <-disconnected:
+			return failure
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	cmd := &cobra.Command{Use: "mcp"}
+	cmd.SetContext(ctx)
+	previous := serveMCPStdioWithOptions
+	defer func() { serveMCPStdioWithOptions = previous }()
+	serveMCPStdioWithOptions = func(ctx context.Context, _ mcpserver.ServeOptions) error {
+		select {
+		case <-stopping:
+			close(disconnected)
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	assert.ErrorIs(t, mcpCmd.RunE(cmd, nil), failure)
+}
+
+func TestMCPFirstCallAfterUpgradeRestart(t *testing.T) {
+	cfg, lock, old := mcpUpgradeFixture(t)
+	ctx, cancel := context.WithCancelCause(withStoreResolverConfig(t, cfg))
+	defer cancel(nil)
+	stubStopDaemonRuntimeForUpgrade(t, func(config.Config, *DaemonRuntime, *slog.Logger) error {
+		old.Close()
+		removeDaemonRuntime(cfg.Data.DataDir)
+		return lock.Close()
+	})
+	stubStartServeBackgroundProcess(t, func(*config.Config, backgroundServeStartOptions) (*backgroundServeProcess, error) {
+		return &backgroundServeProcess{PID: os.Getpid(), Wait: make(chan error)}, nil
+	})
+	stubWaitForBackgroundServeReady(t, func(context.Context, string, <-chan error, time.Duration) (*DaemonRuntime, bool, error) {
+		first := publishMCPRecoveryDaemon(t, cfg, 1)
+		rt := findDaemonRuntime(ctx, cfg.Data.DataDir)
+		first.Close()
+		publishMCPRecoveryDaemon(t, cfg, 9876)
+		return rt, true, nil
+	})
+	client, wait, err := openUpgradingMCPStore(ctx, cancel)
+	require.NoError(t, err)
+	wait()
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	stats, err := client.GetStats()
+	require.NoError(t, err)
+	assert.Equal(t, int64(9876), stats.MessageCount)
+}
+
+func TestMCPUpgradeRecognizesProvedOwner(t *testing.T) {
+	cfg, _, _ := mcpUpgradeFixture(t)
+	stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return 1000, true })
+	assert.True(t, mcpDaemonUpgradePending(t.Context(), cfg))
+}
+
 func TestMCPDaemonUpgradeFailure(t *testing.T) {
 	cfg, _, _ := mcpUpgradeFixture(t)
 	failure := errors.New("cannot stop old daemon")
