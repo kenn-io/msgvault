@@ -13,7 +13,9 @@ import (
 )
 
 func TestSemanticSearchPipeLiteralValidation(t *testing.T) {
-	assert.NoError(t, (Model{searchMode: actions.SearchModeSemantic}).searchInputValidationError("alpha | gamma"))
+	model := Model{searchMode: actions.SearchModeSemantic}
+	require.NoError(t, model.searchInputValidationError("alpha | gamma"))
+	assert.Error(t, model.searchInputValidationError("after:02/05/2026 budget"))
 }
 
 func TestMeetingSearchPipeOR(t *testing.T) {

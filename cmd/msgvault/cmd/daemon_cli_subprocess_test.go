@@ -89,7 +89,7 @@ func TestDaemonCLICompletedImportAfterCancel(t *testing.T) {
 }
 
 func TestDaemonCLIImportCancellation(t *testing.T) {
-	for _, command := range []string{"import-mbox", "import-whatsapp"} {
+	for _, command := range []string{"import-mbox", "import-whatsapp", "sync-full"} {
 		t.Run(command, func(t *testing.T) {
 			stdout, err := cancelImport(t, command)
 			require.EqualError(t, err, cliSubprocessExitSentinel)

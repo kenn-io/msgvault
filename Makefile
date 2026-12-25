@@ -166,7 +166,11 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/loops \
 	./internal/matrix \
 	./internal/mcp \
+	./internal/mcp/download \
+	./internal/mcp/mcptest \
+	./internal/mcp/messages \
 	./internal/mcp/readermarks \
+	./internal/mcp/searchapi \
 	./internal/mcpevents \
 	./internal/mediasubmit \
 	./internal/meetingarchive \
@@ -209,6 +213,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/icalendartest \
 	./internal/store/packcatalog \
 	./internal/timeline \
 	./internal/sync \
