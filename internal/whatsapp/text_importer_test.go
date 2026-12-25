@@ -235,15 +235,16 @@ func TestTextImportIPhoneDocument(t *testing.T) {
 	opts.MediaDir = t.TempDir()
 	opts.AttachmentsDir = t.TempDir()
 	require.NoError(os.WriteFile(filepath.Join(opts.MediaDir, "00000010-Invoice.pdf"), []byte("fictional invoice"), 0600))
-	text := "\u200e[13/06/2026, 10:00:00] Ann: \u200eInvoice.pdf • \u200e2 pages \u200e<attached: 00000010-Invoice.pdf>\r\n" +
+	text := "\u200e[13/06/2026, 10:00:00] Ann: \u200eInvoice.pdf • \u200e2 pages \u200e<attached: 00000010-Invoice.pdf> \u200e<This message was edited>\r\n" +
 		"\u200e[13/06/2026, 10:01:00] Ann: \u200eMenu.pdf • \u200e1 page \u200e<attached: 00000011-Menu.pdf>\r\n" +
 		"\u200e[13/06/2026, 10:02:00] Ann: \u200eMap.pdf \u200e<attached: 00000012-Map.pdf> trailing\r\n" +
-		"[13/06/2026, 10:03:00] Ann: I typed <attached: 00000010-Invoice.pdf>\r\n"
+		"[13/06/2026, 10:03:00] Ann: I typed <attached: 00000010-Invoice.pdf>\r\n" +
+		"\u200e[13/06/2026, 10:04:00] Ann: \u200ePlan.pdf \u200e<attached 00000013-Plan.pdf>\r\n"
 	s, err := importTextForTest(t.Context(), NewImporter(st, nil), textFile(t, text), opts)
 	require.NoError(err)
 	assert.Equal(1, s.MediaStored)
 	assert.Equal(1, s.MediaMissing)
-	assert.Equal(1, s.MediaSkipped, "an unreadable export marker is counted")
+	assert.Equal(2, s.MediaSkipped, "unreadable export markers are counted")
 	var filename string
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT filename FROM attachments").Scan(&filename))
 	assert.Equal("00000010-Invoice.pdf", filename)
