@@ -765,6 +765,9 @@ type Config struct {
 
 	// MultimodalConfigured records whether the config file defines the visual section.
 	MultimodalConfigured bool `toml:"-"`
+	// dayLocation is the [activity] timezone the config file sets, nil when
+	// it sets none. Activity.Timezone cannot tell, since it defaults to UTC.
+	dayLocation *time.Location
 
 	// Computed paths (not from config file)
 	HomeDir            string `toml:"-"`
@@ -845,6 +848,15 @@ type PeopleConfig struct {
 	Enrichment      personenrichment.Config `toml:"enrichment"`
 	IdentityScoring personmatch.Config      `toml:"identity_scoring"`
 	Tiers           persontiers.Config      `toml:"tiers"`
+}
+
+// DayLocation returns the time zone for meeting dates: the [activity] timezone
+// if the config file sets one, otherwise the computer's.
+func (c *Config) DayLocation() *time.Location {
+	if c.dayLocation == nil {
+		return time.Local
+	}
+	return c.dayLocation
 }
 
 // ActivityConfig controls dated activity projection and contact-state
@@ -1291,6 +1303,9 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	// an empty section so ApplyDefaults only fills it when the file defines
 	// no profiles of its own.
 	cfg.People.Sweep = peoplesweep.Config{}
+	// Cleared so a value after decoding is one the file sets. ApplyDefaults
+	// restores UTC.
+	cfg.Activity.Timezone = ""
 	metadata, err := toml.Decode(string(content), cfg)
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid escape") ||
@@ -1301,6 +1316,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
 	cfg.MultimodalConfigured = metadata.IsDefined("vector", "multimodal")
+	activityTimezoneSet := cfg.Activity.Timezone != ""
 	if cfg.Vector.Enabled && !metadata.IsDefined("vector", "multimodal", "provider") &&
 		!metadata.IsDefined("vector", "multimodal", "capabilities_file") &&
 		!metadata.IsDefined("vector", "multimodal", "endpoint") &&
@@ -1512,6 +1528,9 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	cfg.Activity.ApplyDefaults()
 	if err := cfg.Activity.Validate(); err != nil {
 		return nil, err
+	}
+	if activityTimezoneSet {
+		cfg.dayLocation, _ = time.LoadLocation(cfg.Activity.Timezone) // Validate loaded it.
 	}
 	if err := cfg.People.Sweep.Validate(); err != nil {
 		return nil, err
