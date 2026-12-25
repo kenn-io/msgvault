@@ -670,3 +670,12 @@ func TestDraftHTMLInsertOutsideNestedBold(t *testing.T) {
 		assert.Equal(t, "<p>"+want+"</p>", got)
 	}
 }
+
+func TestDraftHTMLEditsDraftEndingInBlankLines(t *testing.T) {
+	const markup = "<div>Hello there<br><br></div>"
+	for _, end := range []string{"\n\n", "\r\n\r\n"} {
+		got, err := editDraftHTML(markup, "Hello there"+end, "Hello friend"+end)
+		require.NoError(t, err)
+		assert.Equal(t, "<div>Hello friend<br><br></div>", got)
+	}
+}

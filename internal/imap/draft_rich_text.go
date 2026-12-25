@@ -117,9 +117,8 @@ func appendDraftBreak(spans []draftTextSpan, before, plain string, from int, blo
 	return append(spans, draftTextSpan{start: from, end: from + len(gap), htmlStart: prev.htmlEnd + start, htmlEnd: prev.htmlEnd + end, value: gap, layout: true})
 }
 
-// draftOutsideBold returns a span for text inserted at pos when only bold
-// markers in plain separate it from a neighboring bold element, so the text lands
-// outside that element. spans[i] is the first span ending after pos.
+// draftOutsideBold returns a span for text at pos that only bold markers in plain
+// separate from a bold element, placed outside it. spans[i] is the first to end after pos.
 func draftOutsideBold(original, plain string, spans []draftTextSpan, i, pos int) (draftTextSpan, bool) {
 	marker := func(from, to int) bool { return from < to && strings.Trim(plain[from:to], "*") == "" }
 	at, next := -1, draftTextSpan{}
@@ -415,7 +414,7 @@ func isDisplayedLinkAddress(href, text string) bool {
 // Change only text tokens covered by an edit. Unchanged tags, attributes,
 // quotations and entities remain byte-identical in the decoded HTML.
 func editDraftHTML(original, plain, edited string) (string, error) {
-	plain = strings.ReplaceAll(plain, "\r\n", "\n")
+	plain, saved := strings.ReplaceAll(plain, "\r\n", "\n"), edited // saved is read back untrimmed
 	edited = strings.ReplaceAll(edited, "\r\n", "\n")
 	var spans []draftTextSpan
 	tok := xhtml.NewTokenizer(strings.NewReader(original))
@@ -762,7 +761,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	if strings.TrimSpace(cleaned) == "" {
 		return "<div></div>", nil
 	}
-	_, err := editDraftHTML(cleaned, edited, edited) // refuse what a later edit couldn't read
+	_, err := editDraftHTML(cleaned, saved, saved) // refuse what a later edit couldn't read
 	return cleaned, err
 }
 
