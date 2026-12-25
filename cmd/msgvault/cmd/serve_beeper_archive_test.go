@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/emailtags"
 	"go.kenn.io/msgvault/internal/store"
@@ -112,7 +112,7 @@ func TestBeeperArchive(t *testing.T) {
 			t.Cleanup(provider.Close)
 			cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
 			cfg.Beeper.URL = provider.URL
-			requirements.NoError(beeper.SaveToken(cfg.TokensDir(), "fixture"))
+			requirements.NoError(desktop.SaveToken(cfg.TokensDir(), "fixture"))
 			adapter := &storeAPIAdapter{store: st, config: cfg}
 			ref := agentgrant.SourceRef{Type: "beeper", Identifier: source.Identifier}
 			if tc.restricted {

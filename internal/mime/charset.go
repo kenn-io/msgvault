@@ -3,47 +3,109 @@ package mime
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/jhillyerd/enmime/v2"
 	"github.com/jhillyerd/enmime/v2/mediatype"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 var declaredCharsetParser = enmime.NewParser(
-	enmime.SetCustomParseMediaType(parseMediaTypeLenient),
+	enmime.SetCustomParseMediaType(func(value string) (string, map[string]string, []string, error) {
+		kind, params, invalid, err := parseMediaTypeLenient(value)
+		// Pass text through without transcoding after transfer decoding.
+		if strings.HasPrefix(kind, "text/") {
+			params["charset"] = "utf-8"
+		}
+		return kind, params, invalid, err
+	}),
 	enmime.DisableCharacterDetection(true),
+	enmime.MinCharsetDetectRunes(math.MaxInt),
 	enmime.SetReadPartErrorPolicy(func(*enmime.Part, error) bool { return true }),
 )
 
-// restoreDeclaredUTF8 keeps valid UTF-8 content when charset detection prefers
-// a legacy encoding. Detection still recovers parts with incorrect declarations.
-func restoreDeclaredUTF8(raw []byte, root *enmime.Part) {
+// restoreDeclaredCharset recovers declarations enmime missed or replaced with a guess.
+func restoreDeclaredCharset(raw []byte, root *enmime.Part) map[*enmime.Part][]byte {
 	candidates := root.BreadthMatchAll(func(part *enmime.Part) bool {
-		return isUTF8Charset(part.OrigCharset) && !isUTF8Charset(part.Charset)
+		if isCalendarPart(part) {
+			return true
+		}
+		if isUTF8Charset(part.OrigCharset) && !isUTF8Charset(part.Charset) {
+			return true
+		}
+		if !isBodyPart(part) {
+			return false
+		}
+		switch strings.ToLower(part.Charset) {
+		case "us-ascii", "iso-8859-1", "windows-1252":
+			if part.OrigCharset == "" || strings.EqualFold(part.Charset, part.OrigCharset) {
+				for _, b := range part.Content {
+					if b >= utf8.RuneSelf {
+						return true
+					}
+				}
+				return false
+			}
+		}
+		return !isUTF8Charset(part.Charset) || !utf8.Valid(part.Content)
 	})
 	if len(candidates) == 0 {
-		return
+		return nil
 	}
 
-	// Reparse only actual overrides, retaining enmime's transport decoding. Reverse
+	// Reparse only candidates, retaining enmime's transport decoding. Reverse
 	// transcoding could not recover original bytes lost by a legacy charset decoder.
 	declared, err := declaredCharsetParser.ReadParts(bytes.NewReader(raw))
 	if err != nil {
-		return
+		return nil
 	}
 	byID := make(map[string]*enmime.Part)
 	for _, part := range declared.BreadthMatchAll(func(*enmime.Part) bool { return true }) {
 		byID[part.PartID] = part
 	}
+	calendars := make(map[*enmime.Part][]byte)
 	for _, part := range candidates {
 		source := byID[part.PartID]
-		if source == nil || !utf8.Valid(source.Content) {
+		if source == nil {
 			continue
 		}
-		part.Content = source.Content
+		data := source.Content
+		text := data
+		if isCalendarPart(part) {
+			_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
+			text = []byte(textutil.UnfoldICS(string(data)))
+			if textutil.IsNonASCIIUTF8(text) {
+				calendars[part] = data
+			} else if decoded, name := textutil.DecodeDeclared(text, params["charset"], false); name != "" && name != "utf-8" && name != "us-ascii" && name != "windows-1252" {
+				calendars[part] = []byte(decoded)
+			}
+		}
+		calendarDefault := part.OrigCharset == "" && part.Charset != "" && strings.EqualFold(part.ContentType, "text/calendar")
+		if (calendarDefault || isUTF8Charset(part.OrigCharset)) && !isUTF8Charset(part.Charset) && utf8.Valid(text) {
+			part.Content, part.Charset = data, "utf-8"
+			continue
+		}
+		if !isBodyPart(part) {
+			continue
+		}
+		_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
+		label := params["charset"]
+		decoded, name := textutil.DecodeDeclared(data, label, part.ContentType == "text/html")
+		switch name {
+		case "":
+			continue
+		case "utf-8", "us-ascii", "windows-1252":
+			// Mail clients often use these defaults for other encodings.
+			if (label == "" || !strings.EqualFold(label, part.Charset)) && !textutil.IsNonASCIIUTF8(data) {
+				continue
+			}
+		}
+		part.Content, part.Charset = []byte(decoded), name
 	}
+	return calendars
 }
 
 func isUTF8Charset(charset string) bool {

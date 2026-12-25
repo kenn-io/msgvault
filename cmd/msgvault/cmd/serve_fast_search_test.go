@@ -13,7 +13,10 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 )
 
@@ -40,7 +43,7 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 	_, err = cachebuild.Build(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
 	require.NoError(t, err)
 
-	start := func(mode string) (*daemonclient.Engine, *query.DuckDBEngine) {
+	start := func(mode string) (*daemonclient.Engine, *analytics.Engine) {
 		t.Helper()
 		cfg := *c
 		cfg.Analytics.Engine = mode
@@ -72,7 +75,7 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 	check := func(t *testing.T, want ...int64) {
 		t.Helper()
 		{
-			tool := mcpserver.ToolSearchMetadata
+			tool := messages.ToolSearchMetadata
 			result, err := session.CallTool(ctx, &sdkmcp.CallToolParams{Name: tool, Arguments: map[string]any{"query": "cedar"}})
 			require.NoError(t, err)
 			require.False(t, result.IsError, mcpToolResultText(t, result))
@@ -88,7 +91,7 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 				ids = append(ids, row.ID)
 			}
 			assert.ElementsMatch(t, want, ids)
-			if tool == mcpserver.ToolSearchMetadata {
+			if tool == messages.ToolSearchMetadata {
 				assert.EqualValues(t, len(want), decoded.Total)
 			}
 		}
@@ -111,7 +114,7 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 
 	checkPublished := func(t *testing.T) {
 		t.Helper()
-		state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+		state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 		require.NoError(t, err)
 		invalid, err := st.CachedMessageFactsInvalidated(ctx, state.LastRelatedChangeSeq)
 		require.NoError(t, err)

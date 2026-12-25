@@ -9,21 +9,23 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 func TestRosterMatchingRetriesFailedMember(t *testing.T) {
 	for _, unverified := range []bool{false, true} {
 		t.Run(fmt.Sprintf("unverified=%t", unverified), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			chat := observationChat("telegram", "Telegram", "@telegram_first:example.test", map[string]any{"id": "@telegram_first:example.test", "username": "first"}, map[string]any{"id": "@telegram_second:example.test", "username": "second"}, map[string]any{"id": "@telegram_third:example.test", "username": "third"}, map[string]any{"id": "@telegram_zfourth:example.test", "username": "fourth"})
-			f.addChat(chat)
+			f.AddChat(chat)
 			imp, st := newHandlerTestImporter(t, f)
 			t.Cleanup(func() { require.NoError(st.Close()) })
 			sourceID := newBeeperTestSource(t, st, "telegram")
 			imp.res.accountID = "telegram"
-			first, err := imp.res.resolveUser(t.Context(), &User{ID: "@telegram_first:example.test"})
+			first, err := imp.res.resolveUser(t.Context(), &wire.User{ID: "@telegram_first:example.test"})
 			require.NoError(err)
 			if st.IsPostgreSQL() {
 				_, err = st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_roster_observation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected failure'; END; $$`)
@@ -36,7 +38,7 @@ func TestRosterMatchingRetriesFailedMember(t *testing.T) {
 			detail, err := imp.client.GetChat(t.Context(), chat.ID)
 			require.NoError(err)
 			if unverified {
-				f.setChatGetFailure(chat.ID, true)
+				f.SetChatGetFailure(chat.ID, true)
 			}
 			work := &rosterWork{}
 			sum := &ImportSummary{}
@@ -59,13 +61,13 @@ func TestRosterMatchingRetriesFailedMember(t *testing.T) {
 			assert.NotEmpty(observations, "a failed member must not block later matching")
 			if unverified {
 				// A failed verification must not reset the matching position on retry.
-				f.resetRequests()
+				f.ResetRequests()
 				_, complete, _, err = imp.ensureConversation(t.Context(), 0, sourceID, detail, ImportOptions{AccountID: "telegram", rosterState: work, ShouldStop: func() bool { return work.Phase == "matching" && work.Next >= 3 }}, &ImportSummary{})
 				require.ErrorIs(err, errBeeperBudgetExpired)
 				assert.False(complete)
 				assert.Equal(3, work.Next)
-				assert.NotEmpty(f.requests(), "the retry must attempt verification")
-				f.setChatGetFailure(chat.ID, false)
+				assert.NotEmpty(f.Requests(), "the retry must attempt verification")
+				f.SetChatGetFailure(chat.ID, false)
 				imp = NewImporter(st, imp.client)
 				runID, err := st.StartSync(sourceID, sourceTypeBeeper)
 				require.NoError(err)
@@ -146,18 +148,18 @@ func TestRosterMatchingRetriesFailedMember(t *testing.T) {
 
 func TestRosterMatchingFailureRetriesAcrossChats(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	first := observationChat("slack", "Slack", "@slack_alice:beeper.local", map[string]any{"id": "@slack_alice:beeper.local", "username": "alice"})
 	second := observationChat("slack", "Slack", "@slack_alice:beeper.local", map[string]any{"id": "@slack_alice:beeper.local", "username": "alice"})
 	second.ID = "!second:example.test"
-	f.addChat(first)
-	f.addChat(second)
+	f.AddChat(first)
+	f.AddChat(second)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	sourceID := newBeeperTestSource(t, st, "slack")
 	works := []*rosterWork{{}, {}}
 	completed := NewSyncState()
-	for i, chat := range []*fakeChat{first, second} {
+	for i, chat := range []*beepertest.Chat{first, second} {
 		detail, err := imp.client.GetChat(t.Context(), chat.ID)
 		require.NoError(err)
 		_, complete, _, err := imp.ensureConversation(t.Context(), 0, sourceID, detail, ImportOptions{AccountID: "slack", rosterState: works[i]}, &ImportSummary{})
@@ -173,11 +175,11 @@ func TestRosterMatchingFailureRetriesAcrossChats(t *testing.T) {
 	checkpoint, err := completed.Marshal()
 	require.NoError(err)
 	otherSource := newBeeperTestSource(t, st, "slack2")
-	other, err := newParticipantResolver(st, "slack2").resolveUser(t.Context(), &User{ID: "@slack_other:beeper.local"})
+	other, err := newParticipantResolver(st, "slack2").resolveUser(t.Context(), &wire.User{ID: "@slack_other:beeper.local"})
 	require.NoError(err)
 	// Chat evidence supports matches only from a Full room.
 	otherRoom := fullBeeperObservationRoom(t, st, otherSource)
-	_, err = newObservationRecorder(st).capture(t.Context(), other, &User{ID: "@slack_other:beeper.local", Username: "alice"}, captureContext{SourceID: otherSource, ConversationID: otherRoom, AccountID: "slack2", Network: "Slack"})
+	_, err = newObservationRecorder(st).capture(t.Context(), other, &wire.User{ID: "@slack_other:beeper.local", Username: "alice"}, captureContext{SourceID: otherSource, ConversationID: otherRoom, AccountID: "slack2", Network: "Slack"})
 	require.NoError(err)
 	if st.IsPostgreSQL() {
 		_, err = st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_roster_match() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected failure'; END; $$`)
@@ -189,7 +191,7 @@ func TestRosterMatchingFailureRetriesAcrossChats(t *testing.T) {
 	require.NoError(err)
 	imp = NewImporter(st, imp.client)
 	for range 2 {
-		for i, chat := range []*fakeChat{first, second} {
+		for i, chat := range []*beepertest.Chat{first, second} {
 			detail, err := imp.client.GetChat(t.Context(), chat.ID)
 			require.NoError(err)
 			_, _, _, err = imp.ensureConversation(t.Context(), 0, sourceID, detail, ImportOptions{AccountID: "slack", rosterState: works[i]}, &ImportSummary{})
@@ -210,7 +212,7 @@ func TestRosterMatchingFailureRetriesAcrossChats(t *testing.T) {
 	imp = NewImporter(st, imp.client)
 	reloaded, err := LoadSyncState(checkpoint)
 	require.NoError(err)
-	for i, chat := range []*fakeChat{first, second} {
+	for i, chat := range []*beepertest.Chat{first, second} {
 		works[i] = reloaded.Chats[chat.ID].RosterWork
 		detail, err := imp.client.GetChat(t.Context(), chat.ID)
 		require.NoError(err)
@@ -232,16 +234,16 @@ func TestRosterJoinRefreshesSettledMatchAfterStop(t *testing.T) {
 	for _, replacement := range []bool{false, true} {
 		t.Run(fmt.Sprintf("replacement=%t", replacement), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			chat := observationChat("slack", "Slack", "@slack_alice:beeper.local", map[string]any{"id": "@slack_alice:beeper.local", "username": "alice"}, map[string]any{"id": "@slack_extra:beeper.local"})
-			f.addChat(chat)
+			f.AddChat(chat)
 			imp, st := newHandlerTestImporter(t, f)
 			t.Cleanup(func() { require.NoError(st.Close()) })
 			imp.res.accountID = "slack"
-			other, err := imp.res.resolveUser(t.Context(), &User{ID: "@slack_other:beeper.local"})
+			other, err := imp.res.resolveUser(t.Context(), &wire.User{ID: "@slack_other:beeper.local"})
 			require.NoError(err)
 			otherSource := newBeeperTestSource(t, st, "slack2")
-			captureAndMatch(t, newObservationRecorder(st), newIdentityMatcher(st), other, &User{ID: "@slack_other:beeper.local", Username: "alice"}, captureContext{SourceID: otherSource, AccountID: "slack2", Network: "Slack"})
+			captureAndMatch(t, newObservationRecorder(st), newIdentityMatcher(st), other, &wire.User{ID: "@slack_other:beeper.local", Username: "alice"}, captureContext{SourceID: otherSource, AccountID: "slack2", Network: "Slack"})
 			sourceID := newBeeperTestSource(t, st, "slack")
 			detail, err := imp.client.GetChat(t.Context(), chat.ID)
 			require.NoError(err)
@@ -265,16 +267,16 @@ func TestRosterJoinRefreshesSettledMatchAfterStop(t *testing.T) {
 			for _, evidence := range before.Evidence {
 				assert.NotEqual(evidenceMembership, evidence.EvidenceKind)
 			}
-			f.mu.Lock()
+			f.Mu.Lock()
 			if replacement {
 				chat.Participants[0] = map[string]any{"id": "@slack_other:beeper.local"}
 			} else {
 				chat.Participants = append(chat.Participants, map[string]any{"id": "@slack_other:beeper.local", "username": "joined"})
 			}
-			f.mu.Unlock()
+			f.Mu.Unlock()
 			detail, err = imp.client.GetChat(t.Context(), chat.ID)
 			require.NoError(err)
-			f.setChatGetFailure(chat.ID, true)
+			f.SetChatGetFailure(chat.ID, true)
 			imp = NewImporter(st, imp.client)
 			_, complete, _, err := imp.ensureConversation(t.Context(), 0, sourceID, detail, ImportOptions{AccountID: "slack", rosterState: work}, &ImportSummary{})
 			require.NoError(err)
@@ -304,7 +306,7 @@ func TestRosterJoinRefreshesSettledMatchAfterStop(t *testing.T) {
 			state, err = LoadSyncState(blob)
 			require.NoError(err)
 			work = state.Chats[chat.ID].RosterWork
-			f.setChatGetFailure(chat.ID, false)
+			f.SetChatGetFailure(chat.ID, false)
 			imp = NewImporter(st, imp.client)
 			_, complete, _, err = imp.ensureConversation(t.Context(), 0, sourceID, detail, ImportOptions{AccountID: "slack", rosterState: work}, &ImportSummary{})
 			require.NoError(err)
@@ -333,9 +335,9 @@ func TestRosterJoinRefreshesSettledMatchAfterStop(t *testing.T) {
 
 func TestRosterUnchangedVisitSkipsMatching(t *testing.T) {
 	require := require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := observationChat("telegram", "Telegram", "@telegram_alice:example.test", map[string]any{"id": "@self:example.test", "isSelf": true}, map[string]any{"id": "@telegram_alice:example.test", "username": "alice", "phoneNumber": "+12025550123"})
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "telegram", NoMedia: true})
@@ -353,26 +355,26 @@ func TestRosterUnchangedVisitSkipsMatching(t *testing.T) {
 		}
 	}
 	require.NoError(err)
-	f.resetRequests()
-	f.appendMsg(chat.ID, fakeMsg{ID: "unchanged-visit", SortKey: 99, Timestamp: time.Now(), Text: "new", SenderID: "@telegram_alice:example.test"})
+	f.ResetRequests()
+	f.AppendMsg(chat.ID, beepertest.Message{ID: "unchanged-visit", SortKey: 99, Timestamp: time.Now(), Text: "new", SenderID: "@telegram_alice:example.test"})
 	imp = NewImporter(st, imp.client)
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "telegram", NoMedia: true})
 	require.NoError(err)
 	require.Positive(sum.MessagesAdded, "the unchanged roster was revisited")
 	require.Zero(sum.ObservationsRecorded, "an unchanged roster skips matching")
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, req := range f.reqs {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	for _, req := range f.Reqs {
 		require.False(strings.HasPrefix(req, "/v1/chats/"+chat.ID+"?"), "an unchanged roster needs no verification read")
 	}
 }
 
 func TestRosterVerificationRechecksChangedSnapshot(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat("!changed-roster:example.test", 2, time.Now().Add(-48*time.Hour))
 	chat.Participants = append(chat.Participants, map[string]any{"id": "@departed1:example.test"}, map[string]any{"id": "@departed2:example.test"})
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
@@ -384,9 +386,9 @@ func TestRosterVerificationRechecksChangedSnapshot(t *testing.T) {
 	require.NoError(err)
 	detail.Participants.Items = detail.Participants.Items[:2]
 	detail.Participants.Total = 2
-	f.mu.Lock()
+	f.Mu.Lock()
 	chat.Participants = all[:1]
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	_, _, _, err = imp.ensureConversation(t.Context(), 0, sum.SourceID, detail, ImportOptions{AccountID: "signal", rosterState: work}, &ImportSummary{}) //nolint:dogsled // The first call only establishes the saved work.
 	require.NoError(err)
 	_, complete, _, err := imp.ensureConversation(t.Context(), 0, sum.SourceID, detail, ImportOptions{AccountID: "signal", rosterState: work}, &ImportSummary{})
@@ -402,49 +404,55 @@ func TestRosterVerificationRechecksChangedSnapshot(t *testing.T) {
 }
 
 func TestRosterCheckpointStaysCompact(t *testing.T) {
-	t.Run("in progress", func(t *testing.T) {
-		size := 250
-		assert, require := assert.New(t), require.New(t)
-		f := newFakeBeeper(t)
-		chat := budgetTestChat("!roster-budget:example.test", 2, time.Now().Add(-48*time.Hour))
-		chat.Type = "group"
-		for i := 2; i < size; i++ {
-			chat.Participants = append(chat.Participants, map[string]any{"id": fmt.Sprintf("@signal_member%05d:example.test", i)})
+	base := time.Now().UTC().Truncate(time.Second)
+	checkpoint := func(t *testing.T, size int, stop bool) int {
+		t.Helper()
+		must := require.New(t)
+		f := beepertest.New(t)
+		rooms := 3
+		opts := ImportOptions{AccountID: "signal", NoMedia: true}
+		if stop {
+			rooms = 1
+			polls := 0
+			opts.Scheduled = true
+			opts.ShouldStop = func() bool { polls++; return polls >= 10 }
 		}
-		f.addChat(chat)
+		for room := range rooms {
+			chat := budgetTestChat(fmt.Sprintf("!compact-%d:example.test", room), 2, base.Add(-48*time.Hour))
+			if stop {
+				chat.Type = "group"
+			}
+			for i := 2; i < size; i++ {
+				chat.Participants = append(chat.Participants, map[string]any{"id": fmt.Sprintf("@signal_member%05d:example.test", i)})
+			}
+			f.AddChat(chat)
+		}
 		imp, st := newHandlerTestImporter(t, f)
-		t.Cleanup(func() { require.NoError(st.Close()) })
-		polls := 0
-		sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true, Scheduled: true, ShouldStop: func() bool { polls++; return polls >= 25 }})
-		require.NoError(err)
-		require.True(sum.Stopped)
-
-		var runBytes int
-		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT LENGTH(cursor_after) FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`), sum.SourceID).Scan(&runBytes))
-		assert.Less(runBytes, 4096)
+		t.Cleanup(func() { require.NoError(t, st.Close()) })
+		sum, err := imp.Import(t.Context(), opts)
+		must.NoError(err)
+		must.Equal(stop, sum.Stopped)
+		var saved string
+		must.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cursor_after FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`), sum.SourceID).Scan(&saved))
+		assert.Less(t, len(saved), 4096)
+		state, err := LoadSyncState(saved)
+		must.NoError(err)
+		must.Len(state.Chats, rooms)
+		for _, chat := range state.Chats {
+			must.NotNil(chat.RosterWork)
+			if stop {
+				must.Equal(rosterPhaseMembers, chat.RosterWork.Phase)
+			} else {
+				must.Equal("done", chat.RosterWork.Phase)
+			}
+		}
+		return len(saved)
+	}
+	t.Run("in progress", func(t *testing.T) {
+		assert.Equal(t, checkpoint(t, 8, true), checkpoint(t, 16, true))
 	})
 	t.Run("done", func(t *testing.T) {
-		assert, require := assert.New(t), require.New(t)
-		f := newFakeBeeper(t)
-		for room := range 3 {
-			chat := budgetTestChat(fmt.Sprintf("!compact-%d:example.test", room), 2, time.Now())
-			for member := 2; member < 64; member++ {
-				chat.Participants = append(chat.Participants, map[string]any{"id": fmt.Sprintf("@member-%d:example.test", member)})
-			}
-			f.addChat(chat)
-		}
-		imp, st := newHandlerTestImporter(t, f)
-		t.Cleanup(func() { require.NoError(st.Close()) })
-		sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
-		require.NoError(err)
-		state := latestBeeperState(t, imp)
-		for _, chat := range state.Chats {
-			require.NotNil(chat.RosterWork)
-			assert.Equal("done", chat.RosterWork.Phase)
-		}
-		var runBytes int
-		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT LENGTH(cursor_after) FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`), sum.SourceID).Scan(&runBytes))
-		assert.Less(runBytes, 4096)
+		assert.Equal(t, checkpoint(t, 4, false), checkpoint(t, 8, false))
 	})
 }
 
@@ -452,13 +460,13 @@ func TestRosterCheckpointStaysCompact(t *testing.T) {
 // resolved and keeps its matching progress for the next repair.
 func TestQuietRosterBudgetStopKeepsVerifiedMembershipResolved(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat("!quiet-verified:example.test", 1, time.Now().Add(-48*time.Hour))
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
-	provider := f.handler()
-	imp.client.http.Transport = handlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	provider := f.Handler()
+	imp.client.HTTPClient.Transport = beepertest.HandlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/accounts/signal" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"accountID":"signal","bridge":{"type":"signal"},"status":"connected"}`))
@@ -468,10 +476,10 @@ func TestQuietRosterBudgetStopKeepsVerifiedMembershipResolved(t *testing.T) {
 	}))
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
-	f.mu.Lock()
+	f.Mu.Lock()
 	chat.Participants[0]["username"] = "firstchanged"
 	chat.Participants[1]["username"] = "secondchanged"
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	unresolved, err := st.ListUnresolvedConversationIDs(t.Context(), sum.SourceID)
 	require.NoError(err)
 	require.NotContains(unresolved, chat.ID)
@@ -479,7 +487,7 @@ func TestQuietRosterBudgetStopKeepsVerifiedMembershipResolved(t *testing.T) {
 	require.NoError(err)
 	cs := &ChatState{Done: true}
 	stopped, err := imp.repairQuietRoster(t.Context(), runID, sum.SourceID, chat.ID, ImportOptions{
-		AccountID: "signal", NoMedia: true, routeAccount: &Account{AccountID: "signal", Bridge: &AccountBridge{Type: "signal"}, Status: "connected"},
+		AccountID: "signal", NoMedia: true, routeAccount: &wire.Account{AccountID: "signal", Bridge: &wire.AccountBridge{Type: "signal"}, Status: "connected"},
 		ShouldStop: func() bool {
 			return cs.RosterWork != nil && cs.RosterWork.Phase == "matching" && cs.RosterWork.Next >= 1
 		},
@@ -502,9 +510,9 @@ func TestQuietRosterBudgetStopKeepsVerifiedMembershipResolved(t *testing.T) {
 	require.Len(routes.Routes.Items, 1)
 	require.Equal("archive_verified", routes.Routes.Items[0].Status)
 
-	transport := imp.client.http.Transport
+	transport := imp.client.HTTPClient.Transport
 	entered := false
-	imp.client.http.Transport = handlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	imp.client.HTTPClient.Transport = beepertest.HandlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		entered = true
 		<-r.Context().Done()
 	}))
@@ -526,11 +534,11 @@ func TestQuietRosterBudgetStopKeepsVerifiedMembershipResolved(t *testing.T) {
 	require.Len(routes.Routes.Items, 1)
 	assert.Equal("archive_verified", routes.Routes.Items[0].Status, "a matching-only yield must preserve verified route evidence")
 
-	imp.client.http.Transport = transport
+	imp.client.HTTPClient.Transport = transport
 	imp = NewImporter(st, imp.client)
 	state := NewSyncState()
 	state.Chats[chat.ID] = cs
-	_, err = imp.repairQuietRosters(t.Context(), runID, sum.SourceID, ImportOptions{AccountID: "signal", NoMedia: true, routeAccount: &Account{AccountID: "signal", Bridge: &AccountBridge{Type: "signal"}, Status: "connected"}}, state, nil, &ImportSummary{})
+	_, err = imp.repairQuietRosters(t.Context(), runID, sum.SourceID, ImportOptions{AccountID: "signal", NoMedia: true, routeAccount: &wire.Account{AccountID: "signal", Bridge: &wire.AccountBridge{Type: "signal"}, Status: "connected"}}, state, nil, &ImportSummary{})
 	require.NoError(err)
 	assert.Equal("done", cs.RosterWork.Phase, "the next quiet repair must resume matching")
 	require.NoError(st.CompleteSync(runID, ""))
@@ -538,19 +546,19 @@ func TestQuietRosterBudgetStopKeepsVerifiedMembershipResolved(t *testing.T) {
 
 func TestManualImportRefreshesRosterAfterScheduledStop(t *testing.T) {
 	require := require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat("!manual-refresh:example.test", 2, time.Now().Add(-time.Hour))
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	initial, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	departed := participantForBeeperUser(t, st, "@signal_ann:beeper.local")
 	require.Contains(rosterMembers(t, st, initial.SourceID, chat.ID), departed)
-	f.mu.Lock()
+	f.Mu.Lock()
 	chat.Participants = append(chat.Participants, map[string]any{"id": "@temp:example.test"})
 	chat.LastActivity = time.Now().Add(time.Hour)
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	imp = NewImporter(st, imp.client)
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true, Scheduled: true, ShouldStop: func() bool {
 		var count int
@@ -563,10 +571,10 @@ func TestManualImportRefreshesRosterAfterScheduledStop(t *testing.T) {
 	require.NotNil(state)
 	require.NotNil(state.RosterWork)
 	require.False(state.RosterWork.MemberFirst)
-	f.mu.Lock()
+	f.Mu.Lock()
 	chat.Participants = []map[string]any{{"id": "@new:example.test", "isAdmin": true}, {"id": "@me:beeper.local", "isSelf": true}}
 	chat.LastActivity = time.Now().Add(time.Hour)
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	imp = NewImporter(st, imp.client)
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
@@ -586,13 +594,13 @@ func TestRosterResumeTracksOwner(t *testing.T) {
 	for _, mode := range []string{"changed payload", "explicit phone", "bare identifier", "identifier missing"} {
 		t.Run(mode, func(t *testing.T) {
 			require := require.New(t)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			chat := budgetTestChat("!owner-resume:example.test", 2, time.Now())
 			chat.Participants[0]["id"] = "@signal_a:example.test"
 			if mode == "explicit phone" {
 				chat.Participants[0]["phoneNumber"] = "+12025550123"
 			}
-			f.addChat(chat)
+			f.AddChat(chat)
 			imp, st := newHandlerTestImporter(t, f)
 			t.Cleanup(func() { require.NoError(st.Close()) })
 			sourceID := newBeeperTestSource(t, st, "signal")
@@ -600,7 +608,7 @@ func TestRosterResumeTracksOwner(t *testing.T) {
 			require.NoError(err)
 			if mode == "bare identifier" || mode == "identifier missing" {
 				if mode == "bare identifier" {
-					_, err = newParticipantResolver(st, "signal").resolveUser(t.Context(), &User{ID: "@signal_a:example.test", PhoneNumber: "+12025550123"})
+					_, err = newParticipantResolver(st, "signal").resolveUser(t.Context(), &wire.User{ID: "@signal_a:example.test", PhoneNumber: "+12025550123"})
 					require.NoError(err)
 				}
 				_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
@@ -625,13 +633,13 @@ func TestRosterResumeTracksOwner(t *testing.T) {
 				newOwner, err := st.EnsureParticipantByPhone(t.Context(), "+12025550124", "", "signal")
 				require.NoError(err)
 				if mode == "changed payload" {
-					f.mu.Lock()
+					f.Mu.Lock()
 					chat.Participants[0]["phoneNumber"] = "+12025550124"
-					f.mu.Unlock()
+					f.Mu.Unlock()
 					detail, err = imp.client.GetChat(t.Context(), chat.ID)
 					require.NoError(err)
 				} else {
-					_, err = newParticipantResolver(st, "signal").resolveUser(t.Context(), &User{ID: "@signal_a:example.test", PhoneNumber: "+12025550124"})
+					_, err = newParticipantResolver(st, "signal").resolveUser(t.Context(), &wire.User{ID: "@signal_a:example.test", PhoneNumber: "+12025550124"})
 					require.NoError(err)
 				}
 				imp = NewImporter(st, imp.client)
@@ -661,7 +669,7 @@ func TestRosterResumeTracksOwner(t *testing.T) {
 			}
 			newOwner, err := st.EnsureParticipantByPhone(t.Context(), "+12025550124", "", "signal")
 			require.NoError(err)
-			_, err = newParticipantResolver(st, "signal").resolveUser(t.Context(), &User{ID: "@signal_a:example.test", PhoneNumber: "+12025550124"})
+			_, err = newParticipantResolver(st, "signal").resolveUser(t.Context(), &wire.User{ID: "@signal_a:example.test", PhoneNumber: "+12025550124"})
 			require.NoError(err)
 			imp = NewImporter(st, imp.client)
 			_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})

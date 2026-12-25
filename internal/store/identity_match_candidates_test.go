@@ -816,3 +816,29 @@ func TestDeletePersonRemovesCandidatesForDeletedProfileEndpoints(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM identity_match_candidates`).Scan(&remaining))
 	assert.Zero(remaining, "deleted person and contact-point endpoints must not dangle")
 }
+
+func TestPhoneCandidateSystemAcceptance(t *testing.T) {
+	for _, source := range []store.Provenance{store.ProvenanceVCardImport, store.ProvenanceArchiveObservation} {
+		t.Run(string(source), func(t *testing.T) {
+			ctx := t.Context()
+			st := storetest.New(t).Store
+			left, err := st.EnsureParticipantByPhone(ctx, "+525512345678", "", "imessage")
+			require.NoError(t, err)
+			right, err := st.EnsureParticipantByPhone(ctx, "+5215512345678", "", "whatsapp")
+			require.NoError(t, err)
+			candidate, _, err := st.UpsertIdentityMatchCandidateContext(ctx, store.IdentityMatchCandidateInput{
+				LeftKind: store.IdentityMatchParticipant, LeftID: left,
+				RightKind: store.IdentityMatchParticipant, RightID: right,
+				Basis: store.IdentityMatchPhone, NormalizedValue: new("+525512345678"),
+				State: store.IdentityMatchStateCandidate, Source: source,
+			})
+			require.NoError(t, err)
+			_, err = st.DecideIdentityMatchCandidateContext(ctx, candidate.ID, store.IdentityMatchStateAccepted, "system", nil)
+			if source == store.ProvenanceVCardImport {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, store.ErrIdentityMatchNotAcceptable)
+			}
+		})
+	}
+}
