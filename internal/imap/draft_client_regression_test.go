@@ -528,6 +528,7 @@ func TestDraftHTMLInsertBesideBold(t *testing.T) {
 		{"<p><b>Note</b></p><p>Bye</p>", "*Note*\n\nBye", "*Note* more\n\nBye", "<p><b>Note</b> more</p><p>Bye</p>"},
 		{"<p>Hi</p><p><b><i>Note</i></b></p>", "Hi\n\n*Note*", "Hi\n\nThe *Note*", "<p>Hi</p><p>The <b><i>Note</i></b></p>"},
 		{`<p><a href="https://example.org"><b>here</b></a></p>`, "*here*", "*here* now", `<p><a href="https://example.org"><b>here</b></a> now</p>`},
+		{`<p><a href="https://example.org"><b>here</b></a></p>`, "*here*", "go *here*", `<p>go <a href="https://example.org"><b>here</b></a></p>`},
 	} {
 		got, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
 		require.NoError(t, err, tc.edited)
@@ -535,6 +536,24 @@ func TestDraftHTMLInsertBesideBold(t *testing.T) {
 	}
 	_, err := editDraftHTML("<ul><li><b>A</b></li></ul>", "- *A*", "- *A*\nB")
 	require.ErrorContains(t, err, "adding lines in or after a list item")
+	// A link inside bold, behind a tag the editor doesn't step over, is refused.
+	const nested = `<p><b><small><a href="https://example.org">Note</a></small></b></p>`
+	for _, edited := range []string{"*Note* now", "See *Note*"} {
+		_, err := editDraftHTML(nested, "*Note*", edited)
+		require.ErrorContains(t, err, "touches formatting", edited)
+	}
+}
+
+func TestDraftHTMLAddAboveOpeningList(t *testing.T) {
+	for _, tc := range []struct{ open, list, close, plain string }{
+		{"", "<ol><li>1. Plan</li></ol>", "", "1. 1. Plan"},
+		{"", "<ol><li>1. Plan</li></ol>", "", "1. Plan"},
+		{`<div dir="ltr">`, "<ul><li><b>Plan</b></li></ul>", "</div>", "- *Plan*"},
+	} {
+		got, err := editDraftHTML(tc.open+tc.list+tc.close, tc.plain, "Agenda:\n"+tc.plain)
+		require.NoError(t, err, tc.plain)
+		assert.Equal(t, tc.open+"Agenda:<br>"+tc.list+tc.close, got)
+	}
 }
 
 func TestDraftHTMLTypedListMarkers(t *testing.T) {

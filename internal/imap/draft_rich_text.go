@@ -81,9 +81,10 @@ func paragraphBreak(gap, leftBlock, rightBlock string) bool {
 var (
 	draftLeadingInlineEnds    = regexp.MustCompile(`(?i)^(?:\s*</(?:b|strong|i|em|u|s|span|font|a)\s*>)*`)
 	draftTrailingInlineStarts = regexp.MustCompile(`(?i)(?:<(?:b|strong|i|em|u|s|span|font|a)(?:\s[^<>]*)?>\s*)*$`)
-	// The inline run through its last closing, or from its first opening, bold or link tag.
-	draftBoldEnd   = regexp.MustCompile(`(?i)^(?:\s*</(?:b|strong|i|em|u|s|span|font|a)\s*>)*\s*</(?:b|strong|a)\s*>`)
-	draftBoldStart = regexp.MustCompile(`(?i)<(?:b|strong|a)(?:\s[^<>]*)?>(?:\s*<(?:b|strong|i|em|u|s|span|font|a)(?:\s[^<>]*)?>)*\s*$`)
+	// The inline run through its last closing, or from its first opening, bold tag,
+	// widened to a link around it.
+	draftBoldEnd   = regexp.MustCompile(`(?i)^(?:\s*</(?:b|strong|i|em|u|s|span|font|a)\s*>)*\s*</(?:b|strong)\s*>(?:(?:\s*</(?:b|strong|i|em|u|s|span|font)\s*>)*\s*</a\s*>)?`)
+	draftBoldStart = regexp.MustCompile(`(?i)(?:<a(?:\s[^<>]*)?>(?:\s*<(?:b|strong|i|em|u|s|span|font)(?:\s[^<>]*)?>)*\s*)?<(?:b|strong)(?:\s[^<>]*)?>(?:\s*<(?:b|strong|i|em|u|s|span|font|a)(?:\s[^<>]*)?>)*\s*$`)
 )
 
 // appendDraftBreak adds a layout span for the newlines between the last text
@@ -410,6 +411,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	listDepth := 0
 	var boldGap, listGap bool
 	emptyAt := len(original)
+	firstList := -1 // the outermost list holding the first text, if any
 	prevTag := ""
 	afterBodyClose := false
 	type blockFrame struct {
@@ -452,6 +454,9 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			}
 			listGap = listGap || (hidden == "" && tag == "li" && kind == xhtml.StartTagToken)
 			if hidden == "" && (tag == "ul" || tag == "ol") && kind == xhtml.StartTagToken {
+				if listDepth == 0 && len(spans) == 0 {
+					firstList = start
+				}
 				listDepth++
 			}
 			if tag == "body" {
@@ -652,7 +657,12 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		}
 		delta += len(edit.New) - (edit.End - edit.Start)
 		if edit.Start == edit.End {
-			if span, ok := draftOutsideBold(original, plain, spans, i, edit.Start); ok {
+			span, ok := draftOutsideBold(original, plain, spans, i, edit.Start)
+			// Lines added at the top of a draft go above the list that opens it.
+			if edit.Start == 0 && firstList >= 0 && len(spans) > 0 && spans[0].inList && strings.HasSuffix(edit.New, "\n") {
+				span, ok = draftTextSpan{htmlStart: firstList, htmlEnd: firstList, layout: true}, true
+			}
+			if ok {
 				if span.linkAddress {
 					return "", errors.New("edit changes a link address")
 				}
