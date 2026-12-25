@@ -46,7 +46,7 @@ func CheckMessage(ctx context.Context, source any, id int64) error {
 // still reads hidden rows for recovery.
 func messageVisible(ctx context.Context, s Archive, id int64) (bool, error) {
 	var visible bool
-	err := s.DB().QueryRowContext(ctx, s.Rebind(
+	err := store.ReadDBContext(ctx, s.DB()).QueryRowContext(ctx, s.Rebind(
 		`SELECT EXISTS (SELECT 1 FROM messages WHERE id = ? AND `+store.LiveMessagesWhere("", false)+`)`), id,
 	).Scan(&visible)
 	return visible, err
@@ -66,7 +66,7 @@ func AttachmentBlobHidden(ctx context.Context, source any, hash string) (bool, e
 	}
 	path := hash[:2] + "/" + hash
 	var hidden bool
-	err = s.DB().QueryRowContext(ctx, s.Rebind(`
+	err = store.ReadDBContext(ctx, s.DB()).QueryRowContext(ctx, s.Rebind(`
 		SELECT COUNT(*) > 0 AND COUNT(*) FILTER (WHERE `+store.LiveMessagesWhere("m", false)+`) = 0
 		FROM attachments a JOIN messages m ON m.id = a.message_id
 		WHERE LOWER(a.content_hash) = ? OR LOWER(a.thumbnail_hash) = ?

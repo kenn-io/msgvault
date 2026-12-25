@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -26,4 +27,20 @@ func TestAttachmentBlobHiddenContextIncludesAliasesAndThumbnails(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, hidden, "hidden reference to %s", digest)
 	}
+}
+
+func TestCheckMessageUsesReadSnapshot(t *testing.T) {
+	f := storetest.New(t)
+	keep, drop := f.CreateMessage("keep"), f.CreateMessage("drop")
+	ctx, release, err := f.Store.BeginReadSnapshotContext(t.Context())
+	require.NoError(t, err)
+	defer release()
+
+	_, err = f.Store.GetMessageContext(ctx, drop)
+	require.NoError(t, err)
+	_, err = f.Store.MergeDuplicates(t.Context(), keep, []int64{drop}, "batch")
+	require.NoError(t, err)
+
+	assert.ErrorIs(t, visibility.CheckMessage(t.Context(), f.Store, drop), store.ErrMessageNotFound)
+	assert.NoError(t, visibility.CheckMessage(ctx, f.Store, drop))
 }
