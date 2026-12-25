@@ -12,16 +12,12 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/query"
 )
 
 const attachmentResourceTemplate = "msgvault://attachment/{id}"
-
-type attachmentPayload struct {
-	metadata *query.AttachmentInfo
-	mimeType string
-	data     []byte
-}
 
 type attachmentUnavailableError struct {
 	message string
@@ -61,7 +57,7 @@ func parseAttachmentResourceURI(rawURI string) (int64, error) {
 		return 0, errors.New("invalid attachment resource ID")
 	}
 	id, err := strconv.ParseInt(segment, 10, 64)
-	if err != nil || id < 1 || id > int64(maxJSONSafeInteger) {
+	if err != nil || id < 1 || id > int64(contract.MaxJSONSafeInteger) {
 		return 0, errors.New("invalid attachment resource ID")
 	}
 	if rawURI != attachmentResourceURI(id) {
@@ -70,11 +66,11 @@ func parseAttachmentResourceURI(rawURI string) (int64, error) {
 	return id, nil
 }
 
-func (s attachmentService) load(ctx context.Context, id int64) (*attachmentPayload, error) {
+func (s attachmentService) load(ctx context.Context, id int64) (*download.Attachment, error) {
 	return s.loadBounded(ctx, id, maxAttachmentSize)
 }
 
-func (s attachmentService) loadBounded(ctx context.Context, id, maxBytes int64) (*attachmentPayload, error) {
+func (s attachmentService) loadBounded(ctx context.Context, id, maxBytes int64) (*download.Attachment, error) {
 	attachment, err := s.engine.GetAttachment(ctx, id)
 	if err != nil {
 		return nil, newInternalError("look up attachment", err)
@@ -99,7 +95,7 @@ func (s attachmentService) loadBounded(ctx context.Context, id, maxBytes int64) 
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
-	return &attachmentPayload{metadata: attachment, mimeType: mimeType, data: data}, nil
+	return &download.Attachment{Metadata: attachment, MIMEType: mimeType, Data: data}, nil
 }
 
 func (s attachmentService) read(ctx context.Context, contentHash string, maxBytes int64) ([]byte, error) {
@@ -178,8 +174,8 @@ func registerAttachmentResources(server *sdkmcp.Server, h *handlers) {
 		return &sdkmcp.ReadResourceResult{Contents: []*sdkmcp.ResourceContents{
 			{
 				URI:      rawURI,
-				MIMEType: payload.mimeType,
-				Blob:     payload.data,
+				MIMEType: payload.MIMEType,
+				Blob:     payload.Data,
 			},
 		}}, nil
 	})

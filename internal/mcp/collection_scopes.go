@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -51,7 +52,7 @@ func forwardedSourceSelection(account string, args map[string]any) (accountSelec
 	if account != "" || hasCollection {
 		return accountSelection{}, &expectedHandlerError{message: "source_id, account, and collection are mutually exclusive; pass only one"}
 	}
-	id, err := positiveInt64Arg(args, toolArgSourceID)
+	id, err := contract.PositiveInt64Arg(args, contract.ArgSourceID)
 	if err != nil {
 		return accountSelection{}, &expectedHandlerError{message: err.Error()}
 	}
@@ -73,7 +74,7 @@ func (h *handlers) sourceExists(ctx context.Context, id int64) (bool, error) {
 
 func (h *handlers) resolveReadSelection(ctx context.Context, account string, args map[string]any) (accountSelection, error) {
 	_, hasCollection := args["collection"]
-	if _, ok := args[toolArgSourceID]; ok {
+	if _, ok := args[contract.ArgSourceID]; ok {
 		selection, err := forwardedSourceSelection(account, args)
 		if err != nil {
 			return accountSelection{}, err
@@ -94,7 +95,7 @@ func (h *handlers) resolveReadSelection(ctx context.Context, account string, arg
 	if account != "" {
 		return accountSelection{}, &expectedHandlerError{message: "account and collection are mutually exclusive"}
 	}
-	collection := stringArgument(args, "collection")
+	collection := contract.StringArgument(args, "collection")
 	if collection == "" {
 		return accountSelection{}, &expectedHandlerError{message: "collection name is required"}
 	}

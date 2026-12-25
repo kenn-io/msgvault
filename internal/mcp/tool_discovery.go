@@ -9,6 +9,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/clisearch"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 )
 
 const (
@@ -67,7 +68,7 @@ func (h *handlers) searchTools(ctx context.Context, req toolRequest) (*toolResul
 	if len(query) > maxToolDiscoveryQueryBytes || strings.TrimSpace(query) == "" {
 		return toolErrorResult("query must contain 1-512 UTF-8 bytes of non-whitespace text"), nil
 	}
-	limit := limitArg(args, "limit", 5)
+	limit := contract.LimitArg(args, "limit", 5)
 	var families *ArchiveFamilies
 	if h.toolDiscovery.discoverFamilies != nil {
 		families = h.toolDiscovery.discoverFamilies(ctx)

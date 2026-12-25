@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/explorecatalog"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/store"
@@ -155,7 +156,7 @@ func (h *handlers) listSavedViews(ctx context.Context, _ toolRequest) (*toolResu
 }
 
 func (h *handlers) getSavedView(ctx context.Context, req toolRequest) (*toolResult, error) {
-	id, err := getIDArg(req.GetArguments(), "id")
+	id, err := contract.GetIDArg(req.GetArguments(), "id")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
@@ -169,7 +170,7 @@ func (h *handlers) getSavedView(ctx context.Context, req toolRequest) (*toolResu
 
 func (h *handlers) runSavedView(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
-	id, err := getIDArg(args, "id")
+	id, err := contract.GetIDArg(args, "id")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
@@ -202,7 +203,7 @@ func (h *handlers) createSavedView(ctx context.Context, req toolRequest) (*toolR
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	version, err := getIDArg(args, "schema_version")
+	version, err := contract.GetIDArg(args, "schema_version")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
@@ -222,11 +223,11 @@ func (h *handlers) createSavedView(ctx context.Context, req toolRequest) (*toolR
 
 func (h *handlers) updateSavedView(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
-	id, err := getIDArg(args, "id")
+	id, err := contract.GetIDArg(args, "id")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	revision, err := getIDArg(args, "revision")
+	revision, err := contract.GetIDArg(args, "revision")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
@@ -245,7 +246,7 @@ func (h *handlers) updateSavedView(ctx context.Context, req toolRequest) (*toolR
 		patch.CanonicalState = &state
 	}
 	if _, present := args["schema_version"]; present {
-		version, err := getIDArg(args, "schema_version")
+		version, err := contract.GetIDArg(args, "schema_version")
 		if err != nil {
 			return toolErrorResult(err.Error()), nil
 		}
@@ -265,11 +266,11 @@ func (h *handlers) updateSavedView(ctx context.Context, req toolRequest) (*toolR
 
 func (h *handlers) deleteSavedView(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
-	id, err := getIDArg(args, "id")
+	id, err := contract.GetIDArg(args, "id")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	revision, err := getIDArg(args, "revision")
+	revision, err := contract.GetIDArg(args, "revision")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}

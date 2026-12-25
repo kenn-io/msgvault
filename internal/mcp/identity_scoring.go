@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/personmatch"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -46,9 +47,9 @@ var stableIdentityScoringDefinitions = []toolDefinition{
 		ToolListIdentityJudgments,
 		"List bounded redacted scoring judgments for one candidate or across candidates. Scores are advisory; read current match evidence before any reviewed decision.",
 		closedObject(map[string]*jsonschema.Schema{
-			"candidate_id": boundedIntegerSchema("Candidate ID; omit or use 0 for all candidates", 0, maxJSONSafeInteger),
+			"candidate_id": boundedIntegerSchema("Candidate ID; omit or use 0 for all candidates", 0, contract.MaxJSONSafeInteger),
 			"limit":        boundedIntegerSchema("Maximum judgments (1-100; default 20)", 1, 100),
-			"before_id":    boundedIntegerSchema("Return older judgments with IDs below this cursor; use 0 for the first page", 0, maxJSONSafeInteger),
+			"before_id":    boundedIntegerSchema("Return older judgments with IDs below this cursor; use 0 for the first page", 0, contract.MaxJSONSafeInteger),
 		}),
 		outputSchemaFor[generated.PersonMatchJudgmentHistoryResponse](),
 		(*handlers).listIdentityJudgments,
@@ -63,7 +64,7 @@ func (h *handlers) getIdentityScoringStatus(ctx context.Context, _ toolRequest) 
 func (h *handlers) scoreIdentityMatches(ctx context.Context, req toolRequest) (*toolResult, error) {
 	var limit *int64
 	if _, present := req.GetArguments()["limit"]; present {
-		value, parseErr := positiveInt64Arg(req.GetArguments(), "limit")
+		value, parseErr := contract.PositiveInt64Arg(req.GetArguments(), "limit")
 		if parseErr != nil || value < 1 || value > 100 {
 			return toolErrorResult("limit must be an integer from 1 to 100"), nil //nolint:nilerr // MCP validation failures are tool results.
 		}
@@ -104,7 +105,7 @@ func (h *handlers) scoreIdentityMatches(ctx context.Context, req toolRequest) (*
 func (h *handlers) listIdentityJudgments(ctx context.Context, req toolRequest) (*toolResult, error) {
 	var candidateID int64
 	if _, present := req.GetArguments()["candidate_id"]; present {
-		value, parseErr := nonnegativeInt64Arg(req.GetArguments(), "candidate_id")
+		value, parseErr := contract.NonnegativeInt64Arg(req.GetArguments(), "candidate_id")
 		if parseErr != nil {
 			return toolErrorResult("candidate_id must be a nonnegative safe integer"), nil //nolint:nilerr // MCP validation failures are tool results.
 		}
@@ -112,7 +113,7 @@ func (h *handlers) listIdentityJudgments(ctx context.Context, req toolRequest) (
 	}
 	limit := int64(20)
 	if _, present := req.GetArguments()["limit"]; present {
-		value, parseErr := positiveInt64Arg(req.GetArguments(), "limit")
+		value, parseErr := contract.PositiveInt64Arg(req.GetArguments(), "limit")
 		if parseErr != nil || value < 1 || value > 100 {
 			return toolErrorResult("limit must be an integer from 1 to 100"), nil //nolint:nilerr // MCP validation failures are tool results.
 		}
@@ -120,7 +121,7 @@ func (h *handlers) listIdentityJudgments(ctx context.Context, req toolRequest) (
 	}
 	var beforeID int64
 	if _, present := req.GetArguments()["before_id"]; present {
-		value, parseErr := nonnegativeInt64Arg(req.GetArguments(), "before_id")
+		value, parseErr := contract.NonnegativeInt64Arg(req.GetArguments(), "before_id")
 		if parseErr != nil {
 			return toolErrorResult("before_id must be a nonnegative safe integer"), nil //nolint:nilerr // MCP validation failures are tool results.
 		}

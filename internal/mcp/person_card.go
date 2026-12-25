@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/personcard"
 )
 
@@ -66,7 +67,7 @@ func (h *handlers) getPersonCard(ctx context.Context, req toolRequest) (*toolRes
 		{"max_bytes", &opts.MaxBytes},
 	} {
 		if _, ok := args[field.name]; ok {
-			value, err := positiveInt64Arg(args, field.name)
+			value, err := contract.PositiveInt64Arg(args, field.name)
 			if err != nil {
 				return toolErrorResult(err.Error()), nil
 			}

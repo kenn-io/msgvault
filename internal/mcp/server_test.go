@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/personscope"
@@ -148,7 +149,7 @@ type paginatedListMessages struct {
 
 // newTestHandlers creates a handlers instance with the given mock engine.
 func newTestHandlers(eng query.Engine) *handlers {
-	return &handlers{engine: eng, downloads: &downloadCache{}}
+	return &handlers{engine: eng, downloads: &download.Cache{}}
 }
 
 type listAccountsTrackingEngine struct {
@@ -2955,29 +2956,6 @@ func TestExportAttachment_RejectsOversizedBeforeFileIO(t *testing.T) {
 	})
 	txt := resultText(t, r)
 	assert.Contains(t, txt, "too large", "expected 'too large' rejection from metadata check, got: %s")
-}
-
-func TestLimitArgClamping(t *testing.T) {
-	tests := []struct {
-		name string
-		val  float64
-		want int
-	}{
-		{"negative clamped to 0", -5, 0},
-		{"zero stays zero", 0, 0},
-		{"normal value", 50, 50},
-		{"above max clamped", 5000, maxLimit},
-		{"huge float clamped", 1e18, maxLimit},
-		{"NaN clamped to 0", math.NaN(), 0},
-		{"Inf clamped", math.Inf(1), maxLimit},
-		{"negative Inf clamped to 0", math.Inf(-1), 0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := limitArg(map[string]any{"x": tt.val}, "x", 20)
-			assert.Equal(t, tt.want, got, "limitArg(%v)", tt.val)
-		})
-	}
 }
 
 func TestAccountFilter(t *testing.T) {

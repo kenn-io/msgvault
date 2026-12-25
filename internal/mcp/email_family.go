@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -24,7 +25,7 @@ func getEmailFamilyDefinition() toolDefinition {
 }
 
 func (h *handlers) getEmailFamily(ctx context.Context, req toolRequest) (*toolResult, error) {
-	id, err := positiveInt64Arg(req.GetArguments(), "message_id")
+	id, err := contract.PositiveInt64Arg(req.GetArguments(), "message_id")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
@@ -54,11 +55,6 @@ func newStdioInvocationPolicy() *invocationPolicy {
 	return newInvocationPolicy(stdioToolCallsPerSecond, stdioToolCallBurst, stdioConcurrentToolCalls)
 }
 
-var (
-	errHTTPRequestCanceled = errors.New("http request canceled")
-	errHTTPRequestDeadline = errors.New("http request deadline exceeded")
-)
-
 // requestCancellationMiddleware joins the SDK method lifetime to its HTTP
 // request without replacing SDK values or explicit MCP cancellation. This is
 // safe for our stateless JSON responses, including older protocol clients that
@@ -69,7 +65,7 @@ func requestCancellationMiddleware(requestContext context.Context) sdkmcp.Middle
 			deadline, hasDeadline := requestContext.Deadline()
 			if hasDeadline {
 				var deadlineCancel context.CancelFunc
-				ctx, deadlineCancel = context.WithDeadlineCause(ctx, deadline, errHTTPRequestDeadline)
+				ctx, deadlineCancel = context.WithDeadlineCause(ctx, deadline, contract.ErrHTTPRequestDeadline)
 				defer deadlineCancel()
 			}
 			ctx, cancel := context.WithCancelCause(ctx)
@@ -78,20 +74,20 @@ func requestCancellationMiddleware(requestContext context.Context) sdkmcp.Middle
 					if hasDeadline {
 						return
 					}
-					cancel(errHTTPRequestDeadline)
+					cancel(contract.ErrHTTPRequestDeadline)
 					return
 				}
-				cancel(errHTTPRequestCanceled)
+				cancel(contract.ErrHTTPRequestCanceled)
 			})
 			defer stop()
 			defer cancel(nil)
 			if err := requestContext.Err(); err != nil {
 				if errors.Is(err, context.DeadlineExceeded) {
 					if !hasDeadline {
-						cancel(errHTTPRequestDeadline)
+						cancel(contract.ErrHTTPRequestDeadline)
 					}
 				} else {
-					cancel(errHTTPRequestCanceled)
+					cancel(contract.ErrHTTPRequestCanceled)
 				}
 			}
 			return next(ctx, method, req)
