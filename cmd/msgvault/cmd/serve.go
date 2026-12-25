@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"io"
 	"log/slog"
 	"maps"
@@ -2393,18 +2394,18 @@ func effectiveDaemonIdleTimeout(c *config.Config, logger *slog.Logger) time.Dura
 	return max(timeout, 0)
 }
 
-func newDaemonIdleTracker(c *config.Config, stop context.CancelFunc, logger *slog.Logger) *api.IdleTracker {
+func newDaemonIdleTracker(c *config.Config, stop context.CancelFunc, logger *slog.Logger) *idletrack.Tracker {
 	timeout := effectiveDaemonIdleTimeout(c, logger)
 	if timeout <= 0 {
 		return nil
 	}
-	return api.NewIdleTracker(timeout, func() {
+	return idletrack.New(timeout, func() {
 		repairLogger(logger).Info("background daemon idle timeout elapsed; shutting down", "timeout", timeout)
 		stop()
 	})
 }
 
-func newServeMCPEventsService(cfg *config.Config, st mcpevents.Store, idleTracker *api.IdleTracker, logger *slog.Logger) (*mcpevents.Service, error) {
+func newServeMCPEventsService(cfg *config.Config, st mcpevents.Store, idleTracker *idletrack.Tracker, logger *slog.Logger) (*mcpevents.Service, error) {
 	var idleHold mcpevents.IdleHold
 	if idleTracker != nil {
 		idleHold = idleTracker

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"io"
 	"log/slog"
 	"net"
@@ -2705,19 +2706,28 @@ func TestSearchRepairBlocksIdleAndStopsOnShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		require := require.New(t)
 		gate := NewSerialOperationGate()
-		idle := newIdleTrackerFixture(t, 20*time.Millisecond)
+		fired := make(chan struct{}, 1)
+		tracker := idletrack.New(20*time.Millisecond, func() { fired <- struct{}{} })
 		st := &recordingBackfillStore{recordingBackfillStoreBackend: base, started: make(chan struct{}, 1)}
-		srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger(), OperationGate: gate, IdleTracker: idle.tracker})
+		srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger(), OperationGate: gate, IdleTracker: tracker})
 		defer srv.cancelImports()
 		srv.ensureCLISearchIndexAsync(bindCLIStoreContext(t.Context(), st), true)
 		synctest.Wait()
 		require.NotEmpty(st.started, "backfill did not start")
-		idle.run(t)
-		idle.requireNotFiredWithin(t, 35*time.Millisecond, "idle fired while search repair was active")
+		go tracker.Run(t.Context())
+		select {
+		case <-fired:
+			require.FailNow("idle fired while search repair was active")
+		case <-time.After(35 * time.Millisecond):
+		}
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		require.NoError(srv.Shutdown(ctx), "shutdown must cancel the running backfill")
-		idle.requireFiredWithin(t, 80*time.Millisecond, "idle did not fire after search repair")
+		select {
+		case <-fired:
+		case <-time.After(80 * time.Millisecond):
+			require.FailNow("idle did not fire after search repair")
+		}
 	})
 }
 

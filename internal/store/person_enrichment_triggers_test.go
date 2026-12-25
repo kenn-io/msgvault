@@ -1202,7 +1202,7 @@ func TestOrganizationIdentityChangesInvalidateEnrichment(t *testing.T) {
 func TestCardDAVProjectionRetirementInvalidatesEnrichment(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	input := remoteResource(book.CanonicalURL+"retired.vcf", "remote-retired",
 		"Retired Person", "retired@example.test", `"one"`)
 	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{

@@ -512,3 +512,12 @@ func TestOutputMessageShowsLinkedMessages(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
 	assert.Equal(t, msg.LinkedMessageIDs, decoded.LinkedMessageIDs)
 }
+
+func TestOutputMessageShowsCalendar(t *testing.T) {
+	msg := &query.MessageDetail{Calendar: &store.CalendarProjection{Status: new("cancelled")}}
+	var text, encoded bytes.Buffer
+	require.NoError(t, outputMessageText(&text, msg))
+	assert.Contains(t, text.String(), "Status:  cancelled\nSize:")
+	require.NoError(t, outputMessageJSON(&encoded, msg))
+	assert.Contains(t, encoded.String(), `"calendar": {`)
+}
