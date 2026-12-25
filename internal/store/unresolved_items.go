@@ -214,7 +214,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		} else if strings.HasPrefix(item.ErrorKind, "directory_") {
 			id = strings.TrimSuffix(id, "#saving")
 		} else if strings.HasPrefix(item.ErrorKind, "mbox_") && strings.HasSuffix(id, "#saving") {
-			id = strings.TrimSuffix(id, "#saving")
+			id = strings.TrimSuffix(strings.TrimSuffix(id, "#saving"), MboxKeySuffix)
 			if len(id) >= 65 && id[len(id)-65] == '#' {
 				if _, err := hex.DecodeString(id[len(id)-64:]); err == nil {
 					id = id[:len(id)-65]

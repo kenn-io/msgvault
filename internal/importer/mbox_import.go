@@ -257,6 +257,7 @@ func ImportMbox(
 	// imported again, so a clean read proves the file complete.
 	// unresolvedHere maps each failure in this file to its kind.
 	unresolvedHere := make(map[string]string)
+	// savingHere is keyed like the message, by its hash and MboxKeySuffix.
 	type savingMarker struct{ id, kind string }
 	savingHere := make(map[string]savingMarker)
 	for _, item := range unresolvedBefore {
@@ -264,7 +265,7 @@ func ImportMbox(
 			part := strings.TrimSuffix(item.SourceMessageID, "#saving")
 			index := strings.LastIndex(part, "#")
 			hash := part[index+1:]
-			decoded, hashErr := hex.DecodeString(hash)
+			decoded, hashErr := hex.DecodeString(strings.TrimSuffix(hash, store.MboxKeySuffix))
 			if index >= 0 && hashErr == nil && len(decoded) == sha256.Size {
 				savingHere[hash] = savingMarker{item.SourceMessageID, item.ErrorKind}
 			}
@@ -331,6 +332,7 @@ func ImportMbox(
 	type pendingMboxMessage struct {
 		Msg        *mbox.Message
 		RawHash    string
+		SavingKey  string
 		SourceMsg  string
 		NextOffset int64
 		Seq        int64
@@ -455,7 +457,7 @@ func ImportMbox(
 					break
 				}
 				_, exists := existingAny[p.SourceMsg]
-				_, repair := savingHere[p.RawHash]
+				_, repair := savingHere[p.SavingKey]
 				if exists || repair || mime.DeletedInThunderbird(p.Msg.Raw) {
 					continue
 				}
@@ -531,13 +533,13 @@ func ImportMbox(
 
 			if lookedUp && !exists && mime.DeletedInThunderbird(p.Msg.Raw) {
 				summary.MessagesDeleted++
-				if marker, ok := savingHere[p.RawHash]; ok {
+				if marker, ok := savingHere[p.SavingKey]; ok {
 					if err := recordItem(marker.id, store.SyncRunItemStatusResolved, "", p.Seq); err != nil {
 						runErr = fmt.Errorf("resolve mbox saving item: %w", err)
 						failSync(runErr.Error())
 						return true
 					}
-					delete(savingHere, p.RawHash)
+					delete(savingHere, p.SavingKey)
 				}
 				if !checkpointBlocked {
 					lastCheckpointOffset = p.NextOffset
@@ -563,7 +565,7 @@ func ImportMbox(
 				continue
 			}
 
-			marker, needsRepair := savingHere[p.RawHash]
+			marker, needsRepair := savingHere[p.SavingKey]
 			if exists && !retryFile && !needsRepair {
 				summary.MessagesSkipped++
 
@@ -629,7 +631,7 @@ func ImportMbox(
 			}
 			markSaving := !exists || needsRepair
 			if !needsRepair {
-				marker.id = itemPrefix + strconv.FormatInt(p.Seq, 10) + "#" + p.RawHash + "#saving"
+				marker.id = itemPrefix + strconv.FormatInt(p.Seq, 10) + "#" + p.SavingKey + "#saving"
 			}
 			kind := "mbox_ingest"
 			if opts.AttachmentsDir != "" {
@@ -673,7 +675,7 @@ func ImportMbox(
 					failSync(runErr.Error())
 					return true
 				}
-				delete(savingHere, p.RawHash)
+				delete(savingHere, p.SavingKey)
 			}
 			if err != nil {
 				if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
@@ -782,7 +784,8 @@ func ImportMbox(
 			}
 		}
 		storedKey, err := st.MboxKeyByHash(ctx, src.ID, rawHash)
-		if err == nil && storedKey == "" && oldHash != rawHash {
+		_, oldSaving := savingHere[oldHash]
+		if err == nil && (storedKey == "" || oldSaving) && oldHash != rawHash {
 			var oldKey string
 			oldKey, err = st.MboxKeyByHash(ctx, src.ID, oldHash)
 			if store.MboxKeyCoversBlankLine(oldKey) {
@@ -790,10 +793,6 @@ func ImportMbox(
 				// so a retry completes the archived message without changing it.
 				storedKey, rawHash = oldKey, oldHash
 				msg.Raw = append(msg.Raw, msg.Terminator...)
-			} else if marker, saving := savingHere[oldHash]; saving && err == nil && oldKey == "" {
-				// It stopped before it saved the message, so save it as new mail.
-				savingHere[rawHash] = marker
-				delete(savingHere, oldHash)
 			}
 		}
 		if err != nil {
@@ -808,9 +807,35 @@ func ImportMbox(
 			continue
 		}
 		sourceMsgID := cmp.Or(storedKey, store.MboxMessageKey(rawHash, msgSeq))
+		savingKey := rawHash
+		if !store.MboxKeyCoversBlankLine(sourceMsgID) {
+			savingKey += store.MboxKeySuffix
+		}
+		// An earlier version may have stopped before it saved this message. Rename
+		// its marker before saving, so a later run finds it by the message's key
+		// and another message with the old hash does not settle it.
+		for _, hash := range []string{oldHash, rawHash} {
+			old, ok := savingHere[hash]
+			if !ok || hash == savingKey {
+				continue
+			}
+			marker := savingMarker{strings.TrimSuffix(old.id, hash+"#saving") + savingKey + "#saving", old.kind}
+			err := recordItem(marker.id, store.SyncRunItemStatusError, marker.kind, readSeq)
+			if err == nil {
+				err = recordItem(old.id, store.SyncRunItemStatusResolved, "", readSeq)
+			}
+			if err != nil {
+				runErr = fmt.Errorf("rename mbox saving item: %w", err)
+				failSync(runErr.Error())
+				return summary, runErr
+			}
+			savingHere[savingKey] = marker
+			delete(savingHere, hash)
+		}
 		pending = append(pending, pendingMboxMessage{
 			Msg:        msg,
 			RawHash:    rawHash,
+			SavingKey:  savingKey,
 			SourceMsg:  sourceMsgID,
 			NextOffset: nextOffset,
 			Seq:        readSeq,

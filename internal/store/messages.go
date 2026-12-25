@@ -545,18 +545,18 @@ func (s *Store) MboxKeyByHash(ctx context.Context, sourceID int64, hash string) 
 
 func mboxKeyPrefix(hash string) string { return "mbox-" + hash }
 
-// mboxKeySuffix ends keys whose hash covers only the message. The hash in a key
-// without it also covers the blank line that ends the entry in the file.
-const mboxKeySuffix = "-m"
+// MboxKeySuffix ends keys and saving markers whose hash covers only the message.
+// Without it, the hash also covers the blank line that ends the entry in the file.
+const MboxKeySuffix = "-m"
 
 // MboxMessageKey returns the source key for a message in an MBOX file.
 func MboxMessageKey(hash string, seq int64) string {
-	return fmt.Sprintf("%s-%d%s", mboxKeyPrefix(hash), seq, mboxKeySuffix)
+	return fmt.Sprintf("%s-%d%s", mboxKeyPrefix(hash), seq, MboxKeySuffix)
 }
 
 // MboxKeyCoversBlankLine reports whether an earlier version wrote the key.
 func MboxKeyCoversBlankLine(key string) bool {
-	return key != "" && !strings.HasSuffix(key, mboxKeySuffix)
+	return key != "" && !strings.HasSuffix(key, MboxKeySuffix)
 }
 
 // MessageExistsBatch checks which message IDs already exist in the database.
