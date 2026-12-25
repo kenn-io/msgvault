@@ -662,7 +662,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		// Words beside a bold word, and lines above an opening list, go outside their tags.
 		if edit.Start == edit.End {
 			at, inList := -1, false
-			if !strings.HasPrefix(edit.New, "*") {
+			if !strings.Contains(edit.New, "*") {
 				if i > 0 && spans[i-1].boldEnd > 0 && !spans[i-1].linkAddress && (i == len(spans) || spans[i].start >= edit.Start) {
 					word := spans[i-1]
 					since := plain[word.end:edit.Start]
