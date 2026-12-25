@@ -154,23 +154,19 @@ func runServeStatus(cmd *cobra.Command, dataDir string) error {
 
 func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string) error {
 	out := cmd.OutOrStdout()
-	if rt := findDaemonRuntime(cmd.Context(), dataDir); rt != nil {
+	if rt := findAnyDaemonRuntimeContext(cmd.Context(), dataDir); rt != nil {
 		lines := serveStatusLines(rt)
 		if health := fetchDaemonHealthWithAPIKey(cmd.Context(), provedDaemonHTTPClient(onlyDaemonRecord(rt.Record)), urlFromDaemonRuntime(rt), apiKey, rt.Record.Metadata[runtimeShutdownToken]); health != nil {
 			lines = append(lines, vectorStatusLines(health.Vector)...)
 			lines = append(lines, operationStatusLines(health.Operation)...)
 			lines = append(lines, failingSourceStatusLines(health)...)
 		}
+		if daemonRuntimeCompatibilityError(rt) != nil {
+			lines = append(lines, "Another version of the daemon is running; run `msgvault daemon restart` with the newer of the two versions.")
+		}
 		for _, line := range lines {
 			_, _ = fmt.Fprintln(out, line)
 		}
-		return nil
-	}
-	if rt := findAnyDaemonRuntimeContext(cmd.Context(), dataDir); rt != nil {
-		for _, line := range serveStatusLines(rt) {
-			_, _ = fmt.Fprintln(out, line)
-		}
-		_, _ = fmt.Fprintln(out, "Another version of the daemon is running; run `msgvault daemon restart`.")
 		return nil
 	}
 	recs, err := listLiveDaemonRuntimeRecords(dataDir)
