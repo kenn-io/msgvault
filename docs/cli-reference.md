@@ -328,8 +328,11 @@ default, a newer compatible CLI restarts an older local daemon before sending a
 request. A source-build CLI also replaces the release daemon it was built from,
 or one from an earlier release. If a running daemon comes from another source
 build of the same release, the CLI leaves it running and prints the restart
-command. A daemon whose API schema is older than the CLI's is still replaced,
-unless `daemon_auto_restart = "never"` or `daemon_auto_start = false`. Set
+command, unless the daemon reports an older API schema version than the CLI's.
+The CLI replaces that daemon, except with `daemon_auto_restart = "never"` or
+`daemon_auto_start = false`. Most API additions do not raise the schema version,
+so a daemon left running can lack a route or option your CLI has; run
+`msgvault daemon restart` to replace it. Set
 `[server].daemon_auto_restart` to `newer`, `never`, or `always` to control this
 lifecycle behavior; see the [restart policy](configuration.md#server).
 
@@ -4057,7 +4060,7 @@ msgvault search <query> [flags]
 | `--mode` | Search mode: `fts` (default), `vector`, or `hybrid`. `vector` and `hybrid` require vector search to be configured. |
 | `--explain` | Include per-signal scores (RRF, BM25, vector) in the output. Only applies to `--mode vector` and `--mode hybrid`. |
 | `--snippet` | Add a bounded match-context column. |
-| `--sort date` | Display the retrieved vector/hybrid page newest first; requires `--mode vector` or `--mode hybrid`. |
+| `--sort` | Result order: `date` (newest first) or `relevance` (best match first). Defaults to `date` for `--mode fts` and `relevance` for `--mode vector` and `--mode hybrid`. |
 
 The table adds a `STATE` column with `DRAFT` for an unsent draft, and `SENT`,
 `SPAM`, or `TRASH` from the message's labels. Every JSON result carries
@@ -4110,12 +4113,16 @@ is visible. See `show-message` below for the detector and one-time backfill.
 
 Use `--mode hybrid` for natural-language intent paired with lexical clues, and
 `--mode vector` for meaning alone. Date operators filter before ranking, while
-`--sort date` sorts only the retrieved page. For example:
+`--sort date` sorts only the retrieved page in these modes. For example:
 
 ```bash
 msgvault search 'how did we approve the budget from:sender@example.com after:2026-01-01' --mode hybrid --explain
 msgvault search 'release planning newer_than:90d' --mode vector --sort date --snippet
 ```
+
+With `--mode fts`, `--sort relevance` ranks every match before choosing the page. It requires daemon API schema 5.154.0 or newer.
+Searches with ` | `, searches with only filters, and archives without a full-text
+index stay newest first.
 
 When a first-page FTS search with free text returns zero results and a usable
 embedding generation exists, `search` suggests hybrid mode on stderr. Non-active

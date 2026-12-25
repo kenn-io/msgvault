@@ -2363,8 +2363,12 @@ func TestHandleCLISearchDeletionScope(t *testing.T) {
 	tests := []struct {
 		name      string
 		rawScope  string
+		sort      string
 		wantScope search.DeletionScope
 	}{
+		{name: "date", sort: "date", wantScope: search.DeletionScopeActive},
+		{name: "relevance", sort: "relevance", wantScope: search.DeletionScopeActive},
+		{name: "wrong", sort: "wrong"},
 		{name: "default_active", wantScope: search.DeletionScopeActive},
 		{name: "explicit_active", rawScope: "active", wantScope: search.DeletionScopeActive},
 		{name: "deleted", rawScope: "deleted", wantScope: search.DeletionScopeDeleted},
@@ -2372,10 +2376,10 @@ func TestHandleCLISearchDeletionScope(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var gotScope search.DeletionScope
+			var got *search.Query
 			engine := &querytest.MockEngine{
 				SearchFunc: func(_ context.Context, q *search.Query, _, _ int) ([]query.MessageSummary, error) {
-					gotScope = q.DeletionScope
+					got = q
 					return nil, nil
 				},
 			}
@@ -2388,10 +2392,20 @@ func TestHandleCLISearchDeletionScope(t *testing.T) {
 			if tt.rawScope != "" {
 				target += "&deletion_scope=" + tt.rawScope
 			}
+			if tt.sort != "" {
+				target += "&sort=" + tt.sort
+			}
 			resp := httptest.NewRecorder()
 			srv.Router().ServeHTTP(resp, httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil))
+			if tt.sort == "wrong" {
+				assert.Equal(t, http.StatusBadRequest, resp.Code)
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			assert.Equal(t, tt.sort == "relevance", got.SortRelevance)
 			require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-			assert.Equal(t, tt.wantScope, gotScope)
+			assert.Equal(t, tt.wantScope, got.DeletionScope)
 		})
 	}
 }
@@ -9965,18 +9979,14 @@ func TestHybridSearchAttachmentMetadataJSON(t *testing.T) {
 }
 
 func TestParseAggregateOptionsInvalidSearchValues(t *testing.T) {
-	t.Run("alpha | before:invalid", func(t *testing.T) {
-		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/aggregates?search_query="+url.QueryEscape("alpha | before:invalid"), nil)
-		_, err := parseAggregateOptions(request)
-		require.Error(t, err)
-	})
-	t.Run("alpha before:invalid", func(t *testing.T) {
-		text := "alpha before:invalid"
+	for _, text := range []string{"alpha | before:invalid", "alpha before:invalid"} {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/aggregates?search_query="+url.QueryEscape(text), nil)
-		opts, err := parseAggregateOptions(request)
-		require.NoError(t, err)
-		assert.Equal(t, text, opts.SearchQuery)
-	})
+		_, err := parseAggregateOptions(request)
+		require.ErrorContains(t, err, "YYYY-MM-DD")
+	}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/text/aggregates?search_query=after:02/05/2026", nil)
+	_, err := parseTextAggregateOptions(r)
+	require.ErrorContains(t, err, "search_query")
 }
 
 func TestHandleSearchPipeLiteralModes(t *testing.T) {
@@ -10372,6 +10382,34 @@ func TestHandleGmailIDsByFilterRefusesIndexRebuiltDuringSearch(t *testing.T) {
 		assert.Equal(t, want, w.Code, "%s: %s", mode, w.Body.String())
 		if want == http.StatusConflict {
 			assert.Contains(t, w.Body.String(), "search_index_incomplete")
+		}
+	}
+}
+
+func TestHandleSearchQuotedPhrase(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("gmail", "phrase@example.test")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), src.ID, "phrase", "Plans")
+	require.NoError(t, err)
+	for _, subject := range []string{"the annual plan", "the plan is annual"} {
+		id, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: subject, MessageType: store.MessageTypeEmail, Subject: sql.NullString{String: subject, Valid: true}})
+		require.NoError(t, err)
+		require.NoError(t, st.UpsertFTS(id, subject, "", "", "", ""))
+	}
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
+	for _, tc := range []struct {
+		q    string
+		want int
+	}{{`"annual plan"`, 1}, {`""`, 0}, {"include:cold", 2}, {"annual\tplan", 2}, {"annual\nplan", 2}, {"annual\u00a0plan", 2}, {"\"annual\tplan\"", 1}} {
+		resp := httptest.NewRecorder()
+		srv.Router().ServeHTTP(resp, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q="+url.QueryEscape(tc.q), nil))
+		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		var body SearchResult
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+		require.Len(t, body.Messages, tc.want)
+		if tc.want == 1 {
+			assert.Equal(t, "the annual plan", body.Messages[0].Subject)
 		}
 	}
 }
