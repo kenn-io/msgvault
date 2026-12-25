@@ -21,6 +21,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/explorecatalog"
+	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
@@ -1611,7 +1612,8 @@ func (s *Server) resolveExploreSearchWith(
 	parsed.DeletionScope = lexicalDeletionScope(filters.Deletion)
 	matchable := applyLexicalFilterPushdown(parsed, filters)
 	if matchable {
-		if err := s.expandSearchParticipants(ctx, parsed); err != nil {
+		st, _ := s.store.(ClusterLookupStore)
+		if err := personscope.ExpandGroups(ctx, s.queryEngineForContext(ctx), st, parsed.ParticipantGroups); err != nil {
 			writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
 			return query.SearchSpec{}, "", false
 		}
@@ -1650,18 +1652,6 @@ func (s *Server) resolveExploreSearchWith(
 		Mode: query.SearchFullText, Query: request.Query, CandidateMessageIDs: ids,
 		LexicalIndexRevision: revision, CandidatePoolSaturated: saturated,
 	}, "", true
-}
-
-func (s *Server) expandSearchParticipants(ctx context.Context, parsed *search.Query) error {
-	st, _ := s.store.(ClusterLookupStore)
-	for i, ids := range parsed.ParticipantGroups {
-		members, err := s.expandParticipantGroup(ctx, st, ids)
-		if err != nil {
-			return err
-		}
-		parsed.ParticipantGroups[i] = members
-	}
-	return nil
 }
 
 // applyLexicalFilterPushdown intersects supported filters with query operators
@@ -1835,7 +1825,8 @@ func (s *Server) resolveExploreVectorSearch(
 	if !applyLexicalFilterPushdown(parsed, exploreCtx) {
 		return s.resolveEmptyVectorCandidates(ctx, w, request, state, requestHash, lexicalSpec)
 	}
-	if err := s.expandSearchParticipants(ctx, parsed); err != nil {
+	st, _ := s.store.(ClusterLookupStore)
+	if err := personscope.ExpandGroups(ctx, s.queryEngineForContext(ctx), st, parsed.ParticipantGroups); err != nil {
 		writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
 		return query.SearchSpec{}, "", false
 	}
