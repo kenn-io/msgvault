@@ -317,7 +317,7 @@ func synctechImportOptions(src config.SynctechSMSSource, cfg *config.Config) syn
 	if cfg != nil {
 		attachmentsDir = cfg.AttachmentsDir()
 	}
-	opts := synctechsms.ImportOptions{
+	return synctechsms.ImportOptions{
 		OwnerPhone:         src.OwnerPhone,
 		AttachmentsDir:     attachmentsDir,
 		IncludeSMS:         src.IncludeSMS,
@@ -325,11 +325,6 @@ func synctechImportOptions(src config.SynctechSMSSource, cfg *config.Config) syn
 		IncludeCalls:       src.IncludeCalls,
 		IncludeAttachments: src.IncludeAttachments,
 	}
-	if !src.IncludeSMS && !src.IncludeMMS {
-		// The import- prefix keeps calls-only polls out of message freshness checks.
-		opts.RunType = "import-synctech-sms-calls"
-	}
-	return opts
 }
 
 func init() {

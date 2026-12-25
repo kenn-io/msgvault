@@ -12,8 +12,8 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/tui/termtext"
 	"go.kenn.io/msgvault/internal/daemonclient"
-	"go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/loops"
+	"go.kenn.io/msgvault/internal/loops/freshness"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -215,7 +215,7 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 	if len(result.Items) == 0 {
 		var sb strings.Builder
 		sb.WriteString("No open loops.\n")
-		writeLoopWarnings(&sb, result, now)
+		freshness.WriteWarnings(&sb, result, now, loopAge)
 		if _, err := io.WriteString(w, sb.String()); err != nil {
 			return fmt.Errorf("write loops: %w", err)
 		}
@@ -255,7 +255,7 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 			fmt.Fprintf(&notes, "Showing the oldest %d; more loops remain.\n", limit)
 		}
 	}
-	writeLoopWarnings(&notes, result, now)
+	freshness.WriteWarnings(&notes, result, now, loopAge)
 	if notes.Len() > 0 {
 		sb.WriteString("\n" + notes.String())
 	}
@@ -263,48 +263,6 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 		return fmt.Errorf("write loops: %w", err)
 	}
 	return nil
-}
-
-// writeLoopWarnings reports gaps in the archive and in the scan.
-func writeLoopWarnings(sb *strings.Builder, result generated.LoopListResponse, now time.Time) {
-	skipped := result.SkippedUnparseable
-	switch {
-	case skipped == 1:
-		sb.WriteString("1 stored message could not be read, so a reply in it may have settled a loop.\n")
-	case skipped > 1:
-		fmt.Fprintf(sb, "%d stored messages could not be read, so a reply in one may have settled a loop.\n", skipped)
-	}
-	if result.CoverageIncomplete {
-		fmt.Fprint(sb, "More history remains. Run the list again to continue checking.\n")
-	}
-	if len(result.BehindSources) == 0 {
-		return
-	}
-	n := len(result.BehindSources)
-	fmt.Fprintf(sb, "Newer messages may be missing from %d %s:\n", n, plural(int64(n), "account", "accounts"))
-	rows := newTableWriter(sb)
-	clean := func(s string) string { return strings.ReplaceAll(textutil.SanitizeTerminal(s), "\t", " ") }
-	for _, src := range result.BehindSources {
-		address := src.Identifier
-		if src.SourceType == "imap" {
-			if parsed, err := imap.ParseIdentifier(address); err == nil && parsed.Username != "" {
-				address = parsed.Username
-			}
-		}
-		name, detail := clean(address), clean(src.SourceType)
-		if src.DisplayName != nil {
-			if display := clean(*src.DisplayName); display != "" && display != name {
-				detail += ", " + name
-				name = display
-			}
-		}
-		age := "never synced"
-		if src.LastSyncedAt != nil {
-			age = "last synced " + loopAge(now.Sub(*src.LastSyncedAt)) + " ago"
-		}
-		_, _ = fmt.Fprintf(rows, "  %s (%s)\t%s\t%s\n", name, detail, age, clean(src.Hint))
-	}
-	_ = rows.Flush() // strings.Builder cannot fail.
 }
 
 func loopAge(d time.Duration) string {
