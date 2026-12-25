@@ -139,7 +139,7 @@ func messageIDList(id string) []string {
 	return []string{id}
 }
 
-var surname = regexp.MustCompile(`("(?:\\.|[^"\\])*"|\((?:\\.|[^()\\])*\))|(^|[,;])[^,;<>"@()]+,(\s*(?:"[^"]+"|[^,;<>"@()\s])(?:"[^"]*"|[^,;<>"@()])*<)`) // Quoted text, comment, or "Smith,".
+var surname = regexp.MustCompile(`("(?:\\.|[^"\\])*"|\((?:(?:\\.|[^()\\])*\)|.*))|(^|[,;])[^,;<>"@()]+,(\s*(?:"[^"]+"|[^,;<>"@()\s])(?:"[^"]*"|[^,;<>"@()])*<)`) // Quoted text, comment, or "Smith,".
 
 // parseAddresses retries a list with each "Smith, Bob <...>" read as Bob, and returns what it parsed.
 func parseAddresses(value string) ([]*mail.Address, string, error) {

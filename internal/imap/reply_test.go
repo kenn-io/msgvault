@@ -273,8 +273,13 @@ func TestSurnameRetryLeavesQuotedMailbox(t *testing.T) {
 	}{
 		{`Smith, Bob <bob@example.org>, "x, y, z <w>"@example.org`, []string{"bob@example.org", "x, y, z <w>@example.org"}},
 		{`a@example.org ("), "x, y, z <w>"@example.org, Smith, Bob <bob@example.org>`, []string{"a@example.org", "x, y, z <w>@example.org", "bob@example.org"}},
+		{`a@example.org (outer (inner) "), "x, y, z <w>"@example.org, Smith, Bob <bob@example.org>`, nil},
 	} {
 		got, err := HeaderAddresses(mail.Header{"To": {tc.to}}, "To")
+		if tc.want == nil {
+			require.ErrorContains(t, err, "original message's To line", tc.to)
+			continue
+		}
 		require.NoError(t, err, tc.to)
 		require.Len(t, got, len(tc.want), tc.to)
 		for i, want := range tc.want {
