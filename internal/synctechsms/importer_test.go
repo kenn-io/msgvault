@@ -1083,15 +1083,21 @@ func TestUnknownReplay(t *testing.T) {
 			dir := t.TempDir()
 			writeFile(t, filepath.Join(dir, "backup.xml"), "<smses>"+tc.records+"</smses>")
 			imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true})
+			var ids []int64
 			for replay := range 2 {
 				if replay == 1 {
+					// Earlier imports left the sender out of the search entry.
+					for _, id := range ids {
+						require.NoError(t, f.Store.UpsertFTSContext(ctx, id, "", "hello", "", "", ""))
+					}
 					_, err := f.Store.DB().ExecContext(ctx, f.Store.Rebind("UPDATE conversations SET title=? WHERE id IN (SELECT conversation_id FROM messages)"), tc.storedTitle)
 					require.NoError(t, err)
 					_, err = f.Store.DB().ExecContext(ctx, "UPDATE participants SET display_name='(Unknown)' WHERE phone_number <> '+15550000001'")
 					require.NoError(t, err)
 				}
-				_, err := imp.ImportPath(ctx, dir)
+				summary, err := imp.ImportPath(ctx, dir)
 				require.NoError(t, err)
+				ids = summary.MessageIDs
 				var title, name string
 				require.NoError(t, f.Store.DB().QueryRowContext(ctx, "SELECT c.title, COALESCE(p.display_name,'') FROM conversations c JOIN messages m ON m.conversation_id=c.id JOIN participants p ON p.id=m.sender_id LIMIT 1").Scan(&title, &name))
 				assert.Equal(t, tc.name, name)
