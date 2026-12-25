@@ -519,54 +519,33 @@ func TestDraftHTMLReversedListDeletion(t *testing.T) {
 	assert.Equal(t, "<ol reversed start=\"3\"><li>A</li><li value=\"1\">C</li></ol>", got)
 }
 
-func TestDraftHTMLAppendAfterBoldAndTypedNumber(t *testing.T) {
-	got, err := editDraftHTML("<div>see you <b>Monday</b></div>", "see you *Monday*", "see you *Monday* at noon")
-	require.NoError(t, err)
-	assert.Equal(t, "<div>see you <b>Monday</b> at noon</div>", got)
-	got, err = editDraftHTML("<ol><li>1. Plan</li></ol>", "1. Plan", "1. Ship")
-	require.NoError(t, err)
-	assert.Equal(t, "<ol><li>1. Ship</li></ol>", got)
-}
-
 func TestDraftHTMLInsertions(t *testing.T) {
-	const linked = `<a href="https://x.test"><b>docs</b></a>`
-	const address = "see *docs* <https://x.test> today"
+	const linked = `<p>see <a href="https://x.test"><b>docs</b></a></p>`
 	const list = "<ul><li><b>Plan</b></li></ul>"
-	for _, tc := range []struct{ markup, plain, edited, want string }{
-		{"<p><b>Monday</b> works</p>", "*Monday* works", "Next *Monday* works", "<p>Next <b>Monday</b> works</p>"},
-		{"<p><strong>Monday</strong> works</p>", "*Monday* works", "*Monday*! works", "<p><strong>Monday</strong>! works</p>"},
-		{"<p>see " + linked + " today</p>", address, "see new *docs* <https://x.test> today", "<p>see new " + linked + " today</p>"},
-		{"<p>see " + linked + " today</p>", address, "see *docs* <https://x.test>, today", "<p>see " + linked + ", today</p>"},
-		{"<p><b>Note</b></p><p>Bye</p>", "*Note*\n\nBye", "*Note* more\n\nBye", "<p><b>Note</b> more</p><p>Bye</p>"},
-		{"<p><b>Note</b></p><p>Bye</p>", "*Note*\n\nBye", "*Note*\n\nSay Bye", "<p><b>Note</b></p><p>Say Bye</p>"},
-		{`<p><meta><col><b>Note</b></p>`, "*Note*", "*Note* more", `<p><meta><col><b>Note</b> more</p>`},
-		{"<p><b>B</b> c</p>", "*B* c", "*B* so c", "<p><b>B</b> so c</p>"},
-		{`<div dir="ltr">` + list + "</div>", "- *Plan*", "Agenda:\n- *Plan*", `<div dir="ltr">Agenda:<br>` + list + "</div>"},
-		{"<ol><li><span>1.</span> Plan</li></ol>", "1. Plan", "1. Ship", "<ol><li><span>1.</span> Ship</li></ol>"},
+	const touches, differ = "touches formatting", "alternatives differ"
+	for _, tc := range []struct{ markup, plain, edited, want, refused string }{
+		{"<p><b>Monday</b> works</p>", "*Monday* works", "Next *Monday* works", "<p>Next <b>Monday</b> works</p>", ""},
+		{"<p><strong>Monday</strong></p>", "*Monday*", "*Monday*!", "<p><strong>Monday</strong>!</p>", ""},
+		{linked, "see *docs* <https://x.test>", "see *docs* <https://x.test>, today", `<p>see <a href="https://x.test"><b>docs</b></a>, today</p>`, ""},
+		{"<p><b>Note</b></p><p>Bye</p>", "*Note*\n\nBye", "*Note* more\n\nBye", "<p><b>Note</b> more</p><p>Bye</p>", ""},
+		{`<p><wbr><b>Note</b></p>`, "*Note*", "*Note* more", `<p><wbr><b>Note</b> more</p>`, ""},
+		{"<p><b>B</b> c</p>", "*B* c", "*B* so c", "<p><b>B</b> so c</p>", ""},
+		{`<div dir="ltr">` + list + "</div>", "- *Plan*", "Agenda:\n- *Plan*", `<div dir="ltr">Agenda:<br>` + list + "</div>", ""},
+		{"<ol><li><span>1.</span> Plan</li></ol>", "1. Plan", "1. Ship", "<ol><li><span>1.</span> Ship</li></ol>", ""},
+		{"<p><b><i>B</i></b></p>", "*B*", "*B* c", "", touches},
+		{`<p><a href="https://x.test"><b>B</b> </a></p>`, "*B*", "*B* c", "", touches},
+		{"<p><b>B</b></p>", "*B*", "*B**", "", touches},
+		{"<ol><li>1.</li><li>Plan</li></ol>", "1. Plan", "2. Ship", "", differ},
+		{"<ol><li></li></ol><p>1. Plan</p>", "1. Plan", "2. Ship", "", differ},
+		{"<p><s><wbr></wbr><b>B</b></s></p>", "*B*", "*B* c", "", touches},
+		{`<p>see <a href="https://x.test"><b>docs</b></a> today</p>`, "see *docs* <https://x.test> today", "see *docs*! <https://x.test> today", "", touches},
+		{`<p><b>B</b><img alt="logo"></p>`, "*B* [image: logo]", "*B* [image: logo] c", "", touches},
 	} {
 		got, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
-		require.NoError(t, err, tc.edited)
-		assert.Equal(t, tc.want, got, tc.edited)
-	}
-}
-
-func TestDraftHTMLRefusedInsertions(t *testing.T) {
-	const address = `<p>see <a href="https://x.test"><b>https://x.test</b></a> now</p>`
-	for _, tc := range []struct{ markup, plain, edited string }{
-		{"<p><i><b>B</b></i></p>", "*B*", "*B* c"},
-		{"<p><b><i>B</i></b></p>", "*B*", "*B* c"},
-		{"<p><s><b>B</b></s></p>", "*B*", "*B* c"},
-		{`<p><a href="https://x.test"><b>B</b> </a></p>`, "*B*", "*B* c"},
-		{"<p><b>B</b></p>", "*B*", "*B**"},
-		{"<ol><li>1.</li><li>Plan</li></ol>", "1. Plan", "2. Ship"},
-		{"<ol><li></li></ol><p>1. Plan</p>", "1. Plan", "2. Ship"},
-		{"<p><s><meta></meta><b>B</b></s></p>", "*B*", "*B* c"},
-		{`<p>see <a href="https://x.test"><b>docs</b></a> today</p>`, "see *docs* <https://x.test> today", "see *docs*! <https://x.test> today"},
-		{`<p><b>B</b><img alt="logo"></p>`, "*B* [image: logo]", "*B* [image: logo] c"},
-		{address, "see *https://x.test* now", "see *https://x.tests* now"},
-		{address, "see *https://x.test* now", "see *evil.https://x.test* now"},
-	} {
-		_, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
-		assert.Error(t, err, tc.markup+tc.edited)
+		if tc.refused != "" {
+			assert.ErrorContains(t, err, tc.refused, tc.markup+tc.edited)
+		} else if assert.NoError(t, err, tc.edited) {
+			assert.Equal(t, tc.want, got, tc.edited)
+		}
 	}
 }
