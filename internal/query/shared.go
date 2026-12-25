@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -110,6 +111,26 @@ func participantNameExpr(alias string) string {
 		"COALESCE(%s, NULLIF(%s.phone_number, ''), NULLIF(%s.email_address, ''), %s)",
 		name, alias, alias, identityindex.ParticipantIdentifierExpr(alias, ""),
 	)
+}
+
+// readerNameExprs lists what message detail and thread reads try before the
+// stored values: the participant's own name when it may be shown, then the saved
+// person name. The stored values still follow, so a name imported before names
+// had import evidence reads as it did.
+func readerNameExprs(ctx context.Context, alias string) string {
+	return "CASE WHEN " + store.FullParticipantNameWhere(alias+".id", alias+".display_name") +
+		" THEN NULLIF(TRIM(" + alias + ".display_name), '') END, " + store.PersonNameSQL(ctx, alias+".id")
+}
+
+// readerRecipientNameExpr is RecipientNameExpr with the saved person name.
+func readerRecipientNameExpr(ctx context.Context, mrAlias, pAlias string) string {
+	return "COALESCE(NULLIF(TRIM(" + mrAlias + ".display_name), ''), " + readerNameExprs(ctx, pAlias) + ", " +
+		parquetviews.RecipientNameExpr(mrAlias, pAlias) + ")"
+}
+
+// readerParticipantNameExpr is participantNameExpr with the saved person name.
+func readerParticipantNameExpr(ctx context.Context, alias string) string {
+	return "COALESCE(" + readerNameExprs(ctx, alias) + ", " + participantNameExpr(alias) + ")"
 }
 
 // sqliteSenderJoin binds a message's first "from" recipient row (mr_from) and
@@ -298,8 +319,8 @@ func fetchParticipantsShared(ctx context.Context, db store.SQLReader, rebind reb
 			  AND mr_explicit.recipient_type = 'from'
 		  )
 	`,
-		eligibleRecipientNameExpr(ctx, "mr", "p"),
-		eligibleParticipantNameExpr(ctx, "p"),
+		readerRecipientNameExpr(ctx, "mr", "p"),
+		readerParticipantNameExpr(ctx, "p"),
 	)), msg.ID, msg.ID)
 	if err != nil {
 		return err

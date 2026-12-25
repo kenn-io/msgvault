@@ -456,16 +456,10 @@ func TestShowThreadNamesRepliesEditsReactionsAndFiles(t *testing.T) {
 	require.NoError(err)
 	conv, err := st.EnsureConversation(ctx, source.ID, "chat", "Chat")
 	require.NoError(err)
-	// Resolve senders as a chat import does, so the chat backs their names.
-	member := func(email, name string) int64 {
-		resolved, err := st.ResolveConversationParticipantContext(ctx, conv, store.ConversationParticipantIdentity{
-			IdentifierType: "beeper", IdentifierValue: email, DisplayName: name, Email: email,
-		})
-		require.NoError(err)
-		return resolved.ParticipantID
-	}
-	ann := member("ann@example.com", "Ann")
-	bo := member("bo@example.com", "Bo")
+	ann, err := st.EnsureParticipantContext(ctx, "ann@example.com", "Ann", "example.com")
+	require.NoError(err)
+	bo, err := st.EnsureParticipantContext(ctx, "bo@example.com", "Bo", "example.com")
+	require.NoError(err)
 
 	minute := 0
 	add := func(sender int64, body string, replyTo int64, edited bool) int64 {

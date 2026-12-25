@@ -510,8 +510,8 @@ func (e *SQLiteEngine) fillThreadParticipants(ctx context.Context, messages []Th
 			  )
 		) participants
 		ORDER BY message_id, recipient_id
-	`, eligibleRecipientNameExpr(ctx, "mr", "p"), strings.Join(placeholders, ","),
-		eligibleParticipantNameExpr(ctx, "p")), slices.Concat(ids, ids)...)
+	`, readerRecipientNameExpr(ctx, "mr", "p"), strings.Join(placeholders, ","),
+		readerParticipantNameExpr(ctx, "p")), slices.Concat(ids, ids)...)
 	if err != nil {
 		return fmt.Errorf("fetch thread participants: %w", err)
 	}
