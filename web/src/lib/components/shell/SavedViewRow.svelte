@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { appShortcuts, IconButton, Menu, MenuContent, MenuItem, MenuTrigger, TextInput, Tooltip } from '@kenn-io/kit-ui';
+  import { appShortcuts, IconButton, isComposingKey, Menu, MenuContent, MenuItem, MenuTrigger, TextInput, Tooltip } from '@kenn-io/kit-ui';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import { tick } from 'svelte';
 
@@ -106,6 +106,7 @@
   }
 
   function renameKeydown(event: KeyboardEvent): void {
+    if (isComposingKey(event)) return;
     if (event.key === 'Enter') {
       event.preventDefault();
       void commitRename();
