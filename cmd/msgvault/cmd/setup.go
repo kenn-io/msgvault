@@ -172,8 +172,8 @@ func configuredTimezone(cfg *config.Config) string {
 	return ""
 }
 
-// nasActivityBlock writes only a chosen time zone. Without one the NAS uses its
-// own for meeting dates.
+// nasActivityBlock writes only a chosen time zone. Without one the NAS uses
+// the TZ value in the bundle's docker-compose.yml for meeting dates.
 func nasActivityBlock(zone string) string {
 	if zone == "" {
 		return ""
