@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/textutil"
 	"golang.org/x/net/html"
 )
 
@@ -139,12 +140,12 @@ type htmlMediaRef struct {
 func htmlMediaSrc(n *html.Node) string {
 	switch n.Data {
 	case "img":
-		return htmlAttr(n, "src")
+		return textutil.HTMLAttr(n, "src")
 	case "video", "audio":
-		src := htmlAttr(n, "src")
+		src := textutil.HTMLAttr(n, "src")
 		for c := n.FirstChild; c != nil && src == ""; c = c.NextSibling {
 			if c.Type == html.ElementNode && c.Data == "source" {
-				src = htmlAttr(c, "src")
+				src = textutil.HTMLAttr(c, "src")
 			}
 		}
 		if isRelativePath(src) {
@@ -153,17 +154,8 @@ func htmlMediaSrc(n *html.Node) string {
 	case "a":
 		// Exports keep media in subfolders; a link without one is a page
 		// anchor or something the sender typed.
-		if href := htmlAttr(n, "href"); isRelativePath(href) && strings.Contains(href, "/") {
+		if href := textutil.HTMLAttr(n, "href"); isRelativePath(href) && strings.Contains(href, "/") {
 			return href
-		}
-	}
-	return ""
-}
-
-func htmlAttr(n *html.Node, key string) string {
-	for _, a := range n.Attr {
-		if a.Key == key {
-			return a.Val
 		}
 	}
 	return ""
@@ -474,7 +466,7 @@ func makeHTMLAttachment(absRoot, htmlDir string, ref htmlMediaRef) Attachment {
 		Kind:     kind,
 		Filename: filepath.Base(ref.Src),
 		MimeType: guessMime(ref.Src),
-		// Only images were read at first, so only they are part of the key.
+		// Only images were read at first.
 		Unkeyed: ref.Tag != "img",
 	}
 }

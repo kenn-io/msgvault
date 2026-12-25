@@ -1,6 +1,7 @@
 package fbmessenger
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -45,29 +46,39 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 	keys := make([]string, len(messages))
 	bases := make([]string, len(messages))
 	counts := make(map[string]int)
+	family := ""
+	if format == "html" {
+		family = "html_"
+	}
+	baseOf := func(sentAt time.Time, identity string) string {
+		digest := sha256.Sum256([]byte(identity))
+		return fmt.Sprintf("%s%sc%d-%x-", prefix, family, messageStamp(sentAt), digest[:6])
+	}
 	for i, m := range messages {
-		var identity strings.Builder
-		identity.WriteString(m.IdentityBody)
+		// full names every attachment; keyed omits those an earlier parser did
+		// not read, giving the key such a message was archived under.
+		var full, keyed strings.Builder
+		full.WriteString(m.IdentityBody)
+		keyed.WriteString(m.IdentityBody)
 		for _, att := range m.Attachments {
-			if att.Unkeyed {
-				continue
+			part := "\x00" + path.Clean(filepath.ToSlash(cmp.Or(att.URI, att.Filename)))
+			full.WriteString(part)
+			if !att.Unkeyed {
+				keyed.WriteString(part)
 			}
-			uri := att.URI
-			if uri == "" {
-				uri = att.Filename
-			}
-			identity.WriteByte(0)
-			identity.WriteString(path.Clean(filepath.ToSlash(uri)))
 		}
-		digest := sha256.Sum256([]byte(identity.String()))
-		family := ""
-		if format == "html" {
-			family = "html_"
-		}
-		base := fmt.Sprintf("%s%sc%d-%x-", prefix, family, messageStamp(m.SentAt), digest[:6])
-		bases[i] = base
+		base := baseOf(m.SentAt, keyed.String())
 		keys[i] = base + strconv.Itoa(counts[base])
 		counts[base]++
+		if full.Len() != keyed.Len() {
+			fullBase := baseOf(m.SentAt, full.String())
+			if _, ok := stored[keys[i]]; !ok {
+				base = fullBase
+				keys[i] = base + strconv.Itoa(counts[base])
+			}
+			counts[fullBase]++
+		}
+		bases[i] = base
 		legacy := prefix + strconv.Itoa(m.Index)
 		if sent, ok := stored[legacy]; ok && ((!sent.Valid && m.SentAt.IsZero()) || (sent.Valid && sent.Time.Equal(m.SentAt))) {
 			keys[i] = legacy

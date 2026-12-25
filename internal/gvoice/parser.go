@@ -155,7 +155,7 @@ func parseTextHTML(r io.Reader) ([]textMessage, []string, []string, error) {
 			// Extract phone numbers from participant links
 			walkNodes(n, func(link *html.Node) bool {
 				if link.Type == html.ElementNode && link.Data == "a" && hasClass(link, "tel") {
-					href := getAttr(link, "href")
+					href := textutil.HTMLAttr(link, "href")
 					if raw, ok := strings.CutPrefix(href, "tel:"); ok {
 						if p, err := textimport.NormalizePhone(raw); err == nil {
 							groupParticipants = append(groupParticipants, p)
@@ -196,7 +196,7 @@ func parseMessageDiv(div *html.Node) (msg textMessage, rawTimestamp string) {
 		switch {
 		case n.Data == "abbr" && hasClass(n, "dt"):
 			// Timestamp
-			rawTimestamp = getAttr(n, "title")
+			rawTimestamp = textutil.HTMLAttr(n, "title")
 			// RFC 3339 parsing accepts optional fractional seconds and
 			// either a Z or numeric offset.
 			if t, err := time.Parse(time.RFC3339, rawTimestamp); err == nil {
@@ -205,7 +205,7 @@ func parseMessageDiv(div *html.Node) (msg textMessage, rawTimestamp string) {
 
 		case n.Data == "a" && hasClass(n, "tel"):
 			// Sender phone
-			href := getAttr(n, "href")
+			href := textutil.HTMLAttr(n, "href")
 			if raw, ok := strings.CutPrefix(href, "tel:"); ok {
 				if p, err := textimport.NormalizePhone(raw); err == nil {
 					msg.SenderPhone = p
@@ -235,13 +235,13 @@ func parseMessageDiv(div *html.Node) (msg textMessage, rawTimestamp string) {
 		case n.Data == "a" && hasClass(n, "video"):
 			// Video attachment
 			msg.Attachments = append(msg.Attachments, attachmentRef{
-				HrefInHTML: getAttr(n, "href"),
+				HrefInHTML: textutil.HTMLAttr(n, "href"),
 				MediaType:  "video",
 			})
 
 		case n.Data == "img":
 			// Image attachment (MMS)
-			src := getAttr(n, "src")
+			src := textutil.HTMLAttr(n, "src")
 			if src != "" {
 				msg.Attachments = append(msg.Attachments, attachmentRef{
 					HrefInHTML: src,
@@ -334,7 +334,7 @@ func parseCallHTML(r io.Reader) (*callRecord, error) {
 				if child.Type == html.ElementNode && child.Data == "div" && hasClass(child, "contributor") {
 					walkNodes(child, func(link *html.Node) bool {
 						if link.Type == html.ElementNode && link.Data == "a" && hasClass(link, "tel") {
-							href := getAttr(link, "href")
+							href := textutil.HTMLAttr(link, "href")
 							if raw, ok := strings.CutPrefix(href, "tel:"); ok {
 								if p, err := textimport.NormalizePhone(raw); err == nil {
 									record.Phone = p
@@ -358,7 +358,7 @@ func parseCallHTML(r io.Reader) (*callRecord, error) {
 			// Extract timestamp
 			walkNodes(n, func(child *html.Node) bool {
 				if child.Type == html.ElementNode && child.Data == "abbr" && hasClass(child, "published") {
-					title := getAttr(child, "title")
+					title := textutil.HTMLAttr(child, "title")
 					if t, err := time.Parse("2006-01-02T15:04:05.000-07:00", title); err == nil {
 						record.Timestamp = t.UTC()
 					}
@@ -370,7 +370,7 @@ func parseCallHTML(r io.Reader) (*callRecord, error) {
 			// Extract duration
 			walkNodes(n, func(child *html.Node) bool {
 				if child.Type == html.ElementNode && child.Data == "abbr" && hasClass(child, "duration") {
-					record.Duration = getAttr(child, "title")
+					record.Duration = textutil.HTMLAttr(child, "title")
 					return true
 				}
 				return false
@@ -379,7 +379,7 @@ func parseCallHTML(r io.Reader) (*callRecord, error) {
 			var audioSrcs []string
 			walkNodes(n, func(child *html.Node) bool {
 				if child.Type == html.ElementNode && child.Data == "audio" {
-					if src := getAttr(child, "src"); strings.TrimSpace(src) != "" {
+					if src := textutil.HTMLAttr(child, "src"); strings.TrimSpace(src) != "" {
 						audioSrcs = append(audioSrcs, src)
 					}
 					return true
@@ -472,16 +472,6 @@ func hasClass(n *html.Node, class string) bool {
 		}
 	}
 	return false
-}
-
-// getAttr returns the value of the named attribute, or empty string.
-func getAttr(n *html.Node, key string) string {
-	for _, a := range n.Attr {
-		if a.Key == key {
-			return a.Val
-		}
-	}
-	return ""
 }
 
 // textContent returns the concatenated text content of a node and its children.
