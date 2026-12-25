@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -124,10 +125,24 @@ func searchChatsHTTPContext(t *testing.T, ctx context.Context, srv *Server, quer
 	return ids
 }
 
+type noRequestWaitOperationGate struct {
+	*SerialOperationGate
+
+	requestWaitCalls atomic.Int32
+}
+
+func (g *noRequestWaitOperationGate) BeginRequestWorkContext(ctx context.Context, label string) (func(), bool) {
+	g.requestWaitCalls.Add(1)
+	return g.SerialOperationGate.BeginRequestWorkContext(ctx, label)
+}
+
 func TestChatDiscoveryHTTPReadsLiveMembershipWhileImportHoldsGate(t *testing.T) {
 	srv, st, chat := seedDirtyChat(t)
-	gate, ok := srv.operationGate.(*SerialOperationGate)
+	innerGate, ok := srv.operationGate.(*SerialOperationGate)
 	require.True(t, ok)
+	gate := &noRequestWaitOperationGate{SerialOperationGate: innerGate}
+	srv.operationGate = gate
+	srv.router = srv.setupRouter()
 	done, ok := gate.BeginLabeledWorkContext(t.Context(), "msgvault import-emlx")
 	require.True(t, ok)
 	defer done()
@@ -135,26 +150,21 @@ func TestChatDiscoveryHTTPReadsLiveMembershipWhileImportHoldsGate(t *testing.T) 
 	defer cancel()
 	assert.Equal(t, []int64{chat}, searchChatsHTTPContext(t, ctx, srv, "SenderUnique"))
 	assert.Equal(t, 1, chatMembersDirty(t, st), "a busy gate must leave membership writes queued")
-}
-
-type chatDiscoveryQueryRecorder struct {
-	MessageStore
-	ChatDiscoveryStore
-
-	lastQuery store.ChatDiscoveryQuery
-}
-
-func (s *chatDiscoveryQueryRecorder) SearchChatsMetadataContext(ctx context.Context, q store.ChatDiscoveryQuery) (*store.ChatDiscoveryPage, error) {
-	s.lastQuery = q
-	return s.ChatDiscoveryStore.SearchChatsMetadataContext(ctx, q)
+	assert.Zero(t, gate.requestWaitCalls.Load(), "chat discovery refresh must not use request-priority gate waiting")
 }
 
 func TestChatDiscoveryHTTPUsesIndexWhenCleanWhileGateHeld(t *testing.T) {
 	srv, st, chat := seedDirtyChat(t)
 	require.NoError(t, st.RefreshChatMembersContext(t.Context()))
 	require.Zero(t, chatMembersDirty(t, st))
-	recorder := &chatDiscoveryQueryRecorder{MessageStore: st, ChatDiscoveryStore: st}
-	srv.store = recorder
+	var lastQuery store.ChatDiscoveryQuery
+	srv.store = &chatDiscoveryScanStore{
+		MessageStore:       st,
+		ChatDiscoveryStore: st,
+		onSearch: func(q store.ChatDiscoveryQuery) {
+			lastQuery = q
+		},
+	}
 	gate, ok := srv.operationGate.(*SerialOperationGate)
 	require.True(t, ok)
 	done, ok := gate.BeginLabeledWorkContext(t.Context(), "msgvault import-emlx")
@@ -163,7 +173,7 @@ func TestChatDiscoveryHTTPUsesIndexWhenCleanWhileGateHeld(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	assert.Equal(t, []int64{chat}, searchChatsHTTPContext(t, ctx, srv, "SenderUnique"))
-	assert.False(t, recorder.lastQuery.LiveMembership, "a clean projection must search the index without live membership")
+	assert.False(t, lastQuery.LiveMembership, "a clean projection must search the index without live membership")
 }
 
 func TestChatDiscoveryHTTPHeldDuringBackupFreezeThenRefreshes(t *testing.T) { //nolint:paralleltest // swaps the package-level operationGateWaitLimit
@@ -198,13 +208,13 @@ type chatDiscoveryScanStore struct {
 	MessageStore
 	ChatDiscoveryStore
 
-	gate *SerialOperationGate
-	t    *testing.T
+	onSearch func(store.ChatDiscoveryQuery)
 }
 
 func (s *chatDiscoveryScanStore) SearchChatsMetadataContext(ctx context.Context, q store.ChatDiscoveryQuery) (*store.ChatDiscoveryPage, error) {
-	_, _, held := s.gate.Holder()
-	assert.False(s.t, held, "metadata scan must release the mutation gate")
+	if s.onSearch != nil {
+		s.onSearch(q)
+	}
 	return s.ChatDiscoveryStore.SearchChatsMetadataContext(ctx, q)
 }
 
@@ -214,7 +224,14 @@ func TestChatDiscoveryHTTPReleasesGateBeforeMetadataScan(t *testing.T) {
 	srv.operationGate = gate
 	st, ok := srv.store.(*store.Store)
 	require.True(t, ok)
-	srv.store = &chatDiscoveryScanStore{MessageStore: st, ChatDiscoveryStore: st, gate: gate, t: t}
+	srv.store = &chatDiscoveryScanStore{
+		MessageStore:       st,
+		ChatDiscoveryStore: st,
+		onSearch: func(store.ChatDiscoveryQuery) {
+			_, _, held := gate.Holder()
+			assert.False(t, held, "metadata scan must release the mutation gate")
+		},
+	}
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q=synthetic", nil))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
