@@ -67,7 +67,7 @@ func (h *handlers) searchMedia(ctx context.Context, req contract.Request) (*cont
 	response, err := h.mediaSearcher.SearchMedia(ctx, request)
 	if err != nil {
 		if busy, ok := errors.AsType[*daemonclient.OperationInProgressError](err); ok {
-			return contract.ErrorResult("operation_in_progress: " + busy.Message), nil
+			return contract.ErrorResult("operation_in_progress: " + busy.Message + "; retry later"), nil
 		}
 		return contract.ErrorResult(err.Error()), nil
 	}

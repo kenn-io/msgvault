@@ -304,6 +304,7 @@ type CLIAccount struct {
 	Alias              string     `json:"alias"`
 	HistoryOnly        bool       `json:"history_only"`
 	ReanchorRequired   bool       `json:"reanchor_required"`
+	Retired            bool       `json:"retired"`
 	MergedIntoSourceID int64      `json:"merged_into_source_id"`
 	ID                 int64      `json:"id"`
 	Email              string     `json:"email"`
@@ -870,7 +871,7 @@ func (c *Client) openCLIStream(
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, backoff.Permanent(ctxErr)
 		}
-		if _, busy := errors.AsType[*OperationInProgressError](err); !busy {
+		if _, busy := errors.AsType[*OperationInProgressError](err); !busy || c.busyWaitLimit < 0 {
 			return nil, backoff.Permanent(err)
 		}
 		return nil, err
