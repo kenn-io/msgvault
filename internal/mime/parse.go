@@ -593,6 +593,13 @@ func splitAddressTokens(value string) []string {
 // salvage scans a single address token. Email-like text in either region is
 // descriptive text, not a recipient address.
 func stripAddressDecorations(value string) string {
+	text, _ := StripAddressDecorations(value)
+	return strings.ReplaceAll(text, `"`, " ")
+}
+
+// StripAddressDecorations removes comments, leaves one quote mark for each
+// quoted name, and reports whether they were all closed.
+func StripAddressDecorations(value string) (string, bool) {
 	var stripped strings.Builder
 	stripped.Grow(len(value))
 	quoted := false
@@ -628,7 +635,7 @@ func stripAddressDecorations(value string) string {
 		switch r {
 		case '"':
 			quoted = true
-			stripped.WriteByte(' ')
+			stripped.WriteByte('"')
 		case '(':
 			commentDepth = 1
 			stripped.WriteByte(' ')
@@ -637,7 +644,7 @@ func stripAddressDecorations(value string) string {
 		}
 	}
 
-	return stripped.String()
+	return stripped.String(), !quoted && commentDepth == 0
 }
 
 // ExtractDomain extracts the domain from an email address.

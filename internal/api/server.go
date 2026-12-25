@@ -25,7 +25,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/agentgrant"
-	"go.kenn.io/msgvault/internal/api/inlineparts"
+	"go.kenn.io/msgvault/internal/api/inlinecache"
 	"go.kenn.io/msgvault/internal/api/readgate"
 	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/apiprotocol"
@@ -487,8 +487,8 @@ type Server struct {
 	// resolver and dialer.
 	remoteImages *remoteimage.Fetcher
 	// inlineCache parses each message's raw MIME once and serves every cid: from
-	// that result, collapsing the per-cid fan-out (see inlineparts/cache.go).
-	inlineCache *inlineparts.Cache
+	// that result, collapsing the per-cid fan-out (see package inlinecache).
+	inlineCache *inlinecache.Cache
 	spaHandler  http.Handler
 	// telemetryCapture serves POST /api/v1/telemetry/events.
 	telemetryCapture http.Handler
@@ -770,7 +770,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		syncAlerts:               opts.SyncAlerts,
 		onSourceLifecycleChanged: opts.OnSourceLifecycleChanged,
 		remoteImages:             remoteimage.NewFetcher(),
-		inlineCache:              inlineparts.New(),
+		inlineCache:              inlinecache.New(inlinecache.MaxEntries, inlinecache.MaxBytes),
 		spaHandler:               opts.SPAHandler,
 		telemetryCapture:         opts.TelemetryCapture,
 		sessions:                 newSessionStore(defaultSessionTTL),

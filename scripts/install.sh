@@ -57,7 +57,8 @@ fetch() {
 }
 
 unverified() {
-    printf 'Warning: %s; integrity not verified\n' "$1" >&2
+    printf '%s\n' "$1" >&2
+    return 1
 }
 
 verify_checksum() {

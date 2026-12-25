@@ -32,7 +32,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
-	"go.kenn.io/msgvault/internal/api/inlineparts"
+	"go.kenn.io/msgvault/internal/api/inlinecache"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/bland"
@@ -9286,7 +9286,7 @@ func TestHandleMessageInline_ConcurrentSingleParse(t *testing.T) {
 // cap is rejected before parsing with 413.
 func TestHandleMessageInline_RawTooLarge(t *testing.T) {
 	t.Parallel()
-	oversized := bytes.Repeat([]byte("x"), inlineparts.MaxRawBytes+1)
+	oversized := bytes.Repeat([]byte("x"), inlinecache.MaxRawBytes+1)
 	engine := &querytest.MockEngine{RawMessages: map[int64][]byte{1: oversized}}
 	srv := newTestServerWithEngine(t, engine)
 
@@ -9298,7 +9298,7 @@ func TestHandleMessageInline_RawTooLarge(t *testing.T) {
 // than the distinct-part cap is denied wholesale.
 func TestHandleMessageInline_TooManyParts(t *testing.T) {
 	t.Parallel()
-	parts := inlineImageFixture(inlineparts.MaxPartsPerMessage + 1)
+	parts := inlineImageFixture(inlinecache.MaxPartsPerMessage + 1)
 	engine := &querytest.MockEngine{RawMessages: map[int64][]byte{1: rawMIMEWithInlineImages(parts)}}
 	srv := newTestServerWithEngine(t, engine)
 

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -78,6 +79,12 @@ func executeMeetingsCommand(
 	t *testing.T, client meetingCommandClient, args ...string,
 ) (string, string, error) {
 	t.Helper()
+	return executeMeetingsCommandContext(t.Context(), client, args...)
+}
+
+func executeMeetingsCommandContext(
+	ctx context.Context, client meetingCommandClient, args ...string,
+) (string, string, error) {
 	command := newMeetingsCommand(meetingCommandDeps{open: func(context.Context) (meetingCommandClient, func(), error) {
 		return client, func() {}, nil
 	}})
@@ -86,7 +93,7 @@ func executeMeetingsCommand(
 	command.SetOut(&stdout)
 	command.SetErr(&stderr)
 	command.SetArgs(args)
-	err := command.ExecuteContext(t.Context())
+	err := command.ExecuteContext(ctx)
 	return stdout.String(), stderr.String(), err
 }
 
@@ -148,6 +155,36 @@ func TestMeetingsCommandsUseDaemonResultsAndFilters(t *testing.T) {
 	assertions.NotContains(stdout, "2026-04")
 }
 
+func TestMeetingActionsShowTheDayTheMeetingHappened(t *testing.T) {
+	previous := time.Local
+	time.Local = time.FixedZone("computer", 14*3600)
+	t.Cleanup(func() { time.Local = previous })
+	// The fixture's "Planning review" starts 2026-03-10 10:00 UTC.
+	client, _ := newMeetingCommandClient(t)
+
+	for _, tc := range []struct{ name, config, want string }{
+		{"no configured zone uses the computer's", "", "2026-03-11"},
+		{"empty zone uses the computer's", "[activity]\ntimezone = \"\"\n", "2026-03-11"},
+		{"configured zone", "[activity]\ntimezone = \"Pacific/Pago_Pago\"\n", "2026-03-09"},
+		{"configured zone under capitalized keys", "[Activity]\nTimezone = \"Pacific/Pago_Pago\"\n", "2026-03-09"},
+		{"configured UTC", "[activity]\ntimezone = \"UTC\"\n", "2026-03-10"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.config), 0o600))
+			cfg, err := config.Load(path, home)
+			require.NoError(t, err)
+
+			// --after takes the date the DATE column shows.
+			stdout, _, err := executeMeetingsCommandContext(
+				withInvocation(t.Context(), testInvocationWithConfig(cfg)), client, "actions", "--after", tc.want)
+			require.NoError(t, err)
+			assert.Regexp(t, `Planning review\s+`+tc.want, stdout)
+		})
+	}
+}
+
 func TestMeetingContextWritesExactContentAtomically(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
@@ -194,4 +231,13 @@ func TestMeetingsCommandsReportMissingDaemonRoute(t *testing.T) {
 	_, _, err = executeMeetingsCommand(t, client, "metrics", "--json")
 	requirements.Error(err)
 	requirements.ErrorContains(err, "meeting intelligence is unavailable")
+}
+
+func TestMeetingDateFlagsOnADayWithNoMidnight(t *testing.T) {
+	// Sao Paulo skipped from 00:00 to 01:00 on this day.
+	saoPaulo, err := time.LoadLocation("America/Sao_Paulo")
+	require.NoError(t, err)
+	got, err := parseMeetingCLIDate("2018-11-04", saoPaulo)
+	require.NoError(t, err)
+	assert.Equal(t, "2018-11-04 01:00", got.In(saoPaulo).Format("2006-01-02 15:04"))
 }

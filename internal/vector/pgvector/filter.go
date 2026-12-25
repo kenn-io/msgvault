@@ -33,7 +33,7 @@ func escapeLikeSubject(s string) string {
 // filteredChunkAndMessageCount seed it from store.LiveMessagesWhere;
 // applyFilterClauses uses it inline).
 func buildPGFilterClauses(f vector.Filter, bind func(any) string, eligible search.SenderEligibility) []string {
-	clauses := search.AccountScopeConditionsBound(f.AccountScopes, "m", bind)
+	clauses := search.CandidateConditionsBound(f.AccountScopes, f.ParticipantGroups, f.DomainGroups, "m", bind)
 	if len(f.MessageIDs) > 0 {
 		clauses = append(clauses, fmt.Sprintf("m.id = ANY(%s::bigint[])", bind(int64Array(f.MessageIDs))))
 	}
