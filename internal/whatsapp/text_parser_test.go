@@ -84,7 +84,10 @@ func TestTextParserRejects(t *testing.T) {
 	}{
 		{"colon-separator", "13/6/26, 10:00 - Mira: one\n13/6/26, 10:01: Ivo: two", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
 		{"senderless-no-comma", "13/6/26, 10:00 - Mira: yes\n13/6/26 10:01 - Messages are encrypted", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
-		{"comma-in-no-comma-export", "13/6/26 10:00 - Mira: yes\n13/6/26, 10:01 - Ivo: no", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
+		{"comma-in-no-comma-export", "13/6/26 10:00 - Mira: yes\n13/6/26, 10:01 - Ivo: no", "dmy", "UTC", "comma after the date differs", textLimitsDefault},
+		{"no-comma-dotted-agenda", "13/06/2026 21:25 - Maria: agenda\n12.05.2026 14:00 - Topic: details", "dmy", "UTC", "date separator differs", textLimitsDefault},
+		{"no-comma-agenda-range", "13/06/2026 21:25 - Maria: agenda\n12/05/2026 14:00 - 16:00 appointment", "dmy", "UTC", "reads as a time range", textLimitsDefault},
+		{"mixed-comma-and-delimiter", "13/6/26 10:00 - Mira: yes\n[13/6/26, 10:01 - Ivo: no", "dmy", "UTC", "line 2: mismatched header delimiter", textLimitsDefault},
 		{"day-month", "13/6/26, 10:00 - Mira: yes\n13 Jun 2026, 10:01 - Ivo: no", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
 		{"unicode-digits", "13/6/26, 10:00 - Mira: yes\n١٣/٦/٢٦، ١٠:٠١\u00a0–\u00a0Ivo: two", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
 		{"dot-clock", "13/6/26, 10:00 - Mira: yes\n13/6/26 10.01 - Ivo: two", "dmy", "UTC", "line 2: unsupported or malformed TXT header; edit the line if it is message text", textLimitsDefault},
