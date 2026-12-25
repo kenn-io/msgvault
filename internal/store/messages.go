@@ -1254,10 +1254,7 @@ func (s *Store) GetMessageMetadataContext(ctx context.Context, messageID int64) 
 // GetMessageIDByRFC822ID returns the internal ID of a message
 // with the given RFC822 Message-ID for this source, or 0 if
 // no match exists.
-func (s *Store) GetMessageIDByRFC822ID(
-	ctx context.Context,
-	sourceID int64, rfc822ID string,
-) (int64, error) {
+func (s *Store) GetMessageIDByRFC822ID(ctx context.Context, sourceID int64, rfc822ID string) (int64, error) {
 	ids, err := s.GetMessageIDsByRFC822ID(ctx, sourceID, rfc822ID)
 	if err != nil || len(ids) == 0 {
 		return 0, err
@@ -1267,26 +1264,12 @@ func (s *Store) GetMessageIDByRFC822ID(
 
 // GetMessageIDsByRFC822ID returns current rows in archive order, including reused IDs.
 func (s *Store) GetMessageIDsByRFC822ID(ctx context.Context, sourceID int64, rfc822ID string) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id FROM messages
+	return s.queryIDs(ctx, nil, `SELECT id FROM messages
 		 WHERE source_id = ? AND rfc822_message_id = ?
 		   AND NOT EXISTS (
 		     SELECT 1 FROM source_merge_archive_only_messages am
 		     WHERE am.message_id = messages.id
 		   ) ORDER BY id`, sourceID, rfc822ID)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
 }
 
 // RFC822MessageIDsContext returns the Message-IDs of current email copies.
