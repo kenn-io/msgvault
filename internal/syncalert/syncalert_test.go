@@ -211,34 +211,45 @@ func TestCommandNotifierStopsHelpers(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX shell")
 	}
-	pidFile := filepath.Join(t.TempDir(), "helper.pid")
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	logger, failure := failureLog(t)
-	notify := syncalert.CommandNotifier(ctx, []string{"sh", "-c", `sleep 60 & echo $! > "$0.tmp" && mv "$0.tmp" "$0"; wait`, pidFile}, logger)
-	notify(syncalert.Transition{Source: beeper, Failing: true})
-	helper := helperProcess(t, pidFile)
+	for _, tt := range []struct {
+		name     string
+		script   string
+		canceled bool
+		wantLog  string
+	}{
+		{
+			name:     "canceled",
+			script:   `sleep 60 & echo $! > "$0.tmp" && mv "$0.tmp" "$0"; wait`,
+			canceled: true,
+			wantLog:  "sync alert command failed",
+		},
+		{
+			name:    "command exits by itself",
+			script:  `sleep 60 >/dev/null 2>&1 & echo $! > "$0.tmp" && mv "$0.tmp" "$0"; exit 1`,
+			wantLog: "exit status 1",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pidFile := filepath.Join(t.TempDir(), "helper.pid")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			logger, failure := failureLog(t)
+			notify := syncalert.CommandNotifier(ctx, []string{"sh", "-c", tt.script, pidFile}, logger)
+			notify(syncalert.Transition{Source: beeper, Failing: true})
+			helper := helperProcess(t, pidFile)
 
-	// Canceling stops the command the same way its timeout does.
-	cancel()
-	assert.Contains(t, failure(), "sync alert command failed")
-	require.Eventually(t, func() bool { return gone(helper) }, 10*time.Second, 20*time.Millisecond)
-}
-
-func TestCommandNotifierKeepsBackgroundHelper(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses a POSIX shell")
+			if tt.canceled {
+				// Canceling stops the command the same way its timeout does.
+				cancel()
+			}
+			assert.Contains(t, failure(), tt.wantLog)
+			if tt.canceled {
+				require.Eventually(t, func() bool { return gone(helper) }, 10*time.Second, 20*time.Millisecond)
+			} else {
+				assert.Never(t, func() bool { return gone(helper) }, 500*time.Millisecond, 20*time.Millisecond)
+			}
+		})
 	}
-	pidFile := filepath.Join(t.TempDir(), "helper.pid")
-	logger, failure := failureLog(t)
-	notify := syncalert.CommandNotifier(t.Context(),
-		[]string{"sh", "-c", `sleep 60 >/dev/null 2>&1 & echo $! > "$0.tmp" && mv "$0.tmp" "$0"; exit 1`, pidFile},
-		logger)
-	notify(syncalert.Transition{Source: beeper, Failing: true})
-
-	assert.Contains(t, failure(), "exit status 1")
-	helper := helperProcess(t, pidFile)
-	assert.Never(t, func() bool { return gone(helper) }, 500*time.Millisecond, 20*time.Millisecond)
 }
 
 func TestCommandNotifierDisabledWithoutCommand(t *testing.T) {
