@@ -132,6 +132,10 @@ func (s *Service) seriesPatch(ctx context.Context, cal gcal.Calendar, series, se
 // occurrence's own date to the series would drop every earlier meeting. Errors
 // omit dates because the caller may lack permission to read the event.
 func applyToFirstMeeting(input gcal.EventInput, series, occurrence gcal.Event, calendarTimeZone string) (gcal.EventInput, error) {
+	// Google can omit the current start of a cancelled occurrence.
+	if occurrence.Start.IsZero() {
+		occurrence.Start = occurrence.OriginalStartTime
+	}
 	// Compare all dates in the time zone of the series. An all-day series has
 	// no time zone, so its dates are the ones the request names.
 	timeZone := series.Start.TimeZone
@@ -165,16 +169,22 @@ func applyToFirstMeeting(input gcal.EventInput, series, occurrence gcal.Event, c
 			return input, invalid("the start of a whole-series update must be on the date of the selected occurrence or of the first meeting; to move the series to another date, use the series event ID")
 		}
 		// The request can set another time zone for the series. Keep its local
-		// time there, and move it by whole days counted in the series time zone.
+		// time there, and move it by whole days to the date of the first meeting
+		// in the series time zone.
 		local, err := boundIn(from, cmp.Or(from.TimeZone, timeZone), calendarTimeZone)
 		if err != nil {
 			return input, err
 		}
-		start = local.AddDate(0, 0, daysBetween(requested, first))
-		if start.Format(time.TimeOnly) != local.Format(time.TimeOnly) {
+		days := daysBetween(requested, first)
+		start = local.AddDate(0, 0, days)
+		// A clock change between the two dates can put a time near midnight on
+		// the day before or after the first meeting.
+		start = local.AddDate(0, 0, days+daysBetween(start.In(requested.Location()), first))
+		skipped := start.Format(time.TimeOnly) != local.Format(time.TimeOnly)
+		start = onSameSideOfClockChange(start, first)
+		if skipped || daysBetween(start.In(requested.Location()), first) != 0 {
 			return input, invalid("the clock change on the date of the first meeting skips the new start time")
 		}
-		start = onSameSideOfClockChange(start, first)
 		input.Start = new(boundAt(from, start))
 	}
 	if input.End == nil {

@@ -365,6 +365,10 @@ any other date is refused. Dates are compared in the time zone of the series,
 even if you pass another `--tz`. To move the series to other dates, pass the
 series ID without `--original-start`; `--from` then sets the start of the series.
 
+If you pass another `--tz` with a time near midnight, a clock change between the
+two meetings can put the picked one a day before or after the date you gave. The
+first meeting still keeps its date. Check the planned start with `--dry-run`.
+
 With future scope:
 
 - It supports one RRULE and rejects RDATE, EXDATE, multiple rules, non-default

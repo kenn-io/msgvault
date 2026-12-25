@@ -948,6 +948,24 @@ func TestScopeAllAppliesOccurrenceTimesToFirstMeeting(t *testing.T) {
 			request:     bounds{"2027-03-15T02:00:00Z", "2027-03-15T03:00:00Z"},
 			want:        bounds{"2027-01-04T02:00:00Z", "2027-01-04T03:00:00Z"},
 		},
+		{
+			name:        "winter meeting to another time zone for a series that began in summer",
+			timeZone:    newYork,
+			series:      bounds{"2026-07-06T23:30:00-04:00", "2026-07-07T00:30:00-04:00"},
+			occurrence:  bounds{"2027-01-04T23:30:00-05:00", "2027-01-05T00:30:00-05:00"},
+			requestZone: "UTC",
+			request:     bounds{"2027-01-05T04:30:00Z", "2027-01-05T05:30:00Z"},
+			want:        bounds{"2026-07-06T04:30:00Z", "2026-07-06T05:30:00Z"},
+		},
+		{
+			name:        "summer meeting to another time zone for a series that began in winter",
+			timeZone:    newYork,
+			series:      bounds{"2027-01-04T00:30:00-05:00", "2027-01-04T01:30:00-05:00"},
+			occurrence:  bounds{"2027-07-05T00:30:00-04:00", "2027-07-05T01:30:00-04:00"},
+			requestZone: "UTC",
+			request:     bounds{"2027-07-05T04:30:00Z", "2027-07-05T05:30:00Z"},
+			want:        bounds{"2027-01-05T04:30:00Z", "2027-01-05T05:30:00Z"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, r := fixture(t)
@@ -1007,6 +1025,8 @@ func TestScopeAllRefusesUnclearSeriesStart(t *testing.T) {
 		{"other date", "2027-01-04T09:00:00-05:00", "2027-03-15T09:00:00-04:00", "2027-03-16T10:00:00-04:00", "use the series event ID"},
 		{"other date in the series time zone", "2027-01-04T09:00:00-05:00", "2027-03-15T09:00:00-04:00", "2027-03-15T01:00:00Z", "use the series event ID"},
 		{"skipped local time", "2027-03-14T09:00:00-04:00", "2027-03-21T09:00:00-04:00", "2027-03-21T02:30:00-04:00", "clock change"},
+		// 04:30 UTC falls on March 13 and 15 in New York, but not on March 14.
+		{"time missing from the first date", "2027-03-14T09:00:00-04:00", "2027-12-05T09:00:00-05:00", "2027-12-06T04:30:00Z", "clock change"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, r := fixture(t)
@@ -1063,6 +1083,43 @@ func TestScopeAllKeepsRequestedDateWithoutLaterOccurrence(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "2027-03-15T10:00:00Z", f.input.Start.DateTime.Format(time.RFC3339))
 			assert.Equal(t, "2027-03-15T11:00:00Z", f.input.End.DateTime.Format(time.RFC3339))
+		})
+	}
+}
+
+func TestScopeAllRetimesSeriesThroughCancelledOccurrence(t *testing.T) {
+	bound := func(value string) *gcal.EventDateTime { return new(calendarBound(t, value, "UTC")) }
+	for _, tc := range []struct {
+		name, wantStart, wantEnd string
+		request                  gcal.EventInput
+	}{
+		{
+			name: "date of the cancelled meeting", request: gcal.EventInput{Start: bound("2027-03-15T10:00:00Z"), End: bound("2027-03-15T11:30:00Z")},
+			wantStart: "2027-01-04T10:00:00Z", wantEnd: "2027-01-04T11:30:00Z",
+		},
+		{
+			name: "date of the first meeting", request: gcal.EventInput{Start: bound("2027-01-04T10:00:00Z"), End: bound("2027-01-04T11:30:00Z")},
+			wantStart: "2027-01-04T10:00:00Z", wantEnd: "2027-01-04T11:30:00Z",
+		},
+		{
+			name: "end only", request: gcal.EventInput{End: bound("2027-03-15T10:30:00Z")},
+			wantStart: "2027-01-04T09:00:00Z", wantEnd: "2027-01-04T10:30:00Z",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, r := fixture(t)
+			f.EventsByID["team@example.com"] = map[string]gcal.Event{
+				"series": {ID: "series", Recurrence: []string{"RRULE:FREQ=WEEKLY"}, Start: *bound("2027-01-04T09:00:00Z"), End: *bound("2027-01-04T10:00:00Z")},
+				// Google guarantees only these fields for a cancelled occurrence.
+				"instance": {ID: "instance", RecurringEventID: "series", Status: gcal.StatusCancelled, OriginalStartTime: *bound("2027-03-15T09:00:00Z")},
+			}
+			r.Action, r.EventID, r.Scope, r.Event = actionUpdate, "instance", "all", tc.request
+
+			_, err := s.Execute(t.Context(), r, nil)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"patch:series"}, f.calls)
+			assert.Equal(t, tc.wantStart, f.input.Start.DateTime.Format(time.RFC3339))
+			assert.Equal(t, tc.wantEnd, f.input.End.DateTime.Format(time.RFC3339))
 		})
 	}
 }
