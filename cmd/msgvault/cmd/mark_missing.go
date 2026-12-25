@@ -30,7 +30,14 @@ complete listing of the Message-IDs the source still holds, one per line (angle
 brackets and a notmuch "id:" prefix are accepted). Messages whose Message-ID is
 absent are marked deleted at the source: search stops showing them, and
 'msgvault gc' purges them later. A marked message whose Message-ID is listed
-again is unmarked. Messages without a Message-ID are never marked.
+again is unmarked.
+
+When given a notmuch listing (lines prefixed with "id:" or containing
+"notmuch-sha1-" hashes), messages with no Message-ID, a Message-ID longer than
+189 bytes, a malformed Message-ID, or non-UTF-8 bytes in the Message-ID header
+are matched using the same IDs and hashes notmuch derives from the raw message,
+so kept mail is not marked and deleted mail is. With a plain Message-ID
+listing, messages without a usable Message-ID are skipped rather than marked.
 
 The listing must cover every folder and file ever imported into the source.
 Import first, then make the listing, then run this command, so mail that
@@ -65,7 +72,7 @@ message that would be marked. To clear a wrong mark before 'msgvault gc', use
 			if err != nil {
 				return fmt.Errorf("read %s: %w", args[0], err)
 			}
-			if len(listed) == 0 {
+			if len(listed.IDs) == 0 {
 				return fmt.Errorf("%s lists no Message-IDs", args[0])
 			}
 			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
@@ -88,7 +95,7 @@ message that would be marked. To clear a wrong mark before 'msgvault gc', use
 
 // markMissing reports what the listing changes and, unless dryRun is set,
 // applies it. changed is true once a write was attempted.
-func markMissing(ctx context.Context, out io.Writer, s *store.Store, sourceID int64, listed map[string]struct{}, maxFraction float64, dryRun bool) (changed bool, err error) {
+func markMissing(ctx context.Context, out io.Writer, s *store.Store, sourceID int64, listed importer.MessagePresenceListing, maxFraction float64, dryRun bool) (changed bool, err error) {
 	plan, planErr := importer.PlanMissingByMessageID(ctx, s, sourceID, listed, maxFraction)
 	if planErr != nil && !errors.Is(planErr, importer.ErrTooManyMissing) {
 		return false, planErr

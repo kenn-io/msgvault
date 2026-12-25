@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"crypto/sha1" //nolint:gosec // notmuch names messages without a usable ID by SHA-1
 	"fmt"
 	"math"
 	"os"
@@ -44,7 +45,7 @@ func TestPlanMissingByMessageID(t *testing.T) {
 		require.NoError(rows.Err())
 		return out
 	}
-	listing := func(lines ...string) map[string]struct{} {
+	listing := func(lines ...string) MessagePresenceListing {
 		ids, err := ReadMessageIDs(strings.NewReader(strings.Join(lines, "\n")))
 		require.NoError(err)
 		return ids
@@ -58,7 +59,8 @@ func TestPlanMissingByMessageID(t *testing.T) {
 		return plan
 	}
 
-	// b is gone; notmuch-style and bracketed forms both match; m3 has no Message-ID.
+	// b is gone; notmuch-style and bracketed forms both match; m3 has no Message-ID
+	// and is kept unverifiable for a non-notmuch listing.
 	plan, err := PlanMissingByMessageID(t.Context(), st, sourceID, listing("id:a@example.com", "<c@example.com>"), limit)
 	require.NoError(err)
 	assert.Equal(t, 4, plan.Live)
@@ -108,14 +110,52 @@ func TestPlanMissingByMessageID(t *testing.T) {
 	}
 }
 
+func testNotmuchSHA1(data []byte) string {
+	return fmt.Sprintf("id:notmuch-sha1-%x", sha1.Sum(data)) //nolint:gosec // notmuch names messages by SHA-1
+}
+
 // Each message is still at the source, but its listed form differs from the
 // archived Message-ID, so marking it would hide mail the owner kept.
 func TestPlanMissingKeepsMailTheListingNamesDifferently(t *testing.T) {
-	longID := strings.Repeat("a", 180) + "@example.com"
-	for _, tc := range []struct{ name, messageID, listed string }{
+	exact189 := strings.Repeat("b", 177) + "@example.com" // 189 bytes: not hashed by notmuch
+	long190 := strings.Repeat("a", 178) + "@example.com"  // 190 bytes: hashed with trailing NUL
+	long190Hash := testNotmuchSHA1(append([]byte(long190), 0))
+	over2600 := strings.Repeat("z", 2600) + "@example.com"
+	over2600Hash := testNotmuchSHA1(append([]byte(over2600), 0))
+
+	// 180 ASCII bytes + 6 Latin-1 0xE9 bytes = 186 raw bytes, but 192 UTF-8 bytes
+	// after GMime decodes ISO-8859-1, so notmuch hashes the UTF-8 string + NUL.
+	nonUTF8LongRaw := strings.Repeat("c", 168) + strings.Repeat("\xe9", 6) + "@example.com"
+	nonUTF8LongUTF8 := strings.Repeat("c", 168) + strings.Repeat("é", 6) + "@example.com"
+	nonUTF8LongHash := testNotmuchSHA1(append([]byte(nonUTF8LongUTF8), 0))
+
+	// Folded >189-byte header with two continuation spaces: notmuch removes the
+	// first space and keeps the second before hashing with a trailing NUL.
+	foldedLongRaw := "<" + strings.Repeat("d", 100) + "\r\n  " + strings.Repeat("e", 80) + "@example.com>"
+	foldedLongParsed := strings.Repeat("d", 100) + " " + strings.Repeat("e", 80) + "@example.com"
+	foldedLongHash := testNotmuchSHA1(append([]byte(foldedLongParsed), 0))
+
+	for _, tc := range []struct {
+		name      string
+		messageID string
+		listed    string
+	}{
 		{"byte-order mark before the first line", "<first@example.com>", "\ufeff<first@example.com>"},
 		{"notmuch drops spaces inside an ID", "<abc def@example.com>", "id:abcdef@example.com"},
-		{"notmuch lists a long ID as a hash", "<" + longID + ">", "id:notmuch-sha1-0123456789abcdef0123456789abcdef01234567"},
+		{"189-byte ID stays literal in notmuch", "<" + exact189 + ">", "id:" + exact189},
+		{"190-byte ID matches notmuch NUL-terminated sha1", "<" + long190 + ">", long190Hash},
+		{"190-byte ID still matches literal plain listing", "<" + long190 + ">", "<" + long190 + ">"},
+		{"over-2600-byte ID matches notmuch hash", "<" + over2600 + ">", over2600Hash},
+		{"non-UTF-8 Latin-1 bytes match GMime UTF-8 listing", "<caf\xe9@example.com>", "id:café@example.com"},
+		{"non-UTF-8 C1 byte maps as ISO-8859-1, not cp1252", "<note-\x92@example.com>", "id:note-\u0092@example.com"},
+		{"non-UTF-8 raw listing matches U+FFFD fallback", "<caf\xe9@example.com>", "<caf\xe9@example.com>"},
+		{"non-UTF-8 ID pushed past 189 bytes in UTF-8 matches notmuch hash", "<" + nonUTF8LongRaw + ">", nonUTF8LongHash},
+		{"RFC 2047 encoded word inside brackets", "<=?iso-8859-1?Q?caf=E9?=@example.com>", "id:café@example.com"},
+		{"comment before bracketed ID", "(archive) <wrapped@example.com>", "id:wrapped@example.com"},
+		{"comment after bracketed ID", "<trailing@example.com> (note)", "id:trailing@example.com"},
+		{"empty angle brackets", "<>", "id:<>"},
+		{"single-character bracketed ID", "<x>", "id:<x>"},
+		{"folded long ID with double continuation space", foldedLongRaw, foldedLongHash},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, tmp := openTestStore(t)
@@ -134,7 +174,136 @@ func TestPlanMissingKeepsMailTheListingNamesDifferently(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, 1, plan.Live)
+			assert.Zero(t, plan.Unverifiable)
 			assert.Empty(t, plan.Missing)
 		})
 	}
+}
+
+// A notmuch listing names messages with non-UTF-8, long, malformed, or missing
+// Message-IDs deterministically, so kept mail stays live, deleted mail is
+// marked, and reappearing mail is restored.
+func TestPlanMissingNotmuchSpecialMessageIDsLifecycle(t *testing.T) {
+	require := require.New(t)
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "mail")
+	email.Maildir(t, root)
+
+	longID := strings.Repeat("a", 180) + "@example.com"
+	rawNoID := "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: no-id\r\n\r\nNo header body.\r\n"
+	rawBlankID := "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: blank-id\r\nMessage-ID:   \r\n\r\nBlank header body.\r\n"
+	rawNonUTF8 := "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: non-utf8\r\nMessage-ID: <caf\xe9@example.com>\r\n\r\nBody.\r\n"
+	rawLong := "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: long-id\r\nMessage-ID: <" + longID + ">\r\n\r\nBody.\r\n"
+	rawCommented := "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: commented\r\nMessage-ID: (legacy) <commented@example.com>\r\n\r\nBody.\r\n"
+	rawNormal := "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: normal\r\nMessage-ID: <normal@example.com>\r\n\r\nBody.\r\n"
+
+	files := map[string]string{
+		"01-no-id":     rawNoID,
+		"02-blank-id":  rawBlankID,
+		"03-non-utf8":  rawNonUTF8,
+		"04-long-id":   rawLong,
+		"05-commented": rawCommented,
+		"06-normal":    rawNormal,
+	}
+	for name, content := range files {
+		require.NoError(os.WriteFile(filepath.Join(root, "new", name), []byte(content), 0o600))
+	}
+
+	_, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{Identifier: "alice@example.com"})
+	require.NoError(err)
+	src, err := st.GetOrCreateSource("maildir", "alice@example.com")
+	require.NoError(err)
+
+	noIDLine := testNotmuchSHA1([]byte(rawNoID))
+	blankIDLine := testNotmuchSHA1([]byte(rawBlankID))
+	nonUTF8Line := "id:café@example.com"
+	longIDLine := testNotmuchSHA1(append([]byte(longID), 0))
+	commentedLine := "id:commented@example.com"
+	normalLine := "id:normal@example.com"
+
+	deletedSubjects := func() []string {
+		rows, err := st.DB().QueryContext(t.Context(),
+			`SELECT subject FROM messages WHERE deleted_from_source_at IS NOT NULL ORDER BY subject`)
+		require.NoError(err)
+		defer func() { _ = rows.Close() }()
+		var out []string
+		for rows.Next() {
+			var s string
+			require.NoError(rows.Scan(&s))
+			out = append(out, s)
+		}
+		require.NoError(rows.Err())
+		return out
+	}
+	readListing := func(lines ...string) MessagePresenceListing {
+		l, err := ReadMessageIDs(strings.NewReader(strings.Join(lines, "\n")))
+		require.NoError(err)
+		return l
+	}
+
+	// Complete notmuch listing: nothing is marked and nothing is unverifiable.
+	complete := readListing(noIDLine, blankIDLine, nonUTF8Line, longIDLine, commentedLine, normalLine)
+	plan, err := PlanMissingByMessageID(t.Context(), st, src.ID, complete, 1)
+	require.NoError(err)
+	assert.Equal(t, 6, plan.Live)
+	assert.Zero(t, plan.Unverifiable)
+	assert.Empty(t, plan.Missing)
+
+	// Leaving all five special messages out of a notmuch listing marks every one
+	// of them, even though no notmuch-sha1- entries remain in the listing.
+	onlyNormal := readListing(normalLine)
+	plan, err = PlanMissingByMessageID(t.Context(), st, src.ID, onlyNormal, 1)
+	require.NoError(err)
+	assert.Equal(t, 6, plan.Live)
+	assert.Zero(t, plan.Unverifiable)
+	assert.Len(t, plan.Missing, 5)
+	require.NoError(plan.Apply(t.Context(), st))
+	assert.Equal(t, []string{"blank-id", "commented", "long-id", "no-id", "non-utf8"}, deletedSubjects())
+
+	// Listing them again restores all five.
+	plan, err = PlanMissingByMessageID(t.Context(), st, src.ID, complete, 1)
+	require.NoError(err)
+	assert.Len(t, plan.Restored, 5)
+	assert.Empty(t, plan.Missing)
+	require.NoError(plan.Apply(t.Context(), st))
+	assert.Empty(t, deletedSubjects())
+}
+
+// When raw MIME is missing for a message whose stored Message-ID lost bytes to
+// U+FFFD or is empty, mark-missing skips it rather than falsely marking it.
+func TestPlanMissingSkipsMessagesWithoutRawWhenRawIsNeeded(t *testing.T) {
+	require := require.New(t)
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "mail")
+	email.Maildir(t, root)
+
+	require.NoError(os.WriteFile(filepath.Join(root, "new", "nonutf8"),
+		[]byte("From: alice@example.com\r\nTo: bob@example.com\r\nSubject: nonutf8\r\nMessage-ID: <caf\xe9@example.com>\r\n\r\nBody.\r\n"), 0o600))
+	require.NoError(os.WriteFile(filepath.Join(root, "new", "noid"),
+		[]byte("From: alice@example.com\r\nTo: bob@example.com\r\nSubject: noid\r\n\r\nBody.\r\n"), 0o600))
+	require.NoError(os.WriteFile(filepath.Join(root, "new", "normal"),
+		[]byte("From: alice@example.com\r\nTo: bob@example.com\r\nSubject: normal\r\nMessage-ID: <normal@example.com>\r\n\r\nBody.\r\n"), 0o600))
+
+	_, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{Identifier: "alice@example.com"})
+	require.NoError(err)
+	src, err := st.GetOrCreateSource("maildir", "alice@example.com")
+	require.NoError(err)
+
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_raw`)
+	require.NoError(err)
+
+	listed, err := ReadMessageIDs(strings.NewReader("id:normal@example.com\n"))
+	require.NoError(err)
+	plan, err := PlanMissingByMessageID(t.Context(), st, src.ID, listed, 1)
+	require.NoError(err)
+	assert.Equal(t, 3, plan.Live)
+	assert.Equal(t, 2, plan.Unverifiable)
+	assert.Empty(t, plan.Missing)
+}
+
+func TestDeriveNotmuchIDsLeadingMboxFromLine(t *testing.T) {
+	raw := []byte("From alice@example.com Thu Mar  5 12:00:00 2026\nFrom: alice@example.com\nSubject: hi\nMessage-ID: <caf\xe9@example.com>\n\nBody.\n")
+	got := deriveNotmuchIDs(raw)
+	assert.True(t, got.hasHeader)
+	assert.Equal(t, "café@example.com", got.notmuchID)
 }

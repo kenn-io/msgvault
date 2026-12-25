@@ -32,6 +32,22 @@ const maxListedMessageIDBytes = 189
 // ErrTooManyMissing reports a listing refused by the maxFraction limit.
 var ErrTooManyMissing = errors.New("nothing changed")
 
+// MessagePresenceListing is a parsed listing of Message-IDs still present in a
+// mail store.
+type MessagePresenceListing struct {
+	IDs map[string]struct{}
+	// HasNotmuchIDs reports whether the listing uses notmuch output format
+	// (every non-blank line carries an "id:" prefix, or any entry is a
+	// "notmuch-sha1-<40 hex>" hash). Only such listings can name messages
+	// without a usable Message-ID header.
+	HasNotmuchIDs bool
+}
+
+func (l MessagePresenceListing) contains(id string) bool {
+	_, ok := l.IDs[id]
+	return ok
+}
+
 // PresencePlan is what a listing changes in one source.
 type PresencePlan struct {
 	Source       *store.Source
@@ -43,28 +59,75 @@ type PresencePlan struct {
 
 // ReadMessageIDs reads one Message-ID per line. Surrounding angle brackets
 // and a notmuch "id:" prefix are removed; blank lines are skipped.
-func ReadMessageIDs(r io.Reader) (map[string]struct{}, error) {
-	ids := make(map[string]struct{})
+func ReadMessageIDs(r io.Reader) (MessagePresenceListing, error) {
+	listing := MessagePresenceListing{IDs: make(map[string]struct{})}
 	scanner := bufio.NewScanner(textutil.WithoutUTF8BOM(r))
 	scanner.Buffer(make([]byte, 64*1024), 1<<20)
+	nonEmptyLines := 0
+	allIDPrefixed := true
+	hasHash := false
 	for scanner.Scan() {
-		if id := presenceKey(strings.TrimPrefix(strings.TrimSpace(scanner.Text()), "id:")); id != "" {
-			ids[id] = struct{}{}
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		nonEmptyLines++
+		trimmed, hadPrefix := strings.CutPrefix(line, "id:")
+		if !hadPrefix {
+			allIDPrefixed = false
+		}
+		if id := presenceKey(trimmed); id != "" {
+			listing.IDs[id] = struct{}{}
+			if isNotmuchSHA1ID(id) {
+				hasHash = true
+			}
 		}
 	}
-	return ids, scanner.Err()
+	if nonEmptyLines > 0 && (allIDPrefixed || hasHash) {
+		listing.HasNotmuchIDs = true
+	}
+	return listing, scanner.Err()
 }
 
-// presenceKey drops the whitespace inside a Message-ID, because notmuch does.
+// presenceKey normalizes a Message-ID for listing comparison and drops
+// internal whitespace, matching notmuch. Literal "<>" (and bracket-only values)
+// are preserved because notmuch indexes a malformed "Message-ID: <>" header
+// under "<>" verbatim.
 func presenceKey(id string) string {
-	return strings.Join(strings.Fields(normalizeMessageID(id)), "")
+	id = strings.TrimSpace(id)
+	if trimmed := strings.Trim(id, "<>"); trimmed != "" {
+		id = trimmed
+	}
+	id = textutil.SanitizeUTF8(id)
+	return strings.Join(strings.Fields(id), "")
+}
+
+func matchesFastPath(m store.SourceMessagePresence, id string, listed MessagePresenceListing) bool {
+	if id == "" {
+		return false
+	}
+	if listed.contains(id) {
+		return true
+	}
+	return len(id) > maxListedMessageIDBytes &&
+		!strings.ContainsRune(m.RFC822MessageID, '\uFFFD') &&
+		listed.contains(notmuchCompressedID(id))
+}
+
+func needsRawPresenceCheck(storedID, key string) bool {
+	return key == "" ||
+		len(key) > maxListedMessageIDBytes ||
+		len(storedID) > maxListedMessageIDBytes ||
+		strings.ContainsRune(storedID, '\uFFFD') ||
+		strings.Contains(storedID, "=?") ||
+		strings.ContainsAny(storedID, "<>(")
 }
 
 // PlanMissingByMessageID compares a file-imported source with a complete
 // listing of the Message-IDs it still holds. It changes nothing. It returns
 // ErrTooManyMissing with the plan when more than maxFraction of the live
 // messages are missing, so a truncated listing cannot mark everything.
-func PlanMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64, listed map[string]struct{}, maxFraction float64) (PresencePlan, error) {
+func PlanMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64, listed MessagePresenceListing, maxFraction float64) (PresencePlan, error) {
 	var plan PresencePlan
 	if math.IsNaN(maxFraction) || maxFraction <= 0 || maxFraction > 1 {
 		return plan, fmt.Errorf("--max-fraction must be in (0, 1], got %g", maxFraction)
@@ -84,9 +147,52 @@ func PlanMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64
 	if err != nil {
 		return plan, err
 	}
+
+	// Collect messages whose stored RFC822 Message-ID did not match on the
+	// fast path and may be named differently by notmuch (missing/malformed
+	// header, >189-byte ID, non-UTF-8 bytes stored as U+FFFD, RFC 2047 word,
+	// or header comments).
+	var pendingRawIDs []int64
 	for _, m := range messages {
 		id := presenceKey(m.RFC822MessageID)
-		_, inListing := listed[id]
+		if matchesFastPath(m, id, listed) {
+			continue
+		}
+		if needsRawPresenceCheck(m.RFC822MessageID, id) {
+			pendingRawIDs = append(pendingRawIDs, m.ID)
+		}
+	}
+
+	var rawIDs map[int64]rawPresenceIDs
+	if len(pendingRawIDs) > 0 {
+		rawIDs = make(map[int64]rawPresenceIDs, len(pendingRawIDs))
+		err := st.StreamDecodedMessageRawContext(ctx, pendingRawIDs, func(msgID int64, raw []byte) {
+			rawIDs[msgID] = deriveNotmuchIDs(raw)
+		})
+		if err != nil {
+			return plan, err
+		}
+	}
+
+	for _, m := range messages {
+		id := presenceKey(m.RFC822MessageID)
+		inListing := matchesFastPath(m, id, listed)
+		unverifiable := false
+		if !inListing && needsRawPresenceCheck(m.RFC822MessageID, id) {
+			r, ok := rawIDs[m.ID]
+			switch {
+			case !ok:
+				// Raw MIME is unavailable, so we cannot work out what the
+				// listing calls this message.
+				unverifiable = true
+			case r.matches(listed):
+				inListing = true
+			case !listed.HasNotmuchIDs && (!r.hasHeader || id == ""):
+				// A plain Message-ID listing cannot name messages without a
+				// usable Message-ID header.
+				unverifiable = true
+			}
+		}
 		if m.DeletedAtSource {
 			if inListing {
 				plan.Restored = append(plan.Restored, m.ID)
@@ -96,7 +202,7 @@ func PlanMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64
 		plan.Live++
 		switch {
 		case inListing:
-		case id == "" || len(id) > maxListedMessageIDBytes:
+		case unverifiable:
 			plan.Unverifiable++
 		default:
 			plan.Missing = append(plan.Missing, m.ID)
