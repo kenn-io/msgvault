@@ -39,7 +39,7 @@ The fixtures contain no real person and no credential.
 
 The named official page and its OpenAPI response schema do not document a
 returned identity envelope, provider person ID, canonical URL, freshness,
-source/citation, or provider/model version fields. Fixtures and the strict wire
-codec omit those fields rather than inventing trust metadata. Consequently, a
+source/citation, or provider/model version fields. Fixtures and the adapter
+omit those fields rather than inventing trust metadata. Consequently, a
 first-time result with no independently verified prior provider ID remains
 identity-rejected and auditable; it cannot project automatically.

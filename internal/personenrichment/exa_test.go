@@ -265,6 +265,26 @@ func TestExaRejectsHistoricalEmploymentAsCurrentCompanyMatch(t *testing.T) {
 	assertRejectedLookup(t, attempt.Result, err, 7000)
 }
 
+func TestExaTreatsBlankEndDateAsCurrentEmployment(t *testing.T) {
+	body := strings.Replace(string(exaFixture(t, "exa_people_success.json")), `"to": null`, `"to": ""`, 1)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+	provider, err := personenrichment.NewExaProvider(
+		exaConfig(server.URL+"/search", "people", 1), "test-key", server.Client(),
+	)
+	require.NoError(t, err)
+	attempt, err := provider.Start(t.Context(), personenrichment.Request{
+		Identity: personenrichment.Identity{Name: "Test User", CurrentCompany: "Example Labs"},
+		Targets:  exaTypedTargets(t),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, attempt.Result)
+	assert.Len(t, attempt.Result.Claims, 2)
+}
+
 func TestExaDeepModesPreserveGroundingAndBindGeneratedSchema(t *testing.T) {
 	fixture := exaFixture(t, "exa_deep_success.json")
 	for _, mode := range []string{"deep", "deep-reasoning"} {

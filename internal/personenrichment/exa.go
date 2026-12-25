@@ -628,11 +628,15 @@ func exaTypedValues(
 	}
 }
 
-// exaSubmittedValues returns no values for an absent, null, or blank value.
-func exaSubmittedValues(target personfacts.TargetDescriptor, raw jsontext.Value) ([]jsontext.Value, error) {
+// emptyExaValue reports whether a returned value is absent, null, or blank.
+func emptyExaValue(raw jsontext.Value) bool {
 	var text string
-	if len(raw) == 0 || raw.Kind() == 'n' ||
-		raw.Kind() == '"' && json.Unmarshal(raw, &text) == nil && strings.TrimSpace(text) == "" {
+	return len(raw) == 0 || raw.Kind() == 'n' ||
+		raw.Kind() == '"' && json.Unmarshal(raw, &text) == nil && strings.TrimSpace(text) == ""
+}
+
+func exaSubmittedValues(target personfacts.TargetDescriptor, raw jsontext.Value) ([]jsontext.Value, error) {
+	if emptyExaValue(raw) {
 		return nil, nil
 	}
 	if target.Cardinality == personfacts.CardinalitySingle {
@@ -672,7 +676,7 @@ func exaTypedIdentityMatches(
 	companyMatch := false
 	var companyValue string
 	for _, work := range properties.WorkHistory {
-		if work.Dates != nil && work.Dates.To != nil {
+		if work.Dates != nil && strings.TrimSpace(valueOrEmpty(work.Dates.To)) != "" {
 			continue
 		}
 		if work.Company != nil && work.Company.Name != nil &&

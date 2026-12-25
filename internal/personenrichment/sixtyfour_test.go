@@ -161,81 +161,6 @@ func TestSixtyfourProviderRejectsCredentialDestinationsOnDifferentOrigins(t *tes
 	assert.Nil(t, provider)
 }
 
-func TestSixtyfourRejectsUndocumentedRequestID(t *testing.T) {
-	t.Run("start", func(t *testing.T) {
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"task_id":"opaque-job-42","status":"RUNNING","request_id":"invented"}`))
-		}))
-		defer server.Close()
-		provider, err := personenrichment.NewSixtyfourProvider(
-			sixtyfourConfig(server.URL, server.URL+"/job-status"), "test-key", server.Client())
-		require.NoError(t, err)
-		_, err = provider.Start(t.Context(), sixtyfourRequest(t))
-		require.Error(t, err)
-	})
-
-	t.Run("poll", func(t *testing.T) {
-		provider, attempt, closeServer := sixtyfourPollProvider(t, http.StatusOK, "application/json",
-			[]byte(`{"task_id":"opaque-job-42","status":"running","request_id":"invented"}`), "")
-		defer closeServer()
-		_, err := provider.Poll(t.Context(), attempt)
-		require.Error(t, err)
-	})
-}
-
-func TestSixtyfourRejectsUndocumentedIdentityCitationAndVersionFields(t *testing.T) {
-	fields := []string{
-		`"provider_person_id":"synthetic-id"`,
-		`"canonical_urls":[]`,
-		`"identity_confidence":9`,
-		`"freshness":"2026-08-22T12:00:00Z"`,
-		`"sources":[]`,
-		`"provider_version":"synthetic-version"`,
-		`"model":"synthetic-model"`,
-		`"model_version":"synthetic-model-version"`,
-	}
-	for _, field := range fields {
-		t.Run(strings.SplitN(field, `"`, 3)[1], func(t *testing.T) {
-			body := bytes.Replace(sixtyfourFixture(t, "sixtyfour_complete.json"),
-				[]byte(`"confidence_score": 9`), []byte(field+`, "confidence_score": 9`), 1)
-			provider, attempt, closeServer := sixtyfourPollProvider(
-				t, http.StatusOK, "application/json", body, "")
-			defer closeServer()
-			_, err := provider.Poll(t.Context(), attempt)
-			require.Error(t, err)
-			var providerErr *personenrichment.ProviderError
-			require.ErrorAs(t, err, &providerErr)
-			assert.Equal(t, personenrichment.FailureInvalidOutput, providerErr.Class)
-		})
-	}
-}
-
-func TestSixtyfourRequiresDocumentedEmptyFindings(t *testing.T) {
-	for _, test := range []struct {
-		name     string
-		findings string
-	}{
-		{"null", `"findings": null`},
-		{"nonempty", `"findings": [{"synthetic":"unsupported"}]`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			checks := assert.New(t)
-			requirements := require.New(t)
-			body := bytes.Replace(sixtyfourFixture(t, "sixtyfour_complete.json"),
-				[]byte(`"confidence_score": 9`), []byte(`"confidence_score": 9, `+test.findings), 1)
-			provider, attempt, closeServer := sixtyfourPollProvider(
-				t, http.StatusOK, "application/json", body, "")
-			defer closeServer()
-			_, err := provider.Poll(t.Context(), attempt)
-			requirements.Error(err)
-			var providerErr *personenrichment.ProviderError
-			requirements.ErrorAs(err, &providerErr)
-			checks.Equal(personenrichment.FailureInvalidOutput, providerErr.Class)
-		})
-	}
-}
-
 func TestSixtyfourSavesAnswersWithMissingValues(t *testing.T) {
 	for _, test := range []struct {
 		name, old, replacement string
@@ -467,7 +392,6 @@ func TestSixtyfourRejectsInvalidProductionCompletedMetadata(t *testing.T) {
 	}{
 		{"invalid close time", strings.Replace(base, "2026-08-24T07:00:30Z", "not-a-time", 1)},
 		{"unsafe reference URL", strings.Replace(base, "https://example.com/profile", "http://127.0.0.1/private", 1)},
-		{"blank identity echo", strings.Replace(base, `"name":"Test User"`, `"name":" "`, 1)},
 		{"unknown structured field", strings.Replace(base, `"company":"Example Labs"`, `"company":"Example Labs","private_extra":"value"`, 1)},
 	}
 	for _, test := range tests {
@@ -738,6 +662,57 @@ func TestSixtyfourRejectsUndurableTargetsBeforeEgress(t *testing.T) {
 	assert.Zero(t, calls.Load())
 }
 
+func TestSixtyfourIgnoresDocumentedFieldsItDoesNotUse(t *testing.T) {
+	const investigation = `"investigation":{"id":"synthetic","workspace_url":"https://example.com/graph"},`
+	t.Run("start", func(t *testing.T) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{` + investigation + `"task_id":"opaque-job-42","status":"RUNNING"}`))
+		}))
+		defer server.Close()
+		provider, err := personenrichment.NewSixtyfourProvider(
+			sixtyfourConfig(server.URL, server.URL+"/job-status"), "test-key", server.Client())
+		require.NoError(t, err)
+		_, err = provider.Start(t.Context(), sixtyfourRequest(t))
+		require.NoError(t, err)
+	})
+	t.Run("poll", func(t *testing.T) {
+		body := strings.Replace(sixtyfourCompletedMetadata, `"findings":[],`, `"findings":[],
+			"connected_sources":[{"connection":"synthetic","connection_id":"synthetic"}],
+			"identity_review":{"status":"reviewed","fields":{}},`, 1)
+		body = strings.Replace(body, `"task_type"`, investigation+`"task_type"`, 1)
+		provider, attempt, closeServer := sixtyfourPollProvider(
+			t, http.StatusOK, "application/json", []byte(body), "")
+		defer closeServer()
+		result, err := provider.Poll(t.Context(), attempt)
+		require.NoError(t, err)
+		assert.Len(t, result.Claims, 2)
+	})
+}
+
+func TestSixtyfourDropsDisputedAnswers(t *testing.T) {
+	for _, test := range []struct {
+		path   string
+		claims int
+	}{
+		{"attribute:score", 1},
+		{"attribute:score[0]", 1},
+		{"name", 0},
+		{"company", 0},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			body := strings.Replace(sixtyfourCompletedMetadata, `"findings":[],`, `"findings":[],
+				"identity_review":{"status":"disputed","fields":{"`+test.path+`":{"reason":"unverified_identity"}}},`, 1)
+			provider, attempt, closeServer := sixtyfourPollProvider(
+				t, http.StatusOK, "application/json", []byte(body), "")
+			defer closeServer()
+			result, err := provider.Poll(t.Context(), attempt)
+			require.NoError(t, err)
+			assert.Len(t, result.Claims, test.claims)
+		})
+	}
+}
+
 func sixtyfourConfig(start, poll string) personenrichment.ProviderConfig {
 	return personenrichment.ProviderConfig{
 		Name: "sixtyfour-test", Kind: personenrichment.ProviderSixtyfour, Enabled: true,
@@ -838,6 +813,9 @@ func TestSixtyfourRetainsRejectedLookupCost(t *testing.T) {
 	const base = sixtyfourCompletedMetadata
 	for _, test := range []struct{ name, body string }{
 		{"missing identity echo", strings.Replace(base, ",\n\t\t\t\t\"company\":\"Example Labs\"", "", 1)},
+		{"blank company", strings.Replace(base, `"company":"Example Labs"`, `"company":""`, 1)},
+		{"null company", strings.Replace(base, `"company":"Example Labs"`, `"company":null`, 1)},
+		{"null name", strings.Replace(base, `"name":"Test User"`, `"name":null`, 1)},
 		{"identity confidence below threshold", strings.Replace(base, `"confidence_score":9`, `"confidence_score":8.99`, 1)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
