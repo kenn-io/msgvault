@@ -677,7 +677,7 @@ func TestPersonEnrichmentManualRunKeepsRunIDOnLeaseAndAttemptAndReportsFinalCoun
 	requirements.NoError(err)
 	checks.Contains(status, `"requests_today":1`)
 	checks.Contains(status, `"max_requests_per_day":1000`)
-	checks.Contains(status, `"cost_estimated":true`)
+	checks.NotContains(status, `"cost_estimated"`)
 	status, _, err = executePersonEnrichmentCommand(t, deps, "", "status")
 	requirements.NoError(err)
 	checks.Contains(status, "reported cost 0 millionths of a US dollar (leaves out unreported charges; Exa amounts are estimates)")
@@ -850,7 +850,19 @@ func TestPersonEnrichmentManualRunDailyLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, states, 1)
 	assert.Equal(t, int64(123), states[0].CostUSDMicros)
+	assert.True(t, states[0].CostEstimated)
 	assert.Zero(t, states[0].RequestsToday)
+
+	switched := &cfg.Providers[0]
+	switched.Kind, switched.Mode, switched.NumResults, switched.Tier = personenrichment.ProviderSixtyfour, "", 0, "standard"
+	switched.PollEndpoint = switched.Endpoint
+	switched.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany}
+	states, problem, err := personEnrichmentStates(ctx, f.Store, cfg, deps.lookupEnv, deps.lookupProvider)
+	require.NoError(t, err)
+	require.Empty(t, problem)
+	require.Len(t, states, 1)
+	assert.NotEqual(t, profile.Fingerprint, states[0].Fingerprint)
+	assert.True(t, states[0].CostEstimated, "the total still includes the Exa estimate")
 }
 
 func TestPersonEnrichmentHistoryRejectsInvalidFiltersBeforeProxy(t *testing.T) {
