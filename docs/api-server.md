@@ -3250,7 +3250,7 @@ remote images setting. `from_imports` says some remaining messages came from
 MBOX, EML, or Maildir imports, which only importing the same file again retries.
 `from_pst` says some came from a PST import. Only importing the same PST again
 from the start, with no folders skipped, settles them; a later export of the
-mailbox doesn't, even when it adds a complete copy of the message. `from_syncs`
+mailbox doesn't, even when it adds the missing attachments. `from_syncs`
 says some came from syncs.
 `imports_need_attachments` is true when some import omissions miss attachments
 or images, which a re-import saves only without `--no-attachments`.
