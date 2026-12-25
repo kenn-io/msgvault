@@ -441,3 +441,141 @@ func TestExploreConversationCounterpartAcrossEngines(t *testing.T) {
 		})
 	}
 }
+
+func TestExploreNamesUntitledDirectWhatsAppChatsAcrossEngines(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	path := filepath.Join(t.TempDir(), "archive.db")
+	st, err := store.OpenForTest(t.Context(), path)
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(st.Close()) })
+	require.NoError(st.InitSchema())
+
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
+	wa := b.AddSourceWithType("+15551234567", "whatsapp")
+	waTxt := b.AddSourceWithType("", "whatsapp")
+	im := b.AddSourceWithType("+15551234567", "imessage")
+	owner := b.AddPhoneParticipant("+15551234567", "Me")
+	lena := b.AddPhoneParticipant("+15558880001", "Lena Fischer")
+	phoneOnly := b.AddPhoneParticipant("+15558880002", "")
+	mira := b.AddParticipant("", "", "Mira")
+	rod := b.AddParticipant("", "", "Rod")
+	base := time.Date(2026, 8, 20, 10, 0, 0, 0, time.UTC)
+
+	add := func(convID, srcID int64, msgType, convType, title string, members ...int64) {
+		b.AddMessage(parquettest.MessageOpt{
+			SourceID: srcID, ConversationID: convID, MessageType: msgType,
+			ConversationType: convType, ConversationTitle: title,
+			SenderID: &members[0], SentAt: base.Add(time.Duration(convID) * time.Minute),
+		})
+		for _, pid := range members {
+			b.AddConversationParticipant(convID, pid)
+		}
+	}
+	// Incoming-only Android direct WhatsApp chat (no owner message or roster entry).
+	add(101, wa, "whatsapp", "direct_chat", "", lena)
+	// Incoming-only phone-only direct WhatsApp chat.
+	add(102, wa, "whatsapp", "direct_chat", "", phoneOnly)
+	// Text export imported without --me (both participants unnamed-by-phone).
+	add(103, waTxt, "whatsapp", "direct_chat", "", rod, mira)
+	// Self-chat, literal stored title "Conversation", group chat, and iMessage direct chat.
+	add(104, wa, "whatsapp", "direct_chat", "", owner)
+	add(105, wa, "whatsapp", "direct_chat", "Conversation", lena)
+	add(106, wa, "whatsapp", "group_chat", "", owner, lena)
+	add(107, im, "imessage", "direct_chat", "", owner, lena)
+
+	for _, src := range b.Sources {
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO sources(id, source_type, identifier) VALUES (?, ?, ?)`, src.ID, src.SourceType, src.AccountEmail)
+		require.NoError(err)
+	}
+	for _, p := range b.Participants {
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participants(id, email_address, domain, display_name, phone_number) VALUES (?, NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''))`, p.ID, p.Email, p.Domain, p.DisplayName, p.PhoneNumber)
+		require.NoError(err)
+	}
+	for _, c := range b.Conversations {
+		srcID := wa
+		for _, m := range b.Messages {
+			if m.ConversationID == c.ID {
+				srcID = m.SourceID
+				break
+			}
+		}
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversations(id, source_id, source_conversation_id, conversation_type, title) VALUES (?, ?, ?, ?, ?)`, c.ID, srcID, c.SourceConversationID, c.ConversationType, c.Title)
+		require.NoError(err)
+	}
+	for _, cp := range b.ConversationParticipants {
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversation_participants(conversation_id, participant_id) VALUES (?, ?)`, cp.ConversationID, cp.ParticipantID)
+		require.NoError(err)
+	}
+	for _, m := range b.Messages {
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages(id, source_id, source_message_id, conversation_id, message_type, sender_id, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, m.ID, m.SourceID, m.SourceMessageID, m.ConversationID, m.MessageType, m.SenderID, m.SentAt)
+		require.NoError(err)
+	}
+
+	live := NewLiveExploreEngine(st.DB(), path)
+	t.Cleanup(func() { require.NoError(live.Close()) })
+	livePage, err := live.Explore(t.Context(), query.ExploreRequest{})
+	require.NoError(err)
+	fast, legacy := runExploreBothPaths(t, buildEngine(b), query.ExploreRequest{})
+
+	want := map[int64]string{
+		101: "Lena Fischer",
+		102: "+15558880002",
+		103: "Mira, Rod",
+		104: "Conversation",
+		105: "Conversation",
+		106: "Conversation",
+		107: "Conversation",
+	}
+	for name, page := range map[string]*query.ExploreResponse{"sqlite": livePage, "duckdb fast": fast, "duckdb logical": legacy} {
+		got := make(map[int64]string, len(page.Rows))
+		for _, r := range page.Rows {
+			require.NotNil(r.ConversationID, name)
+			got[*r.ConversationID] = r.Title
+		}
+		assert.Equal(want, got, name)
+	}
+
+	// Live SQLite must enforce contact-name eligibility: a name observed only in
+	// a Cold chat room must not appear as the title of a Full direct WhatsApp chat.
+	slack, err := st.GetOrCreateSource("slack", "synthetic:cold-room")
+	require.NoError(err)
+	coldRoom, err := st.EnsureConversationWithType(slack.ID, "cold-room", "group_chat", "Cold room")
+	require.NoError(err)
+	require.NoError(st.SetConversationPolicyOverride(t.Context(), slack.ID, "cold-room", conversationpolicy.Full))
+	coldIdentity := store.ConversationParticipantIdentity{IdentifierType: "slack", IdentifierValue: "U_COLD_ONLY", Phone: "+15558880009", DisplayName: "Cold Only Name"}
+	coldParticipant, err := st.ResolveConversationParticipantContext(t.Context(), coldRoom, coldIdentity)
+	require.NoError(err)
+	_, err = st.UpsertMessage(&store.Message{SourceID: slack.ID, ConversationID: coldRoom, SourceMessageID: "cold-m1", MessageType: "slack", SenderID: sql.NullInt64{Int64: coldParticipant.ParticipantID, Valid: true}, SentAt: sql.NullTime{Time: base, Valid: true}})
+	require.NoError(err)
+	fullRoom, err := st.EnsureConversationWithType(wa, "full-wa-cold-name", "direct_chat", "")
+	require.NoError(err)
+	require.NoError(st.SetConversationPolicyOverride(t.Context(), wa, "full-wa-cold-name", conversationpolicy.Full))
+	bareParticipant, err := st.ResolveConversationParticipantContext(t.Context(), fullRoom, store.ConversationParticipantIdentity{IdentifierType: "whatsapp", IdentifierValue: "+15558880009", Phone: "+15558880009"})
+	require.NoError(err)
+	require.Equal(coldParticipant.ParticipantID, bareParticipant.ParticipantID)
+	require.NoError(st.SetConversationPolicyOverride(t.Context(), slack.ID, "cold-room", conversationpolicy.Cold))
+	_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID: wa, ConversationID: fullRoom, SourceMessageID: "full-cold-m1",
+			MessageType: "whatsapp", SenderID: sql.NullInt64{Int64: bareParticipant.ParticipantID, Valid: true},
+			SentAt: sql.NullTime{Time: base.Add(2 * time.Hour), Valid: true},
+		},
+		Conversation: &store.ConversationPersistData{
+			SourceConversationID: "full-wa-cold-name", ConversationType: "direct_chat", Title: "",
+			Participants: []store.ConversationParticipantRef{{ParticipantID: bareParticipant.ParticipantID, Role: "member"}},
+		},
+	})
+	require.NoError(err)
+	eligiblePage, err := live.Explore(t.Context(), query.ExploreRequest{})
+	require.NoError(err)
+	gotEligible := ""
+	for _, r := range eligiblePage.Rows {
+		if r.ConversationID != nil && *r.ConversationID == fullRoom {
+			gotEligible = r.Title
+		}
+	}
+	assert.Equal("+15558880009", gotEligible)
+}

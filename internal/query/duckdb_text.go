@@ -230,7 +230,7 @@ func (e *DuckDBEngine) listConversations(
 		limit = 100
 	}
 
-	convNames := whatsappChatNamesSQL(`
+	convNames := parquetviews.WhatsAppChatNamesSQL(`
 		SELECT conv.id AS conversation_id, src.account_email AS account
 		FROM conv_stats cs
 		JOIN conv ON conv.id = cs.conversation_id

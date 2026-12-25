@@ -46,7 +46,6 @@
   import { filtersForGroup } from '../../explore/group-context';
   import type { ExploreCacheUnavailable, ExploreFileFact, ExploreFilter } from '../../explore/models';
   import { isEmailMessageType } from '../../explore/models';
-  import { cardTitle } from '../explore/conversation-card';
   import IdentityBadge from '../explore/IdentityBadge.svelte';
   import MeetingPanel from '../meetings/MeetingPanel.svelte';
   import AttachmentRail from './AttachmentRail.svelte';
@@ -114,7 +113,7 @@
   let requestController: AbortController | undefined;
   const conversationRefID = $derived(parseArchiveSelection(targetKey, 'conversation:'));
   const title = $derived(selection
-    ? selection.kind === 'entry' ? (selection.row.kind === 'conversation' ? cardTitle(selection.row) : selection.row.title || '(untitled)') : selection.kind === 'archive' ? messageTitle(selection.message.subject, selection.message.conversation_title) || '(untitled)' : selection.label
+    ? selection.kind === 'entry' ? selection.row.title || '(untitled)' : selection.kind === 'archive' ? messageTitle(selection.message.subject, selection.message.conversation_title) || '(untitled)' : selection.label
     : conversationRefID !== undefined ? anchorTitle || 'Conversation' : parseRecordingSelection(targetKey) !== undefined ? 'Message' : targetKey || 'Selected result');
   const showFiles = $derived(selection?.kind === 'group' &&
     (selection.dimension === 'participant' || selection.dimension === 'domain'));

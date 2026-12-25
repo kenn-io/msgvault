@@ -179,6 +179,9 @@ type aggDimension struct {
 	whereExpr string // additional WHERE condition (e.g., key IS NOT NULL)
 }
 
+// EligibleParticipantNameExpr returns the policy-eligible display label for alias.
+func EligibleParticipantNameExpr(alias string) string { return eligibleParticipantNameExpr(alias) }
+
 // eligibleParticipantNameExpr applies conversation-policy eligibility to
 // every fallback stored on a shared participant row. A currently Full message
 // may share its participant with a Cold room whose roster supplied the name.

@@ -24,6 +24,8 @@ func TestLiveListConversationsNamesUntitledDirectWhatsAppChats(t *testing.T) {
 	st := f.Store
 	wa, err := st.GetOrCreateSourceContext(t.Context(), "whatsapp", "+15551234567")
 	require.NoError(err)
+	waOther, err := st.GetOrCreateSourceContext(t.Context(), "whatsapp", "+15558880001")
+	require.NoError(err)
 	im, err := st.GetOrCreateSourceContext(t.Context(), "imessage", "+15551234567")
 	require.NoError(err)
 
@@ -59,6 +61,7 @@ func TestLiveListConversationsNamesUntitledDirectWhatsAppChats(t *testing.T) {
 	rod := store.ConversationParticipantIdentity{IdentifierType: "whatsapp_txt", IdentifierValue: "rod", DisplayName: "Rod"}
 
 	cNamed := seedConv(wa, "wa-named", "whatsapp", "direct_chat", "", owner, lena)
+	cOther := seedConv(waOther, "wa-other", "whatsapp", "direct_chat", "", owner, lena)
 	cPhone := seedConv(wa, "wa-phone", "whatsapp", "direct_chat", "", owner, phoneOnly)
 	cTwo := seedConv(wa, "wa-two", "whatsapp", "direct_chat", "", rod, mira)
 	cSelf := seedConv(wa, "wa-self", "whatsapp", "direct_chat", "", owner)
@@ -74,7 +77,7 @@ func TestLiveListConversationsNamesUntitledDirectWhatsAppChats(t *testing.T) {
 	rows, rev, err := engine.ListConversationsSnapshot(t.Context(), filter)
 	require.NoError(err)
 	assert.NotEmpty(rev)
-	require.Len(rows, 7)
+	require.Len(rows, 8)
 
 	got := make(map[int64]string, len(rows))
 	titles := make([]string, len(rows))
@@ -84,6 +87,7 @@ func TestLiveListConversationsNamesUntitledDirectWhatsAppChats(t *testing.T) {
 	}
 	assert.Equal(map[int64]string{
 		cNamed:  "Lena Fischer",
+		cOther:  "Me",
 		cPhone:  "+15558880002",
 		cTwo:    "Mira, Rod",
 		cSelf:   "",
@@ -91,7 +95,7 @@ func TestLiveListConversationsNamesUntitledDirectWhatsAppChats(t *testing.T) {
 		cGroup:  "",
 		cIM:     "",
 	}, got)
-	assert.Equal([]string{"", "", "", "+15558880002", "Lena Fischer", "Mira, Rod", "Stored Title"}, titles)
+	assert.Equal([]string{"", "", "", "+15558880002", "Lena Fischer", "Me", "Mira, Rod", "Stored Title"}, titles)
 
 	if !st.IsPostgreSQL() {
 		listed, err := engine.ListConversations(t.Context(), filter)

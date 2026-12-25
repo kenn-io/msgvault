@@ -554,7 +554,7 @@
         {#if selection}<td class="selection-cell">
           <SelectionCheckbox
             checked={selection.isSelected(row.key)}
-            label={`${selection.isSelected(row.key) ? 'Unselect' : 'Select'} ${cards || row.kind === 'conversation' ? cardTitle(row) : row.title || 'item'}`}
+            label={`${selection.isSelected(row.key) ? 'Unselect' : 'Select'} ${cards ? cardTitle(row) : row.title || 'item'}`}
             inGrid
             onToggle={(range) => {
               activeKey = row.key;
@@ -583,11 +583,10 @@
                 />
               {/if}
             {:else if column === 'title'}
-              {@const rowTitle = row.kind === 'conversation' ? cardTitle(row) : row.title || '(untitled)'}
               {#if row.is_draft}
-                <span class="draft-title"><strong>{rowTitle}</strong><Chip size="xs" tone="warning">Draft</Chip></span>
+                <span class="draft-title"><strong>{row.title || '(untitled)'}</strong><Chip size="xs" tone="warning">Draft</Chip></span>
               {:else}
-                <strong>{rowTitle}</strong>
+                <strong>{row.title || '(untitled)'}</strong>
               {/if}
               {@const mailboxStatus = providerMailboxStatus(row, filters)}
               {#if mailboxStatus}<span class="mailbox-status">{mailboxStatus}</span>{/if}

@@ -622,6 +622,15 @@ func buildIdentityPredicateCondition(identity *query.IdentityPredicate, prefix s
 // smallest remaining participant ID on the entry is returned. If neither a
 // global owner nor a message-relative outbound owner is known, the column is
 // NULL — never a guess at "the other side" from participant_ids[0] alone.
+func explorePageChatNamesSQL() string {
+	return parquetviews.WhatsAppChatNamesSQL(`
+		SELECT DISTINCT p.conversation_id, p.source_identifier AS account
+		FROM page p JOIN conversations conv ON conv.id = p.conversation_id
+		WHERE p.entry_kind = 'conversation' AND p.conversation_type = 'direct_chat'
+		  AND p.source_type = 'whatsapp' AND COALESCE(conv.title, '') = ''
+	`, "conversation_participants", "participants", parquetviews.SQLAnalyticalEntriesParticipantLabel("p"))
+}
+
 func buildExploreSQL(conditions, candidateRankExpression, clustersGlob, ownersGlob, order string) string {
 	return buildExploreLogicalSQLWithCandidateRank(conditions, candidateRankExpression) + fmt.Sprintf(`
 ), counted AS (
@@ -632,6 +641,8 @@ func buildExploreSQL(conditions, candidateRankExpression, clustersGlob, ownersGl
     ORDER BY `+order+`
     LIMIT ? OFFSET ?
 ), page_senders AS (
+    %s
+), page_chat_names AS (
     %s
 ), clusters AS (
     SELECT participant_id, canonical_id FROM read_parquet('%s')
@@ -659,14 +670,14 @@ SELECT
     entry_key,
     entry_kind,
     anchor_message_id,
-    conversation_id,
+    page.conversation_id,
     occurred_at,
     source_id,
     source_type,
     source_identifier,
     message_type,
     conversation_type,
-    title,
+    COALESCE(cn.name, page.title) AS title,
     preview,
     CAST(COALESCE(to_json(participant_ids), '[]') AS VARCHAR) AS participant_ids,
     CAST(COALESCE(to_json(participant_labels), '[]') AS VARCHAR) AS participant_labels,
@@ -698,8 +709,9 @@ SELECT
 FROM page
 LEFT JOIN page_senders senders ON senders.sender_message_id = page.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = page.anchor_message_id
+LEFT JOIN page_chat_names cn ON page.entry_kind = 'conversation' AND cn.conversation_id = page.conversation_id
 `,
-		parquetviews.SQLPageSenderLabels("SELECT anchor_message_id FROM page"), clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
+		parquetviews.SQLPageSenderLabels("SELECT anchor_message_id FROM page"), explorePageChatNamesSQL(), clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
 }
 
 func buildExploreCountSQL(conditions, candidateRankExpression string) string {
@@ -791,6 +803,8 @@ func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlo
     WHERE (%s) AND (%s)
 ), page_senders AS (
     %s
+), page_chat_names AS (
+    %s
 ), page_messages AS (
     SELECT p.entry_key, p.anchor_message_id AS message_id
     FROM page p WHERE p.entry_kind <> 'conversation'
@@ -864,7 +878,7 @@ SELECT
     p.source_identifier,
     p.message_type,
     p.conversation_type,
-    p.title,
+    COALESCE(cn.name, p.title) AS title,
     p.preview,
     CAST(COALESCE(to_json(f.participant_ids), '[]') AS VARCHAR) AS participant_ids,
     CAST(COALESCE(to_json(f.participant_labels), '[]') AS VARCHAR) AS participant_labels,
@@ -897,9 +911,11 @@ FROM page p
 LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = p.anchor_message_id
 LEFT JOIN page_participant_facts f ON f.entry_key = p.entry_key
+LEFT JOIN page_chat_names cn ON p.entry_kind = 'conversation' AND cn.conversation_id = p.conversation_id
 `,
 		population, populationConditions, identityindex.IsChatSQL("message_type", "conversation_type"),
 		parquetviews.SQLPageSenderLabels("SELECT anchor_message_id FROM page"),
+		explorePageChatNamesSQL(),
 		parquetviews.SQLAnalyticalEntriesParticipantLabel("pt"),
 		identityindex.IsChatSQL("message_type", "conversation_type"), population, populationConditions,
 		clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -384,20 +385,16 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 	default:
 		orderBy = "last_message_at"
 	}
-	convNames := whatsappChatNamesSQL(`
-		SELECT c.id AS conversation_id, s.identifier AS account
-		FROM conversations c
-		JOIN sources s ON s.id = c.source_id
-		WHERE c.conversation_type = 'direct_chat'
-		  AND COALESCE(c.title, '') = ''
-		  AND s.source_type = 'whatsapp'
-	`, "conversation_participants", "participants", eligibleParticipantNameExpr("p"))
+	convName := parquetviews.WhatsAppChatNameSubquerySQL("c.id", "s.identifier", "conversation_participants", "participants", eligibleParticipantNameExpr("p"))
 	orderBy += " " + sqliteDirection(scope.Filter.SortDirection) + ", c.id DESC"
 	args = append(slices.Clone(args), args...)
 	return fmt.Sprintf(`
 		SELECT
 			c.id,
-			COALESCE(NULLIF(c.title, ''), conv_names.name, '') AS title,
+			COALESCE(NULLIF(c.title, ''),
+				CASE WHEN c.conversation_type = 'direct_chat' AND s.source_type = 'whatsapp'
+					THEN (%s)
+				END, '') AS title,
 			COALESCE(s.source_type, '') AS source_type,
 			COUNT(*) AS message_count,
 			COUNT(DISTINCT COALESCE(m.sender_id, 0)) AS participant_count,
@@ -413,11 +410,10 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 		FROM conversations c
 		JOIN messages m ON m.conversation_id = c.id
 		LEFT JOIN sources s ON s.id = m.source_id
-		LEFT JOIN (%s) conv_names ON conv_names.conversation_id = c.id
 		WHERE %s
-		GROUP BY c.id, c.title, conv_names.name, s.source_type
+		GROUP BY c.id, c.title, c.conversation_type, s.source_type, s.identifier
 		ORDER BY %s
-	`, where, convNames, where, orderBy), args
+	`, convName, where, where, orderBy), args
 }
 
 // sqliteTimestampLayouts lists the datetime string formats emitted by SQLite
