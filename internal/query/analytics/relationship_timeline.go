@@ -104,7 +104,7 @@ func (e *Engine) RelationshipTimeline(ctx context.Context, request query.Relatio
 		conditions,
 		len(owners)+1,
 		parquetviews.QuotePath(e.ParquetGlob()),
-		timelineConversationsSQL(e.ParquetPath),
+		timelineConversationsSQL(e.ParquetPath, e.HasCol),
 	)
 	rows, err := e.DB().QueryContext(ctx, queryText, args...)
 	if err != nil {
@@ -191,21 +191,12 @@ func validateRelationshipTimelineRequest(request query.RelationshipTimelineReque
 
 // timelineConversationsSQL reads the page's conversations, with the titles the
 // conversations view shows, without registering views.
-func timelineConversationsSQL(parquetPath func(string) string) string {
-	// The casts are the registered views'; exported column types vary.
-	read := func(dataset string, casts ...string) string {
-		return "(SELECT * REPLACE (" + strings.Join(casts, ", ") + ") FROM read_parquet('" +
-			parquetviews.QuotePath(parquetPath(dataset)) + "'))"
-	}
-	id := func(column string) string { return "CAST(" + column + " AS BIGINT) AS " + column }
-	text := func(column string) string { return "CAST(" + column + " AS VARCHAR) AS " + column }
-	personNames := read(parquetviews.DatasetPersonDisplayNames, id("participant_id"))
-	participants := "(" + parquetviews.SavedNameParticipantsSQL("SELECT * FROM "+read(parquetviews.DatasetParticipants,
-		id("id"), text("display_name"), text("phone_number"), text("email_address")), personNames) + ")"
-	conversations := "(SELECT * FROM " + read(parquetviews.DatasetConversations,
-		id("id"), text("title"), text("conversation_type")) + " WHERE id IN (SELECT conversation_id FROM page))"
-	return parquetviews.ChatTitleSQL(conversations, participants,
-		read(parquetviews.DatasetConversationParticipants, id("conversation_id"), id("participant_id")))
+func timelineConversationsSQL(parquetPath func(string) string, hasCol func(string, string) bool) string {
+	conversations := "(SELECT * FROM (" + parquetviews.ConversationsSQL(parquetPath, hasCol) +
+		") WHERE id IN (SELECT conversation_id FROM page))"
+	return parquetviews.ChatTitleSQL(conversations,
+		"("+parquetviews.ParticipantsSQL(parquetPath, hasCol)+")",
+		"("+parquetviews.ConversationParticipantsSQL(parquetPath)+")")
 }
 
 // buildRelationshipTimelineSQL builds the full timeline query. The

@@ -2681,9 +2681,10 @@ func (e *SQLiteEngine) buildMetadataSearchCriteria(ctx context.Context, q *searc
 
 func (e *SQLiteEngine) metadataTextMatchCondition(term string) (string, []any) {
 	pattern := "%" + escapeSQLiteLike(term) + "%"
-	// A participant without a name of its own matches its saved person's.
+	// A participant without a name of its own to show matches its saved person's.
 	savedName := func(p string) string {
-		return `(COALESCE(TRIM(` + p + `.display_name), '') = '' AND ` +
+		return `(NOT (COALESCE(TRIM(` + p + `.display_name), '') <> '' AND ` +
+			store.FullParticipantNameWhere(p+".id", p+".display_name") + `) AND ` +
 			metadataContainsExpression(e.dialect, store.PersonNameSQL(p+".id")) + `)`
 	}
 	cond := fmt.Sprintf(`(

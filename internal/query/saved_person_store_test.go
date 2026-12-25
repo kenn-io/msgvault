@@ -1,10 +1,12 @@
 package query_test
 
 import (
+	"database/sql"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -76,4 +78,51 @@ func TestSavedPersonNameOnUnnamedHandle(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(),
 		st.Rebind(`SELECT COALESCE(display_name, '') FROM participants WHERE id = ?`), member).Scan(&observed))
 	assert.Empty(observed)
+}
+
+// A name seen only in a Cold room is hidden, so the handle reads as its saved
+// person and from: finds it by that name.
+func TestSavedPersonNameOverColdRoomName(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "synthetic:saved-name")
+	require.NoError(err)
+	room := func(key string) int64 {
+		id, err := st.EnsureConversation(t.Context(), source.ID, key, "Synthetic "+key)
+		require.NoError(err)
+		require.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, key, conversationpolicy.Full))
+		return id
+	}
+	hidden, shown := room("hidden"), room("shown")
+	member, err := st.ResolveConversationParticipantContext(t.Context(), hidden, store.ConversationParticipantIdentity{
+		IdentifierType: "slack", IdentifierValue: "SYNTHETIC:MEMBER", DisplayName: "Hidden Handle",
+	})
+	require.NoError(err)
+	id, err := st.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: shown, SourceMessageID: "g1", MessageType: "slack",
+		SenderID: sql.NullInt64{Int64: member.ParticipantID, Valid: true},
+	})
+	require.NoError(err)
+	require.NoError(st.ReplaceMessageRecipients(id, "from", []int64{member.ParticipantID}, []string{""}))
+	require.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, "hidden", conversationpolicy.Cold))
+	_, _, err = st.CreatePersonFromParticipantWithDisplayNameContext(t.Context(), member.ParticipantID, new("Ann Lee"))
+	require.NoError(err)
+
+	message, err := st.GetMessageContext(t.Context(), id)
+	require.NoError(err)
+	assert.Equal("Ann Lee", message.FromName)
+
+	_, total, err := st.SearchMessagesQuery(search.Parse("from:Ann"), 0, 10)
+	require.NoError(err)
+	assert.Equal(int64(1), total, "store from:")
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	rows, err := engine.Search(t.Context(), search.Parse("from:Ann"), 10, 0)
+	require.NoError(err)
+	assert.Len(rows, 1, "engine from:")
+	for _, term := range []string{"Ann", "An"} {
+		hits, err := engine.SearchFast(t.Context(), &search.Query{TextTerms: []string{term}}, query.MessageFilter{}, 10, 0)
+		require.NoError(err)
+		assert.Len(hits, 1, term)
+	}
 }

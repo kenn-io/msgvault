@@ -257,7 +257,7 @@ func messageExportConversationsQuery(filter MessageExportFilter) (string, []any)
 	}
 	return `
 		SELECT s.source_type, s.identifier, c.source_conversation_id,
-		       COALESCE(c.title, ''), c.conversation_type,
+		       COALESCE(` + ChatTitleSQL("c") + `, ''), c.conversation_type,
 		       COALESCE(c.metadata, '{}')
 		FROM conversations c
 		JOIN sources s ON s.id = c.source_id

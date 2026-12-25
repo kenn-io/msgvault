@@ -109,12 +109,12 @@ type SenderIndex func(fragment string) (recipients, participants string, arg any
 // Callers supply trusted table references and the outer message alias.
 //
 // saved relates participant_id to a saved person's display_name, which a name
-// fragment also matches for participants without a name. Pass "" when the
-// participants relation already carries saved names.
+// fragment also matches for participants without an eligible name of their
+// own. Pass "" when the participants relation already carries saved names.
 func SenderLookup(value string, lower, fold func(string) string, messages, recipients, participants, alias, saved string, eligible SenderEligibility) (condition, matching string, args []any) {
 	operator, pattern, metadata := senderMatch(value)
 	participant, participantArgs := senderCondition(operator, pattern, metadata, lower, fold, eligible)
-	savedName := senderSaved(metadata, saved, fold)
+	savedName := senderSaved(metadata, saved, fold, eligible)
 	participant, _ = orSaved(participant, participantArgs, savedName, pattern)
 	envelope := senderEnvelope(operator, lower)
 	condition = `(EXISTS (SELECT 1 FROM ` + recipients + ` mr2 WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND mr2.is_relayed AND ` + envelope + `) OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id
@@ -137,7 +137,7 @@ func SenderMatching(value string, lower, fold func(string) string, messages, rec
 	participant, participantArgs := senderCondition(operator, pattern, metadata, lower, fold, eligible)
 	envelope := senderEnvelope(operator, lower)
 	// Indexes hold no saved names, so they are matched outside the candidates.
-	savedName := senderSaved(metadata, saved, fold)
+	savedName := senderSaved(metadata, saved, fold, eligible)
 	if metadata && index != nil {
 		if recipientIDs, participantIDs, arg, ok := index(normalizeAddr(value)); ok {
 			participant = `p2.id IN (` + participantIDs + `) AND ` + participant
@@ -198,15 +198,15 @@ func senderEnvelope(operator string, lower func(string) string) string {
 	return lower("COALESCE((mr2.email_address), '')") + ` LIKE ? ESCAPE '\'`
 }
 
-// senderSaved matches the saved person name of a participant p2 without a name.
-// It binds the name pattern, and is "" when value is not a name fragment or
+// senderSaved matches the saved person name of a participant p2 unless p2 has
+// a name of its own that may be shown. It binds the name pattern, and is "" when value is not a name fragment or
 // saved is unset.
-func senderSaved(metadata bool, saved string, fold func(string) string) string {
+func senderSaved(metadata bool, saved string, fold func(string) string, eligible SenderEligibility) string {
 	if !metadata || saved == "" {
 		return ""
 	}
 	return `(p2.id IN (SELECT saved_name.participant_id FROM ` + saved + ` saved_name WHERE ` +
-		fold("COALESCE(saved_name.display_name, '')") + ` LIKE ` + fold("?") + ` ESCAPE '\') AND COALESCE(TRIM(p2.display_name), '') = '')`
+		fold("COALESCE(saved_name.display_name, '')") + ` LIKE ` + fold("?") + ` ESCAPE '\') AND NOT ` + eligible.wrap(`COALESCE(TRIM(p2.display_name), '') <> ''`, "p2.display_name", "name") + `)`
 }
 
 // orSaved widens a participant condition by senderSaved's, if any.

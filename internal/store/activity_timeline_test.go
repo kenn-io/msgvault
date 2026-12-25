@@ -741,3 +741,25 @@ func TestTimelineShowsAddressesOnlyFromGrantedAccounts(t *testing.T) {
 		})
 	}
 }
+
+func TestTimelineTitlesUnnamedHandleChatFromSavedPerson(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	seeded := storetest.SeedSavedPersonChat(t, f.Store)
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	require.NoError(err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(err)
+
+	page, err := f.Store.ListTimelineBurstsContext(t.Context(), store.TimelineBurstQuery{
+		FromDate: "2026-01-01", ToDate: "2026-01-01", Limit: 10,
+	})
+	require.NoError(err)
+	require.Len(page.Bursts, 1)
+	assert.Equal("Ann Lee", page.Bursts[0].ConversationTitle)
+
+	message, err := f.Store.GetTimelineMessageContext(t.Context(), seeded.Message)
+	require.NoError(err)
+	assert.Equal("Ann Lee", message.ConversationTitle)
+}

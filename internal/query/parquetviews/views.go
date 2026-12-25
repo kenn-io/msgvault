@@ -919,6 +919,62 @@ func StableOptionalColumns(
 	}
 }
 
+// ParticipantsSQL selects the cache's participants with their saved names, as
+// BuildCTEs reads them.
+func ParticipantsSQL(parquetPath func(string) string, hasCol func(string, string) bool) string {
+	pReplace := []string{
+		"CAST(id AS BIGINT) AS id",
+		"CAST(email_address AS VARCHAR) AS email_address",
+		"CAST(domain AS VARCHAR) AS domain",
+		"CAST(display_name AS VARCHAR) AS display_name",
+	}
+	var pExtra []string
+	if hasCol(DatasetParticipants, "phone_number") {
+		pReplace = append(pReplace, "COALESCE(CAST(phone_number AS VARCHAR), '') AS phone_number")
+	} else {
+		pExtra = append(pExtra, "'' AS phone_number")
+	}
+	pCTE := fmt.Sprintf("SELECT * REPLACE (\n\t\t\t\t%s\n\t\t\t)", strings.Join(pReplace, ",\n\t\t\t\t"))
+	if len(pExtra) > 0 {
+		pCTE += ", " + strings.Join(pExtra, ", ")
+	}
+	pCTE += fmt.Sprintf(" FROM read_parquet('%s')", QuotePath(parquetPath(DatasetParticipants)))
+	return SavedNameParticipantsSQL(pCTE, fmt.Sprintf("read_parquet('%s')", QuotePath(parquetPath(DatasetPersonDisplayNames))))
+}
+
+// ConversationsSQL selects the cache's conversations with their stored titles.
+func ConversationsSQL(parquetPath func(string) string, hasCol func(string, string) bool) string {
+	convReplace := []string{
+		"CAST(id AS BIGINT) AS id",
+		"CAST(source_conversation_id AS VARCHAR) AS source_conversation_id",
+	}
+	var convExtra []string
+	if hasCol(DatasetConversations, "title") {
+		convReplace = append(convReplace, "COALESCE(CAST(title AS VARCHAR), '') AS title")
+	} else {
+		convExtra = append(convExtra, "'' AS title")
+	}
+	if hasCol(DatasetConversations, "conversation_type") {
+		convReplace = append(convReplace, "COALESCE(CAST(conversation_type AS VARCHAR), 'email') AS conversation_type")
+	} else {
+		convExtra = append(convExtra, "'email' AS conversation_type")
+	}
+	convCTE := fmt.Sprintf("SELECT * REPLACE (\n\t\t\t\t%s\n\t\t\t)", strings.Join(convReplace, ",\n\t\t\t\t"))
+	if len(convExtra) > 0 {
+		convCTE += ", " + strings.Join(convExtra, ", ")
+	}
+	convCTE += fmt.Sprintf(" FROM read_parquet('%s')", QuotePath(parquetPath(DatasetConversations)))
+	return convCTE
+}
+
+// ConversationParticipantsSQL selects the cache's conversation members.
+func ConversationParticipantsSQL(parquetPath func(string) string) string {
+	return fmt.Sprintf(`SELECT
+				CAST(conversation_id AS BIGINT) AS conversation_id,
+				CAST(participant_id AS BIGINT) AS participant_id
+			FROM read_parquet('%s')`, QuotePath(parquetPath(DatasetConversationParticipants)))
+}
+
 // BuildCTEs returns the WITH clause body for queries over the Parquet tables.
 // Explicit casts handle SQLite columns inferred as VARCHAR. Optional columns
 // missing from older caches get defaults. Callers hold the cache read lock
@@ -993,48 +1049,6 @@ func BuildCTEs(
 		msgCTE += " WHERE " + tierFilter
 	}
 
-	// --- participants CTE ---
-	pReplace := []string{
-		"CAST(id AS BIGINT) AS id",
-		"CAST(email_address AS VARCHAR) AS email_address",
-		"CAST(domain AS VARCHAR) AS domain",
-		"CAST(display_name AS VARCHAR) AS display_name",
-	}
-	var pExtra []string
-	if hasCol(DatasetParticipants, "phone_number") {
-		pReplace = append(pReplace, "COALESCE(CAST(phone_number AS VARCHAR), '') AS phone_number")
-	} else {
-		pExtra = append(pExtra, "'' AS phone_number")
-	}
-	pCTE := fmt.Sprintf("SELECT * REPLACE (\n\t\t\t\t%s\n\t\t\t)", strings.Join(pReplace, ",\n\t\t\t\t"))
-	if len(pExtra) > 0 {
-		pCTE += ", " + strings.Join(pExtra, ", ")
-	}
-	pCTE += fmt.Sprintf(" FROM read_parquet('%s')", parquetPath(DatasetParticipants))
-	pCTE = SavedNameParticipantsSQL(pCTE, fmt.Sprintf("read_parquet('%s')", parquetPath(DatasetPersonDisplayNames)))
-
-	// --- conversations CTE ---
-	convReplace := []string{
-		"CAST(id AS BIGINT) AS id",
-		"CAST(source_conversation_id AS VARCHAR) AS source_conversation_id",
-	}
-	var convExtra []string
-	if hasCol(DatasetConversations, "title") {
-		convReplace = append(convReplace, "COALESCE(CAST(title AS VARCHAR), '') AS title")
-	} else {
-		convExtra = append(convExtra, "'' AS title")
-	}
-	if hasCol(DatasetConversations, "conversation_type") {
-		convReplace = append(convReplace, "COALESCE(CAST(conversation_type AS VARCHAR), 'email') AS conversation_type")
-	} else {
-		convExtra = append(convExtra, "'email' AS conversation_type")
-	}
-	convCTE := fmt.Sprintf("SELECT * REPLACE (\n\t\t\t\t%s\n\t\t\t)", strings.Join(convReplace, ",\n\t\t\t\t"))
-	if len(convExtra) > 0 {
-		convCTE += ", " + strings.Join(convExtra, ", ")
-	}
-	convCTE += fmt.Sprintf(" FROM read_parquet('%s')", parquetPath(DatasetConversations))
-
 	// --- sources CTE ---
 	srcReplace := []string{
 		"CAST(id AS BIGINT) AS id",
@@ -1050,6 +1064,9 @@ func BuildCTEs(
 		srcCTE += ", " + strings.Join(srcExtra, ", ")
 	}
 	srcCTE += fmt.Sprintf(" FROM read_parquet('%s')", parquetPath("sources"))
+
+	pCTE := ParticipantsSQL(parquetPath, hasCol)
+	convCTE := ConversationsSQL(parquetPath, hasCol)
 
 	return fmt.Sprintf(`
 		msg AS (
@@ -1092,10 +1109,7 @@ func BuildCTEs(
 			%s
 		),
 		cp AS (
-			SELECT
-				CAST(conversation_id AS BIGINT) AS conversation_id,
-				CAST(participant_id AS BIGINT) AS participant_id
-			FROM read_parquet('%s')
+			%s
 		),
 		conv AS (
 			%s
@@ -1108,6 +1122,6 @@ func BuildCTEs(
 		parquetPath("attachments"),
 		srcCTE,
 		convCTE,
-		parquetPath(DatasetConversationParticipants),
+		ConversationParticipantsSQL(parquetPath),
 		ChatTitleSQL("stored_conv", "p", "cp"))
 }

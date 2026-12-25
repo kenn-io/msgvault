@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 type collectingMessageExportSink struct {
@@ -848,4 +849,17 @@ func TestExportMessagesPersonAuthorAndScope(t *testing.T) {
 		requirements.NoError(err)
 		assertions.Equal(store.MessageExportCounts{Sources: len(ids), Conversations: len(ids), Messages: len(ids)}, counts)
 	}
+}
+
+func TestExportMessagesTitlesUnnamedHandleChatFromSavedPerson(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	storetest.SeedSavedPersonChat(t, st)
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	sink := &collectingMessageExportSink{}
+	_, err := st.ExportMessages(t.Context(), store.MessageExportFilter{Start: start, End: start.Add(24 * time.Hour)}, sink)
+	require.NoError(err)
+	require.Len(sink.conversations, 1)
+	assert.Equal(t, "Ann Lee", sink.conversations[0].Title)
 }
