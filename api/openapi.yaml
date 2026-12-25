@@ -1232,6 +1232,10 @@ components:
         id:
           format: int64
           type: integer
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
         labels:
           items:
             type: string
@@ -1240,6 +1244,13 @@ components:
           type: string
         message_type:
           type: string
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
+          type: array
+        reply_to_message_id:
+          format: int64
+          type: integer
         sent_at:
           format: date-time
           type: string
@@ -3277,6 +3288,10 @@ components:
           items:
             $ref: "#/components/schemas/ImportedRecord"
           type: array
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
         labels:
           items:
             type: string
@@ -3292,6 +3307,10 @@ components:
           description: Earlier raw payloads replaced by later writes, oldest first
           items:
             $ref: "#/components/schemas/MessageRawVersion"
+          type: array
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
           type: array
         received_at:
           format: date-time
@@ -5501,6 +5520,8 @@ components:
             - outside
             - unknown
           type: string
+        is_draft:
+          type: boolean
         key:
           type: string
         kind:
@@ -7339,6 +7360,10 @@ components:
         id:
           format: int64
           type: integer
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
         labels:
           items:
             type: string
@@ -7351,9 +7376,16 @@ components:
           type: boolean
         message_type:
           type: string
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
+          type: array
         recipients:
           $ref: "#/components/schemas/MessageRecipients"
           description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
+        reply_to_message_id:
+          format: int64
+          type: integer
         score:
           $ref: "#/components/schemas/ScoreBreakdown"
         sent_at:
@@ -9470,6 +9502,10 @@ components:
         attachment_count:
           format: int64
           type: integer
+        attachment_names:
+          items:
+            type: string
+          type: array
         attachments:
           items:
             $ref: "#/components/schemas/AttachmentInfo"
@@ -9526,6 +9562,10 @@ components:
           items:
             $ref: "#/components/schemas/ImportedRecord"
           type: array
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
         is_from_me:
           type: boolean
         labels:
@@ -9544,6 +9584,10 @@ components:
           description: Earlier raw payloads replaced by later writes, oldest first
           items:
             $ref: "#/components/schemas/MessageRawVersion"
+          type: array
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
           type: array
         recipients:
           $ref: "#/components/schemas/MessageRecipients"
@@ -9839,6 +9883,17 @@ components:
         - replaced_at
         - raw_format
       type: object
+    MessageReaction:
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+        value:
+          type: string
+      required:
+        - type
+        - value
+      type: object
     MessageRecipients:
       additionalProperties: true
       properties:
@@ -9952,6 +10007,10 @@ components:
         attachment_count:
           format: int64
           type: integer
+        attachment_names:
+          items:
+            type: string
+          type: array
         bcc:
           items:
             type: string
@@ -9980,15 +10039,26 @@ components:
         id:
           format: int64
           type: integer
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
         labels:
           items:
             type: string
           type: array
         message_type:
           type: string
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
+          type: array
         recipients:
           $ref: "#/components/schemas/MessageRecipients"
           description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
+        reply_to_message_id:
+          format: int64
+          type: integer
         sent_at:
           type: string
         size_bytes:
@@ -19081,6 +19151,10 @@ components:
         attachment_count:
           format: int64
           type: integer
+        attachment_names:
+          items:
+            type: string
+          type: array
         cc:
           items:
             $ref: "#/components/schemas/Address"
@@ -19097,6 +19171,17 @@ components:
         has_raw:
           type: boolean
         id:
+          format: int64
+          type: integer
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
+          type: array
+        reply_to_message_id:
           format: int64
           type: integer
         sent_at:
@@ -20063,7 +20148,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.153.0
+  version: 5.154.0
 openapi: 3.1.0
 paths:
   /api/ping:

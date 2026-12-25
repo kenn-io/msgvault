@@ -4059,6 +4059,10 @@ msgvault search <query> [flags]
 | `--snippet` | Add a bounded match-context column. |
 | `--sort date` | Display the retrieved vector/hybrid page newest first; requires `--mode vector` or `--mode hybrid`. |
 
+The table adds a `STATE` column with `DRAFT` for an unsent draft, and `SENT`,
+`SPAM`, or `TRASH` from the message's labels. Every JSON result carries
+`is_draft`.
+
 On newer `main` builds, `--group-by conversation` makes `--limit` and
 `--offset` count conversations. JSON adds `newest_at`, `message_count`,
 `participants` and, when available, `conversation_title` to the best matching
@@ -6953,6 +6957,10 @@ ID, and JSON output includes it as `reply_to_message_id`. Both are left out when
 no parent is linked or the parent is not visible; see
 [message details](api-server.md#get-apiv1messagesid).
 
+Text output adds a `Status` line for an unsent draft (`DRAFT`) or an edited
+message (`edited`), and lists current reactions. JSON output carries `is_draft`,
+`is_edited`, and `reactions`.
+
 JSON output includes `web_url` when the selected daemon can provide a browser
 link. JSON output also includes the best-effort `hidden_text_present` flag. A
 `true` value means stored HTML likely hides readable text. The check uses
@@ -6999,6 +7007,11 @@ text, it shows `[attachment]` once. JSON keeps the stored body.
 Each message in `show-thread --json` carries `hidden_text_present` using the
 same check as `show-message`, and text output prints the stderr warning once if
 any message on the page is flagged.
+
+A message's header line adds `DRAFT`, `edited`, or `deleted from source` when it
+applies. A reply shows `↳ replying to message <id>`, and `Reactions:` and
+`Files:` lines follow the body. JSON messages carry `is_draft`, `is_edited`,
+`reactions`, and `reply_to_message_id`.
 
 ## family show
 

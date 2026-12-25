@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	queryanalytics "go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
@@ -58,7 +59,7 @@ func TestBuildCacheMergedHistoryDeletionEligibility(t *testing.T) {
 				if attached {
 					db = st.DB()
 				}
-				engine, err := query.NewDuckDBEngine(t.Context(), analytics, "", db)
+				engine, err := queryanalytics.Open(t.Context(), analytics, "", db)
 				require.NoError(err)
 				t.Cleanup(func() { require.NoError(engine.Close()) })
 				stats, err := engine.ExploreSelectionStats(t.Context(), query.ExploreSelectionRequest{

@@ -30,6 +30,9 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/bodycontext"
+	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
@@ -404,6 +407,12 @@ type MessageRecipients struct {
 
 // MessageSummary represents a message in list responses.
 type MessageSummary struct {
+	AttachmentNames  []string                `json:"attachment_names,omitzero"`
+	IsDraft          bool                    `json:"is_draft,omitzero"`
+	IsEdited         bool                    `json:"is_edited,omitzero"`
+	Reactions        []store.MessageReaction `json:"reactions,omitempty"`
+	ReplyToMessageID *int64                  `json:"reply_to_message_id,omitempty"`
+
 	Recipients *MessageRecipients `json:"recipients,omitempty" doc:"Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep."`
 
 	ID                int64    `json:"id"`
@@ -443,7 +452,6 @@ type MessageDetail struct {
 	FromParticipantID int64                     `json:"from_participant_id,omitzero" doc:"Sender participant ID, populated for conversation windows."`
 	ToParticipants    []ConversationParticipant `json:"to_participants,omitempty" doc:"Recipient participants, populated for conversation windows."`
 
-	ReplyToMessageID  *int64                    `json:"reply_to_message_id,omitempty"`
 	RelatedMessageID  *int64                    `json:"related_message_id,omitempty"`
 	ConversationTitle string                    `json:"conversation_title,omitempty" doc:"Conversation title, when available."`
 	TabTitle          string                    `json:"tab_title" doc:"Title suitable for a browser tab; empty when unavailable."`
@@ -564,8 +572,6 @@ type hybridGenerationSummary struct {
 type hybridSearchItem struct {
 	MessageSummary
 
-	AttachmentNames []string `json:"attachment_names,omitzero"`
-
 	Score            *scoreBreakdown     `json:"score,omitzero" nullable:"false"`
 	Matches          []hybridSearchMatch `json:"matches,omitempty"`
 	MatchesTruncated bool                `json:"matches_truncated,omitzero"`
@@ -637,7 +643,7 @@ func contextAPIHTTPError(err error) *apiHTTPError {
 		return newAPIHTTPError(http.StatusServiceUnavailable, "query_timeout", "the query exceeded the server time limit; narrow the query and retry")
 	case errors.Is(err, context.Canceled):
 		return newAPIHTTPError(http.StatusServiceUnavailable, "query_canceled", "the query was canceled before it completed")
-	case errors.Is(err, query.ErrCacheUnavailable):
+	case errors.Is(err, cachepub.ErrCacheUnavailable):
 		return newAPIHTTPError(http.StatusServiceUnavailable, "analytical_cache_unavailable", "The committed analytical cache is unavailable")
 	default:
 		return nil
@@ -723,9 +729,12 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 	return MessageDetail{
 		ImportedRecords:      qMsg.ImportedRecords,
 		LinkedMessageIDs:     qMsg.LinkedMessageIDs,
+		IsDraft:              qMsg.IsDraft,
+		IsEdited:             qMsg.IsEdited,
+		Reactions:            qMsg.Reactions,
 		ReplyToMessageID:     qMsg.ReplyToMessageID,
-		RelatedMessageID:     qMsg.RelatedMessageID,
 		RawVersions:          qMsg.RawVersions,
+		RelatedMessageID:     qMsg.RelatedMessageID,
 		SourceConversationID: qMsg.SourceConversationID,
 		ConversationTitle:    qMsg.ConversationTitle,
 		TabTitle:             messageTabTitle(qMsg.ConversationType, qMsg.MessageType, messageVerificationContent(qMsg.Subject, qMsg.Snippet, qMsg.ConversationTitle, qMsg.BodyText, qMsg.BodyHTML, len(qMsg.Attachments), func(i int) string { return qMsg.Attachments[i].Filename })),
@@ -770,6 +779,10 @@ func toMessageSummary(m APIMessage) MessageSummary {
 		labels = []string{}
 	}
 	return MessageSummary{
+		IsDraft:           m.IsDraft,
+		IsEdited:          m.IsEdited,
+		Reactions:         m.Reactions,
+		ReplyToMessageID:  m.ReplyToMessageID,
 		ID:                m.ID,
 		SourceID:          m.SourceID,
 		SourceMessageID:   m.SourceMessageID,
@@ -820,7 +833,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		vectorTimedOut = errors.Is(vectorCtx.Err(), context.DeadlineExceeded)
 	})
 
-	stats, asOf, stale, err := s.statsSnapshots.get(
+	stats, asOf, stale, err := s.statsSnapshots.Get(
 		r.Context(), s.importContext, "", s.statsSnapshotWait, s.getStats,
 	)
 	if err != nil {
@@ -1002,10 +1015,9 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	detail := MessageDetail{
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
-		ReplyToMessageID:     msg.ReplyToMessageID,
+		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,
 		MessageSummary:       toMessageSummary(*msg),
-		RawVersions:          msg.RawVersions,
 		SourceConversationID: msg.SourceConversationID,
 		ConversationTitle:    msg.ConversationTitle,
 		TabTitle:             messageTabTitle(msg.ConversationType, msg.MessageType, messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })),
@@ -1755,8 +1767,7 @@ func (s *Server) executeHybridSearch(
 	for i, h := range pageHits {
 		hitIDs[i] = h.MessageID
 	}
-	summaries, err := s.getMessagesSummariesByIDs(reqCtx, hitIDs)
-	if err != nil {
+	writeHydrationError := func(w http.ResponseWriter, err error) bool {
 		hydrationDiag := SearchPhaseDiagnostics{
 			Phase:            "hydration",
 			Accelerator:      meta.Accelerator,
@@ -1765,33 +1776,26 @@ func (s *Server) executeHybridSearch(
 			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
 			HydrationMS:      time.Since(hydrationStarted).Milliseconds(),
 		}
-		if s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, hydrationDiag) {
+		return s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, hydrationDiag)
+	}
+	summaries, err := s.getMessagesSummariesByIDs(reqCtx, hitIDs)
+	if err != nil {
+		if writeHydrationError(w, err) {
 			return "", true
 		}
 		s.logger.Warn("hydrate hybrid hits failed", "ids", len(hitIDs), "error", err)
 		summaries = nil
 	}
-	if !maskForeignStoreMessages(s, w, r, summaries) {
+	marked := make([]MessageSummary, len(summaries))
+	for i, m := range summaries {
+		marked[i] = toMessageSummary(m)
+	}
+	if !s.maskMessageSummariesWithHandler(w, r.WithContext(reqCtx), marked, nil, writeHydrationError) {
 		return "", true
 	}
-	byID := make(map[int64]APIMessage, len(summaries))
-	for _, m := range summaries {
+	byID := make(map[int64]MessageSummary, len(marked))
+	for _, m := range marked {
 		byID[m.ID] = m
-	}
-	metadata, err := s.searchMetadata(reqCtx, hitIDs, nil, false)
-	if err != nil {
-		hydrationDiag := SearchPhaseDiagnostics{
-			Phase:            "hydration",
-			Accelerator:      meta.Accelerator,
-			TookMS:           time.Since(start).Milliseconds(),
-			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
-			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
-			HydrationMS:      time.Since(hydrationStarted).Milliseconds(),
-		}
-		if s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, hydrationDiag) {
-			return "", true
-		}
-		s.logger.Warn("hybrid attachment names failed", "ids", len(hitIDs), "error", err)
 	}
 	items := make([]hybridSearchItem, 0, len(pageHits))
 	for _, h := range pageHits {
@@ -1803,11 +1807,7 @@ func (s *Server) executeHybridSearch(
 			// GetMessage returning nil.
 			continue
 		}
-		item := hybridSearchItem{MessageSummary: toMessageSummary(msg)}
-		if extra, ok := metadata[msg.ID]; ok {
-			item.AttachmentNames = extra.AttachmentNames
-			item.AttachmentCount = &extra.AttachmentCount
-		}
+		item := hybridSearchItem{MessageSummary: msg}
 		if explain {
 			sb := &scoreBreakdown{SubjectBoosted: h.SubjectBoosted}
 			if !math.IsNaN(h.RRFScore) {
@@ -1828,15 +1828,7 @@ func (s *Server) executeHybridSearch(
 	}
 	if includeMatches {
 		if err := s.enrichHybridMatches(reqCtx, backend, vectorCfg, meta.Generation.ID, meta.QueryVector, items, minScore); err != nil {
-			hydrationDiag := SearchPhaseDiagnostics{
-				Phase:            "hydration",
-				Accelerator:      meta.Accelerator,
-				TookMS:           time.Since(start).Milliseconds(),
-				QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
-				RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
-				HydrationMS:      time.Since(hydrationStarted).Milliseconds(),
-			}
-			if s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, hydrationDiag) {
+			if writeHydrationError(w, err) {
 				return "", true
 			}
 		}
@@ -2080,6 +2072,9 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		messages = append(messages, toMessageSummary(msg))
+	}
+	if !s.maskMessageSummaries(w, r, messages, nil) {
+		return
 	}
 	hydrationDuration := time.Since(hydrationStarted)
 
@@ -2975,7 +2970,7 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 	// enforces this too (for in-process callers), but checking here guarantees
 	// the endpoint contract and returns a clear 400 without touching the query
 	// runner.
-	if err := query.EnsureReadOnly(req.SQL); err != nil {
+	if err := readonly.EnsureReadOnly(req.SQL); err != nil {
 		writeError(w, http.StatusBadRequest, "not_read_only", err.Error())
 		return
 	}
@@ -3035,7 +3030,7 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 		if s.writeIfContextError(w, err) {
 			return
 		}
-		if errors.Is(err, query.ErrQueryNotReadOnly) {
+		if errors.Is(err, readonly.ErrQueryNotReadOnly) {
 			writeError(w, http.StatusBadRequest, "not_read_only", err.Error())
 			return
 		}
@@ -5176,12 +5171,12 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		if s.writeIfSearchUnavailable(w, err) {
 			return
 		}
-		if scope == bodyScope && errors.Is(err, query.ErrMessageBodySearchInvalidQuery) {
+		if scope == bodyScope && errors.Is(err, bodycontext.ErrInvalidQuery) {
 			writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
 			return
 		}
 		if scope == bodyScope && (errors.Is(err, query.ErrMessageBodySearchUnavailable) ||
-			errors.Is(err, query.ErrMessageBodySearchIndexStale)) {
+			errors.Is(err, bodycontext.ErrIndexStale)) {
 			writeError(w, http.StatusServiceUnavailable, "body_search_index_unavailable", err.Error())
 			return
 		}
@@ -5399,6 +5394,9 @@ func (s *Server) handleTextConversationMessages(w http.ResponseWriter, r *http.R
 	if messages == nil {
 		messages = []query.MessageSummary{}
 	}
+	if !s.fillQuerySummaryMarks(w, r, messages) {
+		return
+	}
 
 	writeJSON(w, http.StatusOK, TextMessagesResponse{
 		CacheRevision: cacheRevision,
@@ -5466,6 +5464,9 @@ func (s *Server) handleTextSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	if messages == nil {
 		messages = []query.MessageSummary{}
+	}
+	if !s.fillQuerySummaryMarks(w, r, messages) {
+		return
 	}
 
 	writeJSON(w, http.StatusOK, TextSearchResponse{
