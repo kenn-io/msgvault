@@ -509,7 +509,7 @@ func TestPocketImportOwnerMetadataAndPagination(t *testing.T) {
 
 func TestPocketEvidenceBudget(t *testing.T) {
 	rec := testRecording(t, `{"id":"r","transcript":{"segments":[]}}`)
-	_, err := makeSnapshot(1, Account{Email: "owner@example.com", UserID: "u"}, rec, meetingcontent.Content{Summary: meetingcontent.Section{State: meetingcontent.StateAvailable, Text: strings.Repeat("x", maxEvidenceBytes)}})
+	_, err := makeSnapshot(1, Account{Email: "owner@example.com", UserID: "u"}, rec, meetingcontent.Content{Summary: meetingcontent.Section{State: meetingcontent.StateAvailable, Text: strings.Repeat("x", maxEvidenceBytes)}}, time.UTC)
 	require.Error(t, err)
 }
 
@@ -519,7 +519,7 @@ func TestPocketEvidenceRejectsUnknownVersion(t *testing.T) {
 	rec := testRecording(t, `{"id":"rec-a","transcript":{"segments":[]}}`)
 	content, err := Normalize(rec)
 	requirements.NoError(err)
-	snapshot, err := makeSnapshot(1, Account{Email: "owner@example.com", UserID: "user-a"}, rec, content)
+	snapshot, err := makeSnapshot(1, Account{Email: "owner@example.com", UserID: "user-a"}, rec, content, time.UTC)
 	requirements.NoError(err)
 	decoded := meetingcontent.Decode("pocket_json", snapshot.Raw, nil)
 	assertions.Equal(meetingcontent.StateEmpty, decoded.Transcript.State)
@@ -650,4 +650,37 @@ func TestPocketSubtitleRejectsUnavailableRefresh(t *testing.T) {
 			must.ErrorContains(err, "retained transcript timing is unavailable")
 		})
 	}
+}
+
+func TestPocketImportNamesUntitledRecordingByLocalDate(t *testing.T) {
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	untitled := testRecording(t, `{"id":"rec-a","recording_at":"2026-09-01T12:00:00Z","transcript":{"segments":[]}}`)
+	// An archive written by an earlier version holds the placeholder as its title.
+	legacy := testRecording(t, `{"id":"rec-a","title":"Pocket recording","recording_at":"2026-09-01T12:00:00Z","transcript":{"segments":[]}}`)
+	imp, st, src := testArchive(t, legacy)
+	imp.WithLocation(time.FixedZone("east", 14*3600))
+	first, err := imp.Import(t.Context(), archiveOptions())
+	requirements.NoError(err)
+	id, _ := archivedContent(t, st, first.SourceID, "rec-a")
+	subject := func() string {
+		_, err := imp.Import(t.Context(), archiveOptions())
+		requirements.NoError(err)
+		message, err := st.GetMessageContext(t.Context(), id)
+		requirements.NoError(err)
+		return message.Subject
+	}
+	dated := func(day int) string {
+		return "Meeting on " + time.Date(2026, 9, day, 12, 0, 0, 0, time.UTC).In(time.FixedZone("east", 14*3600)).Format(time.DateOnly)
+	}
+
+	src.records[0] = untitled
+	assertions.Equal(dated(1), subject())
+	// A generated name is not kept as a title, so it follows the recording date.
+	src.records[0] = testRecording(t, `{"id":"rec-a","recording_at":"2026-09-05T12:00:00Z","transcript":{"segments":[]}}`)
+	assertions.Equal(dated(5), subject())
+	src.records[0] = testRecording(t, `{"id":"rec-a","title":"Roadmap","transcript":{"segments":[]}}`)
+	assertions.Equal("Roadmap", subject())
+	src.records[0] = untitled
+	assertions.Equal("Roadmap", subject())
 }

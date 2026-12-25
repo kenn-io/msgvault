@@ -1232,7 +1232,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			return runPostSourceCreateMigrationsForInvocation(ctx, s, state)
 		},
 		RefreshCache: refreshAfterImport,
-	}).WithLogger(logger)
+	}).WithLogger(logger).WithLocation(cfg.DayLocation())
 	messageImporter := messageimport.NewImporter(s, messageimport.Hooks{
 		AfterSourceSetup: func() error {
 			return runPostSourceCreateMigrationsForInvocation(ctx, s, state)
@@ -2801,7 +2801,9 @@ func (a *storeAPIAdapter) ImportMuesli(ctx context.Context, req muesli.RemoteReq
 	if a == nil || a.store == nil {
 		return muesli.RemoteResult{}, errors.New("muesli import unavailable")
 	}
-	result, err := muesli.NewImporter(a.store).ImportRemote(ctx, req)
+	result, err := muesli.NewImporter(a.store).
+		WithLocation(dayLocation(invocationFromContext(a.invocationContext(ctx)))).
+		ImportRemote(ctx, req)
 	if result.Changed {
 		queueActivityProjection(a.embeddingsScheduler, a.logger)
 	}
@@ -5580,7 +5582,7 @@ func runScheduledTeamsSync(ctx context.Context, src *store.Source, s *store.Stor
 		return err
 	}
 	opts := scheduledTeamsImportOptions(email, cfg)
-	_, err = teams.NewImporter(s, client).Import(ctx, opts)
+	_, err = teams.NewImporter(s, client).WithLocation(cfg.DayLocation()).Import(ctx, opts)
 	return err
 }
 
