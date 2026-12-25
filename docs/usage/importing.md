@@ -464,7 +464,10 @@ file is idempotent, and it resumes from checkpoints by default.
 
 Importing a later export of the same mailbox under the same identifier adds only
 new mail. A message whose Message-ID, date, and sender match one already imported
-from a PST is skipped and gets the folder's label. A message is added again if it
+from a PST is skipped and gets the folder's label. Its attachments stay as first
+imported: a later export adds none to it, and changes none. With
+`[sync] archive_remote_images` on, its missing remote images are still fetched.
+A message is added again if it
 has no date, or no Message-ID that msgvault can save (missing, malformed, or over
 2,600 bytes). If an earlier import stored wrong dates, run
 `msgvault repair-dates --apply` first.

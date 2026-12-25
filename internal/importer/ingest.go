@@ -358,6 +358,18 @@ func warnImageFailures(ctx context.Context, log *slog.Logger, messageID int64, f
 	}
 }
 
+// archiveSavedImages archives a saved message's remote images and returns an
+// error if trying again could save more. An image that can never be saved does
+// not keep the message unfinished.
+func archiveSavedImages(ctx context.Context, st *store.Store, attachmentsDir string, messageID int64, bodyHTML string, log *slog.Logger, images *remoteimage.Fetcher) error {
+	result := images.Archive(ctx, st, attachmentsDir, messageID, bodyHTML)
+	warnImageFailures(ctx, log, messageID, result.Errors)
+	if !result.Retry {
+		return nil
+	}
+	return &remoteImageCompletionError{fmt.Errorf("archive remote images: %w", errors.Join(result.Errors...))}
+}
+
 func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, attachmentsDir string, messageID int64, parsed *mime.Message, subject, bodyText, bodyHTML string, log *slog.Logger, images *remoteimage.Fetcher, strict, requireImages bool) error {
 	var completionErr error
 	incomplete := func(err error) {
@@ -414,12 +426,10 @@ func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, 
 	}
 
 	if images != nil {
-		result := images.Archive(ctx, st, attachmentsDir, messageID, bodyHTML)
-		warnImageFailures(ctx, log, messageID, result.Errors)
+		err := archiveSavedImages(ctx, st, attachmentsDir, messageID, bodyHTML, log, images)
 		// Without attachment storage, images are opted out along with attachments.
-		// An image that can never be saved does not keep the message unfinished.
-		if requireImages && attachmentsDir != "" && result.Retry {
-			incomplete(&remoteImageCompletionError{fmt.Errorf("archive remote images: %w", errors.Join(result.Errors...))})
+		if requireImages && attachmentsDir != "" {
+			incomplete(err)
 		}
 	}
 

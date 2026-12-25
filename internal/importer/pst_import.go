@@ -625,19 +625,12 @@ func importPstWithBatchSize(
 			summary.MessagesProcessed++
 
 			if id := earlier[p.SourceMsgID]; id != 0 {
-				if p.AttachmentKind != "" {
-					omit(p.SourceMsgID+"#attachments", p.AttachmentKind, p.Where)
-				}
-				dir := ""
-				if p.HasAttachments {
-					dir = opts.AttachmentsDir
-				}
-				if err := updateEarlierCopy(ctx, st, src.ID, id, p.LabelID, dir, p.Raw, log, opts.RemoteImages); err != nil {
+				if err := updateEarlierCopy(ctx, st, id, p.LabelID, opts.AttachmentsDir, log, opts.RemoteImages); err != nil {
 					if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
 						stopAt(i)
 						return true
 					}
-					omit(p.SourceMsgID, failureKind(importErrorKind("pst", err), p.AttachmentKind), p.Where)
+					omit(p.SourceMsgID, importErrorKind("pst", err), p.Where)
 					checkpointBlocked = true
 					hardErrors = true
 					log.Warn("update earlier copy", "source_msg_id", p.SourceMsgID, "error", err)

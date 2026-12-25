@@ -14,10 +14,11 @@ import (
 )
 
 // updateEarlierCopy gives the message an earlier PST archive saved this copy's
-// folder label and, with attachment storage on, the attachments it lacks.
+// folder label and, with image archiving on, the remote images it lacks. Its
+// attachments stay as saved, since a later export may have lost or changed them.
 func updateEarlierCopy(
-	ctx context.Context, st *store.Store, sourceID, messageID, labelID int64,
-	attachmentsDir string, raw []byte, log *slog.Logger, images *remoteimage.Fetcher,
+	ctx context.Context, st *store.Store, messageID, labelID int64,
+	attachmentsDir string, log *slog.Logger, images *remoteimage.Fetcher,
 ) error {
 	if labelID != 0 {
 		// A cancel checkpoints past this message, so save its folder label
@@ -26,12 +27,24 @@ func updateEarlierCopy(
 			return fmt.Errorf("add folder label: %w", err)
 		}
 	}
-	if attachmentsDir == "" {
+	if images == nil || attachmentsDir == "" {
 		return nil
 	}
-	err := repairSavedMessage(ctx, st, sourceID, attachmentsDir, messageID, raw, log, images)
-	// The repair indexes this export's text, so index the saved message again.
-	return errors.Join(err, st.RefreshStoredMessageFTSContext(context.WithoutCancel(ctx), messageID))
+	return archiveEarlierImages(ctx, st, attachmentsDir, messageID, log, images)
+}
+
+// archiveEarlierImages archives the remote images the saved message's own HTML
+// names.
+func archiveEarlierImages(
+	ctx context.Context, st *store.Store, attachmentsDir string, messageID int64,
+	log *slog.Logger, images *remoteimage.Fetcher,
+) error {
+	saved, err := st.GetMessageContext(ctx, messageID)
+	if err != nil {
+		return fmt.Errorf("read earlier copy: %w", err)
+	}
+	err = archiveSavedImages(ctx, st, attachmentsDir, messageID, saved.BodyHTML, log, images)
+	return errors.Join(err, ctx.Err())
 }
 
 // earlierPstCopy returns the message another PST archive already saved in this
