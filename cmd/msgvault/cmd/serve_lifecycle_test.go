@@ -467,6 +467,55 @@ func TestRunServeStatusKeepsInitializingRecordWhenOwnershipHeldDespiteCreateTime
 	assert.Empty(stderr.String())
 }
 
+func TestRunServeStatusReportsIncompatibleDaemonVersion(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	dataDir := t.TempDir()
+	mux := http.NewServeMux()
+	mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{
+		Service: daemonService,
+		Version: "v0.29.0",
+	}))
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	host, portText, err := net.SplitHostPort(server.Listener.Addr().String())
+	require.NoError(err, "split listener address")
+	port, err := strconv.Atoi(portText)
+	require.NoError(err, "parse listener port")
+
+	_, err = daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
+		PID:       os.Getpid(),
+		Network:   daemon.NetworkTCP,
+		Address:   net.JoinHostPort(host, portText),
+		Service:   daemonService,
+		Version:   "v0.29.0",
+		StartedAt: time.Now().Add(-2 * time.Minute),
+		Metadata: map[string]string{
+			runtimeHost:             host,
+			runtimePort:             strconv.Itoa(port),
+			runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
+			runtimeAPISchemaVersion: "1.0.0",
+			runtimeCreateTime:       matchingProcessCreateTime(t),
+		},
+	})
+	require.NoError(err, "write incompatible runtime record")
+	require.Nil(findDaemonRuntime(t.Context(), dataDir), "precondition: daemon is incompatible")
+	require.NotNil(findAnyDaemonRuntimeContext(t.Context(), dataDir), "precondition: daemon responds to ping")
+
+	cmd, stdout, stderr := lifecycleTestCommand(t)
+	cmd.SetContext(t.Context())
+	require.NoError(runServeStatus(cmd, dataDir), "runServeStatus")
+
+	out := stdout.String()
+	assert.Contains(out, "msgvault running at http://"+net.JoinHostPort(host, portText))
+	assert.Contains(out, "version: v0.29.0")
+	assert.Contains(out, "api:     1.0.0")
+	assert.Contains(out, "Another version of the daemon is running; run `msgvault daemon restart`.")
+	assert.NotContains(out, "not responding")
+	assert.Empty(stderr.String())
+}
+
 func TestStopTargetRequiresProcessIdentityDespiteRespondingPing(t *testing.T) {
 	require := require.New(t)
 

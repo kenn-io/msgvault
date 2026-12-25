@@ -166,6 +166,13 @@ func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string)
 		}
 		return nil
 	}
+	if rt := findAnyDaemonRuntimeContext(cmd.Context(), dataDir); rt != nil {
+		for _, line := range serveStatusLines(rt) {
+			_, _ = fmt.Fprintln(out, line)
+		}
+		_, _ = fmt.Fprintln(out, "Another version of the daemon is running; run `msgvault daemon restart`.")
+		return nil
+	}
 	recs, err := listLiveDaemonRuntimeRecords(dataDir)
 	if err != nil {
 		return err
