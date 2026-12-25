@@ -107,9 +107,10 @@ func (s *Store) observedContacts() string {
  UNION ALL ` + s.observedContactsOfKind(ContactAddressPhone)
 }
 
-// observedContactsOfKind selects the observed emails or phones. Emails compare
-// with the plain LOWER(...) that the archive indexes, so a lookup by value does
-// not read every contact.
+// observedContactsOfKind selects the observed emails or phones. Its values are
+// the expressions that the archive indexes, except for phones of participants
+// and identifiers. Observations a service stored in its own format do not match
+// here; loadSaved finds them.
 func (s *Store) observedContactsOfKind(kind ContactAddressKind) string {
 	const phoneIdentifier = `(i.identifier_value LIKE '+%' AND i.identifier_value NOT LIKE '%@%')`
 	column, identifiers, normalize := "p.email_address", "NOT "+phoneIdentifier, func(value string) string { return "LOWER(" + value + ")" }
@@ -121,7 +122,7 @@ func (s *Store) observedContactsOfKind(kind ContactAddressKind) string {
  WHERE ` + column + ` IS NOT NULL AND ` + FullParticipantValueWhere("p.id", literal, column) + `
  UNION ALL SELECT i.participant_id, ` + literal + `, ` + normalize("i.identifier_value") + ` FROM participant_identifiers i
  WHERE ` + identifiers + ` AND ` + s.fullParticipantIdentifierWhere("i") + `
- UNION ALL SELECT o.participant_id, ` + literal + `, ` + normalize("o.normalized_value") + ` FROM participant_contact_observations o
+ UNION ALL SELECT o.participant_id, ` + literal + `, o.normalized_value FROM participant_contact_observations o
  WHERE o.address_kind=` + literal + ` AND o.active_until IS NULL AND o.superseded_at IS NULL
  AND ` + savedObservationWhere()
 }

@@ -1,3 +1,3 @@
 ### Improvements
 
-- Creating a person from an email address no longer slows down as the archive grows, and is much faster on PostgreSQL.
+- Creating a person from an email address is faster in large archives, especially on PostgreSQL.
