@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- A people lookup whose result was saved is no longer reported as failed when msgvault renews its claim on the lookup during or just after the save.
+- A people lookup run no longer reports a failure when msgvault renews its claim on a lookup while recording its outcome, such as a saved result or a later retry.
