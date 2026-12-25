@@ -1566,11 +1566,12 @@ func windowStart(body string, start, size int) int {
 }
 
 // contextWindow returns byte offsets [start, end) for a window of up to
-// contextChars bytes centered on a match at pos with byte length termLen.
+// contextChars bytes centered on a match at pos with byte length termLen. The
+// start moves back to a whole character, so the window can run that much over.
 func contextWindow(body string, pos, termLen, contextChars int) (start, end int) {
 	start = max(0, min(pos-(contextChars-termLen)/2, len(body)-contextChars))
 	end = min(len(body), start+contextChars)
-	return textutil.NextCharStart(body, start), end
+	return textutil.CharStart(body, start), end
 }
 
 type GetMessageResponse struct {

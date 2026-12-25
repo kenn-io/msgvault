@@ -36,7 +36,8 @@ type Reader struct {
 
 const (
 	// SnippetBytes is the maximum UTF-8 byte length of one
-	// body-search context snippet.
+	// body-search context snippet, before its start moves back to a whole
+	// character.
 	SnippetBytes = 300
 	// MaxSnippets caps contexts returned for one message.
 	MaxSnippets = 5
@@ -1188,7 +1189,7 @@ func bodyContextByteSlice(body string, start, end int) (string, bool) {
 	start = max(0, min(start, len(body)))
 	end = max(start, min(end, len(body)))
 	originalStart, originalEnd := start, end
-	start = textutil.NextCharStart(body, start)
-	snippet := textcut.PrefixBytes(body[start:], end-originalStart)
+	start = textutil.CharStart(body, start)
+	snippet := textcut.PrefixBytes(body[start:], end-start)
 	return snippet, start != originalStart || start+len(snippet) != originalEnd
 }

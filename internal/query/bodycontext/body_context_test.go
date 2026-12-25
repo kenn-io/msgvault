@@ -75,7 +75,7 @@ func TestBodyContextByteSliceStartsOnWholeCharacter(t *testing.T) {
 	t.Parallel()
 	const family = "👨‍👩‍👧"
 	snippet, truncated := bodyContextByteSlice(family+"tail", 4, 4+len(family))
-	assert.Equal(t, "tail", snippet)
+	assert.Equal(t, family+"tail", snippet)
 	assert.True(t, truncated)
 }
 

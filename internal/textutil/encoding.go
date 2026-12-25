@@ -192,16 +192,6 @@ func CharStart(s string, i int) int {
 	return line + len(textcut.PrefixBytes(s[line:], i-line))
 }
 
-// NextCharStart returns i when a character begins there, and otherwise where
-// the character holding byte i ends.
-func NextCharStart(s string, i int) int {
-	i = max(0, min(i, len(s)))
-	for CharStart(s, i) != i {
-		i++
-	}
-	return i
-}
-
 // FirstLine returns the first line of a string, capped at 200 runes.
 // Useful for extracting clean error messages from multi-line outputs
 // where the first line itself may be excessively long (e.g. enmime

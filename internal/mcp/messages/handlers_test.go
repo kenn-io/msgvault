@@ -1668,9 +1668,8 @@ func TestBodyByteSlice(t *testing.T) {
 		page, _, err := findTermMatches(t.Context(), body, "match", 0, 1)
 		require.NoError(t, err)
 		require.Len(t, page, 1)
-		assert.True(strings.HasPrefix(page[0].Snippet, "bbb"), "got %q", page[0].Snippet)
+		assert.True(strings.HasPrefix(page[0].Snippet, family+"bbb"), "got %q", page[0].Snippet)
 		assert.Contains(page[0].Snippet, "match")
-		assert.LessOrEqual(len(page[0].Snippet), searchContextChars)
 	})
 
 	t.Run("centered excerpt keeps a match after a long character", func(t *testing.T) {
