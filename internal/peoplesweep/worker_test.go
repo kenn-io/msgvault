@@ -479,6 +479,13 @@ func (a workerRepairAuthority) HasActivePersonInferenceConsent(context.Context, 
 	return a.consentErr == nil, a.consentErr
 }
 
+func (workerRepairAuthority) RevokePersonInferenceConsent(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+func (workerRepairAuthority) InvalidatePersonInferenceCheck(context.Context, string) (bool, error) {
+	return true, nil
+}
+
 type workerRepairDriver struct {
 	responses   []DriverResponse
 	requests    []StructuredRequest
@@ -1295,4 +1302,10 @@ func TestPersonSweepWorkerNoChangedSeedAdvancesCursorWithoutProvider(t *testing.
 	requirements.Len(request.CursorAdvances, 1)
 	checks.Equal(int64(1), request.CursorAdvances[0].NextSequence)
 	checks.Equal(request.CursorAdvances, result.CursorAdvances)
+}
+
+func TestSharedOfferUnavailableIsPolicyFailure(t *testing.T) {
+	class, retry := classifyPersonSweepFailure(ErrSharedOfferUnavailable)
+	assert.Equal(t, FailurePolicy, class)
+	assert.Zero(t, retry)
 }
