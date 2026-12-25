@@ -191,7 +191,8 @@ func applyToFirstMeeting(input gcal.EventInput, series, occurrence gcal.Event, c
 		return input, nil
 	}
 	if input.Start == nil {
-		// An end on the date of the first meeting is already the series end.
+		// The selected occurrence cannot end by its own start. An end that early,
+		// on a date the first meeting covers, is already the series end.
 		end, err := boundIn(*input.End, timeZone, calendarTimeZone)
 		if err != nil {
 			return input, err
@@ -200,7 +201,7 @@ func applyToFirstMeeting(input gcal.EventInput, series, occurrence gcal.Event, c
 		if err != nil {
 			return input, err
 		}
-		if end.Before(selected) && end.Format(time.DateOnly) == seriesEnd.Format(time.DateOnly) {
+		if !end.After(selected) && daysBetween(first, end) >= 0 && daysBetween(end, seriesEnd) >= 0 {
 			return input, nil
 		}
 	}

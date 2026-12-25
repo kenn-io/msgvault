@@ -871,6 +871,28 @@ func TestScopeAllAppliesOccurrenceTimesToFirstMeeting(t *testing.T) {
 			want:       bounds{end: "2027-01-04T23:30:00Z"},
 		},
 		{
+			name:       "end only on the start date of an overnight first meeting",
+			timeZone:   "UTC",
+			series:     bounds{"2027-01-04T22:00:00Z", "2027-01-05T01:00:00Z"},
+			occurrence: bounds{"2027-01-05T22:00:00Z", "2027-01-06T01:00:00Z"},
+			request:    bounds{end: "2027-01-04T23:00:00Z"},
+			want:       bounds{end: "2027-01-04T23:00:00Z"},
+		},
+		{
+			name:       "all-day end only where the first meeting ends and the next begins",
+			series:     bounds{"2027-01-04", "2027-01-05"},
+			occurrence: bounds{"2027-01-05", "2027-01-06"},
+			request:    bounds{end: "2027-01-05"},
+			want:       bounds{end: "2027-01-05"},
+		},
+		{
+			name:       "all-day end only between the start and end of the first meeting",
+			series:     bounds{"2027-01-04", "2027-01-08"},
+			occurrence: bounds{"2027-01-11", "2027-01-15"},
+			request:    bounds{end: "2027-01-06"},
+			want:       bounds{end: "2027-01-06"},
+		},
+		{
 			name:       "all-day",
 			series:     bounds{"2027-01-04", "2027-01-05"},
 			occurrence: bounds{"2027-03-15", "2027-03-16"},
@@ -984,7 +1006,7 @@ func TestScopeAllAppliesOccurrenceTimesToFirstMeeting(t *testing.T) {
 				ID: "series", Recurrence: []string{"RRULE:FREQ=WEEKLY"},
 				Start: calendarBound(t, tc.series.start, tc.timeZone), End: calendarBound(t, tc.series.end, tc.timeZone),
 			}}
-			r.Action, r.Scope, r.Event = actionUpdate, "all", gcal.EventInput{}
+			r.Action, r.Scope, r.Event = actionUpdate, "all", gcal.EventInput{Summary: new("Renamed")}
 			if tc.request.start != "" {
 				r.Event.Start = new(calendarBound(t, tc.request.start, tc.requestZone))
 			}
@@ -996,12 +1018,18 @@ func TestScopeAllAppliesOccurrenceTimesToFirstMeeting(t *testing.T) {
 				_, err := s.Execute(t.Context(), r, nil)
 				require.NoError(t, err)
 				assert.Equal(t, "patch:series", f.calls[len(f.calls)-1])
+				assert.Equal(t, new("Renamed"), f.input.Summary)
 				for _, bound := range []struct {
 					got          *gcal.EventDateTime
 					want, series string
 				}{{f.input.Start, tc.want.start, tc.series.start}, {f.input.End, tc.want.end, tc.series.end}} {
 					want, wantZone := bound.want, cmp.Or(tc.requestZone, tc.timeZone)
 					if want == "" {
+						// Only timed bounds are repeated to give them a time zone.
+						if len(bound.series) == len(time.DateOnly) {
+							assert.Nil(t, bound.got)
+							continue
+						}
 						want, wantZone = bound.series, tc.timeZone
 					}
 					require.NotNil(t, bound.got)
@@ -1052,6 +1080,36 @@ func TestScopeAllRefusesUnclearSeriesStart(t *testing.T) {
 			_, err := s.Execute(t.Context(), r, nil)
 			require.ErrorIs(t, err, ErrInvalid)
 			require.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), "2027", "a write-only agent must not learn event dates")
+			assert.Empty(t, f.calls)
+		})
+	}
+}
+
+func TestScopeAllRefusesUnclearSeriesEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name, seriesStart, seriesEnd, occurrenceStart, occurrenceEnd, end string
+	}{
+		{"at the start of the first meeting", "2027-01-04T22:00:00Z", "2027-01-05T01:00:00Z", "2027-01-05T22:00:00Z", "2027-01-06T01:00:00Z", "2027-01-04T22:00:00Z"},
+		{"before the start of the first meeting", "2027-01-04T22:00:00Z", "2027-01-05T01:00:00Z", "2027-01-05T22:00:00Z", "2027-01-06T01:00:00Z", "2027-01-04T21:00:00Z"},
+		{"all-day at the start of the first meeting", "2027-01-04", "2027-01-05", "2027-01-05", "2027-01-06", "2027-01-04"},
+		{"between the first and the selected meeting", "2027-01-04T09:00:00Z", "2027-01-04T10:00:00Z", "2027-03-15T09:00:00Z", "2027-03-15T10:00:00Z", "2027-03-14T10:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, r := fixture(t)
+			bound := func(value string) gcal.EventDateTime { return calendarBound(t, value, "UTC") }
+			f.EventsByID["team@example.com"] = map[string]gcal.Event{
+				"series": {ID: "series", Recurrence: []string{"RRULE:FREQ=DAILY"}, Start: bound(tc.seriesStart), End: bound(tc.seriesEnd)},
+				"instance": {
+					ID: "instance", RecurringEventID: "series", OriginalStartTime: bound(tc.occurrenceStart),
+					Start: bound(tc.occurrenceStart), End: bound(tc.occurrenceEnd),
+				},
+			}
+			r.Action, r.EventID, r.Scope = actionUpdate, "instance", "all"
+			r.Event = gcal.EventInput{End: new(bound(tc.end))}
+
+			_, err := s.Execute(t.Context(), r, nil)
+			require.ErrorIs(t, err, ErrInvalid)
 			assert.NotContains(t, err.Error(), "2027", "a write-only agent must not learn event dates")
 			assert.Empty(t, f.calls)
 		})
