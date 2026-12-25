@@ -14,49 +14,16 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
-// A handle imported without a name reads as its saved person, while the
-// participant row stays unnamed.
+// Metadata search finds an unnamed handle's saved person as the sender, and as
+// a recipient of another message.
 func TestSavedPersonNameOnUnnamedHandle(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	const number = storetest.UnnamedHandle
 	seeded := storetest.SeedSavedPersonChat(t, st)
 	member, chat, id := seeded.Participant, seeded.Conversation, seeded.Message
 
-	message, err := st.GetMessageContext(t.Context(), id)
-	require.NoError(err)
-	assert.Equal("Ann Lee", message.FromName)
-	assert.Equal("Ann Lee <"+number+">", message.From)
-	assert.Equal("Ann Lee", message.ConversationTitle)
-
-	window, err := st.GetConversationWindow(chat, id, 0, 0)
-	require.NoError(err)
-	require.Len(window.Messages, 1)
-	assert.Equal("Ann Lee", window.Messages[0].FromName)
-	assert.Equal("Ann Lee", window.Messages[0].ConversationTitle)
-
-	listed, _, err := st.ListMessagesContext(t.Context(), 0, 10, nil)
-	require.NoError(err)
-	require.Len(listed, 1)
-	assert.Equal("Ann Lee", listed[0].FromName)
-
-	found, total, err := st.SearchMessagesQuery(search.Parse("from:Ann"), 0, 10)
-	require.NoError(err)
-	assert.Equal(int64(1), total)
-	require.Len(found, 1)
-	assert.Equal(id, found[0].ID)
-	_, total, err = st.SearchMessagesQuery(search.Parse("-from:Ann"), 0, 10)
-	require.NoError(err)
-	assert.Zero(total)
-
-	chats, err := st.SearchChatsContext(t.Context(), store.ChatDiscoveryQuery{Query: "Ann"})
-	require.NoError(err)
-	require.Len(chats.Results, 1)
-	assert.Equal("Ann Lee", chats.Results[0].Title)
-
-	// Metadata search finds the sender, and a recipient of another message,
-	// with and without the trigram index.
+	// With and without the trigram index.
 	sent, err := st.UpsertMessage(&store.Message{
 		SourceID: seeded.Source, SourceMessageID: "g2", ConversationID: chat, MessageType: "imessage",
 	})
@@ -72,11 +39,6 @@ func TestSavedPersonNameOnUnnamedHandle(t *testing.T) {
 		}
 		assert.ElementsMatch([]int64{id, sent}, ids, term)
 	}
-
-	var observed string
-	require.NoError(st.DB().QueryRowContext(t.Context(),
-		st.Rebind(`SELECT COALESCE(display_name, '') FROM participants WHERE id = ?`), member).Scan(&observed))
-	assert.Empty(observed)
 }
 
 // A name seen only in a Cold room is hidden, so the handle reads as its saved

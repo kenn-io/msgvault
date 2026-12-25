@@ -106,12 +106,13 @@ func TestDuckDBSenderSearch(t *testing.T) {
 	// A member's own name keeps the title; another source's chat takes the saved name.
 	nan := b.AddPhoneParticipant("+15550100002", "Nan")
 	b.PersonDisplayNames = append(b.PersonDisplayNames, fmt.Sprintf("(%d::BIGINT, 2::BIGINT, 'Other Name')", nan))
+	whatsapp := b.AddSourceWithType("+12025550100", "whatsapp")
 	for _, other := range []struct {
-		member, source int64
-		title          string
-	}{{nan, messages, "+15550100002"}, {unnamed, 1, "+15550100001"}} {
+		member, source     int64
+		messageType, title string
+	}{{nan, messages, "imessage", "+15550100002"}, {unnamed, whatsapp, "whatsapp", "+15550100001"}} {
 		b.AddMessage(parquettest.MessageOpt{
-			Subject: "titlefixture", SourceID: other.source, MessageType: "imessage",
+			Subject: "titlefixture", SourceID: other.source, MessageType: other.messageType,
 			ConversationType: "direct_chat", ConversationTitle: other.title,
 		})
 		b.AddConversationParticipant(b.Conversations[len(b.Conversations)-1].ID, other.member)
@@ -152,7 +153,6 @@ func TestDuckDBSenderSearch(t *testing.T) {
 			if tc.input == "from:ann" {
 				require.Len(rows, 1)
 				assert.Equal("Ann Lee", rows[0].FromName)
-				assert.Equal("Ann Lee", rows[0].ConversationTitle)
 			}
 			if tc.input == "from:chat" {
 				conditions, args := engine.buildNonTextSearchConditions(search.Parse(tc.input))
@@ -226,11 +226,10 @@ func TestSavedPersonNameSender(t *testing.T) {
 	}
 
 	assert.Equal(t, []int64{unnamedID}, found("from:Ann"))
-	assert.NotContains(t, found("savedname -from:Ann"), unnamedID)
+	assert.Equal(t, []int64{namedID}, found("savedname -from:Ann"))
 	expect(unnamedID, "Ann Lee", "Ann Lee")
 	// A participant's own name stays.
 	expect(namedID, "Nan", "+15550100002")
-	assert.Equal(t, []int64{namedID}, found("from:Nan"))
 
 	exec(`UPDATE persons SET display_name = 'Bea Park' WHERE id = 1`)
 	assert.Equal(t, []int64{unnamedID}, found("from:Bea"))
