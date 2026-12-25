@@ -130,7 +130,7 @@ func (s *Store) activityUnsentSQL() string {
 
 func activityUnsentInSchemaSQL(dialect Dialect, schema string) string {
 	return `(NOT COALESCE(m.is_sent, TRUE) OR (` + draftEvidenceInSchemaSQL(schema, "m", "src") + `
-		AND NOT ` + sentConfirmedSQL(dialect, schema, "m", "src") + `))`
+		AND NOT ` + SentConfirmedSQL(dialect, schema, "m", "src") + `))`
 }
 
 func imapContentOriginSQL(dialect Dialect, m string) string {
@@ -141,9 +141,9 @@ func imapContentOriginSQL(dialect Dialect, m string) string {
 	return `COALESCE(` + metadata + ` ->> 'imap_content_origin', '')`
 }
 
-// sentConfirmedSQL recognizes saved sent evidence after a folder change or a
+// SentConfirmedSQL recognizes saved sent evidence after a folder change or a
 // current Sent label belonging to the message source.
-func sentConfirmedSQL(dialect Dialect, schema, m, src string) string {
+func SentConfirmedSQL(dialect Dialect, schema, m, src string) string {
 	return `(` + imapContentOriginSQL(dialect, m) + ` = 'sent'
 		OR EXISTS (SELECT 1 FROM ` + schema + `message_labels ml JOIN ` + schema + `labels l ON l.id = ml.label_id
 		WHERE ml.message_id = ` + m + `.id AND l.source_id = ` + m + `.source_id
