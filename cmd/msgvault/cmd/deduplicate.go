@@ -33,6 +33,13 @@ var deduplicateCmd = &cobra.Command{
 	Use:     deduplicateCommandName,
 	Aliases: []string{"dedup", "dedupe"},
 	Short:   "Find and merge duplicate messages within an account",
+	Args: func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 {
+			return nil
+		}
+		err := usageErr(cmd, fmt.Errorf("%q takes no arguments, got %q", cmd.CommandPath(), args[0]))
+		return withHint(err, "name one account with --account <name>")
+	},
 	Long: `Find and merge duplicate messages within a single account
 (for example, the same mbox imported twice, or stored MIME that
 generates two copies of the same RFC822 Message-ID inside one ingest

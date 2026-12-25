@@ -54,6 +54,7 @@ func ensureCommandGrammar(root *cobra.Command) {
 	for name, definition := range grammarGroups {
 		topLevelCommandGroups[name] = definition.group
 	}
+	refuseUnusedArgs(root)
 	for _, move := range cligrammar.Moves() {
 		original := directCommand(root, move.Legacy)
 		if original == nil {
@@ -115,6 +116,28 @@ func ensureCommandGrammar(root *cobra.Command) {
 	if search := directCommand(root, "search"); search != nil && !slices.Contains(search.Aliases, "find") {
 		search.Aliases = append(search.Aliases, "find")
 	}
+}
+
+// Cobra accepts any words for a command that declares no Args, then drops them.
+func refuseUnusedArgs(root *cobra.Command) {
+	// Cobra's help command would print a topic's help and drop the words after it.
+	root.InitDefaultHelpCmd()
+	directCommand(root, "help").Args = func(cmd *cobra.Command, args []string) error {
+		if _, rest, err := cmd.Root().Find(args); err != nil || len(rest) > 0 {
+			return usageErr(cmd, fmt.Errorf("unknown help topic %q", strings.Join(args, " ")))
+		}
+		return nil
+	}
+	var walk func(*cobra.Command)
+	walk = func(command *cobra.Command) {
+		if command.Args == nil && command.Runnable() {
+			command.Args = cobra.NoArgs
+		}
+		for _, child := range command.Commands() {
+			walk(child)
+		}
+	}
+	walk(root)
 }
 
 func directCommand(parent *cobra.Command, name string) *cobra.Command {

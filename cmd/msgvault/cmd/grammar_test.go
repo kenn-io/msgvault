@@ -191,6 +191,55 @@ func TestCLIGrammarImportGroupValidation(t *testing.T) {
 	assert.Contains(stderr.String(), "hint: run 'msgvault import --help' for flags and examples")
 }
 
+func TestCommandsRefuseUnusedArgs(t *testing.T) {
+	if helpTestSubprocess(t) {
+		return
+	}
+	assert := assert.New(t)
+	require := require.New(t)
+
+	ensureHelpLayout(rootCmd)
+	ensureSilenceUsageWrapped(rootCmd)
+
+	var stdout, stderr bytes.Buffer
+	rootCmd.SetOut(&stdout)
+	rootCmd.SetErr(&stderr)
+	rootCmd.SetArgs([]string{"deduplicate", "alice@example.com", "--yes", "--content-hash", "--home", t.TempDir()})
+	err := executeRootContext(t.Context(), rootCmd)
+	require.Error(err)
+	assert.Equal(2, ExitCode(err))
+	assert.Empty(stdout.String())
+	assert.Contains(stderr.String(), `"alice@example.com"`)
+	assert.Contains(stderr.String(), "--account")
+
+	// Commands that take any number of words. Every other command must have a limit.
+	variadic := map[string]bool{
+		"chat find": true, "cli search": true, "deletion stage": true,
+		"import google-chat": true, "media search": true, "multimodal search": true,
+		"person search": true, "person track": true, "person untrack": true,
+		"repair message": true, "search": true, "source caldav sync": true,
+		"source feeds add": true, "source feeds remove": true, "source feeds sync": true,
+	}
+	words := []string{"a", "b", "c", "d", "e", "f"}
+	var unlimited []string
+	var check func(*cobra.Command)
+	check = func(command *cobra.Command) {
+		path := strings.TrimPrefix(command.CommandPath(), "msgvault ")
+		if replacement := command.Annotations[legacyCommandAnnotation]; replacement != "" {
+			path = replacement
+		}
+		if command.Runnable() && !isHelpOnlyGroup(command) && !variadic[path] && command.ValidateArgs(words) == nil {
+			unlimited = append(unlimited, command.CommandPath())
+		}
+		for _, child := range command.Commands() {
+			check(child)
+		}
+	}
+	stderr.Reset()
+	check(rootCmd)
+	assert.Empty(unlimited, "commands that accept words they do not use")
+}
+
 func TestLauncherArgsMuesliHook(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
