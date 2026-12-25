@@ -189,3 +189,10 @@ func TestParseDoesNotAddFooterToFile(t *testing.T) {
 		})
 	}
 }
+
+func TestParseReadsMislabeledBodyBeforeFooter(t *testing.T) {
+	t.Parallel()
+	msg, err := Parse([]byte(base64Mail("text/plain; charset=windows-1251", "0J/RgNC40LLQtdGC\n"+listFooter)))
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(msg.BodyText, "Привет\n"), msg.BodyText)
+}

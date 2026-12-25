@@ -51,6 +51,8 @@ func restoreBase64Footers(raw []byte, root *enmime.Part) {
 		if !ok {
 			continue
 		}
+		// The split is settled, so read the text as any other body is read.
+		restoreDeclaredCharset(rawBody(contentType, "base64", data), decoded)
 		body := decoded.Content
 		// List software often writes UTF-8 or ASCII whatever charset the body declares.
 		if !utf8.Valid(footer) {
@@ -77,14 +79,18 @@ func isBase64Error(err *enmime.Error) bool {
 // decodeBody decodes content as a part with the given media type. It reports
 // false when enmime cannot decode all of it.
 func decodeBody(parser *enmime.Parser, contentType, encoding string, content []byte) (*enmime.Part, bool) {
-	raw := slices.Concat([]byte("Content-Type: "+contentType+
-		"\r\nContent-Transfer-Encoding: "+encoding+"\r\n\r\n"), content)
+	raw := rawBody(contentType, encoding, content)
 	decoded, err := parser.ReadParts(bytes.NewReader(raw))
 	if err != nil || slices.ContainsFunc(decoded.Errors, func(err *enmime.Error) bool { return err.Severe }) {
 		return nil, false
 	}
 	restoreDeclaredUTF8(raw, decoded)
 	return decoded, true
+}
+
+func rawBody(contentType, encoding string, content []byte) []byte {
+	return slices.Concat([]byte("Content-Type: "+contentType+
+		"\r\nContent-Transfer-Encoding: "+encoding+"\r\n\r\n"), content)
 }
 
 // restoreDeclaredUTF8 undoes a legacy encoding that detection preferred for
