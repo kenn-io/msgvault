@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Query represents a parsed search query with all supported filters.
@@ -71,6 +73,9 @@ type Query struct {
 	// SearchFast is an analytical path and keeps honoring its separate
 	// MessageFilter deletion context.
 	DeletionScope DeletionScope
+
+	// SortRelevance requests ranked keyword results when a text index is available.
+	SortRelevance bool `json:",omitempty"`
 
 	// UnsupportedOperators identifies Gmail filters rejected by Err.
 	// Their tokens remain text terms for callers that skip validation.
@@ -350,17 +355,24 @@ type operatorFn func(q *Query, value string, now time.Time) error
 
 const conversationIDMatchNone = "__none__"
 
-// normalizeAddr normalizes an address filter value. If it looks like a bare
-// domain (e.g. "example.com"), it is prefixed with "@" so downstream engines
-// treat it as a domain pattern. Dotted local parts like "john.doe" are left
-// unchanged because the suffix is not a recognized TLD.
-func normalizeAddr(v string) string {
-	v = strings.ToLower(v)
-	if !strings.Contains(v, "@") && looksLikeDomain(v) {
-		v = "@" + v
+func cleanAddress(op, value string) (string, error) {
+	value = strings.TrimSpace(strings.TrimRight(strings.TrimSpace(value), ",;"))
+	if value == "" {
+		return "", operatorValueError(op, value, "expected a non-empty address filter")
 	}
-	return v
+	name, mailbox, bracketed := strings.Cut(value, "<")
+	if bracketed && strings.HasSuffix(mailbox, ">") && !strings.Contains(mailbox, "<") {
+		// A display name can itself be an address or a handle.
+		if sep := strings.LastIndexAny(name, ",;"); sep < 0 || !strings.Contains(name[:sep], "@") {
+			if address, err := ParseAccountAddress(strings.TrimSuffix(mailbox, ">")); err == nil {
+				return address, nil
+			}
+		}
+	}
+	return value, nil
 }
+
+func normalizeAddr(v string) string { return strings.ToLower(v) }
 
 // looksLikeDomain returns true if v appears to be a bare domain name
 // rather than a dotted local part. The value is treated as a domain
@@ -683,8 +695,10 @@ func parseConjunction(tokens []string, now time.Time) *Query {
 			// Reject the query instead of silently widening its match set.
 			switch op {
 			case "from", "to", "cc", "bcc":
-				if strings.TrimSpace(value) == "" {
-					q.parseErrs = append(q.parseErrs, operatorValueError(op, value, "expected a non-empty address filter"))
+				var err error
+				value, err = cleanAddress(op, value)
+				if err != nil {
+					q.parseErrs = append(q.parseErrs, err)
 					continue
 				}
 			}
@@ -719,8 +733,10 @@ func parseNegatedToken(q *Query, body string, now time.Time) {
 		}
 		switch op {
 		case "from", "to", "cc", "bcc":
-			if strings.TrimSpace(value) == "" {
-				q.parseErrs = append(q.parseErrs, operatorValueError(op, value, "expected a non-empty address filter"))
+			var err error
+			value, err = cleanAddress("-"+op, value)
+			if err != nil {
+				q.parseErrs = append(q.parseErrs, err)
 				return
 			}
 		case "conversation_id":
@@ -810,13 +826,74 @@ func ParseWithOR(queryStr string, allowOR bool) *Query {
 	return Parse(queryStr)
 }
 
-// LiteralORWarnings reports a likely Gmail-style OR interpreted as a text term.
-func LiteralORWarnings(query string) []string {
-	_, _, found := tokenize(query, true)
-	if found {
-		return []string{`OR was matched as a literal word; use " | " between alternatives.`}
+// BodySearchWarnings reports alternatives that body search treats as text.
+func BodySearchWarnings(query string) []string {
+	_, pipes, literalOR := tokenize(query, true)
+	if literalOR || len(pipes) > 0 {
+		return []string{"Body search treats OR and | as text and requires every word, so it misses messages that contain only one alternative. Run one search for each alternative."}
 	}
 	return nil
+}
+
+// LiteralORWarnings reports unquoted OR, AND, NOT, parentheses, and braces,
+// which are searched as text.
+func LiteralORWarnings(query string) []string {
+	tokens, _, found := tokenize(query, true)
+	var warnings []string
+	if found {
+		warnings = append(warnings, `OR was matched as a literal word; use " | " between alternatives.`)
+	}
+	for i, token := range tokens {
+		var warning string
+		switch token {
+		case "AND":
+			warning = "AND was matched as a literal word; leave it out, because every word must match already."
+		case "NOT":
+			warning = "NOT was matched as a literal word; use -word to exclude a word."
+		default:
+			value := strings.TrimPrefix(token, "-")
+			if op, v, ok := splitOperatorToken(value); ok && operators[op] != nil {
+				value = v
+			}
+			if !strings.HasPrefix(value, "(") && !strings.HasPrefix(value, "{") {
+				continue
+			}
+			if !groupHasWords(value, tokens[i+1:]) {
+				continue
+			}
+			switch value[0] {
+			case '(':
+				warning = `Parentheses don't group words; repeat the filter, as in subject:annual subject:plan, or use " | " between alternatives.`
+			case '{':
+				warning = `Braces don't group words; use " | " between alternatives.`
+			}
+		}
+		if warning != "" && !slices.Contains(warnings, warning) {
+			warnings = append(warnings, warning)
+		}
+	}
+	return warnings
+}
+
+func groupHasWords(value string, rest []string) bool {
+	closeChar := ')'
+	if value[0] == '{' {
+		closeChar = '}'
+	}
+	for {
+		for _, r := range value {
+			if r == closeChar {
+				return false
+			}
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				return true
+			}
+		}
+		if len(rest) == 0 {
+			return false
+		}
+		value, rest = rest[0], rest[1:]
+	}
 }
 
 // splitOperatorToken recognizes Gmail-style operator:value tokens and the
@@ -876,6 +953,25 @@ func IsStandalonePipe(query string, i int) bool {
 	return query[i] == '|' && (i == 0 || query[i-1] == ' ') && (i+1 == len(query) || query[i+1] == ' ')
 }
 
+func singleQuoteEnd(s string, openQuote, closeQuote rune, afterColon bool) int {
+	escaped := false
+	for i, r := range s {
+		if !escaped && (r == openQuote || r == closeQuote) {
+			next, _ := utf8.DecodeRuneInString(s[i+utf8.RuneLen(r):])
+			if r == closeQuote && !unicode.IsLetter(next) && !unicode.IsDigit(next) {
+				return i
+			}
+			prev, _ := utf8.DecodeLastRuneInString(s[:i])
+			abbreviatedYear := afterColon && unicode.IsSpace(prev) && unicode.IsDigit(next)
+			if !unicode.IsLetter(prev) && !unicode.IsDigit(prev) && !abbreviatedYear {
+				return -1
+			}
+		}
+		escaped = !escaped && r == '\\'
+	}
+	return -1
+}
+
 // tokenize splits a query string, preserving quoted phrases and operator:value pairs.
 // Handles cases like subject:"foo bar" where the operator and quoted value should stay together.
 func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
@@ -883,8 +979,10 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 	var tokens []string
 	var pipes []int
 	var current strings.Builder
+	skipSeparators := false
 	inQuotes := false
 	quoteChar := rune(0)
+	singleEnd := -1
 	// Track if we just saw a colon (for op:"value" handling)
 	afterColon := false
 	// Track if this quoted section started as op:"value" (quote immediately after colon)
@@ -894,21 +992,43 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 	escaped := false
 
 	for i, char := range queryStr {
+		if skipSeparators && (char == ',' || char == ';') {
+			continue
+		}
+		skipSeparators = false
 		if inQuotes && escaped {
 			current.WriteRune(char)
 			escaped = false
 		} else if inQuotes && char == '\\' {
 			current.WriteRune(char)
 			escaped = true
-		} else if !inQuotes && (char == '"' || char == '\'') {
+		} else if !inQuotes && (strings.ContainsRune(`"“„«‘`, char) || char == '\'') {
 			currentToken := current.String()
 			if char == '\'' && !afterColon && currentToken != "" && currentToken != "-" {
 				current.WriteRune(char)
 				continue
 			}
+			quoteChar = char
+			switch char {
+			case '‘':
+				quoteChar = '’'
+			case '“':
+				quoteChar = '”'
+			case '«':
+				quoteChar = '»'
+			}
+			if char == '\'' || char == '‘' {
+				start := i + utf8.RuneLen(char)
+				end := singleQuoteEnd(queryStr[start:], char, quoteChar, afterColon)
+				if end < 0 {
+					current.WriteRune(char)
+					afterColon = false
+					continue
+				}
+				singleEnd = start + end
+			}
 			// Start of quoted section
 			inQuotes = true
-			quoteChar = char
 			// If we just saw a colon, this is an op:"value" case
 			opQuoted = afterColon
 			// A lone leading '-' before a quote starts a negated phrase (-"phrase")
@@ -921,16 +1041,21 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 			}
 			// Include the quote in the token for op:"value" case
 			if afterColon {
-				current.WriteRune(char)
+				current.WriteByte('"')
 			}
 			afterColon = false
-		} else if char == quoteChar && inQuotes {
+		} else if inQuotes && (char == quoteChar && (singleEnd < 0 || i == singleEnd) || quoteChar == '„' && (char == '“' || char == '”')) {
 			// End of quoted section
 			inQuotes = false
 			// Check if this was an op:"value" case (quote started after colon)
 			if opQuoted {
+				op, _, _ := splitOperatorToken(strings.TrimPrefix(current.String(), "-"))
+				switch op {
+				case "from", "to", "cc", "bcc":
+					skipSeparators = true
+				}
 				// Include the closing quote and save the whole token
-				current.WriteRune(char)
+				current.WriteByte('"')
 				tokens = append(tokens, current.String())
 				current.Reset()
 			} else if negQuoted {
@@ -944,6 +1069,7 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 				current.Reset()
 			}
 			quoteChar = 0
+			singleEnd = -1
 			opQuoted = false
 			negQuoted = false
 		} else if pipeOR && !inQuotes && IsStandalonePipe(queryStr, i) {
@@ -955,7 +1081,7 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 			pipes = append(pipes, len(tokens))
 			tokens = append(tokens, "|")
 			afterColon = false
-		} else if char == ' ' && !inQuotes {
+		} else if unicode.IsSpace(char) && !inQuotes {
 			if current.Len() > 0 {
 				literalOR = literalOR || current.String() == "OR"
 				tokens = append(tokens, current.String())
@@ -990,12 +1116,16 @@ func parseDate(value string) *time.Time {
 	}
 
 	value = strings.TrimSpace(value)
+	var result *time.Time
 	for _, format := range formats {
 		if t, err := time.Parse(format, value); err == nil {
-			return &t
+			if result != nil && !result.Equal(t) {
+				return nil
+			}
+			result = &t
 		}
 	}
-	return nil
+	return result
 }
 
 // parseRelativeDate parses relative dates like 7d, 2w, 1m, 1y relative to now.

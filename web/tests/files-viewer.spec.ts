@@ -1,7 +1,8 @@
 import { setKitTheme, stubOperationStatus } from './kit-ui';
 import { expect, test, type Page } from '@playwright/test';
 import { exploreHistoryState } from './explore-state';
-import { shortPagesPDF } from './pdf-fixture';
+import { japaneseInvoicePDF, scannedPagePDF, shortPagesPDF } from './pdf-fixture';
+import pdfjs from 'pdfjs-dist/package.json' with { type: 'json' };
 
 function exploreURLState() {
   return {
@@ -261,6 +262,31 @@ test('a phone opens a message from Files and returns to results', async ({ page,
   await reader.getByRole('button', { name: 'Back to results' }).click();
   await expect(messages).toBeVisible();
   await expect(messages.getByText('Containing item', { exact: true })).toBeVisible();
+});
+
+test('PDF preview decodes text with a Japanese character map', async ({ page, baseURL }) => {
+  await prepare(page, baseURL, file('invoice.pdf', 'application/pdf', 'pdf'), japaneseInvoicePDF());
+  await page.getByText('invoice.pdf', { exact: true }).click();
+  await expect(page.locator('.textLayer')).toContainText('御請求書');
+  await expect.poll(() => page.locator('.pdf-preview canvas').evaluate((canvas: HTMLCanvasElement) => {
+    // The heading is the only content on the invoice.
+    const { data } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+    return data.some((red, i) => i % 4 === 0 && red < 128 && data[i + 3] === 255);
+  })).toBe(true);
+});
+
+test('PDF preview renders a JPEG 2000 scan and loads the standard Symbol font', async ({ page, baseURL }) => {
+  await prepare(page, baseURL, file('scan.pdf', 'application/pdf', 'pdf'), scannedPagePDF());
+  // PDF.js can render the scan with its JavaScript fallback even if the build omits the decoder.
+  const decoder = await page.request.get(`/pdfjs/${pdfjs.version}/wasm/openjpeg.wasm`);
+  expect(decoder.ok()).toBe(true);
+  expect(WebAssembly.validate(new Uint8Array(await decoder.body()))).toBe(true);
+  const font = page.waitForResponse('**/standard_fonts/FoxitSymbol.pfb');
+  await page.getByText('scan.pdf', { exact: true }).click();
+  expect((await font).ok()).toBe(true);
+  await expect.poll(() => page.locator('.pdf-preview canvas').evaluate((canvas: HTMLCanvasElement) =>
+    Array.from(canvas.getContext('2d')!.getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data)
+  )).toEqual([255, 0, 0, 255]);
 });
 
 test('PDF reading preserves selection, page tracking, shortcuts, and focus', async ({ page, baseURL }) => {

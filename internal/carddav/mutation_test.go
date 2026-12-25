@@ -9,13 +9,6 @@ import (
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
-func TestPublicationVersionUsesV4OnlyWhenItIsTheOnlyAdvertisedVersion(t *testing.T) {
-	t.Parallel()
-	assert.Equal(t, vcard.Version30, publicationVersion(nil))
-	assert.Equal(t, vcard.Version30, publicationVersion([]string{"3.0", "4.0"}))
-	assert.Equal(t, vcard.Version40, publicationVersion([]string{"4.0"}))
-}
-
 func TestPublicationHrefBuildsEscapedDirectCollectionChild(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)

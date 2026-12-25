@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 // serial: changes fetchRetryBackoff.
@@ -27,9 +29,9 @@ func TestImportMessageListRetries(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			base := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
-			f := newFakeBeeper(t)
-			f.addChat(budgetTestChat("!flaky:beeper.local", 5, base))
-			f.failMessageListTimes("!flaky:beeper.local", test.failures)
+			f := beepertest.New(t)
+			f.AddChat(budgetTestChat("!flaky:beeper.local", 5, base))
+			f.FailMessageListTimes("!flaky:beeper.local", test.failures)
 			imp, _, done := newTestImporter(t, f)
 			defer done()
 
@@ -55,9 +57,9 @@ func TestTailProbeFailureRemainsDueAndCountsAsFetchError(t *testing.T) {
 	fetchRetryBackoff = []time.Duration{0, 0}
 	t.Cleanup(func() { fetchRetryBackoff = oldBackoff })
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chatID := "!tail-retry:beeper.local"
-	f.addChat(budgetTestChat(chatID, 2, time.Now().Add(-60*24*time.Hour)))
+	f.AddChat(budgetTestChat(chatID, 2, time.Now().Add(-60*24*time.Hour)))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
@@ -75,7 +77,7 @@ func TestTailProbeFailureRemainsDueAndCountsAsFetchError(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), blob, run.ID)
 	require.NoError(err)
 
-	f.failMessageListTimes(chatID, len(fetchRetryBackoff)+1)
+	f.FailMessageListTimes(chatID, len(fetchRetryBackoff)+1)
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	var partial *PartialSyncError
 	require.ErrorAs(err, &partial)
@@ -88,26 +90,26 @@ func TestTailProbeFailureRemainsDueAndCountsAsFetchError(t *testing.T) {
 	assert.NotEqual(state.TailScanStarted, state.Chats[chatID].TailProbed,
 		"a failed probe is not marked complete for this scan")
 
-	f.resetRequests()
+	f.ResetRequests()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
-	assert.True(slices.ContainsFunc(f.requests(), func(req string) bool {
+	assert.True(slices.ContainsFunc(f.Requests(), func(req string) bool {
 		return strings.Contains(req, "/v1/chats/"+chatID+"/messages") && strings.Contains(req, "direction=before")
 	}), "the failed tail probe is retried on the next scheduled run")
 }
 
 func TestListMessagesPageDoesNotRetryPermanentErrors(t *testing.T) {
 	t.Parallel()
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat("!bad-request:beeper.local", 2, time.Now().Add(-48*time.Hour))
-	f.addChat(chat)
-	f.setMessageListFailure(chat.ID, true)
+	f.AddChat(chat)
+	f.SetMessageListFailure(chat.ID, true)
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 	_, err := imp.listMessagesPage(t.Context(), ImportOptions{}, chat.ID, "", "")
 	require.ErrorContains(t, err, "status 400")
 	requests := 0
-	for _, request := range f.requests() {
+	for _, request := range f.Requests() {
 		if strings.HasSuffix(request, "/messages") {
 			requests++
 		}

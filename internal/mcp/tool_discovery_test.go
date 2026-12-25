@@ -13,6 +13,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
 
@@ -43,7 +44,7 @@ func TestToolDiscoveryColdStart(t *testing.T) {
 	assertions.Equal(true, annotations["readOnlyHint"])
 	response := searchToolsResponse(t, ServeOptions{}, false, "read one message", 3)
 	must.NotEmpty(response.Results)
-	assertions.Equal(ToolGetMessage, response.Results[0].Name)
+	assertions.Equal(messages.ToolGetMessage, response.Results[0].Name)
 	var id *toolDiscoveryInput
 	for i := range response.Results[0].Inputs {
 		if response.Results[0].Inputs[i].Name == "id" {
@@ -58,10 +59,10 @@ func TestToolDiscoveryColdStart(t *testing.T) {
 func TestToolDiscoveryUsefulQueriesAndMetadataParity(t *testing.T) {
 	opts := ServeOptions{Engine: &querytest.MockEngine{}, SavedViews: &savedViewServiceFixture{}, ArchiveSQLQuerier: &sqlToolEngine{}}
 	cases := []struct{ query, want string }{
-		{"read one message", ToolGetMessage},
+		{"read one message", messages.ToolGetMessage},
 		{"list conversation thread", ToolListThread},
-		{"attachment filename mime_families", ToolSearchPersonFiles},
-		{"group statistics top senders", ToolAggregate},
+		{"attachment filename mime_families", messages.ToolSearchPersonFiles},
+		{"group statistics top senders", messages.ToolAggregate},
 		{"run saved view", ToolRunSavedView},
 		{"query sql", ToolQuerySQL},
 	}
@@ -349,7 +350,7 @@ func TestToolDiscoveryFullMetadataAndStableOrdering(t *testing.T) {
 	result, err := discoverTools(definitions, "fixture", 20)
 	must.NoError(err)
 	var response toolDiscoveryResponse
-	must.NoError(json.Unmarshal(result.structuredContent, &response))
+	must.NoError(json.Unmarshal(result.StructuredContent, &response))
 	must.Len(response.Results, 20)
 	assertions.True(response.Truncated)
 	for i, item := range response.Results {
@@ -363,7 +364,7 @@ func TestToolDiscoveryFullMetadataAndStableOrdering(t *testing.T) {
 	slices.Reverse(definitions)
 	again, err := discoverTools(definitions, "fixture", 20)
 	must.NoError(err)
-	assertions.JSONEq(string(result.structuredContent), string(again.structuredContent))
+	assertions.JSONEq(string(result.StructuredContent), string(again.StructuredContent))
 	for _, tc := range []struct {
 		query        string
 		limit, count int
@@ -374,7 +375,7 @@ func TestToolDiscoveryFullMetadataAndStableOrdering(t *testing.T) {
 		result, err := discoverTools(definitions, tc.query, tc.limit)
 		must.NoError(err)
 		var response toolDiscoveryResponse
-		must.NoError(json.Unmarshal(result.structuredContent, &response))
+		must.NoError(json.Unmarshal(result.StructuredContent, &response))
 		assertions.NotNil(response.Results)
 		assertions.Len(response.Results, tc.count)
 		assertions.Equal(tc.truncated, response.Truncated)

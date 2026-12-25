@@ -235,6 +235,8 @@ lists follow the same **Person** filter.
 
 ## Read messages
 
+A **Draft** chip marks an unsent draft in search results and in threads.
+
 Open a `/messages/<id>` link to jump straight to that message in the reader.
 CLI `search --json` and `show-message --json` responses include a `web_url`
 whenever the selected daemon has an HTTP address. That link uses the daemon's
@@ -757,7 +759,10 @@ email address it belongs to, then select **Import**; it runs
 
 A notice at the top of Sources follows the import while you use other pages.
 Select **Cancel** to stop it; importing the same file again resumes where it
-stopped. When the import ends, the notice shows the importer's summary, or
+stopped. Reloading or closing the page also stops the import, so the browser
+asks first. If you leave, a source row marked Cancelled says how to resume,
+including which email address to use; if there's no such row, import the file
+again. When the import ends, the notice shows the importer's summary, or
 its error with what it imported before failing, and Sources reloads. After a
 failure, select **Add source** to reopen the form with the file and address filled in.
 
