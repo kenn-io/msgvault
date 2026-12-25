@@ -179,7 +179,7 @@ func (a *storeAPIAdapter) runGmailReplyDraft(
 	if sender.Name == "" {
 		name := strings.TrimSpace(entry.DisplayName)
 		if name == "" {
-			name, err = a.store.SentDisplayName(ctx, target.source.ID, sender.Email)
+			name, err = sentDisplayName(ctx, a.store, target.source.ID, sender.Email)
 			if err != nil {
 				return draftReplyError("draft_read_failed", err)
 			}

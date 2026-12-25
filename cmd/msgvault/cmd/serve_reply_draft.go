@@ -479,7 +479,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			return draftReplyTarget{}, "", nil, draftReplyError("invalid_from", err)
 		}
 		if sender.Name == "" {
-			sender.Name, err = a.store.SentDisplayName(ctx, source.ID, sender.Address)
+			sender.Name, err = sentDisplayName(ctx, a.store, source.ID, sender.Address)
 			if err != nil {
 				return draftReplyTarget{}, "", nil, draftReplyError("draft_read_failed", err)
 			}
@@ -859,4 +859,26 @@ func emitDraftReplyOutput(emit func(api.CLIRunEvent) error, stream string, asJSO
 
 func draftOperationRef(receipt store.IMAPDraftReceipt) string {
 	return fmt.Sprintf("%d:%s|%d:%d", receipt.SourceID, receipt.Mailbox, receipt.UIDValidity, receipt.UID)
+}
+
+// sentDisplayName returns the most frequent name used to send from this mailbox.
+func sentDisplayName(ctx context.Context, st *store.Store, sourceID int64, email string) (string, error) {
+	var dialect store.Dialect = &store.SQLiteDialect{}
+	if st.IsPostgreSQL() {
+		dialect = &store.PostgreSQLDialect{}
+	}
+	const address = `LOWER(TRIM(mr.email_address))`
+	var name string
+	query := `SELECT TRIM(mr.display_name) FROM message_recipients mr
+ JOIN messages m ON m.id=mr.message_id JOIN sources src ON src.id=m.source_id
+ WHERE m.source_id=? AND mr.recipient_type='from' AND ` + address + `=?
+ AND TRIM(mr.display_name)<>'' AND LOWER(TRIM(mr.display_name))<>` + address + `
+ AND ` + store.SentConfirmedSQL(dialect, "", "m", "src") + `
+ GROUP BY TRIM(mr.display_name)
+ ORDER BY COUNT(*) DESC, MAX(m.sent_at) DESC NULLS LAST, MAX(m.id) DESC LIMIT 1`
+	err := store.ReadDBContext(ctx, st.DB()).QueryRowContext(ctx, st.Rebind(query), sourceID, store.NormalizeIdentifierForCompare(email)).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return strings.Join(strings.Fields(name), " "), err
 }
