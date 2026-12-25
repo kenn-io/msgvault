@@ -151,6 +151,7 @@ func TestImporterImportsSMSMMSCallsAndIsIdempotent(t *testing.T) {
 	summary, err := imp.ImportPath(t.Context(), dir)
 	require.NoError(err, "ImportPath")
 	require.Equal(1, summary.SMSImported, "summary = %#v", summary)
+	assert.Equal(t, store.DirectionInbound, testutil.MessageDirection(t, f.Store, "hello from sms"))
 	require.Equal(1, summary.MMSImported, "summary = %#v", summary)
 	require.Equal(1, summary.CallsImported, "summary = %#v", summary)
 	require.Equal(1, summary.AttachmentsImported, "summary = %#v", summary)
@@ -773,6 +774,62 @@ func TestImporterKeepsSenderNameApartFromPhoneNumber(t *testing.T) {
 	assert.Equal(t, sender, got)
 }
 
+func TestImporterKeepsMessagesBeforeDamagedRecord(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><sms address="+15551234567" date="1717214400000" type="1" body="saved" /><sms address="`)
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+	summary, err := imp.ImportPath(t.Context(), dir)
+	require.Error(t, err)
+	assert.Zero(t, summary.FilesImported)
+	assert.Equal(t, 1, summary.SMSImported)
+	assertMessageCount(t, f.Store, 1)
+}
+
+const mmsWithoutID = `<mms date="1717214460000" msg_box="2"><parts><part ct="text/plain" text="body" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms>`
+
+func TestImporterRepeatedMMSWithoutID(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+mmsWithoutID+mmsWithoutID+"</smses>")
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true})
+	summary, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, 2, summary.RecordsProcessed)
+	assert.Equal(t, 1, summary.MMSImported)
+	assert.Len(t, summary.MessageIDs, 1)
+	assertMessageCount(t, f.Store, 1)
+}
+
+func TestImporterMMSWithoutIDMatchesPendingLegacyKey(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	withID := strings.Replace(mmsWithoutID, "<mms ", `<mms m_id="body" `, 1)
+	writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+withID+mmsWithoutID+"</smses>")
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true})
+	for range 2 {
+		_, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		assertMessageCount(t, f.Store, 1)
+	}
+}
+
+func TestImporterDoesNotRetryFailedBatch(t *testing.T) {
+	f := storetest.New(t)
+	if f.Store.IsPostgreSQL() {
+		t.Skip("SQLite trigger injection")
+	}
+	_, err := f.Store.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_message BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'synthetic insert failure'); END`)
+	require.NoError(t, err)
+	dir := t.TempDir()
+	const sms = `<sms address="+15551234567" date="1717214400000" type="1" body="text" />`
+	writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+sms+sms+"</smses>")
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+	_, err = imp.ImportPath(t.Context(), dir)
+	require.Error(t, err)
+	assert.Equal(t, 1, strings.Count(err.Error(), "synthetic insert failure"))
+}
+
 func TestImportCountsUnpairedSurrogates(t *testing.T) {
 	f := storetest.New(t)
 	dir := t.TempDir()
@@ -843,6 +900,17 @@ func TestImportKeepsOtherEmojiBesideRepairedRow(t *testing.T) {
 	}
 	assert.Equal(t, []string{"hi 😀", "hi 😀", "hi 😀"}, bodies(first))
 	assert.Equal(t, []string{"hi 🎉", "hi 🎉", "hi 🎉"}, bodies(other))
+}
+
+func TestImportRepairsPendingSurrogateRow(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	const sms = `<sms address="+15551234567" date="1717214400000" type="1" body="`
+	writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+sms+`hi ��"/>`+sms+`hi 😀"/></smses>`)
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+	_, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assertMessageCount(t, f.Store, 1)
 }
 
 func TestUnknownContactName(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
@@ -395,6 +396,15 @@ type localDaemonStartupInfo struct {
 	Outcome startupCacheBuildOutcome
 }
 
+// A supervisor owns the lifecycle when auto-start is off. Never replace
+// a daemon with one this configuration cannot start.
+func localDaemonRestartPolicy(c *config.Config, configErr error) string {
+	if !c.Server.DaemonAutoStartEnabled() || configErr != nil {
+		return config.DaemonAutoRestartNever
+	}
+	return c.Server.DaemonAutoRestart
+}
+
 func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	ctx context.Context,
 	c *config.Config,
@@ -406,16 +416,9 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	if err := c.ResolveServerKey(); err != nil {
 		return nil, localDaemonStartupInfo{}, err
 	}
-	// With auto-start disabled a supervisor owns the daemon lifecycle, and
-	// replacing a daemon means starting its successor, so reuse any compatible
-	// daemon that is running instead of restarting it.
 	autoStart := c.Server.DaemonAutoStartEnabled()
-	restartPolicy := c.Server.DaemonAutoRestart
-	// A daemon must not be replaced by one this config cannot start.
 	configErr := c.DaemonConfigError()
-	if !autoStart || configErr != nil {
-		restartPolicy = config.DaemonAutoRestartNever
-	}
+	restartPolicy := localDaemonRestartPolicy(c, configErr)
 	if err := os.MkdirAll(c.Data.DataDir, 0o700); err != nil {
 		return nil, localDaemonStartupInfo{}, fmt.Errorf("create data directory: %w", err)
 	}
@@ -698,7 +701,12 @@ func backgroundServeStartupError(err error, proc *backgroundServeProcess) error 
 	if proc == nil {
 		return fmt.Errorf("server exited before becoming ready: %w", err)
 	}
-	lastLog := humanizeDaemonLogLine(latestDaemonLogLine(proc.LogPath))
+	// Look for the error first, because the last line is often the hint printed
+	// after it. Use the last line only when no error is found.
+	lastLog, _ := daemon.StartupError(proc.LogPath, proc.LogOffset)
+	if lastLog == "" {
+		lastLog = humanizeDaemonLogLine(latestDaemonLogLine(proc.LogPath, proc.LogOffset))
+	}
 	if lastLog != "" {
 		return fmt.Errorf(
 			"server exited before becoming ready: %w\nLast log: %s\nLogs: %s",
@@ -752,7 +760,7 @@ func reportLocalDaemonStartup(ctx context.Context, proc *backgroundServeProcess)
 			}
 
 			elapsed := time.Since(started).Round(time.Second)
-			message := state.Next(latestDaemonLogLine(proc.LogPath))
+			message := state.Next(latestDaemonLogLine(proc.LogPath, proc.LogOffset))
 			if message == "still waiting" && proc.LogPath != "" {
 				_, _ = fmt.Fprintf(os.Stderr,
 					"Daemon startup (%s): still waiting. Logs: %s\n",
@@ -994,7 +1002,8 @@ func parseLogfmt(line string) (map[string]string, bool) {
 	return fields, true
 }
 
-func latestDaemonLogLine(path string) string {
+// latestDaemonLogLine returns the last non-empty line written at or after offset.
+func latestDaemonLogLine(path string, offset int64) string {
 	if path == "" {
 		return ""
 	}
@@ -1008,7 +1017,7 @@ func latestDaemonLogLine(path string) string {
 		return ""
 	}
 	const maxTailBytes int64 = 32 * 1024
-	start := max(st.Size()-maxTailBytes, 0)
+	start := max(st.Size()-maxTailBytes, offset)
 	if _, err := f.Seek(start, io.SeekStart); err != nil {
 		return ""
 	}

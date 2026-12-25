@@ -29,7 +29,13 @@ func smsOutgoingStage(state SMSType) int {
 
 // storedRows reads the rows under keys. Different emoji share an old-form ID,
 // so a row under one of oldKeys counts only when holds accepts its raw record.
-func (i *Importer) storedRows(ctx context.Context, sourceID int64, keys, oldKeys []string, holds func([]byte) bool) (map[string]store.StoredMessage, error) {
+// A batch holding one of keys is saved first, so the read sees its row.
+func (i *Importer) storedRows(ctx context.Context, sourceID int64, batch *recordBatch, keys, oldKeys []string, holds func([]byte) bool) (map[string]store.StoredMessage, error) {
+	if slices.ContainsFunc(keys, func(key string) bool { return batch.keys[key] }) {
+		if err := batch.flush(ctx, i.store); err != nil {
+			return nil, err
+		}
+	}
 	rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, keys)
 	if err != nil {
 		return nil, err
@@ -50,7 +56,7 @@ func holdsText[T any](text func(T) string, want ...string) func([]byte) bool {
 	}
 }
 
-func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS) (string, SMS, *store.StoredMessage, error) {
+func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS, batch *recordBatch) (string, SMS, *store.StoredMessage, error) {
 	original := smsHistoricalKey(sms, sms.Type)
 	effective := sms
 	legacy := sms
@@ -74,7 +80,7 @@ func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS)
 			keys = append(keys, smsHistoricalKey(legacy, state))
 		}
 	}
-	rows, err := i.storedRows(ctx, sourceID, keys, keys[len(states):], holdsText(func(m SMS) string { return m.Body }, legacy.Body, sms.Body))
+	rows, err := i.storedRows(ctx, sourceID, batch, keys, keys[len(states):], holdsText(func(m SMS) string { return m.Body }, legacy.Body, sms.Body))
 	if err != nil {
 		return "", SMS{}, nil, err
 	}

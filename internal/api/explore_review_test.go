@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,9 +23,12 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/explorecatalog"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 )
@@ -503,10 +507,6 @@ func TestExploreHybridLexicalBranchResolvesWithFilters(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	allIDs := make([]int64, query.MaxExploreCandidateMessageIDs+1)
-	for i := range allIDs {
-		allIDs[i] = int64(i + 1)
-	}
 	backend := &fakeFusingBackend{
 		fakeVectorBackend: &fakeVectorBackend{
 			active: &vector.Generation{ID: 7, Model: "test", Dimension: 2, Fingerprint: "test:2", State: vector.GenerationActive},
@@ -515,26 +515,31 @@ func TestExploreHybridLexicalBranchResolvesWithFilters(t *testing.T) {
 	}
 	hybridEngine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 2}, hybrid.Config{ExpectedFingerprint: "test:2"})
 	store := &mockStore{stats: &StoreStats{}}
-	store.searchMessagesQueryFunc = filteredCandidateMockSearch(allIDs, []int64{1, 2}, 1)
+	store.searchMessagesQueryFunc = filteredCandidateMockSearch([]int64{1, 2, 3}, []int64{1, 2}, 1)
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Store:  store, Engine: newExploreDuckDBFixture(t),
 		HybridEngine: hybridEngine, Backend: backend, Logger: testLogger(),
 	})
+	srv.lexicalCandidateCap = 2
 
 	response := postExploreJSON(t, srv, "/api/v1/explore", `{
-		"query":"alpha","search_mode":"hybrid","limit":10,
+		"query":"is a Zebra Parcel","search_mode":"hybrid","limit":10,
 		"filters":[{"dimension":"source","values":["1"]}]
 	}`)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 	var body ExploreHTTPResponse
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 	requirements.NotNil(store.searchMessagesQueryLast)
-	assertions.Equal([]int64{1}, store.searchMessagesQueryLast.AccountIDs, "the hybrid lexical branch must resolve with filters")
+	got := store.searchMessagesQueryLast
+	assertions.Equal(search.DeletionScopeActive, got.DeletionScope)
+	requirements.NotNil(backend.fusedLast)
+	assertions.Equal([]string{"zebra", "parcel"}, backend.fusedLast.SubjectTerms)
+	assertions.Equal([]int64{1}, got.AccountIDs, "the hybrid lexical branch must resolve with filters")
 	assertions.False(body.CandidatePoolSaturated, "saturation reflects the filtered lexical membership")
 	requirements.NotEmpty(body.CandidateSnapshotID)
 	snapshot, ok := srv.exploreState.snapshot(body.CandidateSnapshotID, exploreSnapshotRequestHash(ExploreHTTPRequest{
-		Query: "alpha", SearchMode: exploreSearchModeHybrid,
+		Query: "is a Zebra Parcel", SearchMode: exploreSearchModeHybrid,
 		Filters: []ExploreFilter{{Dimension: "source", Values: []string{"1"}}},
 	}))
 	requirements.True(ok)
@@ -555,34 +560,6 @@ func (f *fakeFusingBackend) FusedSearch(_ context.Context, req vector.FusedReque
 	f.fusedCalls++
 	f.fusedLast = &req
 	return f.fusedHits, vector.SearchMetadata{}, nil
-}
-
-func TestExploreHybridLowercasesSubjectTermsForBoost(t *testing.T) {
-	t.Parallel()
-	assertions := assert.New(t)
-	requirements := require.New(t)
-	backend := &fakeFusingBackend{
-		fakeVectorBackend: &fakeVectorBackend{
-			active: &vector.Generation{ID: 7, Model: "test", Dimension: 2, Fingerprint: "test:2", State: vector.GenerationActive},
-		},
-		fusedHits: []vector.FusedHit{{MessageID: 1, RRFScore: .9, VectorScore: .9}},
-	}
-	hybridEngine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 2}, hybrid.Config{ExpectedFingerprint: "test:2"})
-	store := &mockStore{stats: &StoreStats{}}
-	store.searchMessagesQueryFunc = filteredCandidateMockSearch([]int64{1}, nil, -1)
-	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
-		Store:  store, Engine: newExploreDuckDBFixture(t),
-		HybridEngine: hybridEngine, Backend: backend, Logger: testLogger(),
-	})
-
-	response := postExploreJSON(t, srv, "/api/v1/explore", `{
-		"query":"Quarterly Report","search_mode":"hybrid","limit":10
-	}`)
-	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
-	requirements.NotNil(backend.fusedLast, "the hybrid request must reach the fusing backend")
-	assertions.Equal([]string{"quarterly", "report"}, backend.fusedLast.SubjectTerms,
-		"subject-boost terms must be lowercased to match lowercased subjects")
 }
 
 // All three messages match "alpha". Use the same source and conversation
@@ -812,10 +789,10 @@ func TestApplyLexicalFilterPushdown(t *testing.T) {
 			},
 		},
 		{
-			name:      "participant and domain filters stay analytical",
-			filters:   query.Context{ParticipantIDs: []int64{5}, Domains: []string{"example.com"}, Deletion: query.DeletionDeleted},
+			name:      "participant and domain filters constrain candidates",
+			filters:   query.Context{ParticipantIDs: []int64{5}, Domains: []string{"example.com", ""}, Deletion: query.DeletionDeleted},
 			matchable: true,
-			want:      search.Query{},
+			want:      search.Query{ParticipantGroups: [][]int64{{5}}, DomainGroups: [][]string{{"example.com", ""}}},
 		},
 	}
 	for _, tt := range tests {
@@ -1154,8 +1131,12 @@ func TestExploreSemanticParticipantAndDomainFiltersNarrowRankedCandidates(t *tes
 			requirements.NotNil(body.SearchProvenance.VectorGeneration)
 			assertions.Equal(int64(7), *body.SearchProvenance.VectorGeneration)
 			assertions.NotEmpty(body.CandidateSnapshotID)
-			assertions.True(backend.searchFilter.IsEmpty(), "participant and domain filters must stay out of the vector ranking predicate")
-			assertions.Equal(exploreMaxLimit, backend.searchLimit, "the vector query still ranks the unnarrowed population")
+			if tt.name == "participant filter" {
+				assertions.Equal([][]int64{{2}}, backend.searchFilter.ParticipantGroups)
+			} else {
+				assertions.Equal([][]string{{"members.example"}}, backend.searchFilter.DomainGroups)
+			}
+			assertions.Equal(exploreMaxLimit, backend.searchLimit)
 		})
 	}
 }
@@ -1232,7 +1213,9 @@ func TestExploreHybridParticipantFilterNarrowsFusedCandidates(t *testing.T) {
 	requirements.NotNil(body.SearchProvenance.VectorGeneration)
 	assertions.Equal(int64(7), *body.SearchProvenance.VectorGeneration)
 	assertions.NotEmpty(body.SearchProvenance.LexicalIndexRevision)
-	assertions.Equal(1, backend.fusedCalls, "the fused ranking runs once, unnarrowed by the participant filter")
+	assertions.Equal(1, backend.fusedCalls)
+	requirements.NotNil(backend.fusedLast)
+	assertions.Equal([][]int64{{2}}, backend.fusedLast.Filter.ParticipantGroups)
 }
 
 func TestExploreHybridMatchCountsUseCompleteLexicalMembership(t *testing.T) {
@@ -1521,6 +1504,16 @@ func TestExploreGroupsPaginatesCompletePopulation(t *testing.T) {
 	assertions.Equal(firstPage.TotalCount, secondPage.TotalCount)
 }
 
+type draftMarksStore struct {
+	*mockStore
+
+	draft int64
+}
+
+func (s draftMarksStore) LoadMessageMarks(context.Context, []int64) (map[int64]store.MessageMarks, error) {
+	return map[int64]store.MessageMarks{s.draft: {IsDraft: true}}, nil
+}
+
 func TestExploreSemanticUsesStrongestConversationHitInsteadOfChronologicalAnchor(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
@@ -1538,13 +1531,14 @@ func TestExploreSemanticUsesStrongestConversationHitInsteadOfChronologicalAnchor
 		},
 	}
 	hybridEngine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 2}, hybrid.Config{ExpectedFingerprint: "test:2"})
-	store := &mockStore{messages: []APIMessage{
+	archive := &mockStore{messages: []APIMessage{
 		{ID: strongest, Snippet: "strongest conversation excerpt"},
 		{ID: email, Snippet: "email excerpt"},
 		{ID: anchor, Snippet: "newest conversation excerpt"},
 	}, total: 3, stats: &StoreStats{}}
 	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}}, Store: store, Engine: engine,
+		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+		Store:  draftMarksStore{mockStore: archive, draft: strongest}, Engine: engine,
 		HybridEngine: hybridEngine, Backend: backend, Logger: testLogger(),
 	})
 
@@ -1553,6 +1547,8 @@ func TestExploreSemanticUsesStrongestConversationHitInsteadOfChronologicalAnchor
 	var body ExploreHTTPResponse
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 	requirements.Len(body.Rows, 2)
+	assertions.True(body.Rows[0].IsDraft, "the mark follows the excerpt's message, not the anchor")
+	assertions.False(body.Rows[1].IsDraft)
 	assertions.Equal(query.EntryConversation, body.Rows[0].Kind)
 	requirements.NotNil(body.Rows[0].AnchorMessageID)
 	assertions.Equal(anchor, *body.Rows[0].AnchorMessageID, "row identity remains chronological")
@@ -1566,46 +1562,46 @@ func TestExploreMapsEveryCommittedCacheFailureToStructuredUnavailable(t *testing
 	t.Parallel()
 	tests := []struct {
 		name      string
-		readiness query.CacheReadiness
+		readiness cachepub.CacheReadiness
 		mutate    func(*testing.T, string)
 	}{
 		{
-			name: "missing root", readiness: query.CacheAbsent,
+			name: "missing root", readiness: cachepub.CacheAbsent,
 			mutate: func(t *testing.T, dir string) {
 				t.Helper()
 				require.NoError(t, os.Rename(dir, dir+".missing"))
 			},
 		},
 		{
-			name: "missing state", readiness: query.CacheInterrupted,
+			name: "missing state", readiness: cachepub.CacheInterrupted,
 			mutate: func(t *testing.T, dir string) {
 				t.Helper()
-				require.NoError(t, os.Remove(query.CacheStatePath(dir)))
+				require.NoError(t, os.Remove(cachepub.CacheStatePath(dir)))
 			},
 		},
 		{
-			name: "malformed state", readiness: query.CacheInterrupted,
+			name: "malformed state", readiness: cachepub.CacheInterrupted,
 			mutate: func(t *testing.T, dir string) {
 				t.Helper()
-				require.NoError(t, os.WriteFile(query.CacheStatePath(dir), []byte("{"), 0o600))
+				require.NoError(t, os.WriteFile(cachepub.CacheStatePath(dir), []byte("{"), 0o600))
 			},
 		},
 		{
-			name: "interrupted state", readiness: query.CacheInterrupted,
+			name: "interrupted state", readiness: cachepub.CacheInterrupted,
 			mutate: func(t *testing.T, dir string) {
 				t.Helper()
-				updateExploreCacheState(t, dir, func(state *query.CacheSyncState) { state.LastSyncAt = time.Time{} })
+				updateExploreCacheState(t, dir, func(state *cachepub.CacheSyncState) { state.LastSyncAt = time.Time{} })
 			},
 		},
 		{
-			name: "stale state", readiness: query.CacheStaleSchema,
+			name: "stale state", readiness: cachepub.CacheStaleSchema,
 			mutate: func(t *testing.T, dir string) {
 				t.Helper()
-				updateExploreCacheState(t, dir, func(state *query.CacheSyncState) { state.SchemaVersion-- })
+				updateExploreCacheState(t, dir, func(state *cachepub.CacheSyncState) { state.SchemaVersion-- })
 			},
 		},
 		{
-			name: "drifted state", readiness: query.CacheDrifted,
+			name: "drifted state", readiness: cachepub.CacheDrifted,
 			mutate: func(t *testing.T, dir string) {
 				t.Helper()
 				path := filepath.Join(dir, "messages", "year=2026", "messages.parquet")
@@ -1626,9 +1622,9 @@ func TestExploreMapsEveryCommittedCacheFailureToStructuredUnavailable(t *testing
 			response := postExploreJSON(t, srv, "/api/v1/explore", `{}`)
 			requirements.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
 			var body struct {
-				Error          string               `json:"error"`
-				Readiness      query.CacheReadiness `json:"readiness"`
-				RecoveryAction string               `json:"recovery_action"`
+				Error          string                  `json:"error"`
+				Readiness      cachepub.CacheReadiness `json:"readiness"`
+				RecoveryAction string                  `json:"recovery_action"`
 			}
 			requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 			assertions.Equal("analytical_cache_unavailable", body.Error)
@@ -1783,19 +1779,19 @@ func TestExploreFullTextUsesRealSQLiteFTS5Candidates(t *testing.T) {
 	assertions.NotEmpty(body.SearchProvenance.LexicalIndexRevision)
 }
 
-func updateExploreCacheState(t *testing.T, analyticsDir string, update func(*query.CacheSyncState)) {
+func updateExploreCacheState(t *testing.T, analyticsDir string, update func(*cachepub.CacheSyncState)) {
 	t.Helper()
-	data, err := os.ReadFile(query.CacheStatePath(analyticsDir))
+	data, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 	require.NoError(t, err)
-	var state query.CacheSyncState
+	var state cachepub.CacheSyncState
 	require.NoError(t, json.Unmarshal(data, &state))
 	update(&state)
 	data, err = json.Marshal(state)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(query.CacheStatePath(analyticsDir), data, 0o600))
+	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(analyticsDir), data, 0o600))
 }
 
-func newExploreSemanticChatDuckDBFixture(t *testing.T) *query.DuckDBEngine {
+func newExploreSemanticChatDuckDBFixture(t *testing.T) *analytics.Engine {
 	t.Helper()
 	analyticsDir := t.TempDir()
 	db, err := sql.Open("duckdb", "")
@@ -1840,16 +1836,16 @@ func newExploreSemanticChatDuckDBFixture(t *testing.T) *query.DuckDBEngine {
 		require.NoError(t, err, "write %s", table.dir)
 	}
 	ensureIdentityCacheFixtureDatasets(t, db, analyticsDir, identityCacheFixtureOptions{})
-	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
 	require.NoError(t, err)
-	state, err := json.Marshal(query.CacheSyncState{
+	state, err := json.Marshal(cachepub.CacheSyncState{
 		LastMessageID: 3, LastSyncAt: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC),
-		SchemaVersion: query.CacheSchemaVersion, PublishedAt: time.Date(2026, 7, 18, 12, 1, 0, 0, time.UTC),
+		SchemaVersion: cachepub.CacheSchemaVersion, PublishedAt: time.Date(2026, 7, 18, 12, 1, 0, 0, time.UTC),
 		DatasetFingerprint: fingerprint,
 	})
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(query.CacheStatePath(analyticsDir), state, 0o600))
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	return engine
@@ -1929,7 +1925,7 @@ func TestExplorePipeORPlainHashUnchanged(t *testing.T) {
 	assert.Equal(t, hashCanonicalValue(q, false), canonicalParsedExploreQuery(search.ParseOR("alpha from:a@example.org")))
 }
 
-func newExploreSearchFixture(t *testing.T, subjects []string) (*store.Store, *query.DuckDBEngine) {
+func newExploreSearchFixture(t *testing.T, subjects []string) (*store.Store, *analytics.Engine) {
 	t.Helper()
 	require := require.New(t)
 	st := testutil.NewSQLiteTestStore(t)
@@ -1999,4 +1995,32 @@ func TestExplorePipeORCountsAndPagination(t *testing.T) {
 	assert.Equal(int64(1), *page.Rows[0].AnchorMessageID)
 	assert.NotEqual(firstKey, page.Rows[0].Key)
 	assert.Empty(page.NextCursor)
+}
+
+func TestExploreFullTextIdentityBeforeCap(t *testing.T) {
+	f := storetest.New(t)
+	person := f.EnsureParticipant("ines@example.com", "Ines", "example.com")
+	alias := f.EnsureParticipant("ines@other.example", "Ines", "other.example")
+	_, err := f.Store.LinkParticipants(person, alias)
+	require.NoError(t, err)
+	var oldest int64
+	for i := range 2 {
+		id := f.NewMessage().WithSubject("alpha").WithSentAt(time.Unix(int64(i+1), 0)).Create(t, f.Store)
+		if i == 0 {
+			oldest = id
+			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE messages SET sender_id=? WHERE id=?"), person, id)
+			require.NoError(t, err)
+		}
+	}
+	_, err = f.Store.BackfillFTS(nil)
+	require.NoError(t, err)
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: f.Store, Logger: testLogger()})
+	srv.lexicalCandidateCap = 1
+	for _, filter := range []ExploreFilter{{Dimension: "participant", Values: []string{strconv.FormatInt(alias, 10)}}, {Dimension: "domain", Values: []string{"example.com"}}} {
+		w := httptest.NewRecorder()
+		spec, _, ok := srv.resolveExploreSearch(t.Context(), w, ExploreHTTPRequest{Query: "alpha", SearchMode: exploreSearchModeFullText, Filters: []ExploreFilter{filter}})
+		require.True(t, ok, w.Body.String())
+		assert.Equal(t, []int64{oldest}, spec.CandidateMessageIDs)
+		assert.False(t, spec.CandidatePoolSaturated)
+	}
 }

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-20"
+last_edited: "2026-12-24"
 title: Searching
 description: Find archived messages by words, meaning, account, conversation, or message type.
 ---
@@ -47,6 +47,37 @@ msgvault search <query>
 !!! note
     Sync populates the full-text search index (FTS5) automatically. If an older archive needs an index backfill, msgvault fills missing entries in the background and preserves completed work across restarts while keeping indexed messages searchable. Automatic backfill does not refresh stale content in entries it considers complete or repair malformed SQLite search tables. To fix those problems, run `msgvault rebuild-fts`, which discards and rebuilds the full index. Search queries the current index and warns about incomplete results only for a known gap or rebuild, including a queued rebuild; a completeness check alone stays quiet. See the [CLI reference](../cli-reference.md#search) for details.
 
+## Find conversations
+
+On newer `main` builds, group keyword results to see which conversations
+mention a topic, even when one thread has many replies.
+
+```bash
+msgvault search "quarterly report" --group-by conversation --limit 10
+msgvault search "quarterly report" --group-by conversation --offset 10 --json
+```
+
+Search still returns individual messages by default. With grouping, each
+conversation appears once, ordered by its newest matching message, undated
+last. The ID, subject and excerpt come from the best-ranked match, which can
+be older. When an excerpt is unavailable, the row shows that message’s
+stored preview. Pass the ID to `msgvault show-thread <id>`.
+
+Full-text ranking uses [the archive backend’s scoring rules](../architecture/search-ranking.md).
+Ties, filter-only searches, OR queries and searches without a full-text
+index use the newest match, breaking date ties by higher message ID.
+JSON keeps the representative’s `sent_at` and adds `newest_at`, the `DATE` value.
+
+`DATE`, `MESSAGES` and `WITH` cover every message in the conversation that
+search can show, matching or not. `DATE` is the newest message’s date, so it can
+be out of order. `WITH` lists senders and To/Cc recipients, with you last if
+you sent a message.
+Two people with the same display name can appear separately.
+Each page groups all matches, so broad queries can take longer even with a
+small limit. A large thread can also return a long list of participants.
+Vector and hybrid searches do not support grouping. If nothing matches,
+remove `--group-by conversation` before trying `--mode hybrid`.
+
 ## Search metadata
 
 The TUI's Fast search, MCP `search_metadata`, and HTTP `/api/v1/search/fast` search subjects, snippets, participant addresses, names, phone numbers, and names captured on individual recipient occurrences. They exclude message bodies. Each free-text term is a literal substring, and multiple terms use AND semantics and may match different fields or participants. Matching ignores letter case using Unicode lowercasing, keeps accents significant, and treats `%`, `_`, and `\` as literal characters.
@@ -61,9 +92,12 @@ Terms shorter than three Unicode characters, terms containing NUL or invalid UTF
 
 msgvault supports a local subset of Gmail-like search syntax.
 
+Sender names, subjects, attachment filenames, and labels match without Latin accents, including in exclusions.
+For example, `from:zoe` finds Zoë, and `subject:cafe` finds Café.
+
 | Operator | Description | Example |
 |---|---|---|
-| `from:` | Sender name, address, or domain | `from:alice@example.com` |
+| `from:` | Sender name, address, or domain | `from:alice@example.com`, `from:"Alice Example"` |
 | `to:` | Recipient address | `to:bob@example.com` |
 | `cc:` | CC recipient | `cc:team@example.com` |
 | `bcc:` | BCC recipient | `bcc:admin@example.com` |
@@ -85,6 +119,23 @@ msgvault supports a local subset of Gmail-like search syntax.
 | `include:cold` | Include cold large chat rooms (lexical search only) | `include:cold release` |
 
 Bare words and `"quoted phrases"` run a full-text search across message subjects and bodies.
+
+### Quotes, dates, and pasted addresses
+
+- Curly quotes (`“annual plan”`, `‘annual plan’`, `„annual plan“`), angle quotes (`«annual plan»`), and paired single quotes (`'annual plan'`) work like straight double quotes, including after a filter such as `subject:`. Paired quotes keep `subject:'2026 | budget'` together as one phrase. Apostrophes inside words and unmatched single quotes stay literal, as in `O’Neil` or `the '26 plan`.
+- Write dates as `YYYY-MM-DD`. Slash dates work only when they have one reading: `after:20/05/2026` is May 20, while `after:02/05/2026` could be February 5 or May 2 and returns an error.
+- `from:`, `to:`, `cc:`, and `bcc:` accept an address pasted from a mail header, such as `from:"Example, Alice <alice@example.com>"`, and ignore a comma or semicolon at the end. The display name can contain `@`, as in `from:"@alice <alice@example.com>"`. Use one address per filter. To exclude two senders, write `-from:alice@example.com -from:bob@example.com`.
+
+### Words and symbols that don't combine terms
+
+Every word must match already, so leave out `AND`. msgvault searches for an unquoted `AND`, `OR`, or `NOT` as an ordinary word, doesn't group words in parentheses or braces, and shows a warning with the form to use:
+
+- For `annual AND plan`, use `annual plan`.
+- For `annual NOT draft`, use `annual -draft`.
+- For `annual OR yearly` or `{annual yearly}`, use `annual | yearly`.
+- For `subject:(annual plan)`, use `subject:annual subject:plan`.
+
+Vector and hybrid searches in the CLI don't show these warnings.
 
 ### Exclude terms and filters
 
@@ -113,15 +164,19 @@ Several confirmed addresses can deliver into one archive source, for example wor
 - Confirming or removing an address updates the messages it affects before the command returns. If that update is interrupted, the running daemon or the next sync finishes it, and Explore lists each source with waiting messages alongside a Retry option.
 - Both operators work in full-text, vector, and hybrid search.
 
-In the TUI account picker and the Web UI's Explore account filter, a source whose confirmed addresses split its mail lists each address under it, plus an **Unattributed** entry for mail that no confirmed address claims. The **Unattributed** entry also appears while older mail is still waiting for repair. MCP tools accept the same entries as their `account` argument: the keys that `get_stats` lists (`identity:...` or `unattributed:...`). A source's own address or display name, in any letter case, still selects that whole source, while any other confirmed address selects the mail attributed to it on every source.
+In the TUI account picker and the Web UI's Explore account filter, a source whose confirmed addresses split its mail lists each address under it, plus an **Unattributed** entry for mail that no confirmed address claims. The **Unattributed** entry also appears while older mail is still waiting for repair. MCP tools accept the same entries as their `account` argument: the keys that `get_stats` lists (`identity:...` or `unattributed:...`). A source's own address or display name, in any letter case, still selects that whole source, while any other confirmed address selects the mail attributed to it on every source. If several sources share an address, [pass `source_id`](chat.md#accounts-that-share-an-address) to pick one.
 
 Delivery headers are routing hints rather than proof that you own an address, and attribution never lets msgvault send from it. The [design record](https://github.com/kenn-io/msgvault/blob/main/docs/internal/received-as-identity-design.md) lists the headers and the order msgvault trusts them in.
 
 ### Domain search
 
-`from:` matches full email addresses exactly, domains by suffix, and other values as literal substrings of the sender's name, address, or phone number. Every repeated `from:` value must match. On SQLite archives with metadata search indexes, sender fragments of at least three Unicode characters use those indexes instead of scanning every sender row; shorter fragments fall back to a full sender scan.
+`from:` matches full email addresses exactly, domains as described below, and other values as literal substrings of the sender's name, address, or phone number. Every repeated `from:` value must match. On SQLite archives with metadata search indexes, sender fragments of at least three Unicode characters use those indexes instead of scanning every sender row; shorter fragments fall back to a full sender scan.
 
-The `from:`, `to:`, `cc:`, and `bcc:` operators recognize bare domain names with common TLDs. For example, `from:example.com` matches all messages from the `example.com` domain. For uncommon TLDs, add an explicit `@` prefix, such as `from:@brand.pizza`.
+A full address after `to:`, `cc:`, or `bcc:` matches only that mailbox, ignoring letter case. `to:ann@example.com` does not match `joann@example.com`. In vector and hybrid search, a value that is neither a domain nor a dotted name matches part of an address, so `to:ann` finds both.
+
+The `from:`, `to:`, `cc:`, and `bcc:` operators recognize bare domain names with common TLDs. For example, `from:example.com` matches all messages from the `example.com` domain, but not from `mail.example.com`. For uncommon TLDs, add an explicit `@` prefix, such as `from:@brand.pizza`.
+
+A dotted name can look like a domain, so these values also match the whole part of an address before the `@`. For example, `from:wei.wu` finds `wei.wu@example.com` and `bob@wei.wu`, but not `x.wei.wu@example.com`. To match only the domain, use `from:@wei.wu` or the same form with `to:`, `cc:`, or `bcc:`. For example, `to:@wei.wu` excludes `bob@wei.wu.com`.
 
 ## Match any of several searches
 
@@ -129,7 +184,7 @@ Put `|` between complete searches, for example `alpha beta | gamma`, to match me
 
 To search for a literal pipe, quote it as `"a | b"`, `'a | b'`, `subject:"a|b"`, or `label:"a|b"`. Every branch must contain search criteria, and a leading or trailing ` | `, such as `| foo` or `foo |`, returns an error. A query can have up to 8 branches, and OR results sort by date. DuckDB search needs direct access to SQLite to run pipe OR; its scanner fallback cannot run these queries.
 
-Pipe OR works in CLI `--mode=fts`, Web Explore full-text search, TUI fast and deep search, MCP `search_metadata`, HTTP message search and aggregates, and search-based deletion staging. Texts, including TUI Texts mode and the `/api/v1/text/*` endpoints, keep pipes as literal text. Vector, hybrid, semantic, and exact body-only search also read pipes as text.
+Pipe OR works in CLI `--mode=fts`, Web Explore full-text search, TUI fast and deep search, MCP `search_metadata`, HTTP message search and aggregates, and search-based deletion staging. Texts, including TUI Texts mode and the `/api/v1/text/*` endpoints, keep pipes as literal text. Vector, hybrid, semantic, and exact body-only search also read pipes as text. TUI semantic search reports invalid filters instead of searching for them as plain text.
 
 See [staged deletion with MCP](https://msgvault.io/docs/usage/chat/#staged-deletion-via-mcp) for search modes, supported sources, skipped matches, and selection limits.
 
@@ -267,6 +322,15 @@ Gmail incremental sync records History API deletion events. When the saved histo
 
 HTTP clients can pass the same values as `deletion_scope` on `GET /api/v1/cli/search`.
 
+## Filter by person or domain in the Web UI
+
+A **Person** or **Domain** filter in the Messages workspace applies before the search limits its candidates, in **Full text**, **Semantic**, and **Hybrid** modes. Full text considers the 10,000 most recent matches, so with a Person filter it considers that person's 10,000 most recent matches, however old they are.
+
+- **Person** matches messages the person sent or received, and conversations they belong to, under any of their linked identities.
+- **Domain** matches the exact domain of a sender, recipient, or conversation member.
+
+When you search from a person's or domain's own page, that person or domain still applies after the limit, so older matches can be missing. Search in Messages with the filter instead.
+
 ## Filter by message type
 
 One archive can hold email alongside Google Calendar events, Microsoft Teams and Discord messages, text messages, calls, voicemails, Messenger imports, and Signal imports. To narrow a search to one or more kinds, use the `message_type:` operator or the repeatable, comma-separated `--message-type` flag:
@@ -342,6 +406,21 @@ msgvault search 'project approval from:sender@example.com newer_than:90d' --mode
 msgvault search 'planning the next release after:2026-01-01' --mode vector --sort date
 ```
 
+Hybrid search assigns keyword scores as follows:
+
+- **Words are optional.** A message gets a keyword score if it contains any of your words, and rare words count for more. `when does parcel 91234 arrive?` can find a message that contains only `parcel 91234`.
+- **Common words are skipped.** Words such as "a", "is", and "the" count only when your query has no other words.
+- **Quoted phrases stay together.** For `"annual plan" budget`, a message gets a keyword score for "annual plan", "budget", or both. "The plan is annual" alone doesn't match.
+- **Whole words in the subject rank higher.** A subject containing one of your words or phrases gets a [boost](../configuration.md#vectorsearch).
+
+Hybrid search can still return a message without your words or phrase when its meaning is close. To require them, use `--mode fts`.
+
 `after:` and `newer_than:` narrow candidates before semantic ranking. Passing `--sort date` displays the retrieved vector or hybrid page newest first; it does not select the newest messages from the entire archive. Increase `--limit` to consider more ranked hits. Leave `--sort` unset to preserve ranking.
+
+Keyword results are newest first. Pass `--sort relevance` to put the best match first, so a message with your words in its subject usually comes before a newer one that only mentions them. Searches with ` | `, searches with only filters, and archives without a full-text index stay newest first.
+
+```bash
+msgvault search 'annual plan' --sort relevance
+```
 
 When a first-page FTS query with free text finds nothing and hybrid is usable, search suggests `--mode hybrid` on stderr while keeping JSON stdout parseable.

@@ -178,37 +178,6 @@ func TestEngineSemanticSearchRejectsScopesItCannotPreserve(t *testing.T) {
 	}
 }
 
-func TestEngineSemanticSearchQuotesInvalidOperatorsForDaemon(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	var requests int
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		assert.Equal("email", r.URL.Query().Get("message_type"))
-		assert.Equal(`"before:not-a-date message_type:sms invoice"`, r.URL.Query().Get("q"))
-		assert.NoError(search.Parse(r.URL.Query().Get("q")).Err())
-		writeJSONResponse(t, w, map[string]any{
-			"query": "before:not-a-date message_type:sms invoice", "mode": "hybrid", "returned": 0,
-			"pool_saturated": false, "has_more": false, "took_ms": 1,
-			"generation": map[string]any{
-				"id": 9, "model": "test-model", "dimension": 4,
-				"fingerprint": "test:4", "state": "active",
-			},
-			"results": []any{},
-		})
-	}))
-	t.Cleanup(srv.Close)
-
-	engine := NewEngineAdapter(newTestStore(srv, ""))
-	result, err := engine.SearchSemanticMessages(t.Context(), query.SemanticMessageSearchRequest{
-		Query:  "before:not-a-date message_type:sms invoice",
-		Filter: query.MessageFilter{MessageType: "email"},
-	})
-	require.NoError(err)
-	assert.Empty(result.Messages)
-	assert.Equal(1, requests)
-}
-
 func TestEngineSemanticSearchIntersectsQueryAndViewMessageTypes(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -266,6 +235,8 @@ func TestEngineSemanticSearchRejectsMessageTypeWithoutFreeText(t *testing.T) {
 	})
 
 	require.ErrorContains(t, err, "semantic search requires free text")
+	require.ErrorIs(t, err, query.ErrSemanticSearchRefused)
+	_, err = engine.SearchSemanticMessages(t.Context(), query.SemanticMessageSearchRequest{Query: "before:not-a-date message_type:sms invoice"})
 	require.ErrorIs(t, err, query.ErrSemanticSearchRefused)
 	assert.Zero(t, requests)
 }
@@ -402,6 +373,7 @@ func TestEngineTextMethodsUseGeneratedClientAdapter(t *testing.T) {
 				},
 			})
 		case "/api/v1/text/aggregates":
+			assert.Equal("Ann", r.URL.Query().Get("contact_name"), "contact_name")
 			assert.Equal("labels", r.URL.Query().Get("view_type"), "view_type")
 			assert.Equal("family", r.URL.Query().Get("search_query"), "search_query")
 			assert.Empty(r.URL.Query().Get("time_granularity"), "unset time granularity")
@@ -420,6 +392,7 @@ func TestEngineTextMethodsUseGeneratedClientAdapter(t *testing.T) {
 			assert.Equal("5", r.URL.Query().Get("offset"), "offset")
 			writeJSONResponse(t, w, textMessagesResponseJSON("search body"))
 		case "/api/v1/text/stats":
+			assert.Equal("2026-01", r.URL.Query().Get("time_period"), "time_period")
 			assert.Equal("family", r.URL.Query().Get("search_query"), "search_query")
 			writeJSONResponse(t, w, map[string]any{
 				"message_count":    3,
@@ -453,6 +426,7 @@ func TestEngineTextMethodsUseGeneratedClientAdapter(t *testing.T) {
 
 	aggregates, err := textEngine.TextAggregate(t.Context(), query.TextViewLabels, query.TextAggregateOptions{
 		SearchQuery: "family",
+		Drill:       query.TextDrill{ContactName: "Ann"},
 	})
 	require.NoError(err, "TextAggregate")
 	require.Len(aggregates, 1, "aggregates")
@@ -476,7 +450,10 @@ func TestEngineTextMethodsUseGeneratedClientAdapter(t *testing.T) {
 	assert.Equal("search body", searchResults[0].BodyText)
 	assert.Equal(store.baseURL+"/messages/99", searchResults[0].WebURL)
 
-	stats, err := textEngine.GetTextStats(t.Context(), query.TextStatsOptions{SearchQuery: "family"})
+	stats, err := textEngine.GetTextStats(t.Context(), query.TextStatsOptions{
+		SearchQuery: "family",
+		Drill:       query.TextDrill{TimePeriod: "2026-01"},
+	})
 	require.NoError(err, "GetTextStats")
 	require.NotNil(stats, "stats")
 	assert.Equal(int64(3), stats.MessageCount)
@@ -1702,6 +1679,8 @@ func TestEngineSearchDeepForwardsCompleteViewFilter(t *testing.T) {
 			return
 		}
 		assertions.Equal("/api/v1/search/deep", r.URL.Path)
+		assertions.Equal("size", r.URL.Query().Get("sort"))
+		assertions.Equal("asc", r.URL.Query().Get("direction"))
 		assertions.Equal("needle", r.URL.Query().Get("q"))
 		assertions.Equal("Alice", r.URL.Query().Get("sender_name"))
 		assertions.Equal("Bob", r.URL.Query().Get("recipient_name"))
@@ -1723,6 +1702,7 @@ func TestEngineSearchDeepForwardsCompleteViewFilter(t *testing.T) {
 	engine := NewEngineAdapter(store)
 
 	result, err := engine.SearchDeepWithStats(t.Context(), search.Parse("needle"), query.MessageFilter{
+		Sorting:           query.MessageSorting{Field: query.MessageSortBySize, Direction: query.SortAsc},
 		SenderName:        "Alice",
 		RecipientName:     "Bob",
 		Domain:            "example.com",
@@ -2113,7 +2093,11 @@ func TestBodySearchSummariesFromGeneratedRejectsInvalidCompanions(t *testing.T) 
 		contexts []generated.BodySearchContext
 		want     string
 	}{
-		{name: "missing", want: "omitted body context"},
+		{
+			name:     "missing second context",
+			contexts: []generated.BodySearchContext{{MessageID: 42, ContextSnippets: []string{"first"}}},
+			want:     "omitted body context for message 7",
+		},
 		{
 			name: "unknown message",
 			contexts: []generated.BodySearchContext{{
@@ -2139,7 +2123,7 @@ func TestBodySearchSummariesFromGeneratedRejectsInvalidCompanions(t *testing.T) 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := bodySearchSummariesFromGenerated(
-				[]generated.MessageSummary{{ID: 42}}, tc.contexts,
+				[]generated.MessageSummary{{ID: 42}, {ID: 7}}, tc.contexts,
 			)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)

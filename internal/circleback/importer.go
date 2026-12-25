@@ -53,11 +53,20 @@ type Importer struct {
 	store  *store.Store
 	client meetingSource
 	now    func() time.Time
+	// location is the time zone for the date in an untitled meeting's name.
+	location *time.Location
 }
 
 // NewImporter creates an Importer backed by the given store and session.
 func NewImporter(s *store.Store, c meetingSource) *Importer {
-	return &Importer{store: s, client: c, now: time.Now}
+	return &Importer{store: s, client: c, now: time.Now, location: time.Local}
+}
+
+// WithLocation sets the time zone for the date in an untitled meeting's name.
+// The default is the computer's.
+func (imp *Importer) WithLocation(loc *time.Location) *Importer {
+	imp.location = loc
+	return imp
 }
 
 // ImportOptions controls a sync run.
@@ -539,7 +548,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 						}
 						progress(fmt.Sprintf(
 							"refreshed %q (%s); transcript retry expired, use --full to check again",
-							meetingTitle(m), m.ID,
+							meetingTitle(m, imp.location), m.ID,
 						))
 						continue
 					}
@@ -623,7 +632,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 					if ct := m.CreatedTime(); ct.After(maxCreated) {
 						maxCreated = ct
 					}
-					progress(fmt.Sprintf("imported %q (%s)", meetingTitle(m), m.ID))
+					progress(fmt.Sprintf("imported %q (%s)", meetingTitle(m, imp.location), m.ID))
 				}
 			}
 
@@ -1021,14 +1030,14 @@ func (imp *Importer) ingestMeeting(
 	for _, a := range m.Attendees {
 		attendees = append(attendees, meetingarchive.Person{Name: a.Name, Email: a.Email})
 	}
-	body := buildBody(m, tr)
+	body := buildBody(m, tr, imp.location)
 	return meetingarchive.New(imp.store).Upsert(ctx, meetingarchive.Snapshot{
 		SourceID:             sourceID,
 		AccountEmail:         opts.AccountEmail,
 		SourceMessageID:      smid,
 		SourceConversationID: smid,
-		Title:                meetingTitle(m),
-		StartedAt:            m.StartedAt().UTC(),
+		Title:                meetingTitle(m, imp.location),
+		StartedAt:            m.startedAtIn(imp.location).UTC(),
 		Body:                 body,
 		Snippet:              meetingarchive.Snippet(body),
 		Metadata:             metaJSON,

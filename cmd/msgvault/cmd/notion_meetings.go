@@ -272,7 +272,7 @@ maintenance. --probe validates access without printing meeting content.`,
 			accountEmail, _ := source.EffectiveAccountEmail()
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Notion meetings for %s\n\n", source.Identifier)
 			client, users := configuredNotionClients(source)
-			importer := notionmeetings.NewImporter(st, client).WithUserSource(users)
+			importer := notionmeetings.NewImporter(st, client).WithUserSource(users).WithLocation(dayLocation(state))
 			summary, importErr := importer.Import(cmd.Context(), notionmeetings.ImportOptions{
 				Identifier: source.Identifier, AccountEmail: accountEmail,
 				Full: syncNotionMeetingsFull || !after.IsZero(), Limit: syncNotionMeetingsLimit,
@@ -332,7 +332,7 @@ func runConfiguredNotionMeetingsSync(ctx context.Context, st *store.Store, sourc
 		return recordSyncAttempt(ctx, notionmeetings.SourceType, source.Identifier, err)
 	}
 	client, users := configuredNotionClients(source)
-	importer := notionmeetings.NewImporter(st, client).WithUserSource(users)
+	importer := notionmeetings.NewImporter(st, client).WithUserSource(users).WithLocation(dayLocation(invocationFromContext(ctx)))
 	summary, importErr := importer.Import(ctx, notionmeetings.ImportOptions{
 		Identifier: source.Identifier, AccountEmail: accountEmail,
 	})

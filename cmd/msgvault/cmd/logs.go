@@ -78,14 +78,13 @@ func runLogsCmd(cmd *cobra.Command, args []string) error {
 	cfg := state.cfg
 
 	dir := cfg.LogsDir()
-	serveLogPath := filepath.Join(cfg.Data.DataDir, "serve.log")
 
 	if logsPath {
 		fmt.Println(dir)
 		return nil
 	}
 
-	files, err := findLogFiles(dir, serveLogPath, logsAll)
+	files, err := findLogFiles(dir, serveLogPath(cfg.Data.DataDir), logsAll)
 	if err != nil {
 		return err
 	}

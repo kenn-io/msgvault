@@ -29,8 +29,11 @@ and two/four-digit years (00–68 means 2000–2068, 69–99 means 1969–1999).
 Clocks use `H:mm`/`HH:mm`, optional `:ss`, and optional English AM/PM or a.m./p.m.
 A normal, no-break or narrow no-break space may precede AM/PM. Initial LRM/RLM
 and directional embedding marks are ignored only for recognizing a header;
-raw records retain them. Attachment references are whole-line `<attached: NAME>`
-(with optional spaces inside brackets) or `NAME (file attached)`;
+raw records retain them. Attachment references are `<attached: NAME>`
+(with optional spaces inside brackets) or whole-line `NAME (file attached)`.
+`<attached: NAME>` must start the line or follow the invisible U+200E mark
+after an iPhone document's name and page count. Only the edited-message note
+may come after it.
 `<Media omitted>` and U+200E-marked English iPhone `… omitted` placeholders
 count omitted media, including the optional marked English edited note.
 Other dialects are not promised.

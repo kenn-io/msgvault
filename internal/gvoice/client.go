@@ -221,6 +221,7 @@ func (c *Client) Import(
 		return summary, fmt.Errorf("recompute stats: %w", err)
 	}
 
+	s.AttachSavedContacts(ctx)
 	return summary, nil
 }
 

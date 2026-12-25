@@ -187,7 +187,7 @@ func (r RemoteRequest) Normalize() (RemoteRequest, error) {
 			return r, remoteInvalid("meeting.record.end_time", "must be a timestamp on or after start_time")
 		}
 	}
-	if _, err := m.toMeeting().ArchiveSnapshot(0, r.Source.Identifier, r.Source.AccountEmail); err != nil {
+	if _, err := m.toMeeting().ArchiveSnapshot(0, r.Source.Identifier, r.Source.AccountEmail, time.UTC); err != nil {
 		return r, remoteInvalid("meeting.record", "requires valid creation and start timestamps")
 	}
 	for _, value := range []struct {
@@ -363,7 +363,7 @@ func (imp *Importer) ImportRemote(ctx context.Context, r RemoteRequest) (result 
 		}
 	}
 	dropOversizedContactReview(&m)
-	snapshot, err := m.ArchiveSnapshot(source.ID, r.Source.Identifier, r.Source.AccountEmail)
+	snapshot, err := m.ArchiveSnapshot(source.ID, r.Source.Identifier, r.Source.AccountEmail, imp.location)
 	if err != nil {
 		return result, ErrRemoteRecordValidation
 	}

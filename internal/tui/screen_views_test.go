@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestScreenViewsFollowPresentationAndUserActivity(t *testing.T) {
@@ -38,7 +39,7 @@ func TestScreenViewsFollowPresentationAndUserActivity(t *testing.T) {
 		updated, command := m.Update(msg)
 		m = asModel(t, updated)
 		if command != nil {
-			_ = runBatchCommand(t, command)
+			_ = tuitest.RunBatch(t, command)
 		}
 	}
 	update(tea.BackgroundColorMsg{})
@@ -83,7 +84,7 @@ func TestMessageOpenedFollowsReadableTransitions(t *testing.T) {
 				updated, cmd := m.Update(msg)
 				m = asModel(t, updated)
 				if cmd != nil {
-					_ = runBatchCommand(t, cmd)
+					_ = tuitest.RunBatch(t, cmd)
 				}
 			}
 			update(tea.WindowSizeMsg{Width: 100, Height: 24})
