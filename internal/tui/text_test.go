@@ -390,23 +390,22 @@ func TestConversationTimelineMarksAttachments(t *testing.T) {
 	model.pageSize = 20
 	long := strings.Repeat("a", 100) + ".jpg"
 	model.textState.messages = []query.MessageSummary{
-		{ID: 42, FromName: "Ana", HasAttachments: true, Snippet: "Sunset", AttachmentNames: []string{long}},
-		{ID: 43, FromName: "Ben", HasAttachments: true, Snippet: "Look at this", AttachmentNames: []string{long, long, long}},
-		{ID: 44, FromName: "Cam"},
+		{ID: 42, FromName: "Ana", HasAttachments: true, AttachmentCount: 1, AttachmentNames: []string{"voice.amr"}},
+		{ID: 43, FromName: "Ben", HasAttachments: true, Snippet: "Look at this", AttachmentCount: 3, AttachmentNames: []string{long, long, long}},
+		{ID: 44, FromName: "Cam", Snippet: "See you"},
 	}
 	model.textState.cursor = 0
 	model.textState.scrollOffset = 0
 
 	view := tuitest.StripANSI(model.renderTextView())
 	lines := strings.Split(view, "\n")
-	for _, caption := range []string{"Sunset", "Look at this"} {
-		i := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, caption) })
-		require.Positive(t, i, "missing %q in:\n%s", caption, view)
-		assert.Contains(lines[i-1], "📎 aaa", "one attachment row above %q", caption)
-		assert.Contains(lines[i-1], "...")
-	}
+	i := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "Look at this") })
+	require.Positive(t, i, "missing caption in:\n%s", view)
+	assert.Contains(lines[i-1], "📎 aaa", "one attachment row above the caption")
+	assert.Contains(lines[i-1], "...")
+	assert.Contains(view, "📎 voice.amr")
 	assert.Equal(2, strings.Count(view, "📎"))
-	assert.Equal(1, strings.Count(view, "(no text)"))
+	assert.NotContains(view, "(no text)")
 }
 
 type pagedConversationTextEngine struct {
