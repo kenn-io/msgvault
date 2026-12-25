@@ -17,7 +17,7 @@ import (
 func TestSemanticSearchPipeLiteralValidation(t *testing.T) {
 	model := Model{searchMode: actions.SearchModeSemantic}
 	require.NoError(t, model.searchInputValidationError("alpha | gamma"))
-	assert.Error(t, model.searchInputValidationError("after:02/05/2026 budget"))
+	require.Error(t, model.searchInputValidationError("after:02/05/2026 budget"))
 	assert.ErrorContains(t, model.searchInputValidationError("from:alice trip is:unread"), "see label:")
 }
 
