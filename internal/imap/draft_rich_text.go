@@ -91,8 +91,8 @@ var (
 	draftBoldEnd   = regexp.MustCompile(`(?i)^(?:</(?:` + draftInline + `|a)\s*>)*</(?:b|strong)\s*>(?:(?:</(?:` + draftInline + `)\s*>)*</a\s*>)?`)
 	draftBoldStart = regexp.MustCompile(`(?i)(?:<a` + draftTagAttrs + `>(?:<(?:` + draftInline + `)` + draftTagAttrs + `>)*)?<(?:b|strong)` + draftTagAttrs + `>(?:<(?:` + draftInline + `|a)` + draftTagAttrs + `>)*$`)
 	draftBoldClose = regexp.MustCompile(`(?i)^(?:</(?:` + draftInline + `)\s*>)*</(?:b|strong)\s*>`) // no link end
-	draftLinkOpen  = regexp.MustCompile(`(?i)<a` + draftTagAttrs + `>` + draftNoText + `$`)
-	draftLinkClose = regexp.MustCompile(`(?i)^` + draftNoText + `</a\s*>`)
+	draftLinkOpen  = regexp.MustCompile(`(?i)(?:<a` + draftTagAttrs + `>` + draftNoText + `|<(?:b|strong)` + draftTagAttrs + `>(?:\s|<!--(?:[^-]|-+[^->])*-+->|</?(?:br|i|em|u|s|span|font)` + draftTagAttrs + `\s*/?>)*)$`)
+	draftLinkClose = regexp.MustCompile(`(?i)^(?:(?:\s|<!--(?:[^-]|-+[^->])*-+->|</?(?:br|i|em|u|s|span|font)` + draftTagAttrs + `\s*/?>)*</(?:b|strong)\s*>|` + draftNoText + `</a\s*>)`) // bold first
 	// Elements that show something the plain text may leave out.
 	draftUnwritten = regexp.MustCompile(`(?i)<(?:br|hr|img|svg|video|audio|iframe|object|embed|canvas|input)\b`)
 )
@@ -125,11 +125,11 @@ func draftOutsideBold(original, plain string, spans []draftTextSpan, i, pos int)
 	if i > 0 && marker(spans[i-1].end, pos) {
 		next = spans[i-1]
 		tail := original[next.htmlEnd:]
-		tags, linked := draftBoldEnd.FindString(tail), strings.HasPrefix(plain[pos:], " <http")
+		tags, linked := draftBoldEnd.FindString(tail), strings.HasPrefix(plain[pos:], " <http") && !slices.ContainsFunc(spans[i:], func(s draftTextSpan) bool { return s.start <= pos+1 && strings.TrimSpace(s.value) != "" })
 		if linked { // the link's address follows in plain, so pos is inside it
 			tags = draftBoldClose.FindString(tail)
 		}
-		if tags != "" && (linked || !draftLinkClose.MatchString(tail[len(tags):])) {
+		if end := draftLinkClose.FindString(tail[len(tags):]); tags != "" && (end == "" || linked && strings.Contains(end, "</a")) {
 			at = next.htmlEnd + len(tags)
 		}
 	}

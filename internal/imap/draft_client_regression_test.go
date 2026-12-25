@@ -679,3 +679,34 @@ func TestDraftHTMLEditsDraftEndingInBlankLines(t *testing.T) {
 		assert.Equal(t, "<div>Hello friend<br><br></div>", got)
 	}
 }
+
+// An address written in the text is not a link's annotation.
+func TestDraftHTMLInsertBeforeVisibleAddress(t *testing.T) {
+	const link = `<a href="https://x.test"><b>B</b></a>`
+	for _, address := range []string{" &lt;http://v.test&gt;", " <span>&lt;http://v.test&gt;</span>"} {
+		for edited, added := range map[string]string{"*B*! <http://v.test>": "!", "*B* today <http://v.test>": " today"} {
+			got, err := editDraftHTML("<p>"+link+address+"</p>", "*B* <http://v.test>", edited)
+			require.NoError(t, err, edited)
+			assert.Equal(t, "<p>"+link+added+address+"</p>", got)
+		}
+	}
+}
+
+// Text that an outer bold tag would still cover is refused.
+func TestDraftHTMLRefusesTextInsideOuterBold(t *testing.T) {
+	const link = `<p><a href="https://x.test">`
+	for _, empty := range []string{"<!-- n -->", "<span></span>"} {
+		for _, tc := range []struct{ markup, plain, edited string }{
+			{"<p><b><b>word</b>" + empty + "</b></p>", "*word*", "*word* more"},
+			{"<p><strong>" + empty + "<b>word</b></strong></p>", "*word*", "See *word*"},
+			{link + "<b><b>B</b>" + empty + "</b></a> c</p>", "*B* <https://x.test> c", "*B*! <https://x.test> c"},
+		} {
+			_, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
+			require.ErrorContains(t, err, "touches formatting", tc.markup)
+		}
+	}
+	// An empty bold element in the next paragraph doesn't enclose the word.
+	got, err := editDraftHTML("<p><b>B</b></p><p><b></b>c</p>", "*B*\nc", "*B*!\nc")
+	require.NoError(t, err)
+	assert.Equal(t, "<p><b>B</b>!</p><p><b></b>c</p>", got)
+}
