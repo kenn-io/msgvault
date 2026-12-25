@@ -898,7 +898,7 @@ func syncConfigDirectory(path string, open func(string) (syncDirectoryHandle, er
 }
 
 // validateEditableCandidate lets a file with wrong people-enrichment settings
-// take edits that leave them alone, turn lookups off, or fix a provider.
+// take edits that keep them, turn lookups off, or save a valid enabled provider.
 func validateEditableCandidate(previous ConfigFile, cfg *Config) error {
 	next := cfg.People.Enrichment
 	if invalid := next.Validate(); invalid != nil {
