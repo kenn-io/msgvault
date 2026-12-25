@@ -850,6 +850,28 @@ func TestImportDYI_NonTextMessageBodies(t *testing.T) {
 	}
 }
 
+// A reimport must update messages archived before videos and files were read.
+func TestImportDYI_HTMLMediaReimport(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "zoe_1")
+	require.NoError(os.MkdirAll(chat, 0755))
+	write := func(video, file string) {
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(
+			`<div>Participants: Zoe, Test User</div>`+
+				`<div>Zoe</div><div>`+video+`</div><div>Sep 13, 2020, 12:26 PM</div>`+
+				`<div>Zoe</div><div>`+file+`</div><div>Sep 13, 2020, 12:27 PM</div>`), 0644))
+	}
+	write("", "a.pdf")
+	importFixture(t, st, root)
+	write(`<video src="videos/v.mp4"></video>`, `<a href="files/a.pdf">a.pdf</a>`)
+	summary := importFixture(t, st, root)
+
+	assert.Equal(t, 2, summary.AttachmentsFound)
+	assert.Equal(t, 2, countMessages(t, st, "1=1"))
+}
+
 func TestImportDYI_MixedFormatJSONWins(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

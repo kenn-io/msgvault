@@ -81,9 +81,9 @@ func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
 		if title := extractHTMLTitle(doc); title != "" && thread.Title == "" {
 			thread.Title = title
 		}
-		lines, images := collectHTMLLines(doc)
+		lines, media := collectHTMLLines(doc)
 		absThreadDir, _ := filepath.Abs(threadDir)
-		participants, msgs := parseHTMLLines(lines, images, absRoot, absThreadDir, &thread)
+		participants, msgs := parseHTMLLines(lines, media, absRoot, absThreadDir, &thread)
 		if len(thread.Participants) == 0 {
 			thread.Participants = participants
 		}
@@ -126,25 +126,66 @@ func extractHTMLTitle(n *html.Node) string {
 	return ""
 }
 
-// htmlImageRef records an <img> src and the index in the lines array
-// where it appears, so parseHTMLLines can associate images with the
-// correct message block.
-type htmlImageRef struct {
+// htmlMediaRef records a file an element points at and the index in the lines
+// array where it appears, so parseHTMLLines can associate it with the correct
+// message block.
+type htmlMediaRef struct {
+	Tag     string // "img", "video", "audio", or "a"
 	Src     string
 	LineIdx int // index into the lines slice at point of encounter
 }
 
+// htmlMediaSrc returns the file n shows, plays, or links to, or "".
+func htmlMediaSrc(n *html.Node) string {
+	switch n.Data {
+	case "img":
+		return htmlAttr(n, "src")
+	case "video", "audio":
+		src := htmlAttr(n, "src")
+		for c := n.FirstChild; c != nil && src == ""; c = c.NextSibling {
+			if c.Type == html.ElementNode && c.Data == "source" {
+				src = htmlAttr(c, "src")
+			}
+		}
+		if isRelativePath(src) {
+			return src
+		}
+	case "a":
+		// Exports keep media in subfolders; a link without one is a page
+		// anchor or something the sender typed.
+		if href := htmlAttr(n, "href"); isRelativePath(href) && strings.Contains(href, "/") {
+			return href
+		}
+	}
+	return ""
+}
+
+func htmlAttr(n *html.Node, key string) string {
+	for _, a := range n.Attr {
+		if a.Key == key {
+			return a.Val
+		}
+	}
+	return ""
+}
+
+// isRelativePath reports whether s is a path inside the export rather than a
+// web address.
+func isRelativePath(s string) bool {
+	return !strings.Contains(s, ":") && !strings.HasPrefix(s, "/")
+}
+
 // collectHTMLLines walks the body of the document and returns a flat list
-// of logical text lines plus positioned image references.
+// of logical text lines plus positioned media references.
 //
 // A "line" is the concatenated text content of a leaf block-level element
 // (div/p/span when it contains no block-level descendants). Whitespace
 // runs inside a line are collapsed.
 //
-// Images are recorded with the line index at the time they are encountered
-// in document order, so callers can associate each image with the message
+// Media are recorded with the line index at the time they are encountered
+// in document order, so callers can associate each file with the message
 // block whose line range contains it.
-func collectHTMLLines(doc *html.Node) ([]string, []htmlImageRef) {
+func collectHTMLLines(doc *html.Node) ([]string, []htmlMediaRef) {
 	var body *html.Node
 	var find func(n *html.Node)
 	find = func(n *html.Node) {
@@ -165,51 +206,45 @@ func collectHTMLLines(doc *html.Node) ([]string, []htmlImageRef) {
 	}
 
 	var lines []string
-	var images []htmlImageRef
+	var media []htmlMediaRef
 
-	// collectImgs records all <img> elements under n at the current line index.
-	var collectImgs func(n *html.Node)
-	collectImgs = func(n *html.Node) {
-		if n.Type == html.ElementNode && n.Data == "img" {
-			for _, a := range n.Attr {
-				if a.Key == "src" {
-					images = append(images, htmlImageRef{Src: a.Val, LineIdx: len(lines)})
-					break
-				}
-			}
+	// record notes the file n points at, if any, at the current line index.
+	record := func(n *html.Node) {
+		if n.Type != html.ElementNode {
+			return
 		}
+		if src := htmlMediaSrc(n); src != "" {
+			media = append(media, htmlMediaRef{Tag: n.Data, Src: src, LineIdx: len(lines)})
+		}
+	}
+	// collectMedia records every file under n.
+	var collectMedia func(n *html.Node)
+	collectMedia = func(n *html.Node) {
+		record(n)
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			collectImgs(c)
+			collectMedia(c)
 		}
 	}
 
 	var walk func(n *html.Node)
 	walk = func(n *html.Node) {
-		// Pick up images that live outside leaf blocks (e.g. between divs).
-		if n.Type == html.ElementNode && n.Data == "img" {
-			for _, a := range n.Attr {
-				if a.Key == "src" {
-					images = append(images, htmlImageRef{Src: a.Val, LineIdx: len(lines)})
-					break
-				}
-			}
-			return
-		}
 		if n.Type == html.ElementNode && isLeafBlock(n) {
-			// Collect images inside the leaf block at the current line position.
-			collectImgs(n)
+			// Collect files inside the leaf block at the current line position.
+			collectMedia(n)
 			text := collapseWhitespace(textContent(n))
 			if text != "" {
 				lines = append(lines, text)
 			}
 			return
 		}
+		// Pick up files that live outside leaf blocks (e.g. between divs).
+		record(n)
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			walk(c)
 		}
 	}
 	walk(body)
-	return lines, images
+	return lines, media
 }
 
 // isLeafBlock returns true for block-level elements that contain no
@@ -290,13 +325,13 @@ func collapseWhitespace(s string) string {
 
 // parseHTMLLines scans the flat text-line output of collectHTMLLines,
 // extracts the participants header, and walks the remaining lines
-// collecting (sender, body, timestamp) triples. Images are assigned to
-// the message block whose line range contains the image's DOM position.
-func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir string, thread *Thread) ([]Participant, []Message) {
+// collecting (sender, body, timestamp) triples. Files are assigned to
+// the message block whose line range contains their DOM position.
+func parseHTMLLines(lines []string, media []htmlMediaRef, absRoot, htmlDir string, thread *Thread) ([]Participant, []Message) {
 	var participants []Participant
 	participantNames := make(map[string]bool)
 	// remainingStart is the offset into lines where message blocks begin
-	// (after the Participants: header). Image LineIdx values are relative
+	// (after the Participants: header). Media LineIdx values are relative
 	// to the original lines slice, so we track this offset.
 	remainingStart := 0
 	remaining := lines
@@ -319,13 +354,13 @@ func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir stri
 		}
 	}
 
-	// imagesInRange returns images whose LineIdx falls in [loLine, hiLine).
+	// mediaInRange returns files whose LineIdx falls in [loLine, hiLine).
 	// LineIdx values are in the original lines coordinate space.
-	imagesInRange := func(loLine, hiLine int) []htmlImageRef {
-		var out []htmlImageRef
-		for _, img := range images {
-			if img.LineIdx >= loLine && img.LineIdx < hiLine {
-				out = append(out, img)
+	mediaInRange := func(loLine, hiLine int) []htmlMediaRef {
+		var out []htmlMediaRef
+		for _, ref := range media {
+			if ref.LineIdx >= loLine && ref.LineIdx < hiLine {
+				out = append(out, ref)
 			}
 		}
 		return out
@@ -387,16 +422,33 @@ func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir stri
 			Body:       body,
 		}
 
-		// Attach images whose DOM position falls within this message
+		// Attach files whose DOM position falls within this message
 		// block's line range [sender line .. timestamp line].
-		blockImages := imagesInRange(remainingStart+i, remainingStart+end+1)
-		for _, img := range blockImages {
-			msg.Attachments = append(msg.Attachments, makeHTMLAttachment(absRoot, htmlDir, img.Src))
+		blockMedia := mediaInRange(remainingStart+i, remainingStart+end+1)
+		shown := make(map[string]bool, len(blockMedia))
+		for _, ref := range blockMedia {
+			if ref.Tag != "a" {
+				shown[ref.Src] = true
+			}
 		}
-		if len(blockImages) > 0 && body == "" {
+		hasImage := false
+		for _, ref := range blockMedia {
+			// A link around or beside the media it points at adds nothing.
+			if ref.Tag == "a" && shown[ref.Src] {
+				continue
+			}
+			hasImage = hasImage || ref.Tag == "img"
+			msg.Attachments = append(msg.Attachments, makeHTMLAttachment(absRoot, htmlDir, ref))
+		}
+		if hasImage && body == "" {
 			msg.Body = "[photo]"
 		}
 		msg.IdentityBody = msg.Body
+		// Named after IdentityBody is set, so messages archived before these
+		// files were read update in place.
+		if msg.Body == "" && len(msg.Attachments) > 0 {
+			msg.Body = "[" + msg.Attachments[0].Kind + "]"
+		}
 
 		messages = append(messages, msg)
 		i = end + 1
@@ -404,14 +456,25 @@ func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir stri
 	return participants, messages
 }
 
-// makeHTMLAttachment resolves src against the chat folder, where the HTML file
+// makeHTMLAttachment resolves ref against the chat folder, where the HTML file
 // lives, or against the export root.
-func makeHTMLAttachment(absRoot, htmlDir, src string) Attachment {
+func makeHTMLAttachment(absRoot, htmlDir string, ref htmlMediaRef) Attachment {
+	var kind string
+	switch ref.Tag {
+	case "img":
+		kind = "photo"
+	case "video", "audio":
+		kind = ref.Tag
+	default:
+		kind = guessKind(ref.Src)
+	}
 	return Attachment{
-		URI:      src,
-		AbsPath:  resolveAttachmentURI(absRoot, src, htmlDir),
-		Kind:     "photo",
-		Filename: filepath.Base(src),
-		MimeType: guessMime(src),
+		URI:      ref.Src,
+		AbsPath:  resolveAttachmentURI(absRoot, ref.Src, htmlDir),
+		Kind:     kind,
+		Filename: filepath.Base(ref.Src),
+		MimeType: guessMime(ref.Src),
+		// Only images were read at first, so only they are part of the key.
+		Unkeyed: ref.Tag != "img",
 	}
 }
