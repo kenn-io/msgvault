@@ -116,54 +116,6 @@ describe('FilesWorkspace', () => {
     await fireEvent.change(screen.getByLabelText('Query image'), { target: { files: [file] } });
     await waitFor(() => expect(events.filter(event => event.event === 'error_shown')).toEqual([failure, failure]));
   });
-  it('sends a visual query on Enter only once the input method has accepted the word', async () => {
-    const sent: string[] = [];
-    const client = createAPIClient(async (input) => {
-      const query = /"visual_query":"([^"]*)"/.exec(await (input as Request).clone().text());
-      if (query) sent.push(query[1]!);
-      return Response.json(response());
-    });
-    renderReady({ client, predicate: { filters: [], presentation: 'table' }, sort: { field: 'occurred_at', direction: 'desc' } });
-    await fireEvent.click(await screen.findByRole('switch', { name: 'Visual search' }));
-    const query = screen.getByRole('searchbox', { name: 'Search attachment pixels' });
-    await fireEvent.input(query, { target: { value: 'あお' } });
-    await fireEvent.keyDown(query, { key: 'Enter', isComposing: true });
-    await fireEvent.keyDown(query, { key: 'Enter', keyCode: 229 });
-    await fireEvent.input(query, { target: { value: '青空' } });
-    await fireEvent.keyDown(query, { key: 'Enter' });
-    await waitFor(() => expect(sent).toContain('青空'));
-    expect(sent).not.toContain('あお');
-  });
-  it('waits for the input method to accept a word before searching after a pause', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      const sent: string[] = [];
-      const client = createAPIClient(async (input) => {
-        const query = /"visual_query":"([^"]*)"/.exec(await (input as Request).clone().text());
-        if (query) sent.push(query[1]!);
-        return Response.json(response());
-      });
-      renderReady({ client, predicate: { filters: [], presentation: 'table' }, sort: { field: 'occurred_at', direction: 'desc' } });
-      await fireEvent.click(await screen.findByRole('switch', { name: 'Visual search' }));
-      const query = screen.getByRole('searchbox', { name: 'Search attachment pixels' });
-      await fireEvent.compositionStart(query);
-      await fireEvent.input(query, { target: { value: 'あお' }, isComposing: true });
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(sent).toEqual([]);
-      await fireEvent.input(query, { target: { value: '青空' }, isComposing: true });
-      await fireEvent.compositionEnd(query);
-      await vi.advanceTimersByTimeAsync(1_000);
-      await waitFor(() => expect(sent).toEqual(['青空']));
-      // A box rebuilt mid-word never ends its composition; later typing still searches.
-      await fireEvent.compositionStart(query);
-      await fireEvent.input(query, { target: { value: 'う' }, isComposing: true });
-      await fireEvent.input(query, { target: { value: 'harbor' } });
-      await vi.advanceTimersByTimeAsync(1_000);
-      await waitFor(() => expect(sent).toEqual(['青空', 'harbor']));
-    } finally {
-      vi.useRealTimers();
-    }
-  });
   async function visualSearchBox() {
     const bodies: string[] = [];
     const client = createAPIClient(async (input) => {
@@ -176,6 +128,38 @@ describe('FilesWorkspace', () => {
     const sent = () => bodies.flatMap((body) => /"visual_query":"([^"]*)"/.exec(body)?.[1] ?? []);
     return { bodies, query, sent };
   }
+  it('sends a visual query on Enter only once the input method has accepted the word', async () => {
+    const { query, sent } = await visualSearchBox();
+    await fireEvent.input(query, { target: { value: 'あお' } });
+    await fireEvent.keyDown(query, { key: 'Enter', isComposing: true });
+    await fireEvent.keyDown(query, { key: 'Enter', keyCode: 229 });
+    await fireEvent.input(query, { target: { value: '青空' } });
+    await fireEvent.keyDown(query, { key: 'Enter' });
+    await waitFor(() => expect(sent()).toContain('青空'));
+    expect(sent()).not.toContain('あお');
+  });
+  it('waits for the input method to accept a word before searching after a pause', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { query, sent } = await visualSearchBox();
+      await fireEvent.compositionStart(query);
+      await fireEvent.input(query, { target: { value: 'あお' }, isComposing: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sent()).toEqual([]);
+      await fireEvent.input(query, { target: { value: '青空' }, isComposing: true });
+      await fireEvent.compositionEnd(query);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitFor(() => expect(sent()).toEqual(['青空']));
+      // A box rebuilt mid-word never ends its composition; later typing still searches.
+      await fireEvent.compositionStart(query);
+      await fireEvent.input(query, { target: { value: 'う' }, isComposing: true });
+      await fireEvent.input(query, { target: { value: 'harbor' } });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitFor(() => expect(sent()).toEqual(['青空', 'harbor']));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('keeps the query image and sends nothing while a word is being composed', async () => {
     const { bodies, query } = await visualSearchBox();
     await fireEvent.change(screen.getByLabelText('Query image'), { target: { files: [new File(['synthetic'], 'query.png', { type: 'image/png' })] } });
