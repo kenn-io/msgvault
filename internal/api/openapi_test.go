@@ -2275,7 +2275,8 @@ func TestSearchAttachmentMetadataSchemaScope(t *testing.T) {
 		for _, name := range []string{"MessageSummary", "MessageDetail"} {
 			schema := schemas[name]
 			require.NotNil(schema)
-			assert.NotContains(schema.Properties, "attachment_names")
+			assert.Contains(schema.Properties, "attachment_names")
+			assert.NotContains(schema.Required, "attachment_names")
 			assert.Contains(schema.Properties, "attachment_count")
 			assert.NotContains(schema.Required, "attachment_count")
 		}
