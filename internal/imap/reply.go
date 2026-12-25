@@ -174,8 +174,8 @@ func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 				}
 				address, err := parentAddressParser.Parse(token)
 				if prefix, rest, ok := strings.Cut(token, "<"); err != nil && ok {
-					inner, closed := strings.CutSuffix(rest, ">")
-					if !closed || strings.Contains(prefix, "@") && len(strings.Fields(prefix)) > 1 {
+					inner, closed := strings.CutSuffix(rest, ">") // A lone "@" before it is part of a name.
+					if words := strings.Fields(prefix); !closed || len(words) > 1 && slices.ContainsFunc(words, func(w string) bool { return strings.Index(w, "@") > 0 }) {
 						return nil, invalid
 					}
 					address, err = mail.ParseAddress(strings.TrimSpace(inner))
