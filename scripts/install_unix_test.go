@@ -177,7 +177,7 @@ exit 1
 					assert.Contains(string(output), "add that line to your shell's startup file")
 				}
 				if tc.shell == "sh" {
-					assert.Contains(string(output), "For POSIX shells, add:")
+					assert.Contains(string(output), "run this line to use msgvault in this terminal")
 					assert.Contains(string(output), manual)
 				} else if tc.pathEntry != "exact" {
 					assert.Contains(string(output), "To use msgvault in this terminal, run:")

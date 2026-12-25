@@ -558,8 +558,8 @@ go.kenn.io/docbank v0.22.1-0.20261224162235-943f9f1e677b h1:ovAdayuX6Dihm6V/bRaV
 go.kenn.io/docbank v0.22.1-0.20261224162235-943f9f1e677b/go.mod h1:Hac0Ag/9NHq/HBKjZoLmoHry14FjpT1brShEa4Xwp6w=
 go.kenn.io/kata v0.28.0 h1:NlxV0zGX3XlWHrELEKelA/PLLRzPfOYVFGXnWDKbOt0=
 go.kenn.io/kata v0.28.0/go.mod h1:Ir7u2yEj3waNBu40dbbcnxHw/BsnTLWh7m6Vfp6TPZo=
-go.kenn.io/kit v0.72.1-0.20261224164309-5bee9b77d4c1 h1:K6/KzQEbpdeAHyBlzTKwEuyrsjPTdmxpqW18bkt3UNQ=
-go.kenn.io/kit v0.72.1-0.20261224164309-5bee9b77d4c1/go.mod h1:ajPC8Y7fVFgbhvECTtlEYMTtSN3Z5qvhTR9PYpfU/tw=
+go.kenn.io/kit v0.72.1-0.20261225015935-b30e4e7e4e89 h1:WWcJ6m47EZd+oglVTq9POz74aJishUzQSZf3p1gNIyk=
+go.kenn.io/kit v0.72.1-0.20261225015935-b30e4e7e4e89/go.mod h1:ajPC8Y7fVFgbhvECTtlEYMTtSN3Z5qvhTR9PYpfU/tw=
 go.mau.fi/util v0.11.0 h1:JNEpkVRxfTdJUC0DIGKiRlLKzl4G/qLX/eVzoP7QuwY=
 go.mau.fi/util v0.11.0/go.mod h1:04AEFVsc4zNdIkDC1gkdqbg/nZFolHY50pyXh2DSy7s=
 go.mongodb.org/mongo-driver/v2 v2.10.0 h1:BYJLuVSu3/xDvToG+VQyoTPS+jxq9tuQDf+1nAlFKSE=
