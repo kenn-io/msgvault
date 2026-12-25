@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -106,9 +105,9 @@ func runListDeletionsForManager(mgr *deletion.Manager, w io.Writer) error {
 		}
 		_, _ = fmt.Fprintf(w, "\n%s:\n", status)
 		// Batch IDs are the key users feed to show-deletion/delete-staged,
-		// so never truncate them; tabwriter keeps the columns aligned even
+		// so never truncate them; the table writer keeps the columns aligned even
 		// when IDs vary in length.
-		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		tw := newTableWriter(w)
 		_, _ = fmt.Fprintln(tw, "  ID\tStatus\tMessages\tCreated")
 		_, _ = fmt.Fprintln(tw, "  --\t------\t--------\t-------")
 		for _, m := range manifests {
