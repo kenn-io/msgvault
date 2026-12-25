@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/inlineparts"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -5568,12 +5569,12 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 		return engine.GetMessageRaw(ctx, id)
 	}
 
-	entry, err := s.inlineCache.parsed(r.Context(), id, loadRaw)
+	entry, err := s.inlineCache.Parsed(r.Context(), id, loadRaw)
 	if err != nil {
 		switch {
 		case isEngineUnsupported(err):
 			writeError(w, http.StatusNotImplemented, "not_supported", "Inline MIME parts are not available on this engine")
-		case errors.Is(err, errInlineRawNotFound):
+		case errors.Is(err, inlineparts.ErrRawNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "Message raw data not found")
 		default:
 			s.logger.Error("failed to get raw MIME for inline part", "error", err, "id", id, "cid", cidParam)
@@ -5581,30 +5582,30 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if entry.err != nil {
+	if entry.Err != nil {
 		switch {
-		case errors.Is(entry.err, errInlineRawTooLarge):
+		case errors.Is(entry.Err, inlineparts.ErrRawTooLarge):
 			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Message too large to render inline images")
-		case errors.Is(entry.err, errInlineTooManyParts):
+		case errors.Is(entry.Err, inlineparts.ErrTooManyParts):
 			writeError(w, http.StatusUnprocessableEntity, "too_many_inline_parts", "Message has too many inline parts to render")
 		default:
-			s.logger.Error("failed to parse MIME for inline part", "error", entry.err, "id", id, "cid", cidParam)
+			s.logger.Error("failed to parse MIME for inline part", "error", entry.Err, "id", id, "cid", cidParam)
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to parse message")
 		}
 		return
 	}
 
-	part, ok := entry.parts[cidParam]
+	part, ok := entry.Parts[cidParam]
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "Inline part not found")
 		return
 	}
-	ct := strings.ToLower(strings.TrimSpace(part.contentType))
+	ct := strings.ToLower(strings.TrimSpace(part.ContentType))
 	if !strings.HasPrefix(ct, "image/") || strings.HasPrefix(ct, "image/svg") {
 		writeError(w, http.StatusUnsupportedMediaType, "unsupported_type", "Inline content type not permitted")
 		return
 	}
-	if len(part.content) > maxInlinePartBytes {
+	if len(part.Content) > inlineparts.MaxPartBytes {
 		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Inline part exceeds size cap")
 		return
 	}
@@ -5612,5 +5613,5 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", "inline")
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = w.Write(part.content)
+	_, _ = w.Write(part.Content)
 }
