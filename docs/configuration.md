@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-24"
 title: Configuration
 description: Configuration file reference, environment variables, and file locations.
 ---
@@ -1106,11 +1106,15 @@ The command runs without a shell and receives the details in its environment:
 | `MSGVAULT_SYNC_ALERT_FAILING_SINCE` | RFC 3339 time of the first failure in the run |
 | `MSGVAULT_SYNC_ALERT_LAST_SUCCESS_AT` | RFC 3339 time of the last successful sync before the failures began; empty if none |
 
-For a webhook, call `curl` from the command. The daemon stops the command after
-30 seconds and logs a failure, which never affects syncing. It checks the sync
-history after each daemon sync and every 5 minutes, so an alert for a sync run
+For a webhook, call `curl` from the command. The daemon stops the command and
+the programs it started after 30 seconds and logs a failure, which never affects
+syncing. It checks the sync history after each daemon sync and every 5 minutes, so an alert for a sync run
 from the CLI can take up to 5 minutes. Restart the daemon
 after changing `alert_command`.
+
+A program the command leaves running in the background must redirect its own
+output, for example with `>/dev/null 2>&1`, or the daemon logs the command as
+failed with `exec: WaitDelay expired` 5 seconds after it exits.
 
 ### `[server]`
 
@@ -3063,7 +3067,7 @@ Tune hybrid ranking parameters applied at query time.
 |---|---|---|
 | `rrf_k` | `60` | Reciprocal Rank Fusion constant. Higher values flatten score differences between signals. |
 | `k_per_signal` | `100` | Candidate pool size drawn from each signal (BM25 or vector) before fusion. |
-| `subject_boost` | `2.0` | Multiplier applied when a query term matches a message's subject line. |
+| `subject_boost` | `2.0` | Hybrid score multiplier for a message whose subject contains a query term as a whole word or phrase. It applies once per message and ignores single characters and common words such as "is" and "a". Set to `1` to turn it off. |
 | `max_page_size_hybrid` | `50` | Hard cap on `page_size` for vector/hybrid responses. Set to `0` to disable clamping. |
 | `sqlite_accelerator` | `auto` | Use a ready SQLite approximate index. Set to `exact` to keep exhaustive vector search. PostgreSQL ignores this setting. |
 | `ann_nprobe` | `8` | SQLite index partitions searched per query. Higher values trade latency for recall. |
@@ -3231,7 +3235,7 @@ batches or two minutes.
 | Key | Default | Description |
 |---|---|---|
 | `schedule` | `17 * * * *` | 5-field cron used by `msgvault serve`. Empty disables the scheduled job. |
-| `timezone` | `UTC` | IANA zone name for day bucketing. `Local` is rejected because the projection keys replay on the persisted zone name. |
+| `timezone` | `UTC` | IANA zone name for day bucketing. If you set it, it also applies to [meeting dates](usage/meetings.md#understand-meeting-time-and-coverage), which otherwise use the computer's time zone. `Local` is rejected because the projection keys replay on the persisted zone name. |
 | `max_direct_counterparts` | `25` | Largest conversation still projected as direct activity between its participants. |
 | `batch_size` | `500` | Messages per projection batch. |
 

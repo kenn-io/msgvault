@@ -212,7 +212,7 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 	var representatives []MessageSummary
 	for chunk := range slices.Chunk(ids, inListChunkSize) {
 		conditions, args := appendIDFilter(nil, nil, "m.id", nil, chunk)
-		page, err := e.executeSearchQuery(ctx, conditions, args, "", len(chunk), 0)
+		page, err := e.executeSearchQuery(ctx, conditions, args, "", len(chunk), 0, MessageSorting{})
 		if err != nil {
 			return nil, err
 		}

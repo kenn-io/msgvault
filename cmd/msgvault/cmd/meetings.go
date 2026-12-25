@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/meetingcontent"
@@ -197,11 +198,12 @@ func (flags *meetingScopeFlags) request(command *cobra.Command) (*generated.Meet
 			return nil, errors.New("--domain values must be nonempty")
 		}
 	}
-	after, err := parseMeetingCLIDate(flags.after)
+	days := dayLocation(invocationFromCommand(command))
+	after, err := parseMeetingCLIDate(flags.after, days)
 	if err != nil {
 		return nil, fmt.Errorf("invalid --after: %w", err)
 	}
-	before, err := parseMeetingCLIDate(flags.before)
+	before, err := parseMeetingCLIDate(flags.before, days)
 	if err != nil {
 		return nil, fmt.Errorf("invalid --before: %w", err)
 	}
@@ -243,12 +245,12 @@ func validateMeetingIDs(name string, ids []int64, required bool) error {
 	return nil
 }
 
-func parseMeetingCLIDate(value string) (*time.Time, error) {
+func parseMeetingCLIDate(value string, days *time.Location) (*time.Time, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return nil, nil //nolint:nilnil // an omitted date is intentionally unbounded
 	}
-	parsed, err := time.Parse("2006-01-02", value)
+	parsed, _, err := calrecur.CivilDateBoundary(value, days)
 	if err != nil {
 		return nil, errors.New("expected YYYY-MM-DD")
 	}
@@ -309,7 +311,7 @@ func newMeetingActionsCommand(deps meetingCommandDeps) *cobra.Command {
 			if jsonOutput {
 				return writeMeetingJSON(command, result)
 			}
-			return writeMeetingActions(command, result)
+			return writeMeetingActions(command, result, dayLocation(invocationFromCommand(command)))
 		},
 	}
 	addMeetingScopeFlags(command, &scopeFlags)
@@ -322,7 +324,15 @@ func newMeetingActionsCommand(deps meetingCommandDeps) *cobra.Command {
 	return command
 }
 
-func writeMeetingActions(command *cobra.Command, page *meetingcontent.ActionsPage) error {
+// dayLocation returns the time zone for meeting dates.
+func dayLocation(state *invocation) *time.Location {
+	if state == nil || state.cfg == nil {
+		return time.Local
+	}
+	return state.cfg.DayLocation()
+}
+
+func writeMeetingActions(command *cobra.Command, page *meetingcontent.ActionsPage, days *time.Location) error {
 	out := tabwriter.NewWriter(command.OutOrStdout(), 0, 4, 2, ' ', 0)
 	if _, err := fmt.Fprintf(out, "MEETING\tDATE\tSTATUS\tASSIGNEE\tACTION\n"); err != nil {
 		return fmt.Errorf("write meeting actions: %w", err)
@@ -330,7 +340,7 @@ func writeMeetingActions(command *cobra.Command, page *meetingcontent.ActionsPag
 	for _, row := range page.Rows {
 		date := "-"
 		if row.Meeting.OccurredAt != nil {
-			date = row.Meeting.OccurredAt.UTC().Format("2006-01-02")
+			date = row.Meeting.OccurredAt.In(days).Format("2006-01-02")
 		}
 		assignee := row.Action.AssigneeEmail
 		if assignee == "" {

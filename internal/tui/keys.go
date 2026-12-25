@@ -876,10 +876,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				break
 			}
 		}
-		m.loading = true
-		m.err = nil       // Clear any previous error
-		m.loadRequestID++ // Increment to invalidate stale responses
-		return m, m.loadMessages()
+		return m.reloadSortedMessageList()
 
 	case "r", "v":
 		if m.hasActiveSemanticSearch() {
@@ -890,10 +887,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.msgSortDirection = query.SortDesc
 		}
-		m.loading = true
-		m.err = nil       // Clear any previous error
-		m.loadRequestID++ // Increment to invalidate stale responses
-		return m, m.loadMessages()
+		return m.reloadSortedMessageList()
 
 	// View thread
 	case "T":
@@ -1836,6 +1830,26 @@ func (m *Model) prepareSearchReplacement() {
 	m.searchLoadingMore, m.searchFailed = false, false
 }
 
+// reloadSortedMessageList reloads the message list after its sort changes.
+func (m Model) reloadSortedMessageList() (tea.Model, tea.Cmd) {
+	m.loading = true
+	m.err = nil       // Clear any previous error
+	m.loadRequestID++ // Invalidate stale loadMessages responses
+	if m.searchQuery == "" {
+		return m, m.loadMessages()
+	}
+	// The list saved before a search is in the old order. A search carried in
+	// from a grouped view saved none, and Esc must still go back from it.
+	if m.preSearchMessages != nil {
+		m.invalidatePreSearchSnapshot()
+	}
+	m.searchRequestID++
+	spinCmd := m.startSpinner()
+	// If the load fails, old rows left behind would take pages in the new order.
+	m.prepareSearchReplacement()
+	return m, tea.Batch(spinCmd, m.loadSearch(m.searchQuery))
+}
+
 // reloadCurrentView triggers a data reload based on the current level.
 func (m Model) reloadCurrentView() (tea.Model, tea.Cmd) {
 	m.loading = true
@@ -1876,8 +1890,7 @@ func (m Model) commitInlineSearch() (tea.Model, tea.Cmd) {
 			m.restorePreSearchSnapshot()
 			return m, nil
 		}
-		m.clearPreSearchSnapshot()
-		return m.reloadCurrentView()
+		return m.reloadPreSearchView()
 	}
 
 	m.submittedQuery = queryStr
@@ -1930,25 +1943,34 @@ func (m Model) cancelInlineSearch() (tea.Model, tea.Cmd) {
 		m.restorePreSearchSnapshot()
 		return m, nil
 	}
-	m.clearPreSearchSnapshot()
-	return m.reloadCurrentView()
+	return m.reloadPreSearchView()
 }
 
 // clearMessageListSearch clears an active search in message list view and restores previous state.
 func (m Model) clearMessageListSearch() (tea.Model, tea.Cmd) {
-	m.clearAllSelections()
-	m.searchQuery = ""
+	m.clearSearchState()
 	m.searchFilter = query.MessageFilter{}
 	m.searchInput.SetValue("")
-	m.searchRequestID++
 
 	if !m.preSearchSnapshotInvalid && m.preSearchMessages != nil {
 		m.restorePreSearchSnapshot()
 		return m, nil
 	}
+	return m.reloadPreSearchView()
+}
+
+// reloadPreSearchView loads the view again when no saved rows can be restored.
+// A message list opened from searched groups runs the group's search again.
+func (m Model) reloadPreSearchView() (tea.Model, tea.Cmd) {
+	inheritedQuery, inheritedMode := m.preSearchQuery, m.preSearchMode
 	m.clearPreSearchSnapshot()
-	m.contextStats = nil
-	return m.reloadCurrentView()
+	if m.level != levelMessageList || inheritedQuery == "" {
+		return m.reloadCurrentView()
+	}
+	m.searchQuery, m.searchMode = inheritedQuery, inheritedMode
+	m.syncSearchScope()
+	m.prepareSearchReplacement()
+	return m.reloadIfPending(true)
 }
 
 // restorePreSearchSnapshot restores the cached message list state from before
@@ -1964,6 +1986,15 @@ func (m *Model) restorePreSearchSnapshot() {
 	m.inlineSearchLoading = false
 	m.searchOffset = 0
 	m.searchTotalCount = 0
+	m.searchQuery = m.preSearchQuery
+	m.searchMode = m.preSearchMode
+	if m.searchQuery != "" {
+		// The saved rows are matches carried in from a grouped view, so
+		// sorting and later pages must search for them again.
+		m.syncSearchScope()
+		m.searchOffset = len(m.messages)
+		m.searchTotalCount = m.preSearchTotalCount
+	}
 	m.clearPreSearchSnapshot()
 }
 
@@ -1974,8 +2005,8 @@ func (m *Model) invalidatePreSearchSnapshot() {
 }
 
 func (m *Model) clearPreSearchSnapshot() {
-	m.preSearchMessages = nil
-	m.preSearchContextStats = nil
+	m.preSearchMessages, m.preSearchContextStats = nil, nil
+	m.preSearchQuery, m.preSearchMode, m.preSearchTotalCount = "", actions.SearchModeFast, 0
 	m.preSearchSnapshotInvalid = false
 }
 
@@ -1990,6 +2021,9 @@ func (m *Model) activateInlineSearch(placeholder string) tea.Cmd {
 		m.preSearchMessages = m.messages
 		m.preSearchCursor = m.cursor
 		m.preSearchScrollOffset = m.scrollOffset
+		m.preSearchQuery = m.searchQuery
+		m.preSearchMode = m.searchMode
+		m.preSearchTotalCount = m.searchTotalCount
 		// Deep copy stats to avoid aliasing with mutations during search
 		if m.contextStats != nil {
 			tmp := *m.contextStats
