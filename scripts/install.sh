@@ -57,10 +57,15 @@ fetch() {
 }
 
 unverified() {
-    printf 'Warning: %s; integrity not verified\n' "$1" >&2
+    printf '%s\n' "$1" >&2
+    return 1
 }
 
 verify_checksum() {
+    if [ "${MSGVAULT_SKIP_CHECKSUM:-}" = 1 ]; then
+        printf 'Warning: skipping checksum verification\n' >&2
+        return 0
+    fi
     if ! fetch "$base/SHA256SUMS" "$tmpdir/sums" sums; then
         unverified "Could not download SHA256SUMS"
         return $?
@@ -112,9 +117,9 @@ install_release() {
         printf '%s must contain only %s\n' "$filename" "$binary" >&2
         return 1
     fi
-        tar -xzf "$archive" -C "$tmpdir" "$binary" || return 1
+        tar -xzf "$archive" -C "$tmpdir" "$binary" || { return 1; }
     [ -f "$program" ] || return 1
-    chmod +x "$program" || return 1
+    chmod +x "$program" || { return 1; }
     if ! mkdir -p "$install_dir" 2>/dev/null; then
         echo "Cannot create $install_dir" >&2
         return 1
