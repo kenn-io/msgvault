@@ -150,8 +150,7 @@ func SentConfirmedSQL(dialect Dialect, schema, m, src string) string {
 		  AND (` + sentFolderLabelSQL("l") + ` OR ` + sentGmailLabelSQL("l", src) + `)))`
 }
 
-// MessageSentConfirmed reports saved evidence that the account sent a message.
-// A failed read counts as none, which leaves a reply on its Reply-To.
+// MessageSentConfirmed reports saved sent evidence; a failed read counts as none.
 func (s *Store) MessageSentConfirmed(ctx context.Context, id int64) (sent bool) {
 	query := `SELECT ` + SentConfirmedSQL(s.dialect, "", "m", "src") + ` FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id=?`
 	return s.db.QueryRowContext(ctx, s.Rebind(query), id).Scan(&sent) == nil && sent

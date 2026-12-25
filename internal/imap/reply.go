@@ -3,6 +3,7 @@ package imap
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -139,15 +140,13 @@ func messageIDList(id string) []string {
 	return []string{id}
 }
 
-// surname matches the "Smith," of an unquoted "Smith, Bob <...>".
-var surname = regexp.MustCompile(`(^|[,;])[^,;<>"@()]+,((?:"[^"]*"|[^,;<>"@()])*<)`)
+var surname = regexp.MustCompile(`("(?:\\.|[^"\\])*")|(^|[,;])[^,;<>"@()]+,((?:"[^"]*"|[^,;<>"@()])*<)`) // Quoted text, or "Smith,".
 
-// parseAddresses parses a list, retrying with each "Smith, Bob <...>" read as
-// Bob. It also returns the value it parsed last.
+// parseAddresses retries a list with each "Smith, Bob <...>" read as Bob, and returns what it parsed.
 func parseAddresses(value string) ([]*mail.Address, string, error) {
 	addresses, err := parentAddressParser.ParseList(value)
 	if err != nil {
-		value = surname.ReplaceAllString(value, "$1$2")
+		value = surname.ReplaceAllString(value, "$1$2$3")
 		addresses, err = parentAddressParser.ParseList(value)
 	}
 	return addresses, value, err //nolint:wrapcheck // Callers replace it with their own message.
@@ -201,23 +200,26 @@ func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 }
 
 func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, options ReplyOptions) (to, cc []*mail.Address, err error) {
-	excluded := make(map[string]struct{}, len(options.SelfAddresses)+1)
-	excluded[store.NormalizeIdentifierForCompare(from.Address)] = struct{}{}
+	excluded := map[string]struct{}{store.NormalizeIdentifierForCompare(from.Address): {}}
 	for _, address := range options.SelfAddresses {
-		parsed, parseErr := mail.ParseAddress(strings.TrimSpace(address))
 		key := strings.TrimSpace(address)
-		if parseErr == nil && parsed != nil {
+		if parsed, err := mail.ParseAddress(key); err == nil {
 			key = parsed.Address
 		}
 		if key != "" {
 			excluded[store.NormalizeIdentifierForCompare(key)] = struct{}{}
 		}
 	}
+	self := func(address *mail.Address) bool {
+		_, ok := excluded[store.NormalizeIdentifierForCompare(address.Address)]
+		return ok
+	}
 
-	// On mail you sent, Reply-To is for others' answers.
-	sender, own := trailingAddress(header.Get("From")), false
-	if options.Sent && sender != nil {
-		_, own = excluded[store.NormalizeIdentifierForCompare(sender.Address)]
+	whole, _ := parentAddressParser.Parse(header.Get("From"))                // A comment may hold a later "<".
+	sender, own := cmp.Or(whole, trailingAddress(header.Get("From"))), false // Reply-To is for others' answers.
+	if options.Sent && sender != nil && self(sender) {
+		recipients, err := HeaderAddresses(header, "To")
+		own = err != nil || slices.ContainsFunc(recipients, func(a *mail.Address) bool { return !self(a) })
 	}
 	replyTo, absent := header.Get("Reply-To"), header["Reply-To"] == nil
 	if own {
@@ -247,10 +249,6 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		}
 	}
 	if !options.ReplyAll && !own {
-		self := func(address *mail.Address) bool {
-			_, ok := excluded[store.NormalizeIdentifierForCompare(address.Address)]
-			return ok
-		}
 		if slices.ContainsFunc(primary, func(a *mail.Address) bool { return !self(a) }) {
 			return primary, nil, nil
 		}
@@ -272,7 +270,7 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 			return nil, nil, err
 		}
 	}
-	if own && len(parentTo) > 0 {
+	if own {
 		primary = parentTo
 	}
 	seen := make(map[string]struct{}, len(primary)+len(parentTo)+len(parentCc))

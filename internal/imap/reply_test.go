@@ -1,6 +1,7 @@
 package imap
 
 import (
+	"net/mail"
 	"strings"
 	"testing"
 	"time"
@@ -230,8 +231,9 @@ func TestReplyToSentMessage(t *testing.T) {
 		{"me@example.org", "<>", "", "me@example.org"},
 		{"me@example.org", "friend@example.org", "Reply-To: me@example.org, me@example.org\r\n", "friend@example.org"},
 		{"me@example.org", "friend@example.org", "Reply-To: team@example.org\r\n", "friend@example.org"},
-		{"me@example.org", "me@example.org", "Reply-To: team@example.org\r\n", "me@example.org"},
-		{"me@example.org", "<>", "Reply-To: team@example.org\r\n", "me@example.org"},
+		{"me@example.org", "me@example.org", "Reply-To: team@example.org\r\n", "team@example.org"},
+		{"me@example.org", "<>", "Reply-To: team@example.org\r\n", "team@example.org"},
+		{"Me <me@example.org> (sales < support)", "friend@example.org", "Reply-To: team@example.org\r\n", "friend@example.org"},
 		{"friend@example.org", "me@example.org", "Reply-To: team@example.org\r\n", "team@example.org"},
 		{"me@example.org", "Smith, Bob <bob@example.org>", "", "bob@example.org"},
 		{"me@example.org", "friend@example.org", "Reply-To: <>\r\n", "friend@example.org"},
@@ -267,6 +269,14 @@ func TestFormMailKeepsReplyTo(t *testing.T) {
 		require.Len(t, d.Parsed.To, 1)
 		assert.Equal(t, tc.want, d.Parsed.To[0].Email)
 	}
+}
+
+func TestSurnameRetryLeavesQuotedMailbox(t *testing.T) {
+	header := mail.Header{"To": {`Smith, Bob <bob@example.org>, "x, y, z <w>"@example.org`}}
+	got, err := HeaderAddresses(header, "To")
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.Equal(t, "x, y, z <w>@example.org", got[1].Address)
 }
 
 func TestSetSenderNameKeepsAddressCase(t *testing.T) {
