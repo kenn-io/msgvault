@@ -763,7 +763,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	if strings.TrimSpace(cleaned) == "" {
 		return "<div></div>", nil
 	}
-	return cleaned, nil
+	return editDraftHTML(cleaned, edited, edited)
 }
 
 // Match complete lines before a character diff can borrow the next line's prefix.
