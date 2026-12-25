@@ -535,6 +535,42 @@ func snippets(t *testing.T, st *store.Store) map[string]string {
 	return out
 }
 
+func TestImportArchivedDraftMarks(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = append(f.folders, "drafts", "sentitems")
+	f.put("sent", "drafts")
+	f.put("sent-between-syncs", "drafts")
+	initial, err := f.sync(t, st)
+	require.NoError(err)
+	ids, err := st.MessageExistsBatchContext(t.Context(), initial.SourceID, []string{"sent", "sent-between-syncs"})
+	require.NoError(err)
+	require.Len(ids, 2)
+	f.put("sent", "sentitems")
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	f.put("sent", "archive")
+	f.put("sent-between-syncs", "archive")
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	checkMarks := func() {
+		t.Helper()
+		marks, err := st.LoadMessageMarks(t.Context(), []int64{ids["sent"], ids["sent-between-syncs"]})
+		require.NoError(err)
+		require.Len(marks, 2)
+		require.False(marks[ids["sent-between-syncs"]].IsDraft)
+		require.False(marks[ids["sent"]].IsDraft)
+	}
+	checkMarks()
+	f.remove("sent")
+	f.remove("sent-between-syncs")
+	sum, err := f.sync(t, st)
+	require.NoError(err)
+	require.Equal(2, sum.Deleted)
+	checkMarks()
+}
+
 // An incremental round stores every changed message again. A walk after an
 // expired cursor returns every message, so it downloads again only drafts,
 // which keep their ID while they are edited.

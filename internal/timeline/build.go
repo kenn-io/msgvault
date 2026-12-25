@@ -443,6 +443,7 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 		if loopRes.Truncated {
 			out.Truncated = true
 		}
+		out.LoopsUnchecked = loopRes.Unchecked
 		if loopRes.CoverageIncomplete {
 			out.LoopsIncomplete = true
 		}
@@ -550,6 +551,7 @@ func buildRelationship(ctx context.Context, src Sources, req Request, loc *time.
 		if loopRes.Truncated {
 			out.Truncated = true
 		}
+		out.LoopsUnchecked = loopRes.Unchecked
 		if loopRes.CoverageIncomplete {
 			out.LoopsIncomplete = true
 		}

@@ -437,19 +437,23 @@ func resolveLabelGroups(ctx context.Context, db store.SQLReader, rebind func(str
 	return groups, nil
 }
 
-// resolveParticipantIDs returns every participant whose email_address
-// contains any of the supplied tokens as a substring. Mirrors the
-// `from:` / `to:` behavior in internal/store/api.go so vector/hybrid
-// search agrees with the FTS path.
+// resolveParticipantIDs matches complete mailboxes exactly and fragments by substring.
 func resolveParticipantIDs(ctx context.Context, db store.SQLReader, rebind func(string) string, addrs []string) ([]int64, error) {
 	if len(addrs) == 0 {
 		return nil, nil
 	}
+	lower := unicodeLower(rebind)
 	parts := make([]string, 0, len(addrs))
 	args := make([]any, 0, len(addrs))
 	for _, a := range addrs {
-		parts = append(parts, `LOWER(p.email_address) LIKE ? ESCAPE '\'`)
-		args = append(args, "%"+escapeLike(strings.ToLower(a))+"%")
+		condition, pattern, ok := search.DottedAddressMatch("p.email_address", strings.ToLower(a), lower)
+		if address, err := search.ParseAccountAddress(a); err == nil {
+			condition, pattern = "LOWER(p.email_address) = ?", address
+		} else if !ok {
+			condition, pattern = `LOWER(p.email_address) LIKE ? ESCAPE '\'`, "%"+escapeLike(strings.ToLower(a))+"%"
+		}
+		parts = append(parts, condition)
+		args = append(args, pattern)
 	}
 	q := rebind("SELECT p.id FROM participants p WHERE (" + strings.Join(parts, " OR ") + ") AND " + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address"))
 	rows, err := db.QueryContext(ctx, q, args...)
@@ -477,15 +481,15 @@ func resolveLabelIDs(ctx context.Context, db store.SQLReader, rebind func(string
 	if len(labels) == 0 {
 		return nil, nil
 	}
-	name := (&store.SQLiteDialect{}).UnicodeLowerExpression("name")
+	fold := (&store.SQLiteDialect{}).FoldExpression
 	if rebind("?") == "$1" {
-		name = (&store.PostgreSQLDialect{}).UnicodeLowerExpression("name")
+		fold = (&store.PostgreSQLDialect{}).FoldExpression
 	}
 	parts := make([]string, 0, len(labels))
 	args := make([]any, 0, len(labels))
 	for _, l := range labels {
-		parts = append(parts, name+` LIKE ? ESCAPE '\'`)
-		args = append(args, "%"+escapeLike(strings.ToLower(l))+"%")
+		parts = append(parts, fold("name")+` LIKE `+fold("?")+` ESCAPE '\'`)
+		args = append(args, "%"+escapeLike(l)+"%")
 	}
 	q := rebind("SELECT id FROM labels WHERE " + strings.Join(parts, " OR "))
 	rows, err := db.QueryContext(ctx, q, args...)
@@ -528,4 +532,11 @@ func escapeLike(s string) string {
 	s = strings.ReplaceAll(s, `%`, `\%`)
 	s = strings.ReplaceAll(s, `_`, `\_`)
 	return s
+}
+
+func unicodeLower(rebind func(string) string) func(string) string {
+	if rebind("?") == "$1" {
+		return (&store.PostgreSQLDialect{}).UnicodeLowerExpression
+	}
+	return (&store.SQLiteDialect{}).UnicodeLowerExpression
 }

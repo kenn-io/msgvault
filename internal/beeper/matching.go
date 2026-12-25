@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/beeper/bridge"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -526,7 +527,7 @@ func (m *identityMatcher) stableProviderMatchMemo(
 		observation.ServiceSlug, observation.ScopeKind, observation.ScopeValue, observation.ProviderUserID,
 	)
 	key := *observation.ProviderUserID
-	if _, done := m.resolved[memoKey]; done || key != telegramUserKey(key[strings.LastIndex(key, ":")+1:]) {
+	if _, done := m.resolved[memoKey]; done || key != bridge.TelegramUserKey(key[strings.LastIndex(key, ":")+1:]) {
 		return memoKey, done, nil
 	}
 	for _, sourceID := range []*int64{observation.SourceID, other.SourceID} {
