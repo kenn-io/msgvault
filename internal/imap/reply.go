@@ -142,6 +142,17 @@ func messageIDList(id string) []string {
 // surname matches the "Smith," of an unquoted "Smith, Bob <...>".
 var surname = regexp.MustCompile(`(^|[,;])[^,;<>"@()]+,((?:"[^"]*"|[^,;<>"@()])*<)`)
 
+// parseAddresses parses a list, retrying with each "Smith, Bob <...>" read as
+// Bob. It also returns the value it parsed last.
+func parseAddresses(value string) ([]*mail.Address, string, error) {
+	addresses, err := parentAddressParser.ParseList(value)
+	if err != nil {
+		value = surname.ReplaceAllString(value, "$1$2")
+		addresses, err = parentAddressParser.ParseList(value)
+	}
+	return addresses, value, err //nolint:wrapcheck // Callers replace it with their own message.
+}
+
 // HeaderAddresses reads repeated address headers, refusing partial recovery of a damaged list.
 func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 	var result []*mail.Address
@@ -150,11 +161,7 @@ func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 		if value = strings.TrimSpace(value); value == "" || name == "To" && value == "<>" {
 			continue
 		}
-		addresses, err := parentAddressParser.ParseList(value)
-		if err != nil {
-			value = surname.ReplaceAllString(value, "$1$2")
-			addresses, err = parentAddressParser.ParseList(value)
-		}
+		addresses, value, err := parseAddresses(value)
 		if err != nil {
 			clean, balanced := msgmime.StripAddressDecorations(value)
 			if !balanced {
@@ -169,7 +176,7 @@ func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 				address, err := parentAddressParser.Parse(token)
 				if prefix, rest, ok := strings.Cut(token, "<"); err != nil && ok {
 					inner, closed := strings.CutSuffix(rest, ">")
-					if words := strings.Fields(prefix); !closed || len(words) > 1 && slices.ContainsFunc(words, func(w string) bool { return strings.Index(w, "@") > 0 }) {
+					if !closed || strings.Contains(prefix, "@") && len(strings.Fields(prefix)) > 1 {
 						return nil, invalid
 					}
 					address, err = mail.ParseAddress(strings.TrimSpace(inner))
@@ -194,33 +201,34 @@ func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 }
 
 func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, options ReplyOptions) (to, cc []*mail.Address, err error) {
-	excluded := map[string]struct{}{store.NormalizeIdentifierForCompare(from.Address): {}}
+	excluded := make(map[string]struct{}, len(options.SelfAddresses)+1)
+	excluded[store.NormalizeIdentifierForCompare(from.Address)] = struct{}{}
 	for _, address := range options.SelfAddresses {
+		parsed, parseErr := mail.ParseAddress(strings.TrimSpace(address))
 		key := strings.TrimSpace(address)
-		if parsed, err := mail.ParseAddress(key); err == nil {
+		if parseErr == nil && parsed != nil {
 			key = parsed.Address
 		}
 		if key != "" {
 			excluded[store.NormalizeIdentifierForCompare(key)] = struct{}{}
 		}
 	}
-	// Reply-To says where answers go, not who wrote the message.
-	authors, _ := HeaderAddresses(header, "From") // None if any entry is unreadable.
-	mine := func(list []*mail.Address) bool {
-		return len(list) > 0 && !slices.ContainsFunc(list, func(a *mail.Address) bool {
-			_, ok := excluded[store.NormalizeIdentifierForCompare(a.Address)]
-			return !ok
-		})
+
+	// On mail you sent, Reply-To is for others' answers.
+	sender, own := trailingAddress(header.Get("From")), false
+	if options.Sent && sender != nil {
+		_, own = excluded[store.NormalizeIdentifierForCompare(sender.Address)]
 	}
-	answers, _ := parentAddressParser.ParseList(header.Get("Reply-To"))
-	own := mine(authors) && (options.Sent || len(answers) == 0 || mine(answers)) // Unsent with another's: form mail.
 	replyTo, absent := header.Get("Reply-To"), header["Reply-To"] == nil
 	if own {
-		replyTo = authors[0].String() // Your own Reply-To can't block a follow-up.
+		replyTo = sender.String()
 	} else if replyTo == "" {
 		replyTo = header.Get("From")
 	}
-	primary, parseErr := parentAddressParser.ParseList(replyTo)
+	primary, _, parseErr := parseAddresses(replyTo)
+	if !absent && header.Get("Reply-To") == "" { // A blank Reply-To gets no retry on From.
+		primary, parseErr = parentAddressParser.ParseList(replyTo)
+	}
 	if parseErr != nil && absent {
 		// Only recover From, and only to an address the archive reads there.
 		sender := trailingAddress(replyTo)
@@ -228,7 +236,7 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		if sender == nil || archiveErr != nil || !slices.ContainsFunc(archived.From, func(a msgmime.Address) bool { return strings.EqualFold(a.Email, sender.Address) }) {
 			return nil, nil, errors.New("parent has invalid From or Reply-To")
 		}
-		primary, parseErr = append(authors, sender)[:max(len(authors), 1)], nil // Every readable author.
+		primary, parseErr = []*mail.Address{sender}, nil
 	}
 	if parseErr != nil || len(primary) == 0 {
 		return nil, nil, errors.New("parent has invalid From or Reply-To")
@@ -238,8 +246,20 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 			return nil, nil, fmt.Errorf("parent has invalid reply address: %w", err)
 		}
 	}
-	if own = own || absent && mine(primary); !options.ReplyAll && !own { // With no Reply-To, primary is the author.
-		return primary, nil, nil
+	if !options.ReplyAll && !own {
+		self := func(address *mail.Address) bool {
+			_, ok := excluded[store.NormalizeIdentifierForCompare(address.Address)]
+			return ok
+		}
+		if slices.ContainsFunc(primary, func(a *mail.Address) bool { return !self(a) }) {
+			return primary, nil, nil
+		}
+		if !absent {
+			sender := trailingAddress(header.Get("From"))
+			if sender == nil || !self(sender) {
+				return primary, nil, nil
+			}
+		}
 	}
 	parentTo, err := HeaderAddresses(header, "To")
 	if err != nil {
@@ -252,7 +272,6 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 			return nil, nil, err
 		}
 	}
-	// Following up on your own message goes to the people it was sent to.
 	if own && len(parentTo) > 0 {
 		primary = parentTo
 	}

@@ -351,8 +351,9 @@ source on the daemon host.
       --body 'Thanks for the update. I will review it tomorrow.' --json
     ```
 
-    Leave out `--all` for a direct reply. If you sent the parent yourself, a
-    direct reply goes to the people you sent it to. To target a different live IMAP
+    Leave out `--all` for a direct reply. For mail from your own
+    address that has no other Reply-To or is in your Sent mail, a direct reply
+    goes to the people you sent it to. To target a different live IMAP
     destination, pass `--account <account>` or `--source-id <id>`. If the parent
     is offline, one of those selectors is required.
 
@@ -366,7 +367,8 @@ source on the daemon host.
     ```
 
 The parent message must have its original email stored in the archive. Reply-all
-uses Reply-To or From along with visible To and Cc recipients, removes your
+uses Reply-To or From (From for mail in your Sent mail) along with visible To
+and Cc recipients, removes your
 own addresses (the confirmed identities of the selected destination and of the
 account holding the original email), and never reads a parent's Bcc as a
 reply recipient. If that leaves no recipients, as when replying to a note you
