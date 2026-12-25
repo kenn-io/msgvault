@@ -141,13 +141,12 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "person_id and limit must be valid")
 		return
 	}
-	evidence := &gatedLoopEvidence{Store: loopStore, gate: s.operationGate}
 	now := s.clockNow().UTC()
 	status, _ := s.store.(SourceStatusStore)
 	behind := freshness.Behind(r.Context(), status, s.cfg, s.logger, now, func(src *store.Source, sources []*store.Source) bool {
 		return s.sourceScheduling(src.SourceType, src.Identifier, sources).kind != sourceScheduleNonSchedulable
 	})
-	result, err := loops.List(r.Context(), evidence, opts, now)
+	result, err := loops.List(r.Context(), &gatedLoopEvidence{Store: loopStore, gate: s.operationGate}, opts, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list open loops")
 		return
@@ -156,7 +155,7 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 	response.BehindSources = behind
 	for _, l := range result.Loops {
 		item := LoopItem{
-			Kind: l.Kind, AnchorMessageID: l.Anchor.ID, QuestionMessageIDs: loopQuestionIDs(l),
+			Kind: l.Kind, AnchorMessageID: l.Anchor.ID, QuestionMessageIDs: l.QuestionIDs(),
 			ConversationID: l.ConversationID, SourceID: l.SourceID,
 			Channel: string(l.Channel), Summary: l.Summary,
 			OwedSinceAt: l.OwedSince.UTC(), LastActivityAt: l.LastActivity.UTC(),
@@ -314,14 +313,6 @@ func (s *Server) applyLoopDecision(
 			AnchorMessageID: decision.AnchorMessageID, State: decision.State, SnoozedUntil: decision.SnoozedUntil,
 		})
 	}
-}
-
-func loopQuestionIDs(l loops.Loop) []int64 {
-	ids := make([]int64, len(l.Questions))
-	for i, q := range l.Questions {
-		ids[i] = q.ID
-	}
-	return ids
 }
 
 // loopEvidenceGateWait bounds how long one evidence write waits for the
