@@ -1613,67 +1613,47 @@ func TestTimelineDateAnchorUsesLocalNoonAcrossDST(t *testing.T) {
 	}
 }
 
-func TestTimelineAnchorMeetingLaterDayNotes(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		hour     int
-		raw      string
-		noteDate string
-	}{
-		{
-			name:     "overnight",
-			hour:     23,
-			raw:      `{"id":"overnight","status":"confirmed","start":{"dateTime":"2026-10-20T23:00:00Z"},"end":{"dateTime":"2026-10-21T01:00:00Z"}}`,
-			noteDate: "2026-10-21",
+// A long event brings in notes for the day it is listed on, not every day it covers.
+func TestTimelineAnchorLongEventNotes(t *testing.T) {
+	f := storetest.New(t)
+	calSrc, err := f.Store.GetOrCreateSource("gcal", "owner@example.test")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.UpdateSourceSyncConfig(t.Context(), calSrc.ID, `{"calendar_id":"owner@example.test","time_zone":"UTC"}`))
+	_, err = f.Store.PersistMessage(&store.MessagePersistData{
+		Message: &store.Message{
+			SourceID:        calSrc.ID,
+			SourceMessageID: "sabbatical",
+			MessageType:     "calendar_event",
+			SentAt:          sql.NullTime{Time: time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), Valid: true},
+			Subject:         sql.NullString{String: "Sabbatical", Valid: true},
 		},
-		{
-			name:     "all-day",
-			raw:      `{"id":"offsite","status":"confirmed","start":{"date":"2026-10-20"},"end":{"date":"2026-10-24"}}`,
-			noteDate: "2026-10-23",
+		Conversation: &store.ConversationPersistData{
+			SourceConversationID: "sabbatical", ConversationType: "calendar", Title: "Sabbatical",
 		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := storetest.New(t)
-			calSrc, err := f.Store.GetOrCreateSource("gcal", "owner@example.test")
-			require.NoError(t, err)
-			require.NoError(t, f.Store.UpdateSourceSyncConfig(t.Context(), calSrc.ID, `{"calendar_id":"owner@example.test","time_zone":"UTC"}`))
-			_, err = f.Store.PersistMessage(&store.MessagePersistData{
-				Message: &store.Message{
-					SourceID:        calSrc.ID,
-					SourceMessageID: tc.name,
-					MessageType:     "calendar_event",
-					SentAt:          sql.NullTime{Time: time.Date(2026, 10, 20, tc.hour, 0, 0, 0, time.UTC), Valid: true},
-					Subject:         sql.NullString{String: tc.name, Valid: true},
-				},
-				Conversation: &store.ConversationPersistData{
-					SourceConversationID: tc.name, ConversationType: "calendar", Title: tc.name,
-				},
-				RawMIME:   []byte(tc.raw),
-				RawFormat: "gcal_json",
-				Metadata:  &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
-			})
-			require.NoError(t, err)
-			_, err = f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
-				LocalDate: tc.noteDate, Body: tc.noteDate, Author: "owner",
-			})
-			require.NoError(t, err)
-
-			tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: time.UTC}, timeline.Request{
-				Around: "2026-10-20", Scope: timeline.Scope{Owner: true, AllowCalendar: true},
-			})
-			require.NoError(t, err)
-			var bodies []string
-			var meetings int
-			for _, entry := range tl.History {
-				if entry.Meeting != nil {
-					meetings++
-				}
-				if entry.Note != nil {
-					bodies = append(bodies, entry.Note.Body.Text)
-				}
-			}
-			require.Equal(t, 1, meetings)
-			assert.Equal(t, []string{tc.noteDate}, bodies)
+		RawMIME:   []byte(`{"id":"sabbatical","status":"confirmed","start":{"date":"2026-10-20"},"end":{"date":"2027-04-20"}}`),
+		RawFormat: "gcal_json",
+		Metadata:  &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
+	})
+	require.NoError(t, err)
+	for _, date := range []string{"2026-10-20", "2026-10-21", "2026-11-02", "2026-11-03"} {
+		_, err = f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
+			LocalDate: date, Body: date, Author: "owner",
 		})
+		require.NoError(t, err)
 	}
+
+	tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: time.UTC}, timeline.Request{
+		Around: "2026-11-02", Scope: timeline.Scope{Owner: true, AllowCalendar: true},
+	})
+	require.NoError(t, err)
+	var got []string
+	for _, entry := range tl.History {
+		if entry.Meeting != nil {
+			got = append(got, entry.Meeting.Title.Text)
+		}
+		if entry.Note != nil {
+			got = append(got, entry.Note.Body.Text)
+		}
+	}
+	assert.Equal(t, []string{"Sabbatical", "2026-10-20", "2026-11-02"}, got)
 }

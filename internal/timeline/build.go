@@ -982,7 +982,7 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 	if req.Scope.Owner {
 		dates := map[string]bool{cmp.Or(ref.date, anchorDate): true}
 		for _, e := range entries {
-			addEntryDates(dates, e, fromBound, toBound, loc)
+			dates[EntryLocalDate(e, loc)] = true
 		}
 		entries, err = appendNotesByTime(ctx, src, entries, dates, loc, out)
 		if err != nil {
@@ -1405,26 +1405,6 @@ func occurrenceDatesInWindow(occ store.CalendarOccurrence, fromDate, toDate stri
 		out = append(out, d.Format(time.DateOnly))
 	}
 	return out
-}
-
-// addEntryDates adds e's local date to dates. A meeting that lasts into later
-// days also adds each of those days that falls in [fromDate, toDate].
-func addEntryDates(dates map[string]bool, e Entry, fromDate, toDate string, loc *time.Location) {
-	dates[EntryLocalDate(e, loc)] = true
-	m := e.Meeting
-	if m == nil {
-		return
-	}
-	occ := store.CalendarOccurrence{
-		Start:     m.Start,
-		End:       m.End,
-		AllDay:    m.AllDay,
-		StartDate: m.StartDate,
-		EndDate:   m.EndDate,
-	}
-	for _, date := range occurrenceDatesInWindow(occ, fromDate, toDate, loc) {
-		dates[date] = true
-	}
 }
 
 func sortedMapKeys(m map[int64]bool) []int64 {
