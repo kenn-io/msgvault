@@ -467,9 +467,9 @@ the attachments.
 Importing a later export of the same mailbox under the same identifier adds new
 mail and missing attachments. An email matches one already imported from a PST
 when their Message-ID, date, sender, subject, and text are the same and either
-one's files are all in the other's. It isn't added again. It gets the folder's
-label, and the attachments it lacks, for example after `--no-attachments`, are
-added to it without replacing the saved ones. With
+one's files are all in the other's, or some of its files couldn't be read. It
+isn't added again. It gets the folder's label, and the attachments it lacks, for
+example after `--no-attachments`, are added to it without losing saved ones. With
 `[sync] archive_remote_images` on, its missing remote images are still fetched.
 `--no-attachments` adds neither attachments nor images.
 

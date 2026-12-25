@@ -589,6 +589,74 @@ func TestImportPst_PartlyReadableLaterExportAddsWhatItCanRead(t *testing.T) {
 }
 
 // Not parallel: it replaces the attachment reader.
+func TestImportPst_PartlyReadExportsAndRerunKeepOneOfEachFile(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+	first := filepath.Join(pstTestdataDir, "support.pst")
+	importFiles := func(path string, readErr error, names ...string) {
+		t.Helper()
+		setPstFiles(t, readErr, names...)
+		_, err := ImportPst(t.Context(), st, path, opts)
+		require.NoError(err)
+		messages, _ := pstCounts(t, st)
+		assert.Equal(17, messages)
+	}
+	importFiles(first, pstreader.ErrAttachmentsOverLimit, "b.bin")
+	importFiles(pstExportAfter(t, 1), nil, "a.bin", "b.bin")
+	// The first PST again, now readable.
+	importFiles(first, nil, "a.bin", "b.bin")
+	importFiles(pstExportAfter(t, 2), pstreader.ErrAttachmentsOverLimit, "c.bin")
+	_, files := pstCounts(t, st)
+	assert.Equal(map[string]int{"a.bin": 17, "b.bin": 17, "c.bin": 17}, files)
+}
+
+// Not parallel: it replaces the message and attachment readers.
+func TestImportPst_LaterExportMatchesMailWithAnInlineTextFile(t *testing.T) {
+	extract := extractPstMessage
+	read := readPstAttachments
+	t.Cleanup(func() { extractPstMessage, readPstAttachments = extract, read })
+	file := func(mimeType, content string) pstreader.AttachmentEntry {
+		return pstreader.AttachmentEntry{Filename: content, MIMEType: mimeType, ContentID: content, Content: []byte(content)}
+	}
+	files := []pstreader.AttachmentEntry{file("text/plain", "first\r\n--\r\n"), file("text/html", "<p>second</p>")}
+	for _, tc := range []struct{ name, text, html string }{
+		{name: "plain body", text: "see attached"},
+		{name: "HTML body", html: "<p>see attached</p>"},
+		{name: "both", text: "see attached", html: "<p>see attached</p>"},
+		{name: "no body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			st := testutil.NewTestStore(t)
+			extractPstMessage = func(msg *pstlib.Message, folder string, limit int64) (*pstreader.MessageEntry, error) {
+				entry, err := extract(msg, folder, limit)
+				if err == nil {
+					entry.BodyText, entry.BodyHTML = tc.text, tc.html
+				}
+				return entry, err
+			}
+			opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+			// Readable in neither, both, or one export.
+			for i, readable := range []int{0, 2, 0, 1} {
+				readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
+					if readable == len(files) {
+						return files, nil
+					}
+					return files[:readable], errors.New("unreadable")
+				}
+				_, err := ImportPst(t.Context(), st, pstExportAfter(t, byte(i)), opts)
+				require.NoError(err)
+				messages, _ := pstCounts(t, st)
+				assert.Equal(17, messages, "import %d", i)
+			}
+		})
+	}
+}
+
+// Not parallel: it replaces the attachment reader.
 func TestImportPst_LaterExportKeepsTheFileSavedAtTheSamePosition(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

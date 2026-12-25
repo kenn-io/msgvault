@@ -596,7 +596,7 @@ func importPstWithBatchSize(
 			if _, archived := existingAny[p.SourceMsgID]; archived {
 				continue
 			}
-			ids, files, err := earlierPstCopies(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate)
+			ids, files, err := earlierPstCopies(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate, p.AttachmentKind != "")
 			if ctx.Err() != nil {
 				stopAt(0)
 				return true
