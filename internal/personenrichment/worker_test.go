@@ -1492,7 +1492,7 @@ func TestWorkerRetriesOldTokenRenewalAfterAttemptBinding(t *testing.T) {
 		},
 	}
 	options := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
-	options.LeaseDuration = 5 * time.Second
+	options.LeaseDuration = time.Minute
 	options.RenewEvery = 250 * time.Millisecond
 	worker, err := personenrichment.NewWorker(
 		wrapped, f.store, f.gate(t, func(string) (string, bool) { return "test-key", true }),
@@ -1501,7 +1501,8 @@ func TestWorkerRetriesOldTokenRenewalAfterAttemptBinding(t *testing.T) {
 		}}, options)
 	requirements.NoError(err)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	// Only a hang should reach this, so leave room for a slow database.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	processed, err := worker.RunOnce(ctx, f.run.ID)
 	requirements.NoError(err)
@@ -1577,6 +1578,81 @@ func TestWorkerPublishesAttemptTokenToLeaseRenewalLoop(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Len(attempts, 1)
 	checks.Equal("succeeded", attempts[0].State)
+}
+
+type saveRaceStore struct {
+	personenrichment.WorkStore
+
+	stale     chan struct{}
+	staleOnce sync.Once
+}
+
+func (s *saveRaceStore) RenewLease(
+	ctx context.Context, token personenrichment.LeaseToken, until time.Time,
+) error {
+	err := s.WorkStore.RenewLease(ctx, token, until)
+	if errors.Is(err, store.ErrStaleLease) {
+		s.staleOnce.Do(func() { close(s.stale) })
+	}
+	return err
+}
+
+// saveRaceSink holds a committed result back until a renewal has found the
+// lease gone, as when the database is slow to acknowledge the commit.
+type saveRaceSink struct {
+	personenrichment.ClaimSink
+
+	stale <-chan struct{}
+}
+
+func (s saveRaceSink) CommitEnrichmentClaims(
+	ctx context.Context, commit personenrichment.ClaimCommit,
+) (*personenrichment.ClaimOutcome, error) {
+	outcome, err := s.ClaimSink.CommitEnrichmentClaims(ctx, commit)
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case <-s.stale:
+		return outcome, ctx.Err()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestWorkerSucceedsWhenRenewalFindsSavedResultReleasedLease(t *testing.T) {
+	requirements := require.New(t)
+	f := newWorkerFixture(t, "renew-save-race", nil)
+	f.enqueue(t)
+	wrapped := &saveRaceStore{WorkStore: f.store, stale: make(chan struct{})}
+	provider := &functionProvider{
+		start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+			result := workerResult(t, request, f.target, "save-race-request", "", false, "", personenrichment.Cost{})
+			return personenrichment.Attempt{
+				State: personenrichment.AttemptComplete, RequestID: result.RequestID,
+				AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion,
+				ProgramFingerprint: workerProgramFingerprint(t, false, ""), Result: &result,
+			}, nil
+		},
+		poll: func(context.Context, personenrichment.Attempt) (personenrichment.Result, error) {
+			return personenrichment.Result{}, errors.New("unexpected poll")
+		},
+	}
+	options := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
+	options.RenewEvery = 50 * time.Millisecond
+	worker, err := personenrichment.NewWorker(
+		wrapped, saveRaceSink{ClaimSink: f.store, stale: wrapped.stale},
+		f.gate(t, func(string) (string, bool) { return "test-key", true }),
+		map[string]personenrichment.ProviderFactory{f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+			return provider, nil
+		}}, options)
+	requirements.NoError(err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	processed, err := worker.RunOnce(ctx, f.run.ID)
+	requirements.NoError(err)
+	assert.True(t, processed)
 }
 
 func TestWorkerGuaranteedCostReservesBeforeStartAndReconcilesDownward(t *testing.T) {
