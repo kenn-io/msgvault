@@ -123,16 +123,6 @@ exit 1
 			if failure == "directory" {
 				assert.NoFileExists(t, filepath.Join(dest, "msgvault"))
 			}
-			if failure == "no checksum" {
-				cmd = exec.CommandContext(t.Context(), bash, script)
-				cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "FIXTURE=" + release, "PATH=" + transport + ":" + tools,
-					"MSGVAULT_INSTALL_DIR=" + filepath.Dir(dest), "MSGVAULT_NO_MODIFY_PATH=1", "MSGVAULT_SKIP_CHECKSUM=1"}
-				out, err = cmd.CombinedOutput()
-				require.NoError(t, err, string(out))
-				data, err := os.ReadFile(dest)
-				require.NoError(t, err)
-				assert.Equal(t, "#!/bin/sh\nexit 0\n", string(data))
-			}
 		})
 	}
 	for _, tc := range []struct {

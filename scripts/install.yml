@@ -1,8 +1,6 @@
 name: msgvault
 repo: kenn-io/msgvault
 url: https://msgvault.io
-unix:
-  checksum: skippable
 windows:
   arm64_emulation: true
   skip_checksum: true

@@ -62,10 +62,6 @@ unverified() {
 }
 
 verify_checksum() {
-    if [ "${MSGVAULT_SKIP_CHECKSUM:-}" = 1 ]; then
-        printf 'Warning: skipping checksum verification\n' >&2
-        return 0
-    fi
     if ! fetch "$base/SHA256SUMS" "$tmpdir/sums" sums; then
         unverified "Could not download SHA256SUMS"
         return $?
