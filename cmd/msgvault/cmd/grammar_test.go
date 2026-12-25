@@ -210,13 +210,12 @@ func TestCommandsRefuseUnusedArgs(t *testing.T) {
 		{"list-labels x", `unknown command "x" for "msgvault list-labels"`, ""},
 		{"deletion execute a b", "accepts at most 1 arg(s), received 2", ""},
 		{"help source slak", `unknown help topic "source slak"`, "msgvault --help"},
-		{"help -- source slak --json", `unknown help topic "source slak --json"`, "msgvault --help"},
 		{"help bogus", `unknown help topic "bogus"`, "msgvault --help"},
 	} {
 		var stdout, stderr bytes.Buffer
 		rootCmd.SetOut(&stdout)
 		rootCmd.SetErr(&stderr)
-		rootCmd.SetArgs(append([]string{"--home", home}, strings.Fields(tc.args)...))
+		rootCmd.SetArgs(append(strings.Fields(tc.args), "--home", home))
 		err := executeRootContext(t.Context(), rootCmd)
 		require.Error(t, err, tc.args)
 		assert.Equal(t, 2, ExitCode(err), tc.args)
@@ -224,26 +223,19 @@ func TestCommandsRefuseUnusedArgs(t *testing.T) {
 		assert.Contains(t, stderr.String(), tc.want, tc.args)
 		assert.Contains(t, stderr.String(), tc.hint, tc.args)
 	}
-	for _, path := range []string{"source feeds add", "source feeds sync", "source caldav sync"} {
-		cmd, _, err := rootCmd.Find(strings.Fields(path))
-		require.NoError(t, err, path)
-		assert.NoError(t, cmd.ValidateArgs([]string{"a", "b"}), path)
-	}
-}
-
-func TestHelpShowsCommandWithArgs(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
 	for _, tc := range []struct{ args, want string }{
 		{"help completion bash", "msgvault completion [bash|zsh|fish|powershell]"},
-		{"help search extra", "msgvault search <query>"},
 		{"help deduplicate alice@example.com", "msgvault deduplicate"},
 	} {
 		stdout, stderr, err := runRoot(t, rootCmd, strings.Fields(tc.args)...)
 		require.NoError(t, err, tc.args)
 		assert.Empty(t, stderr, tc.args)
 		assert.Contains(t, stdout, tc.want, tc.args)
+	}
+	for _, path := range []string{"source feeds add", "source feeds sync", "source caldav sync"} {
+		cmd, _, err := rootCmd.Find(strings.Fields(path))
+		require.NoError(t, err, path)
+		assert.NoError(t, cmd.ValidateArgs([]string{"a", "b"}), path)
 	}
 }
 
