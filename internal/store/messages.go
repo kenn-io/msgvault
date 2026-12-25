@@ -5994,13 +5994,14 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 		return nil
 	}, func(tx *loggedTx) error {
 		var classified bool
+		var priorTitle string
 		var sourceType, sourceIdentifier, priorType string
 		err := tx.QueryRowContext(ctx, `SELECT c.id,
 			EXISTS(SELECT 1 FROM conversation_policy p WHERE p.conversation_id = c.id),
-			src.source_type, src.identifier, c.conversation_type
+			src.source_type, src.identifier, c.conversation_type, COALESCE(c.title, '')
 			FROM conversations c JOIN sources src ON src.id = c.source_id
 			WHERE c.source_id = ? AND c.source_conversation_id = ?`, sourceID, providerID).
-			Scan(&id, &classified, &sourceType, &sourceIdentifier, &priorType)
+			Scan(&id, &classified, &sourceType, &sourceIdentifier, &priorType, &priorTitle)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -6024,19 +6025,20 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 		if s.ensureConversationFastPathHook != nil {
 			s.ensureConversationFastPathHook()
 		}
-		q := boundQuerier{ctx: ctx, q: tx}
-		if legacy {
-			id, err = ensureConversation(q, s.dialect, sourceID, providerID, title)
-		} else {
-			id, err = ensureConversationWithType(q, s.dialect, sourceID, providerID, conversationType, title)
+		// Even a no-op SQLite upsert advances the AUTOINCREMENT counter.
+		if legacy || (priorType == conversationType && (title == "" || title == priorTitle)) {
+			ok = true
+			return nil
 		}
+		q := boundQuerier{ctx: ctx, q: tx}
+		id, err = ensureConversationWithType(q, s.dialect, sourceID, providerID, conversationType, title)
 		if err != nil {
 			return err
 		}
 		ok = true
 		// A Beeper self proof is valid only for the room type it was observed
 		// in, so a type change can change the room's attributed activity.
-		if !legacy && priorType != conversationType {
+		if priorType != conversationType {
 			return markConversationPolicyActivityDirtyWith(q, id)
 		}
 		return nil
