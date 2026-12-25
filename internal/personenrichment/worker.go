@@ -233,7 +233,7 @@ func (w *Worker) processWithLeaseRenewal(ctx context.Context, lease WorkLease) e
 	renewErr := <-renewDone
 	// A renewal right after a save finds the lease released.
 	if processErr != nil && renewErr != nil {
-		return renewErr
+		return errors.Join(processErr, renewErr)
 	}
 	return processErr
 }
@@ -697,8 +697,7 @@ func (w *Worker) completeAttempt(
 		return w.work.MarkTerminal(ctx, lease.Token,
 			safeFailure(FailureInvalidOutput, 0, result.RequestID, "invalid provider output"))
 	}
-	// The lease fences this save, and saving releases it, so losing it must not cancel.
-	_, err = w.sink.CommitEnrichmentClaims(context.WithoutCancel(ctx), commit)
+	_, err = w.sink.CommitEnrichmentClaims(ctx, commit)
 	return err
 }
 
