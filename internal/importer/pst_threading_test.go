@@ -232,5 +232,5 @@ func TestPstMessageIngester_FailedExistenceCheckSavesNothing(t *testing.T) {
 	err = pstMessageIngester(nil, nil)(&failOnce{Context: t.Context()}, st, src.ID, src.Identifier, t.TempDir(), nil, "pst-a-1", "hash", raw, time.Unix(1, 0), slog.Default())
 	require.ErrorIs(err, context.DeadlineExceeded)
 	messages, _ := pstCounts(t, st)
-	require.Zero(messages, "an email must not be saved without its files")
+	require.Zero(messages, "a failed check must stop the ingest, or a saved email reads as new and analytics aren't rebuilt")
 }
