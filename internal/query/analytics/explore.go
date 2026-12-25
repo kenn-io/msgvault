@@ -763,17 +763,12 @@ func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlo
 		population = "filtered"
 		populationConditions = "TRUE"
 	}
-	// Titling every conversation is slow, so conversations is shadowed by the
-	// stored rows here and page_conversations titles the page's chats.
-	return "WITH conversations AS (SELECT * FROM " + parquetviews.StoredConversationsView + "), " +
-		strings.TrimPrefix(buildExploreNarrowFilteredClassifiedCTE(conditions, candidateRankExpression), "WITH ") +
+	return buildExploreNarrowFilteredClassifiedCTE(conditions, candidateRankExpression) +
 		exploreLogicalEntryKeysCTE() + fmt.Sprintf(`
 ), page_keys AS MATERIALIZED (
     SELECT * FROM logical_entry_keys
     ORDER BY `+pageOrder+`
     LIMIT ? OFFSET ?
-), page_conversations AS (
-    %s
 ), page AS MATERIALIZED (
     SELECT k.*,
         COALESCE(s.source_type, '') AS source_type,
@@ -789,7 +784,7 @@ func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlo
     FROM page_keys k
     JOIN messages m ON m.id = k.anchor_message_id
     JOIN sources s ON s.id = m.source_id
-    LEFT JOIN page_conversations c ON c.id = m.conversation_id
+    LEFT JOIN conversations c ON c.id = m.conversation_id
 ), membership AS (
     SELECT source_id, conversation_id, message_id
     FROM %s
@@ -903,8 +898,6 @@ LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_message_i
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = p.anchor_message_id
 LEFT JOIN page_participant_facts f ON f.entry_key = p.entry_key
 `,
-		parquetviews.ChatTitleSQL("(SELECT * FROM "+parquetviews.StoredConversationsView+" WHERE id IN (SELECT conversation_id FROM page_keys))",
-			"participants", "conversation_participants"),
 		population, populationConditions, identityindex.IsChatSQL("message_type", "conversation_type"),
 		parquetviews.SQLPageSenderLabels("SELECT anchor_message_id FROM page"),
 		parquetviews.SQLAnalyticalEntriesParticipantLabel("pt"),

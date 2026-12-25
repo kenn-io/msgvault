@@ -1971,25 +1971,18 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		limit = 500
 	}
 
-	pageChatTitles := parquetviews.ChatTitleSQL(
-		"(SELECT * FROM stored_conv WHERE id IN (SELECT conversation_id FROM filtered_msgs))",
-		"p", "cp")
-
 	// Optimized query structure:
 	// 1. filtered_msgs: filter and paginate message IDs first (EXISTS becomes semi-join)
 	// 2. msg_sender: only compute sender info for the filtered messages
 	// 3. Final SELECT: join filtered messages with sender info
 	query := fmt.Sprintf(`
 		WITH %s,
-		filtered_msgs AS MATERIALIZED (
-			SELECT msg.id, msg.conversation_id
+		filtered_msgs AS (
+			SELECT msg.id
 			FROM msg
 			WHERE %s
 			ORDER BY %s
 			LIMIT ? OFFSET ?
-		),
-		page_conv AS (
-			%s
 		),
 		%s
 		SELECT
@@ -2015,9 +2008,9 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		JOIN filtered_msgs fm ON fm.id = msg.id
 		LEFT JOIN msg_sender ms ON ms.message_id = msg.id
 		LEFT JOIN direct_sender ds ON ds.message_id = msg.id
-		LEFT JOIN page_conv c ON c.id = msg.conversation_id
+		LEFT JOIN conv c ON c.id = msg.conversation_id
 		ORDER BY %s
-	`, e.parquetCTEs(), where, orderBy, pageChatTitles, duckDBSenderCTEs("filtered_msgs"), orderBy)
+	`, e.parquetCTEs(), where, orderBy, duckDBSenderCTEs("filtered_msgs"), orderBy)
 
 	args = append(args, limit, filter.Pagination.Offset)
 

@@ -352,8 +352,21 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 		},
 		{
 			def: viewDef{
-				name:        StoredConversationsView,
+				name:        DatasetConversationParticipants,
+				pathPattern: tablePath(DatasetConversationParticipants),
+				replaceCols: []string{
+					"CAST(conversation_id AS BIGINT) AS conversation_id",
+					"CAST(participant_id AS BIGINT) AS participant_id",
+				},
+			},
+		},
+		{
+			def: viewDef{
+				name:        DatasetConversations,
 				pathPattern: tablePath(DatasetConversations),
+				wrap: func(query string) string {
+					return ChatTitleSQL("("+query+")", DatasetParticipants, DatasetConversationParticipants)
+				},
 				replaceCols: []string{
 					"CAST(id AS BIGINT) AS id",
 					"CAST(source_conversation_id AS VARCHAR) AS source_conversation_id",
@@ -372,16 +385,6 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 				},
 			},
 			probe: colsFor(DatasetConversations),
-		},
-		{
-			def: viewDef{
-				name:        DatasetConversationParticipants,
-				pathPattern: tablePath(DatasetConversationParticipants),
-				replaceCols: []string{
-					"CAST(conversation_id AS BIGINT) AS conversation_id",
-					"CAST(participant_id AS BIGINT) AS participant_id",
-				},
-			},
 		},
 		{
 			def: viewDef{
@@ -424,11 +427,6 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("create view %s: %w", d.def.name, err)
 		}
-	}
-	titled := "CREATE OR REPLACE VIEW " + DatasetConversations + " AS " + ChatTitleSQL(StoredConversationsView,
-		DatasetParticipants, DatasetConversationParticipants)
-	if _, err := db.ExecContext(ctx, titled); err != nil {
-		return fmt.Errorf("create view %s: %w", DatasetConversations, err)
 	}
 	return nil
 }

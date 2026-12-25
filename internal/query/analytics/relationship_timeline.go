@@ -189,12 +189,10 @@ func validateRelationshipTimelineRequest(request query.RelationshipTimelineReque
 	return nil
 }
 
-// timelineConversationsSQL reads the page's conversations, with the titles the
+// timelineConversationsSQL reads conversations, with the titles the
 // conversations view shows, without registering views.
 func timelineConversationsSQL(parquetPath func(string) string, hasCol func(string, string) bool) string {
-	conversations := "(SELECT * FROM (" + parquetviews.ConversationsSQL(parquetPath, hasCol) +
-		") WHERE id IN (SELECT conversation_id FROM page))"
-	return parquetviews.ChatTitleSQL(conversations,
+	return parquetviews.ChatTitleSQL("("+parquetviews.ConversationsSQL(parquetPath, hasCol)+")",
 		"("+parquetviews.ParticipantsSQL(parquetPath, hasCol)+")",
 		"("+parquetviews.ConversationParticipantsSQL(parquetPath)+")")
 }

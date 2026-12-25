@@ -64,11 +64,6 @@ func SavedNameParticipantsSQL(participants, personNames string) string {
 		WHERE TRIM(display_name) <> '') saved_name ON saved_name.participant_id = base.id`
 }
 
-// StoredConversationsView holds the cache's conversations with their stored
-// titles. The conversations view titles every one of them, so a list reads this
-// and titles only the chats on its page with ChatTitleSQL.
-const StoredConversationsView = "stored_conversations"
-
 // ChatTitleSQL is store.ChatTitleSQL for a cache conversations relation.
 // participants must come from SavedNameParticipantsSQL. It joins from the
 // participants with saved names, because a lookup per conversation scans every

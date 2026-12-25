@@ -33,7 +33,6 @@ func TestSavedPersonNameOnUnnamedHandle(t *testing.T) {
 	window, err := st.GetConversationWindow(chat, id, 0, 0)
 	require.NoError(err)
 	require.Len(window.Messages, 1)
-	require.NoError(st.PopulateMessageBodiesContext(t.Context(), window.Messages))
 	assert.Equal("Ann Lee", window.Messages[0].FromName)
 	assert.Equal("Ann Lee", window.Messages[0].ConversationTitle)
 
