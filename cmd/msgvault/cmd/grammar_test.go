@@ -210,12 +210,13 @@ func TestCommandsRefuseUnusedArgs(t *testing.T) {
 		{"list-labels x", `unknown command "x" for "msgvault list-labels"`, ""},
 		{"deletion execute a b", "accepts at most 1 arg(s), received 2", ""},
 		{"help source slak", `unknown help topic "source slak"`, "msgvault --help"},
+		{"help -- source slak --json", `unknown help topic "source slak --json"`, "msgvault --help"},
 		{"help bogus", `unknown help topic "bogus"`, "msgvault --help"},
 	} {
 		var stdout, stderr bytes.Buffer
 		rootCmd.SetOut(&stdout)
 		rootCmd.SetErr(&stderr)
-		rootCmd.SetArgs(append(strings.Fields(tc.args), "--home", home))
+		rootCmd.SetArgs(append([]string{"--home", home}, strings.Fields(tc.args)...))
 		err := executeRootContext(t.Context(), rootCmd)
 		require.Error(t, err, tc.args)
 		assert.Equal(t, 2, ExitCode(err), tc.args)
@@ -238,9 +239,6 @@ func TestHelpShowsCommandWithArgs(t *testing.T) {
 		{"help completion bash", "msgvault completion [bash|zsh|fish|powershell]"},
 		{"help search extra", "msgvault search <query>"},
 		{"help deduplicate alice@example.com", "msgvault deduplicate"},
-		{"help -- account --json", "msgvault account [command]"},
-		{"help -- import --type whatsapp ./msgstore.db", "msgvault import [command]"},
-		{"help -- import ./msgstore.db --type whatsapp", "msgvault import [command]"},
 	} {
 		stdout, stderr, err := runRoot(t, rootCmd, strings.Fields(tc.args)...)
 		require.NoError(t, err, tc.args)
