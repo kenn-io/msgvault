@@ -569,10 +569,6 @@ func silenceUsageInRunE(cmd *cobra.Command) {
 				}](err); ok {
 					return err
 				}
-				// cobra.NoArgs reports an extra word as an unknown subcommand.
-				if noArgs := cobra.NoArgs(command, args); !command.HasSubCommands() && noArgs != nil && err.Error() == noArgs.Error() {
-					err = unusedArgErr(command, args[0])
-				}
 				// A group has no use line of its own to show.
 				if isHelpOnlyGroup(command) {
 					return usageErr(command, err)

@@ -205,9 +205,10 @@ func TestCommandsRefuseUnusedArgs(t *testing.T) {
 		{"deduplicate --undo batch1 batch2", `"batch2"`, "repeat --undo <batch-id>"},
 		// tui declares no Args, label list declares cobra.NoArgs, and
 		// list-labels is a deprecated spelling with its own Args check.
-		{"tui x", `"msgvault tui" takes no arguments, got "x"`, ""},
-		{"label list x", `"msgvault label list" takes no arguments, got "x"`, ""},
-		{"list-labels x", `"msgvault list-labels" takes no arguments, got "x"`, ""},
+		{"tui x", `unknown command "x" for "msgvault tui"`, ""},
+		{"label list x", `unknown command "x" for "msgvault label list"`, ""},
+		{"list-labels x", `unknown command "x" for "msgvault list-labels"`, ""},
+		{"deletion execute a b", "accepts at most 1 arg(s), received 2", ""},
 		{"help search extra", `unknown help topic "search extra"`, ""},
 	} {
 		var stdout, stderr bytes.Buffer
@@ -220,6 +221,11 @@ func TestCommandsRefuseUnusedArgs(t *testing.T) {
 		assert.Empty(t, stdout.String(), tc.args)
 		assert.Contains(t, stderr.String(), tc.want, tc.args)
 		assert.Contains(t, stderr.String(), tc.hint, tc.args)
+	}
+	for _, path := range []string{"source feeds add", "source feeds sync", "source caldav sync"} {
+		cmd, _, err := rootCmd.Find(strings.Fields(path))
+		require.NoError(t, err, path)
+		assert.NoError(t, cmd.ValidateArgs([]string{"a", "b"}), path)
 	}
 }
 
