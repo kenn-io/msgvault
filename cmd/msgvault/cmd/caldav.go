@@ -124,6 +124,7 @@ msgvault source caldav sync to archive them. The server is only read.`,
 func newSyncCalDAVCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sync [name]...",
+		Args:  cobra.ArbitraryArgs,
 		Short: "Archive events from CalDAV calendars",
 		Long: `Read every calendar of the named [[caldav]] accounts, or of every account,
 and archive the events that changed. Calendars that discovery finds for the

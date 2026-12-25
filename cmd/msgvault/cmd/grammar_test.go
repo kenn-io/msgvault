@@ -191,6 +191,44 @@ func TestCLIGrammarImportGroupValidation(t *testing.T) {
 	assert.Contains(stderr.String(), "hint: run 'msgvault import --help' for flags and examples")
 }
 
+func TestCommandsRefuseUnusedArgs(t *testing.T) {
+	if helpTestSubprocess(t) {
+		return
+	}
+	ensureHelpLayout(rootCmd)
+	ensureSilenceUsageWrapped(rootCmd)
+	home := t.TempDir()
+	for _, tc := range []struct{ args, want, hint string }{
+		{"deduplicate alice@example.com --yes --content-hash", `"alice@example.com"`, "use --account <name>"},
+		{"deduplicate --account alice bob", `"bob"`, "deduplicate --help"},
+		{"deduplicate --collection work bob", `"bob"`, "deduplicate --help"},
+		{"deduplicate --undo batch1 batch2", `"batch2"`, "repeat --undo <batch-id>"},
+		// tui declares no Args, label list declares cobra.NoArgs, and
+		// list-labels is a deprecated spelling with its own Args check.
+		{"tui x", `unknown command "x" for "msgvault tui"`, ""},
+		{"label list x", `unknown command "x" for "msgvault label list"`, ""},
+		{"list-labels x", `unknown command "x" for "msgvault list-labels"`, ""},
+		{"deletion execute a b", "accepts at most 1 arg(s), received 2", ""},
+		{"help search extra", `unknown help topic "search extra"`, ""},
+	} {
+		var stdout, stderr bytes.Buffer
+		rootCmd.SetOut(&stdout)
+		rootCmd.SetErr(&stderr)
+		rootCmd.SetArgs(append(strings.Fields(tc.args), "--home", home))
+		err := executeRootContext(t.Context(), rootCmd)
+		require.Error(t, err, tc.args)
+		assert.Equal(t, 2, ExitCode(err), tc.args)
+		assert.Empty(t, stdout.String(), tc.args)
+		assert.Contains(t, stderr.String(), tc.want, tc.args)
+		assert.Contains(t, stderr.String(), tc.hint, tc.args)
+	}
+	for _, path := range []string{"source feeds add", "source feeds sync", "source caldav sync"} {
+		cmd, _, err := rootCmd.Find(strings.Fields(path))
+		require.NoError(t, err, path)
+		assert.NoError(t, cmd.ValidateArgs([]string{"a", "b"}), path)
+	}
+}
+
 func TestLauncherArgsMuesliHook(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)

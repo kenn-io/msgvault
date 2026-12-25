@@ -33,6 +33,8 @@ type Options struct {
 	ContactsPath       string
 	AttachmentsDir     string
 	MaxAttachmentBytes int64
+	// NoDefaultIdentity skips recording Owner as this source's own identity.
+	NoDefaultIdentity bool
 }
 
 // Summary reports imported physical records and derived relationships.
@@ -129,7 +131,7 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 	if err != nil {
 		return Summary{}, fmt.Errorf("get iMazing CSV source: %w", err)
 	}
-	if owner.Kind != identityOpaque {
+	if owner.Kind != identityOpaque && !importer.opts.NoDefaultIdentity {
 		signal := "account-identifier"
 		if owner.Kind == identityPhone {
 			signal = "phone-e164"

@@ -569,6 +569,10 @@ func silenceUsageInRunE(cmd *cobra.Command) {
 				}](err); ok {
 					return err
 				}
+				// A group has no use line of its own to show.
+				if isHelpOnlyGroup(command) {
+					return usageErr(command, err)
+				}
 				return withHint(usageErr(command, err), "usage: "+command.UseLine()+"; "+commandHelpHint(command))
 			}
 			return nil
