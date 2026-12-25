@@ -887,7 +887,7 @@ func (e *SQLiteEngine) buildAggregateSearchParts(
 func aggregateSearchKeyCondition(d querydialect.Dialect, groupBy ViewType, recipientAlias, participantAlias, labelAlias string) string {
 	switch groupBy {
 	case ViewRecipients:
-		return foldedContainsExpression(d, eligibleParticipantNameExpr(participantAlias))
+		return "(" + participantAlias + ".email_address IS NOT NULL AND " + store.FullParticipantValueWhere(participantAlias+".id", "'email'", participantAlias+".email_address") + " AND " + foldedContainsExpression(d, eligibleParticipantNameExpr(participantAlias)+" || ' ' || "+eligibleParticipantEmailExpr(participantAlias)) + ")"
 	case ViewSenderNames, ViewRecipientNames:
 		return foldedContainsExpression(d, eligibleRecipientNameExpr(recipientAlias, participantAlias))
 	case ViewLabels:

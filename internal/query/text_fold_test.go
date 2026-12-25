@@ -549,3 +549,87 @@ func TestViewRecipientsSearchUsesParticipantName(t *testing.T) {
 		})
 	}
 }
+
+// ViewRecipients totals must exclude phone-only recipients that cannot produce
+// a grouped row, while ViewRecipientNames keeps matching them.
+func TestViewRecipientsSearchExcludesPhoneOnlyParticipant(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	msg, err := f.Store.UpsertMessage(&store.Message{
+		ConversationID:  f.ConvID,
+		SourceID:        f.Source.ID,
+		SourceMessageID: "phone-only-imessage",
+		MessageType:     "imessage",
+		Subject:         sql.NullString{String: "zz", Valid: true},
+		Snippet:         sql.NullString{String: "zz", Valid: true},
+	})
+	require.NoError(t, err)
+	phoneRecipient, err := f.Store.EnsureParticipantByIdentifier("phone", "+15551234567", "Müller")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.ReplaceMessageRecipients(msg, "to", []int64{phoneRecipient}, []string{"Müller"}))
+
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+
+	rows, err := engine.Aggregate(ctx, query.ViewRecipients, query.AggregateOptions{
+		SearchQuery: "message_type:imessage muller",
+		Limit:       10,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+
+	stats, err := engine.GetTotalStats(ctx, query.StatsOptions{
+		GroupBy:     query.ViewRecipients,
+		SearchQuery: "message_type:imessage muller",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), stats.MessageCount)
+
+	nameRows, err := engine.Aggregate(ctx, query.ViewRecipientNames, query.AggregateOptions{
+		SearchQuery: "message_type:imessage muller",
+		Limit:       10,
+	})
+	require.NoError(t, err)
+	require.Len(t, nameRows, 1)
+	assert.Equal(t, "Müller", nameRows[0].Key)
+	assert.Equal(t, int64(1), nameRows[0].Count)
+
+	nameStats, err := engine.GetTotalStats(ctx, query.StatsOptions{
+		GroupBy:     query.ViewRecipientNames,
+		SearchQuery: "message_type:imessage muller",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), nameStats.MessageCount)
+}
+
+// ViewRecipients search matches a folded recipient email address independently
+// of its saved display name in both grouped rows and totals.
+func TestViewRecipientsSearchMatchesFoldedEmailAddress(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	msg := f.NewMessage().WithSourceMessageID("folded-email").
+		WithSubject("zz").WithSnippet("zz").Create(t, f.Store)
+	participant := f.EnsureParticipant("müller@example.test", "Accounts", "example.test")
+	require.NoError(t, f.Store.ReplaceMessageRecipients(msg, "to", []int64{participant}, []string{"Accounts"}))
+
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+
+	rows, err := engine.Aggregate(ctx, query.ViewRecipients, query.AggregateOptions{
+		SearchQuery: "muller",
+		Limit:       10,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "müller@example.test", rows[0].Key)
+	assert.Equal(t, int64(1), rows[0].Count)
+
+	stats, err := engine.GetTotalStats(ctx, query.StatsOptions{
+		GroupBy:     query.ViewRecipients,
+		SearchQuery: "muller",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), stats.MessageCount)
+}
