@@ -2086,34 +2086,48 @@ func TestPatchSettingsCredentialConflictCanFollowCommittedSlackPolicy(t *testing
 
 func TestPatchSettingsKeepsBrokenProviderCredential(t *testing.T) {
 	t.Parallel()
-	requirements := require.New(t)
 	const initial = `[people.enrichment]
 enabled = false
 
 [[people.enrichment.providers]]
 name = "broken-provider"
 kind = "exa"
-enabled = false
+enabled = true
 endpoint = "https://first.example/search"
+allowed_identifiers = ["name"]
+target_keys = ["attribute:bio"]
+retention_posture = "zero_retention"
+training_posture = "no_training"
+refresh_interval = "24h"
+max_requests_per_run = 10
+max_requests_per_day = 100
 `
-	srv, path := newSettingsTestServer(t, initial)
-	get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
-	requirements.Equal(http.StatusOK, get.Code, get.Body.String())
-	id := providercredentials.PersonEnrichmentID("broken-provider")
-	stored := performSettingsRequest(t, srv, http.MethodPut,
-		"/api/v1/settings/provider-credentials/"+url.PathEscape(id),
-		[]byte(`{"value":"broken-provider-secret"}`), get.Header().Get("Credential-Etag"), "")
-	requirements.Equal(http.StatusOK, stored.Code, stored.Body.String())
-	broken := initial + `poll_endpoint = "https://first.example/jobs"
-`
-	requirements.NoError(os.WriteFile(path, []byte(broken), 0o600))
+	edits := map[string]string{
+		"invalid setting":    initial + `poll_endpoint = "https://first.example/jobs"` + "\n",
+		"unreadable address": strings.Replace(initial, "https://", "", 1),
+	}
+	for name, broken := range edits {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requirements := require.New(t)
+			srv, path := newSettingsTestServer(t, initial)
+			get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+			requirements.Equal(http.StatusOK, get.Code, get.Body.String())
+			id := providercredentials.PersonEnrichmentID("broken-provider")
+			stored := performSettingsRequest(t, srv, http.MethodPut,
+				"/api/v1/settings/provider-credentials/"+url.PathEscape(id),
+				[]byte(`{"value":"broken-provider-secret"}`), get.Header().Get("Credential-Etag"), "")
+			requirements.Equal(http.StatusOK, stored.Code, stored.Body.String())
+			requirements.NoError(os.WriteFile(path, []byte(broken), 0o600))
 
-	unrelated := patchSettings(t, srv,
-		`{"updates":[{"key":"log.level","value":{"string":"debug"}}]}`)
-	requirements.Equal(http.StatusOK, unrelated.Code, unrelated.Body.String())
-	kept, err := providercredentials.Read(srv.cfg.TokensDir())
-	requirements.NoError(err)
-	requirements.True(kept.Stored(id))
+			unrelated := patchSettings(t, srv,
+				`{"updates":[{"key":"log.level","value":{"string":"debug"}}]}`)
+			requirements.Equal(http.StatusOK, unrelated.Code, unrelated.Body.String())
+			kept, err := providercredentials.Read(srv.cfg.TokensDir())
+			requirements.NoError(err)
+			requirements.True(kept.Stored(id))
+		})
+	}
 }
 
 func TestPatchSettingsRemovesStaleNamedProviderCredentialsAfterHostEdit(t *testing.T) {

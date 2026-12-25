@@ -1007,13 +1007,13 @@ func staleStoredCredentialIDs(committed *config.Config, credentials providercred
 			ids = append(ids, binding.credentialID)
 		}
 	}
-	// Removal or a move severs a key; other invalid provider settings do not.
+	// Removal or a readable address elsewhere severs a key; invalid settings do not.
 	providers := committed.People.Enrichment.Providers
 	for _, id := range credentials.StoredPersonEnrichmentIDs() {
 		i := slices.IndexFunc(providers, func(p personenrichment.ProviderConfig) bool {
 			return providercredentials.PersonEnrichmentID(p.Name) == id
 		})
-		if i < 0 || providers[i].Endpoint != "" && storedCredentialOriginMismatch(credentials, id, providers[i].Endpoint) {
+		if i < 0 || safePublicProviderEndpoint(providers[i].Endpoint) != "" && storedCredentialOriginMismatch(credentials, id, providers[i].Endpoint) {
 			ids = append(ids, id)
 		}
 	}
