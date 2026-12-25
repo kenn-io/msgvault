@@ -1,7 +1,6 @@
 package sqldialect
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"golang.org/x/text/language"
 	"golang.org/x/text/unicode/norm"
 	"golang.org/x/text/unicode/rangetable"
+	"golang.org/x/text/width"
 )
 
 // pgCollate keeps the database's locale from changing what lower() returns.
@@ -25,31 +25,37 @@ func FoldPostgreSQL(expr string) string {
 	rules := pgFoldRules()
 	decomposed := "lower(normalize(" + expr + ", NFD)" + pgCollate + ")"
 	stripped := rules.stripMarks(decomposed)
-	full := stripped
-	if rules.from != "" {
-		full = "translate(" + full + ", '" + rules.from + "', '" + rules.to + "')"
+	// mapped translates the letters in from, and expands the longer ones.
+	mapped := func(from, to string) string {
+		out := "translate(" + stripped + ", '" + from + "', '" + to + "')"
+		for _, e := range rules.expansions {
+			out = "replace(" + out + ", '" + e[0] + "', '" + e[1] + "')"
+		}
+		return "normalize(" + out + ", NFC)"
 	}
-	for _, e := range rules.expansions {
-		full = "replace(" + full + ", '" + e[0] + "', '" + e[1] + "')"
-	}
-	full = "normalize(" + full + ", NFC)"
+	full := mapped(rules.from+rules.rareFrom, rules.to+rules.rareTo)
 	if expr == "?" || strings.HasPrefix(expr, "$") {
 		return full
 	}
+	// translate() scans its whole list for every character, so the rare letters,
+	// which are most of the list, are in it only for values that hold one.
 	return "CASE WHEN octet_length(" + expr + ") = char_length(" + expr + ") OR " +
 		expr + " !~ '" + rules.needsFold + "' THEN LOWER(" + expr + pgCollate + ")" +
 		" WHEN " + expr + " !~ '" + rules.needsMapping + "' THEN normalize(" + stripped + ", NFC)" +
+		" WHEN " + expr + " !~ '" + rules.needsRare + "' THEN " + mapped(rules.from, rules.to) +
 		" ELSE " + full + " END"
 }
 
 type pgRules struct {
-	needsFold    string      // values LOWER alone doesn't fold
-	needsMapping string      // values removing marks doesn't fold
-	letters      string      // Latin and Greek letters, which lose their marks
-	marks        string      // every nonspacing mark
-	otherMarks   string      // every nonspacing mark but the diaeresis
-	from, to     string      // letters that fold to one letter
-	expansions   [][2]string // letters that fold to several
+	needsFold        string      // values LOWER alone doesn't fold
+	needsMapping     string      // values removing marks doesn't fold
+	needsRare        string      // values that need rareFrom
+	letters          string      // Latin and Greek letters, which lose their marks
+	marks            string      // every nonspacing mark
+	otherMarks       string      // every nonspacing mark but the diaeresis
+	from, to         string      // common letters that fold to one letter
+	rareFrom, rareTo string      // full-width, newer and other scripts' letters
+	expansions       [][2]string // letters that fold to several
 }
 
 // stripMarks removes the marks textmatch.Fold removes from a lowercased,
@@ -73,7 +79,10 @@ var pgFoldRules = sync.OnceValue(func() pgRules {
 	var needsFold, letters, marks, otherMarks []rune
 	mapped := map[rune]string{}
 	for r := rune(1); r <= unicode.MaxRune; r++ {
-		if !utf8.ValidRune(r) {
+		// Characters with no name (unassigned or private) and Han ideographs have
+		// no case, accents or other forms.
+		if !unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Z) ||
+			unicode.Is(unicode.Unified_Ideograph, r) {
 			continue
 		}
 		s := string(r)
@@ -99,49 +108,65 @@ var pgFoldRules = sync.OnceValue(func() pgRules {
 			forms = append(forms, s)
 		}
 		for _, form := range forms {
-			letter, _ := utf8.DecodeRuneInString(form)
 			if folded != form {
+				letter, _ := utf8.DecodeRuneInString(form)
 				mapped[letter] = folded
 			}
-			if textmatch.Fold(s+probe) == folded {
-				letters = append(letters, letter)
-			}
+		}
+		if textmatch.Fold(s+probe) == folded {
+			// Capitals don't survive lower(), and listing them keeps the ranges
+			// long.
+			letter, _ := utf8.DecodeRuneInString(lowered)
+			letters = append(letters, r, letter)
 		}
 	}
 
-	var needsMapping []rune
+	var rules pgRules
+	var from, to, rareFrom, rareTo strings.Builder
+	rare := map[rune]bool{}
+	for _, letter := range slices.Sorted(maps.Keys(mapped)) {
+		folded := mapped[letter]
+		switch {
+		case utf8.RuneCountInString(folded) > 1:
+			rules.expansions = append(rules.expansions, [2]string{string(letter), folded})
+		case unicode.In(letter, unicode.Latin, unicode.Greek, unicode.Common, unicode.Inherited) &&
+			unicode.Is(serverKnows, letter) && width.LookupRune(letter).Kind() != width.EastAsianFullwidth:
+			from.WriteRune(letter)
+			to.WriteString(folded)
+		default:
+			rare[letter] = true
+			rareFrom.WriteRune(letter)
+			rareTo.WriteString(folded)
+		}
+	}
+
+	var needsMapping, needsRare []rune
 	isMapped := func(r rune) bool {
 		_, ok := mapped[r]
 		return ok
 	}
+	isRare := func(r rune) bool { return rare[r] }
 	for _, r := range needsFold {
 		decomposed := norm.NFD.String(string(r))
 		// The leading letter lowercases a capital sigma as the end of a word.
-		if strings.ContainsFunc(decomposed, isMapped) ||
-			strings.ContainsFunc(lower.String("a" + decomposed)[1:], isMapped) {
+		lowered := lower.String("a" + decomposed)[1:]
+		if strings.ContainsFunc(decomposed, isMapped) || strings.ContainsFunc(lowered, isMapped) {
 			needsMapping = append(needsMapping, r)
+		}
+		if strings.ContainsFunc(decomposed, isRare) || strings.ContainsFunc(lowered, isRare) {
+			needsRare = append(needsRare, r)
 		}
 	}
 
-	rules := pgRules{
-		needsFold: pgClass(needsFold), needsMapping: pgClass(needsMapping),
-		letters: pgClass(letters), marks: pgClass(marks), otherMarks: pgClass(otherMarks),
-	}
-	var from, to strings.Builder
-	for _, letter := range slices.Sorted(maps.Keys(mapped)) {
-		folded := mapped[letter]
-		if utf8.RuneCountInString(folded) == 1 {
-			from.WriteRune(letter)
-			to.WriteString(folded)
-		} else {
-			rules.expansions = append(rules.expansions, [2]string{string(letter), folded})
-		}
-	}
+	rules.needsFold, rules.needsMapping, rules.needsRare = pgClass(needsFold), pgClass(needsMapping), pgClass(needsRare)
+	rules.letters, rules.marks, rules.otherMarks = pgClass(letters), pgClass(marks), pgClass(otherMarks)
 	rules.from, rules.to = from.String(), to.String()
+	rules.rareFrom, rules.rareTo = rareFrom.String(), rareTo.String()
 	return rules
 })
 
-// pgClass writes a bracket expression matching any of runes.
+// pgClass writes a bracket expression matching any of runes, none of which is
+// ASCII punctuation.
 func pgClass(runes []rune) string {
 	slices.Sort(runes)
 	runes = slices.Compact(runes)
@@ -152,9 +177,12 @@ func pgClass(runes []rune) string {
 		for end+1 < len(runes) && runes[end+1] == runes[end]+1 {
 			end++
 		}
-		fmt.Fprintf(&class, `\U%08X`, runes[i])
+		class.WriteRune(runes[i])
 		if end > i {
-			fmt.Fprintf(&class, `-\U%08X`, runes[end])
+			if end > i+1 {
+				class.WriteByte('-')
+			}
+			class.WriteRune(runes[end])
 		}
 		i = end + 1
 	}

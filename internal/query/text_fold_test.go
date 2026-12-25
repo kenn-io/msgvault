@@ -104,14 +104,6 @@ func TestPostgreSQLFoldMatchesTextmatch(t *testing.T) {
 	assert.Empty(t, wrong)
 }
 
-// wholeNames are the cases for filters that don't match mid-word.
-var wholeNames = []textmatchtest.Example{
-	{Query: "muller", Text: "Müller", Match: true},
-	{Query: "отчет", Text: "ОТЧЁТ", Match: true},
-	{Query: "strasse", Text: "Straße", Match: true},
-	{Query: "и", Text: "Зайка", Match: false},
-}
-
 // TestTextFoldFilters gives each field its own message, so every filter has to
 // find the text where it is.
 func TestTextFoldFilters(t *testing.T) {
@@ -254,7 +246,12 @@ func TestPeopleFiltersFoldText(t *testing.T) {
 // the start of one.
 func TestOrganizationFiltersFoldText(t *testing.T) {
 	t.Parallel()
-	for _, tc := range wholeNames {
+	for _, tc := range []textmatchtest.Example{
+		{Query: "muller", Text: "Müller", Match: true},
+		{Query: "отчет", Text: "ОТЧЁТ", Match: true},
+		{Query: "strasse", Text: "Straße", Match: true},
+		{Query: "и", Text: "Зайка", Match: false},
+	} {
 		t.Run(tc.Query, func(t *testing.T) {
 			t.Parallel()
 			require := require.New(t)
