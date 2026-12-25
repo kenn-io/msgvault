@@ -130,9 +130,9 @@ func preferSnippetProse(text string) string {
 }
 
 func boundedMatchSnippet(text string) string {
-	runes := []rune(preferSnippetProse(text))
+	text = preferSnippetProse(text)
 	start := 0
-	for i, r := range runes {
+	for i, r := range []rune(text) {
 		if r == 1 {
 			if i > 80 {
 				start = max(0, i-4)
@@ -141,14 +141,14 @@ func boundedMatchSnippet(text string) string {
 		}
 	}
 	if start > 0 {
-		runes = append([]rune{'…'}, runes[start:]...)
+		text = "…" + text[len(textcut.PrefixRunes(text, start)):]
 	}
 	cleaned := strings.Map(func(r rune) rune {
 		if r == 1 || r == 2 {
 			return -1
 		}
 		return r
-	}, string(runes))
+	}, text)
 	if short := textcut.PrefixRunes(cleaned, 160); short != cleaned {
 		return short + "…"
 	}

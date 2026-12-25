@@ -485,7 +485,11 @@ func (s *Store) refreshDirectoryPersonTx(ctx context.Context, tx *loggedTx, pers
 	for _, value := range values {
 		for _, token := range directoryTokens(textutil.FoldAccents(textcut.PrefixBytes(value, maxDirectoryValueBytes))) {
 			// A search is never longer than this, so the rest cannot matter.
-			tokens[textcut.PrefixRunes(token, maxDirectoryQueryRunes)] = struct{}{}
+			// Count code points, as the query limit does.
+			if runes := []rune(token); len(runes) > maxDirectoryQueryRunes {
+				token = string(runes[:maxDirectoryQueryRunes])
+			}
+			tokens[token] = struct{}{}
 		}
 	}
 	for token := range tokens {

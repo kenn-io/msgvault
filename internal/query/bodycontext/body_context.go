@@ -577,15 +577,11 @@ func (e *Reader) loadBodyContextChunks(
 }
 
 func validBodyContextPrefix(raw []byte, scanBytes int) (string, bool, error) {
-	cut := min(len(raw), scanBytes)
-	for cut > 0 && cut < len(raw) && !utf8.RuneStart(raw[cut]) {
-		cut--
-	}
-	prefix := raw[:cut]
-	if !utf8.Valid(prefix) {
+	prefix := textcut.PrefixBytes(string(raw), scanBytes)
+	if !utf8.ValidString(prefix) {
 		return "", false, errors.New("stored body prefix is not valid UTF-8")
 	}
-	return string(prefix), len(raw) > cut, nil
+	return prefix, len(raw) > len(prefix), nil
 }
 
 func (e *Reader) canonicalBodyContextMatches(

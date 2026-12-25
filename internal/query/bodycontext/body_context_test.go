@@ -64,6 +64,11 @@ func TestValidBodyContextPrefixIsRuneSafe(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "abc", prefix)
 	assert.True(t, truncated)
+
+	prefix, truncated, err = validBodyContextPrefix([]byte("abc👨‍👩‍👧"), 10)
+	require.NoError(t, err)
+	assert.Equal(t, "abc", prefix, "half an emoji must not be kept")
+	assert.True(t, truncated)
 }
 
 func TestBodyContextSnippetsCapsDistantMatches(t *testing.T) {

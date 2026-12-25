@@ -673,7 +673,9 @@ func (r *Runner) validate(
 
 func newValidationFailure(candidate jsontext.Value, message string, repair bool) *ValidationFailure {
 	if len(candidate) > maxValidationCandidateBytes {
-		candidate = jsontext.Value(textcut.PrefixBytes(string(candidate), maxValidationCandidateBytes))
+		// The character after the limit shows whether the limit splits one.
+		head := string(candidate[:min(len(candidate), maxValidationCandidateBytes+utf8.UTFMax)])
+		candidate = candidate[:len(textcut.PrefixBytes(head, maxValidationCandidateBytes))]
 	}
 	message = textcut.PrefixBytes(message, maxValidationMessageBytes)
 	return &ValidationFailure{Candidate: append(jsontext.Value(nil), candidate...),

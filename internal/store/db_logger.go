@@ -656,5 +656,6 @@ func normalizeStmt(q string, maxChars int) string {
 	budget := maxChars - len(sep)
 	headLen := budget * 6 / 10
 	tailLen := budget - headLen
-	return textcut.PrefixRunes(s, headLen) + sep + string(runes[len(runes)-tailLen:])
+	tail := s[len(textcut.PrefixRunes(s, len(runes)-tailLen)):]
+	return textcut.PrefixRunes(s, headLen) + sep + tail
 }
