@@ -37,10 +37,16 @@ type listValue interface {
 type blankKeepingList struct{ listValue }
 
 func (list blankKeepingList) Set(value string) error {
-	if err := list.listValue.Set(value); err != nil || value != "" {
-		return err
+	if err := list.listValue.Set(value); err != nil {
+		return fmt.Errorf("set list: %w", err)
 	}
-	return list.Append(value)
+	if value != "" {
+		return nil
+	}
+	if err := list.Append(value); err != nil {
+		return fmt.Errorf("keep blank item: %w", err)
+	}
+	return nil
 }
 
 // keepBlankItems keeps an empty repeat on a StringSlice option, which pflag
