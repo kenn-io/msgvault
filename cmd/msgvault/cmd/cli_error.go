@@ -278,10 +278,6 @@ func usageErr(cmd *cobra.Command, err error) error {
 	}
 }
 
-func unusedArgErr(cmd *cobra.Command, arg string) error {
-	return fmt.Errorf("%q takes no arguments, got %q", cmd.CommandPath(), arg)
-}
-
 func hintForAPICode(code string) string {
 	switch code {
 	case "message_not_found", "raw_message_not_found":

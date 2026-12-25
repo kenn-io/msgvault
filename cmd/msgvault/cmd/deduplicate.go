@@ -34,10 +34,10 @@ var deduplicateCmd = &cobra.Command{
 	Aliases: []string{"dedup", "dedupe"},
 	Short:   "Find and merge duplicate messages within an account",
 	Args: func(cmd *cobra.Command, args []string) error {
-		if len(args) == 0 {
+		err := usageErr(cmd, cobra.NoArgs(cmd, args))
+		if err == nil {
 			return nil
 		}
-		err := usageErr(cmd, unusedArgErr(cmd, args[0]))
 		if cmd.Flags().Changed("undo") {
 			return withHint(err, "to undo several runs, repeat --undo <batch-id>")
 		}
