@@ -50,8 +50,13 @@ type ICSMetadata struct {
 	ICalUID  string    `json:"ical_uid,omitempty"`
 	Stamp    time.Time `json:"ics_stamp"`
 	// Superseded marks an occurrence edit that a calendar server undid while
-	// keeping its series. It stays archived but overrides nothing.
+	// keeping its series, or that a later emailed series update left without
+	// its occurrence. It stays archived but overrides nothing.
 	Superseded bool `json:"superseded,omitzero"`
+	// Organizer replaces the retained event's organizer in its IDs once a later
+	// import added or removed one, so a series and its edited dates stay linked.
+	// It is empty when that import named no organizer.
+	Organizer *string `json:"organizer,omitzero"`
 }
 
 type ICSComponent struct {
@@ -68,6 +73,17 @@ func ICSMessageID(organizer, uid, recurrenceID string) string {
 	b, _ := json.Marshal([]string{organizer, uid, recurrenceID})
 	sum := sha256.Sum256(b)
 	return "calendar-invite:" + hex.EncodeToString(sum[:])
+}
+
+func (e *Event) setICSIdentity(organizer, uid string) {
+	var recurrenceID string
+	if e.Original != nil {
+		recurrenceID = e.Original.Key()
+	}
+	e.ProviderEventID = ICSMessageID(organizer, uid, recurrenceID)
+	if e.SeriesProviderID != "" {
+		e.SeriesProviderID = ICSMessageID(organizer, uid, "")
+	}
 }
 
 // DecodeICS reads a retained event; metadata carries the accepted status.
@@ -89,6 +105,9 @@ func DecodeICS(raw, metadata []byte, calendarZone string) (Event, bool, error) {
 	}
 	e := components[0].Event
 	e.ICalUID = components[0].UID
+	if meta.Organizer != nil {
+		e.setICSIdentity(*meta.Organizer, e.ICalUID)
+	}
 	if meta.Status != "" {
 		e.Status = meta.Status
 		if e.Status == "cancelled" && e.Kind == kindException {
@@ -138,7 +157,9 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 	// retains the original bytes.
 	text := raw
 	if !utf8.Valid(raw) {
-		text = []byte(textutil.EnsureUTF8(string(raw)))
+		// A fold can split a UTF-8 character (RFC 5545 §3.1). Rejoin
+		// the bytes before EnsureUTF8 decides whether to convert them.
+		text = []byte(textutil.EnsureUTF8(textutil.UnfoldICS(string(raw))))
 	}
 	decoder := ical.NewDecoder(bytes.NewReader(bytes.TrimPrefix(text, []byte{0xef, 0xbb, 0xbf})))
 	cal, err := decoder.Decode()
@@ -515,6 +536,7 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 	organizerSeen := false
 	for _, a := range p.Values("ATTENDEE") {
 		email := icsAttendeeEmail(&a)
+		name := a.Params.Get("CN")
 		role := "required"
 		switch {
 		case IsRoomAttendee(email, strings.EqualFold(a.Params.Get("CUTYPE"), "RESOURCE") || strings.EqualFold(a.Params.Get("CUTYPE"), "ROOM")):
@@ -524,6 +546,9 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		}
 		if (email != "" && email == organizerAttendeeEmail) || (organizer != nil && strings.TrimSpace(organizer.Value) != "" && strings.TrimSpace(a.Value) == strings.TrimSpace(organizer.Value)) {
 			organizerSeen = true
+			if strings.TrimSpace(name) == "" {
+				name = organizer.Params.Get("CN")
+			}
 			role = "organizer"
 		}
 		rsvp := "unknown"
@@ -537,7 +562,7 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		case "", "NEEDS-ACTION":
 			rsvp = "needs_action"
 		}
-		e.Attendees = append(e.Attendees, Attendee{Email: email, DisplayName: textutil.ReplaceNUL(a.Params.Get("CN")), Role: role, RSVP: rsvp})
+		e.Attendees = append(e.Attendees, Attendee{Email: email, DisplayName: textutil.ReplaceNUL(name), Role: role, RSVP: rsvp})
 	}
 	if organizer := p.Get("ORGANIZER"); c.OrganizerEmail != "" && !organizerSeen {
 		e.Attendees = append(e.Attendees, Attendee{Email: c.OrganizerEmail, DisplayName: textutil.ReplaceNUL(organizer.Params.Get("CN")), Role: "organizer", RSVP: "unknown"})

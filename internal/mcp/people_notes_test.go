@@ -440,7 +440,7 @@ func TestMCPSearchPeoplePrefersActiveParticipantSummary(t *testing.T) {
 		recordingPeopleBackend: &recordingPeopleBackend{
 			searchPage: &peoplebrowser.SearchPage{Rows: []query.PersonSummary{}},
 			profiles: []store.Person{{
-				ID: 7, VCardUID: "person-7", DisplayName: new("Example Contact"),
+				ID: 7, VCardUID: "person-7", DisplayName: new("Zoë Contact"),
 				ParticipantIDs: []int64{11, 12},
 			}},
 		},
@@ -450,7 +450,7 @@ func TestMCPSearchPeoplePrefersActiveParticipantSummary(t *testing.T) {
 		},
 	}
 
-	result := rawCallTool(t, peopleToolOptions(backend), ToolSearchPeople, map[string]any{"query": "", "limit": 20})
+	result := rawCallTool(t, peopleToolOptions(backend), ToolSearchPeople, map[string]any{"query": "zoe", "limit": 20})
 	require.NotEqual(true, result["isError"], "result: %#v", result)
 	rows, ok := toolStructuredContent(t, result)["rows"].([]any)
 	require.True(ok)

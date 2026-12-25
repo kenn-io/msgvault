@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"database/sql"
 	"fmt"
 	"io"
 	"math"
@@ -19,6 +20,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -66,8 +69,8 @@ func assertTableColumn(t *testing.T, header, label, row, value string) {
 
 func TestSearchTableMailStates(t *testing.T) {
 	rows := []query.MessageSummary{
-		{ID: 1, Subject: "Lunch", Labels: []string{"INBOX", "draft", "Project"}},
-		{ID: 2, Subject: "Lunch", Labels: []string{"DRAFT"}},
+		{ID: 1, Subject: "Lunch", Labels: []string{"INBOX", "DRAFT", "Project"}},
+		{ID: 2, Subject: "Lunch", IsDraft: true},
 		{ID: 3, Subject: "Lunch", Labels: []string{"TRASH", "SENT", "SENT"}},
 		{ID: 4, Subject: "Lunch", Labels: []string{"SPAM"}},
 	}
@@ -93,7 +96,7 @@ func TestSearchTableHybridStateWithScoresAndSnippet(t *testing.T) {
 	searchShowSnippet = true
 	t.Cleanup(func() { searchShowSnippet = previous })
 	rows := []daemonclient.CLIHybridSearchResult{
-		{ID: 1, Subject: "Lunch", SubjectBoosted: true, Message: query.MessageSummary{Labels: []string{"DRAFT"}, Snippet: "Tomorrow"}},
+		{ID: 1, Subject: "Lunch", SubjectBoosted: true, Message: query.MessageSummary{IsDraft: true, Snippet: "Tomorrow"}},
 	}
 	var out bytes.Buffer
 	require.NoError(t, writeHybridResultsTableWidth(&out, rows, true, 80))
@@ -105,11 +108,54 @@ func TestSearchTableHybridStateWithScoresAndSnippet(t *testing.T) {
 	assertTableColumn(t, lines[0], "SNIPPET", lines[2], "Tomorrow")
 }
 
+func TestSearchTableMarksDraftsFromTheArchive(t *testing.T) {
+	require := require.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("imap", "owner@example.com")
+	require.NoError(err)
+	conv, err := st.EnsureConversation(ctx, source.ID, "thread", "Quote")
+	require.NoError(err)
+	drafts, err := st.EnsureLabel(ctx, source.ID, "custom-drafts", "Drafts", "user")
+	require.NoError(err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE labels SET system_role = 'drafts' WHERE id = ?"), drafts)
+	require.NoError(err)
+
+	unsent, err := st.PersistMessageContext(ctx, &store.MessagePersistData{Message: &store.Message{
+		SourceID: source.ID, ConversationID: conv, SourceMessageID: "unsent", MessageType: "email",
+		Subject: sql.NullString{String: "Quote unsent", Valid: true},
+	}})
+	require.NoError(err)
+	require.NoError(st.AddMessageLabels(ctx, unsent, []int64{drafts}))
+
+	cmd, _, _ := emlArchiveCommand(t, st, nil)
+	client, _, err := OpenHTTPStore(cmd.Context())
+	require.NoError(err)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	resp, err := client.GetCLISearch(ctx, daemonclient.CLISearchRequest{Query: "subject:Quote", Limit: 10})
+	require.NoError(err)
+	require.Len(resp.Results, 1)
+	var out bytes.Buffer
+	require.NoError(writeSearchResultsTableWidth(&out, resp.Results, 0))
+	line := strings.Split(out.String(), "\n")[2]
+	assert.True(t, strings.HasSuffix(line, "  DRAFT"), "%q", line)
+}
+
 func TestSearchTableShortSenderLeavesRoomForSubject(t *testing.T) {
 	subject := strings.Repeat("complete subject ", 5)
 	var out bytes.Buffer
 	require.NoError(t, writeSearchResultsTableWidth(&out, []query.MessageSummary{{ID: 1, FromName: "F", Subject: subject}}, 120))
 	assert.Contains(t, out.String(), strings.TrimSpace(subject))
+}
+
+func TestSearchTableLongSenderLeavesRoomForExcerpt(t *testing.T) {
+	previous := searchShowSnippet
+	searchShowSnippet = true
+	t.Cleanup(func() { searchShowSnippet = previous })
+	rows := []query.MessageSummary{{ID: 1, SentAt: time.Date(2026, 9, 27, 0, 0, 0, 0, time.UTC), FromEmail: "alexandra.longname@example.com", Subject: "Quarterly report", SizeEstimate: 1024, Snippet: "Here is the quarterly report draft for your review"}}
+	var out bytes.Buffer
+	require.NoError(t, writeSearchResultsTableWidth(&out, rows, 80))
+	assert.Contains(t, out.String(), "Here is the quarterly ...")
 }
 
 func TestSearchTableEastAsianWidthSetting(t *testing.T) {
@@ -214,6 +260,8 @@ func (w *searchTableFailAfterWriter) Write(p []byte) (int, error) {
 func TestSearchTablePropagatesEveryWriteError(t *testing.T) {
 	for _, writes := range []int{0, 1, 2, 3} {
 		err := writeSearchResultsTableWidth(&searchTableFailAfterWriter{remaining: writes}, []query.MessageSummary{{ID: 1}}, 80)
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+		err = writeConversationSearchTableWidth(&searchTableFailAfterWriter{remaining: writes}, conversationTestHits()[:1], 80)
 		require.ErrorIs(t, err, io.ErrClosedPipe)
 	}
 	for _, writes := range []int{0, 1, 2} {

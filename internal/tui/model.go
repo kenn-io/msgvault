@@ -2,6 +2,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,8 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/render"
 	"go.kenn.io/msgvault/internal/update"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -83,11 +86,11 @@ type Options struct {
 
 	// ManifestSaver saves staged deletion manifests. When nil, manifests are
 	// saved under DataDir for tests or direct embedding.
-	ManifestSaver DeletionManifestSaver
+	ManifestSaver actions.DeletionManifestSaver
 
 	// AttachmentReader opens attachment content streams. When nil, exports read
 	// from DataDir/attachments for tests or direct embedding.
-	AttachmentReader AttachmentReader
+	AttachmentReader actions.AttachmentReader
 
 	// SemanticSearch enables the third TUI search mode. Callers should only set
 	// it after the daemon reports that vector search is configured.
@@ -342,17 +345,8 @@ const (
 	modalError
 )
 
-// searchModeKind represents the active message search strategy.
-type searchModeKind int
-
-const (
-	searchModeFast     searchModeKind = iota // Parquet metadata only (subject, sender, recipient)
-	searchModeDeep                           // SQLite FTS5 (includes body text)
-	searchModeSemantic                       // Hybrid lexical/vector ranking through the daemon
-)
-
 func (m Model) hasActiveSemanticSearch() bool {
-	return m.searchMode == searchModeSemantic && m.searchQuery != ""
+	return m.searchMode == actions.SearchModeSemantic && m.searchQuery != ""
 }
 
 // selectionState tracks selected items for batch operations.
@@ -431,8 +425,8 @@ type Model struct {
 	remoteDaemon    bool
 
 	// Terminal-dependent styles
-	styles        tuiStyles
-	markdownCache *markdownCache
+	styles        render.Styles
+	markdownCache *render.MarkdownCache
 
 	// Update notification
 	updateAvailable  string // Latest version if update available
@@ -461,7 +455,9 @@ type Model struct {
 	filters contentFilters
 
 	// Pagination config
-	pageSize int // Rows visible per page
+	pageSize         int // Rows visible per page
+	searchBatchSize  int // Search results per request, zero uses searchPageSize.
+	messageBatchSize int // Messages per request, zero uses messageListPageSize.
 
 	// Modal state
 	modal            modalType
@@ -476,7 +472,7 @@ type Model struct {
 	modalRetry func(*Model) tea.Cmd
 
 	// Action controller (deletion, export)
-	actions *ActionController
+	actions *actions.Controller
 
 	// Terminal dimensions
 	width  int
@@ -502,7 +498,7 @@ type Model struct {
 	textRequestID          uint64 // Latest Text navigation/data request
 
 	// Search state
-	searchMode        searchModeKind // Fast metadata, deep FTS, or semantic hybrid
+	searchMode        actions.SearchMode // Fast metadata, deep FTS, or semantic hybrid
 	semanticSearch    query.SemanticMessageSearcher
 	searchInput       textinput.Model // Text input for search query
 	searchTotalCount  int64           // Total matching messages (for pagination display)
@@ -598,7 +594,7 @@ func New(engine query.Engine, opts Options) Model {
 		timelineBackend:       opts.Timeline,
 		settingsBackend:       opts.SettingsBackend,
 		settings:              newSettingsState(),
-		actions: NewActionControllerWithOptions(engine, ActionControllerOptions{
+		actions: actions.NewControllerWithOptions(engine, actions.Options{
 			DataDir:             opts.DataDir,
 			AttachmentOutputDir: opts.ExportDir,
 			ManifestSaver:       opts.ManifestSaver,
@@ -635,10 +631,10 @@ func New(engine query.Engine, opts Options) Model {
 		pageSize:      20,
 		loading:       true,
 		spinnerActive: true,
-		styles:        newStyles(false),
-		markdownCache: newMarkdownCache(false, noColorRequested()),
+		styles:        render.NewStyles(false),
+		markdownCache: render.NewMarkdownCache(false, render.NoColorRequested()),
 		searchInput:   ti,
-		searchMode:    searchModeFast,
+		searchMode:    actions.SearchModeFast,
 	}
 }
 
@@ -782,7 +778,7 @@ func (m Model) loadData() tea.Cmd {
 			// SubAggregate is also valid without drill criteria and, unlike the
 			// generic Aggregate call, lets the TUI's mode constraint intersect
 			// an explicit message_type search instead of being overridden by it.
-			aggregateFilter := emailScopedMessageFilter(m.drillFilter)
+			aggregateFilter := actions.EmailScopedMessageFilter(m.drillFilter)
 			m.sourceScope.apply(&aggregateFilter)
 			aggregateFilter.WithAttachmentsOnly = m.filters.attachmentsOnly
 			aggregateFilter.HideDeletedFromSource = m.filters.hideDeletedFromSource
@@ -869,7 +865,7 @@ func (m Model) loadStats() tea.Cmd {
 			opts.SourceID = m.sourceScope.accountID
 			opts.SourceIDs = copySourceIDs(m.sourceScope.sourceIDs)
 			if m.sourceScope.virtualAccount != nil {
-				filter := emailScopedMessageFilter(query.MessageFilter{})
+				filter := actions.EmailScopedMessageFilter(query.MessageFilter{})
 				m.sourceScope.apply(&filter)
 				opts.Filter = &filter
 			}
@@ -965,7 +961,7 @@ type searchResultsMsg struct {
 	totalCount             int64             // Total matching messages (for "N of M" display)
 	stats                  *query.TotalStats // Aggregate stats for the search results (size, attachments, etc.)
 	query                  string
-	searchMode             searchModeKind
+	searchMode             actions.SearchMode
 	err                    error
 	requestID              uint64 // To detect stale responses
 	append                 bool   // True if these results should be appended (pagination)
@@ -1007,7 +1003,7 @@ type searchDebounceMsg struct {
 
 // exportResultMsg keeps the model's internal message name while sharing the
 // action controller's public result type.
-type exportResultMsg = ExportResultMsg
+type exportResultMsg = actions.ExportResultMsg
 
 // inlineSearchDebounceDelay is the delay before executing inline search (fast mode).
 const inlineSearchDebounceDelay = 100 * time.Millisecond
@@ -1030,12 +1026,6 @@ const flashDuration = 4 * time.Second
 // searchPageSize is the number of results per page for search pagination.
 const searchPageSize = 100
 
-// emailMessageType scopes the original TUI mode to email records. The shared
-// query datasets also contain meetings and text messages, so every Email-mode
-// query must carry this explicit constraint. Query engines interpret "email"
-// as typed email plus legacy NULL/empty message_type rows.
-const emailMessageType = "email"
-
 // messageListPageSize is the number of results per page for message list pagination.
 const messageListPageSize = 500
 
@@ -1051,13 +1041,14 @@ func (m Model) loadSearch(queryStr string) tea.Cmd {
 // loadSearchWithOffset executes the search query with pagination.
 func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults bool) tea.Cmd {
 	requestID := m.searchRequestID
+	limit := cmp.Or(m.searchBatchSize, searchPageSize)
 	presentationGeneration := m.presentationGeneration
 	modeLabel := "fast"
 	switch m.searchMode {
-	case searchModeFast:
-	case searchModeDeep:
+	case actions.SearchModeFast:
+	case actions.SearchModeDeep:
 		modeLabel = "deep"
-	case searchModeSemantic:
+	case actions.SearchModeSemantic:
 		modeLabel = "semantic"
 	}
 	scopeLabel := m.scopeLabelForLog()
@@ -1066,7 +1057,7 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 		func() tea.Msg {
 			ctx := context.Background()
 			q := search.ParseOR(queryStr)
-			searchFilter := emailScopedMessageFilter(m.searchFilter)
+			searchFilter := actions.EmailScopedMessageFilter(m.searchFilter)
 			m.sourceScope.apply(&searchFilter)
 
 			start := time.Now()
@@ -1098,9 +1089,9 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 				)
 			}()
 			switch m.searchMode {
-			case searchModeFast:
+			case actions.SearchModeFast:
 				// Fast search: single-scan with temp table materialization
-				result, fastErr := m.engine.SearchFastWithStats(ctx, q, queryStr, searchFilter, m.viewType, searchPageSize, offset)
+				result, fastErr := m.engine.SearchFastWithStats(ctx, q, queryStr, searchFilter, m.viewType, limit, offset)
 				if fastErr == nil {
 					results = result.Messages
 					totalCount = result.TotalCount
@@ -1109,10 +1100,10 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 					}
 				}
 				err = fastErr
-			case searchModeDeep:
+			case actions.SearchModeDeep:
 				// Deep search returns results and header metrics from one complete
 				// view filter so names, conversations, and empty buckets stay scoped.
-				result, deepErr := m.engine.SearchDeepWithStats(ctx, q, searchFilter, searchPageSize, offset)
+				result, deepErr := m.engine.SearchDeepWithStats(ctx, q, searchFilter, limit, offset)
 				if deepErr == nil {
 					results = result.Messages
 					totalCount = result.TotalCount
@@ -1128,7 +1119,7 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 					}
 				}
 				err = deepErr
-			case searchModeSemantic:
+			case actions.SearchModeSemantic:
 				if m.semanticSearch == nil {
 					err = errors.New("semantic search is not enabled")
 					break
@@ -1136,7 +1127,7 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 				result, semanticErr := m.semanticSearch.SearchSemanticMessages(ctx, query.SemanticMessageSearchRequest{
 					Query:  queryStr,
 					Filter: searchFilter,
-					Limit:  searchPageSize,
+					Limit:  limit,
 					Offset: offset,
 				})
 				err = semanticErr
@@ -1201,7 +1192,7 @@ func (m Model) buildMessageFilter() query.MessageFilter {
 	filter.Sorting.Direction = m.msgSortDirection
 	filter.WithAttachmentsOnly = m.filters.attachmentsOnly
 	filter.HideDeletedFromSource = m.filters.hideDeletedFromSource
-	filter.MessageType = emailMessageType
+	filter.MessageType = actions.EmailMessageType
 
 	// If not showing all messages and no drill filter, apply simple filter
 	if !m.allMessages && !m.hasDrillFilter() {
@@ -1239,6 +1230,10 @@ func (m Model) buildMessageFilter() query.MessageFilter {
 	return filter
 }
 
+func (m Model) messagePageSize() int {
+	return cmp.Or(m.messageBatchSize, messageListPageSize)
+}
+
 // loadMessages fetches messages based on current filter (first page).
 func (m Model) loadMessages() tea.Cmd {
 	return m.loadMessagesWithOffset(0, false)
@@ -1255,7 +1250,7 @@ func (m Model) loadMessagesWithOffset(offset int, appendMode bool) tea.Cmd {
 	load = safeCmdWithPanic(
 		func() tea.Msg {
 			filter := m.buildMessageFilter()
-			filter.Pagination.Limit = messageListPageSize
+			filter.Pagination.Limit = m.messagePageSize()
 			filter.Pagination.Offset = offset
 
 			start := time.Now()
@@ -1354,7 +1349,7 @@ func (m Model) loadThreadMessages(conversationID int64) tea.Cmd {
 		func() tea.Msg {
 			filter := query.MessageFilter{
 				ConversationID: &conversationID,
-				MessageType:    emailMessageType,
+				MessageType:    actions.EmailMessageType,
 				Sorting:        query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortAsc},
 				Pagination:     query.Pagination{Limit: threadLimit + 1}, // Request one extra to detect truncation
 			}
@@ -1390,21 +1385,13 @@ func (m Model) loadThreadMessages(conversationID int64) tea.Cmd {
 	return load
 }
 
-// emailScopedMessageFilter applies the Email-mode contract at the engine
-// boundary. Keeping this out of hasDrillFilter means the mandatory mode scope
-// does not make every top-level view look like a user-selected drill-down.
-func emailScopedMessageFilter(filter query.MessageFilter) query.MessageFilter {
-	filter.MessageType = emailMessageType
-	return filter
-}
-
 // emailScopedSearchQuery intersects a parsed aggregate search with Email mode.
 // A non-nil empty account scope is MergeFilterIntoQuery's match-nothing signal
 // for conflicting message types.
 func emailScopedSearchQuery(raw string) (string, bool) {
 	merged := query.MergeFilterIntoQuery(
 		search.ParseOR(raw),
-		query.MessageFilter{MessageType: emailMessageType},
+		query.MessageFilter{MessageType: actions.EmailMessageType},
 	)
 	noMatches := merged.AccountIDs != nil && len(merged.AccountIDs) == 0
 	return search.Format(merged), noMatches
@@ -1504,8 +1491,8 @@ func (m Model) Update(msg tea.Msg) (result tea.Model, command tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.handleKeyPress(msg)
 	case tea.BackgroundColorMsg:
-		m.styles = newStyles(msg.IsDark())
-		m.markdownCache.setDark(msg.IsDark())
+		m.styles = render.NewStyles(msg.IsDark())
+		m.markdownCache.SetDark(msg.IsDark())
 		return m, nil
 	case tea.WindowSizeMsg:
 		return m.handleWindowSize(msg)
@@ -1581,11 +1568,11 @@ func (m Model) Update(msg tea.Msg) (result tea.Model, command tea.Cmd) {
 		return m.handlePeopleActivityLoaded(msg)
 	case peopleActivityMessageLoadedMsg:
 		return m.handlePeopleActivityMessageLoaded(msg)
-	case ExportResultMsg:
+	case actions.ExportResultMsg:
 		return m.handleExportResult(msg)
-	case saveMessageResultMsg:
+	case actions.SaveMessageResultMsg:
 		m.savingMessage = false
-		return m.showExportResult(ExportResultMsg(msg), func(m *Model) tea.Cmd {
+		return m.showExportResult(actions.ExportResultMsg(msg), func(m *Model) tea.Cmd {
 			m.savingMessage = true
 			return nil
 		})
@@ -1754,7 +1741,7 @@ func (m Model) handleTextMessagesLoaded(msg textMessagesLoadedMsg) (tea.Model, t
 	}
 	m.textState.cursor = 0
 	m.textState.scrollOffset = 0
-	cmd := m.acceptedSearchAction(msg.query, searchModeFast, len(msg.messages))
+	cmd := m.acceptedSearchAction(msg.query, actions.SearchModeFast, len(msg.messages))
 	return m, cmd
 }
 
@@ -1768,7 +1755,7 @@ func (m Model) handleTextSearchResult(msg textSearchResultMsg) (tea.Model, tea.C
 		return m, nil
 	}
 	if msg.err != nil {
-		m.showLoadError(msg.err, msg.retry, nil)
+		m.showLoadError(msg.err, msg.retry, m.dropTextSearchStep())
 		return m, nil
 	}
 	// Show search results as a timeline. TextSearch returns newest first, so
@@ -1782,8 +1769,23 @@ func (m Model) handleTextSearchResult(msg textSearchResultMsg) (tea.Model, tea.C
 	m.textState.unfilteredMessages = nil
 	m.textState.cursor = 0
 	m.textState.scrollOffset = 0
-	cmd := m.acceptedSearchAction(msg.query, searchModeFast, len(msg.messages))
+	cmd := m.acceptedSearchAction(msg.query, actions.SearchModeFast, len(msg.messages))
 	return m, cmd
+}
+
+// dropTextSearchStep removes the back step saved when a failed search was
+// submitted from a list, and returns how a retry saves it again. A search from
+// the global results, a timeline, saved none.
+func (m *Model) dropTextSearchStep() func(*Model) {
+	last := len(m.textState.breadcrumbs) - 1
+	if m.textState.level == textLevelTimeline || last < 0 {
+		return nil
+	}
+	step := m.textState.breadcrumbs[last]
+	m.textState.breadcrumbs = m.textState.breadcrumbs[:last]
+	return func(m *Model) {
+		m.textState.breadcrumbs = append(m.textState.breadcrumbs, step)
+	}
 }
 
 // handleTextStatsLoaded processes text stats load completion.
@@ -1888,7 +1890,7 @@ func (m Model) handleDataLoaded(msg dataLoadedMsg) (tea.Model, tea.Cmd) {
 		m.contextStats = nil
 	}
 	if active {
-		cmd := m.acceptedSearchAction(msg.searchQuery, searchModeFast, len(msg.rows))
+		cmd := m.acceptedSearchAction(msg.searchQuery, actions.SearchModeFast, len(msg.rows))
 		return m, cmd
 	}
 	return m, nil
@@ -2269,10 +2271,10 @@ func (m Model) handleExportResult(msg exportResultMsg) (tea.Model, tea.Cmd) {
 
 // showExportResult reports a finished action. busy restores the state the
 // action ran under, for when a failed one is retried.
-func (m Model) showExportResult(msg ExportResultMsg, busy func(*Model) tea.Cmd) (tea.Model, tea.Cmd) {
+func (m Model) showExportResult(msg actions.ExportResultMsg, busy func(*Model) tea.Cmd) (tea.Model, tea.Cmd) {
 	m.modal = modalExportResult
 	m.modalRetry = nil
-	if retry := msg.retry; retry != nil {
+	if retry := msg.Retry; retry != nil {
 		m.modalRetry = func(m *Model) tea.Cmd {
 			return tea.Batch(busy(m), retry)
 		}
@@ -2523,7 +2525,7 @@ func (m Model) stageAllMatchesForDeletion() (tea.Model, tea.Cmd) {
 	return m.stageAllMatchesForDeletionContext(m.deletionContext(true))
 }
 
-func (m Model) stageAllMatchesForDeletionContext(ctx DeletionContext) (tea.Model, tea.Cmd) {
+func (m Model) stageAllMatchesForDeletionContext(ctx actions.DeletionContext) (tea.Model, tea.Cmd) {
 	if m.deletionLoading {
 		return m, nil
 	}
@@ -2553,14 +2555,14 @@ func (m Model) stageForDeletionContext(allMatches bool) (tea.Model, tea.Cmd) {
 	return m.applyPreparedDeletion(manifest, err, retryStage(allMatches))
 }
 
-func (m Model) deletionContext(allMatches bool) DeletionContext {
+func (m Model) deletionContext(allMatches bool) actions.DeletionContext {
 	scope := m.sourceScope
 	var drillFilter *query.MessageFilter
 	if m.hasDrillFilter() {
 		f := m.drillFilter
 		drillFilter = &f
 	}
-	dctx := DeletionContext{
+	dctx := actions.DeletionContext{
 		AggregateSelection: m.selection.aggregateKeys,
 		MessageSelection:   m.selection.messageIDs,
 		AggregateViewType:  m.selection.aggregateViewType,
@@ -2626,7 +2628,7 @@ func retryStage(allMatches bool) func(*Model) tea.Cmd {
 	})
 }
 
-func retryAllMatchesStage(ctx DeletionContext) func(*Model) tea.Cmd {
+func retryAllMatchesStage(ctx actions.DeletionContext) func(*Model) tea.Cmd {
 	return retryDeletionStage(func(m Model) (tea.Model, tea.Cmd) {
 		return m.stageAllMatchesForDeletionContext(ctx)
 	})
@@ -2635,7 +2637,7 @@ func retryAllMatchesStage(ctx DeletionContext) func(*Model) tea.Cmd {
 // deletionPrepareRetry offers retry only for a failure repeating it can fix,
 // so a query the daemon refused gets none.
 func deletionPrepareRetry(err error, retry func(*Model) tea.Cmd) func(*Model) tea.Cmd {
-	if _, ok := errors.AsType[*retryableDeletionError](err); ok && retryableAPIError(err) {
+	if _, ok := errors.AsType[*actions.RetryableDeletionError](err); ok && retryableAPIError(err) {
 		return retry
 	}
 	return nil
@@ -2841,14 +2843,14 @@ func reportTelemetryCmd(report func(context.Context) error) tea.Cmd {
 	}
 }
 
-func (m *Model) acceptedSearchAction(query string, mode searchModeKind, count int) tea.Cmd {
+func (m *Model) acceptedSearchAction(query string, mode actions.SearchMode, count int) tea.Cmd {
 	submitted := m.submittedQuery == query
 	m.submittedQuery = ""
 	if strings.TrimSpace(query) == "" {
 		return nil
 	}
 	kind := "text"
-	if mode == searchModeSemantic {
+	if mode == actions.SearchModeSemantic {
 		kind = "hybrid"
 	}
 	var empty tea.Cmd

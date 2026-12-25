@@ -439,6 +439,29 @@ func TestFirstLine(t *testing.T) {
 	}
 }
 
+func TestStripImportControls(t *testing.T) {
+	assert.Equal(t, "firstrest", textutil.StripImportControls("first\x1bPrest"))
+	assert.Equal(t, "seeq\nnext line", textutil.StripImportControls("see\x1bPq\nnext line"))
+	assert.Equal(t, "ab", textutil.StripImportControls("a\x1b]0;x\nsecret\x07b"))
+	for _, escape := range []string{"\x1bP", "\x1b_", "\x1bX", "\x1b^"} {
+		assert.Equal(t, "firsthidden\nsecond\u200f", textutil.StripImportControls("first"+escape+"hidden\nsecond\u200f"))
+	}
+}
+
+func TestStripUnicodeOSC(t *testing.T) {
+	for _, tt := range []struct{ name, input, want string }{
+		{"BEL", "a\x1b]0;日本語\x07b", "ab"},
+		{"ST", "a\x1b]0;日本語\x1b\\b", "ab"},
+		{"hyperlink", "a\x1b]8;;https://example.org/日本語\x1b\\link\x1b]8;;\x1b\\b", "alinkb"},
+		{"unterminated", "a\x1b]0;日本語", "a"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, textutil.SanitizeTerminal(tt.input))
+			assert.Equal(t, tt.want, textutil.StripImportControls(tt.input))
+		})
+	}
+}
+
 func TestSanitizeTerminal(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -447,6 +470,8 @@ func TestSanitizeTerminal(t *testing.T) {
 	}{
 		{"plain text", "Hello World", "Hello World"},
 		{"preserves tabs", "col1\tcol2", "col1\tcol2"},
+		{"strips direction overrides", "report\u202egnp.exe\u202c", "reportgnp.exe"},
+		{"preserves joined emoji", "👩‍💻", "👩‍💻"},
 		{"replaces newlines with spaces", "line1\nline2", "line1 line2"},
 		{"replaces CR with space", "over\rwrite", "over write"},
 		{"strips CSI color", "\x1b[31mred\x1b[0m", "red"},
@@ -478,6 +503,7 @@ func TestSanitizeTerminalMultiline(t *testing.T) {
 		want  string
 	}{
 		{"preserves newlines", "line1\nline2", "line1\nline2"},
+		{"strips direction isolates but keeps shaping", "\u2067می\u200cروم\u2069\n\t👩‍💻", "می\u200cروم\n\t👩‍💻"},
 		{"normalizes CRLF", "line1\r\nline2", "line1\nline2"},
 		{"strips carriage returns", "over\rwrite", "overwrite"},
 		{"strips OSC while preserving surrounding lines", "before\n\x1b]52;c;evil\x07after", "before\nafter"},

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // Register pgx driver for database/sql
@@ -42,6 +43,32 @@ func (d *PostgreSQLDialect) Rebind(query string) string {
 
 func (d *PostgreSQLDialect) UnicodeLowerExpression(expr string) string {
 	return "LOWER(" + expr + ")"
+}
+
+// Translate only accented Latin letters. Normalizing the whole string
+// would also split voiced kana and Hangul syllables into searchable parts.
+var pgAccentTranslation = sync.OnceValue(func() string {
+	var from, to strings.Builder
+	for _, span := range unicode.Latin.R16 {
+		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
+			if unicode.ToLower(r) != r {
+				continue
+			}
+			if folded := textutil.FoldAccents(string(r)); folded != string(r) {
+				from.WriteRune(r)
+				to.WriteString(folded)
+			}
+		}
+	}
+	return "'" + from.String() + "', '" + to.String() + "'"
+})
+
+func (d *PostgreSQLDialect) FoldExpression(expr string) string {
+	folded := "regexp_replace(translate(LOWER(" + expr + "), " + pgAccentTranslation() + "), '([a-zß-ɏ])[\u0300-\u036f]+', '\\1', 'g')"
+	if expr == "?" || strings.HasPrefix(expr, "$") {
+		return folded
+	}
+	return "CASE WHEN octet_length(" + expr + ") = char_length(" + expr + ") THEN LOWER(" + expr + ") ELSE " + folded + " END"
 }
 
 func (d *PostgreSQLDialect) BlobPrefixSQL(column string) string {
@@ -651,6 +678,8 @@ func (d *PostgreSQLDialect) LegacyColumnMigrations() []ColumnMigration {
 		{`ALTER TABLE carddav_publications ADD COLUMN IF NOT EXISTS approved_mutation_revision BIGINT`, "carddav_publications.approved_mutation_revision"},
 		{`ALTER TABLE person_sweep_cursors ADD COLUMN IF NOT EXISTS backstop_upper_key TEXT NOT NULL DEFAULT ''`, "person_sweep_cursors.backstop_upper_key"},
 		{`ALTER TABLE person_sweep_cursors ADD COLUMN IF NOT EXISTS backstop_after_key TEXT NOT NULL DEFAULT ''`, "person_sweep_cursors.backstop_after_key"},
+		{`ALTER TABLE carddav_address_books ADD COLUMN IF NOT EXISTS chat_handles BOOLEAN NOT NULL DEFAULT FALSE`, "carddav_address_books.chat_handles"},
+		{`ALTER TABLE carddav_address_books ADD COLUMN IF NOT EXISTS publish_policy TEXT NOT NULL DEFAULT 'manual'`, "carddav_address_books.publish_policy"},
 		{`ALTER TABLE carddav_address_books ADD COLUMN IF NOT EXISTS needs_full_reconcile BOOLEAN NOT NULL DEFAULT FALSE`, "carddav_address_books.needs_full_reconcile"},
 		{`ALTER TABLE carddav_address_books ADD COLUMN IF NOT EXISTS sync_token TEXT NOT NULL DEFAULT ''`, "carddav_address_books.sync_token"},
 		{`ALTER TABLE carddav_conflicts ADD COLUMN IF NOT EXISTS review_revision BIGINT NOT NULL DEFAULT 1`, "carddav_conflicts.review_revision"},
@@ -2334,7 +2363,7 @@ var exclusiveLockTables = []string{
 	// mutation, and the counts row cascades with its source.
 	"source_message_counts", "source_message_count_deltas",
 	"collections", "collection_sources", "account_identities", "applied_migrations",
-	"source_merges", "source_settings", "source_merge_preserved_labels",
+	"source_merges", "source_settings", "delivery_source_policies", "source_merge_preserved_labels",
 	// Source merge takes the identity row before any archive writes, matching
 	// BeginExclusive. Subset copies write these markers only to new SQLite DBs.
 	"source_merge_messages", "source_merge_archive_only_messages", "source_merge_conversations",

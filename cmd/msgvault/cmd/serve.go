@@ -28,7 +28,6 @@ import (
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/bland"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/carddav"
@@ -49,6 +48,7 @@ import (
 	"go.kenn.io/msgvault/internal/kataevidence"
 	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/mcpevents"
+	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/msmail"
@@ -65,6 +65,9 @@ import (
 	"go.kenn.io/msgvault/internal/pocket"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
@@ -141,8 +144,8 @@ var runDerivedCacheSubprocess = func(ctx context.Context, analyticsDir string) e
 		// never create a cache that configuration (engine="sql",
 		// auto_build_cache=false, PostgreSQL) deliberately leaves absent;
 		// the caller reports the cache stale instead.
-		readiness, inspectErr := query.InspectCacheReadiness(analyticsDir)
-		if inspectErr == nil && readiness == query.CacheAbsent {
+		readiness, inspectErr := cachepub.InspectCacheReadiness(analyticsDir)
+		if inspectErr == nil && readiness == cachepub.CacheAbsent {
 			return api.ErrIdentityCacheBuildRequired
 		}
 		if inspectErr != nil {
@@ -1990,7 +1993,7 @@ func runDaemonSQLQueryWithJobs(
 	if jobs == nil || c == nil || s == nil {
 		return nil, nil, errors.New("daemon cache refresh unavailable")
 	}
-	if err := query.EnsureReadOnly(sqlStr); err != nil {
+	if err := readonly.EnsureReadOnly(sqlStr); err != nil {
 		return nil, nil, err
 	}
 	if s.IsPostgreSQL() {
@@ -2044,7 +2047,8 @@ func runDaemonSQLQueryWithJobs(
 	}
 	// Raw SQL over a SQLite archive must use the committed Parquet views,
 	// even if the aggregate engine is a SQL-capable fallback.
-	querier, ok := engine.(*query.DuckDBEngine)
+	current, ok := engine.(*analytics.Engine)
+	var querier query.SQLQuerier = current
 	if options.archiveOnly {
 		duckOptions, err := cachebuild.RequestDuckDBOptions(c)
 		if err != nil {
@@ -2054,7 +2058,7 @@ func runDaemonSQLQueryWithJobs(
 		duckOptions.ConversationPolicyRevision = s.ConversationPolicyRevision
 		duckEngine, err := query.NewArchiveDuckDBEngine(ctx, c.AnalyticsDir(), duckOptions)
 		if err != nil {
-			if errors.Is(err, query.ErrCacheUnavailable) {
+			if errors.Is(err, cachepub.ErrCacheUnavailable) {
 				return acceptUnavailableCacheQuery(c, jobs, options.fresh)
 			}
 			return nil, nil, fmt.Errorf("open archive SQL engine: %w", err)
@@ -2064,7 +2068,7 @@ func runDaemonSQLQueryWithJobs(
 	} else if !ok {
 		duckEngine, err := cachebuild.OpenRequestDuckDBEngine(ctx, c, s)
 		if err != nil {
-			if errors.Is(err, query.ErrCacheUnavailable) {
+			if errors.Is(err, cachepub.ErrCacheUnavailable) {
 				return acceptUnavailableCacheQuery(c, jobs, options.fresh)
 			}
 			return nil, nil, fmt.Errorf("open DuckDB query engine: %w", err)
@@ -2074,7 +2078,7 @@ func runDaemonSQLQueryWithJobs(
 	}
 	result, err := queryCommittedSQL(ctx, querier, sqlStr, staleness)
 	if err != nil {
-		if errors.Is(err, query.ErrCacheUnavailable) {
+		if errors.Is(err, cachepub.ErrCacheUnavailable) {
 			return acceptUnavailableCacheQuery(c, jobs, options.fresh)
 		}
 		return nil, nil, err
@@ -2643,11 +2647,11 @@ func (a *storeAPIAdapter) KataDocbankBinding(ctx context.Context, destination st
 }
 
 func (a *storeAPIAdapter) MediaRevision(ctx context.Context, attachmentID int64) (string, error) {
-	revision, err := beeper.MediaRevision(ctx, a.store, attachmentID)
-	if beeper.MediaRevisionUnavailable(err) {
+	revision, err := mediasubmit.MediaRevision(ctx, a.store, attachmentID)
+	if mediasubmit.MediaRevisionUnavailable(err) {
 		return "", kataevidence.ErrUnavailable
 	}
-	if beeper.MediaRevisionChanged(err) {
+	if mediasubmit.MediaRevisionChanged(err) {
 		return "", kataevidence.ErrChanged
 	}
 	return revision, err
@@ -4688,7 +4692,7 @@ func (a *storeAPIAdapter) RefreshIdentityDatasets(ctx context.Context) (int64, e
 		}
 		return 0, err
 	}
-	state, err := query.ReadCacheSyncState(a.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(a.analyticsDir)
 	if err != nil {
 		if ctx.Err() == nil {
 			a.QueueCardDAVIdentityCacheRefresh(ctx)
@@ -5568,6 +5572,10 @@ func scheduledTeamsImportOptions(email string, cfg *config.Config) teams.ImportO
 		MediaPolicy:     cfg.Teams.MediaPolicy(email),
 		IncludeChannels: true,
 	}
+}
+
+func (a *storeAPIAdapter) LoadMessageMarks(ctx context.Context, ids []int64) (map[int64]store.MessageMarks, error) {
+	return a.store.LoadMessageMarks(ctx, ids)
 }
 
 func (a *storeAPIAdapter) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, includeSnippet bool) (map[int64]store.SearchMetadata, error) {
