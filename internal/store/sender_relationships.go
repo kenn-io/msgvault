@@ -25,7 +25,7 @@ func rawEmailImportSQL(m string) string {
 // senderNativeOwnershipSQL is true when the source itself marks message m as the
 // owner's. Raw email imports can carry historical address-derived ownership.
 func (s *Store) senderNativeOwnershipSQL() string {
-	sent := sentConfirmedSQL(s.dialect, "", "m", "src")
+	sent := SentConfirmedSQL(s.dialect, "", "m", "src")
 	// Microsoft mail sets the flag for every message with the owner's address in
 	// From, which its sender chooses. Only the Sent Items and Drafts folders count.
 	return `(CASE src.source_type WHEN 'msmail' THEN ` + sent + ` OR ` + outboundEvidenceExistsSQL("m") + `

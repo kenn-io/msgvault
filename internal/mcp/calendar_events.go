@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -30,28 +31,28 @@ func listCalendarEventsDefinition() toolDefinition {
 	return d
 }
 
-func (h *handlers) listCalendarEvents(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) listCalendarEvents(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	from, err := meetingTimestampArg(args, "from")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if from == nil {
-		return toolErrorResult("from is required and must be an RFC3339 timestamp"), nil
+		return contract.ErrorResult("from is required and must be an RFC3339 timestamp"), nil
 	}
 	to, err := meetingTimestampArg(args, "to")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if to == nil {
-		return toolErrorResult("to is required and must be an RFC3339 timestamp"), nil
+		return contract.ErrorResult("to is required and must be an RFC3339 timestamp"), nil
 	}
 	if !from.Before(*to) {
-		return toolErrorResult("from must be before to"), nil
+		return contract.ErrorResult("from must be before to"), nil
 	}
 	page, err := h.calEvents.ListCalendarOccurrencesContext(ctx, *from, *to)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
-	return jsonResult(page)
+	return contract.JSONResult(page)
 }

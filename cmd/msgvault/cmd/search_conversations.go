@@ -33,8 +33,7 @@ func writeConversationSearchTableWidth(out io.Writer, hits []query.ConversationH
 		return nil
 	}
 	headers := []string{"ID", "DATE", "WITH", "SUBJECT", "MESSAGES"}
-	// The displayed message's labels keep a draft from reading as a sent reply.
-	states := searchTableStates(len(hits), func(i int) []string { return hits[i].Labels })
+	states := searchTableStates(len(hits), func(i int) ([]string, bool) { return hits[i].Labels, hits[i].IsDraft })
 	if states != nil {
 		headers = append(headers, "STATE")
 	}

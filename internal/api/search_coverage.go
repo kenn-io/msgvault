@@ -12,6 +12,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -93,7 +94,7 @@ func (s *Server) handleSearchCoverage(w http.ResponseWriter, r *http.Request) {
 	}
 	explorer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	counter, _ := backend.(vector.FilteredCoverageBackend)

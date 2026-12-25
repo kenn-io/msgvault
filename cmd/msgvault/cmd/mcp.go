@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
@@ -374,7 +375,7 @@ type daemonMCPPersonFileSearcher struct{ client *daemonclient.Client }
 
 func (s daemonMCPPersonFileSearcher) SearchPersonFiles(
 	ctx context.Context,
-	request mcpserver.PersonFileSearchRequest,
+	request searchapi.PersonFileSearchRequest,
 ) (generated.PersonFileSearchHTTPResponse, error) {
 	return s.client.SearchPersonFiles(ctx, daemonclient.PersonFileSearchOptions{
 		PersonID: request.PersonID, Directions: request.Directions,
@@ -385,7 +386,7 @@ func (s daemonMCPPersonFileSearcher) SearchPersonFiles(
 
 type daemonMCPVisualSearcher struct{ client *daemonclient.Client }
 
-func (s daemonMCPVisualSearcher) SearchVisualAttachments(ctx context.Context, request mcpserver.VisualSearchRequest) (*visual.SearchResponse, error) {
+func (s daemonMCPVisualSearcher) SearchVisualAttachments(ctx context.Context, request searchapi.VisualSearchRequest) (*visual.SearchResponse, error) {
 	return s.client.SearchVisualAttachmentsFiltered(ctx, daemonclient.VisualSearchOptions{
 		Text: request.Text, Image: request.Image, Limit: request.Limit, Cursor: request.Cursor,
 		SenderPersonID: request.SenderPersonID, SourceID: request.SourceID, MessageID: request.MessageID,
@@ -409,8 +410,8 @@ func (s daemonMCPManifestSaver) SaveManifest(ctx context.Context, manifest *dele
 
 func (s daemonMCPHybridSearcher) SearchHybrid(
 	ctx context.Context,
-	req mcpserver.HybridSearchRequest,
-) (*mcpserver.HybridSearchResult, error) {
+	req searchapi.HybridSearchRequest,
+) (*searchapi.HybridSearchResult, error) {
 	resp, err := s.client.GetCLIHybridSearch(ctx, daemonclient.CLIHybridSearchRequest{
 		Query:          req.Query,
 		Account:        req.Account,
@@ -426,12 +427,12 @@ func (s daemonMCPHybridSearcher) SearchHybrid(
 		return nil, err
 	}
 	if resp == nil {
-		return &mcpserver.HybridSearchResult{}, nil
+		return &searchapi.HybridSearchResult{}, nil
 	}
 
-	hits := make([]mcpserver.HybridSearchHit, len(resp.Results))
+	hits := make([]searchapi.HybridSearchHit, len(resp.Results))
 	for i, hit := range resp.Results {
-		out := mcpserver.HybridSearchHit{
+		out := searchapi.HybridSearchHit{
 			ID:               hit.ID,
 			Summary:          new(hit.Message),
 			RRFScore:         hit.RRFScore,
@@ -441,9 +442,9 @@ func (s daemonMCPHybridSearcher) SearchHybrid(
 			MatchesTruncated: hit.MatchesTruncated,
 		}
 		if len(hit.Matches) > 0 {
-			out.Matches = make([]mcpserver.HybridSearchMatch, len(hit.Matches))
+			out.Matches = make([]searchapi.HybridSearchMatch, len(hit.Matches))
 			for j, match := range hit.Matches {
-				out.Matches[j] = mcpserver.HybridSearchMatch{
+				out.Matches[j] = searchapi.HybridSearchMatch{
 					CharOffset: match.CharOffset,
 					Snippet:    match.Snippet,
 					Line:       match.Line,
@@ -453,18 +454,18 @@ func (s daemonMCPHybridSearcher) SearchHybrid(
 		}
 		hits[i] = out
 	}
-	return &mcpserver.HybridSearchResult{
+	return &searchapi.HybridSearchResult{
 		Hits:          hits,
 		PoolSaturated: resp.PoolSaturated,
 		Accelerator:   resp.Accelerator,
 		HasMore:       resp.HasMore,
 		TookMS:        resp.TookMS,
-		Timings: mcpserver.HybridSearchTimings{
+		Timings: searchapi.HybridSearchTimings{
 			QueryEmbeddingMS: resp.Timings.QueryEmbeddingMS,
 			RetrievalMS:      resp.Timings.RetrievalMS,
 			HydrationMS:      resp.Timings.HydrationMS,
 		},
-		Generation: mcpserver.HybridGeneration{
+		Generation: searchapi.HybridGeneration{
 			ID:          resp.Generation.ID,
 			Model:       resp.Generation.Model,
 			Dimension:   resp.Generation.Dimension,
@@ -480,8 +481,8 @@ type daemonMCPSimilarSearcher struct {
 
 func (s daemonMCPSimilarSearcher) FindSimilar(
 	ctx context.Context,
-	req mcpserver.SimilarSearchRequest,
-) (*mcpserver.SimilarSearchResult, error) {
+	req searchapi.SimilarSearchRequest,
+) (*searchapi.SimilarSearchResult, error) {
 	resp, err := s.client.FindSimilarMessages(ctx, daemonclient.SimilarSearchRequest{
 		SourceID:      req.SourceID,
 		AccountScopes: search.CloneAccountScopes(req.AccountScopes),
@@ -497,12 +498,12 @@ func (s daemonMCPSimilarSearcher) FindSimilar(
 		return nil, err
 	}
 	if resp == nil {
-		return &mcpserver.SimilarSearchResult{SeedMessageID: req.MessageID}, nil
+		return &searchapi.SimilarSearchResult{SeedMessageID: req.MessageID}, nil
 	}
-	return &mcpserver.SimilarSearchResult{
+	return &searchapi.SimilarSearchResult{
 		SeedMessageID: resp.SeedMessageID,
 		Accelerator:   resp.Accelerator,
-		Generation: mcpserver.HybridGeneration{
+		Generation: searchapi.HybridGeneration{
 			ID:          resp.Generation.ID,
 			Model:       resp.Generation.Model,
 			Dimension:   resp.Generation.Dimension,
@@ -510,7 +511,7 @@ func (s daemonMCPSimilarSearcher) FindSimilar(
 			State:       resp.Generation.State,
 		},
 		TookMS: resp.TookMS,
-		Timings: mcpserver.SimilarSearchTimings{
+		Timings: searchapi.SimilarSearchTimings{
 			SeedLookupMS: resp.Timings.SeedLookupMS,
 			RetrievalMS:  resp.Timings.RetrievalMS,
 			HydrationMS:  resp.Timings.HydrationMS,

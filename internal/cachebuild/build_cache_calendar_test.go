@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/assert"
@@ -151,7 +151,7 @@ func TestBuildCache_AllCalendarEventsWritesAnalyticalCacheState(t *testing.T) {
 
 	data, err := os.ReadFile(filepath.Join(analyticsDir, "_last_sync.json"))
 	require.NoError(err, "cache state should be written")
-	var state query.CacheSyncState
+	var state cachepub.CacheSyncState
 	require.NoError(json.Unmarshal(data, &state), "decode cache state")
 	assert.Equal(result.MaxMessageID, state.LastMessageID, "state records the covered calendar-event watermark")
 

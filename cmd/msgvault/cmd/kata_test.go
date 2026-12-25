@@ -18,12 +18,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/kataevidence"
 	"go.kenn.io/msgvault/internal/kataissues"
+	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/testutil/katatest"
@@ -228,7 +228,7 @@ func TestKataDocbankThroughDaemonAdapter(t *testing.T) {
 	t.Cleanup(docbank.Close)
 	archiveUID, err := st.ArchiveUIDContext(t.Context())
 	require.NoError(err)
-	revision, err := beeper.MediaRevision(t.Context(), st, attachmentID)
+	revision, err := mediasubmit.MediaRevision(t.Context(), st, attachmentID)
 	require.NoError(err)
 	mapping := store.BeeperMediaMapping{DestinationKey: docbankmedia.DestinationKey(docbank.URL, archiveUID), OccurrenceRef: "msgvault:voice1", Revision: revision,
 		SourceType: "beeper", SourceIdentifier: "signal", SourceConversationID: "default-thread", SourceMessageID: "voice1",

@@ -23,7 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
@@ -595,7 +595,7 @@ func (l *daemonRestoreTargetLease) invalidateRestoreCache(ctx context.Context, r
 
 	// Lock files are siblings of analytics. Create them through the pinned
 	// root and verify the path-based flock acquired the same inodes.
-	for _, name := range []string{cachebuild.CacheBuilderLockPath(cache), query.CacheBuildLockPath(cache)} {
+	for _, name := range []string{cachebuild.CacheBuilderLockPath(cache), cachepub.CacheBuildLockPath(cache)} {
 		f, err := root.OpenFile(name, os.O_CREATE|os.O_RDWR, 0600)
 		if err != nil {
 			return fmt.Errorf("open pinned cache lock: %w", err)
@@ -625,7 +625,7 @@ func (l *daemonRestoreTargetLease) invalidateRestoreCache(ctx context.Context, r
 				return fmt.Errorf("restore cache lock %s changed", name)
 			}
 		}
-		err := root.Remove(query.CacheStatePath(cache))
+		err := root.Remove(cachepub.CacheStatePath(cache))
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}

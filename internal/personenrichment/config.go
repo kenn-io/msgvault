@@ -85,7 +85,7 @@ func (c *Config) ApplyDefaults() {
 }
 
 func (c Config) Validate() error {
-	if _, err := cronexpr.Parser.Parse(c.Schedule); err != nil {
+	if err := cronexpr.Validate(c.Schedule); err != nil {
 		return fmt.Errorf("invalid [people.enrichment] schedule %q: %w", c.Schedule, err)
 	}
 	if c.BatchSize <= 0 {
@@ -95,7 +95,7 @@ func (c Config) Validate() error {
 		return fmt.Errorf("invalid [people.enrichment] lease_duration %s: must be positive", c.LeaseDuration)
 	}
 	if c.SuppressionKeyEnv != "" && !environmentNamePattern.MatchString(c.SuppressionKeyEnv) {
-		return fmt.Errorf("invalid [people.enrichment] suppression_key_env %q", c.SuppressionKeyEnv)
+		return errors.New("[people.enrichment] suppression_key_env must be an environment variable name")
 	}
 
 	seen := make(map[string]struct{}, len(c.Providers))
@@ -218,7 +218,7 @@ func (c ProviderConfig) validatePolicy(enforceGuaranteedCost bool) error {
 		return err
 	}
 	if c.APIKeyEnv == "" || !environmentNamePattern.MatchString(c.APIKeyEnv) {
-		return fmt.Errorf("invalid api_key_env %q", c.APIKeyEnv)
+		return errors.New("api_key_env must be an environment variable name")
 	}
 	if err := validateAllowedIdentifiers(c.AllowedIdentifiers); err != nil {
 		return err
@@ -317,7 +317,7 @@ func validateAllowedIdentifiers(values []IdentifierClass) error {
 
 func validateTargetKeys(values []string) error {
 	if len(values) == 0 || len(values) > maxDurableAttemptTargets {
-		return fmt.Errorf("target_keys count must be in [1,%d]", maxDurableAttemptTargets)
+		return fmt.Errorf("choose between 1 and %d fields for the provider to fill in", maxDurableAttemptTargets)
 	}
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {
@@ -352,7 +352,7 @@ func validatePosture(name, value string) error {
 func validateHTTPSEndpoint(name, raw string) (*url.URL, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return nil, fmt.Errorf("invalid %s %q", name, raw)
+		return nil, fmt.Errorf("%s must be a valid web address starting with https://", strings.ReplaceAll(name, "_", " "))
 	}
 	if parsed.Scheme != "https" {
 		return nil, fmt.Errorf("%s must use HTTPS", name)

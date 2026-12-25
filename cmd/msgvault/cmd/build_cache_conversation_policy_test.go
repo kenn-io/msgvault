@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
@@ -21,13 +23,13 @@ func TestBuildCacheExportsColdLexicalButNotRelationships(t *testing.T) {
 	c, s := cachetest.PolicyFixture(t)
 	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
-	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+	state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 	requirements.NoError(err)
 	revision, err := s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
 	assertions.Equal(revision, state.ConversationPolicyRevision)
 	assertions.Equal(int64(1), state.Stats.TotalMessages)
-	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", nil)
+	e, err := analytics.Open(t.Context(), c.AnalyticsDir(), "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
 	for _, view := range []string{"messages", "v_messages", "analytical_entries"} {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -268,8 +269,8 @@ func TestWorkerResumesExactBoundAsyncAttemptAfterRestart(t *testing.T) {
 		INSERT INTO person_enrichment_attempts
 			(run_id, person_id, profile_fingerprint, trigger_kind, trigger_generation,
 			 person_revision, payload_hash, request_hash, state, lease_fence,
-			 hard_cost_cap_enforced, reserved_cost_usd_micros, completed_at)
-		VALUES (?, ?, ?, 'tracked', 'diagnostic', ?, ?, ?, 'terminal', 0, FALSE, 0, ?)`),
+			 hard_cost_cap_enforced, reserved_cost_usd_micros, failure_class, completed_at)
+		VALUES (?, ?, ?, 'tracked', 'diagnostic', ?, ?, ?, 'terminal', 0, FALSE, 0, 'credential_rejected', ?)`),
 		f.run.ID, f.person.ID, f.profile.Fingerprint, f.person.Revision,
 		strings.Repeat("b", 64), strings.Repeat("c", 64), time.Now().UTC())
 	requirements.NoError(err)
@@ -1288,7 +1289,16 @@ func TestWorkerRejectsModeIncompatibleIdentityBeforeEgress(t *testing.T) {
 		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint, Limit: 10,
 	})
 	requirements.NoError(err)
-	checks.Empty(attempts)
+	requirements.Len(attempts, 1)
+	requirements.NotNil(attempts[0].FailureClass)
+	checks.Equal("missing_identity", *attempts[0].FailureClass)
+	count, err := f.store.EnqueueDuePersonEnrichmentContext(t.Context(), time.Now().Add(48*time.Hour), 10, []string{f.profile.Fingerprint})
+	requirements.NoError(err)
+	checks.Zero(count)
+	requirements.NoError(f.store.CompleteRun(t.Context(), f.run.ID, personenrichment.RunCompletion{CompletedAt: time.Now().UTC()}))
+	run, err := f.store.GetPersonEnrichmentRunContext(t.Context(), f.run.ID)
+	requirements.NoError(err)
+	checks.Zero(run.FailedCount)
 }
 
 func TestWorkerRetainsWorkForTransientRequestLoadFailure(t *testing.T) {
@@ -2596,4 +2606,121 @@ func TestWorkerSixtyfourDuplicateValues(t *testing.T) {
 			assert.False(processed, "the completed result must not be polled again")
 		})
 	}
+}
+
+func TestWorkerPausesRejectedCredential(t *testing.T) {
+	for _, status := range []int{401, 402} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			f := newWorkerFixture(t, "paused", nil)
+			f.enqueue(t)
+			for i := range 9 {
+				addTrackedWorkerPerson(t, f.db, fmt.Sprintf("other-%d", i), "Other Person")
+			}
+			calls := 0
+			now := time.Now().UTC().Add(time.Minute)
+			opts := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
+			store.SetPersonEnrichmentClockForTest(f.store, func() time.Time { return now })
+			opts.Clock = func() time.Time { return now }
+			var factory personenrichment.ProviderFactory = func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+				return &functionProvider{start: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
+					calls++
+					if calls <= 2 {
+						return personenrichment.Attempt{}, &personenrichment.ProviderError{Class: map[int]personenrichment.FailureClass{401: personenrichment.FailureCredentialRejected, 402: personenrichment.FailurePaymentRequired}[status], Status: status}
+					}
+					return personenrichment.Attempt{}, &personenrichment.ProviderError{Class: personenrichment.FailureIdentityRejected}
+				}}, nil
+			}
+			newWorker := func() *personenrichment.Worker {
+				worker, err := personenrichment.NewWorker(f.store, f.store, f.gate(t, func(string) (string, bool) { return "original", true }), map[string]personenrichment.ProviderFactory{f.config.Name: factory}, opts)
+				require.NoError(t, err)
+				return worker
+			}
+			worker := newWorker()
+			drain := func(id int64) {
+				for range 12 {
+					ok, err := worker.RunOnce(t.Context(), id)
+					require.NoError(t, err)
+					if !ok {
+						return
+					}
+				}
+				require.Fail(t, "queue not drained")
+			}
+			drain(f.run.ID)
+			require.Equal(t, 1, calls)
+			lease, err := f.store.ClaimWork(t.Context(), personenrichment.ClaimOptions{RunID: f.run.ID, Owner: "unsent", ProviderName: f.config.Name, ProfileFingerprint: f.profile.Fingerprint, Now: now, LeaseDuration: time.Minute})
+			require.NoError(t, err)
+			require.NotNil(t, lease)
+			require.NoError(t, f.store.ReleaseWork(t.Context(), lease.Token, personenrichment.WorkRelease{Outcome: "missing_identity", PersonRevision: 1, PayloadHash: strings.Repeat("a", 64), RequestHash: strings.Repeat("b", 64)}))
+			drain(f.run.ID)
+			require.Equal(t, 1, calls)
+			f.enqueuePerson(t, lease.PersonID, now)
+			worker = newWorker()
+			drain(f.run.ID)
+			require.Equal(t, 1, calls)
+			now = now.Add(time.Minute)
+			opts.PauseSince = now
+			worker = newWorker()
+			drain(f.run.ID)
+			require.Equal(t, 2, calls)
+			now = now.Add(time.Minute)
+			if status == 401 {
+				opts.PauseSince = now
+			} else {
+				opts.PauseSince = time.Time{}
+				now = now.Add(time.Hour)
+			}
+			worker = newWorker()
+			drain(f.run.ID)
+			state, err := f.store.PersonEnrichmentProviderStateContext(t.Context(), f.profile)
+			require.NoError(t, err)
+			assert.False(t, state.Paused)
+			assert.Equal(t, 10, calls)
+		})
+	}
+}
+
+func TestWorkerManualRetryClearsCredentialPause(t *testing.T) {
+	f := newWorkerFixture(t, "manual-retry", nil)
+	other := addTrackedWorkerPerson(t, f.db, "other", "Other Person")
+	now := time.Now().UTC()
+	opts := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
+	opts.Clock = func() time.Time { return now }
+	store.SetPersonEnrichmentClockForTest(f.store, opts.Clock)
+	calls := 0
+	provider := &functionProvider{start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+		calls++
+		switch calls {
+		case 1:
+			return personenrichment.Attempt{}, &personenrichment.ProviderError{Class: personenrichment.FailureRateLimited, Status: 429, RetryAfter: "30"}
+		case 2:
+			return personenrichment.Attempt{}, &personenrichment.ProviderError{Class: personenrichment.FailureCredentialRejected, Status: 401}
+		}
+		result := workerResult(t, request, f.target, "retry-request", "", false, "", personenrichment.Cost{})
+		return personenrichment.Attempt{
+			State: personenrichment.AttemptComplete, RequestID: result.RequestID,
+			AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion,
+			ProgramFingerprint: workerProgramFingerprint(t, false, ""), Result: &result,
+		}, nil
+	}}
+	var factory personenrichment.ProviderFactory = func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) { return provider, nil }
+	lookup := func(personID int64, key string) personenrichment.FailureClass {
+		run, _, err := f.store.StartManualPersonEnrichmentRunContext(t.Context(), personID, f.profile.Fingerprint, key, now)
+		require.NoError(t, err)
+		worker, err := personenrichment.NewWorker(f.store, f.store, f.gate(t, func(string) (string, bool) { return "test-key", true }),
+			map[string]personenrichment.ProviderFactory{f.config.Name: factory}, opts)
+		require.NoError(t, err)
+		processed, err := worker.RunOnce(t.Context(), run.ID)
+		require.NoError(t, err)
+		require.True(t, processed)
+		class, err := f.store.EnrichmentPauseReason(t.Context(), f.profile.Fingerprint, now.Add(-time.Hour))
+		require.NoError(t, err)
+		return class
+	}
+	require.Empty(t, lookup(f.person.ID, "first"))
+	now = now.Add(time.Second)
+	require.Equal(t, personenrichment.FailureCredentialRejected, lookup(other.ID, "second"))
+	now = now.Add(time.Minute)
+	opts.PauseSince = now
+	assert.Empty(t, lookup(f.person.ID, "first"))
 }

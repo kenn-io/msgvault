@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,12 +23,9 @@ func (s *Store) personFactConversationEligibleTx(ctx context.Context, tx *logged
 	}
 	ref, err := peoplesweep.DecodePersonSweepEvidenceRef(input.SourceRef)
 	if err == nil {
-		live, err := s.liveCitedMessages(ctx, tx.callerTransaction(), []int64{ref.MessageID})
-		if err != nil {
+		matched, err := s.liveCitation(ctx, tx.callerTransaction(), ref)
+		if err != nil || !matched {
 			return false, err
-		}
-		if !slices.Contains(live[ref.MessageID], citedMessage{sourceID: ref.SourceID, sourceMessageID: ref.SourceMessageID}) {
-			return false, nil
 		}
 		var eligible bool
 		err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM messages m WHERE m.id=? AND NOT (`+FullMessageWhere("m")+`))`, ref.MessageID).Scan(&eligible)
@@ -120,6 +116,62 @@ func (s *Store) RefreshConversationPolicyPeopleContext(ctx context.Context) erro
 			return fmt.Errorf("finish policy people refresh: %w", err)
 		}
 	}
+	return s.refreshConversationPolicyMovedMessagePeople(ctx)
+}
+
+// refreshConversationPolicyMovedMessagePeople rebuilds the people a moved
+// message supports in the room it is in when the pass reads the queue, which
+// may differ from the room it first moved to. A message that moves again
+// during the pass, or crosses the Full boundary again, stays queued.
+func (s *Store) refreshConversationPolicyMovedMessagePeople(ctx context.Context) error {
+	type queued struct{ message, room, revision int64 }
+	var pending []queued
+	rows, err := s.db.QueryContext(ctx, `SELECT q.message_id, m.conversation_id, q.policy_revision
+		FROM conversation_policy_people_refresh_messages q JOIN messages m ON m.id = q.message_id ORDER BY q.message_id`)
+	if err != nil {
+		return fmt.Errorf("list moved message people refresh queue: %w", err)
+	}
+	for rows.Next() {
+		var item queued
+		if err := rows.Scan(&item.message, &item.room, &item.revision); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan moved message people refresh queue: %w", err)
+		}
+		pending = append(pending, item)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("read moved message people refresh queue: %w", err)
+	}
+	type refresh struct{ person, room, revision int64 }
+	refreshed := make(map[refresh]bool)
+	for _, item := range pending {
+		rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT person_id FROM person_fact_evidence WHERE cited_message_id = ?`, item.message)
+		if err != nil {
+			return fmt.Errorf("find people citing moved message: %w", err)
+		}
+		people, err := scanInt64Rows(rows)
+		if err := errors.Join(err, rows.Close()); err != nil {
+			return fmt.Errorf("read people citing moved message: %w", err)
+		}
+		for _, person := range people {
+			key := refresh{person, item.room, item.revision}
+			if refreshed[key] {
+				continue
+			}
+			if err := s.refreshConversationPolicyPersonContext(ctx, person, item.room, item.revision); err != nil {
+				return err
+			}
+			refreshed[key] = true
+		}
+		// Leave a message that moved again meanwhile: this pass rebuilt its
+		// people against the room it left, and the move woke the next pass.
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM conversation_policy_people_refresh_messages
+			WHERE message_id = ? AND policy_revision = ?
+			AND EXISTS (SELECT 1 FROM messages WHERE id = ? AND conversation_id = ?)`,
+			item.message, item.revision, item.message, item.room); err != nil {
+			return fmt.Errorf("finish moved message people refresh: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -146,17 +198,17 @@ func (s *Store) refreshConversationPolicyPersonContext(ctx context.Context, pers
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND `+FullConversationWhere("c")+`)`, room).Scan(&full); err != nil {
 				return err
 			}
-			if full {
-				return s.resolvePolicyFactTargetsTx(ctx, tx, person, evidence, "conversation-policy", strconv.FormatInt(room, 10)+"@"+strconv.FormatInt(revision, 10))
+			if !full {
+				if err := execInChunksContext(ctx, tx, evidence, []any{person},
+					`UPDATE person_briefs SET status='superseded', superseded_at=`+s.dialect.Now()+`
+					 WHERE status='current' AND person_id=? AND EXISTS (
+					   SELECT 1 FROM person_brief_evidence be
+					   WHERE be.brief_id=person_briefs.id AND be.evidence_id IN (%s))`); err != nil {
+					return fmt.Errorf("retire briefs citing policy rooms: %w", err)
+				}
 			}
-			if err := execInChunksContext(ctx, tx, evidence, []any{person},
-				`UPDATE person_briefs SET status='superseded', superseded_at=`+s.dialect.Now()+`
-				 WHERE status='current' AND person_id=? AND EXISTS (
-				   SELECT 1 FROM person_brief_evidence be
-				   WHERE be.brief_id=person_briefs.id AND be.evidence_id IN (%s))`); err != nil {
-				return fmt.Errorf("retire briefs citing policy rooms: %w", err)
-			}
-			return s.resolvePolicyFactTargetsTx(ctx, tx, person, evidence, "conversation-policy", strconv.FormatInt(room, 10)+"@"+strconv.FormatInt(revision, 10))
+			cursor := fmt.Sprintf("%d@%d@%x", room, revision, sha256.Sum256([]byte(fmt.Sprint(evidence))))
+			return s.resolvePolicyFactTargetsTx(ctx, tx, person, evidence, "conversation-policy", cursor)
 		})
 	})
 	return err
@@ -197,52 +249,29 @@ func (s *Store) refreshPersonFactsForEvidenceContext(ctx context.Context, person
 }
 
 // personFactEvidenceCitingRoomsTx returns the archive evidence of one person
-// whose cited message is in one of the rooms. Evidence references are
-// encoded, so they are decoded here and matched against the messages table.
+// whose cited message is in one of the rooms.
 func (s *Store) personFactEvidenceCitingRoomsTx(ctx context.Context, tx *loggedTx, person int64, rooms []int64) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, source_ref FROM person_fact_evidence
-		WHERE person_id=? AND source_class='archive' ORDER BY id`, person)
-	if err != nil {
-		return nil, fmt.Errorf("list archive fact evidence: %w", err)
-	}
-	byMessage := make(map[int64][]int64)
-	for rows.Next() {
-		var id int64
-		var sourceRef string
-		if err := rows.Scan(&id, &sourceRef); err != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("scan archive fact evidence: %w", err)
-		}
-		if ref, decodeErr := peoplesweep.DecodePersonSweepEvidenceRef(sourceRef); decodeErr == nil {
-			byMessage[ref.MessageID] = append(byMessage[ref.MessageID], id)
-		}
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return nil, fmt.Errorf("read archive fact evidence: %w", err)
-	}
-	if len(byMessage) == 0 {
-		return nil, nil
-	}
-	messages := make([]int64, 0, len(byMessage))
-	for id := range byMessage {
-		messages = append(messages, id)
-	}
 	roomMarks, roomArgs := sortedIDPlaceholders(rooms)
-	var evidence []int64
-	err = queryInChunksContext(ctx, tx, sortedInt64Set(mapInt64Set(messages)), roomArgs,
-		`SELECT id FROM messages WHERE conversation_id IN (`+roomMarks+`) AND id IN (%s)`,
-		func(rows *loggedRows) error {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			evidence = append(evidence, byMessage[id]...)
-			return nil
-		})
+	rows, err := tx.QueryContext(ctx, `SELECT e.id FROM person_fact_evidence e
+		JOIN messages m ON m.id = e.cited_message_id
+		WHERE e.person_id = ? AND m.conversation_id IN (`+roomMarks+`) ORDER BY e.id`,
+		append([]any{person}, roomArgs...)...)
 	if err != nil {
 		return nil, fmt.Errorf("match fact evidence to policy rooms: %w", err)
 	}
-	return sortedInt64Set(mapInt64Set(evidence)), nil
+	var evidence []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan fact evidence: %w", err)
+		}
+		evidence = append(evidence, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, fmt.Errorf("read fact evidence: %w", err)
+	}
+	return evidence, nil
 }
 
 // resolvePolicyFactTargetsTx resolves again every fact target with a claim

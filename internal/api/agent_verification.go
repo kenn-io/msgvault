@@ -264,10 +264,24 @@ func maskForeignContacts[T any](s *Server, w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) maskMessageSummaries(w http.ResponseWriter, r *http.Request, rows []MessageSummary, contexts []BodySearchContext) bool {
+	return s.maskMessageSummariesWithHandler(w, r, rows, contexts, s.writeIfContextError)
+}
+
+func (s *Server) maskMessageSummariesWithHandler(w http.ResponseWriter, r *http.Request, rows []MessageSummary, contexts []BodySearchContext, handleContextError func(http.ResponseWriter, error) bool) bool {
+	if !fillMessageMarksWithHandler(s, w, r, rows, func(row *MessageSummary) int64 { return row.ID }, func(row *MessageSummary, m store.MessageMarks) {
+		row.IsDraft, row.IsEdited, row.Reactions = m.IsDraft, m.IsEdited, m.Reactions
+		row.ReplyToMessageID, row.AttachmentNames = m.ReplyToMessageID, m.AttachmentNames
+		row.AttachmentCount = &m.AttachmentCount
+	}, handleContextError) {
+		return false
+	}
 	if !maskForeignContacts(s, w, r, rows, func(row *MessageSummary) int64 { return row.ID }, removeForeignFromSummary) {
 		return false
 	}
 	withheld, ok := withholdRows(s, w, r, rows, func(row *MessageSummary) int64 { return row.ID }, func(row *MessageSummary) {
+		for j := range row.AttachmentNames {
+			row.AttachmentNames[j] = verification.Masked
+		}
 		row.Subject, row.Snippet = verification.Masked, verification.Masked
 	})
 	for i := range contexts {
@@ -312,6 +326,9 @@ func removeForeignFromSummary(row *MessageSummary, foreign store.ForeignContactV
 }
 
 func (s *Server) maskQuerySummaries(w http.ResponseWriter, r *http.Request, rows []query.MessageSummary) bool {
+	if !s.fillQuerySummaryMarks(w, r, rows) {
+		return false
+	}
 	if !maskForeignContacts(s, w, r, rows, func(row *query.MessageSummary) int64 { return row.ID }, func(row *query.MessageSummary, foreign store.ForeignContactValues) {
 		cleanSender(&row.FromName, &row.FromEmail, &row.FromPhone, foreign)
 		for _, addresses := range [][]query.Address{row.To, row.Cc, row.Bcc} {
@@ -338,6 +355,12 @@ func (s *Server) maskQuerySummaries(w http.ResponseWriter, r *http.Request, rows
 }
 
 func (s *Server) maskThread(w http.ResponseWriter, r *http.Request, rows []query.ThreadMessage) bool {
+	if !fillMessageMarks(s, w, r, rows, func(row *query.ThreadMessage) int64 { return row.ID }, func(row *query.ThreadMessage, m store.MessageMarks) {
+		row.IsDraft, row.IsEdited, row.Reactions = m.IsDraft, m.IsEdited, m.Reactions
+		row.ReplyToMessageID, row.AttachmentNames = m.ReplyToMessageID, m.AttachmentNames
+	}) {
+		return false
+	}
 	if !maskForeignContacts(s, w, r, rows, func(row *query.ThreadMessage) int64 { return row.ID }, func(row *query.ThreadMessage, foreign store.ForeignContactValues) {
 		for _, addresses := range [][]query.Address{row.From, row.To, row.Cc} {
 			cleanContactAddresses(addresses, foreign)
@@ -345,11 +368,21 @@ func (s *Server) maskThread(w http.ResponseWriter, r *http.Request, rows []query
 	}) {
 		return false
 	}
-	_, ok := withholdRows(s, w, r, rows, func(row *query.ThreadMessage) int64 { return row.ID }, func(row *query.ThreadMessage) { row.Subject = verification.Masked })
+	_, ok := withholdRows(s, w, r, rows, func(row *query.ThreadMessage) int64 { return row.ID }, func(row *query.ThreadMessage) {
+		row.Subject = verification.Masked
+		for i := range row.AttachmentNames {
+			row.AttachmentNames[i] = verification.Masked
+		}
+	})
 	return ok
 }
 
 func (s *Server) maskMessageDetail(w http.ResponseWriter, r *http.Request, msg *query.MessageDetail) bool {
+	if !fillMessageMarks(s, w, r, []*query.MessageDetail{msg}, func(row **query.MessageDetail) int64 { return (*row).ID }, func(row **query.MessageDetail, m store.MessageMarks) {
+		(*row).IsDraft, (*row).IsEdited, (*row).Reactions = m.IsDraft, m.IsEdited, m.Reactions
+	}) {
+		return false
+	}
 	if !maskForeignContacts(s, w, r, []*query.MessageDetail{msg}, func(msg **query.MessageDetail) int64 { return (*msg).ID }, func(msg **query.MessageDetail, foreign store.ForeignContactValues) {
 		for _, addresses := range [][]query.Address{(*msg).From, (*msg).To, (*msg).Cc, (*msg).Bcc} {
 			cleanContactAddresses(addresses, foreign)
@@ -373,6 +406,11 @@ func (s *Server) maskMessageDetail(w http.ResponseWriter, r *http.Request, msg *
 }
 
 func (s *Server) maskStoreMessage(w http.ResponseWriter, r *http.Request, msg *store.APIMessage) bool {
+	if !fillMessageMarks(s, w, r, []*store.APIMessage{msg}, func(row **store.APIMessage) int64 { return (*row).ID }, func(row **store.APIMessage, m store.MessageMarks) {
+		(*row).IsDraft, (*row).IsEdited, (*row).Reactions = m.IsDraft, m.IsEdited, m.Reactions
+	}) {
+		return false
+	}
 	if !maskForeignContacts(s, w, r, []*store.APIMessage{msg}, func(msg **store.APIMessage) int64 { return (*msg).ID }, removeForeignFromStoreMessage) {
 		return false
 	}

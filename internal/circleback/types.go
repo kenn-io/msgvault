@@ -2,6 +2,7 @@ package circleback
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -9,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/calrecur"
 )
 
 const (
@@ -344,22 +347,39 @@ func (m *Meeting) PlatformURL() string {
 
 // StartedAt parses the meeting start from the first parsable time field.
 func (m *Meeting) StartedAt() time.Time {
-	if scheduled := m.ScheduledAt(); !scheduled.IsZero() {
-		return scheduled
-	}
-	return parseFlexibleTime(m.CreatedAt)
+	return parseFlexibleTime(m.startText())
 }
 
-// ScheduledAt parses only provider fields that explicitly describe when the
+// startedAtIn is StartedAt, except that a start with no time of day is the
+// start of that day in loc, so the meeting keeps its date there.
+func (m *Meeting) startedAtIn(loc *time.Location) time.Time {
+	start := m.startText()
+	if day, _, err := calrecur.CivilDateBoundary(strings.TrimSpace(start), loc); err == nil {
+		return day
+	}
+	return parseFlexibleTime(start)
+}
+
+// startText is the scheduled start field, or CreatedAt when there is none.
+func (m *Meeting) startText() string {
+	return cmp.Or(m.scheduledText(), m.CreatedAt)
+}
+
+// scheduledText is the first parsable field that explicitly describes when the
 // meeting happens. CreatedAt is intentionally excluded: creation time is a
 // watermark and may be far removed from the scheduled meeting lifecycle.
-func (m *Meeting) ScheduledAt() time.Time {
+func (m *Meeting) scheduledText() string {
 	for _, s := range []string{m.StartTime, m.Date} {
-		if t := parseFlexibleTime(s); !t.IsZero() {
-			return t
+		if !parseFlexibleTime(s).IsZero() {
+			return s
 		}
 	}
-	return time.Time{}
+	return ""
+}
+
+// ScheduledAt parses only the scheduled start.
+func (m *Meeting) ScheduledAt() time.Time {
+	return parseFlexibleTime(m.scheduledText())
 }
 
 // EndedAt parses the provider's explicit scheduled end time.

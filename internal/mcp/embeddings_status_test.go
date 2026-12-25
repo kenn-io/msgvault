@@ -32,17 +32,22 @@ func TestEmbeddingStatusToolMapsDaemonErrors(t *testing.T) {
 		status        int
 	}{
 		{"invalid_source_id", "source_id is outside [vector.embed.scope]", http.StatusBadRequest},
+		{"operation_in_progress", "msgvault import-mbox has been running for 19s", http.StatusServiceUnavailable},
 		{"internal_error", "synthetic private failure detail", http.StatusInternalServerError},
 	} {
 		t.Run(tt.message, func(t *testing.T) {
 			assert := assert.New(t)
 			client := task4DaemonErrorClient(t, "/api/v1/embeddings/status", tt.code, tt.message, tt.status)
+			client.SetBusyWaitLimit(-1)
 			result := rawCallTool(t, ServeOptions{EmbeddingStatus: client}, ToolGetEmbeddingStatus, map[string]any{"source_id": float64(7)})
 			require.Equal(t, true, result["isError"])
 			text := toolErrorTextFromResult(t, result)
-			if tt.code == "internal_error" {
+			switch tt.code {
+			case "operation_in_progress":
+				assert.Equal("daemon busy: "+tt.message+"; retry later", text)
+			case "internal_error":
 				assert.NotContains(text, tt.message)
-			} else {
+			default:
 				assert.Contains(text, tt.code)
 				assert.Contains(text, tt.message)
 			}

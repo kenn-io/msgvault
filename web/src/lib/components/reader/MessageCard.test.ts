@@ -39,6 +39,15 @@ describe('MessageCard', () => {
     expect(onToggle).toHaveBeenCalledWith(42);
   });
 
+  it('marks an unsent draft when expanded and collapsed', async () => {
+    const { rerender } = render(MessageCard, { message: detail({ isDraft: true }), expanded: true });
+    expect(screen.getByText('Draft')).toBeTruthy();
+    await rerender({ message: detail({ isDraft: true }), expanded: false });
+    expect(screen.getByText('Draft')).toBeTruthy();
+    await rerender({ message: detail(), expanded: false });
+    expect(screen.queryByText('Draft')).toBeNull();
+  });
+
   it('links each imported linked message under the header, beside the meeting link', () => {
     render(MessageCard, { message: detail({ relatedMessageId: 5, linkedMessageIds: [8, 9] }), expanded: true });
     const links = screen.getAllByRole('link');
@@ -76,6 +85,11 @@ describe('MessageCard', () => {
     const { container } = render(MessageCard, { message: detail({ messageType: 'email', sender: 'Sales <Europe>', recipients: ['Ana <ana@example.com>'] }), expanded: false });
     expect(container.querySelector('.collapsed-sender')?.textContent).toBe('Sales <Europe>');
     expect(container.querySelector('.collapsed-recipients')?.textContent).toBe('to Ana');
+  });
+
+  it('announces a collapsed chat draft', () => {
+    render(MessageCard, { message: detail({ messageType: 'linkedin', sender: 'Alice', isDraft: true }), expanded: false });
+    expect(screen.getByRole('button', { name: 'Expand draft message 42 from Alice' })).toBeTruthy();
   });
 
   it('names a collapsed chat card without stripping its sender', () => {

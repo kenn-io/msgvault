@@ -116,6 +116,24 @@ describe('FilesWorkspace', () => {
     await fireEvent.change(screen.getByLabelText('Query image'), { target: { files: [file] } });
     await waitFor(() => expect(events.filter(event => event.event === 'error_shown')).toEqual([failure, failure]));
   });
+  it('sends a visual query on Enter only once the input method has accepted the word', async () => {
+    const sent: string[] = [];
+    const client = createAPIClient(async (input) => {
+      const query = /"visual_query":"([^"]*)"/.exec(await (input as Request).clone().text());
+      if (query) sent.push(query[1]!);
+      return Response.json(response());
+    });
+    renderReady({ client, predicate: { filters: [], presentation: 'table' }, sort: { field: 'occurred_at', direction: 'desc' } });
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Visual search' }));
+    const query = screen.getByRole('searchbox', { name: 'Search attachment pixels' });
+    await fireEvent.input(query, { target: { value: 'あお' } });
+    await fireEvent.keyDown(query, { key: 'Enter', isComposing: true });
+    await fireEvent.keyDown(query, { key: 'Enter', keyCode: 229 });
+    await fireEvent.input(query, { target: { value: '青空' } });
+    await fireEvent.keyDown(query, { key: 'Enter' });
+    await waitFor(() => expect(sent).toContain('青空'));
+    expect(sent).not.toContain('あお');
+  });
   it.each(['submitted', 'image', 'visual', 'nonempty'])('counts only submitted empty %s searches', async (kind) => {
     const events = telemetryEvents;
     const fetchFn = vi.fn<typeof fetch>(async () => {

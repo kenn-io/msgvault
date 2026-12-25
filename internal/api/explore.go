@@ -21,7 +21,10 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/explorecatalog"
+	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -125,6 +128,7 @@ type ExploreHTTPRequest struct {
 	Cursor              string                  `json:"cursor,omitempty"`
 	Limit               int                     `json:"limit,omitzero" minimum:"0" maximum:"5000"`
 	CandidateSnapshotID string                  `json:"candidate_snapshot_id,omitempty"`
+	Timezone            string                  `json:"timezone,omitempty" doc:"IANA timezone of the after and before filters; all-day calendar events then match by their own date"`
 }
 
 type ExploreHTTPResponse struct {
@@ -334,10 +338,10 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	engine := s.queryEngineForContext(r.Context())
 	explorer, _ := engine.(query.Explorer)
 	var entries query.EntryExplorer = explorer
-	reader, live := engine.(*query.LiveExploreEngine)
+	reader, live := engine.(*analytics.LiveExploreEngine)
 	upgradeRevision := s.archiveUpgradeExploreRevision(r.Context())
 	if live && (request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid) {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	var releaseSnapshot func()
@@ -397,7 +401,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		prepared.query.Page.Limit = min(prepared.query.Page.Limit, 50)
 	}
 	if entries == nil {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	projectionStarted := time.Now()
@@ -428,6 +432,18 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	}
 	if err := s.hydrateExploreAllDayDates(r.Context(), result.Rows); err != nil {
 		s.writeExploreError(r.Context(), w, err)
+		return
+	}
+	if !fillMessageMarks(s, w, r, result.Rows, func(row *query.EntryRow) int64 {
+		// The mark describes the shown text: the excerpt's message, else the anchor.
+		if row.Match.StrongestExcerpt != "" && row.StrongestMatchedMessageID != nil {
+			return *row.StrongestMatchedMessageID
+		}
+		if row.AnchorMessageID == nil {
+			return 0
+		}
+		return *row.AnchorMessageID
+	}, func(row *query.EntryRow, m store.MessageMarks) { row.IsDraft = m.IsDraft }) {
 		return
 	}
 	identitiesStarted := time.Now()
@@ -648,7 +664,7 @@ func (s *Server) handleExploreGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	groupingStarted := time.Now()
@@ -727,7 +743,7 @@ func (s *Server) handleExplorePreflight(w http.ResponseWriter, r *http.Request) 
 	engine := s.queryEngineForContext(r.Context())
 	analyzer, ok := engine.(query.Explorer)
 	if !ok || s.analyticsProvisionalForContext(r.Context()) {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	stats, err := analyzer.ExploreSelectionStats(r.Context(), selectionRequest)
@@ -844,7 +860,7 @@ func (s *Server) handleExploreMatchCounts(w http.ResponseWriter, r *http.Request
 	request.RowKeys = slices.Compact(request.RowKeys)
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	state := s.exploreState
@@ -936,7 +952,7 @@ func (s *Server) prepareExploreRequest(w http.ResponseWriter, r *http.Request, r
 		writeError(w, http.StatusBadRequest, "invalid_sort", err.Error())
 		return explorePrepared{}, false
 	}
-	ctx, err := exploreContext(request.Filters)
+	ctx, err := request.exploreContext()
 	if err != nil {
 		s.writeExploreFilterError(w, err, "invalid_filter")
 		return explorePrepared{}, false
@@ -1131,6 +1147,12 @@ func sameDomainSet(a, b []string) bool {
 		return result
 	}
 	return slices.Equal(normalize(a), normalize(b))
+}
+
+func (r ExploreHTTPRequest) exploreContext() (query.Context, error) {
+	c, err := exploreContext(r.Filters)
+	c.Timezone = r.Timezone
+	return c, err
 }
 
 // exploreContext parses the filter list into a query.Context. Repeated
@@ -1497,7 +1519,7 @@ func prepareExplorePredicate(request ExploreHTTPRequest) (explorePrepared, error
 	if err := validateExploreEntrySort(&request); err != nil {
 		return explorePrepared{}, err
 	}
-	ctx, err := exploreContext(request.Filters)
+	ctx, err := request.exploreContext()
 	if err != nil {
 		return explorePrepared{}, err
 	}
@@ -1579,7 +1601,7 @@ func (s *Server) resolveExploreSearchWith(
 		writeError(w, http.StatusServiceUnavailable, "lexical_index_unavailable", "The full-text index is unavailable")
 		return query.SearchSpec{}, "", false
 	}
-	filters, err := exploreContext(request.Filters)
+	filters, err := request.exploreContext()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 		return query.SearchSpec{}, "", false
@@ -1595,7 +1617,14 @@ func (s *Server) resolveExploreSearchWith(
 	// empty and unrestricted searches silently omitted source-deleted
 	// messages the FTS index does contain.
 	parsed.DeletionScope = lexicalDeletionScope(filters.Deletion)
-	matchable := applyLexicalFilterPushdown(parsed, filters)
+	matchable := query.ApplyLexicalFilterPushdown(parsed, filters)
+	if matchable {
+		st, _ := s.store.(ClusterLookupStore)
+		if err := personscope.ExpandGroups(ctx, s.queryEngineForContext(ctx), st, parsed.ParticipantGroups); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
+			return query.SearchSpec{}, "", false
+		}
+	}
 	candidateCap := s.lexicalCandidateCap
 	if candidateCap <= 0 {
 		candidateCap = query.MaxExploreCandidateMessageIDs
@@ -1630,57 +1659,6 @@ func (s *Server) resolveExploreSearchWith(
 		Mode: query.SearchFullText, Query: request.Query, CandidateMessageIDs: ids,
 		LexicalIndexRevision: revision, CandidatePoolSaturated: saturated,
 	}, "", true
-}
-
-// applyLexicalFilterPushdown intersects supported filters with query operators
-// before the lexical and vector candidate caps. All filters still apply in
-// the analytical query. An empty intersection lets us skip the index.
-func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) bool {
-	parsed.AccountScopes = append(parsed.AccountScopes, search.CloneAccountScopes(filters.AccountScopes)...)
-	if len(filters.SourceIDs) > 0 {
-		if len(parsed.AccountIDs) == 0 {
-			parsed.AccountIDs = slices.Clone(filters.SourceIDs)
-		} else {
-			parsed.AccountIDs = slices.DeleteFunc(slices.Clone(parsed.AccountIDs), func(id int64) bool {
-				return !slices.Contains(filters.SourceIDs, id)
-			})
-			if len(parsed.AccountIDs) == 0 {
-				return false
-			}
-		}
-	}
-	parsed.ConversationScope = filters.ConversationScope
-	if len(filters.MessageTypes) > 0 {
-		// The parser lowercases message_type: values and stored types are
-		// lowercase, so lowercased filter values intersect exactly.
-		types := make([]string, 0, len(filters.MessageTypes))
-		for _, messageType := range filters.MessageTypes {
-			types = append(types, strings.ToLower(messageType))
-		}
-		types, noMatches := search.IntersectValues(parsed.MessageTypes, types)
-		if noMatches {
-			return false
-		}
-		parsed.MessageTypes = types
-	}
-	appendListGroup := func(values []string) {
-		if len(values) > 0 {
-			parsed.ListIDExactGroups = append(parsed.ListIDExactGroups, slices.Clone(values))
-		}
-	}
-	appendListGroup(filters.MailingLists)
-	for _, group := range filters.AdditionalMailingListGroups {
-		appendListGroup(group)
-	}
-	if filters.After != nil && (parsed.AfterDate == nil || filters.After.After(*parsed.AfterDate)) {
-		bound := *filters.After
-		parsed.AfterDate = &bound
-	}
-	if filters.Before != nil && (parsed.BeforeDate == nil || filters.Before.Before(*parsed.BeforeDate)) {
-		bound := *filters.Before
-		parsed.BeforeDate = &bound
-	}
-	return true
 }
 
 func requireCompleteCandidatePool(w http.ResponseWriter, spec query.SearchSpec) bool {
@@ -1762,7 +1740,7 @@ func (s *Server) resolveExploreVectorSearch(
 		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
 		return query.SearchSpec{}, "", false
 	}
-	exploreCtx, err := exploreContext(request.Filters)
+	exploreCtx, err := request.exploreContext()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 		return query.SearchSpec{}, "", false
@@ -1772,16 +1750,6 @@ func (s *Server) resolveExploreVectorSearch(
 		writeError(w, http.StatusBadRequest, failure.code, failure.message)
 		return query.SearchSpec{}, "", false
 	}
-	// Participant and domain filters are absent from the vector filter
-	// vocabulary (vector.Filter has directional from:/to: groups but no
-	// "involves this person or domain in any role" dimension), so they are
-	// never pushed into the ranking predicate. They still apply: the
-	// analytical context carries them into DuckDB, which narrows the ranked
-	// candidate set post-ranking — exact within the pool, whose completeness
-	// CandidatePoolSaturated already reports. Identity-scoped explore
-	// endpoints apply their participant/domain scope over semantic
-	// candidates the same way (see applyIdentityScope in
-	// handleExploreWithScope).
 	var lexicalSpec query.SearchSpec
 	if request.SearchMode == exploreSearchModeHybrid {
 		var ok bool
@@ -1795,13 +1763,12 @@ func (s *Server) resolveExploreVectorSearch(
 		// scope. deletion:deleted never reaches here — it was rejected above.
 		lexicalSpec, _, ok = s.resolveExploreSearch(ctx, w, ExploreHTTPRequest{
 			Query: search.Format(parsed), SearchMode: exploreSearchModeFullText,
-			Filters: withActiveDeletionFilter(request.Filters),
+			Filters: withActiveDeletionFilter(request.Filters), Timezone: request.Timezone,
 		})
 		if !ok {
 			return query.SearchSpec{}, "", false
 		}
 	}
-	freeText := strings.Join(parsed.TextTerms, " ")
 	// Mirror the lexical resolver's pushdown semantics: request source and
 	// message-type filters intersect with equivalent query operators, and
 	// date bounds only tighten. Because the vector backends OR the values
@@ -1809,9 +1776,15 @@ func (s *Server) resolveExploreVectorSearch(
 	// candidate predicate beyond what the query text alone matches. An
 	// empty intersection can match nothing, so it skips the vector index
 	// entirely instead of running a broadened query.
-	if !applyLexicalFilterPushdown(parsed, exploreCtx) {
+	if !query.ApplyLexicalFilterPushdown(parsed, exploreCtx) {
 		return s.resolveEmptyVectorCandidates(ctx, w, request, state, requestHash, lexicalSpec)
 	}
+	st, _ := s.store.(ClusterLookupStore)
+	if err := personscope.ExpandGroups(ctx, s.queryEngineForContext(ctx), st, parsed.ParticipantGroups); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
+		return query.SearchSpec{}, "", false
+	}
+	freeText := strings.Join(parsed.TextTerms, " ")
 	filter, err := hybridEngine.BuildFilter(ctx, parsed)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The semantic search filter could not be resolved")
@@ -1821,16 +1794,9 @@ func (s *Server) resolveExploreVectorSearch(
 	if request.SearchMode == exploreSearchModeHybrid {
 		mode = hybrid.ModeHybrid
 	}
-	// Vector backends compare subject terms against lowercased subjects,
-	// so mixed-case terms must be lowercased or subject boosting silently
-	// misses (same treatment as the search handlers).
-	subjectTerms := make([]string, 0, len(parsed.TextTerms))
-	for _, t := range parsed.TextTerms {
-		subjectTerms = append(subjectTerms, strings.ToLower(t))
-	}
 	hits, meta, err := hybridEngine.Search(ctx, hybrid.SearchRequest{
 		Mode: mode, FreeText: freeText, Filter: filter, Limit: exploreMaxLimit,
-		SubjectTerms: subjectTerms,
+		Terms: parsed.TextTerms,
 	})
 	if err != nil {
 		s.writeExploreVectorError(ctx, w, err)
@@ -1996,7 +1962,7 @@ func lexicalDeletionScope(deletion query.DeletionFilter) search.DeletionScope {
 
 func exploreSnapshotRequestHash(request ExploreHTTPRequest) string {
 	candidateRequest := ExploreHTTPRequest{
-		Filters: request.Filters, Query: request.Query, SearchMode: request.SearchMode,
+		Filters: request.Filters, Query: request.Query, SearchMode: request.SearchMode, Timezone: request.Timezone,
 	}
 	canonicalizeExploreRequest(&candidateRequest)
 	return hashCanonicalValue(candidateRequest, false)
@@ -2056,8 +2022,8 @@ func canonicalizeParsedExploreQuery(parsed *search.Query) *search.Query {
 	// Exact candidate membership already captures the resolved date boundary.
 	// Excluding clock-derived instants keeps an unchanged relative-date query
 	// stable across cursor pages.
-	canonical.BeforeDate = nil
-	canonical.AfterDate = nil
+	canonical.BeforeDate, canonical.TimedBeforeDate = nil, nil
+	canonical.AfterDate, canonical.TimedAfterDate = nil, nil
 	canonical.UnsupportedOperators = nil
 	return &canonical
 }
@@ -2175,9 +2141,9 @@ func decodeExploreJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 }
 
 func (s *Server) writeExploreError(ctx context.Context, w http.ResponseWriter, err error) {
-	var unavailable *query.CacheUnavailableError
-	if errors.As(err, &unavailable) || errors.Is(err, query.ErrCacheUnavailable) {
-		readiness := query.CacheInterrupted
+	var unavailable *cachepub.CacheUnavailableError
+	if errors.As(err, &unavailable) || errors.Is(err, cachepub.ErrCacheUnavailable) {
+		readiness := cachepub.CacheInterrupted
 		if unavailable != nil {
 			readiness = unavailable.Readiness
 		}
@@ -2204,21 +2170,21 @@ func (s *Server) writeExploreError(ctx context.Context, w http.ResponseWriter, e
 }
 
 type ExploreCacheUnavailableResponse struct {
-	Error          string               `json:"error"`
-	Message        string               `json:"message"`
-	Readiness      query.CacheReadiness `json:"readiness" enum:"absent,building,interrupted,stale_schema,drifted"`
-	RecoveryAction string               `json:"recovery_action"`
+	Error          string                  `json:"error"`
+	Message        string                  `json:"message"`
+	Readiness      cachepub.CacheReadiness `json:"readiness" enum:"absent,building,interrupted,stale_schema,drifted"`
+	RecoveryAction string                  `json:"recovery_action"`
 }
 
 func (s *Server) writeExploreUnavailable(
 	ctx context.Context,
 	w http.ResponseWriter,
-	readiness query.CacheReadiness,
+	readiness cachepub.CacheReadiness,
 ) {
 	if s.analyticsCacheInitializingForContext(ctx) {
 		writeJSON(w, http.StatusServiceUnavailable, ExploreCacheUnavailableResponse{
 			Error: "analytical_cache_unavailable", Message: "The analytical cache is being prepared",
-			Readiness: query.CacheReadiness("building"),
+			Readiness: cachepub.CacheReadiness("building"),
 		})
 		return
 	}

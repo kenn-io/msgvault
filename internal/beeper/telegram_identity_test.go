@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -27,7 +28,7 @@ func TestLinkTelegramUser(t *testing.T) {
 			bridge, err := st.EnsureParticipantByIdentifier(participantIdentifierType, "account-a-user", "Alice Example")
 			require.NoError(err)
 			cc := captureContext{SourceID: newBeeperTestSource(t, st, "account-a"), AccountID: "account-a", Network: "Telegram"}
-			user := &User{ID: "@telegram_482111:beeper.local"}
+			user := &wire.User{ID: "@telegram_482111:beeper.local"}
 			if exportFirst {
 				linkErr := LinkTelegramUser(ctx, st, export.ID, participant, "482111")
 				require.NoError(linkErr)
@@ -70,7 +71,7 @@ func TestTelegramSharedKeyPreservesUsernameRename(t *testing.T) {
 	})
 	require.NoError(err)
 	captureAndMatch(t, newObservationRecorder(st), newIdentityMatcher(st), participant,
-		&User{ID: "@telegram_482111:beeper.local", Username: "alice2", Raw: []byte(`{"providerID":"482111"}`)}, cc)
+		&wire.User{ID: "@telegram_482111:beeper.local", Username: "alice2", Raw: []byte(`{"providerID":"482111"}`)}, cc)
 	observations, err := st.ListParticipantObservationsContext(ctx, participant, false)
 	require.NoError(err)
 	require.Len(observations, 3)
@@ -134,7 +135,7 @@ func TestTelegramNumericIDSyncPreservesUnlink(t *testing.T) {
 	matcher = newIdentityMatcher(st)
 	for i, participant := range participants {
 		captureAndMatch(t, recorder, matcher, participant,
-			&User{ID: "@telegram_482111:beeper.local", Username: "alice", Raw: []byte(`{"providerID":"482111"}`)}, accounts[i])
+			&wire.User{ID: "@telegram_482111:beeper.local", Username: "alice", Raw: []byte(`{"providerID":"482111"}`)}, accounts[i])
 	}
 	assert.False(linked(t, st, participants[0], participants[1]), "sync must preserve the user's unlink decision")
 }

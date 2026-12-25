@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"fmt"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -271,8 +272,8 @@ func TestMergeSourcesCanonicalizesRFC822MessageIDs(t *testing.T) {
 	into, err := st.GetOrCreateSource("gmail", "live@example.test")
 	require.NoError(err)
 
-	survivor := emailMergeFixtureMessage(t, st, into.ID, "live-message", []string{"recipient@example.test"}, true)
-	historical := emailMergeFixtureMessage(t, st, from.ID, "history-message", []string{"recipient@example.test"}, true)
+	survivor := storetest.EmailMergeMessage(t, st, into.ID, "live-message", []string{"recipient@example.test"}, true)
+	historical := storetest.EmailMergeMessage(t, st, from.ID, "history-message", []string{"recipient@example.test"}, true)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET rfc822_message_id = ? WHERE id = ?`), "<shared@example.test>", survivor)
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET rfc822_message_id = ? WHERE id = ?`), "shared@example.test", historical)
@@ -310,8 +311,8 @@ func TestMergeSourcesConflictingRFC822EvidenceCannotRetargetDeletion(t *testing.
 			require.NoError(err)
 			into, err := st.GetOrCreateSource("gmail", "live@example.test")
 			require.NoError(err)
-			survivor := emailMergeFixtureMessage(t, st, into.ID, "live-message", []string{"recipient@example.test"}, true)
-			historical := emailMergeFixtureMessage(t, st, from.ID, "history-message", []string{"recipient@example.test"}, true)
+			survivor := storetest.EmailMergeMessage(t, st, into.ID, "live-message", []string{"recipient@example.test"}, true)
+			historical := storetest.EmailMergeMessage(t, st, from.ID, "history-message", []string{"recipient@example.test"}, true)
 			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET rfc822_message_id = ? WHERE id IN (?, ?)`),
 				"<collision@example.test>", survivor, historical)
 			require.NoError(err)

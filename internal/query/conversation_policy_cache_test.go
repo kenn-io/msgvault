@@ -2,7 +2,6 @@ package query
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -11,77 +10,13 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/msgvault/internal/conversationpolicy"
-	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/store"
 )
-
-func TestDuckDBLivePolicyRevisionRejectsUnchangedCache(t *testing.T) {
-	requirements := require.New(t)
-
-	s, openErr := store.OpenForTest(t.Context(), filepath.Join(t.TempDir(), "archive.db"))
-	requirements.NoError(openErr)
-	requirements.NoError(s.InitSchema())
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	source, err := s.GetOrCreateSource("beeper", "cache-policy-account")
-	requirements.NoError(err)
-	_, err = s.EnsureConversation(t.Context(), source.ID, "room", "Synthetic room")
-	requirements.NoError(err)
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Full))
-	dir, cleanup := buildStandardTestData(t).Build()
-	t.Cleanup(cleanup)
-	state, err := ReadCacheSyncState(dir)
-	requirements.NoError(err)
-	state.ConversationPolicyRevision, err = s.ConversationPolicyRevision(t.Context())
-	requirements.NoError(err)
-	writePolicyCacheState(t, dir, state)
-	opts := DuckDBOptions{PolicyStore: s, ConversationPolicyRevision: s.ConversationPolicyRevision}
-	for _, restricted := range []bool{false, true} {
-		t.Run(map[bool]string{false: "ordinary", true: "restricted"}[restricted], func(t *testing.T) {
-			requirements := require.New(t)
-
-			var e *DuckDBEngine
-			if restricted {
-				e, err = NewArchiveDuckDBEngine(t.Context(), dir, opts)
-			} else {
-				e, err = NewDuckDBEngine(t.Context(), dir, "", nil, opts)
-			}
-			requirements.NoError(err)
-			t.Cleanup(func() { require.NoError(t, e.Close()) })
-			_, err = e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
-			requirements.NoError(err)
-			requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Cold))
-			for range 2 {
-				_, err = e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
-				requirements.ErrorIs(err, ErrCacheUnavailable)
-				var unavailable *CacheUnavailableError
-				requirements.ErrorAs(err, &unavailable)
-				assert.Equal(t, CacheDrifted, unavailable.Readiness)
-			}
-			readers := map[string]func() error{
-				"aggregate":     func() error { _, err := e.Aggregate(t.Context(), ViewSenders, DefaultAggregateOptions()); return err },
-				"explore":       func() error { _, err := e.Explore(t.Context(), ExploreRequest{}); return err },
-				"files":         func() error { _, err := e.SearchFiles(t.Context(), FileSearchRequest{}); return err },
-				"relationships": func() error { _, err := e.Relationships(t.Context(), RelationshipsRequest{}); return err },
-				"people":        func() error { _, err := e.SearchPeople(t.Context(), PersonSearchRequest{}); return err },
-				"domains":       func() error { _, err := e.SearchDomains(t.Context(), DomainSearchRequest{}); return err },
-				"pagination": func() error {
-					_, err := e.SearchFastWithStats(t.Context(), search.Parse("hello"), "hello", MessageFilter{}, ViewSenders, 10, 1)
-					return err
-				},
-			}
-			for name, read := range readers {
-				t.Run(name, func(t *testing.T) { require.ErrorIs(t, read(), ErrCacheUnavailable) })
-			}
-			requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Full))
-			state.ConversationPolicyRevision, err = s.ConversationPolicyRevision(t.Context())
-			requirements.NoError(err)
-			writePolicyCacheState(t, dir, state)
-		})
-	}
-}
 
 func TestDuckDBLivePolicyReadFailureClosesFence(t *testing.T) {
 	requirements := require.New(t)
@@ -90,7 +25,7 @@ func TestDuckDBLivePolicyReadFailureClosesFence(t *testing.T) {
 	requirements.NoError(openErr)
 	requirements.NoError(s.InitSchema())
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	dir, cleanup := buildStandardTestData(t).Build()
+	dir, cleanup := parquettest.Standard(t).Build()
 	t.Cleanup(cleanup)
 	e, err := NewDuckDBEngine(t.Context(), dir, "", nil)
 	requirements.NoError(err)
@@ -120,32 +55,32 @@ func TestDuckDBCacheReadAcquiresPolicyFenceBeforeCacheLock(t *testing.T) {
 	requirements.NoError(err)
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Full))
 
-	dir, cleanup := buildStandardTestData(t).Build()
+	dir, cleanup := parquettest.Standard(t).Build()
 	t.Cleanup(cleanup)
-	state, err := ReadCacheSyncState(dir)
+	state, err := cachepub.ReadCacheSyncState(dir)
 	requirements.NoError(err)
 	state.ConversationPolicyRevision, err = s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
-	writePolicyCacheState(t, dir, state)
+	parquettest.WritePolicyCacheState(t, dir, state)
 	e, err := NewDuckDBEngine(t.Context(), dir, "", nil, DuckDBOptions{
 		PolicyStore: s, ConversationPolicyRevision: s.ConversationPolicyRevision,
 	})
 	requirements.NoError(err)
 	t.Cleanup(func() { requirements.NoError(e.Close()) })
 
-	cacheWriter := flock.New(CacheBuildLockPath(dir))
+	cacheWriter := flock.New(cachepub.CacheBuildLockPath(dir))
 	requirements.NoError(cacheWriter.Lock())
 	defer func() { requirements.NoError(cacheWriter.Close()) }()
 	cacheLockEntered := make(chan struct{})
 	e.cacheReadLock = func(ctx context.Context, analyticsDir string) (func(), error) {
 		close(cacheLockEntered)
-		return AcquireCacheReadLock(ctx, analyticsDir)
+		return cachepub.AcquireCacheReadLock(ctx, analyticsDir)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	readerDone := make(chan error, 1)
 	go func() {
-		release, err := e.acquireCacheRead(ctx)
+		release, err := e.AcquireCacheRead(ctx)
 		if release != nil {
 			release()
 		}
@@ -172,13 +107,6 @@ func TestDuckDBCacheReadAcquiresPolicyFenceBeforeCacheLock(t *testing.T) {
 	requirements.NoError(s.SetConversationPolicyOverride(ctx, source.ID, "room", conversationpolicy.Cold))
 }
 
-func writePolicyCacheState(t *testing.T, dir string, state CacheSyncState) {
-	t.Helper()
-	data, err := json.Marshal(state)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(CacheStatePath(dir), data, 0600))
-}
-
 func TestDuckDBPolicyFenceAcrossProcess(t *testing.T) {
 	requirements := require.New(t)
 
@@ -199,13 +127,13 @@ func TestDuckDBPolicyFenceAcrossProcess(t *testing.T) {
 	_, err = s.EnsureConversation(t.Context(), source.ID, "room", "Synthetic room")
 	requirements.NoError(err)
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Full))
-	dir, cleanup := buildStandardTestData(t).Build()
+	dir, cleanup := parquettest.Standard(t).Build()
 	t.Cleanup(cleanup)
-	state, err := ReadCacheSyncState(dir)
+	state, err := cachepub.ReadCacheSyncState(dir)
 	requirements.NoError(err)
 	state.ConversationPolicyRevision, err = s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
-	writePolicyCacheState(t, dir, state)
+	parquettest.WritePolicyCacheState(t, dir, state)
 	e, err := NewDuckDBEngine(t.Context(), dir, "", nil, DuckDBOptions{PolicyStore: s})
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
@@ -220,7 +148,7 @@ func TestDuckDBPolicyFenceAcrossProcess(t *testing.T) {
 	output, err := child.CombinedOutput()
 	requirements.NoError(err, string(output))
 	_, err = e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
-	requirements.ErrorIs(err, ErrCacheUnavailable)
+	requirements.ErrorIs(err, cachepub.ErrCacheUnavailable)
 }
 
 func TestDuckDBLivePolicyFenceHeldUntilReadRelease(t *testing.T) {
@@ -230,17 +158,17 @@ func TestDuckDBLivePolicyFenceHeldUntilReadRelease(t *testing.T) {
 	requirements.NoError(err)
 	requirements.NoError(s.InitSchema())
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	dir, cleanup := buildStandardTestData(t).Build()
+	dir, cleanup := parquettest.Standard(t).Build()
 	t.Cleanup(cleanup)
-	state, err := ReadCacheSyncState(dir)
+	state, err := cachepub.ReadCacheSyncState(dir)
 	requirements.NoError(err)
 	state.ConversationPolicyRevision, err = s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
-	writePolicyCacheState(t, dir, state)
+	parquettest.WritePolicyCacheState(t, dir, state)
 	e, err := NewDuckDBEngine(t.Context(), dir, "", nil, DuckDBOptions{PolicyStore: s})
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
-	release, err := e.acquireCacheRead(t.Context())
+	release, err := e.AcquireCacheRead(t.Context())
 	requirements.NoError(err)
 	t.Cleanup(func() {
 		if release != nil {

@@ -114,7 +114,7 @@ func readCodepage(msg *pstlib.Message, propID uint16) int32 {
 }
 
 // decodeHTMLBody converts raw PidTagHtml bytes to UTF-8 using BOM detection,
-// the message's Windows code page, or heuristic UTF-8 recovery.
+// the message's Windows code page, HTML metadata, or heuristic UTF-8 recovery.
 func decodeHTMLBody(data []byte, codepage int32) string {
 	switch {
 	case bytes.HasPrefix(data, []byte{0xff, 0xfe}), bytes.HasPrefix(data, []byte{0xfe, 0xff}):
@@ -131,6 +131,10 @@ func decodeHTMLBody(data []byte, codepage int32) string {
 			// Trim after decoding so UTF-16 code units ending in 0x00 (e.g. U+4E00) survive.
 			return trimBody(string(decoded))
 		}
+	}
+
+	if decoded, name := textutil.DecodeDeclared(bytes.TrimRight(data, "\x00"), "", true); name != "" && name != "utf-8" && name != "us-ascii" && name != "windows-1252" {
+		return trimBody(decoded)
 	}
 	return textutil.EnsureUTF8(trimBody(string(data)))
 }

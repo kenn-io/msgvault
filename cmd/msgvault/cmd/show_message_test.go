@@ -68,6 +68,24 @@ func TestOutputMessageTextShowsDeletedFromSource(t *testing.T) {
 	assert.Contains(t, out, "Deleted from source: 2026-08-17T18:19:46Z\n")
 }
 
+func TestMessageJSONDraftReply(t *testing.T) {
+	deletedAt := time.Date(2026, time.August, 17, 18, 19, 46, 0, time.UTC)
+	msg := &query.MessageDetail{
+		IsDraft: true, IsEdited: true, DeletedAt: &deletedAt,
+		Reactions:   []store.MessageReaction{{Type: "emoji", Value: "👍"}},
+		Attachments: []query.AttachmentInfo{{Filename: "price.pdf"}},
+	}
+	got := messageJSONValue(msg)
+	assert.Equal(t, true, got["is_draft"])
+	assert.Equal(t, true, got["is_edited"])
+	assert.Equal(t, msg.Reactions, got["reactions"])
+
+	var text bytes.Buffer
+	require.NoError(t, outputMessageText(&text, msg))
+	assert.Contains(t, text.String(), "Status:  DRAFT, edited\nDeleted from source: ")
+	assert.Contains(t, text.String(), "\n\nReactions:\n  👍\n\nAttachments:\n")
+}
+
 func TestOutputMessageJSONShowsDeletedFromSourceOnlyWhenPresent(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -493,4 +511,13 @@ func TestOutputMessageShowsLinkedMessages(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
 	assert.Equal(t, msg.LinkedMessageIDs, decoded.LinkedMessageIDs)
+}
+
+func TestOutputMessageShowsCalendar(t *testing.T) {
+	msg := &query.MessageDetail{Calendar: &store.CalendarProjection{Status: new("cancelled")}}
+	var text, encoded bytes.Buffer
+	require.NoError(t, outputMessageText(&text, msg))
+	assert.Contains(t, text.String(), "Status:  cancelled\nSize:")
+	require.NoError(t, outputMessageJSON(&encoded, msg))
+	assert.Contains(t, encoded.String(), `"calendar": {`)
 }

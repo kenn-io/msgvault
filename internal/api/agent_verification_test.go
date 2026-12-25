@@ -40,6 +40,8 @@ func TestAgentVerificationReads(t *testing.T) {
 	requirements.NoError(st.ReplaceMessageRecipients(id, "from", []int64{participant}, nil))
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET snippet = ? WHERE id = ?"), "…code is 4829", id)
 	requirements.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO attachments(message_id,filename,mime_type,size,storage_path) VALUES (?,'482913.pdf','application/pdf',10,'synthetic')`), id)
+	requirements.NoError(err)
 	setChangesWatermark(t, st, "2020-01-01 00:00:00.000", id)
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: t.TempDir(), Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
 	// Cleanup runs after t.Context() is canceled.
@@ -49,6 +51,17 @@ func TestAgentVerificationReads(t *testing.T) {
 
 	_, revealToken, _, err := srv.agentGrants.Issue("reveal", []agentgrant.Permission{agentgrant.PermissionSearchRead, agentgrant.PermissionMessageRead, agentgrant.PermissionVerificationRead}, []agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
 	requirements.NoError(err)
+	t.Run("thread", func(t *testing.T) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/cli/message/thread?id=%d", id), nil)
+		req.Header.Set(apiprotocol.AgentTokenHeader, token)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var page query.ThreadPage
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
+		require.Len(t, page.Messages, 1)
+		assert.Equal(t, []string{"[verification content masked]"}, page.Messages[0].AttachmentNames)
+	})
 	for _, path := range []string{
 		"/search?q=verification", "/search/fast?q=verification", "/search/deep?q=verification&scope=body", "/cli/search?q=verification&include_snippet=true",
 		"/search/deep?q=verification",
@@ -69,13 +82,17 @@ func TestAgentVerificationReads(t *testing.T) {
 				rows = masked["results"]
 			}
 			var messages []struct {
-				Subject           string `json:"subject"`
-				Snippet           string `json:"snippet"`
-				MatchSnippet      string `json:"match_snippet"`
-				ConversationTitle string `json:"conversation_title"`
+				AttachmentNames   []string `json:"attachment_names"`
+				Subject           string   `json:"subject"`
+				Snippet           string   `json:"snippet"`
+				MatchSnippet      string   `json:"match_snippet"`
+				ConversationTitle string   `json:"conversation_title"`
 			}
 			requirements.NoError(json.Unmarshal(rows, &messages))
 			requirements.Len(messages, 1)
+			if path == "/messages/filter" {
+				assertions.Equal([]string{"[verification content masked]"}, messages[0].AttachmentNames)
+			}
 			assertions.Equal("[verification content masked]", messages[0].Subject)
 			assertions.Equal("[verification content masked]", messages[0].Snippet)
 			if strings.HasPrefix(path, "/cli/search?") {

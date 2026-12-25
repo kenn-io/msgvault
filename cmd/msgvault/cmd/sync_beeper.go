@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
@@ -93,7 +94,7 @@ Examples:
 					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", e)
 				}
 				return errors.Join(
-					fmt.Errorf("%d account(s) failed to sync: %s", len(syncErrors), strings.Join(syncErrors, "; ")),
+					fmt.Errorf("%d account(s) failed to sync: %w", len(syncErrors), errors.Join(syncErrors...)),
 					cacheErr,
 				)
 			}
@@ -111,8 +112,8 @@ Examples:
 
 func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, accountIDs []string, explicitSelection bool,
 	importAccount func(context.Context, string) (*beeper.ImportSummary, error),
-) []string {
-	var syncErrors []string
+) []error {
+	var syncErrors []error
 	for _, accountID := range accountIDs {
 		if ctx.Err() != nil {
 			break
@@ -127,7 +128,7 @@ func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, a
 			_, _ = fmt.Fprintf(out, "  %s paused: re-anchor required; run 'msgvault sync-beeper reanchor --account %s' to preview candidate anchors without deleting archived history (keep any --local, --remote, --home, or --config flags used above)\n",
 				safeAccount, safeAccount)
 			if explicitSelection {
-				syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", accountID, err))
+				syncErrors = append(syncErrors, fmt.Errorf("%s: %w", accountID, err))
 			}
 			continue
 		}
@@ -137,7 +138,7 @@ func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, a
 		}
 		writeBeeperRunFailures(ctx, out, s, sum, accountID, "sync-beeper")
 		if err != nil {
-			syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", accountID, err))
+			syncErrors = append(syncErrors, fmt.Errorf("%s: %w", accountID, err))
 		}
 	}
 	return syncErrors
@@ -452,7 +453,7 @@ func openBeeperImporterWithMode(ctx context.Context, flagAccounts []string, stat
 	if err != nil {
 		return nil, nil, nil, "", nil, err
 	}
-	token, err := beeper.LoadToken(cfg.TokensDir())
+	token, err := desktop.LoadToken(cfg.TokensDir())
 	if err != nil {
 		cleanup()
 		return nil, nil, nil, "", nil, err
@@ -510,7 +511,7 @@ func runConfiguredBeeperSync(ctx context.Context, s *store.Store) error {
 	if len(accountIDs) == 0 {
 		return nil
 	}
-	token, err := beeper.LoadToken(cfg.TokensDir())
+	token, err := desktop.LoadToken(cfg.TokensDir())
 	if err != nil {
 		for _, id := range accountIDs {
 			_ = recordSyncAttempt(ctx, sourceTypeBeeper, id, err)

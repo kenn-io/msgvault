@@ -442,10 +442,18 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 		singleArgs = append(singleArgs, upper, lower)
 	}
 
+	// Working locations are not meetings. Leave them out here so they cannot
+	// fill the candidate cap.
+	eventType := "m.metadata ->> 'event_type'"
+	if s.dialect.DriverName() != postgresDriverName {
+		eventType = "CASE WHEN json_valid(m.metadata) THEN m.metadata ->> 'event_type' END"
+	}
+
 	calWhere := []string{
 		"ae.ref_kind = 'meeting'",
 		"m.message_type = ?",
 		"m.deleted_from_source_at IS NULL",
+		"COALESCE(" + eventType + ", '') <> '" + CalendarEventTypeWorkingLocation + "'",
 		FullActivityEventWhere("ae"),
 		memberPred,
 		"((" + seriesCond + ") OR (" + excPred + ") OR (" + singleCond + "))",
@@ -518,6 +526,26 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 		expandSeedBatch := func(batch []CalendarEventRow, from, to time.Time) error {
 			if len(batch) == 0 {
 				return nil
+			}
+			if undated {
+				for _, row := range batch {
+					if row.Event.Kind != calendarSeriesKind {
+						continue
+					}
+					end, known := recurrenceEnds[row.MessageID]
+					if !known {
+						result.Truncated = true
+						break
+					}
+					omitted, err := s.seriesOutsideWindow(ctx, row, from, to, end, &budget)
+					if err != nil {
+						return err
+					}
+					if omitted {
+						result.Truncated = true
+						break
+					}
+				}
 			}
 			relatedRows, err := s.meetingRelatedRows(ctx, batch, from, to, &budget)
 			if err != nil {
@@ -858,4 +886,27 @@ func personCalendarExpansionWindow(fromDate, toDate string, loc *time.Location, 
 		return endDay.AddDate(-1, 0, 0).UTC(), endDay.AddDate(0, 0, 1).Add(24 * time.Hour).UTC()
 	}
 	return now.AddDate(-1, 0, 0).UTC(), now.AddDate(0, 0, 30).UTC()
+}
+
+func (s *Store) seriesOutsideWindow(ctx context.Context, row CalendarEventRow, from, to, end time.Time, budget *int) (bool, error) {
+	set, duration, _, err := prepareCalendarRecurrence(row.Event)
+	if err != nil {
+		return false, nil //nolint:nilerr // Expansion reports unsupported series separately from window truncation.
+	}
+	// Ignore originals of cancelled dates and meetings moved into the window.
+	if row.Event.ProviderEventID != "" {
+		edits, err := s.meetingEventRows(ctx, `m.source_id = ? AND e.series_provider_id = ? AND e.kind = ? AND (e.status = ? OR (e.start_at >= ? AND e.start_at < ?))`,
+			[]any{row.SourceID, row.Event.ProviderEventID, calendarExceptionKind, calendarCancelledStatus, from, to}, budget)
+		if err != nil {
+			return false, err
+		}
+		for _, ex := range edits {
+			if original := ex.Event.Original; original != nil && original.AllDay == set.AllDay {
+				set.ExDates = append(set.ExDates, *original)
+			}
+		}
+	}
+	found, used, err := calrecur.HasStartOutside(ctx, set, from.Add(-duration), to, end, min(*budget, calrecur.SeriesReadBudget))
+	*budget -= used
+	return found || err != nil, nil
 }

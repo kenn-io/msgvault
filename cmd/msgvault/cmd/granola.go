@@ -187,7 +187,7 @@ Examples:
 			src := validated.source
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Granola for %s\n\n", src.Identifier)
 
-			imp := granola.NewImporter(s, newGranolaClient(granola.DefaultBaseURL, src.APIKey))
+			imp := granola.NewImporter(s, newGranolaClient(granola.DefaultBaseURL, src.APIKey)).WithLocation(dayLocation(state))
 			sum, err := imp.Import(ctx, granola.ImportOptions{
 				Identifier:   src.Identifier,
 				AccountEmail: validated.accountEmail,
@@ -243,7 +243,7 @@ func runConfiguredGranolaSync(ctx context.Context, st *store.Store, src config.G
 	if err != nil {
 		return recordSyncAttempt(ctx, granola.SourceType, src.Identifier, err)
 	}
-	imp := granola.NewImporter(st, newGranolaClient(granola.DefaultBaseURL, src.APIKey))
+	imp := granola.NewImporter(st, newGranolaClient(granola.DefaultBaseURL, src.APIKey)).WithLocation(dayLocation(invocationFromContext(ctx)))
 	sum, err := imp.Import(ctx, granola.ImportOptions{
 		Identifier:   src.Identifier,
 		AccountEmail: accountEmail,

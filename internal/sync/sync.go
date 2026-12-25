@@ -2,7 +2,6 @@
 package sync
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -134,6 +133,9 @@ type Syncer struct {
 	// Syncer copy a single full() run uses and never persists.
 	failedRelocationGuards *failedRelocationGuards
 
+	// Cache only raw fingerprints for this run. Membership and source IDs can change after moves.
+	imapRawHashes map[int64]imapRawHash
+
 	// Required label observations must complete before advancing the page.
 	requireLabelRefresh bool
 }
@@ -233,7 +235,7 @@ type fetchedSourceMessageMatcher interface {
 
 type validatedMessageDedupSeeder interface {
 	SeedValidatedMessageDedup(
-		messageID, rfc822MessageID string,
+		messageID, rfc822MessageID string, legacy bool,
 	) error
 }
 
@@ -606,12 +608,35 @@ func (s *Syncer) initSyncState(
 		}
 	}
 
-	// Start new sync
-	syncID, err := s.startSync(ctx, execution, "full", requestFingerprint)
-	if err != nil {
-		return nil, fmt.Errorf("start sync: %w", err)
+	return s.startFullSync(ctx, execution, state, requestFingerprint)
+}
+
+func (s *Syncer) startFullSync(ctx context.Context, execution *store.SyncExecution, state *syncState, requestFingerprint string) (*syncState, error) {
+	// A rescan sees earlier commits as existing messages. Carry their
+	// additions and updates forward without using up the new scan’s page limit.
+	if !state.wasResumed && s.opts.OperationID != "" {
+		op, err := s.store.GetSyncOperation(s.opts.OperationID)
+		if err != nil {
+			return nil, fmt.Errorf("load sync operation: %w", err)
+		}
+		for i := len(op.Runs) - 1; i >= 0 && op.Runs[i].PausedForChange(); i-- {
+			run := op.Runs[i]
+			if run.SyncType == "incremental" {
+				continue
+			}
+			if state.recoveryPhase == "" && run.CursorAfter.String != "" {
+				state.handoffCursor = run.CursorAfter.String
+			}
+			state.checkpoint.MessagesUpdated = max(state.checkpoint.MessagesUpdated, run.MessagesUpdated)
+			state.checkpoint.MessagesAdded = max(state.checkpoint.MessagesAdded, run.MessagesAdded)
+		}
 	}
-	state.syncID = syncID
+
+	id, err := s.startSync(ctx, execution, "full", requestFingerprint)
+	if err != nil {
+		return nil, fmt.Errorf("start full sync: %w", err)
+	}
+	state.syncID = id
 	return state, nil
 }
 
@@ -640,11 +665,7 @@ func (s *Syncer) initHistoryRecoveryState(
 			}
 		}
 	}
-	state.syncID, err = s.startSync(ctx, execution, "full", s.historyRecoveryFingerprint())
-	if err != nil {
-		return nil, fmt.Errorf("start history recovery: %w", err)
-	}
-	return state, nil
+	return s.startFullSync(ctx, execution, state, s.historyRecoveryFingerprint())
 }
 
 // batchResult holds the result of processing a batch.
@@ -659,6 +680,7 @@ type batchResult struct {
 }
 
 type inconclusiveLabelRefresh struct {
+	legacyRowID      int64
 	labelIDs         []int64
 	rfc822MessageID  string
 	snapshotComplete bool
@@ -676,8 +698,14 @@ func (s *Syncer) processBatchWithArchivedRows(
 	ctx context.Context, syncID, sourceID int64, listResp *gmail.MessageListResponse,
 	labelMap map[string]int64, checkpoint *store.Checkpoint, summary *gmail.SyncSummary,
 	archivedRows map[string]store.MessageWithRawMetadata,
-) (*batchResult, error) {
+) (_ *batchResult, err error) {
 	result := &batchResult{}
+	// Every update counted in result is already saved, so a stopped page keeps its count.
+	defer func() {
+		if err != nil {
+			checkpoint.MessagesUpdated += result.updated
+		}
+	}()
 
 	if len(listResp.Messages) == 0 {
 		return result, nil
@@ -752,7 +780,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 				}
 				if groups.err != nil {
 					s.recordMissingGroups(syncID, &groups, checkpoint)
-					checkpoint.MessagesUpdated += result.updated
 					return nil, fmt.Errorf("fetch IMAP relocation messages: %w", groups.err)
 				}
 				messageIDs = ordinaryIDs
@@ -779,7 +806,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 			}
 		}
 	}
-	var err error
 	existingMap := archivedRows
 	if existingMap == nil {
 		existingMap, err = s.store.MessageMetadataWithRawBatch(ctx, sourceID, lookupMessageIDs)
@@ -897,7 +923,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 			if i >= len(labelResults) {
 				err := errors.New("label metadata missing from batch response")
 				if s.requireLabelRefresh || markedGmail {
-					checkpoint.MessagesUpdated += result.updated
 					return nil, fmt.Errorf("fetch labels for %s: %w", sourceMessageID, err)
 				}
 				s.logger.Warn("failed to fetch message labels",
@@ -918,7 +943,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 			}
 			if labelResult.Err != nil {
 				if s.requireLabelRefresh || markedGmail {
-					checkpoint.MessagesUpdated += result.updated
 					return nil, fmt.Errorf("fetch labels for %s: %w", sourceMessageID, labelResult.Err)
 				}
 				s.logger.Warn("failed to fetch message labels",
@@ -930,7 +954,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 
 			existing := existingMap[sourceMessageID]
 			if err := s.validateRefreshLabelCatalog(labelResult.LabelIDs, labelMap); err != nil {
-				checkpoint.MessagesUpdated += result.updated
 				return nil, fmt.Errorf("refresh labels for %s: %w", sourceMessageID, err)
 			}
 			labelIDs := labelIDsFor(labelResult.LabelIDs, labelMap)
@@ -973,12 +996,15 @@ func (s *Syncer) processBatchWithArchivedRows(
 					continue
 				}
 				if !conclusive {
-					inconclusiveRefreshes[sourceMessageID] =
-						inconclusiveLabelRefresh{
-							labelIDs:         labelIDs,
-							rfc822MessageID:  labelResult.RFC822MessageID,
-							snapshotComplete: snapshotComplete,
-						}
+					pending := inconclusiveLabelRefresh{
+						labelIDs:         labelIDs,
+						rfc822MessageID:  labelResult.RFC822MessageID,
+						snapshotComplete: snapshotComplete,
+					}
+					if mime.NormalizeMessageID(existing.RFC822MessageID.String) != labelResult.RFC822MessageID {
+						pending.legacyRowID = existing.ID
+					}
+					inconclusiveRefreshes[sourceMessageID] = pending
 					fetchIDs = append(fetchIDs, sourceMessageID)
 					continue
 				}
@@ -1018,7 +1044,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 
 			changed, err := s.reconcileValidatedMessageLabels(
 				ctx,
-				existing.ID,
+				existing.ID, existing.RFC822MessageID.String,
 				sourceMessageID,
 				labelResult.RFC822MessageID,
 				labelIDs,
@@ -1026,7 +1052,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 			)
 			if err != nil {
 				if s.requireLabelRefresh || markedGmail {
-					checkpoint.MessagesUpdated += result.updated
 					return nil, fmt.Errorf("replace labels for %s: %w", sourceMessageID, err)
 				}
 				s.logger.Warn("failed to refresh existing message labels",
@@ -1038,7 +1063,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 			if markedGmail {
 				cleared, err := s.clearRestoredGmailMessage(ctx, sourceID, sourceMessageID, labelResult.LabelIDs)
 				if err != nil {
-					checkpoint.MessagesUpdated += result.updated
 					return nil, fmt.Errorf(
 						"clear Gmail deletion mark for restored message %s: %w",
 						sourceMessageID, err,
@@ -1072,6 +1096,11 @@ func (s *Syncer) processBatchWithArchivedRows(
 		})
 		groups := rawMessageGroups{syncer: s, messageIDs: fetchIDs, validationIDs: inconclusiveRefreshes}
 		for i, fetch := range groups.all(ctx) {
+			// A canceled page will be retried. Don't write a failure for
+			// every message still buffered or waiting to be fetched.
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			sourceMessageID := fetchIDs[i]
 			existing, alreadyExists := existingMap[sourceMessageID]
 			pendingRefresh, needsRawComparison :=
@@ -1108,7 +1137,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 				continue
 			}
 			if err := s.validateRefreshLabelCatalog(raw.LabelIDs, labelMap); err != nil {
-				checkpoint.MessagesUpdated += result.updated
 				return nil, fmt.Errorf("refresh labels for %s: %w", sourceMessageID, err)
 			}
 			if needsRawComparison && raw.Raw == nil {
@@ -1146,7 +1174,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 			}
 
 			if needsRawComparison {
-				archivedRaw, err := s.store.GetMessageRawContext(ctx, existing.ID)
+				archivedRaw, err := s.imapRawHash(ctx, existing.ID)
 				if err != nil {
 					s.logger.Warn("failed to load archived message for identity comparison",
 						"id", sourceMessageID, "error", err)
@@ -1161,10 +1189,10 @@ func (s *Syncer) processBatchWithArchivedRows(
 					checkpoint.ErrorsCount++
 					continue
 				}
-				if bytes.Equal(archivedRaw, raw.Raw) {
+				if archivedRaw == sha256.Sum256(raw.Raw) {
 					changed, err := s.reconcileValidatedMessageLabels(
 						ctx,
-						existing.ID,
+						existing.ID, existing.RFC822MessageID.String,
 						sourceMessageID,
 						pendingRefresh.rfc822MessageID,
 						pendingRefresh.labelIDs,
@@ -1301,13 +1329,15 @@ func (s *Syncer) processBatchWithArchivedRows(
 			}
 
 			result.added++
+			// Committed messages survive a retry even when the page cursor cannot advance.
+			checkpoint.MessagesAdded++
 			result.acknowledged = append(result.acknowledged, sourceMessageID)
 			summary.BytesDownloaded += int64(len(raw.Raw))
 		}
 		if groups.err != nil {
-			s.recordMissingGroups(syncID, &groups, checkpoint)
-			checkpoint.MessagesAdded += result.added
-			checkpoint.MessagesUpdated += result.updated
+			if ctx.Err() == nil {
+				s.recordMissingGroups(syncID, &groups, checkpoint)
+			}
 			return nil, fmt.Errorf("fetch messages: %w", groups.err)
 		}
 
@@ -1597,6 +1627,9 @@ func (s *Syncer) full(
 	scoped := *s
 	scoped.store = s.store.ScopedToSync(source.ID, state.syncID)
 	scoped.failedRelocationGuards = newFailedRelocationGuards()
+	if s.opts.SourceType == sourceTypeIMAP {
+		scoped.imapRawHashes = make(map[int64]imapRawHash)
+	}
 	scoped.requireLabelRefresh = reconcilePresence || s.opts.RefreshLabels
 	s = &scoped
 	summary.SyncRunID = state.syncID
@@ -1741,19 +1774,22 @@ func (s *Syncer) full(
 			}
 		}
 
-		// Process batch
+		errorsBeforePage := state.checkpoint.ErrorsCount
 		result, err := s.processBatch(ctx, state.syncID, source.ID, listResp, labelMap, state.checkpoint, summary)
+		if err == nil {
+			state.checkpoint.MessagesUpdated += result.updated
+			discoveryHealth.observe(s.runPageIdentityDiscovery(ctx, source.ID, result.sourceMessageIDs))
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				err = fmt.Errorf("sync canceled during identity discovery: %w", ctxErr)
+			}
+		}
 		if err != nil {
-			if checkpointErr := s.saveFullCheckpoint(ctx, state); checkpointErr != nil {
+			if ctx.Err() != nil {
+				state.checkpoint.ErrorsCount = errorsBeforePage // The next attempt retries this page.
+			}
+			if checkpointErr := s.saveFullCheckpoint(context.WithoutCancel(ctx), state); checkpointErr != nil {
 				s.logger.Warn("failed to save checkpoint before failing sync", "error", checkpointErr)
 			}
-			s.failStoppedSync(state.syncID, err)
-			return nil, err
-		}
-
-		discoveryHealth.observe(s.runPageIdentityDiscovery(ctx, source.ID, result.sourceMessageIDs))
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			err := fmt.Errorf("sync canceled during identity discovery: %w", ctxErr)
 			s.failStoppedSync(state.syncID, err)
 			return nil, err
 		}
@@ -1762,8 +1798,6 @@ func (s *Syncer) full(
 		}
 
 		state.checkpoint.MessagesProcessed += result.processed
-		state.checkpoint.MessagesAdded += result.added
-		state.checkpoint.MessagesUpdated += result.updated
 
 		// Report current position date before progress (so UI shows consistent state)
 		if !result.oldestDate.IsZero() {
@@ -1775,12 +1809,12 @@ func (s *Syncer) full(
 		// Report progress
 		s.progress.OnProgress(state.checkpoint.MessagesProcessed, state.checkpoint.MessagesAdded, result.skipped)
 
-		// Save checkpoint. While relocation targets remain failed, the
-		// saved cursor stays empty. The resume query only picks up runs with
-		// a non-empty cursor_before, so the next attempt is a fresh full
-		// replan whose first page carries the forced targets ahead of any
-		// ordinary routing — the run-scoped guards cannot be lost across a
-		// resume boundary because there is none. Production IMAP syncs
+		// Save checkpoint, even if canceled: the page's messages are committed.
+		// While relocation targets remain failed, the saved cursor stays empty.
+		// The resume query only picks up runs with a non-empty cursor_before,
+		// so the next attempt is a fresh full replan whose first page carries
+		// the forced targets ahead of any ordinary routing — the run-scoped
+		// guards cannot be lost across a resume boundary. Production IMAP syncs
 		// disable resume anyway (session-local page offsets).
 		pageToken = listResp.NextPageToken
 		state.checkpoint.PageToken = pageToken
@@ -1790,7 +1824,7 @@ func (s *Syncer) full(
 		if s.relocationGuardsActive() {
 			state.checkpoint.PageToken = ""
 		}
-		if err := s.saveFullCheckpoint(ctx, state); err != nil {
+		if err := s.saveFullCheckpoint(context.WithoutCancel(ctx), state); err != nil {
 			if s.requireLabelRefresh {
 				s.failStoppedSync(state.syncID, err)
 				return nil, fmt.Errorf("save Gmail full-sync page: %w", err)
@@ -2291,6 +2325,7 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 	if err != nil {
 		return 0, err
 	}
+	s.rememberIMAPRaw(messageID, data.rawMIME)
 	if gmailMaterialization {
 		if s.pendingAcquisitions == nil {
 			s.pendingAcquisitions = make(map[string]struct{})
@@ -2393,6 +2428,79 @@ func labelIDsFor(sourceLabelIDs []string, labelMap map[string]int64) []int64 {
 	return labelIDs
 }
 
+type imapRawHash struct {
+	sum [sha256.Size]byte
+	err error
+}
+
+func (s *Syncer) rememberIMAPRaw(id int64, raw []byte) {
+	if s.imapRawHashes != nil {
+		s.imapRawHashes[id] = imapRawHash{sum: sha256.Sum256(raw)}
+	}
+}
+
+func (s *Syncer) imapRawHash(ctx context.Context, id int64) ([sha256.Size]byte, error) {
+	if cached, ok := s.imapRawHashes[id]; ok {
+		return cached.sum, cached.err
+	}
+	raw, err := s.store.GetMessageRawContext(ctx, id)
+	sum := sha256.Sum256(raw)
+	if s.imapRawHashes != nil {
+		s.imapRawHashes[id] = imapRawHash{sum, err}
+	}
+	return sum, err
+}
+
+// Prefer identical bytes. A different live UID distinguishes a second
+// delivery from a move or an edit that replaced the old UID.
+func (s *Syncer) imapDedupCandidate(ctx context.Context, sourceID int64, rfcID string, raw *gmail.RawMessage) (int64, error) {
+	ids, err := s.store.GetMessageIDsByRFC822ID(ctx, sourceID, rfcID)
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	mailbox, _, _ := strings.CutLast(raw.ID, "|")
+	repeats, _ := s.client.(interface {
+		MailboxRepeatsMessageID(mailbox, rfcID string) bool
+	})
+	repeated := repeats != nil && repeats.MailboxRepeatsMessageID(mailbox, rfcID)
+	matcher, _ := s.client.(sourceMessageMatcher)
+	distinct := false
+	incoming, empty := sha256.Sum256(raw.Raw), sha256.Sum256(nil)
+	for _, id := range ids {
+		hash, err := s.imapRawHash(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrInvalidMessageRaw) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if hash == incoming {
+			return id, nil
+		}
+		if matcher == nil || distinct || hash == empty || s.relocationRowProtectedByID(id) {
+			continue
+		}
+		old, err := s.store.GetMessageSourceID(ctx, id)
+		if err != nil {
+			return 0, err
+		}
+		folder, _, ok := strings.CutLast(old, "|")
+		if !ok || old == raw.ID || isInvalidatedIMAPSourceID(old) ||
+			folder != mailbox {
+			continue
+		}
+		matches, conclusive, err := matcher.SourceMessageMatches(ctx, old, rfcID)
+		if err != nil {
+			return 0, err
+		}
+		distinct = matches && conclusive
+	}
+	if distinct || repeated {
+		return 0, nil
+	}
+	return ids[0], nil
+}
+
 // ingestMessage parses and stores a single message. The boolean reports
 // whether RFC822 dedup reconciliation changed an existing message. It returns
 // errDuplicateRFC822 or errDeferredIMAPIdentity for IMAP deduplication skips.
@@ -2417,9 +2525,7 @@ func (s *Syncer) ingestMessage(
 	// labels replace the stored memberships or merge with them.
 	if s.opts.SourceType == sourceTypeIMAP &&
 		data.message.RFC822MessageID.Valid && s.matchesByMessageID(data.message) {
-		existingID, err := s.store.GetMessageIDByRFC822ID(
-			ctx,
-			sourceID, data.message.RFC822MessageID.String)
+		existingID, err := s.imapDedupCandidate(ctx, sourceID, data.message.RFC822MessageID.String, raw)
 		if err != nil {
 			return false, fmt.Errorf("check rfc822 dedup: %w", err)
 		}
@@ -2483,11 +2589,11 @@ func (s *Syncer) ingestMessage(
 			if matches {
 				if (complete || scopedComplete) && oldSourceMessageID != data.message.SourceMessageID {
 					if destinationOrigin.canRefresh(savedOrigin, true) && destinationOrigin.canRefresh(canonicalOrigin, true) {
-						storedRaw, err := s.store.GetMessageRawContext(ctx, existingID)
+						storedRaw, err := s.imapRawHash(ctx, existingID)
 						if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrInvalidMessageRaw) {
 							return false, fmt.Errorf("read canonical IMAP raw: %w", err)
 						}
-						if err != nil || !bytes.Equal(storedRaw, raw.Raw) {
+						if err != nil || storedRaw != sha256.Sum256(raw.Raw) {
 							// A missing or unreadable snapshot still needs the fetched copy.
 							expected := store.MessageIdentityGuard{
 								ID: existingID, SourceID: sourceID,
@@ -2634,6 +2740,7 @@ func (s *Syncer) preserveReusedIMAPSource(
 func (s *Syncer) reconcileValidatedMessageLabels(
 	ctx context.Context,
 	existingID int64,
+	archivedRFC822ID string,
 	sourceMessageID string,
 	rfc822MessageID string,
 	labelIDs []int64,
@@ -2651,7 +2758,7 @@ func (s *Syncer) reconcileValidatedMessageLabels(
 	}
 	if seeder, ok := s.client.(validatedMessageDedupSeeder); ok {
 		if err := seeder.SeedValidatedMessageDedup(
-			sourceMessageID, rfc822MessageID); err != nil {
+			sourceMessageID, rfc822MessageID, mime.NormalizeMessageID(archivedRFC822ID) != rfc822MessageID); err != nil {
 			return false, fmt.Errorf("seed validated message dedup: %w", err)
 		}
 	}

@@ -20,6 +20,8 @@ import (
 	"golang.org/x/net/html"
 )
 
+var shortCode = regexp.MustCompile(`^[0-9]{5,6}$`)
+
 // Filename classification patterns.
 var (
 	// "{Name} - Text - {Timestamp}.html".
@@ -207,8 +209,9 @@ func parseMessageDiv(div *html.Node) (msg textMessage, rawTimestamp string) {
 			// Sender phone
 			href := getAttr(n, "href")
 			if raw, ok := strings.CutPrefix(href, "tel:"); ok {
-				if p, err := textimport.NormalizePhone(raw); err == nil {
-					msg.SenderPhone = p
+				address := textimport.NormalizeAddress(raw)
+				if address.Kind == textimport.AddressPhone || shortCode.MatchString(address.Value) {
+					msg.SenderPhone = address.Value
 				}
 			}
 			// Sender name from child <span class="fn"> or <abbr class="fn">

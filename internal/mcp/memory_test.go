@@ -9,6 +9,7 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/savedview"
@@ -40,10 +41,10 @@ func daemonProxyMemoryOptions() ServeOptions {
 		CollectionScopesAvailable: true,
 		AttachmentReader:          struct{ AttachmentReader }{},
 		ManifestSaver:             struct{ DeletionManifestSaver }{},
-		HybridSearcher:            struct{ HybridSearcher }{},
-		SimilarSearcher:           struct{ SimilarSearcher }{},
+		HybridSearcher:            struct{ searchapi.HybridSearcher }{},
+		SimilarSearcher:           struct{ searchapi.SimilarSearcher }{},
 		MediaSearcher:             struct{ MediaSearcher }{},
-		PersonFileSearcher:        struct{ PersonFileSearcher }{},
+		PersonFileSearcher:        struct{ searchapi.PersonFileSearcher }{},
 		PeopleBackend:             struct{ peoplebrowser.Backend }{},
 		DirectoryBackend:          struct{ peoplebrowser.DirectoryLister }{},
 		SemanticPeopleBackend: struct {
@@ -59,7 +60,7 @@ func daemonProxyMemoryOptions() ServeOptions {
 		Kata:                 struct{ KataBackend }{},
 		KataLookup:           true,
 		KataDocbank:          true,
-		VisualSearcher:       struct{ VisualSearcher }{},
+		VisualSearcher:       struct{ searchapi.VisualSearcher }{},
 		SavedViews:           struct{ savedview.Service }{},
 		CalEvents:            struct{ CalendarEventsBackend }{},
 		Timeline:             struct{ TimelineBackend }{},

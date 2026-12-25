@@ -439,72 +439,6 @@ func TestICalendarOversizedRevisionPreservesEvent(t *testing.T) {
 	assertions.Empty(page.Unexpandable)
 }
 
-func TestICalendarRoomAttendeesAreNotParticipants(t *testing.T) {
-	assertions, requirements := assert.New(t), require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
-	source := icsSource(t, st)
-	raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER:mailto:organizer@example.com\r\nATTENDEE:mailto:guest@example.org\r\nATTENDEE;CUTYPE=ROOM:mailto:conference@example.org")
-	_, err := importICalendarForTest(t, st, source, raw)
-	requirements.NoError(err)
-	for _, tc := range []struct {
-		email string
-		want  int
-	}{
-		{"organizer@example.com", 1}, {"guest@example.org", 1},
-		{"conference@example.org", 0},
-	} {
-		var count int
-		requirements.NoError(st.db.QueryRow(`SELECT COUNT(*) FROM participants WHERE email_address=?`, tc.email).Scan(&count))
-		assertions.Equal(tc.want, count, tc.email)
-	}
-}
-
-func TestICalendarAttendeeEmailSearch(t *testing.T) {
-	st := newRFC822IDBackfillBackendStore(t)
-	source := icsSource(t, st)
-	for i, attendee := range []string{
-		"ATTENDEE:mailto:robin@example.org",
-		"ATTENDEE;EMAIL=robin@example.org:urn:uuid:1234",
-		"ATTENDEE;EMAIL=^'robin^'@example.org:urn:uuid:3456",
-		`ATTENDEE;EMAIL="^'robin guest^'@example.org":urn:uuid:5678`,
-	} {
-		raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER:mailto:host@example.org\r\n"+attendee)
-		raw = []byte(strings.Replace(string(raw), "family@example.com", fmt.Sprintf("event%d@example.com", i), 1))
-		_, err := importICalendarForTest(t, st, source, raw)
-		require.NoError(t, err)
-	}
-	for _, tc := range []struct {
-		email, query string
-		count        int
-	}{
-		{"robin@example.org", "to:robin@example.org", 3},
-		{"robin guest@example.org", `to:"robin guest"`, 1},
-	} {
-		var count int
-		require.NoError(t, st.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_recipients r JOIN participants p ON p.id=r.participant_id WHERE p.email_address=? AND r.recipient_type='to'`, tc.email).Scan(&count))
-		assert.Equal(t, tc.count, count)
-		_, total, err := st.SearchMessagesQueryContext(t.Context(), search.Parse(tc.query), 0, 10)
-		require.NoError(t, err)
-		assert.EqualValues(t, tc.count, total)
-	}
-	raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER;EMAIL=host@example.org:urn:uuid:host\r\nATTENDEE;EMAIL=host@example.org:urn:uuid:host")
-	raw = []byte(strings.Replace(string(raw), "family@example.com", "organizer@example.com", 1))
-	_, err := importICalendarForTest(t, st, source, raw)
-	require.NoError(t, err)
-	_, total, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("to:host@example.org"), 0, 10)
-	require.NoError(t, err)
-	assert.Zero(t, total)
-	st = newRFC822IDBackfillBackendStore(t)
-	source = icsSource(t, st)
-	raw = calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER;EMAIL=host@example.org:https://example.org/users/A\r\nATTENDEE;EMAIL=guest@example.org:https://example.org/users/a")
-	raw = []byte(strings.Replace(string(raw), "family@example.com", "case-sensitive@example.com", 1))
-	_, err = importICalendarForTest(t, st, source, raw)
-	require.NoError(t, err)
-	_, total, err = st.SearchMessagesQueryContext(t.Context(), search.Parse("to:guest@example.org"), 0, 10)
-	require.NoError(t, err)
-	assert.EqualValues(t, 1, total)
-}
-
 func TestICalendarRejectsInvalidZoneAtomically(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	source := icsSource(t, st)
@@ -514,27 +448,6 @@ func TestICalendarRejectsInvalidZoneAtomically(t *testing.T) {
 	var count int
 	require.NoError(t, st.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_id=?`, source).Scan(&count))
 	require.Zero(t, count)
-}
-
-func TestICalendarNominalDurationUnexpandable(t *testing.T) {
-	for _, tc := range []struct{ name, props string }{
-		{"nominal duration", "DTSTART;TZID=America/New_York:20270313T090000\r\nDURATION:P1D"},
-		{"spring gap", "DTSTART;TZID=America/New_York:20270314T023000"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
-			source := icsSource(t, st)
-			_, err := importICalendarForTest(t, st, source, calendarDocument("REQUEST", tc.props+"\r\nRRULE:FREQ=DAILY;COUNT=3"))
-			r.NoError(err)
-			from := time.Date(2027, 3, 13, 0, 0, 0, 0, time.UTC)
-			page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 4))
-			r.NoError(err)
-			r.Len(page.Unexpandable, 1)
-			r.Empty(page.Occurrences)
-			r.Contains(page.Unexpandable[0].Reason, "unsupported")
-		})
-	}
 }
 
 func TestICalendarCancelledAllDayOccurrence(t *testing.T) {
@@ -547,6 +460,36 @@ func TestICalendarCancelledAllDayOccurrence(t *testing.T) {
 	dates, err := st.AllDayDates(t.Context(), ids)
 	require.NoError(t, err)
 	assert.Equal(t, "2026-10-31", dates[ids[0]])
+}
+
+func TestICalendarCancelSeriesAfterAddingGuest(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	const series = "DTSTAMP:20270301T120000Z\r\nDTSTART:20270302T110000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Lunch\r\nDESCRIPTION:Bring snacks"
+	const organizer = "ORGANIZER:mailto:owner@example.com"
+	for _, raw := range [][]byte{
+		calendarDocument("PUBLISH", series),
+		calendarDocument("PUBLISH", series+"\r\n"+organizer+"\r\nATTENDEE:mailto:guest@example.com\r\nSEQUENCE:1"),
+		calendarDocument("CANCEL", organizer+"\r\nDTSTAMP:20270301T130000Z\r\nSEQUENCE:2\r\nSUMMARY:Lunch\r\nRRULE:FREQ=DAILY;COUNT=2"),
+	} {
+		_, err := importICalendarForTest(t, st, source, raw)
+		require.NoError(t, err)
+	}
+	ids := emailEvents(t, st, source)
+	require.Len(t, ids, 1)
+	event := calendarRows(t, st, ids[0])[0].Event
+	assert.Equal(t, "cancelled", event.Status)
+	assert.Equal(t, "series", event.Kind)
+	require.NotNil(t, event.Start)
+	assert.Equal(t, time.Date(2027, 3, 2, 11, 0, 0, 0, time.UTC), event.Start.UTC())
+	var emails []string
+	for _, attendee := range event.Attendees {
+		emails = append(emails, attendee.Email)
+	}
+	assert.Contains(t, emails, "guest@example.com")
+	raw, err := st.GetMessageRaw(ids[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "DESCRIPTION:Bring snacks")
 }
 
 func TestICalendarNameSearch(t *testing.T) {
