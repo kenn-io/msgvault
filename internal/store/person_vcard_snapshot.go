@@ -133,26 +133,6 @@ func (s *Store) LoadCardDAVPersonSnapshotContext(
 	return snapshot, err
 }
 
-func (s *Store) recheckPersonVCardProjectionTx(
-	ctx context.Context, tx *loggedTx,
-	personID int64, expectedFingerprint string,
-) error {
-	if expectedFingerprint == "" {
-		return fmt.Errorf("%w: projection fingerprint is required", ErrVCardResourceInvalid)
-	}
-	current, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID, 0, "")
-	if err != nil {
-		return err
-	}
-	if current.Fingerprint != expectedFingerprint {
-		return &VCardProjectionConflictError{
-			PersonID: personID, Expected: expectedFingerprint,
-			Actual: current.Fingerprint,
-		}
-	}
-	return nil
-}
-
 func (s *Store) loadPersonVCardSnapshotTx(
 	ctx context.Context, tx *loggedTx, personID, bookID int64, href string,
 ) (*PersonVCardSnapshot, error) {

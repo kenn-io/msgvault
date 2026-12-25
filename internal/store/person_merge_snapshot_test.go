@@ -40,7 +40,8 @@ func TestCapturePersonMergeSnapshotIncludesRootsBindingsAndReferencedRows(t *tes
 		Envelope: ValueEnvelopeInput{Source: ProvenanceVCardImport, SourceRef: new("card-2")},
 	})
 	require.NoError(err)
-	_, err = st.RetirePersonUIDAliasContext(t.Context(), "retired-before-merge", &survivor.ID, "test")
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO person_uid_aliases
+		(retired_uid, surviving_person_id, reason) VALUES (?, ?, ?)`), "retired-before-merge", survivor.ID, "test")
 	require.NoError(err)
 	source, err := st.GetOrCreateSource("gmail", "snapshot@example.com")
 	require.NoError(err)

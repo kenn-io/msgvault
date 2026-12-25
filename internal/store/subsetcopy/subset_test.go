@@ -153,11 +153,9 @@ func TestSubsetCompletePersonMergePacket(t *testing.T) {
 		ctx, fixture.mergeID)
 	require.NoError(err)
 	assert.NotEmpty(snapshot.JSON)
-	alias, err := destination.ResolveRetiredPersonUIDContext(
-		t.Context(), fixture.absorbedUID)
+	alias, err := destination.GetPersonByUIDContext(t.Context(), fixture.absorbedUID)
 	require.NoError(err)
-	require.NotNil(alias.SurvivingPersonID)
-	assert.Equal(fixture.sourcePersonID, *alias.SurvivingPersonID)
+	assert.Equal(fixture.sourcePersonID, alias.ID)
 }
 
 func TestSubsetIncludesFullySplitPersonMergePacket(t *testing.T) {
@@ -709,9 +707,7 @@ func TestSubsetIncompletePersonMergePacketIsOmitted(t *testing.T) {
 			`SELECT COUNT(*) FROM `+table).Scan(&count))
 		assert.Zero(t, count, table)
 	}
-	_, err = destination.ResolveRetiredPersonUIDContext(
-		t.Context(), fixture.absorbedUID)
-	assert.ErrorIs(t, err, store.ErrPersonUIDAliasNotFound)
+	assert.False(t, testutil.PersonUIDAliasExists(t, destination, fixture.absorbedUID))
 }
 
 func TestSubsetMergeAliasIsOmittedWithoutAttributes(t *testing.T) {
@@ -732,8 +728,7 @@ func TestSubsetMergeAliasIsOmittedWithoutAttributes(t *testing.T) {
 
 	_, err = destination.GetPersonMergeContext(ctx, fixture.mergeID)
 	require.ErrorIs(err, store.ErrPersonMergeNotFound)
-	_, err = destination.ResolveRetiredPersonUIDContext(ctx, fixture.absorbedUID)
-	require.ErrorIs(err, store.ErrPersonUIDAliasNotFound,
+	assert.False(t, testutil.PersonUIDAliasExists(t, destination, fixture.absorbedUID),
 		"a merge-created alias must not outlive its omitted lineage packet")
 }
 
@@ -783,8 +778,7 @@ func TestSubsetPersonMergePacketWithMissingRelationshipDependencyIsOmitted(t *te
 	t.Cleanup(func() { require.NoError(destination.Close()) })
 	_, err = destination.GetPersonMergeContext(ctx, merged.Merge.ID)
 	require.ErrorIs(err, store.ErrPersonMergeNotFound)
-	_, err = destination.ResolveRetiredPersonUIDContext(ctx, absorbedUID)
-	require.ErrorIs(err, store.ErrPersonUIDAliasNotFound)
+	assert.False(t, testutil.PersonUIDAliasExists(t, destination, absorbedUID))
 }
 
 func TestSubsetPersonMergePacketWithUnchangedHiddenRelationshipIsOmitted(t *testing.T) {
@@ -1056,8 +1050,7 @@ func TestSubsetPersonMergePacketsPruneAliasDependenciesToFixedPoint(t *testing.T
 		require.ErrorIs(err, store.ErrPersonMergeNotFound)
 	}
 	for _, retiredUID := range []string{first.absorbedUID, absorbedUID} {
-		_, err = destination.ResolveRetiredPersonUIDContext(ctx, retiredUID)
-		require.ErrorIs(err, store.ErrPersonUIDAliasNotFound)
+		assert.False(t, testutil.PersonUIDAliasExists(t, destination, retiredUID))
 	}
 }
 
@@ -4514,10 +4507,7 @@ func TestCopySubsetVCardResourcesRequireExplicitOptIn(t *testing.T) {
 		ctx, store.VCardResourceEnvelopeInput{PersonID: person.ID, Envelope: envelope},
 	)
 	require.NoError(err)
-	_, err = source.RetirePersonUIDAliasContext(
-		ctx, "retired-bob", &person.ID, "merge",
-	)
-	require.NoError(err)
+	testutil.InsertPersonUIDAlias(t, source, "retired-bob", &person.ID, "merge")
 	require.NoError(source.Close())
 
 	// An opaque body carries data classes the structured options gate
@@ -4533,8 +4523,7 @@ func TestCopySubsetVCardResourcesRequireExplicitOptIn(t *testing.T) {
 			ctx, "address-book", "source-bob",
 		)
 		require.ErrorIs(err, store.ErrVCardResourceNotFound, name)
-		_, err = subset.ResolveRetiredPersonUIDContext(ctx, "retired-bob")
-		require.ErrorIs(err, store.ErrPersonUIDAliasNotFound, name)
+		assert.False(testutil.PersonUIDAliasExists(t, subset, "retired-bob"), name)
 	}
 	requireResourcesWithheld("default", store.CopySubsetOptions{})
 	requireResourcesWithheld("profiles", store.CopySubsetOptions{IncludeProfiles: true})
@@ -4568,10 +4557,9 @@ func TestCopySubsetVCardResourcesRequireExplicitOptIn(t *testing.T) {
 	assert.Equal(raw, copied.StoredBody)
 	assert.Equal(created.PropertyTree, copied.PropertyTree)
 	assert.Equal(created.Residue, copied.Residue)
-	alias, err := resourcesSubset.ResolveRetiredPersonUIDContext(ctx, "retired-bob")
+	alias, err := resourcesSubset.GetPersonByUIDContext(ctx, "retired-bob")
 	require.NoError(err)
-	require.NotNil(alias.SurvivingPersonID)
-	assert.Equal(person.ID, *alias.SurvivingPersonID)
+	assert.Equal(person.ID, alias.ID)
 }
 
 func TestCopySubsetVCardResourcesFollowProfileBoundary(t *testing.T) {
@@ -4601,10 +4589,7 @@ func TestCopySubsetVCardResourcesFollowProfileBoundary(t *testing.T) {
 			ctx, store.VCardResourceEnvelopeInput{PersonID: person.ID, Envelope: envelope},
 		)
 		require.NoError(err, sourceUID)
-		_, err = source.RetirePersonUIDAliasContext(
-			ctx, "retired-"+sourceUID, &person.ID, "merge",
-		)
-		require.NoError(err, sourceUID)
+		testutil.InsertPersonUIDAlias(t, source, "retired-"+sourceUID, &person.ID, "merge")
 	}
 	putEnvelope(included, "source-included", "Bob Example")
 	putEnvelope(excluded, "source-excluded", "Outsider Example")
@@ -4624,10 +4609,9 @@ func TestCopySubsetVCardResourcesFollowProfileBoundary(t *testing.T) {
 	)
 	require.NoError(err)
 	assert.Equal(included.ID, copied.PersonID)
-	alias, err := subset.ResolveRetiredPersonUIDContext(ctx, "retired-source-included")
+	alias, err := subset.GetPersonByUIDContext(ctx, "retired-source-included")
 	require.NoError(err)
-	require.NotNil(alias.SurvivingPersonID)
-	assert.Equal(included.ID, *alias.SurvivingPersonID)
+	assert.Equal(included.ID, alias.ID)
 
 	_, err = subset.GetPerson(excluded.ID)
 	require.ErrorIs(err, store.ErrPersonNotFound,
@@ -4637,8 +4621,7 @@ func TestCopySubsetVCardResourcesFollowProfileBoundary(t *testing.T) {
 	)
 	require.ErrorIs(err, store.ErrVCardResourceNotFound,
 		"the opt-in must not reach vCard bodies of people outside the subset")
-	_, err = subset.ResolveRetiredPersonUIDContext(ctx, "retired-source-excluded")
-	require.ErrorIs(err, store.ErrPersonUIDAliasNotFound)
+	assert.False(testutil.PersonUIDAliasExists(t, subset, "retired-source-excluded"))
 }
 
 func TestCopySubsetReleasesVCardMappingsToOwnersLeftBehind(t *testing.T) {

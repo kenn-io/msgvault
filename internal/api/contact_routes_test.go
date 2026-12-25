@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestContactRoutesHTTPReadsAndErrors(t *testing.T) {
@@ -54,8 +55,7 @@ func TestContactRoutesHTTPReadsAndErrors(t *testing.T) {
 	requirements.NoError(json.Unmarshal(w.Body.Bytes(), &page))
 	requirements.Len(page.Candidates, 1)
 	assertions.Equal(p.VCardUID, page.Candidates[0].PersonUID)
-	_, err = st.Store.RetirePersonUIDAliasContext(t.Context(), "http-gone", nil, "deleted")
-	requirements.NoError(err)
+	testutil.InsertPersonUIDAlias(t, st.Store, "http-gone", nil, "deleted")
 	gone := httptest.NewRecorder()
 	srv.Router().ServeHTTP(gone, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/people/messaging-routes?person_uid=http-gone", nil))
 	assertions.Equal(http.StatusGone, gone.Code)

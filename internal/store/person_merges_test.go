@@ -53,10 +53,7 @@ func TestMergePersons_RootsAndBindings(t *testing.T) {
 	)
 	require.NoError(err)
 	seedFullProfile(t, f.Store, absorbed.ID)
-	_, err = f.Store.RetirePersonUIDAliasContext(
-		t.Context(), "older-absorbed-alias", &absorbed.ID, "test",
-	)
-	require.NoError(err)
+	testutil.InsertPersonUIDAlias(t, f.Store, "older-absorbed-alias", &absorbed.ID, "test")
 	absorbed, err = f.Store.GetPersonContext(t.Context(), absorbed.ID)
 	require.NoError(err)
 
@@ -81,10 +78,9 @@ func TestMergePersons_RootsAndBindings(t *testing.T) {
 
 	_, err = f.Store.GetPersonContext(t.Context(), absorbed.ID)
 	require.ErrorIs(err, store.ErrPersonNotFound)
-	alias, err := f.Store.ResolveRetiredPersonUIDContext(t.Context(), absorbedUID)
+	alias, err := f.Store.GetPersonByUIDContext(t.Context(), absorbedUID)
 	require.NoError(err)
-	require.NotNil(alias.SurvivingPersonID)
-	assert.Equal(survivor.ID, *alias.SurvivingPersonID)
+	assert.Equal(survivor.ID, alias.ID)
 
 	profile, err := f.Store.GetPersonProfileContext(t.Context(), survivor.ID)
 	require.NoError(err)
@@ -110,12 +106,9 @@ func TestMergePersons_RootsAndBindings(t *testing.T) {
 	})
 	require.Error(err)
 	require.ErrorIs(err, store.ErrVCardResourceWriteConflict)
-	olderAlias, err := f.Store.ResolveRetiredPersonUIDContext(
-		t.Context(), "older-absorbed-alias",
-	)
+	olderAlias, err := f.Store.GetPersonByUIDContext(t.Context(), "older-absorbed-alias")
 	require.NoError(err)
-	require.NotNil(olderAlias.SurvivingPersonID)
-	assert.Equal(survivor.ID, *olderAlias.SurvivingPersonID)
+	assert.Equal(survivor.ID, olderAlias.ID)
 	var (
 		aliasOriginalID  sql.NullInt64
 		aliasOriginalKey string
@@ -724,8 +717,7 @@ func TestMergePersons_RevisionConflictChangesNothing(t *testing.T) {
 	unchangedAbsorbed, err := f.Store.GetPersonContext(t.Context(), absorbed.ID)
 	require.NoError(err)
 	assert.Equal([]int64{absorbedParticipant}, unchangedAbsorbed.ParticipantIDs)
-	_, err = f.Store.ResolveRetiredPersonUIDContext(t.Context(), absorbed.VCardUID)
-	require.ErrorIs(err, store.ErrPersonUIDAliasNotFound)
+	assert.False(testutil.PersonUIDAliasExists(t, f.Store, absorbed.VCardUID))
 }
 
 func TestMergePersons_Facts(t *testing.T) {
@@ -1877,9 +1869,7 @@ func TestPersonMergeRollbackStages(t *testing.T) {
 				})
 				require.NoError(err)
 			case "alias":
-				_, err := st.RetirePersonUIDAliasContext(
-					ctx, key+"-retired-uid", &absorbed.ID, "test")
-				require.NoError(err)
+				testutil.InsertPersonUIDAlias(t, st, key+"-retired-uid", &absorbed.ID, "test")
 			}
 			var err error
 			survivor, err = st.GetPersonContext(ctx, survivor.ID)
@@ -1984,10 +1974,7 @@ func TestMergePersons_ErrorHygiene(t *testing.T) {
 		absorbed, _, err := st.CreatePersonFromParticipant(absorbedParticipant)
 		require.NoError(err)
 		privateUID := "private-retired-person-uid"
-		_, err = st.RetirePersonUIDAliasContext(
-			t.Context(), privateUID, &absorbed.ID, "test",
-		)
-		require.NoError(err)
+		testutil.InsertPersonUIDAlias(t, st, privateUID, &absorbed.ID, "test")
 		absorbed, err = st.GetPersonContext(t.Context(), absorbed.ID)
 		require.NoError(err)
 		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_person_merge_row

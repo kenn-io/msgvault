@@ -58,7 +58,7 @@ func TestVCardResourceEnvelopeRoundTripsExactBodyAndMetadata(t *testing.T) {
 	assert.Equal(raw, unchanged.StoredBody)
 }
 
-func TestVCardResourceCommitPersistsBodyTreeMappingsAndResidueAtomically(t *testing.T) {
+func TestVCardResourceUpdatePersistsBodyTreeMappingsAndResidue(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -91,16 +91,16 @@ func TestVCardResourceCommitPersistsBodyTreeMappingsAndResidueAtomically(t *test
 	require.NoError(err)
 	prepared, err := merged.PrepareCanonicalRender()
 	require.NoError(err)
-	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), person.ID)
-	require.NoError(err)
-	committed, err := st.CommitVCardResourceEnvelopeContext(
-		t.Context(), "book", "mapped", created.Revision,
-		snapshot.Fingerprint, prepared,
+	committed, err := st.PutVCardResourceEnvelopeContext(
+		t.Context(), store.VCardResourceEnvelopeInput{
+			PersonID: person.ID, ExpectedRevision: &created.Revision,
+			ProjectionFingerprint: "rendered", Envelope: prepared,
+		},
 	)
 	require.NoError(err)
 
 	assert.Equal(int64(2), committed.Revision)
-	assert.Equal(snapshot.Fingerprint, committed.ProjectionFingerprint)
+	assert.Equal("rendered", committed.ProjectionFingerprint)
 	assert.Contains(string(committed.StoredBody), "EMAIL;X-KEEP=opaque:new@example.com")
 	assert.Contains(string(committed.StoredBody), "X-VENDOR;X-FUTURE=yes:keep")
 	assert.Equal(vcard.ContentHash(committed.StoredBody), committed.ContentHash)
@@ -205,58 +205,6 @@ func TestVCardResourceUpdateRejectsPersonReassignment(t *testing.T) {
 	assert.Equal(created.Revision, unchanged.Revision)
 }
 
-// TestVCardResourceCommitRequiresProjectionFingerprint pins the one argument
-// that carries the whole concurrency guarantee. Without a fingerprint there is
-// nothing for the projection lock and recheck to serialize against, so a commit
-// that omitted it would write a render of semantic state that may already be
-// gone — silently, and only under concurrency. It is refused as invalid input
-// rather than accepted as a weaker commit.
-func TestVCardResourceCommitRequiresProjectionFingerprint(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	ctx := t.Context()
-	person := createEnvelopePerson(t, st, "alice@example.com")
-	raw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n")
-	created, err := st.PutVCardResourceEnvelopeContext(
-		ctx, store.VCardResourceEnvelopeInput{
-			PersonID: person.ID,
-			Envelope: parseStoreEnvelope(t, raw, "book", "unfingerprinted"),
-		},
-	)
-	require.NoError(err)
-	prepared := replaceStoreFormattedName(
-		t, created.ResourceEnvelope, "Alice Example",
-	)
-
-	for _, fingerprint := range []string{"", "   "} {
-		_, err = st.CommitVCardResourceEnvelopeContext(
-			ctx, "book", "unfingerprinted", created.Revision,
-			fingerprint, prepared,
-		)
-		require.ErrorIs(err, store.ErrVCardResourceInvalid)
-
-		untouched, getErr := st.GetVCardResourceEnvelopeContext(
-			ctx, "book", "unfingerprinted",
-		)
-		require.NoError(getErr)
-		assert.Equal(created.Revision, untouched.Revision)
-		assert.Equal(raw, untouched.StoredBody)
-		assert.Equal(created.UpdatedAt, untouched.UpdatedAt)
-	}
-
-	snapshot, err := st.LoadPersonVCardSnapshotContext(ctx, person.ID)
-	require.NoError(err)
-	committed, err := st.CommitVCardResourceEnvelopeContext(
-		ctx, "book", "unfingerprinted", created.Revision,
-		snapshot.Fingerprint, prepared,
-	)
-	require.NoError(err)
-	assert.Equal(created.Revision+1, committed.Revision)
-	assert.Equal(snapshot.Fingerprint, committed.ProjectionFingerprint)
-	assert.Contains(string(committed.StoredBody), "FN:Alice Example")
-}
-
 func TestVCardResourceIdentityAndHrefAreScopedBySource(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	person := createEnvelopePerson(t, st, "alice@example.com")
@@ -321,25 +269,24 @@ func TestVCardResourceRejectsStaleWriterAcrossHandles(t *testing.T) {
 	)
 	require.NoError(err)
 
-	// Both handles render from the same unchanged projection, so the loser is
-	// rejected by the envelope's own revision compare-and-swap rather than by
-	// the projection guard.
-	snapshot, err := first.LoadPersonVCardSnapshotContext(t.Context(), person.ID)
-	require.NoError(err)
 	firstPrepared := replaceStoreFormattedName(
 		t, firstRead.ResourceEnvelope, "First",
 	)
-	winner, err := first.CommitVCardResourceEnvelopeContext(
-		t.Context(), "book", "cas", firstRead.Revision,
-		snapshot.Fingerprint, firstPrepared,
+	winner, err := first.PutVCardResourceEnvelopeContext(
+		t.Context(), store.VCardResourceEnvelopeInput{
+			PersonID: person.ID, ExpectedRevision: &firstRead.Revision,
+			Envelope: firstPrepared,
+		},
 	)
 	require.NoError(err)
 	secondPrepared := replaceStoreFormattedName(
 		t, secondRead.ResourceEnvelope, "Stale",
 	)
-	_, err = second.CommitVCardResourceEnvelopeContext(
-		t.Context(), "book", "cas", secondRead.Revision,
-		snapshot.Fingerprint, secondPrepared,
+	_, err = second.PutVCardResourceEnvelopeContext(
+		t.Context(), store.VCardResourceEnvelopeInput{
+			PersonID: person.ID, ExpectedRevision: &secondRead.Revision,
+			Envelope: secondPrepared,
+		},
 	)
 	require.ErrorIs(err, store.ErrVCardResourceWriteConflict)
 	var conflict *store.VCardResourceWriteConflictError
@@ -354,296 +301,6 @@ func TestVCardResourceRejectsStaleWriterAcrossHandles(t *testing.T) {
 	assert.Contains(string(loaded.StoredBody), "FN:First")
 	assert.NotContains(string(loaded.StoredBody), "FN:Stale")
 	assert.Equal(created.OriginalRawBytes, loaded.OriginalRawBytes)
-}
-
-func TestVCardResourceSourceUIDRewriteUsesCASAndKeepsCanonicalIdentity(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	person := createEnvelopePerson(t, st, "alice@example.com")
-	envelope := parseStoreEnvelope(t,
-		[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n"),
-		"book", "old-source",
-	)
-	created, err := st.PutVCardResourceEnvelopeContext(
-		t.Context(), store.VCardResourceEnvelopeInput{
-			PersonID: person.ID, Envelope: envelope,
-		},
-	)
-	require.NoError(err)
-
-	rewritten, err := st.RewriteVCardResourceSourceUIDContext(
-		t.Context(), "book", "old-source", "new-source", created.Revision,
-	)
-	require.NoError(err)
-	assert.Equal(created.Revision+1, rewritten.Revision)
-	assert.Equal("new-source", rewritten.SourceResourceUID)
-	assert.Equal(person.VCardUID, rewritten.CanonicalPersonUID)
-	assert.Equal(created.StoredBody, rewritten.StoredBody)
-	assert.Equal(created.ETag, rewritten.ETag)
-
-	_, err = st.RewriteVCardResourceSourceUIDContext(
-		t.Context(), "book", "new-source", "stale-source", created.Revision,
-	)
-	require.ErrorIs(err, store.ErrVCardResourceWriteConflict)
-}
-
-func TestVCardResourceSourceUIDRewriteMigratesProvenanceAndProjectionRevisions(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	person := createEnvelopePerson(t, st, "alice-rewrite@example.com")
-	related := createEnvelopePerson(t, st, "bob-rewrite@example.com")
-	created, err := st.PutVCardResourceEnvelopeContext(
-		t.Context(), store.VCardResourceEnvelopeInput{
-			PersonID: person.ID,
-			Envelope: parseStoreEnvelope(t,
-				[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n"),
-				"book", "old-source",
-			),
-		},
-	)
-	require.NoError(err)
-
-	oldUID := "old-source"
-	newUID := "new-source"
-	sourceRef := "book"
-	propID := "name-1"
-	formatted := "Alice Rewrite"
-	_, err = st.AddPersonNameContext(t.Context(), person.ID, store.PersonNameInput{
-		NameKind:      store.PersonNameFormatted,
-		Formatted:     &formatted,
-		OriginalValue: formatted,
-		Envelope: store.ValueEnvelopeInput{
-			Source:            store.ProvenanceVCardImport,
-			SourceRef:         &sourceRef,
-			SourceResourceUID: &oldUID,
-			VCard: store.VCardIdentity{
-				Property: "FN",
-				PropID:   &propID,
-			},
-		},
-	})
-	require.NoError(err)
-
-	resolution, err := st.ResolveRelatedValueContext(t.Context(), store.RelatedImport{
-		PersonID:          person.ID,
-		RawValue:          related.VCardUID,
-		RawType:           "agent",
-		ValueKind:         store.RelatedValueKindText,
-		Source:            store.ProvenanceVCardImport,
-		SourceRef:         &sourceRef,
-		SourceResourceUID: &oldUID,
-		VCardIdentity:     store.VCardIdentity{Property: "RELATED"},
-		Actor:             "system",
-	})
-	require.NoError(err)
-	require.NotNil(resolution.Relationship)
-	require.NotNil(resolution.Review)
-
-	personBefore, err := st.LoadPersonVCardSnapshotContext(t.Context(), person.ID)
-	require.NoError(err)
-	relatedBefore, err := st.LoadPersonVCardSnapshotContext(t.Context(), related.ID)
-	require.NoError(err)
-
-	_, err = st.RewriteVCardResourceSourceUIDContext(
-		t.Context(), sourceRef, oldUID, newUID, created.Revision,
-	)
-	require.NoError(err)
-
-	names, err := st.ListPersonNamesContext(t.Context(), person.ID, true)
-	require.NoError(err)
-	require.Len(names, 1)
-	require.NotNil(names[0].Envelope.SourceResourceUID)
-	assert.Equal(newUID, *names[0].Envelope.SourceResourceUID)
-
-	relationship, err := st.GetPersonRelationshipContext(
-		t.Context(), resolution.Relationship.ID,
-	)
-	require.NoError(err)
-	require.NotNil(relationship.SourceResourceUID)
-	assert.Equal(newUID, *relationship.SourceResourceUID)
-
-	reviews, err := st.ListRelationshipReviewsContext(
-		t.Context(), store.RelationshipReviewListOptions{PersonID: person.ID},
-	)
-	require.NoError(err)
-	require.Len(reviews, 1)
-	require.NotNil(reviews[0].SourceResourceUID)
-	assert.Equal(newUID, *reviews[0].SourceResourceUID)
-
-	personAfter, err := st.LoadPersonVCardSnapshotContext(t.Context(), person.ID)
-	require.NoError(err)
-	relatedAfter, err := st.LoadPersonVCardSnapshotContext(t.Context(), related.ID)
-	require.NoError(err)
-	assert.Greater(personAfter.ProjectionRevision, personBefore.ProjectionRevision)
-	assert.Greater(relatedAfter.ProjectionRevision, relatedBefore.ProjectionRevision)
-}
-
-func TestVCardResourceSourceUIDRewriteAdvancesProfileCASRevisions(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	ctx := t.Context()
-	st := testutil.NewTestStore(t)
-	person := createEnvelopePerson(t, st, "profile-cas@example.com")
-	created, err := st.PutVCardResourceEnvelopeContext(
-		ctx, store.VCardResourceEnvelopeInput{
-			PersonID: person.ID,
-			Envelope: parseStoreEnvelope(t,
-				[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Profile CAS\r\nEND:VCARD\r\n"),
-				"book", "old-source",
-			),
-		},
-	)
-	require.NoError(err)
-
-	sourceRef := "book"
-	oldUID := "old-source"
-	newUID := "new-source"
-	personPropID := "person-name"
-	formatted := "Profile CAS"
-	_, err = st.AddPersonNameContext(ctx, person.ID, store.PersonNameInput{
-		NameKind:      store.PersonNameFormatted,
-		Formatted:     &formatted,
-		OriginalValue: formatted,
-		Envelope: store.ValueEnvelopeInput{
-			Source:            store.ProvenanceVCardImport,
-			SourceRef:         &sourceRef,
-			SourceResourceUID: &oldUID,
-			VCard: store.VCardIdentity{
-				Property: "FN",
-				PropID:   &personPropID,
-			},
-		},
-	})
-	require.NoError(err)
-
-	organization, err := st.CreateOrganizationContext(ctx, store.OrganizationInput{
-		Name: "Profile CAS Org", Kind: store.OrganizationKindCompany,
-	})
-	require.NoError(err)
-	organizationPropID := "organization-name"
-	organizationInput := store.OrganizationProfileInput{
-		Names: []store.OrganizationNameInput{{
-			Name: "Profile CAS Organization", NameKind: store.OrganizationNameKindAlias,
-			Envelope: store.ValueEnvelopeInput{
-				Source:            store.ProvenanceVCardImport,
-				SourceRef:         &sourceRef,
-				SourceResourceUID: &oldUID,
-				VCard: store.VCardIdentity{
-					Property: "ORG",
-					PropID:   &organizationPropID,
-				},
-			},
-		}},
-	}
-	organizationProfile, err := st.ReplaceOrganizationProfileContext(
-		ctx, organization.ID, organization.Revision, organizationInput,
-	)
-	require.NoError(err)
-	personBefore, err := st.GetPersonContext(ctx, person.ID)
-	require.NoError(err)
-	organizationBefore := organizationProfile.Organization
-
-	_, err = st.RewriteVCardResourceSourceUIDContext(
-		ctx, sourceRef, oldUID, newUID, created.Revision,
-	)
-	require.NoError(err)
-
-	personAfter, err := st.GetPersonContext(ctx, person.ID)
-	require.NoError(err)
-	organizationAfter, err := st.GetOrganizationContext(ctx, organization.ID)
-	require.NoError(err)
-	assert.Equal(personBefore.Revision+1, personAfter.Revision)
-	assert.Equal(organizationBefore.Revision+1, organizationAfter.Revision)
-
-	_, err = st.ApplyPersonProfilePatchContext(
-		ctx, person.ID, personBefore.Revision, store.PersonProfilePatch{
-			Categories: &store.PersonCategoryPatch{Add: []store.PersonCategoryInput{{
-				OriginalValue: "stale",
-				Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser},
-			}}},
-		},
-	)
-	require.ErrorIs(err, store.ErrPersonRevisionConflict)
-	_, err = st.ReplaceOrganizationProfileContext(
-		ctx, organization.ID, organizationBefore.Revision, organizationInput,
-	)
-	require.ErrorIs(err, store.ErrOrganizationRevisionConflict)
-
-	rewrittenProfile, err := st.GetOrganizationProfileContext(
-		ctx, organization.ID, false,
-	)
-	require.NoError(err)
-	require.Len(rewrittenProfile.Names, 1)
-	require.NotNil(rewrittenProfile.Names[0].Envelope.SourceResourceUID)
-	assert.Equal(newUID, *rewrittenProfile.Names[0].Envelope.SourceResourceUID)
-}
-
-func TestVCardResourceSourceUIDRewriteRollsBackOnProvenanceCollision(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	person := createEnvelopePerson(t, st, "rewrite-collision@example.com")
-	created, err := st.PutVCardResourceEnvelopeContext(
-		t.Context(), store.VCardResourceEnvelopeInput{
-			PersonID: person.ID,
-			Envelope: parseStoreEnvelope(t,
-				[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Collision\r\nEND:VCARD\r\n"),
-				"book", "old-source",
-			),
-		},
-	)
-	require.NoError(err)
-
-	sourceRef := "book"
-	propID := "name-1"
-	for _, uid := range []string{"old-source", "new-source"} {
-		formatted := "Name from " + uid
-		_, err = st.AddPersonNameContext(t.Context(), person.ID, store.PersonNameInput{
-			NameKind:      store.PersonNameFormatted,
-			Formatted:     &formatted,
-			OriginalValue: formatted,
-			Envelope: store.ValueEnvelopeInput{
-				Source:            store.ProvenanceVCardImport,
-				SourceRef:         &sourceRef,
-				SourceResourceUID: &uid,
-				VCard: store.VCardIdentity{
-					Property: "FN",
-					PropID:   &propID,
-				},
-			},
-		})
-		require.NoError(err)
-	}
-	before, err := st.LoadPersonVCardSnapshotContext(t.Context(), person.ID)
-	require.NoError(err)
-
-	_, err = st.RewriteVCardResourceSourceUIDContext(
-		t.Context(), sourceRef, "old-source", "new-source", created.Revision,
-	)
-	require.ErrorIs(err, store.ErrVCardResourceIdentityExists)
-
-	unchanged, err := st.GetVCardResourceEnvelopeContext(
-		t.Context(), sourceRef, "old-source",
-	)
-	require.NoError(err)
-	assert.Equal(created.Revision, unchanged.Revision)
-	_, err = st.GetVCardResourceEnvelopeContext(t.Context(), sourceRef, "new-source")
-	require.ErrorIs(err, store.ErrVCardResourceNotFound)
-
-	names, err := st.ListPersonNamesContext(t.Context(), person.ID, true)
-	require.NoError(err)
-	require.Len(names, 2)
-	uids := make([]string, 0, len(names))
-	for _, name := range names {
-		require.NotNil(name.Envelope.SourceResourceUID)
-		uids = append(uids, *name.Envelope.SourceResourceUID)
-	}
-	assert.ElementsMatch([]string{"old-source", "new-source"}, uids)
-	after, err := st.LoadPersonVCardSnapshotContext(t.Context(), person.ID)
-	require.NoError(err)
-	assert.Equal(before.ProjectionRevision, after.ProjectionRevision)
 }
 
 func TestVCardResourcePreservesInitialRawBytesOnReplacement(t *testing.T) {
@@ -678,16 +335,8 @@ func TestCanonicalAndSourceUIDNamespacesRemainSeparate(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	person := createEnvelopePerson(t, st, "alice@example.com")
-	alias, err := st.RetirePersonUIDAliasContext(
-		t.Context(), "retired-canonical", &person.ID, "merge",
-	)
-	require.NoError(err)
-	assert.Equal("retired-canonical", alias.RetiredUID)
-	_, err = st.ResolveRetiredPersonUIDContext(
-		t.Context(), "retired-canonical",
-	)
-	require.NoError(err)
-	_, err = st.ResolvePersonByVCardUIDContext(
+	testutil.InsertPersonUIDAlias(t, st, "retired-canonical", &person.ID, "merge")
+	_, err := st.ResolvePersonByVCardUIDContext(
 		t.Context(), "retired-canonical",
 	)
 	require.ErrorIs(err, store.ErrPersonNotFound)
@@ -848,73 +497,5 @@ func TestVCardResourceWritesRetrySQLiteSnapshotContention(t *testing.T) {
 		})
 		require.NoError(err, "put %d must absorb SQLite snapshot contention", i)
 		revision = record.Revision
-	}
-	rewritten, err := st.RewriteVCardResourceSourceUIDContext(
-		ctx, "book", "contended", "contended-renamed", revision)
-	require.NoError(err)
-	require.Equal(revision+1, rewritten.Revision)
-}
-
-// TestVCardSemanticCommitAbsorbsSQLiteWriterContention pins the commit path,
-// which TestVCardResourceWritesRetrySQLiteSnapshotContention does not reach.
-// The commit transaction reads the whole snapshot before its first write, so
-// on SQLite it must take the writer lock up front: a deferred transaction that
-// asks for the lock after reading loses SQLITE_BUSY_SNAPSHOT to every
-// unrelated writer that committed meanwhile, and a busy neighbour then starves
-// it through the whole retry budget.
-func TestVCardSemanticCommitAbsorbsSQLiteWriterContention(t *testing.T) {
-	require := require.New(t)
-	st := testutil.NewSQLiteTestStore(t)
-	ctx := t.Context()
-	person := createEnvelopePerson(t, st, "alice@example.com")
-	neighbour := createEnvelopePerson(t, st, "bob@example.com")
-	created, err := st.PutVCardResourceEnvelopeContext(ctx, store.VCardResourceEnvelopeInput{
-		PersonID: person.ID,
-		Envelope: parseStoreEnvelope(t,
-			[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n"),
-			"book", "commit-contended"),
-	})
-	require.NoError(err)
-
-	// A neighbour that writes, lets go for a moment, and writes again.
-	// Before the commit took the writer lock up front, this writer won
-	// nearly every collision and the commit burned its whole retry budget
-	// within the first few cycles.
-	stop := make(chan struct{})
-	writerDone := make(chan struct{})
-	go func() {
-		defer close(writerDone)
-		pause := time.NewTicker(300 * time.Microsecond)
-		defer pause.Stop()
-		for i := 0; ; i++ {
-			select {
-			case <-stop:
-				return
-			case <-pause.C:
-			}
-			_, _ = st.AddPersonNameContext(t.Context(), neighbour.ID,
-				store.PersonNameInput{
-					NameKind:  store.PersonNameFormatted,
-					Formatted: new(fmt.Sprintf("Bob %d", i)),
-					Envelope:  store.ValueEnvelopeInput{Source: store.ProvenanceUser},
-				})
-			pause.Reset(300 * time.Microsecond)
-		}
-	}()
-	t.Cleanup(func() {
-		close(stop)
-		<-writerDone
-	})
-
-	revision := created.Revision
-	for i := range 50 {
-		snapshot, err := st.LoadPersonVCardSnapshotContext(ctx, person.ID)
-		require.NoError(err)
-		prepared := replaceStoreFormattedName(
-			t, created.ResourceEnvelope, fmt.Sprintf("Alice %d", i))
-		committed, err := st.CommitVCardResourceEnvelopeContext(
-			ctx, "book", "commit-contended", revision, snapshot.Fingerprint, prepared)
-		require.NoError(err, "commit %d must absorb an unrelated SQLite writer", i)
-		revision = committed.Revision
 	}
 }

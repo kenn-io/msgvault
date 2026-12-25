@@ -9,19 +9,19 @@ import (
 )
 
 // The projection fingerprint alone cannot decide whether a rendered envelope
-// is still current. It is computed from a snapshot, rechecked inside the
-// commit transaction, and on PostgreSQL that transaction's REPEATABLE READ
-// snapshot is established before the recheck runs — so a semantic write that
-// commits between the two is invisible to the recheck and the commit stores a
-// projection of state that no longer exists. Rechecking harder cannot close
-// that window; nothing the commit transaction reads can show it a commit its
-// own snapshot excludes.
+// is still current. It is computed from a snapshot and rechecked inside the
+// CardDAV publication transaction that commits the envelope. On PostgreSQL a
+// reviewed publication runs at REPEATABLE READ, so its snapshot is established
+// before the recheck runs: a semantic write that commits between the two is
+// invisible to the recheck and the commit stores a projection of state that no
+// longer exists. Rechecking harder cannot close that window; nothing the
+// commit transaction reads can show it a commit its own snapshot excludes.
 //
 // persons.vcard_projection_revision closes it by giving both sides one row to
 // meet on. Every writer that can change what loadPersonVCardSnapshotTx reads
 // bumps the affected persons' revision inside its own transaction, which takes
-// that row's write lock; the envelope commit locks the same row as its FIRST
-// statement (lockPersonVCardProjectionTx). Ordering then decides the outcome
+// that row's write lock; the commit locks the same row before it reads the
+// person (lockPersonVCardProjectionTx). Ordering then decides the outcome
 // and both outcomes are correct: a writer that reaches the row first makes the
 // commit's lock fail with a serialization error (the row moved under its
 // snapshot), which is reported as the same projection conflict a changed
@@ -268,11 +268,10 @@ func (s *Store) bumpAllVCardProjectionsTx(
 }
 
 // lockPersonVCardProjectionTx takes the person's projection row lock. It must
-// be the first statement of the envelope commit transaction, so the lock is
-// held for the whole of it and no projection writer can commit between the
-// fingerprint recheck and the envelope UPDATE. On SQLite the dialect's writer
-// lock statement comes first, so the transaction is a writer before it reads;
-// on PostgreSQL the SELECT ... FOR UPDATE is the lock.
+// run before the transaction reads the person, so no projection writer can
+// commit between the fingerprint recheck and the write that depends on it. On
+// SQLite the dialect's writer lock statement comes first, so the transaction is
+// a writer before it reads; on PostgreSQL the SELECT ... FOR UPDATE is the lock.
 //
 // A serialization failure here is not an error to surface raw: it means a
 // projection writer committed after this transaction's snapshot, which is the

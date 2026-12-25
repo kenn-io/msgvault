@@ -122,11 +122,6 @@ func TestChatHandleEvidence(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, generic.ChatHandles)
 	assert.Equal(t, before.Fingerprint, generic.Fingerprint)
-	// A generic vCard commit must recheck the same handle-free fingerprint.
-	created, _, prepared := renderVCardEnvelope(t, st, person.ID,
-		[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n"), "local", "Alice Example")
-	_, err = st.CommitVCardResourceEnvelopeContext(ctx, "book", "local", created.Revision, generic.Fingerprint, prepared)
-	require.NoError(t, err)
 	other := beeperidentity.Fallback("observation-account", "@other:bridge.example")
 	otherID, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", other, "Other Example")
 	require.NoError(t, err)
