@@ -472,3 +472,80 @@ func TestViewRecipientsSearchMatchesFoldedDisplayName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.MessageCount)
 }
+
+// ViewRecipients search matches the saved participant name rather than
+// per-message header display names, keeping grouped rows and totals aligned
+// when a participant's header name differs or repeats across To and Cc.
+func TestViewRecipientsSearchUsesParticipantName(t *testing.T) {
+	t.Parallel()
+
+	t.Run("participant name differs from header name", func(t *testing.T) {
+		t.Parallel()
+		f := storetest.New(t)
+		ctx := t.Context()
+
+		msg := f.NewMessage().WithSourceMessageID("header-diff").
+			WithSubject("zz").WithSnippet("zz").Create(t, f.Store)
+		participant := f.EnsureParticipant("x@example.test", "Müller", "example.test")
+		require.NoError(t, f.Store.ReplaceMessageRecipients(msg, "to", []int64{participant}, []string{"Accounts"}))
+
+		engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+
+		rows, err := engine.Aggregate(ctx, query.ViewRecipients, query.AggregateOptions{
+			SearchQuery: "muller",
+			Limit:       10,
+		})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, "x@example.test", rows[0].Key)
+		assert.Equal(t, int64(1), rows[0].Count)
+
+		stats, err := engine.GetTotalStats(ctx, query.StatsOptions{
+			GroupBy:     query.ViewRecipients,
+			SearchQuery: "muller",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), stats.MessageCount)
+	})
+
+	for _, tc := range []struct {
+		name            string
+		participantName string
+		wantCount       int64
+	}{
+		{name: "duplicate recipient saved as Other", participantName: "Other", wantCount: 0},
+		{name: "duplicate recipient saved as Müller", participantName: "Müller", wantCount: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := storetest.New(t)
+			ctx := t.Context()
+
+			msg := f.NewMessage().WithSourceMessageID("dup-recip").
+				WithSubject("zz").WithSnippet("zz").Create(t, f.Store)
+			participant := f.EnsureParticipant("x@example.test", tc.participantName, "example.test")
+			require.NoError(t, f.Store.ReplaceMessageRecipients(msg, "to", []int64{participant}, []string{"Other"}))
+			require.NoError(t, f.Store.ReplaceMessageRecipients(msg, "cc", []int64{participant}, []string{"Müller"}))
+
+			engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+
+			rows, err := engine.Aggregate(ctx, query.ViewRecipients, query.AggregateOptions{
+				SearchQuery: "muller",
+				Limit:       10,
+			})
+			require.NoError(t, err)
+			require.Len(t, rows, int(tc.wantCount))
+			if tc.wantCount == 1 {
+				assert.Equal(t, "x@example.test", rows[0].Key)
+				assert.Equal(t, int64(1), rows[0].Count)
+			}
+
+			stats, err := engine.GetTotalStats(ctx, query.StatsOptions{
+				GroupBy:     query.ViewRecipients,
+				SearchQuery: "muller",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantCount, stats.MessageCount)
+		})
+	}
+}

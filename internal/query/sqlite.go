@@ -884,11 +884,11 @@ func (e *SQLiteEngine) buildAggregateSearchParts(
 	return ftsJoin, conditions, args
 }
 
-func aggregateSearchKeyCondition(
-	d querydialect.Dialect, groupBy ViewType, recipientAlias, participantAlias, labelAlias string,
-) string {
+func aggregateSearchKeyCondition(d querydialect.Dialect, groupBy ViewType, recipientAlias, participantAlias, labelAlias string) string {
 	switch groupBy {
-	case ViewSenderNames, ViewRecipients, ViewRecipientNames:
+	case ViewRecipients:
+		return foldedContainsExpression(d, eligibleParticipantNameExpr(participantAlias))
+	case ViewSenderNames, ViewRecipientNames:
 		return foldedContainsExpression(d, eligibleRecipientNameExpr(recipientAlias, participantAlias))
 	case ViewLabels:
 		return foldedContainsExpression(d, labelAlias+".name")
