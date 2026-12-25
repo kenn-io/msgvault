@@ -1,8 +1,8 @@
 package store
 
 import (
+	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -52,16 +52,10 @@ func TestSearchOperatorsLookupPlan(t *testing.T) {
 	s, err = Open(path)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(s.Close()) })
-	// A recipient filter can also use IN inside its stored-address alternative.
-	// Only a top-level IN drives the message lookup.
-	lookupCount := func(conditions []string) int {
-		count := 0
-		for _, condition := range conditions {
-			if strings.HasPrefix(condition, "m.id IN (SELECT") {
-				count++
-			}
-		}
-		return count
+	// Ignore only the stored-address alternative, including inside OR branches.
+	lookupCount := func(where string) int {
+		return strings.Count(where, "m.id IN (SELECT") -
+			strings.Count(where, "OR m.id IN (SELECT mr2.message_id FROM message_recipients mr2 WHERE mr2.recipient_type =")
 	}
 	for _, op := range []string{"from", "to", "cc", "bcc", "label"} {
 		for _, value := range []string{"rare", "absent"} {
@@ -87,12 +81,12 @@ func TestSearchOperatorsLookupPlan(t *testing.T) {
 			value += "@example.com"
 		}
 		plan := s.buildMessageSearchSQL(t.Context(), search.Parse(op+":"+value), true)
-		checks.Zero(lookupCount(plan.conditions), op)
+		checks.Zero(lookupCount(plan.where), op)
 	}
 	for _, input := range []string{"to:fanout", "label:fanout"} {
 		t.Run(input, func(t *testing.T) {
 			plan := s.buildMessageSearchSQL(t.Context(), search.Parse(input), true)
-			assert.Equal(t, 1, lookupCount(plan.conditions))
+			assert.Equal(t, 1, lookupCount(plan.where))
 		})
 	}
 	for _, tc := range []struct {
@@ -106,52 +100,22 @@ func TestSearchOperatorsLookupPlan(t *testing.T) {
 		input := tc.input
 		plan := s.buildMessageSearchSQL(t.Context(), search.Parse(input), true)
 		checks.True(strings.HasPrefix(plan.conditions[1+tc.lookupCondition], "m.id IN (SELECT"), input)
-		checks.Equal(1, lookupCount(plan.conditions), input)
+		checks.Equal(1, lookupCount(plan.where), input)
+		checks.Contains(plan.where, "EXISTS (", input)
 		explained := explainPlan(t, s, "SELECT COUNT(*) FROM messages m WHERE "+plan.where, plan.args...)
 		checks.NotRegexp(`SCAN m\b`, explained)
 	}
 	for _, input := range []string{"from:rare invoice", "from:rare conversation_id:1", "from:rare after:2020-01-01", "from:rare message_type:email", "from:rare | to:broad"} {
 		plan := s.buildMessageSearchSQL(t.Context(), search.ParseOR(input), true)
-		checks.Zero(lookupCount(plan.conditions), input)
+		checks.Zero(lookupCount(plan.where), input)
 	}
 	ctx := sourcescope.WithSourceIDs(t.Context(), []int64{1})
 	plan := s.buildMessageSearchSQL(ctx, search.Parse("from:rare"), true)
-	checks.Zero(lookupCount(plan.conditions))
+	checks.Zero(lookupCount(plan.where))
 }
 
-// A recipient filter must stay plannable from the rare participant on PostgreSQL.
-func TestSearchOperatorsRecipientPlan(t *testing.T) {
-	if !IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
-		t.Skip("PostgreSQL query plan")
-	}
-	r := require.New(t)
-	s := newPGStoreInternal(t)
-	exec := func(q string) {
-		_, err := s.db.ExecContext(t.Context(), q)
-		r.NoError(err, q)
-	}
-	exec(`INSERT INTO sources (source_type, identifier) VALUES ('gmail','owner@example.org')`)
-	exec(`INSERT INTO conversations (source_id, source_conversation_id, conversation_type) SELECT id,'c','email_thread' FROM sources LIMIT 1`)
-	exec(`INSERT INTO participants (email_address) SELECT 'p'||i||'@example.org' FROM generate_series(1,200) i`)
-	exec(`INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, sent_at) SELECT c.source_id, c.id, 'm'||i, 'email', now() FROM conversations c, generate_series(1,799) i`)
-	exec(`INSERT INTO message_recipients (message_id, participant_id, recipient_type, email_address) SELECT m.id, p.id, 'to', p.email_address FROM messages m JOIN participants p ON p.email_address='p'||(1+m.id%200)||'@example.org'`)
-	explain := func() string {
-		plan := s.buildMessageSearchSQL(t.Context(), search.Parse("to:p7@example.org"), true)
-		rows, err := s.db.QueryContext(t.Context(), s.Rebind("EXPLAIN SELECT COUNT(*) FROM messages m WHERE "+plan.where), plan.args...)
-		r.NoError(err)
-		defer func() { r.NoError(rows.Close()) }()
-		var lines []string
-		for rows.Next() {
-			var line string
-			r.NoError(rows.Scan(&line))
-			lines = append(lines, line)
-		}
-		r.NoError(rows.Err())
-		return strings.Join(lines, "\n")
-	}
-
-	// Without statistics, a semi-join can choose a costly nested loop.
-	assert.NotContains(t, explain(), "Nested Loop Semi Join")
-	exec(`ANALYZE messages, participants, message_recipients`)
-	assert.NotContains(t, explain(), "Seq Scan on messages m")
+// MessageSearchWhereForTest exposes the store query for backend plan checks.
+func (s *Store) MessageSearchWhereForTest(ctx context.Context, q *search.Query) (string, []any) {
+	plan := s.buildMessageSearchSQL(ctx, q, true)
+	return plan.where, plan.args
 }
