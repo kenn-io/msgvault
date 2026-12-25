@@ -1684,6 +1684,14 @@ func TestBodyByteSlice(t *testing.T) {
 		assert.LessOrEqual(len(page[0].Snippet), searchContextChars)
 	})
 
+	t.Run("centered excerpt starts at a match inside an emoji", func(t *testing.T) {
+		tail := strings.Repeat("a", 282)
+		page, _, err := findTermMatches(t.Context(), "👨‍👩‍👧"+tail+" after", "👩‍👧"+tail, 0, 1)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		assert.Equal(t, "👨‍👩‍👧"+tail, page[0].Snippet)
+	})
+
 	t.Run("tiny window returns one rune", func(t *testing.T) {
 		assert := assert.New(t)
 		body := "aaa😀bbb"

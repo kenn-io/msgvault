@@ -241,11 +241,11 @@ func WindowStart(s string, start, size int) int {
 }
 
 // MatchWindow returns the byte offsets of up to size bytes of s centered on the
-// termLen bytes matched at pos. moved reports that the start went forward to
-// the next whole character, which it never does past pos.
+// termLen bytes matched at pos, starting no later than the matched character.
+// moved reports that a character boundary shifted the start off center.
 func MatchWindow(s string, pos, termLen, size int) (start, end int, moved bool) {
 	centered := max(0, min(pos-(size-min(termLen, size))/2, len(s)-size))
-	start = min(pos, NextCharStart(s, centered))
+	start = min(WindowStart(s, pos, size), NextCharStart(s, centered))
 	return start, min(len(s), start+size), start != centered
 }
 
