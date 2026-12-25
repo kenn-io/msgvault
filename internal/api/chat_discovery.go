@@ -59,6 +59,10 @@ func (s *Server) handleSearchChats(w http.ResponseWriter, r *http.Request) {
 	}
 	q.LiveMembership = s.archiveUpgradePending()
 	if !q.LiveMembership {
+		if gate, labeled := s.operationGate.(LabeledOperationGate); labeled && gate.Draining() {
+			writeOperationGateBusy(w, r, s.operationGate)
+			return
+		}
 		var pending bool
 		pending, err = reader.ChatMembersPendingContext(r.Context())
 		if err == nil && pending {

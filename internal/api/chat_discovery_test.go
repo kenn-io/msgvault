@@ -242,3 +242,18 @@ func TestChatDiscoveryHTTPReleasesGateBeforeMetadataScan(t *testing.T) {
 	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q=synthetic", nil))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }
+
+func TestChatDiscoveryHTTPRejectsCleanSearchWhileDraining(t *testing.T) {
+	srv, st, _ := seedDirtyChat(t)
+	require.NoError(t, st.RefreshChatMembersContext(t.Context()))
+	require.Zero(t, chatMembersDirty(t, st))
+	gate, ok := srv.operationGate.(*SerialOperationGate)
+	require.True(t, ok)
+	gate.StartDrain()
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q=SenderUnique", nil))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	var errResp ErrorResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &errResp))
+	assert.Equal(t, "server_busy", errResp.Error)
+}
