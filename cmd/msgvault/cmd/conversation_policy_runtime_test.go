@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"io/fs"
 	"log/slog"
 	"net/url"
@@ -776,7 +777,7 @@ func TestConversationPolicyBackgroundTracksIdleMaintenanceWork(t *testing.T) {
 			}
 
 			idleFired := make(chan struct{}, 1)
-			idle := api.NewIdleTracker(50*time.Millisecond, func() { idleFired <- struct{}{} })
+			idle := idletrack.New(50*time.Millisecond, func() { idleFired <- struct{}{} })
 
 			upgradeReady := make(chan struct{})
 			close(upgradeReady)
@@ -833,7 +834,7 @@ func TestConversationPolicyBackgroundTracksIdleMaintenanceWork(t *testing.T) {
 			tickRelease := make(chan struct{})
 			tickFinished := make(chan error, 1)
 			idleFired := make(chan struct{}, 1)
-			idle := api.NewIdleTracker(50*time.Millisecond, func() { idleFired <- struct{}{} })
+			idle := idletrack.New(50*time.Millisecond, func() { idleFired <- struct{}{} })
 
 			ticks := make(chan time.Time)
 			done := make(chan struct{})

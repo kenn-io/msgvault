@@ -472,6 +472,10 @@ func (s *Store) loadServiceFormattedContactOwnersTx(
 
 // Only query the owner sets requested by the caller.
 func (owners serviceFormattedContactOwners) load(ctx context.Context, tx *loggedTx, points []personCreateContactPoint) error {
+	return owners.loadWhere(ctx, tx, points, "TRUE")
+}
+
+func (owners serviceFormattedContactOwners) loadWhere(ctx context.Context, tx *loggedTx, points []personCreateContactPoint, observationWhere string) error {
 	// Each kind lists the normalizations whose stored values already match
 	// the canonical form, so the indexed lookup finds them.
 	canonicalNormalizations := map[ContactAddressKind][]any{
@@ -500,7 +504,7 @@ func (owners serviceFormattedContactOwners) load(ctx context.Context, tx *logged
 				SELECT o.participant_id, COALESCE(p.display_name, ''), o.original_value
 				FROM participant_contact_observations o JOIN participants p ON p.id = o.participant_id
 				WHERE o.address_kind = ? AND o.normalization NOT IN (` + placeholders + `)
-				  AND o.active_until IS NULL AND o.superseded_at IS NULL
+				  AND o.active_until IS NULL AND o.superseded_at IS NULL AND ` + observationWhere + `
 				ORDER BY o.participant_id, o.id`},
 		} {
 			if lookup.owners == nil {

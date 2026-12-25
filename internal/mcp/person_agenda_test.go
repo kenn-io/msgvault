@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -90,14 +92,14 @@ func TestMCPPersonAgendaCapabilityAndReadOnlyPolicy(t *testing.T) {
 
 func TestPersonAgendaErrors(t *testing.T) {
 	h := &handlers{personAgendaBackend: &recordingPersonAgendaBackend{err: context.DeadlineExceeded}}
-	_, err := h.getPersonAgenda(t.Context(), toolRequest{arguments: map[string]any{"person_id": float64(7)}})
-	require.ErrorAs(t, err, new(*internalError))
+	_, err := h.getPersonAgenda(t.Context(), contract.Request{Arguments: map[string]any{"person_id": float64(7)}})
+	require.ErrorAs(t, err, new(*contract.InternalError))
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 
 	local := &daemonclient.LocalDaemonUnavailableError{}
 	h.personAgendaBackend = &recordingPersonAgendaBackend{err: local}
-	r := runToolExpectError(t, ToolGetPersonAgenda, h.getPersonAgenda, map[string]any{"person_id": float64(7)})
-	assert.Contains(t, resultText(t, r), local.Error())
+	r := mcptest.RunToolExpectError(t, ToolGetPersonAgenda, h.getPersonAgenda, map[string]any{"person_id": float64(7)})
+	assert.Contains(t, mcptest.ResultText(t, r), local.Error())
 
 	for _, tc := range []struct {
 		status int
@@ -112,9 +114,9 @@ func TestPersonAgendaErrors(t *testing.T) {
 		t.Run(tc.code, func(t *testing.T) {
 			e := &daemonclient.APIError{Status: tc.status, Code: tc.code, Message: "private detail"}
 			h := &handlers{personAgendaBackend: &recordingPersonAgendaBackend{err: e}}
-			r := runToolExpectError(t, ToolGetPersonAgenda, h.getPersonAgenda, map[string]any{"person_id": float64(7)})
-			assert.Contains(t, resultText(t, r), tc.want)
-			assert.NotContains(t, resultText(t, r), e.Message)
+			r := mcptest.RunToolExpectError(t, ToolGetPersonAgenda, h.getPersonAgenda, map[string]any{"person_id": float64(7)})
+			assert.Contains(t, mcptest.ResultText(t, r), tc.want)
+			assert.NotContains(t, mcptest.ResultText(t, r), e.Message)
 		})
 	}
 }

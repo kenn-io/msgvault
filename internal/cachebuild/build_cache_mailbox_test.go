@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	queryanalytics "go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
@@ -55,7 +56,7 @@ func TestBuildCacheRefreshesMailboxStateAfterLabelAdoption(t *testing.T) {
 			requirements.NoError(err)
 			cached := func() string {
 				t.Helper()
-				engine, err := query.NewDuckDBEngine(t.Context(), analytics, path, st.DB())
+				engine, err := queryanalytics.Open(t.Context(), analytics, path, st.DB())
 				requirements.NoError(err)
 				defer func() { _ = engine.Close() }()
 				page, err := engine.Explore(t.Context(), query.ExploreRequest{})
@@ -111,7 +112,7 @@ func TestBuildCacheReplacesMailboxStateWithNewMessages(t *testing.T) {
 			first := addUnread("mail-1", 1)
 			_, err = Build(t.Context(), path, analytics, true)
 			requirements.NoError(err)
-			engine, err := query.NewDuckDBEngine(t.Context(), analytics, path, st.DB())
+			engine, err := queryanalytics.Open(t.Context(), analytics, path, st.DB())
 			requirements.NoError(err)
 			t.Cleanup(func() { assertions.NoError(engine.Close()) })
 			inboxUnread := func() []int64 {

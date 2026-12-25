@@ -77,6 +77,11 @@ func generatedMessageToAPIMessage(m generated.MessageSummary) store.APIMessage {
 	}
 	return store.APIMessage{
 		ID:                m.ID,
+		IsDraft:           boolValue(m.IsDraft),
+		IsEdited:          boolValue(m.IsEdited),
+		Reactions:         reactionsFromGenerated(m.Reactions),
+		ReplyToMessageID:  m.ReplyToMessageID,
+		AttachmentNames:   m.AttachmentNames,
 		SourceID:          int64Value(m.SourceID),
 		SourceMessageID:   stringValue(m.SourceMessageID),
 		ConversationID:    int64Value(m.ConversationID),
@@ -124,6 +129,9 @@ func generatedDetailToAPIMessage(m *generated.MessageDetail) *store.APIMessage {
 	}
 	msg := &store.APIMessage{
 		ReplyToMessageID:     m.ReplyToMessageID,
+		IsDraft:              boolValue(m.IsDraft),
+		IsEdited:             boolValue(m.IsEdited),
+		Reactions:            reactionsFromGenerated(m.Reactions),
 		RelatedMessageID:     m.RelatedMessageID,
 		ImportedRecords:      importedRecordsFromGenerated(m.ImportedRecords),
 		LinkedMessageIDs:     m.LinkedMessageIds,

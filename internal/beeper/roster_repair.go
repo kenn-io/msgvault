@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -100,7 +101,7 @@ func (imp *Importer) repairQuietRoster(ctx context.Context, syncID, sourceID int
 	if errors.Is(opts.budgetError(ctx, fetchErr), errBeeperBudgetExpired) && work != nil && work.Verified && (work.Phase == "matching" || work.Phase == "matching_retry") {
 		return true, nil
 	}
-	if errors.Is(fetchErr, ErrNotFound) {
+	if errors.Is(fetchErr, desktop.ErrNotFound) {
 		if err := imp.markChatGone(ctx, sourceID, chatID, cs); err != nil {
 			return failed(err)
 		}

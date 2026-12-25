@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 )
 
@@ -11,7 +12,7 @@ import (
 // title, time range, attendee DISPLAY NAMES, the AI summary, and the
 // transcript. Raw attendee email addresses are deliberately excluded — they
 // reach FTS via the toAddrs column only (calsync precedent).
-func buildBody(n *Note) string {
+func buildBody(n *Note, loc *time.Location) string {
 	var b strings.Builder
 	writeLine := func(s string) {
 		if s != "" {
@@ -19,7 +20,7 @@ func buildBody(n *Note) string {
 			b.WriteString("\n")
 		}
 	}
-	writeLine(noteTitle(n))
+	writeLine(noteTitle(n, loc))
 	writeLine(whenLine(n))
 
 	var names []string
@@ -54,15 +55,15 @@ func buildBody(n *Note) string {
 
 // noteTitle picks the display/subject title: the note's own title, then the
 // calendar event's, then a date-derived fallback so the row is never blank.
-func noteTitle(n *Note) string {
+func noteTitle(n *Note, loc *time.Location) string {
 	if n.Title != "" {
 		return n.Title
 	}
 	if n.CalendarEvent != nil && n.CalendarEvent.EventTitle != "" {
 		return n.CalendarEvent.EventTitle
 	}
-	if t := noteStartTime(n); !t.IsZero() {
-		return "Meeting on " + t.UTC().Format("2006-01-02")
+	if t := noteStartIn(n, loc); !t.IsZero() {
+		return "Meeting on " + t.In(loc).Format("2006-01-02")
 	}
 	return "Meeting"
 }
@@ -97,6 +98,16 @@ func whenLine(n *Note) string {
 		return "When: " + start.Format("2006-01-02 15:04") + " - " + end.Format("15:04")
 	}
 	return "When: " + start.Format("2006-01-02 15:04")
+}
+
+// noteStartIn is noteStartTime, except that a start with no time of day is the
+// start of that day in loc, so the meeting keeps its date there.
+func noteStartIn(n *Note, loc *time.Location) time.Time {
+	t := noteStartTime(n)
+	if t.Location() == bareDate {
+		t, _, _ = calrecur.CivilDateBoundary(t.Format(time.DateOnly), loc)
+	}
+	return t
 }
 
 // speakerLabel resolves a display label for a transcript segment: the

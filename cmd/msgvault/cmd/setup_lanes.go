@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"text/tabwriter"
 
 	"go.kenn.io/kit/agentsetup"
 	"go.kenn.io/kit/embedclient"
@@ -642,7 +641,7 @@ func writeLaneReport(w io.Writer, report laneReport, jsonOutput bool) error {
 
 		return json.MarshalEncode(encoder, report, json.Deterministic(true))
 	}
-	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	table := newTableWriter(w)
 	_, _ = fmt.Fprintln(table, "LANE\tSTATE\tPROVIDER\tMODEL\tCONSENT\tSCHEDULE")
 	for _, lane := range report.Lanes {
 		_, _ = fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n",

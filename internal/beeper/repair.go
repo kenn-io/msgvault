@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -28,11 +29,16 @@ const rawArchiveFormat = "beeper_json"
 //	v5 — preserve Beeper source transcript provenance on attachment metadata.
 //	v6 — retains HTML link targets outside Matrix reply fallbacks.
 //	v7 — includes attachment transcripts in retained HTML.
-const rederiveVersion = "v7"
+//	v8 — index quoted link previews and correct failed replies.
+const rederiveVersion = "v8"
 
 // repairBatchSize bounds how many archived messages are held in memory per
 // pass of the walk.
 const repairBatchSize = 500
+
+// repairBatchSizeKey limits a single registered repair run without affecting
+// other sources being repaired concurrently.
+type repairBatchSizeKey struct{}
 
 // checkpointSaveTimeout bounds the checkpoint write that runs after a repair
 // stops early, which usually means after its context was cancelled.
@@ -59,6 +65,10 @@ func init() {
 // are left alone, so the pass is idempotent and safe to re-run. It touches no
 // Beeper endpoint, so an Importer built with a nil client is valid.
 func (imp *Importer) RepairSource(ctx context.Context, sourceID int64, progress func(string)) (_ *rederive.Summary, err error) {
+	batchSize, _ := ctx.Value(repairBatchSizeKey{}).(int)
+	if batchSize <= 0 {
+		batchSize = repairBatchSize
+	}
 	start := time.Now()
 	sum := &rederive.Summary{}
 
@@ -110,7 +120,7 @@ func (imp *Importer) RepairSource(ctx context.Context, sourceID int64, progress 
 		if err := ctx.Err(); err != nil {
 			return sum, err
 		}
-		batch, err := imp.store.ScanArchivedRawMessagesContext(ctx, sourceID, rawArchiveFormat, afterID, repairBatchSize)
+		batch, err := imp.store.ScanArchivedRawMessagesContext(ctx, sourceID, rawArchiveFormat, afterID, batchSize)
 		if err != nil {
 			return sum, err
 		}
@@ -169,7 +179,7 @@ func (imp *Importer) RepairSource(ctx context.Context, sourceID int64, progress 
 // classification. Per-message failures are counted rather than fatal: one
 // unreadable payload must not abandon the rest of the archive.
 func (imp *Importer) repairMessage(ctx context.Context, item *store.ArchivedRawMessage, sourceID int64, sum *rederive.Summary) {
-	var m Message
+	var m wire.Message
 	if err := json.Unmarshal(item.RawData, &m); err != nil {
 		sum.Undecodable++
 		return
@@ -183,6 +193,13 @@ func (imp *Importer) repairMessage(ctx context.Context, item *store.ArchivedRawM
 	// Re-run the production mapping so repaired rows are exactly what a fresh
 	// sync would now write.
 	msg, text := mapMessage(&m, item.ConversationID, sourceID)
+
+	if msg.IsSent.Valid && !msg.IsSent.Bool {
+		if err := imp.store.SetMessageSentContext(ctx, item.MessageID, false); err != nil {
+			sum.Errors++
+			return
+		}
+	}
 
 	// Refresh the whole derived-text tuple even when the body is current.
 	// Snippet and FTS state can drift independently, and the store commits all
@@ -208,11 +225,11 @@ func (imp *Importer) repairMessage(ctx context.Context, item *store.ArchivedRawM
 	isPreview := sharedLink(&m) != ""
 	for i := range m.Attachments {
 		att := &m.Attachments[i]
-		ref := assetRef(att)
+		ref := wire.AssetRef(att)
 		if ref == "" {
 			continue
 		}
-		classifications[beeperAttachmentID(ref)] = store.BeeperAttachmentClassification{
+		classifications[wire.AttachmentID(ref)] = store.BeeperAttachmentClassification{
 			Metadata:  attachmentMetadataJSON(&m, att),
 			IsPreview: isPreview,
 			IsSticker: att.IsSticker,

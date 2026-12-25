@@ -319,7 +319,7 @@ func buildSixtyfourStruct(
 
 func sixtyfourStructValue(target personfacts.TargetDescriptor) (any, error) {
 	if target.Kind != personfacts.TargetAttribute {
-		return nil, errors.New("structured targets are unsupported by the Sixtyfour struct codec")
+		return nil, errors.New("it can't fill in work history; remove the field")
 	}
 	typeName := "str"
 	switch target.ValueType {
@@ -395,14 +395,20 @@ func decodeSixtyfourCompleted(
 	if len(keys) != len(attempt.Targets) {
 		return Result{}, errors.New("sixtyfour output omitted a persisted request target")
 	}
+	result := Result{
+		State: ResultComplete, JobID: attempt.JobID, Cost: cost,
+		AdapterVersion: SixtyfourAdapterVersionV1, SchemaVersion: SixtyfourWireSchemaV1,
+		GeneratedSchema: true, GeneratedSchemaHash: attempt.GeneratedSchemaHash,
+		ProviderVersion: SixtyfourProviderVersion,
+	}
 	if len(identityMatches) != 2 || factConfidence < 900 {
-		return Result{}, errors.New("sixtyfour output did not provide a verifiable name and company binding")
+		return result, nil
 	}
 	slices.Sort(keys)
 	slices.SortFunc(identityMatches, func(left, right IdentityMatch) int {
 		return strings.Compare(string(left.Class), string(right.Class))
 	})
-	claims := make([]personfacts.ProposedClaim, 0, len(keys))
+	result.Claims = make([]personfacts.ProposedClaim, 0, len(keys))
 	for _, key := range keys {
 		target, ok := sixtyfourTargetByKey(attempt, key)
 		if !ok {
@@ -416,17 +422,10 @@ func decodeSixtyfourCompleted(
 		if claimErr != nil {
 			return Result{}, claimErr
 		}
-		claims = append(claims, targetClaims...)
+		result.Claims = append(result.Claims, targetClaims...)
 	}
-
-	return Result{
-		State: ResultComplete, JobID: attempt.JobID,
-		Claims: claims, Cost: cost, IdentityMatches: identityMatches,
-		IdentityConfidence: factConfidence,
-		AdapterVersion:     SixtyfourAdapterVersionV1, SchemaVersion: SixtyfourWireSchemaV1,
-		GeneratedSchema: true, GeneratedSchemaHash: attempt.GeneratedSchemaHash,
-		ProviderVersion: SixtyfourProviderVersion,
-	}, nil
+	result.IdentityMatches, result.IdentityConfidence = identityMatches, factConfidence
+	return result, nil
 }
 
 func sixtyfourIdentityMatch(key string, raw jsontext.Value, confidence int) (IdentityMatch, bool) {
@@ -534,7 +533,7 @@ func (p *sixtyfourProvider) do(
 func (p *sixtyfourProvider) httpFailure(
 	response sixtyfourHTTPResponse, start bool,
 ) error {
-	class := FailureTerminal
+	class := providerFailureClass(response.status, FailureTerminal)
 	if response.status == http.StatusTooManyRequests {
 		class = FailureRateLimited
 	} else if response.status >= http.StatusInternalServerError {

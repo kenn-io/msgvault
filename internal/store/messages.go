@@ -1254,24 +1254,22 @@ func (s *Store) GetMessageMetadataContext(ctx context.Context, messageID int64) 
 // GetMessageIDByRFC822ID returns the internal ID of a message
 // with the given RFC822 Message-ID for this source, or 0 if
 // no match exists.
-func (s *Store) GetMessageIDByRFC822ID(
-	ctx context.Context,
-	sourceID int64, rfc822ID string,
-) (int64, error) {
-	var id int64
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id FROM messages
+func (s *Store) GetMessageIDByRFC822ID(ctx context.Context, sourceID int64, rfc822ID string) (int64, error) {
+	ids, err := s.GetMessageIDsByRFC822ID(ctx, sourceID, rfc822ID)
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	return ids[0], nil
+}
+
+// GetMessageIDsByRFC822ID returns current rows in archive order, including reused IDs.
+func (s *Store) GetMessageIDsByRFC822ID(ctx context.Context, sourceID int64, rfc822ID string) ([]int64, error) {
+	return s.queryIDs(ctx, nil, `SELECT id FROM messages
 		 WHERE source_id = ? AND rfc822_message_id = ?
 		   AND NOT EXISTS (
 		     SELECT 1 FROM source_merge_archive_only_messages am
 		     WHERE am.message_id = messages.id
-		   )`,
-		sourceID, rfc822ID,
-	).Scan(&id)
-	if err == sql.ErrNoRows {
-		return 0, nil
-	}
-	return id, err
+		   ) ORDER BY id`, sourceID, rfc822ID)
 }
 
 // RFC822MessageIDsContext returns the Message-IDs of current email copies.
@@ -1802,7 +1800,7 @@ func (s *Store) UpsertMessageWithInsertStatusContext(ctx context.Context, msg *M
 		}
 		var err error
 		var priorType string
-		id, inserted, priorType, err = upsertMessageWith(q, s.dialect, msg)
+		id, inserted, priorType, err = s.upsertMessageWith(q, msg)
 		if err != nil {
 			return err
 		}
@@ -1845,9 +1843,9 @@ type bodylessMessageJournalState struct {
 	deleted        bool
 }
 
-// upsertMessageWith reports whether the row was newly inserted and, for updates,
-// the prior message_type stored in messages.
-func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string, error) {
+// upsertMessageWith returns the ID, insertion flag, and prior type.
+func (s *Store) upsertMessageWith(q querier, msg *Message) (int64, bool, string, error) {
+	d := s.dialect
 	journalCandidate := isBodylessMessageJournalCandidate(msg)
 	var prior bodylessMessageJournalState
 	if journalCandidate {
@@ -1967,6 +1965,11 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string,
 			if err := markConversationPolicyActivitiesDirtyWith(q, dirtyConvs); err != nil {
 				return 0, false, "", err
 			}
+		}
+	}
+	if prior.conversationID.Valid && prior.conversationID.Int64 != msg.ConversationID {
+		if err := s.recomputeConversationStatsWith(q, "id = ?", prior.conversationID.Int64); err != nil {
+			return 0, false, "", err
 		}
 	}
 	return id, !prior.found, prior.messageType.String, nil
@@ -3307,7 +3310,7 @@ func (s *Store) persistMessageWith(
 		message = &messageCopy
 	}
 
-	messageID, inserted, priorType, err := upsertMessageWith(q, s.dialect, message)
+	messageID, inserted, priorType, err := s.upsertMessageWith(q, message)
 	if err != nil {
 		return 0, fmt.Errorf("upsert message: %w", err)
 	}
@@ -5204,6 +5207,13 @@ func (s *Store) MarkMessagesDeletedBySourceMessageIDBatch(ctx context.Context, s
 	return firstErr
 }
 
+// HasMessagesForSource includes hidden messages and those deleted from the source.
+func (s *Store) HasMessagesForSource(ctx context.Context, sourceID int64) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE source_id = ?)`, sourceID).Scan(&exists)
+	return exists, err
+}
+
 // CountMessagesForSource returns the count of messages for a specific source (account).
 func (s *Store) CountMessagesForSource(sourceID int64) (int64, error) {
 	return s.CountMessagesForSourceContext(context.Background(), sourceID)
@@ -5996,13 +6006,14 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 		return nil
 	}, func(tx *loggedTx) error {
 		var classified bool
+		var priorTitle string
 		var sourceType, sourceIdentifier, priorType string
 		err := tx.QueryRowContext(ctx, `SELECT c.id,
 			EXISTS(SELECT 1 FROM conversation_policy p WHERE p.conversation_id = c.id),
-			src.source_type, src.identifier, c.conversation_type
+			src.source_type, src.identifier, c.conversation_type, COALESCE(c.title, '')
 			FROM conversations c JOIN sources src ON src.id = c.source_id
 			WHERE c.source_id = ? AND c.source_conversation_id = ?`, sourceID, providerID).
-			Scan(&id, &classified, &sourceType, &sourceIdentifier, &priorType)
+			Scan(&id, &classified, &sourceType, &sourceIdentifier, &priorType, &priorTitle)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -6026,19 +6037,20 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 		if s.ensureConversationFastPathHook != nil {
 			s.ensureConversationFastPathHook()
 		}
-		q := boundQuerier{ctx: ctx, q: tx}
-		if legacy {
-			id, err = ensureConversation(q, s.dialect, sourceID, providerID, title)
-		} else {
-			id, err = ensureConversationWithType(q, s.dialect, sourceID, providerID, conversationType, title)
+		// Even a no-op SQLite upsert advances the AUTOINCREMENT counter.
+		if legacy || (priorType == conversationType && (title == "" || title == priorTitle)) {
+			ok = true
+			return nil
 		}
+		q := boundQuerier{ctx: ctx, q: tx}
+		id, err = ensureConversationWithType(q, s.dialect, sourceID, providerID, conversationType, title)
 		if err != nil {
 			return err
 		}
 		ok = true
 		// A Beeper self proof is valid only for the room type it was observed
 		// in, so a type change can change the room's attributed activity.
-		if !legacy && priorType != conversationType {
+		if priorType != conversationType {
 			return markConversationPolicyActivityDirtyWith(q, id)
 		}
 		return nil
@@ -9923,4 +9935,44 @@ func (s *Store) ResolveDeferredMessageRepliesContext(ctx context.Context, source
 			return nil
 		}
 	}
+}
+
+// SetMessageSentContext corrects the delivery state from archived provider metadata.
+func (s *Store) SetMessageSentContext(ctx context.Context, id int64, sent bool) error {
+	_, err := s.db.ExecContext(ctx, s.Rebind("UPDATE messages SET is_sent = ? WHERE id = ?"), sent, id)
+	return err
+}
+
+// SynctechMember is one member of a SyncTech conversation.
+type SynctechMember struct {
+	ConversationID, ParticipantID int64
+	Address, DisplayName, Title   string
+	MemberCount                   int
+}
+
+// SynctechMembers lists the members of every conversation in a source.
+func (s *Store) SynctechMembers(ctx context.Context, sourceID int64) ([]SynctechMember, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT c.id, p.id, COALESCE(NULLIF(p.phone_number, ''), (SELECT MIN(pi.identifier_value)
+				FROM participant_identifiers pi WHERE pi.participant_id = p.id AND pi.identifier_type = 'synctech_sms'), ''),
+			COALESCE(p.display_name, ''), COUNT(*) OVER (PARTITION BY c.id),
+			COALESCE(c.title, '')
+		FROM conversations c
+		JOIN conversation_participants cp ON cp.conversation_id = c.id
+		JOIN participants p ON p.id = cp.participant_id
+		WHERE c.source_id = ?
+		ORDER BY c.id, p.id`, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var members []SynctechMember
+	for rows.Next() {
+		var m SynctechMember
+		if err := rows.Scan(&m.ConversationID, &m.ParticipantID, &m.Address, &m.DisplayName, &m.MemberCount, &m.Title); err != nil {
+			return nil, err
+		}
+		members = append(members, m)
+	}
+	return members, rows.Err()
 }

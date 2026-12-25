@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 // =============================================================================
@@ -172,7 +174,7 @@ func TestFilterToggleRerunsActiveSemanticSearch(t *testing.T) {
 	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
 	model := NewBuilder().WithLevel(levelMessageList).WithAccountFilter(&accountID).Build()
 	model.semanticSearch = searcher
-	model.searchMode = searchModeSemantic
+	model.searchMode = actions.SearchModeSemantic
 	model.searchQuery = "find the invoice"
 	model.searchFilter = query.MessageFilter{Sender: "stale@example.test"}
 	model.drillFilter = query.MessageFilter{Sender: "sender@example.test"}
@@ -297,7 +299,7 @@ func attachmentFilterModel(t *testing.T) (Model, *querytest.MockEngine) {
 
 func deliver(t *testing.T, m Model, cmd tea.Cmd) Model {
 	t.Helper()
-	for _, msg := range runBatchCommand(t, cmd) {
+	for _, msg := range tuitest.RunBatch(t, cmd) {
 		m = sendMsg(t, m, msg)
 	}
 	return m

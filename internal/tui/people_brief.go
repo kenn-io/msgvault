@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/tui/render"
 )
 
 // briefCommandUsage names every command the brief palette accepts. It is shown
@@ -523,11 +524,11 @@ func peopleBriefRunningNotice(command peopleBriefCommand) string {
 func (m Model) peopleBriefCommandFormView() string {
 	form := m.peopleState.form
 	lines := []string{
-		m.styles.modalTitle.Render("Brief commands"), "",
+		m.styles.ModalTitle.Render("Brief commands"), "",
 		"> " + form.commandInput.View(), "", briefCommandUsage,
 	}
 	if form.notice != "" {
-		lines = append(lines, "", m.styles.err.Render(form.notice))
+		lines = append(lines, "", m.styles.Err.Render(form.notice))
 	}
 	return strings.Join(lines, "\n") + "\n\nEnter runs · Esc cancels"
 }
@@ -556,7 +557,7 @@ func (m Model) peopleOverviewBriefLines() []string {
 	lines := make([]string, 0, len(heading)+4)
 	lines = append(lines, heading...)
 	lines = append(lines, " "+peopleBriefVersionLine(brief))
-	for _, line := range wrapText(
+	for _, line := range render.WrapText(
 		textutil.SanitizeTerminal(brief.RenderedText), max(m.width-1, 1),
 	) {
 		lines = append(lines, " "+line)
@@ -623,7 +624,7 @@ func (m Model) peopleBriefSectionLines(
 		if item.Kind != kind {
 			continue
 		}
-		for index, line := range wrapText(
+		for index, line := range render.WrapText(
 			textutil.SanitizeTerminal(peopleBriefItemText(item)), max(m.width-4, 1),
 		) {
 			prefix := "   "

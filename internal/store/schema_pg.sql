@@ -286,6 +286,7 @@ CREATE TABLE IF NOT EXISTS carddav_address_books (
     is_subscribed            BOOLEAN NOT NULL DEFAULT FALSE,
     is_lookup_source         BOOLEAN NOT NULL DEFAULT TRUE,
     chat_handles             BOOLEAN NOT NULL DEFAULT FALSE,
+    publish_policy           TEXT NOT NULL DEFAULT 'manual',
     sync_token               TEXT NOT NULL DEFAULT '',
     sync_revision            BIGINT NOT NULL DEFAULT 1 CHECK (sync_revision > 0),
     needs_full_reconcile     BOOLEAN NOT NULL DEFAULT FALSE,
@@ -801,6 +802,8 @@ CREATE TABLE IF NOT EXISTS person_fact_evidence (
     authority         TEXT NOT NULL
                            CHECK (authority IN ('authoritative', 'ordinary', 'aggregator')),
     source_ref        TEXT NOT NULL DEFAULT '',
+    -- The archive message source_ref cites, so a message move finds its people.
+    cited_message_id  BIGINT,
     source_url        TEXT NOT NULL DEFAULT '',
     subject_person_id BIGINT,
     subject_ref       TEXT NOT NULL DEFAULT '',
@@ -1205,6 +1208,12 @@ CREATE TABLE IF NOT EXISTS carddav_resources (
     updated_at              TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (address_book_id, href)
 );
+CREATE TABLE IF NOT EXISTS carddav_publication_optouts (
+    address_book_id BIGINT NOT NULL REFERENCES carddav_address_books(id) ON DELETE CASCADE,
+    person_id       BIGINT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+    PRIMARY KEY (address_book_id, person_id)
+);
+
 CREATE TABLE IF NOT EXISTS carddav_publications (
     person_id                   BIGINT PRIMARY KEY REFERENCES persons(id) ON DELETE RESTRICT,
     desired                     BOOLEAN NOT NULL DEFAULT TRUE,
@@ -4121,6 +4130,12 @@ CREATE INDEX IF NOT EXISTS idx_participant_observation_conversations_conversatio
 -- and enrichment revision rebuilt. The post-commit policy cleanup drains it.
 CREATE TABLE IF NOT EXISTS conversation_policy_people_refresh (
  conversation_id BIGINT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+ policy_revision BIGINT NOT NULL
+);
+-- Messages that moved across the Full boundary. A queued message follows its
+-- current room, so a later move before the drain cannot lose it.
+CREATE TABLE IF NOT EXISTS conversation_policy_people_refresh_messages (
+ message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
  policy_revision BIGINT NOT NULL
 );
 

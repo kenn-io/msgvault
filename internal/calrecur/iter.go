@@ -141,3 +141,17 @@ func iter(ctx context.Context, s Set, until time.Time, budgetCounter *candidateB
 		}
 	}
 }
+
+// HasStartOutside checks non-excluded starts outside [from, to) through the series end.
+func HasStartOutside(ctx context.Context, s Set, from, to, end time.Time, budget int) (bool, int, error) {
+	counter := &candidateBudget{ctx: ctx, limit: budget}
+	if !end.After(to) {
+		end = from.Add(-time.Nanosecond)
+	}
+	found := false
+	err := iter(ctx, s, end, counter, func(i instance) bool {
+		found = i.Start.Before(from) || !i.Start.Before(to)
+		return !found
+	})
+	return found, counter.used, err
+}

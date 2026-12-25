@@ -442,6 +442,23 @@ func TestImport_NormalizesSentAtToUTC(t *testing.T) {
 	assert.Equal(time.Date(2026, 6, 1, 20, 0, 0, 0, time.UTC), sentAt.UTC())
 }
 
+func TestImport_DateOnlyStartIsArchivedOnThatLocalDay(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	raw := `{"id":"not_Ab12Cd34Ef56Gh","calendar_event":{"scheduled_start_time":"2026-12-23"}}`
+	api := &fakeAPI{notes: map[string][]byte{"not_Ab12Cd34Ef56Gh": []byte(raw)}}
+	imp, st := newTestImporter(t, api)
+	imp.WithLocation(time.FixedZone("EST", -5*3600))
+
+	_, err := imp.Import(t.Context(), ImportOptions{Identifier: "alice@example.com"})
+	require.NoError(err)
+	var subject string
+	var sentAt time.Time
+	require.NoError(st.DB().QueryRow(`SELECT subject, sent_at FROM messages`).Scan(&subject, &sentAt))
+	assert.Equal("Meeting on 2026-12-23", subject)
+	assert.Equal(time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC), sentAt.UTC())
+}
+
 func TestImport_RefetchedUnchangedNoteIsNotAnUpdate(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

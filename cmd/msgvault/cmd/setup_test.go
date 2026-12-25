@@ -97,7 +97,7 @@ func TestCreateNASBundle_NoSecrets(t *testing.T) {
 	cfgData, err := os.ReadFile(filepath.Join(bundleDir, "config.toml"))
 	require.NoError(err, "read config.toml")
 	assert.NotContains(string(cfgData), "[oauth]")
-	assert.Contains(string(cfgData), "[activity]\ntimezone = \"UTC\"")
+	assert.NotContains(string(cfgData), "[activity]")
 }
 
 // runSetupForTest runs the wizard against a fresh home directory with
@@ -156,6 +156,24 @@ func TestSetupPersistsDetectedActivityTimezone(t *testing.T) {
 	bundleConfig, err := os.ReadFile(filepath.Join(home, "nas-bundle", "config.toml"))
 	require.NoError(err)
 	assert.Contains(string(bundleConfig), "[activity]\ntimezone = \"America/Vancouver\"")
+}
+
+func TestSetupNASBundleSavesOnlyAChosenTimezone(t *testing.T) {
+	for _, tc := range []struct {
+		name, timezoneAnswer string
+		want                 string
+	}{
+		{"nothing chosen leaves the NAS computer's zone", "", "Local"},
+		{"typed UTC is a choice", "UTC", "UTC"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, _ := runSetupForTest(t, "\n"+tc.timezoneAnswer+"\ny\nnas\n\n")
+			bundle := filepath.Join(home, "nas-bundle")
+			cfg, err := config.Load(filepath.Join(bundle, "config.toml"), bundle)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, cfg.DayLocation().String())
+		})
+	}
 }
 
 func TestSetupActivityTimezoneRejectsLocal(t *testing.T) {

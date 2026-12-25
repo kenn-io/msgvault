@@ -54,6 +54,12 @@ describe('ChatThread', () => {
     expect(onSelect).toHaveBeenCalledTimes(3);
   });
 
+  it('marks an unsent draft in a one-to-one chat', () => {
+    render(ChatThread, { messages: [bubble(1), mine(2, { isDraft: true })], activeId: 1 });
+    expect(within(screen.getByRole('article', { name: 'Message 2 from You' })).getByText('Draft')).toBeTruthy();
+    expect(within(screen.getByRole('article', { name: /^Message 1 from / })).queryByText('Draft')).toBeNull();
+  });
+
   it('keeps a silent recipient reachable', async () => {
     const onOpenPerson = vi.fn();
     const recipients = [{ display: 'Bea <+15550111>', participantID: 21 }, { display: 'You', participantID: 99 }];

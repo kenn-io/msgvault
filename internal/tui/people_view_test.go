@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestPeopleDirectoryViewShowsIdentityAndActivityColumns(t *testing.T) {
@@ -19,7 +20,7 @@ func TestPeopleDirectoryViewShowsIdentityAndActivityColumns(t *testing.T) {
 	model.peopleState.totalCount = 7
 	model.peopleState.rows = []query.PersonSummary{testPerson(1, "Test Person")}
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 
 	assert.Contains(view, "[People]")
 	assert.Contains(view, "People Directory")
@@ -44,7 +45,7 @@ func TestPeopleDirectoryViewKeepsIdentifiersBeforeCountsBelowEightyColumns(t *te
 	model.peopleState.initialized = true
 	model.peopleState.rows = []query.PersonSummary{testPerson(1, "Test Person")}
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 
 	assert.Contains(view, "Test Person")
 	assert.Contains(view, "person-1@example.test")
@@ -62,7 +63,7 @@ func TestPeopleDirectoryViewKeepsMarkerAndLabelAtVeryNarrowWidth(t *testing.T) {
 	model.peopleState.initialized = true
 	model.peopleState.rows = []query.PersonSummary{testPerson(1, "Test Person")}
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 
 	assert.Contains(t, view, "▶  Test Person")
 	assert.NotContains(t, view, "person-1@example.test")
@@ -85,7 +86,7 @@ func TestPeopleContactViewShowsHeaderAndSixTabShell(t *testing.T) {
 	model.peopleState.contact = &contact
 	model.peopleState.participantID = contact.ID
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 
 	assert.Contains(view, "Workspace Person")
 	assert.Contains(view, "curated profile")
@@ -113,7 +114,7 @@ func TestPeopleContactNarrowHeaderRetainsIdentifierAndAllCounts(t *testing.T) {
 	model.peopleState.level = peopleLevelContact
 	model.peopleState.contact = &contact
 
-	view := stripANSI(model.peopleHeaderView())
+	view := tuitest.StripANSI(model.peopleHeaderView())
 	assert.Contains(view, "person-2@example.test")
 	assert.Contains(view, "A:20")
 	assert.Contains(view, "M:4")
@@ -150,7 +151,7 @@ func TestPeopleContactTabShellNamesActiveTab(t *testing.T) {
 			model.peopleState.contact = &contact
 			model.peopleState.tab = tc.tab
 
-			view := stripANSI(model.renderView())
+			view := tuitest.StripANSI(model.renderView())
 
 			assert.Contains(t, view, "["+tc.name+"]")
 		})
@@ -163,7 +164,7 @@ func TestPeopleDirectoryViewShowsSearchAndExplicitStates(t *testing.T) {
 		model.mode = modePeople
 		model.peopleState.searchActive = true
 		model.peopleState.searchInput.SetValue("person@example.test")
-		view := stripANSI(model.renderView())
+		view := tuitest.StripANSI(model.renderView())
 		assert.Contains(t, view, "Search people:")
 		assert.Contains(t, view, "person@example.test")
 	})
@@ -173,21 +174,21 @@ func TestPeopleDirectoryViewShowsSearchAndExplicitStates(t *testing.T) {
 		model.mode = modePeople
 		model.loading = true
 		model.peopleState.directoryLoading = true
-		assert.Contains(t, stripANSI(model.renderView()), "Loading people")
+		assert.Contains(t, tuitest.StripANSI(model.renderView()), "Loading people")
 	})
 
 	t.Run("empty", func(t *testing.T) {
 		model := peopleModel(&fakePeopleBackend{})
 		model.mode = modePeople
 		model.peopleState.initialized = true
-		assert.Contains(t, stripANSI(model.renderView()), "No people found")
+		assert.Contains(t, tuitest.StripANSI(model.renderView()), "No people found")
 	})
 
 	t.Run("retryable error", func(t *testing.T) {
 		model := peopleModel(&fakePeopleBackend{})
 		model.mode = modePeople
 		model.peopleState.err = errPeopleDirectoryChanged
-		view := stripANSI(model.renderView())
+		view := tuitest.StripANSI(model.renderView())
 		assert.Contains(t, view, "people directory changed")
 		assert.Contains(t, view, "r retry")
 	})
@@ -201,7 +202,7 @@ func TestPeopleDirectoryViewShowsSearchAndExplicitStates(t *testing.T) {
 		model.peopleState.err = errPeopleDirectoryChanged
 
 		model, _ = sendKey(t, model, key('/'))
-		view := stripANSI(model.renderView())
+		view := tuitest.StripANSI(model.renderView())
 		assert.Contains(t, view, "Search people:")
 		assert.Contains(t, view, "committed")
 	})
@@ -213,7 +214,7 @@ func TestPeopleHelpDescribesPeopleNavigationWithoutEmailActions(t *testing.T) {
 	model.mode = modePeople
 	model.height = 80
 
-	help := stripANSI(model.renderHelpModal())
+	help := tuitest.StripANSI(model.renderHelpModal())
 
 	assert.Contains(help, "Search names and identifiers")
 	assert.Contains(help, "Cycle Email/Texts/Meetings/People")

@@ -12,7 +12,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -82,7 +82,7 @@ func reconcileFullBuildConversationPolicy(
 	staging *cacheStaging,
 	analyticsDir string,
 	publicationPlan cachePublishPlan,
-	state *query.CacheSyncState,
+	state *cachepub.CacheSyncState,
 	reconcileState *fullBuildPolicyReconcileState,
 ) (reconciled bool, skipReason string, retErr error) {
 	if !reconcileState.hasRelatedChangeJournal {

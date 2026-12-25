@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -29,6 +30,7 @@ import (
 // startup on a large archive).
 const (
 	migrationPersonFactOutcomes               = "person_fact_outcomes_v1"
+	migrationPersonFactEvidenceCitedMessage   = "person_fact_evidence_cited_message_v1"
 	migrationCalendarEventProjectionV1        = "calendar_event_projection_v1"
 	migrationAppleWhatsAppNameProvenance      = "apple_whatsapp_name_provenance_v1"
 	migrationNativeEmailObservationProvenance = "native_email_observation_provenance_v1"
@@ -1191,4 +1193,95 @@ func (s *Store) backfillPersonFactOutcomes(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+// backfillPersonFactEvidenceCitedMessage records the cited message of evidence
+// written before the column existed and indexes it.
+func (s *Store) backfillPersonFactEvidenceCitedMessage(ctx context.Context) error {
+	const batch = 1000
+	for after, more := int64(0), true; more; {
+		err := s.withTxContext(ctx, func(tx *loggedTx) error {
+			rows, err := tx.QueryContext(ctx, `SELECT id, source_ref FROM person_fact_evidence
+				WHERE source_class = 'archive' AND cited_message_id IS NULL AND id > ?
+				ORDER BY id LIMIT ?`, after, batch)
+			if err != nil {
+				return fmt.Errorf("read uncited person fact evidence: %w", err)
+			}
+			cited := map[int64]int64{}
+			n := 0
+			for rows.Next() {
+				var id int64
+				var sourceRef string
+				if err := rows.Scan(&id, &sourceRef); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				n++
+				after = id
+				if ref, err := peoplesweep.DecodePersonSweepEvidenceRef(sourceRef); err == nil {
+					cited[id] = ref.MessageID
+				}
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return err
+			}
+			more = n == batch
+			for id, messageID := range cited {
+				if _, err := tx.ExecContext(ctx, `UPDATE person_fact_evidence SET cited_message_id = ? WHERE id = ?`, messageID, id); err != nil {
+					return fmt.Errorf("backfill person fact evidence %d: %w", id, err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_person_fact_evidence_cited_message
+		ON person_fact_evidence(cited_message_id)`); err != nil {
+		return fmt.Errorf("index person fact evidence by cited message: %w", err)
+	}
+	return s.queueMessagesMovedBeforeUpgrade(ctx)
+}
+
+// queueMessagesMovedBeforeUpgrade queues the people of evidence whose cited
+// message now sits outside a Full room. Moves before this release left no
+// refresh behind, so a fact can still rest on such a message.
+func (s *Store) queueMessagesMovedBeforeUpgrade(ctx context.Context) error {
+	return s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
+		return s.queueMovedMessagePeopleTx(ctx, tx, `FROM person_fact_evidence e JOIN messages m ON m.id = e.cited_message_id
+			WHERE NOT `+FullMessageWhere("m"))
+	})
+}
+
+// queueMovedMessagePeopleTx queues the messages that evidence (alias e) cites
+// in the given FROM and WHERE clauses for a people refresh, and wakes the
+// cleanup consumer. It advances the policy revision once, so the refresh is not
+// skipped as a replay of an earlier resolution of the same room, and does
+// nothing when no evidence is selected. It also bumps the revision of
+// enrichment-authorized people who cite them.
+func (s *Store) queueMovedMessagePeopleTx(ctx context.Context, tx *loggedTx, evidenceFrom string, args ...any) error {
+	var selected bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 `+evidenceFrom+`)`, args...).Scan(&selected); err != nil || !selected {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata(key,value) VALUES (?,'1')
+		ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(archive_metadata.value AS BIGINT)+1 AS TEXT)`, conversationPolicyRevisionKey); err != nil {
+		return fmt.Errorf("advance policy revision for moved messages: %w", err)
+	}
+	// Fence in-flight enrichment lookups built from the old rooms: they check
+	// the person's revision at dispatch and at result commit.
+	if _, err := tx.ExecContext(ctx, `UPDATE persons SET revision = revision + 1, updated_at = `+s.dialect.Now()+`
+		WHERE id IN (SELECT e.person_id `+evidenceFrom+`) AND `+personEnrichmentAuthorizedSQL("persons.id"), args...); err != nil {
+		return fmt.Errorf("fence person enrichment for moved messages: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_policy_people_refresh_messages(message_id, policy_revision)
+		SELECT DISTINCT e.cited_message_id, (SELECT CAST(value AS BIGINT) FROM archive_metadata WHERE key=?)
+		`+evidenceFrom+`
+		ON CONFLICT(message_id) DO UPDATE SET policy_revision=excluded.policy_revision`,
+		append([]any{conversationPolicyRevisionKey}, args...)...); err != nil {
+		return fmt.Errorf("queue moved message people refresh: %w", err)
+	}
+	_, err := tx.ExecContext(ctx, advanceConversationPolicyCleanupSQL)
+	return err
 }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, DatePicker, EmptyState, IconButton, NumberInput, overlayScrollbars, PageHeader, SearchInput, Spinner, Tabs } from '@kenn-io/kit-ui';
+  import { Button, DatePicker, EmptyState, IconButton, isComposingKey, NumberInput, overlayScrollbars, PageHeader, SearchInput, Spinner, Tabs } from '@kenn-io/kit-ui';
   import ChevronLeft from '@lucide/svelte/icons/chevron-left';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
@@ -210,6 +210,7 @@
   }
 
   function personKeydown(event: KeyboardEvent): void {
+    if (isComposingKey(event)) return;
     if (event.key === 'Enter' && controller.personQuery.trim()) {
       event.preventDefault();
       choosePerson(controller.personQuery);

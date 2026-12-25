@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/tui/termtext"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -228,8 +228,8 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 			subject: loopSubject(item),
 			id:      strconv.FormatInt(item.AnchorMessageID, 10),
 		}
-		ageWidth, withWidth = max(ageWidth, utf8.RuneCountInString(row.age)), max(withWidth, utf8.RuneCountInString(row.with))
-		subjectWidth = max(subjectWidth, utf8.RuneCountInString(row.subject))
+		ageWidth, withWidth = max(ageWidth, termtext.DisplayWidth(row.age)), max(withWidth, termtext.DisplayWidth(row.with))
+		subjectWidth = max(subjectWidth, termtext.DisplayWidth(row.subject))
 		for i := range sections {
 			if string(item.Kind) == sections[i].kind {
 				sections[i].rows = append(sections[i].rows, row)
@@ -237,16 +237,13 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 		}
 	}
 	var sb strings.Builder
-	pad := func(s string, width int) string {
-		return s + strings.Repeat(" ", width-utf8.RuneCountInString(s))
-	}
 	for _, section := range sections {
 		if len(section.rows) == 0 {
 			continue
 		}
 		sb.WriteString(section.title + "\n")
 		for _, row := range section.rows {
-			fmt.Fprintf(&sb, "  %s   %s   %s   %s\n", pad(row.age, ageWidth), pad(row.with, withWidth), pad(row.subject, subjectWidth), row.id)
+			fmt.Fprintf(&sb, "  %s   %s   %s   %s\n", padRight(row.age, ageWidth), padRight(row.with, withWidth), padRight(row.subject, subjectWidth), row.id)
 		}
 	}
 	var notes strings.Builder

@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -160,7 +160,7 @@ func testBeeperEventArchive(t *testing.T, outage bool) {
 	defer func() { cancel(); server.Close() }()
 
 	cfg.Beeper.URL = server.URL
-	require.NoError(t, beeper.SaveToken(cfg.TokensDir(), "synthetic"))
+	require.NoError(t, desktop.SaveToken(cfg.TokensDir(), "synthetic"))
 	state := testInvocationWithConfig(cfg)
 	var manualCompletions atomic.Int32
 	sched := scheduler.New(nil).WithLogger(testDiscardLogger()).WithCompletion(func() { manualCompletions.Add(1) })

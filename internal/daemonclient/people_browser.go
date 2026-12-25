@@ -856,7 +856,7 @@ func entryRowFromGenerated(row generated.EntryRow) query.EntryRow {
 		readState = string(*row.ReadState)
 	}
 	return query.EntryRow{
-		InboxState: inboxState, ReadState: readState,
+		InboxState: inboxState, ReadState: readState, IsDraft: boolValue(row.IsDraft),
 		Key: row.Key, Kind: query.EntryKind(row.Kind), AnchorMessageID: copyInt64(row.AnchorMessageID),
 		ConversationID: copyInt64(row.ConversationID), OccurredAt: row.OccurredAt,
 		Match: query.MatchSummary{

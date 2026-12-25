@@ -40,8 +40,9 @@ func TestConversationSearchTable(t *testing.T) {
 	assert.NotContains(t, out.String(), "STATE")
 	assert.True(t, strings.HasSuffix(out.String(), "\n\nShowing 1 conversation\n"), "%q", out.String())
 
-	hits[0].Labels = []string{"SENT"}
-	hits[1].Labels = []string{"TRASH", "DRAFT"}
+	hits[0].Labels = []string{"SENT", "DRAFT"}
+	hits[1].Labels = []string{"TRASH"}
+	hits[1].IsDraft = true
 	hits[1].ConversationTitle = "Lunch"
 	out.Reset()
 	require.NoError(t, writeConversationSearchTableWidth(&out, hits, 80))

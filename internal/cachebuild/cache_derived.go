@@ -12,7 +12,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -35,25 +35,25 @@ func refreshDerivedDatasetsOnly(
 	repairRelated bool,
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (result *Result, buildErr error) {
-	readiness, err := query.InspectCacheReadiness(analyticsDir)
+	readiness, err := cachepub.InspectCacheReadiness(analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("%w: inspect committed cache: %w",
 			ErrDerivedRefreshRequiresFullBuild, err)
 	}
-	if readiness != query.CacheReady {
+	if readiness != cachepub.CacheReady {
 		return nil, fmt.Errorf("%w: cache is %s",
 			ErrDerivedRefreshRequiresFullBuild, readiness)
 	}
-	state, err := query.ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read committed marker: %w",
 			ErrDerivedRefreshRequiresFullBuild, err)
 	}
-	if state.SchemaVersion != query.CacheSchemaVersion {
+	if state.SchemaVersion != cachepub.CacheSchemaVersion {
 		return nil, fmt.Errorf("%w: cache schema v%d, need v%d",
 			ErrDerivedRefreshRequiresFullBuild,
 			state.SchemaVersion,
-			query.CacheSchemaVersion,
+			cachepub.CacheSchemaVersion,
 		)
 	}
 
@@ -649,7 +649,7 @@ func publishDerivedCache(
 	staging *cacheStaging,
 	analyticsDir string,
 	plan cachePublishPlan,
-	state query.CacheSyncState,
+	state cachepub.CacheSyncState,
 ) error {
 	data, err := json.Marshal(state, json.Deterministic(true))
 	if err != nil {
@@ -676,7 +676,7 @@ func publishDerivedCache(
 // verifyRelatedOnlyAdditions prevents a refresh from acknowledging an
 // exportable message above the cached boundary. Changes within the boundary
 // are caught by the message-facts journal before this check.
-func verifyRelatedOnlyAdditions(ctx context.Context, snapshot *cacheSourceSnapshot, state query.CacheSyncState) error {
+func verifyRelatedOnlyAdditions(ctx context.Context, snapshot *cacheSourceSnapshot, state cachepub.CacheSyncState) error {
 	var uncachedExportable bool
 	if err := snapshot.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM messages WHERE id > ? AND `+
 		exportableMessageWhere("")+`)`, state.LastMessageID).Scan(&uncachedExportable); err != nil {

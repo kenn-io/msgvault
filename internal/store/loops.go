@@ -134,7 +134,7 @@ const loopMessageFilterSQL = `%[1]s.sent_at IS NOT NULL AND %[1]s.deleted_at IS 
 	AND NOT ((%[1]s.draft_authored OR %[2]s) AND NOT %[3]s)`
 
 func (s *Store) loopLiveMessageSQL(m, src string) string {
-	return fmt.Sprintf(loopMessageFilterSQL, m, draftEvidenceSQL(m, src), sentConfirmedSQL(s.dialect, "", m, src))
+	return fmt.Sprintf(loopMessageFilterSQL, m, draftEvidenceSQL(m, src), SentConfirmedSQL(s.dialect, "", m, src))
 }
 
 // loopTimeKey orders instants chronologically on SQLite, whose timestamp

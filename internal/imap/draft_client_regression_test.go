@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 )
@@ -404,4 +405,121 @@ func BenchmarkRichDraftManyWhitespaceSpans(b *testing.B) {
 			}
 		})
 	}
+}
+
+func TestRichDraftFormattingMarkers(t *testing.T) {
+	for _, tc := range []struct{ html, plain string }{
+		{"<b>One</b>", "*One*"}, {"<strong>One</strong>", "*One*"}, {"<ul><li>One</li></ul>", "   - One"}, {"<ol><li>One</li></ol>", "1. One"},
+	} {
+		got, err := editDraftHTML(tc.html+"<div>Next</div>", tc.plain+"\nNext", tc.plain+"\nLast")
+		require.NoError(t, err)
+		require.Equal(t, tc.html+"<div>Last</div>", got)
+	}
+	_, err := editDraftHTML("<p>50</p>", "- 50", "- 60")
+	require.Error(t, err)
+	_, err = editDraftHTML("<p>One</p>", "*One*", "*Two*")
+	require.Error(t, err)
+	for _, edit := range []string{"- pears\n- plums", "- pears\nThanks"} {
+		_, err := editDraftHTML("<ul><li>pears</li></ul>", "- pears", edit)
+		require.ErrorContains(t, err, "adding lines in or after a list item", edit)
+	}
+}
+
+func TestRichDraftDeleteParagraph(t *testing.T) {
+	const gap = "<div><br></div>"
+	for _, tc := range []struct{ open, close, sep string }{{"<div>", "</div>", gap}, {"<p>", "</p>", ""}} {
+		block := func(text string) string { return tc.open + text + tc.close }
+		a, b, c := block("Hi"), block("Meet"), block("More")
+		for _, edit := range []struct{ body, want string }{
+			{"Meet\n\nMore", b + tc.sep + c}, {"Hi\n\nMore", a + tc.sep + c}, {"Hi\n\nMeet", a + tc.sep + b + tc.sep},
+		} {
+			got, err := editDraftHTML(a+tc.sep+b+tc.sep+c, "Hi\n\nMeet\n\nMore", edit.body)
+			require.NoError(t, err)
+			require.Equal(t, edit.want, got)
+		}
+	}
+	for _, tc := range []struct{ markup, plain, edit, want string }{
+		{"<h2>Meet</h2><p>More</p>", "Meet\nMore", "More", "<p>More</p>"},
+		{"<p>Hi</p><blockquote>More</blockquote>", "Hi\n\n> More", "Hi", "<p>Hi</p>"},
+		{"<div><b>Hi</b></div><p>More</p>", "*Hi*\nMore", "More", "<p>More</p>"},
+		{`<p><a href="https://example.org">https://example.org</a></p><p>More</p>`, "https://example.org\nMore", "More", "<p>More</p>"},
+		{"<ul><li>One</li><li>Two</li></ul>", "- One\n- Two", "- Two", "<ul><li>Two</li></ul>"},
+		{"<table><tr><td><p>Hi</p></td></tr></table><p>More</p>", "Hi\nMore", "More", "<table><tr><td></td></tr></table><p>More</p>"},
+		{"<div>A</div><div>B</div><div><br></div><div>C</div>", "A\nB\n\nC", "A\n\nC", "<div>A</div><div><br></div><div>C</div>"},
+		{"Hi<br><b>drop me</b><br>Bye", "Hi\n*drop me*\nBye", "Hi\nBye", "Hi<br><b></b>Bye"},
+		{"A<br><br>B", "A\n\nB", "A\nB", "A<br>B"},
+		{"<p>A</p><p>B</p>", "A\n\nB", "", "<div></div>"},
+	} {
+		got, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
+		require.NoError(t, err, tc.markup)
+		require.Equal(t, tc.want, got)
+	}
+	_, err := editDraftHTML("<div>Hi<img></div><p>More</p>", "Hi [image: logo]\nMore", "More")
+	require.ErrorContains(t, err, "mail client")
+
+	cleared, err := editDraftHTML("<table><tr><td><p>A</p><p>B</p></td></tr></table>", "A\n\nB", "")
+	require.NoError(t, err)
+	got, err := editDraftHTML(cleared, "", "Again")
+	require.NoError(t, err)
+	require.Equal(t, "<table><tr><td></td></tr></table>Again", got)
+}
+
+func TestRichDraftDeleteLineBreaks(t *testing.T) {
+	for _, tc := range []struct{ markup, plain, edit, want string }{
+		{"Hi<br><i>middle</i><br>Bye", "Hi\nmiddle\nBye", "Hi\nBye", "Hi<br><i></i>Bye"},
+		{`<div dir="ltr">Hi Bob,<div><br></div><div>Bye</div></div>`, "Hi Bob,\n\nBye\n", "Bye\n", `<div dir="ltr"><div>Bye</div></div>`},
+		{"<p>Hi</p><p><b>middle</b></p><p>Bye</p>", "Hi\n*middle*\nBye", "Hi\nBye\n", "<p>Hi</p><p>Bye</p>"},
+	} {
+		got, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
+		require.NoError(t, err, tc.markup)
+		assert.Equal(t, tc.want, got)
+	}
+}
+
+func TestRichDraftQuoteRefusal(t *testing.T) {
+	_, err := editDraftHTML("<blockquote>Hi</blockquote>", "> Hi", "Hi")
+	require.ErrorContains(t, err, "mail client")
+	assert.NotContains(t, err.Error(), "bold")
+}
+
+func TestRichDraftDeleteNumberedItem(t *testing.T) {
+	got, err := editDraftHTML("<ol><li>One</li><li>Two</li><li>Three</li></ol>", "1. One\n2. Two\n3. Three", "1. One\n3. Three")
+	require.NoError(t, err)
+	require.Equal(t, `<ol><li>One</li><li value="3">Three</li></ol>`, got)
+}
+
+func TestRichDraftDeleteParentItem(t *testing.T) {
+	got, err := editDraftHTML("<ul><li>One<ul><li>Two</li></ul></li></ul>", "- One\n  - Two", "  - Two")
+	require.NoError(t, err)
+	require.Equal(t, "<ul><li>Two</li></ul>", got)
+}
+
+func TestDraftHTMLLineBoundaries(t *testing.T) {
+	for _, tc := range []struct{ name, markup, plain, edited, want string }{
+		{"nested block", "<div>A<div>B</div>C</div>", "A\nB\nC", "A\nC", "<div>A<br>C</div>"},
+		{"last line", "A<br>B<br>C", "A\nB\nC", "A\nB", "A<br>B"},
+		{"numeric items", "<p>Hello</p><ol><li>1</li><li>2</li></ol>", "Hello\n1. 1\n2. 2", "Hi\n1. 1\n2. 2", "<p>Hi</p><ol><li>1</li><li>2</li></ol>"},
+		{"implicit item ends", "<ul><li>A<li>B<li>C</ul>", "- A\n- B\n- C", "- A\n- C", "<ul><li>A<li>C</ul>"},
+		{"paragraph after implicit item end", "<ul><li>A</ul><p>B</p>", "- A\nB", "- A\nB\nC", "<ul><li>A</ul><p>B<br>C</p>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestDraftHTMLReversedListDeletion(t *testing.T) {
+	got, err := editDraftHTML("<ol reversed><li>A</li><li>B</li><li>C</li></ol>", "3. A\n2. B\n1. C", "3. A\n1. C")
+	if err != nil {
+		require.ErrorContains(t, err, "touches formatting")
+		return
+	}
+	assert.Equal(t, "<ol reversed start=\"3\"><li>A</li><li value=\"1\">C</li></ol>", got)
+}
+
+func TestDraftHTMLAppendAfterBoldLine(t *testing.T) {
+	_, err := editDraftHTML("<p><b>Note</b></p><p>Bye</p>", "*Note*\n\nBye", "*Note* more\n\nBye")
+	require.ErrorContains(t, err, "touches formatting")
 }

@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestSettingsPeopleControlsDisableRequiresConfirmation(t *testing.T) {
@@ -21,19 +22,19 @@ func TestSettingsPeopleControlsDisableRequiresConfirmation(t *testing.T) {
 	}
 	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
 	model.settingsBackend = backend
-	assert.Contains(stripANSI(model.renderView()), "[i] People inference controls")
-	assert.NotContains(stripANSI(model.renderView()), "[p] People inference")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "[i] People inference controls")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "[p] People inference")
 	model, noOnboarding := sendKey(t, model, key('p'))
 	assert.Nil(noOnboarding)
 
 	model, load := sendKey(t, model, key('i'))
 	require.NotNil(load)
 	model = sendSettingsMsg(t, model, load())
-	assert.Contains(stripANSI(model.renderView()), "fp-1")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "fp-1")
 	model, confirm := sendKey(t, model, key('d'))
 	assert.Nil(confirm)
-	assert.Contains(stripANSI(model.renderView()), "Disable people inference")
-	assert.Contains(stripANSI(model.renderView()), "fp-1")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Disable people inference")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "fp-1")
 	assert.Empty(backend.disabledFingerprint)
 	model, cancel := sendKey(t, model, key('n'))
 	assert.Nil(cancel)
@@ -44,11 +45,11 @@ func TestSettingsPeopleControlsDisableRequiresConfirmation(t *testing.T) {
 	model = sendSettingsMsg(t, model, disable())
 	assert.Equal("fp-1", backend.disabledFingerprint)
 	assert.False(model.settings.peopleControls.status.ConfiguredEnabled)
-	assert.Contains(stripANSI(model.renderView()), "disabled")
-	assert.Contains(stripANSI(model.renderView()), "Restart")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "disabled")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Restart")
 	model, back := sendKey(t, model, keyEsc())
 	assert.Nil(back)
-	assert.Contains(stripANSI(model.renderView()), "People inference: codex-profile")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "People inference: codex-profile")
 }
 
 func TestSettingsPeopleControlsRevokeUsesReviewedFingerprint(t *testing.T) {
@@ -64,14 +65,14 @@ func TestSettingsPeopleControlsRevokeUsesReviewedFingerprint(t *testing.T) {
 	model, load := sendKey(t, model, key('i'))
 	model = sendSettingsMsg(t, model, load())
 	model, _ = sendKey(t, model, key('v'))
-	assert.Contains(stripANSI(model.renderView()), "Revoke consent")
-	assert.Contains(stripANSI(model.renderView()), "fp-router")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Revoke consent")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "fp-router")
 	model, revoke := sendKey(t, model, key('y'))
 	require.NotNil(revoke)
 	model = sendSettingsMsg(t, model, revoke())
 	assert.Equal("router", backend.revokedProfile)
 	assert.Equal("fp-router", backend.revokedFingerprint)
-	assert.Contains(stripANSI(model.renderView()), "Consent revoked")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Consent revoked")
 }
 
 func TestSettingsPeopleControlsRemoveRequiresDisabledProfileAndConfirmation(t *testing.T) {
@@ -95,8 +96,8 @@ func TestSettingsPeopleControlsRemoveRequiresDisabledProfileAndConfirmation(t *t
 	backend.status.ProfileCount = 1
 	model, refresh := sendKey(t, model, key('r'))
 	model = sendSettingsMsg(t, model, refresh())
-	assert.NotContains(stripANSI(model.renderView()), "[x] Remove profile")
-	assert.Contains(stripANSI(model.renderView()), "Add another profile before removing this one")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "[x] Remove profile")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Add another profile before removing this one")
 	model, blocked = sendKey(t, model, key('x'))
 	assert.Nil(blocked)
 	model, blocked = sendKey(t, model, key('y'))
@@ -106,10 +107,10 @@ func TestSettingsPeopleControlsRemoveRequiresDisabledProfileAndConfirmation(t *t
 	backend.status.ProfileCount = 2
 	model, refresh = sendKey(t, model, key('r'))
 	model = sendSettingsMsg(t, model, refresh())
-	assert.Contains(stripANSI(model.renderView()), "[x] Remove profile")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "[x] Remove profile")
 	model, confirm := sendKey(t, model, key('x'))
 	assert.Nil(confirm)
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "Remove profile router")
 	assert.Contains(view, "fp-router")
 	assert.Contains(view, "stored credential")
@@ -121,10 +122,10 @@ func TestSettingsPeopleControlsRemoveRequiresDisabledProfileAndConfirmation(t *t
 	model = sendSettingsMsg(t, model, remove())
 	assert.Equal("router", backend.removedProfile)
 	assert.Equal("fp-router", backend.removedFingerprint)
-	assert.Contains(stripANSI(model.renderView()), "Profile removed")
-	assert.NotContains(stripANSI(model.renderView()), "[x] Remove profile")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Profile removed")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "[x] Remove profile")
 	model, _ = sendKey(t, model, keyEsc())
-	assert.Contains(stripANSI(model.renderView()), "People inference: backup")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "People inference: backup")
 }
 
 func TestSettingsPeopleControlsReloadAfterConfigConflict(t *testing.T) {
@@ -155,12 +156,12 @@ func TestSettingsPeopleControlsReloadAfterConfigConflict(t *testing.T) {
 	assert.False(model.quitting)
 	model = sendSettingsMsg(t, model, reload())
 	assert.Equal("fp-old", backend.disabledFingerprint)
-	assert.Contains(stripANSI(model.renderView()), "fp-new")
-	assert.Contains(stripANSI(model.renderView()), "changed")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "fp-new")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "changed")
 	assert.Empty(model.settings.peopleControls.confirm)
 	model, back := sendKey(t, model, keyEsc())
 	assert.Nil(back)
-	assert.Contains(stripANSI(model.renderView()), "fp-new")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "fp-new")
 }
 
 func TestSettingsPeopleControlsWaitsForPendingMutationBeforeExit(t *testing.T) {
@@ -194,7 +195,7 @@ func TestSettingsPeopleControlsWaitsForPendingMutationBeforeExit(t *testing.T) {
 			model, blocked := sendKey(t, model, keyEsc())
 			assert.Nil(blocked)
 			assert.True(model.settings.peopleControls.active)
-			assert.Contains(stripANSI(model.renderView()), "wait for the result")
+			assert.Contains(tuitest.StripANSI(model.renderView()), "wait for the result")
 			model, blocked = sendKey(t, model, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 			assert.Nil(blocked)
 			assert.False(model.quitting)
@@ -230,8 +231,8 @@ func TestSettingsPeopleControlsClearsCacheWhenConflictRefreshFails(t *testing.T)
 	assert.Nil(model.settings.peopleInferenceStatus)
 	model, back := sendKey(t, model, keyEsc())
 	assert.Nil(back)
-	assert.NotContains(stripANSI(model.renderView()), "People inference: router")
-	assert.Contains(stripANSI(model.renderView()), "status could not be refreshed")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "People inference: router")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "status could not be refreshed")
 }
 
 type fakePeopleInferenceControlBackend struct {
@@ -300,7 +301,7 @@ func TestSettingsPeopleControlsOfferRestartOnlyWhenIdle(t *testing.T) {
 	assert.True(t, model.settings.peopleControls.pending)
 
 	model = sendSettingsMsg(t, model, disable())
-	assert.Contains(t, stripANSI(model.renderView()), "[R] Restart")
+	assert.Contains(t, tuitest.StripANSI(model.renderView()), "[R] Restart")
 	model, restart := sendKey(t, model, key('R'))
 	require.NotNil(t, restart)
 	assert.False(t, model.settings.peopleControls.active)
@@ -343,14 +344,14 @@ func TestSettingsRestartRefreshesVisiblePeopleInferenceStatus(t *testing.T) {
 	model, load := sendKey(t, model, key('i'))
 	model = sendSettingsMsg(t, model, load())
 	model, _ = sendKey(t, model, keyEsc())
-	require.Contains(t, stripANSI(model.renderView()), "People inference: codex-b · Running: codex-a")
+	require.Contains(t, tuitest.StripANSI(model.renderView()), "People inference: codex-b · Running: codex-a")
 
 	model, restart := sendKey(t, model, key('R'))
 	require.NotNil(t, restart)
 	backend.status.Running, backend.status.RunningFingerprint, backend.status.PendingRestart = "codex-b", "fp-b", false
 	model = sendSettingsMsg(t, model, restart())
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(t, view, "msgvault restarted.")
 	assert.Contains(t, view, "People inference: codex-b · Running: codex-b")
 	assert.NotContains(t, view, "[R] Restart")
@@ -374,7 +375,7 @@ func TestSettingsRestartHidesPeopleInferenceStatusThatFailsToRefresh(t *testing.
 	require.NotNil(t, restart)
 	model = sendSettingsMsg(t, model, restart())
 
-	view := strings.Join(strings.Fields(stripANSI(model.renderView())), " ")
+	view := strings.Join(strings.Fields(tuitest.StripANSI(model.renderView())), " ")
 	assert.NotContains(t, view, "Running: codex-a")
 	assert.NotContains(t, view, "[R] Restart")
 	assert.Contains(t, view, "msgvault restarted, but a reload failed: connection refused")
@@ -387,7 +388,7 @@ func TestSettingsRestartHidesPeopleInferenceStatusThatFailsToRefresh(t *testing.
 	require.NotNil(t, load)
 	model = sendSettingsMsg(t, model, load())
 	model, _ = sendKey(t, model, keyEsc())
-	assert.Contains(t, stripANSI(model.renderView()), "People inference: codex-b · Running: codex-b")
+	assert.Contains(t, tuitest.StripANSI(model.renderView()), "People inference: codex-b · Running: codex-b")
 }
 
 func TestSettingsRestartSaysToReloadBothSettingsAndPeopleInferenceStatus(t *testing.T) {
@@ -408,7 +409,7 @@ func TestSettingsRestartSaysToReloadBothSettingsAndPeopleInferenceStatus(t *test
 	backend.loadErr = errors.New("connection refused")
 	model = sendSettingsMsg(t, model, restart())
 
-	view := strings.Join(strings.Fields(stripANSI(model.renderView())), " ")
+	view := strings.Join(strings.Fields(tuitest.StripANSI(model.renderView())), " ")
 	assert.NotContains(t, view, "Running: codex-a")
 	assert.Contains(t, view, "msgvault restarted, but settings didn't reload: connection refused")
 	assert.Contains(t, view, "Press Esc, then [,] to reload Settings.")
@@ -429,6 +430,6 @@ func TestSettingsRestartSkipsPeopleInferenceStatusThatWasNotShown(t *testing.T) 
 	model = sendSettingsMsg(t, model, restart())
 
 	assert.Equal(t, 0, backend.loadCalls)
-	assert.NotContains(t, stripANSI(model.renderView()), "People inference:")
+	assert.NotContains(t, tuitest.StripANSI(model.renderView()), "People inference:")
 	assert.Equal(t, "msgvault restarted.\nRelaunch msgvault tui to update whether semantic search is offered and refresh results already shown.", model.settings.status)
 }

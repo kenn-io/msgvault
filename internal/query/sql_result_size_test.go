@@ -5,13 +5,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 func TestQuerySQLStopsAboveTheResultLimit(t *testing.T) {
 	previous := maxSQLResultBytes
 	t.Cleanup(func() { maxSQLResultBytes = previous })
 	maxSQLResultBytes = 1 << 14
-	engine := NewTestDataBuilder(t).BuildEngine()
+	engine := BuildEngine(parquettest.NewBuilder(t))
 
 	result, err := engine.QuerySQL(t.Context(), `SELECT repeat('x', 1500) AS text FROM range(10)`)
 	require.NoError(t, err)

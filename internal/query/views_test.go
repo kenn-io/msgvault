@@ -6,31 +6,31 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/msgvault/internal/duckdbutil"
+	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
 func TestDuckDBEngine_QuerySQL(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	builder := NewTestDataBuilder(t)
+	builder := parquettest.NewBuilder(t)
 	srcID := builder.AddSource("test@example.com")
 	bob := builder.AddParticipant(
 		"bob@example.com", "example.com", "Bob",
 	)
-	msgID := builder.AddMessage(MessageOpt{
+	msgID := builder.AddMessage(parquettest.MessageOpt{
 		Subject: "Test", SourceID: srcID, SizeEstimate: 100,
 	})
 	builder.AddFrom(msgID, bob, "Bob")
 
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 	defer func() { _ = engine.Close() }()
 
 	ctx := t.Context()
@@ -46,13 +46,13 @@ func TestRegisterViews_BaseViews(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	builder := NewTestDataBuilder(t)
+	builder := parquettest.NewBuilder(t)
 	srcID := builder.AddSource("alice@example.com")
 	partID := builder.AddParticipant(
 		"bob@example.com", "example.com", "Bob",
 	)
 	lblID := builder.AddLabel("INBOX")
-	msgID := builder.AddMessage(MessageOpt{
+	msgID := builder.AddMessage(parquettest.MessageOpt{
 		Subject:  "Hello",
 		SourceID: srcID,
 	})
@@ -63,10 +63,10 @@ func TestRegisterViews_BaseViews(t *testing.T) {
 	dir, cleanup := builder.Build()
 	defer cleanup()
 
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 	defer func() { _ = engine.Close() }()
 
-	require.NoError(RegisterViews(t.Context(), engine.db, dir), "RegisterViews")
+	require.NoError(parquetviews.RegisterViews(t.Context(), engine.db, dir), "RegisterViews")
 
 	tables := []string{
 		"messages", "participants", "message_recipients",
@@ -105,9 +105,9 @@ func TestRegisterViews_ListsCompatibility(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	listID := "<announce.example.test>"
-	builder := NewTestDataBuilder(t)
+	builder := parquettest.NewBuilder(t)
 	builder.AddSource("test@example.com")
-	builder.AddMessage(MessageOpt{Subject: "Current cache", ListID: &listID})
+	builder.AddMessage(parquettest.MessageOpt{Subject: "Current cache", ListID: &listID})
 	dir, cleanup := builder.Build()
 	defer cleanup()
 
@@ -115,7 +115,7 @@ func TestRegisterViews_ListsCompatibility(t *testing.T) {
 	require.NoError(err)
 	defer func() { _ = engine.Close() }()
 
-	require.NoError(RegisterViews(t.Context(), engine.db, dir))
+	require.NoError(parquetviews.RegisterViews(t.Context(), engine.db, dir))
 	var got string
 	require.NoError(engine.db.QueryRowContext(t.Context(), "SELECT list_id FROM messages").Scan(&got))
 	assert.Equal(t, listID, got)
@@ -125,34 +125,34 @@ func TestRegisterViews_OldMessagesCacheDefaultsListIDToNull(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	builder := NewTestDataBuilder(t)
+	builder := parquettest.NewBuilder(t)
 	builder.AddSource("test@example.com")
-	builder.AddMessage(MessageOpt{Subject: "Old cache"})
+	builder.AddMessage(parquettest.MessageOpt{Subject: "Old cache"})
 	dir, cleanup := builder.Build()
 	defer cleanup()
 
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 	defer func() { _ = engine.Close() }()
 
 	messageFile := filepath.Join(dir, "messages", "year=2024", "data.parquet")
 	oldMessageFile := filepath.Join(dir, "messages", "year=2024", "old.parquet")
 	_, err := engine.db.ExecContext(t.Context(), fmt.Sprintf(
 		"COPY (SELECT * EXCLUDE (list_id) FROM read_parquet('%s')) TO '%s' (FORMAT PARQUET)",
-		escapePath(messageFile), escapePath(oldMessageFile),
+		parquettest.EscapePath(messageFile), parquettest.EscapePath(oldMessageFile),
 	))
 	require.NoError(err)
 	require.NoError(os.Remove(messageFile))
 	require.NoError(os.Rename(oldMessageFile, messageFile))
-	fingerprint, err := CacheDatasetFingerprint(dir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(dir)
 	require.NoError(err)
-	state, err := ReadCacheSyncState(dir)
+	state, err := cachepub.ReadCacheSyncState(dir)
 	require.NoError(err)
 	state.DatasetFingerprint = fingerprint
 	stateData, err := json.Marshal(state)
 	require.NoError(err)
-	require.NoError(os.WriteFile(CacheStatePath(dir), stateData, 0o600))
+	require.NoError(os.WriteFile(cachepub.CacheStatePath(dir), stateData, 0o600))
 
-	require.NoError(RegisterViews(t.Context(), engine.db, dir))
+	require.NoError(parquetviews.RegisterViews(t.Context(), engine.db, dir))
 	var listID sql.NullString
 	require.NoError(engine.db.QueryRowContext(t.Context(), "SELECT list_id FROM messages").Scan(&listID))
 	assert.False(listID.Valid)
@@ -167,7 +167,7 @@ func TestRegisterViews_OldMessagesCacheDefaultsListIDToNull(t *testing.T) {
 
 func TestRegisterViews_ConvenienceViews(t *testing.T) {
 	t.Parallel()
-	builder := NewTestDataBuilder(t)
+	builder := parquettest.NewBuilder(t)
 	srcID := builder.AddSource("alice@example.com")
 	bob := builder.AddParticipant(
 		"bob@corp.com", "corp.com", "Bob Smith",
@@ -178,7 +178,7 @@ func TestRegisterViews_ConvenienceViews(t *testing.T) {
 	inbox := builder.AddLabel("INBOX")
 	sent := builder.AddLabel("SENT")
 
-	msg1 := builder.AddMessage(MessageOpt{
+	msg1 := builder.AddMessage(parquettest.MessageOpt{
 		Subject:      "First",
 		SourceID:     srcID,
 		SizeEstimate: 1000,
@@ -188,7 +188,7 @@ func TestRegisterViews_ConvenienceViews(t *testing.T) {
 	builder.AddMessageLabel(msg1, inbox)
 	builder.AddAttachment(msg1, 500, "doc.pdf")
 
-	msg2 := builder.AddMessage(MessageOpt{
+	msg2 := builder.AddMessage(parquettest.MessageOpt{
 		Subject:      "Second",
 		SourceID:     srcID,
 		SizeEstimate: 2000,
@@ -199,10 +199,10 @@ func TestRegisterViews_ConvenienceViews(t *testing.T) {
 
 	dir, cleanup := builder.Build()
 	defer cleanup()
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 	defer func() { _ = engine.Close() }()
 
-	require.NoError(t, RegisterViews(t.Context(), engine.db, dir), "RegisterViews")
+	require.NoError(t, parquetviews.RegisterViews(t.Context(), engine.db, dir), "RegisterViews")
 	ctx := t.Context()
 
 	t.Run("v_messages", func(t *testing.T) {
@@ -309,13 +309,13 @@ func TestRegisterViews_RecipientAddressColumns(t *testing.T) {
 		resolved sql.NullString
 		envelope sql.NullString
 	}
-	scan := func(t *testing.T, builder *TestDataBuilder) (populated, absent addresses) {
+	scan := func(t *testing.T, builder *parquettest.Builder) (populated, absent addresses) {
 		t.Helper()
 		dir, cleanup := builder.Build()
 		t.Cleanup(cleanup)
-		engine := builder.BuildEngine()
+		engine := BuildEngine(builder)
 		t.Cleanup(func() { _ = engine.Close() })
-		require.NoError(t, RegisterViews(t.Context(), engine.db, dir), "RegisterViews")
+		require.NoError(t, parquetviews.RegisterViews(t.Context(), engine.db, dir), "RegisterViews")
 
 		err := engine.db.QueryRowContext(
 			t.Context(),
@@ -332,11 +332,11 @@ func TestRegisterViews_RecipientAddressColumns(t *testing.T) {
 
 	t.Run("current cache", func(t *testing.T) {
 		assert := assert.New(t)
-		builder := NewTestDataBuilder(t)
+		builder := parquettest.NewBuilder(t)
 		srcID := builder.AddSource("owner@example.com")
 		alice := builder.AddParticipant("alice@example.com", "example.com", "Alice")
 		bob := builder.AddParticipant("bob@example.com", "example.com", "Bob")
-		msgID := builder.AddMessage(MessageOpt{Subject: "Hello", SourceID: srcID})
+		msgID := builder.AddMessage(parquettest.MessageOpt{Subject: "Hello", SourceID: srcID})
 		builder.AddRecipientWithEnvelope(msgID, alice, "from", "Alice", "alice-alias@example.com")
 		builder.AddRecipient(msgID, bob, "to", "Bob")
 
@@ -352,12 +352,12 @@ func TestRegisterViews_RecipientAddressColumns(t *testing.T) {
 	})
 
 	t.Run("legacy cache without the columns", func(t *testing.T) {
-		builder := NewTestDataBuilder(t)
-		builder.legacyRecipientSchema = true
+		builder := parquettest.NewBuilder(t)
+		builder.LegacyRecipientSchema = true
 		srcID := builder.AddSource("owner@example.com")
 		alice := builder.AddParticipant("alice@example.com", "example.com", "Alice")
 		bob := builder.AddParticipant("bob@example.com", "example.com", "Bob")
-		msgID := builder.AddMessage(MessageOpt{Subject: "Hello", SourceID: srcID})
+		msgID := builder.AddMessage(parquettest.MessageOpt{Subject: "Hello", SourceID: srcID})
 		builder.AddFrom(msgID, alice, "Alice")
 		builder.AddTo(msgID, bob, "Bob")
 
@@ -368,15 +368,15 @@ func TestRegisterViews_RecipientAddressColumns(t *testing.T) {
 }
 
 func TestVMessagesKeepUnnamedDirectSenderNamesEmpty(t *testing.T) {
-	builder := NewTestDataBuilder(t)
+	builder := parquettest.NewBuilder(t)
 	builder.AddSource("archive@example.com")
 	phone := builder.AddPhoneParticipant("+12025550123", "")
 	email := builder.AddParticipant("sender@example.com", "example.com", "")
 	ids := []int64{
-		builder.AddMessage(MessageOpt{SenderID: &phone}),
-		builder.AddMessage(MessageOpt{SenderID: &email}),
+		builder.AddMessage(parquettest.MessageOpt{SenderID: &phone}),
+		builder.AddMessage(parquettest.MessageOpt{SenderID: &email}),
 	}
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 	for _, id := range ids {
 		var fromName string
 		require.NoError(t, engine.db.QueryRowContext(t.Context(), "SELECT from_name FROM v_messages WHERE id = ?", id).Scan(&fromName))
@@ -384,190 +384,21 @@ func TestVMessagesKeepUnnamedDirectSenderNamesEmpty(t *testing.T) {
 	}
 }
 
-// TestVMessagesFilteredWideColumnsUnderSpill guards against DuckDB's
-// dict-surviving hash join bug (fixed in DuckDB v2.0.1 / duckdb-go v2.20001.0)
-// where filtering v_messages to a small message_type subset while selecting
-// wide columns (subject, sent_at) failed when the intermediate direct-sender
-// join spilled its probe side under a bounded memory limit.
-func TestVMessagesFilteredWideColumnsUnderSpill(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping multi-million-row spill regression in short mode")
-	}
-	dir := t.TempDir()
-	for _, sub := range []string{
-		"messages/year=2025", "messages/year=2026",
-		"participants", "message_recipients", "labels", "message_labels",
-		"attachments", "conversations", "conversation_participants",
-		"participant_identifiers", "sources", "mailbox_state",
-	} {
-		require.NoError(t, os.MkdirAll(filepath.Join(dir, sub), 0o755))
-	}
-
-	// Build a Parquet archive large enough that v_messages' unaggregated
-	// direct-sender join spills under a 128MB memory limit while the filtered
-	// meeting_transcript subset stays small enough for dictionary emission.
-	setupDB, err := sql.Open("duckdb", "")
-	require.NoError(t, err)
-	defer func() { _ = setupDB.Close() }()
-
-	const totalEmails = 1_200_000
-	const halfEmails = totalEmails / 2
-	exec := func(stmt string) {
-		t.Helper()
-		_, execErr := setupDB.ExecContext(t.Context(), stmt)
-		require.NoError(t, execErr)
-	}
-	parquetPath := func(rel string) string {
-		return escapePath(filepath.Join(dir, rel))
-	}
-
-	exec(fmt.Sprintf(`COPY (
-		SELECT 1::BIGINT AS id, 'gmail'::VARCHAR AS source_type, 'owner@example.com'::VARCHAR AS account_email
-		UNION ALL SELECT 2::BIGINT, 'granola'::VARCHAR, 'notes@example.com'::VARCHAR
-	) TO '%s' (FORMAT PARQUET)`, parquetPath("sources/data.parquet")))
-	exec(fmt.Sprintf(`COPY (
-		SELECT i::BIGINT AS id,
-			'user' || i || '@example.com' AS email_address,
-			'example.com' AS domain,
-			'User ' || i AS display_name,
-			'' AS phone_number
-		FROM range(1, 2001) t(i)
-	) TO '%s' (FORMAT PARQUET)`, parquetPath("participants/data.parquet")))
-	exec(fmt.Sprintf(`COPY (
-		SELECT i::BIGINT AS id, 'LABEL_' || i AS name FROM range(1, 11) t(i)
-	) TO '%s' (FORMAT PARQUET)`, parquetPath("labels/data.parquet")))
-	exec(fmt.Sprintf(`COPY (
-		SELECT i::BIGINT AS id, 1::BIGINT AS source_id, 'm-' || i AS source_message_id,
-			i::BIGINT AS conversation_id, 'Subject ' || (i %% 10000) AS subject,
-			'Snippet' AS snippet, TIMESTAMP '2025-01-01 00:00:00' + INTERVAL (i %% 86400) SECOND AS sent_at,
-			1024::BIGINT AS size_estimate, false AS has_attachments, 0::INTEGER AS attachment_count,
-			'email'::VARCHAR AS message_type, 1::INTEGER AS month,
-			((i %% 2000) + 1)::BIGINT AS sender_id, NULL::BIGINT AS owner_participant_id,
-			NULL::VARCHAR AS list_id, NULL::TIMESTAMP AS deleted_at, NULL::TIMESTAMP AS deleted_from_source_at,
-			false AS is_from_me, false AS archive_only, NULL::VARCHAR AS account_address, NULL::VARCHAR AS account_path
-		FROM range(1, %d) t(i)
-	) TO '%s' (FORMAT PARQUET)`, halfEmails+1, parquetPath("messages/year=2025/data.parquet")))
-	exec(fmt.Sprintf(`COPY (
-		SELECT i::BIGINT AS id, 1::BIGINT AS source_id, 'm-' || i AS source_message_id,
-			i::BIGINT AS conversation_id, 'Subject ' || (i %% 10000) AS subject,
-			'Snippet' AS snippet, TIMESTAMP '2026-01-01 00:00:00' + INTERVAL (i %% 86400) SECOND AS sent_at,
-			1024::BIGINT AS size_estimate, false AS has_attachments, 0::INTEGER AS attachment_count,
-			'email'::VARCHAR AS message_type, 1::INTEGER AS month,
-			((i %% 2000) + 1)::BIGINT AS sender_id, NULL::BIGINT AS owner_participant_id,
-			NULL::VARCHAR AS list_id, NULL::TIMESTAMP AS deleted_at, NULL::TIMESTAMP AS deleted_from_source_at,
-			false AS is_from_me, false AS archive_only, NULL::VARCHAR AS account_address, NULL::VARCHAR AS account_path
-		FROM range(%d, %d) t(i)
-		UNION ALL
-		SELECT (%d + i)::BIGINT AS id, 2::BIGINT AS source_id, 'mt-' || i AS source_message_id,
-			(%d + i)::BIGINT AS conversation_id, 'Meeting ' || i AS subject,
-			'Notes ' || i AS snippet, TIMESTAMP '2026-02-01 00:00:00' + INTERVAL (i) HOUR AS sent_at,
-			512::BIGINT AS size_estimate, false AS has_attachments, 0::INTEGER AS attachment_count,
-			'meeting_transcript'::VARCHAR AS message_type, 2::INTEGER AS month,
-			CASE WHEN i < 3 THEN NULL::BIGINT ELSE ((i %% 50) + 1)::BIGINT END AS sender_id,
-			NULL::BIGINT AS owner_participant_id, NULL::VARCHAR AS list_id,
-			NULL::TIMESTAMP AS deleted_at, NULL::TIMESTAMP AS deleted_from_source_at,
-			false AS is_from_me, false AS archive_only, NULL::VARCHAR AS account_address, NULL::VARCHAR AS account_path
-		FROM range(754) t(i)
-	) TO '%s' (FORMAT PARQUET)`, halfEmails+1, totalEmails+1, totalEmails+1, totalEmails+1, parquetPath("messages/year=2026/data.parquet")))
-	exec(fmt.Sprintf(`COPY (
-		SELECT i::BIGINT AS message_id, ((i %% 2000) + 1)::BIGINT AS participant_id,
-			'from'::VARCHAR AS recipient_type, 'User' AS display_name,
-			'user' || ((i %% 2000) + 1) || '@example.com' AS email_address,
-			NULL::VARCHAR AS envelope_address, false AS is_relayed
-		FROM range(1, %d) t(i)
-	) TO '%s' (FORMAT PARQUET)`, totalEmails+50, parquetPath("message_recipients/data.parquet")))
-	exec(fmt.Sprintf(`COPY (
-		SELECT i::BIGINT AS message_id, ((i %% 10) + 1)::BIGINT AS label_id
-		FROM range(1, %d) t(i)
-	) TO '%s' (FORMAT PARQUET)`, totalEmails+100, parquetPath("message_labels/data.parquet")))
-	exec(fmt.Sprintf(`COPY (SELECT 0::BIGINT AS message_id, 'unknown' AS inbox_state, 'unknown' AS read_state WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("mailbox_state/state.parquet")))
-	exec(fmt.Sprintf(`COPY (SELECT 1::BIGINT AS message_id, 0::BIGINT AS size, ''::VARCHAR AS filename, ''::VARCHAR AS mime_type, NULL::VARCHAR AS attachment_metadata WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("attachments/data.parquet")))
-	exec(fmt.Sprintf(`COPY (SELECT 1::BIGINT AS id, ''::VARCHAR AS source_conversation_id, ''::VARCHAR AS title, 'email'::VARCHAR AS conversation_type WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("conversations/data.parquet")))
-	exec(fmt.Sprintf(`COPY (SELECT 1::BIGINT AS conversation_id, 1::BIGINT AS participant_id WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("conversation_participants/data.parquet")))
-	exec(fmt.Sprintf(`COPY (SELECT 1::BIGINT AS participant_id, ''::VARCHAR AS identifier_type, ''::VARCHAR AS identifier_value, ''::VARCHAR AS display_value, false AS is_primary WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("participant_identifiers/data.parquet")))
-
-	policy := duckdbutil.InteractivePolicyWithOverrides(t.TempDir(), duckdbutil.InteractiveOverrides{
-		MemoryLimit: "128MB",
-		Threads:     4,
-	})
-	db, err := duckdbutil.Open(t.Context(), policy)
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-	require.NoError(t, RegisterViews(t.Context(), db, dir))
-
-	t.Run("subject", func(t *testing.T) {
-		rows, err := db.QueryContext(t.Context(),
-			"SELECT id, subject FROM v_messages WHERE message_type = 'meeting_transcript' LIMIT 2")
-		require.NoError(t, err)
-		defer func() { _ = rows.Close() }()
-		count := 0
-		for rows.Next() {
-			var id int64
-			var subject string
-			require.NoError(t, rows.Scan(&id, &subject))
-			assert.Greater(t, id, int64(totalEmails))
-			assert.True(t, strings.HasPrefix(subject, "Meeting "), "unexpected subject %q", subject)
-			count++
-		}
-		require.NoError(t, rows.Err())
-		assert.Equal(t, 2, count)
-	})
-
-	t.Run("sent_at", func(t *testing.T) {
-		rows, err := db.QueryContext(t.Context(),
-			"SELECT id, sent_at FROM v_messages WHERE message_type = 'meeting_transcript' LIMIT 2")
-		require.NoError(t, err)
-		defer func() { _ = rows.Close() }()
-		count := 0
-		for rows.Next() {
-			var id int64
-			var sentAt time.Time
-			require.NoError(t, rows.Scan(&id, &sentAt))
-			assert.Greater(t, id, int64(totalEmails))
-			assert.Equal(t, 2026, sentAt.Year())
-			assert.Equal(t, time.February, sentAt.Month())
-			count++
-		}
-		require.NoError(t, rows.Err())
-		assert.Equal(t, 2, count)
-	})
-
-	t.Run("like_sent_at_and_subject", func(t *testing.T) {
-		rows, err := db.QueryContext(t.Context(),
-			"SELECT id, sent_at, subject FROM v_messages WHERE message_type LIKE 'meeting_transcript' LIMIT 2")
-		require.NoError(t, err)
-		defer func() { _ = rows.Close() }()
-		count := 0
-		for rows.Next() {
-			var id int64
-			var sentAt time.Time
-			var subject string
-			require.NoError(t, rows.Scan(&id, &sentAt, &subject))
-			assert.Greater(t, id, int64(totalEmails))
-			assert.Equal(t, 2026, sentAt.Year())
-			assert.True(t, strings.HasPrefix(subject, "Meeting "), "unexpected subject %q", subject)
-			count++
-		}
-		require.NoError(t, rows.Err())
-		assert.Equal(t, 2, count)
-	})
-}
-
 func TestMessageRecordsViewFollowsMessageTier(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("archive@example.com")
-	fullID := b.AddMessage(MessageOpt{Subject: "Order"})
-	coldID := b.AddMessage(MessageOpt{Subject: "Order"})
+	fullID := b.AddMessage(parquettest.MessageOpt{Subject: "Order"})
+	coldID := b.AddMessage(parquettest.MessageOpt{Subject: "Order"})
 	dir, cleanup := b.Build()
 	t.Cleanup(cleanup)
-	rewriteParquetForTest(t, firstRequiredParquetForTest(t, dir, datasetMessages), messagesCols+", conversation_tier", `
+	parquettest.RewriteParquet(t, parquettest.FirstRequiredParquet(t, dir, parquetviews.DatasetMessages), parquettest.MessagesCols+", conversation_tier", `
 		(1::BIGINT, 1::BIGINT, 'msg1', 200::BIGINT, 'Order', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'full'),
 		(2::BIGINT, 1::BIGINT, 'msg2', 201::BIGINT, 'Order', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'cold')`)
-	recordsDir := filepath.Join(dir, datasetMessageRecords)
+	recordsDir := filepath.Join(dir, parquetviews.DatasetMessageRecords)
 	require.NoError(t, os.MkdirAll(recordsDir, 0o755))
-	rewriteParquetForTest(t, filepath.Join(recordsDir, "records.parquet"), "message_id, kind",
+	parquettest.RewriteParquet(t, filepath.Join(recordsDir, "records.parquet"), "message_id, kind",
 		fmt.Sprintf("(%d::BIGINT, 'order'), (%d::BIGINT, 'order')", fullID, coldID))
-	republishCacheStateForTest(t, dir)
+	parquettest.RepublishCacheState(t, dir)
 	engine, err := NewDuckDBEngine(t.Context(), dir, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
@@ -579,14 +410,14 @@ func TestMessageRecordsViewFollowsMessageTier(t *testing.T) {
 
 func TestRegisterViewsLabelCounts(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	src := b.AddSource("owner@example.com")
-	id := b.AddMessage(MessageOpt{SourceID: src, SizeEstimate: 100})
+	id := b.AddMessage(parquettest.MessageOpt{SourceID: src, SizeEstimate: 100})
 	for _, name := range []string{"Work", "Work", "Receipts", "receipts"} {
 		b.AddMessageLabel(id, b.AddLabel(name))
 	}
-	engine := b.BuildEngine()
-	require.NoError(t, RegisterViews(t.Context(), engine.db, engine.analyticsDir))
+	engine := BuildEngine(b)
+	require.NoError(t, parquetviews.RegisterViews(t.Context(), engine.db, engine.analyticsDir))
 	for _, name := range []string{"Work", "Receipts", "receipts"} {
 		var count, size int64
 		require.NoError(t, engine.db.QueryRowContext(t.Context(), "SELECT message_count, total_size FROM v_labels WHERE name = ?", name).Scan(&count, &size))

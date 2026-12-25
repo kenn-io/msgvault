@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
@@ -22,7 +23,7 @@ func TestBuildSnapshotRendersGranolaCompatibleBody(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	snapshot, err := BuildSnapshot(normalizedValidRequest(t))
+	snapshot, err := BuildSnapshot(normalizedValidRequest(t), time.UTC)
 	require.NoError(err)
 
 	assert.Equal("meeting:42", snapshot.SourceMessageID)
@@ -47,7 +48,7 @@ func TestBuildSnapshotPreservesPlainTranscriptLines(t *testing.T) {
 	req.Meeting.TranscriptSegments = nil
 	req.Meeting.Transcript = "Speaker 1: first line\n  indented continuation\nSpeaker 2: final line"
 
-	snapshot, err := BuildSnapshot(req)
+	snapshot, err := BuildSnapshot(req, time.UTC)
 	require.NoError(t, err)
 
 	assert.Contains(t, snapshot.Body, "\n\nPlain summary wins when Markdown is empty.\n\nTranscript:\n")
@@ -67,7 +68,7 @@ func TestBuildSnapshotRendersStructuredSpeakerLabelsAndOffsets(t *testing.T) {
 		{Speaker: "Speaker 2", Text: "No timestamp."},
 	}
 
-	snapshot, err := BuildSnapshot(req)
+	snapshot, err := BuildSnapshot(req, time.UTC)
 	require.NoError(err)
 
 	assert.Contains(snapshot.Body, "[00:04] Speaker 1: Anonymous speaker.")
@@ -88,7 +89,7 @@ func TestBuildSnapshotUsesDateFallbackAndOptionalFields(t *testing.T) {
 	req.Meeting.SummaryText = "Only a summary."
 	req.Meeting.TranscriptSegments = nil
 
-	snapshot, err := BuildSnapshot(req)
+	snapshot, err := BuildSnapshot(req, time.UTC)
 	require.NoError(err)
 
 	assert.Equal("Meeting on 2026-07-23", snapshot.Title)
@@ -98,13 +99,17 @@ When: 2026-07-23 18:00
 Only a summary.`, snapshot.Body)
 	assert.Nil(snapshot.Organizer)
 	assert.Empty(snapshot.Attendees)
+
+	local, err := BuildSnapshot(req, time.FixedZone("east", 14*3600))
+	require.NoError(err)
+	assert.Equal("Meeting on 2026-07-24", local.Title)
 }
 
 func TestBuildSnapshotCapsSnippetAtTwoHundredRunes(t *testing.T) {
 	req := normalizedValidRequest(t)
 	req.Meeting.Title = strings.Repeat("界", 210)
 
-	snapshot, err := BuildSnapshot(req)
+	snapshot, err := BuildSnapshot(req, time.UTC)
 	require.NoError(t, err)
 
 	assert.Equal(t, 200, utf8.RuneCountInString(snapshot.Snippet))
@@ -117,9 +122,9 @@ func TestBuildSnapshotStoresCanonicalRawMeetingAndMetadata(t *testing.T) {
 
 	req := normalizedValidRequest(t)
 
-	first, err := BuildSnapshot(req)
+	first, err := BuildSnapshot(req, time.UTC)
 	require.NoError(err)
-	second, err := BuildSnapshot(req)
+	second, err := BuildSnapshot(req, time.UTC)
 	require.NoError(err)
 	assert.Equal(first.Raw, second.Raw)
 	assert.Equal(first.Metadata, second.Metadata)

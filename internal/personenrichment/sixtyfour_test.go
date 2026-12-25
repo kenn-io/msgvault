@@ -422,8 +422,7 @@ func TestSixtyfourAcceptsProductionCompletedEnvelopeAndIgnoresValidatedMetadata(
 	checks.Equal("name_company_match", assessment.Reason)
 }
 
-func TestSixtyfourRejectsInvalidProductionCompletedMetadata(t *testing.T) {
-	base := `{
+const sixtyfourCompletedMetadata = `{
 		"id":"opaque-job-42",
 		"run_id":"opaque-run-7",
 		"start_time":"2026-08-24T07:00:00Z",
@@ -444,6 +443,9 @@ func TestSixtyfourRejectsInvalidProductionCompletedMetadata(t *testing.T) {
 		"charge_amount":12,
 		"task_type":"people-intelligence"
 	}`
+
+func TestSixtyfourRejectsInvalidProductionCompletedMetadata(t *testing.T) {
+	const base = sixtyfourCompletedMetadata
 	tests := []struct {
 		name string
 		body string
@@ -451,8 +453,6 @@ func TestSixtyfourRejectsInvalidProductionCompletedMetadata(t *testing.T) {
 		{"invalid close time", strings.Replace(base, "2026-08-24T07:00:30Z", "not-a-time", 1)},
 		{"unsafe reference URL", strings.Replace(base, "https://example.com/profile", "http://127.0.0.1/private", 1)},
 		{"blank identity echo", strings.Replace(base, `"name":"Test User"`, `"name":" "`, 1)},
-		{"missing identity echo", strings.Replace(base, ",\n\t\t\t\t\"company\":\"Example Labs\"", "", 1)},
-		{"identity confidence below threshold", strings.Replace(base, `"confidence_score":9`, `"confidence_score":8.99`, 1)},
 		{"unknown structured field", strings.Replace(base, `"company":"Example Labs"`, `"company":"Example Labs","private_extra":"value"`, 1)},
 	}
 	for _, test := range tests {
@@ -817,4 +817,19 @@ func sixtyfourFixture(t *testing.T, name string) []byte {
 	data, err := os.ReadFile("testdata/" + name)
 	require.NoError(t, err)
 	return data
+}
+
+func TestSixtyfourRetainsRejectedLookupCost(t *testing.T) {
+	const base = sixtyfourCompletedMetadata
+	for _, test := range []struct{ name, body string }{
+		{"missing identity echo", strings.Replace(base, ",\n\t\t\t\t\"company\":\"Example Labs\"", "", 1)},
+		{"identity confidence below threshold", strings.Replace(base, `"confidence_score":9`, `"confidence_score":8.99`, 1)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			provider, attempt, closeServer := sixtyfourPollProvider(t, http.StatusOK, "application/json", []byte(test.body), "")
+			defer closeServer()
+			result, err := provider.Poll(t.Context(), attempt)
+			assertRejectedLookup(t, &result, err, 120_000)
+		})
+	}
 }

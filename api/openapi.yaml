@@ -1232,6 +1232,10 @@ components:
         id:
           format: int64
           type: integer
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
         labels:
           items:
             type: string
@@ -1240,6 +1244,13 @@ components:
           type: string
         message_type:
           type: string
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
+          type: array
+        reply_to_message_id:
+          format: int64
+          type: integer
         sent_at:
           format: date-time
           type: string
@@ -1507,6 +1518,8 @@ components:
           format: date-time
           type: string
         end_date:
+          type: string
+        event_type:
           type: string
         message_id:
           format: int64
@@ -1947,6 +1960,11 @@ components:
           type: string
         needs_full_reconcile:
           type: boolean
+        publish_policy:
+          enum:
+            - manual
+            - all
+          type: string
         subscribed:
           type: boolean
         url:
@@ -1961,6 +1979,7 @@ components:
         - subscribed
         - lookup_source
         - needs_full_reconcile
+        - publish_policy
       type: object
     CardDAVBookRolesExpectation:
       additionalProperties: false
@@ -1989,6 +2008,12 @@ components:
           $ref: "#/components/schemas/CardDAVBookRolesExpectation"
         lookup_source:
           type: boolean
+        publish_policy:
+          description: all publishes every eligible saved person on each sync and requires write_target; manual publishes only people you choose. Omit to keep the current write target’s policy. A book that stops being the write target returns to manual.
+          enum:
+            - manual
+            - all
+          type: string
         subscribed:
           type: boolean
         write_target:
@@ -2815,6 +2840,8 @@ components:
           type: string
         reanchor_required:
           type: boolean
+        retired:
+          type: boolean
         source_deleted_count:
           format: int64
           type: integer
@@ -2836,6 +2863,7 @@ components:
         - alias
         - history_only
         - reanchor_required
+        - retired
         - merged_into_source_id
       type: object
     CliAccountsResponse:
@@ -3265,6 +3293,10 @@ components:
           items:
             $ref: "#/components/schemas/ImportedRecord"
           type: array
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
         labels:
           items:
             type: string
@@ -3280,6 +3312,10 @@ components:
           description: Earlier raw payloads replaced by later writes, oldest first
           items:
             $ref: "#/components/schemas/MessageRawVersion"
+          type: array
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
           type: array
         received_at:
           format: date-time
@@ -5489,6 +5525,8 @@ components:
             - outside
             - unknown
           type: string
+        is_draft:
+          type: boolean
         key:
           type: string
         kind:
@@ -6026,6 +6064,9 @@ components:
           items:
             $ref: "#/components/schemas/ExploreSort"
           type: array
+        timezone:
+          description: IANA timezone of the after and before filters; all-day calendar events then match by their own date
+          type: string
       type: object
     ExploreHTTPResponse:
       additionalProperties: true
@@ -7327,6 +7368,10 @@ components:
         id:
           format: int64
           type: integer
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
         labels:
           items:
             type: string
@@ -7339,9 +7384,16 @@ components:
           type: boolean
         message_type:
           type: string
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
+          type: array
         recipients:
           $ref: "#/components/schemas/MessageRecipients"
           description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
+        reply_to_message_id:
+          format: int64
+          type: integer
         score:
           $ref: "#/components/schemas/ScoreBreakdown"
         sent_at:
@@ -9458,6 +9510,10 @@ components:
         attachment_count:
           format: int64
           type: integer
+        attachment_names:
+          items:
+            type: string
+          type: array
         attachments:
           items:
             $ref: "#/components/schemas/AttachmentInfo"
@@ -9514,6 +9570,10 @@ components:
           items:
             $ref: "#/components/schemas/ImportedRecord"
           type: array
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
         is_from_me:
           type: boolean
         labels:
@@ -9532,6 +9592,10 @@ components:
           description: Earlier raw payloads replaced by later writes, oldest first
           items:
             $ref: "#/components/schemas/MessageRawVersion"
+          type: array
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
           type: array
         recipients:
           $ref: "#/components/schemas/MessageRecipients"
@@ -9827,6 +9891,17 @@ components:
         - replaced_at
         - raw_format
       type: object
+    MessageReaction:
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+        value:
+          type: string
+      required:
+        - type
+        - value
+      type: object
     MessageRecipients:
       additionalProperties: true
       properties:
@@ -9940,6 +10015,10 @@ components:
         attachment_count:
           format: int64
           type: integer
+        attachment_names:
+          items:
+            type: string
+          type: array
         bcc:
           items:
             type: string
@@ -9968,15 +10047,26 @@ components:
         id:
           format: int64
           type: integer
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
         labels:
           items:
             type: string
           type: array
         message_type:
           type: string
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
+          type: array
         recipients:
           $ref: "#/components/schemas/MessageRecipients"
           description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
+        reply_to_message_id:
+          format: int64
+          type: integer
         sent_at:
           type: string
         size_bytes:
@@ -13803,6 +13893,8 @@ components:
         mode:
           type: string
         name:
+          type: string
+        notice:
           type: string
         num_results:
           format: int64
@@ -18100,6 +18192,9 @@ components:
           type:
             - string
             - "null"
+        retired:
+          description: This source was merged into another source.
+          type: boolean
         schedule:
           type: string
         scheduled:
@@ -19067,6 +19162,10 @@ components:
         attachment_count:
           format: int64
           type: integer
+        attachment_names:
+          items:
+            type: string
+          type: array
         cc:
           items:
             $ref: "#/components/schemas/Address"
@@ -19083,6 +19182,17 @@ components:
         has_raw:
           type: boolean
         id:
+          format: int64
+          type: integer
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
+          type: array
+        reply_to_message_id:
           format: int64
           type: integer
         sent_at:
@@ -19193,6 +19303,8 @@ components:
           format: int64
           type: integer
         channel:
+          type: string
+        conversation_title:
           type: string
         first_at:
           format: date-time
@@ -19347,6 +19459,8 @@ components:
           type: string
         end_date:
           type: string
+        event_type:
+          type: string
         linked_transcript_ids:
           items:
             format: int64
@@ -19370,6 +19484,8 @@ components:
       additionalProperties: true
       properties:
         channel:
+          type: string
+        conversation_title:
           type: string
         direction:
           type: string
@@ -20049,7 +20165,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.151.0
+  version: 5.155.0
 openapi: 3.1.0
 paths:
   /api/ping:
@@ -21931,7 +22047,7 @@ paths:
             format: int64
             minimum: 1
             type: integer
-        - description: Refuse with carddav_publication_changed unless the person is published in this book and it is the write target
+        - description: Require the current write target and any existing publication to match this book or return carddav_publication_changed. For an unpublished person, record an exclusion from automatic publication.
           in: query
           name: expected_address_book_id
           schema:
@@ -24193,6 +24309,11 @@ paths:
         - description: Message type filter; repeat or comma-separate for multiple values
           in: query
           name: message_type
+          schema:
+            type: string
+        - description: Order matches by date (default) or relevance
+          in: query
+          name: sort
           schema:
             type: string
         - description: "Source deletion scope: active (default), deleted, or any"

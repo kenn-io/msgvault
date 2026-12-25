@@ -38,6 +38,7 @@
   import {
     Button,
     Checkbox,
+    isComposingKey,
     LoadError,
     MEDIA,
     overlayScrollbars,
@@ -928,7 +929,7 @@
           ariaLabel="Search attachment pixels"
           placeholder="Describe what is visible"
           oninput={commitVisualQuery}
-          onkeydown={(event) => { if (event.key === 'Enter' && visualQueryDraft.trim()) { clearTimeout(visualQueryDebounce); submitted = true; visualQuery = visualQueryDraft.trim(); } }}
+          onkeydown={(event) => { if (!isComposingKey(event) && event.key === 'Enter' && visualQueryDraft.trim()) { clearTimeout(visualQueryDebounce); submitted = true; visualQuery = visualQueryDraft.trim(); } }}
         />
       </label>
       <label>

@@ -57,6 +57,8 @@ type RequestHashes struct {
 	RequestHash string
 }
 
+var errMissingIdentity = errors.New("request has no eligible identity")
+
 func BuildRequest(input RequestInput, profile ProviderProfile) (Request, RequestHashes, error) {
 	if input.PersonID <= 0 {
 		return Request{}, RequestHashes{}, errors.New("person ID must be positive")
@@ -66,6 +68,9 @@ func BuildRequest(input RequestInput, profile ProviderProfile) (Request, Request
 		return Request{}, RequestHashes{}, err
 	}
 	identity, err := requestIdentity(input, profile.AllowedIdentifiers)
+	if errors.Is(err, errMissingIdentity) {
+		return unsentRequest(input, profile, err)
+	}
 	if err != nil {
 		return Request{}, RequestHashes{}, err
 	}
@@ -81,9 +86,9 @@ func BuildRequest(input RequestInput, profile ProviderProfile) (Request, Request
 		identity.CurrentCompany = ""
 	}
 	if err := validateRequestIdentityForProfile(identity, profile); err != nil {
-		return Request{}, RequestHashes{}, err
+		return unsentRequest(input, profile, fmt.Errorf("%w: %w", errMissingIdentity, err))
 	}
-	payloadHash, err := PayloadHash(profile.Fingerprint, identity, targets)
+	payloadHash, err := PayloadHash(profile.Fingerprint, identity, profile.Targets)
 	if err != nil {
 		return Request{}, RequestHashes{}, err
 	}
@@ -94,6 +99,18 @@ func BuildRequest(input RequestInput, profile ProviderProfile) (Request, Request
 	return Request{RequestHash: requestHash, Identity: identity, Targets: targets}, RequestHashes{
 		PayloadHash: payloadHash, RequestHash: requestHash,
 	}, nil
+}
+
+func unsentRequest(input RequestInput, profile ProviderProfile, reason error) (Request, RequestHashes, error) {
+	payload, err := hashPayload(profile.Fingerprint, Identity{}, profile.Targets)
+	if err != nil {
+		return Request{}, RequestHashes{}, err
+	}
+	request, err := RequestHash(input.PersonID, payload, input.Trigger)
+	if err != nil {
+		return Request{}, RequestHashes{}, err
+	}
+	return Request{}, RequestHashes{PayloadHash: payload, RequestHash: request}, reason
 }
 
 func validateRequestIdentityForProfile(identity Identity, profile ProviderProfile) error {
@@ -144,7 +161,7 @@ func requestIdentity(input RequestInput, allowed []IdentifierClass) (Identity, e
 		}
 	}
 	if !hasIdentity(identity) {
-		return Identity{}, errors.New("request has no eligible identity")
+		return Identity{}, errMissingIdentity
 	}
 	return identity, nil
 }
@@ -208,6 +225,19 @@ func selectPublicProfileURLs(candidates []IdentityCandidate) []string {
 	return urls
 }
 
+// MatchesTarget permits changes to descriptions only for the fixed Exa people schema.
+func (p ProviderProfile) MatchesTarget(consented, current personfacts.TargetDescriptor) bool {
+	if p.Kind == ProviderExa && p.Mode == "people" && consented.Description != current.Description {
+		current.Description = consented.Description
+		revision, err := personfacts.DescriptorRevision(current)
+		if err != nil {
+			return false
+		}
+		current.Revision = revision
+	}
+	return reflect.DeepEqual(canonicalTarget(consented), canonicalTarget(current))
+}
+
 func requestTargets(catalog personfacts.Catalog, profile ProviderProfile) ([]personfacts.TargetDescriptor, error) {
 	current := make(map[string]personfacts.TargetDescriptor, len(catalog.Targets))
 	for _, target := range catalog.Targets {
@@ -233,10 +263,10 @@ func requestTargets(catalog personfacts.Catalog, profile ProviderProfile) ([]per
 			return nil, fmt.Errorf("target %q is sensitive but sensitive targets are not allowed", requested.Key)
 		}
 		catalogTarget, ok := current[key]
-		if !ok || !reflect.DeepEqual(requested, catalogTarget) {
+		if !ok || !profile.MatchesTarget(requested, catalogTarget) {
 			return nil, fmt.Errorf("target %q descriptor does not match the current catalog", requested.Key)
 		}
-		targets = append(targets, requested)
+		targets = append(targets, catalogTarget)
 	}
 	sortTargets(targets)
 	return targets, nil
@@ -267,6 +297,10 @@ func PayloadHash(
 	if err != nil {
 		return "", err
 	}
+	return hashPayload(profileFingerprint, canonicalIdentity, targets)
+}
+
+func hashPayload(profileFingerprint string, canonicalIdentity Identity, targets []personfacts.TargetDescriptor) (string, error) {
 	canonicalTargets := cloneTargets(targets)
 	sortTargets(canonicalTargets)
 	encoded, err := json.Marshal(struct {

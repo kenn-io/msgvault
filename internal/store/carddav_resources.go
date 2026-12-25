@@ -2282,6 +2282,17 @@ func (s *Store) removeCardDAVResourceWithModeTx(
 	if mode != cardDAVRemovalRemoteDelete || resource.PersonID == nil {
 		return true, nil
 	}
+	var removedLastCard bool
+	if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (
+		SELECT 1 FROM carddav_resources WHERE address_book_id = ? AND person_id = ?
+	)`, bookID, *resource.PersonID).Scan(&removedLastCard); err != nil {
+		return false, err
+	}
+	if removedLastCard {
+		if err := recordCardDAVPublishOptOutTx(ctx, tx, bookID, *resource.PersonID); err != nil {
+			return false, err
+		}
+	}
 	result, err := tx.ExecContext(ctx, `DELETE FROM carddav_publications
 		WHERE person_id = ? AND address_book_id = ? AND href = ?`, *resource.PersonID, bookID, href)
 	if err != nil {

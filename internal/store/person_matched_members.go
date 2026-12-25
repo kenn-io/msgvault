@@ -27,46 +27,40 @@ func confirmMatchedMembersTx(ctx context.Context, tx *loggedTx, members []int64)
 	return nil
 }
 
-// releaseMatchedMembersTx removes members that an automatic match added, once no
-// link connects them to a confirmed member of the person anymore. A member that
-// an address book card supports stays, and belongs to the card from then on. Call
-// it after automatic links were withdrawn. The caller holds the identity-mutation lock.
-func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error {
-	type member struct{ person, participant int64 }
-	rows, err := tx.QueryContext(ctx, `SELECT person_id, participant_id FROM person_participants pp
-		WHERE match_owned = TRUE AND EXISTS (SELECT 1 FROM person_participants confirmed
-			WHERE confirmed.person_id = pp.person_id AND confirmed.match_owned = FALSE)
-		ORDER BY person_id, participant_id`)
+func (s *Store) linkedMembersTx(ctx context.Context, tx *loggedTx, id int64) ([]int64, error) {
+	edges, err := s.loadComponentEdgesTxContext(ctx, tx, id, id)
 	if err != nil {
-		return fmt.Errorf("list matched person members: %w", err)
+		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	var matched []member
-	for rows.Next() {
+	return sortedComponentMembers(id, edges), nil
+}
+
+// Keep automatic members supported by a confirmed member or a saved address.
+func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx, people ...int64) error {
+	type member struct{ person, participant int64 }
+	query := `SELECT person_id, participant_id FROM person_participants WHERE match_owned = TRUE`
+	ids, args := sortedIDPlaceholders(people)
+	if ids == "" {
+		return nil
+	}
+	query += " AND person_id IN (" + ids + ")"
+	matched, err := queryProfileRowsTx(ctx, tx, query+" ORDER BY person_id, participant_id", func(row scanner) (*member, error) {
 		var m member
-		if err := rows.Scan(&m.person, &m.participant); err != nil {
-			return fmt.Errorf("scan matched person member: %w", err)
-		}
-		matched = append(matched, m)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("list matched person members: %w", err)
-	}
-	if err := rows.Close(); err != nil {
+		err := row.Scan(&m.person, &m.participant)
+		return &m, err
+	}, args...)
+	if err != nil {
 		return fmt.Errorf("list matched person members: %w", err)
 	}
 
 	var unlinked []int64
 	for _, m := range matched {
-		edges, err := s.loadComponentEdgesTxContext(ctx, tx, m.participant, m.participant)
+		members, err := s.linkedMembersTx(ctx, tx, m.participant)
 		if err != nil {
 			return err
 		}
-		placeholders, args := sortedIDPlaceholders(slices.Concat([]int64{m.participant}, sortedComponentMembers(m.participant, edges)))
-		var connected bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_participants
-			WHERE person_id = ? AND match_owned = FALSE AND participant_id IN (`+placeholders+`))`,
-			append([]any{m.person}, args...)...).Scan(&connected); err != nil {
+		connected, err := s.supportedMember(ctx, tx, m.person, members)
+		if err != nil {
 			return fmt.Errorf("check matched person member %d: %w", m.participant, err)
 		}
 		if !connected {
@@ -74,6 +68,29 @@ func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error
 		}
 	}
 	return s.releaseUnlinkedMembersTx(ctx, tx, unlinked)
+}
+
+func (s *Store) supportedMember(ctx context.Context, tx *loggedTx, person int64, members []int64) (bool, error) {
+	placeholders, args := sortedIDPlaceholders(members)
+	var connected bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_participants
+		WHERE person_id = ? AND match_owned = FALSE AND participant_id IN (`+placeholders+`))`, append([]any{person}, args...)...).Scan(&connected)
+	if err != nil || connected {
+		return connected, err
+	}
+	points, err := s.normalizedMemberContacts(ctx, tx, members)
+	if err != nil {
+		return false, err
+	}
+	for _, point := range points {
+		match, args := personCreateCuratedMatch(point.kind, point.normalized)
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_contact_points c
+			WHERE `+match+` AND `+savedPoint+` AND c.person_id = ?)`, append(args, person)...).Scan(&connected)
+		if err != nil || connected {
+			return connected, err
+		}
+	}
+	return false, nil
 }
 
 // releaseUnlinkedMembersTx hands matched members to the address book, and removes

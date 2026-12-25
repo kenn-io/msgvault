@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/email"
 )
@@ -128,9 +128,9 @@ func TestImportEmlxNoBuildCacheSkipsCacheRefresh(t *testing.T) {
 	_, err = run(account, "--identifier", "owner@example.test", "--no-build-cache")
 	require.NoError(t, err)
 
-	readiness, err := query.InspectCacheReadiness(filepath.Join(home, "analytics"))
+	readiness, err := cachepub.InspectCacheReadiness(filepath.Join(home, "analytics"))
 	require.NoError(t, err)
-	assert.Equal(t, query.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
+	assert.Equal(t, cachepub.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
 
 	st, err := store.Open(filepath.Join(home, "msgvault.db"))
 	require.NoError(t, err)

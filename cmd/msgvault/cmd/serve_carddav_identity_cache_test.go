@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -70,7 +70,7 @@ func TestCardDAVIdentityRefreshRunsWithCurrentCacheAndQueuesRepairOnFailure(t *t
 	req.NoError(err)
 	_, err = cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 	req.NoError(err)
-	before, err := query.ReadCacheSyncState(analyticsDir)
+	before, err := cachepub.ReadCacheSyncState(analyticsDir)
 	req.NoError(err)
 
 	cfg := config.NewDefaultConfig()
@@ -118,7 +118,7 @@ func TestCardDAVIdentityRefreshRunsWithCurrentCacheAndQueuesRepairOnFailure(t *t
 	case <-time.After(5 * time.Second):
 		req.FailNow("background worker did not publish the repaired identity cache")
 	}
-	after, err := query.ReadCacheSyncState(analyticsDir)
+	after, err := cachepub.ReadCacheSyncState(analyticsDir)
 	req.NoError(err)
 	checks.Equal(revision, after.IdentityRevision)
 	checks.False(cachebuild.NeedsBuildForScheduledRefresh(t.Context(), dbPath, analyticsDir).NeedsBuild)

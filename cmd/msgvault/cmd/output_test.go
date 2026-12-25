@@ -24,6 +24,14 @@ func TestFormatShowingResults(t *testing.T) {
 	}
 }
 
+func TestFormatSize(t *testing.T) {
+	assert.Equal(t, "3.2G", formatSize(3435973837))
+	assert.Equal(t, "2.0T", formatSize(2<<40))
+	assert.Equal(t, "1.0M", formatSize(1<<20-1))
+	assert.Equal(t, "1.0G", formatSize(1<<30-1))
+	assert.Equal(t, "1.0T", formatSize(1<<40-1))
+}
+
 func TestParseCommonFlagsRejectsNonPositiveLimit(t *testing.T) {
 	saved := aggLimit
 	t.Cleanup(func() { aggLimit = saved })

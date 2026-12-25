@@ -54,11 +54,13 @@ type messageMetadata struct {
 	ProviderMetadata       map[string]any `json:"provider_metadata,omitempty"`
 }
 
-func BuildSnapshot(req NormalizedRequest) (Snapshot, error) {
+// BuildSnapshot converts a request into the archive shape. loc is the time zone
+// for the date in an untitled meeting's name.
+func BuildSnapshot(req NormalizedRequest, loc *time.Location) (Snapshot, error) {
 	meeting := req.Meeting
 	title := meeting.Title
 	if title == "" {
-		title = "Meeting on " + meeting.StartedAt.UTC().Format(time.DateOnly)
+		title = "Meeting on " + meeting.StartedAt.In(loc).Format(time.DateOnly)
 	}
 
 	body := buildBody(title, meeting)
