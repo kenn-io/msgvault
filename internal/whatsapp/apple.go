@@ -179,9 +179,7 @@ func (imp *Importer) importApple(
 	}
 
 	participantIDs := make(map[string]int64)
-	selfParticipantID, err := ensureAppleParticipant(
-		ctx, imp.store, source.ID, opts.Phone, opts.DisplayName, participantIDs, summary,
-	)
+	selfParticipantID, err := ensureAppleSelf(ctx, imp.store, source.ID, opts, participantIDs, summary)
 	if err != nil {
 		return nil, fmt.Errorf("ensure self participant: %w", err)
 	}
@@ -891,6 +889,30 @@ func ensureAppleParticipant(
 		summary.Participants++
 	}
 	return participantID, nil
+}
+
+func ensureAppleSelf(
+	ctx context.Context, s *store.Store, sourceID int64, opts ImportOptions,
+	participantIDs map[string]int64, summary *ImportSummary,
+) (int64, error) {
+	id, err := ensureAppleParticipant(ctx, s, sourceID, opts.Phone, opts.DisplayName, participantIDs, summary)
+	if err != nil {
+		return 0, err
+	}
+	return id, recordOwnPhone(ctx, s, sourceID, id, opts.Phone)
+}
+
+// recordOwnPhone observes the account's number, so matching finds its standard
+// form however it was typed. The typed form stays the account's key.
+func recordOwnPhone(ctx context.Context, s *store.Store, sourceID, participantID int64, phone string) error {
+	_, err := s.RecordContactObservationContext(ctx, participantID, store.ParticipantContactObservationInput{
+		SourceID: &sourceID, AddressKind: store.ContactAddressPhone, OriginalValue: phone,
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: new("account_phone")},
+	})
+	if err != nil && !errors.Is(err, store.ErrNormalizationRejected) {
+		return fmt.Errorf("record account phone: %w", err)
+	}
+	return nil
 }
 
 // mapAppleMessage derives a stored message from an Apple row. Bump

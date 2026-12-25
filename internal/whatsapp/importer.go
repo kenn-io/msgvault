@@ -94,7 +94,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	imp.progress.OnStart()
 
 	// Create participant for the phone owner (self).
-	selfParticipantID, err := imp.store.EnsureParticipantByPhone(ctx, opts.Phone, opts.DisplayName, "whatsapp")
+	selfParticipantID, err := ensureSelf(ctx, imp.store, source.ID, opts)
 	if err != nil {
 		syncErr = err
 		return nil, fmt.Errorf("ensure self participant: %w", err)
@@ -723,4 +723,12 @@ func verifyWhatsAppDB(ctx context.Context, db *sql.DB) error {
 	}
 
 	return nil
+}
+
+func ensureSelf(ctx context.Context, s *store.Store, sourceID int64, opts ImportOptions) (int64, error) {
+	id, err := s.EnsureParticipantByPhone(ctx, opts.Phone, opts.DisplayName, "whatsapp")
+	if err != nil {
+		return 0, err
+	}
+	return id, recordOwnPhone(ctx, s, sourceID, id, opts.Phone)
 }
