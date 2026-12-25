@@ -41,6 +41,6 @@ func TestCheckMessageUsesReadSnapshot(t *testing.T) {
 	_, err = f.Store.MergeDuplicates(t.Context(), keep, []int64{drop}, "batch")
 	require.NoError(t, err)
 
-	assert.ErrorIs(t, visibility.CheckMessage(t.Context(), f.Store, drop), store.ErrMessageNotFound)
+	require.ErrorIs(t, visibility.CheckMessage(t.Context(), f.Store, drop), store.ErrMessageNotFound)
 	assert.NoError(t, visibility.CheckMessage(ctx, f.Store, drop))
 }
