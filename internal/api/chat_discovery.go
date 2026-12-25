@@ -11,6 +11,7 @@ import (
 )
 
 type ChatDiscoveryStore interface {
+	ChatMembersPendingContext(ctx context.Context) (bool, error)
 	RefreshChatMembersContext(ctx context.Context) error
 	SearchChatsMetadataContext(ctx context.Context, q store.ChatDiscoveryQuery) (*store.ChatDiscoveryPage, error)
 }
@@ -58,22 +59,25 @@ func (s *Server) handleSearchChats(w http.ResponseWriter, r *http.Request) {
 	}
 	q.LiveMembership = s.archiveUpgradePending()
 	if !q.LiveMembership {
-		done := func() {}
-		if s.operationGate != nil {
-			done, ok = beginGateWorkBounded(r.Context(), s.operationGate, "chat membership refresh")
-		}
-		if ok {
-			err = reader.RefreshChatMembersContext(r.Context())
-			done()
-		} else {
-			gate, labeled := s.operationGate.(LabeledOperationGate)
-			if r.Context().Err() != nil || !labeled || gate.Draining() {
-				writeOperationGateBusy(w, r, s.operationGate)
-				return
+		var pending bool
+		pending, err = reader.ChatMembersPendingContext(r.Context())
+		if err == nil && pending {
+			waitCtx, cancel := context.WithTimeout(r.Context(), optionalGateWait)
+			done, acquired := s.beginBackgroundOperationGateWork(waitCtx, "chat membership refresh")
+			cancel()
+			if acquired {
+				err = reader.RefreshChatMembersContext(r.Context())
+				done()
+			} else {
+				gate, labeled := s.operationGate.(LabeledOperationGate)
+				if r.Context().Err() != nil || !labeled || gate.Draining() {
+					writeOperationGateBusy(w, r, s.operationGate)
+					return
+				}
+				// Another operation holds the gate, so the projection cannot be
+				// refreshed. Read membership from messages instead of waiting.
+				q.LiveMembership = true
 			}
-			// Another operation holds the gate, so the projection cannot be
-			// refreshed. Read membership from messages instead of waiting.
-			q.LiveMembership = true
 		}
 	}
 	var page *store.ChatDiscoveryPage

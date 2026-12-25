@@ -4087,11 +4087,12 @@ The archive keeps a membership index of each chat's senders and recipient
 aliases so searches read chat metadata instead of scanning every message.
 Imports and edits queue the chats they change, and the next search applies those
 queued updates first, so the first search after a large import takes longer. A
-small `--limit` bounds output, not that indexing work. If an import or another
-daemon operation holds the archive for more than 10 seconds, the search skips
-the index, reads membership from messages, and leaves the queued updates for a
-later search. That read is slower on large archives. Discovery never reads
-message bodies. Owner credentials are required, and delegated agent grants
+small `--limit` bounds output, not that indexing work. When no updates are
+queued, the search reads the index without waiting for other daemon operations.
+When updates are queued and an import or another daemon operation holds the
+archive past a short wait, the search skips the index, reads membership from
+messages, and leaves the queued updates for a later search. That read is slower
+on large archives. Discovery never reads message bodies. Owner credentials are required, and delegated agent grants
 cannot use discovery. See the [HTTP contract](api-server.md#find-archived-chats)
 for result fields.
 
