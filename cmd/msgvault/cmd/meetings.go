@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/meetingcontent"
@@ -249,7 +250,7 @@ func parseMeetingCLIDate(value string, days *time.Location) (*time.Time, error) 
 	if value == "" {
 		return nil, nil //nolint:nilnil // an omitted date is intentionally unbounded
 	}
-	parsed, err := time.ParseInLocation("2006-01-02", value, days)
+	parsed, _, err := calrecur.CivilDateBoundary(value, days)
 	if err != nil {
 		return nil, errors.New("expected YYYY-MM-DD")
 	}

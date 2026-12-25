@@ -762,3 +762,11 @@ func TestMeetingTitleDatesTheLocalDay(t *testing.T) {
 	assert.Equal(t, "Meeting on 2026-12-23", meetingTitle(dateOnly, west))
 	assert.Equal(t, time.Date(2026, 12, 23, 0, 0, 0, 0, west), dateOnly.startedAtIn(west))
 }
+
+func TestMeetingTitleDatesADayWithNoMidnight(t *testing.T) {
+	// Sao Paulo skipped from 00:00 to 01:00 on this day.
+	saoPaulo, err := time.LoadLocation("America/Sao_Paulo")
+	require.NoError(t, err)
+	meeting := &Meeting{StartTime: "2018-11-04"}
+	assert.Equal(t, "Meeting on 2018-11-04", meetingTitle(meeting, saoPaulo))
+}

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -78,10 +79,7 @@ func runSetup(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	bundleTimezone := cfg.Activity.Timezone
-	if activityTimezone != "" {
-		bundleTimezone = activityTimezone
-	}
+	bundleTimezone := cmp.Or(activityTimezone, configuredTimezone(cfg))
 
 	// Step 3: Optionally configure remote NAS
 	remoteURL, remoteAPIKey, err := setupRemoteServer(reader, secretsPath, cfg, bundleTimezone)
@@ -157,13 +155,30 @@ func setupActivityTimezone(reader *bufio.Reader, cfg *config.Config) (string, er
 	fmt.Print("Enter UTC or an IANA timezone name (press Enter to keep current): ")
 	zone, _ := reader.ReadString('\n')
 	zone = strings.TrimSpace(zone)
-	if zone == "" || zone == current {
+	if zone == "" {
 		return "", nil
 	}
 	if err := validateSetupActivityTimezone(zone); err != nil {
 		return "", err
 	}
 	return zone, nil
+}
+
+// configuredTimezone is the [activity] timezone the config file sets, or "".
+func configuredTimezone(cfg *config.Config) string {
+	if days := cfg.DayLocation(); days != time.Local {
+		return days.String()
+	}
+	return ""
+}
+
+// nasActivityBlock writes only a chosen time zone. Without one the NAS uses its
+// own for meeting dates.
+func nasActivityBlock(zone string) string {
+	if zone == "" {
+		return ""
+	}
+	return fmt.Sprintf("[activity]\ntimezone = %q\n\n", zone)
 }
 
 func validateSetupActivityTimezone(zone string) error {
@@ -415,9 +430,7 @@ func createNASBundle(bundleDir, apiKey, oauthSecretsPath string, port int, activ
 	if oauthSecretsPath != "" {
 		oauthBlock = "[oauth]\nclient_secrets = \"/data/client_secret.json\"\n\n"
 	}
-	activityConfig := config.ActivityConfig{Timezone: activityTimezone}
-	activityConfig.ApplyDefaults()
-	activityBlock := fmt.Sprintf("[activity]\ntimezone = %q\n\n", activityConfig.Timezone)
+	activityBlock := nasActivityBlock(activityTimezone)
 	nasConfig := fmt.Sprintf(`[server]
 bind_addr = "0.0.0.0"
 api_port = 8080

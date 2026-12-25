@@ -62,7 +62,7 @@ func noteTitle(n *Note, loc *time.Location) string {
 		return n.CalendarEvent.EventTitle
 	}
 	if t := noteStartTime(n); !t.IsZero() {
-		return "Meeting on " + t.In(loc).Format("2006-01-02")
+		return "Meeting on " + titleDay(t, loc)
 	}
 	return "Meeting"
 }
@@ -97,6 +97,14 @@ func whenLine(n *Note) string {
 		return "When: " + start.Format("2006-01-02 15:04") + " - " + end.Format("15:04")
 	}
 	return "When: " + start.Format("2006-01-02 15:04")
+}
+
+// titleDay is the date of t in loc. A date with no time is that date anywhere.
+func titleDay(t time.Time, loc *time.Location) string {
+	if t.Location() == bareDate {
+		loc = bareDate
+	}
+	return t.In(loc).Format("2006-01-02")
 }
 
 // speakerLabel resolves a display label for a transcript segment: the

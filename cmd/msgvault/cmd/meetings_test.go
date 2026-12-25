@@ -232,3 +232,12 @@ func TestMeetingsCommandsReportMissingDaemonRoute(t *testing.T) {
 	requirements.Error(err)
 	requirements.ErrorContains(err, "meeting intelligence is unavailable")
 }
+
+func TestMeetingDateFlagsOnADayWithNoMidnight(t *testing.T) {
+	// Sao Paulo skipped from 00:00 to 01:00 on this day.
+	saoPaulo, err := time.LoadLocation("America/Sao_Paulo")
+	require.NoError(t, err)
+	got, err := parseMeetingCLIDate("2018-11-04", saoPaulo)
+	require.NoError(t, err)
+	assert.Equal(t, "2018-11-04 01:00", got.In(saoPaulo).Format("2006-01-02 15:04"))
+}
