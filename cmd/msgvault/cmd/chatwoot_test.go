@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -188,8 +189,10 @@ func TestChatwootInboxIDsAreDecimal(t *testing.T) {
 func TestChatwootSyncRejectsExplicitEmptyInbox(t *testing.T) {
 	for _, args := range [][]string{{"--inbox="}, {"--inbox", ""}} {
 		cmd := newSyncChatwootCmd()
-		require.NoError(t, cmd.ParseFlags(args))
-		require.ErrorContains(t, cmd.RunE(cmd, nil), "--inbox IDs must be positive decimal integers")
+		cmd.SetArgs(args)
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		require.ErrorContains(t, cmd.ExecuteContext(t.Context()), "invalid --inbox: blank value")
 	}
 }
 

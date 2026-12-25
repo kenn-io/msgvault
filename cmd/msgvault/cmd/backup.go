@@ -97,14 +97,18 @@ var backupVerifyCmd = &cobra.Command{
 	Use:   "verify [SNAPSHOT]",
 	Short: "Verify backup repository integrity",
 	Args:  cobra.MaximumNArgs(1),
-	RunE:  runBackupVerify,
+	// A blank snapshot ID would select the latest snapshot.
+	PreRunE: refuseBlankSelector("snapshot ID"),
+	RunE:    runBackupVerify,
 }
 
 var backupRestoreCmd = &cobra.Command{
 	Use:   "restore [SNAPSHOT]",
 	Short: "Restore a snapshot into a target directory",
 	Args:  cobra.MaximumNArgs(1),
-	RunE:  runBackupRestore,
+	// A blank snapshot ID would select the latest snapshot.
+	PreRunE: refuseBlankSelector("snapshot ID"),
+	RunE:    runBackupRestore,
 }
 
 // resolveBackupRepo applies the standard --repo precedence for every backup
@@ -264,7 +268,7 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 				return fmt.Errorf("--%s cannot be used with --permissions-only", name)
 			}
 		}
-		if len(args) == 0 || args[0] == "" {
+		if len(args) == 0 {
 			return errors.New("--permissions-only requires an explicit snapshot ID")
 		}
 		if runtime.GOOS != "windows" {

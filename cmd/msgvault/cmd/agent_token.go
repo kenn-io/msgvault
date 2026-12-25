@@ -49,9 +49,6 @@ var agentTokenIssueCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if cmd.Flags().Changed("source-ids") && len(sourceIDs) == 0 {
-			return usageErr(cmd, errors.New("invalid --source-ids: blank value"))
-		}
 		senderSelections, err := parseAgentTokenSenders(agentTokenSenders, "--sender")
 		if err != nil {
 			return err

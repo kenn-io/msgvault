@@ -114,6 +114,8 @@ func TestBlankSelectorArgumentsAreRefused(t *testing.T) {
 		{[]string{"identity", "show"}, "account"},
 		{[]string{"list-telegram-chats"}, "account"},
 		{[]string{"list-folders"}, "account"},
+		{[]string{"backup", "verify"}, "snapshot ID"},
+		{[]string{"backup", "restore", "--target=restored"}, "snapshot ID"},
 	}
 	for _, test := range tests {
 		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
@@ -123,11 +125,4 @@ func TestBlankSelectorArgumentsAreRefused(t *testing.T) {
 			assert.ErrorContains(t, err, "invalid "+test.name+": blank value")
 		})
 	}
-}
-
-// Separators alone name no source, which would grant the token every source.
-func TestAgentTokenIssueRefusesSeparatorOnlySourceIDs(t *testing.T) {
-	err := executeRootForTest(t.Context(), strings.NewReader(""), io.Discard, io.Discard,
-		"--home", t.TempDir(), "agent-token", "issue", "--label=bot", "--source-ids=,")
-	assert.ErrorContains(t, err, "invalid --source-ids: blank value")
 }

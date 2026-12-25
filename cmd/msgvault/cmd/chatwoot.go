@@ -307,9 +307,6 @@ func newSyncChatwootCmd() *cobra.Command {
 				return usageErr(cmd, errors.New("--limit must be nonnegative"))
 			}
 			var err error
-			if cmd.Flags().Changed("inbox") && len(inboxes) == 0 {
-				return usageErr(cmd, errors.New("--inbox IDs must be positive decimal integers"))
-			}
 			run.Inboxes, err = parseChatwootInboxIDs(inboxes)
 			if err != nil {
 				return usageErr(cmd, err)
