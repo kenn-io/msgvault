@@ -44,10 +44,10 @@ func TestImportIndexesFTS(t *testing.T) {
 
 func TestImportSenderSearchMatchesFTSRebuild(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := e2eChat()
 	chat.Msgs[0].SenderName = "Nicknamed"
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
@@ -61,10 +61,10 @@ func TestImportSenderSearchMatchesFTSRebuild(t *testing.T) {
 
 func TestImportNicknameInsideParticipantNameIsSearchable(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := e2eChat()
 	chat.Msgs[0].SenderName = "Ann"
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	_, err := st.EnsureParticipantByPhone(t.Context(), "+15550100010", "JoAnn", "signal")
