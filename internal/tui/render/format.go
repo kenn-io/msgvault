@@ -14,6 +14,21 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
+// AttachmentLabel names a message's files and counts those without a name.
+func AttachmentLabel(msg query.MessageSummary) string {
+	parts := slices.Clone(msg.AttachmentNames)
+	unnamed := msg.AttachmentCount - len(parts)
+	switch {
+	case len(parts) == 0 && unnamed <= 1:
+		parts = []string{"attachment"}
+	case len(parts) == 0:
+		parts = []string{fmt.Sprintf("%d attachments", unnamed)}
+	case unnamed > 0:
+		parts = append(parts, fmt.Sprintf("%d more", unnamed))
+	}
+	return "📎 " + textutil.SanitizeTerminal(strings.Join(parts, ", "))
+}
+
 // HighlightTerms applies highlight styling to all occurrences of search terms in text.
 // Terms are extracted from a search query string using search.ParseOR().
 // Highlighting is case-insensitive. Returns the original text with ANSI highlight codes.

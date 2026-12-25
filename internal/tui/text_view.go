@@ -586,12 +586,13 @@ func (m Model) textTimelineView() string {
 		if body == "" {
 			body = textutil.SanitizeTerminal(msg.Snippet)
 		}
+		// Files go first so a long caption can't push them off screen.
 		var bodyLines []string
-		if body != "" {
-			bodyLines = render.WrapText(body, bodyWidth)
-		}
 		if msg.HasAttachments {
-			bodyLines = append(bodyLines, "📎 attachment")
+			bodyLines = render.WrapText(render.AttachmentLabel(msg), bodyWidth)
+		}
+		if body != "" {
+			bodyLines = append(bodyLines, render.WrapText(body, bodyWidth)...)
 		}
 		if len(bodyLines) == 0 {
 			bodyLines = []string{"(no text)"}

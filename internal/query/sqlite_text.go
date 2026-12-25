@@ -837,7 +837,7 @@ func sqliteFTSTextSearch(
 			COALESCE(m.size_estimate, 0) AS size_estimate,
 			COALESCE(m.has_attachments, 0) AS has_attachments,
 			m.hidden_text_present,
-			0 AS attachment_count,
+			COALESCE(m.attachment_count, 0) AS attachment_count,
 			m.deleted_from_source_at,
 			COALESCE(m.message_type, '') AS message_type,
 			COALESCE(c.title, '') AS conv_title

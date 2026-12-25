@@ -387,28 +387,24 @@ func TestConversationTimelineSenderLineOmitsConversationTitle(t *testing.T) {
 func TestConversationTimelineMarksAttachments(t *testing.T) {
 	assert := assert.New(t)
 	model, _ := newTextTimelineDetailModel(t)
-	sentAt := time.Date(2026, 8, 20, 12, 30, 0, 0, time.UTC)
+	model.pageSize = 20
 	model.textState.messages = []query.MessageSummary{
-		{ID: 42, ConversationID: 701, FromName: "Ana", HasAttachments: true, SentAt: sentAt},
-		{ID: 43, ConversationID: 701, FromName: "Ben", HasAttachments: true, Snippet: "Look at this", SentAt: sentAt},
-		{ID: 44, ConversationID: 701, FromName: "Cam", SentAt: sentAt},
+		{ID: 42, FromName: "Ana", HasAttachments: true, AttachmentNames: []string{strings.Repeat("a", 100) + ".jpg"}},
+		{ID: 43, FromName: "Ben", HasAttachments: true, Snippet: "Look at this"},
+		{ID: 44, FromName: "Cam"},
 	}
 	model.textState.cursor = 0
 	model.textState.scrollOffset = 0
 
 	view := tuitest.StripANSI(model.renderTextView())
-	_, rows, found := strings.Cut(view, "Ana")
-	require.True(t, found)
-	ana, rows, found := strings.Cut(rows, "Ben")
-	require.True(t, found)
-	ben, cam, found := strings.Cut(rows, "Cam")
-	require.True(t, found)
-	assert.Contains(ana, "📎 attachment")
-	assert.NotContains(ana, "(no text)")
-	assert.Contains(ben, "Look at this")
-	assert.Contains(ben, "📎 attachment")
-	assert.Contains(cam, "(no text)")
-	assert.NotContains(cam, "📎")
+	rest := view
+	for _, want := range []string{"Ana", "📎 aaa", "aaa.jpg", "Ben", "📎 attachment", "Look at this", "Cam", "(no text)"} {
+		_, after, found := strings.Cut(rest, want)
+		require.True(t, found, "missing %q in order in:\n%s", want, view)
+		rest = after
+	}
+	assert.Equal(2, strings.Count(view, "📎"))
+	assert.Equal(1, strings.Count(view, "(no text)"))
 }
 
 type pagedConversationTextEngine struct {
