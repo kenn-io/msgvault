@@ -10,10 +10,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/namematch"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telegram"
 )
@@ -27,6 +29,12 @@ const (
 type syncState struct {
 	Version int            `json:"version"`
 	Peers   map[string]int `json:"peers"`
+	// Migrations maps basic group keys ("chat<id>") to the supergroup keys
+	// ("channel<id>") they were upgraded into.
+	Migrations map[string]string `json:"migrations,omitempty"`
+	// KnownExcluded records configured exclude_chats entries that previously
+	// matched, so leaving an excluded chat later does not block future syncs.
+	KnownExcluded []string `json:"known_excluded,omitempty"`
 }
 
 func loadState(encoded string) (syncState, error) {
@@ -125,14 +133,20 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 	if source.Identifier != ownerKey {
 		return summary, fmt.Errorf("telegram session belongs to %s, expected %s", ownerKey, source.Identifier)
 	}
-	all, err := ListDialogs(ctx, api)
+	all, migrations, err := listDialogsWithMigrations(ctx, api)
 	if paused(summary, err) {
 		return summary, nil
 	}
 	if err != nil {
 		return summary, err
 	}
-	selected := selectDialogs(all, opts.Chats, opts.ExcludeChats, opts.Channels)
+	selected, err := resolveDialogSelection(ctx, api, all, migrations, &state, opts)
+	if paused(summary, err) {
+		return summary, nil
+	}
+	if err != nil {
+		return summary, err
+	}
 	writer, err := telegram.NewWriter(ctx, scoped, sourceID, ownerKey, personName(self))
 	if err != nil {
 		return summary, err
@@ -427,4 +441,264 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 			return nil
 		}
 	}
+}
+
+func resolveDialogSelection(
+	ctx context.Context,
+	api *tg.Client,
+	all []Dialog,
+	discovered map[string]string,
+	state *syncState,
+	opts SyncOptions,
+) ([]Dialog, error) {
+	if len(discovered) > 0 {
+		if state.Migrations == nil {
+			state.Migrations = map[string]string{}
+		}
+		maps.Copy(state.Migrations, discovered)
+	}
+	if len(opts.Chats) == 0 && len(opts.ExcludeChats) == 0 {
+		state.KnownExcluded = nil
+		return selectDialogs(all, nil, nil, opts.Channels), nil
+	}
+
+	dialogByKey := make(map[string]Dialog, len(all))
+	allKeys := make([]string, 0, len(all))
+	for _, d := range all {
+		dialogByKey[d.Key] = d
+		allKeys = append(allKeys, d.Key)
+	}
+	slices.Sort(allKeys)
+	allKeys = slices.Compact(allKeys)
+
+	unresolvedChatKeys := collectUnresolvedChatKeys(opts.Chats, opts.ExcludeChats, dialogByKey, state.Migrations)
+	if len(unresolvedChatKeys) > 0 {
+		if err := resolveChatMigrations(ctx, api, unresolvedChatKeys, all, state); err != nil {
+			return nil, err
+		}
+	}
+
+	var effectiveExclude, nextKnownExcluded, unknownExclude []string
+	seenExclude := make(map[string]bool, len(opts.ExcludeChats))
+	for _, key := range opts.ExcludeChats {
+		if seenExclude[key] {
+			continue
+		}
+		seenExclude[key] = true
+		target := state.Migrations[key]
+		effectiveExclude = append(effectiveExclude, key)
+		if target != "" {
+			effectiveExclude = append(effectiveExclude, target)
+		}
+		_, hasDirect := dialogByKey[key]
+		_, hasTarget := dialogByKey[target]
+		switch {
+		case hasDirect || (target != "" && hasTarget):
+			nextKnownExcluded = append(nextKnownExcluded, key)
+		case target != "" || slices.Contains(state.KnownExcluded, key):
+			nextKnownExcluded = append(nextKnownExcluded, key)
+		default:
+			unknownExclude = append(unknownExclude, key)
+		}
+	}
+
+	var effectiveChats, unknownInclude []string
+	seenInclude := make(map[string]bool, len(opts.Chats))
+	for _, key := range opts.Chats {
+		if seenInclude[key] {
+			continue
+		}
+		seenInclude[key] = true
+		target := state.Migrations[key]
+		_, hasDirect := dialogByKey[key]
+		_, hasTarget := dialogByKey[target]
+		if hasDirect || (target != "" && hasTarget) {
+			effectiveChats = append(effectiveChats, key)
+			if target != "" {
+				effectiveChats = append(effectiveChats, target)
+			}
+		} else {
+			unknownInclude = append(unknownInclude, key)
+		}
+	}
+
+	if len(unknownExclude) > 0 || len(unknownInclude) > 0 {
+		return nil, unknownTelegramChatsError(unknownExclude, unknownInclude, allKeys)
+	}
+
+	slices.Sort(nextKnownExcluded)
+	state.KnownExcluded = nextKnownExcluded
+	return selectDialogs(all, effectiveChats, effectiveExclude, opts.Channels), nil
+}
+
+func parseChatKey(key string) (int64, bool) {
+	raw, ok := strings.CutPrefix(key, "chat")
+	if !ok || raw == "" {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
+}
+
+func collectUnresolvedChatKeys(chats, exclude []string, dialogByKey map[string]Dialog, migrations map[string]string) []int64 {
+	seen := map[int64]bool{}
+	var ids []int64
+	for _, list := range [][]string{exclude, chats} {
+		for _, key := range list {
+			chatID, ok := parseChatKey(key)
+			if !ok || seen[chatID] {
+				continue
+			}
+			if _, present := dialogByKey[key]; present {
+				continue
+			}
+			if migrations[key] != "" {
+				continue
+			}
+			seen[chatID] = true
+			ids = append(ids, chatID)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func resolveChatMigrations(ctx context.Context, api *tg.Client, chatIDs []int64, all []Dialog, state *syncState) error {
+	record := func(oldChatID int64, newChannelKey string) {
+		if oldChatID == 0 || newChannelKey == "" {
+			return
+		}
+		if state.Migrations == nil {
+			state.Migrations = map[string]string{}
+		}
+		state.Migrations[chatKey(oldChatID)] = newChannelKey
+	}
+	recordChats := func(res tg.MessagesChatsClass) {
+		if res == nil {
+			return
+		}
+		for _, raw := range res.GetChats() {
+			if c, ok := raw.(*tg.Chat); ok {
+				if target, migrated := chatMigratedToKey(c); migrated {
+					record(c.ID, target)
+				}
+			}
+		}
+	}
+
+	// Step 1: Ask Telegram for the configured basic groups directly. A migrated
+	// basic group carries its supergroup ID in Chat.MigratedTo.
+	res, err := api.MessagesGetChats(ctx, chatIDs)
+	switch {
+	case err == nil:
+		recordChats(res)
+	case tgerr.Is(err, "CHAT_ID_INVALID", "PEER_ID_INVALID"):
+		if len(chatIDs) > 1 {
+			for _, id := range chatIDs {
+				single, singleErr := api.MessagesGetChats(ctx, []int64{id})
+				if singleErr == nil {
+					recordChats(single)
+					continue
+				}
+				if tgerr.Is(singleErr, "CHAT_ID_INVALID", "PEER_ID_INVALID") {
+					continue
+				}
+				return fmt.Errorf("look up Telegram chat %s: %w", chatKey(id), asFloodWait(singleErr))
+			}
+		}
+	default:
+		return fmt.Errorf("look up Telegram chats: %w", asFloodWait(err))
+	}
+
+	unresolved := map[int64]bool{}
+	for _, id := range chatIDs {
+		if state.Migrations[chatKey(id)] == "" {
+			unresolved[id] = true
+		}
+	}
+	if len(unresolved) == 0 {
+		return nil
+	}
+
+	// Step 2: Check supergroup dialogs via channels.getFullChannel for
+	// ChannelFull.MigratedFromChatID, stopping as soon as all configured
+	// basic groups are resolved.
+	knownTargets := map[string]bool{}
+	for _, target := range state.Migrations {
+		knownTargets[target] = true
+	}
+	for _, d := range all {
+		if len(unresolved) == 0 {
+			break
+		}
+		if d.Type != DialogGroup || d.inputChannel == nil || knownTargets[d.Key] {
+			continue
+		}
+		full, fullErr := api.ChannelsGetFullChannel(ctx, d.inputChannel)
+		if fullErr != nil {
+			if isNoAccess(fullErr) {
+				continue
+			}
+			return fmt.Errorf("read Telegram supergroup %s details: %w", d.Key, asFloodWait(fullErr))
+		}
+		if full == nil {
+			continue
+		}
+		cf, ok := full.FullChat.(*tg.ChannelFull)
+		if !ok {
+			continue
+		}
+		if fromID, ok := cf.GetMigratedFromChatID(); ok && fromID != 0 {
+			record(fromID, d.Key)
+			delete(unresolved, fromID)
+		}
+	}
+	return nil
+}
+
+func unknownTelegramChatsError(unknownExclude, unknownInclude, available []string) error {
+	var parts []string
+	if len(unknownExclude) > 0 {
+		parts = append(parts, formatUnknownTelegramChats("exclude_chats", unknownExclude, available))
+	}
+	if len(unknownInclude) > 0 {
+		parts = append(parts, formatUnknownTelegramChats("chats", unknownInclude, available))
+	}
+	return errors.New(strings.Join(parts, "; "))
+}
+
+func formatUnknownTelegramChats(setting string, missing, available []string) string {
+	entries := make([]string, 0, len(missing))
+	for _, key := range missing {
+		suggestions := suggestTelegramChatKeys(key, available)
+		if len(suggestions) > 0 {
+			entries = append(entries, fmt.Sprintf("%q (did you mean %s?)", key, strings.Join(suggestions, ", ")))
+		} else {
+			entries = append(entries, strconv.Quote(key))
+		}
+	}
+	noun := "chat"
+	if len(missing) > 1 {
+		noun = "chats"
+	}
+	return fmt.Sprintf("unknown Telegram %s in %s: %s", noun, setting, strings.Join(entries, ", "))
+}
+
+func suggestTelegramChatKeys(want string, available []string) []string {
+	norm := strings.ToLower(strings.TrimSpace(want))
+	if norm == "" {
+		return nil
+	}
+	allowTypo := utf8.RuneCountInString(norm) > 1
+	var suggestions []string
+	for _, candidate := range available {
+		lc := strings.ToLower(candidate)
+		if lc == norm || (allowTypo && namematch.AtMostOne(lc, norm)) {
+			suggestions = append(suggestions, strconv.Quote(candidate))
+		}
+	}
+	return suggestions
 }

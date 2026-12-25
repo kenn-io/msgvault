@@ -78,7 +78,11 @@ An empty `chats` means every chat. `exclude_chats` skips chats and wins over
 `chats`. A broadcast channel (`TYPE` `channel`) that `chats` lists always
 syncs. With an empty `chats`, broadcast channels sync only with
 `channels = true`. A supergroup has a `channel` key but `TYPE` `group`, and
-syncs like other groups. See
+syncs like other groups. When a basic group (`chat<id>`) is upgraded to a
+supergroup (`channel<id>`), msgvault follows the migration so your `chats` or
+`exclude_chats` choice for the old key still applies to the new supergroup. If
+a key in `chats` or `exclude_chats` matches no dialog, sync fails before
+archiving messages and names the missing key. See
 [`[telegram]`](../configuration.md#telegram).
 
 ## Sync messages

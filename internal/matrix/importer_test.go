@@ -1536,6 +1536,10 @@ func TestImporterCatchesUpRoomAddedBackToSelection(t *testing.T) {
 					_, _ = w.Write([]byte(`{"next_batch":"returned"}`))
 					return
 				}
+				if phase == 1 && !tc.archived {
+					_, _ = w.Write([]byte(`{"next_batch":"phase-1","rooms":{"join":{"!room:example.org":{"timeline":{"events":[]}}}}}`))
+					return
+				}
 				_, _ = fmt.Fprintf(w, `{"next_batch":"phase-%d"}`, phase)
 			})
 			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/messages", func(w http.ResponseWriter, r *http.Request) {

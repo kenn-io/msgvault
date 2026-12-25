@@ -251,6 +251,7 @@ func TestImportFilteredMediaDiscoveryRunsOnce(t *testing.T) {
 		t.Run(filter, func(t *testing.T) {
 			req, check := require.New(t), assert.New(t)
 			f := newRecoveryFixture(t)
+			f.extraRooms = map[string][]*event.Event{"!other:example.org": {}, "!another:example.org": {}}
 			f.timeline = []*event.Event{matrixTestEvent(t, `{"type":"m.room.message","event_id":"$text","sender":"@member:example.org","content":{"msgtype":"m.text","body":"ordinary text"}}`)}
 			runtime := backupRuntime(t, f.server.URL, f.backup)
 			opts := ImportOptions{UserID: "@archive:example.org", NoMedia: true}
@@ -1616,6 +1617,9 @@ func TestImportLegacyMediaDiscoveryResumesBudget(t *testing.T) {
 			check.Equal(scenario == "temporary", state.MediaDiscoveryIncomplete)
 			unavailable = false
 			if scenario == "scope" {
+				mux.HandleFunc("GET /_matrix/client/v3/joined_rooms", func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte(`{"joined_rooms":["!room:example.org","!other:example.org"]}`))
+				})
 				opts.ExcludeRooms = []string{"!other:example.org"}
 			}
 			opts.Full = scenario == "full"
