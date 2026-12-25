@@ -97,6 +97,9 @@ func TestPostgreSQLFoldMatchesTextmatch(t *testing.T) {
 			WHERE code NOT BETWEEN 55296 AND 57343
 			UNION ALL SELECT U&'\0435\0323\0308'
 			UNION ALL SELECT U&'\0401\0345\0300\0308'
+			-- Full-width letters beside a common mapped letter and a rare one.
+			UNION ALL SELECT U&'\FF21\00D8'
+			UNION ALL SELECT U&'\FF21\0531'
 		) AS inputs`)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
@@ -110,7 +113,7 @@ func TestPostgreSQLFoldMatchesTextmatch(t *testing.T) {
 		}
 	}
 	require.NoError(t, rows.Err())
-	assert.Equal(t, 3*(int(unicode.MaxRune)-2048)+2, checked)
+	assert.Equal(t, 3*(int(unicode.MaxRune)-2048)+4, checked)
 	assert.Empty(t, wrong)
 }
 

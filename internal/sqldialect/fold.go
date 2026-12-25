@@ -31,16 +31,18 @@ func FoldPostgreSQL(expr string) string {
 		}
 		return "normalize(" + out + ", NFC)"
 	}
-	full := mapped(rules.from+rules.rareFrom, rules.to+rules.rareTo)
+	full := mapped(rules.from+rules.wideFrom+rules.rareFrom, rules.to+rules.wideTo+rules.rareTo)
 	if param {
 		return full
 	}
-	// translate() scans its whole list for every character, so the rare letters,
-	// which are most of the list, are in it only for values that hold one.
+	// translate() scans its whole list for every character, so the full-width
+	// letters and the rare ones, which are most of the list, are in it only for
+	// values that hold one.
 	return "CASE WHEN octet_length(" + expr + ") = char_length(" + expr + ") OR " +
 		expr + " !~ '" + rules.needsFold + "' THEN LOWER(" + pgCapitalsLowered(expr, false) + ")" +
 		" WHEN " + expr + " !~ '" + rules.needsMapping + "' THEN normalize(" + stripped + ", NFC)" +
-		" WHEN " + expr + " !~ '" + rules.needsRare + "' THEN " + mapped(rules.from, rules.to) +
+		" WHEN " + expr + " !~ '" + rules.needsWideOrRare + "' THEN " + mapped(rules.from, rules.to) +
+		" WHEN " + expr + " !~ '" + rules.needsRare + "' THEN " + mapped(rules.from+rules.wideFrom, rules.to+rules.wideTo) +
 		" ELSE " + full + " END"
 }
 
@@ -78,11 +80,13 @@ func pgCapitalsLowered(expr string, param bool) string {
 type pgRules struct {
 	needsFold        string      // values LOWER alone doesn't fold
 	needsMapping     string      // values removing marks doesn't fold
+	needsWideOrRare  string      // values that need wideFrom or rareFrom
 	needsRare        string      // values that need rareFrom
 	letters          string      // Latin and Greek letters, which lose their marks
 	marks            string      // every nonspacing mark
 	from, to         string      // common letters that fold to one letter
-	rareFrom, rareTo string      // full-width, newer and other scripts' letters
+	wideFrom, wideTo string      // full-width letters and digits
+	rareFrom, rareTo string      // newer and other scripts' letters
 	expansions       [][2]string // letters that fold to several
 }
 
@@ -151,15 +155,19 @@ var pgFoldRules = sync.OnceValue(func() pgRules {
 	}
 
 	var rules pgRules
-	var from, to, rareFrom, rareTo strings.Builder
-	rare := map[rune]bool{}
+	var from, to, wideFrom, wideTo, rareFrom, rareTo strings.Builder
+	wide, rare := map[rune]bool{}, map[rune]bool{}
 	for _, letter := range slices.Sorted(maps.Keys(mapped)) {
 		folded := mapped[letter]
 		switch {
 		case utf8.RuneCountInString(folded) > 1:
 			rules.expansions = append(rules.expansions, [2]string{string(letter), folded})
+		case unicode.Is(serverKnows, letter) && width.LookupRune(letter).Kind() == width.EastAsianFullwidth:
+			wide[letter] = true
+			wideFrom.WriteRune(letter)
+			wideTo.WriteString(folded)
 		case unicode.In(letter, unicode.Latin, unicode.Greek, unicode.Common, unicode.Inherited) &&
-			unicode.Is(serverKnows, letter) && width.LookupRune(letter).Kind() != width.EastAsianFullwidth:
+			unicode.Is(serverKnows, letter):
 			from.WriteRune(letter)
 			to.WriteString(folded)
 		default:
@@ -169,11 +177,12 @@ var pgFoldRules = sync.OnceValue(func() pgRules {
 		}
 	}
 
-	var needsMapping, needsRare []rune
+	var needsMapping, needsWideOrRare, needsRare []rune
 	isMapped := func(r rune) bool {
 		_, ok := mapped[r]
 		return ok
 	}
+	isWide := func(r rune) bool { return wide[r] }
 	isRare := func(r rune) bool { return rare[r] }
 	for _, r := range needsFold {
 		decomposed := norm.NFD.String(string(r))
@@ -182,14 +191,20 @@ var pgFoldRules = sync.OnceValue(func() pgRules {
 		if strings.ContainsFunc(decomposed, isMapped) || strings.ContainsFunc(lowered, isMapped) {
 			needsMapping = append(needsMapping, r)
 		}
-		if strings.ContainsFunc(decomposed, isRare) || strings.ContainsFunc(lowered, isRare) {
+		needsRareList := strings.ContainsFunc(decomposed, isRare) || strings.ContainsFunc(lowered, isRare)
+		if needsRareList {
 			needsRare = append(needsRare, r)
+		}
+		if needsRareList || strings.ContainsFunc(decomposed, isWide) || strings.ContainsFunc(lowered, isWide) {
+			needsWideOrRare = append(needsWideOrRare, r)
 		}
 	}
 
-	rules.needsFold, rules.needsMapping, rules.needsRare = pgClass(needsFold), pgClass(needsMapping), pgClass(needsRare)
+	rules.needsFold, rules.needsMapping = pgClass(needsFold), pgClass(needsMapping)
+	rules.needsWideOrRare, rules.needsRare = pgClass(needsWideOrRare), pgClass(needsRare)
 	rules.letters, rules.marks = pgClass(letters), pgClass(marks)
 	rules.from, rules.to = from.String(), to.String()
+	rules.wideFrom, rules.wideTo = wideFrom.String(), wideTo.String()
 	rules.rareFrom, rules.rareTo = rareFrom.String(), rareTo.String()
 	return rules
 })
