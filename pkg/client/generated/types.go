@@ -969,32 +969,36 @@ type CLIEmbeddingsPlanResponse struct {
 }
 
 type CLIQueryMessageSummary struct {
-	AttachmentCount      int64      `json:"attachment_count"`
-	AttachmentNames      []string   `json:"attachment_names,omitempty"`
-	Bcc                  []Address  `json:"bcc,omitempty"`
-	BodyText             *string    `json:"body_text,omitzero"`
-	Cc                   []Address  `json:"cc,omitempty"`
-	ConversationID       int64      `json:"conversation_id"`
-	ConversationTitle    *string    `json:"conversation_title,omitzero"`
-	DeletedAt            *time.Time `json:"deleted_at,omitempty"`
-	FromEmail            string     `json:"from_email" validate:"required"`
-	FromName             string     `json:"from_name" validate:"required"`
-	FromPhone            *string    `json:"from_phone,omitzero"`
-	HasAttachments       bool       `json:"has_attachments"`
-	HiddenTextPresent    bool       `json:"hidden_text_present"`
-	ID                   int64      `json:"id"`
-	Labels               []string   `json:"labels" validate:"required"`
-	MatchSnippet         *string    `json:"match_snippet,omitzero"`
-	MessageType          *string    `json:"message_type,omitzero"`
-	SentAt               time.Time  `json:"sent_at" validate:"required"`
-	SizeEstimate         int64      `json:"size_estimate"`
-	Snippet              string     `json:"snippet" validate:"required"`
-	SourceConversationID string     `json:"source_conversation_id" validate:"required"`
-	SourceID             *int64     `json:"source_id,omitempty"`
-	SourceMessageID      string     `json:"source_message_id" validate:"required"`
-	Subject              string     `json:"subject" validate:"required"`
-	To                   []Address  `json:"to,omitempty"`
-	WebURL               *string    `json:"web_url,omitzero"`
+	AttachmentCount      int64             `json:"attachment_count"`
+	AttachmentNames      []string          `json:"attachment_names,omitempty"`
+	Bcc                  []Address         `json:"bcc,omitempty"`
+	BodyText             *string           `json:"body_text,omitzero"`
+	Cc                   []Address         `json:"cc,omitempty"`
+	ConversationID       int64             `json:"conversation_id"`
+	ConversationTitle    *string           `json:"conversation_title,omitzero"`
+	DeletedAt            *time.Time        `json:"deleted_at,omitempty"`
+	FromEmail            string            `json:"from_email" validate:"required"`
+	FromName             string            `json:"from_name" validate:"required"`
+	FromPhone            *string           `json:"from_phone,omitzero"`
+	HasAttachments       bool              `json:"has_attachments"`
+	HiddenTextPresent    bool              `json:"hidden_text_present"`
+	ID                   int64             `json:"id"`
+	IsDraft              *bool             `json:"is_draft,omitempty"`
+	IsEdited             *bool             `json:"is_edited,omitempty"`
+	Labels               []string          `json:"labels" validate:"required"`
+	MatchSnippet         *string           `json:"match_snippet,omitzero"`
+	MessageType          *string           `json:"message_type,omitzero"`
+	Reactions            []MessageReaction `json:"reactions,omitempty"`
+	ReplyToMessageID     *int64            `json:"reply_to_message_id,omitempty"`
+	SentAt               time.Time         `json:"sent_at" validate:"required"`
+	SizeEstimate         int64             `json:"size_estimate"`
+	Snippet              string            `json:"snippet" validate:"required"`
+	SourceConversationID string            `json:"source_conversation_id" validate:"required"`
+	SourceID             *int64            `json:"source_id,omitempty"`
+	SourceMessageID      string            `json:"source_message_id" validate:"required"`
+	Subject              string            `json:"subject" validate:"required"`
+	To                   []Address         `json:"to,omitempty"`
+	WebURL               *string           `json:"web_url,omitzero"`
 }
 
 func (c CLIQueryMessageSummary) Validate() error {
@@ -1021,6 +1025,13 @@ func (c CLIQueryMessageSummary) Validate() error {
 	}
 	if err := typesValidator.Var(c.Labels, "required"); err != nil {
 		errors = errors.Append("Labels", err)
+	}
+	for i, item := range c.Reactions {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Reactions[%d]", i), err)
+			}
+		}
 	}
 	if err := typesValidator.Var(c.SentAt, "required"); err != nil {
 		errors = errors.Append("SentAt", err)
@@ -3005,12 +3016,15 @@ type CliMessageResponse struct {
 	HiddenTextPresent bool                   `json:"hidden_text_present"`
 	ID                int64                  `json:"id"`
 	ImportedRecords   []ImportedRecord       `json:"imported_records,omitempty"`
+	IsDraft           *bool                  `json:"is_draft,omitempty"`
+	IsEdited          *bool                  `json:"is_edited,omitempty"`
 	Labels            []string               `json:"labels" validate:"required"`
 	LinkedMessageIds  []int64                `json:"linked_message_ids,omitempty"`
 	MessageType       *string                `json:"message_type,omitzero"`
 
 	// RawVersions Earlier raw payloads replaced by later writes, oldest first
 	RawVersions      []MessageRawVersion `json:"raw_versions,omitempty"`
+	Reactions        []MessageReaction   `json:"reactions,omitempty"`
 	ReceivedAt       *time.Time          `json:"received_at" validate:"required"`
 	RelatedMessageID *int64              `json:"related_message_id,omitempty"`
 	ReplyToMessageID *int64              `json:"reply_to_message_id,omitempty"`
@@ -3108,6 +3122,13 @@ func (c CliMessageResponse) Validate() error {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("RawVersions[%d]", i), err)
+			}
+		}
+	}
+	for i, item := range c.Reactions {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Reactions[%d]", i), err)
 			}
 		}
 	}
@@ -5051,6 +5072,7 @@ type EntryRow struct {
 
 	// InboxState Provider Inbox membership last observed by sync; missing observations are unknown.
 	InboxState                 *EntryRowInboxState `json:"inbox_state,omitempty"`
+	IsDraft                    *bool               `json:"is_draft,omitempty"`
 	Key                        string              `json:"key" validate:"required"`
 	Kind                       string              `json:"kind" validate:"required"`
 	Match                      MatchSummary        `json:"match"`
@@ -7018,11 +7040,15 @@ type HybridSearchItem struct {
 	HasAttachments    bool                `json:"has_attachments"`
 	HiddenTextPresent bool                `json:"hidden_text_present"`
 	ID                int64               `json:"id"`
+	IsDraft           *bool               `json:"is_draft,omitempty"`
+	IsEdited          *bool               `json:"is_edited,omitempty"`
 	Labels            []string            `json:"labels" validate:"required"`
 	Matches           []HybridSearchMatch `json:"matches,omitempty"`
 	MatchesTruncated  *bool               `json:"matches_truncated,omitempty"`
 	MessageType       *string             `json:"message_type,omitzero"`
+	Reactions         []MessageReaction   `json:"reactions,omitempty"`
 	Recipients        *MessageRecipients  `json:"recipients,omitempty"`
+	ReplyToMessageID  *int64              `json:"reply_to_message_id,omitempty"`
 	Score             *ScoreBreakdown     `json:"score,omitempty"`
 	SentAt            string              `json:"sent_at" validate:"required"`
 	SizeBytes         int64               `json:"size_bytes"`
@@ -7042,6 +7068,13 @@ func (h HybridSearchItem) Validate() error {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("Matches[%d]", i), err)
+			}
+		}
+	}
+	for i, item := range h.Reactions {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Reactions[%d]", i), err)
 			}
 		}
 	}
@@ -9213,6 +9246,7 @@ type MergeRequest struct {
 
 type MessageDetail struct {
 	AttachmentCount *int64           `json:"attachment_count,omitempty"`
+	AttachmentNames []string         `json:"attachment_names,omitempty"`
 	Attachments     []AttachmentInfo `json:"attachments" validate:"required"`
 	Bcc             []string         `json:"bcc,omitempty"`
 	Body            string           `json:"body" validate:"required"`
@@ -9241,6 +9275,8 @@ type MessageDetail struct {
 
 	// ImportedRecords Explicit transactional claims supplied with an imported message
 	ImportedRecords []ImportedRecord `json:"imported_records,omitempty"`
+	IsDraft         *bool            `json:"is_draft,omitempty"`
+	IsEdited        *bool            `json:"is_edited,omitempty"`
 	IsFromMe        *bool            `json:"is_from_me,omitempty"`
 	Labels          []string         `json:"labels" validate:"required"`
 
@@ -9250,6 +9286,7 @@ type MessageDetail struct {
 
 	// RawVersions Earlier raw payloads replaced by later writes, oldest first
 	RawVersions      []MessageRawVersion `json:"raw_versions,omitempty"`
+	Reactions        []MessageReaction   `json:"reactions,omitempty"`
 	Recipients       *MessageRecipients  `json:"recipients,omitempty"`
 	RelatedMessageID *int64              `json:"related_message_id,omitempty"`
 	ReplyToMessageID *int64              `json:"reply_to_message_id,omitempty"`
@@ -9318,6 +9355,13 @@ func (m MessageDetail) Validate() error {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("RawVersions[%d]", i), err)
+			}
+		}
+	}
+	for i, item := range m.Reactions {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Reactions[%d]", i), err)
 			}
 		}
 	}
@@ -9538,6 +9582,15 @@ func (m MessageRawVersion) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(m))
 }
 
+type MessageReaction struct {
+	Type  string `json:"type" validate:"required"`
+	Value string `json:"value" validate:"required"`
+}
+
+func (m MessageReaction) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
 type MessageRecipients struct {
 	Bcc []Address `json:"bcc,omitempty"`
 	Cc  []Address `json:"cc,omitempty"`
@@ -9654,6 +9707,7 @@ func (m MessageReference) Validate() error {
 
 type MessageSummary struct {
 	AttachmentCount   *int64             `json:"attachment_count,omitempty"`
+	AttachmentNames   []string           `json:"attachment_names,omitempty"`
 	Bcc               []string           `json:"bcc,omitempty"`
 	Cc                []string           `json:"cc,omitempty"`
 	ConversationID    *int64             `json:"conversation_id,omitempty"`
@@ -9665,9 +9719,13 @@ type MessageSummary struct {
 	HasAttachments    bool               `json:"has_attachments"`
 	HiddenTextPresent bool               `json:"hidden_text_present"`
 	ID                int64              `json:"id"`
+	IsDraft           *bool              `json:"is_draft,omitempty"`
+	IsEdited          *bool              `json:"is_edited,omitempty"`
 	Labels            []string           `json:"labels" validate:"required"`
 	MessageType       *string            `json:"message_type,omitzero"`
+	Reactions         []MessageReaction  `json:"reactions,omitempty"`
 	Recipients        *MessageRecipients `json:"recipients,omitempty"`
+	ReplyToMessageID  *int64             `json:"reply_to_message_id,omitempty"`
 	SentAt            string             `json:"sent_at" validate:"required"`
 	SizeBytes         int64              `json:"size_bytes"`
 	Snippet           string             `json:"snippet" validate:"required"`
@@ -9681,6 +9739,13 @@ func (m MessageSummary) Validate() error {
 	var errors runtime.ValidationErrors
 	if err := typesValidator.Var(m.Labels, "required"); err != nil {
 		errors = errors.Append("Labels", err)
+	}
+	for i, item := range m.Reactions {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Reactions[%d]", i), err)
+			}
+		}
 	}
 	if m.Recipients != nil {
 		if v, ok := any(m.Recipients).(runtime.Validator); ok {
@@ -18985,16 +19050,21 @@ func (t TextSearchResponse) Validate() error {
 }
 
 type ThreadMessage struct {
-	AttachmentCount     int64      `json:"attachment_count"`
-	Cc                  []Address  `json:"cc" validate:"required"`
-	DeletedFromSourceAt *time.Time `json:"deleted_from_source_at,omitempty"`
-	From                []Address  `json:"from" validate:"required"`
-	HasRaw              bool       `json:"has_raw"`
-	ID                  int64      `json:"id"`
-	SentAt              *time.Time `json:"sent_at,omitempty"`
-	SourceMessageID     string     `json:"source_message_id" validate:"required"`
-	Subject             string     `json:"subject" validate:"required"`
-	To                  []Address  `json:"to" validate:"required"`
+	AttachmentCount     int64             `json:"attachment_count"`
+	AttachmentNames     []string          `json:"attachment_names,omitempty"`
+	Cc                  []Address         `json:"cc" validate:"required"`
+	DeletedFromSourceAt *time.Time        `json:"deleted_from_source_at,omitempty"`
+	From                []Address         `json:"from" validate:"required"`
+	HasRaw              bool              `json:"has_raw"`
+	ID                  int64             `json:"id"`
+	IsDraft             *bool             `json:"is_draft,omitempty"`
+	IsEdited            *bool             `json:"is_edited,omitempty"`
+	Reactions           []MessageReaction `json:"reactions,omitempty"`
+	ReplyToMessageID    *int64            `json:"reply_to_message_id,omitempty"`
+	SentAt              *time.Time        `json:"sent_at,omitempty"`
+	SourceMessageID     string            `json:"source_message_id" validate:"required"`
+	Subject             string            `json:"subject" validate:"required"`
+	To                  []Address         `json:"to" validate:"required"`
 }
 
 func (t ThreadMessage) Validate() error {
@@ -19016,6 +19086,13 @@ func (t ThreadMessage) Validate() error {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("From[%d]", i), err)
+			}
+		}
+	}
+	for i, item := range t.Reactions {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Reactions[%d]", i), err)
 			}
 		}
 	}

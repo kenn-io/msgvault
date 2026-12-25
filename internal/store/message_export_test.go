@@ -332,10 +332,17 @@ func TestExportMessagesNormalizesConversationsAuthorsAndDeletion(t *testing.T) {
 		t, st, source.ID, threadID, "thread-message", "discord",
 		start, "thread body", "", 0, true, false,
 	)
-	insertMessageExportMessage(
+	hidden := insertMessageExportMessage(
 		t, st, source.ID, channelID, "hidden", "discord",
 		start, "hidden body", "", 0, false, true,
 	)
+	actor := insertMessageExportParticipant(t, st, "actor@example.test", "Actor")
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET is_edited=TRUE, reply_to_message_id=? WHERE id=?"), hidden, threadMessageID)
+	requirements.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO reactions(message_id,participant_id,reaction_type,reaction_value,removed_at) VALUES (?,?,'emoji','👍',NULL),(?,?,'emoji','👎',CURRENT_TIMESTAMP),(?,?,'emoji','❤️',NULL)`), threadMessageID, actor, threadMessageID, actor, threadMessageID, actor)
+	requirements.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO attachments(message_id,filename,mime_type,size,storage_path) VALUES (?,'b.pdf','application/pdf',10,'synthetic'),(?,'a.pdf','application/pdf',20,'synthetic')`), threadMessageID, threadMessageID)
+	requirements.NoError(err)
 	requirements.NoError(st.SetMessageMetadata(
 		threadMessageID,
 		sql.NullString{String: `{"author_display_name":"Example User"}`, Valid: true},
@@ -356,9 +363,33 @@ func TestExportMessagesNormalizesConversationsAuthorsAndDeletion(t *testing.T) {
 	assertions.Equal("parent", *sink.conversations[0].ParentID)
 	requirements.Len(sink.messages, 1)
 	assertions.True(sink.messages[0].DeletedFromSource)
+	assertions.Nil(sink.messages[0].ReplyToID)
+	assertions.True(sink.messages[0].Edited)
+	assertions.Equal([]string{"b.pdf", "a.pdf"}, sink.messages[0].AttachmentNames)
+	assertions.Equal([]store.MessageReaction{{Type: "emoji", Value: "👍"}, {Type: "emoji", Value: "❤️"}}, sink.messages[0].Reactions)
+	marks, err := st.LoadMessageMarks(t.Context(), []int64{threadMessageID})
+	requirements.NoError(err)
+	detail := marks[threadMessageID]
+	assertions.Nil(detail.ReplyToMessageID)
+	assertions.Equal(sink.messages[0].Reactions, detail.Reactions)
+	assertions.Equal(sink.messages[0].AttachmentNames, detail.AttachmentNames)
+	assertions.True(detail.IsEdited)
 	requirements.NotNil(sink.messages[0].Author)
 	assertions.Equal("Example User", sink.messages[0].Author.DisplayName)
 	assertions.Empty(sink.messages[0].Author.Address)
+
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET deleted_at=NULL, deleted_from_source_at=CURRENT_TIMESTAMP WHERE id=?"), hidden)
+	requirements.NoError(err)
+	sink = &collectingMessageExportSink{}
+	_, err = st.ExportMessages(t.Context(), store.MessageExportFilter{Start: start, End: start.Add(time.Hour)}, sink)
+	requirements.NoError(err)
+	requirements.Len(sink.messages, 2)
+	for _, msg := range sink.messages {
+		if msg.ID == "thread-message" {
+			requirements.NotNil(msg.ReplyToID)
+			assertions.Equal("hidden", *msg.ReplyToID)
+		}
+	}
 }
 
 func TestExportMessagesUsesClosedConversationVocabulary(t *testing.T) {

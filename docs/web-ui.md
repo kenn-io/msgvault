@@ -235,6 +235,8 @@ lists follow the same **Person** filter.
 
 ## Read messages
 
+A **Draft** chip marks an unsent draft in search results and in threads.
+
 Open a `/messages/<id>` link to jump straight to that message in the reader.
 CLI `search --json` and `show-message --json` responses include a `web_url`
 whenever the selected daemon has an HTTP address. That link uses the daemon's

@@ -487,6 +487,7 @@ type CLISyncRequest struct {
 	After                 string
 	Limit                 int
 	OperationID           string
+	YieldGate             func() bool `json:"-"`
 	Folders               []string
 	SkipFolders           []string
 }
@@ -886,6 +887,10 @@ type cliAccountResponse struct {
 
 type cliMessageResponse struct {
 	senderclass.Readout
+
+	IsDraft   bool                    `json:"is_draft,omitzero"`
+	IsEdited  bool                    `json:"is_edited,omitzero"`
+	Reactions []store.MessageReaction `json:"reactions,omitempty"`
 
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
@@ -3917,6 +3922,9 @@ func cliMessageResponseFromQuery(msg *query.MessageDetail) cliMessageResponse {
 		MessageType:          msg.MessageType,
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
+		IsDraft:              msg.IsDraft,
+		IsEdited:             msg.IsEdited,
+		Reactions:            msg.Reactions,
 		ReplyToMessageID:     msg.ReplyToMessageID,
 		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,

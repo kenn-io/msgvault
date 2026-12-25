@@ -603,6 +603,11 @@ func senderEmail(email, name, from string) string {
 func querySummaryFromAPIMessage(msg store.APIMessage, recipients *generated.MessageRecipients) query.MessageSummary {
 	to, cc, bcc := messageRecipients(&msg, recipients)
 	return query.MessageSummary{
+		IsDraft:              msg.IsDraft,
+		IsEdited:             msg.IsEdited,
+		Reactions:            msg.Reactions,
+		ReplyToMessageID:     msg.ReplyToMessageID,
+		AttachmentNames:      msg.AttachmentNames,
 		ID:                   msg.ID,
 		SourceID:             msg.SourceID,
 		SourceMessageID:      msg.SourceMessageID,
@@ -817,6 +822,9 @@ func queryDetailFromAPIMessage(msg *store.APIMessage, recipients *generated.Mess
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
 		ReplyToMessageID:     msg.ReplyToMessageID,
+		IsDraft:              msg.IsDraft,
+		IsEdited:             msg.IsEdited,
+		Reactions:            msg.Reactions,
 		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,
 		ID:                   msg.ID,
@@ -910,6 +918,10 @@ func (e *Engine) GetMessageSummariesByIDs(ctx context.Context, ids []int64) ([]q
 			continue
 		}
 		summary := query.MessageSummary{
+			IsDraft:              md.IsDraft,
+			IsEdited:             md.IsEdited,
+			Reactions:            md.Reactions,
+			ReplyToMessageID:     md.ReplyToMessageID,
 			ID:                   md.ID,
 			WebURL:               md.WebURL,
 			SourceID:             md.SourceID,
@@ -925,6 +937,11 @@ func (e *Engine) GetMessageSummariesByIDs(ctx context.Context, ids []int64) ([]q
 			HiddenTextPresent:    md.HiddenTextPresent,
 			AttachmentCount:      len(md.Attachments),
 			Labels:               md.Labels,
+		}
+		for _, file := range md.Attachments {
+			if file.Filename != "" {
+				summary.AttachmentNames = append(summary.AttachmentNames, file.Filename)
+			}
 		}
 		// Carry sender details from the first From address so daemon-backed
 		// MCP search_messages/find_similar_messages responses don't
