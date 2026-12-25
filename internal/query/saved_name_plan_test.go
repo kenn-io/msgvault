@@ -44,7 +44,9 @@ func TestMetadataSearchReadsSavedNamesOnce(t *testing.T) {
 	}
 	var raw []byte
 	require.NoError(engine.QueryRowContext(t.Context(), "EXPLAIN (ANALYZE, FORMAT JSON) "+statement, args...).Scan(&raw))
-	var plan []struct{ Plan planNode }
+	var plan []struct {
+		Plan planNode `json:"Plan"`
+	}
 	require.NoError(json.Unmarshal(raw, &plan))
 	var read int
 	var walk func(node planNode)
