@@ -1911,14 +1911,11 @@ func (m Model) searchInputValidationError(queryStr string) error {
 		return nil
 	}
 	parsed := search.ParseWithOR(queryStr, m.searchMode != actions.SearchModeSemantic)
-	if m.searchMode == actions.SearchModeSemantic {
-		if parsed.Err() == nil && len(parsed.TextTerms) == 0 {
-			return errors.New("semantic search requires free text")
-		}
-		return nil
-	}
 	if err := parsed.Err(); err != nil {
 		return fmt.Errorf("invalid search query: %w", err)
+	}
+	if m.searchMode == actions.SearchModeSemantic && len(parsed.TextTerms) == 0 {
+		return errors.New("semantic search requires free text")
 	}
 	return nil
 }

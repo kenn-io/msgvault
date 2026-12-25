@@ -24303,6 +24303,11 @@ paths:
           name: message_type
           schema:
             type: string
+        - description: Order matches by date (default) or relevance
+          in: query
+          name: sort
+          schema:
+            type: string
         - description: "Source deletion scope: active (default), deleted, or any"
           in: query
           name: deletion_scope

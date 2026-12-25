@@ -948,7 +948,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.ToAddrs}, {"cc", q.CcAddrs}, {"bcc", q.BccAddrs}} {
 		for _, addr := range group.addrs {
-			match, arg := recipientAddressMatch(addr)
+			match, arg := s.recipientAddressMatch(addr)
 			if !rowIDs {
 				operators = append(operators, searchOperator{condition: len(conditions), matching: fmt.Sprintf(`SELECT mr2.message_id FROM message_recipients mr2 INDEXED BY idx_message_recipients_participant
 					WHERE mr2.recipient_type = '%s' AND mr2.participant_id IN
@@ -1099,7 +1099,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.Exclude.ToAddrs}, {"cc", q.Exclude.CcAddrs}, {"bcc", q.Exclude.BccAddrs}} {
 		for _, addr := range group.addrs {
-			match, arg := recipientAddressMatch(addr)
+			match, arg := s.recipientAddressMatch(addr)
 			conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
 			SELECT 1 FROM message_recipients mr2
 			JOIN participants p2 ON p2.id = mr2.participant_id
@@ -1373,12 +1373,16 @@ func (s *Store) searchMessagesQueryNoFTS(
 
 // recipientAddressMatch compares participant p2's email address with one
 // to:, cc:, or bcc: value. A complete mailbox must match exactly, ignoring
-// case; any other value matches as a substring.
-func recipientAddressMatch(addr string) (string, any) {
+// case. Match domains and dotted names at address boundaries and other fragments anywhere.
+func (s *Store) recipientAddressMatch(addr string) (string, any) {
+	addr = strings.ToLower(addr)
+	if condition, pattern, ok := search.DottedAddressMatch("p2.email_address", addr, s.dialect.UnicodeLowerExpression); ok {
+		return condition, pattern
+	}
 	if address, err := search.ParseAccountAddress(addr); err == nil {
 		return "LOWER(p2.email_address) = ?", address
 	}
-	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, "%" + escapeLike(strings.ToLower(addr)) + "%"
+	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, "%" + escapeLike(addr) + "%"
 }
 
 // escapeLike escapes SQL LIKE special characters (%, _) so they are

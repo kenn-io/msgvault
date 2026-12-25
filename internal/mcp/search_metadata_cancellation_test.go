@@ -16,6 +16,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/testutil/sqlobserve"
@@ -64,7 +65,7 @@ func TestSearchMetadataHTTPDisconnectCancelsSQLite(t *testing.T) {
 			defer cancel()
 			body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_metadata","arguments":{"query":"subject:note","limit":2}}}`
 			if version == "2026-07-28" {
-				body = task3ToolCallBody(1, ToolSearchMetadata, `{"query":"subject:note","limit":2}`)
+				body = task3ToolCallBody(1, messages.ToolSearchMetadata, `{"query":"subject:note","limit":2}`)
 			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/mcp", strings.NewReader(body))
 			require.NoError(err)
@@ -72,7 +73,7 @@ func TestSearchMetadataHTTPDisconnectCancelsSQLite(t *testing.T) {
 			req.Header.Set("Accept", "application/json, text/event-stream")
 			req.Header.Set("Mcp-Protocol-Version", version)
 			req.Header.Set("Mcp-Method", "tools/call")
-			req.Header.Set("Mcp-Name", ToolSearchMetadata)
+			req.Header.Set("Mcp-Name", messages.ToolSearchMetadata)
 			responseDone := make(chan error, 1)
 			go func() {
 				resp, err := server.Client().Do(req)
