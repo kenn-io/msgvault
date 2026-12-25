@@ -1,10 +1,13 @@
 package query_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"unicode"
@@ -103,6 +106,44 @@ func TestPostgreSQLFoldMatchesTextmatch(t *testing.T) {
 	require.NoError(t, rows.Err())
 	assert.Equal(t, 3*(int(unicode.MaxRune)-2048)+2, checked)
 	assert.Empty(t, wrong)
+}
+
+// A database whose LC_CTYPE is C lowercases only ASCII letters by itself.
+func TestPostgreSQLFoldInCLocaleDatabase(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	if !st.IsPostgreSQL() {
+		t.Skip("PostgreSQL only")
+	}
+	require := require.New(t)
+	ctx := t.Context()
+	var name string
+	require.NoError(st.DB().QueryRowContext(ctx,
+		`SELECT 'msgvault_c_' || substr(md5(random()::text), 1, 12)`).Scan(&name))
+	_, err := st.DB().ExecContext(ctx,
+		`CREATE DATABASE `+name+` ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0`)
+	require.NoError(err)
+	t.Cleanup(func() {
+		_, err := st.DB().ExecContext(context.WithoutCancel(ctx), `DROP DATABASE `+name+` WITH (FORCE)`)
+		assert.NoError(t, err)
+	})
+	target, err := url.Parse(os.Getenv("MSGVAULT_TEST_DB"))
+	require.NoError(err)
+	target.Path = "/" + name
+	db, err := sql.Open("pgx", target.String())
+	require.NoError(err)
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
+
+	dialect := &store.PostgreSQLDialect{}
+	stmt := `SELECT ` + dialect.FoldExpression("body") + `, ` +
+		strings.Replace(dialect.FoldExpression("?"), "?", "body", 1) +
+		` FROM (SELECT $1::text AS body) AS input`
+	for _, text := range []string{"ОТЧЁТ", "Отчет", "Øyvind", "ΑΘΉΝΑ"} {
+		var column, parameter string
+		require.NoError(db.QueryRowContext(ctx, stmt, text).Scan(&column, &parameter))
+		assert.Equal(t, textmatch.Fold(text), column, "column %q", text)
+		assert.Equal(t, textmatch.Fold(text), parameter, "parameter %q", text)
+	}
 }
 
 // TestTextFoldFilters gives each field its own message, so every filter has to

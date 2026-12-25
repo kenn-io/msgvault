@@ -20,9 +20,8 @@ import (
 // appears once in the result; a column picks the cheapest form that folds it.
 func FoldPostgreSQL(expr string) string {
 	rules := pgFoldRules()
-	// Turkish and Azeri databases lowercase I to a dotless ı, so every lower()
-	// gets an i instead.
-	decomposed := "lower(translate(normalize(" + expr + ", NFD), 'I', 'i'))"
+	param := expr == "?" || strings.HasPrefix(expr, "$")
+	decomposed := "lower(" + pgCapitalsLowered("normalize("+expr+", NFD)", param) + ")"
 	stripped := rules.stripMarks(decomposed)
 	// mapped translates the letters in from, and expands the longer ones.
 	mapped := func(from, to string) string {
@@ -33,16 +32,47 @@ func FoldPostgreSQL(expr string) string {
 		return "normalize(" + out + ", NFC)"
 	}
 	full := mapped(rules.from+rules.rareFrom, rules.to+rules.rareTo)
-	if expr == "?" || strings.HasPrefix(expr, "$") {
+	if param {
 		return full
 	}
 	// translate() scans its whole list for every character, so the rare letters,
 	// which are most of the list, are in it only for values that hold one.
 	return "CASE WHEN octet_length(" + expr + ") = char_length(" + expr + ") OR " +
-		expr + " !~ '" + rules.needsFold + "' THEN LOWER(translate(" + expr + ", 'I', 'i'))" +
+		expr + " !~ '" + rules.needsFold + "' THEN LOWER(" + pgCapitalsLowered(expr, false) + ")" +
 		" WHEN " + expr + " !~ '" + rules.needsMapping + "' THEN normalize(" + stripped + ", NFC)" +
 		" WHEN " + expr + " !~ '" + rules.needsRare + "' THEN " + mapped(rules.from, rules.to) +
 		" ELSE " + full + " END"
+}
+
+// pgCapitals lists the letters lowercased ahead of lower(): I, which Turkish and
+// Azeri databases turn into a dotless ı, then every non-ASCII capital, which C
+// and POSIX databases leave alone.
+var pgCapitals = sync.OnceValue(func() (c struct{ class, from, to string }) {
+	from, to := []rune("I"), []rune("i")
+	for r := rune(utf8.RuneSelf); r <= unicode.MaxRune; r++ {
+		if lowered := unicode.ToLower(r); lowered != r {
+			from, to = append(from, r), append(to, lowered)
+		}
+	}
+	c.class, c.from, c.to = pgClass(slices.Clone(from)), string(from), string(to)
+	return c
+})
+
+// pgCapitalsLowered lowercases in expr what lower() may get wrong. The test of
+// lower() is constant, so PostgreSQL settles it while planning and most
+// databases translate I alone. The others pay for the whole list once for a
+// parameter. A column is first narrowed to the capitals each value holds, since
+// translate() scans its whole list for every character.
+func pgCapitalsLowered(expr string, param bool) string {
+	const lowers = "lower('Ø') = 'ø'"
+	c := pgCapitals()
+	if param {
+		return "translate(" + expr + ", CASE WHEN " + lowers + " THEN 'I' ELSE '" + c.from +
+			"' END, CASE WHEN " + lowers + " THEN 'i' ELSE '" + c.to + "' END)"
+	}
+	held := "regexp_replace(" + expr + ", '[^" + c.class[1:] + "+', '', 'g')"
+	return "CASE WHEN " + lowers + " THEN translate(" + expr + ", 'I', 'i') ELSE translate(" + expr +
+		", " + held + ", translate(" + held + ", '" + c.from + "', '" + c.to + "')) END"
 }
 
 type pgRules struct {
