@@ -38,6 +38,9 @@ var deduplicateCmd = &cobra.Command{
 			return nil
 		}
 		err := usageErr(cmd, fmt.Errorf("%q takes no arguments, got %q", cmd.CommandPath(), args[0]))
+		if cmd.Flags().Changed("undo") {
+			return withHint(err, "to undo several runs, repeat --undo <batch-id>")
+		}
 		return withHint(err, "to deduplicate one account, use --account <name>")
 	},
 	Long: `Find and merge duplicate messages within a single account

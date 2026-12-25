@@ -212,6 +212,23 @@ func TestCommandsRefuseUnusedArgs(t *testing.T) {
 	assert.Contains(stderr.String(), `"alice@example.com"`)
 	assert.Contains(stderr.String(), "--account")
 
+	stderr.Reset()
+	rootCmd.SetArgs([]string{"deduplicate", "--undo", "batch1", "batch2", "--home", t.TempDir()})
+	err = executeRootContext(t.Context(), rootCmd)
+	require.Error(err)
+	assert.Equal(2, ExitCode(err))
+	assert.Contains(stderr.String(), "repeat --undo <batch-id>")
+
+	// A real help topic followed by an extra word.
+	stdout.Reset()
+	stderr.Reset()
+	rootCmd.SetArgs([]string{"help", "search", "extra"})
+	err = executeRootContext(t.Context(), rootCmd)
+	require.Error(err)
+	assert.Equal(2, ExitCode(err))
+	assert.Empty(stdout.String())
+	assert.Contains(stderr.String(), `unknown help topic "search extra"`)
+
 	// Commands that take any number of words. Every other command must have a limit.
 	variadic := map[string]bool{
 		"chat find": true, "cli search": true, "deletion stage": true,
