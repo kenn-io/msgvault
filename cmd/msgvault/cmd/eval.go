@@ -559,19 +559,15 @@ func (e *evaluator) rankedVector(mode, qstr string, q *search.Query) ([]string, 
 	if err != nil {
 		return nil, fmt.Errorf("build filter: %w", err)
 	}
-	subjectTerms := make([]string, 0, len(q.TextTerms))
-	for _, t := range q.TextTerms {
-		subjectTerms = append(subjectTerms, strings.ToLower(t))
-	}
 	freeText := strings.Join(q.TextTerms, " ")
 
 	return e.rankedKeys(func(n int) (fetchResult, error) {
 		hits, meta, err := e.heng.Search(e.ctx, hybrid.SearchRequest{
-			Mode:         hybrid.Mode(mode),
-			FreeText:     freeText,
-			Filter:       filter,
-			Limit:        n,
-			SubjectTerms: subjectTerms,
+			Mode:     hybrid.Mode(mode),
+			FreeText: freeText,
+			Filter:   filter,
+			Limit:    n,
+			Terms:    q.TextTerms,
 		})
 		if err != nil {
 			return fetchResult{}, err

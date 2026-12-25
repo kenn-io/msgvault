@@ -12,6 +12,15 @@ import (
 // before the lexical and vector candidate caps. All filters still apply in
 // the analytical query. An empty intersection lets us skip the index.
 func ApplyLexicalFilterPushdown(parsed *search.Query, filters Context) bool {
+	if len(filters.ParticipantIDs) > 0 {
+		parsed.ParticipantGroups = append(parsed.ParticipantGroups, filters.ParticipantIDs)
+	}
+	parsed.ParticipantGroups = append(parsed.ParticipantGroups, filters.AdditionalParticipantGroups...)
+	for _, group := range append([][]string{filters.Domains}, filters.AdditionalDomainGroups...) {
+		if len(group) > 0 {
+			parsed.DomainGroups = append(parsed.DomainGroups, group)
+		}
+	}
 	parsed.AccountScopes = append(parsed.AccountScopes, search.CloneAccountScopes(filters.AccountScopes)...)
 	if len(filters.SourceIDs) > 0 {
 		if len(parsed.AccountIDs) == 0 {

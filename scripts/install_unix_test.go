@@ -3,11 +3,15 @@
 package scripts
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -30,18 +34,40 @@ func TestInstallPath(t *testing.T) {
 	tools := filepath.Join(fixture, "tools")
 	req.NoError(os.Mkdir(tools, 0o700))
 	// The shell probes also read system login profiles that use these tools.
-	for name := range strings.FieldsSeq("uname mkdir mktemp tar gzip mv chmod grep tail dirname rm cp id run-parts tr cat sed sort awk") {
+	for name := range strings.FieldsSeq("uname mkdir mktemp tar gzip mv chmod grep tail dirname rm cp id run-parts tr cat sed sort awk sha256sum shasum") {
 		path, err := exec.LookPath(name)
 		if err == nil {
 			req.NoError(os.Symlink(path, filepath.Join(tools, name)))
 		}
 	}
-	req.NoError(os.WriteFile(filepath.Join(fixture, "msgvault"), []byte("#!/bin/sh\nprintf 'installed sentinel\\n'\n"), 0o700))
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	archive := filepath.Join(fixture, "release.tar.gz")
-	output, err := exec.CommandContext(ctx, "tar", "-czf", archive, "-C", fixture, "msgvault").CombinedOutput()
-	req.NoError(err, string(output))
+	name := fmt.Sprintf("msgvault_1.0.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	// publish writes a release of program, and its checksum, into dir.
+	publish := func(dir, program string) {
+		req.NoError(os.WriteFile(filepath.Join(dir, "msgvault"), []byte(program), 0o700))
+		archive := filepath.Join(dir, "release.tar.gz")
+		output, err := exec.CommandContext(ctx, "tar", "-czf", archive, "-C", dir, "msgvault").CombinedOutput()
+		req.NoError(err, string(output))
+		data, err := os.ReadFile(archive)
+		req.NoError(err)
+		sums := fmt.Sprintf("%x  %s\n", sha256.Sum256(data), name)
+		req.NoError(os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(sums), 0o600))
+	}
+	publish(fixture, "#!/bin/sh\nprintf 'installed sentinel\\n'\n")
+	broken := t.TempDir()
+	publish(broken, "#!/bin/sh\nexit 1\n")
+	damaged, unlisted := t.TempDir(), t.TempDir()
+	publish(damaged, "#!/bin/sh\nexit 0\n")
+	req.NoError(os.WriteFile(filepath.Join(damaged, "SHA256SUMS"), []byte(strings.Repeat("0", 64)+"  "+name+"\n"), 0o600))
+	publish(unlisted, "#!/bin/sh\nexit 0\n")
+	req.NoError(os.WriteFile(filepath.Join(unlisted, "SHA256SUMS"), nil, 0o600))
+	releases := map[string]string{"won't start": broken, "checksum mismatch": damaged, "no checksum": unlisted}
+	reasons := map[string]string{
+		"won't start":       "The downloaded msgvault cannot run on this computer",
+		"checksum mismatch": "Checksum mismatch for " + name,
+		"no checksum":       "SHA256SUMS has no entry for " + name,
+	}
 	req.NoError(os.WriteFile(filepath.Join(transport, "curl"), []byte(`#!/bin/sh
 while [ "$#" -gt 1 ]; do
     if [ "$1" = -o ]; then output=$2; shift; fi
@@ -52,17 +78,19 @@ case "$1" in
         printf https://github.com/kenn-io/msgvault/releases/tag/v1.0.0 ;;
     https://github.com/kenn-io/msgvault/releases/download/v1.0.0/msgvault_1.0.0_*.tar.gz)
         cp "$FIXTURE/release.tar.gz" "$output" ;;
-    */SHA256SUMS) : > "$output" ;;
+    */SHA256SUMS) cp "$FIXTURE/SHA256SUMS" "$output" ;;
     *) exit 1 ;;
 esac
 `), 0o700))
-	for _, failure := range []string{"tar", "mv", "chmod", "directory", "not executable"} {
+	for _, failure := range []string{"tar", "mv", "chmod", "directory", "not executable", "won't start", "checksum mismatch", "no checksum"} {
 		t.Run(failure, func(t *testing.T) {
 			t.Parallel()
 			home := t.TempDir()
 			dest := filepath.Join(home, "bin", "msgvault")
-			const previous = "#!/bin/sh\nexit 0\n"
-			if failure == "tar" || failure == "mv" {
+			const previous = "#!/bin/sh\n# previous\nexit 0\n"
+			release := cmp.Or(releases[failure], fixture)
+			keeps := releases[failure] != "" || failure == "tar" || failure == "mv"
+			if keeps {
 				require.NoError(t, os.MkdirAll(filepath.Dir(dest), 0o700))
 				require.NoError(t, os.WriteFile(dest, []byte(previous), 0o700))
 			}
@@ -77,16 +105,17 @@ exit 1
 `), 0o700))
 			case "not executable":
 				require.NoError(t, os.WriteFile(filepath.Join(home, "chmod"), []byte("#!/bin/sh\n\""+tools+"/chmod\" -x \"$2\"\n"), 0o700))
-			default:
+			case "mv", "chmod":
 				require.NoError(t, os.WriteFile(filepath.Join(home, failure), []byte("#!/bin/sh\nexit 1\n"), 0o700))
 			}
 			cmd := exec.CommandContext(t.Context(), bash, script)
-			cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "FIXTURE=" + fixture,
+			cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "FIXTURE=" + release,
 				"PATH=" + home + ":" + transport + ":" + tools, "MSGVAULT_INSTALL_DIR=" + filepath.Dir(dest)}
 			out, err := cmd.CombinedOutput()
 			require.Error(t, err, string(out))
 			assert.NotContains(t, string(out), "Installed msgvault in")
-			if failure == "tar" {
+			assert.Contains(t, string(out), reasons[failure])
+			if keeps {
 				data, err := os.ReadFile(dest)
 				require.NoError(t, err)
 				assert.Equal(t, previous, string(data))

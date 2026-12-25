@@ -96,10 +96,10 @@ func TestApplyLexicalFilterPushdown(t *testing.T) {
 			},
 		},
 		{
-			name:      "participant and domain filters stay analytical",
-			filters:   query.Context{ParticipantIDs: []int64{5}, Domains: []string{"example.com"}, Deletion: query.DeletionDeleted},
+			name:      "participant and domain filters constrain candidates",
+			filters:   query.Context{ParticipantIDs: []int64{5}, Domains: []string{"example.com", ""}, Deletion: query.DeletionDeleted},
 			matchable: true,
-			want:      search.Query{},
+			want:      search.Query{ParticipantGroups: [][]int64{{5}}, DomainGroups: [][]string{{"example.com", ""}}},
 		},
 	}
 	for _, tt := range tests {
