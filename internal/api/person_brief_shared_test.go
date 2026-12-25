@@ -92,7 +92,10 @@ func TestPersonBriefGenerateHTTPExplainsSharedProviderRecovery(t *testing.T) {
 			server.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost,
 				fmt.Sprintf("/api/v1/people/%d/brief/generate", person), nil))
 			require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
-			var body struct{ Error, Message string }
+			var body struct {
+				Error   string `json:"error"`
+				Message string `json:"message"`
+			}
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
 			assert.Equal(t, "person_brief_consent_required", body.Error)
 			assert.Equal(t, "Run `msgvault person provider consent` to review the provider disclosure, then rerun it with `--yes` to grant consent; if you changed the provider since the daemon started, also run `msgvault daemon restart`. If another app supplies the provider and has changed it, add a new profile for it in People settings, check it, grant consent, click Select and enable, then restart the daemon. If the app no longer offers it, choose another provider and follow the same steps", body.Message)
