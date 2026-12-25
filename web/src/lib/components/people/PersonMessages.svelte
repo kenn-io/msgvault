@@ -64,7 +64,10 @@
   }, untrack(() => identityScope));
   function requestPredicate(): ExplorePredicate {
     const ordinary = exploreState.predicate();
-    return period ? { ...ordinary, filters: narrowTimeFilters(ordinary.filters ?? [], period.after, period.before) } : ordinary;
+    if (!period) return ordinary;
+    const narrowed = { ...ordinary, filters: narrowTimeFilters(ordinary.filters ?? [], period.after, period.before) };
+    // The person calendar places all-day events by their own date; the day list needs the zone to match.
+    return identityScope.kind === 'person' ? { ...narrowed, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } : narrowed;
   }
   const meetingContext = $derived.by(() => {
     try { return { scope: relationshipMeetingScope(identityScope.kind === 'person' ? { participant_id: identityScope.id } : { domains: [identityScope.domain] }, requestPredicate()) }; }

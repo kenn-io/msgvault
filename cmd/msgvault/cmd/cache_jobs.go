@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"log/slog"
 	"sync"
 	"time"
@@ -17,7 +18,7 @@ import (
 type cacheBuildJobs struct {
 	mu                  sync.Mutex
 	ctx                 context.Context
-	idle                *api.IdleTracker
+	idle                *idletrack.Tracker
 	logger              *slog.Logger
 	run                 func(context.Context, buildCacheMode) error
 	current             string
@@ -79,7 +80,7 @@ func (m *cacheBuildJobs) verifyWhenDue(publishedAt time.Time, interval time.Dura
 }
 
 func newCacheBuildJobs(
-	ctx context.Context, idle *api.IdleTracker,
+	ctx context.Context, idle *idletrack.Tracker,
 	run func(context.Context, buildCacheMode) error,
 ) *cacheBuildJobs {
 	if ctx == nil {

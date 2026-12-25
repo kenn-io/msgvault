@@ -72,6 +72,14 @@ func (s *Store) applySourceMergePlan(ctx context.Context, tx *loggedTx, from, in
 			}
 		}
 	}
+	// The transferred messages may land in rooms of another tier. Their people
+	// refresh against the rooms they are in after the commit. This includes
+	// messages an earlier merge brought into this source.
+	if err := s.queueMovedMessagePeopleTx(ctx, tx, `FROM person_fact_evidence e
+		JOIN messages m ON m.id = e.cited_message_id
+		WHERE m.source_id = ?`, from); err != nil {
+		return err
+	}
 	// Batch the ordinary row transfer and provenance writes. The values table
 	// keeps provider IDs and hidden-survivor decisions in the same transaction.
 	for start := 0; start < len(plan.messages); start += 100 {

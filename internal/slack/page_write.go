@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -162,7 +163,7 @@ func (imp *Importer) writePageBatches(
 		err := imp.writePage(ctx, cc, sum, func(ctx context.Context) error {
 			next = idx
 			chunk := msgs[idx:end]
-			if imp.store.IsPostgreSQL() && len(chunk) >= 2 && !hasTombstone(chunk) {
+			if cc.retention != conversationpolicy.Stub && imp.store.IsPostgreSQL() && len(chunk) >= 2 && !hasTombstone(chunk) {
 				prepared, batchData, err := imp.prepareMessageBatch(ctx, cc, chunk, existing, sum)
 				if err != nil {
 					return err

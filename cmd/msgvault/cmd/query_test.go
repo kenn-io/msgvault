@@ -348,3 +348,14 @@ func queryHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	t.Cleanup(server.Close)
 	return server, queryRequests
 }
+
+func TestWriteTableAlignsWideValues(t *testing.T) {
+	var out bytes.Buffer
+	require.NoError(t, writeTable(&out, []string{"name", "n"}, [][]any{{"山田太郎", 2}, {"Ann", 10}}))
+
+	assert.Equal(t, "name      n \n"+
+		"--------  --\n"+
+		"山田太郎  2 \n"+
+		"Ann       10\n"+
+		"(2 rows)\n", out.String())
+}
