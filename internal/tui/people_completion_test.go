@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -42,7 +41,7 @@ func TestPeopleSearchDebounceLoadsBoundedTypedCompletions(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	backend := &fakePeopleBackend{
-		searchPages: []*peoplebrowser.SearchPage{{Rows: []query.PersonSummary{testPerson(7, "Alice")}}},
+		searchPages: []*peoplebrowser.SearchPage{{Rows: []query.PersonSummary{tuitest.Person(7, "Alice")}}},
 		completionPages: []*peoplebrowser.CompletionPage{{
 			Rows: []peoplebrowser.CompletionRow{
 				completionRow(7, "Alice", query.PeopleCompletionEmail, "alice@example.test", "profile"),
@@ -53,10 +52,10 @@ func TestPeopleSearchDebounceLoadsBoundedTypedCompletions(t *testing.T) {
 	model := peopleModel(backend)
 	model.mode = modePeople
 	model.presentationGeneration = 4
-	model.peopleState.searchActive = true
-	model.peopleState.searchInput.Focus()
+	model.peopleState.directory.SearchActive = true
+	model.peopleState.directory.SearchInput.Focus()
 	model.peopleState.requestID = 9
-	model.peopleState.searchDebounceID = 3
+	model.peopleState.directory.SearchDebounceID = 3
 
 	updated, cmd := model.Update(peopleSearchDebounceMsg{
 		query: "alice@example", debounceID: 3, requestID: 9, presentationGeneration: 4,
@@ -69,10 +68,10 @@ func TestPeopleSearchDebounceLoadsBoundedTypedCompletions(t *testing.T) {
 	assert.Equal("alice@example", loaded.query)
 
 	model = sendMsg(t, model, loaded)
-	require.Len(model.peopleState.completions, 1)
-	assert.Equal("alice@example.test", model.peopleState.completions[0].Value)
-	assert.Equal("cache-7", model.peopleState.completionCacheRevision)
-	assert.False(model.peopleState.completionLoading)
+	require.Len(model.peopleState.directory.Completions, 1)
+	assert.Equal("alice@example.test", model.peopleState.directory.Completions[0].Value)
+	assert.Equal("cache-7", model.peopleState.directory.CompletionCacheRevision)
+	assert.False(model.peopleState.directory.CompletionLoading)
 }
 
 func TestPeopleCompletionRejectsStaleAndBlankQueriesDoNotLoad(t *testing.T) {
@@ -81,10 +80,10 @@ func TestPeopleCompletionRejectsStaleAndBlankQueriesDoNotLoad(t *testing.T) {
 	model := peopleModel(backend)
 	model.mode = modePeople
 	model.presentationGeneration = 8
-	model.peopleState.searchActive = true
+	model.peopleState.directory.SearchActive = true
 	model.peopleState.requestID = 12
-	model.peopleState.searchDebounceID = 5
-	model.peopleState.completions = []peoplebrowser.CompletionRow{
+	model.peopleState.directory.SearchDebounceID = 5
+	model.peopleState.directory.Completions = []peoplebrowser.CompletionRow{
 		completionRow(2, "Old", query.PeopleCompletionName, "Old", "archive"),
 	}
 
@@ -94,7 +93,7 @@ func TestPeopleCompletionRejectsStaleAndBlankQueriesDoNotLoad(t *testing.T) {
 		}},
 		query: "stale", requestID: 11, presentationGeneration: 8,
 	})
-	assert.Equal("Old", model.peopleState.completions[0].DisplayLabel)
+	assert.Equal("Old", model.peopleState.directory.Completions[0].DisplayLabel)
 
 	updated, cmd := model.Update(peopleSearchDebounceMsg{
 		query: "", debounceID: 5, requestID: 12, presentationGeneration: 8,
@@ -102,67 +101,42 @@ func TestPeopleCompletionRejectsStaleAndBlankQueriesDoNotLoad(t *testing.T) {
 	model = asModel(t, updated)
 	assert.NotNil(cmd, "directory search still refreshes for a blank query")
 	assert.Empty(backend.completionRequests)
-	assert.Empty(model.peopleState.completions)
-	assert.False(model.peopleState.completionLoading)
+	assert.Empty(model.peopleState.directory.Completions)
+	assert.False(model.peopleState.directory.CompletionLoading)
 }
 
 func TestPeopleSearchCompletionNavigationAcceptsAndOpensPerson(t *testing.T) {
 	assert := assert.New(t)
-	contact := testPerson(9, "Alice Example")
+	contact := tuitest.Person(9, "Alice Example")
 	backend := &fakePeopleBackend{contacts: map[int64]*query.PersonSummary{9: &contact}}
 	model := peopleModel(backend)
 	model.mode = modePeople
-	model.peopleState.initialized = true
-	model.peopleState.searchActive = true
-	model.peopleState.searchInput.Focus()
-	model.peopleState.searchInput.SetValue("ali")
-	model.peopleState.completions = []peoplebrowser.CompletionRow{
+	model.peopleState.directory.Initialized = true
+	model.peopleState.directory.SearchActive = true
+	model.peopleState.directory.SearchInput.Focus()
+	model.peopleState.directory.SearchInput.SetValue("ali")
+	model.peopleState.directory.Completions = []peoplebrowser.CompletionRow{
 		completionRow(9, "Alice Example", query.PeopleCompletionName, "Alice Example", "profile"),
 		completionRow(9, "Alice Example", query.PeopleCompletionPhone, "+1 415 555 0100", sourceTypeWhatsApp),
 	}
 
 	model, _ = sendKey(t, model, keyDown())
-	assert.Equal(1, model.peopleState.completionCursor)
+	assert.Equal(1, model.peopleState.directory.CompletionCursor)
 	model, cmd := sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyTab})
-	assert.Equal("+1 415 555 0100", model.peopleState.searchInput.Value())
+	assert.Equal("+1 415 555 0100", model.peopleState.directory.SearchInput.Value())
 	assert.NotNil(cmd)
 
-	model.peopleState.completions = []peoplebrowser.CompletionRow{
+	model.peopleState.directory.Completions = []peoplebrowser.CompletionRow{
 		completionRow(9, "Alice Example", query.PeopleCompletionPhone, "+1 415 555 0100", sourceTypeWhatsApp),
 	}
-	model.peopleState.completionCursor = 0
+	model.peopleState.directory.CompletionCursor = 0
 	model, open := sendKey(t, model, keyEnter())
-	assert.False(model.peopleState.searchActive)
+	assert.False(model.peopleState.directory.SearchActive)
 	assert.Equal(peopleLevelContact, model.peopleState.level)
 	assert.Equal(int64(9), model.peopleState.participantID)
 	require.NotNil(t, open)
 	loaded := tuitest.CommandMessage[peopleContactLoadedMsg](t, open)
 	assert.Equal(int64(9), loaded.participantID)
-}
-
-func TestPeopleCompletionPanelRendersTypeSourceAndErrorsWithoutHidingDirectory(t *testing.T) {
-	assert := assert.New(t)
-	model := peopleModel(&fakePeopleBackend{})
-	model.mode = modePeople
-	model.width = 70
-	model.height = 18
-	model.pageSize = 13
-	model.peopleState.initialized = true
-	model.peopleState.searchActive = true
-	model.peopleState.rows = []query.PersonSummary{testPerson(1, "Directory Person")}
-	model.peopleState.completions = []peoplebrowser.CompletionRow{
-		completionRow(2, "Alice Example", query.PeopleCompletionOrganization, "Example Labs", "profile"),
-	}
-	model.peopleState.completionErr = errors.New("completion unavailable")
-
-	view := tuitest.StripANSI(model.renderPeopleView())
-	assert.Contains(view, "Directory Person")
-	assert.Contains(view, "Alice Example")
-	assert.Contains(view, "organization")
-	assert.Contains(view, "Example Labs")
-	assert.Contains(view, "profile")
-	assert.Contains(view, "completion unavailable")
-	assert.Contains(view, "Tab accept")
 }
 
 func TestPeopleCompletionPanelKeepsLastSelectionVisibleAndJKRemainText(t *testing.T) {
@@ -171,21 +145,21 @@ func TestPeopleCompletionPanelKeepsLastSelectionVisibleAndJKRemainText(t *testin
 	model.width = 70
 	model.height = 18
 	model.pageSize = 13
-	model.peopleState.searchActive = true
-	model.peopleState.searchInput.Focus()
+	model.peopleState.directory.SearchActive = true
+	model.peopleState.directory.SearchInput.Focus()
 	for id := int64(1); id <= 8; id++ {
-		model.peopleState.completions = append(model.peopleState.completions,
+		model.peopleState.directory.Completions = append(model.peopleState.directory.Completions,
 			completionRow(id, "Person", query.PeopleCompletionUsername,
 				"handle-"+string(rune('0'+id)), "signal"))
 	}
-	model.peopleState.completionCursor = 7
+	model.peopleState.directory.CompletionCursor = 7
 
 	view := tuitest.StripANSI(model.renderPeopleView())
 	assert.Contains(t, view, "handle-8")
 	assert.NotContains(t, view, "handle-1")
 
-	model.peopleState.clearCompletions()
+	model.peopleState.directory.ClearCompletions()
 	model, _ = sendKey(t, model, key('j'))
 	model, _ = sendKey(t, model, key('k'))
-	assert.Equal(t, "jk", model.peopleState.searchInput.Value())
+	assert.Equal(t, "jk", model.peopleState.directory.SearchInput.Value())
 }

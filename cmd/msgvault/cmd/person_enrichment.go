@@ -202,7 +202,11 @@ func newPersonEnrichmentStatusCommand(deps personEnrichmentCommandDeps) *cobra.C
 				output.Providers = nil
 			}
 			for _, state := range output.Providers {
-				if _, err := fmt.Fprintf(command.OutOrStdout(), "%s %s: consent %t, paused %t, requests today %d/%d, reported cost %d millionths of a US dollar (leaves out unreported charges; Exa amounts are estimates), people waiting %d. %s\n", state.Name, state.Fingerprint, state.Consent, state.Paused, state.RequestsToday, state.MaxRequestsPerDay, state.CostUSDMicros, state.Waiting, state.Notice); err != nil {
+				var estimated string
+				if state.CostEstimated {
+					estimated = "; Exa amounts are estimates"
+				}
+				if _, err := fmt.Fprintf(command.OutOrStdout(), "%s %s: consent %t, paused %t, requests today %d/%d, reported cost %d millionths of a US dollar (leaves out unreported charges%s), people waiting %d. %s\n", state.Name, state.Fingerprint, state.Consent, state.Paused, state.RequestsToday, state.MaxRequestsPerDay, state.CostUSDMicros, estimated, state.Waiting, state.Notice); err != nil {
 					return fmt.Errorf("write person enrichment status: %w", err)
 				}
 			}
@@ -860,6 +864,7 @@ type enrichmentHistoryRow struct {
 	State        string    `json:"state"`
 	FailureClass *string   `json:"failure_class,omitempty"`
 	Cost         *int64    `json:"actual_cost_usd_micros,omitempty"`
+	Estimated    bool      `json:"cost_estimated,omitzero"`
 	Outcome      string    `json:"outcome"`
 }
 
@@ -868,6 +873,8 @@ func enrichmentRow(a store.PersonEnrichmentAttempt, p personenrichment.ProviderP
 		AttemptID: a.ID, RunID: a.RunID, PersonID: a.PersonID, Provider: p.Name,
 		CreatedAt: a.CreatedAt, State: a.State, FailureClass: a.FailureClass,
 		Cost: a.ActualCostUSDMicros, Outcome: enrichmentOutcome(a, p),
+		// Without an adapter version no response arrived, so a zero is ours.
+		Estimated: a.ActualCostUSDMicros != nil && a.AdapterVersion != nil && p.Kind == personenrichment.ProviderExa,
 	}
 }
 
@@ -875,6 +882,9 @@ func (row enrichmentHistoryRow) write(w io.Writer) error {
 	cost := "unknown"
 	if row.Cost != nil {
 		cost = fmt.Sprintf("%d millionths of a US dollar", *row.Cost)
+	}
+	if row.Estimated {
+		cost += " (estimate)"
 	}
 	_, err := fmt.Fprintf(w, "Run %d: %s, person %d, provider %s, cost %s. %s\n", row.RunID, row.CreatedAt.Format(time.RFC3339), row.PersonID, row.Provider, cost, row.Outcome)
 	if err != nil {

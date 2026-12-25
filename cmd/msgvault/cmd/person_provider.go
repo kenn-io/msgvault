@@ -197,6 +197,7 @@ func defaultPersonProviderCommandDeps(contexts ...context.Context) personProvide
 			deps.setup.codexAuthHome = ""
 			if currentCfg != nil {
 				deps.setup.codexAuthHome = filepath.Join(currentCfg.TokensDir(), "people-codex")
+				deps.setup.sharedOffer = config.SharedOfferReader(currentCfg.ConfigFilePath())
 			}
 			deps.config = func() peoplesweep.Config {
 				if currentCfg == nil {
@@ -294,6 +295,7 @@ func defaultPersonProviderCommandDeps(contexts ...context.Context) personProvide
 				st,
 				registry,
 				peoplesweep.NewCredentialResolver(credentialStore, os.LookupEnv),
+				peoplesweep.WithSharedOffer(setup.sharedOffer),
 			)
 		},
 		newCodexClient: func(config peoplesweep.Config, setup personProviderSetupDeps) (personProviderCodexClient, error) {
@@ -700,7 +702,7 @@ func runPersonProviderSet(
 	if err != nil {
 		return err
 	}
-	if replacement.Protocol != peoplesweep.ProtocolCodexAppServer {
+	if replacement.Protocol != peoplesweep.ProtocolCodexAppServer && replacement.PresetID != peoplesweep.PresetShared {
 		if deps.setup.negotiate == nil {
 			return errors.New("people provider capability negotiation is unavailable")
 		}
@@ -1459,6 +1461,17 @@ func runPersonProviderStatus(
 	return writePersonProviderStatus(command.OutOrStdout(), output, jsonOutput)
 }
 
+func grantPersonProviderConsent(ctx context.Context, st personProviderStore, selected peoplesweep.Config, profile peoplesweep.ProviderProfile, setup personProviderSetupDeps) error {
+	if err := selected.RequireSharedOffer(ctx, profile, st, setup.sharedOffer); err != nil {
+		return err
+	}
+	if _, err := st.EnsurePersonInferenceProfile(ctx, profile); err != nil {
+		return err
+	}
+	_, _, err := st.GrantPersonInferenceConsent(ctx, profile.Fingerprint, personProviderConsentActor)
+	return err
+}
+
 func runPersonProviderConsent(
 	command *cobra.Command,
 	deps personProviderCommandDeps,
@@ -1469,7 +1482,8 @@ func runPersonProviderConsent(
 	if semanticEmbeddings {
 		return runPersonSemanticProviderConsent(command, deps, confirmed, jsonOutput)
 	}
-	profile, err := deps.config().Profile()
+	selected := deps.config()
+	profile, err := selected.Profile()
 	if err != nil {
 		return err
 	}
@@ -1482,12 +1496,7 @@ func runPersonProviderConsent(
 		return err
 	}
 	defer cleanup()
-	if _, err := st.EnsurePersonInferenceProfile(command.Context(), profile); err != nil {
-		return err
-	}
-	if _, _, err := st.GrantPersonInferenceConsent(
-		command.Context(), profile.Fingerprint, personProviderConsentActor,
-	); err != nil {
+	if err := grantPersonProviderConsent(command.Context(), st, selected, profile, deps.setup); err != nil {
 		return err
 	}
 	if jsonOutput {
@@ -2281,6 +2290,8 @@ func printPersonProviderDisclosure(w io.Writer, profile peoplesweep.ProviderProf
 	switch profile.Credential {
 	case peoplesweep.CredentialEnv:
 		authentication = "environment variable " + profile.CredentialRef
+	case peoplesweep.CredentialFile:
+		authentication = "credential file " + profile.CredentialRef
 	case peoplesweep.CredentialStored:
 		authentication = "stored credential (" + string(profile.Auth) + ")"
 	case peoplesweep.CredentialNone:
@@ -2296,7 +2307,11 @@ func printPersonProviderDisclosure(w io.Writer, profile peoplesweep.ProviderProf
 	}
 	_, _ = fmt.Fprintln(w, "People inference provider disclosure:")
 	_, _ = fmt.Fprintf(w, "Fingerprint: %s\n", profile.Fingerprint)
-	_, _ = fmt.Fprintf(w, "Destination: %s\n", profile.Endpoint)
+	if profile.PresetID == peoplesweep.PresetShared {
+		_, _ = fmt.Fprintf(w, "Provider: the provider set in %s\n", profile.SupplierLabel)
+	} else {
+		_, _ = fmt.Fprintf(w, "Destination: %s\n", profile.Endpoint)
+	}
 	_, _ = fmt.Fprintf(w, "Model: %s\n", profile.Model)
 	_, _ = fmt.Fprintf(w, "Authentication: %s\n", authentication)
 	_, _ = fmt.Fprintf(w, "Provider assertions: retention=%s, training=%s\n",

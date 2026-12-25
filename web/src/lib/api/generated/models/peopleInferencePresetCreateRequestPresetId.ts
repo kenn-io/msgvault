@@ -9,4 +9,5 @@ export const PeopleInferencePresetCreateRequestPresetId = {
   openai: "openai",
   openrouter: "openrouter",
   venice: "venice",
+  shared: "shared",
 } as const;

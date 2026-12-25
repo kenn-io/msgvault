@@ -1002,6 +1002,7 @@ var deleteStagedCmd = &cobra.Command{
 	Use:     "delete-staged [batch-id]",
 	PreRunE: refuseBlankSelector("batch ID", "account"),
 	Short:   "Execute staged deletions",
+	Args:    cobra.MaximumNArgs(1),
 	Long: `Execute staged deletion batches.
 
 Without a batch ID, runs pending and in-progress batches. If there are none,

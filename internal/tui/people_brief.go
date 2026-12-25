@@ -10,17 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/tui/contactform"
 	"go.kenn.io/msgvault/internal/tui/render"
 )
-
-// briefCommandUsage names every command the brief palette accepts. It is shown
-// whenever the palette is open and whenever a typed command is not one of them.
-const briefCommandUsage = "brief enroll · brief generate · brief reject <reason>"
 
 // peopleBriefUnpromoted is the overview's stand-in for a contact that has no
 // durable person yet, because a brief is addressed by person ID.
@@ -388,15 +384,6 @@ func parsePeopleBriefCommand(line string) (peopleBriefCommand, string) {
 	}
 }
 
-func newPeopleBriefCommandForm() peopleFormState {
-	input := textinput.New()
-	input.Placeholder = "brief generate"
-	input.CharLimit = 200
-	input.SetWidth(54)
-	input.Focus()
-	return peopleFormState{overlay: peopleOverlayBriefCommand, commandInput: input}
-}
-
 // handlePeopleBriefKey owns the brief's keys on the Overview tab: b toggles the
 // structured view, : opens the command palette, and Esc leaves the structured
 // view without leaving the contact. None of them needs a command: the palette's
@@ -432,7 +419,7 @@ func (m Model) handlePeopleBriefKey(msg tea.KeyPressMsg) (Model, bool) {
 		}
 		m.peopleState.briefNotice = ""
 		m.peopleState.briefRetry = peopleBriefRetry{}
-		m.peopleState.form = newPeopleBriefCommandForm()
+		m.peopleState.form = contactform.Brief()
 		return m, true
 	}
 	return m, false
@@ -446,7 +433,7 @@ func (m Model) handlePeopleBriefCommandKey(msg tea.KeyPressMsg) (tea.Model, tea.
 	form := &m.peopleState.form
 	switch msg.String() {
 	case keyNameEsc:
-		form.close()
+		form.Close()
 		m.updatePeopleLoading()
 		return m, nil
 	case keyNameCtrlC:
@@ -456,8 +443,8 @@ func (m Model) handlePeopleBriefCommandKey(msg tea.KeyPressMsg) (tea.Model, tea.
 		return m.submitPeopleBriefCommand()
 	}
 	var cmd tea.Cmd
-	form.commandInput, cmd = form.commandInput.Update(msg)
-	form.notice = ""
+	form.CommandInput, cmd = form.CommandInput.Update(msg)
+	form.Notice = ""
 	return m, cmd
 }
 
@@ -465,16 +452,16 @@ func (m Model) submitPeopleBriefCommand() (tea.Model, tea.Cmd) {
 	form := &m.peopleState.form
 	personID := m.peopleBriefPersonID()
 	if personID <= 0 {
-		form.notice = peopleBriefUnpromoted
+		form.Notice = peopleBriefUnpromoted
 		return m, nil
 	}
-	command, reason := parsePeopleBriefCommand(form.commandInput.Value())
+	command, reason := parsePeopleBriefCommand(form.CommandInput.Value())
 	if command == peopleBriefCommandNone {
-		form.notice = "Unknown command. Try " + briefCommandUsage
+		form.Notice = "Unknown command. Try " + contactform.BriefCommandUsage
 		return m, nil
 	}
 	if _, ok := m.peopleBriefWriter(); !ok {
-		form.notice = "Brief commands are unavailable on this backend."
+		form.Notice = "Brief commands are unavailable on this backend."
 		return m, nil
 	}
 	// Bind a reject to the version on screen, so a generation landing first
@@ -482,12 +469,12 @@ func (m Model) submitPeopleBriefCommand() (tea.Model, tea.Cmd) {
 	version := 0
 	if command == peopleBriefCommandReject {
 		if m.peopleState.brief == nil {
-			form.notice = "No brief on screen to reject."
+			form.Notice = "No brief on screen to reject."
 			return m, nil
 		}
 		version = m.peopleState.brief.Version
 	}
-	form.close()
+	form.Close()
 	return m.startPeopleBriefCommand(command, personID, reason, version)
 }
 
@@ -521,18 +508,6 @@ func peopleBriefRunningNotice(command peopleBriefCommand) string {
 	return ""
 }
 
-func (m Model) peopleBriefCommandFormView() string {
-	form := m.peopleState.form
-	lines := []string{
-		m.styles.ModalTitle.Render("Brief commands"), "",
-		"> " + form.commandInput.View(), "", briefCommandUsage,
-	}
-	if form.notice != "" {
-		lines = append(lines, "", m.styles.Err.Render(form.notice))
-	}
-	return strings.Join(lines, "\n") + "\n\nEnter runs · Esc cancels"
-}
-
 // peopleOverviewBriefLines renders the brief under the contact-state lines: the
 // stored version and date, then the paragraph the owner reads.
 func (m Model) peopleOverviewBriefLines() []string {
@@ -551,7 +526,7 @@ func (m Model) peopleOverviewBriefLines() []string {
 	case !m.peopleState.briefLoaded:
 		return append(heading, " The brief has not loaded."+m.reloadHint(" Press r to retry."))
 	case m.peopleState.brief == nil:
-		return append(heading, " No brief yet. Press : to run "+briefCommandUsage)
+		return append(heading, " No brief yet. Press : to run "+contactform.BriefCommandUsage)
 	}
 	brief := m.peopleState.brief
 	lines := make([]string, 0, len(heading)+4)

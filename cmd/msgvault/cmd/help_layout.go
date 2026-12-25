@@ -1,18 +1,16 @@
 package cmd
 
 import (
-	"fmt"
 	"strings"
 	"sync"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"go.kenn.io/kit/cliargs"
 )
 
 var helpLayoutRoots sync.Map
 var helpTemplateFunctions sync.Once
-
-const helpOnlyGroupAnnotation = "msgvault.help_only_group"
 
 const (
 	helpGroupRead        = "read"
@@ -237,26 +235,6 @@ func ensureHelpLayout(root *cobra.Command) {
 	root.SetHelpCommandGroupID(helpGroupOperations)
 	root.SetCompletionCommandGroupID(helpGroupOperations)
 	root.SetUsageTemplate(compactHelpUsageTemplate)
-	var wrapGroups func(*cobra.Command)
-	wrapGroups = func(command *cobra.Command) {
-		if command != root && command.HasSubCommands() && !command.Runnable() {
-			if command.Annotations == nil {
-				command.Annotations = make(map[string]string)
-			}
-			command.Annotations[helpOnlyGroupAnnotation] = "true"
-			command.Args = cobra.ArbitraryArgs
-			command.RunE = func(cmd *cobra.Command, args []string) error {
-				if len(args) == 0 {
-					return cmd.Help()
-				}
-				return usageErr(cmd, fmt.Errorf("unknown command %q for %q%s", args[0], cmd.CommandPath(), suggestionText(cmd, args[0])))
-			}
-		}
-		for _, child := range command.Commands() {
-			wrapGroups(child)
-		}
-	}
-	wrapGroups(root)
 }
 
 func registerHelpTemplateFunctions() {
@@ -268,7 +246,7 @@ func registerHelpTemplateFunctions() {
 }
 
 func isHelpOnlyGroup(command *cobra.Command) bool {
-	return command.Annotations[helpOnlyGroupAnnotation] == "true"
+	return command.Annotations[cliargs.HelpOnlyAnnotation] == "true"
 }
 
 // Align each group independently so long source names do not pad every row.
@@ -318,24 +296,10 @@ func parentFlagUsages(command *cobra.Command) string {
 	return flags.FlagUsages()
 }
 
-func suggestionText(command *cobra.Command, arg string) string {
-	if command.DisableSuggestions {
-		return ""
-	}
-	if command.SuggestionsMinimumDistance <= 0 {
-		command.SuggestionsMinimumDistance = 2
-	}
-	suggestions := command.SuggestionsFor(arg)
-	if len(suggestions) == 0 {
-		return ""
-	}
-	return "\n\nDid you mean this?\n\t" + strings.Join(suggestions, "\n\t") + "\n"
-}
-
 // Based on Cobra v1.10.2's defaultUsageTemplate in command.go. When bumping
 // Cobra, re-diff this copy. Inherited flags, help-only groups, and group padding differ.
 // Root flags are listed by name; flags from parent groups print in full.
-const compactHelpUsageTemplate = `Usage:{{if and .Runnable (not (index .Annotations "` + helpOnlyGroupAnnotation + `"))}}
+const compactHelpUsageTemplate = `Usage:{{if and .Runnable (not (index .Annotations "` + cliargs.HelpOnlyAnnotation + `"))}}
   {{.UseLine}}{{end}}{{if .HasAvailableSubCommands}}
   {{.CommandPath}} [command]{{end}}{{if gt (len .Aliases) 0}}
 

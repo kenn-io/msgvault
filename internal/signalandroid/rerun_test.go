@@ -18,7 +18,7 @@ import (
 func changeFixture(t *testing.T, dir string, stmts ...string) {
 	t.Helper()
 	require := require.New(t)
-	db, err := sql.Open("sqlite3", filepath.Join(dir, "database.sqlite"))
+	db, err := sql.Open("sqlite3", filepath.Join(dir, "database.sqlite")+"?_synchronous=OFF")
 	require.NoError(err)
 	defer func() { require.NoError(db.Close()) }()
 	for _, stmt := range stmts {
