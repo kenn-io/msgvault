@@ -712,9 +712,10 @@ func (e *SQLiteEngine) TextAggregate(
 	where, args := buildSQLiteTextFilterConditions(e.dialect, filter)
 	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
-		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"
-		conditions = append(conditions, "("+foldedContainsExpression(e.dialect, "m.subject")+" OR "+foldedContainsExpression(e.dialect, "m.snippet")+")")
-		args = append(args, likeTerm, likeTerm)
+		subject, subjectArgs := foldedContainsExpression(e.dialect, "m.subject", opts.SearchQuery)
+		snippet, snippetArgs := foldedContainsExpression(e.dialect, "m.snippet", opts.SearchQuery)
+		conditions = append(conditions, "("+subject+" OR "+snippet+")")
+		args = append(append(args, subjectArgs...), snippetArgs...)
 	}
 
 	aggOpts := AggregateOptions{
@@ -885,9 +886,10 @@ func (e *SQLiteEngine) GetTextStats(
 	where, args := buildSQLiteTextFilterConditions(e.dialect, filter)
 	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
-		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"
-		conditions = append(conditions, "("+foldedContainsExpression(e.dialect, "m.subject")+" OR "+foldedContainsExpression(e.dialect, "m.snippet")+")")
-		args = append(args, likeTerm, likeTerm)
+		subject, subjectArgs := foldedContainsExpression(e.dialect, "m.subject", opts.SearchQuery)
+		snippet, snippetArgs := foldedContainsExpression(e.dialect, "m.snippet", opts.SearchQuery)
+		conditions = append(conditions, "("+subject+" OR "+snippet+")")
+		args = append(append(args, subjectArgs...), snippetArgs...)
 	}
 
 	whereClause := strings.Join(conditions, " AND ")

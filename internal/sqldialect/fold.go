@@ -46,6 +46,82 @@ func FoldPostgreSQL(expr string) string {
 		" ELSE " + full + " END"
 }
 
+// precheckLetters bounds a precheck's size: every letter adds its stored forms
+// and a list of marks.
+const precheckLetters = 4
+
+// PostgreSQLFoldPrecheck returns a regular expression that matches every stored
+// value whose fold contains term's fold, so only those need folding. It matches
+// more than that, and is "" when term gives nothing to look for.
+func PostgreSQLFoldPrecheck(term string) string {
+	rules := pgFoldRules()
+	want := []rune(unmarked(textmatch.Fold(term)))
+	// A stored Hangul syllable holds several letters, one of thousands.
+	if i := slices.IndexFunc(want, isHangul); i >= 0 {
+		want = want[:i]
+	}
+	want = want[:min(len(want), precheckLetters)]
+	if len(want) == 0 {
+		return ""
+	}
+	// Marks may be stored between any two letters.
+	gap := rules.anyMark + "*"
+	// from matches want[i:], starting with a new stored character.
+	var from func(i int) string
+	from = func(i int) string {
+		rest := string(want[i:])
+		var alternatives []string
+		// last holds the characters that finish the match on their own.
+		var last []rune
+		add := func(runes []rune, next int) {
+			if next == len(want) {
+				last = append(last, runes...)
+				return
+			}
+			alternatives = append(alternatives, pgClass(slices.Clone(runes))+gap+from(next))
+		}
+		add(append([]rune{want[i]}, rules.forms[string(want[i])]...), i+1)
+		for _, several := range rules.several {
+			runes := rules.forms[several]
+			switch {
+			case strings.HasPrefix(several, rest), i == 0 && strings.Contains(several, rest):
+				add(runes, len(want))
+			case i > 0:
+				if strings.HasPrefix(rest, several) {
+					add(runes, i+utf8.RuneCountInString(several))
+				}
+			default:
+				// The match may start inside a character, like the second s of ß.
+				for next := 1; next < len(want); next++ {
+					if strings.HasSuffix(several, string(want[:next])) {
+						add(runes, next)
+					}
+				}
+			}
+		}
+		if len(last) > 0 {
+			alternatives = append(alternatives, pgClass(last))
+		}
+		if len(alternatives) == 1 {
+			return alternatives[0]
+		}
+		return "(?:" + strings.Join(alternatives, "|") + ")"
+	}
+	return from(0)
+}
+
+// unmarked returns the letters of s, decomposed and without any marks.
+func unmarked(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.M, r) {
+			return -1
+		}
+		return r
+	}, norm.NFD.String(s))
+}
+
+func isHangul(r rune) bool { return unicode.Is(unicode.Hangul, r) }
+
 // pgCapitals lists the letters lowercased ahead of lower(): I, which Turkish and
 // Azeri databases turn into a dotless ı, then every non-ASCII capital, which C
 // and POSIX databases leave alone.
@@ -88,6 +164,11 @@ type pgRules struct {
 	wideFrom, wideTo string      // full-width letters and digits
 	rareFrom, rareTo string      // newer and other scripts' letters
 	expansions       [][2]string // letters that fold to several
+	anyMark          string      // every mark
+	// forms lists the stored characters other than itself that read as a letter,
+	// or several, once folded and stripped of marks. several holds the latter.
+	forms   map[string][]rune
+	several []string
 }
 
 // stripMarks removes the marks textmatch.Fold removes from a lowercased,
@@ -112,8 +193,8 @@ var pgFoldRules = sync.OnceValue(func() pgRules {
 	// PostgreSQL 16 normalizes with Unicode 15, and a server may not lowercase a
 	// letter newer than that, so those are listed in both cases.
 	serverKnows := rangetable.Assigned("15.0.0")
-	var needsFold, letters, marks []rune
-	mapped := map[rune]string{}
+	var needsFold, letters, marks, anyMark []rune
+	mapped, forms := map[rune]string{}, map[string][]rune{}
 	for r := rune(1); r <= unicode.MaxRune; r++ {
 		// Characters with no name (unassigned or private) and Han ideographs have
 		// no case, accents or other forms.
@@ -125,6 +206,12 @@ var pgFoldRules = sync.OnceValue(func() pgRules {
 		folded, lowered := textmatch.Fold(s), lower.String(s)
 		if unicode.Is(unicode.Mn, r) {
 			marks = append(marks, r)
+		}
+		if unicode.Is(unicode.M, r) {
+			anyMark = append(anyMark, r)
+		}
+		if form := unmarked(folded); form != "" && form != s && !isHangul(r) {
+			forms[form] = append(forms[form], r)
 		}
 		// Besides characters Fold changes, alone or ending a word, LOWER can't
 		// fold one that joins the character before it.
@@ -203,14 +290,19 @@ var pgFoldRules = sync.OnceValue(func() pgRules {
 	rules.needsFold, rules.needsMapping = pgClass(needsFold), pgClass(needsMapping)
 	rules.needsWideOrRare, rules.needsRare = pgClass(needsWideOrRare), pgClass(needsRare)
 	rules.letters, rules.marks = pgClass(letters), pgClass(marks)
+	rules.anyMark, rules.forms = pgClass(anyMark), forms
+	for _, form := range slices.Sorted(maps.Keys(forms)) {
+		if utf8.RuneCountInString(form) > 1 {
+			rules.several = append(rules.several, form)
+		}
+	}
 	rules.from, rules.to = from.String(), to.String()
 	rules.wideFrom, rules.wideTo = wideFrom.String(), wideTo.String()
 	rules.rareFrom, rules.rareTo = rareFrom.String(), rareTo.String()
 	return rules
 })
 
-// pgClass writes a bracket expression matching any of runes, none of which is
-// ASCII punctuation.
+// pgClass writes a bracket expression matching any of runes.
 func pgClass(runes []rune) string {
 	slices.Sort(runes)
 	runes = slices.Compact(runes)
@@ -221,15 +313,24 @@ func pgClass(runes []rune) string {
 		for end+1 < len(runes) && runes[end+1] == runes[end]+1 {
 			end++
 		}
-		class.WriteRune(runes[i])
+		writeClassRune(&class, runes[i])
 		if end > i {
 			if end > i+1 {
 				class.WriteByte('-')
 			}
-			class.WriteRune(runes[end])
+			writeClassRune(&class, runes[end])
 		}
 		i = end + 1
 	}
 	class.WriteByte(']')
 	return class.String()
+}
+
+// writeClassRune escapes ASCII punctuation, which a bracket expression may read
+// as syntax.
+func writeClassRune(class *strings.Builder, r rune) {
+	if r < utf8.RuneSelf && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+		class.WriteByte('\\')
+	}
+	class.WriteRune(r)
 }

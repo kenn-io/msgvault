@@ -22,21 +22,35 @@ import (
 	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
+	"golang.org/x/text/unicode/norm"
 )
 
 // TestTextFoldExamples runs the shared examples through the SQL that filters
-// use: the selected test store's and DuckDB's.
+// use: the selected test store's, with PostgreSQL's precheck, and DuckDB's.
 func TestTextFoldExamples(t *testing.T) {
 	t.Parallel()
-	examples := textmatchtest.Examples()
+	// Beyond the shared examples: matches that start or end inside one stored
+	// character, marks between letters, and letters a pattern could read as syntax.
+	examples := append(textmatchtest.Examples(),
+		textmatchtest.Example{Query: "as", Text: "aß", Match: true},
+		textmatchtest.Example{Query: "sa", Text: "ßa", Match: true},
+		textmatchtest.Example{Query: "sss", Text: "ßſ", Match: true},
+		textmatchtest.Example{Query: "fi", Text: "ﬁle", Match: true},
+		textmatchtest.Example{Query: "eee", Text: norm.NFD.String("ÉÉÉ"), Match: true},
+		textmatchtest.Example{Query: "^-]\\", Text: "a^-]\\b", Match: true},
+		textmatchtest.Example{Query: "a한", Text: "A한", Match: true},
+	)
 
 	st := testutil.NewTestStore(t)
 	var dialect store.Dialect = &store.SQLiteDialect{}
+	precheck := func(string) string { return "" }
 	if st.IsPostgreSQL() {
 		dialect = &store.PostgreSQLDialect{}
+		precheck = sqldialect.PostgreSQLFoldPrecheck
 	}
 
 	duck, err := sql.Open("duckdb", "")
@@ -46,13 +60,14 @@ func TestTextFoldExamples(t *testing.T) {
 	require.NoError(t, duckdbutil.RegisterFold(t.Context(), duck))
 
 	for _, backend := range []struct {
-		name   string
-		db     *sql.DB
-		rebind func(string) string
-		fold   func(string) string
+		name     string
+		db       *sql.DB
+		rebind   func(string) string
+		fold     func(string) string
+		precheck func(string) string
 	}{
-		{"store", st.DB(), st.Rebind, dialect.FoldExpression},
-		{"duckdb", duck, func(q string) string { return q }, parquetviews.FoldExpression},
+		{"store", st.DB(), st.Rebind, dialect.FoldExpression, precheck},
+		{"duckdb", duck, func(q string) string { return q }, parquetviews.FoldExpression, func(string) string { return "" }},
 	} {
 		t.Run(backend.name, func(t *testing.T) {
 			_, err := backend.db.ExecContext(t.Context(), `CREATE TABLE fold_examples (id INTEGER, body TEXT)`)
@@ -62,11 +77,16 @@ func TestTextFoldExamples(t *testing.T) {
 					backend.rebind(`INSERT INTO fold_examples (id, body) VALUES (?, ?)`), i, e.Text)
 				require.NoError(t, err)
 			}
-			stmt := backend.rebind(`SELECT COUNT(*) FROM fold_examples WHERE id = ? AND ` +
-				backend.fold("body") + ` LIKE ` + backend.fold("?") + ` ESCAPE '\'`)
+			match := `SELECT COUNT(*) FROM fold_examples WHERE id = ? AND ` +
+				backend.fold("body") + ` LIKE ` + backend.fold("?") + ` ESCAPE '\'`
+			like := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 			for i, e := range examples {
 				var count int
-				require.NoError(t, backend.db.QueryRowContext(t.Context(), stmt, i, "%"+e.Query+"%").Scan(&count))
+				stmt, args := match, []any{i, "%" + like.Replace(e.Query) + "%"}
+				if pattern := backend.precheck(e.Query); pattern != "" {
+					stmt, args = stmt+` AND body ~ ?`, append(args, pattern)
+				}
+				require.NoError(t, backend.db.QueryRowContext(t.Context(), backend.rebind(stmt), args...).Scan(&count))
 				assert.Equal(t, e.Match, count == 1, "%q in %q", e.Query, e.Text)
 			}
 		})
