@@ -209,7 +209,8 @@ func TestCommandsRefuseUnusedArgs(t *testing.T) {
 		{"label list x", `unknown command "x" for "msgvault label list"`, ""},
 		{"list-labels x", `unknown command "x" for "msgvault list-labels"`, ""},
 		{"deletion execute a b", "accepts at most 1 arg(s), received 2", ""},
-		{"help search extra", `unknown help topic "search extra"`, ""},
+		{"help source slak", `unknown help topic "source slak"`, "msgvault --help"},
+		{"help bogus", `unknown help topic "bogus"`, "msgvault --help"},
 	} {
 		var stdout, stderr bytes.Buffer
 		rootCmd.SetOut(&stdout)
@@ -226,6 +227,29 @@ func TestCommandsRefuseUnusedArgs(t *testing.T) {
 		cmd, _, err := rootCmd.Find(strings.Fields(path))
 		require.NoError(t, err, path)
 		assert.NoError(t, cmd.ValidateArgs([]string{"a", "b"}), path)
+	}
+}
+
+func TestHelpShowsCommandWithArgs(t *testing.T) {
+	if helpTestSubprocess(t) {
+		return
+	}
+	ensureHelpLayout(rootCmd)
+	ensureSilenceUsageWrapped(rootCmd)
+	for _, tc := range []struct{ args, want string }{
+		{"help completion bash", "msgvault completion [bash|zsh|fish|powershell]"},
+		{"help search extra", "msgvault search <query>"},
+		{"help deduplicate alice@example.com", "msgvault deduplicate"},
+		{"help -- account --json", "msgvault account [command]"},
+		{"help -- import --type whatsapp ./msgstore.db", "msgvault import [command]"},
+	} {
+		var stdout, stderr bytes.Buffer
+		rootCmd.SetOut(&stdout)
+		rootCmd.SetErr(&stderr)
+		rootCmd.SetArgs(strings.Fields(tc.args))
+		require.NoError(t, executeRootContext(t.Context(), rootCmd), tc.args)
+		assert.Empty(t, stderr.String(), tc.args)
+		assert.Contains(t, stdout.String(), tc.want, tc.args)
 	}
 }
 
