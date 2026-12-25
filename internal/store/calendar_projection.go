@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json/v2"
+	"time"
 )
 
 const messageTypeCalendarEvent = "calendar_event"
@@ -18,6 +19,19 @@ type CalendarProjection struct {
 	AllDay   *bool   `json:"all_day"`
 	TimeZone *string `json:"time_zone"`
 	ICalUID  *string `json:"ical_uid"`
+}
+
+// AllDayLastDate converts an exclusive end to the last included date.
+// Without a usable end, it returns the start date and false.
+func AllDayLastDate(start, end string) (string, bool) {
+	if end <= start {
+		return start, false
+	}
+	day, err := time.Parse(time.DateOnly, end)
+	if err != nil {
+		return start, false
+	}
+	return day.AddDate(0, 0, -1).Format(time.DateOnly), true
 }
 
 // ParseCalendarProjection reads the calendar state from calendar event

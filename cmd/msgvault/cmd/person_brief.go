@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"strconv"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -349,7 +348,7 @@ func writePersonBrief(w io.Writer, personID int64, brief generated.PersonBrief) 
 }
 
 func writePersonBriefHistory(w io.Writer, versions []generated.PersonBrief) error {
-	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	table := newTableWriter(w)
 	_, _ = fmt.Fprintln(table, "VERSION\tSTATUS\tGENERATED\tDROPPED\tEVIDENCE")
 	for _, version := range versions {
 		_, _ = fmt.Fprintf(table, "%d\t%s\t%s\t%d\t%d\n", version.Version,

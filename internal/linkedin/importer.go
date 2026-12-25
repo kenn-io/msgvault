@@ -10,8 +10,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -524,11 +524,7 @@ func postBody(commentary string) string {
 }
 
 func snippet(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if utf8.RuneCountInString(s) > 200 {
-		return string([]rune(s)[:200])
-	}
-	return s
+	return textcut.PrefixRunes(strings.Join(strings.Fields(s), " "), 200)
 }
 
 // splitURLs splits a list of links. A comma or semicolon separates links

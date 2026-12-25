@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-24"
+last_edited: "2026-12-25"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -235,13 +235,26 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.153.0**.
+it is separate from the binary release version. The current schema is **5.155.0**.
+
+Schema 5.155.0 adds `retired`, which marks a source merged into another source, to two routes:
+
+- `GET /api/v1/cli/accounts` returns `retired` as true or false on every account. It stays true when the reader cannot see the successor and `merged_into_source_id` is 0.
+- `GET /api/v1/sources/status` returns `retired: true` on merged sources and omits the field on others.
+
+Schema 5.154.0 adds `sort` to `GET /api/v1/cli/search`. `date`, the default, returns keyword matches newest first, and `relevance` returns the best match first. Other values return 400 `invalid_sort`.
 
 Schema 5.153.0 adds [message marks](#message-marks) to message reads.
 
 Schema 5.152.0 adds `publish_policy` (`manual` or `all`) to CardDAV book
 responses and to `PATCH /api/v1/carddav/books/{id}` requests. See
 [automatic publication](usage/people-carddav.md#publish-everyone-on-sync).
+
+Schema 5.151.0 adds optional chat handles to CardDAV book responses and role updates.
+
+Schema 5.150.0 adds account and email domain rules to delivery policies.
+
+Schema 5.149.0 lets text aggregates and stats use the same filters as their drill-down views.
 
 Schema 5.148.0 adds optional `source_conversation_id` to `GET /api/v1/messages/{id}` and lets you filter `GET /api/v1/search/similar` by `source_id`.
 
@@ -1004,6 +1017,11 @@ ID. The start and progress responses share the same shape:
 and updates. Check `summary.errors` alongside the terminal status when you
 assess coverage. Detailed failure information lives in daemon logs and sync-run
 diagnostics rather than the job's generic `error` field.
+
+A running import pauses when another change is waiting, then resumes under the same `job_id`.
+IMAP and `noresume` imports rescan from the start.
+If a pause interrupts recovery from expired Gmail history, the job's counts are approximate: a retry can count a change twice or omit work an earlier attempt saved.
+If other changes keep arriving faster than a rescan can finish, the import makes no progress until they stop.
 
 ### Disconnects, failures, and restarts
 
@@ -2868,7 +2886,7 @@ Operator-only queries such as `q=from:alice` have nothing to embed and return
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `q` | string | (required) | Search query |
+| `q` | string | (required) | Search query. Quote a phrase to match its words in order, such as `"annual plan"`. |
 | `mode` | enum | `fts` | `fts`, `vector`, `hybrid`, or `auto` |
 | `page` | int | `1` | One-based page number (`mode=vector|hybrid` reject `page>1`; `mode=auto` derives `offset = (page - 1) * page_size` for hybrid when `offset` is omitted or `0`) |
 | `page_size` | int | `20` | Results per page (max 100 for FTS, max `[vector].search.max_page_size_hybrid` for vector/hybrid) |
@@ -3155,6 +3173,10 @@ Read sync status for all sources, or filter to one source type with
 deployments because it exposes active, latest, and last-successful
 sync runs without triggering a sync.
 
+Starting with schema 5.155.0, a source merged into another source has
+`retired: true`. Other sources omit the field, including unmerged
+history-only sources.
+
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `source_type` | string | — | Optional source-type filter, for example `gmail`, `imap`, or `synctech_sms` |
@@ -3226,8 +3248,10 @@ out are still missing: `total`, and `groups` by `cause` (`unreadable`,
 folder, and `remote_images_off` is true when linked images wait on the Archive
 remote images setting. `from_imports` says some remaining messages came from
 MBOX, EML, or Maildir imports, which only importing the same file again retries.
-`from_pst` says some came from a PST import, which settles them only when it
-starts over and skips no folders. `from_syncs` says some came from syncs.
+`from_pst` says some came from a PST import. Only importing the same PST again
+from the start, with no folders skipped, settles them; a later export of the
+mailbox doesn't, even when it adds a complete copy of the message. `from_syncs`
+says some came from syncs.
 `imports_need_attachments` is true when some import omissions miss attachments
 or images, which a re-import saves only without `--no-attachments`.
 
@@ -3663,8 +3687,8 @@ responses include a warning about operations that need the cache along with
 recovery instructions after a failed build. An archive with no messages gets
 no warning.
 
-Grouping, person filters, semantic and hybrid search, per-row exact-match
-counts, bulk actions, **Files**, **People**, and the reader's **Open person**
+Grouping, person filters, date filters with a `timezone` other than `UTC`,
+semantic and hybrid search, per-row exact-match counts, bulk actions, **Files**, **People**, and the reader's **Open person**
 action still require the cache. A live cursor expires when the archive changes
 or the replacement cache publishes; restart pagination after
 `409 archive_revision_changed`.
@@ -3672,6 +3696,11 @@ or the replacement cache publishes; restart pagination after
 ### Participant and domain timelines
 
 `POST /api/v1/participants/{id}/timeline` and `POST /api/v1/domains/{domain}/timeline` omit drafts and unsent items. Participant timelines include events and meetings only when the archive owner participated. These rules apply to every caller, including CLI and MCP clients.
+
+`POST /api/v1/explore` and both timeline routes accept `timezone`, an IANA zone
+such as `America/New_York`. All-day calendar events then match the `after` and
+`before` filters as if they start at midnight in that zone on their own date.
+Other items match by their exact time, with or without `timezone`.
 
 ### Group analytical results
 

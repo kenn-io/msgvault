@@ -13,10 +13,18 @@ import (
 	"syscall"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/httpretry"
 	"golang.org/x/time/rate"
 )
+
+type transportError struct{ error }
+
+func (e transportError) Unwrap() error { return e.error }
+func (transportError) Hint() string {
+	return "open Beeper Desktop; if it's already open, check [beeper].url in config.toml"
+}
 
 const (
 	maxRetries = 8
@@ -168,8 +176,8 @@ func (c *Client) fetch(ctx context.Context, path string, maxBytes int64, asset b
 		req.Header.Set("Accept", "application/json")
 		resp, err := c.HTTPClient.Do(req)
 		if err != nil {
-			if errors.Is(err, syscall.ECONNREFUSED) {
-				return nil, fmt.Errorf("connect to Beeper Desktop at %s (is Beeper Desktop running?): %w", c.baseURL, err)
+			if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.Errno(10061)) {
+				return nil, transportError{fmt.Errorf("connect to Beeper Desktop at %s (is Beeper Desktop running?): %w", c.baseURL, err)}
 			}
 			return nil, err
 		}
@@ -256,7 +264,7 @@ func errorSnippet(body []byte) string {
 	const limit = 300
 	s := strings.Join(strings.Fields(strings.ToValidUTF8(string(body), "\uFFFD")), " ")
 	if len(s) > limit {
-		s = strings.ToValidUTF8(s[:limit], "") + "..."
+		s = textcut.PrefixBytes(s, limit) + "..."
 	}
 	return s
 }

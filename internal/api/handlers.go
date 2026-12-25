@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/inlinecache"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -133,6 +134,7 @@ type SourceStatus struct {
 	SourceType            string         `json:"source_type"`
 	Identifier            string         `json:"identifier"`
 	DisplayName           *string        `json:"display_name"`
+	Retired               bool           `json:"retired,omitzero" doc:"This source was merged into another source."`
 	LastSyncAt            *string        `json:"last_sync_at"`
 	UpdatedAt             string         `json:"updated_at"`
 	ActiveSync            *SyncRunStatus `json:"active_sync"`
@@ -1442,17 +1444,12 @@ func (s *Server) executeFTSSearch(
 		total    int64
 		err      error
 	)
-	useQuery := parsedQuery.HasOR() || parsedQuery.HasOperators() || parsedQuery.HasExclusions() || len(parsedQuery.AccountIDs) > 0
-	if searcher, ok := s.store.(ctxMessageSearcher); ok {
-		if useQuery {
+	if !parsedQuery.IsEmpty() || parsedQuery.HasOperators() {
+		if searcher, ok := s.store.(ctxMessageSearcher); ok {
 			messages, total, err = searcher.SearchMessagesQueryContext(r.Context(), parsedQuery, offset, pageSize)
 		} else {
-			messages, total, err = searcher.SearchMessagesContext(r.Context(), searchText, offset, pageSize)
+			messages, total, err = s.store.SearchMessagesQuery(parsedQuery, offset, pageSize)
 		}
-	} else if useQuery {
-		messages, total, err = s.store.SearchMessagesQuery(parsedQuery, offset, pageSize)
-	} else {
-		messages, total, err = s.store.SearchMessages(searchText, offset, pageSize)
 	}
 	if err != nil {
 		if s.writeIfContextError(w, err) {
@@ -1671,20 +1668,15 @@ func (s *Server) executeHybridSearch(
 	reqCtx := r.Context()
 	freeText := strings.Join(parsed.TextTerms, " ")
 
-	subjectTerms := make([]string, 0, len(parsed.TextTerms))
-	for _, t := range parsed.TextTerms {
-		subjectTerms = append(subjectTerms, strings.ToLower(t))
-	}
-
 	fetchLimit := offset + pageSize + 1
 	maxPage := vectorCfg.Search.MaxPageSizeHybridClamp()
 	req := hybrid.SearchRequest{
-		Mode:         hybrid.Mode(mode),
-		FreeText:     freeText,
-		Filter:       filter,
-		Limit:        fetchLimit,
-		SubjectTerms: subjectTerms,
-		Explain:      explain,
+		Mode:     hybrid.Mode(mode),
+		FreeText: freeText,
+		Filter:   filter,
+		Limit:    fetchLimit,
+		Terms:    parsed.TextTerms,
+		Explain:  explain,
 	}
 
 	scoped := !filter.IsEmpty()
@@ -2351,6 +2343,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		ID:         source.ID,
 		SourceType: source.SourceType,
 		Identifier: source.Identifier,
+		Retired:    source.MergedIntoSourceID != 0,
 		UpdatedAt:  source.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 	if source.DisplayName.Valid {
@@ -2395,7 +2388,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 	switch {
 	case scheduling.kind == sourceScheduleNonSchedulable:
 		status.SyncUnavailableReason = "source_not_schedulable"
-	case source.MergedIntoSourceID != 0:
+	case status.Retired:
 		clearScheduledStatus(&status)
 		status.SyncUnavailableReason = "source_not_schedulable"
 	case source.HistoryOnly:
@@ -2565,7 +2558,7 @@ func syncRunStatus(run *store.SyncRun) *SyncRunStatus {
 	if run.CompletedAt.Valid {
 		status.CompletedAt = nullableTimePtr(run.CompletedAt.Time)
 	}
-	if run.ErrorMessage.Valid {
+	if run.ErrorMessage.Valid && !run.PausedForChange() {
 		status.ErrorMessage = new(run.ErrorMessage.String)
 	}
 	return status
@@ -3396,7 +3389,7 @@ func parseAggregateOptions(r *http.Request) (query.AggregateOptions, error) {
 		return opts, err
 	}
 	if v := r.URL.Query().Get("search_query"); v != "" {
-		if parsed := search.ParseOR(v); parsed.HasOR() && parsed.Err() != nil {
+		if parsed := search.ParseOR(v); parsed.Err() != nil {
 			return opts, newParamError("search_query", parsed.Err().Error())
 		}
 		opts.SearchQuery = v
@@ -3657,8 +3650,8 @@ func parseTextAggregateOptions(r *http.Request) (query.TextAggregateOptions, err
 		opts.TimeGranularity = gran
 		opts.TimeGranularitySet = true
 	}
-	if v := r.URL.Query().Get("search_query"); v != "" {
-		opts.SearchQuery = v
+	if opts.SearchQuery = r.URL.Query().Get("search_query"); search.Parse(opts.SearchQuery).Err() != nil {
+		return opts, newParamError("search_query", "search_query: "+search.Parse(opts.SearchQuery).Err().Error())
 	}
 	if after, ok, err := queryDate(r, "after"); err != nil {
 		return opts, err
@@ -5561,12 +5554,12 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 		return engine.GetMessageRaw(ctx, id)
 	}
 
-	entry, err := s.inlineCache.parsed(r.Context(), id, loadRaw)
+	entry, err := s.inlineCache.Parsed(r.Context(), id, loadRaw)
 	if err != nil {
 		switch {
 		case isEngineUnsupported(err):
 			writeError(w, http.StatusNotImplemented, "not_supported", "Inline MIME parts are not available on this engine")
-		case errors.Is(err, errInlineRawNotFound):
+		case errors.Is(err, inlinecache.ErrRawNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "Message raw data not found")
 		default:
 			s.logger.Error("failed to get raw MIME for inline part", "error", err, "id", id, "cid", cidParam)
@@ -5574,30 +5567,30 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if entry.err != nil {
+	if entry.Err != nil {
 		switch {
-		case errors.Is(entry.err, errInlineRawTooLarge):
+		case errors.Is(entry.Err, inlinecache.ErrRawTooLarge):
 			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Message too large to render inline images")
-		case errors.Is(entry.err, errInlineTooManyParts):
+		case errors.Is(entry.Err, inlinecache.ErrTooManyParts):
 			writeError(w, http.StatusUnprocessableEntity, "too_many_inline_parts", "Message has too many inline parts to render")
 		default:
-			s.logger.Error("failed to parse MIME for inline part", "error", entry.err, "id", id, "cid", cidParam)
+			s.logger.Error("failed to parse MIME for inline part", "error", entry.Err, "id", id, "cid", cidParam)
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to parse message")
 		}
 		return
 	}
 
-	part, ok := entry.parts[cidParam]
+	part, ok := entry.Parts[cidParam]
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "Inline part not found")
 		return
 	}
-	ct := strings.ToLower(strings.TrimSpace(part.contentType))
+	ct := strings.ToLower(strings.TrimSpace(part.ContentType))
 	if !strings.HasPrefix(ct, "image/") || strings.HasPrefix(ct, "image/svg") {
 		writeError(w, http.StatusUnsupportedMediaType, "unsupported_type", "Inline content type not permitted")
 		return
 	}
-	if len(part.content) > maxInlinePartBytes {
+	if len(part.Content) > inlinecache.MaxPartBytes {
 		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Inline part exceeds size cap")
 		return
 	}
@@ -5605,5 +5598,5 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", "inline")
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = w.Write(part.content)
+	_, _ = w.Write(part.Content)
 }

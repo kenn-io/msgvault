@@ -1089,3 +1089,23 @@ func TestImportLimitBeyondHistoryFinishes(t *testing.T) {
 		})
 	}
 }
+
+func TestImportNamesUntitledConversationByLocalDate(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource(SourceType, "work")
+	require.NoError(err)
+	untitled := `{"id":"untitled","created_at":"2026-01-01T12:00:00Z","structured":{"title":"","overview":"Decision","action_items":[]},"transcript_segments":null}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveOmiPage(w, r, []Conversation{decodeFixture(t, untitled)})
+	}))
+	defer server.Close()
+	_, err = NewImporter(st, testOmiClient(t, server.URL, "omi_dev_synthetic")).WithLocation(time.FixedZone("east", 14*3600)).
+		Import(t.Context(), ImportOptions{Identifier: "work", AccountEmail: "owner@example.com"})
+	require.NoError(err)
+	ids, err := st.MessageExistsBatch(src.ID, []string{"untitled"})
+	require.NoError(err)
+	message, err := st.GetMessageContext(t.Context(), ids["untitled"])
+	require.NoError(err)
+	assert.Equal(t, "Meeting on "+time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).In(time.FixedZone("east", 14*3600)).Format(time.DateOnly), message.Subject)
+}

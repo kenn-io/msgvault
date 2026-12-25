@@ -15,11 +15,12 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/textcut"
 
+	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -242,7 +243,7 @@ func newLocalDaemonClient(ctx context.Context, cfg *config.Config, rt *DaemonRun
 		APIKey:           cfg.Server.AuthenticationKey(),
 		LocalDaemonToken: rt.Record.Metadata[runtimeShutdownToken],
 		AllowInsecure:    true,
-		HTTPClient:       provedDaemonHTTPClient(currentDaemonRecords(cfg.Data.DataDir, rt.Record)),
+		HTTPClient:       provedDaemonHTTPClient(onlyDaemonRecord(rt.Record), currentDaemonRecords(cfg.Data.DataDir)),
 	})
 	if err != nil {
 		return nil, err
@@ -700,7 +701,12 @@ func backgroundServeStartupError(err error, proc *backgroundServeProcess) error 
 	if proc == nil {
 		return fmt.Errorf("server exited before becoming ready: %w", err)
 	}
-	lastLog := humanizeDaemonLogLine(latestDaemonLogLine(proc.LogPath))
+	// Look for the error first, because the last line is often the hint printed
+	// after it. Use the last line only when no error is found.
+	lastLog, _ := daemon.StartupError(proc.LogPath, proc.LogOffset)
+	if lastLog == "" {
+		lastLog = humanizeDaemonLogLine(latestDaemonLogLine(proc.LogPath, proc.LogOffset))
+	}
 	if lastLog != "" {
 		return fmt.Errorf(
 			"server exited before becoming ready: %w\nLast log: %s\nLogs: %s",
@@ -754,7 +760,7 @@ func reportLocalDaemonStartup(ctx context.Context, proc *backgroundServeProcess)
 			}
 
 			elapsed := time.Since(started).Round(time.Second)
-			message := state.Next(latestDaemonLogLine(proc.LogPath))
+			message := state.Next(latestDaemonLogLine(proc.LogPath, proc.LogOffset))
 			if message == "still waiting" && proc.LogPath != "" {
 				_, _ = fmt.Fprintf(os.Stderr,
 					"Daemon startup (%s): still waiting. Logs: %s\n",
@@ -936,7 +942,7 @@ func truncateDaemonLogLine(line string) string {
 	if len(line) <= maxDaemonLogLineLen {
 		return line
 	}
-	return textutil.PrefixBytes(line, maxDaemonLogLineLen) + "…"
+	return textcut.PrefixBytes(line, maxDaemonLogLineLen) + "…"
 }
 
 // parseLogfmt is a tolerant parser for slog's text output: space
@@ -996,7 +1002,8 @@ func parseLogfmt(line string) (map[string]string, bool) {
 	return fields, true
 }
 
-func latestDaemonLogLine(path string) string {
+// latestDaemonLogLine returns the last non-empty line written at or after offset.
+func latestDaemonLogLine(path string, offset int64) string {
 	if path == "" {
 		return ""
 	}
@@ -1010,7 +1017,7 @@ func latestDaemonLogLine(path string) string {
 		return ""
 	}
 	const maxTailBytes int64 = 32 * 1024
-	start := max(st.Size()-maxTailBytes, 0)
+	start := max(st.Size()-maxTailBytes, offset)
 	if _, err := f.Seek(start, io.SeekStart); err != nil {
 		return ""
 	}

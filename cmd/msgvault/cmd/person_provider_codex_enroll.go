@@ -53,9 +53,10 @@ func defaultCodexEnrollDeps() codexEnrollDeps {
 func newPersonProviderCodexEnrollCommand(deps codexEnrollDeps) *cobra.Command {
 	var options codexEnrollOptions
 	command := &cobra.Command{
-		Use:   "enroll-codex <name>",
-		Short: "Create and select a Codex people provider through the daemon",
-		Args:  exactPersonProviderNameArgs,
+		Use:     "enroll-codex <name>",
+		PreRunE: refuseBlankFlags("source-until"),
+		Short:   "Create and select a Codex people provider through the daemon",
+		Args:    exactPersonProviderNameArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			return runPersonProviderCodexEnroll(command, deps, args[0], options)
 		},

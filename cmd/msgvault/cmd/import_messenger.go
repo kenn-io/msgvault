@@ -12,11 +12,12 @@ import (
 )
 
 var (
-	importMessengerMe              string
-	importMessengerFormat          string
-	importMessengerLimit           int
-	importMessengerNoResume        bool
-	importMessengerCheckpointEvery int
+	importMessengerNoDefaultIdentity bool
+	importMessengerMe                string
+	importMessengerFormat            string
+	importMessengerLimit             int
+	importMessengerNoResume          bool
+	importMessengerCheckpointEvery   int
 )
 
 var importMessengerCmd = &cobra.Command{
@@ -88,6 +89,8 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 		NoResume:        importMessengerNoResume,
 		CheckpointEvery: importMessengerCheckpointEvery,
 		Logger:          logger,
+
+		NoDefaultIdentity: importMessengerNoDefaultIdentity,
 	}
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Importing Facebook Messenger DYI from %s\n", rootDir)
@@ -143,6 +146,7 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 }
 
 func init() {
+	importMessengerCmd.Flags().BoolVar(&importMessengerNoDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
 	importMessengerCmd.Flags().StringVar(&importMessengerMe, "me", "", "your <slug>@facebook.messenger identifier (required)")
 	importMessengerCmd.Flags().StringVar(&importMessengerFormat, "format", "auto", "format to import: auto|json|html|both")
 	importMessengerCmd.Flags().IntVar(&importMessengerLimit, "limit", 0, "limit number of messages (for testing)")

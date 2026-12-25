@@ -802,6 +802,8 @@ CREATE TABLE IF NOT EXISTS person_fact_evidence (
     authority         TEXT NOT NULL
                            CHECK (authority IN ('authoritative', 'ordinary', 'aggregator')),
     source_ref        TEXT NOT NULL DEFAULT '',
+    -- The archive message source_ref cites, so a message move finds its people.
+    cited_message_id  BIGINT,
     source_url        TEXT NOT NULL DEFAULT '',
     subject_person_id BIGINT,
     subject_ref       TEXT NOT NULL DEFAULT '',
@@ -4128,6 +4130,12 @@ CREATE INDEX IF NOT EXISTS idx_participant_observation_conversations_conversatio
 -- and enrichment revision rebuilt. The post-commit policy cleanup drains it.
 CREATE TABLE IF NOT EXISTS conversation_policy_people_refresh (
  conversation_id BIGINT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+ policy_revision BIGINT NOT NULL
+);
+-- Messages that moved across the Full boundary. A queued message follows its
+-- current room, so a later move before the drain cannot lose it.
+CREATE TABLE IF NOT EXISTS conversation_policy_people_refresh_messages (
+ message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
  policy_revision BIGINT NOT NULL
 );
 

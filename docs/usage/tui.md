@@ -107,6 +107,8 @@ Press `t` to group messages by time period. If a year, month, or day already fil
   </figure>
 </div>
 
+Year, month, and day groups use UTC in both Email and Texts, while mail and chat dates in lists and opened messages use your [display time zone](/docs/configuration/#activity). In New York, an email sent June 30 at 8:15 PM shows as June 30 but is in the July 1 group. To find messages by local date, [search with a UTC offset](/docs/usage/searching/#quotes-dates-and-pasted-addresses).
+
 ## Text messages
 
 Press `m` to switch modes. If no text/chat engine is available, the TUI skips Texts, while Meetings stays in the cycle even before you configure a meeting source. See [Text Messages](/docs/usage/text-messages/) for local chat imports, [Microsoft Teams](/docs/usage/teams/) for Teams sync, and [Discord](/docs/usage/discord/) for guild channel and thread sync.

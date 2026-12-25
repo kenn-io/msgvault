@@ -29,8 +29,9 @@ var (
 func newSyncSlackCmd() *cobra.Command {
 	var syncPrivateChannels, syncDMs, syncGroupDMs bool
 	cmd := &cobra.Command{
-		Use:   "sync-slack [team-id]",
-		Short: "Sync Slack conversations (channels, group DMs, DMs)",
+		Use:     "sync-slack [team-id]",
+		PreRunE: refuseBlankSelector("team ID"),
+		Short:   "Sync Slack conversations (channels, group DMs, DMs)",
 		Long: `Sync Slack conversations for registered workspaces.
 
 The first run backfills each conversation's full history; later runs are

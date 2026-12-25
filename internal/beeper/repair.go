@@ -29,7 +29,8 @@ const rawArchiveFormat = "beeper_json"
 //	v5 — preserve Beeper source transcript provenance on attachment metadata.
 //	v6 — retains HTML link targets outside Matrix reply fallbacks.
 //	v7 — includes attachment transcripts in retained HTML.
-const rederiveVersion = "v7"
+//	v8 — index quoted link previews and correct failed replies.
+const rederiveVersion = "v8"
 
 // repairBatchSize bounds how many archived messages are held in memory per
 // pass of the walk.
@@ -192,6 +193,13 @@ func (imp *Importer) repairMessage(ctx context.Context, item *store.ArchivedRawM
 	// Re-run the production mapping so repaired rows are exactly what a fresh
 	// sync would now write.
 	msg, text := mapMessage(&m, item.ConversationID, sourceID)
+
+	if msg.IsSent.Valid && !msg.IsSent.Bool {
+		if err := imp.store.SetMessageSentContext(ctx, item.MessageID, false); err != nil {
+			sum.Errors++
+			return
+		}
+	}
 
 	// Refresh the whole derived-text tuple even when the body is current.
 	// Snippet and FTS state can drift independently, and the store commits all

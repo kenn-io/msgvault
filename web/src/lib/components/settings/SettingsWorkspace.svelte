@@ -13,6 +13,7 @@
   import { Card, Disclosure, SettingsLayout, Toggle, Button, IconButton, EmptyState, type SettingsCategory } from '@kenn-io/kit-ui';
   import { getContext, onMount, onDestroy, tick, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
+  import { sentenceCase } from '../../explore/labels';
   import type {
     EmbeddingStatus,
     LocalEmbeddingsStatus,
@@ -262,6 +263,17 @@
   }
   const incompleteDrafts = $derived(Object.entries(drafts).filter(([key, value]) => isIncompleteNumber(find(key), value)).length);
   const features = $derived(overviewRows(lanes, embeddingStatus, visualStatus, coverage));
+
+  let peopleCatalog = $state<PeopleCatalogSettings>();
+  const catalog = $derived(peopleCatalog?.providerCatalog());
+  const fieldsError = $derived(catalog?.error ?? '');
+  const fieldsReady = $derived(!!catalog && !catalog.loading && !fieldsError);
+  const locationKey = $derived(catalog?.targets.find(t => t.universal_id === '2068efb0-9808-498b-ac3a-8e0a87d4513a' && !t.sensitive)?.key ?? '');
+  const fields = $derived.by(() => {
+    if (!catalog) return [];
+    const labels = new Map(catalog.definitions.map(d => [d.slug, d.label]));
+    return catalog.targets.map(t => ({ key: t.key, label: t.kind === 'employment' ? 'Work' : labels.get(t.slug) || t.description || sentenceCase(t.slug), sensitive: t.sensitive })).sort((a, b) => a.label.localeCompare(b.label));
+  });
 
   onMount(() => {
     void loadSettings(false);
@@ -819,9 +831,16 @@
             {#if activeId === 'people_catalog'}
               <section class="block" aria-label="Providers">
                 <h3>Providers</h3>
+                {#if fieldsError}
+                  <InlineNotice message="Couldn't load the fields." actionLabel="Retry" onaction={() => void peopleCatalog?.reloadFields()} details={fieldsError} />
+                {:else if !fieldsReady}
+                  <p class="fields-status" role="status">Loading fields…</p>
+                {/if}
                 <div class="provider-list">
-                  {#each providers as provider (provider.name)}
+                  {#each providers as provider, index (provider.name + ":" + index)}
                     <PersonEnrichmentProviderCard
+                      {fields}
+                      {fieldsReady}
                       {client}
                       {provider}
                       configETag={etag}
@@ -830,13 +849,18 @@
                       {credentialETag}
                       onSaved={providerSaved}
                       onConfigConflict={() => loadSettings(true)}
-                      onCredentialSaved={credentialSaved}
+                      onCredentialSaved={(response, nextETag) => {
+                        credentialSaved(response, nextETag);
+                        void loadSettings(true);
+                      }}
                       onCredentialConflict={() => loadSettings(true)}
                     />
                   {/each}
                   <div class="provider-add">
                     {#each ['exa', 'sixtyfour'] as kind (kind)}
                       <PersonEnrichmentProviderCreator
+                        {locationKey}
+                        {fieldsReady}
                         {client}
                         kind={kind as ProviderSetting['kind']}
                         existingNames={providers.map((provider) => provider.name)}
@@ -851,7 +875,10 @@
                 </div>
               </section>
               <PeopleInferenceSettings {client} controller={inference} {configSaving} bind:this={peopleInference} />
-              <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={saved => peopleInference?.refreshFields(saved)} />
+              <PeopleCatalogSettings bind:this={peopleCatalog} {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={saved => {
+                peopleInference?.refreshFields(saved);
+                void loadSettings(true);
+              }} />
             {/if}
 
             {#if layout.advanced.length > 0 || layout.config.length > 0}
@@ -1170,6 +1197,12 @@
   .provider-list {
     display: grid;
     gap: var(--field-gap);
+  }
+  .fields-status {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--type-meta-size);
+    line-height: var(--type-meta-line);
   }
   .provider-add {
     display: flex;

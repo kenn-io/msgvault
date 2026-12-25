@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/fsname"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/importer"
@@ -25,8 +26,9 @@ var (
 )
 
 var importPstCmd = &cobra.Command{
-	Use:   "import-pst <identifier> <pst-file>",
-	Short: "Import a PST (Outlook) archive into msgvault",
+	Use:     "import-pst <identifier> <pst-file>",
+	PreRunE: refuseBlankFlags("skip-folder"),
+	Short:   "Import a PST (Outlook) archive into msgvault",
 	Long: `Import a Microsoft Outlook PST file into msgvault.
 
 All email messages are imported. Calendar items, contacts, tasks, and notes
@@ -55,7 +57,7 @@ Examples:
 		}
 
 		identifier := args[0]
-		pstPath := config.ExpandTilde(config.UnquoteWindowsPath(args[1]))
+		pstPath := config.ExpandTilde(fsname.UnquoteWindowsPath(args[1]))
 
 		// Graceful Ctrl+C: first signal saves checkpoint, second exits immediately.
 		ctx, cancel := context.WithCancel(cmd.Context())

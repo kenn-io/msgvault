@@ -11,6 +11,8 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/download"
 )
 
 // OperationBackend executes only the registered operation name. Each owning
@@ -37,7 +39,7 @@ type OperationResult struct {
 
 // OperationRefusalError exposes a fixed safe code selected by the owning adapter;
 // provider diagnostics and response messages must never populate Code.
-type OperationRefusalError struct{ Code string }
+type OperationRefusalError struct{ Code, Text string }
 
 func (e *OperationRefusalError) Error() string { return e.Code }
 
@@ -64,8 +66,8 @@ type operationalDefinition struct {
 	chunked    *chunkedOperation
 }
 type chunkedOperation struct {
-	inline func(*downloadSnapshot) (any, error)
-	chunk  func(*downloadSnapshot, byteChunk) any
+	inline func(*download.Snapshot) (any, error)
+	chunk  func(*download.Snapshot, download.Chunk) any
 }
 
 // Roots are built once, independent of capability combinations. Selecting any
@@ -118,25 +120,25 @@ func operationalOutputSchema(output *jsonschema.Schema) *jsonschema.Schema {
 	return successOrFailureOutputSchema(output, failure)
 }
 
-func (d operationalDefinition) bind(backend OperationBackend, downloads *downloadCache) func(context.Context, toolRequest) (*toolResult, error) {
-	return func(ctx context.Context, request toolRequest) (*toolResult, error) {
+func (d operationalDefinition) bind(backend OperationBackend, downloads *download.Cache) func(context.Context, contract.Request) (*contract.Result, error) {
+	return func(ctx context.Context, request contract.Request) (*contract.Result, error) {
 		if d.chunked != nil {
-			req, present, err := chunkArgs(request.arguments)
+			req, present, err := download.ParseArgs(request.Arguments)
 			if err != nil {
 				return operationalToolResponse(d.definition.name, &OperationResult{Output: map[string]any{"error": "invalid_arguments"}, IsError: true}, nil)
 			}
-			args := maps.Clone(request.arguments)
+			args := maps.Clone(request.Arguments)
 			delete(args, "offset")
 			delete(args, "length")
 			delete(args, "sha256")
 			identity, err := json.Marshal(args, json.Deterministic(true))
 			if err != nil {
-				return nil, newInternalError("encode operation arguments", err)
+				return nil, contract.NewInternalError("encode operation arguments", err)
 			}
-			key := downloadKey{operation: d.definition.name, identity: string(identity)}
+			key := download.Key{Operation: d.definition.name, Identity: string(identity)}
 			var failed *OperationResult
 			var backendErr error
-			snapshot, err := downloads.get(ctx, key, req, func() (*downloadSnapshot, error) {
+			snapshot, err := downloads.Get(ctx, key, req, func() (*download.Snapshot, error) {
 				result, err := backend.ExecuteOperation(ctx, d.definition.name, args)
 				if err != nil || result == nil || result.IsError {
 					failed, backendErr = result, err
@@ -145,28 +147,28 @@ func (d operationalDefinition) bind(backend OperationBackend, downloads *downloa
 					}
 					return nil, err
 				}
-				return &downloadSnapshot{data: result.Data, etag: result.ETag, mediaType: result.MediaType}, nil
+				return &download.Snapshot{Data: result.Data, ETag: result.ETag, MediaType: result.MediaType}, nil
 			})
 			if failed != nil {
 				return operationalToolResponse(d.definition.name, failed, backendErr)
 			}
 			if err != nil {
-				if errors.Is(err, errDownloadExpired) {
+				if errors.Is(err, download.ErrExpired) {
 					return operationalToolResponse(d.definition.name, &OperationResult{Output: map[string]any{"error": "download_expired"}, IsError: true}, nil)
 				}
-				if errors.Is(err, errDownloadTooLarge) {
+				if errors.Is(err, download.ErrTooLarge) {
 					return operationalToolResponse(d.definition.name, &OperationResult{Output: map[string]any{"error": "operation_response_limit_exceeded"}, IsError: true}, nil)
 				}
-				return nil, newInternalError(d.definition.name, err)
+				return nil, contract.NewInternalError(d.definition.name, err)
 			}
-			if !present && d.chunked.inline != nil && len(snapshot.data) <= defaultChunkBytes {
+			if !present && d.chunked.inline != nil && len(snapshot.Data) <= download.DefaultChunkBytes {
 				output, err := d.chunked.inline(snapshot)
 				if err != nil {
-					return nil, newInternalError("decode operation response", err)
+					return nil, contract.NewInternalError("decode operation response", err)
 				}
 				return operationalToolResponse(d.definition.name, &OperationResult{Output: output}, nil)
 			}
-			chunk, err := sliceChunk(snapshot.data, snapshot.digest, req)
+			chunk, err := download.Slice(snapshot.Data, snapshot.Digest, req)
 			if err != nil {
 				return operationalToolResponse(d.definition.name, &OperationResult{Output: map[string]any{"error": "invalid_arguments"}, IsError: true}, nil)
 			}
@@ -174,50 +176,53 @@ func (d operationalDefinition) bind(backend OperationBackend, downloads *downloa
 		}
 
 		if d.writes {
-			disclosure, err := backend.OperationDisclosure(ctx, d.definition.name, request.arguments)
+			disclosure, err := backend.OperationDisclosure(ctx, d.definition.name, request.Arguments)
 			if err != nil {
 				if refusal, ok := errors.AsType[*OperationRefusalError](err); ok {
-					result, jsonErr := jsonResult(map[string]any{"error": refusal.Code})
+					result, jsonErr := contract.JSONResult(map[string]any{"error": refusal.Code})
 					if jsonErr != nil {
 						return nil, jsonErr
 					}
-					result.isError = true
+					result.IsError = true
+					if refusal.Text != "" {
+						result.Text = refusal.Text
+					}
 					return result, nil
 				}
-				return nil, newInternalError("read operation disclosure", err)
+				return nil, contract.NewInternalError("read operation disclosure", err)
 			}
 			if disclosure == "" {
-				return nil, newInternalError("read operation disclosure", errors.New("empty disclosure"))
+				return nil, contract.NewInternalError("read operation disclosure", errors.New("empty disclosure"))
 			}
-			if err := request.confirmUserAction(ctx, disclosure); err != nil {
-				return confirmationToolError(err)
+			if err := request.ConfirmUserAction(ctx, disclosure); err != nil {
+				return contract.ConfirmationToolError(err)
 			}
 		}
-		result, err := backend.ExecuteOperation(ctx, d.definition.name, request.arguments)
+		result, err := backend.ExecuteOperation(ctx, d.definition.name, request.Arguments)
 		return operationalToolResponse(d.definition.name, result, err)
 	}
 }
 
-func operationalToolResponse(name string, result *OperationResult, err error) (*toolResult, error) {
+func operationalToolResponse(name string, result *OperationResult, err error) (*contract.Result, error) {
 	if err != nil {
 		if result == nil || !result.IsError {
-			return nil, newInternalError(name, err)
+			return nil, contract.NewInternalError(name, err)
 		}
 		slog.Error("MCP operation returned a partial failure", "operation", name, "error", err)
 	}
 	if result == nil || result.Output == nil {
-		return nil, newInternalError(name, errors.New("missing operation result"))
+		return nil, contract.NewInternalError(name, errors.New("missing operation result"))
 	}
-	response, jsonErr := jsonResult(result.Output)
+	response, jsonErr := contract.JSONResult(result.Output)
 	if jsonErr != nil {
 		return nil, jsonErr
 	}
-	response.isError = result.IsError
+	response.IsError = result.IsError
 	if result.Text != "" {
-		response.text = result.Text
+		response.Text = result.Text
 	}
 	if local, ok := errors.AsType[*daemonclient.LocalDaemonUnavailableError](err); ok {
-		response.text = local.Error()
+		response.Text = local.Error()
 	}
 	return response, nil
 }

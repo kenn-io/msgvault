@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -19,26 +20,33 @@ import (
 // while message_type values live in fixed lists across the query layer.
 const messageType = "beeper"
 
-// htmlElementRe matches an opening or closing tag of an HTML element Beeper
-// actually emits in message text. Matching a known element name (rather than
-// any "<...>") keeps ordinary prose containing angle brackets — "a < b", "<3",
-// "see <name> below" — from being mistaken for markup and mangled.
-var htmlElementRe = regexp.MustCompile(`(?i)</?(a|b|i|u|s|p|br|em|strong|del|code|pre|span|div|img|ul|ol|li|h[1-6]|blockquote|font|table|tr|td|th|mx-reply)(\s[^<>]*)?/?>`)
-
 // mxReplyFallbackRe removes Matrix's quoted reply fallback before generic HTML
 // conversion. The block repeats the parent message for clients that do not
 // understand reply relations; keeping it would index the parent as new text.
 var mxReplyFallbackRe = regexp.MustCompile(`(?is)<mx-reply(?:\s[^<>]*)?>.*?</mx-reply\s*>`)
 
-// htmlEntityRe matches the named and numeric entities that show up in
-// otherwise tag-free text (e.g. "at 2:15&amp;k?"). A bare "&" is left alone,
-// so plain messages like "Help & About" are never rewritten.
-var htmlEntityRe = regexp.MustCompile(`&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[0-9a-fA-F]+);`)
+func previewLines(m *wire.Message) []string {
+	var lines []string
+	for _, link := range m.Links {
+		title := strings.Join(strings.Fields(textutil.SanitizeTerminalMultiline(link.Title)), " ")
+		summary := strings.Join(strings.Fields(textutil.SanitizeTerminalMultiline(link.Summary)), " ")
+		if title == "" {
+			title, summary = summary, ""
+		}
+		if title != "" {
+			lines = append(lines, "Link preview: "+title)
+		}
+		if summary != "" {
+			lines = append(lines, summary)
+		}
+	}
+	return lines
+}
 
 // MessageHTML retains message links and escaped transcripts outside quoted replies.
 func MessageHTML(m *wire.Message) string {
 	text := mxReplyFallbackRe.ReplaceAllString(m.Text, "")
-	if !htmlElementRe.MatchString(text) {
+	if !mime.HasHTMLTag(text) {
 		return ""
 	}
 	var body strings.Builder
@@ -48,6 +56,9 @@ func MessageHTML(m *wire.Message) string {
 			body.WriteString("<br>🎤 transcript: ")
 			body.WriteString(strings.ReplaceAll(html.EscapeString(transcript), "\n", "<br>"))
 		}
+	}
+	if lines := previewLines(m); len(lines) > 0 {
+		body.WriteString("<blockquote>" + strings.ReplaceAll(html.EscapeString(strings.Join(lines, "\n")), "\n", "<br>") + "</blockquote>")
 	}
 	return body.String()
 }
@@ -66,13 +77,10 @@ func MessageHTML(m *wire.Message) string {
 func plainText(s string) string {
 	s = mxReplyFallbackRe.ReplaceAllString(s, "")
 	var text string
-	switch {
-	case htmlElementRe.MatchString(s):
+	if mime.HasHTMLTag(s) {
 		text = mime.HTMLBodyText(mime.PreserveTextLines(s))
-	case htmlEntityRe.MatchString(s):
-		text = html.UnescapeString(s)
-	default:
-		text = s
+	} else {
+		text = mime.DecodeEntities(s)
 	}
 	return textutil.StripImportControls(text)
 }
@@ -157,6 +165,9 @@ func sharedLink(m *wire.Message) string {
 // guarded by the SyncState anchor probe).
 func mapMessage(m *wire.Message, conversationID, sourceID int64) (store.Message, string) {
 	text := bodyText(m)
+	if lines := previewLines(m); len(lines) > 0 {
+		text += "\n> " + strings.Join(lines, "\n> ")
+	}
 	msg := store.Message{
 		ConversationID:  conversationID,
 		SourceID:        sourceID,
@@ -165,10 +176,18 @@ func mapMessage(m *wire.Message, conversationID, sourceID int64) (store.Message,
 		SentAt:          sql.NullTime{Time: m.Timestamp, Valid: !m.Timestamp.IsZero()},
 		ReceivedAt:      sql.NullTime{Time: m.Timestamp, Valid: !m.Timestamp.IsZero()},
 		IsFromMe:        m.IsSender,
-		Snippet:         sql.NullString{String: textutil.PrefixRunes(text, 100), Valid: text != ""},
+		Snippet:         sql.NullString{String: textcut.PrefixRunes(text, 100), Valid: text != ""},
 		SizeEstimate:    messageSizeEstimate(m, text),
 		HasAttachments:  len(m.Attachments) > 0,
 		AttachmentCount: len(m.Attachments),
+	}
+	if m.IsSender {
+		switch m.SendStatus.Status {
+		case "SUCCESS":
+			msg.IsSent = sql.NullBool{Bool: true, Valid: true}
+		case "FAIL_RETRIABLE", "FAIL_PERMANENT":
+			msg.IsSent = sql.NullBool{Valid: true}
+		}
 	}
 	return msg, text
 }

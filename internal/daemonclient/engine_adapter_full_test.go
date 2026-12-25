@@ -178,37 +178,6 @@ func TestEngineSemanticSearchRejectsScopesItCannotPreserve(t *testing.T) {
 	}
 }
 
-func TestEngineSemanticSearchQuotesInvalidOperatorsForDaemon(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	var requests int
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		assert.Equal("email", r.URL.Query().Get("message_type"))
-		assert.Equal(`"before:not-a-date message_type:sms invoice"`, r.URL.Query().Get("q"))
-		assert.NoError(search.Parse(r.URL.Query().Get("q")).Err())
-		writeJSONResponse(t, w, map[string]any{
-			"query": "before:not-a-date message_type:sms invoice", "mode": "hybrid", "returned": 0,
-			"pool_saturated": false, "has_more": false, "took_ms": 1,
-			"generation": map[string]any{
-				"id": 9, "model": "test-model", "dimension": 4,
-				"fingerprint": "test:4", "state": "active",
-			},
-			"results": []any{},
-		})
-	}))
-	t.Cleanup(srv.Close)
-
-	engine := NewEngineAdapter(newTestStore(srv, ""))
-	result, err := engine.SearchSemanticMessages(t.Context(), query.SemanticMessageSearchRequest{
-		Query:  "before:not-a-date message_type:sms invoice",
-		Filter: query.MessageFilter{MessageType: "email"},
-	})
-	require.NoError(err)
-	assert.Empty(result.Messages)
-	assert.Equal(1, requests)
-}
-
 func TestEngineSemanticSearchIntersectsQueryAndViewMessageTypes(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -266,6 +235,8 @@ func TestEngineSemanticSearchRejectsMessageTypeWithoutFreeText(t *testing.T) {
 	})
 
 	require.ErrorContains(t, err, "semantic search requires free text")
+	require.ErrorIs(t, err, query.ErrSemanticSearchRefused)
+	_, err = engine.SearchSemanticMessages(t.Context(), query.SemanticMessageSearchRequest{Query: "before:not-a-date message_type:sms invoice"})
 	require.ErrorIs(t, err, query.ErrSemanticSearchRefused)
 	assert.Zero(t, requests)
 }
@@ -1708,6 +1679,8 @@ func TestEngineSearchDeepForwardsCompleteViewFilter(t *testing.T) {
 			return
 		}
 		assertions.Equal("/api/v1/search/deep", r.URL.Path)
+		assertions.Equal("size", r.URL.Query().Get("sort"))
+		assertions.Equal("asc", r.URL.Query().Get("direction"))
 		assertions.Equal("needle", r.URL.Query().Get("q"))
 		assertions.Equal("Alice", r.URL.Query().Get("sender_name"))
 		assertions.Equal("Bob", r.URL.Query().Get("recipient_name"))
@@ -1729,6 +1702,7 @@ func TestEngineSearchDeepForwardsCompleteViewFilter(t *testing.T) {
 	engine := NewEngineAdapter(store)
 
 	result, err := engine.SearchDeepWithStats(t.Context(), search.Parse("needle"), query.MessageFilter{
+		Sorting:           query.MessageSorting{Field: query.MessageSortBySize, Direction: query.SortAsc},
 		SenderName:        "Alice",
 		RecipientName:     "Bob",
 		Domain:            "example.com",

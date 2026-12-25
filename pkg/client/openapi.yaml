@@ -1485,6 +1485,8 @@ components:
           x-oapi-codegen-extra-tags:
             validate: omitempty
           x-omitempty: false
+        event_type:
+          type: string
         message_id:
           format: int64
           type: integer
@@ -2858,6 +2860,8 @@ components:
           type: string
         reanchor_required:
           type: boolean
+        retired:
+          type: boolean
         source_deleted_count:
           format: int64
           type: integer
@@ -2879,6 +2883,7 @@ components:
         - alias
         - history_only
         - reanchor_required
+        - retired
         - merged_into_source_id
       type: object
     CliAccountsResponse:
@@ -6095,6 +6100,9 @@ components:
           items:
             $ref: "#/components/schemas/ExploreSort"
           type: array
+        timezone:
+          description: IANA timezone of the after and before filters; all-day calendar events then match by their own date
+          type: string
       type: object
     ExploreHTTPResponse:
       properties:
@@ -13663,6 +13671,8 @@ components:
           type: string
         name:
           type: string
+        notice:
+          type: string
         num_results:
           format: int64
           type: integer
@@ -17922,6 +17932,9 @@ components:
         next_sync_at:
           nullable: true
           type: string
+        retired:
+          description: This source was merged into another source.
+          type: boolean
         schedule:
           type: string
         scheduled:
@@ -18990,6 +19003,8 @@ components:
           type: integer
         channel:
           type: string
+        conversation_title:
+          type: string
         first_at:
           format: date-time
           type: string
@@ -19137,6 +19152,8 @@ components:
           type: string
         end_date:
           type: string
+        event_type:
+          type: string
         linked_transcript_ids:
           items:
             format: int64
@@ -19159,6 +19176,8 @@ components:
     TimelineMessageEntry:
       properties:
         channel:
+          type: string
+        conversation_title:
           type: string
         direction:
           type: string
@@ -19822,7 +19841,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.153.0
+  version: 5.155.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -23988,6 +24007,11 @@ paths:
         - description: Message type filter; repeat or comma-separate for multiple values
           in: query
           name: message_type
+          schema:
+            type: string
+        - description: Order matches by date (default) or relevance
+          in: query
+          name: sort
           schema:
             type: string
         - description: "Source deletion scope: active (default), deleted, or any"

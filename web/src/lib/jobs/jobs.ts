@@ -24,6 +24,7 @@ export function collectJobs(sources: readonly SourceStatus[], lanes: readonly Op
   const items: JobItem[] = [];
   if (importing !== undefined) items.push({ id: 'mail-file-import', name: `Importing ${importing}`, state: 'running', detail: '', target: { kind: 'source' } });
   for (const source of sources) {
+    if (source.retired) continue;
     const base = { id: `source:${source.id}`, name: source.display_name || source.identifier, target: { kind: 'source' as const } };
     if (syncRunning(source)) {
       const processed = source.active_sync?.messages_processed;

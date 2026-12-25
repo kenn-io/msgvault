@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"go.kenn.io/kit/textcut"
 )
 
 const packetSchemaVersion = 1
@@ -323,19 +326,21 @@ func largestTextPrefix(
 	options PacketOptions,
 	apply func(*Packet, string),
 ) (Packet, error) {
-	runes := []rune(text)
-	low, high := 1, len(runes)
+	low, high := 1, utf8.RuneCountInString(text)
 	best := packet
 	for low <= high {
 		middle := low + (high-low)/2
 		candidate := clonePacket(packet)
-		apply(&candidate, string(runes[:middle]))
+		value := textcut.PrefixRunes(text, middle)
+		apply(&candidate, value)
 		admitted, ok, err := candidateWithinBudget(candidate, originals, options)
 		if err != nil {
 			return Packet{}, err
 		}
 		if ok {
-			best = admitted
+			if value != "" { // the first character can span several code points
+				best = admitted
+			}
 			low = middle + 1
 		} else {
 			high = middle - 1

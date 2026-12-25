@@ -48,14 +48,14 @@ func (e *SQLiteEngine) SearchConversations(ctx context.Context, q *search.Query,
 			// Branches match independently, with no shared FTS score.
 			terms = nil
 		}
-		return e.searchConversations(ctx, conditions, args, join, terms, searchMessageVisibilityWhere("m", q), false, limit, offset)
+		return e.searchConversations(ctx, conditions, args, join, terms, searchMessageVisibilityWhere("m", q), false, q.SortRelevance && !q.HasOR(), limit, offset)
 	})
 }
 
 func (e *SQLiteEngine) SearchFastConversations(ctx context.Context, q *search.Query, filter MessageFilter, limit, offset int) (*SearchFastResult, error) {
 	return e.withConversationSnapshot(ctx, func(ctx context.Context) (*SearchFastResult, error) {
 		conditions, args, join := e.fastSearchParts(ctx, q, filter)
-		return e.searchConversations(ctx, conditions, args, join, nil, store.LiveMessagesWhere("m", q.HideDeleted || filter.HideDeletedFromSource), false, limit, offset)
+		return e.searchConversations(ctx, conditions, args, join, nil, store.LiveMessagesWhere("m", q.HideDeleted || filter.HideDeletedFromSource), false, false, limit, offset)
 	})
 }
 
@@ -65,7 +65,7 @@ func (e *SQLiteEngine) SearchBodyConversations(ctx context.Context, q *search.Qu
 		if err != nil {
 			return nil, err
 		}
-		return e.searchConversations(ctx, conditions, args, join, q.TextTerms, searchMessageVisibilityWhere("m", q), true, limit, offset)
+		return e.searchConversations(ctx, conditions, args, join, q.TextTerms, searchMessageVisibilityWhere("m", q), true, false, limit, offset)
 	})
 }
 
@@ -125,14 +125,14 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility strin
 		), ranked AS MATERIALIZED (
 			SELECT id, cid, instant,
 				ROW_NUMBER() OVER (PARTITION BY cid ORDER BY instant DESC NULLS LAST, id DESC) AS rn,
-				%s AS rep
+				%s AS rep, MIN(score) OVER (PARTITION BY cid) AS best
 			FROM hits
 		), candidates AS (
-			SELECT id, cid, instant, rep FROM ranked WHERE rn = 1
-			ORDER BY instant DESC NULLS LAST, id DESC LIMIT ? OFFSET ?
+			SELECT id, cid, rep, ROW_NUMBER() OVER (ORDER BY CASE WHEN ? THEN best END, instant DESC NULLS LAST, id DESC) AS pos
+			FROM ranked WHERE rn = 1 ORDER BY pos LIMIT ? OFFSET ?
 		), page AS MATERIALIZED (
 			SELECT *, COUNT(*) OVER () > ? AS more FROM candidates
-			ORDER BY instant DESC NULLS LAST, id DESC LIMIT ?
+			ORDER BY pos LIMIT ?
 		), members AS (
 			SELECT page.*, m.id AS message_id, m.sender_id, m.is_from_me,
 				COUNT(*) OVER (PARTITION BY page.cid) AS n,
@@ -140,7 +140,7 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility strin
 			FROM page JOIN messages m ON m.conversation_id = page.cid WHERE %s
 			WINDOW chronology AS (PARTITION BY page.cid ORDER BY %s DESC NULLS LAST, m.id DESC)
 		), occurrences AS (
-			SELECT page.id, page.message_id, page.newest_id, page.instant, page.rep, page.n, page.more, page.rn, roles.priority,
+			SELECT page.id, page.message_id, page.newest_id, page.pos, page.rep, page.n, page.more, page.rn, roles.priority,
 				CASE WHEN roles.kind = 'from' AND page.is_from_me THEN 1 ELSE 0 END AS sent_by_me,
 				COALESCE(mr.participant_id, page.sender_id) AS participant_id,
 				CASE WHEN roles.kind = 'from' AND mr.is_relayed THEN COALESCE(TRIM(mr.email_address), '') END AS relay_address,
@@ -151,31 +151,31 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility strin
 			LEFT JOIN message_recipients mr ON mr.message_id = page.message_id AND mr.recipient_type = roles.kind
 			WHERE roles.kind = 'from' OR mr.participant_id IS NOT NULL
 		), actors AS (
-			SELECT id, MIN(message_id) AS message_id, newest_id, instant, rep, n, more, participant_id, relay_address,
+			SELECT id, MIN(message_id) AS message_id, newest_id, pos, rep, n, more, participant_id, relay_address,
 				MIN(occurrence_address) AS occurrence_address, MIN(occurrence_name) AS occurrence_name,
 				MAX(sent_by_me) AS sent_by_me, MIN(rn) AS first_seen, MIN(priority) AS priority
-			FROM occurrences GROUP BY id, newest_id, instant, rep, n, more, participant_id, relay_address
+			FROM occurrences GROUP BY id, newest_id, pos, rep, n, more, participant_id, relay_address
 		)
 		SELECT a.rep, a.n, a.more, newest.sent_at, a.message_id,
 			CASE WHEN a.relay_address IS NOT NULL THEN COALESCE(NULLIF(a.relay_address, ''), a.occurrence_name, '')
 				ELSE COALESCE(a.occurrence_address, NULLIF(%s, ''), NULLIF(%s, ''), a.occurrence_name, '') END
 		FROM actors a JOIN messages newest ON newest.id = a.newest_id
 		LEFT JOIN participants p ON p.id = a.participant_id
-		ORDER BY a.instant DESC NULLS LAST, a.id DESC, a.sent_by_me, a.first_seen, a.priority, a.participant_id, a.relay_address`,
+		ORDER BY a.pos, a.sent_by_me, a.first_seen, a.priority, a.participant_id, a.relay_address`,
 		instant, rank, join, where, representative, visibility, instant,
 		store.FullParticipantValueWhere("mr.participant_id", "'email'", "mr.email_address"),
 		store.FullParticipantNameWhere("mr.participant_id", "mr.display_name"),
 		eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr("p"))
 }
 
-func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []string, args []any, join string, terms []string, visibility string, body bool, limit, offset int) (*SearchFastResult, error) {
+func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []string, args []any, join string, terms []string, visibility string, body, relevance bool, limit, offset int) (*SearchFastResult, error) {
 	rank, args := e.conversationRank(ctx, join, terms, args, body)
 	// The page already selected eligible conversations, including cold rooms
 	// when requested. Reapply only visibility rules that can vary by message.
 	visible, scopeArgs := appendSourceFilter([]string{visibility}, nil, "m.", nil, sourcescope.IDs(ctx))
 	visible, scopeArgs = e.appendIncomingScope(ctx, visible, scopeArgs)
 	query := e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank, strings.Join(visible, " AND "))
-	args = append(args, limit+1, offset, limit, limit)
+	args = append(args, relevance, limit+1, offset, limit, limit)
 	rows, err := e.QueryContext(ctx, query, append(args, scopeArgs...)...)
 	if err != nil {
 		return nil, fmt.Errorf("group search by conversation: %w", err)
@@ -212,7 +212,7 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 	var representatives []MessageSummary
 	for chunk := range slices.Chunk(ids, inListChunkSize) {
 		conditions, args := appendIDFilter(nil, nil, "m.id", nil, chunk)
-		page, err := e.executeSearchQuery(ctx, conditions, args, "", len(chunk), 0)
+		page, err := e.executeSearchQuery(ctx, conditions, args, "", len(chunk), 0, MessageSorting{})
 		if err != nil {
 			return nil, err
 		}

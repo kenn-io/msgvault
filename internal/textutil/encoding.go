@@ -3,13 +3,19 @@ package textutil
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/clipperhouse/uax29/v2/graphemes"
 	"github.com/gogs/chardet"
+	"go.kenn.io/kit/textcut"
+	"go.kenn.io/kit/textdecode"
 	"go.kenn.io/kit/tui/termtext"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
@@ -18,6 +24,33 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/traditionalchinese"
 )
+
+// IsNonASCIIUTF8 distinguishes UTF-8 text from ASCII escape encodings and NUL-padded text.
+func IsNonASCIIUTF8(data []byte) bool {
+	return bytes.IndexByte(data, 0) < 0 && utf8.Valid(data) && utf8.RuneCount(data) < len(data)
+}
+
+// DecodeDeclared returns UTF-8 text and its declared encoding, or two empty
+// strings when the caller should fall back to charset detection.
+func DecodeDeclared(data []byte, label string, isHTML bool) (string, string) {
+	if IsNonASCIIUTF8(data) {
+		return string(data), "utf-8"
+	}
+	if suffix, ok := strings.CutPrefix(strings.ToLower(label), "cp-"); ok {
+		if n, err := strconv.Atoi(suffix); err == nil && n >= 28591 && n <= 28606 {
+			label = "iso-8859-" + strconv.Itoa(n-28590)
+		}
+	}
+	reader, name, err := textdecode.NewReader(context.Background(), bytes.NewReader(data), label, isHTML)
+	if err != nil || name == "" {
+		return "", ""
+	}
+	decoded, err := io.ReadAll(reader)
+	if err != nil {
+		return "", ""
+	}
+	return string(decoded), name
+}
 
 // WithoutUTF8BOM removes a leading UTF-8 BOM before parsing bytes.
 func WithoutUTF8BOM(reader io.Reader) io.Reader {
@@ -143,47 +176,77 @@ func GetEncodingByName(name string) encoding.Encoding {
 }
 
 // TruncateRunes truncates a string to maxRunes runes (not bytes), adding "..." if truncated.
-// This is UTF-8 safe and won't split multi-byte characters.
+// It never splits a letter or emoji.
 func TruncateRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
+	prefix := textcut.PrefixRunes(s, maxRunes)
+	if len(prefix) == len(s) || maxRunes <= 3 {
+		return prefix
 	}
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
-		return s
-	}
-	if maxRunes <= 3 {
-		return string(runes[:maxRunes])
-	}
-	return string(runes[:maxRunes-3]) + "..."
+	return textcut.PrefixRunes(s, maxRunes-3) + "..."
 }
 
-// PrefixRunes returns the first n runes of s, or s when it is shorter, with no suffix.
-func PrefixRunes(s string, n int) string {
-	if n <= 0 {
-		return ""
+// CharStart returns the byte offset where the character holding byte i of s
+// begins, so a cut there splits no letter or emoji.
+func CharStart(s string, i int) int {
+	i = max(0, min(i, len(s)))
+	from := i
+	for from > 0 && !surelyBetweenCharacters(s, from) {
+		from--
 	}
-	runes := []rune(s)
-	if len(runes) <= n {
-		return s
-	}
-	return string(runes[:n])
+	return from + len(textcut.PrefixBytes(s[from:], i-from))
 }
 
-// PrefixBytes returns the longest prefix of s that fits in maxBytes without
-// splitting a UTF-8 sequence, or s when it already fits.
-func PrefixBytes(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
+// surelyBetweenCharacters reports whether byte i follows a line break or sits
+// between two code points that stand alone, other than CR LF, where a character
+// always ends. The lead byte test skips code points below U+2000 without
+// decoding them.
+func surelyBetweenCharacters(s string, i int) bool {
+	return s[i-1] == '\n' || i < len(s) && (s[i] < utf8.RuneSelf || s[i] >= 0xE2) && standsAlone(utf8.DecodeRuneInString(s[i:])) &&
+		standsAlone(utf8.DecodeLastRuneInString(s[:i])) && !strings.HasPrefix(s[i-1:], "\r\n")
+}
+
+// standsAlone reports whether r is ASCII, Han, kana, or a precomposed Hangul
+// syllable, none of which joins another of them. The marks in those scripts do.
+func standsAlone(r rune, _ int) bool {
+	return r < utf8.RuneSelf || r >= 0xAC00 && r <= 0xD7A3 ||
+		r >= 0x2E80 && unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana) && !unicode.IsMark(r)
+}
+
+// NextCharStart returns i when a character begins there, and otherwise where
+// the character holding byte i ends.
+func NextCharStart(s string, i int) int {
+	i = max(0, min(i, len(s)))
+	whole := CharStart(s, i)
+	if whole == i {
+		return i
 	}
-	if maxBytes <= 0 {
-		return ""
+	character := graphemes.FromString(s[whole:])
+	character.Next()
+	return whole + character.End()
+}
+
+// WindowStart returns where a window of size bytes asked for at start begins:
+// at the character start falls inside, or at start's next code point when the
+// window cannot hold that character.
+func WindowStart(s string, start, size int) int {
+	start = max(0, min(start, len(s)))
+	whole := CharStart(s, start)
+	if textcut.PrefixBytes(s[whole:], size) != "" {
+		return whole
 	}
-	end := maxBytes
-	for end > 0 && !utf8.RuneStart(s[end]) {
-		end--
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
 	}
-	return s[:end]
+	return start
+}
+
+// MatchWindow returns the byte offsets of up to size bytes of s centered on the
+// termLen bytes matched at pos, starting no later than the matched character.
+// moved reports that a character boundary shifted the start off center.
+func MatchWindow(s string, pos, termLen, size int) (start, end int, moved bool) {
+	centered := max(0, min(pos-(size-min(NextCharStart(s, pos+termLen)-pos, size))/2, len(s)-size))
+	start = min(WindowStart(s, pos, size), NextCharStart(s, centered))
+	return start, min(len(s), start+size), start != centered
 }
 
 // FirstLine returns the first line of a string, capped at 200 runes.
