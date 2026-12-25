@@ -140,9 +140,12 @@ owns the opt-in flag and output.
 
 ### Matching and order
 
-Names and queries use NFC normalization, case folding, then NFC again. Tokens
-start with a Unicode letter or number; attached combining marks stay in the
-token. Punctuation, slashes and isolated combining marks separate tokens.
+Names and queries are compared without letter case or Latin and Greek accents,
+so `resume.pdf` is an exact match for `Résumé.pdf`. The special letters listed under
+[Search operators](../usage/searching.md#search-operators) match the same way,
+and ligatures such as `ﬁ` match `fi` on both SQLite and PostgreSQL. Tokens
+start with a Unicode letter or number; any combining marks left after that stay
+in the token. Punctuation, slashes and isolated combining marks separate tokens.
 Filenames are metadata, never filesystem paths. This tokenizer is separate
 from Directory's existing rules.
 
@@ -152,7 +155,7 @@ one insertion, deletion, substitution or adjacent transposition in at most one
 query token of at least five runes. All-number tokens on either side match
 exactly. Mixed tokens permit clean prefixes, such as `invoice2` to `invoice20`,
 but an edit cannot add, remove, replace or transpose a Unicode number.
-There is no accent stripping, transliteration or synonym expansion.
+There is no transliteration between scripts or synonym expansion.
 
 Within each class, the newest attachment comes first. Both exact classes have
 `filename_match: exact`. Separate occurrences remain separate even when names
