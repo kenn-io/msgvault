@@ -166,3 +166,16 @@ func TestIdentityMatchesNotesFileSavedByWindows(t *testing.T) {
 		})
 	}
 }
+
+// UTF-16 text can grow when decoded, so the limit applies to the decoded notes.
+func TestIdentityMatchesNotesLimitAppliesToDecodedText(t *testing.T) {
+	require := require.New(t)
+	command := newIdentityMatchesDecisionCommand("accept")
+	command.SetContext(t.Context())
+	// U+4E00 is two bytes in UTF-16 and three in UTF-8.
+	command.SetIn(strings.NewReader("\xff\xfe" + strings.Repeat("\x00\x4e", 1<<19-1)))
+
+	_, err := identityMatchesNotes(command, "", true)
+
+	require.ErrorContains(err, "exceed 1 MiB")
+}

@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -167,22 +166,18 @@ func identityMatchesNotes(cmd *cobra.Command, file string, stdin bool) (*string,
 		defer func() { _ = opened.Close() }()
 		reader = opened
 	}
-	data, err := io.ReadAll(io.LimitReader(reader, 1<<20+1))
+	// Windows PowerShell saves text as UTF-8 or UTF-16 with a mark, or as
+	// Windows-1252.
+	decoded, _, err := textdecode.NewReader(cmd.Context(), reader, "", false)
+	if err != nil {
+		return nil, fmt.Errorf("read identity match notes: %w", err)
+	}
+	data, err := io.ReadAll(io.LimitReader(decoded, 1<<20+1))
 	if err != nil {
 		return nil, fmt.Errorf("read identity match notes: %w", err)
 	}
 	if len(data) > 1<<20 {
 		return nil, errors.New("identity match notes exceed 1 MiB")
-	}
-	// Windows PowerShell saves text as UTF-8 or UTF-16 with a mark, or as
-	// Windows-1252.
-	decoded, _, err := textdecode.NewReader(cmd.Context(), bytes.NewReader(data), "", false)
-	if err != nil {
-		return nil, fmt.Errorf("decode identity match notes: %w", err)
-	}
-	data, err = io.ReadAll(decoded)
-	if err != nil {
-		return nil, fmt.Errorf("decode identity match notes: %w", err)
 	}
 	notes := strings.TrimSpace(string(data))
 	return &notes, nil
