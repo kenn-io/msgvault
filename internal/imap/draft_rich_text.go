@@ -677,7 +677,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 				strings.TrimSpace(draftListMarkers.ReplaceAllString("\n"+strings.ReplaceAll(plain[:spans[0].start], "*", ""), "")) == "" {
 				span, ok = draftTextSpan{htmlStart: firstList, htmlEnd: firstList}, true
 			}
-			if ok && !(strings.HasSuffix(edit.New, " ") && i < len(spans) && spans[i].start == edit.Start && !spans[i].layout) { // one text node holds both spaces
+			if ok && (!strings.HasSuffix(edit.New, " ") || i == len(spans) || spans[i].start != edit.Start || spans[i].layout) { // one text node holds both spaces
 				spans = slices.Insert(spans, i, span)
 			}
 		}

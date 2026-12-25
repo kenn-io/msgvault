@@ -624,7 +624,7 @@ func TestDraftHTMLInsertBesideBoldStaysEditable(t *testing.T) {
 		require.NoError(t, err, tc.edited)
 		assert.Equal(t, tc.want, got)
 		_, err = editDraftHTML(got, tc.edited, tc.edited+"?")
-		assert.NoError(t, err, tc.edited)
+		require.NoError(t, err, tc.edited)
 	}
 	// A link inside bold can't keep new text inside it without bolding it.
 	_, err := editDraftHTML(`<p><b><a href="https://x.test">B</a></b> c</p>`, linked[2:], "*B*! <https://x.test> c")
