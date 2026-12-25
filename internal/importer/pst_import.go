@@ -624,9 +624,7 @@ func importPstWithBatchSize(
 			summary.MessagesProcessed++
 
 			if ids := earlier[p.SourceMsgID]; len(ids) > 0 {
-				// Record left-out attachments, as for a new message.
 				if p.AttachmentKind != "" && !omit(p.SourceMsgID+"#attachments", p.AttachmentKind, p.Where) {
-					checkpointBlocked = true
 					continue
 				}
 				if err := updateEarlierCopy(ctx, st, ids, p.LabelID, p.Raw, opts.AttachmentsDir, log, opts.RemoteImages); err != nil {

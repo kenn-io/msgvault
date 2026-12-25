@@ -223,8 +223,7 @@ func (s *Store) UpsertAttachmentRecordWithStats(
 	return s.writeAttachmentRecordWithStats(ctx, messageID, write, invalidateCache, updateAttachmentConflicts)
 }
 
-// AddAttachmentRecordWithStats is UpsertAttachmentRecordWithStats that never
-// takes over an older row without a source part key, even one with the same bytes.
+// AddAttachmentRecordWithStats is the same, but never takes over a row with no part key.
 func (s *Store) AddAttachmentRecordWithStats(
 	ctx context.Context, messageID int64, write AttachmentWrite, invalidateCache bool,
 ) error {

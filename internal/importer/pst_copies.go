@@ -13,9 +13,8 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// updateEarlierCopy gives the messages earlier PST archives saved for this mail
-// what they lack: the first gets this copy's folder label and, with image
-// archiving on, its remote images, and each gets the files in raw it doesn't have.
+// updateEarlierCopy gives the first earlier copy this folder label and, with
+// image archiving on, its remote images, and every copy the files it lacks.
 func updateEarlierCopy(
 	ctx context.Context, st *store.Store, messageIDs []int64, labelID int64, raw []byte,
 	attachmentsDir string, log *slog.Logger, images *remoteimage.Fetcher,
@@ -34,9 +33,8 @@ func updateEarlierCopy(
 	parsed.OmitNULIdentities()
 	var errs []error
 	for _, id := range messageIDs {
-		if err := addMissingFiles(ctx, st, attachmentsDir, id, parsed.Attachments); err != nil {
-			errs = append(errs, &attachmentCompletionError{fmt.Errorf("add attachments: %w", err)})
-		}
+		// A cancel checkpoints past this message, so finish its files.
+		errs = append(errs, addMissingFiles(context.WithoutCancel(ctx), st, attachmentsDir, id, parsed.Attachments))
 	}
 	if images != nil {
 		errs = append(errs, archiveEarlierImages(ctx, st, attachmentsDir, messageIDs[0], log, images))
@@ -44,17 +42,14 @@ func updateEarlierCopy(
 	return errors.Join(errs...)
 }
 
-// addMissingFiles saves the files the message has no row for by name and
-// content. It never replaces a saved file, since a later export may have moved
-// or changed them.
+// addMissingFiles saves the files with no row by name and content, never
+// replacing a row: a later export may have moved or changed files.
 func addMissingFiles(
 	ctx context.Context, st *store.Store, attachmentsDir string, messageID int64, files []mime.Attachment,
 ) error {
-	// A cancel checkpoints past this message, so finish its files.
-	ctx = context.WithoutCancel(ctx)
 	rows, err := st.MessageMIMEAttachmentsContext(ctx, messageID)
 	if err != nil {
-		return err
+		return &attachmentCompletionError{fmt.Errorf("list attachments: %w", err)}
 	}
 	saved, partKeys := make(map[[2]string]bool), make(map[string]bool)
 	for _, r := range rows {
@@ -63,24 +58,20 @@ func addMissingFiles(
 	}
 	var errs []error
 	for i := range files {
-		key := [2]string{files[i].Filename, files[i].ContentHash}
-		if saved[key] {
+		if saved[[2]string{files[i].Filename, files[i].ContentHash}] {
 			continue
 		}
 		row, err := prepareAttachment(attachmentsDir, &files[i], true)
-		if err != nil || row == nil {
-			errs = append(errs, err)
-			continue
+		if row != nil {
+			// Another file saved at this position in the email keeps its row.
+			for partKeys[row.SourcePartKey] {
+				row.SourcePartKey += ":" + row.ContentHash
+			}
+			err = st.AddAttachmentRecordWithStats(ctx, messageID, *row, true)
 		}
-		// Another file saved at this position in the email keeps its row.
-		for partKeys[row.SourcePartKey] {
-			row.SourcePartKey += ":" + row.ContentHash
+		if err != nil {
+			errs = append(errs, &attachmentCompletionError{fmt.Errorf("add attachment: %w", err)})
 		}
-		if err := st.AddAttachmentRecordWithStats(ctx, messageID, *row, true); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		saved[key], partKeys[row.SourcePartKey] = true, true
 	}
 	return errors.Join(errs...)
 }
@@ -99,10 +90,9 @@ func archiveEarlierImages(
 	return errors.Join(err, ctx.Err())
 }
 
-// earlierPstCopies returns the messages other PST archives already saved in this
-// source for raw's mail: the same Message-ID, date, From address, subject, and
-// text, with either one's files all in the other. A changed or newer export has
-// new source message IDs, so only these show it's the same mail.
+// earlierPstCopies returns the messages other PST archives saved in this source
+// with raw's Message-ID, date, From address, and content. A newer export has new
+// source message IDs, so only these show it's the same mail.
 func earlierPstCopies(
 	ctx context.Context, st *store.Store, sourceID int64, archivePrefix string,
 	raw []byte, fallbackDate time.Time,
@@ -135,31 +125,21 @@ func earlierPstCopies(
 		return nil, fmt.Errorf("read earlier copies: %w", err)
 	}
 	return slices.DeleteFunc(ids, func(id int64) bool {
-		original, ok := originals[id]
-		return parseErr != nil || !ok || !samePstContent(parsed, original)
+		return parseErr != nil || originals[id] == nil || !samePstContent(parsed, originals[id])
 	}), nil
 }
 
-// samePstContent compares a new email with a saved one's original, which holds
-// its files even when the import didn't save them.
+// samePstContent compares a new email with a saved original, which has all its files.
 func samePstContent(incoming *mime.Message, original []byte) bool {
 	saved, err := mime.ParseWithRecovery(original, "(MIME parse error)")
-	if err != nil || saved.Subject != incoming.Subject ||
-		saved.BodyText != incoming.BodyText || saved.BodyHTML != incoming.BodyHTML {
-		return false
-	}
-	files := make(map[string]bool)
-	for _, a := range saved.Attachments {
-		files[a.ContentHash] = true
-	}
-	shared := make(map[string]bool)
-	incomingAllSaved := true
-	for _, a := range incoming.Attachments {
-		if files[a.ContentHash] {
-			shared[a.ContentHash] = true
-		} else {
-			incomingAllSaved = false
-		}
-	}
-	return incomingAllSaved || len(shared) == len(files)
+	return err == nil && saved.Subject == incoming.Subject &&
+		saved.BodyText == incoming.BodyText && saved.BodyHTML == incoming.BodyHTML &&
+		(pstFilesWithin(saved.Attachments, incoming.Attachments) || pstFilesWithin(incoming.Attachments, saved.Attachments))
+}
+
+// pstFilesWithin reports whether all has the content of every file in some.
+func pstFilesWithin(some, all []mime.Attachment) bool {
+	return !slices.ContainsFunc(some, func(a mime.Attachment) bool {
+		return !slices.ContainsFunc(all, func(b mime.Attachment) bool { return a.ContentHash == b.ContentHash })
+	})
 }
