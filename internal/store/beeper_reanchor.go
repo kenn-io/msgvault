@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/syncstatus"
 )
 
 // ReanchorBaselineMarker identifies cursor repairs that fetched no messages.
-const ReanchorBaselineMarker = "beeper-reanchor:v1"
+const ReanchorBaselineMarker = syncstatus.ReanchorBaselineMarker
 
 // ErrSyncAlreadyRunning reports that a source cannot be modified while a sync
 // run for that source is still active.
