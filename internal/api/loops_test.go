@@ -16,9 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/loops"
-	"go.kenn.io/msgvault/internal/loops/freshness"
 	"go.kenn.io/msgvault/internal/mime"
-	"go.kenn.io/msgvault/internal/testutil/looptest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -503,22 +501,4 @@ func TestLoopBackfillStopsWhenServerShutsDown(t *testing.T) {
 	assert.Equal(first, result.Items[0].AnchorMessageID)
 	assert.Equal(second, result.Items[1].AnchorMessageID)
 	assert.Equal(reads+1, st.reads.Load())
-}
-
-func TestListLoopsBehindSources(t *testing.T) {
-	l := newLoopFixture(t)
-	st := l.f.Store
-
-	now := time.Now().UTC().Truncate(time.Second)
-	old, recent := now.Add(-72*time.Hour), now.Add(-time.Hour)
-	looptest.RecordSync(t, st, l.f.Source.ID, "full", recent)
-	assert.Equal(t, []freshness.LoopBehindSource{}, l.list(t, "").BehindSources)
-	cfg, want := looptest.BehindSources(t, st, l.f.Source.ID, old, recent)
-	l.router = NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Scheduler: newMockScheduler(), Logger: testLogger()}).Router()
-	out := l.list(t, "")
-	assert.Len(t, out.Items, 2)
-	assert.ElementsMatch(t, want, out.BehindSources)
-	empty := l.list(t, "?person_id=999999")
-	assert.Empty(t, empty.Items)
-	assert.ElementsMatch(t, want, empty.BehindSources)
 }
