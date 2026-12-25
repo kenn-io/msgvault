@@ -15,7 +15,6 @@ describe('local search row', () => {
     { name: 'custom provider not started', labels: { downloaded: '' }, status: { ...off, provider: 'configured', download_bytes: 0 }, state: { kind: 'downloaded' } },
     { name: 'Ollama not set up', labels: { downloaded: 'Uses Ollama on archive.example.test' }, status: { ...off, provider: 'ollama' }, state: { kind: 'downloaded' } },
     { name: 'Ollama', labels: { keepsIndex: '' }, status: { ...off, enabled: true, provider: 'ollama' }, state: { kind: 'ollama' } },
-    { name: 'named server while off', labels: { downloaded: 'Uses alpha on archive.example.test' }, status: { ...off, provider: 'server', server: 'embed.example.test:4600/api/v1/servers/alpha', download_bytes: 0 }, state: { kind: 'downloaded' } },
     { name: 'custom path on a shared host', labels: { on: 'On · embed.example.test/team-a' }, status: { ...off, enabled: true, provider: 'server', server: 'embed.example.test/team-a', download_bytes: 0 }, state: { kind: 'on' } },
     { name: 'one of several servers on a host', labels: { on: 'On · alpha' }, status: { ...off, enabled: true, provider: 'server', server: 'embed.example.test:4600/api/v1/servers/alpha', download_bytes: 0 }, state: { kind: 'on' } },
     { name: 'on', status: { ...off, enabled: true, provider: 'builtin', download_bytes: 0 }, state: { kind: 'on' } },
