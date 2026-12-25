@@ -379,7 +379,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	hidden := ""
 	listDepth := 0
 	var boldGap, listGap bool
-	emptyAt := -1
+	emptyAt := len(original)
 	prevTag := ""
 	afterBodyClose := false
 	type blockFrame struct {
@@ -447,7 +447,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if hidden == "" && kind == xhtml.StartTagToken && (tag == "p" || tag == "div") {
 				blockStack = append(blockStack, blockFrame{name: tag, raw: original[start:htmlAt]})
 			}
-			if hidden == "" && emptyAt < 0 && tag == "br" {
+			if hidden == "" && emptyAt == len(original) && tag == "br" {
 				emptyAt = start
 			}
 			if hidden == "" && (tag == "head" || tag == "script" || tag == "style") {
@@ -466,7 +466,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if tag == "body" {
 				afterBodyClose = true
 			}
-			if hidden == "" && emptyAt < 0 {
+			if hidden == "" && emptyAt == len(original) {
 				switch tag {
 				case "span", "b", "strong", "i", "em", "div", "p", "body":
 					emptyAt = start
@@ -570,7 +570,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	if len(edits) == 0 {
 		return original, nil
 	}
-	if plain == "" && emptyAt >= 0 && strings.TrimSpace(msgmime.StripHTML(original)) == "" {
+	if plain == "" && strings.TrimSpace(msgmime.StripHTML(original)) == "" {
 		return original[:emptyAt] + draftHTMLText(edited, 0, 0) + original[emptyAt:], nil
 	}
 	formatting := errors.New("this edit touches formatting; make it in your mail client")

@@ -192,9 +192,9 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 	primary, parseErr := parentAddressParser.ParseList(replyTo)
 	if parseErr != nil && absent {
 		// Only recover From, and only to an address the archive reads there.
-		sender, err := parentAddressParser.Parse(replyTo[max(strings.LastIndexByte(replyTo, '<'), 0):])
+		sender := trailingAddress(replyTo)
 		archived, archiveErr := msgmime.Parse(parentRaw)
-		if err != nil || archiveErr != nil || !slices.ContainsFunc(archived.From, func(a msgmime.Address) bool { return strings.EqualFold(a.Email, sender.Address) }) {
+		if sender == nil || archiveErr != nil || !slices.ContainsFunc(archived.From, func(a msgmime.Address) bool { return strings.EqualFold(a.Email, sender.Address) }) {
 			return nil, nil, errors.New("parent has invalid From or Reply-To")
 		}
 		primary, parseErr = []*mail.Address{sender}, nil
@@ -229,7 +229,7 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 			return primary, nil, nil
 		}
 		if !absent {
-			sender, _ := parentAddressParser.Parse(header.Get("From"))
+			sender := trailingAddress(header.Get("From"))
 			if sender == nil || !self(sender) {
 				return primary, nil, nil
 			}
@@ -269,6 +269,14 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		return appendVisible(nil, primary), nil, nil
 	}
 	return to, cc, nil
+}
+
+// trailingAddress reads from the last "<", ignoring a display name that
+// may be malformed, such as an unquoted "Smith, Ann". It returns nil when no
+// address can be read there.
+func trailingAddress(value string) *mail.Address {
+	address, _ := parentAddressParser.Parse(value[max(strings.LastIndexByte(value, '<'), 0):])
+	return address
 }
 
 func newReplyMessageID() (string, error) {

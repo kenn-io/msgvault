@@ -456,6 +456,12 @@ func TestRichDraftDeleteParagraph(t *testing.T) {
 	}
 	_, err := editDraftHTML("<div>Hi<img></div><p>More</p>", "Hi [image: logo]\nMore", "More")
 	require.ErrorContains(t, err, "mail client")
+
+	cleared, err := editDraftHTML("<table><tr><td><p>A</p><p>B</p></td></tr></table>", "A\n\nB", "")
+	require.NoError(t, err)
+	got, err := editDraftHTML(cleared, "", "Again")
+	require.NoError(t, err)
+	require.Equal(t, "<table><tr><td></td></tr></table>Again", got)
 }
 
 func TestRichDraftDeleteLineBreaks(t *testing.T) {
