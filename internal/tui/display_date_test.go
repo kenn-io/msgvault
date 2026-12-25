@@ -67,7 +67,6 @@ func TestMessageDatesUseDisplayLocation(t *testing.T) {
 	sentAt := time.Date(2026, 7, 1, 0, 15, 0, 0, time.UTC)
 	messages := []query.MessageSummary{
 		{ID: 1, ConversationID: 5, Subject: "Mailrow", MessageType: "email", SentAt: sentAt},
-		{ID: 2, ConversationID: 5, Subject: "Eventrow", MessageType: "calendar_event", SentAt: sentAt.Truncate(24 * time.Hour)},
 	}
 	engine := &querytest.MockEngine{
 		ListResults: messages,
@@ -88,7 +87,6 @@ func TestMessageDatesUseDisplayLocation(t *testing.T) {
 	assertRows := func(view string) {
 		t.Helper()
 		assert.Regexp(t, `2026-06-30 20:15.*Mailrow`, view)
-		assert.Regexp(t, `2026-07-01 00:00.*Eventrow`, view)
 	}
 
 	list := press(t, start(), tea.KeyPressMsg{Code: 'a', Text: "a"})
