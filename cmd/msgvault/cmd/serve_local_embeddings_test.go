@@ -1106,7 +1106,20 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			f.controller.serverFor = func(app string) (embedlocal.Server, bool, error) {
 				return named, tc.listed && app == sharedServerApp, nil
 			}
-			f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+			runner := &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+			f.controller.runner = runner
+			if tc.turnOn {
+				f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+					assert.NotNil(t, f.handle.vf)
+					statusReq := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/embeddings/status", nil)
+					statusReq.Header.Set("Authorization", "Bearer owner")
+					statusReq.RemoteAddr = "127.0.0.1:1234"
+					statusResp := httptest.NewRecorder()
+					f.server.Router().ServeHTTP(statusResp, statusReq)
+					assert.Equal(t, http.StatusOK, statusResp.Code, statusResp.Body.String())
+					return runner.RunCLICommand(ctx, req, emit)
+				})
+			}
 			var oldID vector.GenerationID
 			if tc.active != "" || tc.building != "" {
 				require.NoError(t, sqlitevec.RegisterExtension())
