@@ -855,22 +855,24 @@ func (e *SQLiteEngine) buildAggregateSearchParts(
 	conditions = append(conditions, searchConds...)
 	args = append(args, searchArgs...)
 	textConds, textArgs := e.buildAggregateTextSearchConditions(
-		ctx, textTerms, exclTextTerms, aggregateSearchKeyColumn(groupBy, "mr", "p", "l"))
+		ctx, textTerms, exclTextTerms, aggregateSearchKeyColumns(groupBy, "mr", "p", "l"))
 	return append(conditions, textConds...), append(args, textArgs...)
 }
 
-// aggregateSearchKeyColumn returns the grouped text a free-text term may also
-// match, or "" for views grouped by something else.
-func aggregateSearchKeyColumn(
+// aggregateSearchKeyColumns returns the grouped text a free-text term may also
+// match, or nil for views grouped by something else.
+func aggregateSearchKeyColumns(
 	groupBy ViewType, recipientAlias, participantAlias, labelAlias string,
-) string {
+) []string {
 	switch groupBy {
 	case ViewSenderNames, ViewRecipientNames:
-		return eligibleRecipientNameExpr(recipientAlias, participantAlias)
+		return []string{eligibleRecipientNameExpr(recipientAlias, participantAlias)}
+	case ViewRecipients:
+		return []string{participantAlias + ".email_address", eligibleParticipantNameExpr(participantAlias)}
 	case ViewLabels:
-		return labelAlias + ".name"
+		return []string{labelAlias + ".name"}
 	default:
-		return ""
+		return nil
 	}
 }
 
@@ -884,7 +886,7 @@ func aggregateStatsSearchKeyCondition(groupBy ViewType, keyConditions string) st
 			  AND mr_key.recipient_type = 'from'
 			  AND (%s)
 		)`, keyConditions)
-	case ViewRecipientNames:
+	case ViewRecipients, ViewRecipientNames:
 		return fmt.Sprintf(`EXISTS (
 			SELECT 1 FROM message_recipients mr_key
 			JOIN participants p_key ON p_key.id = mr_key.participant_id
@@ -904,9 +906,9 @@ func aggregateStatsSearchKeyCondition(groupBy ViewType, keyConditions string) st
 }
 
 // buildAggregateTextSearchConditions matches each free-text term against the
-// full-text index, the subject, preview and sender, and keyColumn when set.
+// full-text index, the subject, preview and sender, and any keyColumns.
 func (e *SQLiteEngine) buildAggregateTextSearchConditions(
-	ctx context.Context, terms, excluded []string, keyColumn string,
+	ctx context.Context, terms, excluded, keyColumns []string,
 ) ([]string, []any) {
 	var conditions []string
 	var args []any
@@ -927,7 +929,7 @@ func (e *SQLiteEngine) buildAggregateTextSearchConditions(
 		metadata, metadataArgs := e.metadataTextMatchCondition(term, true)
 		matches = append(matches, metadata)
 		args = append(args, metadataArgs...)
-		if keyColumn != "" {
+		for _, keyColumn := range keyColumns {
 			key, keyArgs := foldedContainsExpression(e.dialect, keyColumn, term)
 			matches = append(matches, key)
 			args = append(args, keyArgs...)
@@ -969,8 +971,8 @@ func (e *SQLiteEngine) buildAggregateStatsSearchParts(
 		rowConditions = append(rowConditions, "("+strings.Join(labelParts, " OR ")+")")
 		q.Labels = nil
 	}
-	keyColumn := aggregateSearchKeyColumn(groupBy, "mr_key", "p_key", "l_key")
-	textConditions, textArgs := e.buildAggregateTextSearchConditions(ctx, q.TextTerms, q.Exclude.TextTerms, keyColumn)
+	keyColumns := aggregateSearchKeyColumns(groupBy, "mr_key", "p_key", "l_key")
+	textConditions, textArgs := e.buildAggregateTextSearchConditions(ctx, q.TextTerms, q.Exclude.TextTerms, keyColumns)
 	rowConditions = append(rowConditions, textConditions...)
 	rowArgs = append(rowArgs, textArgs...)
 	q.TextTerms, q.Exclude.TextTerms = nil, nil
@@ -978,7 +980,7 @@ func (e *SQLiteEngine) buildAggregateStatsSearchParts(
 	var conditions []string
 	var args []any
 	if len(rowConditions) > 0 {
-		if keyColumn != "" {
+		if len(keyColumns) > 0 {
 			rowConditions = []string{aggregateStatsSearchKeyCondition(groupBy, strings.Join(rowConditions, " AND "))}
 		}
 		conditions, args = rowConditions, rowArgs

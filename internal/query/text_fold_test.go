@@ -299,14 +299,22 @@ func assertTextFoldFilters(t *testing.T, engine query.Engine, term, text string,
 }
 
 // Grouped views and their totals must find a message by its subject, preview or
-// sender alone, whether or not the full-text index can be used.
+// sender alone, and the Recipients view by a recipient's name too, whether or not
+// the full-text index can be used.
 func TestAggregateSearchFoldsMessageText(t *testing.T) {
 	t.Parallel()
 	const term, text, filler = "отчет", "ОТЧЁТ", "zz"
-	// Each message has its own sender address and label, named for the field
+	// Each message has its own sender, recipient and label, named for the field
 	// that holds text.
-	fields := []string{"subject", "preview", "sender", "none"}
+	fields := []string{"subject", "preview", "sender", "recipient", "none"}
 	address := func(field string) string { return field + "@z.zz" }
+	toAddress := func(field string) string { return "to-" + field + "@z.zz" }
+	toName := func(field string) string {
+		if field == "recipient" {
+			return text
+		}
+		return filler
+	}
 	content := func(field string) (subject, snippet, name string) {
 		subject, snippet, name = filler, filler, filler
 		switch field {
@@ -327,6 +335,8 @@ func TestAggregateSearchFoldsMessageText(t *testing.T) {
 			WithSubject(subject).WithSnippet(snippet).Create(t, f.Store)
 		require.NoError(t, f.Store.ReplaceMessageRecipients(id, "from",
 			[]int64{f.EnsureParticipant(address(field), name, "z.zz")}, []string{name}))
+		require.NoError(t, f.Store.ReplaceMessageRecipients(id, "to",
+			[]int64{f.EnsureParticipant(toAddress(field), toName(field), "z.zz")}, []string{toName(field)}))
 		labelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, field, field, "user")
 		require.NoError(t, err)
 		require.NoError(t, f.Store.ReplaceMessageLabels(id, []int64{labelID}))
@@ -345,6 +355,7 @@ func TestAggregateSearchFoldsMessageText(t *testing.T) {
 		subject, snippet, name := content(field)
 		id := b.AddMessage(parquettest.MessageOpt{Subject: subject, Snippet: snippet})
 		b.AddFrom(id, b.AddParticipant(address(field), "z.zz", name), name)
+		b.AddTo(id, b.AddParticipant(toAddress(field), "z.zz", toName(field)), toName(field))
 		b.AddMessageLabel(id, b.AddLabel(field))
 	}
 
@@ -352,28 +363,33 @@ func TestAggregateSearchFoldsMessageText(t *testing.T) {
 		"store": indexed, "store without index": unindexed, "duckdb": query.BuildEngine(b),
 	} {
 		t.Run(name, func(t *testing.T) {
-			for expr, want := range map[string][]string{
-				term:       {"subject", "preview", "sender"},
-				"-" + term: {"none"},
+			for _, view := range []struct {
+				view          query.ViewType
+				key           func(string) string
+				found, others []string
+			}{
+				{query.ViewLabels, func(field string) string { return field },
+					[]string{"subject", "preview", "sender"}, []string{"recipient", "none"}},
+				{query.ViewSenders, address,
+					[]string{"subject", "preview", "sender"}, []string{"recipient", "none"}},
+				{query.ViewRecipients, toAddress,
+					[]string{"subject", "preview", "sender", "recipient"}, []string{"none"}},
 			} {
-				for view, key := range map[query.ViewType]func(string) string{
-					query.ViewLabels:  func(field string) string { return field },
-					query.ViewSenders: address,
-				} {
-					rows, err := engine.Aggregate(t.Context(), view, query.AggregateOptions{SearchQuery: expr, Limit: 10})
+				for expr, want := range map[string][]string{term: view.found, "-" + term: view.others} {
+					rows, err := engine.Aggregate(t.Context(), view.view, query.AggregateOptions{SearchQuery: expr, Limit: 10})
 					require.NoError(t, err)
 					wantKeys, keys := []string{}, []string{}
 					for _, field := range want {
-						wantKeys = append(wantKeys, key(field))
+						wantKeys = append(wantKeys, view.key(field))
 					}
 					for _, row := range rows {
 						keys = append(keys, row.Key)
 					}
-					assert.ElementsMatch(t, wantKeys, keys, "%s rows in view %v", expr, view)
+					assert.ElementsMatch(t, wantKeys, keys, "%s rows in view %v", expr, view.view)
 
-					stats, err := engine.GetTotalStats(t.Context(), query.StatsOptions{SearchQuery: expr, GroupBy: view})
+					stats, err := engine.GetTotalStats(t.Context(), query.StatsOptions{SearchQuery: expr, GroupBy: view.view})
 					require.NoError(t, err)
-					assert.Equal(t, int64(len(want)), stats.MessageCount, "%s count in view %v", expr, view)
+					assert.Equal(t, int64(len(want)), stats.MessageCount, "%s count in view %v", expr, view.view)
 				}
 			}
 		})
