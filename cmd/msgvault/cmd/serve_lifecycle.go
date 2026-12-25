@@ -162,7 +162,7 @@ func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string)
 			lines = append(lines, failingSourceStatusLines(health)...)
 		}
 		if daemonRuntimeCompatibilityError(rt) != nil {
-			lines = append(lines, fmt.Sprintf("Another version of the daemon is running; run %s with the newer of the two versions (this CLI is %s).", daemonRestartCommand(cmd.Context()), Version))
+			lines = append(lines, fmt.Sprintf("Another version of the daemon is running; run %s with the newer of the two versions (this CLI is %s).", daemonRestartCommandFor(cmd.Context(), "msgvault"), Version))
 		}
 		for _, line := range lines {
 			_, _ = fmt.Fprintln(out, line)

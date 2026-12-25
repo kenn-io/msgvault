@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -468,8 +469,22 @@ func TestRunServeStatusKeepsInitializingRecordWhenOwnershipHeldDespiteCreateTime
 }
 
 func TestRunServeStatusReportsIncompatibleDaemonVersion(t *testing.T) {
-	expectedRestartAdvice := func(ctx context.Context) string {
-		return fmt.Sprintf("Another version of the daemon is running; run %s with the newer of the two versions (this CLI is %s).", daemonRestartCommand(ctx), Version)
+	execPath, err := os.Executable()
+	require.NoError(t, err, "resolve test executable path")
+
+	expectedRestartAdvice := func(args ...string) string {
+		parts := append(append([]string{"msgvault"}, args...), "daemon", "restart")
+		var cmd string
+		if runtime.GOOS == "windows" {
+			quoted := make([]string, 0, len(parts))
+			for _, part := range parts {
+				quoted = append(quoted, "'"+strings.ReplaceAll(part, "'", "''")+"'")
+			}
+			cmd = "& " + strings.Join(quoted, " ")
+		} else {
+			cmd = strings.Join(parts, " ")
+		}
+		return fmt.Sprintf("Another version of the daemon is running; run %s with the newer of the two versions (this CLI is %s).", cmd, Version)
 	}
 
 	t.Run("older incompatible daemon includes health and restart advice", func(t *testing.T) {
@@ -521,7 +536,9 @@ func TestRunServeStatusReportsIncompatibleDaemonVersion(t *testing.T) {
 		assert.Contains(out, "version: v0.29.0")
 		assert.Contains(out, "api:     5.122.0")
 		assert.Contains(out, "busy:    syncing gmail (running for 14m")
-		assert.Contains(out, expectedRestartAdvice(cmd.Context()))
+		assert.Contains(out, expectedRestartAdvice())
+		assert.NotContains(out, execPath)
+		assert.NotContains(out, os.Args[0])
 		assert.NotContains(out, "not responding")
 		assert.Empty(stderr.String())
 	})
@@ -563,7 +580,9 @@ func TestRunServeStatusReportsIncompatibleDaemonVersion(t *testing.T) {
 		assert.Contains(out, cfgPath)
 		assert.Contains(out, "--home")
 		assert.Contains(out, homePath)
-		assert.Contains(out, expectedRestartAdvice(cmd.Context()))
+		assert.Contains(out, expectedRestartAdvice("--config", cfgPath, "--home", homePath))
+		assert.NotContains(out, execPath)
+		assert.NotContains(out, os.Args[0])
 		assert.Empty(stderr.String())
 	})
 
@@ -596,7 +615,9 @@ func TestRunServeStatusReportsIncompatibleDaemonVersion(t *testing.T) {
 
 		out := stdout.String()
 		assert.Contains(out, "api:     99.0.0")
-		assert.Contains(out, expectedRestartAdvice(cmd.Context()))
+		assert.Contains(out, expectedRestartAdvice())
+		assert.NotContains(out, execPath)
+		assert.NotContains(out, os.Args[0])
 		assert.NotContains(out, "not responding")
 		assert.Empty(stderr.String())
 	})
