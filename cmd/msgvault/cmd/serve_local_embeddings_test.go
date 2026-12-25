@@ -1102,9 +1102,10 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			if tc.matching {
 				tc.active = startupTestFingerprint(t, f, &named)
 			}
+			listed := tc.listed
 			f.controller.choice = func() (bool, error) { return tc.choice, nil }
 			f.controller.serverFor = func(app string) (embedlocal.Server, bool, error) {
-				return named, tc.listed && app == sharedServerApp, nil
+				return named, listed && app == sharedServerApp, nil
 			}
 			f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 			var oldID vector.GenerationID
@@ -1196,6 +1197,14 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "server", status.Provider)
 			assert.Equal(t, host, status.Server)
+			require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "Restart msgvault to use the new embedding server.")
+			assert.Equal(t, endpoint, f.handle.vf.Cfg.Embeddings.Endpoint)
+			assert.Zero(t, f.installs)
+
+			listed = false
+			require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "Restart msgvault to use the new embedding server.")
+			assert.Equal(t, endpoint, f.handle.vf.Cfg.Embeddings.Endpoint)
+			assert.Zero(t, f.installs)
 		})
 	}
 }

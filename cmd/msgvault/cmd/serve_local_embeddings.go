@@ -312,7 +312,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		return ctx.Err()
 	}
 	c.handle.mu.Lock()
-	live, followed := c.handle.vf, c.followed
+	live, followed, followedURL := c.handle.vf, c.followed, c.followedURL
 	c.handle.mu.Unlock()
 	if startup && live == nil {
 		if status, detail := c.server.VectorStatus(); status == api.VectorStatusError {
@@ -355,6 +355,9 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	}
 	if !startup && !retry && named == nil && !store.IsPostgresURL(c.dbPath) && !loaded.Vector.TextProviderConfigured() {
 		named = c.namedServer(ctx)
+	}
+	if followed != "" && (named == nil || named.URL != followedURL) {
+		return errors.New("Restart msgvault to use the new embedding server.") //nolint:revive,staticcheck // Displayed directly as a recovery message in Settings.
 	}
 	var lane setupLanePlan
 	if retry {
