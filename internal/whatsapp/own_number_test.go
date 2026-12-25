@@ -64,7 +64,7 @@ func TestImportAcceptsNonNormalizableOwnNumber(t *testing.T) {
 					st.Rebind(`SELECT id FROM participants WHERE phone_number = ?`), typed).Scan(&id))
 				var senderID int64
 				require.NoError(st.DB().QueryRowContext(t.Context(),
-					st.Rebind(`SELECT sender_id FROM messages WHERE is_from_me = 1 LIMIT 1`)).Scan(&senderID))
+					st.Rebind(`SELECT sender_id FROM messages WHERE is_from_me = TRUE LIMIT 1`)).Scan(&senderID))
 				assert.Equal(t, id, senderID)
 			})
 		}
