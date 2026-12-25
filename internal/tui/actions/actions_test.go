@@ -220,7 +220,16 @@ func TestStageForDeletion_NoSelection(t *testing.T) {
 		AggregateViewType: query.ViewSenders,
 		TimeGranularity:   query.TimeYear,
 	})
-	require.Error(t, err)
+	require.EqualError(t, err, "no messages selected")
+}
+
+func TestStageForDeletion_SelectedMessageOutsideLoadedPage(t *testing.T) {
+	env := newTestEnv(t)
+
+	_, err := env.Ctrl.StageForDeletion(DeletionContext{
+		MessageSelection: map[int64]bool{42: true},
+	})
+	require.EqualError(t, err, "no messages selected")
 }
 
 func TestStageForDeletion_MultipleAggregates_DeterministicFilter(t *testing.T) {

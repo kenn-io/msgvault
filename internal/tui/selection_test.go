@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/deletion"
@@ -840,6 +841,22 @@ func TestDKeyAutoSelectsCurrentRow(t *testing.T) {
 
 	assertSelected(t, m, "bob@example.com")
 	assertModal(t, m, modalDeleteConfirm)
+}
+
+func TestDKeySelectedSenderWithoutDeletionTargets(t *testing.T) {
+	model := NewBuilder().
+		WithSize(48, 24).
+		WithViewType(query.ViewSenders).
+		WithRows(makeRow("alice@example.com", 2)).
+		Build()
+	model = selectRow(t, model)
+	model = applyAggregateKey(t, model, key('d'))
+
+	assertModal(t, model, modalDeleteResult)
+	view := model.overlayModal(strings.Repeat("\n", model.height-1))
+	assert.Contains(t, view, "can only stage mail still in")
+	assert.Contains(t, view, "a Gmail or Microsoft Graph source")
+	assert.LessOrEqual(t, lipgloss.Width(view), 48)
 }
 
 func TestDKeyWithExistingSelection(t *testing.T) {
