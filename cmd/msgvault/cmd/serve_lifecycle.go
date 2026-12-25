@@ -699,14 +699,14 @@ func stopDaemonProcess(out io.Writer, rec daemon.RuntimeRecord, apiKey string, g
 	if waitForDaemonExitWithProgress(out, rec, op, grace, daemonProbeTick, recordedDaemonStillPresent) {
 		return nil
 	}
-	_, _ = fmt.Fprintf(out, "msgvault (pid %d) did not exit within %s; force-killing it.\n",
-		rec.PID, grace.Round(time.Second))
 	if !processIdentityConfirmed(rec) {
 		return fmt.Errorf("cannot confirm pid %d is still the recorded msgvault daemon", rec.PID)
 	}
 	if findErr != nil {
 		return fmt.Errorf("find process: %w", findErr)
 	}
+	_, _ = fmt.Fprintf(out, "msgvault (pid %d) did not exit within %s; force-killing it.\n",
+		rec.PID, grace.Round(time.Second))
 	if err := killDaemonProcess(process); err != nil {
 		return fmt.Errorf("kill process: %w", err)
 	}

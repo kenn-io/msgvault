@@ -517,21 +517,22 @@ func TestDaemonStopWhenProcessOpenIsRefused(t *testing.T) {
 		findDaemonProcessForRun, requestDaemonShutdownForRun = previousFind, previousShutdown
 	})
 	findDaemonProcessForRun = func(int) (*os.Process, error) { return nil, os.ErrPermission }
-	shutdownAccepted := false
+	shutdownAccepted, daemonExits := false, false
 	requestDaemonShutdownForRun = func(daemon.RuntimeRecord) (bool, error) {
-		if shutdownAccepted {
+		if daemonExits {
 			require.NoError(standIn.Process.Kill(), "daemon stand-in exits")
 			_ = standIn.Wait()
 		}
 		return shutdownAccepted, nil
 	}
-	_, err := daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
+	rec := daemon.RuntimeRecord{
 		PID:      standIn.Process.Pid,
 		Network:  daemon.NetworkTCP,
 		Address:  "127.0.0.1:1",
 		Service:  daemonService,
 		Metadata: map[string]string{runtimeCreateTime: "1000"},
-	})
+	}
+	_, err := daemonRuntimeStore(dataDir).Write(rec)
 	require.NoError(err, "write runtime record")
 	cmd, stdout, _ := lifecycleTestCommand(t)
 
@@ -539,6 +540,12 @@ func TestDaemonStopWhenProcessOpenIsRefused(t *testing.T) {
 	require.True(daemon.ProcessAlive(standIn.Process.Pid), "daemon keeps running")
 
 	shutdownAccepted = true
+	var out bytes.Buffer
+	require.ErrorIs(stopDaemonProcess(&out, rec, "", time.Millisecond, nil), os.ErrPermission, "no way to kill")
+	require.True(daemon.ProcessAlive(standIn.Process.Pid), "daemon outlives the grace period")
+	assert.NotContains(t, out.String(), "force-killing")
+
+	daemonExits = true
 	require.NoError(runServeStopWithAPIKey(cmd, dataDir, ""))
 	assert.Contains(t, stdout.String(), "Stopped msgvault")
 }
