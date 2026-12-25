@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"io"
 	"log/slog"
 	"net"
@@ -344,7 +345,7 @@ type Server struct {
 	visualCoverageSlots       *semaphore.Weighted
 	messageExportSlots        *semaphore.Weighted
 	routeSlotWait             time.Duration
-	idleTracker               *IdleTracker
+	idleTracker               *idletrack.Tracker
 	operationGate             OperationGate
 	archiveUpgradePendingFunc func() bool
 	archiveUpgradeFailedFunc  func() bool
@@ -617,7 +618,7 @@ type ServerOptions struct {
 	// and scheduled synchronization.
 	CardDAV               *CardDAVController
 	Logger                *slog.Logger
-	IdleTracker           *IdleTracker
+	IdleTracker           *idletrack.Tracker
 	OperationGate         OperationGate
 	ArchiveUpgradePending func() bool
 	ArchiveUpgradeFailed  func() bool

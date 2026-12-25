@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"time"
 
-	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
@@ -140,7 +140,7 @@ func refreshConversationPolicyForSync(ctx context.Context, st *store.Store, sour
 	return initializeConversationPolicySettings(ctx, st, settings, now)
 }
 
-func withMaintenanceWork(ctx context.Context, idle *api.IdleTracker, fn func()) bool {
+func withMaintenanceWork(ctx context.Context, idle *idletrack.Tracker, fn func()) bool {
 	done, ok := idle.BeginMaintenanceWorkContext(ctx)
 	if !ok {
 		return false
@@ -150,7 +150,7 @@ func withMaintenanceWork(ctx context.Context, idle *api.IdleTracker, fn func()) 
 	return true
 }
 
-func runConversationPolicyRuntime(ctx context.Context, st *store.Store, idle *api.IdleTracker, source func() (conversationpolicy.Settings, error), ticks <-chan time.Time, nowFunc func() time.Time, afterRefresh func(error)) {
+func runConversationPolicyRuntime(ctx context.Context, st *store.Store, idle *idletrack.Tracker, source func() (conversationpolicy.Settings, error), ticks <-chan time.Time, nowFunc func() time.Time, afterRefresh func(error)) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -210,7 +210,7 @@ func runConversationPolicyBackground(
 	ctx context.Context,
 	st *store.Store,
 	cfg *config.Config,
-	idle *api.IdleTracker,
+	idle *idletrack.Tracker,
 	upgradeReady <-chan struct{},
 	policyReady chan<- struct{},
 	source func() (conversationpolicy.Settings, error),
