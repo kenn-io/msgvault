@@ -22,7 +22,7 @@ type Viewport struct {
 	Err                  error
 }
 
-func (m Model) View(v Viewport) string {
+func (m *Model) View(v Viewport) string {
 	line1 := v.Styles.TitleBar.Render(render.PadRight(
 		v.Title+" [People]", max(v.Width-2, 0),
 	))
@@ -106,7 +106,7 @@ func tableRow(person query.PersonSummary, selected bool, columns tableColumns) s
 	return row
 }
 
-func (m Model) body(v Viewport) string {
+func (m *Model) body(v Viewport) string {
 	columns := layout(v.Width)
 	var sb strings.Builder
 	sb.WriteString(v.Styles.TableHeader.Render(render.PadRight(
@@ -192,7 +192,7 @@ type suggestionLine struct {
 	isError  bool
 }
 
-func (m Model) suggestionLines(limit int) []suggestionLine {
+func (m *Model) suggestionLines(limit int) []suggestionLine {
 	if !m.SearchActive || limit <= 0 {
 		return nil
 	}
@@ -229,7 +229,7 @@ func (m Model) suggestionLines(limit int) []suggestionLine {
 	return lines
 }
 
-func (m Model) footer(v Viewport) string {
+func (m *Model) footer(v Viewport) string {
 	keys := []string{"↑/k", "↓/j", "Enter", "/ search", "m mode", "? help"}
 	if m.SearchActive {
 		keys = []string{"↑/↓ suggest", "Tab accept", "Enter open", "Esc cancel", "? help"}

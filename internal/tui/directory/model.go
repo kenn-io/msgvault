@@ -59,7 +59,7 @@ func (m *Model) BeginSearch() tea.Cmd {
 	return m.SearchInput.Focus()
 }
 
-func (m Model) selectedCompletion() (peoplebrowser.CompletionRow, bool) {
+func (m *Model) selectedCompletion() (peoplebrowser.CompletionRow, bool) {
 	if m.CompletionCursor < 0 ||
 		m.CompletionCursor >= len(m.Completions) {
 		return peoplebrowser.CompletionRow{}, false
