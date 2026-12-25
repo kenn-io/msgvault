@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -22,7 +23,7 @@ func TestDocbankAttachmentQueryReceipts(t *testing.T) {
 	require.NoError(t, f.Store.RecordDocbankAttachment(t.Context(), "dest", store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 8, VersionID: "v1"}, ""))
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
-		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 	msg, err := engine.GetMessage(t.Context(), mid)
 	require.NoError(t, err)
@@ -42,7 +43,7 @@ func TestDocbankAttachmentQueryAliasReceipts(t *testing.T) {
 	require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "dest", store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{NodeID: 8, VersionID: "v1"}, ""))
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
-		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 	mid := f.CreateMessage("slack:alias")
 	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{StoragePath: "aa/" + hash, SourceAttachmentID: "slack:alias"}))

@@ -34,6 +34,8 @@ type CollectionWithSources struct {
 // rejected; the next CLI invocation would silently revert any change.
 const DefaultCollectionName = "All"
 
+var ErrCollectionNameRequired = errors.New("collection name is required")
+
 // ErrCollectionNotFound is returned when a collection lookup has no hits.
 var ErrCollectionNotFound = errors.New("collection not found")
 
@@ -117,7 +119,7 @@ func (s *Store) CreateCollectionContext(
 ) (*Collection, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return nil, errors.New("collection name is required")
+		return nil, ErrCollectionNameRequired
 	}
 	if name == DefaultCollectionName {
 		// Mirror the AddSourcesToCollection / RemoveSourcesFromCollection
@@ -150,11 +152,7 @@ func (s *Store) CreateCollectionContext(
 		).Scan(&id)
 		if err != nil {
 			if s.dialect.IsConflictError(err) {
-				return fmt.Errorf(
-					"collection %q already exists: %w",
-					name,
-					ErrCollectionExists,
-				)
+				return collectionExistsError(name)
 			}
 			return fmt.Errorf("insert collection: %w", err)
 		}
@@ -359,6 +357,40 @@ func (s *Store) RemoveSourcesFromCollectionContext(
 		}
 		return nil
 	})
+}
+
+func collectionExistsError(name string) error {
+	return fmt.Errorf("%w: %q", ErrCollectionExists, name)
+}
+
+func (s *Store) RenameCollectionContext(ctx context.Context, name, newName string) error {
+	name = strings.TrimSpace(name)
+	newName = strings.TrimSpace(newName)
+	if name == "" || newName == "" {
+		return ErrCollectionNameRequired
+	}
+	if name == DefaultCollectionName {
+		return ErrCollectionImmutable
+	}
+	if name == newName {
+		if _, err := s.getCollectionIDContext(ctx, name); err != nil {
+			return err
+		}
+		return collectionExistsError(newName)
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE collections SET name = ? WHERE name = ?`, newName, name,
+	)
+	if err != nil {
+		if s.dialect.IsConflictError(err) {
+			return collectionExistsError(newName)
+		}
+		return fmt.Errorf("rename collection: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrCollectionNotFound
+	}
+	return nil
 }
 
 // DeleteCollection drops the collection. Sources and messages untouched.

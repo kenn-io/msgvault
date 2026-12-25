@@ -5,6 +5,7 @@ import (
 	scopejson "encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/mail"
 	"slices"
 	"strings"
 	"time"
@@ -45,6 +46,7 @@ var _ query.TextEngine = (*Engine)(nil)
 var _ query.CollectionScopeLister = (*Engine)(nil)
 var _ query.CollectionScopeGetter = (*Engine)(nil)
 var _ query.MessageBodySearcher = (*Engine)(nil)
+var _ query.ConversationSearcher = (*Engine)(nil)
 var _ query.SemanticMessageSearcher = (*Engine)(nil)
 var _ query.DeletionTargetSearchResolver = (*Engine)(nil)
 var _ query.BoundedDeletionTargetSearchResolver = (*Engine)(nil)
@@ -100,30 +102,22 @@ func (e *Engine) SearchSemanticMessages(
 	if parsedQuery.IncludeCold {
 		return nil, fmt.Errorf("%w: use Fast or Deep search with include:cold", query.ErrSemanticSearchRefused)
 	}
-	parseErr := parsedQuery.Err()
-	queryMessageTypes := parsedQuery.MessageTypes
-	if parseErr != nil {
-		// Semantic input is natural language. Quote the complete input so the
-		// daemon parser treats operator-shaped text literally instead of
-		// rejecting it before hybrid search can embed it.
-		transportQuery = search.Format(&search.Query{TextTerms: []string{transportQuery}})
-		queryMessageTypes = nil
+	if err := parsedQuery.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", query.ErrSemanticSearchRefused, err)
 	}
 
-	messageTypes, noMessageTypeMatches := query.ScopedMessageTypes(queryMessageTypes, filter.MessageType)
+	messageTypes, noMessageTypeMatches := query.ScopedMessageTypes(parsedQuery.MessageTypes, filter.MessageType)
 	if noMessageTypeMatches {
 		return &query.SemanticMessageSearchResult{}, nil
 	}
-	if parseErr == nil && len(parsedQuery.TextTerms) == 0 {
+	if len(parsedQuery.TextTerms) == 0 {
 		return nil, fmt.Errorf("%w: semantic search requires free text", query.ErrSemanticSearchRefused)
 	}
-	if parseErr == nil {
-		// Carry message types through the structured API parameter after
-		// intersecting them with the TUI view. Removing them from q prevents
-		// the daemon from combining the query and view scopes as a union.
-		parsedQuery.MessageTypes = nil
-		transportQuery = search.Format(parsedQuery)
-	}
+	// Carry message types through the structured API parameter after
+	// intersecting them with the TUI view. Removing them from q prevents
+	// the daemon from combining the query and view scopes as a union.
+	parsedQuery.MessageTypes = nil
+	transportQuery = search.Format(parsedQuery)
 
 	response, err := e.store.GetCLIHybridSearch(ctx, CLIHybridSearchRequest{
 		Query:        transportQuery,
@@ -410,6 +404,11 @@ func textAggregateQuery(viewType query.TextViewType, opts query.TextAggregateOpt
 		SearchQuery:     optionalString(opts.SearchQuery),
 		After:           optionalTimeRFC3339(opts.After),
 		Before:          optionalTimeRFC3339(opts.Before),
+		ContactPhone:    optionalString(opts.Drill.ContactPhone),
+		ContactName:     optionalString(opts.Drill.ContactName),
+		SourceType:      optionalString(opts.Drill.SourceType),
+		Label:           optionalString(opts.Drill.Label),
+		TimePeriod:      optionalString(opts.Drill.TimePeriod),
 	}
 }
 
@@ -528,40 +527,44 @@ func bodySearchSummariesFromGenerated(
 	msgs []generated.MessageSummary,
 	contexts []generated.BodySearchContext,
 ) ([]query.MessageSummary, error) {
-	result := messageSummariesFromGenerated(msgs)
-	byID := make(map[int64]int, len(result))
-	for i, message := range result {
-		if _, duplicate := byID[message.ID]; duplicate {
-			return nil, fmt.Errorf("daemon returned duplicate body-search message %d", message.ID)
-		}
-		byID[message.ID] = i
+	rows := messageSummariesFromGenerated(msgs)
+	if err := attachBodyContexts(rows, contexts, func(row *query.MessageSummary) *query.MessageSummary { return row }); err != nil {
+		return nil, err
 	}
-	seen := make(map[int64]struct{}, len(contexts))
+	return rows, nil
+}
+
+func attachBodyContexts[T any](rows []T, contexts []generated.BodySearchContext, summary func(*T) *query.MessageSummary) error {
+	byID := make(map[int64]*query.MessageSummary, len(rows))
+	for i := range rows {
+		msg := summary(&rows[i])
+		if _, duplicate := byID[msg.ID]; duplicate {
+			return fmt.Errorf("daemon returned duplicate body-search message %d", msg.ID)
+		}
+		byID[msg.ID] = msg
+	}
 	for _, bodyContext := range contexts {
-		index, ok := byID[bodyContext.MessageID]
+		msg, ok := byID[bodyContext.MessageID]
 		if !ok {
-			return nil, fmt.Errorf("daemon returned body context for unknown message %d", bodyContext.MessageID)
+			return fmt.Errorf("daemon returned body context for unknown message %d", bodyContext.MessageID)
 		}
-		if _, duplicate := seen[bodyContext.MessageID]; duplicate {
-			return nil, fmt.Errorf("daemon returned duplicate body context for message %d", bodyContext.MessageID)
+		if msg == nil {
+			return fmt.Errorf("daemon returned duplicate body context for message %d", bodyContext.MessageID)
 		}
-		seen[bodyContext.MessageID] = struct{}{}
-		result[index].BodyContextSnippets = bodyContext.ContextSnippets
-		truncated := false
-		if bodyContext.ContextSnippetsTruncated != nil {
-			truncated = *bodyContext.ContextSnippetsTruncated
-		}
-		if len(bodyContext.ContextSnippets) == 0 && !truncated {
-			return nil, fmt.Errorf("daemon returned empty untruncated body context for message %d", bodyContext.MessageID)
-		}
-		result[index].BodyContextSnippetsTruncated = truncated
-	}
-	for _, message := range result {
-		if _, ok := seen[message.ID]; !ok {
-			return nil, fmt.Errorf("daemon omitted body context for message %d", message.ID)
+		byID[bodyContext.MessageID] = nil
+		msg.BodyContextSnippets = bodyContext.ContextSnippets
+		msg.BodyContextSnippetsTruncated = boolValue(bodyContext.ContextSnippetsTruncated)
+		if len(msg.BodyContextSnippets) == 0 && !msg.BodyContextSnippetsTruncated {
+			return fmt.Errorf("daemon returned empty untruncated body context for message %d", bodyContext.MessageID)
 		}
 	}
-	return result, nil
+	for i := range rows {
+		id := summary(&rows[i]).ID
+		if byID[id] != nil {
+			return fmt.Errorf("daemon omitted body context for message %d", id)
+		}
+	}
+	return nil
 }
 
 func queryAttachmentFromGenerated(att *generated.AttachmentInfo) *query.AttachmentInfo {
@@ -579,13 +582,24 @@ func queryAttachmentFromGenerated(att *generated.AttachmentInfo) *query.Attachme
 	}
 }
 
+func senderEmail(email, name, from string) string {
+	if email != "" || name != "" || from == "" {
+		return email
+	}
+	if addr, err := mail.ParseAddress(from); err == nil {
+		return addr.Address
+	}
+	return ""
+}
+
 func querySummaryFromAPIMessage(msg store.APIMessage, recipients *generated.MessageRecipients) query.MessageSummary {
 	to, cc, bcc := messageRecipients(&msg, recipients)
-	fromEmail := msg.FromEmail
-	if fromEmail == "" {
-		fromEmail = msg.From
-	}
 	return query.MessageSummary{
+		IsDraft:              msg.IsDraft,
+		IsEdited:             msg.IsEdited,
+		Reactions:            msg.Reactions,
+		ReplyToMessageID:     msg.ReplyToMessageID,
+		AttachmentNames:      msg.AttachmentNames,
 		ID:                   msg.ID,
 		SourceID:             msg.SourceID,
 		SourceMessageID:      msg.SourceMessageID,
@@ -593,7 +607,7 @@ func querySummaryFromAPIMessage(msg store.APIMessage, recipients *generated.Mess
 		SourceConversationID: msg.SourceConversationID,
 		Subject:              msg.Subject,
 		MessageType:          msg.MessageType,
-		FromEmail:            fromEmail,
+		FromEmail:            senderEmail(msg.FromEmail, msg.FromName, msg.From),
 		FromName:             msg.FromName,
 		FromPhone:            msg.FromPhone,
 		To:                   to,
@@ -800,6 +814,9 @@ func queryDetailFromAPIMessage(msg *store.APIMessage, recipients *generated.Mess
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
 		ReplyToMessageID:     msg.ReplyToMessageID,
+		IsDraft:              msg.IsDraft,
+		IsEdited:             msg.IsEdited,
+		Reactions:            msg.Reactions,
 		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,
 		ID:                   msg.ID,
@@ -852,7 +869,7 @@ func apiMessageFromAddress(msg *store.APIMessage) []query.Address {
 		identifier = msg.FromPhone
 	}
 	if identifier == "" {
-		identifier = msg.From
+		identifier = senderEmail("", msg.FromName, msg.From)
 	}
 	if identifier == "" && msg.FromName == "" {
 		return nil
@@ -893,6 +910,10 @@ func (e *Engine) GetMessageSummariesByIDs(ctx context.Context, ids []int64) ([]q
 			continue
 		}
 		summary := query.MessageSummary{
+			IsDraft:              md.IsDraft,
+			IsEdited:             md.IsEdited,
+			Reactions:            md.Reactions,
+			ReplyToMessageID:     md.ReplyToMessageID,
 			ID:                   md.ID,
 			WebURL:               md.WebURL,
 			SourceID:             md.SourceID,
@@ -908,6 +929,11 @@ func (e *Engine) GetMessageSummariesByIDs(ctx context.Context, ids []int64) ([]q
 			HiddenTextPresent:    md.HiddenTextPresent,
 			AttachmentCount:      len(md.Attachments),
 			Labels:               md.Labels,
+		}
+		for _, file := range md.Attachments {
+			if file.Filename != "" {
+				summary.AttachmentNames = append(summary.AttachmentNames, file.Filename)
+			}
 		}
 		// Carry sender details from the first From address so daemon-backed
 		// MCP search_messages/find_similar_messages responses don't
@@ -1088,6 +1114,14 @@ func (e *Engine) SearchDeepWithStats(
 // against older daemons that ignore the additive query parameter and would
 // otherwise return generic composite-search false positives.
 func (e *Engine) SearchMessageBodies(ctx context.Context, q *search.Query, limit, offset int) (*query.SearchFastResult, error) {
+	return e.searchMessageBodies(ctx, q, limit, offset, "")
+}
+
+func (e *Engine) SearchBodyConversations(ctx context.Context, q *search.Query, limit, offset int) (*query.SearchFastResult, error) {
+	return e.searchMessageBodies(ctx, q, limit, offset, "conversation")
+}
+
+func (e *Engine) searchMessageBodies(ctx context.Context, q *search.Query, limit, offset int, groupBy string) (*query.SearchFastResult, error) {
 	if err := validateParsedSearchQuery(q); err != nil {
 		return nil, err
 	}
@@ -1110,6 +1144,7 @@ func (e *Engine) SearchMessageBodies(ctx context.Context, q *search.Query, limit
 		return nil, err
 	}
 	queryParams.Scope = optionalString("body")
+	queryParams.GroupBy = optionalString(groupBy)
 	queryParams.AccountScopes = encodedAccountScopes(scoped.AccountScopes)
 	queryParams.Label = optionalString(scoped.Label)
 
@@ -1121,6 +1156,16 @@ func (e *Engine) SearchMessageBodies(ctx context.Context, q *search.Query, limit
 	}
 	if resp.JSON200.Scope == nil || *resp.JSON200.Scope != "body" {
 		return nil, errors.New("daemon did not confirm body-only search scope; upgrade the daemon to API schema 1.3.0 or newer")
+	}
+	if groupBy != "" {
+		hits, err := e.store.conversationsFromGenerated(ctx, resp.JSON200.Conversations)
+		if err != nil {
+			return nil, err
+		}
+		if err := attachBodyContexts(hits, resp.JSON200.BodyContexts, func(hit *query.ConversationHit) *query.MessageSummary { return &hit.MessageSummary }); err != nil {
+			return nil, err
+		}
+		return &query.SearchFastResult{Conversations: hits, HasMore: resp.JSON200.HasMore, TotalCount: -1, IndexState: stringValue(resp.JSON200.IndexState)}, nil
 	}
 	messages, err := bodySearchSummariesFromGenerated(resp.JSON200.Messages, resp.JSON200.BodyContexts)
 	for i := range messages {
@@ -1166,6 +1211,15 @@ func emptyMetadataSearchResult(statsGroupBy query.ViewType) *query.SearchFastRes
 // total count, and aggregate stats in a single operation.
 func (e *Engine) SearchFastWithStats(ctx context.Context, q *search.Query, queryStr string,
 	filter query.MessageFilter, statsGroupBy query.ViewType, limit, offset int) (*query.SearchFastResult, error) {
+	return e.searchFast(ctx, q, queryStr, filter, statsGroupBy, limit, offset, "")
+}
+
+func (e *Engine) SearchFastConversations(ctx context.Context, q *search.Query, filter query.MessageFilter, limit, offset int) (*query.SearchFastResult, error) {
+	return e.searchFast(ctx, q, "", filter, query.ViewNoStats, limit, offset, "conversation")
+}
+
+func (e *Engine) searchFast(ctx context.Context, q *search.Query, queryStr string,
+	filter query.MessageFilter, statsGroupBy query.ViewType, limit, offset int, groupBy string) (*query.SearchFastResult, error) {
 	q, filter, err := hoistQueryScopes(q, filter)
 	if err != nil {
 		return nil, err
@@ -1184,10 +1238,10 @@ func (e *Engine) SearchFastWithStats(ctx context.Context, q *search.Query, query
 		return emptyMetadataSearchResult(statsGroupBy), nil
 	}
 
+	params := fastSearchQuery(scopedQueryStr, filter, statsGroupBy, limit, offset)
+	params.GroupBy = optionalString(groupBy)
 	resp, err := APIResponse(e.store, func(client *apiclient.Client) (*generated.FastSearchResp, error) {
-		return client.FastSearchWithResponse(ctx, &generated.FastSearchRequestOptions{
-			Query: fastSearchQuery(scopedQueryStr, filter, statsGroupBy, limit, offset),
-		})
+		return client.FastSearchWithResponse(ctx, &generated.FastSearchRequestOptions{Query: params})
 	})
 	if err != nil {
 		return nil, err
@@ -1195,12 +1249,21 @@ func (e *Engine) SearchFastWithStats(ctx context.Context, q *search.Query, query
 	if err := requireAppliedSourceIDs(filter.SourceIDs, resp.JSON200.AppliedSourceIds, "fast-search"); err != nil {
 		return nil, err
 	}
+	var hits []query.ConversationHit
+	if groupBy != "" {
+		hits, err = e.store.conversationsFromGenerated(ctx, resp.JSON200.Conversations)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &query.SearchFastResult{
-		IndexState: stringValue(resp.JSON200.IndexState),
-		Messages:   e.store.messageSummariesWithURLs(ctx, resp.JSON200.Messages),
-		TotalCount: resp.JSON200.TotalCount,
-		Stats:      totalStatsFromGenerated(resp.JSON200.Stats),
-		Hints:      searchHintsFromGenerated(resp.JSON200.Hints),
+		Conversations: hits,
+		HasMore:       boolValue(resp.JSON200.HasMore),
+		IndexState:    stringValue(resp.JSON200.IndexState),
+		Messages:      e.store.messageSummariesWithURLs(ctx, resp.JSON200.Messages),
+		TotalCount:    resp.JSON200.TotalCount,
+		Stats:         totalStatsFromGenerated(resp.JSON200.Stats),
+		Hints:         searchHintsFromGenerated(resp.JSON200.Hints),
 	}, nil
 }
 
@@ -1520,8 +1583,13 @@ func (e *Engine) GetTextStats(ctx context.Context, opts query.TextStatsOptions) 
 	resp, err := APIResponse(e.store, func(client *apiclient.Client) (*generated.GetTextStatsResp, error) {
 		return client.GetTextStatsWithResponse(ctx, &generated.GetTextStatsRequestOptions{
 			Query: &generated.GetTextStatsQuery{
-				SourceID:    copyInt64(opts.SourceID),
-				SearchQuery: optionalString(opts.SearchQuery),
+				SourceID:     copyInt64(opts.SourceID),
+				SearchQuery:  optionalString(opts.SearchQuery),
+				ContactPhone: optionalString(opts.Drill.ContactPhone),
+				ContactName:  optionalString(opts.Drill.ContactName),
+				SourceType:   optionalString(opts.Drill.SourceType),
+				Label:        optionalString(opts.Drill.Label),
+				TimePeriod:   optionalString(opts.Drill.TimePeriod),
 			},
 		})
 	})

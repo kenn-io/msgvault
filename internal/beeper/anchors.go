@@ -11,8 +11,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
+	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -56,11 +57,6 @@ func reanchorGuidance(accountID string) string {
 // distinguishable from a reinstall, which invalidates all of them.
 const maxAnchors = 3
 
-// archivedSampleTolerance allows for timestamp precision differences between
-// the API and the archive's stored sent_at (driver/backend rounding). A
-// re-assigned message ID would land at an unrelated timestamp.
-const archivedSampleTolerance = 2 * time.Second
-
 // verifyAnchors re-fetches the anchor probe messages. A changed timestamp on
 // any probe means the installation re-assigned message IDs: fail fast,
 // because continuing would silently duplicate the whole archive. Missing
@@ -79,7 +75,7 @@ func (imp *Importer) verifyAnchors(ctx context.Context, syncID, sourceID int64, 
 					ErrNeedsReanchor, a.MessageID, reanchorGuidance(accountID))
 			}
 			kept = append(kept, a)
-		case errors.Is(err, ErrNotFound):
+		case errors.Is(err, desktop.ErrNotFound):
 			imp.recordItem(syncID, a.MessageID, "anchor", store.SyncRunItemStatusSkipped, "beeper_anchor_lost", err)
 		default:
 			// Transient probe failure: neither evidence of a reinstall nor of
@@ -111,7 +107,7 @@ func (imp *Importer) verifyAnchorsReadOnly(ctx context.Context, sourceID int64, 
 					ErrNeedsReanchor, a.MessageID, reanchorGuidance(accountID))
 			}
 			survived++
-		case errors.Is(err, ErrNotFound):
+		case errors.Is(err, desktop.ErrNotFound):
 			continue
 		default:
 			return fmt.Errorf("verify beeper sync anchor: %w", err)
@@ -172,12 +168,12 @@ func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, a
 			if diff < 0 {
 				diff = -diff
 			}
-			if diff <= archivedSampleTolerance {
+			if diff <= desktop.ArchivedSampleTolerance {
 				return nil // the archive still matches the source
 			}
 			return fmt.Errorf("%w (Beeper Desktop reinstall or re-index?): archived message %s resolves to different content; %s",
 				ErrNeedsReanchor, ref.SourceMessageID, reanchorGuidance(accountID))
-		case errors.Is(err, ErrNotFound):
+		case errors.Is(err, desktop.ErrNotFound):
 			continue
 		default:
 			return fmt.Errorf("verify beeper sync anchor: %w", err)
@@ -242,7 +238,7 @@ func (imp *Importer) rearmAnchors(ctx context.Context, accountID string, chats [
 
 // armAnchorFromPage adds an anchor probe from a page of messages when the
 // anchor set is below target and the chat is not already anchored.
-func armAnchorFromPage(state *SyncState, chatID string, merged bool, accountID string, items []Message) {
+func armAnchorFromPage(state *SyncState, chatID string, merged bool, accountID string, items []wire.Message) {
 	if len(state.Anchors) >= maxAnchors {
 		return
 	}
@@ -259,8 +255,8 @@ func armAnchorFromPage(state *SyncState, chatID string, merged bool, accountID s
 // anchorFrom picks a stable anchor message from a page: a regular content
 // message belonging to accountID (not a reaction, tombstone, hidden event, or
 // another member account's message in a merge container), preferring the newest.
-func anchorFrom(chatID string, merged bool, accountID string, items []Message) *AnchorProbe {
-	var best *Message
+func anchorFrom(chatID string, merged bool, accountID string, items []wire.Message) *AnchorProbe {
+	var best *wire.Message
 	for i := range items {
 		m := &items[i]
 		if !messageBelongsToAccount(merged, accountID, m) || !persistsMessageRow(m) {

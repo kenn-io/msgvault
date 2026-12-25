@@ -200,6 +200,10 @@ func (s *Store) splitPersonMergeOnce(
 		).Scan(&newPersonID); err != nil {
 			return fmt.Errorf("create split person: %w", err)
 		}
+		// A split cannot tell which identity the user removed. Keep both off that book.
+		if err := copyCardDAVPublishOptOutsTx(ctx, tx, request.SourcePersonID, newPersonID); err != nil {
+			return err
+		}
 		var splitID int64
 		if err := tx.QueryRowContext(ctx, `INSERT INTO person_splits (
 			merge_id, idempotency_key, request_hash, source_person_id, new_person_id,
@@ -431,7 +435,7 @@ func (s *Store) splitPersonMergeOnce(
 		); err != nil {
 			return err
 		}
-		if err := s.bumpPersonRevisionsTx(ctx, tx, request.SourcePersonID, newPersonID); err != nil {
+		if err := s.bumpSplitPersonsTx(ctx, tx, request.SourcePersonID, newPersonID, newUID, request.Actor); err != nil {
 			return err
 		}
 		if err := s.invalidatePersonEnrichmentIdentitiesAfterRevisionTx(
@@ -485,6 +489,17 @@ func (s *Store) splitPersonMergeOnce(
 		return nil, err
 	}
 	return result, nil
+}
+
+// bumpSplitPersonsTx advances both split profiles' revisions, then restores the
+// source's delivery restrictions on the new person in the same transaction.
+func (s *Store) bumpSplitPersonsTx(
+	ctx context.Context, tx *loggedTx, sourceID, newID int64, newUID, actor string,
+) error {
+	if err := s.bumpPersonRevisionsTx(ctx, tx, sourceID, newID); err != nil {
+		return err
+	}
+	return s.splitDeliveryRestrictionsTx(ctx, tx, sourceID, newUID, actor)
 }
 
 func personSplitHasPostMergeAcceptedCandidateTx(
