@@ -16,7 +16,13 @@ import (
 
 // AttachmentLabel names a message's files and counts those without a name.
 func AttachmentLabel(msg query.MessageSummary) string {
-	parts := slices.Clone(msg.AttachmentNames)
+	// Each name is cleaned alone so an open escape can't swallow the next one.
+	var parts []string
+	for _, name := range msg.AttachmentNames {
+		if name = textutil.SanitizeTerminal(name); name != "" {
+			parts = append(parts, name)
+		}
+	}
 	unnamed := msg.AttachmentCount - len(parts)
 	switch {
 	case len(parts) == 0 && unnamed <= 1:
@@ -26,7 +32,7 @@ func AttachmentLabel(msg query.MessageSummary) string {
 	case unnamed > 0:
 		parts = append(parts, fmt.Sprintf("%d more", unnamed))
 	}
-	return "📎 " + textutil.SanitizeTerminal(strings.Join(parts, ", "))
+	return "📎 " + strings.Join(parts, ", ")
 }
 
 // HighlightTerms applies highlight styling to all occurrences of search terms in text.
