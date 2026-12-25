@@ -23,6 +23,7 @@ import (
 const maxProviderCredentialBytes = 16 << 10
 
 type personProviderSetupDeps struct {
+	sharedOffer         func() (*peoplesweep.SharedProvider, error)
 	catalog             func(context.Context) ([]peoplesweep.ProviderSuggestion, error)
 	negotiate           func(context.Context, peoplesweep.ProviderConfig, peoplesweep.Credential) (peoplesweep.NegotiatedCapabilities, error)
 	credentials         peoplesweep.CredentialStore
