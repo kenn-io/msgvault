@@ -1112,6 +1112,10 @@ syncing. It checks the sync history after each daemon sync and every 5 minutes, 
 from the CLI can take up to 5 minutes. Restart the daemon
 after changing `alert_command`.
 
+A program the command leaves running in the background must redirect its own
+output, for example with `>/dev/null 2>&1`, or the daemon logs the command as
+failed with `exec: WaitDelay expired` 5 seconds after it exits.
+
 ### `[server]`
 
 Configure the Web UI and API server started by `msgvault serve`. Remote CLI
