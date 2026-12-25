@@ -34,6 +34,17 @@ func localCommands(cfg *config.Config) Commands {
 	}
 }
 
+// Tests of address selection and sender recovery only need the archive write.
+func withoutCacheBuild(cfg *config.Config) Commands {
+	c := localCommands(cfg)
+	c.Local = func(*cobra.Command) (Runtime, error) {
+		rt := localRuntime(cfg)
+		rt.Refresh = func(context.Context) error { return nil }
+		return rt, nil
+	}
+	return c
+}
+
 func localRuntime(cfg *config.Config) Runtime {
 	logger := slog.New(slog.DiscardHandler)
 	return Runtime{

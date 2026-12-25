@@ -20,7 +20,6 @@ import (
 // issue #748 gap directly: an add-only label merge leaves a label no
 // imap_message_memberships row backs.
 func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
-
 	assert := assert.New(t)
 	require := require.New(t)
 	dataDir := t.TempDir()
@@ -78,14 +77,13 @@ func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
 // that silently matches no source instead of failing loudly when the given
 // identifier does not resolve to one.
 func TestRunRepairLabelsLocalUnknownIdentifierErrors(t *testing.T) {
-
 	require := require.New(t)
 	dataDir := t.TempDir()
 	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
 
 	newLabelRepairArchive(t, "one@example.test", cfg)
 
-	repairCmd := localCommands(cfg).Labels()
+	repairCmd := withoutCacheBuild(cfg).Labels()
 	repairCmd.SetArgs([]string{"someone-else@example.test", "--apply"})
 	repairCmd.SetOut(&bytes.Buffer{})
 	err := repairCmd.ExecuteContext(t.Context())
@@ -98,7 +96,6 @@ func TestRunRepairLabelsLocalUnknownIdentifierErrors(t *testing.T) {
 // its imaps://user@host:port connection string, not the email a person types
 // on the command line — the display name carries that email.
 func TestRunRepairLabelsLocalIdentifierScopesByDisplayName(t *testing.T) {
-
 	assert := assert.New(t)
 	require := require.New(t)
 	dataDir := t.TempDir()
@@ -114,7 +111,7 @@ func TestRunRepairLabelsLocalIdentifierScopesByDisplayName(t *testing.T) {
 	require.NoError(st.Close())
 
 	var out bytes.Buffer
-	repairCmd := localCommands(cfg).Labels()
+	repairCmd := withoutCacheBuild(cfg).Labels()
 	repairCmd.SetArgs([]string{"scoped@example.test", "--apply"})
 	repairCmd.SetOut(&out)
 	require.NoError(repairCmd.ExecuteContext(t.Context()))
@@ -153,7 +150,6 @@ func (w *errAfterNWriter) Write(p []byte) (int, error) {
 // is that a real, already-committed change is not lost from the cache just
 // because the command as a whole reports an error.
 func TestRunRepairLabelsLocalRebuildsCacheDespitePartialFailure(t *testing.T) {
-
 	assert := assert.New(t)
 	require := require.New(t)
 	dataDir := t.TempDir()

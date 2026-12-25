@@ -4,9 +4,18 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func checkRepairRegistration(t *testing.T, cmd *cobra.Command) {
+	t.Helper()
+	registered, rest, err := rootCmd.Find([]string{cmd.Name()})
+	require.NoError(t, err)
+	require.Empty(t, rest)
+	require.Equal(t, cmd.Use, registered.Use)
+}
 
 func TestRepairDatesAlwaysProxiesThroughDaemonCLIRunner(t *testing.T) {
 	assert := assert.New(t)
@@ -23,10 +32,7 @@ func TestRepairDatesAlwaysProxiesThroughDaemonCLIRunner(t *testing.T) {
 
 	var stdout bytes.Buffer
 	cmd := archiveRepairs().Dates()
-	registered, rest, err := rootCmd.Find([]string{cmd.Name()})
-	require.NoError(err)
-	require.Empty(rest)
-	require.Equal(cmd.Use, registered.Use)
+	checkRepairRegistration(t, cmd)
 	cmd.SetContext(testCtx)
 	cmd.SetArgs([]string{"--apply"})
 	cmd.SetOut(&stdout)
@@ -50,10 +56,7 @@ func TestRepairLabelsCommandRoutesThroughDaemonCLIRunner(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, "")
 
 	cmd := archiveRepairs().Labels()
-	registered, rest, err := rootCmd.Find([]string{cmd.Name()})
-	require.NoError(t, err)
-	require.Empty(t, rest)
-	require.Equal(t, cmd.Use, registered.Use)
+	checkRepairRegistration(t, cmd)
 	cmd.SetContext(testCtx)
 	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)
@@ -77,10 +80,7 @@ func TestRepairListIDsCommandRoutesThroughDaemonCLIRunner(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, "")
 
 	cmd := archiveRepairs().ListIDs()
-	registered, rest, err := rootCmd.Find([]string{cmd.Name()})
-	require.NoError(t, err)
-	require.Empty(t, rest)
-	require.Equal(t, cmd.Use, registered.Use)
+	checkRepairRegistration(t, cmd)
 	cmd.SetContext(testCtx)
 	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)
@@ -103,10 +103,7 @@ func TestRepairSendersAlwaysProxiesThroughDaemonCLIRunner(t *testing.T) {
 
 	var stdout bytes.Buffer
 	cmd := archiveRepairs().Senders()
-	registered, rest, err := rootCmd.Find([]string{cmd.Name()})
-	require.NoError(t, err)
-	require.Empty(t, rest)
-	require.Equal(t, cmd.Use, registered.Use)
+	checkRepairRegistration(t, cmd)
 	cmd.SetContext(testCtx)
 	cmd.SetArgs([]string{"--apply"})
 	cmd.SetOut(&stdout)
@@ -131,10 +128,7 @@ func TestRepairAttachmentRolesCommandRoutesThroughDaemonCLIRunner(t *testing.T) 
 	t.Setenv(daemonCLISubprocessEnv, "")
 
 	cmd := archiveRepairs().AttachmentRoles()
-	registered, rest, err := rootCmd.Find([]string{cmd.Name()})
-	require.NoError(t, err)
-	require.Empty(t, rest)
-	require.Equal(t, cmd.Use, registered.Use)
+	checkRepairRegistration(t, cmd)
 	cmd.SetContext(testCtx)
 	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)

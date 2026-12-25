@@ -13,7 +13,6 @@ import (
 )
 
 func TestRunRepairSendersLocalDryRunAndApply(t *testing.T) {
-
 	assert := assert.New(t)
 	require := require.New(t)
 	dataDir := t.TempDir()
@@ -57,7 +56,7 @@ func TestRunRepairSendersLocalDryRunAndApply(t *testing.T) {
 	require.NoError(st.Close(), "close seed store")
 
 	var dryRunOut bytes.Buffer
-	dryRunCmd := localCommands(cfg).Senders()
+	dryRunCmd := withoutCacheBuild(cfg).Senders()
 	dryRunCmd.SetArgs([]string{})
 	dryRunCmd.SetOut(&dryRunOut)
 	require.NoError(dryRunCmd.ExecuteContext(t.Context()))
@@ -69,7 +68,7 @@ func TestRunRepairSendersLocalDryRunAndApply(t *testing.T) {
 		"dry run must not set sender_id")
 
 	var applyOut bytes.Buffer
-	applyCmd := localCommands(cfg).Senders()
+	applyCmd := withoutCacheBuild(cfg).Senders()
 	applyCmd.SetArgs([]string{"--apply"})
 	applyCmd.SetOut(&applyOut)
 	require.NoError(applyCmd.ExecuteContext(t.Context()))

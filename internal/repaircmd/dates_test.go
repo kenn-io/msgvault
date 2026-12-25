@@ -23,7 +23,6 @@ import (
 )
 
 func TestRunRepairDatesLocalDryRunApplyAndIdempotency(t *testing.T) {
-
 	require := require.New(t)
 	assert := assert.New(t)
 	dataDir := t.TempDir()
@@ -175,7 +174,6 @@ func TestRunRepairDatesLocalDryRunApplyAndIdempotency(t *testing.T) {
 }
 
 func TestRunRepairDatesLocalReportsUnresolvedReasons(t *testing.T) {
-
 	require := require.New(t)
 	assert := assert.New(t)
 	dataDir := t.TempDir()
@@ -436,7 +434,6 @@ func TestDateRepairUsesAnalyticsCacheOnlyForSQLite(t *testing.T) {
 }
 
 func TestRunRepairDatesLocalInvalidatesAndUnlocksCacheWhenApplyFails(t *testing.T) {
-
 	require := require.New(t)
 	dataDir := t.TempDir()
 	cfg := &config.Config{
@@ -500,7 +497,6 @@ func TestRunRepairDatesLocalInvalidatesAndUnlocksCacheWhenApplyFails(t *testing.
 }
 
 func TestRunRepairDatesLocalReportsCommittedRepairWhenContactInvalidationFails(t *testing.T) {
-
 	require := require.New(t)
 	assert := assert.New(t)
 	dataDir := t.TempDir()

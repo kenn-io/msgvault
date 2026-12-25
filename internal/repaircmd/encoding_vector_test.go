@@ -51,7 +51,6 @@ func readEmbedGen(t *testing.T, db *sql.DB, id int64) (val int64, isNull bool) {
 // This FAILS with the old reset-before-open ordering (the message ends stamped
 // =active) and PASSES with the open-before-reset fix.
 func TestRepairResetEmbeddings_OpensBackendBeforeResettingEmbedGen(t *testing.T) {
-
 	assert := assert.New(t)
 	require := require.New(t)
 	require.NoError(
@@ -140,7 +139,6 @@ VALUES (1, 1, 1, 'm1', 'email'), (2, 1, 1, 'm2', 'email');
 // with vector search disabled, repairResetEmbeddings opens no backend (no
 // backfill) but still clears embed_gen so the column is consistent. No error.
 func TestRepairResetEmbeddings_VectorDisabledStillResets(t *testing.T) {
-
 	require := require.New(t)
 
 	dir := t.TempDir()
