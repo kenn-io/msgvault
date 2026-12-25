@@ -64,7 +64,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/teambition/rrule-go v1.8.2
 	github.com/yuin/goldmark v1.8.6
-	go.kenn.io/docbank v0.22.1-0.20261224162235-943f9f1e677b
+	go.kenn.io/docbank v0.22.1-0.20261224202539-0021aa884195
 	go.kenn.io/kata v0.28.0
 	go.kenn.io/kit v0.72.1-0.20261225015935-b30e4e7e4e89
 	go.opentelemetry.io/otel v1.48.0

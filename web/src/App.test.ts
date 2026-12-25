@@ -7,6 +7,8 @@ import { createAPIClient } from './lib/api/client';
 import { createSessionController } from './lib/api/session.svelte';
 import { SEARCH_MODE_PREFERENCE_KEY, searchModePreference } from './lib/search/modes';
 import { chooseSelectOption } from './test/kit-ui';
+import { mailFileImport } from './lib/sources/mail-file-import.svelte';
+import { openImportStream, resetMailFileImport } from './lib/sources/mail-file-import.test-support';
 import * as sessionReporting from './lib/telemetry/session';
 describe('application foundation', () => {
   it('ignores repeated logout clicks and allows retry after failure', async () => {
@@ -75,6 +77,41 @@ describe('application foundation', () => {
       expect(within(row).queryByText('Running')).toBeNull();
     } finally {
       rendered.unmount();
+    }
+  });
+
+  it('asks before leaving only while a mail file is importing', async () => {
+    let finishImport!: (event: string) => void;
+    const session = createSessionController(async input => {
+      const request = input as Request;
+      const path = new URL(request.url).pathname;
+      if (path === '/api/session') return Response.json({ auth_mode: 'loopback', https: false });
+      if (path === '/api/v1/cli/run') {
+        const stream = openImportStream(request);
+        finishImport = stream.finish;
+        return stream.response;
+      }
+      return Response.json({}, { status: 404 });
+    });
+    const leave = () => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    render(App, { session });
+    try {
+      await screen.findByRole('main', { name: 'Messages' });
+      expect(leave()).toBe(false);
+      mailFileImport.path = '/mail/a.mbox';
+      mailFileImport.email = 'reader@example.com';
+      const imported = mailFileImport.start(session.client);
+      await waitFor(() => expect(finishImport).toBeDefined());
+      expect(leave()).toBe(true);
+      finishImport('{"type":"complete"}');
+      await imported;
+      expect(leave()).toBe(false);
+    } finally {
+      await resetMailFileImport();
     }
   });
 

@@ -1,0 +1,1 @@
+Add optional chat_handles to CardDAV book responses and role updates. Clear consent when a book loses the write target role.
