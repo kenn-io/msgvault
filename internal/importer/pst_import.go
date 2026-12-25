@@ -557,53 +557,65 @@ func importPstWithBatchSize(
 			ids[i] = p.SourceMsgID
 		}
 
-		existingWithRaw, errWithRaw := st.MessageExistsWithRawBatchContext(ctx, src.ID, ids)
-		if errWithRaw != nil && (ctx.Err() == nil || !errors.Is(errWithRaw, ctx.Err())) {
+		// Saving without knowing what's archived could add mail twice, so a
+		// failed check fails the run for a rerun to repeat.
+		failCheck := func(err error) (stop bool) {
 			cp.ErrorsCount++
 			summary.Errors++
-			log.Warn("existence check failed", "error", errWithRaw)
-		}
-		if ctx.Err() != nil {
-			stopAt(0)
+			hardErrors = true
+			summary.Duration = time.Since(start)
+			log.Warn("existence check failed", "error", err)
+			// A retry may have moved messages out of their joined conversations.
+			if retryArchive {
+				if err := threadPstMessages(context.WithoutCancel(ctx), st, src.ID); err != nil {
+					log.Warn("failed to thread pst messages", "error", err)
+				}
+			}
+			if err := st.UpdateSyncCheckpoint(syncID, &cp); err != nil {
+				log.Warn("failed to save final counts", "error", err)
+			}
+			failSync(err.Error())
 			return true
 		}
 
-		existingAny, errAny := st.MessageExistsBatchContext(ctx, src.ID, ids)
-		if errAny != nil && (ctx.Err() == nil || !errors.Is(errAny, ctx.Err())) {
-			cp.ErrorsCount++
-			summary.Errors++
-			log.Warn("existence check (any) failed", "error", errAny)
-		}
+		existingWithRaw, errWithRaw := st.MessageExistsWithRawBatchContext(ctx, src.ID, ids)
 		if ctx.Err() != nil {
 			stopAt(0)
 			return true
 		}
-		before := cp.MessagesProcessed
-		var saved []bool
+		if errWithRaw != nil {
+			return failCheck(errWithRaw)
+		}
+
+		existingAny, errAny := st.MessageExistsBatchContext(ctx, src.ID, ids)
+		if ctx.Err() != nil {
+			stopAt(0)
+			return true
+		}
+		if errAny != nil {
+			return failCheck(errAny)
+		}
+
 		// earlier maps a message new to this archive to the copy another saved.
 		earlier := make(map[string]int64)
-		if errAny == nil && errWithRaw == nil {
-			for _, p := range pending {
-				if _, archived := existingAny[p.SourceMsgID]; archived {
-					continue
-				}
-				id, err := earlierPstCopy(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate, opts.RelayedSenders, incomplete)
-				if ctx.Err() != nil {
-					stopAt(0)
-					return true
-				}
-				if err != nil {
-					cp.ErrorsCount++
-					summary.Errors++
-					log.Warn("earlier copy check failed", "source_msg_id", p.SourceMsgID, "error", err)
-					continue
-				}
-				if id != 0 {
-					earlier[p.SourceMsgID] = id
-				}
+		for _, p := range pending {
+			if _, archived := existingAny[p.SourceMsgID]; archived {
+				continue
 			}
-			saved = saveNew(existingAny, existingWithRaw, earlier)
+			id, err := findEarlierPstCopy(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate, opts.RelayedSenders, incomplete)
+			if ctx.Err() != nil {
+				stopAt(0)
+				return true
+			}
+			if err != nil {
+				return failCheck(err)
+			}
+			if id != 0 {
+				earlier[p.SourceMsgID] = id
+			}
 		}
+		before := cp.MessagesProcessed
+		saved := saveNew(existingAny, existingWithRaw, earlier)
 		for i, p := range pending {
 			if saved != nil && saved[i] {
 				cp.MessagesProcessed++
@@ -622,25 +634,34 @@ func importPstWithBatchSize(
 				if p.AttachmentKind != "" {
 					incompleteRead = true
 				}
-				summary.MessagesSkipped++
+				// A cancel checkpoints past this message, so save its folder
+				// label even after one.
+				var err error
 				if p.LabelID != 0 {
-					// A cancel checkpoints past this message, so save its
-					// folder label even after one.
-					if err := st.AddMessageLabels(context.WithoutCancel(ctx), id, []int64{p.LabelID}); err != nil {
-						log.Warn("add labels to existing message", "error", err)
-					}
+					err = st.AddMessageLabels(context.WithoutCancel(ctx), id, []int64{p.LabelID})
 				}
+				// The earlier import may have left this copy's attachments unsaved.
+				if err == nil && p.HasAttachments && opts.AttachmentsDir != "" {
+					err = repairSavedMessage(ctx, st, src.ID, opts.AttachmentsDir, id, p.Raw, log, opts.RemoteImages)
+				}
+				if err != nil {
+					if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
+						stopAt(i)
+						return true
+					}
+					cp.ErrorsCount++
+					summary.Errors++
+					checkpointBlocked = true
+					hardErrors = true
+					log.Warn("update earlier copy", "source_msg_id", p.SourceMsgID, "error", err)
+					continue
+				}
+				summary.MessagesSkipped++
 				continue
 			}
 
 			// Re-import repairs header facts while preserving archived content.
 			existingID, exists := existingWithRaw[p.SourceMsgID]
-			if errWithRaw != nil {
-				one, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{p.SourceMsgID})
-				if err == nil {
-					existingID, exists = one[p.SourceMsgID]
-				}
-			}
 			// A retry imports archived messages again, except one that reads
 			// short now, so its archived copy is never cut down.
 			retry := retryArchive && p.AttachmentKind == ""
@@ -672,10 +693,7 @@ func importPstWithBatchSize(
 				continue
 			}
 
-			alreadyExists := false
-			if errAny == nil {
-				_, alreadyExists = existingAny[p.SourceMsgID]
-			}
+			_, alreadyExists := existingAny[p.SourceMsgID]
 
 			lblIDs := []int64{}
 			if p.LabelID != 0 {
@@ -1039,6 +1057,9 @@ var walkPstFolders = (*pstreader.File).WalkFoldersReportingSkips
 
 // threadPstMessages lets tests cancel an import while a failed run threads its messages.
 var threadPstMessages = finishPstThreads
+
+// findEarlierPstCopy lets tests fail the earlier copy lookup.
+var findEarlierPstCopy = earlierPstCopy
 
 // readPstAttachments lets tests fail attachment reads, which a sound PST fixture can't.
 var readPstAttachments = pstreader.ReadAttachments
