@@ -519,3 +519,10 @@ func TestSanitizeTerminalMultiline(t *testing.T) {
 		})
 	}
 }
+
+func TestCharStart(t *testing.T) {
+	const text = "ab\n👨‍👩‍👧z"
+	for _, tt := range []struct{ i, want int }{{-1, 0}, {2, 2}, {3, 3}, {10, 3}, {21, 21}, {99, len(text)}} {
+		assert.Equal(t, tt.want, textutil.CharStart(text, tt.i), "offset %d", tt.i)
+	}
+}

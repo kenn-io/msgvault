@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 var (
@@ -1187,9 +1188,7 @@ func bodyContextByteSlice(body string, start, end int) (string, bool) {
 	start = max(0, min(start, len(body)))
 	end = max(start, min(end, len(body)))
 	originalStart, originalEnd := start, end
-	for start < end && !utf8.RuneStart(body[start]) {
-		start++
-	}
-	snippet := textcut.PrefixBytes(body[start:], end-start)
+	start = textutil.CharStart(body, start)
+	snippet := textcut.PrefixBytes(body[start:], end-originalStart)
 	return snippet, start != originalStart || start+len(snippet) != originalEnd
 }

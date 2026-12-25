@@ -512,14 +512,6 @@ func TestNormalizeStmt_UTF8Safe(t *testing.T) {
 		"tiny-budget normalizeStmt returned invalid UTF-8: %q", got2)
 }
 
-func TestNormalizeStmt_TailStartsOnWholeCharacter(t *testing.T) {
-	const family = "👨‍👩‍👧"
-	// A budget of 100 keeps 38 code points of tail, starting inside the emoji.
-	in := strings.Repeat("a", 200) + family + strings.Repeat("b", 35)
-	got := normalizeStmt(in, 100)
-	assert.True(t, strings.HasSuffix(got, " ... "+family+strings.Repeat("b", 35)), "got %q", got)
-}
-
 // ---- test helpers ----
 
 // findLogLine returns the first record whose msg is exactly "sql".

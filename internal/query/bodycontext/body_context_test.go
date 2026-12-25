@@ -71,6 +71,14 @@ func TestValidBodyContextPrefixIsRuneSafe(t *testing.T) {
 	assert.True(t, truncated)
 }
 
+func TestBodyContextByteSliceStartsOnWholeCharacter(t *testing.T) {
+	t.Parallel()
+	const family = "👨‍👩‍👧"
+	snippet, truncated := bodyContextByteSlice(family+"tail", 4, 4+len(family))
+	assert.Equal(t, family, snippet)
+	assert.True(t, truncated)
+}
+
 func TestBodyContextSnippetsCapsDistantMatches(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

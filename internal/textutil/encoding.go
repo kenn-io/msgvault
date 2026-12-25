@@ -184,6 +184,14 @@ func TruncateRunes(s string, maxRunes int) string {
 	return textcut.PrefixRunes(s, maxRunes-3) + "..."
 }
 
+// CharStart returns the byte offset where the character holding byte i of s
+// begins, so a cut there splits no letter or emoji.
+func CharStart(s string, i int) int {
+	i = max(0, min(i, len(s)))
+	line := strings.LastIndexByte(s[:i], '\n') + 1 // a line break always ends a character
+	return line + len(textcut.PrefixBytes(s[line:], i-line))
+}
+
 // FirstLine returns the first line of a string, capped at 200 runes.
 // Useful for extracting clean error messages from multi-line outputs
 // where the first line itself may be excessively long (e.g. enmime

@@ -174,6 +174,19 @@ func TestBuild_ZeroValueBasisIsPlainLegacyFallback(t *testing.T) {
 	assert.Equal(t, body, matches[0].Snippet)
 }
 
+func TestBuild_ChunkCutInsideACharacterShowsWholeCharacters(t *testing.T) {
+	t.Parallel()
+
+	const body = "ab 👨‍👩‍👧 cd 👨‍👩‍👧 ef"
+	// Both ends of this code point range fall inside an emoji.
+	matches, _ := Build("", body, vector.Config{}, []vector.ChunkHit{{
+		ChunkCharStart: 5, ChunkCharEnd: 14, SourceBasis: vector.SourceBasisBody, Score: 0.8,
+	}}, 0, 1, 300)
+
+	require.Len(t, matches, 1)
+	assert.Equal(t, "👨‍👩‍👧 cd ", matches[0].Snippet)
+}
+
 func TestBuild_ContextualBodyBasisUsesExactPreprocessTransforms(t *testing.T) {
 	t.Parallel()
 

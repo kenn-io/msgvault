@@ -76,7 +76,7 @@ func Build(
 		}
 
 		match := Match{
-			Snippet: textcut.PrefixBytes(chunkText, snippetBytes),
+			Snippet: wholeExcerpt(source, hit.ChunkCharStart, hit.ChunkCharEnd, snippetBytes),
 			Score:   hit.Score,
 		}
 		if hit.ChunkCharStart >= bodyStartRune {
@@ -99,6 +99,13 @@ func Build(
 		matches = append(matches, match)
 	}
 	return matches, qualifying > len(matches)
+}
+
+// wholeExcerpt returns a chunk as whole characters, at most limit bytes.
+// Chunks are cut by code point, so either end can fall inside one.
+func wholeExcerpt(source string, startRune, endRune, limit int) string {
+	start, end, _ := textutil.RuneByteRange(source, startRune, endRune)
+	return textcut.PrefixBytes(source[textutil.CharStart(source, start):textutil.CharStart(source, end)], limit)
 }
 
 func preprocessConfig(cfg vector.Config) embed.PreprocessConfig {

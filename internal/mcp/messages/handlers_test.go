@@ -1653,6 +1653,26 @@ func TestBodyByteSlice(t *testing.T) {
 		assert.Equal(2, adjEnd)
 	})
 
+	t.Run("window starts on a whole character when it can hold it", func(t *testing.T) {
+		assert := assert.New(t)
+		body := "ab👨‍👩‍👧"
+		assert.Equal(2, windowStart(body, 6, 100))
+		assert.Equal(6, windowStart(body, 6, 8), "a tiny window must still advance")
+	})
+
+	t.Run("centered excerpt starts on a whole character", func(t *testing.T) {
+		assert := assert.New(t)
+		const family = "👨‍👩‍👧"
+		// The 300-byte window around the match starts inside the emoji.
+		body := strings.Repeat("a", 10) + family + strings.Repeat("b", 133) + "match" + strings.Repeat("c", 300)
+		page, _, err := findTermMatches(t.Context(), body, "match", 0, 1)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		assert.True(strings.HasPrefix(page[0].Snippet, family), "got %q", page[0].Snippet)
+		assert.Contains(page[0].Snippet, "match")
+		assert.LessOrEqual(len(page[0].Snippet), searchContextChars)
+	})
+
 	t.Run("tiny window returns one rune", func(t *testing.T) {
 		assert := assert.New(t)
 		body := "aaa😀bbb"

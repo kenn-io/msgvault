@@ -331,13 +331,16 @@ func largestTextPrefix(
 	for low <= high {
 		middle := low + (high-low)/2
 		candidate := clonePacket(packet)
-		apply(&candidate, textcut.PrefixRunes(text, middle))
+		value := textcut.PrefixRunes(text, middle)
+		apply(&candidate, value)
 		admitted, ok, err := candidateWithinBudget(candidate, originals, options)
 		if err != nil {
 			return Packet{}, err
 		}
 		if ok {
-			best = admitted
+			if value != "" { // the first character can span several code points
+				best = admitted
+			}
 			low = middle + 1
 		} else {
 			high = middle - 1
