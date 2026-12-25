@@ -80,8 +80,10 @@ details are stored as user-curated data.
 
 When a sync or import completes, msgvault attaches each unsaved contact whose
 email or phone you saved on exactly one person, so their messages appear on that
-profile. This includes contacts already in your archive. If attaching fails, the
-sync or import still succeeds, msgvault logs a warning, and the next successful
+profile. This includes contacts already in your archive. A number saved for
+WhatsApp, Signal, iMessage, or SMS matches any sender with that number, Beeper
+iMessage senders included. If attaching fails, the sync
+or import still succeeds, msgvault logs a warning, and the next successful
 sync or import tries again.
 
 Removing or correcting a saved email or phone detaches the contacts it matched,

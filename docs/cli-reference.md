@@ -696,7 +696,8 @@ msgvault draft-reply <message-id> --source-id 42 --body= --json
 A direct reply goes to the parent's Reply-To or From address. If you sent the
 parent and its replies come to you, the draft goes to its To recipients instead,
 without your own addresses. If the To line names nobody else, the reply goes to
-you.
+you. For mail from your address that is in Sent and went to someone else,
+msgvault ignores Reply-To, with or without `--all`.
 
 Pass `--all` to include the parent sender along with the To and Cc recipients.
 msgvault deduplicates them in order, strips your own addresses
@@ -978,7 +979,9 @@ attachments.
 The plain text of these drafts can show formatting as markers: link URLs, `>`
 before quotes, `*` around bold text, and `- ` or `1. ` before list items. Keep
 the markers as they are and change the words around them. New markers don't
-create formatting: `*word*` stays literal text.
+create formatting: `*word*` stays literal text, as does a list-style line added
+above a list that opens the draft. Text added outside the markers of a bold word
+with no other formatting isn't bold.
 
 To delete a paragraph, list item, or other whole line, leave it out of `--body`.
 Its links go with it, and the blank line after it stays unless you leave that
@@ -988,10 +991,11 @@ change words in another, and don't renumber a list you delete from.
 These edits are refused when the draft has formatting:
 
 - Removing a bold word and its markers, such as changing `see you *Monday*` to `see you`.
-- Adding text directly after a bold word that ends a line, including a new
-  paragraph there. You can change the bold word itself.
+- Adding text directly after a bold word that ends a line, when the word has
+  other formatting, such as a font or style.
 - Adding lines in or directly after a list item, including a new list item.
 - Deleting a line whose plain text shows an `[image: ...]` marker.
+- Typing a `*` right after a bold word at the end of a line.
 
 Make those changes in your mail client.
 
@@ -4087,11 +4091,12 @@ The archive keeps a membership index of each chat's senders and recipient
 aliases so searches read chat metadata instead of scanning every message.
 Imports and edits queue the chats they change, and the next search applies those
 queued updates first, so the first search after a large import takes longer. A
-small `--limit` bounds output, not that indexing work. If an import or another
-daemon operation holds the archive for more than 10 seconds, the search skips
-the index, reads membership from messages, and leaves the queued updates for a
-later search. That read is slower on large archives. Discovery never reads
-message bodies. Owner credentials are required, and delegated agent grants
+small `--limit` bounds output, not that indexing work. When no updates are
+queued, the search reads the index without waiting for other daemon operations.
+When updates are queued and an import or another daemon operation holds the
+archive past a short wait, the search skips the index, reads membership from
+messages, and leaves the queued updates for a later search. That read is slower
+on large archives. Discovery never reads message bodies. Owner credentials are required, and delegated agent grants
 cannot use discovery. See the [HTTP contract](api-server.md#find-archived-chats)
 for result fields.
 
