@@ -25,8 +25,7 @@ reference parser's guessing.
 
 Supported headers are `date, time - payload` and `[date, time] payload`. The comma
 is optional, but one export must use it on every header or on none. Without it,
-later headers must also keep line 1's date separator, so a header-shaped line
-inside a message is refused only when its date is written differently.
+later headers must also keep line 1's date separator.
 Numeric dates use `/`, `.` or `-` consistently, explicit dmy/mdy/ymd ordering,
 and two/four-digit years (00–68 means 2000–2068, 69–99 means 1969–1999).
 Clocks use `H:mm`/`HH:mm`, optional `:ss`, and optional English AM/PM or a.m./p.m.
