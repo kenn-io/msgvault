@@ -1063,7 +1063,8 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *w
 			merged.UnverifiedBackfillCursor = ""
 		}
 		imp.flushReplies(ctx, cc, sum)
-		cs.Done = true
+		// The member's own walk ends here, so waiting replies link next time.
+		cs.Done, cs.UnverifiedBackfillCursor = true, ""
 		return 0, true, nil
 	}
 	if membership.known {
@@ -1148,14 +1149,20 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *w
 	// resumed keep-history walk, or re-anchored unfinished chat) fetches newer
 	// messages and refreshes archived replies before continuing older history.
 	fetchErrsBefore := sum.FetchErrors
+	// A keep-history walk continues before the recheck of recent messages, which
+	// can use up a run's limit every time and would then hold the walk back.
+	resumesKeepHistory := cs.Done && cs.walkUnfinished()
 	if cs.Newest != "" {
 		err = imp.incrementalChat(ctx, cc, sum)
-		if err == nil && !sum.Stopped && !cc.limitReached() && (cs.Done || sum.FetchErrors == fetchErrsBefore) {
+		if err == nil && !sum.Stopped && !cc.limitReached() && !resumesKeepHistory && (cs.Done || sum.FetchErrors == fetchErrsBefore) {
 			err = imp.reconcileChat(ctx, cc, reconcileCutoff, sum)
 		}
 	}
 	if (cs.walkUnfinished() || cs.Newest == "") && err == nil && !sum.Stopped && !cc.limitReached() && sum.FetchErrors == fetchErrsBefore {
 		err = imp.backfillChat(ctx, cc, state, sum)
+		if resumesKeepHistory && err == nil && !sum.Stopped && !cc.limitReached() && sum.FetchErrors == fetchErrsBefore {
+			err = imp.reconcileChat(ctx, cc, reconcileCutoff, sum)
+		}
 	}
 	if err != nil {
 		return sum.MessagesProcessed - before, tailProbeComplete, err
@@ -3002,14 +3009,15 @@ func (imp *Importer) persistReactions(ctx context.Context, convID, messageID int
 	return nil
 }
 
-// flushReplies links the chat's buffered reply pairs once the chat is Done.
+// flushReplies links the chat's buffered reply pairs once no history walk is
+// unfinished.
 // Pairs link parents by lookup, so until the backfill has archived the parents
 // they ride along in the checkpointed chat state. SetReplyTo is idempotent;
 // pairs whose parents are beyond locally-available history resolve to NULL. A
 // canceled write keeps every pair buffered; other failed writes stay buffered
 // for retry.
 func (imp *Importer) flushReplies(ctx context.Context, cc *chatScope, sum *ImportSummary) {
-	if !cc.cs.Done || len(cc.cs.PendingReplies) == 0 {
+	if cc.cs.walkUnfinished() || len(cc.cs.PendingReplies) == 0 {
 		return
 	}
 	deduped := make([][2]string, 0, len(cc.cs.PendingReplies))
