@@ -644,7 +644,7 @@ func foldedLike(column string) string {
 // filenameCondition matches msg rows with an attachment name ILIKE the bound pattern.
 // It reads the cached Parquet.
 func (e *DuckDBEngine) filenameCondition() string {
-	return fmt.Sprintf(`EXISTS (SELECT 1 FROM read_parquet('%s') fa WHERE CAST(fa.message_id AS BIGINT) = msg.id AND `+parquetviews.FoldExpression("CAST(fa.filename AS VARCHAR)")+` LIKE msgvault_fold(?) ESCAPE '\')`, e.ParquetPath("attachments"))
+	return fmt.Sprintf(`EXISTS (SELECT 1 FROM read_parquet('%s') fa WHERE CAST(fa.message_id AS BIGINT) = msg.id AND `+foldedLike("CAST(fa.filename AS VARCHAR)")+`)`, e.ParquetPath("attachments"))
 }
 
 // HasCol returns true if the named column exists in the Parquet schema for the given table.
@@ -945,7 +945,7 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 	// subject: filter
 	for _, subj := range q.SubjectTerms {
 		subjPattern := "%" + escapeILIKE(subj) + "%"
-		conditions = append(conditions, parquetviews.FoldExpression("msg.subject")+" LIKE msgvault_fold(?) ESCAPE '\\'")
+		conditions = append(conditions, foldedLike("msg.subject"))
 		args = append(args, subjPattern)
 	}
 
@@ -986,7 +986,7 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 		// Use OR so label:arrow label:inbox shows both matching labels.
 		var labelParts []string
 		for _, label := range q.Labels {
-			labelParts = append(labelParts, parquetviews.FoldExpression(labelKeyCol)+` LIKE msgvault_fold(?) ESCAPE '\'`)
+			labelParts = append(labelParts, foldedLike(labelKeyCol))
 			args = append(args, "%"+escapeILIKE(label)+"%")
 		}
 		conditions = append(conditions, "("+strings.Join(labelParts, " OR ")+")")
@@ -3127,7 +3127,7 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 	// Subject filter
 	if len(q.SubjectTerms) > 0 {
 		for _, term := range q.SubjectTerms {
-			conditions = append(conditions, parquetviews.FoldExpression("msg.subject")+" LIKE msgvault_fold(?) ESCAPE '\\'")
+			conditions = append(conditions, foldedLike("msg.subject"))
 			args = append(args, "%"+escapeILIKE(term)+"%")
 		}
 	}

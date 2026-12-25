@@ -25,7 +25,7 @@ stores embeddings in the same database as the message archive.
 ## Prerequisites
 
 - PostgreSQL 16 is the tested target.
-- The database must use `UTF8` encoding, on a server built with ICU.
+- The database must use `UTF8` encoding.
 - The `pgvector` extension must be available if `[vector].enabled = true`.
 - The standalone msgvault database role needs normal DDL privileges so msgvault
   can create its schema on first connection. The [Go library](../guides/embedding.md)

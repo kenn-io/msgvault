@@ -16,14 +16,11 @@ import (
 	"golang.org/x/text/width"
 )
 
-// pgCollate keeps the database's locale from changing what lower() returns.
-const pgCollate = ` COLLATE "und-x-icu"`
-
 // FoldPostgreSQL follows textmatch.Fold with built-in functions. A parameter
 // appears once in the result; a column picks the cheapest form that folds it.
 func FoldPostgreSQL(expr string) string {
 	rules := pgFoldRules()
-	decomposed := "lower(normalize(" + expr + ", NFD)" + pgCollate + ")"
+	decomposed := "lower(normalize(" + expr + ", NFD))"
 	stripped := rules.stripMarks(decomposed)
 	// mapped translates the letters in from, and expands the longer ones.
 	mapped := func(from, to string) string {
@@ -40,7 +37,7 @@ func FoldPostgreSQL(expr string) string {
 	// translate() scans its whole list for every character, so the rare letters,
 	// which are most of the list, are in it only for values that hold one.
 	return "CASE WHEN octet_length(" + expr + ") = char_length(" + expr + ") OR " +
-		expr + " !~ '" + rules.needsFold + "' THEN LOWER(" + expr + pgCollate + ")" +
+		expr + " !~ '" + rules.needsFold + "' THEN LOWER(" + expr + ")" +
 		" WHEN " + expr + " !~ '" + rules.needsMapping + "' THEN normalize(" + stripped + ", NFC)" +
 		" WHEN " + expr + " !~ '" + rules.needsRare + "' THEN " + mapped(rules.from, rules.to) +
 		" ELSE " + full + " END"
@@ -52,7 +49,6 @@ type pgRules struct {
 	needsRare        string      // values that need rareFrom
 	letters          string      // Latin and Greek letters, which lose their marks
 	marks            string      // every nonspacing mark
-	otherMarks       string      // every nonspacing mark but the diaeresis
 	from, to         string      // common letters that fold to one letter
 	rareFrom, rareTo string      // full-width, newer and other scripts' letters
 	expansions       [][2]string // letters that fold to several
@@ -63,7 +59,9 @@ type pgRules struct {
 // diaeresis of ё.
 func (r pgRules) stripMarks(expr string) string {
 	expr = "regexp_replace(" + expr + ", '(" + r.letters + ")" + r.marks + "+', '\\1', 'g')"
-	return "regexp_replace(" + expr + ", 'е(" + r.otherMarks + "*)\\u0308+', 'е\\1', 'g')"
+	// Reversed, a lookahead finds every diaeresis of an е, however many marks
+	// sit between them.
+	return "reverse(regexp_replace(reverse(" + expr + "), '\\u0308(?=" + r.marks + "*е)', '', 'g'))"
 }
 
 // pgFoldRules derives the SQL's letter lists by asking textmatch.Fold about
@@ -76,7 +74,7 @@ var pgFoldRules = sync.OnceValue(func() pgRules {
 	// PostgreSQL 16 normalizes with Unicode 15, and a server may not lowercase a
 	// letter newer than that, so those are listed in both cases.
 	serverKnows := rangetable.Assigned("15.0.0")
-	var needsFold, letters, marks, otherMarks []rune
+	var needsFold, letters, marks []rune
 	mapped := map[rune]string{}
 	for r := rune(1); r <= unicode.MaxRune; r++ {
 		// Characters with no name (unassigned or private) and Han ideographs have
@@ -89,9 +87,6 @@ var pgFoldRules = sync.OnceValue(func() pgRules {
 		folded, lowered := textmatch.Fold(s), lower.String(s)
 		if unicode.Is(unicode.Mn, r) {
 			marks = append(marks, r)
-			if r != '\u0308' {
-				otherMarks = append(otherMarks, r)
-			}
 		}
 		// Besides characters Fold changes, alone or ending a word, LOWER can't
 		// fold one that joins the character before it.
@@ -159,7 +154,7 @@ var pgFoldRules = sync.OnceValue(func() pgRules {
 	}
 
 	rules.needsFold, rules.needsMapping, rules.needsRare = pgClass(needsFold), pgClass(needsMapping), pgClass(needsRare)
-	rules.letters, rules.marks, rules.otherMarks = pgClass(letters), pgClass(marks), pgClass(otherMarks)
+	rules.letters, rules.marks = pgClass(letters), pgClass(marks)
 	rules.from, rules.to = from.String(), to.String()
 	rules.rareFrom, rules.rareTo = rareFrom.String(), rareTo.String()
 	return rules

@@ -87,6 +87,7 @@ func TestPostgreSQLFoldMatchesTextmatch(t *testing.T) {
 			CROSS JOIN (VALUES ('', ''), ('a', ''), ('', 'b')) AS form(before, after)
 			WHERE code NOT BETWEEN 55296 AND 57343
 			UNION ALL SELECT U&'\0435\0323\0308'
+			UNION ALL SELECT U&'\0401\0345\0300\0308'
 		) AS inputs`)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
@@ -100,7 +101,7 @@ func TestPostgreSQLFoldMatchesTextmatch(t *testing.T) {
 		}
 	}
 	require.NoError(t, rows.Err())
-	assert.Equal(t, 3*(int(unicode.MaxRune)-2048)+1, checked)
+	assert.Equal(t, 3*(int(unicode.MaxRune)-2048)+2, checked)
 	assert.Empty(t, wrong)
 }
 

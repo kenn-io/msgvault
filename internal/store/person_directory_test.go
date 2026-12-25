@@ -50,6 +50,48 @@ func TestDirectoryPeoplePageContextRanksExactAndPrefixBeforeFuzzyMatches(t *test
 	assert.Equal(t, []int64{alice.ID, alicf.ID}, directoryPersonIDs(page.People))
 }
 
+// A name that starts with the typed letters lists before one that only holds
+// them, and pages keep that order.
+func TestDirectoryPeoplePageContextRanksPrefixBeforeMidWordMatches(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	var want []int64
+	for _, name := range []string{"Zanders", "Aidan", "Joan", "Anderz", "Andres"} {
+		want = append(want, createDirectoryPerson(t, st, name, strings.ToLower(name)+"@example.test", "friend", "active", "Acme").ID)
+	}
+	prefix := createDirectoryPerson(t, st, "Anders", "anders@example.test", "friend", "active", "Acme")
+
+	page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Query: "an", Sort: store.DirectoryPeopleSortName})
+	require.NoError(err)
+	assert.Equal(t, []int64{prefix.ID, want[3], want[4], want[1], want[2], want[0]}, directoryPersonIDs(page.People))
+
+	// One result a page, so the cursor crosses every tier, typos included.
+	var ids []int64
+	for cursor := ""; ; {
+		page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{
+			Query: "anders", Sort: store.DirectoryPeopleSortName, Limit: 1, Cursor: cursor,
+		})
+		require.NoError(err)
+		ids = append(ids, directoryPersonIDs(page.People)...)
+		if cursor = page.NextCursor; cursor == "" {
+			break
+		}
+	}
+	assert.Equal(t, []int64{prefix.ID, want[0], want[3], want[4]}, ids)
+}
+
+// A vowel sign or virama is part of its word, so it doesn't split a name into
+// single letters that match other names.
+func TestDirectoryPeoplePageContextKeepsMarksInWords(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	kiran := createDirectoryPerson(t, st, "किरण", "kiran@example.test", "friend", "active", "Acme")
+	createDirectoryPerson(t, st, "कमल", "kamal@example.test", "friend", "active", "Acme")
+
+	page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Query: "कि"})
+	require.NoError(t, err)
+	assert.Equal(t, []int64{kiran.ID}, directoryPersonIDs(page.People))
+}
+
 // This catches backend-specific SQL lowercasing: Directory matching must use
 // the same Go-canonical Unicode token representation on every backend.
 func TestDirectoryPeoplePageContextMatchesUnicodeCaseFoldedTokens(t *testing.T) {
