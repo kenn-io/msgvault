@@ -214,12 +214,16 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		_, ok := excluded[store.NormalizeIdentifierForCompare(address.Address)]
 		return ok
 	}
+	archived, _ := msgmime.ParseWithRecovery(parentRaw, "")
+	selfFrom := slices.ContainsFunc(archived.From, func(a msgmime.Address) bool { return self(&mail.Address{Address: a.Email}) })
 	replyTo, absent := header.Get("Reply-To"), header["Reply-To"] == nil
-	if options.Sent {
-		if sender := trailingAddress(header.Get("From")); sender != nil && self(sender) {
-			if recipients, toErr := HeaderAddresses(header, "To"); toErr == nil && slices.ContainsFunc(recipients, func(a *mail.Address) bool { return !self(a) }) {
-				replyTo, absent = "", true
-			}
+	if options.Sent && selfFrom {
+		recipients, toErr := HeaderAddresses(header, "To")
+		if toErr != nil {
+			return nil, nil, toErr
+		}
+		if slices.ContainsFunc(recipients, func(a *mail.Address) bool { return !self(a) }) {
+			replyTo, absent = "", true
 		}
 	}
 	if replyTo == "" {
@@ -232,8 +236,7 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 	if parseErr != nil && absent {
 		// Only recover From, and only to an address the archive reads there.
 		sender := trailingAddress(replyTo)
-		archived, archiveErr := msgmime.Parse(parentRaw)
-		if sender == nil || archiveErr != nil || !slices.ContainsFunc(archived.From, func(a msgmime.Address) bool { return strings.EqualFold(a.Email, sender.Address) }) {
+		if sender == nil || !slices.ContainsFunc(archived.From, func(a msgmime.Address) bool { return strings.EqualFold(a.Email, sender.Address) }) {
 			return nil, nil, errors.New("parent has invalid From or Reply-To")
 		}
 		primary, parseErr = []*mail.Address{sender}, nil
@@ -246,16 +249,8 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 			return nil, nil, fmt.Errorf("parent has invalid reply address: %w", err)
 		}
 	}
-	if !options.ReplyAll {
-		if slices.ContainsFunc(primary, func(a *mail.Address) bool { return !self(a) }) {
-			return primary, nil, nil
-		}
-		if !absent {
-			sender := trailingAddress(header.Get("From"))
-			if sender == nil || !self(sender) {
-				return primary, nil, nil
-			}
-		}
+	if !options.ReplyAll && (!slices.ContainsFunc(primary, self) || (!absent && !selfFrom)) {
+		return primary, nil, nil
 	}
 	parentTo, err := HeaderAddresses(header, "To")
 	if err != nil {

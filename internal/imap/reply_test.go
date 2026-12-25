@@ -300,3 +300,25 @@ func TestReplyKeepsCoAuthorOfSentMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestReplyToSentMessageWithDamagedToFails(t *testing.T) {
+	raw := "From: me@example.org\r\nTo: friend@example.org, broken\r\nReply-To: team@example.org\r\n\r\nbody"
+	_, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{Sent: true}, time.Now(), "reply@example.org")
+	require.ErrorContains(t, err, "original message's To line")
+}
+
+func TestReplyToCoAuthoredSentMessageFollowsUp(t *testing.T) {
+	for _, from := range []string{
+		"Me <me@example.org>, Bob <bob@example.org>",
+		"Bob <bob@example.org>, Me <me@example.org>",
+	} {
+		raw := "From: " + from + "\r\nTo: friend@example.org\r\nReply-To: team@example.org\r\n\r\nbody"
+		for _, all := range []bool{false, true} {
+			d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{ReplyAll: all, Sent: true}, time.Now(), "reply@example.org")
+			require.NoError(t, err, from)
+			require.Len(t, d.Parsed.To, 2, from)
+			assert.Equal(t, "bob@example.org", d.Parsed.To[0].Email, from)
+			assert.Equal(t, "friend@example.org", d.Parsed.To[1].Email, from)
+		}
+	}
+}
