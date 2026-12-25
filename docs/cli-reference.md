@@ -6752,7 +6752,8 @@ confirmation.
 Run the first-run setup wizard. It writes `config.toml`, offers the detected
 host IANA timezone for activity day boundaries, and includes the zone you choose,
 or the one already in your config, in any NAS bundle it creates. With neither,
-the bundle sets no zone. If a daemon is already running, restart it to apply
+meeting dates on the NAS use the `TZ` value in the bundle's `docker-compose.yml`,
+which is `America/Los_Angeles` until you change it. If a daemon is already running, restart it to apply
 the change; later projection passes re-date existing activity rows
 automatically. Setup can also save a Google OAuth credential (needed only for
 Gmail and Google Calendar; press Enter to skip) and configure a remote

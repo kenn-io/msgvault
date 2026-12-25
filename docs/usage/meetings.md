@@ -217,8 +217,10 @@ counts in February, even with `--before 2026-02-01`.
 
 Changing the time zone does not rename meetings you already synced. To rename
 them, run the source's sync command with `--full`, such as
-`msgvault sync-granola --full`. For meetings from the import API, send them again.
-For Notion, this only reaches meetings in its [recent window](#sync-and-discovery-limit).
+`msgvault sync-granola --full`. For Notion, this only reaches meetings in its
+[recent window](#sync-and-discovery-limit). An untitled meeting from the import API
+keeps its old name if you send it again unchanged. To rename it, send it again with a
+`title`.
 
 Meeting metrics report your meeting count, known and unknown durations, total
 known time, average known duration, and monthly activity. Unknown durations are
