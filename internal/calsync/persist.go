@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/gcal/gcalmodel"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // sourceConfig is the JSON persisted in sources.sync_config for a calendar.
@@ -373,5 +373,5 @@ func whenLine(ev gcal.Event) string {
 // Snippet returns a trimmed calendar-event preview of at most 200 bytes without splitting valid UTF-8.
 func Snippet(body string) string {
 	const maxSnippetBytes = 200
-	return textutil.PrefixBytes(strings.TrimSpace(body), maxSnippetBytes)
+	return textcut.PrefixBytes(strings.TrimSpace(body), maxSnippetBytes)
 }

@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // defaultMaxMediaBytes caps individual attachment downloads (config
@@ -66,7 +66,7 @@ type attachmentMetadata struct {
 
 func truncateUTF8(s string, maxBytes int) (string, bool) {
 	s = strings.ToValidUTF8(s, "\uFFFD")
-	prefix := textutil.PrefixBytes(s, maxBytes)
+	prefix := textcut.PrefixBytes(s, maxBytes)
 	return prefix, len(prefix) < len(s)
 }
 

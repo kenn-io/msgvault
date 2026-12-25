@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/httpretry"
 	"go.kenn.io/msgvault/internal/personfacts"
 )
@@ -821,12 +822,8 @@ func activeAttemptCount(lease WorkLease) int64 {
 }
 
 func safeFailure(class FailureClass, status int, requestID, message string) SafeFailure {
-	if len(requestID) > 512 {
-		requestID = requestID[:512]
-	}
-	if len(message) > 512 {
-		message = message[:512]
-	}
+	requestID = textcut.PrefixBytes(requestID, 512)
+	message = textcut.PrefixBytes(message, 512)
 	return SafeFailure{
 		Class: class, HTTPStatus: status,
 		ProviderRequestID: requestID, Message: message,

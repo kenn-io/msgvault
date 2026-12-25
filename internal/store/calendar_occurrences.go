@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/calrecur"
@@ -267,7 +266,7 @@ var maxCalendarPageDetailBytes = 64 << 20
 // of the title, because this runs again for every repeat of the event.
 func shortCalendarSubject(subject string) string {
 	const maxRunes = 200
-	return textutil.TruncateRunes(textutil.PrefixBytes(subject, utf8.UTFMax*(maxRunes+1)), maxRunes)
+	return textutil.TruncateRunes(subject, maxRunes)
 }
 
 func calendarDetailBytes(row CalendarEventRow) int {

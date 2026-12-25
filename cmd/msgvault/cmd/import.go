@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
@@ -363,7 +364,7 @@ func (p *ImportCLIProgress) OnProgress(processed, added, skipped int64) {
 		// Truncate long chat names and sanitize to prevent terminal injection.
 		name := textutil.SanitizeTerminal(p.currentChat)
 		if len(name) > 30 {
-			name = name[:27] + "..."
+			name = textcut.PrefixBytes(name, 27) + "..."
 		}
 		chatStr = " | Chat: " + name
 	}
