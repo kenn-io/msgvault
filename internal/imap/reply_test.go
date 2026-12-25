@@ -307,3 +307,11 @@ func TestReplyKeepsCoAuthorOfSentMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestReplyToDamagedFromIsNotAFollowUp(t *testing.T) {
+	raw := "From: Desk <desk@example.org> (cc <me@example.org>\r\nTo: friend@example.org\r\nReply-To: team@example.org\r\n\r\nbody"
+	d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{Sent: true}, time.Now(), "reply@example.org")
+	require.NoError(t, err)
+	require.Len(t, d.Parsed.To, 1)
+	assert.Equal(t, "team@example.org", d.Parsed.To[0].Email)
+}

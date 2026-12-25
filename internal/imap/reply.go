@@ -212,10 +212,7 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		return ok
 	}
 	authors, _, authorsErr := parseAddresses(header.Get("From")) // A comment may hold a later "<".
-	if authorsErr != nil {
-		authors = []*mail.Address{trailingAddress(header.Get("From"))}
-	}
-	own := options.Sent && !slices.ContainsFunc(authors, func(a *mail.Address) bool { return a == nil || !self(a) })
+	own := options.Sent && authorsErr == nil && !slices.ContainsFunc(authors, func(a *mail.Address) bool { return !self(a) })
 	if own { // Reply-To is for others' answers.
 		recipients, err := HeaderAddresses(header, "To")
 		own = err != nil || slices.ContainsFunc(recipients, func(a *mail.Address) bool { return !self(a) })
