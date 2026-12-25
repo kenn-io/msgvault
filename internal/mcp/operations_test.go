@@ -104,9 +104,9 @@ func TestOperationalWriteRecoveryFailureDoesNotExposeUncertainOutcome(t *testing
 	}, local)
 	requirements.NoError(err)
 	requirements.NotNil(result)
-	assertions.True(result.isError)
-	assertions.Equal("daemon_unavailable: "+daemonclient.LocalDaemonUnavailableMessage, result.text)
-	assertions.JSONEq(`{"error":"daemon_unavailable","operation_may_have_completed":false}`, string(result.structuredContent))
+	assertions.True(result.IsError)
+	assertions.Equal("daemon_unavailable: "+daemonclient.LocalDaemonUnavailableMessage, result.Text)
+	assertions.JSONEq(`{"error":"daemon_unavailable","operation_may_have_completed":false}`, string(result.StructuredContent))
 }
 
 type countingOperationalBackend struct {

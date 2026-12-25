@@ -1,1 +1,0 @@
-Reads of dedup-hidden messages, attachments and inline content return 404, and CLI message reads report message_hidden.

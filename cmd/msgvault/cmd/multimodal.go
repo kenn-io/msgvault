@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/personscope"
 	personresolver "go.kenn.io/msgvault/internal/personscope/resolver"
+	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
@@ -148,7 +149,7 @@ var multimodalSearchCmd = &cobra.Command{
 		_, _ = fmt.Fprintln(w, "RANK\tDATE\tFILE\tMESSAGE\tSCORE")
 		for _, result := range response.Results {
 			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%.4f\n", result.Rank,
-				formatSummaryDate(result.SentAt), result.Filename, result.MessageID, result.Score)
+				formatSummaryDate(result.SentAt), textutil.SanitizeTerminal(result.Filename), result.MessageID, result.Score)
 		}
 		if response.NextCursor != "" {
 			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "next cursor:", response.NextCursor)

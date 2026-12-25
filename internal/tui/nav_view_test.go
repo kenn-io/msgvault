@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/tui/actions"
 )
 
 // =============================================================================
@@ -973,11 +974,11 @@ func TestLoadDataSetsGroupByInStatsOpts(t *testing.T) {
 	require.NotZero(tracker.callCount, "expected GetTotalStats to be called during loadData with search active")
 	assert.Equal(query.ViewRecipients, tracker.lastOpts.GroupBy)
 	require.NotNil(tracker.lastOpts.Filter)
-	wantFilter := emailScopedMessageFilter(model.drillFilter)
+	wantFilter := actions.EmailScopedMessageFilter(model.drillFilter)
 	assert.Equal(wantFilter, *tracker.lastOpts.Filter)
 	scopedSearch := search.Parse(tracker.lastOpts.SearchQuery)
 	assert.Equal([]string{"bob"}, scopedSearch.TextTerms)
-	assert.Equal([]string{emailMessageType}, scopedSearch.MessageTypes)
+	assert.Equal([]string{actions.EmailMessageType}, scopedSearch.MessageTypes)
 
 	// Verify the result contains filteredStats
 	dlm, ok := msg.(dataLoadedMsg)

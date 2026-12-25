@@ -23,6 +23,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
+	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/messages"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/vector"
@@ -331,7 +335,7 @@ func TestMCPCachePolicyOverwritesSDKDefaultsByMethod(t *testing.T) {
 	}
 
 	toolResponse, toolRaw := task4RawRequest(t, handler, "tools/call", map[string]any{
-		"name":      ToolGetStats,
+		"name":      messages.ToolGetStats,
 		"arguments": map[string]any{},
 	}, nil)
 	must.Empty(toolResponse.Error, "response: %s", toolRaw)
@@ -382,7 +386,7 @@ func TestMCPTracePropagationCreatesServerSpanAndReachesDaemon(t *testing.T) {
 
 	opts := ServeOptions{
 		Engine: &querytest.MockEngine{},
-		HybridSearcher: hybridSearcherFunc(func(ctx context.Context, _ HybridSearchRequest) (*HybridSearchResult, error) {
+		HybridSearcher: mcptest.HybridSearcherFunc(func(ctx context.Context, _ searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 			resp, requestErr := client.DoGeneratedRequestWithContext(
 				ctx,
 				http.MethodGet,
@@ -392,7 +396,7 @@ func TestMCPTracePropagationCreatesServerSpanAndReachesDaemon(t *testing.T) {
 			if resp != nil {
 				_ = resp.Body.Close()
 			}
-			return &HybridSearchResult{}, requestErr
+			return &searchapi.HybridSearchResult{}, requestErr
 		}),
 	}
 	response, raw := task4RawRequest(
@@ -400,10 +404,10 @@ func TestMCPTracePropagationCreatesServerSpanAndReachesDaemon(t *testing.T) {
 		newMCPHTTPServer(opts, HTTPOptions{}).Handler,
 		"tools/call",
 		map[string]any{
-			"name": ToolSemanticSearchMessages,
+			"name": messages.ToolSemanticSearchMessages,
 			"arguments": map[string]any{
 				"query": "needle",
-				"mode":  searchModeHybrid,
+				"mode":  messages.SearchModeHybrid,
 			},
 		},
 		map[string]any{
@@ -437,7 +441,7 @@ func TestMCPTracePropagationIgnoresNonStringMetadata(t *testing.T) {
 			Engine: &querytest.MockEngine{Stats: &query.TotalStats{}},
 		}, HTTPOptions{}).Handler,
 		"tools/call",
-		map[string]any{"name": ToolGetStats, "arguments": map[string]any{}},
+		map[string]any{"name": messages.ToolGetStats, "arguments": map[string]any{}},
 		map[string]any{
 			"traceparent": map[string]any{"not": "a string"},
 			"tracestate":  7,
@@ -459,8 +463,8 @@ type task4DaemonHybridErrorSearcher struct {
 
 func (s task4DaemonHybridErrorSearcher) SearchHybrid(
 	ctx context.Context,
-	req HybridSearchRequest,
-) (*HybridSearchResult, error) {
+	req searchapi.HybridSearchRequest,
+) (*searchapi.HybridSearchResult, error) {
 	_, err := s.client.GetCLIHybridSearch(ctx, daemonclient.CLIHybridSearchRequest{
 		Query:          req.Query,
 		Account:        req.Account,
@@ -479,8 +483,8 @@ type task4DaemonSimilarErrorSearcher struct {
 
 func (s task4DaemonSimilarErrorSearcher) FindSimilar(
 	ctx context.Context,
-	req SimilarSearchRequest,
-) (*SimilarSearchResult, error) {
+	req searchapi.SimilarSearchRequest,
+) (*searchapi.SimilarSearchResult, error) {
 	_, err := s.client.FindSimilarMessages(ctx, daemonclient.SimilarSearchRequest{
 		MessageID:     req.MessageID,
 		Limit:         req.Limit,
@@ -499,7 +503,7 @@ type task4DaemonVisualErrorSearcher struct {
 
 func (s task4DaemonVisualErrorSearcher) SearchVisualAttachments(
 	ctx context.Context,
-	req VisualSearchRequest,
+	req searchapi.VisualSearchRequest,
 ) (*visual.SearchResponse, error) {
 	_, err := s.client.SearchVisualAttachmentsFiltered(ctx, daemonclient.VisualSearchOptions{
 		Text: req.Text, Image: req.Image, Limit: req.Limit, Cursor: req.Cursor,
@@ -539,6 +543,7 @@ func TestMCPInternalErrorIsolationMapsOnlyKnownDaemonVectorCodes(t *testing.T) {
 		{code: "index_building", status: http.StatusServiceUnavailable},
 		{code: "embedding_timeout", status: http.StatusServiceUnavailable},
 		{code: "index_scope_mismatch", status: http.StatusBadRequest},
+		{code: "invalid_scope", status: http.StatusBadRequest, messageExposed: true},
 	}
 	paths := []struct {
 		name string
@@ -550,8 +555,8 @@ func TestMCPInternalErrorIsolationMapsOnlyKnownDaemonVectorCodes(t *testing.T) {
 		{
 			name: "hybrid adapter",
 			path: "/api/v1/search",
-			tool: ToolSemanticSearchMessages,
-			args: map[string]any{"query": "needle", "mode": searchModeHybrid},
+			tool: messages.ToolSemanticSearchMessages,
+			args: map[string]any{"query": "needle", "mode": messages.SearchModeHybrid},
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{
 					Engine:         &querytest.MockEngine{},
@@ -562,7 +567,7 @@ func TestMCPInternalErrorIsolationMapsOnlyKnownDaemonVectorCodes(t *testing.T) {
 		{
 			name: "similar adapter",
 			path: "/api/v1/search/similar",
-			tool: ToolFindSimilarMessages,
+			tool: messages.ToolFindSimilarMessages,
 			args: map[string]any{"message_id": 1},
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{
@@ -591,7 +596,9 @@ func TestMCPInternalErrorIsolationMapsOnlyKnownDaemonVectorCodes(t *testing.T) {
 				must.Empty(response.Error, "response: %s", raw)
 				checks.Equal(true, response.Result["isError"])
 				checks.Contains(raw, vectorCode.code)
-				if !vectorCode.messageExposed {
+				if vectorCode.messageExposed {
+					checks.Contains(raw, privateMessage)
+				} else {
 					checks.NotContains(raw, privateMessage)
 				}
 			})
@@ -639,7 +646,7 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 	}{
 		{
 			name: "body invalid query", path: "/api/v1/search/deep", code: "invalid_query",
-			status: http.StatusBadRequest, tool: ToolSearchMessageBodies,
+			status: http.StatusBadRequest, tool: messages.ToolSearchMessageBodies,
 			args: map[string]any{"query": "needle"}, want: "invalid_query: search query is invalid",
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{Engine: daemonclient.NewEngineAdapter(client)}
@@ -647,7 +654,7 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 		},
 		{
 			name: "body search unavailable", path: "/api/v1/search/deep", code: "body_search_unavailable",
-			status: http.StatusNotImplemented, tool: ToolSearchMessageBodies,
+			status: http.StatusNotImplemented, tool: messages.ToolSearchMessageBodies,
 			args: map[string]any{"query": "needle"},
 			want: "body_search_unavailable: exact message body search is unavailable",
 			opts: func(client *daemonclient.Client) ServeOptions {
@@ -657,7 +664,7 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 		{
 			name: "body search index unavailable", path: "/api/v1/search/deep",
 			code: "body_search_index_unavailable", status: http.StatusServiceUnavailable,
-			tool: ToolSearchMessageBodies, args: map[string]any{"query": "needle"},
+			tool: messages.ToolSearchMessageBodies, args: map[string]any{"query": "needle"},
 			want: "body_search_index_unavailable: message body search index is unavailable; ask the archive owner to search or run rebuild-fts, then retry",
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{Engine: daemonclient.NewEngineAdapter(client)}
@@ -665,8 +672,8 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 		},
 		{
 			name: "hybrid account operator", path: "/api/v1/search", code: "unsupported_filter_mode",
-			status: http.StatusBadRequest, tool: ToolSemanticSearchMessages,
-			args: map[string]any{"query": "needle", "mode": searchModeHybrid},
+			status: http.StatusBadRequest, tool: messages.ToolSemanticSearchMessages,
+			args: map[string]any{"query": "needle", "mode": messages.SearchModeHybrid},
 			want: "unsupported_filter_mode: a filter is not supported in this search mode",
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{Engine: &querytest.MockEngine{}, HybridSearcher: task4DaemonHybridErrorSearcher{client}}
@@ -674,8 +681,8 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 		},
 		{
 			name: "hybrid invalid account", path: "/api/v1/search", code: "invalid_account",
-			status: http.StatusBadRequest, tool: ToolSemanticSearchMessages,
-			args: map[string]any{"query": "needle", "mode": searchModeHybrid},
+			status: http.StatusBadRequest, tool: messages.ToolSemanticSearchMessages,
+			args: map[string]any{"query": "needle", "mode": messages.SearchModeHybrid},
 			want: "invalid_account: account filter is invalid",
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{Engine: &querytest.MockEngine{}, HybridSearcher: task4DaemonHybridErrorSearcher{client}}
@@ -683,8 +690,8 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 		},
 		{
 			name: "hybrid vector initializing", path: "/api/v1/search", code: "vector_initializing",
-			status: http.StatusServiceUnavailable, tool: ToolSemanticSearchMessages,
-			args: map[string]any{"query": "needle", "mode": searchModeHybrid},
+			status: http.StatusServiceUnavailable, tool: messages.ToolSemanticSearchMessages,
+			args: map[string]any{"query": "needle", "mode": messages.SearchModeHybrid},
 			want: "vector_initializing: vector search is still initializing",
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{Engine: &querytest.MockEngine{}, HybridSearcher: task4DaemonHybridErrorSearcher{client}}
@@ -692,8 +699,8 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 		},
 		{
 			name: "hybrid vector initialization failed", path: "/api/v1/search", code: "vector_init_failed",
-			status: http.StatusServiceUnavailable, tool: ToolSemanticSearchMessages,
-			args: map[string]any{"query": "needle", "mode": searchModeHybrid},
+			status: http.StatusServiceUnavailable, tool: messages.ToolSemanticSearchMessages,
+			args: map[string]any{"query": "needle", "mode": messages.SearchModeHybrid},
 			want: "vector_init_failed: vector search failed to initialize",
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{Engine: &querytest.MockEngine{}, HybridSearcher: task4DaemonHybridErrorSearcher{client}}
@@ -701,8 +708,8 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 		},
 		{
 			name: "hybrid account not found", path: "/api/v1/search", code: "account_not_found",
-			status: http.StatusNotFound, tool: ToolSemanticSearchMessages,
-			args: map[string]any{"query": "needle", "mode": searchModeHybrid},
+			status: http.StatusNotFound, tool: messages.ToolSemanticSearchMessages,
+			args: map[string]any{"query": "needle", "mode": messages.SearchModeHybrid},
 			want: "account_not_found: requested account was not found",
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{Engine: &querytest.MockEngine{}, HybridSearcher: task4DaemonHybridErrorSearcher{client}}
@@ -710,8 +717,8 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 		},
 		{
 			name: "hybrid pagination unsupported", path: "/api/v1/search", code: "pagination_unsupported",
-			status: http.StatusBadRequest, tool: ToolSemanticSearchMessages,
-			args: map[string]any{"query": "needle", "mode": searchModeHybrid},
+			status: http.StatusBadRequest, tool: messages.ToolSemanticSearchMessages,
+			args: map[string]any{"query": "needle", "mode": messages.SearchModeHybrid},
 			want: "pagination_unsupported: this search mode does not support the requested page",
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{Engine: &querytest.MockEngine{}, HybridSearcher: task4DaemonHybridErrorSearcher{client}}
@@ -719,8 +726,8 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 		},
 		{
 			name: "hybrid pagination limit", path: "/api/v1/search", code: "pagination_limit",
-			status: http.StatusBadRequest, tool: ToolSemanticSearchMessages,
-			args: map[string]any{"query": "needle", "mode": searchModeHybrid},
+			status: http.StatusBadRequest, tool: messages.ToolSemanticSearchMessages,
+			args: map[string]any{"query": "needle", "mode": messages.SearchModeHybrid},
 			want: "pagination_limit: requested offset exceeds the available search window",
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{Engine: &querytest.MockEngine{}, HybridSearcher: task4DaemonHybridErrorSearcher{client}}
@@ -728,7 +735,7 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 		},
 		{
 			name: "similar invalid message", path: "/api/v1/search/similar", code: "invalid_message_id",
-			status: http.StatusBadRequest, tool: ToolFindSimilarMessages,
+			status: http.StatusBadRequest, tool: messages.ToolFindSimilarMessages,
 			args: map[string]any{"message_id": 1}, want: "invalid_message_id: seed message ID is invalid",
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{Engine: &querytest.MockEngine{}, SimilarSearcher: task4DaemonSimilarErrorSearcher{client}}
@@ -736,7 +743,7 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 		},
 		{
 			name: "similar invalid limit", path: "/api/v1/search/similar", code: "invalid_limit",
-			status: http.StatusBadRequest, tool: ToolFindSimilarMessages,
+			status: http.StatusBadRequest, tool: messages.ToolFindSimilarMessages,
 			args: map[string]any{"message_id": 1}, want: "invalid_limit: result limit is invalid",
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{Engine: &querytest.MockEngine{}, SimilarSearcher: task4DaemonSimilarErrorSearcher{client}}
@@ -744,7 +751,7 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 		},
 		{
 			name: "visual search not ready", path: "/api/v1/search/attachments/visual", code: "visual_search_not_ready",
-			status: http.StatusServiceUnavailable, tool: ToolSearchVisualAttachments,
+			status: http.StatusServiceUnavailable, tool: messages.ToolSearchVisualAttachments,
 			args: map[string]any{"text": "needle"},
 			want: "visual_search_not_ready: visual attachment search is unavailable",
 			opts: func(client *daemonclient.Client) ServeOptions {
@@ -777,7 +784,7 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 
 func TestMCPDaemonBodySearchUnknownCodeStaysPrivate(t *testing.T) {
 	const privateMessage = "daemon-private-body-search-failure"
-	logs := task6CaptureLogs(t)
+	logs := mcptest.CaptureLogs(t)
 	client := task4DaemonErrorClient(
 		t,
 		"/api/v1/search/deep",
@@ -793,7 +800,7 @@ func TestMCPDaemonBodySearchUnknownCodeStaysPrivate(t *testing.T) {
 		).Handler,
 		"tools/call",
 		map[string]any{
-			"name":      ToolSearchMessageBodies,
+			"name":      messages.ToolSearchMessageBodies,
 			"arguments": map[string]any{"query": "needle"},
 		},
 		nil,
@@ -822,7 +829,7 @@ func TestMCPInternalErrorIsolationKeepsCancellationPrivate(t *testing.T) {
 		t,
 		newMCPHTTPServer(opts, HTTPOptions{}).Handler,
 		"tools/call",
-		map[string]any{"name": ToolGetStats, "arguments": map[string]any{}},
+		map[string]any{"name": messages.ToolGetStats, "arguments": map[string]any{}},
 		nil,
 	)
 
@@ -933,8 +940,8 @@ func task4SerializationFailureHandler(sentinel string) http.Handler {
 	sdkmcp.AddTool[map[string]any, any](server, &sdkmcp.Tool{
 		Name:        "task4_marshal_failure",
 		InputSchema: closedObject(map[string]*jsonschema.Schema{}),
-	}, officialToolHandler(func(context.Context, toolRequest) (*toolResult, error) {
-		return jsonResult(task4MarshalFailure{err: errors.New(sentinel)})
+	}, officialToolHandler(func(context.Context, contract.Request) (*contract.Result, error) {
+		return contract.JSONResult(task4MarshalFailure{err: errors.New(sentinel)})
 	}))
 	return sdkmcp.NewStreamableHTTPHandler(
 		func(*http.Request) *sdkmcp.Server { return server },
@@ -958,7 +965,7 @@ func TestMCPInternalErrorIsolationCoversEveryDependencyClass(t *testing.T) {
 	tests := []testCase{
 		{
 			name: "query engine",
-			tool: ToolGetStats,
+			tool: messages.ToolGetStats,
 			args: map[string]any{},
 			opts: func(failure error) ServeOptions {
 				return ServeOptions{Engine: &querytest.MockEngine{
@@ -1030,12 +1037,12 @@ func TestMCPInternalErrorIsolationCoversEveryDependencyClass(t *testing.T) {
 		},
 		{
 			name: "daemon hybrid searcher",
-			tool: ToolSemanticSearchMessages,
-			args: map[string]any{"query": "needle", "mode": searchModeHybrid},
+			tool: messages.ToolSemanticSearchMessages,
+			args: map[string]any{"query": "needle", "mode": messages.SearchModeHybrid},
 			opts: func(failure error) ServeOptions {
 				return ServeOptions{
 					Engine: &querytest.MockEngine{},
-					HybridSearcher: hybridSearcherFunc(func(context.Context, HybridSearchRequest) (*HybridSearchResult, error) {
+					HybridSearcher: mcptest.HybridSearcherFunc(func(context.Context, searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 						return nil, failure
 					}),
 				}
@@ -1043,12 +1050,12 @@ func TestMCPInternalErrorIsolationCoversEveryDependencyClass(t *testing.T) {
 		},
 		{
 			name: "daemon similar searcher",
-			tool: ToolFindSimilarMessages,
+			tool: messages.ToolFindSimilarMessages,
 			args: map[string]any{"message_id": 1},
 			opts: func(failure error) ServeOptions {
 				return ServeOptions{
 					Engine: &querytest.MockEngine{},
-					SimilarSearcher: similarSearcherFunc(func(context.Context, SimilarSearchRequest) (*SimilarSearchResult, error) {
+					SimilarSearcher: mcptest.SimilarSearcherFunc(func(context.Context, searchapi.SimilarSearchRequest) (*searchapi.SimilarSearchResult, error) {
 						return nil, failure
 					}),
 				}
@@ -1056,13 +1063,13 @@ func TestMCPInternalErrorIsolationCoversEveryDependencyClass(t *testing.T) {
 		},
 		{
 			name: "in-process vector backend",
-			tool: ToolFindSimilarMessages,
+			tool: messages.ToolFindSimilarMessages,
 			args: map[string]any{"message_id": 1},
 			opts: func(failure error) ServeOptions {
-				cfg := testSimilarVectorConfig()
+				cfg := mcptest.SimilarVectorConfig()
 				return ServeOptions{
 					Engine:    &querytest.MockEngine{},
-					Backend:   &fakeBackend{active: testSimilarActiveGeneration(cfg), loadErr: failure},
+					Backend:   &mcptest.FakeBackend{Active: mcptest.SimilarActiveGeneration(cfg), LoadErr: failure},
 					VectorCfg: cfg,
 				}
 			},
@@ -1117,7 +1124,7 @@ func TestMCPInternalErrorIsolationPreservesSafeControls(t *testing.T) {
 		newMCPHTTPServer(ServeOptions{Engine: &querytest.MockEngine{}}, HTTPOptions{}).Handler,
 		"tools/call",
 		map[string]any{
-			"name":      ToolSearchMetadata,
+			"name":      messages.ToolSearchMetadata,
 			"arguments": map[string]any{"query": ""},
 		},
 		nil,
@@ -1140,17 +1147,17 @@ func TestMCPInternalErrorIsolationPreservesSafeControls(t *testing.T) {
 	checks.Equal(true, notFound.Result["isError"])
 	checks.Contains(notFoundRaw, "attachment not found")
 
-	cfg := testSimilarVectorConfig()
+	cfg := mcptest.SimilarVectorConfig()
 	vectorSentinel, vectorRaw := task4RawRequest(
 		t,
 		newMCPHTTPServer(ServeOptions{
 			Engine:    &querytest.MockEngine{},
-			Backend:   &fakeBackend{activeErr: vector.ErrNoActiveGeneration},
+			Backend:   &mcptest.FakeBackend{ActiveErr: vector.ErrNoActiveGeneration},
 			VectorCfg: cfg,
 		}, HTTPOptions{}).Handler,
 		"tools/call",
 		map[string]any{
-			"name":      ToolFindSimilarMessages,
+			"name":      messages.ToolFindSimilarMessages,
 			"arguments": map[string]any{"message_id": 1},
 		},
 		nil,

@@ -7,12 +7,15 @@ import (
 	"encoding/hex"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/parquettest"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -540,7 +543,7 @@ func TestQueryDialect_HasFTSTableSQL_SchemaScoped(t *testing.T) {
 
 	var count int
 	require.NoError(
-		scopedDB.QueryRowContext(t.Context(), query.PostgreSQLQueryDialect{}.HasFTSTableSQL()).Scan(&count),
+		scopedDB.QueryRowContext(t.Context(), querydialect.PostgreSQL{}.HasFTSTableSQL()).Scan(&count),
 		"run HasFTSTableSQL probe")
 
 	assert.Equal(t, 0, count,
@@ -680,14 +683,14 @@ func newPipeORAggregateEngine(t *testing.T) query.Engine {
 
 func newDuckDBPipeORAggregateEngine(t *testing.T) query.Engine {
 	t.Helper()
-	b := query.NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("analytics@example.com")
 	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
 	for _, row := range pipeORAggregateRows {
-		id := b.AddMessage(query.MessageOpt{Subject: row.subject, MessageType: row.typ})
+		id := b.AddMessage(parquettest.MessageOpt{Subject: row.subject, MessageType: row.typ})
 		b.AddFrom(id, sender, "Sender")
 	}
-	return b.BuildEngine()
+	return query.BuildEngine(b)
 }
 
 func runPipeORAggregateCases(t *testing.T, eng query.Engine) {
@@ -737,4 +740,35 @@ var pipeORAggregateCases = []struct {
 	{query: "message_type:sms subject:receipt | invoice", wantDefault: 2, wantAll: 3, wantSMS: 2},
 	{query: "invoice | account:missing@example.org", wantDefault: 1, wantAll: 2, wantSMS: 1},
 	{query: "invoice | subject:receipt", wantDefault: 1, wantAll: 3, wantSMS: 2},
+}
+
+func TestQueryEngineRelevancePages(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("gmail", "rank@example.com")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), src.ID, "rank", "Plans")
+	require.NoError(t, err)
+	var ids []int64
+	for i, subject := range []string{"Annual plan", "Update"} {
+		id, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: subject, MessageType: "email", Subject: sql.NullString{String: subject, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, i+1, 12, 0, 0, 0, time.UTC), Valid: true}})
+		require.NoError(t, err)
+		require.NoError(t, st.UpsertFTS(id, subject, []string{"details", "see the plan"}[i], "", "", ""))
+		ids = append(ids, id)
+	}
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	q := search.Parse("plan after:2025-01-01")
+	q.SortRelevance = true
+	for i, id := range ids {
+		rows, err := engine.Search(t.Context(), q, 1, i)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, id, rows[0].ID)
+	}
+	if sqlite, ok := engine.(*query.SQLiteEngine); ok {
+		var probes atomic.Int32
+		sqlite.SetFTSSearchReady(func() bool { return probes.Add(1) > 1 })
+		rows, err := engine.Search(t.Context(), q, 2, 0)
+		require.NoError(t, err)
+		assert.NotEmpty(t, rows)
+	}
 }

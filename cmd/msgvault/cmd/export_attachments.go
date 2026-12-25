@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 var exportAttachmentsOutput string
@@ -130,7 +131,7 @@ func printExportAttachmentsResult(result export.DirExportResult, attachmentCount
 	// Print per-file results
 	for _, f := range result.Files {
 		fmt.Fprintf(os.Stderr, "  %s (%s)\n",
-			filepath.Base(f.Path), export.FormatBytesLong(f.Size))
+			textutil.SanitizeTerminal(filepath.Base(f.Path)), export.FormatBytesLong(f.Size))
 	}
 
 	for _, w := range result.Warnings {
@@ -139,7 +140,7 @@ func printExportAttachmentsResult(result export.DirExportResult, attachmentCount
 
 	// Print errors
 	for _, e := range result.Errors {
-		fmt.Fprintf(os.Stderr, "  error: %s\n", e)
+		fmt.Fprintf(os.Stderr, "  error: %s\n", textutil.SanitizeTerminal(e))
 	}
 
 	// Summary

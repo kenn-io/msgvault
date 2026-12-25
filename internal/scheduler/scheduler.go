@@ -1105,15 +1105,22 @@ const preemptAfter = time.Minute
 // jobctx.ErrRunBudgetExceeded. Other jobs keep their own runtime budgets. The
 // returned stop function must be called when the job finishes.
 func (s *Scheduler) jobContext(label string, preemptible, cooperative bool, maxRuntime time.Duration) (context.Context, func()) {
-	return s.cooperativeJobContext(s.ctx, label, preemptible, cooperative, maxRuntime)
+	return s.cooperativeJobContext(s.ctx, label, preemptible, cooperative, maxRuntime, s.yieldPollInterval)
+}
+
+// YieldingJobContext cancels a daemon subprocess when a request needs the gate.
+func (s *Scheduler) YieldingJobContext(ctx context.Context, label string) (context.Context, func()) {
+	// Leave time in the request's ten-second wait for the child to
+	// checkpoint, close the archive, and exit.
+	return s.cooperativeJobContext(ctx, label, false, false, 0, 250*time.Millisecond)
 }
 
 // CooperativeJobContext gives daemon-owned work the same yield policy as scheduled jobs.
 func (s *Scheduler) CooperativeJobContext(ctx context.Context, label string) (context.Context, func()) {
-	return s.cooperativeJobContext(ctx, label, true, true, 0)
+	return s.cooperativeJobContext(ctx, label, true, true, 0, s.yieldPollInterval)
 }
 
-func (s *Scheduler) cooperativeJobContext(parent context.Context, label string, preemptible, cooperative bool, maxRuntime time.Duration) (context.Context, func()) {
+func (s *Scheduler) cooperativeJobContext(parent context.Context, label string, preemptible, cooperative bool, maxRuntime, pollInterval time.Duration) (context.Context, func()) {
 	started := time.Now()
 	baseCtx, cancelShutdown := context.WithCancel(parent)
 	stopShutdown := context.AfterFunc(s.ctx, cancelShutdown)
@@ -1127,7 +1134,6 @@ func (s *Scheduler) cooperativeJobContext(parent context.Context, label string, 
 	if s.work == nil {
 		return preemptCtx, func() { stopBudget(); stopShutdown(); cancelShutdown() }
 	}
-	pollInterval := s.yieldPollInterval
 	if pollInterval <= 0 {
 		pollInterval = yieldPollInterval
 	}

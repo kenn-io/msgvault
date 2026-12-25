@@ -33,13 +33,19 @@ func TestOutputMessageTextSanitizesMultilineBody(t *testing.T) {
 	done := captureStdout(t)
 	err := outputMessageText(os.Stdout, &query.MessageDetail{
 		ID:              42,
-		SourceMessageID: "remote-42",
+		SourceMessageID: "remote-\u202e42",
 		SentAt:          time.Date(2024, time.January, 2, 3, 4, 5, 0, time.UTC),
+		Subject:         "re\u202eport",
+		From:            []query.Address{{Name: "A\u202ena", Email: "ana@example.org"}},
+		Attachments:     []query.AttachmentInfo{{Filename: "fi\u202ele", MimeType: "text/\u202eplain", URL: "https://example.org/\u202efile"}},
 		BodyText:        "first line\n\x1b]52;c;evil\x07second line\u009b",
 	})
 	out := done()
 
 	require.NoError(t, err)
+	assert.NotContains(out, "\u202e")
+	assert.Contains(out, "report")
+	assert.Contains(out, "Ana")
 	assert.Contains(out, "first line\nsecond line")
 	assert.NotContains(out, "\x1b")
 	assert.NotContains(out, "\x07")
@@ -60,6 +66,24 @@ func TestOutputMessageTextShowsDeletedFromSource(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Contains(t, out, "Deleted from source: 2026-08-17T18:19:46Z\n")
+}
+
+func TestMessageJSONDraftReply(t *testing.T) {
+	deletedAt := time.Date(2026, time.August, 17, 18, 19, 46, 0, time.UTC)
+	msg := &query.MessageDetail{
+		IsDraft: true, IsEdited: true, DeletedAt: &deletedAt,
+		Reactions:   []store.MessageReaction{{Type: "emoji", Value: "👍"}},
+		Attachments: []query.AttachmentInfo{{Filename: "price.pdf"}},
+	}
+	got := messageJSONValue(msg)
+	assert.Equal(t, true, got["is_draft"])
+	assert.Equal(t, true, got["is_edited"])
+	assert.Equal(t, msg.Reactions, got["reactions"])
+
+	var text bytes.Buffer
+	require.NoError(t, outputMessageText(&text, msg))
+	assert.Contains(t, text.String(), "Status:  DRAFT, edited\nDeleted from source: ")
+	assert.Contains(t, text.String(), "\n\nReactions:\n  👍\n\nAttachments:\n")
 }
 
 func TestOutputMessageJSONShowsDeletedFromSourceOnlyWhenPresent(t *testing.T) {
