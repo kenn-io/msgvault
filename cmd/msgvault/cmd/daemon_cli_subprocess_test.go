@@ -41,6 +41,8 @@ func TestHelperProcess(t *testing.T) {
 		_, _ = fmt.Fprintln(os.Stderr, "bind: address already in use")
 		_, _ = fmt.Fprintln(os.Stderr, "hint: check 'msgvault daemon status'")
 		os.Exit(7)
+	case "startup-silent":
+		os.Exit(7)
 	case "startup-no-error-line":
 		_, _ = fmt.Fprintln(os.Stderr, "applying database upgrade")
 		os.Exit(7)

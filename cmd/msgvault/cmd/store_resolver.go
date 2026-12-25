@@ -705,7 +705,7 @@ func backgroundServeStartupError(err error, proc *backgroundServeProcess) error 
 	// after it. Use the last line only when no error is found.
 	lastLog, readErr := daemon.StartupError(proc.LogPath, proc.LogOffset)
 	if readErr != nil || lastLog == "" {
-		lastLog = humanizeDaemonLogLine(latestDaemonLogLine(proc.LogPath))
+		lastLog = humanizeDaemonLogLine(latestDaemonLogLine(proc.LogPath, proc.LogOffset))
 	}
 	if lastLog != "" {
 		return fmt.Errorf(
@@ -760,7 +760,7 @@ func reportLocalDaemonStartup(ctx context.Context, proc *backgroundServeProcess)
 			}
 
 			elapsed := time.Since(started).Round(time.Second)
-			message := state.Next(latestDaemonLogLine(proc.LogPath))
+			message := state.Next(latestDaemonLogLine(proc.LogPath, proc.LogOffset))
 			if message == "still waiting" && proc.LogPath != "" {
 				_, _ = fmt.Fprintf(os.Stderr,
 					"Daemon startup (%s): still waiting. Logs: %s\n",
@@ -1002,7 +1002,8 @@ func parseLogfmt(line string) (map[string]string, bool) {
 	return fields, true
 }
 
-func latestDaemonLogLine(path string) string {
+// latestDaemonLogLine returns the last non-empty line written at or after offset.
+func latestDaemonLogLine(path string, offset int64) string {
 	if path == "" {
 		return ""
 	}
@@ -1016,7 +1017,7 @@ func latestDaemonLogLine(path string) string {
 		return ""
 	}
 	const maxTailBytes int64 = 32 * 1024
-	start := max(st.Size()-maxTailBytes, 0)
+	start := max(st.Size()-maxTailBytes, offset)
 	if _, err := f.Seek(start, io.SeekStart); err != nil {
 		return ""
 	}

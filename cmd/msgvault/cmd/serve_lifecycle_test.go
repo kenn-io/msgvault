@@ -870,8 +870,9 @@ func TestRunServeStartReportsThisAttemptsStartupError(t *testing.T) {
 	for _, tc := range []struct {
 		mode, want string
 	}{
-		{"startup-error", "Error: start API server: listen tcp 127.0.0.1:8080:\nbind: address already in use"},
-		{"startup-no-error-line", "applying database upgrade"},
+		{"startup-error", "Last log: Error: start API server: listen tcp 127.0.0.1:8080:\nbind: address already in use\n"},
+		{"startup-no-error-line", "Last log: applying database upgrade\n"},
+		{"startup-silent", ""},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			// Set these here because the launcher replaces the command's own
@@ -893,7 +894,7 @@ func TestRunServeStartReportsThisAttemptsStartupError(t *testing.T) {
 			err := runServeStart(cmd, lifecycleTestConfig(dataDir))
 
 			require.EqualError(t, err, "server exited before becoming ready: exit status 7\n"+
-				"Last log: "+tc.want+"\nLogs: "+logPath)
+				tc.want+"Logs: "+logPath)
 		})
 	}
 }
