@@ -722,3 +722,30 @@ func TestDraftHTMLTypedListMarkersSplitAcrossSpans(t *testing.T) {
 		assert.Equal(t, "Agenda:<br>"+list, got)
 	}
 }
+
+func TestDraftHTMLInsertOutsideTagsAroundBold(t *testing.T) {
+	const struck = "<s><b>$50</b></s>"
+	const linked = `<a href="https://x.test"><s><b>B</b></s></a>`
+	for _, tc := range []struct{ markup, plain, edited, want string }{
+		{struck + " today", "*$50* today", "*$50*, now today", struck + ", now today"},
+		{struck, "*$50*", "Was *$50*", "Was " + struck},
+		{linked, "*B* <https://x.test>", "*B*! <https://x.test>", `<a href="https://x.test"><s><b>B</b></s>!</a>`},
+	} {
+		got, err := editDraftHTML("<p>"+tc.markup+"</p>", tc.plain, tc.edited)
+		require.NoError(t, err, tc.edited)
+		assert.Equal(t, "<p>"+tc.want+"</p>", got)
+	}
+	// An empty inline element doesn't hide the outer bold tag.
+	for _, tc := range []struct{ markup, edited string }{
+		{"<strong><b>Plan</b><small></small></strong>", "*Plan* now"},
+		{"<strong><small></small><b>Plan</b></strong>", "See *Plan*"},
+	} {
+		_, err := editDraftHTML("<p>"+tc.markup+"</p>", "*Plan*", tc.edited)
+		require.ErrorContains(t, err, "touches formatting", tc.edited)
+	}
+}
+
+func TestDraftHTMLUnreadableEditNamesFormatting(t *testing.T) {
+	_, err := editDraftHTML("<ol><li>1. Plan</li><li>2. Ship</li></ol>", "1. 1. Plan\n2. 2. Ship", "1.  Plan\n2. 2. Ship")
+	require.ErrorContains(t, err, "touches formatting")
+}

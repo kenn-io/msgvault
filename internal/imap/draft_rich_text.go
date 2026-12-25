@@ -88,11 +88,11 @@ var (
 	draftLeadingInlineEnds    = regexp.MustCompile(`(?i)^(?:\s*</(?:b|strong|i|em|u|s|span|font|a)\s*>)*`)
 	draftTrailingInlineStarts = regexp.MustCompile(`(?i)(?:<(?:b|strong|i|em|u|s|span|font|a)(?:\s[^<>]*)?>\s*)*$`)
 	// A bold tag's inline run, widened to its link; whitespace is text, never passed.
-	draftBoldEnd   = regexp.MustCompile(`(?i)^(?:</(?:` + draftInline + `|a)\s*>)*</(?:b|strong)\s*>(?:(?:</(?:` + draftInline + `)\s*>)*</a\s*>)?`)
-	draftBoldStart = regexp.MustCompile(`(?i)(?:<a` + draftTagAttrs + `>(?:<(?:` + draftInline + `)` + draftTagAttrs + `>)*)?<(?:b|strong)` + draftTagAttrs + `>(?:<(?:` + draftInline + `|a)` + draftTagAttrs + `>)*$`)
-	draftBoldClose = regexp.MustCompile(`(?i)^(?:</(?:` + draftInline + `)\s*>)*</(?:b|strong)\s*>`) // no link end
-	draftLinkOpen  = regexp.MustCompile(`(?i)(?:<a` + draftTagAttrs + `>` + draftNoText + `|<(?:b|strong)` + draftTagAttrs + `>(?:\s|<!--(?:[^-]|-+[^->])*-+->|</?(?:br|i|em|u|s|span|font)` + draftTagAttrs + `\s*/?>)*)$`)
-	draftLinkClose = regexp.MustCompile(`(?i)^(?:(?:\s|<!--(?:[^-]|-+[^->])*-+->|</?(?:br|i|em|u|s|span|font)` + draftTagAttrs + `\s*/?>)*</(?:b|strong)\s*>|` + draftNoText + `</a\s*>)`) // bold first
+	draftBoldEnd   = regexp.MustCompile(`(?i)^(?:</(?:` + draftInline + `|a)\s*>)*</(?:b|strong)\s*>(?:</(?:` + draftInline + `)\s*>)*(?:</a\s*>)?`)
+	draftBoldStart = regexp.MustCompile(`(?i)(?:<(?:` + draftInline + `)` + draftTagAttrs + `>)*(?:<a` + draftTagAttrs + `>(?:<(?:` + draftInline + `)` + draftTagAttrs + `>)*)?<(?:b|strong)` + draftTagAttrs + `>(?:<(?:` + draftInline + `|a)` + draftTagAttrs + `>)*$`)
+	draftBoldClose = regexp.MustCompile(`(?i)^(?:</(?:` + draftInline + `)\s*>)*</(?:b|strong)\s*>(?:</(?:` + draftInline + `)\s*>)*`) // no link end
+	draftLinkOpen  = regexp.MustCompile(`(?i)(?:<a` + draftTagAttrs + `>` + draftNoText + `|<(?:b|strong)` + draftTagAttrs + `>(?:\s|<!--(?:[^-]|-+[^->])*-+->|</?(?:br|` + draftInline[len("b|strong|"):] + `)` + draftTagAttrs + `\s*/?>)*)$`)
+	draftLinkClose = regexp.MustCompile(`(?i)^(?:(?:\s|<!--(?:[^-]|-+[^->])*-+->|</?(?:br|` + draftInline[len("b|strong|"):] + `)` + draftTagAttrs + `\s*/?>)*</(?:b|strong)\s*>|` + draftNoText + `</a\s*>)`) // bold first
 	// Elements that show something the plain text may leave out.
 	draftUnwritten = regexp.MustCompile(`(?i)<(?:br|hr|img|svg|video|audio|iframe|object|embed|canvas|input)\b`)
 )
@@ -422,8 +422,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	hidden := ""
 	listDepth := 0
 	var boldGap, listGap bool
-	emptyAt := len(original)
-	firstList := -1 // the outermost list holding the first text, if any
+	emptyAt, firstList := len(original), -1 // firstList: the outermost list holding the first text
 	prevTag := ""
 	afterBodyClose := false
 	type blockFrame struct {
@@ -669,8 +668,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		delta += len(edit.New) - (edit.End - edit.Start)
 		if edit.Start == edit.End {
 			span, ok := draftOutsideBold(original, plain, spans, i, edit.Start)
-			if edit.Start == 0 && firstList >= 0 && len(spans) > 0 && spans[0].inList && strings.HasSuffix(edit.New, "\n") &&
-				strings.TrimSpace(draftListMarkers.ReplaceAllString("\n"+strings.ReplaceAll(plain[:spans[0].start], "*", ""), "")) == "" {
+			if edit.Start == 0 && firstList >= 0 && len(spans) > 0 && spans[0].inList && strings.HasSuffix(edit.New, "\n") && strings.TrimSpace(draftListMarkers.ReplaceAllString("\n"+strings.ReplaceAll(plain[:spans[0].start], "*", ""), "")) == "" {
 				span, ok = draftTextSpan{htmlStart: firstList, htmlEnd: firstList}, true // lines added at the very top
 			}
 			if ok && (!strings.HasSuffix(edit.New, " ") || i == len(spans) || spans[i].start != edit.Start || spans[i].layout) { // one text node holds both spaces
@@ -760,8 +758,10 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	if strings.TrimSpace(cleaned) == "" {
 		return "<div></div>", nil
 	}
-	_, err := editDraftHTML(cleaned, saved, saved) // refuse what a later edit couldn't read
-	return cleaned, err
+	if _, err := editDraftHTML(cleaned, saved, saved); err != nil { // a later edit couldn't read it
+		return "", formatting
+	}
+	return cleaned, nil
 }
 
 // Match complete lines before a character diff can borrow the next line's prefix.
