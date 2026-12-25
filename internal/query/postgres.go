@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"errors"
 
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 )
 
@@ -91,6 +92,30 @@ func (e *pgEngine) GetDeletionTargetsByAggregateSearch(
 	return resolver.GetDeletionTargetsByAggregateSearch(ctx, searchQuery, filter, groupBy, key)
 }
 
+func (e *pgEngine) SearchBodyConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
+	grouped, ok := e.Engine.(ConversationSearcher)
+	if !ok {
+		return nil, ErrConversationSearchUnavailable
+	}
+	return grouped.SearchBodyConversations(ctx, q, limit, offset)
+}
+
+func (e *pgEngine) SearchFastConversations(ctx context.Context, q *search.Query, filter MessageFilter, limit, offset int) (*SearchFastResult, error) {
+	grouped, ok := e.Engine.(ConversationSearcher)
+	if !ok {
+		return nil, ErrConversationSearchUnavailable
+	}
+	return grouped.SearchFastConversations(ctx, q, filter, limit, offset)
+}
+
+func (e *pgEngine) SearchConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
+	grouped, ok := e.Engine.(CompositeConversationSearcher)
+	if !ok {
+		return nil, ErrConversationSearchUnavailable
+	}
+	return grouped.SearchConversations(ctx, q, limit, offset)
+}
+
 // SearchMessageBodies forwards exact body-only search through the PostgreSQL
 // wrapper. pgEngine hides optional SQLite-only capabilities by default, so
 // capabilities implemented with PostgreSQL-safe SQL must be promoted
@@ -106,18 +131,18 @@ func (e *pgEngine) SearchMessageBodies(
 }
 
 // NewPostgreSQLEngine creates a query engine backed by PostgreSQL. The engine
-// uses PostgreSQLQueryDialect for all SQL generation: $N placeholders via
+// uses querydialect.PostgreSQL for all SQL generation: $N placeholders via
 // Rebind, to_char() time truncation, tsvector @@ for full-text search.
 //
 // The returned value is the Engine interface (not the concrete
 // *SQLiteEngine) so the SQLite-specific TextEngine implementation is
 // hidden from type assertions on the PG path.
 func NewPostgreSQLEngine(db *sql.DB) Engine {
-	return &pgEngine{Engine: NewEngineWithDialect(db, PostgreSQLQueryDialect{})}
+	return &pgEngine{Engine: NewEngineWithDialect(db, querydialect.PostgreSQL{})}
 }
 
 // NewEngine picks the appropriate engine for the given database. isPostgres
-// selects between PostgreSQLQueryDialect (true) and SQLiteQueryDialect (false).
+// selects between querydialect.PostgreSQL (true) and querydialect.SQLite (false).
 // This is the preferred entry point for callers that have a Store with an
 // unknown backend — pass store.IsPostgres() as the flag.
 //

@@ -223,7 +223,7 @@ it('restores the visible view and reports a failed delete', async () => {
   expect(data.views).toContainEqual(saved);
 });
 
-it('polls jobs and duplicate counts and refreshes deletions explicitly', async () => {
+it('polls jobs, duplicate counts, and deletions, and refreshes on demand', async () => {
   vi.useFakeTimers();
   const answers = { waiting: false };
   const { data, requests } = setup(answers);
@@ -235,10 +235,10 @@ it('polls jobs and duplicate counts and refreshes deletions explicitly', async (
     expect(data.duplicateCount).toBe(1);
     const queries = requests.filter(request => new URL(request.url).pathname.endsWith('/identity/match-candidates')).map(request => new URL(request.url).search);
     expect(queries).toEqual(Array(2).fill('?state=candidate%2Cconflict&limit=500&offset=0'));
-    expect(requests.filter(request => new URL(request.url).pathname === '/api/v1/deletions')).toHaveLength(1);
+    expect(requests.filter(request => new URL(request.url).pathname === '/api/v1/deletions')).toHaveLength(2);
     expect(requests.filter(request => new URL(request.url).pathname === '/api/v1/sources/status')).toHaveLength(1);
     await data.refresh();
-    expect(requests.filter(request => new URL(request.url).pathname === '/api/v1/deletions')).toHaveLength(2);
+    expect(requests.filter(request => new URL(request.url).pathname === '/api/v1/deletions')).toHaveLength(3);
   } finally { data.stop(); vi.useRealTimers(); }
 });
 
@@ -266,4 +266,17 @@ it.each(['failed refresh', 'late earlier read'])('keeps the current duplicate co
     await initial;
     expect(data.duplicateCount).toBe(0);
   } finally { data.stop(); }
+});
+
+it('marks a loaded view whose last account was removed on the next poll', async () => {
+  vi.useFakeTimers();
+  const answers: Answers = { views: [view(1, 'Budget')] };
+  const { data } = setup(answers);
+  try {
+    await data.refresh();
+    data.start();
+    answers.views = [{ ...view(1, 'Budget'), incompatibility_reason: 'Its account was removed.' }];
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(data.views[0]?.incompatibility_reason).toBe('Its account was removed.');
+  } finally { data.stop(); vi.useRealTimers(); }
 });

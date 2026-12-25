@@ -15,8 +15,8 @@ import (
 	"strconv"
 	"strings"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/export"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const packageRecordLimit = 1 << 20
@@ -206,7 +206,7 @@ func readPackageJSON(input *io.LimitedReader, name string, visit func(packageRec
 		if err = json.Unmarshal(raw, &fields, json.MatchCaseInsensitiveNames(true)); err != nil {
 			record.InvalidReason = "incompatible JSON record"
 			if semantic, ok := errors.AsType[*json.SemanticError](err); ok {
-				record.InvalidReason = fmt.Sprintf("field %s: JSON %s cannot decode as %v", textutil.PrefixRunes(string(semantic.JSONPointer), 128), semantic.JSONKind, semantic.GoType)
+				record.InvalidReason = fmt.Sprintf("field %s: JSON %s cannot decode as %v", textcut.PrefixRunes(string(semantic.JSONPointer), 128), semantic.JSONKind, semantic.GoType)
 			}
 			// Decode the ID independently so a later field error cannot hide it.
 			var identity struct {

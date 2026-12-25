@@ -6,6 +6,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/actions"
 )
 
 // viewLevel represents the current navigation depth.
@@ -46,6 +47,9 @@ type viewState struct {
 	preSearchCursor       int
 	preSearchScrollOffset int
 	preSearchContextStats *query.TotalStats
+	preSearchQuery        string
+	preSearchMode         actions.SearchMode
+	preSearchTotalCount   int64
 	// preSearchSnapshotInvalid marks that the saved list belongs to a
 	// previous filter scope. Clearing search must reload the current scope.
 	preSearchSnapshotInvalid bool

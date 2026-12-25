@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/calrecur"
@@ -20,6 +19,12 @@ const (
 	calendarSingleKind            = "single"
 	calendarCancelledStatus       = "cancelled"
 	calendarSeriesWorkLimitReason = "request work limit reached; long-running series count their steps from their start"
+)
+
+// Google's event types that readers treat differently from a meeting.
+const (
+	CalendarEventTypeFocusTime       = "focusTime"
+	CalendarEventTypeWorkingLocation = "workingLocation"
 )
 
 type CalendarOccurrence struct {
@@ -38,6 +43,7 @@ type CalendarOccurrence struct {
 	StartDate         string              `json:"start_date"`
 	EndDate           string              `json:"end_date"`
 	Status            string              `json:"status"`
+	EventType         string              `json:"event_type,omitempty"`
 	DeletedFromSource bool                `json:"deleted_from_source"`
 	Attendees         []calevent.Attendee `json:"attendees"`
 }
@@ -138,7 +144,7 @@ func (s *Store) expandCalendarRows(ctx context.Context, rows []CalendarEventRow,
 		if seriesID != 0 && original != (calrecur.Identity{}) && (original.AllDay || original.Instant.Nanosecond() == 0) {
 			ref = OccurrenceRef{MessageID: seriesID, Identity: original}
 		}
-		page.Occurrences = append(page.Occurrences, CalendarOccurrence{row: row, original: original, originalStart: originalStart, SubjectOriginID: row.SubjectOriginID, Ref: formatMeetingOccurrence(ref), MessageID: row.MessageID, SeriesMessageID: seriesID, SourceID: row.SourceID, Subject: subject, Start: o.Start, End: o.End, AllDay: o.AllDay, StartDate: o.StartDate, EndDate: o.EndDate, Status: status, DeletedFromSource: row.DeletedFromSource, Attendees: attendees})
+		page.Occurrences = append(page.Occurrences, CalendarOccurrence{row: row, original: original, originalStart: originalStart, SubjectOriginID: row.SubjectOriginID, Ref: formatMeetingOccurrence(ref), MessageID: row.MessageID, SeriesMessageID: seriesID, SourceID: row.SourceID, Subject: subject, Start: o.Start, End: o.End, AllDay: o.AllDay, StartDate: o.StartDate, EndDate: o.EndDate, Status: status, EventType: row.EventType, DeletedFromSource: row.DeletedFromSource, Attendees: attendees})
 	}
 	addSeriesOccurrence := func(row CalendarEventRow, o calrecur.Occurrence) (err error) {
 		effective := row
@@ -260,7 +266,7 @@ var maxCalendarPageDetailBytes = 64 << 20
 // of the title, because this runs again for every repeat of the event.
 func shortCalendarSubject(subject string) string {
 	const maxRunes = 200
-	return textutil.TruncateRunes(textutil.PrefixBytes(subject, utf8.UTFMax*(maxRunes+1)), maxRunes)
+	return textutil.TruncateRunes(subject, maxRunes)
 }
 
 func calendarDetailBytes(row CalendarEventRow) int {

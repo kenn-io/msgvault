@@ -3,9 +3,17 @@ package textimport
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 )
+
+var e164 = regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`)
+
+// IsE164 reports whether phone is already written in E.164 format.
+func IsE164(phone string) bool {
+	return e164.MatchString(phone)
+}
 
 // NormalizePhone normalizes a phone number to E.164 format.
 // Returns an error for inputs that are not phone numbers (emails,

@@ -188,7 +188,7 @@ func TestWithdrawnMatchKeepsMembersOnTheCard(t *testing.T) {
 		{"on one version of a card in conflict", []string{saved}, []string{saved, matched}, []string{saved}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			var ids []int64
 			for _, line := range []string{saved, matched} {
 				id, err := st.EnsureParticipant(strings.TrimPrefix(line, "EMAIL:"), "Alex Example", "example.test")

@@ -7,6 +7,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -38,7 +39,7 @@ func inspectRelatedChangeKinds(ctx context.Context, snapshot *cacheSourceSnapsho
 	return kinds, nil
 }
 
-func refreshRelatedCacheStats(ctx context.Context, db sqlRunner, state *query.CacheSyncState, kinds relatedChangeKinds) error {
+func refreshRelatedCacheStats(ctx context.Context, db sqlRunner, state *cachepub.CacheSyncState, kinds relatedChangeKinds) error {
 	if kinds.recipients {
 		statement := `SELECT count(DISTINCT ` + identityindex.SenderAddressExpr("mr", "p") + `), count(DISTINCT ` + identityindex.SenderDomainExpr("mr", "p") + `)
 			FROM sqlite_db.message_recipients mr

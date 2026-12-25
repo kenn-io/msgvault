@@ -183,6 +183,7 @@ type DuplicateMessage struct {
 	Subject          string
 	SentAt           time.Time
 	HasRawMIME       bool
+	SavedFiles       int
 	PayloadBytes     int64
 	AttachmentCount  int
 	HasAttachments   bool
@@ -529,7 +530,7 @@ func (e *Engine) duplicateMessage(
 		SourceIdentifier: row.SourceIdentifier, SourceMessageID: row.SourceMessageID,
 		ArchiveOnly:     row.ArchiveOnly,
 		MetadataQuality: row.MetadataQuality,
-		Subject:         row.Subject, SentAt: row.SentAt, HasRawMIME: row.HasRawMIME,
+		Subject:         row.Subject, SentAt: row.SentAt, HasRawMIME: row.HasRawMIME, SavedFiles: row.SavedFiles,
 		PayloadBytes: row.PayloadBytes, AttachmentCount: row.AttachmentCount,
 		HasAttachments: row.HasAttachments, LabelCount: row.LabelCount,
 		ArchivedAt: row.ArchivedAt, IsFromMe: row.IsFromMe,
@@ -1030,7 +1031,7 @@ func copyPreference(candidate, current DuplicateMessage, usePayloadCompleteness,
 	if usePayloadCompleteness {
 		return payloadCompletenessPreference(candidate, current)
 	}
-	return false, false
+	return candidate.SavedFiles > current.SavedFiles, candidate.SavedFiles != current.SavedFiles
 }
 
 func isBetter(candidate, current DuplicateMessage, usePayloadCompleteness, useConversation bool) bool {
@@ -1533,7 +1534,7 @@ func dedupStrings(in []string) []string {
 }
 
 // Undo restores every message with the given batch ID and cancels any
-// pending deletion manifests that dedup created for that batch.
+// pending or retryable deletion manifests that dedup created for that batch.
 //
 // Manifest cancellation is best-effort: if cancelling one manifest
 // fails, the remaining manifests are still attempted, and any errors
@@ -1577,6 +1578,15 @@ func (e *Engine) Undo(ctx context.Context, batchID string) (int64, []string, err
 		return restored, nil, fmt.Errorf("list in-progress: %w", err)
 	}
 
+	failed, err := mgr.ListFailed()
+	if err != nil {
+		return restored, nil, fmt.Errorf("list failed: %w", err)
+	}
+	for _, m := range failed {
+		if m.Retryable() {
+			pending = append(pending, m)
+		}
+	}
 	var stillExecuting []string
 	var cancelErrs []error
 	cancelled := 0
@@ -1830,7 +1840,7 @@ func (e *Engine) formatSurvivorMethodology(sb *strings.Builder) {
 	}
 	sb.WriteString("  Tiebreakers: has raw MIME > for Message-ID groups whose preferred-source copies parse and match " +
 		"outside placeholders, fewer X-Apple-Content-Length placeholders > when all eligible copies have matching normalized MIME, " +
-		"more attachments > attachment signal > for Message-ID groups with any remaining copy in a conversation with several messages, " +
+		"more attachments > attachment signal, otherwise more saved attachment files > for Message-ID groups with any remaining copy in a conversation with several messages, " +
 		"newest message the conversation can keep after earlier rules > newest message only that conversation can keep > " +
 		"most messages in the conversation > lower conversation ID > when all eligible copies have matching normalized MIME, larger payload; then metadata quality > more labels > " +
 		"earlier archived_at > lower id.\n")

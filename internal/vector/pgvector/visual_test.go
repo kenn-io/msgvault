@@ -47,7 +47,7 @@ func TestVisualBackendStoresSearchesAndDeletesActivePublication(t *testing.T) {
 		`UPDATE messages SET source_id = 3, conversation_id = 9, sender_id = 40,
 			sent_at = CURRENT_TIMESTAMP WHERE id = 1`,
 		`INSERT INTO attachments (id, message_id, filename, mime_type, size, attachment_role)
-		VALUES (11, 1, 'diagram.png', 'image/png', 128, 'standalone')`,
+		VALUES (11, 1, 'diagram.png', 'application/octet-stream', 128, 'standalone')`,
 	}
 	for _, statement := range statements {
 		_, err := db.ExecContext(t.Context(), statement)

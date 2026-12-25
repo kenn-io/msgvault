@@ -79,6 +79,7 @@ func TestRemoteClientRoutes(t *testing.T) { //nolint:paralleltest // swaps the p
 	writer := newRemoteClientFixture(t, true)
 	id := strconv.FormatInt(reader.withRaw, 10)
 	create := `{"name":"reader","accounts":["owner@example.com"]}`
+	rename := `{"name":"reader","new_name":"archive"}`
 	type routeCase struct {
 		f                         *remoteClientFixture
 		key, method, target, body string
@@ -122,7 +123,9 @@ func TestRemoteClientRoutes(t *testing.T) { //nolint:paralleltest // swaps the p
 		routeCase{writer, remoteClientTestReaderKey, http.MethodGet, "/api/v1/cli/collection/members?name=reader", "", http.StatusOK},
 		routeCase{writer, remoteClientTestReaderKey, http.MethodPatch, "/api/v1/cli/collections/reader/sources", sources, http.StatusOK},
 		routeCase{writer, remoteClientTestReaderKey, http.MethodDelete, "/api/v1/cli/collections/reader/sources", sources, http.StatusOK},
-		routeCase{writer, remoteClientTestReaderKey, http.MethodDelete, "/api/v1/cli/collections/reader", "", http.StatusOK},
+		routeCase{reader, remoteClientTestReaderKey, http.MethodPatch, "/api/v1/cli/collections", rename, http.StatusForbidden},
+		routeCase{writer, remoteClientTestReaderKey, http.MethodPatch, "/api/v1/cli/collections", rename, http.StatusOK},
+		routeCase{writer, remoteClientTestReaderKey, http.MethodDelete, "/api/v1/cli/collections/archive", "", http.StatusOK},
 	))
 
 	// The search route above starts real asynchronous index maintenance. Finish

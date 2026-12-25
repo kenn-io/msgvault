@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -501,7 +502,7 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 	// archived room name with the member list on every incremental run.
 	if title == "" && (rs.PendingTitle != nil || !hadRoomState || opts.Full) {
 		const maxNames = 5
-		title = textutil.SanitizeTerminal(strings.Join(memberNames[:min(len(memberNames), maxNames)], ", "))
+		title = textutil.StripImportControlsLine(strings.Join(memberNames[:min(len(memberNames), maxNames)], ", "))
 		if remaining := len(memberNames) - maxNames; remaining > 0 {
 			title += fmt.Sprintf(" and %d other", remaining)
 			if remaining > 1 {
@@ -885,7 +886,7 @@ func syncedRoomTitle(room *mautrix.SyncJoinedRoom) (string, bool) {
 			switch evt.Type {
 			case event.StateRoomName:
 				if parseContent(evt) {
-					return strings.TrimSpace(textutil.SanitizeTerminal(evt.Content.AsRoomName().Name)), true
+					return strings.TrimSpace(textutil.StripImportControlsLine(evt.Content.AsRoomName().Name)), true
 				}
 			case event.StateCanonicalAlias:
 				aliasChanged = true
@@ -910,12 +911,12 @@ func (imp *Importer) roomTitle(ctx context.Context, roomID id.RoomID) (string, e
 		return "", err
 	}
 	name, _ := content["name"].(string)
-	if title := strings.TrimSpace(textutil.SanitizeTerminal(name)); title != "" {
+	if title := strings.TrimSpace(textutil.StripImportControlsLine(name)); title != "" {
 		return title, nil
 	}
 	content, err = imp.readRoomState(ctx, roomID, event.StateCanonicalAlias)
 	alias, _ := content["alias"].(string)
-	return strings.TrimSpace(textutil.SanitizeTerminal(alias)), err
+	return strings.TrimSpace(textutil.StripImportControlsLine(alias)), err
 }
 
 func (imp *Importer) members(ctx context.Context, roomID id.RoomID) ([]store.ConversationParticipantRef, []string, error) {
@@ -949,7 +950,7 @@ func joinedName(member *event.MemberEventContent) string {
 	if member.Membership != event.MembershipJoin {
 		return ""
 	}
-	return strings.TrimSpace(textutil.SanitizeTerminal(member.Displayname))
+	return strings.TrimSpace(textutil.StripImportControlsLine(member.Displayname))
 }
 
 func (imp *Importer) rememberMember(ctx context.Context, evt *event.Event) error {
@@ -1100,9 +1101,9 @@ func messageBody(content *event.MessageEventContent) string {
 	}
 	if content.MsgType.IsText() {
 		if content.Format == event.FormatHTML && content.FormattedBody != "" {
-			return textutil.SanitizeTerminalMultiline(formattedText(content.FormattedBody))
+			return textutil.StripImportControls(formattedText(content.FormattedBody))
 		}
-		return textutil.SanitizeTerminalMultiline(content.Body)
+		return textutil.StripImportControls(content.Body)
 	}
 	var label string
 	switch content.MsgType {
@@ -1111,7 +1112,7 @@ func messageBody(content *event.MessageEventContent) string {
 		if uri := strings.TrimSpace(content.GeoURI); uri != "" && !slices.Contains(strings.Fields(label), uri) {
 			label = strings.TrimSpace(label + " " + uri)
 		}
-		return textutil.SanitizeTerminalMultiline(label)
+		return textutil.StripImportControls(label)
 	case event.MsgImage:
 		label = "[image]"
 	case event.MsgVideo:
@@ -1121,12 +1122,12 @@ func messageBody(content *event.MessageEventContent) string {
 	case event.MsgFile:
 		label = "[file: " + content.GetFileName() + "]"
 	default:
-		return textutil.SanitizeTerminalMultiline(content.Body)
+		return textutil.StripImportControls(content.Body)
 	}
 	if caption := content.GetCaption(); caption != "" {
 		label += " " + caption
 	}
-	return textutil.SanitizeTerminalMultiline(label)
+	return textutil.StripImportControls(label)
 }
 
 func (imp *Importer) persistMessage(ctx context.Context, sourceID, convID int64, evt *event.Event, raw []byte, body string, content *event.MessageEventContent, conversation attachmentpolicy.Conversation, opts ImportOptions, sum *ImportSummary) error {
@@ -1544,11 +1545,7 @@ func (imp *Importer) persistReaction(ctx context.Context, sourceID, convID int64
 const maxReactionRunes = 256
 
 func reactionValue(key string) string {
-	runes := []rune(key)
-	if len(runes) > maxReactionRunes {
-		return string(runes[:maxReactionRunes])
-	}
-	return key
+	return textcut.PrefixRunes(key, maxReactionRunes)
 }
 
 // eventTime returns the time an event claims, and whether to believe it. The
@@ -1561,11 +1558,7 @@ func eventTime(evt *event.Event) (time.Time, bool) {
 }
 
 func snippet(body string) string {
-	runes := []rune(body)
-	if len(runes) > 100 {
-		return string(runes[:100])
-	}
-	return body
+	return textcut.PrefixRunes(body, 100)
 }
 
 func (imp *Importer) mergedMetadata(ctx context.Context, messageID int64, values map[string]any) ([]byte, error) {

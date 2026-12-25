@@ -6,17 +6,18 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 // A test that reads a dataset its fixture left out must fail, even when its
 // filter matches nothing. Otherwise it could pass without checking anything.
 func TestFixtureRejectsReadsOfOmittedRelationshipDatasets(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("owner@example.test")
 	person := b.AddParticipant("alice@example.test", "example.test", "Alice")
-	message := b.AddMessage(MessageOpt{SourceID: source, SentAt: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)})
+	message := b.AddMessage(parquettest.MessageOpt{SourceID: source, SentAt: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)})
 	b.AddFrom(message, person, "Alice")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	for dataset, column := range map[string]string{
 		identityindex.DatasetPeople:                   "canonical_id",
@@ -29,7 +30,7 @@ func TestFixtureRejectsReadsOfOmittedRelationshipDatasets(t *testing.T) {
 		identityindex.DatasetMeetingGroups:            "message_id",
 	} {
 		t.Run(dataset, func(t *testing.T) {
-			relation := "read_parquet('" + escapePath(engine.analyticsDir) + "/" + dataset + "/data.parquet')"
+			relation := "read_parquet('" + parquettest.EscapePath(engine.analyticsDir) + "/" + dataset + "/data.parquet')"
 			// The column must exist, or the reads below would fail for that reason.
 			_, err := engine.db.ExecContext(t.Context(), "SELECT "+column+" FROM "+relation+" LIMIT 0")
 			require.NoError(t, err, "schema stays readable")

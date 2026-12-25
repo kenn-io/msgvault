@@ -195,7 +195,7 @@ func (c ProviderConfig) Profile(catalog personfacts.Catalog) (ProviderProfile, e
 	if c.Kind == ProviderExa && c.Mode == "people" {
 		for _, target := range targets {
 			if _, err := exaPeopleCapabilityForTarget(target); err != nil {
-				return ProviderProfile{}, fmt.Errorf("validate Exa people target %q: %w", target.Key, err)
+				return ProviderProfile{}, fmt.Errorf("unsupported field for Exa: %w", err)
 			}
 		}
 	}
@@ -203,7 +203,7 @@ func (c ProviderConfig) Profile(catalog personfacts.Catalog) (ProviderProfile, e
 		for _, target := range targets {
 			if _, err := sixtyfourStructValue(target); err != nil {
 				return ProviderProfile{}, fmt.Errorf(
-					"validate Sixtyfour target %q: %w", target.Key, err)
+					"unsupported field %q for Sixtyfour: %w", target.Slug, err)
 			}
 		}
 	}
@@ -273,10 +273,10 @@ func expandTargets(
 	for _, key := range keys {
 		target, ok := byKey[key]
 		if !ok {
-			return nil, fmt.Errorf("target %q is not present in catalog", key)
+			return nil, fmt.Errorf(`a field this provider fills in is unavailable (deleted, inactive, or without a usable description); restore it, clear "Unavailable field" in Settings, or remove %q from config.toml`, key)
 		}
 		if target.Sensitive && !allowSensitive {
-			return nil, fmt.Errorf("target %q is sensitive but sensitive targets are not allowed", key)
+			return nil, fmt.Errorf("field %q is sensitive; allow sensitive fields for this provider or remove the field", target.Slug)
 		}
 		if target.Revision == "" {
 			return nil, fmt.Errorf("target %q has no descriptor revision", key)
@@ -310,4 +310,62 @@ func cloneTargets(targets []personfacts.TargetDescriptor) []personfacts.TargetDe
 		cloned[i] = canonicalTarget(targets[i])
 	}
 	return cloned
+}
+
+// ConsentedProfile returns the active profile that differs from resolved only by
+// target changes MatchesTarget permits, or resolved when none does. Active
+// profiles are ordered newest consent first.
+func (c ProviderConfig) ConsentedProfile(resolved ProviderProfile, active []ProviderProfile) ProviderProfile {
+	for _, old := range active {
+		if old.Fingerprint == resolved.Fingerprint {
+			return resolved
+		}
+		if len(old.Targets) != len(resolved.Targets) {
+			continue
+		}
+		match := true
+		for i, target := range old.Targets {
+			if !resolved.MatchesTarget(target, resolved.Targets[i]) {
+				match = false
+				break
+			}
+		}
+		if match {
+			restored, err := c.Profile(personfacts.Catalog{Targets: old.Targets})
+			if err == nil && restored.Fingerprint == old.Fingerprint {
+				return old
+			}
+		}
+	}
+	return resolved
+}
+
+// ResolveEnabledProfiles checks all providers at startup. When saving one
+// provider, check it first and allow unrelated settings to be repaired later.
+func ResolveEnabledProfiles(providers []ProviderConfig, updated *ProviderConfig, resolve func(ProviderConfig) (ProviderProfile, error)) (map[string]ProviderProfile, error) {
+	profiles := make(map[string]ProviderProfile)
+	names := make(map[string]string)
+	if updated != nil {
+		providers = append([]ProviderConfig{*updated}, providers...)
+	}
+	for i, provider := range providers {
+		if !provider.Enabled || (updated != nil && i > 0 && provider.Name == updated.Name) {
+			continue
+		}
+		profile, err := resolve(provider)
+		if err != nil {
+			if updated != nil && i > 0 {
+				continue
+			}
+			return nil, fmt.Errorf("provider %q: %w", provider.Name, err)
+		}
+		if name, ok := names[profile.Fingerprint]; ok {
+			return nil, fmt.Errorf("providers %q and %q have the same settings; enable only one", name, provider.Name)
+		}
+		if updated == nil || i == 0 {
+			names[profile.Fingerprint] = provider.Name
+		}
+		profiles[provider.Name] = profile
+	}
+	return profiles, nil
 }

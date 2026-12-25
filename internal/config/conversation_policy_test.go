@@ -25,12 +25,25 @@ source_type = "beeper"
 source_identifier = "test-account"
 conversation_id = "test-room"
 tier = "cold"
+[[conversation_policy.overrides]]
+source_type = "slack"
+source_identifier = "test-account"
+conversation_id = "test-room"
+tier = "stub"
+[[conversation_policy.overrides]]
+source_type = "discord_package"
+source_identifier = "test-account"
+conversation_id = "test-room"
+tier = "skip"
 `), 0o600))
 	loaded, err := LoadWithOverrides(file, dir, RuntimeOverrides{})
 	requirements.NoError(err)
 	assertions.Zero(loaded.Beeper.MaxParticipants)
 	assertions.Equal(30, loaded.ConversationPolicy.ActivityWindowDays)
+	requirements.Len(loaded.ConversationPolicy.Overrides, 3)
 	assertions.Equal(conversationpolicy.Cold, loaded.ConversationPolicy.Overrides[0].Tier)
+	assertions.Equal(conversationpolicy.Stub, loaded.ConversationPolicy.Overrides[1].Tier)
+	assertions.Equal(conversationpolicy.Skip, loaded.ConversationPolicy.Overrides[2].Tier)
 }
 
 func TestConversationPolicyConfigValidation(t *testing.T) {
@@ -44,7 +57,7 @@ source_identifier="test-account"
 conversation_id="room"
 tier="unknown"`},
 		{"unsupported stub", `[[conversation_policy.overrides]]
-source_type="beeper"
+source_type="gmail"
 source_identifier="test-account"
 conversation_id="room"
 tier="stub"`},

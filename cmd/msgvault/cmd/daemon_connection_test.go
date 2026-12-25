@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -65,13 +66,16 @@ func TestLocalDaemonClientSendsNothingPrivateToAnotherProcess(t *testing.T) {
 		return server
 	}
 
-	cfg := lifecycleTestConfig(t.TempDir())
+	cfg := lifecycleTestConfig(filepath.Join(t.TempDir(), "data"))
 	cfg.Server.APIKey = key
 	client, err := newLocalDaemonClient(t.Context(), cfg, daemonRuntimeForHTTPServer(t, first, daemonAPIKeyFingerprint(key)))
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
 	_, err = client.GetStats()
 	require.NoError(err)
+	// A command can end while a connection to the daemon is still being dialed, so
+	// proving one must not re-create a data directory that has since been removed.
+	assert.NoDirExists(cfg.Data.DataDir)
 
 	// The daemon stops, and another user's process takes the port.
 	first.Close()

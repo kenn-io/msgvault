@@ -17,9 +17,10 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -72,6 +73,8 @@ type ImportOptions struct {
 	CheckpointEvery int
 	// Logger is the slog logger to use; a discard logger is used when nil.
 	Logger *slog.Logger
+	// NoDefaultIdentity skips recording Me as this source's own identity.
+	NoDefaultIdentity bool
 
 	// batchSize is the most messages written in one transaction; zero means
 	// defaultBatchSize.
@@ -137,7 +140,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	if opts.Me == "" {
 		return nil, errors.New("fbmessenger: --me is required")
 	}
-	if !strings.HasSuffix(opts.Me, "@"+Domain) {
+	if slug, ok := strings.CutSuffix(opts.Me, "@"+Domain); !ok || strings.TrimSpace(slug) == "" {
 		return nil, fmt.Errorf("fbmessenger: --me must be a <slug>@%s address, got %q", Domain, opts.Me)
 	}
 
@@ -178,6 +181,10 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	source, err := st.GetOrCreateSource("facebook_messenger", opts.Me)
 	if err != nil {
 		return nil, fmt.Errorf("fbmessenger: source: %w", err)
+	}
+
+	if !opts.NoDefaultIdentity {
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, opts.Me, opts.Me, "account-identifier", logger)
 	}
 
 	// Resume only a checkpoint whose worker has stopped. StartSync rejects a
@@ -757,9 +764,9 @@ func writeThreadToStore(
 				return nil
 			},
 		}
-		// Raw bytes — store once per thread (first message only) to avoid bloat.
+		// The first message holds the whole thread, so a new reply isn't an edit.
 		if mi == 0 && len(thread.RawBytes) > 0 {
-			data.RawMIME, data.RawFormat = thread.RawBytes, rawFormat
+			data.RawMIME, data.RawFormat, data.ClearRawHistory = thread.RawBytes, rawFormat, true
 		}
 		return pendingMessage{
 			data: data, reactions: reactions,
@@ -913,11 +920,7 @@ func nameToEmailsList(m map[string]string, me, skipName string) []string {
 }
 
 func buildSnippet(body string) string {
-	s := strings.TrimSpace(body)
-	if utf8.RuneCountInString(s) > 200 {
-		s = string([]rune(s)[:200])
-	}
-	return s
+	return textcut.PrefixRunes(strings.TrimSpace(body), 200)
 }
 
 // handleAttachment copies an attachment file into content-addressed

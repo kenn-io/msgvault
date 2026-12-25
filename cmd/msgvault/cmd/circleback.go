@@ -171,8 +171,9 @@ func runAddCirclebackLocal(cmd *cobra.Command, args []string) error {
 }
 
 var syncCirclebackCmd = &cobra.Command{
-	Use:   "sync-circleback [identifier]",
-	Short: "Sync Circleback meetings, notes, and transcripts",
+	Use:     "sync-circleback [identifier]",
+	PreRunE: refuseBlankFlags("after"),
+	Short:   "Sync Circleback meetings, notes, and transcripts",
 	Long: `Sync meetings, notes, action items, and transcripts from Circleback.
 
 Incremental by default: each run searches from 48 hours before the last
@@ -255,7 +256,7 @@ Examples:
 			if err != nil {
 				return finish(src.Identifier, err)
 			}
-			imp := circleback.NewImporter(s, session)
+			imp := circleback.NewImporter(s, session).WithLocation(dayLocation(state))
 			sum, err := imp.Import(ctx, circleback.ImportOptions{
 				Identifier:   src.Identifier,
 				AccountEmail: accountEmail,
@@ -386,7 +387,7 @@ func runConfiguredCirclebackSync(ctx context.Context, st *store.Store, src confi
 		return recordSyncAttempt(ctx, circleback.SourceType, src.Identifier, err)
 	}
 	defer func() { _ = session.Close() }()
-	imp := circleback.NewImporter(st, session)
+	imp := circleback.NewImporter(st, session).WithLocation(dayLocation(state))
 	sum, err := imp.Import(ctx, circleback.ImportOptions{
 		Identifier:   src.Identifier,
 		AccountEmail: accountEmail,

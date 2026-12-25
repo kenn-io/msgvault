@@ -192,6 +192,16 @@ func TestAssembleRanksAndEnforcesExclusions(t *testing.T) {
 	require.NotNil(t, card.Meetings.LastInvitedAt)
 }
 
+func TestRenderMarkdownStripsDirectionOverrideFromMeetingTitle(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	card := Assemble(Inputs{
+		CollectedAt: now,
+		Meetings:    []Meeting{{Ref: "evt:12@20260615T110000Z", Start: now.Add(-time.Hour), Title: "Team \u202esync", Invited: true}},
+	}, Options{AsOf: now, MaxItems: 3, Format: FormatMarkdown})
+
+	assert.Contains(t, RenderMarkdown(card), "Team sync")
+}
+
 func TestRenderMarkdownEscapesUntrustedContentAndRespectsBudget(t *testing.T) {
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 	card := Assemble(Inputs{

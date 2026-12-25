@@ -37,6 +37,7 @@ type mutationFixture struct {
 	putRetryAfter       string
 	deleteStatus        int
 	putFailures         int
+	rewritePut          *strings.Replacer
 	href                string
 	exactGet            bool
 }
@@ -80,6 +81,9 @@ func (f *mutationFixture) handler(t *testing.T) http.HandlerFunc {
 				return
 			}
 			f.body = append([]byte(nil), body...)
+			if f.rewritePut != nil {
+				f.body = []byte(f.rewritePut.Replace(string(body)))
+			}
 			f.etag = `"remote-` + strings.Repeat("x", f.puts) + `"`
 			if f.timeout {
 				f.timeout = false
@@ -223,6 +227,57 @@ func TestPublishedLegacyGroupRejectsWrites(t *testing.T) {
 			assert.Empty(t, publication.PendingOperation)
 		})
 	}
+}
+
+func TestPublishV3CardKeepsStructuredNameCurrent(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	fixture := &mutationFixture{}
+	service, st, personID, _ := seededMutationService(t, fixture)
+	names := func() []string {
+		var lines []string
+		for line := range strings.SplitSeq(string(fixture.body), "\r\n") {
+			if strings.HasPrefix(line, "N:") || strings.HasPrefix(line, "FN:") {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.ElementsMatch([]string{"N:;Alice Example;;;", "FN:Alice Example"}, names())
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.Equal(1, fixture.puts, "an unchanged person is not sent again")
+
+	person, err := st.GetPersonContext(t.Context(), personID)
+	require.NoError(err)
+	renamed := "Alice Renamed"
+	_, err = st.UpdatePersonDisplayNameContext(t.Context(), personID, person.Revision, &renamed)
+	require.NoError(err)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.ElementsMatch([]string{"N:;Alice Renamed;;;", "FN:Alice Renamed"}, names())
+
+	phonetic, system := "Alis", "ipa"
+	_, err = st.AddPersonNameContext(t.Context(), personID, store.PersonNameInput{
+		NameKind: store.PersonNamePhonetic, GivenName: &phonetic, PhoneticSystem: &system,
+		OriginalValue: ";Alis;;;", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.ElementsMatch([]string{"N:;Alice Renamed;;;", "FN:Alice Renamed"}, names(), "a pronunciation is not the name")
+	puts := fixture.puts
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.Equal(puts, fixture.puts)
+
+	given, family := "Alice", "Renamed"
+	_, err = st.AddPersonNameContext(t.Context(), personID, store.PersonNameInput{
+		NameKind: store.PersonNameStructured, GivenName: &given, FamilyName: &family,
+		OriginalValue: "Renamed;Alice;;;", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.ElementsMatch([]string{"N:Renamed;Alice;;;", "FN:Alice Renamed"}, names())
 }
 
 func TestPublishPersonCreatesConditionallyAndCommitsCanonicalCard(t *testing.T) {
@@ -660,11 +715,16 @@ func TestRemoteDeleteUnpublishesPerson(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	fixture := &mutationFixture{}
-	service, st, personID, _ := seededMutationService(t, fixture)
+	service, st, personID, book := seededMutationService(t, fixture)
+	linkTelegramHandle(t, st, personID)
+	require.NoError(service.SetBookRoles(t.Context(), book.ID, BookRoles{
+		WriteTarget: true, Subscribed: true, ChatHandles: new(true),
+	}))
 	appendInferenceReviewNote(t, st, personID, "Extracted detail")
 	preview, err := service.PreviewPublication(t.Context(), personID)
 	require.NoError(err)
 	require.NoError(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
+	require.Contains(string(fixture.body), "type=telegram;x-user=alice:x-apple:alice")
 	fixture.setRemote(nil, "")
 
 	result, err := service.Sync(t.Context(), SyncOptions{Full: true})
@@ -680,6 +740,7 @@ func TestRemoteDeleteUnpublishesPerson(t *testing.T) {
 	require.NoError(err)
 	require.NoError(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
 	assert.Equal(t, 2, fixture.puts)
+	assert.Contains(t, string(fixture.body), "type=telegram;x-user=alice:x-apple:alice")
 }
 
 func TestUnpublishPersonDeletesConditionallyButKeepsPerson(t *testing.T) {
@@ -696,6 +757,13 @@ func TestUnpublishPersonDeletesConditionallyButKeepsPerson(t *testing.T) {
 	require.NoError(err)
 	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
 	require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
+}
+
+func TestUnpublishUnknownPersonWithTarget(t *testing.T) {
+	t.Parallel()
+	svc, _, book := newPolicyService(t)
+	require.True(t, book.IsWriteTarget)
+	require.ErrorIs(t, svc.UnpublishPerson(t.Context(), 999999), store.ErrPersonNotFound)
 }
 
 func TestUnpublishRemoteImportWithoutPublicationPreservesSource(t *testing.T) {

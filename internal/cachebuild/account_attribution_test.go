@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -54,7 +55,7 @@ func TestAccountAttributionCacheParity(t *testing.T) {
 			// Both snapshot paths must work at the adaptive builder's minimum budget.
 			_, err = Build(t.Context(), path, cache, true, duckdbutil.BuilderOverrides{MemoryLimit: "256MiB"})
 			require.NoError(err)
-			duck, err := query.NewDuckDBEngine(t.Context(), cache, path, nil)
+			duck, err := analytics.Open(t.Context(), cache, path, nil)
 			require.NoError(err)
 			defer func() { require.NoError(duck.Close()) }()
 			live := query.NewSQLiteEngine(st.DB())
@@ -145,7 +146,7 @@ func TestAccountScopeCacheParity(t *testing.T) {
 	cache := filepath.Join(t.TempDir(), "analytics")
 	_, err = Build(t.Context(), path, cache, true)
 	require.NoError(err)
-	duck, err := query.NewDuckDBEngine(t.Context(), cache, path, nil)
+	duck, err := analytics.Open(t.Context(), cache, path, nil)
 	require.NoError(err)
 	defer func() { require.NoError(duck.Close()) }()
 	live := query.NewSQLiteEngine(st.DB())

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -433,10 +434,17 @@ func TestEngine_OptIn_StagesOnlyWithinSameSourceID(t *testing.T) {
 	require.NotNil(pending[0].Source)
 	assert.Equal(deletion.SourceReference{ID: gmail.ID, Type: "gmail", Identifier: "test@example.com"}, *pending[0].Source)
 
+	retry := deletion.NewManifest("retry", []string{"g-3"})
+	retry.ID = "batch-opt-retry"
+	retry.Status = deletion.StatusFailed
+	retry.Execution = &deletion.Execution{CompletedAt: &retry.CreatedAt, Failed: 1, FailedIDs: retry.GmailIDs}
+	require.NoError(mgr.SaveManifest(retry))
+
 	restored, stillExec, err := eng.Undo(t.Context(), "batch-opt")
 	require.NoError(err, "Undo")
 	assert.Equal(int64(3), restored, "restored")
 	assert.Empty(stillExec, "stillExec")
+	assert.True(mgr.ManifestCancelled(retry.ID))
 	pending, err = mgr.ListPending()
 	require.NoError(err, "ListPending after undo")
 	assert.Empty(pending, "pending after undo")
@@ -1964,4 +1972,36 @@ func checkThread(t *testing.T, tc threadCase) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), COUNT(DISTINCT conversation_id) FROM messages WHERE deleted_at IS NULL AND source_message_id IN ('question','reply')`).Scan(&messages, &conversations))
 	assert.Equal(t, 2, messages)
 	assert.Equal(t, 1, conversations)
+}
+
+// A later PST export adds a complete copy next to one that
+// --no-attachments left without files.
+func TestDedup_KeepsThePSTCopyWithSavedAttachments(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	pst := filepath.Join("..", "pst", "testdata", "support.pst")
+	data, err := os.ReadFile(pst)
+	require.NoError(err)
+	data[40]++ // Outlook's write counter, so this reads as a later export.
+	later := filepath.Join(t.TempDir(), "later.pst")
+	require.NoError(os.WriteFile(later, data, 0o600))
+
+	opts := importer.PstImportOptions{Identifier: "owner@example.test", NoResume: true}
+	first, err := importer.ImportPst(t.Context(), st, pst, opts)
+	require.NoError(err)
+	opts.AttachmentsDir = t.TempDir()
+	_, err = importer.ImportPst(t.Context(), st, later, opts)
+	require.NoError(err)
+
+	eng := dedup.NewEngine(st, dedup.Config{AccountSourceIDs: []int64{first.SourceID}}, nil)
+	report, err := eng.Scan(t.Context())
+	require.NoError(err)
+	_, err = eng.Execute(t.Context(), report, "pst-copies")
+	require.NoError(err)
+
+	var visible int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments a
+		JOIN messages m ON m.id = a.message_id WHERE m.deleted_at IS NULL`).Scan(&visible))
+	assert.Equal(2, visible, "the visible copy lost its files")
 }

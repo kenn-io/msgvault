@@ -79,5 +79,5 @@ again with `--full`.
   not archived.
 - Only one-to-one conversations between the Page or account and one other
   person are archived. Sync skips group chats and counts them in its output.
-- Edits replace the archived text. Earlier versions and deletions are not kept,
-  and webhooks ignore edit and deletion events.
+- Edits replace the archived text; the earlier raw version is kept. Deletions
+  are not recorded, and webhooks ignore edit and deletion events.

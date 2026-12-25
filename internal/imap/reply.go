@@ -137,6 +137,53 @@ func messageIDList(id string) []string {
 	return []string{id}
 }
 
+// HeaderAddresses reads repeated address headers, refusing partial recovery of a damaged list.
+func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
+	var result []*mail.Address
+	invalid := fmt.Errorf("the original message's %s line has an entry that is not a readable email address", name)
+	for _, value := range headerValues(header, name) {
+		if value = strings.TrimSpace(value); value == "" || name == "To" && value == "<>" {
+			continue
+		}
+		addresses, err := parentAddressParser.ParseList(value)
+		if err != nil {
+			clean, balanced := msgmime.StripAddressDecorations(value)
+			if !balanced {
+				return nil, invalid
+			}
+			addresses = nil
+			for _, token := range strings.FieldsFunc(clean, func(r rune) bool { return r == ',' || r == ';' }) {
+				token = strings.TrimSpace(token)
+				if token == "" {
+					continue
+				}
+				address, err := parentAddressParser.Parse(token)
+				if prefix, rest, ok := strings.Cut(token, "<"); err != nil && ok {
+					inner, closed := strings.CutSuffix(rest, ">")
+					if !closed || strings.Contains(prefix, "@") && len(strings.Fields(prefix)) > 1 {
+						return nil, invalid
+					}
+					address, err = mail.ParseAddress(strings.TrimSpace(inner))
+				}
+				if err != nil {
+					return nil, invalid
+				}
+				addresses = append(addresses, address)
+			}
+			if len(addresses) == 0 {
+				return nil, invalid
+			}
+		}
+		for _, address := range addresses {
+			if validateAddress(address) != nil {
+				return nil, invalid
+			}
+		}
+		result = append(result, addresses...)
+	}
+	return result, nil
+}
+
 func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, options ReplyOptions) (to, cc []*mail.Address, err error) {
 	replyTo, absent := header.Get("Reply-To"), header["Reply-To"] == nil
 	if replyTo == "" {
@@ -145,9 +192,9 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 	primary, parseErr := parentAddressParser.ParseList(replyTo)
 	if parseErr != nil && absent {
 		// Only recover From, and only to an address the archive reads there.
-		sender, err := parentAddressParser.Parse(replyTo[max(strings.LastIndexByte(replyTo, '<'), 0):])
+		sender := trailingAddress(replyTo)
 		archived, archiveErr := msgmime.Parse(parentRaw)
-		if err != nil || archiveErr != nil || !slices.ContainsFunc(archived.From, func(a msgmime.Address) bool { return strings.EqualFold(a.Email, sender.Address) }) {
+		if sender == nil || archiveErr != nil || !slices.ContainsFunc(archived.From, func(a msgmime.Address) bool { return strings.EqualFold(a.Email, sender.Address) }) {
 			return nil, nil, errors.New("parent has invalid From or Reply-To")
 		}
 		primary, parseErr = []*mail.Address{sender}, nil
@@ -159,18 +206,6 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		if err := validateAddress(address); err != nil {
 			return nil, nil, fmt.Errorf("parent has invalid reply address: %w", err)
 		}
-	}
-	if !options.ReplyAll {
-		return primary, nil, nil
-	}
-
-	parentTo, err := parseDraftHeaderAddresses(header, "To", false)
-	if err != nil {
-		return nil, nil, err
-	}
-	parentCc, err := parseDraftHeaderAddresses(header, "Cc", false)
-	if err != nil {
-		return nil, nil, err
 	}
 	excluded := make(map[string]struct{}, len(options.SelfAddresses)+1)
 	excluded[store.NormalizeIdentifierForCompare(from.Address)] = struct{}{}
@@ -185,6 +220,32 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		}
 	}
 
+	if !options.ReplyAll {
+		self := func(address *mail.Address) bool {
+			_, ok := excluded[store.NormalizeIdentifierForCompare(address.Address)]
+			return ok
+		}
+		if slices.ContainsFunc(primary, func(a *mail.Address) bool { return !self(a) }) {
+			return primary, nil, nil
+		}
+		if !absent {
+			sender := trailingAddress(header.Get("From"))
+			if sender == nil || !self(sender) {
+				return primary, nil, nil
+			}
+		}
+	}
+	parentTo, err := HeaderAddresses(header, "To")
+	if err != nil {
+		return nil, nil, err
+	}
+	var parentCc []*mail.Address
+	if options.ReplyAll {
+		parentCc, err = HeaderAddresses(header, "Cc")
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	seen := make(map[string]struct{}, len(primary)+len(parentTo)+len(parentCc))
 	appendVisible := func(dst []*mail.Address, addresses []*mail.Address) []*mail.Address {
 		for _, address := range addresses {
@@ -208,6 +269,14 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		return appendVisible(nil, primary), nil, nil
 	}
 	return to, cc, nil
+}
+
+// trailingAddress reads from the last "<", ignoring a display name that
+// may be malformed, such as an unquoted "Smith, Ann". It returns nil when no
+// address can be read there.
+func trailingAddress(value string) *mail.Address {
+	address, _ := parentAddressParser.Parse(value[max(strings.LastIndexByte(value, '<'), 0):])
+	return address
 }
 
 func newReplyMessageID() (string, error) {
@@ -252,7 +321,7 @@ func validHeaderValue(value string) bool {
 }
 
 func decodeHeader(value string) string {
-	decoded, err := new(stdmime.WordDecoder).DecodeHeader(value)
+	decoded, err := parentAddressParser.WordDecoder.DecodeHeader(value)
 	if err != nil {
 		return value
 	}
@@ -589,4 +658,20 @@ func parseDraftRouting(header mail.Header, currentRaw []byte) (draftRouting, err
 
 func (r draftRouting) writeHeaders(raw *bytes.Buffer) {
 	raw.Write(r.raw)
+}
+
+// SetSenderName adds a valid inferred name to the From header and ignores unusable names.
+func (d *ReplyDraft) SetSenderName(name string) error {
+	if name == "" || !validHeaderValue(name) {
+		return nil
+	}
+	before, rest, ok := bytes.Cut(d.Raw, []byte("\r\nFrom: "))
+	line, after, end := bytes.Cut(rest, []byte("\r\n"))
+	from, err := mail.ParseAddress(string(line)) // Parsed.From lowercases the address.
+	if !ok || !end || err != nil {
+		return errors.New("missing draft From header")
+	}
+	from.Name, d.Parsed.From[0].Name = name, name
+	d.Raw = fmt.Appendf(slices.Clip(before), "\r\nFrom: %s\r\n%s", from.String(), after)
+	return nil
 }

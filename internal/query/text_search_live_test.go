@@ -71,6 +71,19 @@ func TestSQLiteEngine_TextSearch_ExcludesSourceDeleted(t *testing.T) {
 	assert.Empty(t, results, "want 0 results after source delete")
 }
 
+func TestSQLiteEngine_TextSearch_CountsAttachments(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	db, msgID := openTextSearchDB(t)
+	_, err := db.ExecContext(t.Context(), `UPDATE messages SET has_attachments = TRUE, attachment_count = 2 WHERE id = ?`, msgID)
+	require.NoError(err, "set attachments")
+
+	results, err := NewSQLiteEngine(db).TextSearch(t.Context(), "hello", nil, 10, 0)
+	require.NoError(err)
+	require.Len(results, 1)
+	assert.Equal(t, 2, results[0].AttachmentCount)
+}
+
 // TestTextSearch_SanitizesFTSInput verifies that FTS5 metacharacters and
 // tokenless input never reach the MATCH parser: injection/punctuation-only
 // queries return zero rows cleanly (no error), while a normal term still

@@ -158,7 +158,7 @@ func (b *daemonMCPOperations) mergeRecoveryDisclosure(ctx context.Context, name 
 		}
 		detail, failure, _ := b.readPersonMerge(ctx, in.MergeID)
 		if failure != nil {
-			return "", true, attributeContextRefusal(failure)
+			return "", true, operationContextRefusal(failure)
 		}
 		i := slices.IndexFunc(detail.ReviewCandidates, func(c generated.PersonMergeReviewCandidate) bool { return c.ID == in.CandidateID })
 		if i < 0 {
@@ -176,7 +176,7 @@ func (b *daemonMCPOperations) mergeRecoveryDisclosure(ctx context.Context, name 
 		}
 		detail, failure, _ := b.readPersonMerge(ctx, in.MergeID)
 		if failure != nil {
-			return "", true, attributeContextRefusal(failure)
+			return "", true, operationContextRefusal(failure)
 		}
 		detail.Rows = nil
 		effect := "Move the absorbed profile and its merged records into a new person. Labels are historical. Retrying the same idempotency key returns the saved result."
@@ -226,12 +226,12 @@ func (b *daemonMCPOperations) mergeDecisionValues(ctx context.Context, in mergeD
 	result, _, _ := b.executeRecordAttributeOperation(ctx, "get_attribute_definition", map[string]any{"definition_id": candidate.DefinitionID})
 	definition, ok := result.Output.(mcpserver.AttributeDefinitionReceipt)
 	if !ok {
-		return nil, attributeContextRefusal(result)
+		return nil, operationContextRefusal(result)
 	}
 	result, _, _ = b.executeRecordAttributeOperation(ctx, "list_person_attributes", map[string]any{"person_id": in.PersonID, "history": true, "slug": definition.Definition.Slug})
 	attributes, ok := result.Output.(generated.PersonAttributesResponse)
 	if !ok {
-		return nil, attributeContextRefusal(result)
+		return nil, operationContextRefusal(result)
 	}
 	shown.Attribute = definition.Definition.Label
 	for _, group := range attributes.Attributes {
