@@ -16,6 +16,7 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
@@ -700,7 +701,12 @@ func backgroundServeStartupError(err error, proc *backgroundServeProcess) error 
 	if proc == nil {
 		return fmt.Errorf("server exited before becoming ready: %w", err)
 	}
-	lastLog := humanizeDaemonLogLine(latestDaemonLogLine(proc.LogPath))
+	// The last line is often the hint written after the error, so it is only
+	// the fallback for an attempt that logged no error.
+	lastLog, readErr := daemon.StartupError(proc.LogPath, proc.LogOffset)
+	if readErr != nil || lastLog == "" {
+		lastLog = humanizeDaemonLogLine(latestDaemonLogLine(proc.LogPath))
+	}
 	if lastLog != "" {
 		return fmt.Errorf(
 			"server exited before becoming ready: %w\nLast log: %s\nLogs: %s",

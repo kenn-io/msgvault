@@ -854,6 +854,49 @@ func TestRunServeStatusNoDaemonWritesOnlyStdout(t *testing.T) {
 	assert.Empty(t, stderr.String())
 }
 
+func TestRunServeStatusNoDaemonNamesExistingLog(t *testing.T) {
+	dataDir := t.TempDir()
+	logPath := filepath.Join(dataDir, "serve.log")
+	require.NoError(t, os.WriteFile(logPath, []byte("Error: open database\n"), 0o600))
+	cmd, stdout, stderr := lifecycleTestCommand(t)
+
+	require.NoError(t, runServeStatus(cmd, dataDir))
+
+	assert.Equal(t, "No msgvault daemon is running.\nLogs: "+logPath+"\n", stdout.String())
+	assert.Empty(t, stderr.String())
+}
+
+func TestRunServeStartReportsThisAttemptsStartupError(t *testing.T) {
+	for _, tc := range []struct {
+		mode, want string
+	}{
+		{"startup-error", "Error: start API server: listen tcp 127.0.0.1:8080:\nbind: address already in use"},
+		{"startup-no-error-line", "applying database upgrade"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			// The launcher rebuilds the child's environment from ours.
+			t.Setenv("GO_WANT_HELPER_PROCESS", "1")
+			t.Setenv("GO_HELPER_MODE", tc.mode)
+			stubStartServeBackgroundProcess(t, startServeBackgroundProcess)
+			oldCommand := newServeBackgroundCommandForRun
+			newServeBackgroundCommandForRun = func(string, ...string) *exec.Cmd {
+				return helperProcessCommand(t.Context(), tc.mode)
+			}
+			t.Cleanup(func() { newServeBackgroundCommandForRun = oldCommand })
+
+			dataDir := t.TempDir()
+			logPath := filepath.Join(dataDir, "serve.log")
+			require.NoError(t, os.WriteFile(logPath, []byte("Error: an earlier attempt\n"), 0o600))
+			cmd, _, _ := lifecycleTestCommand(t)
+
+			err := runServeStart(cmd, lifecycleTestConfig(dataDir))
+
+			require.EqualError(t, err, "server exited before becoming ready: exit status 7\n"+
+				"Last log: "+tc.want+"\nLogs: "+logPath)
+		})
+	}
+}
+
 func TestRunServeStatusReturnsRuntimeListError(t *testing.T) {
 	assert := assert.New(t)
 
