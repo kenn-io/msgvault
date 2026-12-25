@@ -324,6 +324,9 @@ type DaemonAPIErrorCoder interface {
 }
 
 func TranslateDaemonRequestError(err error) *contract.Result {
+	if busy, ok := errors.AsType[*daemonclient.OperationInProgressError](err); ok {
+		return contract.ErrorResult(busy.Error())
+	}
 	if local, ok := errors.AsType[*daemonclient.LocalDaemonUnavailableError](err); ok {
 		return contract.ErrorResult(local.Error())
 	}
@@ -874,11 +877,6 @@ func (h *Handlers) searchMessageBodiesHybrid(
 		}
 	}
 
-	subjectTerms := make([]string, 0, len(parsed.TextTerms))
-	for _, t := range parsed.TextTerms {
-		subjectTerms = append(subjectTerms, strings.ToLower(t))
-	}
-
 	filter, err := h.HybridEngine.BuildFilter(ctx, parsed)
 	if err != nil {
 		if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, account != "" || selection.sourceIDs != nil, limit, false, searchPhaseDiagnostics{
@@ -917,12 +915,12 @@ func (h *Handlers) searchMessageBodiesHybrid(
 	}
 
 	req := hybrid.SearchRequest{
-		Mode:         hybrid.Mode(mode),
-		FreeText:     freeText,
-		Filter:       filter,
-		Limit:        fetchLimit,
-		SubjectTerms: subjectTerms,
-		Explain:      explain,
+		Mode:     hybrid.Mode(mode),
+		FreeText: freeText,
+		Filter:   filter,
+		Limit:    fetchLimit,
+		Terms:    parsed.TextTerms,
+		Explain:  explain,
 	}
 
 	hits, meta, err := h.HybridEngine.Search(ctx, req)

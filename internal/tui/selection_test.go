@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/deletion"
@@ -842,6 +843,22 @@ func TestDKeyAutoSelectsCurrentRow(t *testing.T) {
 	assertModal(t, m, modalDeleteConfirm)
 }
 
+func TestDKeySelectedSenderWithoutDeletionTargets(t *testing.T) {
+	model := NewBuilder().
+		WithSize(48, 24).
+		WithViewType(query.ViewSenders).
+		WithRows(makeRow("alice@example.com", 2)).
+		Build()
+	model = selectRow(t, model)
+	model = applyAggregateKey(t, model, key('d'))
+
+	assertModal(t, model, modalDeleteResult)
+	view := model.overlayModal(strings.Repeat("\n", model.height-1))
+	assert.Contains(t, view, "can only stage mail still in")
+	assert.Contains(t, view, "a Gmail or Microsoft Graph source")
+	assert.LessOrEqual(t, lipgloss.Width(view), 48)
+}
+
 func TestDKeyWithExistingSelection(t *testing.T) {
 	model := NewBuilder().
 		WithRows(
@@ -1005,6 +1022,15 @@ func TestSearchDropsHiddenMessageSelection(t *testing.T) {
 		model, _ = sendKey(t, model, keyEnter())
 		model = applySearchResults(t, model, model.searchRequestID, results, 2)
 		stagesCurrentRow(t, model, "message-003")
+	})
+
+	t.Run("sorting results drops selection", func(t *testing.T) {
+		model := searchFor(t, setup(t), "invoice")
+		model = applySearchResults(t, model, model.searchRequestID, results, 2)
+		model, _ = sendKey(t, model, key(' ')) // select message-003
+		model, _ = sendKey(t, model, key('s'))
+		model = applySearchResults(t, model, model.searchRequestID, results, 2)
+		assert.Empty(t, model.selection.messageIDs)
 	})
 
 	t.Run("Esc back to the full list", func(t *testing.T) {

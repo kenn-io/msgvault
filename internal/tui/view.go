@@ -373,8 +373,7 @@ func (m Model) aggregateTableView() string {
 
 		// Pad key to fixed width first, then highlight — so ANSI codes
 		// don't affect column alignment.
-		key := render.TruncateRunes(textutil.SanitizeTerminal(row.Key), keyWidth)
-		key = fmt.Sprintf("%-*s", keyWidth, key)
+		key := peopleCell(row.Key, keyWidth)
 		key = render.HighlightTerms(key, m.searchQuery)
 
 		line := fmt.Sprintf("%s %10s %12s %12s",
@@ -546,7 +545,7 @@ func (m Model) messageListView() string {
 			from = textutil.SanitizeTerminal(msg.ConversationTitle)
 		}
 		from = render.TruncateRunes(from, fromWidth)
-		from = fmt.Sprintf("%-*s", fromWidth, from)
+		from = render.PadRight(from, fromWidth)
 		from = render.HighlightTerms(from, m.searchQuery)
 
 		// Format subject with indicators (rune-aware)
@@ -571,7 +570,7 @@ func (m Model) messageListView() string {
 			subject = draftMarker + subject
 		}
 		subject = render.TruncateRunes(subject, subjectWidth)
-		subject = fmt.Sprintf("%-*s", subjectWidth, subject)
+		subject = render.PadRight(subject, subjectWidth)
 		subject = render.HighlightTerms(subject, m.searchQuery)
 
 		// Format size
@@ -629,7 +628,7 @@ func (m Model) messageListView() string {
 		infoContent = fmt.Sprintf(" Search: %q", m.searchQuery)
 		if m.searchTotalCount > 0 {
 			infoContent += fmt.Sprintf(" (%d results)", m.searchTotalCount)
-		} else if m.searchTotalCount == 0 && !m.searchFailed {
+		} else if m.searchTotalCount == 0 && !m.searchFailed && !m.loading {
 			infoContent += " (0 results)"
 		} else if m.searchTotalCount == -1 {
 			infoContent += fmt.Sprintf(" (%d+ results, PgDn for more)", len(m.messages))
@@ -642,10 +641,10 @@ func (m Model) messageListView() string {
 			infoContent += " [Semantic: active messages only]"
 		}
 	}
-	if !m.inlineSearchActive && m.searchMode != actions.SearchModeSemantic {
+	if !m.inlineSearchActive && !m.loading && m.searchMode != actions.SearchModeSemantic {
 		if warnings := search.LiteralORWarnings(m.searchQuery); len(warnings) > 0 {
 			infoContent = " " + warnings[0]
-			if m.searchTotalCount >= 0 {
+			if m.searchTotalCount >= 0 && !m.searchFailed {
 				infoContent += fmt.Sprintf(" (%d results)", m.searchTotalCount)
 			}
 		}
@@ -1023,7 +1022,7 @@ func (m Model) threadView() string {
 			fromSubject = draftMarker + fromSubject
 		}
 		fromSubject = render.TruncateRunes(fromSubject, fromSubjectWidth)
-		fromSubject = fmt.Sprintf("%-*s", fromSubjectWidth, fromSubject)
+		fromSubject = render.PadRight(fromSubject, fromSubjectWidth)
 		fromSubject = render.HighlightTerms(fromSubject, m.searchQuery)
 
 		// Format size
@@ -1066,6 +1065,22 @@ func (m Model) threadView() string {
 	}
 
 	return sb.String()
+}
+
+// messageTotal returns the message count for the list and message footers, with
+// a "+" suffix when the search total is unknown.
+func (m Model) messageTotal() (int64, string) {
+	total := int64(len(m.messages))
+	if m.contextStats != nil && m.contextStats.MessageCount > total {
+		total = m.contextStats.MessageCount
+	} else if m.searchQuery == "" && m.allMessages && m.stats != nil && m.stats.MessageCount > total {
+		// All Messages view - use global stats for total count
+		total = m.stats.MessageCount
+	}
+	if m.searchQuery != "" && m.searchTotalCount == -1 {
+		return total, "+"
+	}
+	return total, ""
 }
 
 // footerView renders the footer with keybindings.
@@ -1142,20 +1157,12 @@ func (m Model) footerView() string {
 		}
 		keys = append(keys, "/ search", helpLabelHelp)
 		if len(m.messages) > 0 {
-			// Show position / total - use contextStats for actual total when drilled down,
-			// or global stats for All Messages view
-			total := int64(len(m.messages))
-			if m.contextStats != nil && m.contextStats.MessageCount > total {
-				total = m.contextStats.MessageCount
-			} else if m.allMessages && m.stats != nil && m.stats.MessageCount > total {
-				// All Messages view - use global stats for total count
-				total = m.stats.MessageCount
-			}
+			total, suffix := m.messageTotal()
 			if total > int64(len(m.messages)) {
 				// More messages exist than loaded - show "N of M"
 				posStr = fmt.Sprintf(" %d of %d ", m.cursor+1, total)
 			} else {
-				posStr = fmt.Sprintf(" %d/%d ", m.cursor+1, len(m.messages))
+				posStr = fmt.Sprintf(" %d/%d%s ", m.cursor+1, total, suffix)
 			}
 		}
 
@@ -1178,17 +1185,12 @@ func (m Model) footerView() string {
 			keys = append(keys, "e attachments")
 		}
 		keys = append(keys, helpLabelBack, "q quit")
-		// Show message position (N/M) in the list - reuse total from parent view
-		if len(m.messages) > 0 {
-			total := int64(len(m.messages))
-			if m.contextStats != nil && m.contextStats.MessageCount > total {
-				total = m.contextStats.MessageCount
-			} else if m.allMessages && m.stats != nil && m.stats.MessageCount > total {
-				total = m.stats.MessageCount
-			}
-			posStr = fmt.Sprintf(" msg %d/%d ", m.detailMessageIndex+1, total)
-		} else {
-			posStr = ""
+		// Show message position (N/M) in the thread or list it was opened from
+		if m.detailFromThread {
+			posStr = fmt.Sprintf(" msg %d/%d ", m.detailMessageIndex+1, len(m.threadMessages))
+		} else if len(m.messages) > 0 {
+			total, suffix := m.messageTotal()
+			posStr = fmt.Sprintf(" msg %d/%d%s ", m.detailMessageIndex+1, total, suffix)
 		}
 
 	case levelThreadView:

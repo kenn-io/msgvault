@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -190,7 +191,7 @@ func printStats(w io.Writer, s *store.Stats, showSize bool) {
 	_, _ = fmt.Fprintf(w, "  Labels:      %s\n", formatCount(s.LabelCount))
 	_, _ = fmt.Fprintf(w, "  Accounts:    %s\n", formatCount(s.SourceCount))
 	if showSize {
-		_, _ = fmt.Fprintf(w, "  Size:        %.2f MB\n", float64(s.DatabaseSize)/(1024*1024))
+		_, _ = fmt.Fprintf(w, "  Size:        %s\n", export.FormatBytesLong(s.DatabaseSize))
 	}
 }
 

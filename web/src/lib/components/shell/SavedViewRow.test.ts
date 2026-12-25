@@ -87,6 +87,19 @@ it.each(['name', 'description'] as const)('keeps the original %s revision when a
   expect(handler).toHaveBeenCalledWith(saved, 'My stale edit');
 });
 
+it.each([{ isComposing: true }, { keyCode: 229 }])('leaves a rename open while an input method takes Enter or Escape (%o)', async (composing) => {
+  const onRenameView = vi.fn(async () => undefined);
+  renderRow(view(1, 'Budget'), { onRename: onRenameView });
+  await fireEvent.click(screen.getByRole('button', { name: 'Budget actions' }));
+  await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+  const input = await screen.findByRole('textbox', { name: 'Rename Budget' });
+  await fireEvent.input(input, { target: { value: 'よさん' } });
+  await fireEvent.keyDown(input, { key: 'Enter', ...composing });
+  await fireEvent.keyDown(input, { key: 'Escape', ...composing });
+  expect(onRenameView).not.toHaveBeenCalled();
+  expect(screen.getByRole('textbox', { name: 'Rename Budget' })).toBe(input);
+});
+
 it('Saved view actions typeahead keeps page shortcuts suspended', async () => {
   const detachShortcuts = initShortcuts();
   const pageShortcut = vi.fn();

@@ -258,7 +258,7 @@ func TestPeopleSweepFixedArgumentsAndSafeErrors(t *testing.T) {
 	check.Nil(pos)
 	client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"operation_in_progress","message":"private diagnostic"}`))
+		_, _ = w.Write([]byte(`{"error":"operation_in_progress","message":"msgvault activity has been running for 9m26s"}`))
 	})
 	backend := newDaemonMCPOperations(client, nil)
 	backend.supported = []string{"get_people_sweep_status"}
@@ -267,6 +267,7 @@ func TestPeopleSweepFixedArgumentsAndSafeErrors(t *testing.T) {
 	must.True(result.IsError)
 	data, err := json.Marshal(result.Output)
 	must.NoError(err)
+	check.Equal("daemon busy: msgvault activity has been running for 9m26s; retry later", result.Text)
 	check.JSONEq(`{"error":"operation_in_progress","operation_may_have_completed":false}`, string(data))
 	for _, tc := range []struct {
 		name, stderr, body, want string

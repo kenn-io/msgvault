@@ -79,5 +79,5 @@ func TestMediaSearchMCPOperationInProgress(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	h := &handlers{mediaSearcher: client}
 	res := mcptest.RunToolExpectError(t, ToolSearchMedia, h.searchMedia, map[string]any{"query": "quarterly numbers"})
-	assert.Equal("operation_in_progress: msgvault activity has been running for 9m26s", mcptest.ResultText(t, res))
+	assert.Equal("operation_in_progress: msgvault activity has been running for 9m26s; retry later", mcptest.ResultText(t, res))
 }
