@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -25,7 +26,7 @@ func TestRoomAliasDetailUsesLiveMembershipBeforeCacheRebuild(t *testing.T) {
 	requirements.NoError(f.store.ReplaceMessageRecipients(message, "to", []int64{room}, []string{"Room"}))
 	_, err = cachebuild.Build(t.Context(), f.dbPath, f.analyticsDir, true)
 	requirements.NoError(err)
-	engine, err := query.NewDuckDBEngine(t.Context(), f.analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), f.analyticsDir, "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() {
 		if engine != nil {
@@ -51,7 +52,7 @@ func TestRoomAliasDetailUsesLiveMembershipBeforeCacheRebuild(t *testing.T) {
 	engine = nil
 	_, err = cachebuild.Build(t.Context(), f.dbPath, f.analyticsDir, true)
 	requirements.NoError(err)
-	engine, err = query.NewDuckDBEngine(t.Context(), f.analyticsDir, "", nil)
+	engine, err = analytics.Open(t.Context(), f.analyticsDir, "", nil)
 	requirements.NoError(err)
 	_, err = f.store.UnlinkParticipants(room, f.personID)
 	requirements.NoError(err)

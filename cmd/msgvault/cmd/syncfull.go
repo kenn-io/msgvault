@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	imaplib "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/sync"
@@ -250,25 +251,17 @@ func runSyncFullLocal(cmd *cobra.Command, args []string) error {
 	// embed worker (msgvault embeddings build / the serve daemon)
 	// picks them up.
 
+	var interrupted error
 	for _, src := range sources {
-		if ctx.Err() != nil {
+		if interrupted = ctx.Err(); interrupted != nil {
 			break
 		}
-
-		// Ensure credentials are available before syncing Gmail sources.
-		if src.SourceType == sourceTypeGmail || src.SourceType == "" {
-			appName := sourceOAuthApp(src)
-			if cfg.OAuth.ServiceAccountKeyFor(appName) == "" {
-				if _, err := getOAuthMgr(ctx, appName); err != nil {
-					syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", src.Identifier, err))
-					continue
-				}
-			}
-		}
-
 		if err := runFullSync(ctx, s, getOAuthMgr, src, state, false); err != nil {
+			if ctx.Err() != nil && importer.OnlyErrorsOf(err, ctx.Err()) {
+				interrupted = ctx.Err()
+				break
+			}
 			syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", src.Identifier, err))
-			continue
 		}
 	}
 
@@ -282,10 +275,10 @@ func runSyncFullLocal(cmd *cobra.Command, args []string) error {
 		}
 		sourceErr = fmt.Errorf("%d account(s) failed to sync: %s", len(syncErrors), strings.Join(syncErrors, "; "))
 	}
-	if ctx.Err() != nil {
+	if interrupted != nil {
 		cmd.SilenceErrors = true
 	}
-	return errors.Join(sourceErr, cacheErr, ctx.Err())
+	return errors.Join(sourceErr, cacheErr, interrupted)
 }
 
 // buildAPIClient creates the appropriate gmail.API client for the given
@@ -769,15 +762,13 @@ func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx conte
 		},
 	)
 	if err != nil {
-		if ctx.Err() != nil {
-			if reportInterrupt {
-				if opts.NoResume && opts.RefreshLabels {
-					fmt.Println("\nSync interrupted. Run again to restart; archived labels will be refreshed again.")
-				} else if opts.NoResume {
-					fmt.Println("\nSync interrupted. Run again to restart (already-imported messages will be skipped).")
-				} else {
-					fmt.Println("\nSync interrupted. Run again to resume.")
-				}
+		if reportInterrupt && ctx.Err() != nil && importer.OnlyErrorsOf(err, ctx.Err()) {
+			if opts.NoResume && opts.RefreshLabels {
+				fmt.Println("\nSync interrupted. Run again to restart; archived labels will be refreshed again.")
+			} else if opts.NoResume {
+				fmt.Println("\nSync interrupted. Run again to restart (already-imported messages will be skipped).")
+			} else {
+				fmt.Println("\nSync interrupted. Run again to resume.")
 			}
 			return nil
 		}

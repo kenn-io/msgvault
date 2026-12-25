@@ -274,7 +274,7 @@ func (s *Syncer) incrementalWithRecovery(
 			}
 			for _, record := range historyResp.History {
 				if err := s.processLabelChanges(ctx, syncID, source.ID, record, labelMap, existingMap, newMsgThreads, updatedExisting, identityDiscoverySet, checkpoint, summary); err != nil {
-					s.failStoppedSync(syncID, err)
+					s.failHistoryPage(syncID, checkpoint.MessagesAdded, err)
 					return nil, err
 				}
 			}
@@ -303,7 +303,7 @@ func (s *Syncer) incrementalWithRecovery(
 						errMsg := syncItemErrorMessage(fetch.Err, errRawBatchMissing.Error())
 						s.logger.Warn("failed to fetch message", "id", newMsgIDs[i], "error", errMsg)
 						if err := s.recordAcquisitionFailure(syncID, newMsgIDs[i], syncItemPhaseFetch, syncItemKindFetchError, fetch.Err); err != nil {
-							s.failStoppedSync(syncID, err)
+							s.failHistoryPage(syncID, checkpoint.MessagesAdded, err)
 							return nil, err
 						}
 						checkpoint.ErrorsCount++
@@ -322,7 +322,7 @@ func (s *Syncer) incrementalWithRecovery(
 					}
 					_, acquired, recErr := s.recordIngestOutcome(syncID, newMsgIDs[i], err, checkpoint)
 					if recErr != nil {
-						s.failStoppedSync(syncID, recErr)
+						s.failHistoryPage(syncID, checkpoint.MessagesAdded, recErr)
 						return nil, recErr
 					}
 					if !acquired {
@@ -336,7 +336,7 @@ func (s *Syncer) incrementalWithRecovery(
 					s.logger.Warn("failed to batch fetch messages", "error", groups.err)
 					for _, id := range groups.missing {
 						if err := s.recordAcquisitionFailure(syncID, id, syncItemPhaseFetch, syncItemKindBatchFetchError, groups.err); err != nil {
-							s.failStoppedSync(syncID, err)
+							s.failHistoryPage(syncID, checkpoint.MessagesAdded, err)
 							return nil, err
 						}
 					}
@@ -356,7 +356,7 @@ func (s *Syncer) incrementalWithRecovery(
 						s.recordSyncItem(syncID, id, syncItemPhaseDelete, store.SyncRunItemStatusError, syncItemKindDeleteError, err)
 					}
 					checkpoint.ErrorsCount += int64(len(deletedIDs))
-					s.failStoppedSync(syncID, err)
+					s.failHistoryPage(syncID, checkpoint.MessagesAdded, err)
 					return nil, fmt.Errorf("save deleted-message state: %w", err)
 				}
 			}
@@ -369,7 +369,7 @@ func (s *Syncer) incrementalWithRecovery(
 			discoveryHealth.observe(s.runPageIdentityDiscovery(ctx, source.ID, identityDiscoveryIDs))
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				err := fmt.Errorf("sync canceled during identity discovery: %w", ctxErr)
-				s.failStoppedSync(syncID, err)
+				s.failHistoryPage(syncID, checkpoint.MessagesAdded, err)
 				return nil, err
 			}
 
@@ -440,6 +440,16 @@ func (s *Syncer) incrementalWithRecovery(
 		s.progress.OnComplete(summary)
 	}
 	return summary, nil
+}
+
+// failHistoryPage fails a run partway through a History page, keeping its count
+// of added messages. A retry replays the page's label changes but skips stored
+// messages, so the additions would otherwise never be counted.
+func (s *Syncer) failHistoryPage(syncID, added int64, err error) {
+	if saveErr := s.store.UpdateSyncMessagesAdded(syncID, added); saveErr != nil {
+		s.logger.Warn("failed to save added count before failing sync", "error", saveErr)
+	}
+	s.failStoppedSync(syncID, err)
 }
 
 // replayAcquisitionFailures retries earlier acquisition failures, skipping IDs that

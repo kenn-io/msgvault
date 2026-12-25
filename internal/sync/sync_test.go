@@ -913,6 +913,36 @@ func TestFullSyncCanceledFailsRunAndKeepsCheckpointResumable(t *testing.T) {
 	assertMessageCount(t, env.Store, 4)
 }
 
+// cancelOnProgress cancels after a page's messages are committed and before
+// its checkpoint is saved.
+type cancelOnProgress struct {
+	gmail.NullProgress
+
+	cancel context.CancelFunc
+}
+
+func (p cancelOnProgress) OnProgress(int64, int64, int64) { p.cancel() }
+
+func TestFullSyncCanceledBeforePageCheckpointKeepsAddedCount(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	env := newTestEnv(t)
+	env.Mock.Profile.HistoryID = 12345
+	seedPagedMessages(env, 4)
+
+	ctx, cancel := context.WithCancel(env.Context)
+	defer cancel()
+	syncer := New(&cancelOnSecondListAPI{MockAPI: env.Mock}, env.Store, nil).
+		WithProgress(cancelOnProgress{cancel: cancel})
+	_, err := syncer.Full(ctx, testEmail)
+	require.ErrorIs(err, context.Canceled)
+	assertMessageCount(t, env.Store, 2)
+
+	summary, err := New(env.Mock, env.Store, nil).Full(env.Context, testEmail)
+	require.NoError(err, "resumed sync")
+	assert.Equal(t, int64(4), summary.MessagesAdded)
+}
+
 func TestFullSyncRestartsWhenCheckpointRequestDiffers(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
@@ -2319,6 +2349,105 @@ func TestRecoverExpiredHistoryConsumesChangesAfterSnapshotCursor(t *testing.T) {
 	assert.Equal("2000", refreshed.SyncCursor.String, "persisted history cursor")
 }
 
+func TestRecoveryPausedDuringCatchupDiscovery(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	source := seedConfirmedSentIdentity(t, env)
+	seedMessages(env, 1, 2000, "present")
+	env.Mock.MessagePages = [][]string{{"present"}}
+	env.Mock.HistoryRecords = []gmail.HistoryRecord{historyAdded("msg-sent")}
+	env.Mock.HistoryID = 2000
+	opts := DefaultOptions()
+	opts.OperationID = "catchup-discovery"
+	_, err := env.Store.CreateSyncOperation(source.ID, opts.OperationID)
+	require.NoError(t, err)
+	installFailingIdentityDiscovery(t, env, "fail_catchup_discovery")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	logs := newSyncLogCapture(func(record slog.Record) {
+		if record.Message == identityDiscoveryRetryLogMessage {
+			cancel()
+		}
+	})
+	api := &recoveryProfileSequenceAPI{MockAPI: env.Mock, historyIDs: []uint64{1500, 2000}}
+	_, err = New(api, env.Store, opts).WithLogger(logs.logger()).RecoverExpiredHistory(ctx, source)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, env.Store.PauseSyncOperationRuns(t.Context(), opts.OperationID))
+	run, err := env.Store.GetLatestSync(source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, run.MessagesAdded)
+	assert.Zero(t, run.MessagesProcessed)
+
+	_, err = env.Store.DB().ExecContext(t.Context(), "DROP TRIGGER fail_catchup_discovery")
+	require.NoError(t, err)
+	_, err = New(env.Mock, env.Store, opts).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	op, err := env.Store.GetSyncOperation(opts.OperationID)
+	require.NoError(t, err)
+	var added int64
+	for _, run := range op.Runs {
+		if run.SyncType == "incremental" {
+			added += run.MessagesAdded
+		}
+	}
+	assert.EqualValues(t, 1, added)
+}
+
+func TestRecoveryPausedDuringScanDiscovery(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.Mock.Labels = []*gmail.Label{{ID: "SENT", Name: "SENT"}, {ID: "INBOX", Name: "INBOX"}}
+	seedMessages(env, 1, 1000)
+	env.Mock.AddMessage("msg-sent", testemail.NewMessage().
+		From("sent-alias@example.test").Bytes(), []string{"SENT"})
+	runFullSync(t, env)
+	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+	require.NoError(t, err)
+	// Confirmed after the first sync, so the rescan has signals to write.
+	require.NoError(t, env.Store.AddAccountIdentity(source.ID, "sent-alias@example.test", "manual"))
+	env.Mock.Messages["msg-sent"].LabelIDs = []string{"SENT", "INBOX"}
+	installFailingIdentityDiscovery(t, env, "fail_scan_discovery")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	logs := newSyncLogCapture(func(record slog.Record) {
+		if record.Message == identityDiscoveryRetryLogMessage {
+			cancel()
+		}
+	})
+	api := &labelMetadataSnapshotAPI{MockAPI: env.Mock, complete: true}
+	_, err = New(api, env.Store, DefaultOptions()).WithLogger(logs.logger()).RecoverExpiredHistory(ctx, source)
+	require.ErrorIs(t, err, context.Canceled)
+	run, err := env.Store.GetLatestSync(source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, run.MessagesUpdated)
+}
+
+func TestRecoveryYieldDuringCatchup(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	source := env.CreateSource(t)
+	seedMessages(env, 1, 1000, "present")
+	opts := DefaultOptions()
+	opts.OperationID = "catchup-yield"
+	_, err := env.Store.CreateSyncOperation(source.ID, opts.OperationID)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	api := &recoveryProfileSequenceAPI{MockAPI: env.Mock, historyIDs: []uint64{1500, 2000}, beforeFetch: func(call int) {
+		if call == 1 {
+			cancel()
+		}
+	}}
+	_, err = New(api, env.Store, opts).RecoverExpiredHistory(ctx, source)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, env.Store.PauseSyncOperationRuns(t.Context(), opts.OperationID))
+	op, err := env.Store.GetSyncOperation(opts.OperationID)
+	require.NoError(t, err)
+	require.NotEmpty(t, op.Runs)
+	require.EqualValues(t, 1, op.Runs[0].MessagesAdded)
+	assert.True(t, op.Runs[0].PausedForChange(), "the replay must replace the scan totals")
+}
+
 func TestRecoverExpiredHistoryRetainsSourceOwnershipThroughCatchup(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
@@ -3672,6 +3801,41 @@ func TestInitSyncState_NewSync(t *testing.T) {
 	assert.Empty(state.pageToken, "pageToken")
 	assert.NotZero(state.syncID, "expected non-zero syncID")
 	assert.Equal(int64(0), state.checkpoint.MessagesProcessed, "MessagesProcessed")
+}
+
+func TestInitSyncState_RescanAfterPause(t *testing.T) {
+	t.Parallel()
+	for name, recovery := range map[string]bool{"full": false, "history recovery": true} {
+		t.Run(name, func(t *testing.T) {
+			env := newTestEnv(t)
+			source := env.CreateSource(t)
+			const operation = "rescan"
+			_, err := env.Store.CreateSyncOperation(source.ID, operation)
+			require.NoError(t, err)
+			id, err := env.Store.StartSyncOperation(t.Context(), source.ID, operation)
+			require.NoError(t, err)
+			require.NoError(t, env.Store.ScopedToSync(source.ID, id).PinSyncHandoffCursorContext(t.Context(), id, "1000"))
+			require.NoError(t, env.Store.FailSyncWithCheckpoint(id, context.Canceled.Error(), &store.Checkpoint{MessagesProcessed: 10, MessagesAdded: 3, MessagesUpdated: 4}))
+			require.NoError(t, env.Store.PauseSyncOperationRuns(t.Context(), operation))
+			execution, err := env.Store.AcquireSyncExecutionContext(t.Context(), source.ID)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = execution.Release() })
+			env.Syncer.opts.OperationID = operation
+			env.Syncer.opts.NoResume = true
+			init := env.Syncer.initSyncState
+			if recovery {
+				init = env.Syncer.initHistoryRecoveryState
+			}
+			state, err := init(t.Context(), source.ID, execution)
+			require.NoError(t, err)
+			if !recovery {
+				assert.Equal(t, "1000", state.handoffCursor)
+			}
+			assert.Zero(t, state.checkpoint.MessagesProcessed)
+			assert.EqualValues(t, 3, state.checkpoint.MessagesAdded)
+			assert.EqualValues(t, 4, state.checkpoint.MessagesUpdated)
+		})
+	}
 }
 
 func TestInitSyncState_Resume(t *testing.T) {
@@ -6669,4 +6833,25 @@ func TestIMAPReusedMessageIDAcrossSyncs(t *testing.T) {
 	assertScan(t, env.Store, "INBOX|1", "Monday")
 	assertScan(t, env.Store, "INBOX|2", "Tuesday")
 	assertScan(t, env.Store, "INBOX|3", "Wednesday")
+}
+
+func TestFullSyncReplayedPageCountsFetchErrorOnce(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	seedPagedMessages(env, 4)
+	env.Mock.Profile.HistoryID = 12345
+	env.Mock.GetMessageError["msg3"] = errors.New("fetch failed")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	logs := newSyncLogCapture(func(record slog.Record) {
+		if record.Message == "failed to fetch message" {
+			cancel()
+		}
+	})
+	_, err := New(env.Mock, env.Store, nil).WithLogger(logs.logger()).Full(ctx, testEmail)
+	require.ErrorIs(t, err, context.Canceled)
+	summary, err := New(env.Mock, env.Store, nil).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	require.Equal(t, "page_1", summary.ResumedFromToken)
+	assert.EqualValues(t, 1, summary.Errors)
 }

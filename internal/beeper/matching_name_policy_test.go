@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/personmatchpolicy"
 	"go.kenn.io/msgvault/internal/personmatchworker"
@@ -61,8 +62,8 @@ func TestMatcherNameEvidenceRequiresExactFullEnvelopeThroughScoring(t *testing.T
 			addMatchingNameEnvelope(t, st, rightSource, rightRoom, "right-full-envelope", []int64{right}, []string{fullName})
 			recorder := newObservationRecorder(st)
 			matcher := newIdentityMatcher(st)
-			captureAndMatch(t, recorder, matcher, left, &User{ID: "@name-left:beeper.local", Username: "shared-user", Email: "shared@example.test"}, captureContext{SourceID: leftSource, ConversationID: leftRoom, AccountID: "name-left", Network: "Slack"})
-			outcome := captureAndMatch(t, recorder, matcher, right, &User{ID: "@name-right:beeper.local", Username: "shared-user", Email: "shared@example.test"}, captureContext{SourceID: rightSource, ConversationID: rightRoom, AccountID: "name-right", Network: "Slack"})
+			captureAndMatch(t, recorder, matcher, left, &wire.User{ID: "@name-left:beeper.local", Username: "shared-user", Email: "shared@example.test"}, captureContext{SourceID: leftSource, ConversationID: leftRoom, AccountID: "name-left", Network: "Slack"})
+			outcome := captureAndMatch(t, recorder, matcher, right, &wire.User{ID: "@name-right:beeper.local", Username: "shared-user", Email: "shared@example.test"}, captureContext{SourceID: rightSource, ConversationID: rightRoom, AccountID: "name-right", Network: "Slack"})
 			requirements.NotEmpty(outcome.Suggested)
 			candidateID := outcome.Suggested[0]
 

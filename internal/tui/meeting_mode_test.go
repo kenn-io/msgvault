@@ -12,6 +12,9 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/render"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 type meetingModeTextEngine struct{}
@@ -139,9 +142,9 @@ func TestPlaudMeetingSourceIsSelectableAndLabeled(t *testing.T) {
 
 	assert.Equal([]query.AccountInfo{account}, model.selectableAccounts())
 	assert.Equal("Plaud", model.meetingSourceLabel(account.ID))
-	assert.NotContains(stripANSI(model.renderView()), "No meeting sources configured")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "No meeting sources configured")
 	model.openAccountSelector()
-	assert.Contains(stripANSI(model.renderAccountSelectorModal()), "personal")
+	assert.Contains(tuitest.StripANSI(model.renderAccountSelectorModal()), "personal")
 }
 
 func TestMeetingAccountSelectorUsesMeetingSources(t *testing.T) {
@@ -158,7 +161,7 @@ func TestMeetingAccountSelectorUsesMeetingSources(t *testing.T) {
 	model.openAccountSelector()
 
 	assert.Equal(2, model.modalCursor, "selected meeting source follows All Sources")
-	view := stripANSI(model.renderAccountSelectorModal())
+	view := tuitest.StripANSI(model.renderAccountSelectorModal())
 	assert.Contains(view, "Select Source")
 	assert.Contains(view, "All Sources")
 	assert.Contains(view, "work-notes")
@@ -228,7 +231,7 @@ func TestMeetingAccountSelectionRerunsActiveSearchForNewSource(t *testing.T) {
 	assert.False(updated.meetingState.searchComplete)
 	assert.False(updated.meetingState.listLoadingMore)
 
-	msgs := runBatchCommand(t, cmd)
+	msgs := tuitest.RunBatch(t, cmd)
 	var loaded meetingSearchLoadedMsg
 	foundSearch := false
 	for _, msg := range msgs {
@@ -282,7 +285,7 @@ func TestMeetingEscapeReloadsListWhenSearchSourceChanged(t *testing.T) {
 
 	assert.Empty(updated.meetingState.searchQuery)
 	require.NotNil(cmd, "clearing search should load the selected source's normal list")
-	msgs := runBatchCommand(t, cmd)
+	msgs := tuitest.RunBatch(t, cmd)
 	foundList := false
 	for _, msg := range msgs {
 		if _, ok := msg.(meetingMessagesLoadedMsg); ok {
@@ -333,7 +336,7 @@ func TestMeetingEmptySearchAfterSourceChangeReloadsSelectedSourceList(t *testing
 
 			updated, rerunCmd := applyModalKey(t, model, keyEnter())
 			if tc.completeRerun {
-				for _, msg := range runBatchCommand(t, rerunCmd) {
+				for _, msg := range tuitest.RunBatch(t, rerunCmd) {
 					if loaded, ok := msg.(meetingSearchLoadedMsg); ok {
 						updated = sendMsg(t, updated, loaded)
 					}
@@ -351,7 +354,7 @@ func TestMeetingEmptySearchAfterSourceChangeReloadsSelectedSourceList(t *testing
 				"empty query must invalidate the source-scoped search")
 			require.NotNil(cmd, "empty query must reload the selected source list")
 			foundList := false
-			for _, msg := range runBatchCommand(t, cmd) {
+			for _, msg := range tuitest.RunBatch(t, cmd) {
 				if _, ok := msg.(meetingMessagesLoadedMsg); ok {
 					foundList = true
 				}
@@ -466,7 +469,7 @@ func TestMeetingSearchDuringSortReloadClearsWithFreshList(t *testing.T) {
 		"rows visible during a pending reload are not a valid search snapshot")
 	updated.meetingState.searchInput.SetValue("roadmap")
 	updated, searchCmd := sendKey(t, updated, keyEnter())
-	for _, msg := range runBatchCommand(t, searchCmd) {
+	for _, msg := range tuitest.RunBatch(t, searchCmd) {
 		if loaded, ok := msg.(meetingSearchLoadedMsg); ok {
 			updated = sendMsg(t, updated, loaded)
 		}
@@ -479,7 +482,7 @@ func TestMeetingSearchDuringSortReloadClearsWithFreshList(t *testing.T) {
 	updated, clearCmd := sendKey(t, updated, keyEnter())
 	require.NotNil(clearCmd, "clearing must reload instead of restoring the stale sort snapshot")
 	assert.True(updated.loading)
-	for _, msg := range runBatchCommand(t, clearCmd) {
+	for _, msg := range tuitest.RunBatch(t, clearCmd) {
 		if loaded, ok := msg.(meetingMessagesLoadedMsg); ok {
 			updated = sendMsg(t, updated, loaded)
 		}
@@ -548,7 +551,7 @@ func TestReturningToTextsReloadsPreservedTimeline(t *testing.T) {
 		require.True(handled)
 	}
 	require.Equal(modeTexts, model.mode)
-	for _, msg := range runBatchCommand(t, restore) {
+	for _, msg := range tuitest.RunBatch(t, restore) {
 		model = sendMsg(t, model, msg)
 	}
 
@@ -577,7 +580,7 @@ func TestReturningToTextsPreservesGlobalSearchTimeline(t *testing.T) {
 	}
 	require.Equal(modeTexts, model.mode)
 	if restore != nil {
-		for _, msg := range runBatchCommand(t, restore) {
+		for _, msg := range tuitest.RunBatch(t, restore) {
 			model = sendMsg(t, model, msg)
 		}
 	}
@@ -615,28 +618,13 @@ func TestReturningToTextsReloadsIncompleteDetail(t *testing.T) {
 		require.True(handled)
 	}
 	require.Equal(modeTexts, model.mode)
-	for _, msg := range runBatchCommand(t, restore) {
+	for _, msg := range tuitest.RunBatch(t, restore) {
 		model = sendMsg(t, model, msg)
 	}
 
 	require.NotNil(model.messageDetail)
 	assert.Equal(int64(42), model.messageDetail.ID)
 	assert.Equal([]int64{42, 42}, requested)
-}
-
-func runBatchCommand(t *testing.T, cmd tea.Cmd) []tea.Msg {
-	t.Helper()
-	require.NotNil(t, cmd)
-	msg := cmd()
-	batch, ok := msg.(tea.BatchMsg)
-	if !ok {
-		return []tea.Msg{msg}
-	}
-	msgs := make([]tea.Msg, 0, len(batch))
-	for _, child := range batch {
-		msgs = append(msgs, child())
-	}
-	return msgs
 }
 
 func TestLoadMeetingMessagesUsesMeetingScope(t *testing.T) {
@@ -884,7 +872,7 @@ func TestModeSwitchScopesPreviousModeCompletions(t *testing.T) {
 		message func(Model) tea.Msg
 	}{
 		{
-			name: emailMessageType,
+			name: actions.EmailMessageType,
 			mode: modeEmail,
 			message: func(model Model) tea.Msg {
 				return dataLoadedMsg{
@@ -1346,7 +1334,7 @@ func TestMeetingDetailResizeClampsScrollAndRecomputesFindMatches(t *testing.T) {
 	model.meetingState.detailScroll = 1000
 
 	resized := resizeModel(t, model, 28, 12)
-	lines := plainMarkdownLines(resized.meetingDetailLines())
+	lines := tuitest.PlainMarkdownLines(resized.meetingDetailLines())
 	expectedMatches := make([]int, 0, 1)
 	for index, line := range lines {
 		if strings.Contains(strings.ToLower(line), "needle") {
@@ -1361,7 +1349,7 @@ func TestMeetingDetailResizeClampsScrollAndRecomputesFindMatches(t *testing.T) {
 }
 
 func TestMeetingDetailFindIgnoresMarkdownANSISequences(t *testing.T) {
-	forceColorProfile(t)
+	tuitest.ForceColorProfile(t)
 	model := NewBuilder().WithSize(80, 12).Build()
 	model.mode = modeMeetings
 	model.meetingState.level = meetingLevelDetail
@@ -1369,7 +1357,7 @@ func TestMeetingDetailFindIgnoresMarkdownANSISequences(t *testing.T) {
 		Subject:  "Planning",
 		BodyText: "alpha\n\nbeta",
 	}
-	model.markdownCache = newMarkdownCache(true, false)
+	model.markdownCache = render.NewMarkdownCache(true, false)
 	model.meetingState.detailSearchQuery = "38"
 
 	model.findMeetingDetailMatches()
@@ -1425,5 +1413,5 @@ func TestOmiMeetingAccounts(t *testing.T) {
 	assert.Equal("Omi", model.meetingSourceLabel(11))
 	sourceID := int64(11)
 	model.meetingState.sourceID = &sourceID
-	assert.Contains(stripANSI(model.meetingHeaderView()), "[Meetings] - Omi")
+	assert.Contains(tuitest.StripANSI(model.meetingHeaderView()), "[Meetings] - Omi")
 }
