@@ -207,7 +207,13 @@ it, otherwise the computer's time zone. This applies to:
   settings of the computer where you run the command.
 - The names of untitled meetings from Granola, Circleback, Muesli, Notion, and
   the [import API](../api-server.md#post-apiv1importmeeting), such as "Meeting on 2026-12-23". These use
-  the settings of the computer running the daemon.
+  the settings of the computer running the daemon. If Granola or Circleback
+  gives a date with no time, the name keeps that date.
+
+`msgvault meetings metrics` groups months in UTC, so a meeting near the start or
+end of a month can be counted in the neighboring month, even one outside
+`--after`/`--before`. For example, in New York a meeting at 8 PM on January 31
+counts in February, even with `--before 2026-02-01`.
 
 Changing the time zone does not rename meetings you already synced. To rename
 them, run the source's sync command with `--full`, such as

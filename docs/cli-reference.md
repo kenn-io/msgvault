@@ -252,7 +252,7 @@ group act as alternatives, and different groups intersect.
 | `--domain` | Exact participant domain, repeatable |
 | `--participant-id` | Exact participant ID, repeatable |
 | `--person-id` | Durable person ID; mutually exclusive with `--participant-id` |
-| `--after`, `--before` | `YYYY-MM-DD` at midnight in your [meeting time zone](usage/meetings.md#understand-meeting-time-and-coverage); after inclusive, before exclusive |
+| `--after`, `--before` | `YYYY-MM-DD`, from the start of that day in your [meeting time zone](usage/meetings.md#understand-meeting-time-and-coverage); after inclusive, before exclusive |
 | `--deletion` | Source deletion state: `any` (default), `active`, or `deleted` |
 | `--json` | Structured response including coverage or duration bases |
 
@@ -6750,8 +6750,9 @@ confirmation.
 ## setup
 
 Run the first-run setup wizard. It writes `config.toml`, offers the detected
-host IANA timezone for activity day boundaries, and includes the effective zone
-in any NAS bundle it creates. If a daemon is already running, restart it to apply
+host IANA timezone for activity day boundaries, and includes the zone you choose,
+or the one already in your config, in any NAS bundle it creates. With neither,
+the bundle sets no zone. If a daemon is already running, restart it to apply
 the change; later projection passes re-date existing activity rows
 automatically. Setup can also save a Google OAuth credential (needed only for
 Gmail and Google Calendar; press Enter to skip) and configure a remote
