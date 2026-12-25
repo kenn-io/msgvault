@@ -505,6 +505,55 @@ func startBlockingDaemonStandIn(t *testing.T) *exec.Cmd {
 	return cmd
 }
 
+// Windows refuses a normal window that opens a daemon started from an
+// administrator window, while its create time and liveness stay readable.
+func TestDaemonStopWhenProcessOpenFails(t *testing.T) {
+	require := require.New(t)
+	dataDir := t.TempDir()
+	lock, err := tryAcquireDaemonOwnerLock(dataDir)
+	require.NoError(err, "hold daemon ownership")
+	t.Cleanup(func() { _ = lock.Close() })
+	standIn := startBlockingDaemonStandIn(t)
+	stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return 1_000, true })
+	previousFind, previousShutdown := findDaemonProcessForRun, requestDaemonShutdownForRun
+	t.Cleanup(func() {
+		findDaemonProcessForRun, requestDaemonShutdownForRun = previousFind, previousShutdown
+	})
+	openErr := os.ErrPermission
+	findDaemonProcessForRun = func(int) (*os.Process, error) { return nil, openErr }
+	shutdownAccepted := false
+	requestDaemonShutdownForRun = func(daemon.RuntimeRecord) (bool, error) {
+		if !shutdownAccepted {
+			return false, nil
+		}
+		require.NoError(standIn.Process.Kill(), "daemon stand-in exits")
+		_ = standIn.Wait()
+		require.NoError(lock.Close(), "release daemon ownership")
+		return true, nil
+	}
+	_, err = daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
+		PID:      standIn.Process.Pid,
+		Network:  daemon.NetworkTCP,
+		Address:  "127.0.0.1:1",
+		Service:  daemonService,
+		Metadata: map[string]string{runtimeCreateTime: "1000"},
+	})
+	require.NoError(err, "write runtime record")
+	cmd, stdout, _ := lifecycleTestCommand(t)
+
+	err = runServeStopWithAPIKey(cmd, dataDir, "")
+	require.ErrorContains(err, "shutdown endpoint is unavailable")
+	require.ErrorIs(err, os.ErrPermission)
+	require.True(daemon.ProcessAlive(standIn.Process.Pid), "daemon keeps running")
+
+	openErr = os.ErrInvalid
+	require.ErrorIs(runServeStopWithAPIKey(cmd, dataDir, ""), os.ErrInvalid)
+
+	openErr, shutdownAccepted = os.ErrPermission, true
+	require.NoError(runServeStopWithAPIKey(cmd, dataDir, ""))
+	assert.Contains(t, stdout.String(), "Stopped msgvault")
+}
+
 func TestStopDaemonRuntimeRecordRejectsUnprovedCreateTimeMismatch(t *testing.T) {
 	for _, tt := range []struct {
 		name           string
