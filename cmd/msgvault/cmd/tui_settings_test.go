@@ -18,7 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
-	"go.kenn.io/msgvault/internal/tui"
+	tuisettings "go.kenn.io/msgvault/internal/tui/settings"
 )
 
 func TestTUISettingsBackendLoadsSelfDescribingCatalog(t *testing.T) {
@@ -56,7 +56,7 @@ func TestTUISettingsBackendLoadsSelfDescribingCatalog(t *testing.T) {
 	field := snapshot.Fields[0]
 	assertions.Equal("analytics.engine", field.Key)
 	assertions.Equal("Analytics engine", field.Label)
-	assertions.Equal(tui.SettingKindString, field.Kind)
+	assertions.Equal(tuisettings.KindString, field.Kind)
 	assertions.True(field.RestartRequired)
 	assertions.Equal("Choose a supported engine.", field.Validation.Hint)
 	requirements.NotNil(field.Value)
@@ -132,16 +132,16 @@ func TestTUISettingsBackendSeparatesConfigAndCredentialWrites(t *testing.T) {
 	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
 	value := false
 
-	snapshot, err := backend.SaveSettings(t.Context(), tui.SettingsSaveRequest{
+	snapshot, err := backend.SaveSettings(t.Context(), tuisettings.SaveRequest{
 		ConfigETag:     `"config-old"`,
 		CredentialETag: `"credentials-old"`,
-		Updates: []tui.SettingUpdate{{
-			Key: "analytics.auto_build_cache", Value: &tui.SettingValue{Boolean: &value},
+		Updates: []tuisettings.Update{{
+			Key: "analytics.auto_build_cache", Value: &tuisettings.Value{Boolean: &value},
 		}},
-		ConfigSecrets: []tui.ConfigSecretUpdate{{
+		ConfigSecrets: []tuisettings.ConfigSecretUpdate{{
 			Key: "integrations.tasks.api_key", Action: "set", Value: configSecret,
 		}},
-		Credentials: []tui.CredentialUpdate{{
+		Credentials: []tuisettings.CredentialUpdate{{
 			Key: "vector.embeddings.api_key", CredentialID: "vector.embeddings",
 			Action: "set", Value: providerSecret,
 		}},
@@ -177,16 +177,16 @@ func TestTUISettingsBackendClassifiesStaleCredentialETag(t *testing.T) {
 	t.Cleanup(server.Close)
 	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
 
-	_, err := backend.SaveSettings(t.Context(), tui.SettingsSaveRequest{
+	_, err := backend.SaveSettings(t.Context(), tuisettings.SaveRequest{
 		ConfigETag:     `"config-current"`,
 		CredentialETag: `"credentials-stale"`,
-		Credentials: []tui.CredentialUpdate{{
+		Credentials: []tuisettings.CredentialUpdate{{
 			Key: "vector.multimodal.api_key", CredentialID: "vector.multimodal", Action: "clear",
 		}},
 	})
-	var conflict *tui.SettingsConflictError
+	var conflict *tuisettings.ConflictError
 	require.ErrorAs(t, err, &conflict)
-	assert.Equal(t, tui.SettingsConflictCredentials, conflict.Scope)
+	assert.Equal(t, tuisettings.ConflictCredentials, conflict.Scope)
 }
 
 func TestTUISettingsBackendUsesDaemonCredentialIDsForNamedProviders(t *testing.T) {
@@ -233,9 +233,9 @@ func TestTUISettingsBackendUsesDaemonCredentialIDsForNamedProviders(t *testing.T
 	assertions.Contains(loaded.Fields[1].Description, "Status: disabled")
 	assertions.Equal("people.enrichment/sixtyfour-primary", loaded.Fields[1].CredentialID)
 
-	_, err = backend.SaveSettings(t.Context(), tui.SettingsSaveRequest{
+	_, err = backend.SaveSettings(t.Context(), tuisettings.SaveRequest{
 		ConfigETag: loaded.ETag, CredentialETag: loaded.CredentialETag,
-		Credentials: []tui.CredentialUpdate{
+		Credentials: []tuisettings.CredentialUpdate{
 			{
 				Key: loaded.Fields[0].Key, CredentialID: loaded.Fields[0].CredentialID,
 				Action: "set", Value: "exa-test-secret",
@@ -276,7 +276,7 @@ enabled = false
 	loaded, err := backend.LoadSettings(t.Context())
 	requirements.NoError(err)
 	requirements.NotEmpty(loaded.CredentialETag)
-	var credentialField tui.SettingField
+	var credentialField tuisettings.Field
 	for _, field := range loaded.Fields {
 		if field.CredentialID == "people.enrichment/"+providerName {
 			credentialField = field
@@ -285,9 +285,9 @@ enabled = false
 	}
 	requirements.Equal("people.enrichment/"+providerName, credentialField.CredentialID)
 	assertions.Contains(credentialField.Description, "Kind: exa")
-	stored, err := backend.SaveSettings(t.Context(), tui.SettingsSaveRequest{
+	stored, err := backend.SaveSettings(t.Context(), tuisettings.SaveRequest{
 		ConfigETag: loaded.ETag, CredentialETag: loaded.CredentialETag,
-		Credentials: []tui.CredentialUpdate{{
+		Credentials: []tuisettings.CredentialUpdate{{
 			Key: credentialField.Key, CredentialID: credentialField.CredentialID,
 			Action: "set", Value: secret,
 		}},
@@ -295,9 +295,9 @@ enabled = false
 	requirements.NoError(err)
 	assertions.NotEqual(loaded.CredentialETag, stored.CredentialETag)
 
-	cleared, err := backend.SaveSettings(t.Context(), tui.SettingsSaveRequest{
+	cleared, err := backend.SaveSettings(t.Context(), tuisettings.SaveRequest{
 		ConfigETag: stored.ETag, CredentialETag: stored.CredentialETag,
-		Credentials: []tui.CredentialUpdate{{
+		Credentials: []tuisettings.CredentialUpdate{{
 			Key: credentialField.Key, CredentialID: credentialField.CredentialID,
 			Action: "clear",
 		}},
@@ -320,7 +320,7 @@ func TestTUISettingsBackendMapsValidationMetadataFromRegisteredRouter(t *testing
 
 	loaded, err := backend.LoadSettings(t.Context())
 	requirements.NoError(err)
-	var activityBatch tui.SettingField
+	var activityBatch tuisettings.Field
 	for _, field := range loaded.Fields {
 		if field.Key == "activity.batch_size" {
 			activityBatch = field
@@ -354,18 +354,18 @@ func TestTUISettingsBackendReportsPartialSaveWithoutSecretLeak(t *testing.T) {
 	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
 	value := true
 
-	_, err := backend.SaveSettings(t.Context(), tui.SettingsSaveRequest{
+	_, err := backend.SaveSettings(t.Context(), tuisettings.SaveRequest{
 		ConfigETag:     `"config-old"`,
 		CredentialETag: `"credentials-old"`,
-		Updates: []tui.SettingUpdate{{
-			Key: "analytics.auto_build_cache", Value: &tui.SettingValue{Boolean: &value},
+		Updates: []tuisettings.Update{{
+			Key: "analytics.auto_build_cache", Value: &tuisettings.Value{Boolean: &value},
 		}},
-		Credentials: []tui.CredentialUpdate{{
+		Credentials: []tuisettings.CredentialUpdate{{
 			Key: "vector.embeddings.api_key", CredentialID: "vector.embeddings",
 			Action: "set", Value: secret,
 		}},
 	})
-	var partial *tui.SettingsPartialSaveError
+	var partial *tuisettings.PartialSaveError
 	require.ErrorAs(t, err, &partial)
 	assert.Equal(t, []string{"analytics.auto_build_cache"}, partial.SavedKeys)
 	assert.NotContains(t, err.Error(), secret)
@@ -467,7 +467,7 @@ func TestTUISettingsBackendRestartTimesOut(t *testing.T) {
 
 	err := backend.RestartDaemon(t.Context())
 
-	require.ErrorIs(t, err, tui.ErrRestartUnconfirmed)
+	require.ErrorIs(t, err, tuisettings.ErrRestartUnconfirmed)
 	assert.Equal(t, "msgvault restart not confirmed after 2 minutes. On the daemon host, run:\nmsgvault daemon status", err.Error())
 	for line := range strings.SplitSeq(err.Error(), "\n") {
 		assert.LessOrEqual(t, len(line), 78, line)

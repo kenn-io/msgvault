@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/tui/actions"
 	"go.kenn.io/msgvault/internal/tui/render"
+	"go.kenn.io/msgvault/internal/tui/settings"
 	"go.kenn.io/msgvault/internal/update"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -111,7 +112,7 @@ type Options struct {
 
 	// SettingsBackend reads and writes the same daemon-owned settings catalog
 	// used by the Web UI. When nil, the Settings surface reports unavailable.
-	SettingsBackend SettingsBackend
+	SettingsBackend settings.Backend
 
 	// CollectionScopeLister optionally supplies named Email source scopes. The
 	// command root gates this capability on the daemon API schema version.
@@ -415,9 +416,7 @@ type Model struct {
 
 	// Settings is a global shell surface, deliberately separate from the
 	// content-mode cycle so opening it cannot disturb content navigation.
-	settingsBackend   SettingsBackend
-	settings          settingsState
-	settingsRequestID uint64
+	settings settings.Model
 
 	// Version info for title bar
 	version      string
@@ -585,6 +584,7 @@ func New(engine query.Engine, opts Options) Model {
 		}
 	}
 
+	styles := render.NewStyles(false)
 	return Model{
 		reportScreen:          opts.ReportScreen,
 		reportAction:          opts.ReportAction,
@@ -597,8 +597,7 @@ func New(engine query.Engine, opts Options) Model {
 		localTimezone:         opts.LocalTimezone,
 		displayLocation:       opts.DisplayLocation,
 		timelineBackend:       opts.Timeline,
-		settingsBackend:       opts.SettingsBackend,
-		settings:              newSettingsState(),
+		settings:              settings.New(opts.SettingsBackend, &styles),
 		actions: actions.NewControllerWithOptions(engine, actions.Options{
 			DataDir:             opts.DataDir,
 			AttachmentOutputDir: opts.ExportDir,
@@ -636,7 +635,7 @@ func New(engine query.Engine, opts Options) Model {
 		pageSize:      20,
 		loading:       true,
 		spinnerActive: true,
-		styles:        render.NewStyles(false),
+		styles:        styles,
 		markdownCache: render.NewMarkdownCache(false, render.NoColorRequested()),
 		searchInput:   ti,
 		searchMode:    actions.SearchModeFast,
@@ -1457,7 +1456,7 @@ func (m Model) Update(msg tea.Msg) (result tea.Model, command tea.Cmd) {
 			updated.contentScreen = map[tuiMode]string{modeEmail: "email", modeTexts: "texts", modeMeetings: "meetings", modePeople: "directory", modeTimeline: "timeline"}[updated.mode]
 		}
 		screen := updated.contentScreen
-		if updated.settings.active {
+		if updated.settings.Active() {
 			screen = "settings"
 		}
 		day := time.Now().UTC().Format(time.DateOnly)
@@ -1468,7 +1467,7 @@ func (m Model) Update(msg tea.Msg) (result tea.Model, command tea.Cmd) {
 			command = tea.Batch(command, reportTelemetryCmd(func(ctx context.Context) error { return report(ctx, screen) }))
 		}
 		var detailID int64
-		if detail := updated.displayedDetail(); detail != nil && updated.transitionBuffer == "" && !updated.settings.active {
+		if detail := updated.displayedDetail(); detail != nil && updated.transitionBuffer == "" && !updated.settings.Active() {
 			detailID = detail.ID
 		}
 		if detailID != 0 && (detailID != updated.visibleDetailID || updated.mode != m.mode || interaction && day != updated.messageReportedDay) {
@@ -1497,7 +1496,9 @@ func (m Model) Update(msg tea.Msg) (result tea.Model, command tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.handleKeyPress(msg)
 	case tea.BackgroundColorMsg:
-		m.styles = render.NewStyles(msg.IsDark())
+		styles := render.NewStyles(msg.IsDark())
+		m.styles = styles
+		m.settings.Styles = &styles
 		m.markdownCache.SetDark(msg.IsDark())
 		return m, nil
 	case tea.WindowSizeMsg:
@@ -1517,18 +1518,6 @@ func (m Model) Update(msg tea.Msg) (result tea.Model, command tea.Cmd) {
 	case AnalyticsNoticeMsg:
 		m.analyticsNotice = msg.Notice
 		return m, nil
-	case settingsLoadedMsg:
-		return m.handleSettingsLoaded(msg)
-	case settingsSavedMsg:
-		return m.handleSettingsSaved(msg)
-	case settingsRestartedMsg:
-		return m.handleSettingsRestarted(msg)
-	case peopleControlsLoadedMsg, peopleControlsActionMsg:
-		return m.handlePeopleInferenceControlMsg(msg)
-	case codexLoginStartedMsg, codexLoginPolledMsg, codexModelsLoadedMsg,
-		codexProfileSavedMsg, codexCheckedMsg, codexConsentedMsg,
-		codexSelectedMsg, codexStatusLoadedMsg, codexPollTickMsg:
-		return m.handleCodexSettingsMsg(msg)
 	// People messages are delegated before the shared Email handlers.
 	case peopleSearchDebounceMsg:
 		return m.handlePeopleSearchDebounce(msg)
@@ -1622,7 +1611,17 @@ func (m Model) Update(msg tea.Msg) (result tea.Model, command tea.Cmd) {
 	case meetingDetailLoadedMsg:
 		return m.handleMeetingDetailLoaded(msg)
 	}
-	return m, nil
+	// A late login result may need cancellation even after Settings closes.
+	return m.updateSettings(msg)
+}
+
+func (m Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	m.settings, cmd = m.settings.Update(msg)
+	if m.settings.Quitting {
+		m.quitting = true
+	}
+	return m, cmd
 }
 
 // finishModePresentation settles shared loading state only when the response
@@ -1804,7 +1803,6 @@ func (m Model) handleTextStatsLoaded(msg textStatsLoadedMsg) (tea.Model, tea.Cmd
 
 // handleWindowSize processes window resize events.
 func (m Model) handleWindowSize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
-	settingsFocusVisible := m.settingsFocusVisible()
 	m.transitionBuffer = "" // Clear frozen view on resize to re-render with new dimensions
 	m.width = msg.Width
 	m.height = msg.Height
@@ -1815,9 +1813,7 @@ func (m Model) handleWindowSize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	if m.height < 0 {
 		m.height = 0
 	}
-	if settingsFocusVisible && !m.settingsFocusVisible() {
-		m.revealSettingsFocus()
-	}
+	m.settings.Resize(m.width, m.height)
 	m.pageSize = max(m.height-headerFooterLines, 1)
 	if m.messageDetail != nil {
 		m.reflowMessageDetail()
@@ -2350,10 +2346,38 @@ func (m Model) handleSpinnerTick() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// settingsShortcutAvailable reports whether comma is a shell command in the
+// current interaction state. Active text inputs own printable characters.
+func (m Model) settingsShortcutAvailable() bool {
+	if m.modal != modalNone {
+		return false
+	}
+	switch m.mode {
+	case modePeople:
+		if m.peopleState.form.overlay != peopleOverlayNone || m.peopleState.searchActive {
+			return false
+		}
+		if (m.peopleState.level == peopleLevelMessage ||
+			m.peopleState.level == peopleLevelActivityMessage) && m.detailSearchActive {
+			return false
+		}
+		return m.peopleState.level != peopleLevelMeetingDetail || !m.meetingState.detailSearchActive
+	case modeMeetings:
+		return !m.meetingState.searchActive &&
+			(m.meetingState.level != meetingLevelDetail || !m.meetingState.detailSearchActive)
+	case modeTexts:
+		return !m.inlineSearchActive &&
+			(m.textState.level != textLevelDetail || !m.detailSearchActive)
+	default:
+		return !m.inlineSearchActive &&
+			(m.level != levelMessageDetail || !m.detailSearchActive)
+	}
+}
+
 // handleKeyPress processes keyboard input.
 func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.settings.active {
-		return m.handleSettingsKeyPress(msg)
+	if m.settings.Active() {
+		return m.updateSettings(msg)
 	}
 
 	// Resolving every deletion match is view-independent. Keep the current
@@ -2374,7 +2398,7 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	timelineSearchActive := m.mode == modeTimeline && (m.timelineState.reader == timelineReaderMessage && m.detailSearchActive ||
 		m.timelineState.reader == timelineReaderMeeting && m.timelineState.meeting.detailSearchActive)
 	if msg.String() == "," && m.settingsShortcutAvailable() && !timelineSearchActive {
-		return m.openSettings()
+		return m.updateSettings(msg)
 	}
 	if m.mode == modeTimeline {
 		return m.handleTimelineKeyPress(msg)
@@ -2730,10 +2754,10 @@ func (m Model) View() tea.View {
 		content = ""
 	} else if m.width == 0 {
 		content = "Loading..."
-	} else if m.settings.active {
+	} else if m.settings.Active() {
 		// Settings is a shell layer above content transitions. Keep the frozen
 		// content frame intact underneath so Esc restores it exactly.
-		content = m.renderSettingsView()
+		content = m.settings.View()
 	} else if m.transitionBuffer != "" {
 		// If view is frozen (during level transitions), return the cached view
 		// to prevent flashing while async data loads complete.
@@ -2751,8 +2775,8 @@ func (m Model) View() tea.View {
 // Separated from View() so transitions can capture the current output
 // before changing state (for the transitionBuffer pattern).
 func (m Model) renderView() string {
-	if m.settings.active {
-		return m.renderSettingsView()
+	if m.settings.Active() {
+		return m.settings.View()
 	}
 	if m.mode == modeTimeline {
 		return m.renderTimelineView()
