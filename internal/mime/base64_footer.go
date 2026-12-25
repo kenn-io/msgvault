@@ -51,8 +51,6 @@ func restoreBase64Footers(raw []byte, root *enmime.Part) {
 		if !ok {
 			continue
 		}
-		// The split is settled, so read the text as any other body is read.
-		restoreDeclaredCharset(rawBody(contentType, "base64", data), decoded)
 		body := decoded.Content
 		// List software often writes UTF-8 or ASCII whatever charset the body declares.
 		if !utf8.Valid(footer) {
@@ -79,30 +77,17 @@ func isBase64Error(err *enmime.Error) bool {
 // decodeBody decodes content as a part with the given media type. It reports
 // false when enmime cannot decode all of it.
 func decodeBody(parser *enmime.Parser, contentType, encoding string, content []byte) (*enmime.Part, bool) {
-	raw := rawBody(contentType, encoding, content)
+	raw := slices.Concat([]byte("Content-Type: "+contentType+
+		"\r\nContent-Transfer-Encoding: "+encoding+"\r\n\r\n"), content)
 	decoded, err := parser.ReadParts(bytes.NewReader(raw))
 	if err != nil || slices.ContainsFunc(decoded.Errors, func(err *enmime.Error) bool { return err.Severe }) {
 		return nil, false
 	}
-	restoreDeclaredUTF8(raw, decoded)
+	// Restoring would hide the invalid bytes that countGarbage looks for.
+	if parser != statedCharsetParser {
+		restoreDeclaredCharset(raw, decoded)
+	}
 	return decoded, true
-}
-
-func rawBody(contentType, encoding string, content []byte) []byte {
-	return slices.Concat([]byte("Content-Type: "+contentType+
-		"\r\nContent-Transfer-Encoding: "+encoding+"\r\n\r\n"), content)
-}
-
-// restoreDeclaredUTF8 undoes a legacy encoding that detection preferred for
-// valid UTF-8. Unlike restoreDeclaredCharset it leaves other content alone,
-// because text that is not valid UTF-8 shows where encoded data ends.
-func restoreDeclaredUTF8(raw []byte, decoded *enmime.Part) {
-	if !isUTF8Charset(decoded.OrigCharset) || isUTF8Charset(decoded.Charset) {
-		return
-	}
-	if declared, err := declaredCharsetParser.ReadParts(bytes.NewReader(raw)); err == nil && utf8.Valid(declared.Content) {
-		decoded.Content = declared.Content
-	}
 }
 
 // fullBase64Line is the shortest line that is certainly encoded data. Encoders
@@ -118,10 +103,41 @@ const maxBase64Ends = 8
 // digits into its letters. A run of fewer than five can be the end of the data.
 var lowerCaseWord = regexp.MustCompile(`(?:^|[^A-Za-z0-9+/])[A-Za-z][a-z]{4,}(?:[^A-Za-z0-9+/]|$)`)
 
+// looksEncoded reports whether a run of letters and digits changes between
+// capitals, lowercase letters, and digits at least twice, as encoded data does. A
+// capital first letter is not a change, so a name such as "PostgreSQL" has one.
+func looksEncoded(lines []byte) bool {
+	changes := 0
+	var last byte
+	for _, b := range lines {
+		var kind byte
+		switch {
+		case 'A' <= b && b <= 'Z':
+			kind = 'A'
+		case 'a' <= b && b <= 'z':
+			kind = 'a'
+		case '0' <= b && b <= '9':
+			kind = '0'
+		default:
+			changes, last = 0, 0
+			continue
+		}
+		if last != 0 && kind != last && (last != 'A' || kind != 'a') {
+			changes++
+		}
+		if changes == 2 {
+			return true
+		}
+		last = kind
+	}
+	return false
+}
+
 // cutBase64Footer returns the encoded data and the plain text after it, without
 // the line breaks between them. Quoted or damaged data can look like it ends
 // early, but it has no words after that point and still decodes to clean text.
-// A footer has words, or its letters decode to garbage.
+// A footer has words, or its letters decode to garbage. Text in the wrong charset
+// also gives some garbage, so lines that look encoded need stronger evidence.
 func cutBase64Footer(part *enmime.Part, content []byte) (data, footer []byte) {
 	ends := append(base64Ends(content), len(content))
 	cut := ends[0]
@@ -131,14 +147,16 @@ func cutBase64Footer(part *enmime.Part, content []byte) (data, footer []byte) {
 	if !slices.ContainsFunc(content[cut:], isEncoded) {
 		return content, nil
 	}
-	// The data may have garbage of its own, such as text in the wrong charset.
-	allowed, _ := countGarbage(part, content[:cut])
+	// The data may have garbage of its own.
+	allowedInvalid, allowedControl, _ := countGarbage(part, content[:cut])
 	for i, end := range ends[1:] {
-		if lowerCaseWord.Match(content[ends[i]:end]) {
+		lines := content[ends[i]:end]
+		if lowerCaseWord.Match(lines) {
 			break
 		}
-		if garbage, ok := countGarbage(part, content[:end]); ok && garbage <= allowed {
-			cut = end
+		invalid, control, ok := countGarbage(part, content[:end])
+		if ok && control <= allowedControl && (invalid <= allowedInvalid || looksEncoded(lines)) {
+			cut, allowedInvalid, allowedControl = end, invalid, control
 		}
 	}
 	footer = bytes.TrimLeft(content[cut:], "\r\n")
@@ -156,8 +174,9 @@ var statedCharsetParser = enmime.NewParser(
 )
 
 // countGarbage decodes base64 data and counts the characters that ordinary text
-// does not have. It reports false when the data cannot be decoded.
-func countGarbage(part *enmime.Part, data []byte) (int, bool) {
+// does not have. Text in the wrong charset gives only invalid ones: zero bytes
+// and characters outside ASCII. It reports false when the data cannot be decoded.
+func countGarbage(part *enmime.Part, data []byte) (invalid, control int, ok bool) {
 	contentType := part.Header.Get("Content-Type")
 	// UTF-8 shows garbage best, and ASCII text is also UTF-8.
 	_, params, _, err := parseMediaTypeLenient(contentType)
@@ -166,24 +185,27 @@ func countGarbage(part *enmime.Part, data []byte) (int, bool) {
 	}
 	decoded, ok := decodeBody(statedCharsetParser, contentType, "base64", data)
 	if !ok {
-		return 0, false
+		return 0, 0, false
 	}
 	// Other charsets have few invalid bytes, so garbage there also shows as
 	// characters that text does not use. Symbols are not among them: text has
 	// prices, degrees, and trademarks.
 	notUTF8 := !isUTF8Charset(decoded.Charset)
-	garbage := 0
 	for text := decoded.Content; len(text) > 0; {
 		r, size := utf8.DecodeRune(text)
 		text = text[size:]
+		switch {
 		// A replacement character of normal size is text that the sender wrote,
 		// unless it comes from converting another charset.
-		if r == utf8.RuneError && (size == 1 || notUTF8) || unicode.IsControl(r) && !unicode.IsSpace(r) ||
-			notUTF8 && r > unicode.MaxASCII && !unicode.IsGraphic(r) {
-			garbage++
+		case r == 0,
+			r == utf8.RuneError && (size == 1 || notUTF8),
+			r > unicode.MaxASCII && (unicode.IsControl(r) && !unicode.IsSpace(r) || notUTF8 && !unicode.IsGraphic(r)):
+			invalid++
+		case r <= unicode.MaxASCII && unicode.IsControl(r) && !unicode.IsSpace(r):
+			control++
 		}
 	}
-	return garbage, true
+	return invalid, control, true
 }
 
 // base64Ends returns the first places where the encoded data may end, in order.

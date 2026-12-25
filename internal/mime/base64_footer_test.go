@@ -58,6 +58,9 @@ func TestParseKeepsBodyBeforeBase64Footer(t *testing.T) {
 		{"short footer on long body", utf8Text, base64.StdEncoding.EncodeToString([]byte(long)) + "\n____\ndev list\n", long + "\n____\ndev list\n"},
 		{"short footer on windows-1252 body", latinText, "SGVsbG8gbGlzdCEh\n____\ndev mailing list\ndev@example.org\n", "Hello list!!\n____\ndev mailing list\ndev@example.org\n"},
 		{"short footer on UTF-16 body", "text/plain; charset=utf-16le", "SABlAGwAbABvACAAbABpAHMAdAAhACEA\n____\ndev mailing list\ndev@example.org\n", "Hello list!!\n____\ndev mailing list\ndev@example.org\n"},
+		{"short footer on body in the wrong charset", utf8Text, "SGVsbG8gQ2Fm6SEh\n____\ndev list\n", "Hello Café!!\n____\ndev list\n"},
+		{"short footer with a mixed-case name", utf8Text, "SGVsbG8gbGlzdCEh\n____\nPostgreSQL mail list\n", "Hello list!!\n____\nPostgreSQL mail list\n"},
+		{"damaged data in the wrong charset", utf8Text, "SGVsbG8g\n!Q2Fm6SEh\n" + listFooter, "Hello Café!!\n" + listFooter},
 		{"signature on windows-1252 body", latinText, "SGVsbG8gbGlzdCEh\n-- \nPat Smith\n\nhttps://example.org/\n", "Hello list!!\n-- \nPat Smith\n\nhttps://example.org/\n"},
 		{"two footers", utf8Text, "SGVsbG8gbGlzdA==\n\n" + listFooter + "\n--\nsecond list\n", "Hello list\n" + listFooter + "\n--\nsecond list\n"},
 	} {
@@ -152,6 +155,11 @@ func TestParseDoesNotTakeDamagedNonASCIIForFooter(t *testing.T) {
 		{"windows-1252 symbols beside quotes and a no-break space", "windows-1252", "SGVsbG8g\n!k4A1lCAxMKCA\n", "Hello “€5” 10\u00a0€"},
 		{"wrong charset", "utf-8", "SGVsbG8gQ2Fm6SEh\n!bGlzdCEh\n", "Hello Café!!list!!"},
 		{"wrong charset in quoted lines", "utf-8", "> SGVsbG8gQ2Fm6SEh\n> Q2Fm6SEh\n", "Hello Café!!Café!!"},
+		{"wrong charset after the damage", "utf-8", "SGVsbG8g\n!Q2Fm6SEh\n", "Hello Café!!"},
+		{"wrong charset before more damage", "utf-8", "SGVsbG8g\n!Q2Fm6SEh\n!bGlz\n!dCEh\n", "Hello Café!!list!!"},
+		{"windows-1252 quotes declared as iso-8859-1", "iso-8859-1", "SGVsbG8g\n!k4A1lCAxMKCA\n", "Hello “€5” 10\u00a0€"},
+		{"unusual charset label", "iso8859_5", "v+DY0tXi\n!INLh1dwh\n", "Привет всем!"},
+		{"zero byte", "utf-8", "SGVsbG8g\n!YmVmb3JldG9rZW4AYWZ0ZXJ0b2tlbg==\n", "Hello beforetoken\uFFFDaftertoken"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
