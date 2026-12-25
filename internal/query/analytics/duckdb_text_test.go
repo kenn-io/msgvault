@@ -19,6 +19,7 @@ func TestDuckDBUnnamedParticipantsAcrossViews(t *testing.T) {
 	}{
 		{"x", "x_archive", "x_dm", "x_user", "2", true},
 		{"line", "line", "line", "line", "line-id", false},
+		{"sms", "synctech_sms", "sms", "synctech_sms", "72345", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
@@ -75,4 +76,16 @@ func TestDuckDBUnnamedParticipantsAcrossViews(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDuckDBWithheldCaller(t *testing.T) {
+	b := parquettest.NewBuilder(t)
+	source := b.AddSourceWithType("1", "synctech_sms")
+	participant := b.AddParticipant("", "", "")
+	b.AddParticipantIdentifier(participant, "synctech_sms", "unknown-call:2", "", true)
+	b.AddMessage(parquettest.MessageOpt{MessageType: "call", SourceID: source, SenderID: &participant, ConversationID: 701, ConversationType: "direct_chat"})
+	messages, err := buildEngine(b).ListMessages(t.Context(), query.MessageFilter{})
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	assert.NotContains(t, messages[0].FromName, "unknown-call:")
 }
