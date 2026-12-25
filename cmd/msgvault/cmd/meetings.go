@@ -263,7 +263,7 @@ func newMeetingActionsCommand(deps meetingCommandDeps) *cobra.Command {
 	var jsonOutput bool
 	command := &cobra.Command{
 		Use:     "actions",
-		PreRunE: refuseBlankFlags("after", "before", "domain", "assignee", "status", "query", "cursor"),
+		PreRunE: refuseBlankFlags("after", "before", "domain", "assignee", "status", "query"),
 		Short:   "List archived meeting action evidence",
 		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {

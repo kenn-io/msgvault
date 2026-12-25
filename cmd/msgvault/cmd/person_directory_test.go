@@ -111,6 +111,11 @@ func TestPersonDirectoryCommandMapsDirectoryQueryParameters(t *testing.T) {
 				"last_contact_before": {"2026-06-02T05:00:00.5Z"}, "sort": {"name"},
 			},
 		},
+		{
+			name: "empty optional values",
+			args: []string{"--sort=", "--cursor="},
+			want: url.Values{"sort": {"last_contact_desc"}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)

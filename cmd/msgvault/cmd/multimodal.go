@@ -49,7 +49,7 @@ var multimodalCmd = &cobra.Command{Use: "multimodal", Short: "Manage and search 
 
 var multimodalSearchCmd = &cobra.Command{
 	Use:     "search [text]",
-	PreRunE: refuseBlankFlags("after", "before", "direction", "filename", "mime-prefix", "cursor"),
+	PreRunE: refuseBlankFlags("after", "before", "direction", "filename", "mime-prefix"),
 	Short:   "Search attachment pixels by text or a query image",
 	Args:    cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) (result error) {

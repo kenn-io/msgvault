@@ -15,9 +15,8 @@ func newDoctorFTSCmd() *cobra.Command {
 	var opts store.FTSDiagnosticOptions
 	var jsonOut bool
 	command := &cobra.Command{
-		Use:     "fts [--cursor CURSOR]",
-		PreRunE: refuseBlankFlags("cursor"),
-		Short:   "Check search documents against stored messages",
+		Use:   "fts [--cursor CURSOR]",
+		Short: "Check search documents against stored messages",
 		Long: `Compare search documents with stored message text, subjects, senders, recipient
 search fields and saved voice transcripts. Leaves the archive unchanged and
 does not contact providers. Runs through the configured daemon.
