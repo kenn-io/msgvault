@@ -874,7 +874,8 @@ func TestRunServeStartReportsThisAttemptsStartupError(t *testing.T) {
 		{"startup-no-error-line", "applying database upgrade"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
-			// The launcher rebuilds the child's environment from ours.
+			// Set these here because the launcher replaces the command's own
+			// environment with a copy of the test process's.
 			t.Setenv("GO_WANT_HELPER_PROCESS", "1")
 			t.Setenv("GO_HELPER_MODE", tc.mode)
 			stubStartServeBackgroundProcess(t, startServeBackgroundProcess)

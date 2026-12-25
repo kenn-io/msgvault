@@ -80,9 +80,9 @@ func newLifecycleCommand(name string, hidden bool) *cobra.Command {
 		cmd.Short = "Show msgvault daemon status"
 		cmd.Long = `Report the daemon for this machine's archive: URL, pid, version, API
 schema, and uptime, plus vector and operation health when it answers.
-Prints "No msgvault daemon is running." when there is none, followed by the
-background daemon's log path if that log exists, and exits 0 either way. It
-never checks [remote].url. Text output only.`
+If there is none, prints "No msgvault daemon is running." and, if the
+background daemon has a log, the path to it. Exits 0 either way. It never
+checks [remote].url. Text output only.`
 		cmd.Example = "  msgvault daemon status"
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 			state := invocationFromCommand(cmd)
@@ -963,7 +963,8 @@ type backgroundServeProcess struct {
 	Process     *os.Process
 	ProcessTree backgroundServeProcessTree
 	LogPath     string
-	// LogOffset is the log's size just before the child started.
+	// LogOffset is the log's size just before the child started, so a reader
+	// can skip lines from earlier attempts.
 	LogOffset int64
 	Wait      <-chan error
 }

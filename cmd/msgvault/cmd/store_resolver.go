@@ -701,8 +701,8 @@ func backgroundServeStartupError(err error, proc *backgroundServeProcess) error 
 	if proc == nil {
 		return fmt.Errorf("server exited before becoming ready: %w", err)
 	}
-	// The last line is often the hint written after the error, so it is only
-	// the fallback for an attempt that logged no error.
+	// Look for the error first, because the last line is often the hint printed
+	// after it. Use the last line only when no error is found.
 	lastLog, readErr := daemon.StartupError(proc.LogPath, proc.LogOffset)
 	if readErr != nil || lastLog == "" {
 		lastLog = humanizeDaemonLogLine(latestDaemonLogLine(proc.LogPath))

@@ -6654,9 +6654,10 @@ command prints the restart command. If an incompatible daemon is running and
 cannot be auto-restarted, the CLI reports it and asks you to stop or upgrade it
 first.
 
-When no daemon is running, `status` also shows the path of the background log,
-`serve.log`, if that file exists. Look there after a restart from the web page,
-or a background start, that didn't come up.
+When no daemon is running, `status` also shows the path to the background
+daemon's log, `serve.log`, if that file exists. If the daemon didn't come back
+after you started it or restarted it from the web app, check that log for the
+error.
 
 These lifecycle commands take no command-specific flags; they read `config.toml`
 and any [runtime environment overrides](configuration.md#environment-variables).
