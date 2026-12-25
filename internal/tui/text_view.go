@@ -586,10 +586,19 @@ func (m Model) textTimelineView() string {
 		if body == "" {
 			body = textutil.SanitizeTerminal(msg.Snippet)
 		}
-		if body == "" {
-			body = "(no text)"
+		// Files go first so a long caption can't push them off screen.
+		var bodyLines []string
+		if msg.HasAttachments {
+			// The 2-cell indent is outside bodyWidth; end under the timestamp.
+			bodyLines = []string{render.TruncateRunes(render.AttachmentLabel(msg), bodyWidth-2)}
 		}
-		for _, wline := range render.WrapText(body, bodyWidth) {
+		if body != "" {
+			bodyLines = append(bodyLines, render.WrapText(body, bodyWidth)...)
+		}
+		if len(bodyLines) == 0 {
+			bodyLines = []string{"(no text)"}
+		}
+		for _, wline := range bodyLines {
 			allLines = append(allLines, chatLine{
 				text: wline, msgIdx: i,
 			})
