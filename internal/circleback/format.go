@@ -170,10 +170,7 @@ func meetingTitle(m *Meeting, loc *time.Location) string {
 	if title := m.DisplayName(); title != "" {
 		return title
 	}
-	if t := m.StartedAt(); !t.IsZero() {
-		if loc == nil {
-			loc = time.Local
-		}
+	if t := m.startedAtIn(loc); !t.IsZero() {
 		return "Meeting on " + t.In(loc).Format("2006-01-02")
 	}
 	return "Meeting"

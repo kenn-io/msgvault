@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -69,7 +70,7 @@ func TestMeetingActionImportPresenceAndReplacement(t *testing.T) {
 			assertions.Zero(count)
 			normalized, err := tc.req.Normalize()
 			requirements.NoError(err)
-			snapshot, err := BuildSnapshot(normalized)
+			snapshot, err := BuildSnapshot(normalized, time.UTC)
 			requirements.NoError(err)
 			var raw map[string]json.RawMessage
 			requirements.NoError(json.Unmarshal(snapshot.Raw, &raw))

@@ -270,7 +270,8 @@ You can also pass these flags to `meetings actions`:
 | `--cursor` | Opaque continuation cursor from the previous page |
 
 The `DATE` column uses [`[activity] timezone`](configuration.md#activity) if you
-set it, otherwise your computer's time zone. `--after` and `--before` use UTC.
+set it, otherwise your computer's time zone. The `--after` and `--before` dates
+of `meetings` commands use the same zone.
 
 Actions reflect the current archived source snapshot. Keep your filters
 unchanged when continuing to the next page, and refresh from page one to see

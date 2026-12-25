@@ -156,38 +156,18 @@ func TestMeetingsCommandsUseDaemonResultsAndFilters(t *testing.T) {
 }
 
 func TestMeetingActionsShowTheDayTheMeetingHappened(t *testing.T) {
-	computer, err := time.LoadLocation("Asia/Tokyo")
-	require.NoError(t, err)
 	previous := time.Local
-	time.Local = computer
+	time.Local = time.FixedZone("computer", 14*3600)
 	t.Cleanup(func() { time.Local = previous })
-
-	st := testutil.NewTestStore(t)
-	actions := []meetingimport.MeetingActionItem{{SourceID: "send", Title: "Send the report", Status: "open"}}
-	// 08:00 on 23 December in Tokyo is still 22 December in UTC.
-	_, err = meetingimport.NewImporter(st, meetingimport.Hooks{}).Import(t.Context(), meetingimport.Request{
-		Source: meetingimport.Source{Identifier: "team", AccountEmail: "owner@example.com"},
-		Meeting: meetingimport.Meeting{
-			ExternalID: "one", Title: "Weekly sync", StartedAt: "2026-12-23T08:00:00+09:00",
-			SummaryText: "Agreed the report.", ActionItems: &actions,
-		},
-	})
-	require.NoError(t, err)
-	server := httptest.NewServer(api.NewServer(
-		&config.Config{}, st, nil, slog.New(slog.DiscardHandler),
-	).Router())
-	t.Cleanup(server.Close)
-	client, err := daemonclient.New(daemonclient.Config{
-		URL: server.URL, AllowInsecure: true, HTTPClient: server.Client(),
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	// The fixture's "Planning review" starts 2026-03-10 10:00 UTC.
+	client, _ := newMeetingCommandClient(t)
 
 	for _, tc := range []struct{ name, config, want string }{
-		{"no configured zone uses the computer's", "", "2026-12-23"},
-		{"empty zone uses the computer's", "[activity]\ntimezone = \"\"\n", "2026-12-23"},
-		{"configured zone", "[activity]\ntimezone = \"America/New_York\"\n", "2026-12-22"},
-		{"configured UTC", "[activity]\ntimezone = \"UTC\"\n", "2026-12-22"},
+		{"no configured zone uses the computer's", "", "2026-03-11"},
+		{"empty zone uses the computer's", "[activity]\ntimezone = \"\"\n", "2026-03-11"},
+		{"configured zone", "[activity]\ntimezone = \"Pacific/Pago_Pago\"\n", "2026-03-09"},
+		{"configured zone under capitalized keys", "[Activity]\nTimezone = \"Pacific/Pago_Pago\"\n", "2026-03-09"},
+		{"configured UTC", "[activity]\ntimezone = \"UTC\"\n", "2026-03-10"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -196,10 +176,11 @@ func TestMeetingActionsShowTheDayTheMeetingHappened(t *testing.T) {
 			cfg, err := config.Load(path, home)
 			require.NoError(t, err)
 
+			// --after takes the date the DATE column shows.
 			stdout, _, err := executeMeetingsCommandContext(
-				withInvocation(t.Context(), testInvocationWithConfig(cfg)), client, "actions")
+				withInvocation(t.Context(), testInvocationWithConfig(cfg)), client, "actions", "--after", tc.want)
 			require.NoError(t, err)
-			assert.Regexp(t, `Weekly sync\s+`+tc.want, stdout)
+			assert.Regexp(t, `Planning review\s+`+tc.want, stdout)
 		})
 	}
 }

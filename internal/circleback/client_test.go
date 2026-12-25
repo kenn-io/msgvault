@@ -756,4 +756,9 @@ func TestUnreadableItemsDoNotHideTheOthers(t *testing.T) {
 func TestMeetingTitleDatesTheLocalDay(t *testing.T) {
 	meeting := &Meeting{StartTime: "2026-12-22T23:00:00Z"}
 	assert.Equal(t, "Meeting on 2026-12-23", meetingTitle(meeting, time.FixedZone("JST", 9*3600)))
+
+	dateOnly := &Meeting{StartTime: "2026-12-23"}
+	west := time.FixedZone("EST", -5*3600)
+	assert.Equal(t, "Meeting on 2026-12-23", meetingTitle(dateOnly, west))
+	assert.Equal(t, time.Date(2026, 12, 23, 0, 0, 0, 0, west), dateOnly.startedAtIn(west))
 }

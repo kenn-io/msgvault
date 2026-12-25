@@ -197,11 +197,12 @@ func (flags *meetingScopeFlags) request(command *cobra.Command) (*generated.Meet
 			return nil, errors.New("--domain values must be nonempty")
 		}
 	}
-	after, err := parseMeetingCLIDate(flags.after)
+	days := dayLocation(invocationFromCommand(command))
+	after, err := parseMeetingCLIDate(flags.after, days)
 	if err != nil {
 		return nil, fmt.Errorf("invalid --after: %w", err)
 	}
-	before, err := parseMeetingCLIDate(flags.before)
+	before, err := parseMeetingCLIDate(flags.before, days)
 	if err != nil {
 		return nil, fmt.Errorf("invalid --before: %w", err)
 	}
@@ -243,12 +244,12 @@ func validateMeetingIDs(name string, ids []int64, required bool) error {
 	return nil
 }
 
-func parseMeetingCLIDate(value string) (*time.Time, error) {
+func parseMeetingCLIDate(value string, days *time.Location) (*time.Time, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return nil, nil //nolint:nilnil // an omitted date is intentionally unbounded
 	}
-	parsed, err := time.Parse("2006-01-02", value)
+	parsed, err := time.ParseInLocation("2006-01-02", value, days)
 	if err != nil {
 		return nil, errors.New("expected YYYY-MM-DD")
 	}
@@ -309,11 +310,7 @@ func newMeetingActionsCommand(deps meetingCommandDeps) *cobra.Command {
 			if jsonOutput {
 				return writeMeetingJSON(command, result)
 			}
-			days, err := dayLocation(invocationFromCommand(command))
-			if err != nil {
-				return err
-			}
-			return writeMeetingActions(command, result, days)
+			return writeMeetingActions(command, result, dayLocation(invocationFromCommand(command)))
 		},
 	}
 	addMeetingScopeFlags(command, &scopeFlags)
@@ -327,9 +324,9 @@ func newMeetingActionsCommand(deps meetingCommandDeps) *cobra.Command {
 }
 
 // dayLocation returns the time zone for meeting dates.
-func dayLocation(state *invocation) (*time.Location, error) {
+func dayLocation(state *invocation) *time.Location {
 	if state == nil || state.cfg == nil {
-		return time.Local, nil
+		return time.Local
 	}
 	return state.cfg.DayLocation()
 }

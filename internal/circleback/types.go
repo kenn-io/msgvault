@@ -350,6 +350,21 @@ func (m *Meeting) StartedAt() time.Time {
 	return parseFlexibleTime(m.CreatedAt)
 }
 
+// startedAtIn is StartedAt, except that a start with no time of day is midnight
+// in loc, so the meeting keeps its date there.
+func (m *Meeting) startedAtIn(loc *time.Location) time.Time {
+	for _, s := range []string{m.StartTime, m.Date, m.CreatedAt} {
+		if parseFlexibleTime(s).IsZero() {
+			continue
+		}
+		if day, err := time.ParseInLocation(time.DateOnly, strings.TrimSpace(s), loc); err == nil {
+			return day
+		}
+		break
+	}
+	return m.StartedAt()
+}
+
 // ScheduledAt parses only provider fields that explicitly describe when the
 // meeting happens. CreatedAt is intentionally excluded: creation time is a
 // watermark and may be far removed from the scheduled meeting lifecycle.

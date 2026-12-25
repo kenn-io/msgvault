@@ -62,9 +62,6 @@ func noteTitle(n *Note, loc *time.Location) string {
 		return n.CalendarEvent.EventTitle
 	}
 	if t := noteStartTime(n); !t.IsZero() {
-		if loc == nil {
-			loc = time.Local
-		}
 		return "Meeting on " + t.In(loc).Format("2006-01-02")
 	}
 	return "Meeting"

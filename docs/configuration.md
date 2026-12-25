@@ -3228,7 +3228,7 @@ batches or two minutes.
 | Key | Default | Description |
 |---|---|---|
 | `schedule` | `17 * * * *` | 5-field cron used by `msgvault serve`. Empty disables the scheduled job. |
-| `timezone` | `UTC` | IANA zone name for day bucketing. Also sets the dates in the `meetings actions` table and in the names of untitled Granola and Circleback meetings, which use your computer's time zone if you leave this unset. `Local` is rejected because the projection keys replay on the persisted zone name. |
+| `timezone` | `UTC` | IANA zone name for day bucketing. Also sets the dates in the `meetings actions` table, in the names of untitled meetings, and for `meetings --after`/`--before`, which use your computer's time zone if you leave this unset. `Local` is rejected because the projection keys replay on the persisted zone name. |
 | `max_direct_counterparts` | `25` | Largest conversation still projected as direct activity between its participants. |
 | `batch_size` | `500` | Messages per projection batch. |
 
