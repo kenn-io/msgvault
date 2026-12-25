@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -173,10 +172,10 @@ func (m Model) peopleContactStatus() (string, bool) {
 		if m.peopleState.briefLoading {
 			return "Loading brief...", true
 		}
-		if m.peopleState.relationshipErr != nil {
-			return m.peopleState.relationshipErr.Error() + " [r retry]", false
+		if m.peopleState.relationship.Err != nil {
+			return m.peopleState.relationship.Err.Error() + " [r retry]", false
 		}
-		if m.peopleState.relationshipLoading {
+		if m.peopleState.relationship.Loading {
 			return "Loading relationship activity...", true
 		}
 	case peopleTabAttributes:
@@ -305,30 +304,10 @@ func (m Model) peopleContactTabLines() []string {
 		" Profile: " + profile,
 	}
 	lines = append(lines, m.peopleOverviewBriefLines()...)
-	lines = append(lines, m.peopleOverviewRelationshipLines()...)
+	lines = append(lines, m.peopleState.relationship.Lines(
+		m.peopleState.contact, m.width, m.styles, m.spinnerIndicator(), m.reloadHint,
+	)...)
 	return append(lines, m.peopleOverviewNotesLines()...)
-}
-
-func (m Model) peopleOverviewRelationshipLines() []string {
-	year := m.peopleState.relationshipYear
-	heading := render.RelationshipAlignedLine("● Relationship", strconv.Itoa(year), max(m.width, 1))
-	switch {
-	case m.peopleState.contact != nil && m.peopleState.contact.ActivityCount == 0:
-		return []string{"", "No sent or received messages with this contact yet."}
-	case m.peopleState.relationshipLoading && m.peopleState.relationshipCalendar == nil:
-		return []string{"", heading, m.spinnerIndicator() + " Loading relationship activity..."}
-	case m.peopleState.relationshipErr != nil:
-		return []string{"", heading, m.peopleState.relationshipErr.Error() + m.reloadHint(" [r retry]")}
-	case m.peopleState.relationshipCalendar == nil:
-		return []string{"", heading, "Relationship activity has not loaded." + m.reloadHint(" Press r to retry.")}
-	default:
-		return append([]string{""}, render.RelationshipHeatmapLines(
-			m.peopleState.relationshipCalendar,
-			max(m.width, 1),
-			m.styles,
-			render.NoColorRequested(),
-		)...)
-	}
 }
 
 // reloadHint returns hint unless r belongs to the brief retry, which can spend

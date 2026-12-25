@@ -244,6 +244,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/tui/actions \
 	./internal/tui/contactform \
 	./internal/tui/directory \
+	./internal/tui/relationship \
 	./internal/tui/render \
 	./internal/tui/settings \
 	./internal/tui/tuitest \
