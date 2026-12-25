@@ -166,10 +166,6 @@ New CLI clients keep sending the existing flat wire names to daemons so they
 work with older daemons. New daemons accept both flat and grouped command paths
 before authorization and dispatch.
 
-The legacy `import <path> --type whatsapp` form still works. If the relative
-path matches a format subcommand name, write `./whatsapp` instead of `whatsapp`
-so Cobra does not select the `whatsapp` subcommand.
-
 ## Error recovery and exit codes
 
 Successful command data goes to stdout. Diagnostics, progress, and errors go to
