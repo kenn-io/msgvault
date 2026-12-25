@@ -726,9 +726,10 @@ func verifyWhatsAppDB(ctx context.Context, db *sql.DB) error {
 }
 
 func ensureSelf(ctx context.Context, s *store.Store, sourceID int64, opts ImportOptions) (int64, error) {
-	id, err := s.EnsureParticipantByPhone(ctx, opts.Phone, opts.DisplayName, "whatsapp")
-	if err != nil {
+	if _, err := s.EnsureParticipantByPhone(ctx, opts.Phone, opts.DisplayName, "whatsapp"); err != nil {
 		return 0, err
 	}
-	return id, recordOwnPhone(ctx, s, sourceID, id, opts.Phone)
+	// The observation holds the standard form, which matching needs when the
+	// number was typed with punctuation.
+	return s.EnsurePhoneParticipantFromSourceContext(ctx, sourceID, opts.Phone, "")
 }

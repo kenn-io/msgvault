@@ -212,24 +212,17 @@ func savedByPerson(ctx context.Context, tx *loggedTx, person int64, points []per
 	return false, nil
 }
 
-// formattedPhoneHeldElsewhere reports whether another person's sender stores
-// one of the numbers with separators, which no index finds. It reads attached
-// senders only, and checks eligibility for the ones that hold the number.
+// formattedPhoneHeldElsewhere reports whether another person's attached sender
+// stores one of the numbers with separators, which no index finds.
 func (s *Store) formattedPhoneHeldElsewhere(ctx context.Context, q *loggedTx, owner int64, points []personCreateContactPoint) (bool, error) {
 	for _, point := range points {
 		if point.kind != ContactAddressPhone {
 			continue
 		}
 		var held bool
-		err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM (`+s.observedContacts(true)+`) eligible
-			WHERE participant_id IN (
-				SELECT p.id FROM person_participants pp JOIN participants p ON p.id = pp.participant_id
-				WHERE pp.person_id <> ? AND `+StrippedPhoneSQL("p.phone_number")+` = ?
-				UNION ALL SELECT i.participant_id FROM person_participants pp
-				JOIN participant_identifiers i ON i.participant_id = pp.participant_id
-				WHERE pp.person_id <> ? AND `+StrippedPhoneSQL("i.identifier_value")+` = ?)
-			AND kind = 'phone' AND `+StrippedPhoneSQL("value")+` = ?)`,
-			owner, point.normalized, owner, point.normalized, point.normalized).Scan(&held)
+		err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM (`+s.observedContacts(true)+`) o
+			WHERE participant_id IN (SELECT participant_id FROM person_participants WHERE person_id <> ?)
+			AND kind = 'phone' AND `+StrippedPhoneSQL("value")+` = ?)`, owner, point.normalized).Scan(&held)
 		if err != nil || held {
 			return held, err
 		}
