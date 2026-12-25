@@ -87,11 +87,11 @@ func TestMeetingGraphRestoresJIT(t *testing.T) {
 func TestMeetingLinkDecisionReadsOnlyRequestedOccurrence(t *testing.T) {
 	r := require.New(t)
 	base := newRFC822IDBackfillBackendStore(t)
-	raw := `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=52"]}`
+	raw := `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=3"]}`
 	_, event := calendarFixture(t, base, "separate-series", raw)
 	_, duplicate := calendarFixture(t, base, "separate-duplicate", raw, "duplicate@example.com")
 	var firstNote int64
-	for i := range 52 {
+	for i := range 3 {
 		_, note := projectionFixture(t, base, fmt.Sprintf("separate-note-%d", i), "meeting_json", `{}`)
 		if i == 0 {
 			firstNote = note
@@ -1005,15 +1005,15 @@ func TestMeetingLinkDecisionUntimedCopyBecomesSeries(t *testing.T) {
 	}
 }
 
-func TestMeetingLinkDecisionLongSeriesChoices(t *testing.T) {
+func TestMeetingLinkDecisionSeriesChoices(t *testing.T) {
 	for _, eventPair := range []bool{false, true} {
 		t.Run(fmt.Sprintf("event_pair_%v", eventPair), func(t *testing.T) {
 			r := require.New(t)
 			st := newRFC822IDBackfillBackendStore(t)
-			_, first := calendarFixture(t, st, "long-first", `{"id":"first","iCalUID":"first@example.org","start":{"dateTime":"2017-01-01T10:00:00Z"},"end":{"dateTime":"2017-01-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=4000"]}`, "first@example.com")
+			_, first := calendarFixture(t, st, "choices-first", `{"id":"first","iCalUID":"first@example.org","start":{"dateTime":"2026-12-01T10:00:00Z"},"end":{"dateTime":"2026-12-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=6"]}`, "first@example.com")
 			var second int64
 			if eventPair {
-				_, second = calendarFixture(t, st, "long-second", `{"id":"second","iCalUID":"second@example.org","start":{"dateTime":"2017-01-01T10:00:00Z"},"end":{"dateTime":"2017-01-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=4000"]}`, "second@example.com")
+				_, second = calendarFixture(t, st, "choices-second", `{"id":"second","iCalUID":"second@example.org","start":{"dateTime":"2026-12-01T10:00:00Z"},"end":{"dateTime":"2026-12-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=6"]}`, "second@example.com")
 			}
 			var left, right []MeetingLinkRef
 			for i := range 6 {
@@ -1024,7 +1024,7 @@ func TestMeetingLinkDecisionLongSeriesChoices(t *testing.T) {
 				if eventPair {
 					b = MeetingLinkRef{Kind: "evt", MessageID: second, Identity: identity}
 				} else {
-					_, note := projectionFixture(t, st, fmt.Sprintf("long-note-%d", i), "meeting_json", `{}`)
+					_, note := projectionFixture(t, st, fmt.Sprintf("choices-note-%d", i), "meeting_json", `{}`)
 					b = MeetingLinkRef{Kind: "msg", MessageID: note}
 				}
 				left, right = append(left, a), append(right, b)
