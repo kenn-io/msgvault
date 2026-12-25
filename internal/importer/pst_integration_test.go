@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -689,6 +690,29 @@ func TestImportPst_DifferentEmailsWithOneMessageIDKeepTheirOwnFiles(t *testing.T
 }
 
 // Not parallel: it replaces the message reader.
+// Not parallel: it replaces the message and attachment readers.
+func TestImportPst_LaterExportReadsOnlyMailSentTheSameSecond(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t) // SQLite, whose columns hold any type
+	setPstFiles(t, nil, "a.bin")
+	hour := 10
+	setPstHeaders(t, func(id string) string {
+		return fmt.Sprintf("Message-ID: <%s@example.test>\r\nFrom: sender@example.test\r\nDate: Mon, 6 Jul 2015 %d:00:00 +0000", id, hour)
+	})
+	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+	_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
+	require.NoError(err)
+	// Reading a saved email's files now fails, so the import fails if it tries.
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE attachments SET size = 'damaged'`)
+	require.NoError(err)
+
+	hour = 11
+	later, err := ImportPst(t.Context(), st, laterPstExport(t), opts)
+	require.NoError(err)
+	require.False(later.HardErrors)
+	require.EqualValues(17, later.MessagesAdded)
+}
+
 func TestImportPst_LaterExportMatchesMailSavedWithoutItsSubject(t *testing.T) {
 	for _, tc := range []struct {
 		name, savedHeader string
