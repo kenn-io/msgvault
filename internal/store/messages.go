@@ -5391,7 +5391,7 @@ func (s *Store) RefreshStoredMessageFTSContext(ctx context.Context, messageID in
 	})
 }
 
-func (s *Store) refreshStoredMessageFTSTx(q boundQuerier, messageID int64, skipCurrent bool) error {
+func (s *Store) refreshStoredMessageFTSTx(q querier, messageID int64, skipCurrent bool) error {
 	if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
 		return err
 	}
@@ -5467,19 +5467,6 @@ func (s *Store) refreshPhoneSenderFTSPages(ctx context.Context, phone, messageTy
 		}
 		afterID = ids[len(ids)-1]
 	}
-}
-
-func (s *Store) refreshStoredMessageFTS(q boundQuerier, messageID int64) error {
-	if !s.FTS5Available() {
-		return nil
-	}
-	row, err := s.loadDerivedEmailText(q, messageID)
-	if err != nil {
-		return fmt.Errorf("load stored message for search: %w", err)
-	}
-	row.fts.Body = row.body
-	_, err = s.upsertFTSOrUnsearchable(q, row.fts)
-	return err
 }
 
 // BackfillFTS fills missing search entries from existing message data on SQLite.
@@ -6557,7 +6544,7 @@ func (s *Store) SplitConversationParticipantContext(ctx context.Context, sourceI
 			if err := refreshMessageAttributionWith(q, id); err != nil {
 				return err
 			}
-			if err := s.refreshStoredMessageFTS(q, id); err != nil {
+			if err := s.refreshStoredMessageFTSTx(q, id, false); err != nil {
 				return err
 			}
 		}
