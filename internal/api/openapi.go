@@ -17,7 +17,11 @@ import (
 // (info.version). It tracks the HTTP wire contract, not the binary build
 // version, so clients can reason about compatibility independently of releases.
 //
-// Record each change with a summary in internal/api/testdata/api-version-contracts.
+// An additive change needs no bump unless an older server would widen results or
+// actions (for example, by ignoring a new filter), which takes the next minor. A
+// breaking change, including a change in what an existing route or field means,
+// takes the next major.
+// Record each bump with a summary in internal/api/testdata/api-version-contracts.
 // See docs/development.md#api-schema-version-maintenance. Do not add entries here.
 //
 // 1.1.0: GET /api/v1/cli/search no longer blocks on the FTS completeness
@@ -543,8 +547,9 @@ import (
 // 5.151.0 adds optional chat handle publication for the CardDAV write target.
 // 5.152.0 adds CardDAV book publication policies.
 // 5.153.0 adds draft status, replies, edits, reactions, and file names to message reads.
-// 5.154.0 marks sources retired by a merge in source status and CLI accounts.
-const APISchemaVersion = "5.154.0"
+// 5.154.0 adds sort=date|relevance to CLI search.
+// 5.155.0 marks sources retired by a merge in source status and CLI accounts.
+const APISchemaVersion = "5.155.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

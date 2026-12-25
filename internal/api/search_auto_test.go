@@ -95,20 +95,8 @@ func (e failingEmbedder) Embed(_ context.Context, _ []string) ([][]float32, erro
 type offsetRecordingStore struct {
 	*mockStore
 
-	lastSearchOffset int
-	lastSearchLimit  int
-	lastQueryOffset  int
-	lastQueryLimit   int
-}
-
-func (s *offsetRecordingStore) SearchMessages(q string, offset, limit int) ([]APIMessage, int64, error) {
-	s.lastSearchOffset = offset
-	s.lastSearchLimit = limit
-	return s.mockStore.SearchMessages(q, offset, limit)
-}
-
-func (s *offsetRecordingStore) SearchMessagesContext(_ context.Context, q string, offset, limit int) ([]APIMessage, int64, error) {
-	return s.SearchMessages(q, offset, limit)
+	lastQueryOffset int
+	lastQueryLimit  int
 }
 
 func (s *offsetRecordingStore) SearchMessagesQuery(q *search.Query, offset, limit int) ([]APIMessage, int64, error) {
@@ -746,8 +734,8 @@ func TestHandleSearch_AutoPaginationParity(t *testing.T) {
 		assert.Equal("vector_not_enabled", resp.FallbackReason)
 		assert.Equal(3, resp.Page)
 		assert.Equal(2, resp.PageSize)
-		assert.Equal(5, st.lastSearchOffset)
-		assert.Equal(2, st.lastSearchLimit)
+		assert.Equal(5, st.lastQueryOffset)
+		assert.Equal(2, st.lastQueryLimit)
 	})
 
 	t.Run("fts_fallback_page_derives_offset_without_window_cap", func(t *testing.T) {
@@ -774,7 +762,7 @@ func TestHandleSearch_AutoPaginationParity(t *testing.T) {
 		var resp SearchResult
 		require.NoError(json.Unmarshal(w.Body.Bytes(), &resp))
 		assert.Equal(4, resp.Page)
-		assert.Equal(6, st.lastSearchOffset)
+		assert.Equal(6, st.lastQueryOffset)
 	})
 
 	t.Run("negative_offset_rejected", func(t *testing.T) {
@@ -898,7 +886,7 @@ func TestHandleSearch_AutoPaginationParity(t *testing.T) {
 				assert.Equal("fts", resp.Mode)
 				assert.Equal(tc.wantReason, resp.FallbackReason)
 				assert.Equal(4, resp.Page)
-				assert.Equal(6, st.lastSearchOffset)
+				assert.Equal(6, st.lastQueryOffset)
 				assert.Zero(backend.fusedRuns)
 				if tc.wantStale {
 					status, _ := srv.VectorStatus()
@@ -1205,7 +1193,7 @@ func TestHandleSearch_AutoScopeMismatchUsesWordSearch(t *testing.T) {
 			assert.Equal("fts", resp.Mode)
 			assert.Equal("index_scope_mismatch", resp.FallbackReason)
 			assert.Equal(page, resp.Page)
-			assert.Equal((page-1)*2, st.lastSearchOffset)
+			assert.Equal((page-1)*2, st.lastQueryOffset)
 			assert.Zero(backend.fusedRuns)
 		})
 	}

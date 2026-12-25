@@ -19828,7 +19828,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.154.0
+  version: 5.155.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -23994,6 +23994,11 @@ paths:
         - description: Message type filter; repeat or comma-separate for multiple values
           in: query
           name: message_type
+          schema:
+            type: string
+        - description: Order matches by date (default) or relevance
+          in: query
+          name: sort
           schema:
             type: string
         - description: "Source deletion scope: active (default), deleted, or any"

@@ -3,6 +3,7 @@
 package mcp
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log/slog"
@@ -19,6 +20,8 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -104,7 +107,7 @@ func TestSearchMetadataSingleRequestSQLiteStatements(t *testing.T) {
 			var requests atomic.Int32
 			adapter := metadataDaemon(t, query.NewSQLiteEngine(db), &requests)
 			observer.Reset()
-			result := runTool[paginatedSearchMessages](t, ToolSearchMetadata, newTestHandlers(adapter).searchMetadata, map[string]any{"query": tc.query, "limit": float64(2), "offset": float64(tc.offset)})
+			result := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, messages.ToolSearchMetadata, newTestHandlers(adapter).SearchMetadata, map[string]any{"query": tc.query, "limit": float64(2), "offset": float64(tc.offset)})
 			ids := make([]int64, 0, len(result.Data))
 			for _, message := range result.Data {
 				ids = append(ids, message.ID)
@@ -124,27 +127,35 @@ func TestRemoteSearchFastZeroLimitKeepsDefaultPage(t *testing.T) {
 	var requests atomic.Int32
 	adapter := metadataDaemon(t, query.NewSQLiteEngine(db), &requests)
 	observer.Reset()
-	messages, err := adapter.SearchFast(t.Context(), search.Parse("after:2023-01-01"), query.MessageFilter{}, 0, 0)
+	results, err := adapter.SearchFast(t.Context(), search.Parse("after:2023-01-01"), query.MessageFilter{}, 0, 0)
 	require.NoError(t, err)
-	assert.Len(messages, 3, "SearchFast keeps its default page; only the combined API uses zero for count-only")
+	assert.Len(results, 3, "SearchFast keeps its default page; only the combined API uses zero for count-only")
 	assert.Equal(int32(1), requests.Load())
 	assert.Len(observer.Statements(), 3)
 }
 
-// TestSearchByDomainsPagesThroughDaemon pages a real archive across offset
-// 1000 through MCP, the daemon adapter, and the HTTP handler.
+// Observe the bounds that reach the real query engine after MCP and HTTP parsing.
+type observedDomainSearch struct {
+	query.Engine
+
+	limit, offset atomic.Int64
+}
+
+func (e *observedDomainSearch) SearchByDomains(ctx context.Context, domains []string, after, before *time.Time, limit, offset int, sourceIDs []int64) (query.DomainSearchResult, error) {
+	e.limit.Store(int64(limit))
+	e.offset.Store(int64(offset))
+	return e.Engine.SearchByDomains(ctx, domains, after, before, limit, offset, sourceIDs)
+}
+
 func TestSearchByDomainsPagesThroughDaemon(t *testing.T) {
-	const total = 1501
 	db, _ := sqlobserve.Open(t, nil)
 	seedMetadataSearch(t, db)
-	_, err := db.ExecContext(t.Context(), `WITH RECURSIVE n(i) AS (SELECT 4 UNION ALL SELECT i+1 FROM n WHERE i < ?)
- INSERT INTO messages (id,conversation_id,source_id,source_message_id,message_type,sent_at,subject,snippet)
- SELECT i,1,1,'m'||i,'email',datetime('2024-02-01', '+'||i||' seconds'),'note '||i,'preview' FROM n;
- INSERT INTO participants (id,email_address,domain) VALUES (1,'peer@example.com','example.com');
- INSERT INTO message_recipients (message_id,participant_id,recipient_type) SELECT id,1,'to' FROM messages;`, total)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO participants (id,email_address,domain) VALUES (1,'peer@example.com','example.com');
+ INSERT INTO message_recipients (message_id,participant_id,recipient_type) SELECT id,1,'to' FROM messages;`)
 	require.NoError(t, err)
 	var requests atomic.Int32
-	h := newTestHandlers(metadataDaemon(t, query.NewSQLiteEngine(db), &requests))
+	engine := &observedDomainSearch{Engine: query.NewSQLiteEngine(db)}
+	h := newTestHandlers(metadataDaemon(t, engine, &requests))
 
 	type page struct {
 		returned, offset int
@@ -152,11 +163,11 @@ func TestSearchByDomainsPagesThroughDaemon(t *testing.T) {
 	}
 	var pages []page
 	var got []int64
-	offset := 1000
+	offset := 0
 	for range 3 {
-		resp := runTool[searchByDomainsResponse](t, "search_by_domains", h.searchByDomains, map[string]any{
+		resp := mcptest.RunTool[messages.SearchByDomainsResponse](t, "search_by_domains", h.SearchByDomains, map[string]any{
 			"domains": "example.com",
-			"limit":   float64(5000),
+			"limit":   float64(2),
 			"offset":  float64(offset),
 		})
 		pages = append(pages, page{resp.Returned, resp.Offset, resp.HasMore})
@@ -169,12 +180,26 @@ func TestSearchByDomainsPagesThroughDaemon(t *testing.T) {
 		offset += resp.Returned
 	}
 
-	assert.Equal(t, []page{{500, 1000, true}, {1, 1500, false}}, pages)
-	want := make([]int64, total-1000)
-	for i := range want {
-		want[i] = int64(total - 1000 - i)
-	}
-	assert.Equal(t, want, got, "newest first, each message once")
+	assert.Equal(t, []page{{2, 0, true}, {1, 2, false}}, pages)
+	assert.Equal(t, []int64{3, 2, 1}, got, "newest first, each message once")
+	beyond := mcptest.RunTool[messages.SearchByDomainsResponse](t, "search_by_domains", h.SearchByDomains, map[string]any{"domains": "example.com", "limit": float64(5000), "offset": float64(1500)})
+	assert.Equal(t, int64(500), engine.limit.Load())
+	assert.Equal(t, int64(1500), engine.offset.Load())
+	assert.Equal(t, 1500, beyond.Offset)
+	assert.Empty(t, beyond.Data)
+	assert.False(t, beyond.HasMore)
+}
+
+type observedDeletionSearch struct {
+	query.Engine
+
+	t        *testing.T
+	resolver query.BoundedDeletionTargetSearchResolver
+}
+
+func (e observedDeletionSearch) GetDeletionTargetsBySearchBounded(ctx context.Context, q *search.Query, filter query.MessageFilter, mode query.DeletionSearchMode, maxResults int) ([]query.DeletionTarget, int, error) {
+	assert.Equal(e.t, query.MaxDeletionTargetSearchResults, maxResults, "the resolver must request one overflow result")
+	return e.resolver.GetDeletionTargetsBySearchBounded(ctx, q, filter, mode, maxResults)
 }
 
 func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchRequest(t *testing.T) {
@@ -191,12 +216,12 @@ func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchReq
 		req.NoError(err)
 	}
 	var metadataIDs, bodyIDs []string
-	for i := range 600 {
+	for i := range 3 {
 		id := fmt.Sprintf("meta-%03d", i)
 		persist(id, "selectionmarker", "filler")
 		metadataIDs = append(metadataIDs, id)
 	}
-	for i := range 150 {
+	for i := range 2 {
 		id := fmt.Sprintf("body-%03d", i)
 		persist(id, "plain", "bodyneedle")
 		bodyIDs = append(bodyIDs, id)
@@ -204,20 +229,23 @@ func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchReq
 	req.NoError(tx.Commit())
 	indexed, err := st.BackfillFTS(nil)
 	req.NoError(err)
-	req.Equal(int64(750), indexed)
-	// Without statistics PostgreSQL can plan the search to run for minutes.
-	_, err = st.DB().ExecContext(t.Context(), "ANALYZE")
-	req.NoError(err)
+	req.Equal(int64(len(metadataIDs)+len(bodyIDs)), indexed)
 	var requests atomic.Int32
 	var boundedRequests atomic.Int32
-	daemon := metadataDaemonWithPeer(t, query.NewEngine(st.DB(), st.IsPostgreSQL()), &requests,
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	resolver, ok := engine.(query.BoundedDeletionTargetSearchResolver)
+	req.True(ok)
+	daemon := metadataDaemonWithPeer(t, observedDeletionSearch{Engine: engine, resolver: resolver, t: t}, &requests,
 		&boundedRequests, "203.0.113.9:4242", st)
 
 	stage := func(t *testing.T, args map[string]any) (*captureDeletionManifestSaver, stageDeletionResponse) {
 		t.Helper()
 		saver := &captureDeletionManifestSaver{}
-		h := &handlers{engine: daemon, manifestSaver: saver}
-		result := runTool[stageDeletionResponse](t, "stage_deletion", h.stageDeletion, args)
+		h := &handlers{
+			Engine:        daemon,
+			manifestSaver: saver,
+		}
+		result := mcptest.RunTool[stageDeletionResponse](t, "stage_deletion", h.stageDeletion, args)
 		require.NotNil(t, saver.manifest)
 		return saver, result
 	}
@@ -227,25 +255,28 @@ func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchReq
 		before := boundedRequests.Load()
 		saver, result := stage(t, map[string]any{"query": "subject:selectionmarker"})
 		assert.ElementsMatch(metadataIDs, saver.manifest.GmailIDs)
-		assert.Equal(600, result.MessageCount)
+		assert.Equal(len(metadataIDs), result.MessageCount)
 		assert.Equal(before+1, boundedRequests.Load())
 		assert.Zero(requests.Load(), "bounded staging must not call paginated fast search")
 	})
 	t.Run("full-text fallback stages with a second bounded request", func(t *testing.T) {
 		assert := assert.New(t)
 		// The daemon refuses to stage by text until its first index check finishes.
-		probe := &handlers{engine: daemon, manifestSaver: &captureDeletionManifestSaver{}}
+		probe := &handlers{
+			Engine:        daemon,
+			manifestSaver: &captureDeletionManifestSaver{},
+		}
 		for {
-			result := callToolDirect(t, "stage_deletion", probe.stageDeletion, map[string]any{"query": "bodyneedle"})
-			if !result.isError {
+			result := mcptest.CallToolDirect(t, "stage_deletion", probe.stageDeletion, map[string]any{"query": "bodyneedle"})
+			if !result.IsError {
 				break
 			}
-			require.Contains(t, resultText(t, result), "search_index_incomplete")
+			require.Contains(t, mcptest.ResultText(t, result), "search_index_incomplete")
 		}
 		before := boundedRequests.Load()
 		saver, result := stage(t, map[string]any{"query": "bodyneedle"})
 		assert.ElementsMatch(bodyIDs, saver.manifest.GmailIDs)
-		assert.Equal(150, result.MessageCount)
+		assert.Equal(len(bodyIDs), result.MessageCount)
 		assert.Equal(before+2, boundedRequests.Load())
 		assert.Zero(requests.Load(), "bounded staging must not call paginated fast search")
 	})
@@ -261,13 +292,13 @@ func TestSearchMetadataSenderSearchRoundTrip(t *testing.T) {
 	h := newTestHandlers(metadataDaemon(t, query.NewSQLiteEngine(db), &requests))
 	for _, tool := range []struct {
 		name    string
-		handler toolHandler
+		handler mcptest.ToolHandler
 	}{
-		{ToolSearchMetadata, h.searchMetadata},
-		{ToolSearchMessages, h.searchMessages},
+		{messages.ToolSearchMetadata, h.SearchMetadata},
+		{messages.ToolSearchMessages, h.SearchMessages},
 	} {
 		t.Run(tool.name, func(t *testing.T) {
-			response := runTool[paginatedSearchMessages](t, tool.name, tool.handler, map[string]any{"query": "from:alex"})
+			response := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, tool.name, tool.handler, map[string]any{"query": "from:alex"})
 			var ids []int64
 			for _, row := range response.Data {
 				ids = append(ids, row.ID)
@@ -291,13 +322,13 @@ func TestKeywordSearchAttachmentCountsThroughDaemon(t *testing.T) {
 	h := newTestHandlers(metadataDaemonWithPeer(t, engine, nil, nil, "", f.Store))
 	for _, tc := range []struct {
 		name    string
-		handler toolHandler
+		handler mcptest.ToolHandler
 	}{
-		{ToolSearchMetadata, h.searchMetadata},
-		{ToolSearchMessageBodies, h.searchMessageBodies},
+		{messages.ToolSearchMetadata, h.SearchMetadata},
+		{messages.ToolSearchMessageBodies, h.SearchMessageBodies},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result := runTool[paginatedSearchMessages](t, tc.name, tc.handler, map[string]any{"query": "seaglass"})
+			result := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, tc.name, tc.handler, map[string]any{"query": "seaglass"})
 			require.Len(t, result.Data, len(want))
 			counts := make(map[int64]int)
 			for _, hit := range result.Data {
@@ -325,12 +356,12 @@ func TestConversationSearchTools(t *testing.T) {
 	session := task5ConnectClient(t, ServeOptions{Engine: adapter}, false)
 	grouped, ok := engine.(query.ConversationSearcher)
 	require.True(t, ok)
-	for _, name := range []string{ToolSearchMetadata, ToolSearchMessageBodies} {
+	for _, name := range []string{messages.ToolSearchMetadata, messages.ToolSearchMessageBodies} {
 		t.Run(name, func(t *testing.T) {
 			// Compare both transports with the engine without prescribing its ranking.
 			var first *query.SearchFastResult
 			var err error
-			if name == ToolSearchMessageBodies {
+			if name == messages.ToolSearchMessageBodies {
 				first, err = grouped.SearchBodyConversations(t.Context(), search.Parse("project"), 1, 0)
 			} else {
 				first, err = grouped.SearchFastConversations(t.Context(), search.Parse("project"), query.MessageFilter{}, 1, 0)
@@ -356,7 +387,7 @@ func TestConversationSearchTools(t *testing.T) {
 				}
 				for _, response := range responses {
 					require.False(t, response.IsError, task5SDKResultText(response))
-					result := task5StructuredAs[paginatedResponse[keywordItem]](t, response)
+					result := task5StructuredAs[messages.BodySearchPage[messages.KeywordItem]](t, response)
 					assert.Equal(t, page.more, result.HasMore)
 					assert.Equal(t, page.returned, result.Returned)
 					assert.Equal(t, page.offset, result.Offset)
@@ -377,7 +408,7 @@ func TestConversationSearchTools(t *testing.T) {
 					assert.Equal(t, want.Subject, hit.Subject)
 					assert.Equal(t, want.NewestAt.Format(time.RFC3339Nano), hit.NewestAt)
 					assert.Equal(t, want.SentAt.UTC(), hit.SentAt.UTC())
-					if name == ToolSearchMessageBodies {
+					if name == messages.ToolSearchMessageBodies {
 						require.NotEmpty(t, want.BodyContextSnippets)
 						require.NotEmpty(t, hit.Matches)
 						assert.Equal(t, want.BodyContextSnippets[0], hit.Matches[0].Snippet)
@@ -394,7 +425,7 @@ func TestConversationSearchAdapterBodyProbeBudget(t *testing.T) {
 	id := f.PersistBodySearchProbe()
 	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
 	adapter := metadataDaemonWithPeer(t, engine, nil, nil, "", f.Store)
-	page := runTool[paginatedResponse[keywordItem]](t, ToolSearchMessageBodies, newTestHandlers(adapter).searchMessageBodies,
+	page := mcptest.RunTool[messages.BodySearchPage[messages.KeywordItem]](t, messages.ToolSearchMessageBodies, newTestHandlers(adapter).SearchMessageBodies,
 		map[string]any{"query": "needle", "group_by": "conversation", "limit": float64(1)})
 	require.Len(t, page.Data, 1)
 	assert.True(t, page.HasMore)

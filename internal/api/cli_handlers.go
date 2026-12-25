@@ -487,6 +487,7 @@ type CLISyncRequest struct {
 	After                 string
 	Limit                 int
 	OperationID           string
+	YieldGate             func() bool `json:"-"`
 	Folders               []string
 	SkipFolders           []string
 }
@@ -2508,6 +2509,14 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parsed.DeletionScope = deletionScope
+	switch r.URL.Query().Get("sort") {
+	case "", "date":
+	case "relevance":
+		parsed.SortRelevance = true
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_sort", "Use date or relevance for sort.")
+		return
+	}
 	for _, raw := range r.URL.Query()["message_type"] {
 		for typ := range strings.SplitSeq(raw, ",") {
 			typ = strings.TrimSpace(strings.ToLower(typ))
