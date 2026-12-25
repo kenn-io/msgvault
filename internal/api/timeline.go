@@ -143,8 +143,10 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	src.Clock = s.clockNow
 	src.Agenda = s.personAgendaOperations
+	var evidence *gatedLoopEvidence
 	if src.Store != nil {
-		src.Loops = &gatedLoopEvidence{Store: src.Store, gate: s.operationGate}
+		evidence = &gatedLoopEvidence{Store: src.Store, readOnly: true}
+		src.Loops = evidence
 	}
 	if s.withholdsVerification(r) {
 		src.MaskMessages = s.classifyVerification
@@ -179,7 +181,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	// #nosec G705 -- Encoded JSON or Markdown is served as non-HTML with nosniff.
 	_, _ = w.Write(data)
-	if result.LoopsIncomplete || result.LoopsUnchecked {
+	if result.LoopsIncomplete || result.LoopsUnchecked || (evidence != nil && evidence.missed) {
 		var personID int64
 		if result.Person != nil {
 			personID = result.Person.PersonID

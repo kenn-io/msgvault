@@ -550,3 +550,85 @@ func TestFillsUncheckedMailWithCompleteCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestTimelineListsQuestionWithoutSavingEvidence(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	sentAt := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
+	f.PersistEmail(storetest.EmailSpec{
+		From:    "alice@example.test",
+		To:      []string{storetest.OwnerAddress},
+		Subject: "Contract draft",
+		Body:    "Can you send the contract?",
+		SentAt:  sentAt,
+	})
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+
+	srv := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
+	srv.clock = func() time.Time { return sentAt.Add(48 * time.Hour) }
+	shutdownLoopServer(t, srv)
+
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?date=2026-10-22", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var tl timeline.Timeline
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
+	require.Len(t, tl.OpenLoops, 1)
+	assert.False(t, tl.LoopsIncomplete)
+
+	var saved int
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence`).Scan(&saved))
+	assert.Zero(t, saved)
+}
+
+func TestTimelineFillsUncheckedChatEvidence(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	sentAt := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
+	source, err := f.Store.GetOrCreateSourceContext(t.Context(), "whatsapp", storetest.OwnerAddress)
+	require.NoError(t, err)
+	require.NoError(t, f.Store.AddAccountIdentity(source.ID, storetest.OwnerAddress, "manual"))
+	owner := f.EnsureParticipant(storetest.OwnerAddress, "Owner", "example.com")
+	friend := f.EnsureParticipant("alice@example.test", "Alice", "example.test")
+	conversation, err := f.Store.EnsureConversationWithType(source.ID, "chat-question", "direct_chat", "Question")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.EnsureConversationParticipant(conversation, owner, "member"))
+	require.NoError(t, f.Store.EnsureConversationParticipant(conversation, friend, "member"))
+	_, err = f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID:        source.ID,
+			ConversationID:  conversation,
+			MessageType:     "whatsapp",
+			SourceMessageID: "chat-q-1",
+			SenderID:        sql.NullInt64{Int64: friend, Valid: true},
+			SentAt:          sql.NullTime{Time: sentAt, Valid: true},
+		},
+		BodyText: sql.NullString{String: "Can you send the contract?", Valid: true},
+	})
+	require.NoError(t, err)
+
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+
+	srv := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
+	srv.clock = func() time.Time { return sentAt.Add(48 * time.Hour) }
+	t.Cleanup(func() { shutdownLoopServer(t, srv) })
+
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?date=2026-10-22", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var tl timeline.Timeline
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
+	require.Len(t, tl.OpenLoops, 1)
+	assert.False(t, tl.LoopsIncomplete)
+
+	srv.importWG.Wait()
+	var saved int
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence WHERE facts IS NOT NULL`).Scan(&saved))
+	assert.Equal(t, 1, saved)
+}
