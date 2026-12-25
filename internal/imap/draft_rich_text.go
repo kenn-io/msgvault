@@ -249,7 +249,7 @@ func (m *draftTextMatcher) match(from int, value string) (int, []int) {
 // matchItem matches value like match, but starts a new list item's search past
 // its marker, so that text such as "1" isn't found in the marker itself.
 // after is the HTML from value on: a typed number on a longer line there is text.
-func (m *draftTextMatcher) matchItem(from int, value string, bold, item bool, after string) (int, []int) {
+func (m *draftTextMatcher) matchItem(from int, value string, bold, item, inList bool, after string) (int, []int) {
 	skip := 0
 	if item && strings.TrimSpace(value) != "" {
 		rest := "\n" + m.plain[from:]
@@ -258,7 +258,7 @@ func (m *draftTextMatcher) matchItem(from int, value string, bold, item bool, af
 		}
 	}
 	offset, positions := m.match(from+skip, value)
-	if skip > 0 && (offset < 0 || !draftDecorationOnly(m.plain[from:from+skip+offset], bold, true)) {
+	if skip > 0 && inList && (offset < 0 || !draftDecorationOnly(m.plain[from:from+skip+offset], bold, true)) {
 		line, _, _ := strings.Cut(msgmime.StripHTML(strings.ReplaceAll(after, "\n", " ")), "\n")
 		if len(strings.Fields(line)) > 1 {
 			return m.match(from, value)
@@ -289,6 +289,9 @@ func draftHTMLText(value string, before, after byte) string {
 	}
 	return out.String()
 }
+
+// Inline tags that enclose nothing, so never nest text.
+var draftVoidTags = []string{"area", "base", "col", "embed", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 
 var draftListMarkers = regexp.MustCompile(`\n[ \t]*(?:-|[0-9]+\.) `)
 var draftPlainDecorations = regexp.MustCompile(`(?m)<https?://[^>\s]+>|\[image: [^\]\r\n]*\]|^\s*>+ ?|^-- ?$`)
@@ -465,7 +468,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if hidden == "" && (tag == "head" || tag == "script" || tag == "style") {
 				hidden = tag
 			}
-			if hidden == "" && kind == xhtml.StartTagToken && !isBlockOrStructuralTag(tag) && tag != "img" && tag != "wbr" && tag != "input" {
+			if hidden == "" && kind == xhtml.StartTagToken && !isBlockOrStructuralTag(tag) && !slices.Contains(draftVoidTags, tag) {
 				if runDepth == 0 {
 					runStart, run = start, ""
 				}
@@ -508,7 +511,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 				}
 				link = nil
 			}
-			if hidden == "" && runDepth > 0 && !isBlockOrStructuralTag(tag) {
+			if hidden == "" && runDepth > 0 && !isBlockOrStructuralTag(tag) && !slices.Contains(draftVoidTags, tag) {
 				runDepth--
 				if runDepth == 0 {
 					switch run {
@@ -548,7 +551,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 					continue
 				}
 			}
-			offset, positions := matcher.matchItem(plainAt, value, boldGap, listGap, original[start:])
+			offset, positions := matcher.matchItem(plainAt, value, boldGap, listGap, listDepth > 0, original[start:])
 			if offset < 0 {
 				if strings.TrimSpace(value) != "" {
 					return "", errors.New("draft text and HTML alternatives differ")
