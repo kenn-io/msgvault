@@ -519,7 +519,33 @@ func TestDraftHTMLReversedListDeletion(t *testing.T) {
 	assert.Equal(t, "<ol reversed start=\"3\"><li>A</li><li value=\"1\">C</li></ol>", got)
 }
 
-func TestDraftHTMLAppendAfterBoldLine(t *testing.T) {
-	_, err := editDraftHTML("<p><b>Note</b></p><p>Bye</p>", "*Note*\n\nBye", "*Note* more\n\nBye")
-	require.ErrorContains(t, err, "touches formatting")
+func TestDraftHTMLInsertBesideBold(t *testing.T) {
+	const day = "<div>see you <b>Monday</b></div>"
+	for _, tc := range []struct{ markup, plain, edited, want string }{
+		{day, "see you *Monday*", "see you *Monday* at noon", "<div>see you <b>Monday</b> at noon</div>"},
+		{day, "see you *Monday*\n", "see you *Monday*.\n", "<div>see you <b>Monday</b>.</div>"},
+		{"<div><b>Monday</b> works</div>", "*Monday* works", "Next *Monday* works", "<div>Next <b>Monday</b> works</div>"},
+		{"<p><b>Note</b></p><p>Bye</p>", "*Note*\n\nBye", "*Note* more\n\nBye", "<p><b>Note</b> more</p><p>Bye</p>"},
+		{"<p>Hi</p><p><b><i>Note</i></b></p>", "Hi\n\n*Note*", "Hi\n\nThe *Note*", "<p>Hi</p><p>The <b><i>Note</i></b></p>"},
+		{`<p><a href="https://example.org"><b>here</b></a></p>`, "*here*", "*here* now", `<p><a href="https://example.org"><b>here</b></a> now</p>`},
+	} {
+		got, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
+		require.NoError(t, err, tc.edited)
+		assert.Equal(t, tc.want, got)
+	}
+	_, err := editDraftHTML("<ul><li><b>A</b></li></ul>", "- *A*", "- *A*\nB")
+	require.ErrorContains(t, err, "adding lines in or after a list item")
+}
+
+func TestDraftHTMLTypedListMarkers(t *testing.T) {
+	for _, tc := range []struct{ list, plain string }{
+		{"<ol><li>1. Plan</li><li>2. Ship</li></ol>", "1. Plan\n2. Ship"},
+		{"<ol><li>1. Plan</li></ol>", "1. 1. Plan"},
+		{"<ul><li>- Plan</li></ul>", "- Plan"},
+		{"<ol><li>1. Call</li><li>1. Call Bob</li></ol>", "1. Call\n1. Call Bob"},
+	} {
+		got, err := editDraftHTML("<div>Hello</div>"+tc.list, "Hello\n"+tc.plain, "Hi\n"+tc.plain)
+		require.NoError(t, err, tc.plain)
+		assert.Equal(t, "<div>Hi</div>"+tc.list, got)
+	}
 }

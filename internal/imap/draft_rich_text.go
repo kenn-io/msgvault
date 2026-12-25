@@ -81,6 +81,9 @@ func paragraphBreak(gap, leftBlock, rightBlock string) bool {
 var (
 	draftLeadingInlineEnds    = regexp.MustCompile(`(?i)^(?:\s*</(?:b|strong|i|em|u|s|span|font|a)\s*>)*`)
 	draftTrailingInlineStarts = regexp.MustCompile(`(?i)(?:<(?:b|strong|i|em|u|s|span|font|a)(?:\s[^<>]*)?>\s*)*$`)
+	// The inline run through its last closing, or from its first opening, bold or link tag.
+	draftBoldEnd   = regexp.MustCompile(`(?i)^(?:\s*</(?:b|strong|i|em|u|s|span|font|a)\s*>)*\s*</(?:b|strong|a)\s*>`)
+	draftBoldStart = regexp.MustCompile(`(?i)<(?:b|strong|a)(?:\s[^<>]*)?>(?:\s*<(?:b|strong|i|em|u|s|span|font|a)(?:\s[^<>]*)?>)*\s*$`)
 )
 
 // appendDraftBreak adds a layout span for the newlines between the last text
@@ -101,6 +104,29 @@ func appendDraftBreak(spans []draftTextSpan, before, plain string, from int, blo
 		return spans
 	}
 	return append(spans, draftTextSpan{start: from, end: from + len(gap), htmlStart: prev.htmlEnd + start, htmlEnd: prev.htmlEnd + end, value: gap, layout: true})
+}
+
+// draftOutsideBold returns a span for text inserted at pos when only bold
+// markers in plain separate it from a neighboring bold element, so the text lands
+// outside that element. spans[i] is the first span ending after pos.
+func draftOutsideBold(original, plain string, spans []draftTextSpan, i, pos int) (draftTextSpan, bool) {
+	marker := func(from, to int) bool { return from < to && strings.Trim(plain[from:to], "*") == "" }
+	at, next := -1, draftTextSpan{}
+	if i > 0 && marker(spans[i-1].end, pos) {
+		next = spans[i-1]
+		if tags := draftBoldEnd.FindString(original[next.htmlEnd:]); tags != "" {
+			at = next.htmlEnd + len(tags)
+		}
+	}
+	// Text touching the preceding span keeps that span's style.
+	if at < 0 && i < len(spans) && marker(pos, spans[i].start) && (i == 0 || spans[i-1].layout || spans[i-1].end != pos) {
+		next = spans[i]
+		if loc := draftBoldStart.FindStringIndex(original[:next.htmlStart]); loc != nil {
+			at = loc[0]
+		}
+	}
+	// A layout span's value is written as inserted, with ordinary spaces.
+	return draftTextSpan{start: pos, end: pos, htmlStart: at, htmlEnd: at, layout: true, inList: next.inList, linkAddress: next.linkAddress}, at >= 0
 }
 
 // draftDeletesBlankAfter reports whether the deletion covering the text that
@@ -246,7 +272,8 @@ func (m *draftTextMatcher) match(from int, value string) (int, []int) {
 }
 
 // matchItem matches value like match, but starts a new list item's search past
-// its marker, so that text such as "1" isn't found in the marker itself.
+// its marker, so that text such as "1" isn't found in the marker itself. Where
+// that finds nothing, the marker is part of the text, as in a typed "1. Plan".
 func (m *draftTextMatcher) matchItem(from int, value string, bold, item bool) (int, []int) {
 	skip := 0
 	if item && strings.TrimSpace(value) != "" {
@@ -256,6 +283,9 @@ func (m *draftTextMatcher) matchItem(from int, value string, bold, item bool) (i
 		}
 	}
 	offset, positions := m.match(from+skip, value)
+	if skip > 0 && (offset < 0 || !draftDecorationOnly(m.plain[from:from+skip+offset], bold, true)) {
+		return m.match(from, value)
+	}
 	if offset < 0 {
 		return -1, nil
 	}
@@ -574,6 +604,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		return original[:emptyAt] + draftHTMLText(edited, 0, 0) + original[emptyAt:], nil
 	}
 	formatting := errors.New("this edit touches formatting; make it in your mail client")
+	listLines := errors.New("adding lines in or after a list item in a formatted draft is not supported; add it in your mail client")
 	delta := 0
 	for _, edit := range edits {
 		i := sort.Search(len(spans), func(i int) bool { return spans[i].end > edit.Start })
@@ -620,6 +651,19 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			}
 		}
 		delta += len(edit.New) - (edit.End - edit.Start)
+		if edit.Start == edit.End {
+			if span, ok := draftOutsideBold(original, plain, spans, i, edit.Start); ok {
+				if span.linkAddress {
+					return "", errors.New("edit changes a link address")
+				}
+				if span.inList && strings.Contains(edit.New, "\n") {
+					return "", listLines
+				}
+				span.edits = []udiff.Edit{{New: edit.New}}
+				spans = slices.Insert(spans, i, span)
+				continue
+			}
+		}
 		// An insertion at a boundary inherits the preceding text's style.
 		if edit.Start == edit.End && i > 0 && spans[i-1].end == edit.Start {
 			// A layout span belongs to the boundary, not the following text.
@@ -641,7 +685,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if pos == edit.Start {
 				newText = edit.New
 				if span.inList && strings.Contains(newText, "\n") {
-					return "", errors.New("adding lines in or after a list item in a formatted draft is not supported; add it in your mail client")
+					return "", listLines
 				}
 			}
 			span.edits = append(span.edits, udiff.Edit{Start: pos - span.start, End: end - span.start, New: newText})
