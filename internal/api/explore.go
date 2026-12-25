@@ -432,6 +432,18 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		s.writeExploreError(r.Context(), w, err)
 		return
 	}
+	if !fillMessageMarks(s, w, r, result.Rows, func(row *query.EntryRow) int64 {
+		// The mark describes the shown text: the excerpt's message, else the anchor.
+		if row.Match.StrongestExcerpt != "" && row.StrongestMatchedMessageID != nil {
+			return *row.StrongestMatchedMessageID
+		}
+		if row.AnchorMessageID == nil {
+			return 0
+		}
+		return *row.AnchorMessageID
+	}, func(row *query.EntryRow, m store.MessageMarks) { row.IsDraft = m.IsDraft }) {
+		return
+	}
 	identitiesStarted := time.Now()
 	err = s.hydrateExploreIdentityMatches(r.Context(), result.Rows)
 	addExploreTiming(w, "identities", time.Since(identitiesStarted))
