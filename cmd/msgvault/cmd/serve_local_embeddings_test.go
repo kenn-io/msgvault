@@ -1123,6 +1123,14 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			require.NoError(t, err)
 
 			if tc.turnOn {
+				f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
+					return embedlocal.Status{OllamaAvailable: true, DownloadBytes: 290000000}, nil
+				}
+				status, inspectErr := f.controller.Inspect(f.ctx)
+				require.NoError(t, inspectErr)
+				assert.Equal(t, "server", status.Provider)
+				assert.Equal(t, embeddingServerLabel(recorded), status.Server)
+				assert.Zero(t, status.DownloadBytes)
 				err = f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {})
 			} else {
 				err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
@@ -1298,7 +1306,9 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 		return embedlocal.Status{DownloadBytes: 1}, nil
 	}
 	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return f.endpoint.URL + "/v1", nil }
-	f.controller.install = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
+	var installOpts embedlocal.InstallOptions
+	f.controller.install = func(_ context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		installOpts = opts
 		return embedlocal.Installation{DataDir: dir, Executable: "installed"}, nil
 	}
 	started := make(chan context.Context, 1)
@@ -1334,6 +1344,7 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	}
 	candidate, ok := api.PublishedVectorConfig(buildCtx)
 	require.True(t, ok)
+	assert.True(t, installOpts.SkipGPUPacks)
 	assert.False(t, stopped, "the Nomic server should keep running during the build")
 	assert.Equal(t, embedlocal.Granite30MModel, candidate.Embeddings.Model)
 	assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)

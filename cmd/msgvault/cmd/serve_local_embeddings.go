@@ -106,6 +106,12 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 		}
 		cfg.Enabled = false
 	}
+	if !configured && !store.IsPostgresURL(c.dbPath) {
+		if named := c.namedServer(ctx); named != nil {
+			return api.LocalEmbeddingsStatus{Enabled: cfg.Enabled, Provider: "server", Server: embeddingServerLabel(named.URL),
+				Phase: "idle", Running: running, Error: initError}, nil
+		}
+	}
 	model := builtinTextModel(cfg.Embeddings)
 	dir, err := localEmbeddingsDirFor(ctx, model)
 	if err != nil {
