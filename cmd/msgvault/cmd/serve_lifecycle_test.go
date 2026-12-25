@@ -507,45 +507,47 @@ func startBlockingDaemonStandIn(t *testing.T) *exec.Cmd {
 
 // Windows refuses a normal window that opens a daemon started from an
 // administrator window, while its create time and liveness stay readable.
-func TestDaemonStopWhenProcessOpenIsRefused(t *testing.T) {
+func TestDaemonStopWhenProcessOpenFails(t *testing.T) {
 	require := require.New(t)
 	dataDir := t.TempDir()
+	lock, err := tryAcquireDaemonOwnerLock(dataDir)
+	require.NoError(err, "hold daemon ownership")
+	t.Cleanup(func() { _ = lock.Close() })
 	standIn := startBlockingDaemonStandIn(t)
 	stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return 1_000, true })
 	previousFind, previousShutdown := findDaemonProcessForRun, requestDaemonShutdownForRun
 	t.Cleanup(func() {
 		findDaemonProcessForRun, requestDaemonShutdownForRun = previousFind, previousShutdown
 	})
-	findDaemonProcessForRun = func(int) (*os.Process, error) { return nil, os.ErrPermission }
-	shutdownAccepted, daemonExits := false, false
+	openErr := os.ErrPermission
+	findDaemonProcessForRun = func(int) (*os.Process, error) { return nil, openErr }
+	shutdownAccepted := false
 	requestDaemonShutdownForRun = func(daemon.RuntimeRecord) (bool, error) {
-		if daemonExits {
-			require.NoError(standIn.Process.Kill(), "daemon stand-in exits")
-			_ = standIn.Wait()
+		if !shutdownAccepted {
+			return false, nil
 		}
-		return shutdownAccepted, nil
+		require.NoError(standIn.Process.Kill(), "daemon stand-in exits")
+		_ = standIn.Wait()
+		require.NoError(lock.Close(), "release daemon ownership")
+		return true, nil
 	}
-	rec := daemon.RuntimeRecord{
+	_, err = daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
 		PID:      standIn.Process.Pid,
 		Network:  daemon.NetworkTCP,
 		Address:  "127.0.0.1:1",
 		Service:  daemonService,
 		Metadata: map[string]string{runtimeCreateTime: "1000"},
-	}
-	_, err := daemonRuntimeStore(dataDir).Write(rec)
+	})
 	require.NoError(err, "write runtime record")
 	cmd, stdout, _ := lifecycleTestCommand(t)
 
-	require.ErrorIs(runServeStopWithAPIKey(cmd, dataDir, ""), os.ErrPermission, "no way to signal")
+	require.ErrorContains(runServeStopWithAPIKey(cmd, dataDir, ""), "shutdown endpoint is unavailable")
 	require.True(daemon.ProcessAlive(standIn.Process.Pid), "daemon keeps running")
 
-	shutdownAccepted = true
-	var out bytes.Buffer
-	require.ErrorIs(stopDaemonProcess(&out, rec, "", time.Millisecond, nil), os.ErrPermission, "no way to kill")
-	require.True(daemon.ProcessAlive(standIn.Process.Pid), "daemon outlives the grace period")
-	assert.NotContains(t, out.String(), "force-killing")
+	openErr = os.ErrInvalid
+	require.ErrorIs(runServeStopWithAPIKey(cmd, dataDir, ""), os.ErrInvalid)
 
-	daemonExits = true
+	openErr, shutdownAccepted = os.ErrPermission, true
 	require.NoError(runServeStopWithAPIKey(cmd, dataDir, ""))
 	assert.Contains(t, stdout.String(), "Stopped msgvault")
 }

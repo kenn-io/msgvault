@@ -672,10 +672,14 @@ func stopDaemonProcess(out io.Writer, rec daemon.RuntimeRecord, apiKey string, g
 	if !processIdentityConfirmed(rec) {
 		return fmt.Errorf("cannot confirm pid %d is the recorded msgvault daemon", rec.PID)
 	}
+	process, err := findDaemonProcessForRun(rec.PID)
 	// Windows refuses to open a daemon started from an administrator window.
-	// Only signaling or killing needs the process, so fail there instead. Open
-	// it here so the identity rechecks below cover the process we hold.
-	process, findErr := findDaemonProcessForRun(rec.PID)
+	if errors.Is(err, os.ErrPermission) {
+		return stopDaemonByAuthenticatedEndpoint(out, filepath.Dir(rec.SourcePath), rec, apiKey, grace)
+	}
+	if err != nil {
+		return fmt.Errorf("find process: %w", err)
+	}
 	// Capture what the daemon is working on BEFORE requesting shutdown: the
 	// API listener closes as soon as shutdown starts, so this is the last
 	// chance to learn what a long operation drain is waiting on.
@@ -689,9 +693,6 @@ func stopDaemonProcess(out io.Writer, rec daemon.RuntimeRecord, apiKey string, g
 		if !processIdentityConfirmed(rec) {
 			return fmt.Errorf("cannot confirm pid %d is still the recorded msgvault daemon", rec.PID)
 		}
-		if findErr != nil {
-			return fmt.Errorf("find process: %w", findErr)
-		}
 		if err := signalDaemonProcess(process); err != nil {
 			return fmt.Errorf("signal process: %w", err)
 		}
@@ -699,14 +700,11 @@ func stopDaemonProcess(out io.Writer, rec daemon.RuntimeRecord, apiKey string, g
 	if waitForDaemonExitWithProgress(out, rec, op, grace, daemonProbeTick, recordedDaemonStillPresent) {
 		return nil
 	}
+	_, _ = fmt.Fprintf(out, "msgvault (pid %d) did not exit within %s; force-killing it.\n",
+		rec.PID, grace.Round(time.Second))
 	if !processIdentityConfirmed(rec) {
 		return fmt.Errorf("cannot confirm pid %d is still the recorded msgvault daemon", rec.PID)
 	}
-	if findErr != nil {
-		return fmt.Errorf("find process: %w", findErr)
-	}
-	_, _ = fmt.Fprintf(out, "msgvault (pid %d) did not exit within %s; force-killing it.\n",
-		rec.PID, grace.Round(time.Second))
 	if err := killDaemonProcess(process); err != nil {
 		return fmt.Errorf("kill process: %w", err)
 	}
@@ -717,9 +715,10 @@ func stopDaemonProcess(out io.Writer, rec daemon.RuntimeRecord, apiKey string, g
 }
 
 // stopDaemonByAuthenticatedEndpoint is the only stop path permitted when OS
-// process identity is indeterminate. The caller has already verified endpoint
-// possession of the private runtime secret. This function deliberately never
-// opens or signals rec.PID; completion is established by release of the
+// process identity is indeterminate or the process cannot be opened. The caller
+// has already verified endpoint possession of the private runtime secret or
+// confirmed the process identity. This function deliberately never opens or
+// signals rec.PID; completion is established by release of the
 // daemon's ownership lock instead.
 func stopDaemonByAuthenticatedEndpoint(
 	out io.Writer,
