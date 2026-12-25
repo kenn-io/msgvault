@@ -356,9 +356,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pull requests and merge groups split the packages across runners. Main
-        # does not: its job trims the shared Go cache to what it used, then saves it.
-        include: &two-parts ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'merge_group') && '[{"part":1,"parts":2},{"part":2,"parts":2}]' || '[{"part":1,"parts":1}]') }}
+        # Split the packages across runners, except on main: its job trims the
+        # shared Go cache to what it used, then saves it. A manual run splits them
+        # too, so that it can test a change to these jobs before it merges.
+        include: &two-parts ${{ fromJSON(github.event_name != 'push' && github.event_name != 'schedule' && '[{"part":1,"parts":2},{"part":2,"parts":2}]' || '[{"part":1,"parts":1}]') }}
     env:
       TEST_PART: ${{ matrix.part }}/${{ matrix.parts }}
     runs-on: &linux-runner ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
@@ -1479,7 +1480,7 @@ jobs:
       fail-fast: false
       matrix:
         # Main runs one part for the same reason as the test job.
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"part":1,"parts":3},{"part":2,"parts":3},{"part":3,"parts":3}]' || '[{"part":1,"parts":1}]') }}
+        include: ${{ fromJSON(github.event_name != 'push' && github.event_name != 'schedule' && '[{"part":1,"parts":3},{"part":2,"parts":3},{"part":3,"parts":3}]' || '[{"part":1,"parts":1}]') }}
     if: *go-changed-outside-queue
     runs-on: ubuntu-latest
     timeout-minutes: 55

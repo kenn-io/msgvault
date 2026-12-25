@@ -193,7 +193,7 @@ x86-64-v3 instructions (AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE) on Windows and
 Linux AMD64. `internal/cpucheck` stops msgvault with a message on CPUs without
 them. Two CI jobs check this under emulation:
 
-- The Windows job runs the built `msgvault.exe` under Intel SDE as a Core 2
+- The `build-windows` job runs the built `msgvault.exe` under Intel SDE as a Core 2
   and as a Sandy Bridge CPU, and checks the message and exit code.
 - A Linux job runs the AMD64 executable under QEMU as a Core 2 (Penryn) and
   as a Sandy Bridge, and checks the same. It then runs the standalone check
@@ -413,10 +413,10 @@ file; a missing file keeps round-robin assignment. Unlisted tests get the median
 recorded duration, and removed tests are ignored. Each successful shard line
 reports its summed top-level test-seconds. Refresh
 `internal/store/testdata/shard-weights-postgres.txt` from a recent successful
-main run's `test-postgres-sharded (store)` job with:
+main run's three `test-postgres-sharded (store-*)` jobs with:
 
 ```bash
-gh run view -R kenn-io/msgvault --job <job-id> --log | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
+for job in <job-id> <job-id> <job-id>; do gh run view -R kenn-io/msgvault --job "$job" --log; done | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
 ```
 
 Make targets, shard scripts, and CI's whole-package test steps run Go tests in
