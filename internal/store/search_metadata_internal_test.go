@@ -10,5 +10,5 @@ import (
 func TestBoundedMatchSnippetStartsOnWholeCharacter(t *testing.T) {
 	t.Parallel()
 	got := boundedMatchSnippet(strings.Repeat("a ", 60) + "👨‍👩‍👧\x01match\x02 tail")
-	assert.Equal(t, "…👨‍👩‍👧match tail", got)
+	assert.Equal(t, "…match tail", got)
 }

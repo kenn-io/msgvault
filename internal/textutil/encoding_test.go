@@ -526,3 +526,16 @@ func TestCharStart(t *testing.T) {
 		assert.Equal(t, tt.want, textutil.CharStart(text, tt.i), "offset %d", tt.i)
 	}
 }
+
+func TestCharStartKeepsCRLFAndAccentsWhole(t *testing.T) {
+	const text = "a\r\nbe\u0301 cd"
+	for _, tt := range []struct{ i, want int }{{2, 1}, {3, 3}, {5, 4}, {8, 8}} {
+		assert.Equal(t, tt.want, textutil.CharStart(text, tt.i), "offset %d", tt.i)
+	}
+}
+
+func TestWindowStart(t *testing.T) {
+	const text = "ab👨‍👩‍👧"
+	assert.Equal(t, 2, textutil.WindowStart(text, 6, 100, 6, 7))
+	assert.Equal(t, 6, textutil.WindowStart(text, 6, 8, 6, 7), "a tiny window must still advance")
+}

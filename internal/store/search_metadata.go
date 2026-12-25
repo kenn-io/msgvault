@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // SearchMetadata enriches a bounded result page without reading message bodies.
@@ -141,7 +142,9 @@ func boundedMatchSnippet(text string) string {
 		}
 	}
 	if start > 0 {
-		text = "…" + text[len(textcut.PrefixRunes(text, start)):]
+		// Forward, so a long character can't push the match out of the excerpt.
+		from, _, _ := textutil.RuneByteRange(text, start, start+1)
+		text = "…" + text[textutil.NextCharStart(text, from):]
 	}
 	cleaned := strings.Map(func(r rune) rune {
 		if r == 1 || r == 2 {

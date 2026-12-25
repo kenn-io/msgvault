@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/clipperhouse/uax29/v2/graphemes"
 	"github.com/gogs/chardet"
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/kit/textdecode"
@@ -188,8 +189,49 @@ func TruncateRunes(s string, maxRunes int) string {
 // begins, so a cut there splits no letter or emoji.
 func CharStart(s string, i int) int {
 	i = max(0, min(i, len(s)))
-	line := strings.LastIndexByte(s[:i], '\n') + 1 // a line break always ends a character
-	return line + len(textcut.PrefixBytes(s[line:], i-line))
+	from := i
+	for from > 0 && !surelyBetweenCharacters(s, from) {
+		from--
+	}
+	return from + len(textcut.PrefixBytes(s[from:], i-from))
+}
+
+// surelyBetweenCharacters reports whether byte i follows a line break or sits
+// between two ASCII bytes other than CR LF, where a character always ends.
+func surelyBetweenCharacters(s string, i int) bool {
+	return s[i-1] == '\n' || i < len(s) && s[i-1] < utf8.RuneSelf && s[i] < utf8.RuneSelf &&
+		(s[i-1] != '\r' || s[i] != '\n')
+}
+
+// NextCharStart returns i when a character begins there, and otherwise where
+// the character holding byte i ends.
+func NextCharStart(s string, i int) int {
+	i = max(0, min(i, len(s)))
+	whole := CharStart(s, i)
+	if whole == i {
+		return i
+	}
+	character := graphemes.FromString(s[whole:])
+	character.Next()
+	return whole + character.End()
+}
+
+// WindowStart moves start, at or before from, so that a window of size bytes
+// begins on a whole character and still holds s[from:to]. It moves back to the
+// character start falls inside, or past that character when it is too long. A
+// window too small for either begins at start's next code point.
+func WindowStart(s string, start, size, from, to int) int {
+	whole := CharStart(s, start)
+	if whole+len(textcut.PrefixBytes(s[whole:], size)) >= to {
+		return whole
+	}
+	if next := NextCharStart(s, start); next <= from {
+		return next
+	}
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return start
 }
 
 // FirstLine returns the first line of a string, capped at 200 runes.

@@ -184,7 +184,19 @@ func TestBuild_ChunkCutInsideACharacterShowsWholeCharacters(t *testing.T) {
 	}}, 0, 1, 300)
 
 	require.Len(t, matches, 1)
-	assert.Equal(t, "👨‍👩‍👧 cd ", matches[0].Snippet)
+	assert.Equal(t, " cd ", matches[0].Snippet)
+}
+
+func TestBuild_ChunkAfterAHugeCharacterKeepsItsText(t *testing.T) {
+	t.Parallel()
+
+	body := "e" + strings.Repeat("\u0301", 200) + " needle"
+	matches, _ := Build("", body, vector.Config{}, []vector.ChunkHit{{
+		ChunkCharStart: 100, ChunkCharEnd: utf8.RuneCountInString(body), SourceBasis: vector.SourceBasisBody, Score: 0.8,
+	}}, 0, 1, 300)
+
+	require.Len(t, matches, 1)
+	assert.Equal(t, " needle", matches[0].Snippet)
 }
 
 func TestBuild_ContextualBodyBasisUsesExactPreprocessTransforms(t *testing.T) {

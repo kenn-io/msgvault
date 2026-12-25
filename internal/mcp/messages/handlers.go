@@ -1555,23 +1555,13 @@ func bodyByteSlice(body string, start, end int) string {
 	return text
 }
 
-// windowStart moves start back to the start of the character it falls inside,
-// unless a window of size bytes cannot hold that character, so tiny windows
-// still advance.
-func windowStart(body string, start, size int) int {
-	if whole := textutil.CharStart(body, start); textcut.PrefixBytes(body[whole:], size) != "" {
-		return whole
-	}
-	return start
-}
-
 // contextWindow returns byte offsets [start, end) for a window of up to
-// contextChars bytes centered on a match at pos with byte length termLen. The
-// start moves back to a whole character, so the window can run that much over.
+// contextChars bytes centered on a match at pos with byte length termLen.
 func contextWindow(body string, pos, termLen, contextChars int) (start, end int) {
+	termLen = min(termLen, contextChars)
 	start = max(0, min(pos-(contextChars-termLen)/2, len(body)-contextChars))
-	end = min(len(body), start+contextChars)
-	return textutil.CharStart(body, start), end
+	start = textutil.WindowStart(body, start, contextChars, pos, pos+termLen)
+	return start, min(len(body), start+contextChars)
 }
 
 type GetMessageResponse struct {
@@ -1683,7 +1673,8 @@ func (h *Handlers) GetMessage(ctx context.Context, req contract.Request) (*contr
 		// clamping to body boundaries.
 		start, end = contextWindow(fullBody, centerAt, 0, maxChars)
 	} else {
-		start = windowStart(fullBody, min(contract.IntArg(args, contract.ArgOffset, 0), bodyLen), maxChars)
+		offset := min(contract.IntArg(args, contract.ArgOffset, 0), bodyLen)
+		start = textutil.WindowStart(fullBody, offset, maxChars, offset, offset+1)
 		end = min(start+maxChars, bodyLen)
 	}
 

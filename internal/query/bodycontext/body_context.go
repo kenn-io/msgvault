@@ -36,8 +36,7 @@ type Reader struct {
 
 const (
 	// SnippetBytes is the maximum UTF-8 byte length of one
-	// body-search context snippet, before its start moves back to a whole
-	// character.
+	// body-search context snippet.
 	SnippetBytes = 300
 	// MaxSnippets caps contexts returned for one message.
 	MaxSnippets = 5
@@ -1146,6 +1145,10 @@ func bodyContextSnippets(body string, spans []bodyContextSpan) ([]string, bool) 
 		start, end := bodyContextWindow(
 			len(body), span.start, matchLen, SnippetBytes,
 		)
+		if whole := textutil.WindowStart(body, start, SnippetBytes, span.start, span.start+matchLen); whole != start {
+			start, end = whole, min(len(body), whole+SnippetBytes)
+			truncated = true
+		}
 		candidate := bodyContextSpan{start: start, end: end}
 		if len(merged) > 0 {
 			last := &merged[len(merged)-1]
@@ -1189,7 +1192,8 @@ func bodyContextByteSlice(body string, start, end int) (string, bool) {
 	start = max(0, min(start, len(body)))
 	end = max(start, min(end, len(body)))
 	originalStart, originalEnd := start, end
-	start = textutil.CharStart(body, start)
-	snippet := textcut.PrefixBytes(body[start:], end-start)
+	length := end - start
+	start = textutil.WindowStart(body, start, length, start, start+1)
+	snippet := textcut.PrefixBytes(body[start:], length)
 	return snippet, start != originalStart || start+len(snippet) != originalEnd
 }

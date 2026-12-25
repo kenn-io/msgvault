@@ -105,7 +105,8 @@ func Build(
 // Chunks are cut by code point, so either end can fall inside one.
 func wholeExcerpt(source string, startRune, endRune, limit int) string {
 	start, end, _ := textutil.RuneByteRange(source, startRune, endRune)
-	return textcut.PrefixBytes(source[textutil.CharStart(source, start):textutil.CharStart(source, end)], limit)
+	start = textutil.NextCharStart(source, start)
+	return textcut.PrefixBytes(source[start:max(start, textutil.CharStart(source, end))], limit)
 }
 
 func preprocessConfig(cfg vector.Config) embed.PreprocessConfig {
