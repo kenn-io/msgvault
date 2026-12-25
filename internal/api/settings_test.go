@@ -2129,6 +2129,11 @@ max_requests_per_day = 100
 	edits := map[string]string{
 		"invalid setting":    initial + `poll_endpoint = "https://first.example/jobs"` + "\n",
 		"unreadable address": strings.Replace(initial, "https://", "", 1),
+		"duplicate name": strings.Replace(initial, "[[people.enrichment.providers]]", `[[people.enrichment.providers]]
+name = "broken-provider"
+endpoint = "https://second.example/search"
+
+[[people.enrichment.providers]]`, 1),
 	}
 	for name, broken := range edits {
 		t.Run(name, func(t *testing.T) {
