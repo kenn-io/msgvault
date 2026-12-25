@@ -28,5 +28,4 @@ func TestSavedContactAttachesImportedIMessageCloudUser(t *testing.T) {
 	require.NoError(err)
 	require.NotNil(owner)
 	assert.Equal(person.ID, owner.ID)
-
 }
