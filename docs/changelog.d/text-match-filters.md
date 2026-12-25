@@ -1,7 +1,9 @@
 ### Bug fixes
 
-- Find names, subjects, message previews, people, organizations, file names, and
-  labels in any letter case and without their accents: `strasse` finds Straße,
-  `oyvind` finds Øyvind, and `отчет` finds ОТЧЁТ, on SQLite, PostgreSQL, and
-  analytics views alike. The first start after upgrading rebuilds the search
-  indexes.
+- Search filters, metadata search, and people search now ignore letter case in
+  every script, along with Latin and Greek accents, on SQLite, PostgreSQL, and
+  analytics views. `strasse` finds Straße, `oyvind` finds Øyvind, and `отчет`
+  finds ОТЧЁТ in names, subjects, message previews, organizations, filenames, and
+  labels. After you upgrade, msgvault rebuilds its people directory and filename
+  suggestion indexes, plus the metadata search indexes on SQLite, which can take
+  time on large archives.
