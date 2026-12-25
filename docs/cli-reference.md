@@ -978,8 +978,9 @@ attachments.
 The plain text of these drafts can show formatting as markers: link URLs, `>`
 before quotes, `*` around bold text, and `- ` or `1. ` before list items. Keep
 the markers as they are and change the words around them. New markers don't
-create formatting: `*word*` stays literal text. Text added outside a bold
-word's markers isn't bold.
+create formatting: `*word*` stays literal text, as does a list-style line added
+above a list that opens the draft. Text added outside a bold word's markers isn't
+bold.
 
 To delete a paragraph, list item, or other whole line, leave it out of `--body`.
 Its links go with it, and the blank line after it stays unless you leave that

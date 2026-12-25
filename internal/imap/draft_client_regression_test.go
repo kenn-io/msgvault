@@ -537,10 +537,25 @@ func TestDraftHTMLInsertBesideBold(t *testing.T) {
 	_, err := editDraftHTML("<ul><li><b>A</b></li></ul>", "- *A*", "- *A*\nB")
 	require.ErrorContains(t, err, "adding lines in or after a list item")
 	// A link inside bold, behind a tag the editor doesn't step over, is refused.
-	const nested = `<p><b><small><a href="https://example.org">Note</a></small></b></p>`
+	const nested = `<p><b><abbr><a href="https://example.org">Note</a></abbr></b></p>`
 	for _, edited := range []string{"*Note* now", "See *Note*"} {
 		_, err := editDraftHTML(nested, "*Note*", edited)
 		require.ErrorContains(t, err, "touches formatting", edited)
+	}
+}
+
+func TestDraftHTMLInsertBesideLinkedBold(t *testing.T) {
+	const small = `<p><a href="https://example.org"><small><b>Plan</b></small></a></p>`
+	const spaced = `<p><a href="https://example.org"><b>here</b> </a>world</p>`
+	for _, tc := range []struct{ markup, plain, edited, want string }{
+		{small, "*Plan*", "*Plan* now", `<p><a href="https://example.org"><small><b>Plan</b></small></a> now</p>`},
+		{small, "*Plan*", "See *Plan*", `<p>See <a href="https://example.org"><small><b>Plan</b></small></a></p>`},
+		{spaced, "*here* world", "*here*! world", `<p><a href="https://example.org"><b>here</b>! </a>world</p>`},
+		{spaced, "*here* world", "*here*! -world", `<p><a href="https://example.org"><b>here</b>! -</a>world</p>`},
+	} {
+		got, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
+		require.NoError(t, err, tc.edited)
+		assert.Equal(t, tc.want, got)
 	}
 }
 
@@ -554,6 +569,9 @@ func TestDraftHTMLAddAboveOpeningList(t *testing.T) {
 		require.NoError(t, err, tc.plain)
 		assert.Equal(t, tc.open+"Agenda:<br>"+tc.list+tc.close, got)
 	}
+	// An image above the list leaves no place to tell the new line belongs above it.
+	_, err := editDraftHTML(`<img alt="logo"><ul><li>Plan</li></ul>`, "[image: logo]\n- Plan", "Agenda:\n[image: logo]\n- Plan")
+	require.ErrorContains(t, err, "touches formatting")
 }
 
 func TestDraftHTMLTypedListMarkers(t *testing.T) {
