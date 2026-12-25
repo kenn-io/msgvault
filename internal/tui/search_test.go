@@ -1683,8 +1683,62 @@ func TestInheritedSearchLocalReSearchSnapshots(t *testing.T) {
 	// First Esc restores inherited search results
 	m2 := applyMessageListKey(t, m, keyEsc())
 	assertLevel(t, m2, levelMessageList)
-	assertSearchQuery(t, m2, "")
+	assertSearchQuery(t, m2, "avro")
 	assert.Len(t, m2.messages, 2, "expected inherited messages restored")
+}
+
+// TestEscKeepsInheritedSearch verifies that leaving a local search on a list
+// opened from searched groups keeps the group's search for sorting and paging.
+func TestEscKeepsInheritedSearch(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		keys []tea.KeyPressMsg // pressed after typing the local search
+		rows int               // the group's rows restored without a reload
+	}{
+		{name: "cancelled while typing", keys: []tea.KeyPressMsg{keyEsc()}, rows: 2},
+		{name: "committed then cleared", keys: []tea.KeyPressMsg{keyEnter(), keyEsc()}, rows: 2},
+		{name: "committed, sorted, then cleared", keys: []tea.KeyPressMsg{keyEnter(), key('s'), keyEsc()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			var gotTerms []string
+			engine := newMockEngine(MockConfig{})
+			engine.ListMessagesFunc = func(context.Context, query.MessageFilter) ([]query.MessageSummary, error) {
+				assert.Fail("the group's search must not be dropped")
+				return nil, nil
+			}
+			engine.SearchFastWithStatsFunc = func(
+				_ context.Context, q *search.Query, _ string, _ query.MessageFilter,
+				_ query.ViewType, _, _ int,
+			) (*query.SearchFastResult, error) {
+				gotTerms = q.TextTerms
+				return &query.SearchFastResult{}, nil
+			}
+			model := newTestModelWithRows(testAggregateRows)
+			model.engine = engine
+			model.searchQuery = "avro"
+			model = applyAggregateKey(t, model, keyEnter())
+			model = applySearchResults(t, model, model.searchRequestID,
+				[]query.MessageSummary{{ID: 1}, {ID: 2}}, 5)
+
+			var cmd tea.Cmd
+			for _, k := range append([]tea.KeyPressMsg{key('/'), key('x')}, tc.keys...) {
+				model, cmd = sendKey(t, model, k)
+			}
+
+			assertSearchQuery(t, model, "avro")
+			assert.Len(model.messages, tc.rows)
+			if tc.rows > 0 {
+				assert.Equal(tc.rows, model.searchOffset, "the next page follows the restored rows")
+				assert.Equal(int64(5), model.searchTotalCount, "the count stays exact")
+				_, cmd = applyMessageListKeyWithCmd(t, model, key('s'))
+			}
+			require.NotNil(cmd)
+			tuitest.RunBatch(t, cmd)
+			assert.Equal([]string{"avro"}, gotTerms)
+		})
+	}
 }
 
 // TestPreSearchSnapshotRestoreOnEsc verifies that activating inline search at the
@@ -2125,6 +2179,7 @@ func TestSearchLiteralORWarning(t *testing.T) {
 	model := NewBuilder().WithLevel(levelMessageList).WithPageSize(20).WithSize(120, 30).Build()
 	model = resizeModel(t, model, 120, 30)
 	model.searchQuery = "from:@a.example OR from:@b.example"
+	model.loading = false
 	assert.Contains(t, model.View().Content, "OR was matched as a literal word")
 	model.searchQuery = `"OR"`
 	assert.NotContains(t, model.View().Content, "OR was matched as a literal word")
@@ -2151,4 +2206,86 @@ func TestFailedSearchDoesNotReportZeroResults(t *testing.T) {
 	assert.NotContains(t, screen, "0 results", "the search failed rather than matching nothing")
 	assert.NotContains(t, screen, "No results found", "the search failed rather than matching nothing")
 	assert.Equal(t, 24, strings.Count(screen, "\n")+1, "the screen keeps its height")
+}
+
+// TestSortingActiveSearchReordersOnlyMatches verifies that the sort keys rerun
+// the active search in the new order, so the list never gains a non-match, and
+// that the next page follows the same order.
+func TestSortingActiveSearchReordersOnlyMatches(t *testing.T) {
+	bySize := query.MessageSorting{Field: query.MessageSortBySize, Direction: query.SortDesc}
+	oldestFirst := query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortAsc}
+	for _, tc := range []struct {
+		name string
+		mode actions.SearchMode
+		key  rune
+		want query.MessageSorting
+	}{
+		{name: "fast s", mode: actions.SearchModeFast, key: 's', want: bySize},
+		{name: "fast r", mode: actions.SearchModeFast, key: 'r', want: oldestFirst},
+		{name: "fast v", mode: actions.SearchModeFast, key: 'v', want: oldestFirst},
+		{name: "deep s", mode: actions.SearchModeDeep, key: 's', want: bySize},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			var gotTerms []string
+			var gotFilter query.MessageFilter
+			var gotOffset int
+			engine := newMockEngine(MockConfig{})
+			engine.ListMessagesFunc = func(context.Context, query.MessageFilter) ([]query.MessageSummary, error) {
+				assert.Fail("sorting a search must not list every message")
+				return nil, nil
+			}
+			respond := func(mode actions.SearchMode, q *search.Query, filter query.MessageFilter, offset int) *query.SearchFastResult {
+				assert.Equal(tc.mode, mode)
+				gotTerms, gotFilter, gotOffset = q.TextTerms, filter, offset
+				return &query.SearchFastResult{
+					Messages: []query.MessageSummary{{ID: 2}, {ID: 1}}, TotalCount: 3,
+				}
+			}
+			engine.SearchFastWithStatsFunc = func(
+				_ context.Context, q *search.Query, _ string, filter query.MessageFilter,
+				_ query.ViewType, _, offset int,
+			) (*query.SearchFastResult, error) {
+				return respond(actions.SearchModeFast, q, filter, offset), nil
+			}
+			engine.SearchDeepWithStatsFunc = func(
+				_ context.Context, q *search.Query, filter query.MessageFilter, _, offset int,
+			) (*query.SearchFastResult, error) {
+				return respond(actions.SearchModeDeep, q, filter, offset), nil
+			}
+			model := New(engine, Options{DataDir: t.TempDir()})
+			model = resizeModel(t, model, 100, 24)
+			model.level = levelMessageList
+			model.messages = []query.MessageSummary{{ID: 1}, {ID: 2}}
+			model.searchQuery = "invoice"
+			model.searchMode = tc.mode
+			model.searchFilter = query.MessageFilter{Sender: "billing@example.com"}
+			model.loading, model.spinnerActive = false, false
+
+			model, cmd := applyMessageListKeyWithCmd(t, model, key(tc.key))
+			assert.Empty(model.messages, "old-order matches are dropped while the sort loads")
+			screen := tuitest.StripANSI(model.View().Content)
+			assert.NotContains(screen, "0 results")
+			assert.NotContains(screen, "No results found")
+			for _, msg := range tuitest.RunBatch(t, cmd) {
+				if reply, ok := msg.(searchResultsMsg); ok {
+					updated, _ := model.Update(reply)
+					model = asModel(t, updated)
+				}
+			}
+
+			assert.Equal([]string{"invoice"}, gotTerms)
+			assert.Equal("billing@example.com", gotFilter.Sender)
+			assert.Equal(tc.want, gotFilter.Sorting)
+			assert.Equal([]query.MessageSummary{{ID: 2}, {ID: 1}}, model.messages)
+
+			model.cursor = 1
+			_, cmd = applyMessageListKeyWithCmd(t, model, tea.KeyPressMsg{Code: tea.KeyPgDown})
+			require.NotNil(cmd)
+			tuitest.RunBatch(t, cmd)
+			assert.Equal(2, gotOffset)
+			assert.Equal(tc.want, gotFilter.Sorting)
+		})
+	}
 }

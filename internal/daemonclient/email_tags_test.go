@@ -188,3 +188,18 @@ func TestMessageTagsClientResponseLossIsUnknownWrite(t *testing.T) {
 		})
 	}
 }
+
+func TestMessageTagsBusy(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"operation_in_progress","message":"backup running for 19s"}`))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := daemonclient.New(daemonclient.Config{URL: srv.URL, AllowInsecure: true, BusyWaitLimit: -1})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, c.Close()) })
+	_, err = c.MessageTags(t.Context(), 7, &emailtags.MessageTagChange{Add: []string{"Next"}}, "")
+	var busy *daemonclient.OperationInProgressError
+	require.ErrorAs(t, err, &busy)
+	assert.EqualError(t, err, "daemon busy: backup running for 19s; retry later")
+}

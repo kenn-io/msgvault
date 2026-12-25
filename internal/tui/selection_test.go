@@ -1007,6 +1007,15 @@ func TestSearchDropsHiddenMessageSelection(t *testing.T) {
 		stagesCurrentRow(t, model, "message-003")
 	})
 
+	t.Run("sorting results drops selection", func(t *testing.T) {
+		model := searchFor(t, setup(t), "invoice")
+		model = applySearchResults(t, model, model.searchRequestID, results, 2)
+		model, _ = sendKey(t, model, key(' ')) // select message-003
+		model, _ = sendKey(t, model, key('s'))
+		model = applySearchResults(t, model, model.searchRequestID, results, 2)
+		assert.Empty(t, model.selection.messageIDs)
+	})
+
 	t.Run("Esc back to the full list", func(t *testing.T) {
 		model := searchFor(t, setup(t), "invoice")
 		model = applySearchResults(t, model, model.searchRequestID, results, 2)

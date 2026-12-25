@@ -127,6 +127,28 @@ func TestImporterCreatesMessageAndSyncRun(t *testing.T) {
 	assert.True(zeroSentAt.Time.IsZero())
 }
 
+func TestImporterUnchangedRetryAttachesSavedContact(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	importer := NewImporter(st, Hooks{})
+	req := validRequest(t)
+	_, err := importer.Import(ctx, req)
+	require.NoError(t, err)
+
+	const phone = "+12025550143"
+	person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Dana", Phones: []store.PersonCreateContact{{Value: phone}}})
+	require.NoError(t, err)
+	id, err := st.EnsureParticipantByPhone(ctx, phone, "Dana", "imessage")
+	require.NoError(t, err)
+
+	_, err = importer.Import(ctx, req)
+	require.NoError(t, err)
+	owner, err := st.PersonForParticipantsContext(ctx, []int64{id})
+	require.NoError(t, err)
+	require.NotNil(t, owner)
+	assert.Equal(t, person.ID, owner.ID)
+}
+
 func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

@@ -832,7 +832,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		args = append(args, accountArgs...)
 	}
 	// Structured scopes narrow candidates before any limit applies.
-	if scopeConditions, scopeArgs := search.AccountScopeConditions(q.AccountScopes, "m"); len(scopeConditions) > 0 {
+	if scopeConditions, scopeArgs := search.CandidateConditions(q.AccountScopes, q.ParticipantGroups, q.DomainGroups, "m"); len(scopeConditions) > 0 {
 		conditions = append(conditions, scopeConditions...)
 		args = append(args, scopeArgs...)
 	}
@@ -1937,7 +1937,7 @@ func changedMessagesSelect(dialect Dialect) string {
 	           ORDER BY mr.id LIMIT 1), 0),
 	       COALESCE(is_from_me,FALSE) AND (COALESCE(NULLIF(message_type,''),'email') <> 'email' OR EXISTS (
 	           SELECT 1 FROM sources src WHERE src.id = messages.source_id AND (NOT ` + sourceHasSentFolderSQL("src") + `
-	             OR ` + rawEmailImportSQL("messages") + ` OR ` + sentConfirmedSQL(dialect, "", "messages", "src") + ` OR ` + outboundEvidenceExistsSQL("messages") + `)))
+	             OR ` + rawEmailImportSQL("messages") + ` OR ` + SentConfirmedSQL(dialect, "", "messages", "src") + ` OR ` + outboundEvidenceExistsSQL("messages") + `)))
 	FROM messages
 	WHERE content_changed_at >= ?`
 }
