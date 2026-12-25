@@ -13,12 +13,6 @@ var (
 	// ErrMessageBodySearchUnavailable means the backend cannot execute exact
 	// body-only search without violating the no-body-scan contract.
 	ErrMessageBodySearchUnavailable = errors.New("exact message body search is unavailable")
-	// ErrMessageBodySearchIndexStale means the backend has an FTS index, but
-	// its field layout is not the version required for exact body scoping.
-	ErrMessageBodySearchIndexStale = errors.New("message body search index layout is stale")
-	// ErrMessageBodySearchInvalidQuery means exact body search rejected a
-	// bounded-work query limit before touching the index.
-	ErrMessageBodySearchInvalidQuery = errors.New("invalid message body search query")
 	// ErrSemanticSearchRefused means a semantic search cannot run with this
 	// query or scope; repeating it unchanged fails the same way.
 	ErrSemanticSearchRefused = errors.New("semantic search refused")
@@ -283,11 +277,13 @@ type SearchHint struct {
 
 // SearchFastResult carries messages and index status, with optional totals and aggregate stats.
 type SearchFastResult struct {
-	IndexState string
-	Messages   []MessageSummary
-	TotalCount int64
-	Stats      *TotalStats
-	Hints      []SearchHint
+	Conversations []ConversationHit
+	HasMore       bool
+	IndexState    string
+	Messages      []MessageSummary
+	TotalCount    int64
+	Stats         *TotalStats
+	Hints         []SearchHint
 }
 
 // TotalStats provides overall database statistics.
@@ -307,3 +303,5 @@ type TotalStats struct {
 	LabelCount                int64
 	AccountCount              int64
 }
+
+var ErrInvalidExploreRequest = errors.New("invalid exploration request")

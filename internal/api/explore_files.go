@@ -6,6 +6,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
 const exploreFilesMaxLimit = 100
@@ -68,7 +69,7 @@ func (s *Server) handleExploreFiles(w http.ResponseWriter, r *http.Request) {
 	predicate.query.CollectScopeCounts = savedViewScopeCollector(w, request.Cursor, searchSpec)
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	result, err := analyzer.ExploreFiles(r.Context(), query.ExploreFilesRequest{

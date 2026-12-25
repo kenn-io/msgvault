@@ -67,6 +67,10 @@ type MessageExportMessage struct {
 	Text              string
 	Author            *MessageExportAuthor
 	OccurredAt        time.Time
+	ReplyToID         *string
+	Edited            bool
+	Reactions         []MessageReaction
+	AttachmentNames   []string
 	DeletedFromSource bool
 }
 
@@ -108,6 +112,10 @@ type messageExportMessageRow struct {
 	subject              string
 	metadata             string
 	occurredAt           time.Time
+	replyToID            *string
+	edited               bool
+	reactions            []MessageReaction
+	attachmentNames      []string
 	deletedFromSource    bool
 	senderID             sql.NullInt64
 	recipientDisplayName string
@@ -326,6 +334,12 @@ func (s *Store) exportMessageRows(
 	predicate, args := messageExportPredicate("m", filter, true)
 	// The window makes SQLite sort metadata before evaluating the body subquery.
 	// Match the final order so both backends emit that order without another sort.
+	reactionArray := "json_group_array(json_object('type',r.reaction_type,'value',r.reaction_value) ORDER BY r.id)"
+	fileArray := "json_group_array(a.filename ORDER BY a.id)"
+	if s.IsPostgreSQL() {
+		reactionArray = "json_agg(json_build_object('type',r.reaction_type,'value',r.reaction_value) ORDER BY r.id)"
+		fileArray = "json_agg(a.filename ORDER BY a.id)"
+	}
 	// The open cursor holds a SQLite read snapshot while a slow sink blocks.
 	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(`
 		SELECT metadata.*,
@@ -340,6 +354,11 @@ func (s *Store) exportMessageRows(
 		       COALESCE(m.subject, ''), COALESCE(m.metadata, '{}'),
 		       COALESCE(m.sent_at, m.received_at, m.internal_date) AS occurred_at,
 		       m.deleted_from_source_at, p_sender.id,
+		       (SELECT parent.source_message_id FROM messages parent WHERE parent.id = m.reply_to_message_id
+		       AND parent.source_id = m.source_id AND parent.deleted_at IS NULL) AS reply_to_id,
+		       COALESCE(m.is_edited, FALSE),
+		       COALESCE((SELECT `+reactionArray+` FROM reactions r WHERE r.message_id = m.id AND r.removed_at IS NULL),'[]'),
+		       COALESCE((SELECT `+fileArray+` FROM attachments a WHERE a.message_id = m.id AND a.filename <> ''),'[]'),
 		       CASE
 		           WHEN m.sender_id IS NULL
 		                OR mr_from.participant_id = m.sender_id
@@ -391,6 +410,10 @@ func (s *Store) exportMessageRows(
 			Text:              text.String,
 			Author:            author,
 			OccurredAt:        row.occurredAt.UTC(),
+			ReplyToID:         row.replyToID,
+			Edited:            row.edited,
+			Reactions:         row.reactions,
+			AttachmentNames:   row.attachmentNames,
 			DeletedFromSource: row.deletedFromSource,
 		}); err != nil {
 			return fmt.Errorf("emit message export message: %w", err)
@@ -409,16 +432,23 @@ func scanMessageExportRow(rows *loggedRows, text *sql.NullString) (messageExport
 		sourceMessageID, sourceConversationID sql.NullString
 		occurredAt                            nullableTimestamp
 		deletedFromSource                     sql.NullTime
+		reactionJSON, fileJSON                []byte
 		position                              int64
 	)
 	if err := rows.Scan(
 		&row.id, &row.sourceType, &row.sourceIdentifier, &sourceMessageID,
 		&sourceConversationID, &row.messageType, &row.subject, &row.metadata,
-		&occurredAt, &deletedFromSource, &row.senderID,
+		&occurredAt, &deletedFromSource, &row.senderID, &row.replyToID, &row.edited, &reactionJSON, &fileJSON,
 		&row.recipientDisplayName, &row.personDisplayName, &row.senderDisplayName, &row.senderAddress,
 		&position, text,
 	); err != nil {
 		return row, fmt.Errorf("scan message export message: %w", err)
+	}
+	if err := json.Unmarshal(reactionJSON, &row.reactions); err != nil {
+		return row, fmt.Errorf("decode exported reactions: %w", err)
+	}
+	if err := json.Unmarshal(fileJSON, &row.attachmentNames); err != nil {
+		return row, fmt.Errorf("decode exported file names: %w", err)
 	}
 	if row.sourceType == "" || row.sourceIdentifier == "" ||
 		!sourceMessageID.Valid || sourceMessageID.String == "" ||

@@ -146,6 +146,18 @@ func TestApplyMessageFilterRejectsInvalidTimePeriod(t *testing.T) {
 	require.ErrorContains(t, err, "YYYY, YYYY-MM, or YYYY-MM-DD")
 }
 
+func TestBuildFilter_ExactRecipient(t *testing.T) {
+	ctx := t.Context()
+	db := newFilterTestDB(t)
+	_, err := db.ExecContext(ctx, "INSERT INTO participants (email_address) VALUES ('malice@example.com'), ('alice@example.com.au')")
+	require.NoError(t, err)
+	f, err := BuildFilter(ctx, db, nil, search.Parse(`to:"Alice <alice@example.com>" -cc:"Alice <alice@example.com>"`))
+	require.NoError(t, err)
+	require.Len(t, f.ToGroups, 1)
+	assert.Len(t, f.ToGroups[0], 1)
+	assert.Equal(t, f.ToGroups, f.Exclude.CcGroups)
+}
+
 // Recipient terms resolve to matching participant IDs.
 func TestBuildFilter_RecipientAddressesResolveViaSubstring(t *testing.T) {
 	require := require.New(t)
@@ -153,6 +165,20 @@ func TestBuildFilter_RecipientAddressesResolveViaSubstring(t *testing.T) {
 	ctx := t.Context()
 	db := newFilterTestDB(t)
 
+	for _, email := range []string{"wei.wu@example.org", "x.wei.wu@example.org", "bob@wei.wu", "bob@mail.wei.wu", "bob@wei.wu.com"} {
+		_, err := db.ExecContext(ctx, "INSERT INTO participants (email_address) VALUES (?)", email)
+		require.NoError(err)
+	}
+	dotted, err := BuildFilter(ctx, db, nil, search.Parse("to:wei.wu -cc:wei.wu"))
+	require.NoError(err)
+	require.Len(dotted.ToGroups, 1)
+	assert.Len(dotted.ToGroups[0], 2)
+	assert.Equal(dotted.ToGroups, dotted.Exclude.CcGroups)
+	domain, err := BuildFilter(ctx, db, nil, search.Parse("to:@wei.wu -cc:@wei.wu"))
+	require.NoError(err)
+	require.Len(domain.ToGroups, 1)
+	assert.Len(domain.ToGroups[0], 1)
+	assert.Equal(domain.ToGroups, domain.Exclude.CcGroups)
 	q := search.Parse(`to:alice cc:other.com`)
 	f, err := BuildFilter(ctx, db, nil, q)
 	require.NoError(err, "BuildFilter")
@@ -433,7 +459,7 @@ func TestBuildFilterUnicodeLabels(t *testing.T) {
 	db := newFilterTestDB(t)
 	_, err := db.ExecContext(t.Context(), `INSERT INTO labels (name) VALUES ('Été')`)
 	require.NoError(t, err)
-	f, err := BuildFilter(t.Context(), db, nil, search.Parse("label:ét -label:été"))
+	f, err := BuildFilter(t.Context(), db, nil, search.Parse("label:et -label:ete"))
 	require.NoError(t, err)
 	assert.Equal(t, [][]int64{{4}}, f.LabelGroups)
 	assert.Equal(t, [][]int64{{4}}, f.Exclude.LabelGroups)

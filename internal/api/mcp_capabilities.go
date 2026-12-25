@@ -15,13 +15,18 @@ func registerMCPCapabilitiesRoute(root, apiV1 huma.API) {
 	registerAPIV1RawHumaJSONRoute[MCPCapabilitiesResponse](apiV1,
 		"getMCPCapabilities", http.MethodGet, "/mcp/capabilities",
 		"Describe supported MCP daemon operations", func(w http.ResponseWriter, r *http.Request) {
-			response := MCPCapabilitiesResponse{
-				Version:      1,
-				Routes:       mcpRouteDescriptors(root.OpenAPI(), servingServer(r.Context()).mcpEventsEnabled()),
-				CLIContracts: []string{apiprotocol.MCPCLIContractPeopleSweep},
-			}
+			response := MCPCapabilities(root.OpenAPI(), servingServer(r.Context()).mcpEventsEnabled())
 			writeJSON(w, http.StatusOK, response)
 		})
+}
+
+// MCPCapabilities describes the operations offered by this build.
+func MCPCapabilities(doc *huma.OpenAPI, eventsEnabled bool) MCPCapabilitiesResponse {
+	return MCPCapabilitiesResponse{
+		Version:      1,
+		Routes:       mcpRouteDescriptors(doc, eventsEnabled),
+		CLIContracts: []string{apiprotocol.MCPCLIContractPeopleSweep},
+	}
 }
 
 func mcpRouteDescriptors(doc *huma.OpenAPI, mcpEventsEnabled bool) []apiprotocol.MCPRouteDescriptor {

@@ -53,6 +53,12 @@ describe('EverythingTable', () => {
     }
   });
 
+  it('marks only the draft row beside its title', () => {
+    render(EverythingTable, { rows: [row(1, { title: 'Sent' }), row(2, { title: 'Unsent', is_draft: true })] });
+    expect(screen.getAllByText('Draft')).toHaveLength(1);
+    expect(screen.getByText('Draft').closest('td')?.textContent).toContain('Unsent');
+  });
+
   it('sorts by the Time header on wide screens and leaves no hidden button on a phone', async () => {
     const onTimeSort = vi.fn();
     const wide = render(EverythingTable, { rows: [row(1)], timeSort: 'asc', onTimeSort });
@@ -540,6 +546,11 @@ describe('EverythingTable', () => {
       const text = rendered.container.querySelector('.card time')?.textContent ?? '';
       expect(text).toContain(new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: future.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }).format(future));
       expect(text).toContain(new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(future));
+    });
+
+    it('marks a card whose shown text is an unsent draft', () => {
+      render(EverythingTable, { layout: 'cards', rows: [chat(1), chat(2, { is_draft: true })], selection: new ExploreSelectionState() });
+      expect(screen.getAllByText('Draft')).toHaveLength(1);
     });
 
     it('shows the time of day so same-day cards differ', () => {
