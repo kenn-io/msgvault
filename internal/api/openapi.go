@@ -539,7 +539,11 @@ import (
 // 5.147.0 adds group_by=conversation to CLI, metadata and body search.
 // 5.148.0 includes the source conversation ID in message details and filters similar messages by source ID.
 // 5.149.0 lets text aggregates and stats take the drill-down filters.
-const APISchemaVersion = "5.149.0"
+// 5.150.0 adds account and email domain rules to delivery policies.
+// 5.151.0 adds optional chat handle publication for the CardDAV write target.
+// 5.152.0 adds CardDAV book publication policies.
+// 5.153.0 adds draft status, replies, edits, reactions, and file names to message reads.
+const APISchemaVersion = "5.153.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1671,6 +1675,12 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 				"CreateCommunicationServiceRequestScopePolicyOptional",
 				"CreateCommunicationServiceRequestScopePolicyRequired",
 			},
+		},
+		"CardDAVBookResponse": {
+			"publish_policy": {"CardDAVBookResponsePublishPolicyManual", "CardDAVBookResponsePublishPolicyAll"},
+		},
+		"CardDAVBookRolesRequest": {
+			"publish_policy": {"CardDAVBookRolesRequestPublishPolicyManual", "CardDAVBookRolesRequestPublishPolicyAll"},
 		},
 		"CardDAVConflictDetailResponse": {
 			"resolution": {"CardDAVConflictDetailResponseResolutionKeepLocal", "CardDAVConflictDetailResponseResolutionKeepRemote"},

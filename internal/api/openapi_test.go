@@ -1563,6 +1563,12 @@ func TestOpenAPIClientCardDAVEnumsDoNotRenameExistingConstants(t *testing.T) {
 		schema, property string
 		want             []any
 	}{
+		{schema: "CardDAVBookResponse", property: "publish_policy", want: []any{
+			"CardDAVBookResponsePublishPolicyManual", "CardDAVBookResponsePublishPolicyAll",
+		}},
+		{schema: "CardDAVBookRolesRequest", property: "publish_policy", want: []any{
+			"CardDAVBookRolesRequestPublishPolicyManual", "CardDAVBookRolesRequestPublishPolicyAll",
+		}},
 		{schema: "CardDAVPublicationResponse", property: "state", want: []any{
 			"CardDAVPublicationResponseStateUnpublished", "CardDAVPublicationResponseStatePublished",
 			"CardDAVPublicationResponseStatePending", "CardDAVPublicationResponseStateConflict",
@@ -2269,7 +2275,8 @@ func TestSearchAttachmentMetadataSchemaScope(t *testing.T) {
 		for _, name := range []string{"MessageSummary", "MessageDetail"} {
 			schema := schemas[name]
 			require.NotNil(schema)
-			assert.NotContains(schema.Properties, "attachment_names")
+			assert.Contains(schema.Properties, "attachment_names")
+			assert.NotContains(schema.Required, "attachment_names")
 			assert.Contains(schema.Properties, "attachment_count")
 			assert.NotContains(schema.Required, "attachment_count")
 		}

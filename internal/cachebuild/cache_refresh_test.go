@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
@@ -29,12 +29,12 @@ func TestDerivedOnlyRefusesStaleSchemaBeforeCreatingStaging(t *testing.T) {
 	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	requirementsForTest.NoError(st.Close())
 	requirementsForTest.NoError(os.MkdirAll(analyticsDir, 0o755))
-	marker, err := json.Marshal(query.CacheSyncState{
+	marker, err := json.Marshal(cachepub.CacheSyncState{
 		LastSyncAt:    time.Now().UTC(),
-		SchemaVersion: query.CacheSchemaVersion - 1,
+		SchemaVersion: cachepub.CacheSchemaVersion - 1,
 	})
 	requirementsForTest.NoError(err)
-	requirementsForTest.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), marker, 0o600))
+	requirementsForTest.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), marker, 0o600))
 
 	_, err = BuildDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirementsForTest.ErrorIs(err, ErrDerivedRefreshRequiresFullBuild)
@@ -54,7 +54,7 @@ func TestDerivedOnlyRefreshCarriesStatsAndRefreshesMembershipRollups(t *testing.
 	analyticsDir := filepath.Join(tmp, "analytics")
 	_, err := Build(t.Context(), dbPath, analyticsDir, true)
 	requirementsForTest.NoError(err)
-	before, err := query.ReadCacheSyncState(analyticsDir)
+	before, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirementsForTest.NoError(err)
 	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
 
@@ -71,7 +71,7 @@ func TestDerivedOnlyRefreshCarriesStatsAndRefreshesMembershipRollups(t *testing.
 	requirementsForTest.NoError(err)
 	assertionsForTest.True(result.IdentityOnly)
 
-	after, err := query.ReadCacheSyncState(analyticsDir)
+	after, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirementsForTest.NoError(err)
 	assertionsForTest.Equal(before.Stats, after.Stats)
 	assertionsForTest.NotEqual(
@@ -79,7 +79,7 @@ func TestDerivedOnlyRefreshCarriesStatsAndRefreshesMembershipRollups(t *testing.
 		after.ConversationParticipantsFingerprint,
 	)
 	assertionsForTest.False(after.PublishedAt.Before(before.PublishedAt))
-	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
 	requirementsForTest.NoError(err)
 	assertionsForTest.Equal(fingerprint, after.DatasetFingerprint)
 	assertionsForTest.Equal(messagesBefore,
@@ -143,7 +143,7 @@ func TestMeetingGroupingFailurePreservesCache(t *testing.T) {
 	} {
 		require.ErrorIs(t, build(), groupingError)
 		assert.Equal(t, before, cachetest.SnapshotCacheBytes(t, analyticsDir))
-		assert.Equal(t, query.CacheReady, cachetest.MustInspectCacheReadiness(t, analyticsDir))
+		assert.Equal(t, cachepub.CacheReady, cachetest.MustInspectCacheReadiness(t, analyticsDir))
 	}
 }
 
@@ -161,7 +161,7 @@ func TestDerivedOnlyFailurePreservesMarkerAndLeavesDetectableDrift(t *testing.T)
 	requirementsForTest.NoError(err)
 	requirementsForTest.NoError(st.Close())
 
-	beforeMarker, err := os.ReadFile(query.CacheStatePath(analyticsDir))
+	beforeMarker, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 	requirementsForTest.NoError(err)
 	sentinel := errors.New("derived publication sentinel")
 	derivedPublishBeforeMarkerHook = func() error { return sentinel }
@@ -169,10 +169,10 @@ func TestDerivedOnlyFailurePreservesMarkerAndLeavesDetectableDrift(t *testing.T)
 
 	_, err = BuildDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirementsForTest.ErrorIs(err, sentinel)
-	afterMarker, readErr := os.ReadFile(query.CacheStatePath(analyticsDir))
+	afterMarker, readErr := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 	requirementsForTest.NoError(readErr)
 	assert.Equal(t, beforeMarker, afterMarker)
-	assert.Equal(t, query.CacheDrifted, cachetest.MustInspectCacheReadiness(t, analyticsDir))
+	assert.Equal(t, cachepub.CacheDrifted, cachetest.MustInspectCacheReadiness(t, analyticsDir))
 }
 
 func TestConversationTypeDriftDetectedAndRepairedByDerivedRefresh(t *testing.T) {
@@ -183,7 +183,7 @@ func TestConversationTypeDriftDetectedAndRepairedByDerivedRefresh(t *testing.T) 
 	analyticsDir := filepath.Join(tmp, "analytics")
 	_, err := Build(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
-	before, err := query.ReadCacheSyncState(analyticsDir)
+	before, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	requirements.NotEmpty(before.ConversationTypesFingerprint)
 	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
@@ -213,7 +213,7 @@ func TestConversationTypeDriftDetectedAndRepairedByDerivedRefresh(t *testing.T) 
 	assertions.True(result.IdentityOnly)
 	assertions.False(result.Skipped)
 
-	after, err := query.ReadCacheSyncState(analyticsDir)
+	after, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	assertions.NotEqual(before.ConversationTypesFingerprint, after.ConversationTypesFingerprint)
 	assertions.Equal(messagesBefore,
@@ -372,7 +372,7 @@ func TestParticipantDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testi
 	analyticsDir := filepath.Join(tmp, "analytics")
 	_, err := Build(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
-	before, err := query.ReadCacheSyncState(analyticsDir)
+	before, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
 
@@ -407,7 +407,7 @@ func TestParticipantDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testi
 	assertions.True(result.IdentityOnly)
 	assertions.False(result.Skipped)
 
-	after, err := query.ReadCacheSyncState(analyticsDir)
+	after, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	assertions.NotEqual(
 		before.ParticipantDisplayNameRevision,
@@ -650,7 +650,7 @@ func TestParticipantIdentifierDriftDetectedAndRepairedByDerivedRefresh(t *testin
 	analyticsDir := filepath.Join(tmp, "analytics")
 	_, err := Build(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
-	before, err := query.ReadCacheSyncState(analyticsDir)
+	before, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
 
@@ -676,7 +676,7 @@ func TestParticipantIdentifierDriftDetectedAndRepairedByDerivedRefresh(t *testin
 	assertions.True(result.IdentityOnly)
 	assertions.False(result.Skipped)
 
-	after, err := query.ReadCacheSyncState(analyticsDir)
+	after, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	assertions.NotEqual(before.ParticipantIdentifierRevision, after.ParticipantIdentifierRevision)
 	assertions.Equal(messagesBefore,
@@ -723,7 +723,7 @@ func TestParticipantIdentifierDriftCreatingParticipantRestagesParticipants(t *te
 	analyticsDir := filepath.Join(tmp, "analytics")
 	_, err := Build(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
-	before, err := query.ReadCacheSyncState(analyticsDir)
+	before, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
 
@@ -758,7 +758,7 @@ func TestParticipantIdentifierDriftCreatingParticipantRestagesParticipants(t *te
 	assertions.True(result.IdentityOnly)
 	assertions.False(result.Skipped)
 
-	after, err := query.ReadCacheSyncState(analyticsDir)
+	after, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	assertions.NotEqual(before.ParticipantIdentifierRevision, after.ParticipantIdentifierRevision)
 	assertions.Equal(messagesBefore, cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir),
@@ -839,12 +839,12 @@ func TestDerivedOnlyStaleSchemaRequiresAndCompletesFullRebuild(t *testing.T) {
 	analyticsDir := filepath.Join(tmp, "analytics")
 	_, err := Build(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
-	state, err := query.ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	state.SchemaVersion = 26
 	data, err := json.Marshal(state)
 	requirements.NoError(err)
-	requirements.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), data, 0o600))
+	requirements.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), data, 0o600))
 	stale := NeedsBuild(dbPath, analyticsDir)
 	assertions.True(stale.NeedsBuild)
 	assertions.True(stale.FullRebuild)
@@ -852,9 +852,9 @@ func TestDerivedOnlyStaleSchemaRequiresAndCompletesFullRebuild(t *testing.T) {
 	requirements.ErrorIs(err, ErrDerivedRefreshRequiresFullBuild)
 	_, err = Build(t.Context(), dbPath, analyticsDir, stale.FullRebuild)
 	requirements.NoError(err)
-	readiness, err := query.InspectCacheReadiness(analyticsDir)
+	readiness, err := cachepub.InspectCacheReadiness(analyticsDir)
 	requirements.NoError(err)
-	assertions.Equal(query.CacheReady, readiness)
+	assertions.Equal(cachepub.CacheReady, readiness)
 }
 
 func TestScheduledCacheBuildDelay(t *testing.T) {

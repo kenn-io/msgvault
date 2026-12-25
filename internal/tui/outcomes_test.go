@@ -8,6 +8,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestErrorShownOnModalTransition(t *testing.T) {
@@ -41,7 +43,7 @@ func TestErrorShownOnModalTransition(t *testing.T) {
 				updated, cmd := m.Update(tc.msg)
 				m = asModel(t, updated)
 				if cmd != nil {
-					_ = runBatchCommand(t, cmd)
+					_ = tuitest.RunBatch(t, cmd)
 				}
 			}
 			assert.Equal(t, []string{tc.kind}, kinds)
@@ -52,8 +54,8 @@ func TestErrorShownOnModalTransition(t *testing.T) {
 func TestInvalidTypedPreviewReportsOnlyOnEnter(t *testing.T) {
 	for _, tc := range []struct {
 		query string
-		mode  searchModeKind
-	}{{`after:"`, searchModeFast}, {"from:x", searchModeSemantic}} {
+		mode  actions.SearchMode
+	}{{`after:"`, actions.SearchModeFast}, {"from:x", actions.SearchModeSemantic}} {
 		t.Run(tc.query, func(t *testing.T) {
 			m := NewBuilder().Build()
 			m.width, m.height, m.inlineSearchActive, m.searchMode = 100, 24, true, tc.mode
@@ -69,7 +71,7 @@ func TestInvalidTypedPreviewReportsOnlyOnEnter(t *testing.T) {
 				updated, cmd := m.Update(msg)
 				m = asModel(t, updated)
 				if cmd != nil {
-					_ = runBatchCommand(t, cmd)
+					_ = tuitest.RunBatch(t, cmd)
 				}
 				require.NotEmpty(t, m.inlineSearchError)
 				if i == 0 {

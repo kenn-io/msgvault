@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
 func (s *Server) handleParticipantInboxes(w http.ResponseWriter, r *http.Request) {
@@ -14,12 +15,12 @@ func (s *Server) handleParticipantInboxes(w http.ResponseWriter, r *http.Request
 	engine := s.queryEngineForContext(r.Context())
 	inboxes, ok := engine.(query.PeopleInboxAnalyzer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	people, ok := engine.(query.PeopleAnalyzer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 

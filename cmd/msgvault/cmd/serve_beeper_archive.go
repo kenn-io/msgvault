@@ -7,7 +7,8 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/emailtags"
 )
 
@@ -33,12 +34,12 @@ func (a *storeAPIAdapter) archiveBeeperChat(ctx context.Context, id int64, chang
 	if !change.WholeChat {
 		return nil, emailtags.Failure("invalid_request", "Beeper archives entire chats; set whole_chat=true", nil, nil)
 	}
-	token, err := beeper.LoadToken(a.config.TokensDir())
+	token, err := desktop.LoadToken(a.config.TokensDir())
 	if err != nil {
 		return nil, emailtags.Failure("provider_unavailable", "Cannot connect to Beeper", nil, err)
 	}
 	client := beeperClient(a.config, token)
-	read := func() (*beeper.Chat, error) {
+	read := func() (*wire.Chat, error) {
 		chat, err := client.GetChat(ctx, chatID)
 		if err != nil {
 			return nil, emailtags.Failure("provider_unavailable", "Cannot read Beeper chat", nil, err)
@@ -61,7 +62,7 @@ func (a *storeAPIAdapter) archiveBeeperChat(ctx context.Context, id int64, chang
 	}
 	if result.Changed {
 		if err := client.ArchiveChat(ctx, chatID, *change.Archived); err != nil {
-			if writeErr, ok := errors.AsType[*beeper.ArchiveWriteError](err); ok &&
+			if writeErr, ok := errors.AsType[*desktop.ArchiveWriteError](err); ok &&
 				writeErr.Status >= http.StatusBadRequest && writeErr.Status < http.StatusInternalServerError &&
 				writeErr.Status != http.StatusRequestTimeout && writeErr.Status != http.StatusTooManyRequests {
 				return nil, emailtags.Failure("provider_write_failed", "Beeper rejected the archive request", nil, err)

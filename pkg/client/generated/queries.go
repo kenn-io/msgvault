@@ -164,7 +164,7 @@ func (l ListCardDAVBooksQuery) Validate() error {
 }
 
 type UnpublishCardDAVPersonQuery struct {
-	// ExpectedAddressBookID Refuse with carddav_publication_changed unless the person is published in this book and it is the write target
+	// ExpectedAddressBookID Require the current write target and any existing publication to match this book or return carddav_publication_changed. For an unpublished person, record an exclusion from automatic publication.
 	ExpectedAddressBookID *int64 `json:"expected_address_book_id,omitempty" validate:"omitempty,gte=1"`
 }
 
