@@ -23,7 +23,7 @@ func ScanRemote(ctx context.Context, opts ImportOptions, send RemoteSender) (sum
 	sum = &ImportSummary{}
 	started := time.Now()
 	defer func() { sum.Duration = time.Since(started) }()
-	reader, err := Open(ctx, opts.MeetingsDir)
+	reader, err := Open(ctx, opts.MeetingsDir, opts.RequireMeetingsDir)
 	if err != nil {
 		return sum, err
 	}
