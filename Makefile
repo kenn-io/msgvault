@@ -164,6 +164,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/line \
 	./internal/linkedin \
 	./internal/loops \
+	./internal/loops/freshness \
 	./internal/matrix \
 	./internal/mcp \
 	./internal/mcp/download \
@@ -215,6 +216,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/store \
 	./internal/store/icalendartest \
 	./internal/store/packcatalog \
+	./internal/store/syncstatus \
 	./internal/timeline \
 	./internal/sync \
 	./internal/synctechsms \
@@ -225,6 +227,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/testutil \
 	./internal/testutil/brieftest \
 	./internal/testutil/cachetest \
+	./internal/testutil/looptest \
 	./internal/testutil/storetest \
 	./internal/testutil/msginspect \
 	./internal/textimport \
