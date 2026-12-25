@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-05"
+last_edited: "2026-12-24"
 title: IMAP Sync and Repair
 description: Archive IMAP mail efficiently, choose folders, and repair stored labels.
 ---
@@ -38,6 +38,11 @@ enumeration. It never accepts an incomplete server response as a complete
 mailbox snapshot. Temporary connection errors get bounded retries, while a
 persistent failure still stops the run with an error. Fix the connection problem
 and rerun the command.
+
+When two different messages in one folder share a Message-ID, as scans from a
+printer can, msgvault archives both if the sync lists the whole folder, fetches
+them together, or has already archived one that is still in that folder.
+Otherwise, a later sync can skip the new message.
 
 Servers that advertise both IMAP4rev1 and IMAP4rev2 require explicit negotiation
 before using UTF-8 mailbox names. msgvault enables IMAP4rev2 after login on
@@ -135,6 +140,10 @@ escaping:
 ```bash
 msgvault sync-full you@example.com --folder "Receipts, 2025"
 ```
+
+If a name matches no folder, that account's sync fails and the error lists any
+similar names. When syncing all accounts, each IMAP account needs every name;
+name an account to sync just one.
 
 ## Skip Selected Folders
 

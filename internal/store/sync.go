@@ -1405,7 +1405,11 @@ func (s *Store) CompleteSyncResolvingContext(ctx context.Context, syncID int64, 
 		completionStore.optimizeAfterSync(ctx)
 		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
-	return completionStore.finalizeSyncExecution(syncID, err)
+	result := completionStore.finalizeSyncExecution(syncID, err)
+	if err == nil {
+		completionStore.AttachSavedContacts(ctx)
+	}
+	return result
 }
 
 // CompleteSyncAndUpdateSourceCursor atomically publishes a source cursor and
@@ -1510,7 +1514,11 @@ func (s *Store) completeSyncAndUpdateSourceContext(
 		completionStore.optimizeAfterSync(ctx)
 		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
-	return completionStore.finalizeSyncExecution(syncID, err)
+	result := completionStore.finalizeSyncExecution(syncID, err)
+	if err == nil {
+		completionStore.AttachSavedContacts(ctx)
+	}
+	return result
 }
 
 // clearSupersededSyncCursors performs best-effort maintenance after the terminal record is durable.

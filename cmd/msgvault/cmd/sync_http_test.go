@@ -614,3 +614,16 @@ func TestSyncRecoveryRequiresOneSource(t *testing.T) {
 	require.Error(t, cmd.Execute())
 	assert.Zero(t, calls.Load())
 }
+
+func TestSyncRejectsBlankFolder(t *testing.T) {
+	resetSyncFullFlagsForTest(t)
+	for _, command := range []*cobra.Command{syncFullCmd, syncIncrementalCmd} {
+		for _, args := range [][]string{{"--folder", ""}, {"--folder", "Archive", "--folder", "   "}} {
+			cmd := &cobra.Command{Use: command.Use, RunE: command.RunE}
+			cmd.Flags().StringArrayVar(&syncFolders, "folder", nil, "")
+			require.NoError(t, cmd.ParseFlags(args))
+			err := cmd.RunE(cmd, nil)
+			assert.ErrorContains(t, err, "--folder cannot be blank", command.Name())
+		}
+	}
+}

@@ -56,6 +56,9 @@ Accounts configured to stop require --recover-expired-history to recover.`,
   msgvault sync you@example.com   # Sync specific account`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := validateSyncFolders(cmd); err != nil {
+			return err
+		}
 		if isDaemonCLISubprocess() {
 			return runSyncIncrementalLocal(cmd, args)
 		}
