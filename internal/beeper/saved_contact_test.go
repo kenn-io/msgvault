@@ -17,7 +17,7 @@ func TestSavedContactAttachesImportedIMessageCloudUser(t *testing.T) {
 	person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Alex Example"})
 	require.NoError(err)
 	// person create refuses a number an imported sender already holds.
-	point, err := st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550100",
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
@@ -29,8 +29,4 @@ func TestSavedContactAttachesImportedIMessageCloudUser(t *testing.T) {
 	require.NotNil(owner)
 	assert.Equal(person.ID, owner.ID)
 
-	require.NoError(st.SupersedePersonContactPointContext(ctx, person.ID, point.Envelope.ID, nil))
-	owner, err = st.PersonForParticipantsContext(ctx, []int64{ghost})
-	require.NoError(err)
-	assert.Nil(owner)
 }

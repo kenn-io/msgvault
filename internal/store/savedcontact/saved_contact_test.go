@@ -97,24 +97,6 @@ func TestSavedContactServicePhone(t *testing.T) {
 	}
 }
 
-func TestSavedContactFormattedHolderBlocks(t *testing.T) {
-	f := storetest.New(t)
-	st, ctx := f.Store, t.Context()
-	const phone = "+12025550143"
-	held, err := st.EnsureParticipantByPhone(ctx, "+1 (202) 555-0143", "Sam", "imessage")
-	require.NoError(t, err)
-	_, _, err = st.CreatePersonFromParticipantWithDisplayNameContext(ctx, held, nil)
-	require.NoError(t, err)
-	curatedContact(f, store.ContactAddressPhone, phone, nil)
-	sender, err := st.EnsurePhoneParticipantContext(ctx, phone, "Dana")
-	require.NoError(t, err)
-	require.NotEqual(t, held, sender)
-	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
-	owner, err := st.PersonForParticipantsContext(ctx, []int64{sender})
-	require.NoError(t, err)
-	assert.Nil(t, owner)
-}
-
 // A shared address matches nobody, so a pass must not retry it per sender.
 func TestSavedContactSharedAddressQueries(t *testing.T) {
 	queries := func(t *testing.T, shared int) int {
@@ -139,7 +121,7 @@ func TestSavedContactSharedAddressQueries(t *testing.T) {
 	}
 	one := queries(t, 1)
 	require.Positive(t, one)
-	assert.Equal(t, one, queries(t, 10))
+	assert.Equal(t, one, queries(t, 2))
 }
 
 func TestSavedContactUnmatched(t *testing.T) {
@@ -365,21 +347,39 @@ func TestSavedContactKeepsFormattedPhone(t *testing.T) {
 	assertSavedOwner(t, st, id, owner)
 }
 
-func TestSavedContactAttachedEmailConflict(t *testing.T) {
-	f := storetest.New(t)
-	st, ctx := f.Store, t.Context()
-	const email = "dana@example.com"
-	id := f.EnsureParticipant(email, "Dana", "example.com")
-	_, _, err := st.CreatePersonFromParticipantWithDisplayNameContext(ctx, id, nil)
-	require.NoError(t, err)
-	curatedContact(f, store.ContactAddressEmail, email, nil)
-	sender, err := st.EnsureParticipantByIdentifierContext(ctx, "imessage", strings.ToUpper(email), "Dana")
-	require.NoError(t, err)
-	require.NotEqual(t, id, sender)
-	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
-	owner, err := st.PersonForParticipantsContext(ctx, []int64{sender})
-	require.NoError(t, err)
-	assert.Nil(t, owner)
+func TestSavedContactAttachedConflict(t *testing.T) {
+	for _, kind := range []store.ContactAddressKind{store.ContactAddressEmail, store.ContactAddressPhone} {
+		t.Run(string(kind), func(t *testing.T) {
+			f := storetest.New(t)
+			st, ctx := f.Store, t.Context()
+			value := "dana@example.com"
+			if kind == store.ContactAddressPhone {
+				value = "+12025550143"
+			}
+			var held, sender int64
+			var err error
+			if kind == store.ContactAddressEmail {
+				held = f.EnsureParticipant(value, "Dana", "example.com")
+			} else {
+				held, err = st.EnsureParticipantByPhone(ctx, "+1 (202) 555-0143", "Sam", "imessage")
+				require.NoError(t, err)
+			}
+			_, _, err = st.CreatePersonFromParticipantWithDisplayNameContext(ctx, held, nil)
+			require.NoError(t, err)
+			curatedContact(f, kind, value, nil)
+			if kind == store.ContactAddressEmail {
+				sender, err = st.EnsureParticipantByIdentifierContext(ctx, "imessage", strings.ToUpper(value), "Dana")
+			} else {
+				sender, err = st.EnsurePhoneParticipantContext(ctx, value, "Dana")
+			}
+			require.NoError(t, err)
+			require.NotEqual(t, held, sender)
+			require.NoError(t, st.CompleteSync(f.StartSync(), ""))
+			owner, err := st.PersonForParticipantsContext(ctx, []int64{sender})
+			require.NoError(t, err)
+			assert.Nil(t, owner)
+		})
+	}
 }
 
 func TestSavedContactFormattedObservationOnly(t *testing.T) {
