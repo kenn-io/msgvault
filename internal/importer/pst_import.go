@@ -307,6 +307,7 @@ func importPstWithBatchSize(
 		}
 	}
 	retryArchive := len(unresolvedHere) > 0
+	unsaved := unsavedPstAttachments(unresolvedBefore)
 	earlierOmission := func(msgID string) bool {
 		_, message := unresolvedHere[msgID]
 		_, attachments := unresolvedHere[msgID+"#attachments"]
@@ -565,10 +566,9 @@ func importPstWithBatchSize(
 			hardErrors = true
 			summary.Duration = time.Since(start)
 			log.Warn("existence check failed", "error", err)
-			if err := st.UpdateSyncCheckpoint(syncID, &cp); err != nil {
-				log.Warn("failed to save final counts", "error", err)
+			if err := failPstRun(ctx, st, src.ID, syncID, &cp, err.Error(), log); err != nil {
+				log.Warn("failed to record sync failure", "error", err)
 			}
-			failSync(err.Error())
 			return true
 		}
 
@@ -596,7 +596,7 @@ func importPstWithBatchSize(
 			if _, archived := existingAny[p.SourceMsgID]; archived {
 				continue
 			}
-			id, err := earlierPstCopy(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate)
+			id, err := earlierPstCopy(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate, unsaved)
 			if ctx.Err() != nil {
 				stopAt(0)
 				return true
@@ -970,17 +970,7 @@ func importPstWithBatchSize(
 	}
 	finalMsg := fmt.Sprintf("folders:%d messages:%d", summary.FoldersImported, summary.MessagesProcessed)
 	if hardErrors {
-		// Thread what this run saved, since saving a message again can move
-		// it out of a conversation an earlier import joined.
-		if err := threadPstMessages(context.WithoutCancel(ctx), st, src.ID); err != nil {
-			log.Warn("failed to thread pst messages", "error", err)
-		}
-		// Keep the run's error count with the last safe cursor, so Sources
-		// shows a partial import rather than a failed one.
-		if err := st.UpdateSyncCheckpoint(syncID, &cp); err != nil {
-			log.Warn("failed to save final counts", "error", err)
-		}
-		if err := st.FailSync(syncID, fmt.Sprintf("completed with %d errors", cp.ErrorsCount)); err != nil {
+		if err := failPstRun(ctx, st, src.ID, syncID, &cp, fmt.Sprintf("completed with %d errors", cp.ErrorsCount), log); err != nil {
 			return summary, fmt.Errorf("fail sync: %w", err)
 		}
 		return summary, nil
@@ -1030,6 +1020,24 @@ func finishPstThreads(ctx context.Context, st *store.Store, sourceID int64) erro
 		return fmt.Errorf("reconcile PST email threads: %w", err)
 	}
 	return nil
+}
+
+// failPstRun ends a run with errors. It first threads what the run saved, since
+// saving a message again can move it out of a conversation an earlier import
+// joined.
+func failPstRun(
+	ctx context.Context, st *store.Store, sourceID, syncID int64,
+	cp *store.Checkpoint, msg string, log *slog.Logger,
+) error {
+	if err := threadPstMessages(context.WithoutCancel(ctx), st, sourceID); err != nil {
+		log.Warn("failed to thread pst messages", "error", err)
+	}
+	// Keep the run's error count with the last safe cursor, so Sources shows a
+	// partial import rather than a failed one.
+	if err := st.UpdateSyncCheckpoint(syncID, cp); err != nil {
+		log.Warn("failed to save final counts", "error", err)
+	}
+	return st.FailSync(syncID, msg)
 }
 
 // walkPstFolders lets tests fail reading the folder tree, which a sound PST fixture can't.

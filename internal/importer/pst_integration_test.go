@@ -1633,3 +1633,67 @@ func TestImportPst_PartialAttachmentRead(t *testing.T) {
 		assert.Contains(t, logs.String(), "bad file")
 	})
 }
+
+func TestImportPst_LaterExportAddsAttachmentsAnEarlierImportCouldNotSave(t *testing.T) {
+	for _, tc := range []struct{ name, trigger string }{
+		{name: "recorded failure"},
+		{name: "unrecorded failure", trigger: `CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' AND NEW.source_message_id NOT LIKE '%#saving' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			st := openIntegrationStore(t)
+			if tc.trigger != "" {
+				_, err := st.DB().ExecContext(t.Context(), tc.trigger)
+				require.NoError(err)
+			}
+			notADir := filepath.Join(t.TempDir(), "attachments")
+			require.NoError(os.WriteFile(notADir, nil, 0o600))
+			opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: notADir}
+			_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
+			require.NoError(err)
+			attachments := func() (n int) {
+				require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&n))
+				return n
+			}
+			require.Zero(attachments())
+
+			opts.AttachmentsDir = t.TempDir()
+			later, err := ImportPst(t.Context(), st, laterPstExport(t), opts)
+			require.NoError(err)
+			require.EqualValues(1, later.MessagesAdded)
+			saved := attachments()
+			require.Positive(saved)
+
+			// The complete copy now stands for the message.
+			again, err := ImportPst(t.Context(), st, pstExportAfter(t, 2), opts)
+			require.NoError(err)
+			require.Zero(again.MessagesAdded)
+			require.Equal(saved, attachments())
+		})
+	}
+}
+
+func TestImportPst_FailedExistenceCheckKeepsThreads(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	// The archived check fails once the whole chain is saved.
+	chain, saved := threadPstChain(""), 0
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", IngestFunc: func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+		err := chain(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
+		switch sourceMsgID {
+		case "pst-e892af7026d8-2097188", "pst-e892af7026d8-2097252", "pst-e892af7026d8-2097284":
+			if saved++; saved == 3 {
+				_, damageErr := st.DB().ExecContext(ctx, `ALTER TABLE message_raw RENAME TO message_raw_away`)
+				require.NoError(damageErr)
+			}
+		}
+		return err
+	}}
+	failed, err := importPstWithBatchSize(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts, 1)
+	require.NoError(err)
+	require.True(failed.HardErrors)
+	require.Contains(failed.NotImported[len(failed.NotImported)-1], "couldn't check what's already archived")
+	var conversations int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE source_message_id IN ('pst-e892af7026d8-2097188', 'pst-e892af7026d8-2097252', 'pst-e892af7026d8-2097284')`).Scan(&conversations))
+	require.Equal(1, conversations)
+}

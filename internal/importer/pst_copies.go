@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/mime"
@@ -46,12 +47,25 @@ func archiveEarlierImages(
 	return errors.Join(err, ctx.Err())
 }
 
+// unsavedPstAttachments returns the source message IDs an earlier import left
+// without their attachments, or may have. Those copies don't count as archived.
+func unsavedPstAttachments(items []store.SyncRunItem) map[string]bool {
+	ids := make(map[string]bool)
+	for _, item := range items {
+		if strings.Contains(item.ErrorKind, "attachment") {
+			ids[strings.TrimSuffix(item.SourceMessageID, "#saving")] = true
+		}
+	}
+	return ids
+}
+
 // earlierPstCopy returns the message another PST archive already saved in this
-// source with raw's Message-ID, date, and From address, or 0. A changed or newer
+// source with raw's Message-ID, date, and From address, or 0, passing over those
+// in unsaved. A changed or newer
 // export has new source message IDs, so only these show it's the same mail.
 func earlierPstCopy(
 	ctx context.Context, st *store.Store, sourceID int64, archivePrefix string,
-	raw []byte, fallbackDate time.Time,
+	raw []byte, fallbackDate time.Time, unsaved map[string]bool,
 ) (int64, error) {
 	rfcID, _, _ := mime.ParseThreadingHeaders(raw)
 	copies, err := st.PstCopiesByMessageIDContext(ctx, sourceID, rfcID, archivePrefix)
@@ -71,7 +85,7 @@ func earlierPstCopy(
 		from = parsed.From[0].Email
 	}
 	for _, c := range copies {
-		if c.SentAt.Valid && c.SentAt.Time.Unix() == sentAt.Unix() && c.From == from {
+		if c.SentAt.Valid && c.SentAt.Time.Unix() == sentAt.Unix() && c.From == from && !unsaved[c.SourceMessageID] {
 			return c.ID, nil
 		}
 	}
