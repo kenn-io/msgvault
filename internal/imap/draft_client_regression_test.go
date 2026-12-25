@@ -710,3 +710,15 @@ func TestDraftHTMLRefusesTextInsideOuterBold(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "<p><b>B</b>!</p><p><b></b>c</p>", got)
 }
+
+func TestDraftHTMLTypedListMarkersSplitAcrossSpans(t *testing.T) {
+	for list, plain := range map[string]string{
+		"<ol><li><span>1.</span> Plan</li><li><span>2.</span> Ship</li></ol>":        "1. Plan\n2. Ship",
+		"<ol><li><span>1</span><span>.</span> Plan</li><li>2<b>.</b> Ship</li></ol>": "1. Plan\n2*.* Ship",
+		"<ol><li><span>1.</span><span>&nbsp;Plan</span></li><li>2. Ship</li></ol>":   "1. Plan\n2. Ship",
+	} {
+		got, err := editDraftHTML(list, plain, "Agenda:\n"+plain)
+		require.NoError(t, err, list)
+		assert.Equal(t, "Agenda:<br>"+list, got)
+	}
+}

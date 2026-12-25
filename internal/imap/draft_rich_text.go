@@ -285,9 +285,8 @@ func (m *draftTextMatcher) match(from int, value string) (int, []int) {
 }
 
 // matchItem matches value like match, but starts a new list item's search past
-// its marker, so that text such as "1" isn't found in the marker itself. Where
-// that finds nothing, the marker is part of the text, as in a typed "1. Plan".
-func (m *draftTextMatcher) matchItem(from int, value string, bold, item bool) (int, []int) {
+// its marker, so that text such as "1" isn't found in the marker itself.
+func (m *draftTextMatcher) matchItem(from int, value string, bold, item bool, after string) (int, []int) {
 	skip := 0
 	if item && strings.TrimSpace(value) != "" {
 		rest := "\n" + m.plain[from:]
@@ -296,7 +295,7 @@ func (m *draftTextMatcher) matchItem(from int, value string, bold, item bool) (i
 		}
 	}
 	offset, positions := m.match(from+skip, value)
-	if skip > 0 && draftTypedMarker.MatchString(value) && (offset < 0 || !draftDecorationOnly(m.plain[from:from+skip+offset], bold, true)) {
+	if skip > 0 && draftTypedMarker.MatchString(value+after) && (offset < 0 || !draftDecorationOnly(m.plain[from:from+skip+offset], bold, true)) {
 		return m.match(from, value)
 	}
 	if offset < 0 {
@@ -326,7 +325,7 @@ func draftHTMLText(value string, before, after byte) string {
 }
 
 var draftListMarkers = regexp.MustCompile(`\n[ \t]*(?:-|[0-9]+\.) `)
-var draftTypedMarker = regexp.MustCompile(`^[ \t]*(?:-|[0-9]+\.) `)
+var draftTypedMarker = regexp.MustCompile(`(?i)^[ \t]*(?:-|[0-9]+(?:</?(?:` + draftInline + `)` + draftTagAttrs + `\s*>)*\.)(?:</?(?:` + draftInline + `)` + draftTagAttrs + `\s*>)*(?: |&nbsp;|&#160;|\x{a0})`) // may span inline tags
 var draftPlainDecorations = regexp.MustCompile(`(?m)<https?://[^>\s]+>|\[image: [^\]\r\n]*\]|^\s*>+ ?|^-- ?$`)
 
 func draftDecorationOnly(gap string, bold, list bool) bool {
@@ -561,7 +560,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 					continue
 				}
 			}
-			offset, positions := matcher.matchItem(plainAt, value, boldGap, listGap)
+			offset, positions := matcher.matchItem(plainAt, value, boldGap, listGap, original[htmlAt:])
 			if offset < 0 {
 				if strings.TrimSpace(value) != "" {
 					return "", errors.New("draft text and HTML alternatives differ")
