@@ -67,6 +67,30 @@ func TestParseHTMLThread_TimestampLayouts(t *testing.T) {
 	}
 }
 
+func TestParseHTMLThread_MediaPaths(t *testing.T) {
+	require := require.New(t)
+	root := t.TempDir()
+	rel := "your_activity_across_facebook/messages/inbox/zoe_1"
+	chat := filepath.Join(root, filepath.FromSlash(rel))
+	require.NoError(os.MkdirAll(filepath.Join(chat, "photos"), 0755))
+	photo := filepath.Join(chat, "photos", "1.jpg")
+	require.NoError(os.WriteFile(photo, []byte("jpeg"), 0644))
+	for _, src := range []string{
+		"photos/1.jpg",
+		rel + "/photos/1.jpg",
+		"messages/inbox/zoe_1/photos/1.jpg",
+	} {
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(
+			`<div>Participants: Zoe, Test User</div><div>Zoe</div>`+
+				`<div><img src="`+src+`"/></div><div>Sep 13, 2020, 12:26 PM</div>`), 0644))
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err, src)
+		require.Len(th.Messages, 1, src)
+		require.Len(th.Messages[0].Attachments, 1, src)
+		assert.Equal(t, photo, th.Messages[0].Attachments[0].AbsPath, src)
+	}
+}
+
 // TestParseHTMLThread_ImagePositioning verifies that images are attached to
 // the message block where they appear in the DOM, not to the first empty or
 // attachment-less message.

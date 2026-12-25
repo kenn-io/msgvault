@@ -404,24 +404,12 @@ func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir stri
 	return participants, messages
 }
 
+// makeHTMLAttachment resolves src against the chat folder, where the HTML file
+// lives, or against the export root.
 func makeHTMLAttachment(absRoot, htmlDir, src string) Attachment {
-	// HTML attachment src is relative to the HTML file directory.
-	// We resolve against htmlDir, but require the result to stay inside
-	// absRoot so a malicious export cannot read arbitrary files.
-	abs := ""
-	if !filepath.IsAbs(src) {
-		cleaned := filepath.Clean(src)
-		if !strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) && cleaned != ".." {
-			candidate := filepath.Join(htmlDir, cleaned)
-			absCandidate, err := filepath.Abs(candidate)
-			if err == nil && (absCandidate == absRoot || strings.HasPrefix(absCandidate, absRoot+string(filepath.Separator))) {
-				abs = absCandidate
-			}
-		}
-	}
 	return Attachment{
 		URI:      src,
-		AbsPath:  abs,
+		AbsPath:  resolveAttachmentURI(absRoot, src, htmlDir),
 		Kind:     "photo",
 		Filename: filepath.Base(src),
 		MimeType: guessMime(src),
