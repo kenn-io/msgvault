@@ -467,12 +467,17 @@ func makeHTMLAttachment(absRoot, htmlDir string, ref htmlMediaRef) Attachment {
 	default:
 		kind = guessE2EEKind(ref.Src)
 	}
+	mimeType := guessMime(ref.Src)
+	// Voice clips are MP4 files with no picture.
+	if ref.Tag == "audio" && mimeType == "video/mp4" {
+		mimeType = "audio/mp4"
+	}
 	return Attachment{
 		URI:      ref.Src,
 		AbsPath:  resolveAttachmentURI(absRoot, ref.Src, htmlDir),
 		Kind:     kind,
 		Filename: filepath.Base(ref.Src),
-		MimeType: guessMime(ref.Src),
+		MimeType: mimeType,
 		// Only images were read at first.
 		Unkeyed: ref.Tag != "img",
 	}

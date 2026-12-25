@@ -95,19 +95,20 @@ func TestParseHTMLThread_MediaElements(t *testing.T) {
 	for _, tc := range []struct {
 		name, markup, body string
 		want               []string // kind and URI
+		mime               string   // of the first file
 	}{
-		{"video", `<video src="videos/v.mp4"></video>`, "[video]", []string{"video videos/v.mp4"}},
+		{"video", `<video src="videos/v.mp4"></video>`, "[video]", []string{"video videos/v.mp4"}, "video/mp4"},
 		{"video source", `<video><source src="videos/v.mp4"><source src="videos/v.webm"></video>`,
-			"[video]", []string{"video videos/v.mp4"}},
-		{"audio", `<audio src="audio/a.mp4"></audio>`, "[audio]", []string{"audio audio/a.mp4"}},
+			"[video]", []string{"video videos/v.mp4"}, ""},
+		{"audio", `<audio src="audio/a.mp4"></audio>`, "[audio]", []string{"audio audio/a.mp4"}, "audio/mp4"},
 		{"file link", `<a href="files/Invoice_5.pdf">Invoice_5.pdf</a>`,
-			"Invoice_5.pdf", []string{"file files/Invoice_5.pdf"}},
-		{"video link", `<a href="videos/v.mp4"></a>`, "[video]", []string{"video videos/v.mp4"}},
+			"Invoice_5.pdf", []string{"file files/Invoice_5.pdf"}, ""},
+		{"video link", `<a href="videos/v.mp4"></a>`, "[video]", []string{"video videos/v.mp4"}, ""},
 		{"linked photo", `<a href="photos/1.jpg"><img src="photos/1.jpg"></a>`,
-			"[photo]", []string{"photo photos/1.jpg"}},
+			"[photo]", []string{"photo photos/1.jpg"}, ""},
 		{"typed links", `<a href="https://example.com/a.pdf">https://example.com/a.pdf</a>` +
 			`<a href="mailto:zoe@example.com"></a><a href="//example.com/a.pdf"></a><a href="#top">top</a>`,
-			"https://example.com/a.pdftop", nil},
+			"https://example.com/a.pdftop", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
@@ -126,6 +127,9 @@ func TestParseHTMLThread_MediaElements(t *testing.T) {
 				got = append(got, att.Kind+" "+att.URI)
 			}
 			assert.Equal(t, tc.want, got)
+			if tc.mime != "" {
+				assert.Equal(t, tc.mime, th.Messages[0].Attachments[0].MimeType)
+			}
 		})
 	}
 }
