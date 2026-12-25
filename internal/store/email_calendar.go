@@ -163,7 +163,7 @@ func (s *Store) RefreshArchivedEmailCalendarContext(ctx context.Context, sourceI
 		var kind string
 		var unsent bool
 		q := boundQuerier{ctx: ctx, q: tx}
-		if err := q.QueryRow(`SELECT COALESCE(m.message_type,''), `+s.activityUnsentSQL()+` FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id=? AND m.source_id=?`, item.MessageID, sourceID).Scan(&kind, &unsent); err != nil {
+		if err := q.QueryRow(`SELECT COALESCE(m.message_type,''), `+s.activityUnsentSQL()+` OR (`+deletedDraftSQL(s.dialect)+` AND NOT `+sentConfirmedSQL(s.dialect, "", "m", "src")+`) FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id=? AND m.source_id=?`, item.MessageID, sourceID).Scan(&kind, &unsent); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
