@@ -209,7 +209,8 @@ func TestCommandsRefuseUnusedArgs(t *testing.T) {
 		{"label list x", `unknown command "x" for "msgvault label list"`, ""},
 		{"list-labels x", `unknown command "x" for "msgvault list-labels"`, ""},
 		{"deletion execute a b", "accepts at most 1 arg(s), received 2", ""},
-		{"help search extra", `unknown help topic "search extra"`, ""},
+		{"help source slak", `unknown help topic "source slak"`, "msgvault --help"},
+		{"help bogus", `unknown help topic "bogus"`, "msgvault --help"},
 	} {
 		var stdout, stderr bytes.Buffer
 		rootCmd.SetOut(&stdout)
@@ -221,6 +222,15 @@ func TestCommandsRefuseUnusedArgs(t *testing.T) {
 		assert.Empty(t, stdout.String(), tc.args)
 		assert.Contains(t, stderr.String(), tc.want, tc.args)
 		assert.Contains(t, stderr.String(), tc.hint, tc.args)
+	}
+	for _, tc := range []struct{ args, want string }{
+		{"help completion bash", "msgvault completion [bash|zsh|fish|powershell]"},
+		{"help deduplicate alice@example.com", "msgvault deduplicate"},
+	} {
+		stdout, stderr, err := runRoot(t, rootCmd, strings.Fields(tc.args)...)
+		require.NoError(t, err, tc.args)
+		assert.Empty(t, stderr, tc.args)
+		assert.Contains(t, stdout, tc.want, tc.args)
 	}
 	for _, path := range []string{"source feeds add", "source feeds sync", "source caldav sync"} {
 		cmd, _, err := rootCmd.Find(strings.Fields(path))
