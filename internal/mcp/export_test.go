@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mcp/download"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/query/querytest"
@@ -86,7 +87,7 @@ func downloadEML(t *testing.T, h *handlers, args map[string]any, length int) ([]
 			call["sha256"] = last.SHA256
 		}
 		maps.Copy(call, args)
-		last = runTool[exportChunkResp](t, ToolExportEML, h.exportEML, call)
+		last = mcptest.RunTool[exportChunkResp](t, ToolExportEML, h.exportEML, call)
 		calls++
 		require.Equal(t, int64(len(out)), last.Offset)
 		part, err := base64.StdEncoding.DecodeString(last.DataBase64)
@@ -126,11 +127,11 @@ func TestExportEMLDefaultChunkAndEndOffset(t *testing.T) {
 	checks := assert.New(t)
 	x := newExportFixture(t)
 
-	whole := runTool[exportChunkResp](t, ToolExportEML, x.h.exportEML, map[string]any{"id": float64(x.withRaw)})
+	whole := mcptest.RunTool[exportChunkResp](t, ToolExportEML, x.h.exportEML, map[string]any{"id": float64(x.withRaw)})
 	checks.True(whole.Complete)
 	checks.Equal(int64(1000), whole.Length)
 
-	end := runTool[exportChunkResp](t, ToolExportEML, x.h.exportEML,
+	end := mcptest.RunTool[exportChunkResp](t, ToolExportEML, x.h.exportEML,
 		map[string]any{"id": float64(x.withRaw), "offset": float64(1000), "sha256": whole.SHA256})
 	checks.True(end.Complete)
 	checks.Zero(end.Length)
@@ -139,7 +140,7 @@ func TestExportEMLDefaultChunkAndEndOffset(t *testing.T) {
 
 func TestExportEMLErrors(t *testing.T) {
 	x := newExportFixture(t)
-	first := runTool[exportChunkResp](t, ToolExportEML, x.h.exportEML, map[string]any{"id": float64(x.withRaw)})
+	first := mcptest.RunTool[exportChunkResp](t, ToolExportEML, x.h.exportEML, map[string]any{"id": float64(x.withRaw)})
 	tests := []struct {
 		name string
 		args map[string]any
@@ -158,21 +159,21 @@ func TestExportEMLErrors(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			r := runToolExpectError(t, ToolExportEML, x.h.exportEML, tc.args)
-			assert.Contains(t, resultText(t, r), tc.want)
+			r := mcptest.RunToolExpectError(t, ToolExportEML, x.h.exportEML, tc.args)
+			assert.Contains(t, mcptest.ResultText(t, r), tc.want)
 		})
 	}
 
-	unsupported := runToolExpectError(t, ToolExportEML, newTestHandlers(&querytest.MockEngine{}).exportEML,
+	unsupported := mcptest.RunToolExpectError(t, ToolExportEML, newTestHandlers(&querytest.MockEngine{}).exportEML,
 		map[string]any{"id": float64(1)})
-	assert.Contains(t, resultText(t, unsupported), "not supported")
+	assert.Contains(t, mcptest.ResultText(t, unsupported), "not supported")
 }
 
 func TestExportEMLOversizeError(t *testing.T) {
 	result, err := originalExportError("read original message", query.ErrOriginalMessageTooLarge)
 	require.NoError(t, err)
 	require.True(t, result.IsError)
-	assert.Equal(t, "chunk downloads are limited to 256 MiB per object", resultText(t, result))
+	assert.Equal(t, "chunk downloads are limited to 256 MiB per object", mcptest.ResultText(t, result))
 }
 
 func TestExportEMLThroughOfficialSDK(t *testing.T) {
@@ -245,7 +246,7 @@ func TestListThread(t *testing.T) {
 
 	_, err := x.f.Store.DB().ExecContext(t.Context(), x.f.Store.Rebind("UPDATE messages SET is_sent=FALSE WHERE id=?"), x.noRaw)
 	must.NoError(err)
-	byID := runTool[listThreadResp](t, ToolListThread, x.h.listThread, map[string]any{"id": float64(x.noRaw)})
+	byID := mcptest.RunTool[listThreadResp](t, ToolListThread, x.h.listThread, map[string]any{"id": float64(x.noRaw)})
 	must.Len(byID.Messages, 2)
 	checks.Equal(x.withRaw, byID.Messages[0].ID)
 	checks.True(byID.Messages[0].HasRaw)
@@ -260,13 +261,13 @@ func TestListThread(t *testing.T) {
 	checks.Equal("default-thread", byID.SourceConversationID)
 	checks.Equal("test@example.com", byID.Account)
 
-	page := runTool[listThreadResp](t, ToolListThread, x.h.listThread,
+	page := mcptest.RunTool[listThreadResp](t, ToolListThread, x.h.listThread,
 		map[string]any{"thread_id": "default-thread", "account": "test@example.com", "limit": float64(1)})
 	must.Len(page.Messages, 1)
 	checks.Equal(x.withRaw, page.Messages[0].ID)
 	checks.True(page.HasMore)
 
-	byProvider := runTool[listThreadResp](t, ToolListThread, x.h.listThread,
+	byProvider := mcptest.RunTool[listThreadResp](t, ToolListThread, x.h.listThread,
 		map[string]any{"source_message_id": "export-provider-id", "offset": float64(1)})
 	must.Len(byProvider.Messages, 1)
 	checks.Equal(x.noRaw, byProvider.Messages[0].ID)
@@ -283,8 +284,8 @@ func TestListThread(t *testing.T) {
 		"unknown":       {map[string]any{"thread_id": "missing"}, "thread not found"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := runToolExpectError(t, ToolListThread, x.h.listThread, tc.args)
-			assert.Contains(t, resultText(t, r), tc.want)
+			r := mcptest.RunToolExpectError(t, ToolListThread, x.h.listThread, tc.args)
+			assert.Contains(t, mcptest.ResultText(t, r), tc.want)
 		})
 	}
 }
@@ -308,9 +309,9 @@ func TestGetAttachmentChunks(t *testing.T) {
 	t.Cleanup(h.downloads.Close)
 	var got []byte
 	for {
-		r := callToolDirect(t, ToolGetAttachment, h.getAttachment,
+		r := mcptest.CallToolDirect(t, ToolGetAttachment, h.getAttachment,
 			map[string]any{"attachment_id": float64(10), "offset": float64(len(got)), "length": float64(64), "sha256": hash})
-		must.False(r.IsError, "unexpected error: %s", resultText(t, r))
+		must.False(r.IsError, "unexpected error: %s", mcptest.ResultText(t, r))
 		checks.Nil(r.EmbeddedResource, "chunk mode carries bytes in data_base64 only")
 		var chunk struct {
 			Filename   string `json:"filename"`
@@ -321,7 +322,7 @@ func TestGetAttachmentChunks(t *testing.T) {
 			Complete   bool   `json:"complete"`
 			DataBase64 string `json:"data_base64"`
 		}
-		must.NoError(json.Unmarshal([]byte(resultText(t, r)), &chunk))
+		must.NoError(json.Unmarshal([]byte(mcptest.ResultText(t, r)), &chunk))
 		checks.Equal("sheet.xlsx", chunk.Filename)
 		checks.Equal(int64(len(got)), chunk.Offset)
 		checks.Equal(hash, chunk.SHA256)
@@ -335,17 +336,17 @@ func TestGetAttachmentChunks(t *testing.T) {
 	}
 	checks.Equal(content, got)
 
-	legacy := callToolDirect(t, ToolGetAttachment, h.getAttachment, map[string]any{"attachment_id": float64(10)})
+	legacy := mcptest.CallToolDirect(t, ToolGetAttachment, h.getAttachment, map[string]any{"attachment_id": float64(10)})
 	must.False(legacy.IsError)
 	must.NotNil(legacy.EmbeddedResource, "without offset or length the blob stays embedded")
 	var legacyFields map[string]any
-	must.NoError(json.Unmarshal([]byte(resultText(t, legacy)), &legacyFields))
+	must.NoError(json.Unmarshal([]byte(mcptest.ResultText(t, legacy)), &legacyFields))
 	checks.NotContains(legacyFields, "data_base64")
 	checks.NotContains(legacyFields, "offset")
 
-	bad := runToolExpectError(t, ToolGetAttachment, h.getAttachment,
+	bad := mcptest.RunToolExpectError(t, ToolGetAttachment, h.getAttachment,
 		map[string]any{"attachment_id": float64(10), "offset": float64(206), "sha256": hash})
-	checks.Contains(resultText(t, bad), "offset 206 is past the end")
+	checks.Contains(mcptest.ResultText(t, bad), "offset 206 is past the end")
 }
 
 func TestGetAttachmentChunkThroughOfficialSDK(t *testing.T) {

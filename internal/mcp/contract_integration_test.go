@@ -13,6 +13,8 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/savedview"
@@ -263,7 +265,7 @@ func newTask5Fixture(t *testing.T, shape string) task5Fixture {
 			return slices.Clone(attachmentBytes), nil
 		}),
 		ManifestSaver:      saver,
-		PersonFileSearcher: &recordingPersonFileSearcher{},
+		PersonFileSearcher: &mcptest.RecordingPersonFileSearcher{},
 		SavedViews: &task5SavedViewService{view: store.SavedView{
 			ID: 7, Name: "Archive notes", SchemaVersion: store.CurrentSavedViewSchemaVersion, Revision: 1,
 			CanonicalState: json.RawMessage(`{"query":"needle","search_mode":"full_text","presentation":"table"}`),
@@ -272,21 +274,21 @@ func newTask5Fixture(t *testing.T, shape string) task5Fixture {
 	}
 
 	rrf, vectorScore := 0.45, 0.91
-	remoteHybrid := hybridSearcherFunc(func(_ context.Context, _ HybridSearchRequest) (*HybridSearchResult, error) {
-		return &HybridSearchResult{
-			Hits: []HybridSearchHit{{
+	remoteHybrid := mcptest.HybridSearcherFunc(func(_ context.Context, _ searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
+		return &searchapi.HybridSearchResult{
+			Hits: []searchapi.HybridSearchHit{{
 				ID: 42, RRFScore: &rrf, VectorScore: &vectorScore, SubjectBoosted: true,
-				Matches: []HybridSearchMatch{{Snippet: "needle appears in the deterministic archive body", Score: 0.91}},
+				Matches: []searchapi.HybridSearchMatch{{Snippet: "needle appears in the deterministic archive body", Score: 0.91}},
 			}},
 			PoolSaturated: true,
-			Generation:    HybridGeneration{ID: 7, Model: "fixture-embed", Dimension: 4, Fingerprint: "fixture-embed:4", State: "active"},
+			Generation:    searchapi.HybridGeneration{ID: 7, Model: "fixture-embed", Dimension: 4, Fingerprint: "fixture-embed:4", State: "active"},
 			HasMore:       false,
 		}, nil
 	})
-	remoteSimilar := similarSearcherFunc(func(_ context.Context, req SimilarSearchRequest) (*SimilarSearchResult, error) {
-		return &SimilarSearchResult{
+	remoteSimilar := mcptest.SimilarSearcherFunc(func(_ context.Context, req searchapi.SimilarSearchRequest) (*searchapi.SimilarSearchResult, error) {
+		return &searchapi.SimilarSearchResult{
 			SeedMessageID: req.MessageID,
-			Generation:    HybridGeneration{ID: 7, Model: "fixture-embed", Dimension: 4, Fingerprint: "fixture-embed:4", State: "active"},
+			Generation:    searchapi.HybridGeneration{ID: 7, Model: "fixture-embed", Dimension: 4, Fingerprint: "fixture-embed:4", State: "active"},
 			Messages: []query.MessageSummary{{
 				ID: similarMessage.ID, SourceID: similarMessage.SourceID, SourceMessageID: similarMessage.SourceMessageID,
 				ConversationID: similarMessage.ConversationID, SourceConversationID: similarMessage.SourceConversationID,
@@ -306,19 +308,19 @@ func newTask5Fixture(t *testing.T, shape string) task5Fixture {
 		opts.HybridSearcher = remoteHybrid
 		opts.SimilarSearcher = remoteSimilar
 	case "111":
-		cfg := testSimilarVectorConfig()
-		backend := &fakeBackend{
-			loadVec:    []float32{1, 0, 0, 0},
-			active:     testSimilarActiveGeneration(cfg),
-			searchHits: []vector.Hit{{MessageID: 42, Score: 0.95, Rank: 1}, {MessageID: 43, Score: 0.87, Rank: 2}},
-			stats:      map[vector.GenerationID]vector.Stats{7: {EmbeddingCount: 2}},
-			chunkHits: map[int64][]vector.ChunkHit{
+		cfg := mcptest.SimilarVectorConfig()
+		backend := &mcptest.FakeBackend{
+			LoadVec:         []float32{1, 0, 0, 0},
+			Active:          mcptest.SimilarActiveGeneration(cfg),
+			SearchHits:      []vector.Hit{{MessageID: 42, Score: 0.95, Rank: 1}, {MessageID: 43, Score: 0.87, Rank: 2}},
+			GenerationStats: map[vector.GenerationID]vector.Stats{7: {EmbeddingCount: 2}},
+			ChunkHits: map[int64][]vector.ChunkHit{
 				42: {{ChunkIndex: 0, ChunkCharStart: 0, ChunkCharEnd: 18, Score: 0.92}},
 			},
 		}
 		opts.VectorCfg = cfg
 		opts.Backend = backend
-		opts.HybridEngine = hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
+		opts.HybridEngine = hybrid.NewEngine(backend, nil, mcptest.RealEmbedder{Dim: 4}, hybrid.Config{
 			ExpectedFingerprint: cfg.GenerationFingerprint(), RRFK: 60, KPerSignal: 10,
 		})
 	default:

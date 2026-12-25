@@ -29,6 +29,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/download"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/savedview"
@@ -147,11 +148,11 @@ type ServeOptions struct {
 	AttachmentsDir         string
 	AttachmentReader       AttachmentReader
 	ManifestSaver          DeletionManifestSaver
-	HybridSearcher         HybridSearcher
-	SimilarSearcher        SimilarSearcher
+	HybridSearcher         searchapi.HybridSearcher
+	SimilarSearcher        searchapi.SimilarSearcher
 	DataDir                string
 	MediaSearcher          MediaSearcher
-	PersonFileSearcher     PersonFileSearcher
+	PersonFileSearcher     searchapi.PersonFileSearcher
 	PeopleBackend          peoplebrowser.Backend
 	DirectoryBackend       peoplebrowser.DirectoryLister
 	SemanticPeopleBackend  peoplebrowser.SemanticPeopleSearcher
@@ -199,7 +200,7 @@ type ServeOptions struct {
 	// Backend is optional. When nil, find_similar_messages rejects all
 	// calls with a vector_not_enabled error.
 	Backend        vector.Backend
-	VisualSearcher VisualSearcher
+	VisualSearcher searchapi.VisualSearcher
 	// SavedViews exposes persistent reusable Explore definitions. Leave it nil
 	// when the embedder has no durable Saved View store; the Saved View tools
 	// are then omitted from the catalog.

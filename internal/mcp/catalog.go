@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/download"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -1098,7 +1099,7 @@ type metadataPage[T any] struct {
 	Hints []query.SearchHint `json:"hints,omitempty"`
 }
 type searchInMessageResponse struct {
-	paginatedResponse[messageMatch]
+	paginatedResponse[searchapi.MessageMatch]
 
 	HiddenTextPresent bool `json:"hidden_text_present"`
 }

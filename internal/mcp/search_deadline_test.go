@@ -17,6 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/vector"
@@ -46,7 +48,7 @@ func (e mcpDelayedEmbedder) EmbedQuery(ctx context.Context, _ string) ([]float32
 }
 
 type mcpMetadataDelayBackend struct {
-	*fakeBackend
+	*mcptest.FakeBackend
 
 	loadDelay   time.Duration
 	searchDelay time.Duration
@@ -64,7 +66,7 @@ func (b *mcpMetadataDelayBackend) LoadVector(ctx context.Context, messageID int6
 			return nil, ctx.Err()
 		}
 	}
-	return b.fakeBackend.LoadVector(ctx, messageID)
+	return b.FakeBackend.LoadVector(ctx, messageID)
 }
 
 func (b *mcpMetadataDelayBackend) SearchWithMetadata(
@@ -170,9 +172,9 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 			t.Cleanup(func() { slog.SetDefault(prev) })
 
 			backend := &mcpMetadataDelayBackend{
-				fakeBackend: &fakeBackend{
-					active:  vector.Generation{ID: 1, Model: "test-model", Dimension: 4, Fingerprint: fingerprint, State: vector.GenerationActive},
-					loadVec: []float32{0.918273, 0, 0, 0},
+				FakeBackend: &mcptest.FakeBackend{
+					Active:  vector.Generation{ID: 1, Model: "test-model", Dimension: 4, Fingerprint: fingerprint, State: vector.GenerationActive},
+					LoadVec: []float32{0.918273, 0, 0, 0},
 				},
 				accelerator: "exact",
 			}
@@ -193,7 +195,7 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 			})
 			require.NoError(t, err)
 			require.True(t, res.IsError)
-			text := resultText(t, res)
+			text := mcptest.ResultText(t, res)
 			assert.True(t, strings.HasPrefix(text, "embedding_timeout:"), "got %q", text)
 			assert.NotContains(t, text, "[vector.embeddings].timeout")
 			diag := parseDiagnosticsFromToolError(t, text)
@@ -213,9 +215,9 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 			t.Cleanup(func() { slog.SetDefault(prev) })
 
 			backend := &mcpMetadataDelayBackend{
-				fakeBackend: &fakeBackend{
-					active:  vector.Generation{ID: 1, Model: "test-model", Dimension: 4, Fingerprint: fingerprint, State: vector.GenerationActive},
-					loadVec: []float32{0.918273, 0, 0, 0},
+				FakeBackend: &mcptest.FakeBackend{
+					Active:  vector.Generation{ID: 1, Model: "test-model", Dimension: 4, Fingerprint: fingerprint, State: vector.GenerationActive},
+					LoadVec: []float32{0.918273, 0, 0, 0},
 				},
 				accelerator: "exact",
 			}
@@ -236,7 +238,7 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 			})
 			require.NoError(t, err)
 			require.True(t, res.IsError)
-			text := resultText(t, res)
+			text := mcptest.ResultText(t, res)
 			assert.True(t, strings.HasPrefix(text, "embedding_timeout:"), "got %q", text)
 			diag := parseDiagnosticsFromToolError(t, text)
 			assert.Equal(t, "embedding", diag.Phase)
@@ -255,9 +257,9 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 			t.Cleanup(func() { slog.SetDefault(prev) })
 
 			backend := &mcpMetadataDelayBackend{
-				fakeBackend: &fakeBackend{
-					active:  vector.Generation{ID: 1, Model: "test-model", Dimension: 4, Fingerprint: fingerprint, State: vector.GenerationActive},
-					loadVec: []float32{0.918273, 0, 0, 0},
+				FakeBackend: &mcptest.FakeBackend{
+					Active:  vector.Generation{ID: 1, Model: "test-model", Dimension: 4, Fingerprint: fingerprint, State: vector.GenerationActive},
+					LoadVec: []float32{0.918273, 0, 0, 0},
 				},
 				searchDelay: 45 * time.Second,
 				accelerator: "exact-fallback",
@@ -279,7 +281,7 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 			})
 			require.NoError(t, err)
 			require.True(t, res.IsError)
-			text := resultText(t, res)
+			text := mcptest.ResultText(t, res)
 			assert.True(t, strings.HasPrefix(text, "query_timeout:"), "got %q", text)
 			diag := parseDiagnosticsFromToolError(t, text)
 			assert.Equal(t, "retrieval", diag.Phase)
@@ -301,9 +303,9 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 					t.Cleanup(func() { slog.SetDefault(prev) })
 
 					backend := &mcpMetadataDelayBackend{
-						fakeBackend: &fakeBackend{
-							active:  vector.Generation{ID: 1, Model: "test-model", Dimension: 4, Fingerprint: fingerprint, State: vector.GenerationActive},
-							loadVec: []float32{0.918273, 0, 0, 0},
+						FakeBackend: &mcptest.FakeBackend{
+							Active:  vector.Generation{ID: 1, Model: "test-model", Dimension: 4, Fingerprint: fingerprint, State: vector.GenerationActive},
+							LoadVec: []float32{0.918273, 0, 0, 0},
 						},
 						accelerator: "exact",
 					}
@@ -326,7 +328,7 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 					})
 					require.NoError(t, err)
 					require.True(t, res.IsError)
-					text := resultText(t, res)
+					text := mcptest.ResultText(t, res)
 					assert.True(t, strings.HasPrefix(text, "query_timeout:"), "got %q", text)
 					diag := parseDiagnosticsFromToolError(t, text)
 					assert.Equal(t, phase, diag.Phase)
@@ -352,19 +354,19 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 		}
 		h := &handlers{
 			engine: engine,
-			hybridSearcher: stubHybridSearcherFunc(func(_ context.Context, _ HybridSearchRequest) (*HybridSearchResult, error) {
-				return &HybridSearchResult{
-					Hits: []HybridSearchHit{
+			hybridSearcher: stubHybridSearcherFunc(func(_ context.Context, _ searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
+				return &searchapi.HybridSearchResult{
+					Hits: []searchapi.HybridSearchHit{
 						{ID: 7, Summary: &query.MessageSummary{ID: 7, Subject: "Already hydrated"}},
 					},
 					Accelerator: "vec1_ivf_opq",
-					Generation:  HybridGeneration{ID: 1, Model: "test-model", Dimension: 4, Fingerprint: fingerprint, State: "active"},
-					Timings:     HybridSearchTimings{QueryEmbeddingMS: 12, RetrievalMS: 34, HydrationMS: 5},
+					Generation:  searchapi.HybridGeneration{ID: 1, Model: "test-model", Dimension: 4, Fingerprint: fingerprint, State: "active"},
+					Timings:     searchapi.HybridSearchTimings{QueryEmbeddingMS: 12, RetrievalMS: 34, HydrationMS: 5},
 				}, nil
 			}),
 		}
 
-		resp := runTool[searchMessageBodiesResponse](t, ToolSemanticSearchMessages, h.semanticSearchMessages, map[string]any{
+		resp := mcptest.RunTool[searchMessageBodiesResponse](t, ToolSemanticSearchMessages, h.semanticSearchMessages, map[string]any{
 			"query": "chat update",
 			"mode":  "vector",
 			"limit": 5,
@@ -401,7 +403,7 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 		}
 		h := &handlers{
 			engine: &querytest.MockEngine{},
-			hybridSearcher: stubHybridSearcherFunc(func(_ context.Context, _ HybridSearchRequest) (*HybridSearchResult, error) {
+			hybridSearcher: stubHybridSearcherFunc(func(_ context.Context, _ searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 				return nil, daemonErr
 			}),
 		}
@@ -411,7 +413,7 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 		})
 		require.NoError(t, err)
 		require.True(t, res.IsError)
-		text := resultText(t, res)
+		text := mcptest.ResultText(t, res)
 		assert.True(t, strings.HasPrefix(text, "query_timeout:"), "got %q", text)
 		diag := parseDiagnosticsFromToolError(t, text)
 		assert.Equal(t, "retrieval", diag.Phase)
@@ -443,7 +445,7 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 		}
 		h := &handlers{
 			engine: &querytest.MockEngine{},
-			hybridSearcher: stubHybridSearcherFunc(func(_ context.Context, _ HybridSearchRequest) (*HybridSearchResult, error) {
+			hybridSearcher: stubHybridSearcherFunc(func(_ context.Context, _ searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 				return nil, daemonErr
 			}),
 		}
@@ -453,7 +455,7 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 		})
 		require.NoError(t, err)
 		require.True(t, res.IsError)
-		text := resultText(t, res)
+		text := mcptest.ResultText(t, res)
 		assert.True(t, strings.HasPrefix(text, "embedding_timeout:"), "got %q", text)
 		assert.NotContains(t, text, "[vector.embeddings].timeout")
 		diag := parseDiagnosticsFromToolError(t, text)
@@ -475,9 +477,9 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 					MockEngine: &querytest.MockEngine{},
 					delay:      45 * time.Second,
 				},
-				hybridSearcher: stubHybridSearcherFunc(func(_ context.Context, _ HybridSearchRequest) (*HybridSearchResult, error) {
+				hybridSearcher: stubHybridSearcherFunc(func(_ context.Context, _ searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 					t.Fatal("hybridSearcher must not be called when collection lookup times out")
-					return &HybridSearchResult{}, nil
+					return &searchapi.HybridSearchResult{}, nil
 				}),
 			}
 
@@ -488,7 +490,7 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 			})
 			require.NoError(t, err)
 			require.True(t, res.IsError)
-			text := resultText(t, res)
+			text := mcptest.ResultText(t, res)
 			assert.True(t, strings.HasPrefix(text, "query_timeout:"), "got %q", text)
 			diag := parseDiagnosticsFromToolError(t, text)
 			assert.Equal(t, "filter", diag.Phase)
@@ -502,7 +504,7 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 			})
 			require.NoError(t, err)
 			require.True(t, valRes.IsError)
-			assert.Equal(t, "account and collection are mutually exclusive", resultText(t, valRes))
+			assert.Equal(t, "account and collection are mutually exclusive", mcptest.ResultText(t, valRes))
 		})
 	})
 }
@@ -539,8 +541,8 @@ func (e *countingHydrationEngine) GetMessageSummariesByIDs(ctx context.Context, 
 	return e.MockEngine.GetMessageSummariesByIDs(ctx, ids)
 }
 
-type stubHybridSearcherFunc func(context.Context, HybridSearchRequest) (*HybridSearchResult, error)
+type stubHybridSearcherFunc func(context.Context, searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error)
 
-func (f stubHybridSearcherFunc) SearchHybrid(ctx context.Context, req HybridSearchRequest) (*HybridSearchResult, error) {
+func (f stubHybridSearcherFunc) SearchHybrid(ctx context.Context, req searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 	return f(ctx, req)
 }
