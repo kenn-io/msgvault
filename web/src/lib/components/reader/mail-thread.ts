@@ -4,6 +4,8 @@
  * and the time that passed between two messages.
  */
 
+import { truncate } from '@kenn-io/kit-ui/utils/time';
+
 export interface ReplyParts {
   /** What the sender wrote in this message. */
   fresh: string;
@@ -99,7 +101,7 @@ export function freshSnippet(body: string, max = 200): string {
     return fresh[next]?.trimStart().startsWith('>') ?? false;
   };
   const line = fresh.filter((part, index) => !part.trimStart().startsWith('>') && !quotedAttribution(index) && !(index > 0 && attributionAt(fresh, index - 1) === 2 && quotedAttribution(index - 1))).join(' ').replace(/\s+/g, ' ').trim();
-  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
+  return line.length > max ? truncate(line, max).replace(/ …$/, '…') : line;
 }
 
 const HOUR = 3_600_000;

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 )
@@ -149,10 +150,6 @@ func (e *evidence) snapshot(sourceID int64, email string, loc *time.Location) (m
 	if err != nil {
 		return meetingarchive.Snapshot{}, err
 	}
-	snippet := []rune(strings.TrimSpace(body.String()))
-	if len(snippet) > 200 {
-		snippet = snippet[:200]
-	}
 	return meetingarchive.Snapshot{
 		SourceID:             sourceID,
 		AccountEmail:         email,
@@ -161,7 +158,7 @@ func (e *evidence) snapshot(sourceID int64, email string, loc *time.Location) (m
 		Title:                e.title(loc),
 		StartedAt:            e.StartedAt,
 		Body:                 body.String(),
-		Snippet:              string(snippet),
+		Snippet:              textcut.PrefixRunes(strings.TrimSpace(body.String()), 200),
 		Metadata:             metadata,
 		Raw:                  raw,
 		RawFormat:            "plaud_json",

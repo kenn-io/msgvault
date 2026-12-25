@@ -124,6 +124,13 @@ Bare words and `"quoted phrases"` run a full-text search across message subjects
 
 - Curly quotes (`“annual plan”`, `‘annual plan’`, `„annual plan“`), angle quotes (`«annual plan»`), and paired single quotes (`'annual plan'`) work like straight double quotes, including after a filter such as `subject:`. Paired quotes keep `subject:'2026 | budget'` together as one phrase. Apostrophes inside words and unmatched single quotes stay literal, as in `O’Neil` or `the '26 plan`.
 - Write dates as `YYYY-MM-DD`. Slash dates work only when they have one reading: `after:20/05/2026` is May 20, while `after:02/05/2026` could be February 5 or May 2 and returns an error.
+- `after:` includes its boundary and `before:` excludes it. A plain date means midnight UTC, while search tables show mail and chat dates in your [display time zone](../configuration.md#activity). In New York, an email sent June 30 at 8:15 PM shows as June 30 but matches `after:2026-07-01`. To search a local date, give both boundaries as RFC3339 times with your UTC offset. This finds mail from June 30 in New York:
+
+  ```bash
+  msgvault search "after:2026-06-30T00:00:00-04:00 before:2026-07-01T00:00:00-04:00"
+  ```
+
+  Use the offset in effect at each boundary, since daylight saving time changes it.
 - `from:`, `to:`, `cc:`, and `bcc:` accept an address pasted from a mail header, such as `from:"Example, Alice <alice@example.com>"`, and ignore a comma or semicolon at the end. The display name can contain `@`, as in `from:"@alice <alice@example.com>"`. Use one address per filter. To exclude two senders, write `-from:alice@example.com -from:bob@example.com`.
 
 ### Words and symbols that don't combine terms

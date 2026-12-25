@@ -1,8 +1,7 @@
-package cmd
+package imapsync
 
 import (
 	"bufio"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -469,24 +468,31 @@ func newScriptedRFC7162Client(
 	return client
 }
 
+// firstConfig returns the config a scripted sync was given, or nil.
+func firstConfig(cfgs []*config.Config) *config.Config {
+	if len(cfgs) > 0 {
+		return cfgs[0]
+	}
+	return nil
+}
+
 func runScriptedRFC7162Sync(
 	t *testing.T,
 	st *store.Store,
 	identifier string,
 	addr string,
-	contexts ...context.Context,
+	cfgs ...*config.Config,
 ) (*imap.Client, *store.Source, error) {
 	t.Helper()
-	testCtx := scriptedSyncTestContext(t, contexts...)
 	source, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
-	client := newScriptedRFC7162Client(t, addr, imapFolderStateOptionsForTest(testCtx, st, source, false)...)
+	client := newScriptedRFC7162Client(t, addr, FolderStateOptions(st, source, false, firstConfig(cfgs), slog.New(slog.DiscardHandler))...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
-	summary, err := newMessageSyncer(client, st, options, invocationFromContext(testCtx)).
+	summary, err := msgsync.New(client, st, options).
 		WithLogger(slog.New(slog.DiscardHandler)).
-		Full(testCtx, identifier)
+		Full(t.Context(), identifier)
 	if err != nil {
 		return client, source, err
 	}
@@ -494,32 +500,8 @@ func runScriptedRFC7162Sync(
 		return client, source, fmt.Errorf(
 			"scripted IMAP sync completed with %d errors", summary.Errors)
 	}
-	return client, source, saveIMAPFolderStates(
-		testCtx, st, source, client, summary, options.Limit)
-}
-
-func scriptedSyncTestContext(t *testing.T, contexts ...context.Context) context.Context {
-	t.Helper()
-	if len(contexts) > 0 && contexts[0] != nil {
-		if invocationFromContext(contexts[0]) != nil {
-			return contexts[0]
-		}
-		return testInvocationContext(contexts[0], config.NewDefaultConfig(), invocationOptions{})
-	}
-	return testInvocationContext(t.Context(), config.NewDefaultConfig(), invocationOptions{})
-}
-
-func imapFolderStateOptionsForTest(
-	testCtx context.Context,
-	st *store.Store,
-	source *store.Source,
-	forceRescan bool,
-) []imap.Option {
-	var cfg *config.Config
-	if state := invocationFromContext(testCtx); state != nil {
-		cfg = state.cfg
-	}
-	return imapFolderStateOptions(st, source, forceRescan, cfg, testDiscardLogger())
+	return client, source, SaveFolderStates(
+		t.Context(), st, source, client, summary, options.Limit)
 }
 
 func requireScriptedRFC7162Sync(
@@ -527,10 +509,10 @@ func requireScriptedRFC7162Sync(
 	st *store.Store,
 	identifier string,
 	addr string,
-	contexts ...context.Context,
+	cfgs ...*config.Config,
 ) (*imap.Client, *store.Source) {
 	t.Helper()
-	client, source, err := runScriptedRFC7162Sync(t, st, identifier, addr, contexts...)
+	client, source, err := runScriptedRFC7162Sync(t, st, identifier, addr, cfgs...)
 	require.NoError(t, err)
 	return client, source
 }
@@ -903,12 +885,11 @@ func TestIMAPQresyncEndToEndRetiresChangedMailboxTopology(t *testing.T) {
 			Mailboxes:    []scriptedRFC7162Mailbox{},
 		})
 		second := newScriptedRFC7162Client(
-			t, addr, imapFolderStateOptions(st, source, false, testConfigValue(), testDiscardLogger())...)
+			t, addr, FolderStateOptions(st, source, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
 		options := msgsync.DefaultOptions()
 		options.SourceType = sourceTypeIMAP
 		options.NoResume = true
-		summary, err := newMessageSyncer(second, st, options,
-			testInvocationWithConfig(testConfigValue())).
+		summary, err := msgsync.New(second, st, options).
 			WithLogger(slog.New(slog.DiscardHandler)).
 			Full(t.Context(), identifier)
 		requirements.NoError(err)
@@ -916,7 +897,7 @@ func TestIMAPQresyncEndToEndRetiresChangedMailboxTopology(t *testing.T) {
 		assertions.NotNil(deltas,
 			"an authoritative empty topology must remain distinct from suppressed publication")
 		assertions.Empty(deltas)
-		requirements.NoError(saveIMAPFolderStates(
+		requirements.NoError(SaveFolderStates(
 			t.Context(), st, source, second, summary, options.Limit))
 		requirements.NoError(second.Close())
 
@@ -1003,16 +984,15 @@ func TestIMAPQresyncEndToEndLimitedRunPreservesOverlappingMailboxLabels(t *testi
 		},
 	})
 	limitedClient := newScriptedRFC7162Client(
-		t, addr, imapFolderStateOptions(st, source, false, testConfigValue(), testDiscardLogger())...)
+		t, addr, FolderStateOptions(st, source, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
 	options.Limit = 1
-	summary, err := newMessageSyncer(limitedClient, st, options,
-		testInvocationWithConfig(testConfigValue())).
+	summary, err := msgsync.New(limitedClient, st, options).
 		WithLogger(slog.New(slog.DiscardHandler)).Full(t.Context(), identifier)
 	requirements.NoError(err)
-	requirements.NoError(saveIMAPFolderStates(
+	requirements.NoError(SaveFolderStates(
 		t.Context(), st, source, limitedClient, summary, options.Limit))
 	requirements.NoError(limitedClient.Close())
 
@@ -1120,19 +1100,18 @@ func TestIMAPQresyncEndToEndReplaysAfterFailedApplication(t *testing.T) {
 		Capabilities: scriptedRFC7162Capabilities(), Mailboxes: []scriptedRFC7162Mailbox{changed},
 	})
 	failedClient := newScriptedRFC7162Client(
-		t, addr, imapFolderStateOptions(st, source, false, testConfigValue(), testDiscardLogger())...)
+		t, addr, FolderStateOptions(st, source, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
-	summary, err := newMessageSyncer(failedClient, st, options,
-		testInvocationWithConfig(testConfigValue())).
+	summary, err := msgsync.New(failedClient, st, options).
 		WithLogger(slog.New(slog.DiscardHandler)).Full(t.Context(), identifier)
 	requirements.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		DELETE FROM messages WHERE source_id = ? AND source_message_id = ?
 	`), source.ID, "INBOX|1")
 	requirements.NoError(err)
-	err = saveIMAPFolderStates(t.Context(), st, source, failedClient, summary, 0)
+	err = SaveFolderStates(t.Context(), st, source, failedClient, summary, 0)
 	requirements.Error(err)
 	requirements.NoError(failedClient.Close())
 
@@ -1175,16 +1154,15 @@ func TestIMAPQresyncEndToEndFailedMoveApplyPreservesBaselineLabels(t *testing.T)
 		},
 	})
 	failedClient := newScriptedRFC7162Client(
-		t, addr, imapFolderStateOptions(st, source, false, testConfigValue(), testDiscardLogger())...)
+		t, addr, FolderStateOptions(st, source, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
-	summary, err := newMessageSyncer(failedClient, st, options,
-		testInvocationWithConfig(testConfigValue())).
+	summary, err := msgsync.New(failedClient, st, options).
 		WithLogger(slog.New(slog.DiscardHandler)).Full(t.Context(), identifier)
 	requirements.NoError(err)
 	installScriptedRFC7162ApplyFailureTrigger(t, st)
-	err = saveIMAPFolderStates(t.Context(), st, source, failedClient, summary, 0)
+	err = SaveFolderStates(t.Context(), st, source, failedClient, summary, 0)
 	requirements.ErrorContains(err, "scripted IMAP apply failure")
 	requirements.NoError(failedClient.Close())
 

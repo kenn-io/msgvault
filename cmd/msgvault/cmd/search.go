@@ -92,6 +92,11 @@ Supported operators:
   received:    Exact confirmed address that received the mail
   account:     Exact confirmed address that received or sent the mail, or owns the calendar event
 
+Tables show mail and chat dates in your display time zone, but plain dates in
+before: and after: mean midnight UTC. To search a local date, use RFC3339 times
+with your UTC offset, for example after:2026-06-30T00:00:00-04:00
+before:2026-07-01T00:00:00-04:00.
+
 Unlike --account, which selects a whole archive source, account: matches only
 messages attributed to that address.
 
@@ -346,6 +351,9 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 		if searchJSON {
 			return outputConversationSearchJSON(resp.Conversations)
 		}
+		for i, hit := range resp.Conversations {
+			resp.Conversations[i].NewestAt = textutil.InDisplayZone(hit.NewestAt, hit.MessageType, dayLocation(state))
+		}
 		return writeConversationSearchTable(os.Stdout, resp.Conversations)
 	}
 	if searchJSON {
@@ -353,6 +361,9 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 	} else if resultCount == 0 {
 		_, result = fmt.Println("No messages found.")
 	} else {
+		for i, msg := range resp.Results {
+			resp.Results[i].SentAt = textutil.InDisplayZone(msg.SentAt, msg.MessageType, dayLocation(state))
+		}
 		result = outputSearchResultsTable(resp.Results)
 	}
 	return result

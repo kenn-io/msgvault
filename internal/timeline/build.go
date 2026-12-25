@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/config"
@@ -1451,9 +1451,11 @@ func displayFallback(name, address string) string {
 func clipText(raw string, maxRunes int) UntrustedText {
 	cleaned := strings.ToValidUTF8(raw, "\uFFFD")
 	cleaned = strings.Join(strings.Fields(cleaned), " ")
-	if maxRunes <= 0 || utf8.RuneCountInString(cleaned) <= maxRunes {
+	if maxRunes <= 0 {
 		return UntrustedText{Text: cleaned}
 	}
-	runes := []rune(cleaned)
-	return UntrustedText{Text: string(runes[:maxRunes]) + "…", Truncated: true}
+	if short := textcut.PrefixRunes(cleaned, maxRunes); short != cleaned {
+		return UntrustedText{Text: short + "…", Truncated: true}
+	}
+	return UntrustedText{Text: cleaned}
 }

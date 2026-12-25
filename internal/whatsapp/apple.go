@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -967,11 +967,7 @@ func appleMessageSnippet(text sql.NullString) sql.NullString {
 	if !text.Valid || text.String == "" {
 		return sql.NullString{}
 	}
-	snippet := text.String
-	if utf8.RuneCountInString(snippet) > 100 {
-		snippet = string([]rune(snippet)[:100])
-	}
-	return sql.NullString{String: snippet, Valid: true}
+	return sql.NullString{String: textcut.PrefixRunes(text.String, 100), Valid: true}
 }
 
 func isImportableAppleChat(jid string) bool {
