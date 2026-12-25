@@ -29,7 +29,7 @@ const (
 	maxDirectoryQueryRunes                 = 256
 	maxDirectoryCursorBytes                = 1024
 	maxDirectoryFirstRawCandidateChunkSize = 64
-	directoryCursorVersion                 = 6
+	directoryCursorVersion                 = 7
 	directoryLastContactKeyLayout          = "2006-01-02T15:04:05.000000000Z"
 	DirectoryPeopleSortMostOverdue         = "most_overdue"
 	DirectoryPeopleSortNextDue             = "next_due"
