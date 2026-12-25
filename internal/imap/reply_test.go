@@ -252,6 +252,21 @@ func TestReplyToSentMessage(t *testing.T) {
 	}
 }
 
+// A From the strict parser rejects is yours only if every address the archive
+// reads there is.
+func TestDamagedFromIsNotAssumedYours(t *testing.T) {
+	for _, from := range []string{
+		"Ann <ann@example.org> (old <me@example.org>",
+		"Smith, Bob <bob@example.org>, Me <me@example.org>",
+	} {
+		raw := "From: " + from + "\r\nTo: friend@example.org\r\nReply-To: team@example.org\r\n\r\nbody"
+		d, err := BuildReply([]byte(raw), "me@example.org", "reply", time.Now(), "reply@example.org")
+		require.NoError(t, err, from)
+		require.Len(t, d.Parsed.To, 1)
+		assert.Equal(t, "team@example.org", d.Parsed.To[0].Email, from)
+	}
+}
+
 func TestSetSenderNameKeepsAddressCase(t *testing.T) {
 	draft, err := BuildCompose(ComposeOptions{
 		From: "Jane.Doe@Example.com", To: []string{"recipient@example.com"}, Body: "Hello",
