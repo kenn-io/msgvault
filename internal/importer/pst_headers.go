@@ -28,11 +28,10 @@ func pstMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderR
 		if err != nil && !isEmlxRetryable(err) && ctx.Err() == nil {
 			return err
 		}
-		id, headersErr := recordPstMessageHeaders(context.WithoutCancel(ctx), st, sourceID, sourceMsgID, raw)
-		if id != 0 {
-			if addErr := updateEarlierCopy(ctx, st, id, 0, raw, len(earlier) > 0, attachmentsDir, log, images); addErr != nil {
-				err = errors.Join(err, emlxRetryable(errors.Join(addErr, st.RecomputeMessageAttachmentStatsContext(context.WithoutCancel(ctx), id))))
-			}
+		ids, headersErr := st.MessageExistsBatchContext(context.WithoutCancel(ctx), sourceID, []string{sourceMsgID})
+		if id, ok := ids[sourceMsgID]; ok {
+			headersErr = recordPstMessageHeadersByID(context.WithoutCancel(ctx), st, sourceID, id, raw)
+			err = errors.Join(err, emlxRetryable(updateEarlierCopy(ctx, st, []int64{id}, 0, raw, len(earlier) > 0, attachmentsDir, log, images)))
 		}
 		if err != nil && ctx.Err() != nil {
 			// A cancel before the save leaves nothing to record.
@@ -40,18 +39,6 @@ func pstMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderR
 		}
 		return errors.Join(err, headersErr)
 	}
-}
-
-func recordPstMessageHeaders(ctx context.Context, st *store.Store, sourceID int64, sourceMsgID string, raw []byte) (int64, error) {
-	ids, err := st.MessageExistsBatchContext(ctx, sourceID, []string{sourceMsgID})
-	if err != nil {
-		return 0, fmt.Errorf("find imported PST message: %w", err)
-	}
-	id, ok := ids[sourceMsgID]
-	if !ok {
-		return 0, fmt.Errorf("imported PST message %q missing from source %d", sourceMsgID, sourceID)
-	}
-	return id, recordPstMessageHeadersByID(ctx, st, sourceID, id, raw)
 }
 
 func recordPstMessageHeadersByID(ctx context.Context, st *store.Store, sourceID, messageID int64, raw []byte) error {
