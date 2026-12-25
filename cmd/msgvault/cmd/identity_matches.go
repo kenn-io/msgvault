@@ -9,7 +9,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/textdecode"
@@ -192,18 +191,14 @@ func writeIdentityMatchesJSON(w io.Writer, value any) error {
 }
 
 func writeIdentityMatchesTable(w io.Writer, candidates []generated.IdentityMatchCandidate) error {
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	if _, err := fmt.Fprintln(tw, "ID\tSTATE\tENDPOINTS\tBASIS\tEVIDENCE\tREVIEW TOKEN\tBLOCKER"); err != nil {
-		return fmt.Errorf("write identity match header: %w", err)
-	}
+	tw := newTableWriter(w)
+	_, _ = fmt.Fprintln(tw, "ID\tSTATE\tENDPOINTS\tBASIS\tEVIDENCE\tREVIEW TOKEN\tBLOCKER")
 	for _, candidate := range candidates {
-		if _, err := fmt.Fprintf(tw, "%d\t%s\t%s:%d → %s:%d\t%s\t%d\t%s\t%s\n",
+		_, _ = fmt.Fprintf(tw, "%d\t%s\t%s:%d → %s:%d\t%s\t%d\t%s\t%s\n",
 			candidate.ID, candidate.State, candidate.LeftKind, candidate.LeftID,
 			candidate.RightKind, candidate.RightID, candidate.Basis,
 			len(candidate.Evidence), textutil.SanitizeTerminal(stringOrEmpty(candidate.ReviewToken)),
-			textutil.SanitizeTerminal(stringOrEmpty(candidate.Blocker))); err != nil {
-			return fmt.Errorf("write identity match row: %w", err)
-		}
+			textutil.SanitizeTerminal(stringOrEmpty(candidate.Blocker)))
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("flush identity match table: %w", err)

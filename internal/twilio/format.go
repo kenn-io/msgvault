@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -240,10 +241,7 @@ func (a archivedCall) snapshot(sourceID int64, email string) (meetingarchive.Sna
 		return meetingarchive.Snapshot{}, err
 	}
 	body := text.String()
-	snippet := body
-	if runes := []rune(snippet); len(runes) > 500 {
-		snippet = string(runes[:500])
-	}
+	snippet := textcut.PrefixRunes(body, 500)
 	return meetingarchive.Snapshot{SourceID: sourceID, AccountEmail: email, SourceMessageID: a.Call.SID, SourceConversationID: a.Call.SID, Title: callTitle(a.Call), StartedAt: start, Body: body, Snippet: snippet, Metadata: metadata, Raw: raw, RawFormat: RawFormat, Attendees: people}, nil
 }
 

@@ -34,6 +34,7 @@ var syncRecoverExpiredHistory bool
 
 var syncIncrementalCmd = &cobra.Command{
 	Use:     "sync [email]",
+	PreRunE: refuseBlankSelector("account", "skip-folder"),
 	Aliases: []string{"sync-incremental"},
 	Short:   "Sync new mail from Gmail, IMAP, and Microsoft accounts",
 	Long: `Fetch new and changed mail for email accounts. Gmail uses the History API

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-24"
+last_edited: "2026-12-25"
 title: Deduplication
 description: Find and merge duplicate messages across accounts and collections with a reversible, five-rung safety ladder that never deletes anything by default.
 ---
@@ -38,15 +38,16 @@ Survivor selection is deterministic and explainable, and dry-run output prints t
 3. Fewer Apple Mail attachment placeholders.
 4. More attachments.
 5. An attachment-presence signal when attachment counts tie.
-6. For Message-ID groups, the conversation that can keep the newest message after rules 1–5. On a tie, prefer a conversation with a pinned message, then the newest pinned message. Dated messages beat undated ones.
-7. For Message-ID groups, the conversation with the most messages, then the one with the lower conversation ID.
-8. A larger payload.
-9. Higher source metadata quality.
-10. Richer label or folder metadata.
-11. Earlier archive timestamp.
-12. A stable row ID, as the final tie-breaker.
+6. More saved attachment files, when rules 4 and 5 don't apply. Downloaded remote images don't count.
+7. For Message-ID groups, the conversation that can keep the newest message after rules 1–6. On a tie, prefer a conversation with a pinned message, then the newest pinned message. Dated messages beat undated ones.
+8. For Message-ID groups, the conversation with the most messages, then the one with the lower conversation ID.
+9. A larger payload.
+10. Higher source metadata quality.
+11. Richer label or folder metadata.
+12. Earlier archive timestamp.
+13. A stable row ID, as the final tie-breaker.
 
-Rules 6 and 7 help keep questions with their replies when overlapping imports hold the same thread as separate conversations. A pinned message is one that has to stay in its conversation, because it has no other copy with the same `Message-ID` or because all copies tied after rules 1–5 are in that conversation. Apply both rules to the whole group if any copy tied after rules 1–5 belongs to a conversation with more than one message. A thread can still split if its conversations each have a pinned message, if an earlier rule picks the survivor, or if a conversation without the reply holds a newer message, even one that could also survive elsewhere. To apply these rules to messages you already deduplicated, undo that batch and run `deduplicate` again.
+Rules 7 and 8 help keep questions with their replies when overlapping imports hold the same thread as separate conversations. A pinned message is one that has to stay in its conversation, because it has no other copy with the same `Message-ID` or because all copies tied after rules 1–6 are in that conversation. Apply both rules to the whole group if any copy tied after rules 1–6 belongs to a conversation with more than one message. A thread can still split if its conversations each have a pinned message, if an earlier rule picks the survivor, or if a conversation without the reply holds a newer message, even one that could also survive elsewhere. To apply these rules to messages you already deduplicated, undo that batch and run `deduplicate` again.
 
 Earlier rules win outright, and later rules apply only when all earlier ones tie.
 The attachment-count, attachment-presence, and payload-size rules apply only
@@ -98,16 +99,17 @@ flowchart TD
     Q --> G{All eligible normalized MIME hashes match?}
     G -- Yes --> H[4. Attachment count]
     H --> I[5. Attachment presence]
-    I --> R[6. Message-ID groups: newest message the conversation can keep, then newest pinned message]
-    G -- No --> R
-    R --> S[7. Message-ID groups: most messages in conversation, then lower conversation ID]
+    I --> R[7. Message-ID groups: newest message the conversation can keep, then newest pinned message]
+    G -- No --> U[6. Saved attachment files]
+    U --> R
+    R --> S[8. Message-ID groups: most messages in conversation, then lower conversation ID]
     S --> T{All eligible normalized MIME hashes match?}
-    T -- Yes --> J[8. Payload size]
-    J --> K[9. Source metadata quality]
+    T -- Yes --> J[9. Payload size]
+    J --> K[10. Source metadata quality]
     T -- No --> K
-    K --> L[10. Label or folder richness]
-    L --> M[11. Earlier archive timestamp]
-    M --> N[12. Stable row ID]
+    K --> L[11. Label or folder richness]
+    L --> M[12. Earlier archive timestamp]
+    M --> N[13. Stable row ID]
 ```
 
 ## Choose a scope

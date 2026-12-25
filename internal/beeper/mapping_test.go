@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/beeper/wire"
+	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
 
 func TestMapMessageSizeEstimate(t *testing.T) {
@@ -246,4 +247,12 @@ func TestConversationType(t *testing.T) {
 	assert.Equal("channel", conversationType("space"))
 	assert.Equal("channel", conversationType("channel"))
 	assert.Equal("group_chat", conversationType("anything-else"))
+}
+
+func TestQuotedLinkPreview(t *testing.T) {
+	m := &wire.Message{Text: "<b>shared</b>", Links: []wire.LinkPreview{{Title: "Riverside\n cabin?", Summary: "<script>\nhello"}}}
+	_, body := mapMessage(m, 1, 1)
+	assert.Equal(t, "shared\n> Link preview: Riverside cabin?\n> <script> hello", body)
+	assert.Equal(t, "shared", strings.TrimSpace(preprocess.StripReplyQuotes(body)))
+	assert.Contains(t, MessageHTML(m), "<blockquote>Link preview: Riverside cabin?<br>&lt;script&gt; hello</blockquote>")
 }

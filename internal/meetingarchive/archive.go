@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/meetingidentity"
 	"go.kenn.io/msgvault/internal/store"
@@ -345,11 +346,7 @@ func FormatTranscriptLine(offset time.Duration, speaker, text string) string {
 
 // Snippet is the preview stored with a meeting: the trimmed body cut to 200 runes.
 func Snippet(body string) string {
-	runes := []rune(strings.TrimSpace(body))
-	if len(runes) > 200 {
-		runes = runes[:200]
-	}
-	return string(runes)
+	return textcut.PrefixRunes(strings.TrimSpace(body), 200)
 }
 
 func snapshotPeople(snapshot Snapshot) []Person {

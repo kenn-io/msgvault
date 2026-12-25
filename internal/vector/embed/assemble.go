@@ -16,9 +16,9 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/kit/embedmodel"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -864,11 +864,11 @@ func trimOwnedChunkText(chunk OwnedChunk, maxBytes int) (OwnedChunk, bool) {
 	// Context is useful, but source text must remain present. Bound the prefix
 	// first and give all remaining bytes to the source suffix.
 	prefixBudget := min(len(prefix), maxBytes/4)
-	prefix = textutil.PrefixBytes(prefix, prefixBudget)
-	source = textutil.PrefixBytes(source, maxBytes-len(prefix))
+	prefix = textcut.PrefixBytes(prefix, prefixBudget)
+	source = textcut.PrefixBytes(source, maxBytes-len(prefix))
 	if sourceRunes > 0 && source == "" {
 		prefix = ""
-		source = textutil.PrefixBytes(string(runes[prefixRunes:]), maxBytes)
+		source = textcut.PrefixBytes(string(runes[prefixRunes:]), maxBytes)
 	}
 	if prefix == "" && source == "" {
 		return OwnedChunk{}, false

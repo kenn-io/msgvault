@@ -12,14 +12,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/msgvault/internal/eval"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector/embed"
 	"go.kenn.io/msgvault/internal/vector/rerank"
 )
@@ -137,17 +136,13 @@ func (r *evalRerankReport) table(w io.Writer, cutoffs eval.Cutoffs) error {
 		return fmt.Errorf("write rerank report: %w", err)
 	}
 	_, hit10 := hitColumns(cutoffs)
-	writer := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	if _, err := fmt.Fprintf(writer, "MODE\tSHAPE\tstatus\tusage complete\ttopics\tHit@1\t%s\tnDCG@%d\tp95 ms\trequests\trequests/q\tinput tokens\tinput/q\toutput tokens\toutput/q\tcost/query\n", hit10, cutoffs.NDCG); err != nil {
-		return fmt.Errorf("write rerank report: %w", err)
-	}
+	writer := newTableWriter(w)
+	_, _ = fmt.Fprintf(writer, "MODE\tSHAPE\tstatus\tusage complete\ttopics\tHit@1\t%s\tnDCG@%d\tp95 ms\trequests\trequests/q\tinput tokens\tinput/q\toutput tokens\toutput/q\tcost/query\n", hit10, cutoffs.NDCG)
 	for _, mode := range sortedRerankModes(r.Results) {
 		for _, shape := range r.Shapes {
 			arm := r.Results[mode][shape]
 			if arm == nil {
-				if _, err := fmt.Fprintf(writer, "%s\t%s\tunrun\t-\t-\t-\t-\t-\t-\t0\t-\t0\t-\t0\t-\t-\n", mode, shape); err != nil {
-					return fmt.Errorf("write rerank report: %w", err)
-				}
+				_, _ = fmt.Fprintf(writer, "%s\t%s\tunrun\t-\t-\t-\t-\t-\t-\t0\t-\t0\t-\t0\t-\t-\n", mode, shape)
 				continue
 			}
 			if arm.Agg == nil || arm.Agg.N == 0 || !arm.Complete || arm.Status != "complete" {
@@ -155,21 +150,17 @@ func (r *evalRerankReport) table(w io.Writer, cutoffs eval.Cutoffs) error {
 				if arm.Agg != nil {
 					topics = arm.Agg.N
 				}
-				if _, err := fmt.Fprintf(writer, "%s\t%s\t%s\t%t\t%d\t-\t-\t-\t-\t%d\t-\t%s\t-\t%s\t-\t%s\n", mode, shape, arm.Status, arm.UsageComplete, topics, arm.Requests,
-					formatOptionalTokenCount(arm.InputTokens), formatOptionalTokenCount(arm.OutputTokens), formatCostPerQuery(arm.CostUSD, topics)); err != nil {
-					return fmt.Errorf("write rerank report: %w", err)
-				}
+				_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%t\t%d\t-\t-\t-\t-\t%d\t-\t%s\t-\t%s\t-\t%s\n", mode, shape, arm.Status, arm.UsageComplete, topics, arm.Requests,
+					formatOptionalTokenCount(arm.InputTokens), formatOptionalTokenCount(arm.OutputTokens), formatCostPerQuery(arm.CostUSD, topics))
 				continue
 			}
 			s := arm.Agg.Mean()
 			l := arm.Lat.Summary()
-			if _, err := fmt.Fprintf(writer, "%s\t%s\t%s\t%t\t%d\t%.3f\t%.3f\t%.3f\t%.1f\t%d\t%.1f\t%s\t%s\t%s\t%s\t%s\n",
+			_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%t\t%d\t%.3f\t%.3f\t%.3f\t%.1f\t%d\t%.1f\t%s\t%s\t%s\t%s\t%s\n",
 				mode, shape, arm.Status, arm.UsageComplete, arm.Agg.N, s.Hit1, s.Hit10, s.NDCG, l.P95MS,
 				arm.Requests, float64(arm.Requests)/float64(arm.Agg.N), formatOptionalTokenCount(arm.InputTokens),
 				formatOptionalAverage(arm.InputTokens, arm.Agg.N), formatOptionalTokenCount(arm.OutputTokens),
-				formatOptionalAverage(arm.OutputTokens, arm.Agg.N), formatCostPerQuery(arm.CostUSD, arm.Agg.N)); err != nil {
-				return fmt.Errorf("write rerank report: %w", err)
-			}
+				formatOptionalAverage(arm.OutputTokens, arm.Agg.N), formatCostPerQuery(arm.CostUSD, arm.Agg.N))
 		}
 	}
 	if err := writer.Flush(); err != nil {
@@ -402,7 +393,7 @@ func prepareEvalCandidates(ctx context.Context, s *store.Store, keys []string, h
 		}
 		body := embed.BodyTextForEmbedding(message.BodyText, message.BodyHTML)
 		text, _ := embed.Preprocess(message.Subject, body, 0, preprocess)
-		texts[i] = textutil.PrefixBytes(text, rerank.MaxCandidateBytes)
+		texts[i] = textcut.PrefixBytes(text, rerank.MaxCandidateBytes)
 	}
 	return texts, nil
 }

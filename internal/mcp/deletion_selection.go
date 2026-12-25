@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -159,11 +159,7 @@ func deletionSelectionDescription(selection generated.ExploreSelection) string {
 	if query := selection.Predicate.Query; query != nil && strings.TrimSpace(*query) != "" {
 		description = "query: " + strings.TrimSpace(*query)
 	}
-	for len(description) > 50 {
-		_, size := utf8.DecodeLastRuneInString(description)
-		description = description[:len(description)-size]
-	}
-	return description
+	return textcut.PrefixBytes(description, 50)
 }
 
 // deletionSelectionAvailable requires a session that can ask the client to

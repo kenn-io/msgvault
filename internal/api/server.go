@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/telemetry/posthog"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api/inlinecache"
 	"go.kenn.io/msgvault/internal/api/readgate"
@@ -46,7 +47,6 @@ import (
 	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/tasklinks"
-	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -1602,7 +1602,7 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 // are authenticated, so its length cannot be left to the caller.
 func loggedPath(r *http.Request) string {
 	const maxBytes = 512
-	if path := textutil.PrefixBytes(r.URL.Path, maxBytes); len(path) < len(r.URL.Path) {
+	if path := textcut.PrefixBytes(r.URL.Path, maxBytes); len(path) < len(r.URL.Path) {
 		return path + "…"
 	}
 	return r.URL.Path

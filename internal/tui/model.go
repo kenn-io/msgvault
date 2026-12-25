@@ -81,6 +81,9 @@ type Options struct {
 	// "Local"; empty when unknown.
 	LocalTimezone string
 
+	// DisplayLocation is the zone for message dates; nil shows stored times.
+	DisplayLocation *time.Location
+
 	// Timeline enables the daemon-composed Timeline mode when available.
 	Timeline TimelineBackend
 
@@ -402,9 +405,10 @@ type Model struct {
 	meetingState meetingState
 
 	// People mode dependencies and state remain separate from every other mode.
-	peopleBackend peoplebrowser.Backend
-	peopleState   peopleState
-	localTimezone string
+	peopleBackend   peoplebrowser.Backend
+	peopleState     peopleState
+	localTimezone   string
+	displayLocation *time.Location
 
 	timelineBackend TimelineBackend
 	timelineState   timelineState
@@ -591,6 +595,7 @@ func New(engine query.Engine, opts Options) Model {
 		sourceScope:           allSourceScope(),
 		peopleBackend:         opts.PeopleBackend,
 		localTimezone:         opts.LocalTimezone,
+		displayLocation:       opts.DisplayLocation,
 		timelineBackend:       opts.Timeline,
 		settingsBackend:       opts.SettingsBackend,
 		settings:              newSettingsState(),

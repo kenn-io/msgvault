@@ -16,6 +16,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/fileutil"
@@ -615,7 +616,7 @@ func (c *Controller) ExportAttachments(detail *query.MessageDetail, selection ma
 	if subject == "" {
 		subject = "attachments"
 	}
-	subject = textutil.PrefixBytes(export.SanitizeFilename(subject), 50)
+	subject = textcut.PrefixBytes(export.SanitizeFilename(subject), 50)
 	zipFilename := fmt.Sprintf("%s_%d.zip", subject, detail.ID)
 
 	return retryableAction(func() ExportResultMsg {

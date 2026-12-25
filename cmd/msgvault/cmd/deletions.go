@@ -18,10 +18,10 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cliprogress"
@@ -34,7 +34,6 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 var listDeletionsJSON bool
@@ -106,9 +105,9 @@ func runListDeletionsForManager(mgr *deletion.Manager, w io.Writer) error {
 		}
 		_, _ = fmt.Fprintf(w, "\n%s:\n", status)
 		// Batch IDs are the key users feed to show-deletion/delete-staged,
-		// so never truncate them; tabwriter keeps the columns aligned even
+		// so never truncate them; the table writer keeps the columns aligned even
 		// when IDs vary in length.
-		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		tw := newTableWriter(w)
 		_, _ = fmt.Fprintln(tw, "  ID\tStatus\tMessages\tCreated")
 		_, _ = fmt.Fprintln(tw, "  --\t------\t--------\t-------")
 		for _, m := range manifests {
@@ -1000,8 +999,9 @@ func newDeleteStagedScopeEscalation(
 }
 
 var deleteStagedCmd = &cobra.Command{
-	Use:   "delete-staged [batch-id]",
-	Short: "Execute staged deletions",
+	Use:     "delete-staged [batch-id]",
+	PreRunE: refuseBlankSelector("batch ID", "account"),
+	Short:   "Execute staged deletions",
 	Long: `Execute staged deletion batches.
 
 Without a batch ID, runs pending and in-progress batches. If there are none,
@@ -1790,7 +1790,7 @@ func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return textutil.PrefixBytes(s, maxLen-3) + "..."
+	return textcut.PrefixBytes(s, maxLen-3) + "..."
 }
 
 func limitManifests(manifests []*deletion.Manifest, maxN int) []*deletion.Manifest {

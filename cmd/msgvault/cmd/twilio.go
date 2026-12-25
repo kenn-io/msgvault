@@ -152,8 +152,9 @@ var addTwilioCmd = &cobra.Command{
 }
 
 var syncTwilioCmd = &cobra.Command{
-	Use:   "sync-twilio [identifier]",
-	Short: "Sync Twilio calls and recordings",
+	Use:     "sync-twilio [identifier]",
+	PreRunE: refuseBlankFlags("after"),
+	Short:   "Sync Twilio calls and recordings",
 	Long: `Archive existing Twilio calls, recording audio, and retained transcripts as meetings.
 With no identifier, sync every configured [[twilio]] source. --limit bounds call
 processing, and a limited run that stops early prints the command that resumes

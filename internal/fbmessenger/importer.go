@@ -17,8 +17,8 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/mime"
@@ -916,11 +916,7 @@ func nameToEmailsList(m map[string]string, me, skipName string) []string {
 }
 
 func buildSnippet(body string) string {
-	s := strings.TrimSpace(body)
-	if utf8.RuneCountInString(s) > 200 {
-		s = string([]rune(s)[:200])
-	}
-	return s
+	return textcut.PrefixRunes(strings.TrimSpace(body), 200)
 }
 
 // handleAttachment copies an attachment file into content-addressed

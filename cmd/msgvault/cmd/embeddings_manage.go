@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/pgvector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
@@ -260,11 +261,7 @@ func runEmbeddingsList(cmd *cobra.Command, _ []string) (resultErr error) {
 
 func formatAcceleratorError(message string) string {
 	message = strings.NewReplacer("\t", " ", "\r", " ", "\n", " ").Replace(message)
-	runes := []rune(message)
-	if len(runes) > 160 {
-		return string(runes[:157]) + "..."
-	}
-	return message
+	return textutil.TruncateRunes(message, 160)
 }
 
 func runEmbeddingsPruneCommand(cmd *cobra.Command, args []string) error {

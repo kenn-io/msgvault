@@ -1800,7 +1800,7 @@ func (s *Store) UpsertMessageWithInsertStatusContext(ctx context.Context, msg *M
 		}
 		var err error
 		var priorType string
-		id, inserted, priorType, err = upsertMessageWith(q, s.dialect, msg)
+		id, inserted, priorType, err = s.upsertMessageWith(q, msg)
 		if err != nil {
 			return err
 		}
@@ -1843,9 +1843,9 @@ type bodylessMessageJournalState struct {
 	deleted        bool
 }
 
-// upsertMessageWith reports whether the row was newly inserted and, for updates,
-// the prior message_type stored in messages.
-func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string, error) {
+// upsertMessageWith returns the ID, insertion flag, and prior type.
+func (s *Store) upsertMessageWith(q querier, msg *Message) (int64, bool, string, error) {
+	d := s.dialect
 	journalCandidate := isBodylessMessageJournalCandidate(msg)
 	var prior bodylessMessageJournalState
 	if journalCandidate {
@@ -1965,6 +1965,11 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string,
 			if err := markConversationPolicyActivitiesDirtyWith(q, dirtyConvs); err != nil {
 				return 0, false, "", err
 			}
+		}
+	}
+	if prior.conversationID.Valid && prior.conversationID.Int64 != msg.ConversationID {
+		if err := s.recomputeConversationStatsWith(q, "id = ?", prior.conversationID.Int64); err != nil {
+			return 0, false, "", err
 		}
 	}
 	return id, !prior.found, prior.messageType.String, nil
@@ -3305,7 +3310,7 @@ func (s *Store) persistMessageWith(
 		message = &messageCopy
 	}
 
-	messageID, inserted, priorType, err := upsertMessageWith(q, s.dialect, message)
+	messageID, inserted, priorType, err := s.upsertMessageWith(q, message)
 	if err != nil {
 		return 0, fmt.Errorf("upsert message: %w", err)
 	}
@@ -9930,6 +9935,12 @@ func (s *Store) ResolveDeferredMessageRepliesContext(ctx context.Context, source
 			return nil
 		}
 	}
+}
+
+// SetMessageSentContext corrects the delivery state from archived provider metadata.
+func (s *Store) SetMessageSentContext(ctx context.Context, id int64, sent bool) error {
+	_, err := s.db.ExecContext(ctx, s.Rebind("UPDATE messages SET is_sent = ? WHERE id = ?"), sent, id)
+	return err
 }
 
 // SynctechMember is one member of a SyncTech conversation.
