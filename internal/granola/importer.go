@@ -41,7 +41,8 @@ type ImportOptions struct {
 	CreatedAfter time.Time
 	// Progress, when set, receives one-line status updates.
 	Progress func(string)
-	// Location is the zone that dates an untitled note; nil means the computer's.
+	// Location is the time zone for the date in an untitled note's name.
+	// Nil means the computer's.
 	Location *time.Location
 }
 

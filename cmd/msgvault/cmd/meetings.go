@@ -326,7 +326,7 @@ func newMeetingActionsCommand(deps meetingCommandDeps) *cobra.Command {
 	return command
 }
 
-// dayLocation is the zone meeting dates are written in.
+// dayLocation returns the time zone for meeting dates.
 func dayLocation(state *invocation) (*time.Location, error) {
 	if state == nil || state.cfg == nil {
 		return time.Local, nil

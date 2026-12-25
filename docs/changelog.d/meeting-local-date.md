@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- `msgvault meetings actions` and the "Meeting on <date>" names of untitled Granola and Circleback meetings now show the day the meeting happened, in your `[activity] timezone` or, with none set, your computer's time zone. Both used the UTC date before. Already synced meetings keep their old names until you run `sync-granola` or `sync-circleback` with `--full`.
+- `msgvault meetings actions` and untitled Granola and Circleback meetings ("Meeting on 2026-12-23") now show the local date of the meeting. They showed the UTC date, which could be a day off. Dates follow `[activity] timezone` if you set it, otherwise your computer's time zone. To rename meetings you already synced, run `msgvault sync-granola --full` or `msgvault sync-circleback --full`.
