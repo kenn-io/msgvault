@@ -1609,9 +1609,6 @@ func (b *Backend) filteredMessageIDs(ctx context.Context, f vector.Filter) ([]in
 	return b.filteredMessageIDsLimit(ctx, f, 0)
 }
 
-// filteredMessageIDsLimit runs the authoritative filter query and optionally
-// stops after limit rows. A positive limit supports bounded cardinality probes
-// without materializing a large filtered population.
 // savedSenderNames lets sender names match saved persons in a policy-aware
 // archive, which has them.
 func (b *Backend) savedSenderNames() string {
@@ -1621,6 +1618,9 @@ func (b *Backend) savedSenderNames() string {
 	return store.SavedSenderNamesSQL
 }
 
+// filteredMessageIDsLimit runs the authoritative filter query and optionally
+// stops after limit rows. A positive limit supports bounded cardinality probes
+// without materializing a large filtered population.
 // senderEligibility applies archive value eligibility to sender filters when
 // the backend reads a policy-aware archive.
 func (b *Backend) senderEligibility() search.SenderEligibility {

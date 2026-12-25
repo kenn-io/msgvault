@@ -103,18 +103,18 @@ func TestDuckDBSenderSearch(t *testing.T) {
 		ConversationType: "direct_chat", ConversationTitle: "+15550100001",
 	})
 	b.AddConversationParticipant(b.Conversations[len(b.Conversations)-1].ID, unnamed)
-	// A member's own name and another source's chat keep their titles.
+	// A member's own name keeps the title; another source's chat takes the saved name.
 	nan := b.AddPhoneParticipant("+15550100002", "Nan")
 	b.PersonDisplayNames = append(b.PersonDisplayNames, fmt.Sprintf("(%d::BIGINT, 2::BIGINT, 'Other Name')", nan))
-	for _, kept := range []struct {
+	for _, other := range []struct {
 		member, source int64
 		title          string
 	}{{nan, messages, "+15550100002"}, {unnamed, 1, "+15550100001"}} {
 		b.AddMessage(parquettest.MessageOpt{
-			Subject: "keptfixture", SourceID: kept.source, MessageType: "imessage",
-			ConversationType: "direct_chat", ConversationTitle: kept.title,
+			Subject: "titlefixture", SourceID: other.source, MessageType: "imessage",
+			ConversationType: "direct_chat", ConversationTitle: other.title,
 		})
-		b.AddConversationParticipant(b.Conversations[len(b.Conversations)-1].ID, kept.member)
+		b.AddConversationParticipant(b.Conversations[len(b.Conversations)-1].ID, other.member)
 	}
 	engine := BuildEngine(b)
 	titles, err := engine.db.QueryContext(t.Context(), "WITH "+engine.parquetCTEs()+
@@ -128,7 +128,7 @@ func TestDuckDBSenderSearch(t *testing.T) {
 		got = append(got, title)
 	}
 	require.NoError(t, titles.Err())
-	assert.Equal(t, []string{"Ann Lee", "+15550100002", "+15550100001"}, got)
+	assert.Equal(t, []string{"Ann Lee", "+15550100002", "Ann Lee"}, got)
 	for _, tc := range []struct {
 		input string
 		want  []int64

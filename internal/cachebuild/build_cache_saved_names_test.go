@@ -37,6 +37,11 @@ func TestBuildCacheShowsSavedPersonNames(t *testing.T) {
 	assert.Equal("Ann Lee", messages[0].FromName)
 	assert.Equal("Ann Lee", messages[0].ConversationTitle)
 
+	listed, err := engine.Explore(t.Context(), query.ExploreRequest{})
+	require.NoError(err)
+	require.Len(listed.Rows, 1)
+	assert.Equal("Ann Lee", listed.Rows[0].Title)
+
 	timeline, err := engine.RelationshipTimeline(t.Context(), query.RelationshipTimelineRequest{CanonicalID: member})
 	require.NoError(err)
 	require.Len(timeline.Rows, 1)

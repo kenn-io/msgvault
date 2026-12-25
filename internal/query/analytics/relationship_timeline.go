@@ -104,7 +104,7 @@ func (e *Engine) RelationshipTimeline(ctx context.Context, request query.Relatio
 		conditions,
 		len(owners)+1,
 		parquetviews.QuotePath(e.ParquetGlob()),
-		timelineConversationsSQL(e.ParquetGlob(), e.ParquetPath),
+		timelineConversationsSQL(e.ParquetPath),
 	)
 	rows, err := e.DB().QueryContext(ctx, queryText, args...)
 	if err != nil {
@@ -191,7 +191,7 @@ func validateRelationshipTimelineRequest(request query.RelationshipTimelineReque
 
 // timelineConversationsSQL reads the page's conversations, with the titles the
 // conversations view shows, without registering views.
-func timelineConversationsSQL(messagesGlob string, parquetPath func(string) string) string {
+func timelineConversationsSQL(parquetPath func(string) string) string {
 	// The casts are the registered views'; exported column types vary.
 	read := func(dataset string, casts ...string) string {
 		return "(SELECT * REPLACE (" + strings.Join(casts, ", ") + ") FROM read_parquet('" +
@@ -199,16 +199,13 @@ func timelineConversationsSQL(messagesGlob string, parquetPath func(string) stri
 	}
 	id := func(column string) string { return "CAST(" + column + " AS BIGINT) AS " + column }
 	text := func(column string) string { return "CAST(" + column + " AS VARCHAR) AS " + column }
-	messages := "(SELECT " + id("conversation_id") + ", " + id("source_id") + " FROM read_parquet('" +
-		parquetviews.QuotePath(messagesGlob) + "', hive_partitioning=true, union_by_name=true))"
 	personNames := read(parquetviews.DatasetPersonDisplayNames, id("participant_id"))
 	participants := "(" + parquetviews.SavedNameParticipantsSQL("SELECT * FROM "+read(parquetviews.DatasetParticipants,
 		id("id"), text("display_name"), text("phone_number"), text("email_address")), personNames) + ")"
 	conversations := "(SELECT * FROM " + read(parquetviews.DatasetConversations,
 		id("id"), text("title"), text("conversation_type")) + " WHERE id IN (SELECT conversation_id FROM page))"
 	return parquetviews.ChatTitleSQL(conversations, participants, personNames,
-		read(parquetviews.DatasetConversationParticipants, id("conversation_id"), id("participant_id")),
-		messages, read("sources", id("id")))
+		read(parquetviews.DatasetConversationParticipants, id("conversation_id"), id("participant_id")))
 }
 
 // buildRelationshipTimelineSQL builds the full timeline query. The

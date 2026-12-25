@@ -352,6 +352,29 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 		},
 		{
 			def: viewDef{
+				name:        StoredConversationsView,
+				pathPattern: tablePath(DatasetConversations),
+				replaceCols: []string{
+					"CAST(id AS BIGINT) AS id",
+					"CAST(source_conversation_id AS VARCHAR) AS source_conversation_id",
+				},
+				optionalCols: []optionalCol{
+					{
+						name:        "title",
+						replaceExpr: "COALESCE(CAST(title AS VARCHAR), '') AS title",
+						defaultExpr: "'' AS title",
+					},
+					{
+						name:        "conversation_type",
+						replaceExpr: "COALESCE(CAST(conversation_type AS VARCHAR), 'email') AS conversation_type",
+						defaultExpr: "'email' AS conversation_type",
+					},
+				},
+			},
+			probe: colsFor(DatasetConversations),
+		},
+		{
+			def: viewDef{
 				name:        DatasetConversationParticipants,
 				pathPattern: tablePath(DatasetConversationParticipants),
 				replaceCols: []string{
@@ -390,34 +413,6 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 			},
 			probe: colsFor("sources"),
 		},
-		{
-			def: viewDef{
-				name:        DatasetConversations,
-				pathPattern: tablePath(DatasetConversations),
-				wrap: func(query string) string {
-					return ChatTitleSQL("("+query+")", DatasetParticipants,
-						"read_parquet('"+QuotePath(tablePath(DatasetPersonDisplayNames))+"')",
-						DatasetConversationParticipants, DatasetMessages, "sources")
-				},
-				replaceCols: []string{
-					"CAST(id AS BIGINT) AS id",
-					"CAST(source_conversation_id AS VARCHAR) AS source_conversation_id",
-				},
-				optionalCols: []optionalCol{
-					{
-						name:        "title",
-						replaceExpr: "COALESCE(CAST(title AS VARCHAR), '') AS title",
-						defaultExpr: "'' AS title",
-					},
-					{
-						name:        "conversation_type",
-						replaceExpr: "COALESCE(CAST(conversation_type AS VARCHAR), 'email') AS conversation_type",
-						defaultExpr: "'email' AS conversation_type",
-					},
-				},
-			},
-			probe: colsFor(DatasetConversations),
-		},
 	}
 
 	for _, d := range defs {
@@ -429,6 +424,12 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("create view %s: %w", d.def.name, err)
 		}
+	}
+	titled := "CREATE OR REPLACE VIEW " + DatasetConversations + " AS " + ChatTitleSQL(StoredConversationsView,
+		DatasetParticipants, "read_parquet('"+QuotePath(tablePath(DatasetPersonDisplayNames))+"')",
+		DatasetConversationParticipants)
+	if _, err := db.ExecContext(ctx, titled); err != nil {
+		return fmt.Errorf("create view %s: %w", DatasetConversations, err)
 	}
 	return nil
 }
@@ -1088,6 +1089,9 @@ func BuildCTEs(
 		src AS (
 			%s
 		),
+		stored_conv AS (
+			%s
+		),
 		cp AS (
 			SELECT
 				CAST(conversation_id AS BIGINT) AS conversation_id,
@@ -1104,7 +1108,8 @@ func BuildCTEs(
 		parquetPath("message_labels"),
 		parquetPath("attachments"),
 		srcCTE,
+		convCTE,
 		parquetPath(DatasetConversationParticipants),
-		ChatTitleSQL("("+convCTE+")", "p",
-			fmt.Sprintf("read_parquet('%s')", parquetPath(DatasetPersonDisplayNames)), "cp", "msg", "src"))
+		ChatTitleSQL("stored_conv", "p",
+			fmt.Sprintf("read_parquet('%s')", parquetPath(DatasetPersonDisplayNames)), "cp"))
 }

@@ -364,7 +364,7 @@ msgvault person set-display-name 7 --clear
 Some senders are imported with only a phone number or email address, for example
 when you import iMessages without `--contacts`. After you link that number or
 address to a saved person, their messages show the person's saved name, and
-`from:` searches find them by it. One-to-one iMessage chats titled with the
+`from:` searches find them by it. One-to-one chats titled with the
 number or address show the saved name too. If the sender was imported with a
 name, their messages and chats keep it. You don't need to import again after you
 link, rename, or unlink someone.

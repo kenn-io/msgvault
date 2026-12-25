@@ -22,7 +22,5 @@ func ChatTitleSQL(conv string) string {
 		Participants:             "participants",
 		OwnName:                  "p_title.display_name",
 		SavedName:                PersonNameSQL("p_title.id"),
-		IMessage: `EXISTS (SELECT 1 FROM sources s_title WHERE s_title.id = ` + conv +
-			`.source_id AND s_title.source_type = 'apple_messages')`,
 	})
 }

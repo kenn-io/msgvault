@@ -64,12 +64,16 @@ func SavedNameParticipantsSQL(participants, personNames string) string {
 		WHERE TRIM(display_name) <> '') saved_name ON saved_name.participant_id = base.id`
 }
 
+// StoredConversationsView holds the cache's conversations with their stored
+// titles. The conversations view titles every one of them, so a list reads this
+// and titles only the chats on its page with ChatTitleSQL.
+const StoredConversationsView = "stored_conversations"
+
 // ChatTitleSQL is identityindex.DirectChatTitleExpr for a cache conversations
 // relation. participants must come from SavedNameParticipantsSQL over
 // personNames. It joins from the participants with saved names, because a
-// lookup per conversation scans every participant. A conversation is iMessage
-// when its messages are, because the dataset records no source.
-func ChatTitleSQL(conversations, participants, personNames, conversationParticipants, messages, sources string) string {
+// lookup per conversation scans every participant.
+func ChatTitleSQL(conversations, participants, personNames, conversationParticipants string) string {
 	return `SELECT c.* REPLACE (COALESCE(saved_title.name, c.title) AS title)
 	FROM ` + conversations + ` c LEFT JOIN (
 		SELECT titled.id, arg_min(member.display_name, member.id) AS name
@@ -79,8 +83,6 @@ func ChatTitleSQL(conversations, participants, personNames, conversationParticip
 		JOIN ` + conversationParticipants + ` cp_title ON cp_title.participant_id = member.id
 		JOIN ` + conversations + ` titled ON titled.id = cp_title.conversation_id
 		WHERE titled.conversation_type = 'direct_chat' AND ` + identityindex.HandleTitleExpr("titled", "member") + `
-		  AND titled.id IN (SELECT m_title.conversation_id FROM ` + messages + ` m_title
-			WHERE m_title.source_id IN (SELECT id FROM ` + sources + ` WHERE source_type = 'apple_messages'))
 		GROUP BY titled.id
 	) saved_title ON saved_title.id = c.id`
 }
