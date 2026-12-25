@@ -108,13 +108,8 @@ func chatMembersDirty(t *testing.T, st *store.Store) int {
 
 func searchChatsHTTP(t *testing.T, srv *Server, query string) []int64 {
 	t.Helper()
-	return searchChatsHTTPContext(t, t.Context(), srv, query)
-}
-
-func searchChatsHTTPContext(t *testing.T, ctx context.Context, srv *Server, query string) []int64 {
-	t.Helper()
 	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/conversations/search?q="+query, nil))
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q="+query, nil))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var page store.ChatDiscoveryPage
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
@@ -137,43 +132,52 @@ func (g *noRequestWaitOperationGate) BeginRequestWorkContext(ctx context.Context
 }
 
 func TestChatDiscoveryHTTPReadsLiveMembershipWhileImportHoldsGate(t *testing.T) {
-	srv, st, chat := seedDirtyChat(t)
-	innerGate, ok := srv.operationGate.(*SerialOperationGate)
-	require.True(t, ok)
-	gate := &noRequestWaitOperationGate{SerialOperationGate: innerGate}
-	srv.operationGate = gate
-	srv.router = srv.setupRouter()
-	done, ok := gate.BeginLabeledWorkContext(t.Context(), "msgvault import-emlx")
-	require.True(t, ok)
-	defer done()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	assert.Equal(t, []int64{chat}, searchChatsHTTPContext(t, ctx, srv, "SenderUnique"))
-	assert.Equal(t, 1, chatMembersDirty(t, st), "a busy gate must leave membership writes queued")
-	assert.Zero(t, gate.requestWaitCalls.Load(), "chat discovery refresh must not use request-priority gate waiting")
-}
-
-func TestChatDiscoveryHTTPUsesIndexWhenCleanWhileGateHeld(t *testing.T) {
-	srv, st, chat := seedDirtyChat(t)
-	require.NoError(t, st.RefreshChatMembersContext(t.Context()))
-	require.Zero(t, chatMembersDirty(t, st))
-	var lastQuery store.ChatDiscoveryQuery
-	srv.store = &chatDiscoveryScanStore{
-		MessageStore:       st,
-		ChatDiscoveryStore: st,
-		onSearch: func(q store.ChatDiscoveryQuery) {
-			lastQuery = q
+	cases := []struct {
+		name         string
+		refreshFirst bool
+		check        func(t *testing.T, st *store.Store, gate *noRequestWaitOperationGate, lastQuery store.ChatDiscoveryQuery)
+	}{
+		{
+			name: "queued updates",
+			check: func(t *testing.T, st *store.Store, gate *noRequestWaitOperationGate, _ store.ChatDiscoveryQuery) {
+				assert.Equal(t, 1, chatMembersDirty(t, st), "a busy gate must leave membership writes queued")
+				assert.Zero(t, gate.requestWaitCalls.Load(), "chat discovery refresh must not use request-priority gate waiting")
+			},
+		},
+		{
+			name:         "no queued updates",
+			refreshFirst: true,
+			check: func(t *testing.T, _ *store.Store, _ *noRequestWaitOperationGate, lastQuery store.ChatDiscoveryQuery) {
+				assert.False(t, lastQuery.LiveMembership, "a clean projection must search the index without live membership")
+			},
 		},
 	}
-	gate, ok := srv.operationGate.(*SerialOperationGate)
-	require.True(t, ok)
-	done, ok := gate.BeginLabeledWorkContext(t.Context(), "msgvault import-emlx")
-	require.True(t, ok)
-	defer done()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	assert.Equal(t, []int64{chat}, searchChatsHTTPContext(t, ctx, srv, "SenderUnique"))
-	assert.False(t, lastQuery.LiveMembership, "a clean projection must search the index without live membership")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, st, chat := seedDirtyChat(t)
+			if tc.refreshFirst {
+				require.NoError(t, st.RefreshChatMembersContext(t.Context()))
+				require.Zero(t, chatMembersDirty(t, st))
+			}
+			var lastQuery store.ChatDiscoveryQuery
+			srv.store = &chatDiscoveryScanStore{
+				MessageStore:       st,
+				ChatDiscoveryStore: st,
+				onSearch: func(q store.ChatDiscoveryQuery) {
+					lastQuery = q
+				},
+			}
+			innerGate, ok := srv.operationGate.(*SerialOperationGate)
+			require.True(t, ok)
+			gate := &noRequestWaitOperationGate{SerialOperationGate: innerGate}
+			srv.operationGate = gate
+			done, ok := gate.BeginLabeledWorkContext(t.Context(), "msgvault import-emlx")
+			require.True(t, ok)
+			defer done()
+			assert.Equal(t, []int64{chat}, searchChatsHTTP(t, srv, "SenderUnique"))
+			tc.check(t, st, gate, lastQuery)
+		})
+	}
 }
 
 func TestChatDiscoveryHTTPHeldDuringBackupFreezeThenRefreshes(t *testing.T) { //nolint:paralleltest // swaps the package-level operationGateWaitLimit
