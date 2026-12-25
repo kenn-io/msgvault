@@ -180,11 +180,22 @@ func (s *Store) normalizedMemberContacts(ctx context.Context, q *loggedTx, membe
 	return points, rows.Err()
 }
 
-func (s *Store) loadSaved(ctx context.Context, tx *loggedTx, owners *serviceFormattedContactOwners) error {
-	owners.persons = make(map[string][]contactOwner)
-	owners.participants = make(map[string][]contactOwner)
-	return owners.loadWhere(ctx, tx, []personCreateContactPoint{{kind: ContactAddressPhone}, {kind: ContactAddressEmail}},
-		savedObservationWhere(), s.cardDAVIMessageCloudUserSQL())
+// loadSaved reads the holders of each kind in points once, so a pass with no
+// phone number never reads Beeper iMessage IDs.
+func (s *Store) loadSaved(ctx context.Context, tx *loggedTx, owners *serviceFormattedContactOwners, points []personCreateContactPoint) error {
+	if owners.loaded == nil {
+		owners.loaded = make(map[ContactAddressKind]bool)
+		owners.persons = make(map[string][]contactOwner)
+		owners.participants = make(map[string][]contactOwner)
+	}
+	var missing []personCreateContactPoint
+	for _, point := range points {
+		if !owners.loaded[point.kind] {
+			owners.loaded[point.kind] = true
+			missing = append(missing, point)
+		}
+	}
+	return owners.loadWhere(ctx, tx, missing, savedObservationWhere(), s.cardDAVIMessageCloudUserSQL())
 }
 
 // savedByPerson reports whether person saved one of the addresses.
@@ -201,6 +212,31 @@ func savedByPerson(ctx context.Context, tx *loggedTx, person int64, points []per
 	return false, nil
 }
 
+// formattedPhoneHeldElsewhere reports whether another person's sender stores
+// one of the numbers with separators, which no index finds. It reads attached
+// senders only, and checks eligibility for the ones that hold the number.
+func (s *Store) formattedPhoneHeldElsewhere(ctx context.Context, q *loggedTx, owner int64, points []personCreateContactPoint) (bool, error) {
+	for _, point := range points {
+		if point.kind != ContactAddressPhone {
+			continue
+		}
+		var held bool
+		err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM (`+s.observedContacts(true)+`) eligible
+			WHERE participant_id IN (
+				SELECT p.id FROM person_participants pp JOIN participants p ON p.id = pp.participant_id
+				WHERE pp.person_id <> ? AND `+StrippedPhoneSQL("p.phone_number")+` = ?
+				UNION ALL SELECT i.participant_id FROM person_participants pp
+				JOIN participant_identifiers i ON i.participant_id = pp.participant_id
+				WHERE pp.person_id <> ? AND `+StrippedPhoneSQL("i.identifier_value")+` = ?)
+			AND kind = 'phone' AND `+StrippedPhoneSQL("value")+` = ?)`,
+			owner, point.normalized, owner, point.normalized, point.normalized).Scan(&held)
+		if err != nil || held {
+			return held, err
+		}
+	}
+	return false, nil
+}
+
 // savedContactOwner returns a single owner across the whole component.
 // Imported points can rule out a match but cannot establish one on their own.
 func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []int64, formatted *serviceFormattedContactOwners) (int64, error) {
@@ -208,10 +244,8 @@ func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []in
 	if err != nil {
 		return 0, err
 	}
-	if formatted.persons == nil {
-		if err := s.loadSaved(ctx, q, formatted); err != nil {
-			return 0, err
-		}
+	if err := s.loadSaved(ctx, q, formatted, points); err != nil {
+		return 0, err
 	}
 	matches, err := s.collectPersonContactMatchesTx(ctx, q, points, *formatted, true)
 	if err != nil || len(matches.people) != 1 {
@@ -220,6 +254,10 @@ func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []in
 	owner := slices.Collect(maps.Keys(matches.people))[0]
 	saved, err := savedByPerson(ctx, q, owner, points)
 	if err != nil || !saved {
+		return 0, err
+	}
+	held, err := s.formattedPhoneHeldElsewhere(ctx, q, owner, points)
+	if err != nil || held {
 		return 0, err
 	}
 	return owner, nil
@@ -252,16 +290,15 @@ func (s *Store) savedContactCandidates() string {
 }
 
 func (s *Store) savedContactCandidateIDs(ctx context.Context, tx *loggedTx, formatted *serviceFormattedContactOwners) ([]int64, error) {
-	saved, err := queryProfileRowsTx(ctx, tx, savedContactPoints, func(row scanner) (*string, error) {
-		var kind ContactAddressKind
-		var value string
-		err := row.Scan(&kind, &value)
-		return new(serviceFormattedContactKey(kind, value)), err
+	saved, err := queryProfileRowsTx(ctx, tx, savedContactPoints, func(row scanner) (*personCreateContactPoint, error) {
+		var point personCreateContactPoint
+		err := row.Scan(&point.kind, &point.normalized)
+		return &point, err
 	})
 	if err != nil || len(saved) == 0 {
 		return nil, err
 	}
-	if err := s.loadSaved(ctx, tx, formatted); err != nil {
+	if err := s.loadSaved(ctx, tx, formatted, saved); err != nil {
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, s.savedContactCandidates())
@@ -273,8 +310,8 @@ func (s *Store) savedContactCandidateIDs(ctx context.Context, tx *loggedTx, form
 	if err != nil {
 		return nil, err
 	}
-	for _, key := range saved {
-		for _, participant := range formatted.participants[key] {
+	for _, point := range saved {
+		for _, participant := range formatted.participants[serviceFormattedContactKey(point.kind, point.normalized)] {
 			if !participant.bound {
 				ids = append(ids, participant.id)
 			}

@@ -451,6 +451,7 @@ type contactOwner struct {
 // ambiguity. Keys come from serviceFormattedContactKey.
 type serviceFormattedContactOwners struct {
 	persons, participants map[string][]contactOwner
+	loaded                map[ContactAddressKind]bool // kinds loadSaved has read
 }
 
 func serviceFormattedContactKey(kind ContactAddressKind, canonical string) string {

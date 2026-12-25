@@ -97,6 +97,24 @@ func TestSavedContactServicePhone(t *testing.T) {
 	}
 }
 
+func TestSavedContactFormattedHolderBlocks(t *testing.T) {
+	f := storetest.New(t)
+	st, ctx := f.Store, t.Context()
+	const phone = "+12025550143"
+	held, err := st.EnsureParticipantByPhone(ctx, "+1 (202) 555-0143", "Sam", "imessage")
+	require.NoError(t, err)
+	_, _, err = st.CreatePersonFromParticipantWithDisplayNameContext(ctx, held, nil)
+	require.NoError(t, err)
+	curatedContact(f, store.ContactAddressPhone, phone, nil)
+	sender, err := st.EnsurePhoneParticipantContext(ctx, phone, "Dana")
+	require.NoError(t, err)
+	require.NotEqual(t, held, sender)
+	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
+	owner, err := st.PersonForParticipantsContext(ctx, []int64{sender})
+	require.NoError(t, err)
+	assert.Nil(t, owner)
+}
+
 // A shared address matches nobody, so a pass must not retry it per sender.
 func TestSavedContactSharedAddressQueries(t *testing.T) {
 	queries := func(t *testing.T, shared int) int {
