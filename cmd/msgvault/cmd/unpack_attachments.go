@@ -7,6 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/packstore"
+
+	"go.kenn.io/msgvault/internal/cliprogress"
 )
 
 var unpackAttachmentsCmd = &cobra.Command{
@@ -99,7 +101,7 @@ func runUnpackAttachmentsLocal(cmd *cobra.Command) (runErr error) {
 func writeUnpackAttachmentsStats(out io.Writer, stats packstore.UnpackStats) {
 	_, _ = fmt.Fprintf(out,
 		"Restored %d blob(s) (%s) from %d pack(s) to loose files.\n",
-		stats.BlobsRestored, formatSize(stats.BytesRestored), stats.PacksUnpacked)
+		stats.BlobsRestored, cliprogress.FormatSize(stats.BytesRestored), stats.PacksUnpacked)
 	if stats.MappingsPruned > 0 {
 		_, _ = fmt.Fprintf(out, "Pruned %d stale packed blob mapping(s).\n", stats.MappingsPruned)
 	}

@@ -7,6 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/packstore"
+
+	"go.kenn.io/msgvault/internal/cliprogress"
 )
 
 var packAttachmentsCmd = &cobra.Command{
@@ -63,7 +65,7 @@ func runPackAttachmentsLocal(cmd *cobra.Command) error {
 
 func writePackAttachmentsStats(out io.Writer, stats packstore.PackStats) {
 	_, _ = fmt.Fprintf(out, "Packed %d blob(s) (%s) into %d pack(s).\n",
-		stats.BlobsPacked, formatSize(stats.BytesPacked), stats.PacksSealed)
+		stats.BlobsPacked, cliprogress.FormatSize(stats.BytesPacked), stats.PacksSealed)
 	if stats.PacksAdopted > 0 {
 		_, _ = fmt.Fprintf(out, "Adopted %d orphan pack(s).\n", stats.PacksAdopted)
 	}

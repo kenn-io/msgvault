@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/cliprogress"
 )
 
 func TestCLIProgress_OnLatestDateBeforeOnStart(t *testing.T) {
@@ -47,7 +49,7 @@ func TestCLIProgress_OnStartResetsForReuse(t *testing.T) {
 func TestCLIProgress_PlainModeEmitsNewlineTerminatedUpdates(t *testing.T) {
 	assert := assert.New(t)
 	var buf bytes.Buffer
-	p := &CLIProgress{mode: progressModePlain, out: &buf}
+	p := &CLIProgress{mode: cliprogress.ModePlain, out: &buf}
 	p.OnStart(0)
 	p.lastPrint = time.Now().Add(-time.Minute) // bypass the throttle
 	p.OnProgress(1000, 500, 100)
@@ -68,7 +70,7 @@ func TestCLIProgress_PlainModeEmitsNewlineTerminatedUpdates(t *testing.T) {
 
 func TestCLIProgress_PlainModeLatestDateDoesNotConsumeThrottle(t *testing.T) {
 	var buf bytes.Buffer
-	p := &CLIProgress{mode: progressModePlain, out: &buf}
+	p := &CLIProgress{mode: cliprogress.ModePlain, out: &buf}
 	p.OnStart(0)
 	p.lastPrint = time.Now().Add(-time.Minute)
 
@@ -86,7 +88,7 @@ func TestCLIProgress_PlainModeLatestDateDoesNotConsumeThrottle(t *testing.T) {
 
 func TestCLIProgress_PlainModeThrottlesToItsInterval(t *testing.T) {
 	var buf bytes.Buffer
-	p := &CLIProgress{mode: progressModePlain, out: &buf}
+	p := &CLIProgress{mode: cliprogress.ModePlain, out: &buf}
 	p.OnStart(0)
 	p.OnProgress(100, 50, 10) // first update always prints
 	first := buf.String()
@@ -99,7 +101,7 @@ func TestCLIProgress_PlainModeThrottlesToItsInterval(t *testing.T) {
 
 func TestCLIProgress_FirstProgressLinePrintsImmediately(t *testing.T) {
 	var buf bytes.Buffer
-	p := &CLIProgress{mode: progressModePlain, out: &buf}
+	p := &CLIProgress{mode: cliprogress.ModePlain, out: &buf}
 	p.OnStart(0) // sets lastPrint to now; the throttle alone would go silent for 30s
 	p.OnProgress(100, 100, 0)
 
@@ -110,7 +112,7 @@ func TestCLIProgress_FirstProgressLinePrintsImmediately(t *testing.T) {
 func TestCLIProgress_ListProgressFinalSummaryAlwaysPrints(t *testing.T) {
 	assert := assert.New(t)
 	var buf bytes.Buffer
-	p := &CLIProgress{mode: progressModePlain, out: &buf}
+	p := &CLIProgress{mode: cliprogress.ModePlain, out: &buf}
 
 	// An instant resync: every folder unchanged, no intermediate updates
 	// survive the throttle, yet the summary must still appear.
@@ -126,7 +128,7 @@ func TestCLIProgress_ListProgressFinalSummaryAlwaysPrints(t *testing.T) {
 func TestCLIProgress_ListProgressIntermediateThrottled(t *testing.T) {
 	assert := assert.New(t)
 	var buf bytes.Buffer
-	p := &CLIProgress{mode: progressModePlain, out: &buf}
+	p := &CLIProgress{mode: cliprogress.ModePlain, out: &buf}
 
 	p.OnIMAPListProgress(0, 10, "", 0, 0)
 	first := buf.String()
@@ -141,7 +143,7 @@ func TestCLIProgress_ListProgressIntermediateThrottled(t *testing.T) {
 
 func TestCLIProgress_TTYModeRedrawsInPlace(t *testing.T) {
 	var buf bytes.Buffer
-	p := &CLIProgress{mode: progressModeTTY, out: &buf}
+	p := &CLIProgress{mode: cliprogress.ModeTTY, out: &buf}
 	p.OnStart(0)
 	p.lastPrint = time.Now().Add(-time.Minute)
 	p.OnProgress(1000, 500, 100)

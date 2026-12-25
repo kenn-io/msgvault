@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -277,7 +279,7 @@ func printDeletionPurgePlan(out io.Writer, plan *daemonclient.CLIDeletionPurgePl
 			return fmt.Errorf("write purge plan: %w", err)
 		}
 	}
-	if _, err := fmt.Fprintf(out, "Messages to purge locally: %d (%s)\n", plan.Total, formatSize(plan.EstimatedBytes)); err != nil {
+	if _, err := fmt.Fprintf(out, "Messages to purge locally: %d (%s)\n", plan.Total, cliprogress.FormatSize(plan.EstimatedBytes)); err != nil {
 		return fmt.Errorf("write purge plan: %w", err)
 	}
 	if plan.MissingIDs > 0 {
@@ -312,7 +314,7 @@ func printDeletionPurgePlan(out io.Writer, plan *daemonclient.CLIDeletionPurgePl
 				src.SourceID,
 				syncTag,
 				strings.Join(parts, ", "),
-				formatSize(src.EstimatedBytes),
+				cliprogress.FormatSize(src.EstimatedBytes),
 			); err != nil {
 				return fmt.Errorf("write purge plan: %w", err)
 			}

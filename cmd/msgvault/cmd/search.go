@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
@@ -430,7 +432,7 @@ func formatSummarySize(size int64) string {
 	if size <= 0 {
 		return "-"
 	}
-	return formatSize(size)
+	return cliprogress.FormatSize(size)
 }
 
 func summaryFromDisplay(msg query.MessageSummary) string {
