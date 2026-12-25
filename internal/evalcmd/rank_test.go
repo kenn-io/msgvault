@@ -168,9 +168,9 @@ func TestRankedFTS_CapturesMessageIdentityWithKey(t *testing.T) {
 }
 
 func TestRankedFTS_GrowsThePoolUntilTheDepthIsFilled(t *testing.T) {
-	// The first thread fills both the 8-hit and 32-hit pages. Only the last
-	// fetch reaches the second thread.
-	eng := newPagingFTS(threadedCorpus(2, 64))
+	// The first thread fills the 8-hit and 32-hit pages. The 128-hit page
+	// reaches four threads, so the ranking must keep only the first two.
+	eng := newPagingFTS(threadedCorpus(4, 33))
 	ev, diag := newTestEvaluator(t, eng, "conversation")
 	ev.limit = 2
 
