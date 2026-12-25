@@ -1584,16 +1584,17 @@ func TestWorkerPublishesAttemptTokenToLeaseRenewalLoop(t *testing.T) {
 type saveRaceStore struct {
 	personenrichment.WorkStore
 
-	stale     chan struct{}
-	staleOnce sync.Once
+	stale chan struct{} // closed once a lost renewal has canceled the lease
 }
 
 func (s *saveRaceStore) RenewLease(
 	ctx context.Context, token personenrichment.LeaseToken, until time.Time,
 ) error {
 	err := s.WorkStore.RenewLease(ctx, token, until)
-	if errors.Is(err, store.ErrStaleLease) {
-		s.staleOnce.Do(func() { close(s.stale) })
+	// A renewal overlapping BeginAttempt is retried. A later stale one stops the
+	// renewals and cancels ctx.
+	if errors.Is(err, store.ErrStaleLease) && token.AttemptID > 0 {
+		context.AfterFunc(ctx, func() { close(s.stale) })
 	}
 	return err
 }
