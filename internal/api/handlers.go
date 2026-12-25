@@ -133,6 +133,7 @@ type SourceStatus struct {
 	SourceType            string         `json:"source_type"`
 	Identifier            string         `json:"identifier"`
 	DisplayName           *string        `json:"display_name"`
+	Retired               bool           `json:"retired,omitzero" doc:"This source was merged into another source."`
 	LastSyncAt            *string        `json:"last_sync_at"`
 	UpdatedAt             string         `json:"updated_at"`
 	ActiveSync            *SyncRunStatus `json:"active_sync"`
@@ -1666,20 +1667,15 @@ func (s *Server) executeHybridSearch(
 	reqCtx := r.Context()
 	freeText := strings.Join(parsed.TextTerms, " ")
 
-	subjectTerms := make([]string, 0, len(parsed.TextTerms))
-	for _, t := range parsed.TextTerms {
-		subjectTerms = append(subjectTerms, strings.ToLower(t))
-	}
-
 	fetchLimit := offset + pageSize + 1
 	maxPage := vectorCfg.Search.MaxPageSizeHybridClamp()
 	req := hybrid.SearchRequest{
-		Mode:         hybrid.Mode(mode),
-		FreeText:     freeText,
-		Filter:       filter,
-		Limit:        fetchLimit,
-		SubjectTerms: subjectTerms,
-		Explain:      explain,
+		Mode:     hybrid.Mode(mode),
+		FreeText: freeText,
+		Filter:   filter,
+		Limit:    fetchLimit,
+		Terms:    parsed.TextTerms,
+		Explain:  explain,
 	}
 
 	scoped := !filter.IsEmpty()
@@ -2346,6 +2342,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		ID:         source.ID,
 		SourceType: source.SourceType,
 		Identifier: source.Identifier,
+		Retired:    source.MergedIntoSourceID != 0,
 		UpdatedAt:  source.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 	if source.DisplayName.Valid {
@@ -2390,7 +2387,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 	switch {
 	case scheduling.kind == sourceScheduleNonSchedulable:
 		status.SyncUnavailableReason = "source_not_schedulable"
-	case source.MergedIntoSourceID != 0:
+	case status.Retired:
 		clearScheduledStatus(&status)
 		status.SyncUnavailableReason = "source_not_schedulable"
 	case source.HistoryOnly:

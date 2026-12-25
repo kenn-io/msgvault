@@ -21,6 +21,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/explorecatalog"
+	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
@@ -1610,6 +1611,13 @@ func (s *Server) resolveExploreSearchWith(
 	// messages the FTS index does contain.
 	parsed.DeletionScope = lexicalDeletionScope(filters.Deletion)
 	matchable := applyLexicalFilterPushdown(parsed, filters)
+	if matchable {
+		st, _ := s.store.(ClusterLookupStore)
+		if err := personscope.ExpandGroups(ctx, s.queryEngineForContext(ctx), st, parsed.ParticipantGroups); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
+			return query.SearchSpec{}, "", false
+		}
+	}
 	candidateCap := s.lexicalCandidateCap
 	if candidateCap <= 0 {
 		candidateCap = query.MaxExploreCandidateMessageIDs
@@ -1650,6 +1658,15 @@ func (s *Server) resolveExploreSearchWith(
 // before the lexical and vector candidate caps. All filters still apply in
 // the analytical query. An empty intersection lets us skip the index.
 func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) bool {
+	if len(filters.ParticipantIDs) > 0 {
+		parsed.ParticipantGroups = append(parsed.ParticipantGroups, filters.ParticipantIDs)
+	}
+	parsed.ParticipantGroups = append(parsed.ParticipantGroups, filters.AdditionalParticipantGroups...)
+	for _, group := range append([][]string{filters.Domains}, filters.AdditionalDomainGroups...) {
+		if len(group) > 0 {
+			parsed.DomainGroups = append(parsed.DomainGroups, group)
+		}
+	}
 	parsed.AccountScopes = append(parsed.AccountScopes, search.CloneAccountScopes(filters.AccountScopes)...)
 	if len(filters.SourceIDs) > 0 {
 		if len(parsed.AccountIDs) == 0 {
@@ -1786,16 +1803,6 @@ func (s *Server) resolveExploreVectorSearch(
 		writeError(w, http.StatusBadRequest, failure.code, failure.message)
 		return query.SearchSpec{}, "", false
 	}
-	// Participant and domain filters are absent from the vector filter
-	// vocabulary (vector.Filter has directional from:/to: groups but no
-	// "involves this person or domain in any role" dimension), so they are
-	// never pushed into the ranking predicate. They still apply: the
-	// analytical context carries them into DuckDB, which narrows the ranked
-	// candidate set post-ranking — exact within the pool, whose completeness
-	// CandidatePoolSaturated already reports. Identity-scoped explore
-	// endpoints apply their participant/domain scope over semantic
-	// candidates the same way (see applyIdentityScope in
-	// handleExploreWithScope).
 	var lexicalSpec query.SearchSpec
 	if request.SearchMode == exploreSearchModeHybrid {
 		var ok bool
@@ -1815,17 +1822,15 @@ func (s *Server) resolveExploreVectorSearch(
 			return query.SearchSpec{}, "", false
 		}
 	}
-	freeText := strings.Join(parsed.TextTerms, " ")
-	// Mirror the lexical resolver's pushdown semantics: request source and
-	// message-type filters intersect with equivalent query operators, and
-	// date bounds only tighten. Because the vector backends OR the values
-	// within each filter dimension, appending here would broaden the
-	// candidate predicate beyond what the query text alone matches. An
-	// empty intersection can match nothing, so it skips the vector index
-	// entirely instead of running a broadened query.
 	if !applyLexicalFilterPushdown(parsed, exploreCtx) {
 		return s.resolveEmptyVectorCandidates(ctx, w, request, state, requestHash, lexicalSpec)
 	}
+	st, _ := s.store.(ClusterLookupStore)
+	if err := personscope.ExpandGroups(ctx, s.queryEngineForContext(ctx), st, parsed.ParticipantGroups); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
+		return query.SearchSpec{}, "", false
+	}
+	freeText := strings.Join(parsed.TextTerms, " ")
 	filter, err := hybridEngine.BuildFilter(ctx, parsed)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The semantic search filter could not be resolved")
@@ -1835,16 +1840,9 @@ func (s *Server) resolveExploreVectorSearch(
 	if request.SearchMode == exploreSearchModeHybrid {
 		mode = hybrid.ModeHybrid
 	}
-	// Vector backends compare subject terms against lowercased subjects,
-	// so mixed-case terms must be lowercased or subject boosting silently
-	// misses (same treatment as the search handlers).
-	subjectTerms := make([]string, 0, len(parsed.TextTerms))
-	for _, t := range parsed.TextTerms {
-		subjectTerms = append(subjectTerms, strings.ToLower(t))
-	}
 	hits, meta, err := hybridEngine.Search(ctx, hybrid.SearchRequest{
 		Mode: mode, FreeText: freeText, Filter: filter, Limit: exploreMaxLimit,
-		SubjectTerms: subjectTerms,
+		Terms: parsed.TextTerms,
 	})
 	if err != nil {
 		s.writeExploreVectorError(ctx, w, err)

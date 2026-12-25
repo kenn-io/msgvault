@@ -172,6 +172,8 @@ Delivery headers are routing hints rather than proof that you own an address, an
 
 `from:` matches full email addresses exactly, domains as described below, and other values as literal substrings of the sender's name, address, or phone number. Every repeated `from:` value must match. On SQLite archives with metadata search indexes, sender fragments of at least three Unicode characters use those indexes instead of scanning every sender row; shorter fragments fall back to a full sender scan.
 
+A full address after `to:`, `cc:`, or `bcc:` matches only that mailbox, ignoring letter case. `to:ann@example.com` does not match `joann@example.com`. In vector and hybrid search, a value that is neither a domain nor a dotted name matches part of an address, so `to:ann` finds both.
+
 The `from:`, `to:`, `cc:`, and `bcc:` operators recognize bare domain names with common TLDs. For example, `from:example.com` matches all messages from the `example.com` domain, but not from `mail.example.com`. For uncommon TLDs, add an explicit `@` prefix, such as `from:@brand.pizza`.
 
 A dotted name can look like a domain, so these values also match the whole part of an address before the `@`. For example, `from:wei.wu` finds `wei.wu@example.com` and `bob@wei.wu`, but not `x.wei.wu@example.com`. To match only the domain, use `from:@wei.wu` or the same form with `to:`, `cc:`, or `bcc:`. For example, `to:@wei.wu` excludes `bob@wei.wu.com`.
@@ -320,6 +322,15 @@ Gmail incremental sync records History API deletion events. When the saved histo
 
 HTTP clients can pass the same values as `deletion_scope` on `GET /api/v1/cli/search`.
 
+## Filter by person or domain in the Web UI
+
+A **Person** or **Domain** filter in the Messages workspace applies before the search limits its candidates, in **Full text**, **Semantic**, and **Hybrid** modes. Full text considers the 10,000 most recent matches, so with a Person filter it considers that person's 10,000 most recent matches, however old they are.
+
+- **Person** matches messages the person sent or received, and conversations they belong to, under any of their linked identities.
+- **Domain** matches the exact domain of a sender, recipient, or conversation member.
+
+When you search from a person's or domain's own page, that person or domain still applies after the limit, so older matches can be missing. Search in Messages with the filter instead.
+
 ## Filter by message type
 
 One archive can hold email alongside Google Calendar events, Microsoft Teams and Discord messages, text messages, calls, voicemails, Messenger imports, and Signal imports. To narrow a search to one or more kinds, use the `message_type:` operator or the repeatable, comma-separated `--message-type` flag:
@@ -394,6 +405,15 @@ msgvault search 'how did we decide the project budget after:2026-01-01' --mode h
 msgvault search 'project approval from:sender@example.com newer_than:90d' --mode hybrid --explain
 msgvault search 'planning the next release after:2026-01-01' --mode vector --sort date
 ```
+
+Hybrid search assigns keyword scores as follows:
+
+- **Words are optional.** A message gets a keyword score if it contains any of your words, and rare words count for more. `when does parcel 91234 arrive?` can find a message that contains only `parcel 91234`.
+- **Common words are skipped.** Words such as "a", "is", and "the" count only when your query has no other words.
+- **Quoted phrases stay together.** For `"annual plan" budget`, a message gets a keyword score for "annual plan", "budget", or both. "The plan is annual" alone doesn't match.
+- **Whole words in the subject rank higher.** A subject containing one of your words or phrases gets a [boost](../configuration.md#vectorsearch).
+
+Hybrid search can still return a message without your words or phrase when its meaning is close. To require them, use `--mode fts`.
 
 `after:` and `newer_than:` narrow candidates before semantic ranking. Passing `--sort date` displays the retrieved vector or hybrid page newest first; it does not select the newest messages from the entire archive. Increase `--limit` to consider more ranked hits. Leave `--sort` unset to preserve ranking.
 
