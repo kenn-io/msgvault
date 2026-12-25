@@ -28,15 +28,15 @@ func messageArchiveDefinition() toolDefinition {
 	return definition
 }
 
-func (h *handlers) archiveMessage(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) archiveMessage(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	id, err := contract.GetIDArg(args, contract.ArgMessageID)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	archived, ok := args["archived"].(bool)
 	if !ok {
-		return toolErrorResult("archived must be true or false"), nil
+		return contract.ErrorResult("archived must be true or false"), nil
 	}
 	dryRun, _ := args["dry_run"].(bool)
 	wholeChat, _ := args["whole_chat"].(bool)
@@ -44,5 +44,5 @@ func (h *handlers) archiveMessage(ctx context.Context, req toolRequest) (*toolRe
 	if err != nil {
 		return messageTagErrorResult(err)
 	}
-	return jsonResult(value)
+	return contract.JSONResult(value)
 }

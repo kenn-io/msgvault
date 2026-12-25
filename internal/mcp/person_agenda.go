@@ -121,10 +121,10 @@ func getPersonAgendaDefinition() toolDefinition {
 	return definition
 }
 
-func (h *handlers) getPersonAgenda(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getPersonAgenda(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	personID, err := requiredPeopleID(req.GetArguments(), contract.ArgPersonID)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	result, err := h.personAgendaBackend.ListPersonAgenda(ctx, personID)
 	if err != nil {
@@ -132,21 +132,21 @@ func (h *handlers) getPersonAgenda(ctx context.Context, req toolRequest) (*toolR
 		if errors.As(err, &coded) {
 			switch coded.APIErrorCode() {
 			case "task_integration_unavailable":
-				return toolErrorResult("kata_unavailable"), nil
+				return contract.ErrorResult("kata_unavailable"), nil
 			case "task_request_rejected":
-				return toolErrorResult("kata_request_rejected"), nil
+				return contract.ErrorResult("kata_request_rejected"), nil
 			}
 		}
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return nil, newInternalError("list person agenda", err)
+			return nil, contract.NewInternalError("list person agenda", err)
 		}
-		return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
+		return contract.ErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 	}
 	items := make([]personAgendaItem, 0, len(result.Items))
 	for _, item := range result.Items {
 		items = append(items, personAgendaItemOf(item))
 	}
-	return jsonResult(personAgendaListResponse{
+	return contract.JSONResult(personAgendaListResponse{
 		Project: result.Project, PersonUID: result.PersonUID, PersonUIDs: result.PersonUids,
 		Items: items, Truncated: result.Truncated,
 	})

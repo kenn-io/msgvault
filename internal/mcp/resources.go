@@ -73,7 +73,7 @@ func (s attachmentService) load(ctx context.Context, id int64) (*download.Attach
 func (s attachmentService) loadBounded(ctx context.Context, id, maxBytes int64) (*download.Attachment, error) {
 	attachment, err := s.engine.GetAttachment(ctx, id)
 	if err != nil {
-		return nil, newInternalError("look up attachment", err)
+		return nil, contract.NewInternalError("look up attachment", err)
 	}
 	if attachment == nil {
 		return nil, &attachmentUnavailableError{message: "attachment not found"}
@@ -108,7 +108,7 @@ func (s attachmentService) read(ctx context.Context, contentHash string, maxByte
 			if errors.Is(err, os.ErrNotExist) {
 				return nil, &attachmentUnavailableError{message: "attachment file not available"}
 			}
-			return nil, newInternalError("read attachment", err)
+			return nil, contract.NewInternalError("read attachment", err)
 		}
 		if int64(len(data)) > maxBytes {
 			return nil, &attachmentUnavailableError{message: fmt.Sprintf(
@@ -127,13 +127,13 @@ func (s attachmentService) read(ctx context.Context, contentHash string, maxByte
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, &attachmentUnavailableError{message: "attachment file not available"}
 		}
-		return nil, newInternalError("open attachment", err)
+		return nil, contract.NewInternalError("open attachment", err)
 	}
 	defer func() { _ = file.Close() }()
 
 	info, err := file.Stat()
 	if err != nil {
-		return nil, newInternalError("stat attachment", err)
+		return nil, contract.NewInternalError("stat attachment", err)
 	}
 	if info.Size() > maxBytes {
 		return nil, &attachmentUnavailableError{message: fmt.Sprintf(
@@ -142,7 +142,7 @@ func (s attachmentService) read(ctx context.Context, contentHash string, maxByte
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
 	if err != nil {
-		return nil, newInternalError("read attachment", err)
+		return nil, contract.NewInternalError("read attachment", err)
 	}
 	if int64(len(data)) > maxBytes {
 		return nil, &attachmentUnavailableError{message: fmt.Sprintf(

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -90,8 +91,8 @@ func TestMCPPersonAgendaCapabilityAndReadOnlyPolicy(t *testing.T) {
 
 func TestPersonAgendaErrors(t *testing.T) {
 	h := &handlers{personAgendaBackend: &recordingPersonAgendaBackend{err: context.DeadlineExceeded}}
-	_, err := h.getPersonAgenda(t.Context(), toolRequest{arguments: map[string]any{"person_id": float64(7)}})
-	require.ErrorAs(t, err, new(*internalError))
+	_, err := h.getPersonAgenda(t.Context(), contract.Request{Arguments: map[string]any{"person_id": float64(7)}})
+	require.ErrorAs(t, err, new(*contract.InternalError))
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 
 	local := &daemonclient.LocalDaemonUnavailableError{}

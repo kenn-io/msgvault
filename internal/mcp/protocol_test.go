@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/stacktest"
 	"go.kenn.io/msgvault/internal/deletion"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -207,8 +208,8 @@ func task6PostHandlerFailureServer(sentinel string) *sdkmcp.Server {
 		closedObject(map[string]*jsonschema.Schema{
 			"secret": {Type: "string", Pattern: "^public$"},
 		}, "secret"),
-		func(_ *handlers, _ context.Context, _ toolRequest) (*toolResult, error) {
-			return jsonResult(map[string]any{"secret": sentinel})
+		func(_ *handlers, _ context.Context, _ contract.Request) (*contract.Result, error) {
+			return contract.JSONResult(map[string]any{"secret": sentinel})
 		},
 	)
 	sdkmcp.AddTool[map[string]any, any](

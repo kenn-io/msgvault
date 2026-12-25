@@ -171,7 +171,7 @@ func TestExportEMLErrors(t *testing.T) {
 func TestExportEMLOversizeError(t *testing.T) {
 	result, err := originalExportError("read original message", query.ErrOriginalMessageTooLarge)
 	require.NoError(t, err)
-	require.True(t, result.isError)
+	require.True(t, result.IsError)
 	assert.Equal(t, "chunk downloads are limited to 256 MiB per object", resultText(t, result))
 }
 
@@ -310,8 +310,8 @@ func TestGetAttachmentChunks(t *testing.T) {
 	for {
 		r := callToolDirect(t, ToolGetAttachment, h.getAttachment,
 			map[string]any{"attachment_id": float64(10), "offset": float64(len(got)), "length": float64(64), "sha256": hash})
-		must.False(r.isError, "unexpected error: %s", resultText(t, r))
-		checks.Nil(r.embeddedResource, "chunk mode carries bytes in data_base64 only")
+		must.False(r.IsError, "unexpected error: %s", resultText(t, r))
+		checks.Nil(r.EmbeddedResource, "chunk mode carries bytes in data_base64 only")
 		var chunk struct {
 			Filename   string `json:"filename"`
 			Offset     int64  `json:"offset"`
@@ -336,8 +336,8 @@ func TestGetAttachmentChunks(t *testing.T) {
 	checks.Equal(content, got)
 
 	legacy := callToolDirect(t, ToolGetAttachment, h.getAttachment, map[string]any{"attachment_id": float64(10)})
-	must.False(legacy.isError)
-	must.NotNil(legacy.embeddedResource, "without offset or length the blob stays embedded")
+	must.False(legacy.IsError)
+	must.NotNil(legacy.EmbeddedResource, "without offset or length the blob stays embedded")
 	var legacyFields map[string]any
 	must.NoError(json.Unmarshal([]byte(resultText(t, legacy)), &legacyFields))
 	checks.NotContains(legacyFields, "data_base64")

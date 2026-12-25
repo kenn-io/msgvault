@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -41,8 +42,8 @@ func TestLocalRecoveryErrorsAreSafeAcrossMCPHandlers(t *testing.T) {
 		handler toolHandler
 		args    map[string]any
 	}{
-		{"wrapped", func(context.Context, toolRequest) (*toolResult, error) {
-			return nil, newInternalError("read stats", local)
+		{"wrapped", func(context.Context, contract.Request) (*contract.Result, error) {
+			return nil, contract.NewInternalError("read stats", local)
 		}, nil},
 		{"embeddings", h.getEmbeddingStatus, map[string]any{"source_id": float64(7)}},
 	}
@@ -72,8 +73,8 @@ func TestRemoteDaemonUnavailableCodeKeepsExistingClassification(t *testing.T) {
 	requirements := require.New(t)
 	remote := &daemonclient.APIError{Status: 503, Code: "daemon_unavailable", Message: "remote diagnostic"}
 	assertions.Nil(translateDaemonRequestError(remote))
-	_, _, err := officialToolHandler(func(context.Context, toolRequest) (*toolResult, error) {
-		return nil, newInternalError("remote", remote)
+	_, _, err := officialToolHandler(func(context.Context, contract.Request) (*contract.Result, error) {
+		return nil, contract.NewInternalError("remote", remote)
 	})(t.Context(), &sdkmcp.CallToolRequest{}, nil)
 	requirements.Error(err)
 	assertions.Contains(err.Error(), "internal server error")

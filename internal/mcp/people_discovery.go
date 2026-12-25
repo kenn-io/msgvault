@@ -44,25 +44,25 @@ func listOrganizationsDefinition() toolDefinition {
 	return d
 }
 
-func (h *handlers) searchSemanticPeople(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) searchSemanticPeople(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	query := strings.TrimSpace(contract.StringArgument(args, "query"))
 	if query == "" {
-		return toolErrorResult("query must contain non-whitespace text"), nil
+		return contract.ErrorResult("query must contain non-whitespace text"), nil
 	}
 	limit, err := contactLookupLimit(args)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if limit == 0 {
 		limit = 20
 	}
 	organizationID, err := contract.NonnegativeInt64Arg(args, "organization_id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if h.semanticPeople == nil {
-		return nil, newInternalError("search semantic people", errors.New("backend unavailable"))
+		return nil, contract.NewInternalError("search semantic people", errors.New("backend unavailable"))
 	}
 	page, err := h.semanticPeople.SearchSemanticPeople(ctx, peoplebrowser.SemanticPeopleRequest{
 		Query: query, Limit: limit, OrganizationID: organizationID,
@@ -71,41 +71,41 @@ func (h *handlers) searchSemanticPeople(ctx context.Context, req toolRequest) (*
 		return personDiscoveryToolError("search semantic people", err)
 	}
 	if page == nil {
-		return nil, newInternalError("search semantic people", errors.New("empty response"))
+		return nil, contract.NewInternalError("search semantic people", errors.New("empty response"))
 	}
 	results := append([]peoplebrowser.SemanticPersonMatch{}, page.Results...)
-	return jsonResult(semanticPeopleResponse{Results: results, Corpus: "current_searchable_non_sensitive_profile_fields", Excluded: []string{"sensitive_attributes", "notes", "observations"}, Exhaustive: false})
+	return contract.JSONResult(semanticPeopleResponse{Results: results, Corpus: "current_searchable_non_sensitive_profile_fields", Excluded: []string{"sensitive_attributes", "notes", "observations"}, Exhaustive: false})
 }
 
-func (h *handlers) listOrganizations(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) listOrganizations(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	limit, err := contactLookupLimit(args)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if limit == 0 {
 		limit = 20
 	}
 	offset, err := contract.NonnegativeInt64Arg(args, "offset")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if h.organizationBackend == nil {
-		return nil, newInternalError("list organizations", errors.New("backend unavailable"))
+		return nil, contract.NewInternalError("list organizations", errors.New("backend unavailable"))
 	}
 	page, err := h.organizationBackend.ListOrganizations(ctx, contract.StringArgument(args, "query"), limit, int(offset))
 	if err != nil {
 		return personDiscoveryToolError("list organizations", err)
 	}
 	if page == nil {
-		return nil, newInternalError("list organizations", errors.New("empty response"))
+		return nil, contract.NewInternalError("list organizations", errors.New("empty response"))
 	}
-	return jsonResult(page)
+	return contract.JSONResult(page)
 }
 
-func personDiscoveryToolError(operation string, err error) (*toolResult, error) {
+func personDiscoveryToolError(operation string, err error) (*contract.Result, error) {
 	if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok {
-		return toolErrorResult(fmt.Sprintf("%s: %s", apiErr.Code, apiErr.Message)), nil
+		return contract.ErrorResult(fmt.Sprintf("%s: %s", apiErr.Code, apiErr.Message)), nil
 	}
-	return nil, newInternalError(operation, err)
+	return nil, contract.NewInternalError(operation, err)
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/clisearch"
+
 	"go.kenn.io/msgvault/internal/mcp/contract"
 )
 
@@ -62,11 +63,11 @@ func authorizedOperationCatalog(opts ServeOptions, allowWrites bool) []toolDefin
 	})
 }
 
-func (h *handlers) searchTools(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) searchTools(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	query, _ := args["query"].(string)
 	if len(query) > maxToolDiscoveryQueryBytes || strings.TrimSpace(query) == "" {
-		return toolErrorResult("query must contain 1-512 UTF-8 bytes of non-whitespace text"), nil
+		return contract.ErrorResult("query must contain 1-512 UTF-8 bytes of non-whitespace text"), nil
 	}
 	limit := contract.LimitArg(args, "limit", 5)
 	var families *ArchiveFamilies
@@ -79,7 +80,7 @@ func (h *handlers) searchTools(ctx context.Context, req toolRequest) (*toolResul
 	return discoverTools(definitions, query, limit)
 }
 
-func discoverTools(definitions []toolDefinition, query string, limit int) (*toolResult, error) {
+func discoverTools(definitions []toolDefinition, query string, limit int) (*contract.Result, error) {
 	root := &cobra.Command{Use: "msgvault"}
 	byName := make(map[string]toolDefinition, len(definitions))
 	booking := bookingQuery.MatchString(query)
@@ -107,7 +108,7 @@ func discoverTools(definitions []toolDefinition, query string, limit int) (*tool
 		definition := byName[strings.TrimPrefix(match.Command, root.Name()+" ")]
 		response.Results = append(response.Results, discoveryResult(definition))
 	}
-	return jsonResult(response)
+	return contract.JSONResult(response)
 }
 
 func discoveryResult(definition toolDefinition) toolDiscoveryResult {
