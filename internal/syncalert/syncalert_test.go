@@ -1,15 +1,19 @@
 package syncalert_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -163,6 +167,88 @@ func TestCommandNotifierPassesTransitionInEnvironment(t *testing.T) {
 		"MSGVAULT_SYNC_ALERT_LAST_SUCCESS_AT=",
 	} {
 		assert.True(t, strings.Contains(env, "\n"+want+"\n") || strings.HasPrefix(env, want+"\n"), "missing %s", want)
+	}
+}
+
+// helperProcess reads the process ID a script wrote to path for the helper it
+// started.
+func helperProcess(t *testing.T, path string) *os.Process {
+	t.Helper()
+	var pid int
+	require.Eventually(t, func() bool {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return false
+		}
+		pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
+		return err == nil
+	}, 10*time.Second, 20*time.Millisecond)
+	helper, err := os.FindProcess(pid)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = helper.Kill() })
+	return helper
+}
+
+func gone(p *os.Process) bool { return p.Signal(syscall.Signal(0)) != nil }
+
+// failureLog returns a logger and a function that waits for the line a
+// notifier logs once a failed command's run has returned.
+func failureLog(t *testing.T) (*slog.Logger, func() string) {
+	t.Helper()
+	logs, logWriter := io.Pipe()
+	t.Cleanup(func() { _ = logs.Close() })
+	return slog.New(slog.NewTextHandler(logWriter, nil)), func() string {
+		t.Helper()
+		timeout := time.AfterFunc(10*time.Second, func() { _ = logWriter.CloseWithError(errors.New("no failure logged")) })
+		defer timeout.Stop()
+		line, err := bufio.NewReader(logs).ReadString('\n')
+		require.NoError(t, err)
+		return line
+	}
+}
+
+func TestCommandNotifierStopsHelpers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	for _, tt := range []struct {
+		name     string
+		script   string
+		canceled bool
+		wantLog  string
+	}{
+		{
+			name:     "canceled",
+			script:   `sleep 60 & echo $! > "$0.tmp" && mv "$0.tmp" "$0"; wait`,
+			canceled: true,
+			wantLog:  "sync alert command failed",
+		},
+		{
+			name:    "command exits by itself",
+			script:  `sleep 60 >/dev/null 2>&1 & echo $! > "$0.tmp" && mv "$0.tmp" "$0"; exit 1`,
+			wantLog: "exit status 1",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pidFile := filepath.Join(t.TempDir(), "helper.pid")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			logger, failure := failureLog(t)
+			notify := syncalert.CommandNotifier(ctx, []string{"sh", "-c", tt.script, pidFile}, logger)
+			notify(syncalert.Transition{Source: beeper, Failing: true})
+			helper := helperProcess(t, pidFile)
+
+			if tt.canceled {
+				// Canceling stops the command the same way its timeout does.
+				cancel()
+			}
+			assert.Contains(t, failure(), tt.wantLog)
+			if tt.canceled {
+				require.Eventually(t, func() bool { return gone(helper) }, 10*time.Second, 20*time.Millisecond)
+			} else {
+				assert.Never(t, func() bool { return gone(helper) }, 500*time.Millisecond, 20*time.Millisecond)
+			}
+		})
 	}
 }
 
