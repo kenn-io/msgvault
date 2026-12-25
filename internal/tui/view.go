@@ -373,8 +373,7 @@ func (m Model) aggregateTableView() string {
 
 		// Pad key to fixed width first, then highlight — so ANSI codes
 		// don't affect column alignment.
-		key := render.TruncateRunes(textutil.SanitizeTerminal(row.Key), keyWidth)
-		key = fmt.Sprintf("%-*s", keyWidth, key)
+		key := peopleCell(row.Key, keyWidth)
 		key = render.HighlightTerms(key, m.searchQuery)
 
 		line := fmt.Sprintf("%s %10s %12s %12s",
@@ -546,7 +545,7 @@ func (m Model) messageListView() string {
 			from = textutil.SanitizeTerminal(msg.ConversationTitle)
 		}
 		from = render.TruncateRunes(from, fromWidth)
-		from = fmt.Sprintf("%-*s", fromWidth, from)
+		from = render.PadRight(from, fromWidth)
 		from = render.HighlightTerms(from, m.searchQuery)
 
 		// Format subject with indicators (rune-aware)
@@ -571,7 +570,7 @@ func (m Model) messageListView() string {
 			subject = draftMarker + subject
 		}
 		subject = render.TruncateRunes(subject, subjectWidth)
-		subject = fmt.Sprintf("%-*s", subjectWidth, subject)
+		subject = render.PadRight(subject, subjectWidth)
 		subject = render.HighlightTerms(subject, m.searchQuery)
 
 		// Format size
@@ -1023,7 +1022,7 @@ func (m Model) threadView() string {
 			fromSubject = draftMarker + fromSubject
 		}
 		fromSubject = render.TruncateRunes(fromSubject, fromSubjectWidth)
-		fromSubject = fmt.Sprintf("%-*s", fromSubjectWidth, fromSubject)
+		fromSubject = render.PadRight(fromSubject, fromSubjectWidth)
 		fromSubject = render.HighlightTerms(fromSubject, m.searchQuery)
 
 		// Format size

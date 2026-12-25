@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -221,6 +222,48 @@ func TestHighlightedColumnsAligned(t *testing.T) {
 		highlightWidth := lipgloss.Width(highlightLines[i])
 		assert.Equal(t, noSearchWidth, highlightWidth,
 			"line %d: no search: %q | highlight: %q", i, noSearchLines[i], highlightLines[i])
+	}
+}
+
+// TestListSizesSurviveWideCharacters verifies that rows with an attachment
+// marker or double-width characters keep the columns to their right on screen.
+func TestListSizesSurviveWideCharacters(t *testing.T) {
+	const wide = "山田太郎 会議の議事録"
+	msg := query.MessageSummary{
+		ID: 1, SourceID: 7, FromName: wide, Subject: wide, SizeEstimate: 648,
+		HasAttachments: true,
+	}
+	row := query.AggregateRow{Key: wide, Count: 3, TotalSize: 648, AttachmentSize: 512}
+	m := NewBuilder().WithMessages(msg).WithRows(row).WithSize(100, 24).Build()
+	m.threadMessages = []query.MessageSummary{msg}
+	m.accounts = []query.AccountInfo{{ID: 7, Identifier: "notes@example.com"}}
+	m.meetingState.messages = []query.MessageSummary{msg}
+	m.textState.aggregateRows = []query.AggregateRow{row}
+	m.textState.conversations = []query.ConversationRow{{
+		Title: wide, SourceType: "whatsapp", MessageCount: 3,
+		LastMessageAt: time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local),
+	}}
+
+	for _, tc := range []struct {
+		name, screen, want string // want is the end of the data row
+	}{
+		{"messages", m.messageListView(), "648 B"},
+		{"thread", m.threadView(), "648 B"},
+		{"aggregates", m.aggregateTableView(), "648 B        512 B"},
+		{"text conversations", m.textConversationsView(), "2026-01-02 15:04"},
+		{"text aggregates", m.textAggregateView(), "648 B        512 B"},
+		{"meetings", m.meetingListView(), "notes@ex..."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dataRow string
+			for line := range strings.SplitSeq(tuitest.StripANSI(tc.screen), "\n") {
+				if strings.Contains(line, "山田") {
+					dataRow = line
+					break
+				}
+			}
+			assert.Contains(t, dataRow, tc.want)
+		})
 	}
 }
 
