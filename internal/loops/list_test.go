@@ -264,7 +264,7 @@ func TestListAutomaticReplyKeepsRequestOpen(t *testing.T) {
 			// MIME evidence version 5 ignored X-Autoreply and read receipts. A
 			// list must replace those retained facts instead of reusing them.
 			if tc.oldEvidence {
-				const previousVersion = 5<<20 | preprocess.LoopEvidenceTextVersion<<10 | 5
+				const previousVersion = loops.EvidenceRuleVersionForTest<<20 | preprocess.LoopEvidenceTextVersion<<10 | 5
 				_, token, hit, err := f.Store.LoopMessageEvidenceContext(t.Context(), reply, previousVersion)
 				require.NoError(err)
 				require.False(hit)
