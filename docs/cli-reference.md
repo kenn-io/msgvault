@@ -5699,7 +5699,7 @@ host or pass `--local`.
 | `--training-posture` | unchanged | Provider training assertion |
 | `--source` | unchanged | Allowed source class; repeatable, replaces the existing list |
 | `--source-since` | unchanged | Earliest disclosed source date |
-| `--source-until` | unchanged | Latest disclosed source date |
+| `--source-until` | unchanged | Latest disclosed source date; `""` removes the end date, leaving the window open-ended |
 | `--allow-sensitive` | unchanged | Allow sensitive text in provider packets |
 | `--reasoning-effort` | unchanged | Explicit reasoning effort |
 | `--reasoning-mode` | unchanged | Explicit reasoning mode |
