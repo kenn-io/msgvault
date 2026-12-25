@@ -1,14 +1,18 @@
 package query_test
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/kit/search/textmatch/textmatchtest"
 	"go.kenn.io/msgvault/internal/duckdbutil"
+	"go.kenn.io/msgvault/internal/filenamediscovery"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
@@ -258,4 +262,71 @@ func createNamedPerson(t *testing.T, st *store.Store, text string) *store.Person
 	})
 	require.NoError(err)
 	return person
+}
+
+// Stored folded text is only as current as TextFoldVersion.
+func TestTextFoldResultsMatchStoredVersion(t *testing.T) {
+	hash := sha256.New()
+	for r := range rune(0x10000) {
+		hash.Write([]byte(textmatch.Fold(string(r))))
+		hash.Write([]byte{0})
+	}
+	assert.Equal(t, "8169b9d106af92dc4ea35189a813a28d861e1e59e38f05551398fdac1131b1c7", hex.EncodeToString(hash.Sum(nil)),
+		"textmatch.Fold changed its results: raise TextFoldVersion and SchemaVersion, then update this hash")
+}
+
+// An archive written under the previous folding kept ё in both stored copies.
+func TestTextFoldUpgradeRebuildsStoredNames(t *testing.T) {
+	require := require.New(t)
+	ctx := t.Context()
+	st := testutil.NewSQLiteTestStore(t)
+
+	participantID, err := st.EnsureParticipantByIdentifier("email", "person@example.test", "ОТЧЁТ")
+	require.NoError(err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, participantID)
+	require.NoError(err)
+	source, err := st.GetOrCreateSource("gmail", "archive@example.test")
+	require.NoError(err)
+	conversationID, err := st.EnsureConversation(ctx, source.ID, "thread", "Thread")
+	require.NoError(err)
+	messageID, err := st.UpsertMessage(&store.Message{ConversationID: conversationID, SourceID: source.ID, SourceMessageID: "one", MessageType: "email"})
+	require.NoError(err)
+	require.NoError(st.UpsertAttachment(ctx, messageID, "ОТЧЁТ.pdf", "application/pdf", "ab/file", "ab", 1))
+	drain := func() {
+		for range 20 {
+			batch, err := st.FilenameDiscoveryBatchContext(ctx)
+			require.NoError(err)
+			if batch.Status.Phase == "ready" {
+				return
+			}
+		}
+		require.FailNow("filename suggestions never became ready")
+	}
+	drain()
+	query, err := filenamediscovery.ParseQuery("отчет")
+	require.NoError(err)
+
+	for _, statement := range []string{
+		`UPDATE directory_person_tokens SET token_key = '` + hex.EncodeToString([]byte("отчёт")) + `' WHERE token_key = '` + hex.EncodeToString([]byte("отчет")) + `'`,
+		`UPDATE filename_discovery_tokens SET token_key = 'отчёт' WHERE token_key = 'отчет'`,
+		`UPDATE filename_discovery_entries SET normalized_name = 'отчёт.pdf'`,
+		`UPDATE applied_migrations SET version = 2 WHERE name = 'directory_projection_v1'`,
+		`DELETE FROM applied_migrations WHERE name = 'filename_discovery_text_fold'`,
+	} {
+		_, err := st.DB().ExecContext(ctx, statement)
+		require.NoError(err, statement)
+	}
+	require.NoError(st.InitSchema())
+
+	page, err := st.DirectoryPeoplePageContext(ctx, store.DirectoryPeopleQuery{Query: "отчет"})
+	require.NoError(err)
+	require.Len(page.People, 1)
+	assert.Equal(t, person.ID, page.People[0].ID)
+	status, err := st.FilenameDiscoveryStatusContext(ctx)
+	require.NoError(err)
+	assert.Equal(t, "bootstrap", status.Phase)
+	drain()
+	candidates, err := st.FilenameCandidatesContext(ctx, query, store.FilenameSuggestionScope{})
+	require.NoError(err)
+	assert.Len(t, candidates.IDs, 1)
 }
