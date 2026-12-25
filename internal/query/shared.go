@@ -105,10 +105,13 @@ func effectiveStatsFilter(opts StatsOptions) *MessageFilter {
 // is NULL. alias is the participants-table alias (e.g. "p", "p_filter_to").
 // Works for both SQLite (nullable phone_number) and DuckDB-over-Parquet
 // (phone_number coerced to empty string at export); NULLIF squashes both forms.
-func participantNameExpr(alias string) string {
+// saved adds expressions tried after display_name, for readers of the archive,
+// whose participant rows do not carry saved person names.
+func participantNameExpr(alias string, saved ...string) string {
+	name := "NULLIF(TRIM(" + alias + ".display_name), '')"
 	return fmt.Sprintf(
-		"COALESCE(NULLIF(TRIM(%s.display_name), ''), NULLIF(%s.phone_number, ''), NULLIF(%s.email_address, ''), %s)",
-		alias, alias, alias, identityindex.ParticipantIdentifierExpr(alias, ""),
+		"COALESCE(%s, NULLIF(%s.phone_number, ''), NULLIF(%s.email_address, ''), %s)",
+		strings.Join(append([]string{name}, saved...), ", "), alias, alias, identityindex.ParticipantIdentifierExpr(alias, ""),
 	)
 }
 
@@ -298,8 +301,8 @@ func fetchParticipantsShared(ctx context.Context, db store.SQLReader, rebind reb
 			  AND mr_explicit.recipient_type = 'from'
 		  )
 	`,
-		parquetviews.RecipientNameExpr("mr", "p"),
-		participantNameExpr("p"),
+		parquetviews.RecipientNameExpr("mr", "p", store.PersonNameSQL("p.id")),
+		participantNameExpr("p", store.PersonNameSQL("p.id")),
 	)), msg.ID, msg.ID)
 	if err != nil {
 		return err
@@ -471,7 +474,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 			COALESCE(m.rfc822_message_id, ''),
 			m.conversation_id,
 			COALESCE(conv.source_conversation_id, ''),
-			COALESCE(conv.title, ''),
+			COALESCE(%s, ''),
 			COALESCE(conv.conversation_type, ''),
 			COALESCE(m.subject, ''),
 			COALESCE(m.message_type, ''),
@@ -487,7 +490,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		FROM messages m
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
 		WHERE %s
-	`, whereClause)
+	`, store.ChatTitleSQL("conv"), whereClause)
 
 	var msg MessageDetail
 	var sentAt, receivedAt, deletedAt sql.NullTime

@@ -170,7 +170,7 @@ Delivery headers are routing hints rather than proof that you own an address, an
 
 ### Domain search
 
-`from:` matches full email addresses exactly, domains as described below, and other values as literal substrings of the sender's name, address, or phone number. Every repeated `from:` value must match. On SQLite archives with metadata search indexes, sender fragments of at least three Unicode characters use those indexes instead of scanning every sender row; shorter fragments fall back to a full sender scan.
+`from:` matches full email addresses exactly, domains as described below, and other values as literal substrings of the sender's name, address, or phone number. A sender with no name of their own also matches the name of the saved person they are linked to. Every repeated `from:` value must match. On SQLite archives with metadata search indexes, sender fragments of at least three Unicode characters use those indexes instead of scanning every sender row; shorter fragments fall back to a full sender scan.
 
 A full address after `to:`, `cc:`, or `bcc:` matches only that mailbox, ignoring letter case. `to:ann@example.com` does not match `joann@example.com`. In vector and hybrid search, a value that is neither a domain nor a dotted name matches part of an address, so `to:ann` finds both.
 

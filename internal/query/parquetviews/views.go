@@ -60,6 +60,8 @@ type viewDef struct {
 	hivePartitioning bool
 	replaceCols      []string
 	optionalCols     []optionalCol
+	// wrap rewrites the Parquet-backed query before it becomes the view.
+	wrap func(query string) string
 }
 
 // optionalCol defines a column that may or may not exist in the
@@ -105,10 +107,11 @@ func buildViewSQL(def viewDef, probedCols map[string]bool) string {
 	if def.name == DatasetMessages && probedCols["conversation_tier"] {
 		filter = " WHERE conversation_tier='full'"
 	}
-	return fmt.Sprintf(
-		"CREATE OR REPLACE VIEW %s AS %s FROM read_parquet('%s'%s)%s",
-		def.name, selectClause, escaped, hiveOpt, filter,
-	)
+	query := fmt.Sprintf("%s FROM read_parquet('%s'%s)%s", selectClause, escaped, hiveOpt, filter)
+	if def.wrap != nil {
+		query = def.wrap(query)
+	}
+	return "CREATE OR REPLACE VIEW " + def.name + " AS " + query
 }
 
 // ProbeAllOptionalColumns probes Parquet schemas for all tables that
@@ -248,6 +251,9 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 			def: viewDef{
 				name:        DatasetParticipants,
 				pathPattern: tablePath(DatasetParticipants),
+				wrap: func(query string) string {
+					return SavedNameParticipantsSQL(query, "read_parquet('"+QuotePath(tablePath(DatasetPersonDisplayNames))+"')")
+				},
 				replaceCols: []string{
 					"CAST(id AS BIGINT) AS id",
 					"CAST(email_address AS VARCHAR) AS email_address",
@@ -346,29 +352,6 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 		},
 		{
 			def: viewDef{
-				name:        DatasetConversations,
-				pathPattern: tablePath(DatasetConversations),
-				replaceCols: []string{
-					"CAST(id AS BIGINT) AS id",
-					"CAST(source_conversation_id AS VARCHAR) AS source_conversation_id",
-				},
-				optionalCols: []optionalCol{
-					{
-						name:        "title",
-						replaceExpr: "COALESCE(CAST(title AS VARCHAR), '') AS title",
-						defaultExpr: "'' AS title",
-					},
-					{
-						name:        "conversation_type",
-						replaceExpr: "COALESCE(CAST(conversation_type AS VARCHAR), 'email') AS conversation_type",
-						defaultExpr: "'email' AS conversation_type",
-					},
-				},
-			},
-			probe: colsFor(DatasetConversations),
-		},
-		{
-			def: viewDef{
 				name:        DatasetConversationParticipants,
 				pathPattern: tablePath(DatasetConversationParticipants),
 				replaceCols: []string{
@@ -406,6 +389,34 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 				},
 			},
 			probe: colsFor("sources"),
+		},
+		{
+			def: viewDef{
+				name:        DatasetConversations,
+				pathPattern: tablePath(DatasetConversations),
+				wrap: func(query string) string {
+					return ChatTitleSQL("("+query+")", DatasetParticipants,
+						"read_parquet('"+QuotePath(tablePath(DatasetPersonDisplayNames))+"')",
+						DatasetConversationParticipants, DatasetMessages, "sources")
+				},
+				replaceCols: []string{
+					"CAST(id AS BIGINT) AS id",
+					"CAST(source_conversation_id AS VARCHAR) AS source_conversation_id",
+				},
+				optionalCols: []optionalCol{
+					{
+						name:        "title",
+						replaceExpr: "COALESCE(CAST(title AS VARCHAR), '') AS title",
+						defaultExpr: "'' AS title",
+					},
+					{
+						name:        "conversation_type",
+						replaceExpr: "COALESCE(CAST(conversation_type AS VARCHAR), 'email') AS conversation_type",
+						defaultExpr: "'email' AS conversation_type",
+					},
+				},
+			},
+			probe: colsFor(DatasetConversations),
 		},
 	}
 
@@ -1000,6 +1011,7 @@ func BuildCTEs(
 		pCTE += ", " + strings.Join(pExtra, ", ")
 	}
 	pCTE += fmt.Sprintf(" FROM read_parquet('%s')", parquetPath(DatasetParticipants))
+	pCTE = SavedNameParticipantsSQL(pCTE, fmt.Sprintf("read_parquet('%s')", parquetPath(DatasetPersonDisplayNames)))
 
 	// --- conversations CTE ---
 	convReplace := []string{
@@ -1076,14 +1088,14 @@ func BuildCTEs(
 		src AS (
 			%s
 		),
-		conv AS (
-			%s
-		),
 		cp AS (
 			SELECT
 				CAST(conversation_id AS BIGINT) AS conversation_id,
 				CAST(participant_id AS BIGINT) AS participant_id
 			FROM read_parquet('%s')
+		),
+		conv AS (
+			%s
 		)
 		`, msgCTE,
 		parquetPath("message_recipients"),
@@ -1092,6 +1104,7 @@ func BuildCTEs(
 		parquetPath("message_labels"),
 		parquetPath("attachments"),
 		srcCTE,
-		convCTE,
-		parquetPath(DatasetConversationParticipants))
+		parquetPath(DatasetConversationParticipants),
+		ChatTitleSQL("("+convCTE+")", "p",
+			fmt.Sprintf("read_parquet('%s')", parquetPath(DatasetPersonDisplayNames)), "cp", "msg", "src"))
 }

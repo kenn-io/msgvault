@@ -253,7 +253,7 @@ func (s *Store) GetConversationWindowContext(
 			m.source_id,
 			COALESCE(m.source_message_id, ''),
 			COALESCE(m.conversation_id, 0),
-			COALESCE(c.source_conversation_id, ''), COALESCE(c.title, ''), COALESCE(c.conversation_type, ''),
+			COALESCE(c.source_conversation_id, ''), COALESCE(%s, ''), COALESCE(c.conversation_type, ''),
 			COALESCE(m.subject, ''),
 			COALESCE(m.message_type, ''),
 			%s,
@@ -279,7 +279,7 @@ func (s *Store) GetConversationWindowContext(
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		LEFT JOIN message_bodies mb ON mb.message_id = m.id
 		ORDER BY COALESCE(m.sent_at, m.received_at, m.internal_date) ASC, m.id ASC
-	`, beforeSQL, afterSQL, participantSummarySenderSQL)
+	`, beforeSQL, afterSQL, ChatTitleSQL("c"), participantSummarySenderSQL)
 
 	args := beforeArgs
 	args = append(args, anchorID)
@@ -998,7 +998,7 @@ func (s *Store) PopulateMessageBodiesContext(ctx context.Context, messages []API
 	metadata := make(map[int64]APIMessage, len(ids))
 	// Saved speech is searchable, so it is classified with the body.
 	voice := make(map[int64]string)
-	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(c.title, ''), m.metadata, `+voiceSearchSQL(s.IsPostgreSQL(), "m.id")+` FROM messages m LEFT JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(`+ChatTitleSQL("c")+`, ''), m.metadata, `+voiceSearchSQL(s.IsPostgreSQL(), "m.id")+` FROM messages m LEFT JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
 		var msg APIMessage
 		var rawMetadata sql.NullString
 		var speech string

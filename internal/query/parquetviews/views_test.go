@@ -29,7 +29,7 @@ func TestVMessagesFilteredWideColumnsUnderSpill(t *testing.T) {
 		"messages/year=2025", "messages/year=2026",
 		"participants", "message_recipients", "labels", "message_labels",
 		"attachments", "conversations", "conversation_participants",
-		"participant_identifiers", "sources", "mailbox_state",
+		"participant_identifiers", "sources", "mailbox_state", "person_display_names",
 	} {
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, sub), 0o755))
 	}
@@ -116,6 +116,7 @@ func TestVMessagesFilteredWideColumnsUnderSpill(t *testing.T) {
 	exec(fmt.Sprintf(`COPY (SELECT 1::BIGINT AS id, ''::VARCHAR AS source_conversation_id, ''::VARCHAR AS title, 'email'::VARCHAR AS conversation_type WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("conversations/data.parquet")))
 	exec(fmt.Sprintf(`COPY (SELECT 1::BIGINT AS conversation_id, 1::BIGINT AS participant_id WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("conversation_participants/data.parquet")))
 	exec(fmt.Sprintf(`COPY (SELECT 1::BIGINT AS participant_id, ''::VARCHAR AS identifier_type, ''::VARCHAR AS identifier_value, ''::VARCHAR AS display_value, false AS is_primary WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("participant_identifiers/data.parquet")))
+	exec(fmt.Sprintf(`COPY (SELECT 1::BIGINT AS participant_id, 1::BIGINT AS person_id, ''::VARCHAR AS display_name WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("person_display_names/data.parquet")))
 
 	policy := duckdbutil.InteractivePolicyWithOverrides(t.TempDir(), duckdbutil.InteractiveOverrides{
 		MemoryLimit: "96MB",

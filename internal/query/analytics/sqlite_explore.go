@@ -405,7 +405,7 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
   UNION
   SELECT p.entry_key, cp.participant_id FROM page_keys p JOIN conversation_participants cp ON cp.conversation_id = p.page_conversation_id
   WHERE p.entry_kind = 'conversation'
- ), owners(id) AS (
+ ), ` + liveNamedParticipantsCTE + `, owners(id) AS (
   ` + store.OwnerParticipantIDsSQL() + `
  ), entry_owners(entry_key, id) AS (
   SELECT p.entry_key, owners.id FROM page_keys p CROSS JOIN owners
@@ -425,7 +425,7 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
   EXISTS (SELECT 1 FROM owner_cluster o WHERE o.entry_key = l.entry_key),
   EXISTS (SELECT 1 FROM owner_cluster o WHERE o.entry_key = l.entry_key AND o.id = l.participant_id)
  FROM links l
- LEFT JOIN participants person ON person.id = l.participant_id
+ LEFT JOIN named_participants person ON person.id = l.participant_id
  ORDER BY l.entry_key, l.participant_id`
 	rows, err := e.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -470,20 +470,28 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
 	return participants, nil
 }
 
+// liveNamedParticipantsCTE labels participants with the names the cache's
+// participants view shows, so live labels match it during a rebuild.
+var liveNamedParticipantsCTE = `named_participants AS (
+ SELECT id, email_address, phone_number, domain,
+  COALESCE(NULLIF(TRIM(display_name), ''), ` + store.PersonNameSQL("own.id") + `, display_name) AS display_name
+ FROM participants own)`
+
 // noMailboxStateSQL is an empty mailbox_state relation.
 const noMailboxStateSQL = "SELECT CAST(NULL AS INTEGER) AS message_id, CAST(NULL AS TEXT) AS inbox_state, CAST(NULL AS TEXT) AS read_state WHERE 0"
 
 func buildSQLiteExplorePageSQL(pageMailboxState string, values []string) string {
 	// SQLite's bare grouped columns select one sender row, like DuckDB FIRST.
 	senders := strings.ReplaceAll(parquetviews.SQLPageSenderLabels("SELECT anchor_id FROM page"), "FIRST(", "(")
-	return `WITH page(entry_key, entry_kind, anchor_id, position) AS MATERIALIZED (
+	senders = strings.ReplaceAll(senders, "JOIN participants ", "JOIN named_participants ")
+	return `WITH ` + liveNamedParticipantsCTE + `, page(entry_key, entry_kind, anchor_id, position) AS MATERIALIZED (
  VALUES ` + strings.Join(values, ",") + `
  ), page_mailbox_state AS (` + pageMailboxState + `), page_senders AS (` + senders + `)
  SELECT p.entry_key, p.entry_kind, m.id, m.conversation_id, m.sent_at,
  m.source_id, COALESCE(s.source_type, ''), COALESCE(s.identifier, ''),
  COALESCE(m.message_type, ''), COALESCE(c.conversation_type, ''),
- CASE WHEN p.entry_kind = 'conversation' THEN COALESCE(NULLIF(c.title, ''), 'Conversation')
- ELSE COALESCE(NULLIF(m.subject, ''), NULLIF(c.title, ''), m.snippet, '') END,
+ CASE WHEN p.entry_kind = 'conversation' THEN COALESCE(NULLIF(` + store.ChatTitleSQL("c") + `, ''), 'Conversation')
+ ELSE COALESCE(NULLIF(m.subject, ''), NULLIF(` + store.ChatTitleSQL("c") + `, ''), m.snippet, '') END,
  COALESCE(m.snippet, ''),
  '[]', '[]', NULL, 0, 0, 0, 0,
  COALESCE(mailbox.inbox_state, 'unknown'), COALESCE(mailbox.read_state, 'unknown'),

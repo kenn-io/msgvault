@@ -220,7 +220,7 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 		aliases = `SELECT b.conversation_id, r.display_name FROM members b JOIN messages m ON m.conversation_id = b.conversation_id JOIN message_recipients r ON r.message_id = m.id AND r.participant_id = b.participant_id WHERE r.recipient_type <> 'mention' AND COALESCE(r.display_name, '') <> '' AND ` + LiveMessagesWhere("m", false)
 	}
 	statement := `WITH eligible AS MATERIALIZED (
-		SELECT c.id, c.source_id, c.source_conversation_id, c.title,
+		SELECT c.id, c.source_id, c.source_conversation_id, ` + ChatTitleSQL("c") + ` AS title,
 			c.conversation_type, anchor.id AS message_id, anchor.sent_at AS last_at
 		FROM conversations c
 		JOIN messages anchor ON anchor.id = COALESCE(` + anchor + `, (

@@ -53,7 +53,7 @@ var participantSenderAddressSQL = `COALESCE(CASE WHEN mr.is_relayed THEN NULLIF(
 
 var participantDisplaySQL = func() string {
 	name := `COALESCE(` + participantNameValueSQL("mr.display_name") + `,` +
-		participantNameValueSQL("p.display_name") + `)`
+		participantNameValueSQL("p.display_name") + `,` + PersonNameSQL("p.id") + `)`
 	address := `COALESCE(` + participantSenderAddressSQL + `,` +
 		participantContactValueSQL(ContactAddressPhone, "p.phone_number") + `)`
 	// Evaluate the eligibility checks once; repeating them makes PostgreSQL compile thousands of query functions.
@@ -67,7 +67,7 @@ var participantDisplaySQL = func() string {
 
 var (
 	participantSenderEmailSQL   = `COALESCE(` + participantSenderAddressSQL + `, '')`
-	participantSenderNameSQL    = `COALESCE(NULLIF(TRIM(COALESCE(` + participantNameValueSQL("mr.display_name") + `,` + participantNameValueSQL("p.display_name") + `)), ''), ` + participantIdentifierSQL + `, '')`
+	participantSenderNameSQL    = `COALESCE(NULLIF(TRIM(COALESCE(` + participantNameValueSQL("mr.display_name") + `,` + participantNameValueSQL("p.display_name") + `,` + PersonNameSQL("p.id") + `)), ''), ` + participantIdentifierSQL + `, '')`
 	participantSenderPhoneSQL   = `COALESCE(` + participantContactValueSQL(ContactAddressPhone, "p.phone_number") + `, '')`
 	participantSummarySenderSQL = participantDisplaySQL + ` as from_display,
 			` + participantSenderEmailSQL + ` as from_email,
@@ -329,7 +329,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 			COALESCE(m.source_message_id, '') as source_message_id,
 			COALESCE(m.conversation_id, 0) as conversation_id,
 			COALESCE(c.source_conversation_id, '') as source_conversation_id,
-			COALESCE(c.title, ''),
+			COALESCE(%s, ''),
 			COALESCE(c.conversation_type, ''),
 			COALESCE(m.subject, '') as subject,
 			COALESCE(m.message_type, '') as message_type,
@@ -346,7 +346,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		`+participantSenderJoinsSQL+`
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.id = ?%s
-	`, participantSummarySenderSQL, scope)
+	`, ChatTitleSQL("c"), participantSummarySenderSQL, scope)
 
 	var m APIMessage
 	// sentAt is a COALESCE expression; use nullableTimestamp so
@@ -936,7 +936,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	// already narrowed by another filter.
 	var operators []searchOperator
 	for _, address := range q.FromAddrs {
-		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
+		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SavedSenderNamesSQL, SenderEligibility)
 		if !rowIDs {
 			operators = append(operators, searchOperator{condition: len(conditions), matching: matching, args: senderArgs})
 		}
@@ -1090,7 +1090,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		args = append(args, q.Exclude.BeforeDate.UTC())
 	}
 	for _, address := range q.Exclude.FromAddrs {
-		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
+		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SavedSenderNamesSQL, SenderEligibility)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}

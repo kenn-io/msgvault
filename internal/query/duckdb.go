@@ -3284,7 +3284,7 @@ func (e *DuckDBEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 
 func appendDuckDBSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", "mr", "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", "mr", "p", "msg", "", nil)
 		conditions = append(conditions, condition)
 		args = append(args, senderArgs...)
 	}
@@ -3293,7 +3293,7 @@ func appendDuckDBSenderConditions(conditions []string, args []any, addresses []s
 
 func appendDuckDBExcludeSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", "mr", "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", "mr", "p", "msg", "", nil)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}

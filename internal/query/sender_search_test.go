@@ -1,6 +1,7 @@
 package query
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -94,7 +95,40 @@ func TestDuckDBSenderSearch(t *testing.T) {
 	}
 	chat := b.AddPhoneParticipant("+12025550999", "Alex Chat")
 	b.AddMessage(parquettest.MessageOpt{SenderID: &chat, Subject: "senderfixture"})
+	messages := b.AddSourceWithType("local", "apple_messages")
+	unnamed := b.AddPhoneParticipant("+15550100001", "")
+	b.PersonDisplayNames = append(b.PersonDisplayNames, fmt.Sprintf("(%d::BIGINT, 1::BIGINT, 'Ann Lee')", unnamed))
+	chatMessage := b.AddMessage(parquettest.MessageOpt{
+		SenderID: &unnamed, Subject: "savedfixture", SourceID: messages, MessageType: "imessage",
+		ConversationType: "direct_chat", ConversationTitle: "+15550100001",
+	})
+	b.AddConversationParticipant(b.Conversations[len(b.Conversations)-1].ID, unnamed)
+	// A member's own name and another source's chat keep their titles.
+	nan := b.AddPhoneParticipant("+15550100002", "Nan")
+	b.PersonDisplayNames = append(b.PersonDisplayNames, fmt.Sprintf("(%d::BIGINT, 2::BIGINT, 'Other Name')", nan))
+	for _, kept := range []struct {
+		member, source int64
+		title          string
+	}{{nan, messages, "+15550100002"}, {unnamed, 1, "+15550100001"}} {
+		b.AddMessage(parquettest.MessageOpt{
+			Subject: "keptfixture", SourceID: kept.source, MessageType: "imessage",
+			ConversationType: "direct_chat", ConversationTitle: kept.title,
+		})
+		b.AddConversationParticipant(b.Conversations[len(b.Conversations)-1].ID, kept.member)
+	}
 	engine := BuildEngine(b)
+	titles, err := engine.db.QueryContext(t.Context(), "WITH "+engine.parquetCTEs()+
+		" SELECT title FROM conv WHERE conversation_type = 'direct_chat' ORDER BY id")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, titles.Close()) }()
+	var got []string
+	for titles.Next() {
+		var title string
+		require.NoError(t, titles.Scan(&title))
+		got = append(got, title)
+	}
+	require.NoError(t, titles.Err())
+	assert.Equal(t, []string{"Ann Lee", "+15550100002", "+15550100001"}, got)
 	for _, tc := range []struct {
 		input string
 		want  []int64
@@ -102,6 +136,7 @@ func TestDuckDBSenderSearch(t *testing.T) {
 		{"from:李zoe", []int64{4, 5}}, {"from:élodie", []int64{4, 5}},
 		{"from:álvaro", []int64{4}},
 		{"from:chat", []int64{6}},
+		{"from:ann", []int64{chatMessage}},
 		{"from:bob@example.com", nil},
 		{"from:example.com", []int64{1, 2}},
 	} {
@@ -114,6 +149,11 @@ func TestDuckDBSenderSearch(t *testing.T) {
 				ids = append(ids, row.ID)
 			}
 			assert.ElementsMatch(tc.want, ids)
+			if tc.input == "from:ann" {
+				require.Len(rows, 1)
+				assert.Equal("Ann Lee", rows[0].FromName)
+				assert.Equal("Ann Lee", rows[0].ConversationTitle)
+			}
 			if tc.input == "from:chat" {
 				conditions, args := engine.buildNonTextSearchConditions(search.Parse(tc.input))
 				rows2, err := engine.db.QueryContext(t.Context(), "WITH "+engine.parquetCTEs()+" SELECT msg.id FROM msg WHERE "+strings.Join(conditions, " AND "), args...)
@@ -130,6 +170,76 @@ func TestDuckDBSenderSearch(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A handle imported without a name takes the saved person's name in results,
+// chat titles, and from:.
+func TestSavedPersonNameSender(t *testing.T) {
+	require := require.New(t)
+	env := newTestEnv(t)
+	const number = "+15550100001"
+	exec := func(statement string, args ...any) {
+		_, err := env.DB.ExecContext(t.Context(), statement, args...)
+		require.NoError(err)
+	}
+	phone := env.AddParticipant(dbtest.ParticipantOpts{Phone: new(number)})
+	named := env.AddParticipant(dbtest.ParticipantOpts{Phone: new("+15550100002"), DisplayName: new("Nan")})
+	source := env.AddSource(dbtest.SourceOpts{Type: "apple_messages", Identifier: "local"})
+	chat := func(title string, member int64) int64 {
+		conversation := env.AddConversation(dbtest.ConversationOpts{SourceID: source, Title: title})
+		exec(`UPDATE conversations SET conversation_type = 'direct_chat' WHERE id = ?`, conversation)
+		exec(`INSERT INTO conversation_participants (conversation_id, participant_id) VALUES (?, ?)`, conversation, member)
+		id := env.AddMessage(dbtest.MessageOpts{Subject: "savedname"})
+		exec(`UPDATE messages SET sender_id = ?, conversation_id = ?, source_id = ?, message_type = 'imessage' WHERE id = ?`,
+			member, conversation, source, id)
+		return id
+	}
+	unnamedID := chat(number, phone)
+	namedID := chat("+15550100002", named)
+	exec(`INSERT INTO persons (id, vcard_uid, display_name) VALUES (1, 'ann', 'Ann Lee'), (2, 'other', 'Ann Marie')`)
+	exec(`INSERT INTO person_participants (person_id, participant_id) VALUES (1, ?), (2, ?)`, phone, named)
+
+	found := func(input string) []int64 {
+		rows, err := env.Engine.Search(t.Context(), search.Parse(input), 100, 0)
+		require.NoError(err)
+		ids := make([]int64, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		return ids
+	}
+	labels := func(id int64) (sender, title string) {
+		detail, err := env.Engine.GetMessage(t.Context(), id)
+		require.NoError(err)
+		require.Len(detail.From, 1)
+		rows, err := env.Engine.ListMessages(t.Context(), MessageFilter{ConversationID: &detail.ConversationID})
+		require.NoError(err)
+		require.Len(rows, 1)
+		assert.Equal(t, detail.From[0].Name, rows[0].FromName)
+		assert.Equal(t, detail.ConversationTitle, rows[0].ConversationTitle)
+		return detail.From[0].Name, detail.ConversationTitle
+	}
+	expect := func(id int64, wantSender, wantTitle string) {
+		sender, title := labels(id)
+		assert.Equal(t, wantSender, sender)
+		assert.Equal(t, wantTitle, title)
+	}
+
+	assert.Equal(t, []int64{unnamedID}, found("from:Ann"))
+	assert.NotContains(t, found("savedname -from:Ann"), unnamedID)
+	expect(unnamedID, "Ann Lee", "Ann Lee")
+	// A participant's own name stays.
+	expect(namedID, "Nan", "+15550100002")
+	assert.Equal(t, []int64{namedID}, found("from:Nan"))
+
+	exec(`UPDATE persons SET display_name = 'Bea Park' WHERE id = 1`)
+	assert.Equal(t, []int64{unnamedID}, found("from:Bea"))
+	assert.Empty(t, found("from:Lee"))
+	expect(unnamedID, "Bea Park", "Bea Park")
+
+	exec(`DELETE FROM person_participants WHERE participant_id = ?`, phone)
+	assert.Empty(t, found("from:Bea"))
+	expect(unnamedID, number, number)
 }
 
 func TestSenderSearchWithinExactScope(t *testing.T) {
@@ -169,7 +279,7 @@ func TestRelayedSenderNameSearch(t *testing.T) {
 		term string
 		want []int64
 	}{{"Relay Author", []int64{first, second, third}}, {"New Name", []int64{second}}} {
-		condition, matching, args := search.SenderLookup(tc.term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", nil)
+		condition, matching, args := search.SenderLookup(tc.term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", "", nil)
 		for _, query := range []string{"SELECT m.id FROM messages m WHERE " + condition, matching} {
 			func() {
 				rows, err := env.DB.QueryContext(t.Context(), query, args...)
@@ -198,7 +308,10 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
  (11,'author@example.org','Relay Writer',NULL),
  (12,'lee@example.org','Lee',NULL),
  (13,NULL,'Chat Friend','+15550002222'),
- (14,'other@example.org','Other Person',NULL);
+ (14,'other@example.org','Other Person',NULL),
+ (15,NULL,NULL,'+15550003333');
+ INSERT INTO persons(id,vcard_uid,display_name) VALUES (1,'saved','Saved Zelda');
+ INSERT INTO person_participants(person_id,participant_id) VALUES (1,15);
  INSERT INTO messages(id,conversation_id,source_id,message_type,source_message_id,subject,snippet,sent_at,sender_id) VALUES
  (10,1,1,'email','sender-10','participant name','x','2024-02-01',10),
  (11,1,1,'email','sender-11','header-only name','x','2024-02-02',14),
@@ -207,7 +320,8 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
  (14,1,1,'email','sender-14','relayed envelope','x','2024-02-05',11),
  (15,1,1,'email','sender-15','literal wildcard name','x','2024-02-06',12),
  (16,1,1,'email','sender-16','direct chat sender','x','2024-02-07',13),
- (17,1,1,'email','sender-17','envelope without relay','x','2024-02-08',14);
+ (17,1,1,'email','sender-17','envelope without relay','x','2024-02-08',14),
+ (18,1,1,'email','sender-18','saved name','x','2024-02-09',15);
  INSERT INTO message_recipients(message_id,participant_id,recipient_type,display_name,email_address,is_relayed) VALUES
  (10,10,'from','Dana Quill','dana@example.org',FALSE),
  (11,14,'from','Éric Header Éx','other@example.org',FALSE),
@@ -234,6 +348,7 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
 		{"from:0002222", []int64{16}},
 		{"from:friend", []int64{16}},
 		{"from:ee", []int64{15}},
+		{"from:zelda", []int64{18}},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)

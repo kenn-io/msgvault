@@ -365,9 +365,7 @@ func (s *Store) exportMessageRows(
 		           THEN COALESCE(mr_from.display_name, '')
 		           ELSE ''
 		       END,
-		       COALESCE((SELECT NULLIF(TRIM(person_name.display_name), '')
-		                 FROM person_participants person_binding JOIN persons person_name ON person_name.id = person_binding.person_id
-		                 WHERE person_binding.participant_id = p_sender.id), ''),
+		       COALESCE(`+PersonNameSQL("p_sender.id")+`, ''),
 		       COALESCE(p_sender.display_name, ''),
 		       COALESCE(`+identityindex.SenderAddressExpr("mr_from", "p_sender")+`, p_sender.phone_number, '')
 		FROM messages m

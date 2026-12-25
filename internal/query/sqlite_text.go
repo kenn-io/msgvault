@@ -366,13 +366,13 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 				COALESCE(m.attachment_count, 0),
 				m.deleted_from_source_at,
 				COALESCE(m.message_type, ''),
-				COALESCE(c.title, '')
+				COALESCE(%s, '')
 			FROM messages m
 			LEFT JOIN participants p_sender ON p_sender.id = m.sender_id
 			LEFT JOIN conversations c ON c.id = m.conversation_id
 			WHERE %s
 			ORDER BY m.sent_at %s, m.id %s
-		`, eligibleParticipantEmailExpr("p_sender"), eligibleParticipantNameExpr("p_sender"), eligibleParticipantPhoneExpr("p_sender"), where, direction, direction), args
+		`, eligibleParticipantEmailExpr("p_sender"), eligibleParticipantNameExpr("p_sender"), eligibleParticipantPhoneExpr("p_sender"), store.ChatTitleSQL("c"), where, direction, direction), args
 	}
 
 	var orderBy string
@@ -389,7 +389,7 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 	return fmt.Sprintf(`
 		SELECT
 			c.id,
-			COALESCE(c.title, '') AS title,
+			COALESCE(%s, '') AS title,
 			COALESCE(s.source_type, '') AS source_type,
 			COUNT(*) AS message_count,
 			COUNT(DISTINCT COALESCE(m.sender_id, 0)) AS participant_count,
@@ -408,7 +408,7 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 		WHERE %s
 		GROUP BY c.id, c.title, s.source_type
 		ORDER BY %s
-	`, where, where, orderBy), args
+	`, store.ChatTitleSQL("c"), where, where, orderBy), args
 }
 
 // sqliteTimestampLayouts lists the datetime string formats emitted by SQLite
@@ -783,14 +783,14 @@ func (e *SQLiteEngine) sqliteConversationMessagesQuery(convID int64, filter Text
 			COALESCE(m.attachment_count, 0) AS attachment_count,
 			m.deleted_from_source_at,
 			COALESCE(m.message_type, '') AS message_type,
-			COALESCE(c.title, '') AS conv_title
+			COALESCE(%s, '') AS conv_title
 		FROM messages m
 		LEFT JOIN participants p_sender ON p_sender.id = m.sender_id
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		WHERE %s
 		ORDER BY m.sent_at %s, m.id %s
 		LIMIT ? OFFSET ?
-	`, eligibleParticipantEmailExpr("p_sender"), eligibleParticipantNameExpr("p_sender"), eligibleParticipantPhoneExpr("p_sender"), where, sqliteDirection(filter.SortDirection), sqliteDirection(filter.SortDirection))
+	`, eligibleParticipantEmailExpr("p_sender"), eligibleParticipantNameExpr("p_sender"), eligibleParticipantPhoneExpr("p_sender"), store.ChatTitleSQL("c"), where, sqliteDirection(filter.SortDirection), sqliteDirection(filter.SortDirection))
 
 	args = append(args, limit, filter.Pagination.Offset)
 
@@ -840,7 +840,7 @@ func sqliteFTSTextSearch(
 			0 AS attachment_count,
 			m.deleted_from_source_at,
 			COALESCE(m.message_type, '') AS message_type,
-			COALESCE(c.title, '') AS conv_title
+			COALESCE(%s, '') AS conv_title
 		FROM messages_fts fts
 		JOIN messages m ON m.id = fts.rowid
 		LEFT JOIN participants p ON p.id = m.sender_id
@@ -848,7 +848,7 @@ func sqliteFTSTextSearch(
 		WHERE %s
 		ORDER BY m.sent_at DESC
 		LIMIT ? OFFSET ?
-	`, eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr("p"), eligibleParticipantPhoneExpr("p"), strings.Join(conditions, " AND "))
+	`, eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr("p"), eligibleParticipantPhoneExpr("p"), store.ChatTitleSQL("c"), strings.Join(conditions, " AND "))
 
 	rows, err := db.QueryContext(ctx, sqlQuery, append(args, limit, offset)...)
 	if err != nil {

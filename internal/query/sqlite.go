@@ -190,7 +190,7 @@ func eligibleParticipantNameExpr(alias string) string {
 	email := `CASE WHEN ` + store.FullParticipantValueWhere(alias+`.id`, `'email'`, alias+`.email_address`) +
 		` THEN NULLIF(` + alias + `.email_address, '') END`
 	// A service ID is a display fallback, never an observed name.
-	return `COALESCE(` + displayName + `, ` + phone + `, ` + email + `, ` + identityindex.ParticipantIdentifierExpr(alias, "") + `, '')`
+	return `COALESCE(` + displayName + `, ` + store.PersonNameSQL(alias+`.id`) + `, ` + phone + `, ` + email + `, ` + identityindex.ParticipantIdentifierExpr(alias, "") + `, '')`
 }
 
 // eligibleSenderAddressSQL admits a From row whose sender address may be
@@ -220,7 +220,7 @@ func eligibleRecipientNameExpr(mrAlias, participantAlias string) string {
 	relayed := `CASE WHEN ` + mrAlias + `.is_relayed THEN NULLIF(` + mrAlias + `.email_address, '') END`
 	email := `CASE WHEN ` + store.FullParticipantValueWhere(participantAlias+`.id`, `'email'`, participantAlias+`.email_address`) +
 		` THEN NULLIF(` + participantAlias + `.email_address, '') END`
-	return `COALESCE(` + messageName + `, ` + displayName + `, ` + phone + `, ` + relayed + `, ` + email + `, ` + identityindex.ParticipantIdentifierExpr(participantAlias, "") + `, '')`
+	return `COALESCE(` + messageName + `, ` + displayName + `, ` + store.PersonNameSQL(participantAlias+`.id`) + `, ` + phone + `, ` + relayed + `, ` + email + `, ` + identityindex.ParticipantIdentifierExpr(participantAlias, "") + `, '')`
 }
 
 func eligibleParticipantAddressMatchSQL(alias string) string {
@@ -1235,7 +1235,7 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 			m.attachment_count,
 			m.deleted_from_source_at,
 			COALESCE(m.message_type, ''),
-			COALESCE(conv.title, '')
+			COALESCE(%s, '')
 		FROM messages m
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
@@ -1243,7 +1243,7 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		WHERE %s
 		ORDER BY %s
 		LIMIT ? OFFSET ?
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), sqliteSenderJoin, filterJoins, whereClause, orderBy)
+	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), store.ChatTitleSQL("conv"), sqliteSenderJoin, filterJoins, whereClause, orderBy)
 
 	args = append(args, limit, offset)
 
@@ -1384,12 +1384,12 @@ func (e *SQLiteEngine) fetchMessageSummariesByIDsInto(
 			m.attachment_count,
 			m.deleted_from_source_at,
 			COALESCE(m.message_type, ''),
-			COALESCE(conv.title, '')
+			COALESCE(%s, '')
 		FROM messages m
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
 		WHERE m.id IN (%s) AND %s
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), sqliteSenderJoin, strings.Join(placeholders, ","), store.LiveMessagesWhere("m", true)+" AND "+store.FullMessageWhere("m"))
+	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), store.ChatTitleSQL("conv"), sqliteSenderJoin, strings.Join(placeholders, ","), store.LiveMessagesWhere("m", true)+" AND "+store.FullMessageWhere("m"))
 
 	rows, err := e.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -2451,7 +2451,7 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 	}
 	if recipientType == "from" {
 		for _, address := range addresses {
-			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", e.senderIndex(ctx), store.SenderEligibility)
+			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", e.senderIndex(ctx), store.SavedSenderNamesSQL, store.SenderEligibility)
 			conditions = append(conditions, "m.id "+membership+" ("+matching+")")
 			args = append(args, senderArgs...)
 		}
@@ -2992,13 +2992,13 @@ func searchPageSQL(page, order string) string {
 			m.attachment_count,
 			m.deleted_from_source_at,
 			COALESCE(m.message_type, ''),
-			COALESCE(conv.title, '')
+			COALESCE(%s, '')
 		FROM (%s) page
 		JOIN messages m ON m.id = page.id
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
 		ORDER BY %s
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), page, sqliteSenderJoin, order)
+	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), store.ChatTitleSQL("conv"), page, sqliteSenderJoin, order)
 }
 
 // MergeFilterIntoQuery combines a MessageFilter context with a search.Query.

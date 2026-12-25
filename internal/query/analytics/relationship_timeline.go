@@ -104,7 +104,7 @@ func (e *Engine) RelationshipTimeline(ctx context.Context, request query.Relatio
 		conditions,
 		len(owners)+1,
 		parquetviews.QuotePath(e.ParquetGlob()),
-		parquetviews.QuotePath(e.ParquetPath(parquetviews.DatasetConversations)),
+		timelineConversationsSQL(e.ParquetGlob(), e.ParquetPath),
 	)
 	rows, err := e.DB().QueryContext(ctx, queryText, args...)
 	if err != nil {
@@ -189,6 +189,28 @@ func validateRelationshipTimelineRequest(request query.RelationshipTimelineReque
 	return nil
 }
 
+// timelineConversationsSQL reads the page's conversations, with the titles the
+// conversations view shows, without registering views.
+func timelineConversationsSQL(messagesGlob string, parquetPath func(string) string) string {
+	// The casts are the registered views'; exported column types vary.
+	read := func(dataset string, casts ...string) string {
+		return "(SELECT * REPLACE (" + strings.Join(casts, ", ") + ") FROM read_parquet('" +
+			parquetviews.QuotePath(parquetPath(dataset)) + "'))"
+	}
+	id := func(column string) string { return "CAST(" + column + " AS BIGINT) AS " + column }
+	text := func(column string) string { return "CAST(" + column + " AS VARCHAR) AS " + column }
+	messages := "(SELECT " + id("conversation_id") + ", " + id("source_id") + " FROM read_parquet('" +
+		parquetviews.QuotePath(messagesGlob) + "', hive_partitioning=true, union_by_name=true))"
+	personNames := read(parquetviews.DatasetPersonDisplayNames, id("participant_id"))
+	participants := "(" + parquetviews.SavedNameParticipantsSQL("SELECT * FROM "+read(parquetviews.DatasetParticipants,
+		id("id"), text("display_name"), text("phone_number"), text("email_address")), personNames) + ")"
+	conversations := "(SELECT * FROM " + read(parquetviews.DatasetConversations,
+		id("id"), text("title"), text("conversation_type")) + " WHERE id IN (SELECT conversation_id FROM page))"
+	return parquetviews.ChatTitleSQL(conversations, participants, personNames,
+		read(parquetviews.DatasetConversationParticipants, id("conversation_id"), id("participant_id")),
+		messages, read("sources", id("id")))
+}
+
 // buildRelationshipTimelineSQL builds the full timeline query. The
 // population is index-native: subject_facts reads one counterpart's
 // message facts straight from relationship_activity (which bakes
@@ -229,7 +251,7 @@ func validateRelationshipTimelineRequest(request query.RelationshipTimelineReque
 // (MIME structure at sync time), not attachment_count: extraction can lag
 // or fail, leaving the flag true with a zero count, and the indicator must
 // match what the message list shows for the same message.
-func buildRelationshipTimelineSQL(conditions string, canonicalCount int, messagesGlob, conversationsGlob string) string {
+func buildRelationshipTimelineSQL(conditions string, canonicalCount int, messagesGlob, conversations string) string {
 	// The membership IN-subquery is a semi-join whose build side is the
 	// subject's bare message IDs (compact even for archive-scale clusters);
 	// the outer scan then folds per-message facts and owner presence into
@@ -310,6 +332,6 @@ SELECT
 FROM page p
 LEFT JOIN read_parquet('` + messagesGlob + `',
     hive_partitioning=true, union_by_name=true) m ON m.id = p.anchor_message_id
-LEFT JOIN read_parquet('` + conversationsGlob + `') c ON c.id = p.conversation_id
+LEFT JOIN (` + conversations + `) c ON c.id = p.conversation_id
 ORDER BY p.occurred_at DESC, p.entry_key ASC`
 }

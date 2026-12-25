@@ -354,7 +354,12 @@ saved person, both rows in **People** show **Shared profile**, and a profile
 change made on one appears on the other.
 
 Your display-name override also appears in analytics, search results, and
-exports, while original addresses and message content stay available. To clear
+exports, while original addresses and message content stay available.
+
+Some chats arrive with only a phone number or email address, such as an
+iMessage import without contacts. Once that number is linked to a saved person,
+the chat, its messages, and `from:` searches use the person's saved name. A name
+that came with the messages or contact import takes precedence. To clear
 the override, pass `--clear`:
 
 ```bash
