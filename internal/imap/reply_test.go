@@ -203,7 +203,7 @@ func TestReplyAllDamagedHeaders(t *testing.T) {
 		{"Bob <bob@example.org> Carl <carl@example.org>", true},
 		{"bob@example.org Carl <carl@example.org>", true},
 		{`bob@example.org; "Carl"`, true},
-		{"Doe, John <john@example.org>", true},
+		{"Alice; Bob <bob@example.org>", true}, {"Doe, bob@example.org", true},
 		{"a@example.org; wrong@example.org (work) <b@example.org>;", false},
 	} {
 		raw := "From: sender@example.org\r\nTo: " + tc.value + "\r\nCc: \r\n\r\nbody"
@@ -227,7 +227,11 @@ func TestReplyToSentMessage(t *testing.T) {
 		{"me@example.org", "me@example.org", "", "me@example.org"},
 		{"me@example.org", "<>", "", "me@example.org"},
 		{"me@example.org", "friend@example.org", "Reply-To: me@example.org, me@example.org\r\n", "friend@example.org"},
-		{"me@example.org", "friend@example.org", "Reply-To: team@example.org\r\n", "team@example.org"},
+		{"me@example.org", "friend@example.org", "Reply-To: team@example.org\r\n", "friend@example.org"},
+		{"me@example.org", "me@example.org", "Reply-To: team@example.org\r\n", "me@example.org"},
+		{"me@example.org", "<>", "Reply-To: team@example.org\r\n", "me@example.org"},
+		{"friend@example.org", "me@example.org", "Reply-To: team@example.org\r\n", "team@example.org"},
+		{"me@example.org", "Smith, Bob <bob@example.org>", "", "bob@example.org"},
 		{"Smith, Ann <me@example.org>", "friend@example.org", "Reply-To: me@example.org\r\n", "friend@example.org"},
 	} {
 		raw := "From: " + tc.from + "\r\nTo: " + tc.to + "\r\n" + tc.replyTo + "\r\nbody"

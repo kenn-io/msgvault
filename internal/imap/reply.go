@@ -147,28 +147,38 @@ func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 		}
 		addresses, err := parentAddressParser.ParseList(value)
 		if err != nil {
-			clean, balanced := msgmime.StripAddressDecorations(value)
-			if !balanced {
+			if _, balanced := msgmime.StripAddressDecorations(value); !balanced {
 				return nil, invalid
 			}
 			addresses = nil
-			for _, token := range strings.FieldsFunc(clean, func(r rune) bool { return r == ',' || r == ';' }) {
-				token = strings.TrimSpace(token)
-				if token == "" {
-					continue
-				}
-				address, err := parentAddressParser.Parse(token)
-				if prefix, rest, ok := strings.Cut(token, "<"); err != nil && ok {
-					inner, closed := strings.CutSuffix(rest, ">")
-					if !closed || strings.Contains(prefix, "@") && len(strings.Fields(prefix)) > 1 {
+			for _, group := range msgmime.SplitAddressTokens(value, ';') {
+				token := ""
+				for _, part := range msgmime.SplitAddressTokens(group, ',') {
+					clean, _ := msgmime.StripAddressDecorations(part)
+					if token = strings.TrimSpace(token + clean); token == "" {
+						continue
+					}
+					if !strings.ContainsAny(token, `@<"`) {
+						token += ", " // An unquoted "Smith, Bob <...>" is one entry.
+						continue
+					}
+					address, err := parentAddressParser.Parse(token)
+					if prefix, rest, ok := strings.Cut(token, "<"); err != nil && ok {
+						inner, closed := strings.CutSuffix(rest, ">")
+						if !closed || strings.Contains(prefix, "@") && len(strings.Fields(prefix)) > 1 {
+							return nil, invalid
+						}
+						address, err = mail.ParseAddress(strings.TrimSpace(inner))
+					}
+					if err != nil {
 						return nil, invalid
 					}
-					address, err = mail.ParseAddress(strings.TrimSpace(inner))
+					addresses = append(addresses, address)
+					token = ""
 				}
-				if err != nil {
+				if token != "" {
 					return nil, invalid
 				}
-				addresses = append(addresses, address)
 			}
 			if len(addresses) == 0 {
 				return nil, invalid
@@ -220,20 +230,17 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		}
 	}
 
-	if !options.ReplyAll {
-		self := func(address *mail.Address) bool {
-			_, ok := excluded[store.NormalizeIdentifierForCompare(address.Address)]
-			return ok
-		}
-		if slices.ContainsFunc(primary, func(a *mail.Address) bool { return !self(a) }) {
-			return primary, nil, nil
-		}
-		if !absent {
-			sender := trailingAddress(header.Get("From"))
-			if sender == nil || !self(sender) {
-				return primary, nil, nil
-			}
-		}
+	// Reply-To says where answers go, not who wrote the message.
+	sender, senderErr := parentAddressParser.Parse(header.Get("From"))
+	if senderErr != nil {
+		sender = trailingAddress(header.Get("From"))
+	}
+	own := false
+	if sender != nil {
+		_, own = excluded[store.NormalizeIdentifierForCompare(sender.Address)]
+	}
+	if !options.ReplyAll && !own {
+		return primary, nil, nil
 	}
 	parentTo, err := HeaderAddresses(header, "To")
 	if err != nil {
@@ -244,6 +251,12 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		parentCc, err = HeaderAddresses(header, "Cc")
 		if err != nil {
 			return nil, nil, err
+		}
+	}
+	if !options.ReplyAll {
+		// Following up on your own message goes to the people it was sent to.
+		if primary = parentTo; len(primary) == 0 {
+			primary = []*mail.Address{sender}
 		}
 	}
 	seen := make(map[string]struct{}, len(primary)+len(parentTo)+len(parentCc))

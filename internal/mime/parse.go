@@ -515,7 +515,7 @@ func parseAddressList(env *enmime.Envelope, header string) []Address {
 // must not hide the valid recipients that share its header.
 func fallbackAddressList(value string) []Address {
 	var addresses []Address
-	for _, token := range splitAddressTokens(value) {
+	for _, token := range SplitAddressTokens(value, ',') {
 		token = stripAddressDecorations(token)
 		if strings.ContainsRune(token, 0) {
 			continue
@@ -531,9 +531,9 @@ func fallbackAddressList(value string) []Address {
 	return addresses
 }
 
-// splitAddressTokens splits an address header at commas that are outside
+// SplitAddressTokens splits an address header at separators that are outside
 // quoted strings, comments, and angle-bracket addresses.
-func splitAddressTokens(value string) []string {
+func SplitAddressTokens(value string, separator rune) []string {
 	var tokens []string
 	start := 0
 	quoted := false
@@ -578,7 +578,7 @@ func splitAddressTokens(value string) []string {
 			if angleDepth > 0 {
 				angleDepth--
 			}
-		case ',':
+		case separator:
 			if angleDepth == 0 {
 				tokens = append(tokens, value[start:i])
 				start = i + 1
