@@ -346,6 +346,9 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 		if searchJSON {
 			return outputConversationSearchJSON(resp.Conversations)
 		}
+		for i, hit := range resp.Conversations {
+			resp.Conversations[i].NewestAt = textutil.InDisplayZone(hit.NewestAt, hit.MessageType, dayLocation(state))
+		}
 		return writeConversationSearchTable(os.Stdout, resp.Conversations)
 	}
 	if searchJSON {
@@ -353,6 +356,9 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 	} else if resultCount == 0 {
 		_, result = fmt.Println("No messages found.")
 	} else {
+		for i, msg := range resp.Results {
+			resp.Results[i].SentAt = textutil.InDisplayZone(msg.SentAt, msg.MessageType, dayLocation(state))
+		}
 		result = outputSearchResultsTable(resp.Results)
 	}
 	return result
