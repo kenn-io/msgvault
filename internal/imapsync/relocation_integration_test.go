@@ -7,6 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
 	"testing"
 
 	imapapi "github.com/emersion/go-imap/v2"
@@ -639,11 +644,8 @@ func TestIMAPRelocationSkipsSameCompositeForcedCandidate(t *testing.T) {
 // external senders cannot produce; every other adoption keeps the canonical
 // snapshot and only rekeys the location, matching pre-relocation behavior.
 func TestIMAPRelocationForgedSurvivorPreservesSnapshot(t *testing.T) {
-	cfg := config.NewDefaultConfig()
-
 	assert := assert.New(t)
 	require := require.New(t)
-	cfg.Sync.ArchiveRemoteImages = true
 	victim := newScriptedRFC7162Message(1, "forged-survivor@example.test", imapapi.FlagSeen)
 	victim.Body = "victimoriginalword"
 	victim.Raw = scriptedOutgoingRaw(
@@ -666,10 +668,24 @@ func TestIMAPRelocationForgedSurvivorPreservesSnapshot(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	const identifier = "imap://forged-survivor@example.test"
 	attachDir := t.TempDir()
+	// Serve the forged image locally, so processing it would record a reference.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nsynthetic"))
+	}))
+	t.Cleanup(upstream.Close)
+	images := remoteimage.NewFetcher()
+	images.LookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	images.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(upstream.URL, "http://"))
+	}
 	run := func(snapshot scriptedRFC7162Snapshot) error {
 		server.setSnapshot(snapshot)
 		client, _, err := runScriptedRelocationSync(t, st, identifier, addr, func(o *msgsync.Options) {
 			o.AttachmentsDir = attachDir
+			o.RemoteImages = images
 		})
 		if closeErr := client.Close(); err == nil {
 			err = closeErr
@@ -678,6 +694,7 @@ func TestIMAPRelocationForgedSurvivorPreservesSnapshot(t *testing.T) {
 	}
 	first, source, err := runScriptedRelocationSync(t, st, identifier, addr, func(o *msgsync.Options) {
 		o.AttachmentsDir = attachDir
+		o.RemoteImages = images
 	})
 	require.NoError(err)
 	require.NoError(first.Close())
