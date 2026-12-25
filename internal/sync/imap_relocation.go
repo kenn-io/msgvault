@@ -133,6 +133,7 @@ func (s *Syncer) persistPreparedIMAPRelocation(
 	if err != nil {
 		return err
 	}
+	s.rememberIMAPRaw(messageID, prepared.rawMIME)
 	// A relocated snapshot carries the same remote-image archival hook as
 	// ordinary ingest: the refreshed HTML may reference tracked image URLs the
 	// previous location never had. The retained internal ID keeps already

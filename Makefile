@@ -215,6 +215,8 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/store \
 	./internal/store/icalendartest \
 	./internal/store/packcatalog \
+	./internal/store/savedcontact \
+	./internal/store/subsetcopy \
 	./internal/store/valuetest \
 	./internal/timeline \
 	./internal/sync \
@@ -368,6 +370,10 @@ test:
 		echo "Tests: standard package schedule, $(TEST_SHARDS) shards"; \
 		$(MAKE) test-standard; \
 	fi
+
+.PHONY: install-scripts-check
+install-scripts-check:
+	GOOS= GOARCH= go tool kennlint install-scripts -check
 
 .PHONY: test-install
 test-install:
@@ -643,7 +649,7 @@ huma-check:
 # tests also build without CGO; the others' tests need the SQLite driver.
 lint-ci: lint-ci-golangci
 
-lint-ci-golangci: custom-gcl lint-workflow-retries
+lint-ci-golangci: custom-gcl lint-workflow-retries install-scripts-check
 	@mkdir -p "$(GOLANGCI_LINT_TMP)"
 	TMPDIR="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL_BIN)" run ./...
 	CGO_ENABLED=0 TMPDIR="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL_BIN)" run $(NOCGO_LINT_PKGS)

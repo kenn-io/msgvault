@@ -789,7 +789,7 @@ func TestIMAPPreferredAllMailForgedCopyPreservesSnapshot(t *testing.T) {
 
 	message, err := st.GetMessage(id)
 	require.NoError(err)
-	assert.Equal("All Mail|1", message.SourceMessageID, "preferred adoption still rekeys the canonical location")
+	assert.Equal("INBOX|1", message.SourceMessageID)
 	assert.Contains(message.BodyText, victim.Body, "the archived body must survive a forged preferred copy")
 	assert.NotContains(message.BodyText, forger.Body)
 	assert.NotEqual(forger.Subject, message.Subject)
@@ -798,15 +798,20 @@ func TestIMAPPreferredAllMailForgedCopyPreservesSnapshot(t *testing.T) {
 	assert.Equal(scriptedRFC7162RawMessage(victim), string(raw))
 	var count int
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), source.ID).Scan(&count))
-	assert.Equal(1, count)
+	assert.Equal(2, count)
 	results, total, err := st.SearchMessagesQuery(&search.Query{TextTerms: []string{victim.Body}}, 0, 10)
 	require.NoError(err)
 	assert.Equal(int64(1), total)
 	require.Len(results, 1)
 	assert.Equal(id, results[0].ID)
-	_, total, err = st.SearchMessagesQuery(&search.Query{TextTerms: []string{forger.Body}}, 0, 10)
+	results, total, err = st.SearchMessagesQuery(&search.Query{TextTerms: []string{forger.Body}}, 0, 10)
 	require.NoError(err)
-	assert.Zero(total, "forged content must not reach the search index")
+	assert.Equal(int64(1), total)
+	require.Len(results, 1)
+	assert.NotEqual(id, results[0].ID)
+	forgedCopy, err := st.GetMessage(results[0].ID)
+	require.NoError(err)
+	assert.Equal("All Mail|1", forgedCopy.SourceMessageID)
 
 	third, _, err := runScriptedRFC7162Sync(t, st, identifier, addr)
 	require.NoError(err)
@@ -814,7 +819,7 @@ func TestIMAPPreferredAllMailForgedCopyPreservesSnapshot(t *testing.T) {
 	message, err = st.GetMessage(id)
 	require.NoError(err)
 	assert.Contains(message.BodyText, victim.Body)
-	assert.Equal("All Mail|1", message.SourceMessageID)
+	assert.Equal("INBOX|1", message.SourceMessageID)
 }
 
 // A membership previously bound to the archived row through a forged
@@ -822,6 +827,15 @@ func TestIMAPPreferredAllMailForgedCopyPreservesSnapshot(t *testing.T) {
 // original location vanishes: the surviving location holds received mail, not
 // provider-authored placement.
 func TestIMAPRelocationForgedMembershipPreservesSnapshot(t *testing.T) {
+	testForgedMembership(t, true)
+}
+
+func TestIMAPReusedMessageIDPreservesOriginal(t *testing.T) {
+	testForgedMembership(t, false)
+}
+
+func testForgedMembership(t *testing.T, legacy bool) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 	victim := newScriptedRFC7162Message(1, "forged-membership@example.test", imapapi.FlagSeen)
@@ -846,13 +860,27 @@ func TestIMAPRelocationForgedMembershipPreservesSnapshot(t *testing.T) {
 	overlap.Mailboxes[0].UIDNext = 3
 	overlap.Mailboxes[0].ChangedUIDs = []imapapi.UID{2}
 	overlap.Mailboxes[0].Messages = []scriptedRFC7162Message{victim, forger}
-	server.setSnapshot(overlap)
-	second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr)
-	require.NoError(err, "the overlapping forged copy must not disturb the archive")
-	require.NoError(second.Close())
-	memberships := queryScriptedRFC7162Memberships(t, st, source.ID)
-	assert.ElementsMatch([]string{"INBOX|1|[\"\\\\Seen\"]", "INBOX|2|[\"\\\\Seen\"]"}, memberships,
-		"the overlap sync binds the forged copy's membership to the archived row")
+	if !legacy {
+		server.setSnapshot(overlap)
+		second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr)
+		require.NoError(err)
+		require.NoError(second.Close())
+		ids, err := st.GetMessageIDsByRFC822ID(t.Context(), source.ID, "<"+victim.MessageID+">")
+		require.NoError(err)
+		require.Len(ids, 2)
+		assert.Equal(id, ids[0])
+		for i, msg := range []scriptedRFC7162Message{victim, forger} {
+			raw, err := st.GetMessageRaw(ids[i])
+			require.NoError(err)
+			assert.Equal(scriptedRFC7162RawMessage(msg), string(raw))
+		}
+		return
+	}
+	// Older archives bound both UIDs to the original row by Message-ID.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO imap_message_memberships (source_id,mailbox,uidvalidity,uid,message_id,flags)
+ SELECT source_id,mailbox,uidvalidity,2,message_id,flags FROM imap_message_memberships WHERE message_id = ? AND uid = 1`), id)
+	require.NoError(err)
+	require.Len(queryScriptedRFC7162Memberships(t, st, source.ID), 2)
 
 	vanished := overlap.clone()
 	vanished.Mailboxes[0].HighestModSeq = 3
@@ -1468,13 +1496,14 @@ func TestIMAPRelocationConfiguredConflictDenied(t *testing.T) {
 // returns the raw Full result, so tests can distinguish a completed run that
 // reports per-item errors from an aborted one.
 func runScriptedRelocationSyncSummary(
-	t *testing.T, st *store.Store, identifier, addr string,
+	t *testing.T, st *store.Store, identifier, addr string, extra ...imap.Option,
 ) (*gmail.SyncSummary, error) {
 	t.Helper()
 	testCtx := scriptedSyncTestContext(t)
 	source, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
-	client := newScriptedRFC7162Client(t, addr, imapFolderStateOptionsForTest(testCtx, st, source, false)...)
+	opts := imapFolderStateOptionsForTest(testCtx, st, source, false)
+	client := newScriptedRFC7162Client(t, addr, append(opts, extra...)...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
@@ -1837,12 +1866,6 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 		message.Body = "draftmirrorword"
 		return message
 	}
-	filler := func(n int) scriptedRFC7162Message {
-		message := newScriptedRFC7162Message(imapapi.UID(n),
-			fmt.Sprintf("alias-fill-%d@example.test", n), imapapi.FlagSeen)
-		message.Body = fmt.Sprintf("fillerbody%d", n)
-		return message
-	}
 
 	baseline := scriptedRFC7162Snapshot{Capabilities: scriptedRFC7162Capabilities(), Mailboxes: []scriptedRFC7162Mailbox{
 		scriptedRFC7162Inbox(55, 1, 1),
@@ -1858,21 +1881,13 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 	require.NoError(err)
 	require.Positive(id)
 
-	// Binding sync: three All Mail mirrors and filler INBOX mail appear.
-	// The client's listing selects one mirror as the canonical All Mail
-	// representative; the others are stubbed and saved as memberships.
+	// Bind one preferred mirror, then seed the other aliases as an older
+	// archive that matched all three by Message-ID would have done.
 	binding := baseline.clone()
-	binding.Mailboxes[0].UIDNext = 104
-	binding.Mailboxes[0].HighestModSeq = 2
-	binding.Mailboxes[0].ChangedUIDs = nil
-	for uid := 1; uid <= 103; uid++ {
-		binding.Mailboxes[0].ChangedUIDs = append(binding.Mailboxes[0].ChangedUIDs, imapapi.UID(uid))
-		binding.Mailboxes[0].Messages = append(binding.Mailboxes[0].Messages, filler(uid))
-	}
 	binding.Mailboxes[2].UIDNext = 4
 	binding.Mailboxes[2].HighestModSeq = 2
-	binding.Mailboxes[2].ChangedUIDs = []imapapi.UID{1, 2, 3}
-	binding.Mailboxes[2].Messages = []scriptedRFC7162Message{mirror(1), mirror(2), mirror(3)}
+	binding.Mailboxes[2].ChangedUIDs = []imapapi.UID{1}
+	binding.Mailboxes[2].Messages = []scriptedRFC7162Message{mirror(1)}
 	server.setSnapshot(binding)
 	second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr)
 	require.NoError(err)
@@ -1880,45 +1895,40 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 	bound, err := st.GetMessage(id)
 	require.NoError(err)
 	canonicalKey := bound.SourceMessageID
-	require.Regexp("^All Mail\\|\\d$", canonicalKey,
-		"preferred adoption takes an All Mail canonical key")
-	canonicalUID := int(canonicalKey[len("All Mail|")] - '0')
-	var others []int
-	for uid := 1; uid <= 3; uid++ {
-		if uid != canonicalUID {
-			others = append(others, uid)
-		}
+	require.Equal("All Mail|1", canonicalKey)
+	for _, uid := range []int{2, 3} {
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO imap_message_memberships (source_id,mailbox,uidvalidity,uid,message_id,flags)
+ SELECT source_id,mailbox,uidvalidity,?,message_id,flags FROM imap_message_memberships WHERE message_id = ? AND mailbox = 'All Mail' AND uid = 1`), uid, id)
+		require.NoError(err)
 	}
-	require.Len(others, 2)
 	beforeStates, err := st.GetIMAPFolderStates(source.ID)
 	require.NoError(err)
 
 	// Failing sync: the canonical mirror vanishes, the selector's candidate
 	// cannot be fetched, the remaining alias only changes flags, and two new
-	// unrelated messages arrive. Enough filler keeps the flag-changed alias
-	// on the second page.
+	// unrelated messages arrive. List one ID per page so the flag-changed
+	// alias lands on a later page.
 	failing := binding.clone()
-	failing.Mailboxes[0].UIDNext = 106
+	failing.Mailboxes[0].UIDNext = 3
 	failing.Mailboxes[0].HighestModSeq = 3
-	failing.Mailboxes[0].ChangedUIDs = []imapapi.UID{104, 105}
-	failing.Mailboxes[0].Messages = append([]scriptedRFC7162Message(nil), binding.Mailboxes[0].Messages...)
-	for _, n := range []int{104, 105} {
+	failing.Mailboxes[0].ChangedUIDs = []imapapi.UID{1, 2}
+	for _, n := range []int{1, 2} {
 		message := newScriptedRFC7162Message(imapapi.UID(n),
 			fmt.Sprintf("alias-new-%d@example.test", n), imapapi.FlagSeen)
 		message.Body = fmt.Sprintf("newbody%d", n)
 		failing.Mailboxes[0].Messages = append(failing.Mailboxes[0].Messages, message)
 	}
-	unreadable := mirror(imapapi.UID(others[0]))
+	unreadable := mirror(2)
 	unreadable.MissingRaw = true
-	flagged := mirror(imapapi.UID(others[1]))
+	flagged := mirror(3)
 	flagged.Flags = []imapapi.Flag{imapapi.FlagSeen, imapapi.FlagFlagged}
 	failing.Mailboxes[2].HighestModSeq = 3
-	failing.Mailboxes[2].VanishedUIDs = []imapapi.UID{imapapi.UID(canonicalUID)}
-	failing.Mailboxes[2].ChangedUIDs = []imapapi.UID{imapapi.UID(others[1])}
+	failing.Mailboxes[2].VanishedUIDs = []imapapi.UID{1}
+	failing.Mailboxes[2].ChangedUIDs = []imapapi.UID{3}
 	failing.Mailboxes[2].Messages = []scriptedRFC7162Message{unreadable, flagged}
 	server.setSnapshot(failing)
 
-	summary, fullErr := runScriptedRelocationSyncSummary(t, st, identifier, addr)
+	summary, fullErr := runScriptedRelocationSyncSummary(t, st, identifier, addr, imap.WithListPageSize(1))
 	require.NoError(fullErr, "the failing candidate defers instead of aborting the run")
 	require.Positive(summary.Errors)
 	assert.Equal(int64(2), summary.MessagesAdded, "unrelated new mail still ingests")
@@ -1936,7 +1946,7 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 	assert.Equal(beforeStates, afterStates, "a run reporting errors publishes no folder state")
 
 	// A repeated failing attempt stays stable.
-	summary, fullErr = runScriptedRelocationSyncSummary(t, st, identifier, addr)
+	summary, fullErr = runScriptedRelocationSyncSummary(t, st, identifier, addr, imap.WithListPageSize(1))
 	require.NoError(fullErr)
 	require.Positive(summary.Errors)
 	after, err = st.GetMessage(id)
@@ -1946,7 +1956,7 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 	// Recovery: the candidate becomes fetchable; relocation and publication
 	// complete on the fresh successful attempt.
 	recovered := failing.clone()
-	recovered.Mailboxes[2].Messages = []scriptedRFC7162Message{mirror(imapapi.UID(others[0])), flagged}
+	recovered.Mailboxes[2].Messages = []scriptedRFC7162Message{mirror(2), flagged}
 	recovered.Mailboxes[2].HighestModSeq = 4
 	server.setSnapshot(recovered)
 	fixed, _, err := runScriptedRFC7162Sync(t, st, identifier, addr)
