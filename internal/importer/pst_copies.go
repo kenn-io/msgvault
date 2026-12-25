@@ -2,20 +2,43 @@ package importer
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/store"
 )
+
+// updateEarlierCopy gives the message an earlier PST archive saved this copy's
+// folder label and, with attachment storage on, the attachments it lacks.
+func updateEarlierCopy(
+	ctx context.Context, st *store.Store, sourceID, messageID, labelID int64,
+	attachmentsDir string, raw []byte, log *slog.Logger, images *remoteimage.Fetcher,
+) error {
+	if labelID != 0 {
+		// A cancel checkpoints past this message, so save its folder label
+		// even after one.
+		if err := st.AddMessageLabels(context.WithoutCancel(ctx), messageID, []int64{labelID}); err != nil {
+			return fmt.Errorf("add folder label: %w", err)
+		}
+	}
+	if attachmentsDir == "" {
+		return nil
+	}
+	err := repairSavedMessage(ctx, st, sourceID, attachmentsDir, messageID, raw, log, images)
+	// The repair indexes this export's text, so index the saved message again.
+	return errors.Join(err, st.RefreshStoredMessageFTSContext(context.WithoutCancel(ctx), messageID))
+}
 
 // earlierPstCopy returns the message another PST archive already saved in this
 // source with raw's Message-ID, date, and sender, or 0. A changed or newer
 // export has new source message IDs, so only these show it's the same mail.
-// Copies listed in incomplete still miss content, so they don't count.
 func earlierPstCopy(
 	ctx context.Context, st *store.Store, sourceID int64, archivePrefix string,
-	raw []byte, fallbackDate time.Time, rules []mime.RelayedSenderRule, incomplete map[string]bool,
+	raw []byte, fallbackDate time.Time, rules []mime.RelayedSenderRule,
 ) (int64, error) {
 	rfcID, _, _ := mime.ParseThreadingHeaders(raw)
 	copies, err := st.PstCopiesByMessageIDContext(ctx, sourceID, rfcID, archivePrefix)
@@ -40,7 +63,7 @@ func earlierPstCopy(
 		return 0, err
 	}
 	for _, c := range copies {
-		if !incomplete[c.SourceMessageID] && c.SentAt.Valid && c.SentAt.Time.Unix() == sentAt.Unix() && c.SenderID == sender {
+		if c.SentAt.Valid && c.SentAt.Time.Unix() == sentAt.Unix() && c.SenderID == sender {
 			return c.ID, nil
 		}
 	}

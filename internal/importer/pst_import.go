@@ -301,12 +301,6 @@ func importPstWithBatchSize(
 		}
 	}
 	retryArchive := len(unresolvedHere) > 0
-	// Messages, from any archive, that an import left short of content.
-	incomplete := make(map[string]bool)
-	for _, item := range unresolvedBefore {
-		id, _, _ := strings.Cut(item.SourceMessageID, "#")
-		incomplete[id] = true
-	}
 	earlierOmission := func(msgID string) bool {
 		_, message := unresolvedHere[msgID]
 		_, attachments := unresolvedHere[msgID+"#attachments"]
@@ -602,7 +596,7 @@ func importPstWithBatchSize(
 			if _, archived := existingAny[p.SourceMsgID]; archived {
 				continue
 			}
-			id, err := findEarlierPstCopy(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate, opts.RelayedSenders, incomplete)
+			id, err := findEarlierPstCopy(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate, opts.RelayedSenders)
 			if ctx.Err() != nil {
 				stopAt(0)
 				return true
@@ -634,17 +628,11 @@ func importPstWithBatchSize(
 				if p.AttachmentKind != "" {
 					incompleteRead = true
 				}
-				// A cancel checkpoints past this message, so save its folder
-				// label even after one.
-				var err error
-				if p.LabelID != 0 {
-					err = st.AddMessageLabels(context.WithoutCancel(ctx), id, []int64{p.LabelID})
+				dir := ""
+				if p.HasAttachments {
+					dir = opts.AttachmentsDir
 				}
-				// The earlier import may have left this copy's attachments unsaved.
-				if err == nil && p.HasAttachments && opts.AttachmentsDir != "" {
-					err = repairSavedMessage(ctx, st, src.ID, opts.AttachmentsDir, id, p.Raw, log, opts.RemoteImages)
-				}
-				if err != nil {
+				if err := updateEarlierCopy(ctx, st, src.ID, id, p.LabelID, dir, p.Raw, log, opts.RemoteImages); err != nil {
 					if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
 						stopAt(i)
 						return true

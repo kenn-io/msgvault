@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 	"time"
 
@@ -278,12 +279,6 @@ func TestImportPst_LaterExportAddsOnlyNewMail(t *testing.T) {
 	assert.Equal(first.MessagesAdded, second.MessagesSkipped)
 	assert.Equal(int(first.MessagesAdded), messageCount())
 	assert.Equal(labels, labelCount(), "skipped messages get their folder labels")
-
-	// A copy still missing content doesn't stand in for the later one.
-	pstOmission(t, st, first.SourceID, "#attachments", "pst_attachments_unreadable")
-	third, err := ImportPst(t.Context(), st, laterPstExport(t, 2), opts)
-	require.NoError(err)
-	assert.Equal(int64(1), third.MessagesAdded)
 }
 
 // laterPstExport copies support.pst with the header counter Outlook raises on
@@ -368,6 +363,68 @@ func TestImportPst_EarlierCopyGetsMissingAttachments(t *testing.T) {
 	assert.Equal(int(first.MessagesAdded), attachmentCount())
 }
 
+// Not parallel: it replaces the message and attachment readers.
+func TestImportPst_LaterExportKeepsEarlierSubjectSearchable(t *testing.T) {
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	extract, read := extractPstMessage, readPstAttachments
+	t.Cleanup(func() { extractPstMessage, readPstAttachments = extract, read })
+	subject := "originalword"
+	subjectLine := regexp.MustCompile(`(?mi)^Subject:[^\r\n]*`)
+	extractPstMessage = func(msg *pstlib.Message, folder string, limit int64) (*pstreader.MessageEntry, error) {
+		entry, err := extract(msg, folder, limit)
+		if err == nil {
+			entry.Subject = subject
+			entry.TransportHeaders = subjectLine.ReplaceAllString(entry.TransportHeaders, "Subject: "+subject)
+		}
+		return entry, err
+	}
+	readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
+		return []pstreader.AttachmentEntry{{Filename: "note.txt", MIMEType: "text/plain", Content: []byte("synthetic")}}, nil
+	}
+	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+	first, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
+	require.NoError(err)
+
+	subject = "laterword"
+	_, err = ImportPst(t.Context(), st, laterPstExport(t), opts)
+	require.NoError(err)
+	_, hits, err := st.SearchMessages("originalword", 0, 10)
+	require.NoError(err)
+	require.Equal(first.MessagesAdded, hits)
+}
+
+// Not parallel: it replaces the attachment reader.
+func TestImportPst_OverLimitAttachmentsAreNotAddedAgain(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	read := readPstAttachments
+	t.Cleanup(func() { readPstAttachments = read })
+	readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
+		return nil, pstreader.ErrAttachmentsOverLimit
+	}
+	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+	count := func(table string) (n int) {
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+table).Scan(&n))
+		return n
+	}
+	for _, path := range []string{filepath.Join(pstTestdataDir, "support.pst"), laterPstExport(t), laterPstExport(t, 2)} {
+		_, err := ImportPst(t.Context(), st, path, opts)
+		require.NoError(err)
+		assert.Equal(17, count("messages"))
+	}
+
+	// An export that can read them gives them to the earlier copies.
+	readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
+		return []pstreader.AttachmentEntry{{Filename: "note.txt", MIMEType: "text/plain", Content: []byte("synthetic")}}, nil
+	}
+	_, err := ImportPst(t.Context(), st, laterPstExport(t, 3), opts)
+	require.NoError(err)
+	assert.Equal(17, count("messages"))
+	assert.Equal(17, count("attachments"))
+}
+
 // Not parallel: it replaces the earlier copy lookup.
 func TestImportPst_FailedExistenceCheckSavesNothing(t *testing.T) {
 	for _, tc := range []struct {
@@ -391,7 +448,7 @@ func TestImportPst_FailedExistenceCheckSavesNothing(t *testing.T) {
 			name: "earlier copy lookup",
 			damage: func(t *testing.T, _ *store.Store) {
 				t.Helper()
-				findEarlierPstCopy = func(context.Context, *store.Store, int64, string, []byte, time.Time, []mime.RelayedSenderRule, map[string]bool) (int64, error) {
+				findEarlierPstCopy = func(context.Context, *store.Store, int64, string, []byte, time.Time, []mime.RelayedSenderRule) (int64, error) {
 					return 0, errors.New("lookup failed")
 				}
 			},
