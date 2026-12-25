@@ -1485,6 +1485,8 @@ components:
           x-oapi-codegen-extra-tags:
             validate: omitempty
           x-omitempty: false
+        event_type:
+          type: string
         message_id:
           format: int64
           type: integer
@@ -6098,6 +6100,9 @@ components:
           items:
             $ref: "#/components/schemas/ExploreSort"
           type: array
+        timezone:
+          description: IANA timezone of the after and before filters; all-day calendar events then match by their own date
+          type: string
       type: object
     ExploreHTTPResponse:
       properties:
@@ -13666,6 +13671,8 @@ components:
           type: string
         name:
           type: string
+        notice:
+          type: string
         num_results:
           format: int64
           type: integer
@@ -18996,6 +19003,8 @@ components:
           type: integer
         channel:
           type: string
+        conversation_title:
+          type: string
         first_at:
           format: date-time
           type: string
@@ -19143,6 +19152,8 @@ components:
           type: string
         end_date:
           type: string
+        event_type:
+          type: string
         linked_transcript_ids:
           items:
             format: int64
@@ -19165,6 +19176,8 @@ components:
     TimelineMessageEntry:
       properties:
         channel:
+          type: string
+        conversation_title:
           type: string
         direction:
           type: string

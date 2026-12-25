@@ -516,6 +516,13 @@ func (e *Engine) expandParticipantFilterClusters(ctx context.Context, explore qu
 		}
 		explore.Context.AdditionalParticipantGroups[i] = expandedGroup
 	}
+	if _, _, err := validateRelationshipTimezone(explore.Context.Timezone); err != nil {
+		return explore, err
+	}
+	explore.Context, err = e.WithAllDayIDs(ctx, explore.Context, 0)
+	if err != nil {
+		return explore, err
+	}
 	return explore, nil
 }
 

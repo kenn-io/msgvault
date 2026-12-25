@@ -830,7 +830,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		args = append(args, accountArgs...)
 	}
 	// Structured scopes narrow candidates before any limit applies.
-	if scopeConditions, scopeArgs := search.AccountScopeConditions(q.AccountScopes, "m"); len(scopeConditions) > 0 {
+	if scopeConditions, scopeArgs := search.CandidateConditions(q.AccountScopes, q.ParticipantGroups, q.DomainGroups, "m"); len(scopeConditions) > 0 {
 		conditions = append(conditions, scopeConditions...)
 		args = append(args, scopeArgs...)
 	}
@@ -928,14 +928,9 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		timestampExpr = "julianday(" + timestampExpr + ")"
 		boundExpr = "julianday(?)"
 	}
-	if q.AfterDate != nil {
-		conditions = append(conditions, timestampExpr+" >= "+boundExpr)
-		args = append(args, q.AfterDate.UTC())
-	}
-	if q.BeforeDate != nil {
-		conditions = append(conditions, timestampExpr+" < "+boundExpr)
-		args = append(args, q.BeforeDate.UTC())
-	}
+	dateConditions, dateArgs := s.searchDateConditions(q, timestampExpr, boundExpr)
+	conditions = append(conditions, dateConditions...)
+	args = append(args, dateArgs...)
 
 	// Operators come last so a condition before them identifies a search
 	// already narrowed by another filter.
@@ -1147,6 +1142,15 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		operators: operators, conditions: conditions, join: ftsJoin, where: strings.Join(conditions, " AND "), orderBy: orderBy,
 		args: args, orderArgs: orderArgs, rank: rank, fts: ftsUsed,
 	}
+}
+
+func (s *Store) searchDateConditions(q *search.Query, timestampExpr, boundExpr string) ([]string, []any) {
+	var args []any
+	conditions := search.DateConditions(q.AfterDate, q.BeforeDate, q.TimedAfterDate, q.TimedBeforeDate, timestampExpr, s.IsPostgreSQL(), func(t time.Time) string {
+		args = append(args, t.UTC())
+		return boundExpr
+	})
+	return conditions, args
 }
 
 // newestMessageSearchPlan orders common searches by date, using the date index

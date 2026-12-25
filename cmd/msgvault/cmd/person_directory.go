@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -137,7 +136,7 @@ func writePersonDirectoryPage(cmd *cobra.Command, page *generated.DirectoryPeopl
 	if jsonOutput {
 		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), page, json.Deterministic(true))
 	}
-	writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	writer := newTableWriter(cmd.OutOrStdout())
 	_, _ = fmt.Fprintln(writer, "ID\tDISPLAY NAME\tLIST\tLAST CONTACT\tDUE\tSTATUS")
 	for _, person := range page.People {
 		list, due, status := "-", "-", store.CadenceUnknown

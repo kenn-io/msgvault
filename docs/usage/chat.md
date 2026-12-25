@@ -417,8 +417,8 @@ require daemon API schema 3.9.0 or newer. Upgrade the daemon when the bridge
 requests it.
 
 With optional write flags off, the default stdio `tools/list` response budget
-(including output schemas) is capped in tests at 334,488 bytes for an mbox-only
-archive and 399,660 bytes with every family available.
+(including output schemas) is capped in tests at 334,742 bytes for an mbox-only
+archive and 399,914 bytes with every family available.
 
 ### Claude Desktop configuration
 

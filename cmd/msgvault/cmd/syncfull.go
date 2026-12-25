@@ -15,7 +15,9 @@ import (
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/gmail"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/importer"
@@ -789,7 +791,7 @@ func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx conte
 		fmt.Printf("  Messages:      %d found, %d added, %d skipped\n",
 			summary.MessagesFound, summary.MessagesAdded, summary.MessagesSkipped)
 	}
-	fmt.Printf("  Downloaded:    %.2f MB\n", float64(summary.BytesDownloaded)/(1024*1024))
+	fmt.Printf("  Downloaded:    %s\n", export.FormatBytesLong(summary.BytesDownloaded))
 	if summary.Errors > 0 {
 		fmt.Printf("  Errors:        %d\n", summary.Errors)
 	}
@@ -1045,7 +1047,7 @@ func (p *CLIProgress) printProgress() {
 	}
 
 	// Format elapsed time nicely
-	elapsedStr := formatCLIProgressDuration(elapsed, cliProgressDurationSpaced)
+	elapsedStr := cliprogress.FormatDuration(elapsed, cliprogress.DurationSpaced)
 
 	// Format latest message date if available
 	dateStr := ""

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -104,6 +105,422 @@ func TestConversationPolicyPeopleMixedEvidenceRetraction(t *testing.T) {
 	requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
 	assertions.Empty(policyFactValues(t, s, person))
 }
+
+func TestConversationPolicyPeopleMessageMovedToColdRoom(t *testing.T) {
+	s, person, source, message, _ := policyFactFixture(t)
+	room, err := s.EnsureConversation(t.Context(), source, "cold-room", "Cold Room")
+	require.NoError(t, err)
+	require.NoError(t, setPolicyTier(t, s, source, "cold-room", conversationpolicy.Cold))
+	var sender int64
+	require.NoError(t, s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, message).Scan(&sender))
+	_, err = s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "fact-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	assert.Empty(t, policyFactValues(t, s, person))
+	full, err := s.EnsureConversation(t.Context(), source, "policy-room", "Policy Room")
+	require.NoError(t, err)
+	_, err = s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "fact-message", ConversationID: full, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	assert.Len(t, policyFactValues(t, s, person), 1)
+}
+func TestConversationPolicyPeopleMessageMoveFencesEnrichmentAndFindsEvidenceByIndex(t *testing.T) {
+	s, person, source, message, _ := policyFactFixture(t)
+	room, err := s.EnsureConversation(t.Context(), source, "cold-room", "Cold Room")
+	require.NoError(t, err)
+	require.NoError(t, setPolicyTier(t, s, source, "cold-room", conversationpolicy.Cold))
+	_, err = s.db.Exec(`INSERT INTO person_tracking(person_id) VALUES (?) ON CONFLICT DO NOTHING`, person)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`INSERT INTO provider_consents(purpose,id,fingerprint,granted_by) VALUES (?,1,?,'test')`,
+		string(ConsentPersonEnrichment), strings.Repeat("a", 64))
+	require.NoError(t, err)
+	var cited sql.NullInt64
+	require.NoError(t, s.db.QueryRow(`SELECT cited_message_id FROM person_fact_evidence WHERE person_id=?`, person).Scan(&cited))
+	assert.Equal(t, message, cited.Int64)
+	var before int64
+	require.NoError(t, s.db.QueryRow(`SELECT revision FROM persons WHERE id=?`, person).Scan(&before))
+	var sender int64
+	require.NoError(t, s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, message).Scan(&sender))
+	_, err = s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "fact-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+	require.NoError(t, err)
+	var after int64
+	require.NoError(t, s.db.QueryRow(`SELECT revision FROM persons WHERE id=?`, person).Scan(&after))
+	assert.Greater(t, after, before)
+}
+
+func TestConversationPolicyPeopleMoveBetweenColdRoomsLeavesPeopleAlone(t *testing.T) {
+	s, person, source, message, _ := policyFactFixture(t)
+	first, err := s.EnsureConversation(t.Context(), source, "cold-one", "Cold One")
+	require.NoError(t, err)
+	second, err := s.EnsureConversation(t.Context(), source, "cold-two", "Cold Two")
+	require.NoError(t, err)
+	require.NoError(t, setPolicyTier(t, s, source, "cold-one", conversationpolicy.Cold))
+	require.NoError(t, setPolicyTier(t, s, source, "cold-two", conversationpolicy.Cold))
+	var sender int64
+	require.NoError(t, s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, message).Scan(&sender))
+	move := func(room int64) {
+		_, err := s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "fact-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+		require.NoError(t, err)
+	}
+	move(first)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	_, err = s.db.Exec(`INSERT INTO person_tracking(person_id) VALUES (?) ON CONFLICT DO NOTHING`, person)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`INSERT INTO provider_consents(purpose,id,fingerprint,granted_by) VALUES (?,1,?,'test')`,
+		string(ConsentPersonEnrichment), strings.Repeat("a", 64))
+	require.NoError(t, err)
+	var revision, policy int64
+	read := func() {
+		require.NoError(t, s.db.QueryRow(`SELECT revision FROM persons WHERE id=?`, person).Scan(&revision))
+		require.NoError(t, s.db.QueryRow(`SELECT CAST(value AS BIGINT) FROM archive_metadata WHERE key=?`, conversationPolicyRevisionKey).Scan(&policy))
+	}
+	read()
+	beforeRevision, beforePolicy := revision, policy
+	move(second)
+	read()
+	assert.Equal(t, beforeRevision, revision)
+	assert.Equal(t, beforePolicy, policy)
+	var queued int
+	require.NoError(t, s.db.QueryRow(`SELECT COUNT(*) FROM conversation_policy_people_refresh`).Scan(&queued))
+	assert.Zero(t, queued)
+}
+
+func TestConversationPolicyPeopleMovedGroupEvidenceOfNonParticipant(t *testing.T) {
+	s, person, source, message, _ := policyFactFixture(t)
+	// The person supports the fact as a member of the Full room, not as the
+	// message's sender or recipient, so the cold room's roster never names them.
+	var personParticipant int64
+	require.NoError(t, s.db.QueryRow(`SELECT participant_id FROM person_participants WHERE person_id=?`, person).Scan(&personParticipant))
+	var full int64
+	require.NoError(t, s.db.QueryRow(`SELECT conversation_id FROM messages WHERE id=?`, message).Scan(&full))
+	_, err := s.db.Exec(`INSERT INTO conversation_participants(conversation_id,participant_id,role) VALUES (?,?,'member')`, full, personParticipant)
+	require.NoError(t, err)
+	other, err := s.EnsureParticipant("other@example.test", "Other", "example.test")
+	require.NoError(t, err)
+	cold, err := s.EnsureConversation(t.Context(), source, "cold-room", "Cold Room")
+	require.NoError(t, err)
+	require.NoError(t, setPolicyTier(t, s, source, "cold-room", conversationpolicy.Cold))
+	_, err = s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "fact-message", ConversationID: cold, MessageType: "chat", SenderID: sql.NullInt64{Int64: other, Valid: true}})
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	assert.Empty(t, policyFactValues(t, s, person))
+}
+
+func TestConversationPolicyPeopleMoveColdThenColdBeforeRefresh(t *testing.T) {
+	s, person, source, message, _ := policyFactFixture(t)
+	first, err := s.EnsureConversation(t.Context(), source, "cold-one", "Cold One")
+	require.NoError(t, err)
+	second, err := s.EnsureConversation(t.Context(), source, "cold-two", "Cold Two")
+	require.NoError(t, err)
+	require.NoError(t, setPolicyTier(t, s, source, "cold-one", conversationpolicy.Cold))
+	require.NoError(t, setPolicyTier(t, s, source, "cold-two", conversationpolicy.Cold))
+	var sender int64
+	require.NoError(t, s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, message).Scan(&sender))
+	for _, room := range []int64{first, second} {
+		_, err := s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "fact-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+		require.NoError(t, err)
+	}
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	assert.Empty(t, policyFactValues(t, s, person))
+}
+
+func TestConversationPolicyPeopleMoveToFullWakesCleanup(t *testing.T) {
+	s, _, source, message, _ := policyFactFixture(t)
+	cold, err := s.EnsureConversation(t.Context(), source, "cold-room", "Cold Room")
+	require.NoError(t, err)
+	require.NoError(t, setPolicyTier(t, s, source, "cold-room", conversationpolicy.Cold))
+	var sender, full int64
+	require.NoError(t, s.db.QueryRow(`SELECT sender_id, conversation_id FROM messages WHERE id=?`, message).Scan(&sender, &full))
+	move := func(room int64) {
+		_, err := s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "fact-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+		require.NoError(t, err)
+	}
+	move(cold)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	target, _, err := s.ConversationPolicyCleanupPending(t.Context())
+	require.NoError(t, err)
+	_, err = s.AcknowledgeConversationPolicyCleanup(t.Context(), target)
+	require.NoError(t, err)
+	move(full)
+	_, pending, err := s.ConversationPolicyCleanupPending(t.Context())
+	require.NoError(t, err)
+	assert.True(t, pending)
+}
+
+func TestConversationPolicyPeopleSameRevisionMove(t *testing.T) {
+	ctx := t.Context()
+	s, person, source, first, _ := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Policy Company","domain":"policy.example"},"title":"Engineer"}`, nil)
+	if s.IsPostgreSQL() {
+		t.Skip("the interleaving is simulated with a SQLite trigger")
+	}
+	claim := personFactProjectionClaim(person, projectionTargetBySlug(t, s, AttributeSlugPrimaryChannel), `"chat"`, "channel")
+	addIndependentPolicyEvidence(t, s, person, source, first, "independent", claim)
+	dest, err := s.EnsureConversation(ctx, source, "destination", "Destination")
+	require.NoError(t, err)
+	other, err := s.EnsureConversation(ctx, source, "other", "Other")
+	require.NoError(t, err)
+	require.NoError(t, setPolicyTier(t, s, source, "destination", conversationpolicy.Cold))
+	require.NoError(t, setPolicyTier(t, s, source, "other", conversationpolicy.Cold))
+	_, err = s.db.Exec(`UPDATE messages SET conversation_id=CASE WHEN id=? THEN ? ELSE ? END WHERE source_id=?`, first, dest, other, source)
+	require.NoError(t, err)
+	require.NoError(t, s.backfillPersonFactEvidenceCitedMessage(ctx))
+
+	// Move the second message after the first room's evidence has been read.
+	_, err = s.db.Exec(fmt.Sprintf(`CREATE TRIGGER move_second AFTER INSERT ON person_fact_generations
+		BEGIN UPDATE messages SET conversation_id=%d WHERE conversation_id=%d; END`, dest, other))
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(ctx))
+	require.Len(t, policyFactValues(t, s, person), 1)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(ctx))
+	assert.Empty(t, policyFactValues(t, s, person))
+}
+
+func TestConversationPolicyPeopleMovedAgainDuringRefreshStaysQueued(t *testing.T) {
+	s, _, source, message, _ := policyFactFixture(t)
+	if s.IsPostgreSQL() {
+		t.Skip("the interleaving is simulated with a SQLite trigger")
+	}
+	first, err := s.EnsureConversation(t.Context(), source, "cold-one", "Cold One")
+	require.NoError(t, err)
+	second, err := s.EnsureConversation(t.Context(), source, "cold-two", "Cold Two")
+	require.NoError(t, err)
+	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source, "cold-one", conversationpolicy.Cold))
+	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source, "cold-two", conversationpolicy.Cold))
+	var sender int64
+	require.NoError(t, s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, message).Scan(&sender))
+	_, err = s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "fact-message", ConversationID: first, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+	require.NoError(t, err)
+	// The message moves again after the drain read its room and before it
+	// finished rebuilding the people.
+	_, err = s.db.Exec(fmt.Sprintf(`CREATE TRIGGER move_during_refresh AFTER INSERT ON person_fact_generations
+		BEGIN UPDATE messages SET conversation_id=%d WHERE id=%d; END`, second, message))
+	require.NoError(t, err)
+	_, err = s.db.Exec(`DELETE FROM conversation_policy_people_refresh`)
+	require.NoError(t, err)
+	var before int
+	require.NoError(t, s.db.QueryRow(`SELECT COUNT(*) FROM conversation_policy_people_refresh_messages WHERE message_id=?`, message).Scan(&before))
+	require.Equal(t, 1, before)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	var room int64
+	require.NoError(t, s.db.QueryRow(`SELECT conversation_id FROM messages WHERE id=?`, message).Scan(&room))
+	require.Equal(t, second, room, "trigger did not fire")
+	var queued int
+	require.NoError(t, s.db.QueryRow(`SELECT COUNT(*) FROM conversation_policy_people_refresh_messages WHERE message_id=?`, message).Scan(&queued))
+	assert.Equal(t, 1, queued)
+}
+
+func queuedColdMessage(t *testing.T) (*Store, int64, int64, int64, func(int64)) {
+	t.Helper()
+	s, _, source, message, _ := policyFactFixture(t)
+	first, err := s.EnsureConversation(t.Context(), source, "cold-one", "Cold One")
+	require.NoError(t, err)
+	second, err := s.EnsureConversation(t.Context(), source, "cold-two", "Cold Two")
+	require.NoError(t, err)
+	require.NoError(t, setPolicyTier(t, s, source, "cold-one", conversationpolicy.Cold))
+	require.NoError(t, setPolicyTier(t, s, source, "cold-two", conversationpolicy.Cold))
+	var sender int64
+	require.NoError(t, s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, message).Scan(&sender))
+	move := func(room int64) {
+		_, err := s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "fact-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+		require.NoError(t, err)
+	}
+	move(first)
+	return s, message, first, second, move
+}
+
+func TestConversationPolicyPeopleQueuedMessageRoundTrip(t *testing.T) {
+	s, message, first, second, move := queuedColdMessage(t)
+	revision := func() int64 {
+		var rev int64
+		require.NoError(t, s.db.QueryRow(`SELECT policy_revision FROM conversation_policy_people_refresh_messages WHERE message_id=?`, message).Scan(&rev))
+		return rev
+	}
+	// A refresh that read the first room can miss the evidence while it's
+	// in the second room. Its snapshot must be stale even after the return.
+	before := revision()
+	move(second)
+	away := revision()
+	move(first)
+	assert.Greater(t, away, before)
+	assert.Greater(t, revision(), away)
+}
+
+func TestConversationPolicyPeopleQueuedMessageMovedAgainWakesCleanup(t *testing.T) {
+	s, _, _, second, move := queuedColdMessage(t)
+	target, _, err := s.ConversationPolicyCleanupPending(t.Context())
+	require.NoError(t, err)
+	_, err = s.AcknowledgeConversationPolicyCleanup(t.Context(), target)
+	require.NoError(t, err)
+	move(second)
+	_, pending, err := s.ConversationPolicyCleanupPending(t.Context())
+	require.NoError(t, err)
+	assert.True(t, pending)
+}
+
+func TestConversationPolicyPeopleSourceMergeIntoColdRoom(t *testing.T) {
+	s, person, source, _, _ := policyFactFixture(t)
+	s.db.SetMaxOpenConns(2) // MergeSources retains its grouped execution-lease baseline.
+	// Beeper rooms with the same provider ID merge into one destination room.
+	const shared = "!shared:example.test"
+	_, err := s.db.Exec(`UPDATE sources SET source_type='beeper' WHERE id=?`, source)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`UPDATE conversations SET source_conversation_id=? WHERE source_id=?`, shared, source)
+	require.NoError(t, err)
+	into, err := s.GetOrCreateSource("beeper", "policy-destination")
+	require.NoError(t, err)
+	_, err = s.EnsureConversation(t.Context(), into.ID, shared, "Shared Room")
+	require.NoError(t, err)
+	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), into.ID, shared, conversationpolicy.Cold))
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	require.Len(t, policyFactValues(t, s, person), 1)
+	authorizePersonEnrichment(t, s, person)
+	var before, after int64
+	require.NoError(t, s.db.QueryRow(`SELECT revision FROM persons WHERE id=?`, person).Scan(&before))
+	_, err = s.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: source, IntoSourceID: into.ID})
+	require.NoError(t, err)
+	// A pending enrichment lookup built from the old room must not publish.
+	require.NoError(t, s.db.QueryRow(`SELECT revision FROM persons WHERE id=?`, person).Scan(&after))
+	assert.Greater(t, after, before)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	assert.Empty(t, policyFactValues(t, s, person))
+}
+
+func authorizePersonEnrichment(t *testing.T, s *Store, person int64) {
+	t.Helper()
+	_, err := s.db.Exec(`INSERT INTO person_tracking(person_id) VALUES (?) ON CONFLICT DO NOTHING`, person)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`INSERT INTO provider_consents(purpose,id,fingerprint,granted_by) VALUES (?,1,?,'test')`,
+		string(ConsentPersonEnrichment), strings.Repeat("a", 64))
+	require.NoError(t, err)
+}
+
+func TestConversationPolicyPeopleChainedSourceMergeIntoColdRoom(t *testing.T) {
+	s, person, a, _, _ := policyFactFixture(t)
+	s.db.SetMaxOpenConns(2) // MergeSources retains its grouped execution-lease baseline.
+	const shared = "!shared:example.test"
+	_, err := s.db.Exec(`UPDATE sources SET source_type='beeper' WHERE id=?`, a)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`UPDATE conversations SET source_conversation_id=? WHERE source_id=?`, shared, a)
+	require.NoError(t, err)
+	var rooms [2]int64
+	for i, tier := range []conversationpolicy.Tier{conversationpolicy.Full, conversationpolicy.Cold} {
+		source, err := s.GetOrCreateSource("beeper", fmt.Sprintf("policy-destination-%d", i))
+		require.NoError(t, err)
+		rooms[i] = source.ID
+		_, err = s.EnsureConversation(t.Context(), source.ID, shared, "Shared Room")
+		require.NoError(t, err)
+		require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, shared, tier))
+	}
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	// A merges into B, whose room is Full, so the fact stays. B then merges
+	// into C, whose room is Cold, and carries A's messages along.
+	_, err = s.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: a, IntoSourceID: rooms[0]})
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	require.Len(t, policyFactValues(t, s, person), 1)
+	_, err = s.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: rooms[0], IntoSourceID: rooms[1]})
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	assert.Empty(t, policyFactValues(t, s, person))
+}
+
+func TestConversationPolicyPeopleIntermediateSourceEvidenceAfterChainedMerge(t *testing.T) {
+	s, person, a, _, _ := policyFactFixture(t)
+	s.db.SetMaxOpenConns(2) // MergeSources retains its grouped execution-lease baseline.
+	const shared = "!shared:example.test"
+	_, err := s.db.Exec(`UPDATE sources SET source_type='beeper' WHERE id=?`, a)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`UPDATE conversations SET source_conversation_id=? WHERE source_id=?`, shared, a)
+	require.NoError(t, err)
+	var sources [2]int64
+	for i := range sources {
+		source, err := s.GetOrCreateSource("beeper", fmt.Sprintf("policy-destination-%d", i))
+		require.NoError(t, err)
+		sources[i] = source.ID
+		_, err = s.EnsureConversation(t.Context(), source.ID, shared, "Shared Room")
+		require.NoError(t, err)
+		require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, shared, conversationpolicy.Full))
+	}
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	_, err = s.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: a, IntoSourceID: sources[0]})
+	require.NoError(t, err)
+	// Evidence recorded while the message lived in the intermediate source cites
+	// that source, which is neither its original nor its final one.
+	var id int64
+	var ref string
+	require.NoError(t, s.db.QueryRow(`SELECT id, source_ref FROM person_fact_evidence WHERE person_id=?`, person).Scan(&id, &ref))
+	decoded, err := peoplesweep.DecodePersonSweepEvidenceRef(ref)
+	require.NoError(t, err)
+	decoded.SourceID = sources[0]
+	decoded.SourceMessageID = fmt.Sprintf("msgvault-archive:%d:%d", a, decoded.MessageID)
+	ref, err = peoplesweep.EncodePersonSweepEvidenceRef(decoded)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`UPDATE person_fact_evidence SET excerpt='quote', source_url='https://example.test', source_ref=? WHERE id=?`, ref, id)
+	require.NoError(t, err)
+	_, err = s.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: sources[0], IntoSourceID: sources[1]})
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	assert.Len(t, policyFactValues(t, s, person), 1)
+	require.NoError(t, s.eraseDeletedMessageEvidence(t.Context(), s.db.DB))
+	var excerpt, url string
+	require.NoError(t, s.db.QueryRow(`SELECT excerpt, source_url FROM person_fact_evidence WHERE id=?`, id).Scan(&excerpt, &url))
+	assert.Equal(t, "quote", excerpt)
+	assert.Equal(t, "https://example.test", url)
+}
+
+func TestUpgradeBootstrapsRoomPolicyBeforeQueueingMovedMessages(t *testing.T) {
+	s, person, _, message, _ := policyFactFixture(t)
+	// An archive from before room policy has no policy rows and has not run
+	// either migration. Its Full room must not look cold to the second.
+	_, err := s.db.Exec(`DELETE FROM conversation_policy`)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`DELETE FROM conversation_policy_people_refresh_messages`)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`DELETE FROM applied_migrations WHERE name IN (?, ?)`,
+		migrationConversationPolicyBootstrap, migrationPersonFactEvidenceCitedMessage)
+	require.NoError(t, err)
+	require.NoError(t, s.InitSchemaContext(t.Context()))
+	var queued int
+	require.NoError(t, s.db.QueryRow(`SELECT COUNT(*) FROM conversation_policy_people_refresh_messages WHERE message_id=?`, message).Scan(&queued))
+	assert.Zero(t, queued)
+	assert.Len(t, policyFactValues(t, s, person), 1)
+}
+
+func TestBackfillQueuesPeopleOfMessagesMovedBeforeUpgrade(t *testing.T) {
+	s, person, source, message, _ := policyFactFixture(t)
+	cold, err := s.EnsureConversation(t.Context(), source, "cold-room", "Cold Room")
+	require.NoError(t, err)
+	require.NoError(t, setPolicyTier(t, s, source, "cold-room", conversationpolicy.Cold))
+	// A move made before upgrade left no refresh behind.
+	_, err = s.db.Exec(`UPDATE messages SET conversation_id=? WHERE id=?`, cold, message)
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	require.Len(t, policyFactValues(t, s, person), 1)
+	target, _, err := s.ConversationPolicyCleanupPending(t.Context())
+	require.NoError(t, err)
+	_, err = s.AcknowledgeConversationPolicyCleanup(t.Context(), target)
+	require.NoError(t, err)
+	_, pending, err := s.ConversationPolicyCleanupPending(t.Context())
+	require.NoError(t, err)
+	require.False(t, pending)
+	require.NoError(t, s.backfillPersonFactEvidenceCitedMessage(t.Context()))
+	_, pending, err = s.ConversationPolicyCleanupPending(t.Context())
+	require.NoError(t, err)
+	assert.True(t, pending)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	assert.Empty(t, policyFactValues(t, s, person))
+}
+
+func TestBackfillPersonFactEvidenceCitedMessage(t *testing.T) {
+	s, person, _, message, _ := policyFactFixture(t)
+	_, err := s.db.Exec(`UPDATE person_fact_evidence SET cited_message_id=NULL`)
+	require.NoError(t, err)
+	require.NoError(t, s.backfillPersonFactEvidenceCitedMessage(t.Context()))
+	var cited int64
+	require.NoError(t, s.db.QueryRow(`SELECT cited_message_id FROM person_fact_evidence WHERE person_id=?`, person).Scan(&cited))
+	assert.Equal(t, message, cited)
+}
+
 func TestConversationPolicyPeoplePromotionReplaysEvidence(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"io"
 	"log/slog"
 	"net/http"
@@ -557,7 +558,7 @@ func TestBeeperMediaJobStatus(t *testing.T) {
 func TestBeeperMediaDoesNotPreventIdleShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		idleShutdown := make(chan struct{})
-		idle := api.NewIdleTracker(3*time.Minute, func() { close(idleShutdown) })
+		idle := idletrack.New(3*time.Minute, func() { close(idleShutdown) })
 		logger := slog.New(slog.DiscardHandler)
 		gate := api.NewSerialOperationGate()
 		sched, media := newServeSchedulers(nil, logger, idle, gate, nil)

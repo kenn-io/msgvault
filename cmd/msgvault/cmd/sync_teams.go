@@ -65,7 +65,7 @@ Examples:
 		ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving checkpoint...")
 		defer stop()
 
-		imp := teams.NewImporter(s, client)
+		imp := teams.NewImporter(s, client).WithLocation(dayLocation(state))
 
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Microsoft Teams for %s\n\n", email)
 

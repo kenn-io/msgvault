@@ -255,7 +255,7 @@ Examples:
 			if err != nil {
 				return finish(src.Identifier, err)
 			}
-			imp := circleback.NewImporter(s, session)
+			imp := circleback.NewImporter(s, session).WithLocation(dayLocation(state))
 			sum, err := imp.Import(ctx, circleback.ImportOptions{
 				Identifier:   src.Identifier,
 				AccountEmail: accountEmail,
@@ -386,7 +386,7 @@ func runConfiguredCirclebackSync(ctx context.Context, st *store.Store, src confi
 		return recordSyncAttempt(ctx, circleback.SourceType, src.Identifier, err)
 	}
 	defer func() { _ = session.Close() }()
-	imp := circleback.NewImporter(st, session)
+	imp := circleback.NewImporter(st, session).WithLocation(dayLocation(state))
 	sum, err := imp.Import(ctx, circleback.ImportOptions{
 		Identifier:   src.Identifier,
 		AccountEmail: accountEmail,

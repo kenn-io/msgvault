@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"fmt"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"testing"
 	"time"
 
@@ -692,7 +693,7 @@ func TestCardDAVDiscoveryPruneUsesGovernanceAwareImportedCleanup(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	input := remoteResource(book.CanonicalURL+"removed.vcf", "removed", "Removed", "removed@example.test", `"one"`)
 	preserved := remoteResource(book.CanonicalURL+"preserved.vcf", "preserved", "Preserved", "preserved@example.test", `"one"`)
 	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
@@ -752,7 +753,7 @@ func TestCardDAVDiscoveryRetainsBookWithPendingPublicationIntent(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	st, _, book := newCardDAVResourceStore(t)
+	st, _, book := storetest.NewCardDAVStore(t)
 	var personID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name)
 		VALUES ('pending-person', 'Pending Person') RETURNING id`).Scan(&personID))
@@ -786,7 +787,7 @@ func TestCardDAVDiscoveryRetainsBookWithSettledPublicationOwnership(t *testing.T
 	assert := assert.New(t)
 	require := require.New(t)
 
-	st, _, book := newCardDAVResourceStore(t)
+	st, _, book := storetest.NewCardDAVStore(t)
 	personID, settledRemote := settleCardDAVTestPublication(t, st, book, "settled-owner")
 
 	before, err := st.GetCardDAVPublicationContext(t.Context(), personID)
@@ -821,7 +822,7 @@ func TestCardDAVDiscoveryRetainsBookWithClearedPublicationRetryState(t *testing.
 	assert := assert.New(t)
 	require := require.New(t)
 
-	st, _, book := newCardDAVResourceStore(t)
+	st, _, book := storetest.NewCardDAVStore(t)
 	var personID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name)
 		VALUES ('retry-owner', 'Retry Owner') RETURNING id`).Scan(&personID))
@@ -868,7 +869,7 @@ func TestCardDAVDiscoveryRetainsBookWithUnresolvedConflictIntent(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	initial := remoteResource(book.CanonicalURL+"conflicted.vcf", "conflicted", "Initial", "initial@example.test", `"one"`)
 	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
@@ -1210,7 +1211,7 @@ func TestCardDAVSetBookRolesRejectsNonTargetNarrowingWithPendingPublication(t *t
 	assert := assert.New(t)
 	require := require.New(t)
 
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	var personID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name)
 		VALUES ('pending-narrowing', 'Pending Narrowing') RETURNING id`).Scan(&personID))
@@ -1499,7 +1500,7 @@ func TestCardDAVDiscoveryCanonicalURLChangeInvalidatesIncrementalSync(t *testing
 	assert := assert.New(t)
 	require := require.New(t)
 
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, NextSyncToken: "incremental-token",
@@ -1651,7 +1652,7 @@ func TestCardDAVDiscoveryRejectsCredentialRotationWithPendingRemoteFirstIntent(t
 		assert := assert.New(t)
 		require := require.New(t)
 
-		st, account, book := newCardDAVResourceStore(t)
+		st, account, book := storetest.NewCardDAVStore(t)
 		var personID int64
 		require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name)
 			VALUES ('rotation-publication', 'Rotation Publication') RETURNING id`).Scan(&personID))
@@ -1715,7 +1716,7 @@ func TestCardDAVConnectionIdentityChangeCreatesFreshBooksAndCleansOldImportState
 			assert := assert.New(t)
 			require := require.New(t)
 
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			removed := remoteResource(book.CanonicalURL+"removed.vcf", "removed-identity", "Removed", "removed@example.test", `"one"`)
 			preserved := remoteResource(book.CanonicalURL+"preserved.vcf", "preserved-identity", "Preserved", "preserved@example.test", `"one"`)
 			_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
@@ -1815,7 +1816,7 @@ func TestCardDAVConnectionIdentityChangeCreatesFreshBooksAndCleansOldImportState
 
 func TestCardDAVConnectionIdentityChangeRejectsOwnedPublicationOrConflict(t *testing.T) {
 	t.Run("publication", func(t *testing.T) {
-		st, account, book := newCardDAVResourceStore(t)
+		st, account, book := storetest.NewCardDAVStore(t)
 		personID, _ := settleCardDAVTestPublication(t, st, book, "identity-owner")
 		input := cardDAVRediscoveryForBook(account, book)
 		input.Username = "bob"
