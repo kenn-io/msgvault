@@ -846,31 +846,36 @@ func TestRunServeAutomaticDaemonExitsWhenIdle(t *testing.T) {
 }
 
 func TestRunServeStatusNoDaemonWritesOnlyStdout(t *testing.T) {
-	cmd, stdout, stderr := lifecycleTestCommand(t)
+	for _, tc := range []struct {
+		name      string
+		logExists bool
+	}{
+		{"no log", false},
+		{"log exists", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			want := "No msgvault daemon is running.\n"
+			if tc.logExists {
+				logPath := filepath.Join(dataDir, "serve.log")
+				require.NoError(t, os.WriteFile(logPath, []byte("Error: open database\n"), 0o600))
+				want += "Logs: " + logPath + "\n"
+			}
+			cmd, stdout, stderr := lifecycleTestCommand(t)
 
-	require.NoError(t, runServeStatus(cmd, t.TempDir()))
+			require.NoError(t, runServeStatus(cmd, dataDir))
 
-	assert.Equal(t, "No msgvault daemon is running.\n", stdout.String())
-	assert.Empty(t, stderr.String())
-}
-
-func TestRunServeStatusNoDaemonNamesExistingLog(t *testing.T) {
-	dataDir := t.TempDir()
-	logPath := filepath.Join(dataDir, "serve.log")
-	require.NoError(t, os.WriteFile(logPath, []byte("Error: open database\n"), 0o600))
-	cmd, stdout, stderr := lifecycleTestCommand(t)
-
-	require.NoError(t, runServeStatus(cmd, dataDir))
-
-	assert.Equal(t, "No msgvault daemon is running.\nLogs: "+logPath+"\n", stdout.String())
-	assert.Empty(t, stderr.String())
+			assert.Equal(t, want, stdout.String())
+			assert.Empty(t, stderr.String())
+		})
+	}
 }
 
 func TestRunServeStartReportsThisAttemptsStartupError(t *testing.T) {
 	for _, tc := range []struct {
 		mode, want string
 	}{
-		{"startup-error", "Last log: Error: start API server: listen tcp 127.0.0.1:8080:\nbind: address already in use\n"},
+		{"startup-error", "Last log: Error: start API server: listen tcp 127.0.0.1:8080: bind: address already in use\n"},
 		{"startup-no-error-line", "Last log: applying database upgrade\n"},
 		{"startup-silent", ""},
 	} {
