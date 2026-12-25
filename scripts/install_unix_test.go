@@ -63,6 +63,11 @@ func TestInstallPath(t *testing.T) {
 	publish(unlisted, "#!/bin/sh\nexit 0\n")
 	req.NoError(os.WriteFile(filepath.Join(unlisted, "SHA256SUMS"), nil, 0o600))
 	releases := map[string]string{"won't start": broken, "checksum mismatch": damaged, "no checksum": unlisted}
+	reasons := map[string]string{
+		"won't start":       "The downloaded msgvault cannot run on this computer",
+		"checksum mismatch": "Checksum mismatch for " + name,
+		"no checksum":       "SHA256SUMS has no entry for " + name,
+	}
 	req.NoError(os.WriteFile(filepath.Join(transport, "curl"), []byte(`#!/bin/sh
 while [ "$#" -gt 1 ]; do
     if [ "$1" = -o ]; then output=$2; shift; fi
@@ -82,7 +87,7 @@ esac
 			t.Parallel()
 			home := t.TempDir()
 			dest := filepath.Join(home, "bin", "msgvault")
-			const previous = "#!/bin/sh\nexit 0\n"
+			const previous = "#!/bin/sh\n# previous\nexit 0\n"
 			release := cmp.Or(releases[failure], fixture)
 			keeps := releases[failure] != "" || failure == "tar" || failure == "mv"
 			if keeps {
@@ -109,6 +114,7 @@ exit 1
 			out, err := cmd.CombinedOutput()
 			require.Error(t, err, string(out))
 			assert.NotContains(t, string(out), "Installed msgvault in")
+			assert.Contains(t, string(out), reasons[failure])
 			if keeps {
 				data, err := os.ReadFile(dest)
 				require.NoError(t, err)
@@ -123,6 +129,9 @@ exit 1
 					"MSGVAULT_INSTALL_DIR=" + filepath.Dir(dest), "MSGVAULT_NO_MODIFY_PATH=1", "MSGVAULT_SKIP_CHECKSUM=1"}
 				out, err = cmd.CombinedOutput()
 				require.NoError(t, err, string(out))
+				data, err := os.ReadFile(dest)
+				require.NoError(t, err)
+				assert.Equal(t, "#!/bin/sh\nexit 0\n", string(data))
 			}
 		})
 	}
