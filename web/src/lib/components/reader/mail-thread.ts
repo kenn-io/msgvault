@@ -13,8 +13,8 @@ export interface ReplyParts {
 
 const ATTRIBUTION = /^(?:on|le|am|el|il|op|em)\b.{0,240}?(?:wrote|a écrit|schrieb|escribió|ha scritto|schreef|escreveu)\s*:\s*$/i;
 const ORIGINAL_MESSAGE = /^-{2,}\s*(?:original message|message d'origine|ursprüngliche nachricht|forwarded message|message transféré|messaggio originale|mensaje original)\s*-{2,}\s*$/i;
-const HEADER_FROM = /^\*?(?:from|de|von|da|van)\s*\*?\s*:/i;
-const HEADER_FOLLOW = /^\*?(?:sent|date|envoyé|gesendet|inviato|enviado|to|à|an|subject|objet|betreff)\s*\*?\s*:/i;
+const HEADER_FROM = /^\*?(?:from|de|von|da|van)\s*(?:\*\s*)?:/i;
+const HEADER_FOLLOW = /^\*?(?:sent|date|envoyé|gesendet|inviato|enviado|to|à|an|subject|objet|betreff)\s*(?:\*\s*)?:/i;
 const RULE = /^_{8,}\s*$/;
 const SIGNATURE = /^-- $/;
 
@@ -51,16 +51,16 @@ function quoteBlockStart(lines: string[], end: number): number {
 /** The first line where the quoted part of a reply starts, or -1. */
 function quoteStart(lines: string[]): number {
   const trailingQuote = quoteBlockStart(lines, lines.length);
+  // Don't hide a reply or a new paragraph after a signature-like separator.
+  let lastReply = trailingQuote - 1;
+  while (lastReply >= 0) {
+    const text = lines[lastReply]!.trim();
+    if (text.startsWith('>') || attributionAt(lines, lastReply) > 0 || /^(?:p\.?s\.?\b)/i.test(text)) break;
+    lastReply--;
+  }
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!.trim();
-    if (SIGNATURE.test(lines[index]!.replace(/\r$/, ''))) {
-      // Don't hide a reply or a new paragraph after a signature-like separator.
-      const unsafe = lines.slice(index + 1, trailingQuote).some((text, offset) =>
-        text.trim().startsWith('>') || attributionAt(lines, index + 1 + offset) > 0 || /^(?:p\.?s\.?\b)/i.test(text.trim()));
-      if (!unsafe) {
-        return quoteBlockStart(lines, index);
-      }
-    }
+    if (index >= lastReply && SIGNATURE.test(lines[index]!.replace(/\r$/, ''))) return quoteBlockStart(lines, index);
     if (ORIGINAL_MESSAGE.test(line)) return index;
     if (RULE.test(line) && lines.slice(index + 1, index + 3).some((next) => HEADER_FROM.test(next.trim()))) return index;
     if (isHeaderBlock(lines, index)) return index;
@@ -93,7 +93,10 @@ export function freshSnippet(body: string, max = 200): string {
   const fresh = replyParts(body, true).fresh.split('\n');
   const quotedAttribution = (index: number) => {
     const count = attributionAt(fresh, index);
-    return count > 0 && fresh.slice(index + count).find((part) => part.trim())?.trimStart().startsWith('>');
+    if (count === 0) return false;
+    let next = index + count;
+    while (next < fresh.length && !fresh[next]!.trim()) next++;
+    return fresh[next]?.trimStart().startsWith('>') ?? false;
   };
   const line = fresh.filter((part, index) => !part.trimStart().startsWith('>') && !quotedAttribution(index) && !(index > 0 && attributionAt(fresh, index - 1) === 2 && quotedAttribution(index - 1))).join(' ').replace(/\s+/g, ' ').trim();
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;

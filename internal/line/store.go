@@ -17,6 +17,7 @@ import (
 
 	"github.com/mattn/go-sqlite3"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
 const (
@@ -329,7 +330,7 @@ func openDSN(ctx context.Context, path, rawQuery string) (*sql.DB, error) {
 		uriPath = "/" + uriPath
 	}
 	dsn := (&url.URL{Scheme: "file", Path: uriPath, RawQuery: rawQuery}).String()
-	db, err := sql.Open("sqlite3", dsn)
+	db, err := sql.Open(sqliteutil.ImportDriverName(), dsn)
 	if err != nil {
 		return nil, err
 	}

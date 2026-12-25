@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
@@ -73,38 +73,37 @@ func TestSemanticJSONIncludesSearchContext(t *testing.T) {
 }
 
 func TestSearchHintStaysOnStderr(t *testing.T) {
-	for _, active := range []bool{false, true} {
-		t.Run(strconv.FormatBool(active), func(t *testing.T) {
-			assert := assert.New(t)
+	assert.Empty(t, emptySearchHint(t, false))
+	assert.Contains(t, emptySearchHint(t, true), "--mode hybrid")
+	assert.Contains(t, emptySearchHint(t, true, "--group-by", "conversation"), "Drop --group-by conversation and try --mode hybrid")
+}
 
-			resetSearchFlags()
-			t.Cleanup(resetSearchFlags)
-			cfg := &config.Config{}
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				assert.NoError(json.NewEncoder(w).Encode(map[string]any{"results": []any{}, "hybrid_available": active}))
-			}))
-			t.Cleanup(srv.Close)
-			cfg.Remote.URL = srv.URL
-			cfg.Remote.AllowInsecure = true
-			root := newTestRootCmd()
-			root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-			root.AddCommand(searchCmd)
-			var stderr bytes.Buffer
-			root.SetErr(&stderr)
-			root.SetArgs([]string{"search", "intent", "--json"})
-			done := captureStdout(t)
-			err := root.Execute()
-			out := done()
-			require.NoError(t, err)
-			assert.JSONEq("[]", out)
-			if active {
-				assert.Contains(stderr.String(), "--mode hybrid")
-			} else {
-				assert.Empty(stderr.String())
-			}
-		})
-	}
+func emptySearchHint(t *testing.T, active bool, flags ...string) string {
+	t.Helper()
+	assert := assert.New(t)
+	resetSearchFlags()
+	t.Cleanup(resetSearchFlags)
+	cfg := &config.Config{HomeDir: t.TempDir()}
+	cfg.Data.DataDir = cfg.HomeDir
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(json.NewEncoder(w).Encode(map[string]any{"results": []any{}, "conversations": []any{}, "hybrid_available": active}))
+	}))
+	t.Cleanup(srv.Close)
+	cfg.Remote.URL = srv.URL
+	cfg.Remote.AllowInsecure = true
+	root := newTestRootCmd()
+	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.AddCommand(searchCmd)
+	var stderr bytes.Buffer
+	root.SetErr(&stderr)
+	root.SetArgs(append([]string{"search", "intent", "--json"}, flags...))
+	done := captureStdout(t)
+	err := root.Execute()
+	out := done()
+	require.NoError(t, err)
+	assert.JSONEq("[]", out)
+	return stderr.String()
 }
 
 func TestSearchJSONAttachmentMetadataAvailability(t *testing.T) {
@@ -162,5 +161,38 @@ func TestSearchJSONAttachmentMetadataAvailability(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMessageJSONTypeAndPrecision(t *testing.T) {
+	sent := time.Date(2026, 1, 1, 12, 0, 0, 123456789, time.UTC)
+	msg := query.MessageSummary{SentAt: sent, MessageType: "sms"}
+
+	done := captureStdout(t)
+	require.NoError(t, outputSearchResultsJSON([]query.MessageSummary{msg, {SentAt: sent.Truncate(time.Second)}}))
+	var hits []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(done()), &hits))
+	require.Len(t, hits, 2)
+	assert.Equal(t, "2026-01-01T12:00:00Z", hits[1]["sent_at"])
+	assert.NotContains(t, hits[1], "message_type")
+
+	done = captureStdout(t)
+	require.NoError(t, outputHybridResultsJSON(&daemonclient.CLIHybridSearch{
+		Results: []daemonclient.CLIHybridSearchResult{{SentAt: sent, Message: msg}},
+	}, false))
+	var semantic struct {
+		Results []map[string]any `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(done()), &semantic))
+	require.Len(t, semantic.Results, 1)
+
+	var out bytes.Buffer
+	require.NoError(t, outputMessageJSON(&out, &query.MessageDetail{SentAt: sent, MessageType: "sms"}))
+	var detail map[string]any
+	require.NoError(t, json.Unmarshal(out.Bytes(), &detail))
+
+	for name, row := range map[string]map[string]any{"search": hits[0], "semantic": semantic.Results[0], "show": detail} {
+		assert.Equal(t, "2026-01-01T12:00:00.123456789Z", row["sent_at"], name)
+		assert.Equal(t, "sms", row["message_type"], name)
 	}
 }

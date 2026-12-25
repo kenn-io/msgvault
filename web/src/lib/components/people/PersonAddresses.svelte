@@ -9,8 +9,9 @@
   import DetailRow from './DetailRow.svelte';
   import DetailSection from './DetailSection.svelte';
 
-  let { detail, onUnlinkParticipants, onAnnounce, listedInDetails = [] }:
+  let { detail, onUnlinkParticipants, onAnnounce, profileParticipants, listedInDetails = [] }:
     {
+      profileParticipants?: number[];
       detail: PersonSummary | DomainSummary | null;
       onUnlinkParticipants: (a: number, b: number) => Promise<LinkOutcome>;
       onAnnounce?: (message: string) => void;
@@ -58,6 +59,15 @@
     const all = detail.identifiers ?? [];
     const listed = new Set(listedInDetails.flatMap(point => [point.normalized_value, point.original_value].filter((value): value is string => !!value).map(value => addressKey(point.address_kind, value))));
     return all.filter(identifier => identifier.participant_id !== detail.id || !listed.has(addressKey(identifier.type, identifier.value)));
+  });
+  /** Unlinking keeps a saved profile's bindings, so say so before the user confirms. */
+  const sharedAfterUnlink = $derived.by(() => {
+    if (!detail || !isPersonDetail(detail) || !detail.profile || confirmingParticipantID === null) return '';
+    // The saved profile didn't load, so sharing can't be ruled out.
+    if (!profileParticipants) return ' Both contacts may still share one saved profile.';
+    if (!profileParticipants.includes(confirmingParticipantID)) return '';
+    return detail.cluster?.member_ids.some(id => id !== confirmingParticipantID && profileParticipants.includes(id))
+      ? ' Both contacts will still share one saved profile.' : '';
   });
   const empty = $derived(identifiers.length === 0 && unrepresentedMembers.length === 0 && unlinkError === null);
 
@@ -192,7 +202,7 @@
             {/snippet}
             {#if isOtherMember && confirmingParticipantID === identifier.participant_id}
               <span class="chip-confirm" role="group" aria-label={`Confirm unlinking ${chipName}`}>
-                <span>Unlink this address?</span>
+                <span>Unlink this address?{sharedAfterUnlink}</span>
                 <Button label="Unlink" tone="danger" surface="solid" size="sm" disabled={unlinking} onclick={() => void confirmUnlink(identifier.participant_id)} />
                 <Button label="Cancel" size="sm" disabled={unlinking} onclick={cancelUnlink} />
               </span>
@@ -206,7 +216,7 @@
           <DetailRow label="Person"><span aria-label={`Linked ${chipName}`}>{text.title}<small>{text.subtitle}</small></span>
             {#if confirmingParticipantID === memberID}
               <span class="chip-confirm" role="group" aria-label={`Confirm unlinking ${chipName}`}>
-                <span>Not the same person?</span>
+                <span>Not the same person?{sharedAfterUnlink}</span>
                 <Button
                   label="Unlink"
                   tone="danger"
@@ -251,7 +261,7 @@
   .identity :global(.kit-disclosure--plain > .kit-disclosure__content) { padding-bottom: 0; }
   /* A visible address's chip is the row's first line: 20 of text, 2 of padding and 1 of border on each side. Center the actions on it. */
   .identifiers :global(.detail-row:has(> .value > .identity > .visible-address) > .actions) { margin-top: calc((var(--type-body-line) + 6px - var(--control-h)) / 2); }
-  .chip-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap); }
+  .chip-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap); margin-top: var(--space-box); }
   .unlink-error { color: var(--text-danger); }
   /* On a phone the label goes above, so a long address gets the label column's width. */
   @media (max-width: 640px) {

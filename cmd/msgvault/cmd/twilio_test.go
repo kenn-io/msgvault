@@ -357,7 +357,7 @@ func TestManualTwilioSyncRejectsExplicitRetiredSource(t *testing.T) {
 func TestTwilioDaemonDispatchesRegisteredScheduledSource(t *testing.T) {
 	require := require.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
-	cfg.Server.APIPort = freeTCPPort(t)
+	cfg.Server.APIPort = 0
 	cfg.Analytics.Engine = config.AnalyticsEngineSQL
 	cfg.Analytics.AutoBuildCache = false
 	cfg.Vector.Enabled = false
@@ -389,8 +389,8 @@ func TestTwilioDaemonDispatchesRegisteredScheduledSource(t *testing.T) {
 			require.FailNow("daemon did not stop")
 		}
 	})
-	waitForServeHealth(t, cfg.Server.APIPort, errCh)
-	base := fmt.Sprintf("http://127.0.0.1:%d", cfg.Server.APIPort)
+	port := waitForServeHealth(t, cfg.Data.DataDir, errCh)
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	client := &http.Client{Timeout: serveLifecycleTestTimeout}
 	syncRequest, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/api/v1/sync/work?source_type=twilio", nil)
 	require.NoError(err)

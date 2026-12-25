@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/carddav"
+	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -276,6 +277,7 @@ type resource struct {
 }
 
 func syncCalendar(ctx context.Context, st *store.Store, client *carddav.Client, src *store.Source, cal carddav.DiscoveredBook, account Account, log *slog.Logger, sum *Summary) (err error) {
+	rederive.Heal(ctx, log, st, src)
 	syncID, err := st.StartSyncContext(ctx, src.ID, "full")
 	if err != nil {
 		return err
@@ -297,7 +299,11 @@ func syncCalendar(ctx context.Context, st *store.Store, client *carddav.Client, 
 	skipped := 0
 	resources := make([]resource, 0, len(members))
 	for _, member := range members {
-		prepared, err := store.PrepareCalendarResource(member.Body, account.TimeZone)
+		var prepared []store.PreparedICS
+		err := member.Err
+		if err == nil {
+			prepared, err = store.PrepareCalendarResource(member.Body, account.TimeZone)
+		}
 		if errors.Is(err, calevent.ErrNoEvent) {
 			// Tasks and journal entries are not events.
 			continue

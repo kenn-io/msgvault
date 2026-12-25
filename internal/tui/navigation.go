@@ -40,6 +40,16 @@ type viewState struct {
 	searchQuery      string              // Active search query (for aggregate filtering)
 	searchFilter     query.MessageFilter // Context filter applied to search
 
+	// Pre-search snapshot: cached message list state before search began,
+	// so Esc can restore instantly without re-querying.
+	preSearchMessages     []query.MessageSummary
+	preSearchCursor       int
+	preSearchScrollOffset int
+	preSearchContextStats *query.TotalStats
+	// preSearchSnapshotInvalid marks that the saved list belongs to a
+	// previous filter scope. Clearing search must reload the current scope.
+	preSearchSnapshotInvalid bool
+
 	// Message list pagination
 	msgListOffset      int  // Current offset for non-search message pagination
 	msgListLoadingMore bool // True when loading additional message pages
@@ -82,7 +92,8 @@ type messageReaderState struct {
 // navigationSnapshot stores state for navigation history.
 type navigationSnapshot struct {
 	state   viewState
-	pending bool // True when a load was still due to replace the view's data
+	pending bool           // True when a load was still due to replace the view's data
+	filters contentFilters // Checkboxes the data was loaded with
 }
 
 // calculateScrollOffset computes the new scroll offset to keep cursor visible within pageSize.
@@ -173,6 +184,10 @@ func (m Model) goBack() (tea.Model, tea.Cmd) {
 
 	m.transitionBuffer = "" // Clear frozen view on navigation back
 
+	// A late reply for the view being left must not replace the restored data.
+	m.loadRequestID++
+	m.aggregateRequestID++
+
 	// Pop breadcrumb
 	bc := m.breadcrumbs[len(m.breadcrumbs)-1]
 	m.breadcrumbs = m.breadcrumbs[:len(m.breadcrumbs)-1]
@@ -201,12 +216,30 @@ func (m Model) goBack() (tea.Model, tea.Cmd) {
 	// flag to allow fresh pagination.
 	m.msgListLoadingMore = false
 
-	return m.reloadIfPending(bc.pending)
+	pending := bc.pending
+	if bc.filters != m.filters {
+		// The saved rows and count predate a filter change.
+		pending = true
+		m.rows = nil
+		m.messages = nil
+		m.contextStats = nil
+		m.clearAllSelections() // The new filters may hide picked rows.
+		m.drillFilter.WithAttachmentsOnly = m.filters.attachmentsOnly
+		m.drillFilter.HideDeletedFromSource = m.filters.hideDeletedFromSource
+		m.syncSearchScope()
+		if m.level == levelMessageList && m.searchQuery != "" {
+			if m.preSearchMessages != nil {
+				m.invalidatePreSearchSnapshot()
+			}
+			m.prepareSearchReplacement()
+		}
+	}
+
+	return m.reloadIfPending(pending)
 }
 
-// reloadIfPending loads a restored list again when it was saved while its rows
-// were about to be replaced. Leaving it dropped that load, and the rows may not
-// match the search and filters that staging would use.
+// reloadIfPending loads a restored list again when its saved rows may not match
+// the search and filters that staging would use.
 func (m Model) reloadIfPending(pending bool) (tea.Model, tea.Cmd) {
 	if !pending || m.level == levelMessageDetail || m.level == levelThreadView {
 		return m, nil
@@ -217,6 +250,7 @@ func (m Model) reloadIfPending(pending bool) (tea.Model, tea.Cmd) {
 		m.searchRequestID++
 		return m, m.loadSearch(m.searchQuery)
 	}
+	m.restorePosition = true
 	return m.reloadCurrentView()
 }
 
@@ -224,12 +258,23 @@ func (m *Model) ensureCursorVisible() {
 	m.scrollOffset = calculateScrollOffset(m.cursor, m.scrollOffset, m.visibleRows())
 }
 
+// clampCursor keeps a restored position inside rows that were loaded again.
+func (m *Model) clampCursor(count int) {
+	if m.cursor >= count {
+		m.cursor = max(count-1, 0)
+		m.scrollOffset = max(count-m.visibleRows(), 0)
+	}
+	m.ensureCursorVisible()
+}
+
 func (m *Model) pushBreadcrumb() {
 	state := m.viewState
 	// Copy the maps so picks made in the next view leave this one's alone.
 	state.selection.aggregateKeys = maps.Clone(state.selection.aggregateKeys)
 	state.selection.messageIDs = maps.Clone(state.selection.messageIDs)
-	m.breadcrumbs = append(m.breadcrumbs, navigationSnapshot{state: state, pending: m.rowsPending()})
+	// An (empty) row opened next adds to the filter's map.
+	m.drillFilter = m.drillFilter.Clone()
+	m.breadcrumbs = append(m.breadcrumbs, navigationSnapshot{state: state, pending: m.rowsPending(), filters: m.filters})
 }
 
 func (m *Model) navigateList(key string, itemCount int) bool {

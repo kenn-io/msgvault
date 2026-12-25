@@ -31,7 +31,7 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 				return errors.New("--owner-phone is required")
 			}
 			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobra(cmd, args)
+				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 			}
 			files, err := synctechsms.DiscoverBackupFiles(args[0])
 			if err != nil {

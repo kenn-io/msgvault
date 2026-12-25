@@ -1,6 +1,7 @@
 package agentgrant
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -293,4 +294,105 @@ func TestGrantWithNoSenderKeysHasNoSenderAuthority(t *testing.T) {
 		Sources:     []SourceRef{{Type: "imap", Identifier: "imap://alice@example.com"}},
 	}
 	assert.False(t, g.AllowsSender(PermissionDraftCreate, SourceRef{Type: "imap", Identifier: "imap://alice@example.com"}, "alice@example.com"))
+}
+
+func TestGrantWidenedByMerge(t *testing.T) {
+	from, into := SourceRef{Type: "imap", Identifier: "old"}, SourceRef{Type: "imap", Identifier: "live"}
+	limited := func(source SourceRef, senders ...string) SourceRef {
+		source.IncomingSenderKeys = senders
+		return source
+	}
+	for name, tc := range map[string]struct {
+		sources []SourceRef
+		want    bool
+	}{
+		"destination only":            {[]SourceRef{into}, true},
+		"history only":                {[]SourceRef{from}, false},
+		"both":                        {[]SourceRef{from, into}, false},
+		"history limited to a sender": {[]SourceRef{limited(from, "a@example.com"), into}, true},
+		"same senders":                {[]SourceRef{limited(from, "a@example.com"), limited(into, "a@example.com")}, false},
+		"more senders on destination": {[]SourceRef{limited(from, "a@example.com"), limited(into, "a@example.com", "b@example.com")}, true},
+		"history without a limit":     {[]SourceRef{from, limited(into, "a@example.com")}, false},
+	} {
+		assert.Equal(t, tc.want, Grant{Sources: tc.sources}.WidenedByMerge(from, into), name)
+	}
+}
+
+func TestSuspendedGrants(t *testing.T) {
+	r := NewRegistry()
+	source := []SourceRef{{ID: 1, Type: "imap", Identifier: "live"}}
+	issue := func(label string) (id, secret string) {
+		id, secret, _, err := r.Issue(label, []Permission{PermissionMessageRead}, source, time.Time{})
+		require.NoError(t, err)
+		return id, secret
+	}
+	works := func(secret string) bool {
+		_, ok := r.Lookup(secret)
+		return ok
+	}
+	all := func(Grant) bool { return true }
+	keptID, kept := issue("kept")
+	revokedID, revoked := issue("revoked")
+
+	finish, err := r.Suspend(t.Context(), all)
+	require.NoError(t, err)
+	assert.False(t, works(kept))
+	_, ok := r.Use(keptID)
+	assert.False(t, ok)
+	assert.Len(t, r.List(), 2, "the owner still sees suspended grants")
+	assert.True(t, r.Revoke(revokedID))
+	assert.Empty(t, finish(false))
+	assert.True(t, works(kept))
+	assert.False(t, works(revoked), "a grant revoked meanwhile must not come back")
+
+	finish, err = r.Suspend(t.Context(), all)
+	require.NoError(t, err)
+	_, late := issue("issued meanwhile")
+	assert.False(t, works(late))
+	assert.Equal(t, []string{"issued meanwhile", "kept"}, finish(true))
+	assert.False(t, works(kept))
+	assert.False(t, works(late))
+	_, after := issue("after")
+	assert.True(t, works(after))
+}
+
+func TestSuspendWaitsForRunningRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewRegistry()
+		issue := func(label string) string {
+			id, _, _, err := r.Issue(label, []Permission{PermissionMessageRead}, []SourceRef{{ID: 1, Type: "imap", Identifier: label}}, time.Time{})
+			require.NoError(t, err)
+			return id
+		}
+		live, other := issue("live"), issue("other")
+		doneOther, ok := r.Use(other)
+		require.True(t, ok)
+		defer doneOther()
+		done, ok := r.Use(live)
+		require.True(t, ok)
+		matchLive := func(g Grant) bool { return g.Label == "live" }
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err := r.Suspend(ctx, matchLive)
+		require.ErrorIs(t, err, ErrInUse)
+		require.ErrorContains(t, err, "live")
+		again, ok := r.Use(live)
+		require.True(t, ok, "the grant works again after the wait was given up")
+		again()
+
+		require.True(t, r.Revoke(live))
+		suspended := false
+		go func() {
+			finish, err := r.Suspend(t.Context(), matchLive)
+			assert.NoError(t, err)
+			suspended = true
+			finish(true)
+		}()
+		synctest.Wait()
+		assert.False(t, suspended, "the request of a revoked grant can still be running")
+		done()
+		synctest.Wait()
+		assert.True(t, suspended)
+	})
 }

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { getVisualAttachmentStatus } from '../../api/generated/api/api';
+  import type { Status as VisualStatus } from '../../api/generated/models';
   import { Button, DateRangePicker, overlayScrollbars, SelectDropdown, resolveRange, type RangeSelection } from '@kenn-io/kit-ui';
   import { tick, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
@@ -29,6 +31,17 @@
   const stateOptions = [{ value: '', label: 'All states' }, ...['queued', 'running', 'succeeded', 'partial', 'paused', 'failed', 'cancelled'].map(value => ({ value, label: value[0]!.toUpperCase() + value.slice(1) }))];
   const dates = $derived<RangeSelection>({ mode: 'custom', from: local.operationStartedFrom.slice(0, 10), to: local.operationStartedBefore ? dayOffset(local.operationStartedBefore.slice(0, 10), -1).slice(0, 10) : '' });
   const configured = $derived(current.statusLanes.flatMap(lane => lane.kinds).find(lane => lane.related_status === local.operationStatus)?.configured);
+  // Read again with each load of a run that offers a build, so its warning follows the running provider.
+  let visualStatus = $state<VisualStatus>();
+  const buildDetail = $derived(current.detail?.supported_actions.includes('visual_build') ? current.detail : null);
+  $effect(() => {
+    if (!buildDetail) return;
+    const request = new AbortController();
+    void getVisualAttachmentStatus({ ...client, signal: request.signal })
+      .then(({ data, response }) => { if (!request.signal.aborted) visualStatus = response.ok ? data : undefined; })
+      .catch(() => { if (!request.signal.aborted) visualStatus = undefined; });
+    return () => request.abort();
+  });
   let opening = true;
   $effect(() => {
     const wanted = { ...local };
@@ -75,8 +88,8 @@
     visual_build: 'Visual index build request completed; current operation state was refreshed.',
     visual_resume: 'Visual index resume request completed; current operation state was refreshed.'
   };
-  async function runAction(action: OperationAction): Promise<void> {
-    const outcome = await controller.runAction(action);
+  async function runAction(action: OperationAction, confirmed: boolean): Promise<void> {
+    const outcome = await controller.runAction(action, confirmed);
     if (outcome === 'succeeded') onAnnounce(actionSuccess[action]);
     else if (outcome !== 'discarded') onAnnounce(controller.snapshot.actionConflict ?? controller.snapshot.actionError ?? '');
   }
@@ -116,8 +129,8 @@
       {#if current.detailLoading}<p class="muted" role="status">Loading run…</p>{/if}
       {#if current.detailError}<p class="error" role="alert">{current.detailError}</p>{/if}
       {#if current.detail}
-        <OperationRunDetail detail={current.detail} actionPending={current.actionPending}
-          onNavigate={navigateStatus} onAction={(action) => void runAction(action)} />
+        <OperationRunDetail detail={current.detail} actionPending={current.actionPending} {visualStatus}
+          onNavigate={navigateStatus} onAction={(action, confirmed) => void runAction(action, confirmed)} />
       {/if}
     {:else}
       <div class="filters" aria-label="Operation filters">

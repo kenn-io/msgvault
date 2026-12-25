@@ -11,7 +11,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -445,7 +448,7 @@ func TestBuildCache_IdentityDriftOnlyRefreshesWithoutMessageRebuild(t *testing.T
 	assert.Equal(before.ModTime(), after.ModTime(), "message shard must be untouched by an identity-only refresh")
 	assert.Equal(before.Size(), after.Size(), "message shard must be untouched by an identity-only refresh")
 
-	state, err := query.ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err, "ReadCacheSyncState")
 	assert.Equal(wantRevision, state.IdentityRevision, "_last_sync.json identity_revision")
 
@@ -753,7 +756,7 @@ func TestBuildCache_OwnerParticipantsHonorPrimaryEmailGuard(t *testing.T) {
 	assert.True(sourceNativeCoauthorIsOwner,
 		"the source-native sender must carry ownership")
 
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(err)
 	defer func() { require.NoError(engine.Close()) }()
 
@@ -869,5 +872,115 @@ func TestSourceAttributionChangeRebuildsCachedOwner(t *testing.T) {
 			assert.True(NeedsBuild(dbPath, analyticsDir).FullRebuild,
 				"the installed trigger must also capture later source attribution edits")
 		})
+	}
+}
+
+func TestBuildCache_PeopleAfterMergeAndReversal(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "msgvault.db")
+	dir := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	src, err := st.GetOrCreateSource("gmail", "owner@example.com")
+	require.NoError(err)
+	a, err := st.EnsureParticipant("alice@example.com", "Alice", "example.com")
+	require.NoError(err)
+	b, err := st.EnsureParticipant("alice@home.example", "Alice Home", "home.example")
+	require.NoError(err)
+	id, err := st.PersistMessage(&store.MessagePersistData{
+		Message: &store.Message{SourceID: src.ID, SourceMessageID: "shared", MessageType: "email",
+			SentAt: sql.NullTime{Time: time.Now(), Valid: true}},
+		Conversation: &store.ConversationPersistData{SourceConversationID: "thread", ConversationType: "email"},
+	})
+	require.NoError(err)
+	require.NoError(st.ReplaceMessageRecipients(id, "from", []int64{a}, []string{"Alice"}))
+	require.NoError(st.ReplaceMessageRecipients(id, "to", []int64{b}, []string{"Alice Home"}))
+
+	checkRows := func(want int) {
+		t.Helper()
+		_, err := BuildAuto(ctx, path, dir)
+		require.NoError(err)
+		archive, err := query.NewArchiveDuckDBEngine(ctx, dir)
+		require.NoError(err)
+		engine := &analytics.Engine{DuckDBEngine: archive}
+		defer func() { _ = engine.Close() }()
+		people, err := engine.SearchPeople(ctx, query.PersonSearchRequest{Query: "alice", Page: query.PageSpec{Limit: 10}})
+		require.NoError(err)
+		require.Len(people.Rows, want)
+		for _, row := range people.Rows {
+			require.Equal(int64(1), row.ActivityCount)
+		}
+	}
+	first, _, err := st.CreatePersonFromParticipant(a)
+	require.NoError(err)
+	second, _, err := st.CreatePersonFromParticipant(b)
+	require.NoError(err)
+	merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: first.ID, AbsorbedID: second.ID,
+		ExpectedSurvivorRevision: first.Revision, ExpectedAbsorbedRevision: second.Revision,
+		IdempotencyKey: "merge", Actor: "test",
+	})
+	require.NoError(err)
+	checkRows(1)
+	_, err = st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: first.ID, MergeID: merged.Merge.ID, ParticipantIDs: []int64{b},
+		ExpectedSourceRevision: merged.Person.Revision, IdempotencyKey: "split", Actor: "test",
+	})
+	require.NoError(err)
+	checkRows(2)
+}
+
+func TestBuildCacheChatDirectionDecayAfterAppend(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "msgvault.db")
+	dir := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	src, err := st.GetOrCreateSource("imessage", "+15550100001")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentity(src.ID, "+15550100001", "manual"))
+	conv, err := st.EnsureConversationWithType(src.ID, "thread", "direct_chat", "Chat")
+	require.NoError(t, err)
+	owner, err := st.EnsureParticipantByPhone(ctx, "+15550100001", "Owner", "phone")
+	require.NoError(t, err)
+	friend, err := st.EnsureParticipantByPhone(ctx, "+15550100002", "Friend", "phone")
+	require.NoError(t, err)
+	add := func(key string, at time.Time, from, to int64) {
+		t.Helper()
+		id, err := st.UpsertMessage(&store.Message{
+			ConversationID: conv, SourceID: src.ID, SourceMessageID: key, MessageType: "imessage",
+			IsFromMe: from == owner, SentAt: sql.NullTime{Time: at, Valid: true},
+			SenderID: sql.NullInt64{Int64: from, Valid: true},
+		})
+		require.NoError(t, err)
+		require.NoError(t, st.ReplaceMessageRecipients(id, "from", []int64{from}, []string{""}))
+		require.NoError(t, st.ReplaceMessageRecipients(id, "to", []int64{to}, []string{""}))
+	}
+	now := time.Date(2026, 7, 21, 12, 0, 0, 0, time.UTC)
+	add("send", now.AddDate(0, 0, -730), owner, friend)
+	add("reply", now.AddDate(0, 0, -1), friend, owner)
+	for _, age := range []int{1, 0} {
+		if age == 0 {
+			add("another-reply", now, friend, owner)
+		}
+		result, err := Build(ctx, dbPath, dir, false)
+		require.NoError(t, err)
+		if age == 0 {
+			require.Equal(t, int64(1), result.StagedCount)
+		}
+		engine, err := analytics.Open(ctx, dir, "", nil)
+		require.NoError(t, err)
+		for _, filter := range []query.Context{{}, {MessageTypes: []string{"imessage"}}} {
+			list, err := engine.Relationships(ctx, query.RelationshipsRequest{Context: filter, Now: now})
+			require.NoError(t, err)
+			require.Len(t, list.Rows, 1)
+			row := list.Rows[0]
+			assert.Equal(t, friend, row.CanonicalID)
+			assert.Equal(t, int64(1), row.Signals.SentCount)
+			assert.InDelta(t, identityindex.RelationshipDayWeight(730), row.Signals.SentToThem, 1e-12)
+			assert.InDelta(t, identityindex.RelationshipDayWeight(float64(age)), row.Signals.ReceivedFromThem, 1e-12)
+			assert.True(t, row.Signals.LastInteractionAt.Equal(now.AddDate(0, 0, -age)))
+		}
+		require.NoError(t, engine.Close())
 	}
 }

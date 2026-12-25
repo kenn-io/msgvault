@@ -98,6 +98,35 @@ func TestDirectoryPeopleAddressLookupUsesCurrentSavedPeople(t *testing.T) {
 	assert.Equal([]int64{beta.ID}, directoryPersonIDs(page.People))
 }
 
+func TestProfilePeersFollowUnlinkedBindings(t *testing.T) {
+	require := Require.New(t)
+	assert := Assert.New(t)
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	work, err := st.EnsureParticipant("alex@work.example.test", "Alex Example", "work.example.test")
+	require.NoError(err)
+	home, err := st.EnsureParticipant("alex@home.example.test", "Alex Example", "home.example.test")
+	require.NoError(err)
+	other, err := st.EnsureParticipant("other@example.test", "Other Example", "example.test")
+	require.NoError(err)
+	_, err = st.LinkParticipants(work, home)
+	require.NoError(err)
+	_, _, err = st.CreatePersonFromParticipantContext(ctx, work)
+	require.NoError(err)
+	_, _, err = st.CreatePersonFromParticipantContext(ctx, other)
+	require.NoError(err)
+
+	linked, err := st.ProfilePeersContext(ctx, []int64{work, home, other})
+	require.NoError(err)
+	assert.Empty(linked, "one linked contact is one row")
+
+	_, err = st.UnlinkParticipants(work, home)
+	require.NoError(err)
+	unlinked, err := st.ProfilePeersContext(ctx, []int64{work, home, other})
+	require.NoError(err)
+	assert.Equal(map[int64][]int64{work: {home}, home: {work}}, unlinked)
+}
+
 func TestDirectoryPeopleAddressLookupBindsCursor(t *testing.T) {
 	assert := Assert.New(t)
 	require := Require.New(t)

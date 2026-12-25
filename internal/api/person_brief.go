@@ -602,6 +602,9 @@ func (s *Server) writePersonBriefError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrPersonBriefNotTracked):
 		writeError(w, http.StatusConflict, "person_brief_not_tracked",
 			"Track the person with `msgvault person track` before enrolling it in briefs")
+	case errors.Is(err, peoplesweep.ErrPersonSweepConsentRevoked):
+		writeError(w, http.StatusConflict, "person_brief_consent_required",
+			"Run `msgvault person provider consent` to review the provider disclosure, then rerun it with `--yes` to grant consent; if you changed the provider since the daemon started, also run `msgvault daemon restart`")
 	case errors.Is(err, peoplesweep.ErrPersonBriefNotEnrolled):
 		writeError(w, http.StatusConflict, "person_brief_not_enrolled",
 			"Enroll the person in briefs before generating one")

@@ -166,10 +166,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 	f.cfg, err = config.LoadConfigFile(snapshot, dir)
 	require.NoError(t, err)
 	f.cfg.Server.APIKey = "owner"
-	f.store, err = store.Open(f.cfg.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = f.store.Close() })
-	require.NoError(t, f.store.InitSchema())
+	f.store = testutil.NewSQLiteTestStoreAt(t, f.cfg.DatabaseDSN())
 	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "first", "Orchard", "The orchard has apples.")
 	require.NoError(t, err)
 	f.initDaemon(t)
@@ -377,7 +374,7 @@ func TestLocalEmbeddingsReusesOrReplacesMessageGeneration(t *testing.T) {
 			if name == "different build" {
 				buildingID, err := backend.CreateGeneration(f.ctx, "another-model", 768, "another-recipe")
 				require.NoError(t, err)
-				require.ErrorIs(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), vector.ErrBuildingInProgress)
+				require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "unknown or newer embedding policy")
 				building, err := backend.BuildingGeneration(f.ctx)
 				require.NoError(t, err)
 				require.NotNil(t, building)

@@ -57,6 +57,19 @@ it('shows Saved badges only when the Saved filter is off', async () => {
   } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
 });
 
+it('marks each row whose saved profile covers another row', async () => {
+  const row = (id: number, shared: boolean) => ({ canonical_id: id, display_label: `Alex ${id}`, member_ids: [id], score: 1, signals: { sent_count: 3, last_interaction_at: when }, last_at: when, person_id: 7, shared_profile: shared });
+  const client = clientFor({ '/api/v1/relationships': () => Response.json({ rows: [row(1, true), row(2, true), row(3, false)], total_count: 3, cache_revision: 'cache-1', identity_revision: 1 }) });
+  const controller = new RelationshipsController(client, () => 'UTC'); const directory = new DirectoryController(client); const state = new ExploreState(null);
+  const view = render(PeopleWorkspace, { props: { client, controller, directory, reviews: new DirectoryReviewController(client), onDuplicatesChanged: vi.fn(), urlState: state.current, target: null, filesOpen: false, predicate: {}, onNavigate: vi.fn(), onReplaceNavigation: vi.fn(), onDraftNavigation: vi.fn(), onShowAllChange: vi.fn(), onFilesToggle: vi.fn(), onFiltersChange: vi.fn() } });
+  try {
+    const list = within(screen.getByRole('complementary', { name: 'People' }));
+    await list.findByText('Alex 1');
+    expect(list.getAllByText('3 from you · Shared profile')).toHaveLength(2);
+    expect(list.getByText('3 from you')).toBeDefined();
+  } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
+});
+
 it.each([
   { relationshipFacet: 'people', identityQuery: '', relationshipCadence: '', empty: 'No people yet', count: '0 people' },
   { relationshipFacet: 'people', identityQuery: 'missing', relationshipCadence: '', empty: 'No matches', count: '0 people' },

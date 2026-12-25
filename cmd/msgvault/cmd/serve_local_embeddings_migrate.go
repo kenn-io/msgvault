@@ -332,7 +332,7 @@ func (c *localEmbeddingsController) refuseCustomBuild(ctx context.Context, backe
 	if building == nil || building.Fingerprint == target {
 		return nil
 	}
-	if err := refuseNewerBuilding(building, target); err != nil {
+	if err := refuseNewerBuilding(building); err != nil {
 		return err
 	}
 	current, err := resolvedVectorConfig(ctx, c.store, saved)

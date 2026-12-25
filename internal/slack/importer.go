@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -1417,7 +1418,7 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 	}
 	if cc.retention == conversationpolicy.Stub {
 		if cc.owners == nil {
-			owners, err := imp.store.ConversationOwnerIDs(ctx, cc.sourceID, participantIdentifierType)
+			owners, err := roomretention.OwnerIDs(ctx, imp.store, cc.sourceID, participantIdentifierType)
 			if err != nil {
 				return err
 			}

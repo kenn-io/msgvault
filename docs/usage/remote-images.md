@@ -58,9 +58,14 @@ you already stored stay in place.
 
 During a Gmail sync, msgvault saves the message first and keeps unfinished
 image downloads retryable if a run is interrupted or a download fails. It
-reports pending image work in the sync's error count. On the next sync,
-msgvault retries from the local archive without downloading the message from
-Gmail again. While automatic downloads are turned off, that work stays pending
+reports a failed attempt in the sync's error count. On the next sync, msgvault
+retries from the local archive without downloading the message from Gmail again.
+If the images still fail, it waits longer before each further attempt and gives
+up after eight, about three days after the first failure. It does not try again
+when the image can never be saved, for example because the host no longer has it
+or a limit below is reached. Retries take at most a few minutes of each sync, so
+that new mail is not held up. The backfill command above can still fetch images
+that were given up. While automatic downloads are turned off, that work stays pending
 and msgvault does not contact any image host.
 
 ## Read and export the archive
@@ -89,7 +94,7 @@ backgrounds, `srcset` alternatives, external stylesheets, and linked pages.
 |---|---|
 | Distinct image URLs per message | 64 |
 | Each image | 10 MiB |
-| Total newly downloaded image bytes per message | 30 MiB |
+| Total image bytes per message | 30 MiB |
 | HTML message body processed | 8 MiB |
 | Time per image fetch | 15 seconds |
 | Time budget per message | 60 seconds |

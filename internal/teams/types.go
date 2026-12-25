@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // ---- Chats & channels ----
@@ -91,7 +92,7 @@ func (m *ChatMessage) callRecording() (url, name string, ok bool) {
 	if err := json.Unmarshal(m.EventDetail, &d); err != nil {
 		return "", "", false
 	}
-	if d.CallRecordingURL == "" {
+	if !store.IsURLStoragePath(d.CallRecordingURL) {
 		return "", "", false
 	}
 	return d.CallRecordingURL, d.CallRecordingDisplayName, true
@@ -247,6 +248,8 @@ type ChatMember struct {
 	UserID      string `json:"userId"`
 	Email       string `json:"email"`
 	DisplayName string `json:"displayName"`
+	// TenantID is the organization that manages the account.
+	TenantID string `json:"tenantId"`
 }
 
 // Graph chat quotes carry the parent in an attachment instead of replyToId.

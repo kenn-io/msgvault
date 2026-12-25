@@ -140,7 +140,7 @@ func writeHybridResultsTableWidth(out io.Writer, results []daemonclient.CLIHybri
 	if explain {
 		headers = append(headers, "RRF", "BM25", "VEC")
 	}
-	states := searchTableStates(len(results), func(i int) []string { return results[i].Message.Labels })
+	states := searchTableStates(len(results), func(i int) ([]string, bool) { return results[i].Message.Labels, results[i].Message.IsDraft })
 	if states != nil {
 		headers = append(headers, "STATE")
 	}
@@ -196,14 +196,18 @@ func outputHybridResultsJSON(resp *daemonclient.CLIHybridSearch, explain bool) e
 	rows := make([]map[string]any, len(resp.Results))
 	for i, r := range resp.Results {
 		row := map[string]any{
+			"is_draft":            r.Message.IsDraft,
 			"id":                  r.ID,
 			"subject":             r.Subject,
 			"from_email":          r.FromEmail,
-			"sent_at":             r.SentAt.Format(time.RFC3339),
+			"sent_at":             r.SentAt.Format(time.RFC3339Nano),
 			"boosted":             r.SubjectBoosted,
 			"conversation_id":     r.Message.ConversationID,
 			"snippet":             r.Message.Snippet,
 			"hidden_text_present": r.Message.HiddenTextPresent,
+		}
+		if r.Message.MessageType != "" {
+			row["message_type"] = r.Message.MessageType
 		}
 		if r.AttachmentCount != nil {
 			row["attachment_count"] = *r.AttachmentCount

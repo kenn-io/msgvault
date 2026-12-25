@@ -34,7 +34,7 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Build browser application
         run: make web-assets-check

@@ -19,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -72,7 +74,7 @@ func TestExploreHTTPUsesCommittedDuckDBReadModel(t *testing.T) {
 func TestExploreResourceLimitExplainsRecovery(t *testing.T) {
 	t.Parallel()
 	_, analyticsDir := newExploreDuckDBFixtureWithDir(t)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil, query.DuckDBOptions{
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil, query.DuckDBOptions{
 		MemoryLimit: "1MB",
 	})
 	require.NoError(t, err)
@@ -188,11 +190,32 @@ func TestExploreGroupsGroupKeyHydratesLowRankedGroupEndToEnd(t *testing.T) {
 	assertions.Equal(int64(0), body.TotalCount)
 }
 
+func TestExplorePreflightBlocksDeletionAcrossAccounts(t *testing.T) {
+	t.Parallel()
+	engine, _ := newExploreDuckDBFixtureWithClusters(t, exploreFixtureDefaultMessages, exploreFixtureDefaultRecipients, "", 3, identityCacheFixtureOptions{
+		sources: `(1::BIGINT, 'a@example.test', 'gmail'), (2::BIGINT, 'b@example.test', 'msmail')`,
+	})
+	srv := newTestServerWithEngine(t, engine)
+	explore := postExploreJSON(t, srv, "/api/v1/explore", `{}`)
+	require.Equal(t, http.StatusOK, explore.Code, explore.Body.String())
+	var page ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(explore.Body.Bytes(), &page))
+	response := postExploreJSON(t, srv, "/api/v1/explore/preflight", fmt.Sprintf(`{
+		"selection":{"mode":"all_matching","predicate":{},"cache_revision":%q}
+	}`, page.CacheRevision))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var review ExplorePreflightResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &review))
+	assert.Contains(t, review.UnavailableActions, ExploreUnavailableAction{
+		Action: "stage_deletion", Reason: "multi_account_selection:a@example.test (gmail), b@example.test (msmail)",
+	})
+}
+
 func TestExplorePreflightPinsRevisionAndExcludesCompletePredicate(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	engine := &rawExploreEngine{DuckDBEngine: newExploreDuckDBFixture(t)}
+	engine := &rawExploreEngine{Engine: newExploreDuckDBFixture(t)}
 	srv := newTestServerWithEngine(t, engine)
 	explore := postExploreJSON(t, srv, "/api/v1/explore", `{"filters":[{"dimension":"source","values":["1"]}],"limit":10}`)
 	requirements.Equal(http.StatusOK, explore.Code, explore.Body.String())
@@ -824,7 +847,7 @@ func TestExploreHydrationUsesEmptyArraysForRowsWithoutAnchors(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	base := newExploreDuckDBFixture(t)
-	engine := &anchorlessExploreEngine{DuckDBEngine: base}
+	engine := &anchorlessExploreEngine{Engine: base}
 	srv := newTestServerWithEngine(t, engine)
 
 	response := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
@@ -841,11 +864,11 @@ func TestExploreHydrationUsesEmptyArraysForRowsWithoutAnchors(t *testing.T) {
 }
 
 type anchorlessExploreEngine struct {
-	*query.DuckDBEngine
+	*analytics.Engine
 }
 
 func (e *anchorlessExploreEngine) Explore(ctx context.Context, request query.ExploreRequest) (*query.ExploreResponse, error) {
-	result, err := e.DuckDBEngine.Explore(ctx, request)
+	result, err := e.Engine.Explore(ctx, request)
 	if err == nil && len(result.Rows) > 0 {
 		result.Rows[0].AnchorMessageID = nil
 	}
@@ -864,6 +887,7 @@ type recordingMessageIdentityTestStore interface {
 	ClusterLookupStore
 	PersonProfileStore
 	relationshipDirectoryStore
+	sharedProfileStore
 	ConversationPolicyRevision(ctx context.Context) (int64, error)
 }
 
@@ -1027,14 +1051,14 @@ func postExploreJSON(t *testing.T, srv *Server, path, body string) *httptest.Res
 	return response
 }
 
-func newExploreDuckDBFixture(t *testing.T) *query.DuckDBEngine {
+func newExploreDuckDBFixture(t *testing.T) *analytics.Engine {
 	t.Helper()
 	engine, _ := newExploreDuckDBFixtureWithDir(t)
 	return engine
 }
 
 type rawExploreEngine struct {
-	*query.DuckDBEngine
+	*analytics.Engine
 
 	rawRequests []int64
 }
@@ -1055,7 +1079,7 @@ const exploreFixtureDefaultMessages = `(1::BIGINT, 1::BIGINT, 'm1', 101::BIGINT,
 
 const exploreFixtureDefaultRecipients = `(1::BIGINT, 1::BIGINT, 'from', 'Alice'), (2::BIGINT, 1::BIGINT, 'from', 'Alice'), (3::BIGINT, 1::BIGINT, 'from', 'Alice'), (3::BIGINT, 2::BIGINT, 'to', 'Bob')`
 
-func newExploreDuckDBFixtureWithDir(t *testing.T) (*query.DuckDBEngine, string) {
+func newExploreDuckDBFixtureWithDir(t *testing.T) (*analytics.Engine, string) {
 	t.Helper()
 	return newExploreDuckDBFixtureWithMessages(t, exploreFixtureDefaultMessages, 3)
 }
@@ -1066,14 +1090,14 @@ func newExploreDuckDBFixtureWithDir(t *testing.T) (*query.DuckDBEngine, string) 
 // while sharing the surrounding sources/participants/attachments tables.
 func newExploreDuckDBFixtureWithMessages(
 	t *testing.T, messageValues string, lastMessageID int64,
-) (*query.DuckDBEngine, string) {
+) (*analytics.Engine, string) {
 	t.Helper()
 	return newExploreDuckDBFixtureWithMessagesAndRecipients(
 		t, messageValues, exploreFixtureDefaultRecipients, lastMessageID,
 	)
 }
 
-func newExploreDuckDBFixtureWithRecipients(t *testing.T, recipientValues string) *query.DuckDBEngine {
+func newExploreDuckDBFixtureWithRecipients(t *testing.T, recipientValues string) *analytics.Engine {
 	t.Helper()
 	engine, _ := newExploreDuckDBFixtureWithMessagesAndRecipients(
 		t, exploreFixtureDefaultMessages, recipientValues, 3,
@@ -1083,7 +1107,7 @@ func newExploreDuckDBFixtureWithRecipients(t *testing.T, recipientValues string)
 
 func newExploreDuckDBFixtureWithMessagesAndRecipients(
 	tb testing.TB, messageValues, recipientValues string, lastMessageID int64,
-) (*query.DuckDBEngine, string) {
+) (*analytics.Engine, string) {
 	tb.Helper()
 	return newExploreDuckDBFixtureWithClusters(tb, messageValues, recipientValues, "", lastMessageID, identityCacheFixtureOptions{})
 }
@@ -1093,9 +1117,12 @@ func newExploreDuckDBFixtureWithMessagesAndRecipients(
 func newExploreDuckDBFixtureWithClusters(
 	tb testing.TB, messageValues, recipientValues, clusterValues string, lastMessageID int64,
 	options identityCacheFixtureOptions,
-) (*query.DuckDBEngine, string) {
+) (*analytics.Engine, string) {
 	tb.Helper()
 	clusters, noClusters := clusterValues, clusterValues == ""
+	if options.sources == "" {
+		options.sources = `(1::BIGINT, 'archive-a@example.com', 'gmail'), (2::BIGINT, 'archive-b@example.com', 'imap')`
+	}
 	if noClusters {
 		clusters = `(0::BIGINT, 0::BIGINT)`
 	}
@@ -1108,7 +1135,7 @@ func newExploreDuckDBFixtureWithClusters(
 			columns: "id, source_id, source_message_id, conversation_id, subject, snippet, sent_at, size_estimate, has_attachments, attachment_count, deleted_from_source_at, sender_id, owner_participant_id, message_type, list_id, is_from_me, year, month",
 			values:  messageValues,
 		},
-		{dir: "sources", file: "sources.parquet", columns: "id, account_email, source_type", values: `(1::BIGINT, 'archive-a@example.com', 'gmail'), (2::BIGINT, 'archive-b@example.com', 'imap')`},
+		{dir: "sources", file: "sources.parquet", columns: "id, account_email, source_type", values: options.sources},
 		{dir: "participants", file: "participants.parquet", columns: "id, email_address, domain, display_name, phone_number", values: `(1::BIGINT, 'alice@example.com', 'example.com', 'Alice', ''), (2::BIGINT, 'bob@members.example', 'members.example', 'Bob', '')`},
 		{dir: "participant_identifiers", file: "participant_identifiers.parquet", columns: "participant_id, identifier_type, identifier_value, display_value, is_primary", values: `(1::BIGINT, 'email', 'alice@example.com', 'alice@example.com', true), (2::BIGINT, 'email', 'bob@members.example', 'bob@members.example', true)`},
 		{dir: "message_recipients", file: "message_recipients.parquet", columns: "message_id, participant_id, recipient_type, display_name", values: recipientValues},
@@ -1142,17 +1169,17 @@ func newExploreDuckDBFixtureWithClusters(
 		}
 		ensureIdentityCacheFixtureDatasets(tb, db, analyticsDir, options)
 	})
-	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
 	require.NoError(tb, err)
-	state, err := json.Marshal(query.CacheSyncState{
+	state, err := json.Marshal(cachepub.CacheSyncState{
 		LastMessageID: lastMessageID, LastSyncAt: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC),
-		SchemaVersion: query.CacheSchemaVersion, PublishedAt: time.Date(2026, 7, 18, 12, 1, 0, 0, time.UTC),
+		SchemaVersion: cachepub.CacheSchemaVersion, PublishedAt: time.Date(2026, 7, 18, 12, 1, 0, 0, time.UTC),
 		DatasetFingerprint: fingerprint,
 	})
 	require.NoError(tb, err)
-	require.NoError(tb, os.WriteFile(query.CacheStatePath(analyticsDir), state, 0o600))
+	require.NoError(tb, os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
 
-	engine, err := query.NewDuckDBEngine(tb.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(tb.Context(), analyticsDir, "", nil)
 	require.NoError(tb, err)
 	tb.Cleanup(func() { require.NoError(tb, engine.Close()) })
 	return engine, analyticsDir

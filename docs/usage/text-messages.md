@@ -133,6 +133,12 @@ date order or timezone.
   sender matches that label as outgoing (`is_from_me`) under your `--phone`
   participant. Other sender names are stored as chat-scoped labels, and
   recognized English, Spanish, and German system notices stay senderless.
+- **Renamed contacts.** Every export after a contact rename must include at
+  least two distinct earlier messages that uniquely identify that sender.
+  Otherwise, the new name is archived as a separate sender, and later exports
+  may duplicate that person's history. An export with fewer than two such
+  messages can also re-add messages first imported after the rename. Search by
+  the original name or number to find a matched sender.
 - **Supported headers and bounds.** Supports numeric Android
   `date, time - payload` and iOS `[date, time] payload` headers with multiline
   bodies. Unrecognized lines that start with a date, numeric clock, and header
@@ -210,9 +216,20 @@ reject `--after` and `--before`.
 | Apple `ChatStorage.sqlite`                     | Text and URL messages from direct and group chats, reply links to archived quotes, sender attribution, and available contact, participant, and push names | Media downloads and reactions                   |
 
 When you use `--contacts` for name matching, vCard phone numbers must include a
-country code. msgvault does not guess a country for local numbers. Apple
-imports can also fall back to the sender names stored by WhatsApp when no
-stronger name is available. Exports without the optional group-participant
+country code. msgvault does not guess a country for local numbers.
+For Mexican numbers with or without a 1 after +52, and Brazilian mobile
+numbers with or without the 9 after the area code, WhatsApp and your contact
+card can use different spellings. A single card can list either spelling or
+both. Separate cards for the two spellings stop msgvault from linking them,
+but a link or name from an earlier import stays (the link until you unlink
+it). When both spellings already belong to separate saved people, msgvault
+does not link them, and a chat whose spelling your card does not list stays
+unnamed. Rerun `import-whatsapp --contacts` with your vCard after importing
+iMessage, Signal, or other sources to link their entries to earlier WhatsApp
+chats.
+
+Apple imports can also fall back to the sender names stored by WhatsApp when
+no stronger name is available. Exports without the optional group-participant
 table can still be imported.
 
 Pass your own phone number with `--phone` for either format. msgvault records
@@ -352,6 +369,10 @@ Tapbacks whose target is missing from the source or archive are reported as
 dropped tapbacks. A resumed import does not retry them after advancing its
 cursor; a later full read can retry them if the source target is available.
 
+Inline replies link to the first message of their thread if it is archived and
+still in `chat.db` at that import. Links already set stay if Messages later
+deletes that message. A full read also links replies archived earlier.
+
 msgvault copies eligible attachments referenced by `chat.db` into the archive
 from the `Attachments` and `StickerCache` folders under `~/Library/Messages`.
 Full reads revisit those files, so changed files are archived again, and
@@ -387,8 +408,13 @@ updates existing messages without creating duplicates. When it clears a
 previously stored date, msgvault rebuilds analytics so the old date is removed
 there too.
 
+RCS messages get the type `rcs` and the label `RCS`; if an older version of
+msgvault imported them as iMessage, the next full read corrects both.
+
 Each full read updates archived messages to match `chat.db`.
 msgvault marks edited messages and removes any parts the sender unsent.
+The first import to see a newly unsent part also erases that message's saved
+earlier versions; later edits keep history as usual.
 Edited text replaces the archived text. When a message no longer has text in
 `chat.db` (such as when someone unsends a message on iOS 16, macOS 13, or
 later), the next full read clears its archived text and snippet, and keyword
@@ -647,7 +673,7 @@ msgvault import-messenger --me test.user@facebook.messenger --format both ./dyi
 ```
 
 !!! note
-    Facebook DYI exports do not contain stable participant IDs. msgvault synthesizes participant identifiers from names as `<slug>@facebook.messenger`, and treats identical slugs as the same participant.
+    Facebook DYI exports do not contain stable participant IDs. msgvault synthesizes participant identifiers from names as `<slug>@facebook.messenger`, and treats identical slugs as the same participant. Message requests and filtered messages are the exception: anybody can write one under any name, so their senders stay separate contacts.
 
 ## import-synctech-sms
 
@@ -920,9 +946,7 @@ The importer keeps provider message IDs, folder conversation IDs, topic IDs,
 original date strings and full message records, including unknown fields. English
 UTC dates become timestamps; other dates remain unknown and are counted. Unknown-date
 messages remain archived and searchable, but timestamp-based analytical-cache lists
-and analytics exclude them. It does not infer reply links from topic IDs or identify people by display name. Roster
-members remain conversation members; they never become message recipients, even
-in two-person DMs. Sender and body search remain available. Owner profiles are
+and analytics exclude them. It does not infer reply links from topic IDs or identify people by display name. In a verified two-person DM, msgvault treats the other person as the recipient of messages you send and records you as the recipient of messages they send. Group membership alone doesn’t establish who received a message. Sender and body search remain available. Owner profiles are
 validated while reading.
 
 All supplied parts are indexed before importing. Limits are 128 roots, 100,000
@@ -948,6 +972,11 @@ adds missing messages and fills missing media slots. Previously stored text,
 metadata and bytes stay as first imported. Membership is additive. Absence from
 a later export never deletes archived history. `--no-default-identity` skips
 assigning the source as your default identity.
+
+Emoji reactions are imported with the people who added them. Importing a newer
+export adds new reactions to messages you already archived and removes none.
+Custom workspace emoji are not imported as reactions. Reactions are saved in the
+archive, but no view shows them yet.
 
 Takeout covers retained exported history, with no lifetime-history guarantee.
 [Google's export help](https://support.google.com/chat/answer/10126829?hl=en)

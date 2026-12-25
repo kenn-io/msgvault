@@ -84,11 +84,16 @@ func (s *Store) recordEmailHeadersContext(
 
 // EmailReplyMetadata builds metadata for a new email without an existing row.
 func EmailReplyMetadata(inReplyTo string) (sql.NullString, error) {
-	inReplyTo = mime.NormalizeMessageID(inReplyTo)
-	if inReplyTo == "" {
+	return EmailThreadMetadata(inReplyTo, "")
+}
+
+// EmailThreadMetadata includes the durable thread key for new PST mail.
+func EmailThreadMetadata(inReplyTo, threadKey string) (sql.NullString, error) {
+	inReplyTo, threadKey = mime.NormalizeMessageID(inReplyTo), mime.NormalizeMessageID(threadKey)
+	if inReplyTo == "" && threadKey == "" {
 		return sql.NullString{}, nil
 	}
-	encoded, _, err := mergeEmailHeaderMetadata(sql.NullString{}, inReplyTo, "")
+	encoded, _, err := mergeEmailHeaderMetadata(sql.NullString{}, inReplyTo, threadKey)
 	if err != nil {
 		return sql.NullString{}, err
 	}

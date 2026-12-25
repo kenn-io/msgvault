@@ -18,6 +18,7 @@ func TestDiscoverMailboxesFindsNestedEMLFilesDeterministically(t *testing.T) {
 	require.NoError(os.MkdirAll(bDir, 0o700))
 	require.NoError(os.WriteFile(filepath.Join(aDir, "2.eml"), []byte("two"), 0o600))
 	require.NoError(os.WriteFile(filepath.Join(aDir, "1.EML"), []byte("one"), 0o600))
+	require.NoError(os.WriteFile(filepath.Join(aDir, "._2.eml"), []byte("metadata"), 0o600))
 	require.NoError(os.WriteFile(filepath.Join(aDir, "ignored.txt"), []byte("ignored"), 0o600))
 	require.NoError(os.WriteFile(filepath.Join(bDir, "3.eml"), []byte("three"), 0o600))
 

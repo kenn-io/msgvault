@@ -70,6 +70,7 @@ type Message struct {
 	Poll                jsontext.Value `json:"poll,omitempty"`
 	LocationInformation jsontext.Value `json:"location_information,omitempty"`
 	ContactInformation  jsontext.Value `json:"contact_information,omitempty"`
+	ForwardedFromID     string         `json:"forwarded_from_id"`
 	ForwardedFrom       string         `json:"forwarded_from"`
 	TextEntities        []textEntity   `json:"text_entities"`
 	ContactVCard        string         `json:"contact_vcard"`
@@ -93,6 +94,9 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*m = Message(decoded)
+	if m.ForwardedFrom == "" {
+		m.ForwardedFrom = m.ForwardedFromID
+	}
 	m.RawPayload = bytes.Clone(data)
 	m.RawFormat = exportRawFormat
 	return nil

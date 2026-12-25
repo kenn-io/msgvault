@@ -17,6 +17,7 @@ type messageRow struct {
 	AssocGUID       *string
 	AssocType       *int64
 	AssocEmoji      *string
+	OriginatorGUID  string
 	ROWID           int64
 	GUID            string
 	Text            *string // nullable - some messages only have attributedBody
@@ -26,7 +27,7 @@ type messageRow struct {
 	DateRetracted   int64
 	SummaryInfo     []byte
 	IsFromMe        int
-	Service         *string // "iMessage", "SMS", or NULL for system messages
+	Service         *string // "iMessage", "RCS", "SMS", or NULL for system messages
 	HasAttachments  int
 	HandleID        *string // handle.id (phone or email), NULL for is_from_me
 	ChatROWID       *int64  // chat.ROWID for participant lookup

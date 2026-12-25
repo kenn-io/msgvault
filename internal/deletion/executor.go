@@ -211,6 +211,25 @@ func (e *Executor) rejectArchiveOnlyTargets(ctx context.Context, sourceID int64,
 	return nil
 }
 
+// mailboxBoundDeleter is a client whose message IDs are valid only while each
+// mailbox keeps the UIDVALIDITY recorded when the batch was staged.
+type mailboxBoundDeleter interface {
+	ExpectUIDValidity(mailboxes map[string]uint32)
+}
+
+func (e *Executor) expectMailboxes(manifest *Manifest) error {
+	client, ok := e.client.(mailboxBoundDeleter)
+	if !ok {
+		return nil
+	}
+	if len(manifest.MailboxUIDValidity) == 0 {
+		return permanentManifestValidationError{err: errors.New(
+			"this IMAP batch does not record which version of the mailbox it was staged from; sync the account and stage the messages again")}
+	}
+	client.ExpectUIDValidity(manifest.MailboxUIDValidity)
+	return nil
+}
+
 // Saved manifests retain their original provider identity after a merge.
 func (e *Executor) requireManifestSourceWritable(ctx context.Context, sourceID int64) (int64, error) {
 	if sourceID == 0 {
@@ -297,9 +316,6 @@ func (e *Executor) prepareExecution(manifestID string, method Method) (*Manifest
 }
 
 // finalizeExecution marks the manifest as completed or failed and moves it.
-// When failOnAllErrors is true, the manifest is marked as Failed if all deletions
-// failed (succeeded == 0). When false (batch mode), it is always marked Completed
-// even with failures, preserving the batch semantics where partial progress is expected.
 //
 // Ordering: the final state is written into in_progress/<id>.json through the
 // locked atomic checkpoint writer FIRST, then that already-final file is
@@ -318,9 +334,9 @@ func (e *Executor) prepareExecution(manifestID string, method Method) (*Manifest
 // LastProcessedIndex covers every ID, so no message is deleted twice). The
 // reverse order could report success while leaving a completed manifest
 // serialized as in_progress.
-func (e *Executor) finalizeExecution(manifestID string, manifest *Manifest, succeeded, failed int, failedIDs []string, failOnAllErrors bool) error {
+func (e *Executor) finalizeExecution(manifestID string, manifest *Manifest, succeeded, failed int, failedIDs []string) error {
 	var targetStatus Status
-	if failed == 0 || succeeded > 0 || !failOnAllErrors {
+	if failed == 0 {
 		targetStatus = StatusCompleted
 	} else {
 		targetStatus = StatusFailed
@@ -365,6 +381,7 @@ func (e *Executor) rejectManifestValidation(
 	}
 	now := time.Now()
 	manifest.Execution.CompletedAt = &now
+	manifest.Execution.FailedIDs = nil
 	if err := e.persistTerminalManifest(manifestID, manifest, StatusFailed); err != nil {
 		return errors.Join(validationErr, fmt.Errorf("finalize rejected manifest %s: %w", manifestID, err))
 	}
@@ -407,6 +424,19 @@ func (e *Executor) persistTerminalManifest(manifestID string, manifest *Manifest
 	return nil
 }
 
+// Keep interrupted retries available without replaying pending local writes.
+func (e *Executor) restoreFailedRetry(m *Manifest, retErr *error) {
+	x := m.Execution
+	if m.Status != StatusInProgress || x.LastProcessedIndex != len(m.GmailIDs) || len(x.FailedIDs) == 0 || len(x.TombstoneIDs) > 0 {
+		return
+	}
+	now := time.Now()
+	x.CompletedAt = &now
+	if err := e.persistTerminalManifest(m.ID, m, StatusFailed); err != nil {
+		*retErr = errors.Join(*retErr, err)
+	}
+}
+
 // Execute performs the deletion for a manifest.
 func (e *Executor) Execute(ctx context.Context, manifestID string, opts *ExecuteOptions) (retErr error) {
 	if opts == nil {
@@ -424,6 +454,7 @@ func (e *Executor) Execute(ctx context.Context, manifestID string, opts *Execute
 	if err != nil {
 		return err
 	}
+	defer e.restoreFailedRetry(manifest, &retErr)
 	sourceID, err := e.manifestSourceID(ctx, manifest)
 	if err != nil {
 		return e.rejectManifestValidation(ctx, manifestID, manifest, fmt.Errorf("validate manifest source: %w", err))
@@ -441,6 +472,9 @@ func (e *Executor) Execute(ctx context.Context, manifestID string, opts *Execute
 		defer func() { retErr = errors.Join(retErr, execution.Release()) }()
 	}
 	if err := e.rejectArchiveOnlyTargets(ctx, sourceID, manifest); err != nil {
+		return e.rejectManifestValidation(ctx, manifestID, manifest, fmt.Errorf("validate manifest targets: %w", err))
+	}
+	if err := e.expectMailboxes(manifest); err != nil {
 		return e.rejectManifestValidation(ctx, manifestID, manifest, fmt.Errorf("validate manifest targets: %w", err))
 	}
 
@@ -594,7 +628,7 @@ func (e *Executor) Execute(ctx context.Context, manifestID string, opts *Execute
 		}
 	}
 
-	return e.finalizeExecution(manifestID, manifest, succeeded, failed, failedIDs, true)
+	return e.finalizeExecution(manifestID, manifest, succeeded, failed, failedIDs)
 }
 
 // ExecuteBatch performs batch deletion (more efficient but permanent).
@@ -603,6 +637,7 @@ func (e *Executor) ExecuteBatch(ctx context.Context, manifestID string) (retErr 
 	if err != nil {
 		return err
 	}
+	defer e.restoreFailedRetry(manifest, &retErr)
 	sourceID, err := e.manifestSourceID(ctx, manifest)
 	if err != nil {
 		return e.rejectManifestValidation(ctx, manifestID, manifest, fmt.Errorf("validate manifest source: %w", err))
@@ -620,6 +655,9 @@ func (e *Executor) ExecuteBatch(ctx context.Context, manifestID string) (retErr 
 		defer func() { retErr = errors.Join(retErr, execution.Release()) }()
 	}
 	if err := e.rejectArchiveOnlyTargets(ctx, sourceID, manifest); err != nil {
+		return e.rejectManifestValidation(ctx, manifestID, manifest, fmt.Errorf("validate manifest targets: %w", err))
+	}
+	if err := e.expectMailboxes(manifest); err != nil {
 		return e.rejectManifestValidation(ctx, manifestID, manifest, fmt.Errorf("validate manifest targets: %w", err))
 	}
 
@@ -841,5 +879,5 @@ func (e *Executor) ExecuteBatch(ctx context.Context, manifestID string) (retErr 
 		e.progress.OnProgress(end, succeeded, failed)
 	}
 
-	return e.finalizeExecution(manifestID, manifest, succeeded, failed, failedIDs, false)
+	return e.finalizeExecution(manifestID, manifest, succeeded, failed, failedIDs)
 }

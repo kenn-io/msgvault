@@ -27,8 +27,8 @@ func cascadeMaintenanceFixture(t *testing.T) (*Store, int64, int64, int64) {
 		(source_id, conversation_id, source_message_id) VALUES ($1, $2, 'cascade') RETURNING id`,
 		source.ID, conversationID).Scan(&messageID))
 	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO attachments
-		(message_id, content_hash, attachment_role, role_source)
-		VALUES ($1, $2, 'standalone', 'importer_semantics') RETURNING id`,
+		(message_id, content_hash, attachment_role, role_source, source_part_key)
+		VALUES ($1, $2, 'standalone', 'importer_semantics', 'part') RETURNING id`,
 		messageID, strings.Repeat("a", 64)).Scan(&attachmentID))
 	return st, source.ID, messageID, attachmentID
 }
@@ -256,8 +256,11 @@ func TestAttachmentInvalidationDrainsBeforeMaintenance(t *testing.T) {
 	require.NoError(err)
 	done := make(chan error, 1)
 	go func() {
-		done <- st.UpdateAttachmentMediaMetadataContext(ctx, messageID, strings.Repeat("a", 64),
-			"image", sql.NullInt64{Int64: 640, Valid: true}, sql.NullInt64{Int64: 480, Valid: true}, sql.NullInt64{})
+		done <- st.UpdateAttachmentMediaMetadataContext(ctx, messageID,
+			AttachmentWrite{
+				SourcePartKey: "part", MediaType: "image", Width: 640, Height: 480,
+				Role: AttachmentRoleStandalone, RoleSource: AttachmentRoleSourceImporterSemantics,
+			})
 	}()
 	writerPID := waitForPostgresBlocker(t, st.DB(), blockerPID)
 	removeDone := make(chan error, 1)

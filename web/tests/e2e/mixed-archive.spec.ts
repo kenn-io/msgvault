@@ -1,13 +1,12 @@
 import { expect, test } from '@playwright/test';
 import {
   CHAT_CONVERSATION_COUNT,
-  RAW_CHAT_MESSAGE_COUNT,
   installMixedArchive
 } from './fixtures/mixed-archive';
 
 test('100k raw chat fragments reach Everything only as logical conversation rows', async ({ page }) => {
-  const fixture = await installMixedArchive(page);
-  expect(fixture.rawChatMessageCount).toBe(RAW_CHAT_MESSAGE_COUNT);
+  const fixture = await installMixedArchive(page, '100k');
+  expect(fixture.rawChatMessageCount).toBe(100_000);
   expect(fixture.chatConversationCount).toBe(CHAT_CONVERSATION_COUNT);
   expect(fixture.logicalRows.filter((row) => row.kind === 'conversation')).toHaveLength(CHAT_CONVERSATION_COUNT);
   for (const kind of ['email', 'event', 'meeting', 'item']) {

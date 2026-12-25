@@ -99,6 +99,7 @@ func TestOpenTUIEngineLocalFlagUsesLocalDaemonHTTP(t *testing.T) {
 			runtimeAPISchemaVersion: api.APISchemaVersion,
 			runtimeAuthFingerprint:  daemonAPIKeyFingerprint(localCfg.Server.APIKey),
 			runtimeCreateTime:       matchingProcessCreateTime(t),
+			runtimeShutdownToken:    proveTestDaemon(t, srv, os.Getpid()),
 		},
 	})
 	require.NoError(

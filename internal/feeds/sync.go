@@ -294,14 +294,19 @@ func (r *syncRun) feed(ctx context.Context, feedURL, knownTitle string, fetched 
 		return
 	}
 	result.Title = feedTitle(feedURL, fetched.Feed)
-	added, skipped, items, err := r.archive(ctx, feedURL, fetched)
+	added, skipped, items, deferred, err := r.archive(ctx, feedURL, fetched)
 	result.Added, result.Skipped, result.Items = added, skipped, items
 	if err != nil {
 		// Validators stay as they were so the next sync downloads the feed again.
 		result.Err = errors.Join(err, r.recordFailure(ctx, feedURL, result.Title, err))
 		return
 	}
-	result.Err = r.recordCheck(ctx, feedURL, result.Title, &fetched.Validators, nil)
+	received := &fetched.Validators
+	if deferred {
+		// The next sync must download this copy again to archive the rest.
+		received = &Validators{}
+	}
+	result.Err = r.recordCheck(ctx, feedURL, result.Title, received, nil)
 }
 
 // report adds a feed's result to the summary. A failed feed counts as an
@@ -326,57 +331,116 @@ func (r *syncRun) report(ctx context.Context, result FeedResult) {
 	})
 }
 
+// maxFeedLinkBytes bounds how much one sync of a feed may add to its items by
+// making their links absolute. Later items keep the links in their content as
+// published. An item's own address and its sender's must be absolute, so an item
+// without room for those is left for the next sync.
+var maxFeedLinkBytes = 64 << 20
+
+var errFeedLinksTooLong = errors.New("the feed's item addresses are too long to archive all its items in one sync")
+
 // archive writes the feed's items that the archive does not hold yet. It
 // finds them by key first, and renders a missing item's message only to
 // write it: a rendered body can be as large as a whole message, so the run
 // holds one at a time, and none for items already archived.
-func (r *syncRun) archive(ctx context.Context, feedURL string, fetched *Fetched) (added, skipped, items int, err error) {
-	feed := fetched.Feed
-	documentURL := fetched.URL
+func (r *syncRun) archive(ctx context.Context, feedURL string, fetched *Fetched) (added, skipped, items int, deferred bool, err error) {
+	feed, documentURL := fetched.Feed, fetched.URL
 	if documentURL == "" {
 		documentURL = feedURL
 	}
 	firstSeen := r.syncer.now().UTC()
-	pending := make([]*gofeed.Item, 0, len(feed.Items))
-	keys := make([]string, 0, len(feed.Items))
-	seen := make(map[string]bool, len(feed.Items))
+	type candidate struct {
+		item      *gofeed.Item
+		key       string
+		published *time.Time
+	}
+	candidates := make([]candidate, 0, len(feed.Items))
+	listed := make(map[string]bool)
+	shared := make(map[string]bool)
+	var sharedKeys []string
 	for _, item := range feed.Items {
 		if item == nil {
 			continue
 		}
 		key := itemKey(feedURL, item, resolveURL(documentURL, item.Link))
+		var published *time.Time
+		if strings.TrimSpace(item.GUID) == "" {
+			if item.PublishedParsed != nil {
+				published = new(item.PublishedParsed.Truncate(time.Microsecond))
+			}
+			if listed[key] && !shared[key] {
+				shared[key] = true
+				sharedKeys = append(sharedKeys, key)
+			}
+			listed[key] = true
+		}
+		candidates = append(candidates, candidate{item, key, published})
+	}
+
+	// Preserve the original link key across feed reordering. On a new
+	// link the first item holds it, even when that item has no date.
+	stored, lookupErr := r.scoped.StoredMessagesContext(ctx, r.source.ID, "", sharedKeys)
+	holders := make(map[string]*time.Time, len(sharedKeys))
+	for key, message := range stored {
+		holders[key] = new(message.SentAt.Time.Truncate(time.Microsecond))
+	}
+	pending := make([]*gofeed.Item, 0, len(candidates))
+	keys := make([]string, 0, len(candidates))
+	seen := make(map[string]bool, len(candidates))
+	for _, c := range candidates {
+		key := c.key
+		if shared[key] {
+			if holder, ok := holders[key]; !ok {
+				holders[key] = c.published
+			} else if c.published != nil && (holder == nil || !holder.Equal(*c.published)) {
+				key = datedKey(key, *c.published)
+			}
+		}
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		pending = append(pending, item)
+		pending = append(pending, c.item)
 		keys = append(keys, key)
 	}
 	existing, err := r.scoped.MessageExistsBatchContext(ctx, r.source.ID, keys)
+	err = errors.Join(lookupErr, err)
 	if err != nil {
-		return 0, 0, len(keys), fmt.Errorf("look up archived items: %w", err)
+		return 0, 0, len(keys), false, fmt.Errorf("look up archived items: %w", err)
 	}
+	linkRoom := maxFeedLinkBytes
 	for i, item := range pending {
 		if ctx.Err() != nil {
-			return added, skipped, len(keys), ctx.Err()
+			return added, skipped, len(keys), deferred, ctx.Err()
 		}
 		r.checkpoint.MessagesProcessed++
 		if _, ok := existing[keys[i]]; ok {
 			continue
 		}
-		message := itemMessage(feedURL, documentURL, feed, item, firstSeen)
-		write, err := r.writer.Write(ctx, message)
-		if errors.Is(err, messageimport.ErrValidation) {
+		roomBefore := linkRoom
+		message := itemMessage(feedURL, documentURL, keys[i], feed, item, firstSeen, &linkRoom)
+		skip := func(kind string, reason error) {
 			skipped++
 			_ = r.scoped.RecordSyncRunItemContext(ctx, store.SyncRunItem{
 				SyncRunID: r.syncID, SourceMessageID: message.ExternalID, Phase: "ingest",
-				Status: store.SyncRunItemStatusSkipped, ErrorKind: "feed_item_invalid",
-				ErrorMessage: truncate(err.Error(), maxStoredErrorChars),
+				Status: store.SyncRunItemStatusSkipped, ErrorKind: kind,
+				ErrorMessage: truncate(reason.Error(), maxStoredErrorChars),
 			})
+		}
+		if linkRoom < 0 {
+			linkRoom = roomBefore
+			skip("feed_links_too_long", errFeedLinksTooLong)
+			deferred = true
+			continue
+		}
+		write, err := r.writer.Write(ctx, message)
+		if errors.Is(err, messageimport.ErrValidation) {
+			linkRoom = roomBefore
+			skip("feed_item_invalid", err)
 			continue
 		}
 		if err != nil {
-			return added, skipped, len(keys), fmt.Errorf("archive %s: %w", itemName(message), err)
+			return added, skipped, len(keys), deferred, fmt.Errorf("archive %s: %w", itemName(message), err)
 		}
 		if write.Created {
 			var unread []string
@@ -395,7 +459,7 @@ func (r *syncRun) archive(ctx context.Context, feedURL string, fetched *Fetched)
 			r.checkpoint.MessagesAdded++
 		}
 	}
-	return added, skipped, len(keys), nil
+	return added, skipped, len(keys), deferred, nil
 }
 
 // itemName names an item in an error by what a person recognizes: its

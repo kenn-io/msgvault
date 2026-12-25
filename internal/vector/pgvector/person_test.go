@@ -45,8 +45,7 @@ func TestPersonMigration_UpgradesAndIsIdempotent(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(t.Context(), `
 		SELECT pg_get_expr(i.indpred, i.indrelid)
 		  FROM pg_index AS i
-		  JOIN pg_class AS c ON c.oid = i.indexrelid
-		 WHERE c.relname = $1`, PersonVectorIndexName(4)).Scan(&personHNSWPredicate))
+		 WHERE i.indexrelid = to_regclass($1)`, PersonVectorIndexName(4)).Scan(&personHNSWPredicate))
 	assert.Contains(t, personHNSWPredicate, "dimension = 4")
 	assert.Contains(t, personHNSWPredicate, "embedding IS NOT NULL")
 	var legacyRows int

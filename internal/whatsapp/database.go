@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/mattn/go-sqlite3"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
 type databaseKind int
@@ -30,7 +31,7 @@ func openReadOnlyDatabase(ctx context.Context, path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve database path: %w", err)
 	}
-	db, err := sql.Open("sqlite3", dsn)
+	db, err := sql.Open(sqliteutil.ImportDriverName(), dsn)
 	if err != nil {
 		return nil, err
 	}

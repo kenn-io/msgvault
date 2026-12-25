@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
+	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/query"
 )
@@ -55,6 +57,11 @@ func (s *Server) requestSecurityMiddleware(next http.Handler) http.Handler {
 				"Keyless loopback mutations must be same-origin; configure an API key for cross-origin access")
 			return
 		}
+		if auth.Mode == AuthModeLoopback && s.keylessReadFromOtherSite(r, scheme, host) {
+			writeError(w, http.StatusForbidden, "cross_origin_loopback",
+				"Without an API key, web pages on other sites can read this daemon only if cors_origins lists their exact origin; configure an API key for other access")
+			return
+		}
 		if auth.Mode == AuthModeRemoteClient {
 			publicHealth := r.URL.Path == "/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead)
 			if !publicHealth && !strings.HasPrefix(r.URL.Path, "/api/v1/") {
@@ -72,6 +79,27 @@ func (s *Server) requestSecurityMiddleware(next http.Handler) http.Handler {
 		ctx := apiprotocol.WithBrowserOrigin(context.WithValue(r.Context(), requestSecurityContextKey{}, security), scheme+"://"+host)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// keylessReadFromOtherSite reports whether a web page of another site makes this
+// read. Without an API key the daemon trusts each request that reaches it, and
+// the browser of the owner can reach it for any page. The owner can allow an
+// origin by listing it in cors_origins. A wildcard there is only for callers
+// that send a key. The Web UI shell and the public routes stay reachable, so
+// that links to them work.
+func (s *Server) keylessReadFromOtherSite(r *http.Request, scheme, host string) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	private := strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/debug/") || isNativeMCPPath(r.URL.Path)
+	if !private || r.URL.Path == daemon.DefaultPingPath || r.URL.Path == DaemonIdentityPath {
+		return false
+	}
+	origins := r.Header.Values("Origin")
+	if len(origins) == 1 && origins[0] != "*" && slices.Contains(s.cfg.Server.CORSOrigins, origins[0]) {
+		return false
+	}
+	return crossOriginRead(r, scheme, host)
 }
 
 // ambientOriginAllowed reports whether a request authorized by an ambient

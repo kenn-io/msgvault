@@ -30,7 +30,19 @@ type ArchiveResult struct {
 	Downloaded int
 	Reused     int
 	Errors     []error
+	// Retry reports whether trying again could help with any of the errors. It
+	// is false when the message or its images are the reason.
+	Retry bool
 }
+
+// fail records an error that trying again could fix.
+func (r *ArchiveResult) fail(err error) {
+	r.Errors = append(r.Errors, err)
+	r.Retry = true
+}
+
+// refuse records an error that would come back every time.
+func (r *ArchiveResult) refuse(err error) { r.Errors = append(r.Errors, err) }
 
 // ArchiveOptions controls how image publication updates message summaries.
 type ArchiveOptions struct {
@@ -125,15 +137,15 @@ func (f *Fetcher) Archive(ctx context.Context, st *store.Store, dir string, mess
 func (f *Fetcher) ArchiveWithOptions(ctx context.Context, st *store.Store, dir string, messageID int64, source string, options ArchiveOptions) ArchiveResult {
 	var result ArchiveResult
 	if err := ctx.Err(); err != nil {
-		result.Errors = append(result.Errors, err)
+		result.fail(err)
 		return result
 	}
 	if dir == "" {
-		result.Errors = append(result.Errors, errors.New("remote image storage directory is not configured"))
+		result.fail(errors.New("remote image storage directory is not configured"))
 		return result
 	}
 	if len(source) > maxArchiveHTMLBytes {
-		result.Errors = append(result.Errors, errors.New("remote image HTML exceeds size limit"))
+		result.refuse(errors.New("remote image HTML exceeds size limit"))
 		return result
 	}
 	if source == "" {
@@ -143,7 +155,7 @@ func (f *Fetcher) ArchiveWithOptions(ctx context.Context, st *store.Store, dir s
 	defer cancel()
 	refs, err := st.MessageRemoteImagesContext(ctx, messageID)
 	if err != nil {
-		result.Errors = append(result.Errors, fmt.Errorf("load archived remote images: %w", err))
+		result.fail(fmt.Errorf("load archived remote images: %w", err))
 		return result
 	}
 	var targets []string
@@ -162,12 +174,17 @@ func (f *Fetcher) ArchiveWithOptions(ctx context.Context, st *store.Store, dir s
 		return ""
 	})
 	if truncated {
-		result.Errors = append(result.Errors, errors.New("remote image count exceeds limit"))
+		result.refuse(errors.New("remote image count exceeds limit"))
 	}
+	// Images saved earlier count, also those that an edited message no longer
+	// shows, so that attempts cannot add up to more than the limit.
 	total := 0
+	for _, ref := range refs {
+		total += ref.Size
+	}
 	for _, target := range targets {
 		if err := ctx.Err(); err != nil {
-			result.Errors = append(result.Errors, err)
+			result.fail(err)
 			break
 		}
 		key := imageKey(target)
@@ -176,36 +193,40 @@ func (f *Fetcher) ArchiveWithOptions(ctx context.Context, st *store.Store, dir s
 			continue
 		}
 		if total >= maxArchiveBytes {
-			result.Errors = append(result.Errors, errors.New("remote image total bytes exceeds limit"))
+			result.refuse(errors.New("remote image total bytes exceeds limit"))
 			break
 		}
 		fetchCtx, fetchCancel := context.WithTimeout(ctx, Timeout)
-		contentType, body, fetchErr := f.Fetch(fetchCtx, target)
+		contentType, body, temporary, fetchErr := f.fetch(fetchCtx, target)
 		fetchCancel()
 		if fetchErr != nil {
 			if err := ctx.Err(); err != nil {
-				result.Errors = append(result.Errors, err)
+				result.fail(err)
 				break
 			}
-			result.Errors = append(result.Errors, fetchErr)
+			if temporary {
+				result.fail(fetchErr)
+			} else {
+				result.refuse(fetchErr)
+			}
 			continue
 		}
 		total += len(body)
 		if total > maxArchiveBytes {
-			result.Errors = append(result.Errors, errors.New("remote image total bytes exceeds limit"))
+			result.refuse(errors.New("remote image total bytes exceeds limit"))
 			break
 		}
 		if contentType == "image/jpg" {
 			contentType = "image/jpeg"
 		}
 		if !permittedRaster(contentType, body) {
-			result.Errors = append(result.Errors, errors.New("remote content is not a supported raster image"))
+			result.refuse(errors.New("remote content is not a supported raster image"))
 			continue
 		}
 		att := &mime.Attachment{ContentType: contentType, Content: body}
 		receipt, err := export.StoreAttachmentFileDurable(ctx, dir, att)
 		if err != nil {
-			result.Errors = append(result.Errors, fmt.Errorf("store remote image bytes: %w", err))
+			result.fail(fmt.Errorf("store remote image bytes: %w", err))
 			continue
 		}
 		err = st.UpsertRemoteImageAttachment(ctx, messageID, store.AttachmentWrite{
@@ -215,7 +236,7 @@ func (f *Fetcher) ArchiveWithOptions(ctx context.Context, st *store.Store, dir s
 			Role: store.AttachmentRoleInline, RoleSource: store.AttachmentRoleSourceImporterSemantics,
 		})
 		if err != nil {
-			result.Errors = append(result.Errors, fmt.Errorf("record remote image: %w", err))
+			result.fail(fmt.Errorf("record remote image: %w", err))
 			continue
 		}
 		result.Downloaded++
@@ -225,7 +246,7 @@ func (f *Fetcher) ArchiveWithOptions(ctx context.Context, st *store.Store, dir s
 		// statistics must match them even after the archive deadline or a
 		// cancellation; this is one local update.
 		if err := st.RecomputeRemoteImageAttachmentStatsContext(context.WithoutCancel(ctx), messageID); err != nil {
-			result.Errors = append(result.Errors, fmt.Errorf("update remote image metadata: %w", err))
+			result.fail(fmt.Errorf("update remote image metadata: %w", err))
 		}
 	}
 	return result

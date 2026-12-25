@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -37,16 +38,21 @@ func newServerProvider(t *testing.T, server *httptest.Server, policy MediaPolicy
 	target, err := url.Parse(server.URL)
 	require.NoError(t, err)
 	transport := server.Client().Transport
+	return newTransportProvider(t, func(request *http.Request) (*http.Response, error) {
+		clone := request.Clone(request.Context())
+		clone.URL.Scheme = target.Scheme
+		clone.URL.Host = target.Host
+		return transport.RoundTrip(clone)
+	}, policy, passed...)
+}
+
+func newTransportProvider(t *testing.T, transport roundTripFunc, policy MediaPolicy, passed ...string) *VoyageProvider {
+	t.Helper()
 	provider, err := NewVoyageProvider(VoyageConfig{
 		APIKey: "synthetic-key", Media: policy,
-		Manifest: testManifest(t, policy, passed...),
-		Timeout:  5 * time.Second,
-		HTTPClient: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-			clone := request.Clone(request.Context())
-			clone.URL.Scheme = target.Scheme
-			clone.URL.Host = target.Host
-			return transport.RoundTrip(clone)
-		})},
+		Manifest:   testManifest(t, policy, passed...),
+		Timeout:    5 * time.Second,
+		HTTPClient: &http.Client{Transport: transport},
 	})
 	require.NoError(t, err)
 	return provider
@@ -199,29 +205,32 @@ func TestVoyageProviderMapsFailureClassification(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			provider := newTransportProvider(t, func(request *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
 				if tt.retryAfter != "" {
 					w.Header().Set("Retry-After", tt.retryAfter)
 				}
-				if tt.status != 200 {
-					w.WriteHeader(tt.status)
-				}
+				w.WriteHeader(tt.status)
 				_, _ = io.WriteString(w, tt.body)
-			}))
-			defer server.Close()
-			provider := newServerProvider(t, server, DefaultMediaPolicy())
-			_, err := provider.EmbedDocuments(t.Context(), []DocumentInput{testDocument(t, 1, "")})
-			require.ErrorIs(err, tt.want)
-			if tt.retryAfterExpected {
-				delay, ok := ProviderRetryAfter(err)
-				require.True(ok)
-				assert.Equal(3*time.Second, delay)
-			}
-			var providerErr *ProviderError
-			require.ErrorAs(err, &providerErr)
-			assert.NotContains(err.Error(), "bad input", "provider bodies never reach error strings")
+				response := w.Result()
+				response.Request = request
+				return response, nil
+			}, DefaultMediaPolicy())
+			// The client's retry delays run on the fake clock.
+			synctest.Test(t, func(t *testing.T) {
+				require := require.New(t)
+				assert := assert.New(t)
+				_, err := provider.EmbedDocuments(t.Context(), []DocumentInput{testDocument(t, 1, "")})
+				require.ErrorIs(err, tt.want)
+				if tt.retryAfterExpected {
+					delay, ok := ProviderRetryAfter(err)
+					require.True(ok)
+					assert.Equal(3*time.Second, delay)
+				}
+				var providerErr *ProviderError
+				require.ErrorAs(err, &providerErr)
+				assert.NotContains(err.Error(), "bad input", "provider bodies never reach error strings")
+			})
 		})
 	}
 }

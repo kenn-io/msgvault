@@ -87,7 +87,7 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir, cfg.Data.DataDir = dir, dir
 	cfg.Data.DatabaseURL = dbPath
-	cfg.Server.APIPort = freeTCPPort(t)
+	cfg.Server.APIPort = 0
 	cfg.Analytics.Engine = config.AnalyticsEngineSQL
 	cfg.Analytics.AutoBuildCache = false
 	cfg.Vector.Enabled = false
@@ -124,15 +124,15 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- runServe(cmd, nil) }()
 
-	waitForServeHealthBounded(t, cfg.Server.APIPort, done)
+	port := waitForServeHealth(t, cfg.Data.DataDir, done)
 	select {
 	case <-upgradeStarted:
 	case <-time.After(10 * time.Second):
 		requirements.FailNow("background archive upgrade did not start")
 	}
 
-	pingHeaders := assertEndpointOK(t, cfg.Server.APIPort, "/api/ping")
-	healthHeaders := assertEndpointOK(t, cfg.Server.APIPort, "/health")
+	pingHeaders := assertEndpointOK(t, port, "/api/ping")
+	healthHeaders := assertEndpointOK(t, port, "/health")
 	assertions.Equal("pending", pingHeaders.Get("X-Msgvault-Archive-Upgrade"))
 	assertions.Equal("pending", healthHeaders.Get("X-Msgvault-Archive-Upgrade"))
 
@@ -144,7 +144,7 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	close(releaseUpgrade)
 	// A slow poll must not end the wait, so its failure goes to the collector.
 	requirements.EventuallyWithT(func(c *assert.CollectT) {
-		headers := requireEndpointOK(t.Context(), c, cfg.Server.APIPort, "/api/ping")
+		headers := requireEndpointOK(t.Context(), c, port, "/api/ping")
 		assert.Empty(c, headers.Get("X-Msgvault-Archive-Upgrade"))
 	}, 20*time.Second, 50*time.Millisecond, "archive upgrade header must clear after background upgrade finishes")
 
@@ -198,7 +198,7 @@ func TestServePingAndHealthRespondWhileCardDAVCredentialCommandBlocks(t *testing
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir, cfg.Data.DataDir = dir, dir
 	cfg.Data.DatabaseURL = dbPath
-	cfg.Server.APIPort = freeTCPPort(t)
+	cfg.Server.APIPort = 0
 	cfg.Analytics.Engine = config.AnalyticsEngineSQL
 	cfg.Analytics.AutoBuildCache = false
 	cfg.Vector.Enabled = false
@@ -252,9 +252,9 @@ func TestServePingAndHealthRespondWhileCardDAVCredentialCommandBlocks(t *testing
 
 	// HTTP /health and /api/ping must respond while the credential command is
 	// still blocked in the background.
-	waitForServeHealthBounded(t, cfg.Server.APIPort, done)
-	assertEndpointOK(t, cfg.Server.APIPort, "/api/ping")
-	assertEndpointOK(t, cfg.Server.APIPort, "/health")
+	port := waitForServeHealth(t, cfg.Data.DataDir, done)
+	assertEndpointOK(t, port, "/api/ping")
+	assertEndpointOK(t, port, "/health")
 
 	// Prove the very same credential command subprocess is still alive after
 	// HTTP became ready: if HTTP waited for the command to finish or hit its
@@ -315,9 +315,9 @@ func TestServePingAndHealthRespondWhileConversationPolicyRefreshBlocks(t *testin
 	done := make(chan error, 1)
 	go func() { done <- runServe(cmd, nil) }()
 
-	waitForServeHealthBounded(t, cfg.Server.APIPort, done)
-	assertEndpointOK(t, cfg.Server.APIPort, "/api/ping")
-	assertEndpointOK(t, cfg.Server.APIPort, "/health")
+	port := waitForServeHealth(t, cfg.Data.DataDir, done)
+	assertEndpointOK(t, port, "/api/ping")
+	assertEndpointOK(t, port, "/health")
 
 	select {
 	case <-policyStarted:

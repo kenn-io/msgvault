@@ -213,7 +213,7 @@
   h3, p { margin: 0; }
   .heading-row p, .state-copy span { color: var(--text-muted); font-size: var(--font-size-sm); }
   .working { display: flex; align-items: center; gap: var(--space-2); }
-  .notice { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--border-default); border-radius: var(--radius-md); }
+  .notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--border-default); border-radius: var(--radius-md); }
   .notice--error { border-color: var(--status-error-ink); background: var(--status-error-bg); color: var(--status-error-ink); }
   .review { display: grid; gap: var(--space-3); min-width: 0; }
   .review p { color: var(--text-muted); font-size: var(--font-size-sm); }

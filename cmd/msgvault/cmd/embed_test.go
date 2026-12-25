@@ -107,7 +107,7 @@ func TestEmbeddingsBuildPromptsBeforeDaemonRunner(t *testing.T) {
 
 	require.NoError(root.Execute(), "embeddings build")
 	assert.Equal(1, int(requests.Load()), "runner endpoint calls")
-	assert.Contains(stderr.String(), "Start a full rebuild?", "frontend prompt")
+	assert.Contains(stderr.String(), "Any unfinished index built with different settings will be discarded.", "frontend prompt")
 	assert.Contains(stderr.String(), "Building generation 2", "daemon stderr")
 }
 

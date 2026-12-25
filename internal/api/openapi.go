@@ -519,7 +519,31 @@ import (
 // 5.127.0 adds the telegram.media and telegram.max_media_mb settings.
 // 5.128.0 validates attachments_only and hide_deleted consistently across message filters.
 // 5.129.0 adds the sender's participant ID to activity entries.
-const APISchemaVersion = "5.129.0"
+// 5.130.0 reports multiple deletion accounts during Explore preflight.
+// 5.131.0 reports in visual status whether the built-in model runs locally.
+// 5.132.0 reports matched and skipped counts when staging deletions by message ID.
+// 5.133.0 marks people list rows whose saved profile covers another row.
+// 5.134.0 preserves fractional seconds in message summaries and details.
+// 5.135.0 tells users how to grant missing provider consent for person briefs.
+// 5.136.0 accepts visual builds without upload consent only for the built-in model.
+// 5.137.0 adds reply_to_message_id to single-message reads when the reply parent is visible to the caller.
+// 5.138.0 explains how to resolve multiple CardDAV cards linked to one person.
+// 5.139.0 requires message.read for delegated replies and withholds sign-in codes from delegated draft output.
+// 5.140.0 requires calendar.event.read for delegated message and thread reads of calendar events.
+// 5.141.0 reports the agent tokens that an account merge ends.
+// 5.142.0 adds conversation_scope to Explore and saved views, with entry counts for each saved ID.
+// 5.143.0 lists earlier raw versions of edited messages in message details.
+// 5.144.0 reports successful deletions in failed batches and allows cancelling them.
+// 5.145.0 rejects saved views when an account filter matches no existing source.
+// 5.146.0 adds PATCH /api/v1/cli/collections to rename a collection in place.
+// 5.147.0 adds group_by=conversation to CLI, metadata and body search.
+// 5.148.0 includes the source conversation ID in message details and filters similar messages by source ID.
+// 5.149.0 lets text aggregates and stats take the drill-down filters.
+// 5.150.0 adds account and email domain rules to delivery policies.
+// 5.151.0 adds optional chat handle publication for the CardDAV write target.
+// 5.152.0 adds CardDAV book publication policies.
+// 5.153.0 adds draft status, replies, edits, reactions, and file names to message reads.
+const APISchemaVersion = "5.153.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1652,6 +1676,12 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 				"CreateCommunicationServiceRequestScopePolicyRequired",
 			},
 		},
+		"CardDAVBookResponse": {
+			"publish_policy": {"CardDAVBookResponsePublishPolicyManual", "CardDAVBookResponsePublishPolicyAll"},
+		},
+		"CardDAVBookRolesRequest": {
+			"publish_policy": {"CardDAVBookRolesRequestPublishPolicyManual", "CardDAVBookRolesRequestPublishPolicyAll"},
+		},
 		"CardDAVConflictDetailResponse": {
 			"resolution": {"CardDAVConflictDetailResponseResolutionKeepLocal", "CardDAVConflictDetailResponseResolutionKeepRemote"},
 			"status":     {"CardDAVConflictDetailResponseStatusUnresolved", "CardDAVConflictDetailResponseStatusResolved"},
@@ -1682,7 +1712,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			"readiness": {"ExploreCacheUnavailableResponseReadinessAbsent", "ExploreCacheUnavailableResponseReadinessBuilding", "ExploreCacheUnavailableResponseReadinessInterrupted", "ExploreCacheUnavailableResponseReadinessStaleSchema", "ExploreCacheUnavailableResponseReadinessDrifted"},
 		},
 		"ExploreFilter": {
-			"dimension": {"ExploreFilterDimensionSource", "ExploreFilterDimensionParticipant", "ExploreFilterDimensionDomain", "ExploreFilterDimensionMessageType", "ExploreFilterDimensionKind", "ExploreFilterDimensionMailingList", "ExploreFilterDimensionAfter", "ExploreFilterDimensionBefore", "ExploreFilterDimensionDeletion", "ExploreFilterDimensionIdentity", "ExploreFilterDimensionAccount", "ExploreFilterDimensionInboxState", "ExploreFilterDimensionReadState"},
+			"dimension": {"ExploreFilterDimensionSource", "ExploreFilterDimensionParticipant", "ExploreFilterDimensionDomain", "ExploreFilterDimensionMessageType", "ExploreFilterDimensionKind", "ExploreFilterDimensionMailingList", "ExploreFilterDimensionAfter", "ExploreFilterDimensionBefore", "ExploreFilterDimensionDeletion", "ExploreFilterDimensionIdentity", "ExploreFilterDimensionAccount", "ExploreFilterDimensionInboxState", "ExploreFilterDimensionReadState", "ExploreFilterDimensionConversationScope"},
 		},
 		"ExploreGroupRow": {"level": {"ExploreGroupRowLevelNone", "ExploreGroupRowLevelFirstQuartile", "ExploreGroupRowLevelSecondQuartile", "ExploreGroupRowLevelThirdQuartile", "ExploreGroupRowLevelFourthQuartile"}},
 		"ExploreGroupSort": {

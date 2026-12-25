@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
@@ -30,7 +31,7 @@ func TestBuildCacheAttachmentChangeRefreshesExploreGroupTotals(t *testing.T) {
 	require.NoError(t, err)
 	_, err = BuildScheduled(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), 0, time.Now)
 	require.NoError(t, err)
-	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", nil)
+	e, err := analytics.Open(t.Context(), c.AnalyticsDir(), "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, e.Close()) })
 	before := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -157,7 +158,7 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 			requirements.NoError(err)
 			requirements.True(changed)
 
-			state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+			state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 			requirements.NoError(err)
 			liveRev, err := s.ConversationPolicyRevision(t.Context())
 			requirements.NoError(err)
@@ -235,7 +236,7 @@ func TestBuildCachePolicyChangeExhaustingReconcileRetriesRejectsPublication(t *t
 
 	c, s := cachetest.PolicyFixture(t)
 	seedCacheForInspection(t, c.DatabaseDSN(), c.AnalyticsDir())
-	before, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+	before, err := os.ReadFile(cachepub.CacheStatePath(c.AnalyticsDir()))
 	requirements.NoError(err)
 
 	var attempts int
@@ -259,7 +260,7 @@ func TestBuildCachePolicyChangeExhaustingReconcileRetriesRejectsPublication(t *t
 	assertions.Equal(liveRev, mismatch.live)
 	assertions.Less(mismatch.staged, mismatch.live)
 
-	after, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+	after, err := os.ReadFile(cachepub.CacheStatePath(c.AnalyticsDir()))
 	requirements.NoError(err)
 	assertions.Equal(before, after)
 }
@@ -287,7 +288,7 @@ func TestBuildCacheFullRebuildReconcilesAcrossMultiplePolicyBumps(t *testing.T) 
 	requirements.NoError(err)
 	assertions.Equal(3, attempts, "initial publish + 2 reconciliations before settling on attempt 3")
 
-	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+	state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 	requirements.NoError(err)
 	liveRev, err := s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
@@ -310,7 +311,7 @@ func TestBuildCacheFullRebuildWithoutRelatedJournalRejectsPolicyRace(t *testing.
 
 	c, s := cachetest.PolicyFixture(t)
 	seedCacheForInspection(t, c.DatabaseDSN(), c.AnalyticsDir())
-	before, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+	before, err := os.ReadFile(cachepub.CacheStatePath(c.AnalyticsDir()))
 	requirements.NoError(err)
 
 	// Simulate an archive without cache_related_change_journal (triggers referencing it
@@ -329,7 +330,7 @@ func TestBuildCacheFullRebuildWithoutRelatedJournalRejectsPolicyRace(t *testing.
 
 	_, err = Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.ErrorIs(err, store.ErrConversationPolicyStale)
-	after, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+	after, err := os.ReadFile(cachepub.CacheStatePath(c.AnalyticsDir()))
 	requirements.NoError(err)
 	assertions.Equal(before, after)
 }
@@ -348,7 +349,7 @@ func TestBuildCacheIncrementalPolicyChangeRejectsPublicationWithRevisions(t *tes
 		INSERT INTO message_recipients(message_id,participant_id,recipient_type) VALUES(3,1,'from');
 	`)
 	requirements.NoError(err)
-	before, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+	before, err := os.ReadFile(cachepub.CacheStatePath(c.AnalyticsDir()))
 	requirements.NoError(err)
 	initialRev, err := s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
@@ -368,7 +369,7 @@ func TestBuildCacheIncrementalPolicyChangeRejectsPublicationWithRevisions(t *tes
 	assertions.Equal(initialRev, mismatch.staged)
 	assertions.Equal(liveRev, mismatch.live)
 
-	after, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+	after, err := os.ReadFile(cachepub.CacheStatePath(c.AnalyticsDir()))
 	requirements.NoError(err)
 	assertions.Equal(before, after)
 }
@@ -389,7 +390,7 @@ func TestBuildCacheFullRebuildPolicyReconcileHandlesNoDataChangeRevisionBump(t *
 	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
 
-	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+	state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 	requirements.NoError(err)
 	liveRev, err := s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
@@ -412,7 +413,7 @@ func TestBuildCacheFullRebuildPolicyReconcileRefusesWhenMessageFactsChange(t *te
 
 			c, s := cachetest.PolicyFixture(t)
 			seedCacheForInspection(t, c.DatabaseDSN(), c.AnalyticsDir())
-			before, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+			before, err := os.ReadFile(cachepub.CacheStatePath(c.AnalyticsDir()))
 			requirements.NoError(err)
 
 			buildCacheAfterSnapshotHook = func() {
@@ -434,7 +435,7 @@ func TestBuildCacheFullRebuildPolicyReconcileRefusesWhenMessageFactsChange(t *te
 
 			_, err = Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 			requirements.ErrorIs(err, store.ErrConversationPolicyStale)
-			after, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+			after, err := os.ReadFile(cachepub.CacheStatePath(c.AnalyticsDir()))
 			requirements.NoError(err)
 			assertions.Equal(before, after)
 		})
@@ -458,7 +459,7 @@ func TestBuildCacheFullRebuildPolicyReconcileAllowsNonRoutingMessageEdit(t *test
 	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
 
-	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+	state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 	requirements.NoError(err)
 	liveRev, err := s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
@@ -491,7 +492,7 @@ func TestBuildCacheFullRebuildPolicyReconcilePreservesNonPolicyDerivedDrift(t *t
 	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
 
-	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+	state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 	requirements.NoError(err)
 	liveRev, err := s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
@@ -532,7 +533,7 @@ func TestBuildCacheFullRebuildConvergesWhenPolicyMovesBeforeAndDuringSnapshot(t 
 		_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 		requirements.NoError(err)
 
-		state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+		state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 		requirements.NoError(err)
 		liveRev, err := s.ConversationPolicyRevision(t.Context())
 		requirements.NoError(err)
@@ -590,7 +591,7 @@ func TestIdentityRefreshPolicyChangeForcesRebuild(t *testing.T) {
 	requirements.ErrorIs(err, ErrDerivedRefreshRequiresFullBuild)
 	_, err = Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), false)
 	requirements.NoError(err)
-	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+	state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 	requirements.NoError(err)
 	revision, err := s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
@@ -615,7 +616,7 @@ func TestCachePolicyMaintenanceInvalidatesBeforeExclusiveMutation(t *testing.T) 
 	c, s := cachetest.PolicyFixture(t)
 	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
-	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", nil)
+	e, err := analytics.Open(t.Context(), c.AnalyticsDir(), "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
 	release, err := LockCacheAndInvalidateSyncState(s, c.AnalyticsDir())
@@ -625,7 +626,7 @@ func TestCachePolicyMaintenanceInvalidatesBeforeExclusiveMutation(t *testing.T) 
 	defer cancel()
 	requirements.NoError(s.SetConversationPolicyOverride(ctx, 1, "full-room", conversationpolicy.Cold))
 	_, err = e.QuerySQL(ctx, "SELECT COUNT(*) FROM messages")
-	requirements.ErrorIs(err, query.ErrCacheUnavailable)
+	requirements.ErrorIs(err, cachepub.ErrCacheUnavailable)
 	_, err = BuildLocked(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true, false)
 	requirements.NoError(err)
 	_, err = e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
@@ -638,7 +639,7 @@ func TestConversationPolicyLexicalWorksWhileCacheRebuilds(t *testing.T) {
 	c, s := cachetest.PolicyFixture(t)
 	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
-	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", s.DB(), query.DuckDBOptions{DisableSQLiteScanner: true, PolicyStore: s})
+	e, err := analytics.Open(t.Context(), c.AnalyticsDir(), "", s.DB(), query.DuckDBOptions{PolicyStore: s})
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
 	called := false
@@ -662,7 +663,7 @@ func TestIdentityRefreshPolicyRaceRejectsPublication(t *testing.T) {
 			c, s := cachetest.PolicyFixture(t)
 			_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 			requirements.NoError(err)
-			before, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+			before, err := os.ReadFile(cachepub.CacheStatePath(c.AnalyticsDir()))
 			requirements.NoError(err)
 			_, err = s.DB().ExecContext(t.Context(), "UPDATE conversations SET title='Changed title' WHERE id=1")
 			requirements.NoError(err)
@@ -681,7 +682,7 @@ func TestIdentityRefreshPolicyRaceRejectsPublication(t *testing.T) {
 			} else {
 				requirements.ErrorIs(err, store.ErrConversationPolicyStale)
 			}
-			after, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
+			after, err := os.ReadFile(cachepub.CacheStatePath(c.AnalyticsDir()))
 			requirements.NoError(err)
 			assert.Equal(t, before, after)
 		})
@@ -742,7 +743,7 @@ func TestIdentityRefreshPolicyKeepsColdChildStatisticsExcluded(t *testing.T) {
 	requirements.NoError(err)
 	_, err = refreshDerivedDatasetsOnly(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
-	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+	state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 	requirements.NoError(err)
 	assertions.Equal(int64(3), state.Stats.AttachmentSizeBytes)
 	assertions.Equal(int64(2), state.ArchivedMessageCount)
@@ -761,7 +762,7 @@ func TestBuildCachePolicyExplicitDeletionRetainsCold(t *testing.T) {
 	requirements.NoError(err)
 	_, err = Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
-	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", nil)
+	e, err := analytics.Open(t.Context(), c.AnalyticsDir(), "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
 	filtered, err := e.GetDeletionTargetsByFilter(t.Context(), query.MessageFilter{})
@@ -774,16 +775,14 @@ func TestBuildCachePolicyExplicitDeletionRetainsCold(t *testing.T) {
 	assertions.Equal(int64(2), explicit[0].MessageID)
 }
 
-func TestDuckDBPolicyScannerRetainsExplicitColdScope(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("DuckDB sqlite_scanner is unavailable in Windows CI")
-	}
+func TestDuckDBSearchRetainsExplicitColdScope(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	c, s := cachetest.PolicyFixture(t)
-	// A nil direct SQLite connection forces Search through the real scanner.
-	e, err := query.NewDuckDBEngine(t.Context(), "", c.DatabaseDSN(), nil)
+	_, s := cachetest.PolicyFixture(t)
+	_, err := s.RebuildFTS(nil)
+	requirements.NoError(err)
+	e, err := analytics.Open(t.Context(), "", "", s.DB())
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
 	rows, err := e.Search(t.Context(), search.Parse("needle"), 10, 0)
@@ -819,7 +818,7 @@ func TestBuildCachePolicyLexicalNeverRelabelsExcludedTiers(t *testing.T) {
 	requirements.NoError(err)
 	_, err = Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
-	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", nil)
+	e, err := analytics.Open(t.Context(), c.AnalyticsDir(), "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
 	for _, tc := range []struct {

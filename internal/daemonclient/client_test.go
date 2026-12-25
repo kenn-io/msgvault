@@ -1051,6 +1051,33 @@ func TestGeneratedNonStreamingBusyRetryHonorsCeiling(t *testing.T) {
 	})
 }
 
+func TestRunCLICommandDisconnectsOnStalledCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, interrupt := context.WithCancel(t.Context())
+		defer interrupt()
+		httpClient := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/api/v1/cli/run" {
+					interrupt()
+				}
+				select {
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				case <-time.After(time.Minute):
+					return nil, errors.New("daemon stalled")
+				}
+			}),
+		}
+		c, err := New(Config{URL: "http://127.0.0.1:8080", APIKey: "key", AllowInsecure: true, HTTPClient: httpClient})
+		require.NoError(t, err)
+
+		start := time.Now()
+		err = c.RunCLICommand(ctx, CLIRunRequest{Args: []string{"import-mbox"}, DrainOnCancel: true}, nil)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, 5*time.Second, time.Since(start))
+	})
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -1100,3 +1127,23 @@ func (r *boundaryErrorReader) Read(p []byte) (int, error) {
 }
 
 func (r *boundaryErrorReader) Close() error { return nil }
+
+func TestNewAPIKeyClientRejectsRedirects(t *testing.T) {
+	reached := false
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(target.Close)
+	redirector := httptest.NewServer(http.RedirectHandler(target.URL+"/login", http.StatusTemporaryRedirect))
+	t.Cleanup(redirector.Close)
+
+	c, err := New(Config{URL: redirector.URL, APIKey: "example-key", AllowInsecure: true})
+	require.NoError(t, err)
+	resp, err := c.DoGeneratedRequestWithContext(t.Context(), http.MethodGet, "/health", &generated.RunCLIRequestOptions{})
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	require.ErrorContains(t, err, "the server redirected to "+target.URL)
+	assert.False(t, reached, "the redirect target must not receive the request")
+}

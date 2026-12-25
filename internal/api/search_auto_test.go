@@ -358,7 +358,7 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		require.NoError(json.Unmarshal(w.Body.Bytes(), &resp))
 		assert.Equal("fts", resp.Mode)
 		assert.Equal("index_stale", resp.FallbackReason)
-		assert.Equal(2, backend.activeLookups, "pre-check and hybrid search must each look up the index")
+		assert.Equal(3, backend.activeLookups, "pre-check, hybrid search, and recovery advice must each look up the index")
 		status, detail := srv.VectorStatus()
 		assert.Equal(VectorStatusStale, status, "ErrIndexStale fallback must still mark server stale")
 		assert.NotEmpty(detail)

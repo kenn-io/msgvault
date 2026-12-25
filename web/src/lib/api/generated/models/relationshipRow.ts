@@ -13,6 +13,7 @@ export interface RelationshipRow {
   member_ids: number[];
   person_id?: number;
   score: number;
+  shared_profile?: boolean;
   signals: RelationshipSignals;
   [key: string]: unknown;
 }

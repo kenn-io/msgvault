@@ -1,7 +1,9 @@
 package daemonclient
 
 import (
+	"context"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -325,6 +327,10 @@ func cliHybridSearchResultFromGenerated(item generated.HybridSearchItem) (CLIHyb
 			Snippet:           item.Snippet,
 			AttachmentCount:   intValue(item.AttachmentCount),
 			AttachmentNames:   item.AttachmentNames,
+			IsDraft:           boolValue(item.IsDraft),
+			IsEdited:          boolValue(item.IsEdited),
+			Reactions:         reactionsFromGenerated(item.Reactions),
+			ReplyToMessageID:  item.ReplyToMessageID,
 			FromEmail:         stringValue(item.FromEmail),
 			FromName:          stringValue(item.FromName),
 			FromPhone:         stringValue(item.FromPhone),
@@ -357,12 +363,8 @@ func cliHybridSearchResultFromGenerated(item generated.HybridSearchItem) (CLIHyb
 			}
 		}
 	}
-	if out.FromEmail == "" {
-		out.FromEmail = item.From
-	}
-	if out.Message.FromEmail == "" {
-		out.Message.FromEmail = item.From
-	}
+	out.FromEmail = senderEmail(out.FromEmail, out.Message.FromName, item.From)
+	out.Message.FromEmail = out.FromEmail
 	if item.Score != nil {
 		out.RRFScore = item.Score.Rrf
 		out.BM25Score = item.Score.Bm25
@@ -395,6 +397,10 @@ func queryMessageSummaryFromGenerated(msg generated.CLIQueryMessageSummary) quer
 		MatchSnippet:         stringValue(msg.MatchSnippet),
 		HiddenTextPresent:    msg.HiddenTextPresent,
 		AttachmentNames:      msg.AttachmentNames,
+		IsDraft:              boolValue(msg.IsDraft),
+		IsEdited:             boolValue(msg.IsEdited),
+		Reactions:            reactionsFromGenerated(msg.Reactions),
+		ReplyToMessageID:     msg.ReplyToMessageID,
 		FromEmail:            msg.FromEmail,
 		FromName:             msg.FromName,
 		FromPhone:            stringValue(msg.FromPhone),
@@ -435,14 +441,27 @@ func importedRecordsFromGenerated(records []generated.ImportedRecord) []mailreco
 	return result
 }
 
+func rawVersionsFromGenerated(versions []generated.MessageRawVersion) []store.MessageRawVersion {
+	out := make([]store.MessageRawVersion, len(versions))
+	for i, v := range versions {
+		out[i] = store.MessageRawVersion{RawFormat: v.RawFormat, ReplacedAt: v.ReplacedAt}
+	}
+	return out
+}
+
 func cliMessageDetailFromGenerated(resp *generated.GetCLIMessageResponse) *query.MessageDetail {
 	if resp == nil {
 		return &query.MessageDetail{}
 	}
 	return &query.MessageDetail{
+		ReplyToMessageID:     resp.ReplyToMessageID,
+		IsDraft:              boolValue(resp.IsDraft),
+		IsEdited:             boolValue(resp.IsEdited),
+		Reactions:            reactionsFromGenerated(resp.Reactions),
 		RelatedMessageID:     resp.RelatedMessageID,
 		ImportedRecords:      importedRecordsFromGenerated(resp.ImportedRecords),
 		LinkedMessageIDs:     resp.LinkedMessageIds,
+		RawVersions:          rawVersionsFromGenerated(resp.RawVersions),
 		ID:                   resp.ID,
 		SenderAuth:           senderAuthFromGenerated(resp.SenderAuth),
 		Readout:              senderClassFromGenerated(resp.SenderClass, resp.SenderClassBasis, resp.SenderRelationship),
@@ -1047,4 +1066,31 @@ func senderAuthFromGenerated(v *generated.SenderAuthVerdict) *senderauth.Verdict
 		return nil
 	}
 	return &senderauth.Verdict{Verified: v.Verified, Domain: stringValue(v.Domain), AuthservID: stringValue(v.AuthservID), SPF: stringValue(v.Spf), DKIM: stringValue(v.Dkim), DMARC: stringValue(v.Dmarc)}
+}
+
+func reactionsFromGenerated(rows []generated.MessageReaction) []store.MessageReaction {
+	if rows == nil {
+		return nil
+	}
+	out := make([]store.MessageReaction, len(rows))
+	for i, row := range rows {
+		out[i] = store.MessageReaction{Type: row.Type, Value: row.Value}
+	}
+	return out
+}
+
+func (c *Client) conversationsFromGenerated(ctx context.Context, rows []generated.ConversationHit) ([]query.ConversationHit, error) {
+	if rows == nil {
+		return nil, errors.New("daemon did not return grouped search results; upgrade the daemon to API schema 5.147.0 or newer")
+	}
+	hits := make([]query.ConversationHit, len(rows))
+	for i, row := range rows {
+		msg := queryMessageSummaryFromGenerated(row.Message)
+		msg.WebURL = c.messageWebURL(ctx, msg.ID)
+		hits[i] = query.ConversationHit{
+			MessageSummary: msg, NewestAt: row.NewestAt,
+			MessageCount: row.MessageCount, Participants: row.Participants,
+		}
+	}
+	return hits, nil
 }

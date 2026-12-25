@@ -100,6 +100,53 @@ func (s *Store) DirectoryPeopleForParticipantsAtContext(
 	return result, nil
 }
 
+// ProfilePeersContext returns bindings outside each requested cluster that
+// share its saved profile. The analytical index determines which have rows.
+func (s *Store) ProfilePeersContext(
+	ctx context.Context, participantIDs []int64,
+) (map[int64][]int64, error) {
+	shared := make(map[int64][]int64)
+	ids := uniquePositiveIDs(participantIDs)
+	if len(ids) == 0 {
+		return shared, nil
+	}
+	// CardDAV can release one binding while its participant stays linked.
+	// Walk only the requested components, counting each member once per root.
+	for idBatch := range slices.Chunk(ids, directoryParticipantLookupBatchSize) {
+		placeholders, args := sortedIDPlaceholders(idBatch)
+		rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE walk(root, id) AS (
+			SELECT id, id FROM participants WHERE id IN (`+placeholders+`)
+			UNION
+			SELECT walk.root, CASE WHEN l.participant_a = walk.id THEN l.participant_b ELSE l.participant_a END
+			FROM walk JOIN participant_links l ON l.participant_a = walk.id OR l.participant_b = walk.id
+		)
+		SELECT walk.root, other.participant_id FROM walk
+		JOIN person_participants mine ON mine.participant_id = walk.id
+		JOIN person_participants other ON other.person_id = mine.person_id
+		WHERE NOT EXISTS (SELECT 1 FROM walk member WHERE member.root = walk.root AND member.id = other.participant_id)
+		GROUP BY walk.root, other.participant_id`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("find shared saved profiles: %w", err)
+		}
+		for rows.Next() {
+			var root, peer int64
+			if err := rows.Scan(&root, &peer); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan shared saved profile: %w", err)
+			}
+			shared[root] = append(shared[root], peer)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("iterate shared saved profiles: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, fmt.Errorf("close shared saved profiles: %w", err)
+		}
+	}
+	return shared, nil
+}
+
 func uniquePositiveIDs(values []int64) []int64 {
 	seen := make(map[int64]struct{}, len(values))
 	ids := make([]int64, 0, len(values))

@@ -14,31 +14,32 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
 func TestPeopleWorkersColdPolicyWithdrawsPersistedCurrentBrief(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	f := newBriefWorkerEndToEndFixture(t, "policy-current")
-	st := f.journal.store
+	f := brieftest.New(t, "policy-current")
+	st := f.Journal.Store
 	ctx := t.Context()
 	st.DB().SetMaxOpenConns(1)
-	person := f.journal.alicePersonID
-	result, err := f.worker.Run(ctx, peoplesweep.RunRequest{Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: person, Limit: 1, Brief: peoplesweep.BriefModeForce})
+	person := f.Journal.AlicePersonID
+	result, err := f.Worker.Run(ctx, peoplesweep.RunRequest{Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: person, Limit: 1, Brief: peoplesweep.BriefModeForce})
 	requirements.NoError(err)
 	requirements.Equal(1, result.PeopleSucceeded)
 	current, err := st.GetPersonBriefContext(ctx, person, 0)
 	requirements.NoError(err)
 	requirements.NotEmpty(current.RenderedText)
-	requirements.NoError(setPolicyTierAndRefresh(ctx, st, f.journal.sourceID, "person-sweep-chat", conversationpolicy.Cold))
+	requirements.NoError(setPolicyTierAndRefresh(ctx, st, f.Journal.SourceID, "person-sweep-chat", conversationpolicy.Cold))
 	_, err = st.GetPersonBriefContext(ctx, person, 0)
 	requirements.ErrorIs(err, store.ErrPersonBriefNotFound)
 	history, err := st.GetPersonBriefContext(ctx, person, current.Version)
 	requirements.NoError(err)
 	assertions.Equal(current.RenderedText, history.RenderedText)
 	assertions.Equal(store.PersonBriefStatusSuperseded, history.Status)
-	requirements.NoError(setPolicyTierAndRefresh(ctx, st, f.journal.sourceID, "person-sweep-chat", conversationpolicy.Full))
+	requirements.NoError(setPolicyTierAndRefresh(ctx, st, f.Journal.SourceID, "person-sweep-chat", conversationpolicy.Full))
 	_, err = st.GetPersonBriefContext(ctx, person, 0)
 	requirements.ErrorIs(err, store.ErrPersonBriefNotFound, "promotion cannot resurrect a superseded brief")
 }
@@ -49,16 +50,16 @@ func TestPeopleWorkersColdPolicyWithdrawsPersistedCurrentBrief(t *testing.T) {
 func TestPeopleWorkersColdPolicyRejectsBriefFromColdRoom(t *testing.T) {
 	requirements := require.New(t)
 
-	f := newBriefWorkerEndToEndFixture(t, "policy-late-cold")
-	st := f.journal.store
+	f := brieftest.New(t, "policy-late-cold")
+	st := f.Journal.Store
 	ctx := t.Context()
 	st.DB().SetMaxOpenConns(1)
-	f.runner.afterBrief = func() {
-		requirements.NoError(st.SetConversationPolicyOverride(ctx, f.journal.sourceID, "person-sweep-chat", conversationpolicy.Cold))
+	f.Runner.AfterBrief = func() {
+		requirements.NoError(st.SetConversationPolicyOverride(ctx, f.Journal.SourceID, "person-sweep-chat", conversationpolicy.Cold))
 	}
-	_, err := f.worker.Run(ctx, peoplesweep.RunRequest{Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: f.journal.alicePersonID, Limit: 1, Brief: peoplesweep.BriefModeForce})
+	_, err := f.Worker.Run(ctx, peoplesweep.RunRequest{Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: f.Journal.AlicePersonID, Limit: 1, Brief: peoplesweep.BriefModeForce})
 	requirements.NoError(err)
-	_, err = st.GetPersonBriefContext(ctx, f.journal.alicePersonID, 0)
+	_, err = st.GetPersonBriefContext(ctx, f.Journal.AlicePersonID, 0)
 	requirements.ErrorIs(err, store.ErrPersonBriefNotFound, "the late provider response cannot publish")
 }
 
@@ -69,23 +70,23 @@ func TestPeopleWorkersColdPolicyKeepsBriefFromOtherRoom(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	f := newBriefWorkerEndToEndFixture(t, "policy-other-room")
-	st := f.journal.store
+	f := brieftest.New(t, "policy-other-room")
+	st := f.Journal.Store
 	ctx := t.Context()
 	st.DB().SetMaxOpenConns(1)
-	person := f.journal.alicePersonID
-	result, err := f.worker.Run(ctx, peoplesweep.RunRequest{Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: person, Limit: 1, Brief: peoplesweep.BriefModeForce})
+	person := f.Journal.AlicePersonID
+	result, err := f.Worker.Run(ctx, peoplesweep.RunRequest{Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: person, Limit: 1, Brief: peoplesweep.BriefModeForce})
 	requirements.NoError(err)
 	requirements.Equal(1, result.PeopleSucceeded)
 	current, err := st.GetPersonBriefContext(ctx, person, 0)
 	requirements.NoError(err)
 
-	other, err := st.EnsureConversation(ctx, f.journal.sourceID, "person-sweep-other", "Synthetic other chat")
+	other, err := st.EnsureConversation(ctx, f.Journal.SourceID, "person-sweep-other", "Synthetic other chat")
 	requirements.NoError(err)
-	requirements.NoError(setPolicyTierAndRefresh(ctx, st, f.journal.sourceID, "person-sweep-other", conversationpolicy.Full))
-	message, err := st.UpsertMessage(&store.Message{SourceID: f.journal.sourceID, ConversationID: other,
+	requirements.NoError(setPolicyTierAndRefresh(ctx, st, f.Journal.SourceID, "person-sweep-other", conversationpolicy.Full))
+	message, err := st.UpsertMessage(&store.Message{SourceID: f.Journal.SourceID, ConversationID: other,
 		SourceMessageID: "other-room-fact", MessageType: "chat",
-		SenderID: sql.NullInt64{Int64: f.journal.aliceID, Valid: true},
+		SenderID: sql.NullInt64{Int64: f.Journal.AliceID, Valid: true},
 		SentAt:   sql.NullTime{Time: time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC), Valid: true}})
 	requirements.NoError(err)
 	requirements.NoError(st.UpsertMessageBodyContext(ctx, message, sql.NullString{String: "Ask me about distributed systems.", Valid: true}, sql.NullString{}))
@@ -127,7 +128,7 @@ func TestPeopleWorkersColdPolicyKeepsBriefFromOtherRoom(t *testing.T) {
 	}
 	requirements.True(otherRoomFact())
 
-	requirements.NoError(setPolicyTierAndRefresh(ctx, st, f.journal.sourceID, "person-sweep-other", conversationpolicy.Cold))
+	requirements.NoError(setPolicyTierAndRefresh(ctx, st, f.Journal.SourceID, "person-sweep-other", conversationpolicy.Cold))
 
 	assertions.False(otherRoomFact(), "the other room's fact is withdrawn")
 	still, err := st.GetPersonBriefContext(ctx, person, 0)

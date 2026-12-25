@@ -260,32 +260,15 @@ func TestConversationPolicySearchDeletionScopeIndependent(t *testing.T) {
 	assertions.Equal([]int64{id}, got)
 }
 
-func TestConversationRetentionReads(t *testing.T) {
+func TestConversationTier(t *testing.T) {
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("teams", "self@example.test")
 	require.NoError(t, err)
 	room, err := st.EnsureConversation(ctx, src.ID, "room", "room")
 	require.NoError(t, err)
-	other, err := st.EnsureConversation(ctx, src.ID, "other", "other")
-	require.NoError(t, err)
 	require.NoError(t, st.SetConversationPolicyOverride(ctx, src.ID, "room", conversationpolicy.Stub))
 	tier, err := st.ConversationTier(ctx, room)
 	require.NoError(t, err)
 	assert.Equal(t, conversationpolicy.Stub, tier)
-	pid, err := st.EnsureParticipantByIdentifier("teams", "self", "Self")
-	require.NoError(t, err)
-	for _, m := range []store.Message{
-		{ConversationID: room, SourceMessageID: "native", IsFromMe: true},
-		{ConversationID: room, SourceMessageID: "root", SenderID: sql.NullInt64{Valid: true, Int64: pid}},
-		{ConversationID: room, SourceMessageID: "peer"},
-		{ConversationID: other, SourceMessageID: "elsewhere"},
-	} {
-		m.SourceID = src.ID
-		_, err = st.UpsertMessage(&m)
-		require.NoError(t, err)
-	}
-	got, err := st.StoredMessageOwnership(ctx, src.ID, room, []string{"native", "root", "peer", "elsewhere", "missing"}, "teams", func(id string) bool { return id == "self" })
-	require.NoError(t, err)
-	assert.Equal(t, map[string]bool{"native": true, "root": true, "peer": false}, got)
 }

@@ -35,6 +35,8 @@ import (
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
@@ -291,7 +293,7 @@ func TestRunServeStartsReadOnlyWithoutOAuthConfig(t *testing.T) {
 	oldCfg := cfg
 	dataDir := t.TempDir()
 	cfg = lifecycleTestConfig(dataDir)
-	cfg.Server.APIPort = freeTCPPort(t)
+	cfg.Server.APIPort = 0
 	t.Cleanup(func() { cfg = oldCfg })
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -303,7 +305,7 @@ func TestRunServeStartsReadOnlyWithoutOAuthConfig(t *testing.T) {
 		errCh <- runServe(cmd, nil)
 	}()
 
-	waitForServeHealth(t, cfg.Server.APIPort, errCh)
+	waitForServeHealth(t, cfg.Data.DataDir, errCh)
 	cancel()
 
 	select {
@@ -322,7 +324,7 @@ func TestRunServeFailsPendingImportFromPreviousDaemon(t *testing.T) {
 	oldCfg := cfg
 	dataDir := t.TempDir()
 	c := lifecycleTestConfig(dataDir)
-	c.Server.APIPort = freeTCPPort(t)
+	c.Server.APIPort = 0
 	c.Analytics.Engine = config.AnalyticsEngineSQL
 	c.Vector.Enabled = false
 	cfg = c
@@ -341,7 +343,7 @@ func TestRunServeFailsPendingImportFromPreviousDaemon(t *testing.T) {
 	cmd.SetContext(testInvocationContext(ctx, cfg, invocationOptions{}))
 	errCh := make(chan error, 1)
 	go func() { errCh <- runServe(cmd, nil) }()
-	waitForServeHealth(t, c.Server.APIPort, errCh)
+	waitForServeHealth(t, c.Data.DataDir, errCh)
 
 	observer, err := store.Open(c.DatabaseDSN())
 	require.NoError(err)
@@ -367,7 +369,7 @@ func TestRunServeImmediateCancellationWaitsForAPIStart(t *testing.T) {
 	oldCfg := cfg
 	dataDir := t.TempDir()
 	c := lifecycleTestConfig(dataDir)
-	c.Server.APIPort = freeTCPPort(t)
+	c.Server.APIPort = 0
 	c.Vector.Enabled = false
 	c.Analytics.Engine = config.AnalyticsEngineSQL
 	cfg = c
@@ -484,7 +486,7 @@ func TestRunServeServesHealthWhileAnalyticsBuildBlocked(t *testing.T) {
 	oldCfg := cfg
 	dataDir := t.TempDir()
 	c := lifecycleTestConfig(dataDir)
-	c.Server.APIPort = freeTCPPort(t)
+	c.Server.APIPort = 0
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
 	c.Vector.Enabled = false
@@ -515,10 +517,10 @@ func TestRunServeServesHealthWhileAnalyticsBuildBlocked(t *testing.T) {
 	case <-time.After(serveLifecycleTestTimeout):
 		require.FailNow("analytics cache build did not start")
 	}
-	waitForServeHealthBounded(t, c.Server.APIPort, errCh)
+	port := waitForServeHealth(t, c.Data.DataDir, errCh)
 
 	healthClient := &http.Client{Timeout: serveLifecycleTestTimeout}
-	healthRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/health", c.Server.APIPort), nil)
+	healthRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/health", port), nil)
 	require.NoError(err, "build GET /health")
 	resp, err := healthClient.Do(healthRequest)
 	require.NoError(err, "GET /health")
@@ -531,7 +533,7 @@ func TestRunServeServesHealthWhileAnalyticsBuildBlocked(t *testing.T) {
 
 	aggregateRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf(
 		"http://127.0.0.1:%d/api/v1/aggregates?view_type=senders",
-		c.Server.APIPort,
+		port,
 	), nil)
 	require.NoError(err, "build GET aggregate")
 	aggregateResp, err := healthClient.Do(aggregateRequest)
@@ -559,7 +561,7 @@ func TestRunServeDuckDBReportsInitializingWithoutSQLFallback(t *testing.T) {
 	oldCfg := cfg
 	dataDir := t.TempDir()
 	c := lifecycleTestConfig(dataDir)
-	c.Server.APIPort = freeTCPPort(t)
+	c.Server.APIPort = 0
 	c.Analytics.Engine = config.AnalyticsEngineDuckDB
 	c.Analytics.AutoBuildCache = true
 	c.Vector.Enabled = false
@@ -602,12 +604,12 @@ func TestRunServeDuckDBReportsInitializingWithoutSQLFallback(t *testing.T) {
 	case <-time.After(serveLifecycleTestTimeout):
 		require.FailNow("analytics cache build did not start")
 	}
-	waitForServeHealthBounded(t, c.Server.APIPort, errCh)
+	port := waitForServeHealth(t, c.Data.DataDir, errCh)
 
 	// The runner's throughput is not under test; the stubbed build keeps the
 	// daemon initializing for as long as these requests take.
 	healthClient := &http.Client{Timeout: serveLifecycleTestTimeout}
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/health", c.Server.APIPort), nil)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/health", port), nil)
 	require.NoError(err, "build GET /health")
 	resp, err := healthClient.Do(request)
 	require.NoError(err, "GET /health")
@@ -618,7 +620,7 @@ func TestRunServeDuckDBReportsInitializingWithoutSQLFallback(t *testing.T) {
 
 	request, err = http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf(
 		"http://127.0.0.1:%d/api/v1/messages/filter?limit=1",
-		c.Server.APIPort,
+		port,
 	), nil)
 	require.NoError(err, "build GET general archive route")
 	resp, err = healthClient.Do(request)
@@ -629,7 +631,7 @@ func TestRunServeDuckDBReportsInitializingWithoutSQLFallback(t *testing.T) {
 
 	request, err = http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf(
 		"http://127.0.0.1:%d/api/v1/text/conversations",
-		c.Server.APIPort,
+		port,
 	), nil)
 	require.NoError(err, "build GET text conversations")
 	resp, err = healthClient.Do(request)
@@ -638,7 +640,7 @@ func TestRunServeDuckDBReportsInitializingWithoutSQLFallback(t *testing.T) {
 		"SQLite-backed text routes must remain available while DuckDB initializes")
 	_ = resp.Body.Close()
 
-	request, err = http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/v1/aggregates?view_type=senders", c.Server.APIPort), nil)
+	request, err = http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/v1/aggregates?view_type=senders", port), nil)
 	require.NoError(err, "build GET analytics route")
 	resp, err = healthClient.Do(request)
 	require.NoError(err, "GET analytics route")
@@ -646,7 +648,7 @@ func TestRunServeDuckDBReportsInitializingWithoutSQLFallback(t *testing.T) {
 	_ = resp.Body.Close()
 
 	request, err = http.NewRequestWithContext(t.Context(), http.MethodPost,
-		fmt.Sprintf("http://127.0.0.1:%d/api/v1/query", c.Server.APIPort),
+		fmt.Sprintf("http://127.0.0.1:%d/api/v1/query", port),
 		strings.NewReader(`{"sql":"SELECT 1"}`),
 	)
 	require.NoError(err, "build POST query")
@@ -657,6 +659,8 @@ func TestRunServeDuckDBReportsInitializingWithoutSQLFallback(t *testing.T) {
 		"startup already owns cache recovery")
 	_ = resp.Body.Close()
 
+	// The server waits 5 seconds for a connection that was opened but not used.
+	healthClient.CloseIdleConnections()
 	cancel()
 	select {
 	case err := <-errCh:
@@ -674,7 +678,7 @@ func TestRunServeAutoSwitchesToDuckDBAfterBackgroundBuild(t *testing.T) {
 	oldCfg := cfg
 	dataDir := t.TempDir()
 	c := lifecycleTestConfig(dataDir)
-	c.Server.APIPort = freeTCPPort(t)
+	c.Server.APIPort = 0
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
 	c.Vector.Enabled = false
@@ -709,11 +713,11 @@ func TestRunServeAutoSwitchesToDuckDBAfterBackgroundBuild(t *testing.T) {
 	case <-time.After(serveLifecycleTestTimeout):
 		require.FailNow("analytics cache build did not start")
 	}
-	waitForServeHealthBounded(t, c.Server.APIPort, errCh)
+	port := waitForServeHealth(t, c.Data.DataDir, errCh)
 
 	healthClient := &http.Client{Timeout: serveLifecycleTestTimeout}
 	readAnalyticsMode := func() string {
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/health", c.Server.APIPort), nil)
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/health", port), nil)
 		if err != nil {
 			return ""
 		}
@@ -736,6 +740,8 @@ func TestRunServeAutoSwitchesToDuckDBAfterBackgroundBuild(t *testing.T) {
 		return readAnalyticsMode() == api.AnalyticsModeDuckDB
 	}, serveLifecycleTestTimeout, 25*time.Millisecond, "auto mode should switch to DuckDB after cache build")
 
+	// The server waits 5 seconds for a connection that was opened but not used.
+	healthClient.CloseIdleConnections()
 	cancel()
 	select {
 	case err := <-errCh:
@@ -1025,29 +1031,13 @@ func freeTCPPort(t *testing.T) int {
 	return addr.Port
 }
 
-func waitForServeHealth(t *testing.T, port int, errCh <-chan error) {
+func waitForServeHealth(t *testing.T, dataDir string, errCh <-chan error) int {
 	t.Helper()
-	url := fmt.Sprintf("http://127.0.0.1:%d/health", port)
-	deadline := time.Now().Add(serveLifecycleTestTimeout)
-	for time.Now().Before(deadline) {
-		select {
-		case err := <-errCh:
-			require.NoError(t, err, "runServe exited before health was ready")
-			require.FailNow(t, "runServe exited before health was ready")
-		default:
-		}
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
-		require.NoError(t, err, "build health request")
-		resp, err := http.DefaultClient.Do(request)
-		if err == nil {
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return
-			}
-		}
-		time.Sleep(20 * time.Millisecond) //nolint:kennlint // sleeptest: polls runServe's real TCP listener
-	}
-	require.FailNow(t, "serve health endpoint did not become ready")
+	rt, ready, err := waitForDaemonRuntime(t.Context(), dataDir, serveLifecycleTestTimeout, daemonRuntimeReady, errCh)
+	require.NoError(t, err, "wait for daemon runtime record")
+	require.True(t, ready, "daemon runtime record did not become ready")
+	waitForServeHealthBounded(t, rt.Port, errCh)
+	return rt.Port
 }
 
 func waitForServeHealthBounded(t *testing.T, port int, errCh <-chan error) {
@@ -1619,7 +1609,7 @@ func TestOpenDaemonAnalyticsEngineWarnsWhenDuckDBRefreshDisabled(t *testing.T) {
 	require.NoError(err, "openDaemonAnalyticsEngine")
 	defer func() { _ = engine.Close() }()
 
-	assert.IsType(&query.DuckDBEngine{}, engine,
+	assert.IsType(&analytics.Engine{}, engine,
 		"auto mode must keep using a usable cache")
 	assert.Equal(api.AnalyticsModeDuckDB, mode,
 		"usable cache selects DuckDB even when automatic refresh is disabled")
@@ -1771,12 +1761,12 @@ func TestOpenDaemonAnalyticsEngineServesPartialPublication(t *testing.T) {
 				c.Analytics.AutoBuildCache = true
 				c.Analytics.MinRebuildInterval = interval
 				publishStaleTestCache(t, c, s)
-				state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+				state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 				require.NoError(err)
 				state.FullRebuildRequired = true
 				stateData, err := json.Marshal(state)
 				require.NoError(err)
-				require.NoError(os.WriteFile(query.CacheStatePath(c.AnalyticsDir()), stateData, 0o600))
+				require.NoError(os.WriteFile(cachepub.CacheStatePath(c.AnalyticsDir()), stateData, 0o600))
 
 				builds := 0
 				stubBuildCacheSubprocess(t, func(_ context.Context, full bool) error {
@@ -2011,7 +2001,7 @@ func TestOpenDaemonAnalyticsEngineExplicitDuckDBOpenFailureMarksIntentFailed(t *
 	})
 	sentinel := errors.New("simulated DuckDB open failure")
 	oldOpen := openDaemonDuckDBEngineForRun
-	openDaemonDuckDBEngineForRun = func(context.Context, *config.Config, *store.Store) (*query.DuckDBEngine, error) {
+	openDaemonDuckDBEngineForRun = func(context.Context, *config.Config, *store.Store) (*analytics.Engine, error) {
 		return nil, sentinel
 	}
 	t.Cleanup(func() { openDaemonDuckDBEngineForRun = oldOpen })
@@ -3650,4 +3640,35 @@ func TestScheduledDiscordGuildFailureDoesNotBlockLaterGuild(t *testing.T) {
 	assert.Equal([]int64{first.ID, second.ID}, imported)
 	assert.Equal([]string{first.Identifier, second.Identifier}, rebuilt,
 		"each scheduled guild invocation rebuilds its cache exactly once")
+}
+
+func TestDeletionMarkQueuesCacheRefresh(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		for _, args := range [][]string{
+			{"deletion", "mark", "--ids", "101"},
+			{"deletion", "mark", "--ids", "101", "--undo"},
+		} {
+			cfg := lifecycleTestConfig(t.TempDir())
+			cfg.Analytics.AutoBuildCache = auto
+			var modes []buildCacheMode
+			jobs := newCacheBuildJobs(t.Context(), nil, func(_ context.Context, mode buildCacheMode) error {
+				modes = append(modes, mode)
+				return nil
+			})
+			adapter := &storeAPIAdapter{config: cfg, cacheJobs: jobs}
+			err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: args}, nil,
+				func(context.Context, []string, map[string]string, string, func(string, string) error) error {
+					return nil
+				})
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
+			require.True(t, jobs.waitContext(ctx))
+			cancel()
+			if auto {
+				assert.Equal(t, []buildCacheMode{buildCacheModeAuto}, modes, "%v", args)
+			} else {
+				assert.Empty(t, modes, "%v", args)
+			}
+		}
+	}
 }

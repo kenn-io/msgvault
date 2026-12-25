@@ -162,10 +162,7 @@ func logDirFiles(dir string, all bool) ([]string, error) {
 	}
 
 	if !all {
-		name := fmt.Sprintf(
-			"msgvault-%s.log", time.Now().UTC().Format("2006-01-02"),
-		)
-		path := filepath.Join(dir, name)
+		path := filepath.Join(dir, todaysLogName())
 		if _, err := os.Stat(path); err == nil {
 			return []string{path}, nil
 		}
@@ -384,12 +381,12 @@ func printLogFiles(
 }
 
 // followLogFile tails path for new lines as they're written and
-// prints those that match filter. Exits when the command context
-// is cancelled (Ctrl-C).
+// prints those that match filter. It moves on when the daemon starts a
+// new log file. Exits when the command context is cancelled (Ctrl-C).
 func followLogFile(
 	ctx context.Context, path string, filter logFilter, out io.Writer,
 ) error {
-	f, err := os.Open(path)
+	f, err := openFollowedLog(path)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", path, err)
 	}
@@ -401,6 +398,7 @@ func followLogFile(
 
 	reader := bufio.NewReader(f)
 	var partial []byte
+	next, base := "", path
 	for {
 		select {
 		case <-ctx.Done():
@@ -429,12 +427,88 @@ func followLogFile(
 		if err != nil && err != io.EOF {
 			return fmt.Errorf("read log line: %w", err)
 		}
+		if next != "" {
+			following, err := openFollowedLog(next)
+			switch {
+			case err == nil:
+				_ = f.Close()
+				f, path, partial = following, base, nil
+				reader.Reset(f)
+				next = ""
+				continue
+			case errors.Is(err, os.ErrNotExist):
+				next = "" // rotated again just now; look again after the wait
+			default:
+				return fmt.Errorf("open %s: %w", next, err)
+			}
+		} else if next, base = nextLogFile(f, path); next != "" {
+			// Lines can have reached the old file since the last read.
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
+}
+
+// openFollowedLog opens a log so that the daemon can still rename it. On Windows
+// a file from os.Open cannot be renamed until it is closed, which would keep a
+// full log from rotating for as long as someone follows it. Files opened through
+// a folder do not have that limit.
+func openFollowedLog(path string) (*os.File, error) {
+	if f, err := os.OpenInRoot(filepath.Dir(path), filepath.Base(path)); err == nil {
+		return f, nil
+	}
+	// The log can be a link that leads out of its folder.
+	return os.Open(path)
+}
+
+// nextLogFile returns the file to read after f, or "" while f is still the
+// current log. path is the log that f was opened as, without a copy number. The
+// file can have become a numbered copy since then, and with it others that were
+// not read yet, so the copies are read down to the current file. base is the path
+// of the returned file without its number.
+func nextLogFile(f *os.File, path string) (next, base string) {
+	opened, err := f.Stat()
+	if err != nil {
+		return "", path
+	}
+	isOpened := func(name string) (same, exists bool) {
+		info, err := os.Stat(name)
+		return err == nil && os.SameFile(info, opened), err == nil
+	}
+	same, exists := isOpened(path)
+	if !same {
+		newer := path
+		for i := 1; ; i++ {
+			older := fmt.Sprintf("%s.%d", path, i)
+			found, ok := isOpened(older)
+			if found && (i > 1 || exists) {
+				return newer, path
+			}
+			if found || !ok {
+				break
+			}
+			newer = older
+		}
+		if exists {
+			return path, path
+		}
+	}
+	if !strings.HasPrefix(filepath.Base(path), "msgvault-") {
+		return "", path
+	}
+	today := filepath.Join(filepath.Dir(path), todaysLogName())
+	if _, exists := isOpened(today); exists && today != path {
+		return today, today
+	}
+	return "", path
+}
+
+func todaysLogName() string {
+	return fmt.Sprintf("msgvault-%s.log", time.Now().UTC().Format("2006-01-02"))
 }
 
 // formatLogRecord renders a JSON log record as a compact, human

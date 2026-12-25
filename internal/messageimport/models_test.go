@@ -83,6 +83,17 @@ func TestRequestNormalizeBodies(t *testing.T) {
 		wantBody   string
 	}{
 		{
+			name:       "markdown indentation after blank lines",
+			edit:       func(m *ImportedMessage) { m.BodyMarkdown = "\n \r\n    > q\n" },
+			wantFormat: BodyFormatMarkdown,
+			wantBody:   "    > q",
+		},
+		{
+			name:       "blank markdown",
+			edit:       func(m *ImportedMessage) { m.BodyMarkdown = "  \t\n" },
+			wantFormat: BodyFormatNone,
+		},
+		{
 			name:       "html",
 			edit:       func(m *ImportedMessage) { m.BodyMarkdown, m.BodyHTML = "", " <p>Hi</p> " },
 			wantFormat: BodyFormatHTML,

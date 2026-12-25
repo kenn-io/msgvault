@@ -28,7 +28,8 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[1], "to", []int64{carol}, nil))
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[1], "cc", []int64{bob}, nil))
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[0], "bcc", []int64{carol}, nil))
-	labels := f.EnsureLabels(map[string]string{"work": "Work", "literal": "work_100%", "decoy": "workX100Z"}, "user")
+	labels := f.EnsureLabels(map[string]string{"work": "Work", "literal": "work_100%", "decoy": "workX100Z", "summer": "Été"}, "user")
+	requirements.NoError(f.Store.AddMessageLabels(t.Context(), ids[2], []int64{labels["summer"]}))
 	requirements.NoError(f.Store.AddMessageLabels(t.Context(), ids[0], []int64{labels["work"], labels["literal"]}))
 	requirements.NoError(f.Store.AddMessageLabels(t.Context(), ids[1], []int64{labels["decoy"]}))
 
@@ -42,6 +43,14 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 	joann := f.EnsureParticipant("joann@example.org", "Joann", "example.org")
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[20], "to", []int64{ann}, nil))
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[21], "to", []int64{joann}, nil))
+	zoe := f.EnsureParticipant("test@bücher.example", "Zoë", "bücher.example")
+	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[12], "from", []int64{zoe}, nil))
+	accent := f.EnsureLabels(map[string]string{"office": "Büro"}, "user")
+	requirements.NoError(f.Store.AddMessageLabels(t.Context(), ids[12], []int64{accent["office"]}))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET subject='Café が 각' WHERE id=?`), ids[12])
+	requirements.NoError(err)
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO attachments(message_id,storage_path,content_hash,filename) VALUES (?, '', 'hash', 'Résumé.pdf')`), ids[12])
+	requirements.NoError(err)
 	except := func(skip ...int64) []int64 {
 		return slices.DeleteFunc(slices.Clone(ids), func(id int64) bool { return slices.Contains(skip, id) })
 	}
@@ -51,6 +60,16 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 		input string
 		want  []int64
 	}{
+		{"subject:か", nil},
+		{"subject:가", nil},
+		{"from:zoe", []int64{ids[12]}},
+		{"-from:zoe", except(ids[12])},
+		{"-subject:cafe", except(ids[12])},
+		{"filename:resume", []int64{ids[12]}},
+		{"-filename:resume", except(ids[12])},
+		{"label:buro", []int64{ids[12]}},
+		{"-label:buro", except(ids[12])},
+		{"from:@bucher.example", []int64{}},
 		{"from:alex", []int64{ids[4], ids[11]}},
 		{"from:álvaro", []int64{ids[10]}},
 		{"from:alice", []int64{ids[0]}},
@@ -61,6 +80,9 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 		{"bcc:carol", []int64{ids[0]}},
 		{"from:alice | from:bob", []int64{ids[0], ids[1]}},
 		{"label:wor", []int64{ids[0], ids[1]}},
+		{"label:été", []int64{ids[2]}},
+		{"smaller:2K label:Été", []int64{ids[2]}},
+		{"-label:été", except(ids[2])},
 		{"from:a_lice", []int64{ids[2]}},
 		{"from:lice%tag", []int64{ids[2]}},
 		{"label:work_", []int64{ids[0]}},

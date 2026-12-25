@@ -20,6 +20,8 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -35,7 +37,7 @@ const (
 const relationshipIdentityIdentifier = "z-owner@example.test"
 
 type recordingRelationshipEngine struct {
-	*query.DuckDBEngine
+	*analytics.Engine
 
 	relationshipsCalls    int
 	relationshipRequests  []query.RelationshipsRequest
@@ -49,7 +51,7 @@ func (e *recordingRelationshipEngine) Relationships(
 ) (*query.RelationshipsResponse, error) {
 	e.relationshipsCalls++
 	e.relationshipRequests = append(e.relationshipRequests, request)
-	return e.DuckDBEngine.Relationships(ctx, request)
+	return e.Engine.Relationships(ctx, request)
 }
 
 func (e *recordingRelationshipEngine) RelationshipTimeline(
@@ -57,7 +59,7 @@ func (e *recordingRelationshipEngine) RelationshipTimeline(
 	request query.RelationshipTimelineRequest,
 ) (*query.RelationshipTimelineResponse, error) {
 	e.timelineCalls++
-	return e.DuckDBEngine.RelationshipTimeline(ctx, request)
+	return e.Engine.RelationshipTimeline(ctx, request)
 }
 
 func (e *recordingRelationshipEngine) ResolveCanonicalParticipant(
@@ -65,17 +67,21 @@ func (e *recordingRelationshipEngine) ResolveCanonicalParticipant(
 	participantID int64,
 ) (int64, error) {
 	e.resolveCanonicalCalls++
-	return e.DuckDBEngine.ResolveCanonicalParticipant(ctx, participantID)
+	return e.Engine.ResolveCanonicalParticipant(ctx, participantID)
 }
 
 func newRelationshipIdentityAPIServer(
 	t *testing.T,
-	duckDB *query.DuckDBEngine,
+	duckDB *analytics.Engine,
 	participantAddresses []string,
 ) (*Server, *recordingMessageIdentityStore, *recordingRelationshipEngine) {
 	t.Helper()
+	return relationshipServerWithStore(t, testutil.NewSQLiteTestStore(t), duckDB, participantAddresses)
+}
+
+func relationshipServerWithStore(t *testing.T, st *store.Store, duckDB *analytics.Engine, participantAddresses []string) (*Server, *recordingMessageIdentityStore, *recordingRelationshipEngine) {
+	t.Helper()
 	requirements := require.New(t)
-	st := testutil.NewSQLiteTestStore(t)
 	source, err := st.GetOrCreateSource("gmail", "archive@example.test")
 	requirements.NoError(err)
 	requirements.Equal(int64(1), source.ID)
@@ -87,7 +93,7 @@ func newRelationshipIdentityAPIServer(
 	requirements.NoError(st.AddAccountIdentity(source.ID, relationshipIdentityIdentifier, "manual"))
 
 	identityStore := newRecordingMessageIdentityStore(st)
-	engine := &recordingRelationshipEngine{DuckDBEngine: duckDB}
+	engine := &recordingRelationshipEngine{Engine: duckDB}
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Store:  identityStore,
@@ -103,7 +109,7 @@ func newRelationshipIdentityAPIServer(
 // newsletter sender (relNewsletterID). Mirrors the scenario used by the
 // query-package fixture test, built directly as Parquet since the typed
 // TestDataBuilder lives in an unexported _test.go file in another package.
-func newRelationshipsDuckDBFixture(t *testing.T, now time.Time) *query.DuckDBEngine {
+func newRelationshipsDuckDBFixture(t *testing.T, now time.Time) *analytics.Engine {
 	t.Helper()
 	engine, _ := newRelationshipsDuckDBFixtureWithDir(t, now)
 	return engine
@@ -112,7 +118,7 @@ func newRelationshipsDuckDBFixture(t *testing.T, now time.Time) *query.DuckDBEng
 // newRelationshipsDuckDBFixtureWithDir is newRelationshipsDuckDBFixture plus
 // the analytics directory, for tests that need to mutate the committed cache
 // state file directly (e.g. simulating a real identity-revision bump).
-func newRelationshipsDuckDBFixtureWithDir(t *testing.T, now time.Time) (*query.DuckDBEngine, string) {
+func newRelationshipsDuckDBFixtureWithDir(t *testing.T, now time.Time) (*analytics.Engine, string) {
 	t.Helper()
 	return newRelationshipsDuckDBFixtureForParticipantCount(t, now, 4)
 }
@@ -121,7 +127,7 @@ func newRelationshipsDuckDBFixtureForParticipantCount(
 	t *testing.T,
 	now time.Time,
 	participantCount int64,
-) (*query.DuckDBEngine, string) {
+) (*analytics.Engine, string) {
 	t.Helper()
 	requirementsForTest := require.New(t)
 	requirementsForTest.GreaterOrEqual(participantCount, int64(4))
@@ -221,18 +227,18 @@ func newRelationshipsDuckDBFixtureForParticipantCount(
 		},
 	)
 	requirementsForTest.NoError(err)
-	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
 	requirementsForTest.NoError(err)
-	state, err := json.Marshal(query.CacheSyncState{
-		LastMessageID: nextID - 1, LastSyncAt: now, SchemaVersion: query.CacheSchemaVersion,
+	state, err := json.Marshal(cachepub.CacheSyncState{
+		LastMessageID: nextID - 1, LastSyncAt: now, SchemaVersion: cachepub.CacheSchemaVersion,
 		PublishedAt: now, DatasetFingerprint: fingerprint,
 		ConversationParticipantsFingerprint: derived.ConversationParticipantsFingerprint,
 		Stats:                               derived.Stats,
 	})
 	requirementsForTest.NoError(err)
-	requirementsForTest.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), state, 0o600))
+	requirementsForTest.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
 
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	requirementsForTest.NoError(err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	return engine, analyticsDir
@@ -262,17 +268,17 @@ func republishRelationshipsFixture(
 		},
 	)
 	requirementsForTest.NoError(err)
-	state, err := query.ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirementsForTest.NoError(err)
 	state.ConversationParticipantsFingerprint =
 		derived.ConversationParticipantsFingerprint
 	state.Stats = derived.Stats
 	state.PublishedAt = state.PublishedAt.Add(time.Second)
-	state.DatasetFingerprint, err = query.CacheDatasetFingerprint(analyticsDir)
+	state.DatasetFingerprint, err = cachepub.CacheDatasetFingerprint(analyticsDir)
 	requirementsForTest.NoError(err)
 	data, err := json.Marshal(state)
 	requirementsForTest.NoError(err)
-	requirementsForTest.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), data, 0o600))
+	requirementsForTest.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), data, 0o600))
 }
 
 func TestRelationshipsRanksAndGatesOverHTTP(t *testing.T) {
@@ -363,6 +369,63 @@ func TestRelationshipsJoinsDirectoryCadenceAndFiltersBeforePaging(t *testing.T) 
 
 	invalid := postExploreJSON(t, srv, "/api/v1/relationships", `{"cadence":"overdue","due_within_days":7}`)
 	assert.Equal(http.StatusBadRequest, invalid.Code)
+}
+
+func TestPeopleRowsMarkAProfileSharedAfterUnlink(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		peer   int64
+		shared bool
+	}{
+		{"another row", relNewsletterID, true},
+		{"unused address", 5, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			now := time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC)
+			srv, identityStore, _ := relationshipServerWithStore(t, testutil.NewTestStore(t), newRelationshipsDuckDBFixture(t, now), []string{
+				relationshipIdentityIdentifier,
+				"alice@example.test",
+				"alice-chat@example.test",
+				"newsletter@example.test",
+				"unused@example.test",
+			})
+			_, err := identityStore.Store.LinkParticipants(relAliceID, tc.peer)
+			require.NoError(err)
+			_, _, err = identityStore.Store.CreatePersonFromParticipantContext(t.Context(), relAliceID)
+			require.NoError(err)
+			_, err = identityStore.Store.UnlinkParticipants(relAliceID, tc.peer)
+			require.NoError(err)
+
+			ranked := postExploreJSON(t, srv, "/api/v1/relationships", `{"show_all":true}`)
+			require.Equal(http.StatusOK, ranked.Code, ranked.Body.String())
+			var rankedPage RelationshipsHTTPResponse
+			require.NoError(json.Unmarshal(ranked.Body.Bytes(), &rankedPage))
+			assert.Equal(tc.shared, relationshipRowOf(t, rankedPage, relAliceID).SharedProfile)
+			assert.Equal(tc.shared, relationshipRowOf(t, rankedPage, relNewsletterID).SharedProfile)
+
+			search := postExploreJSON(t, srv, "/api/v1/participants/search", `{}`)
+			require.Equal(http.StatusOK, search.Code, search.Body.String())
+			var searchPage ParticipantSearchHTTPResponse
+			require.NoError(json.Unmarshal(search.Body.Bytes(), &searchPage))
+			marked := map[int64]bool{}
+			for _, row := range searchPage.Rows {
+				marked[row.ID] = row.SharedProfile
+			}
+			assert.Contains(marked, relAliceID)
+			assert.Contains(marked, relNewsletterID)
+			assert.Equal(tc.shared, marked[relAliceID])
+			assert.Equal(tc.shared, marked[relNewsletterID])
+
+			filtered := postExploreJSON(t, srv, "/api/v1/participants/search", `{"identity_query":"alice","limit":1}`)
+			require.Equal(http.StatusOK, filtered.Code, filtered.Body.String())
+			var filteredPage ParticipantSearchHTTPResponse
+			require.NoError(json.Unmarshal(filtered.Body.Bytes(), &filteredPage))
+			require.Len(filteredPage.Rows, 1)
+			assert.Equal(tc.shared, filteredPage.Rows[0].SharedProfile)
+		})
+	}
 }
 
 func TestRelationshipCadenceDueFilterIncludesTheWholeUTCDate(t *testing.T) {
@@ -752,12 +815,12 @@ func TestRelationshipsCursorReportsIdentityDriftDistinctlyFromArchiveDrift(t *te
 	require.NoError(json.Unmarshal(first.Body.Bytes(), &page))
 	require.NotEmpty(page.NextCursor, "the first page must offer a cursor into the second row")
 
-	state, err := query.ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err, "ReadCacheSyncState")
 	state.IdentityRevision++
 	data, err := json.Marshal(state)
 	require.NoError(err)
-	require.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), data, 0o600))
+	require.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), data, 0o600))
 
 	resp := postExploreJSON(t, srv, "/api/v1/relationships", `{"show_all":true,"limit":1,"cursor":"`+page.NextCursor+`"}`)
 	assert.Equal(http.StatusConflict, resp.Code, resp.Body.String())

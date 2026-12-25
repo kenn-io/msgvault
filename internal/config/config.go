@@ -1480,6 +1480,11 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	}
 	cfg.deferDaemonError(cfg.Server.validateDaemonSettings())
 	cfg.deferDaemonError(cfg.Sync.Validate())
+	for _, acc := range cfg.ScheduledAccounts() {
+		if err := cronexpr.Validate(acc.Schedule); err != nil {
+			cfg.deferDaemonError(fmt.Errorf("invalid schedule %q for account %q: %w", acc.Schedule, acc.Email, err))
+		}
+	}
 	cfg.Analytics.ApplyDefaults()
 	if err := cfg.Analytics.Validate(); err != nil {
 		return nil, err
@@ -1798,6 +1803,21 @@ func (c *Config) DatabaseDSN() string {
 	return filepath.Join(c.Data.DataDir, "msgvault.db")
 }
 
+// DatabaseLabel returns the database location for output and logs. A server URL
+// loses its user name, password and options.
+func (c *Config) DatabaseLabel() string {
+	dsn := c.DatabaseDSN()
+	scheme, _, ok := strings.Cut(dsn, "://")
+	if !ok || strings.HasPrefix(dsn, "file:") {
+		return dsn
+	}
+	server, err := url.Parse(dsn)
+	if err != nil {
+		return scheme + "://<redacted>"
+	}
+	return (&url.URL{Scheme: server.Scheme, Host: server.Host, Path: server.Path}).String()
+}
+
 // DatabasePath returns the on-disk SQLite filesystem path for backup
 // operations (VACUUM INTO, copies). It accepts the plain filesystem
 // path and the SQLite "file:" URI form, decoding any percent-encoded
@@ -1813,7 +1833,7 @@ func (c *Config) DatabasePath() (string, error) {
 		return "", fmt.Errorf(
 			"backup operations require a SQLite filesystem DSN; "+
 				"got non-file DSN %q (set [data].database_url to a "+
-				"plain filesystem path or file: URI)", dsn,
+				"plain filesystem path or file: URI)", c.DatabaseLabel(),
 		)
 	}
 	_, path, err := sqliteutil.ResolveDSN(dsn)

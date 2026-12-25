@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
@@ -68,13 +69,14 @@ func TestSearchCoverageRealGenerationStateMatrix(t *testing.T) {
 		{
 			name: "matching first build", generation: "building-matching",
 			vectorStatus: VectorStatusInitializing,
-			wantStatus:   SearchCoverageInitializing,
+			wantStatus:   SearchCoverageUnavailable,
+			wantActions:  []SearchCoverageAction{SearchCoverageActionRetry, SearchCoverageActionBuildIndex},
 		},
 		{
 			name: "different first build", generation: "building-different",
 			vectorStatus: VectorStatusInitializing,
 			wantStatus:   SearchCoverageUnavailable,
-			wantActions:  []SearchCoverageAction{SearchCoverageActionRetry},
+			wantActions:  []SearchCoverageAction{SearchCoverageActionRetry, SearchCoverageActionBuildIndex},
 		},
 		{
 			name: "matching active", generation: "active-matching",
@@ -95,9 +97,14 @@ func TestSearchCoverageRealGenerationStateMatrix(t *testing.T) {
 				vectorStatus = VectorStatusReady
 			}
 			backend := newRealCoverageBackend(t, vectorCfg, tt.generation)
+			// Settings can load before the analytical cache is ready after a restart.
+			var engine query.Engine
+			if tt.generation == "active-matching" || tt.generation == "active-different" {
+				engine = newExploreDuckDBFixture(t)
+			}
 			cfg := &config.Config{Server: config.ServerConfig{APIPort: 8080}, Vector: vectorCfg}
 			srv := NewServerWithOptions(ServerOptions{
-				Config: cfg, Store: &mockStore{stats: &StoreStats{}}, Engine: newExploreDuckDBFixture(t),
+				Config: cfg, Store: &mockStore{stats: &StoreStats{}}, Engine: engine,
 				Backend: backend, VectorCfg: vectorCfg, VectorStatus: vectorStatus, Logger: testLogger(),
 			})
 
@@ -141,7 +148,8 @@ func newRealCoverageBackend(t *testing.T, cfg vector.Config, generationState str
 	}
 	fingerprint := cfg.GenerationFingerprint()
 	if generationState == "building-different" || generationState == "active-different" {
-		fingerprint = "different"
+		cfg.Embeddings.Model = "old-model"
+		fingerprint = cfg.GenerationFingerprint()
 	}
 	generationID, err := backend.CreateGeneration(ctx, "test-model", 2, fingerprint)
 	require.NoError(t, err)

@@ -117,6 +117,10 @@ func TestManagedIMAPDraftLifecycleAndRetention(t *testing.T) {
 		requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT draft_authored FROM messages WHERE id = ?`), id).Scan(&authored))
 		assertions.True(authored)
 	}
+	marks, err := st.LoadMessageMarks(t.Context(), []int64{draft.CurrentMessageID, published.CurrentMessageID})
+	requirements.NoError(err)
+	assertions.True(marks[draft.CurrentMessageID].IsDraft, "a replaced draft was never sent")
+	assertions.True(marks[published.CurrentMessageID].IsDraft)
 	var walked []int64
 	for conv, err := range st.LoopConversationsContext(t.Context(), store.LoopQuery{ConversationID: conversationID}) {
 		requirements.NoError(err)
@@ -126,6 +130,12 @@ func TestManagedIMAPDraftLifecycleAndRetention(t *testing.T) {
 		}
 	}
 	assertions.Empty(walked, "live and retired draft snapshots stay outside the conversation walk")
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET metadata = ? WHERE id = ?`),
+		`{"imap_content_origin":"sent"}`, draft.CurrentMessageID)
+	requirements.NoError(err)
+	marks, err = st.LoadMessageMarks(t.Context(), []int64{draft.CurrentMessageID})
+	requirements.NoError(err)
+	assertions.False(marks[draft.CurrentMessageID].IsDraft, "a confirmed sent copy is not a draft")
 }
 
 func TestManagedIMAPDraftAttachmentReplacement(t *testing.T) {

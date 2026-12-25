@@ -676,7 +676,7 @@ func emitGmailDraftLifecycleOutput(
 		return nil
 	}
 	appendDraftLint(&output.draftRecipientAdvisory, intent.lint)
-	if intent.MetadataOnly {
+	if intent.withholdsContent(output.RawMIME, output.CandidateContent) {
 		output.Content = ""
 		output.RawMIME = ""
 		output.CandidateContent = ""
@@ -943,6 +943,7 @@ func (a *storeAPIAdapter) runDelegatedGmailDraftLifecycle(
 		return err
 	}
 	intent.MetadataOnly = !canReadContent
+	intent.WithholdVerification = !grant.HasPermission(agentgrant.PermissionVerificationRead)
 	return a.runCLIGmailDraftLifecycle(ctx, intent, draft, grant, emit)
 }
 

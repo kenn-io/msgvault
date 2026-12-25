@@ -58,6 +58,7 @@ type CLIStore interface {
 	CreateCollection(name, description string, sourceIDs []int64) (*store.Collection, error)
 	AddSourcesToCollection(name string, sourceIDs []int64) error
 	RemoveSourcesFromCollection(name string, sourceIDs []int64) error
+	RenameCollectionContext(ctx context.Context, name, newName string) error
 	DeleteCollection(name string) error
 	UpdateSourceDisplayName(sourceID int64, displayName string) error
 	ListSources(sourceType string) ([]*store.Source, error)
@@ -690,6 +691,7 @@ type cliDeleteDedupedExecuteResponse struct {
 }
 
 type cliSearchResponse struct {
+	Conversations    []ConversationHit      `json:"conversations,omitzero"`
 	HasMore          bool                   `json:"has_more,omitzero"`
 	Hints            []query.SearchHint     `json:"hints,omitempty"`
 	HybridAvailable  bool                   `json:"hybrid_available,omitzero"`
@@ -885,10 +887,16 @@ type cliAccountResponse struct {
 type cliMessageResponse struct {
 	senderclass.Readout
 
+	IsDraft   bool                    `json:"is_draft,omitzero"`
+	IsEdited  bool                    `json:"is_edited,omitzero"`
+	Reactions []store.MessageReaction `json:"reactions,omitempty"`
+
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
+	RawVersions      []store.MessageRawVersion    `json:"raw_versions,omitempty" doc:"Earlier raw payloads replaced by later writes, oldest first"`
 
 	SenderAuth           *senderauth.Verdict       `json:"sender_auth,omitempty"`
+	ReplyToMessageID     *int64                    `json:"reply_to_message_id,omitempty"`
 	RelatedMessageID     *int64                    `json:"related_message_id,omitempty"`
 	Calendar             *store.CalendarProjection `json:"calendar,omitempty"`
 	ID                   int64                     `json:"id"`
@@ -1443,6 +1451,10 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Grant = auth.Grant
 	}
+	if flag := clirun.DaemonFlagIn(req.Args); flag != "" {
+		writeError(w, http.StatusBadRequest, "invalid_args", flag+" is set by the daemon and is not accepted through the daemon CLI runner")
+		return
+	}
 	if cliRunArgsContainFlag(req.Args, "grant-decided") {
 		writeError(w, http.StatusBadRequest, "invalid_args", "--grant-decided is not accepted through the daemon CLI runner")
 		return
@@ -1456,13 +1468,21 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 			"--watch is not accepted through the daemon CLI runner; poll GET /api/v1/embeddings/status instead")
 		return
 	}
+	needsOwnerProof := clirun.NeedsOwnerProof(req.Args)
+	ownerProven := false
 	if proof := r.Header.Get(apiprotocol.DaemonRuntimeTokenHeader); proof != "" {
-		if req.Args[0] != "add-account" || s.shutdownToken == "" ||
+		if req.Args[0] != "add-account" && !needsOwnerProof || s.shutdownToken == "" ||
 			subtle.ConstantTimeCompare([]byte(proof), []byte(s.shutdownToken)) != 1 {
 			writeError(w, http.StatusBadRequest, "invalid_grant_preflight", "grant preflight proof is invalid")
 			return
 		}
-		req.GrantDecided = true
+		ownerProven = true
+		req.GrantDecided = req.Args[0] == "add-account"
+	}
+	if needsOwnerProof && !ownerProven && auth.Mode == AuthModeLoopback {
+		writeError(w, http.StatusForbidden, "owner_proof_required",
+			"--"+clirun.InlineCLIPathFlag+" chooses a program for the daemon to run. Run the command with msgvault on the daemon host, or set a server API key and use that.")
+		return
 	}
 	for name := range req.Env {
 		if !s.cliRunEnvAllowedForCommand(req.Args, name) {
@@ -1707,6 +1727,10 @@ func (s *Server) handleCLICreateDeletionManifest(w http.ResponseWriter, r *http.
 		return
 	}
 	if err := saver.SaveCLIDeletionManifest(r.Context(), &manifest); err != nil {
+		if errors.Is(err, store.ErrIMAPMembershipNotCurrent) {
+			writeError(w, http.StatusConflict, "mailbox_not_synced", err.Error())
+			return
+		}
 		s.logger.Error("failed to save CLI deletion manifest", "id", manifest.ID, "error", err)
 		writeError(w, http.StatusInternalServerError, "save_deletion_manifest_failed", "Failed to save deletion manifest")
 		return
@@ -1785,6 +1809,11 @@ func cliRunCommandAllowed(args []string) bool {
 	// Internal subprocess commands are callable only by their owning public
 	// command on the daemon host, never through the generic HTTP runner.
 	if len(args) > 1 && strings.HasPrefix(args[1], "__") {
+		return false
+	}
+	// Flags can come before a subcommand, so the first check can miss one. No
+	// embeddings command takes an argument like this.
+	if args[0] == "embeddings" && slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "__") }) {
 		return false
 	}
 	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) {
@@ -2438,6 +2467,11 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	}
 	cliStore = bindCLIStoreContext(r.Context(), cliStore)
 
+	engine := s.queryEngineForContext(r.Context())
+	grouped, ok := conversationSearch[query.CompositeConversationSearcher](w, r, engine)
+	if !ok {
+		return
+	}
 	account := r.URL.Query().Get("account")
 	collection := r.URL.Query().Get("collection")
 
@@ -2525,20 +2559,43 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	if !scoped {
 		resp.IndexState = s.ensureCLISearchIndexAsync(cliStore, true)
 	}
-	results, err := s.queryEngineForContext(r.Context()).Search(r.Context(), parsed, limit+1, offset)
+	var results []query.MessageSummary
+	var hits []query.ConversationHit
+	var releaseSnapshot func()
+	if grouped != nil {
+		// Keep the selected representatives and their excerpts in one snapshot.
+		if snapshots, ok := s.store.(agentReadSnapshotStore); ok && !scoped {
+			ctx, release, err := snapshots.BeginReadSnapshotContext(r.Context())
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "search_failed", err.Error())
+				return
+			}
+			defer release()
+			releaseSnapshot = release
+			r = r.WithContext(ctx)
+		}
+		var result *query.SearchFastResult
+		result, err = grouped.SearchConversations(r.Context(), parsed, limit, offset)
+		if err == nil {
+			hits, resp.HasMore = result.Conversations, result.HasMore
+			results = representatives(hits)
+		}
+	} else {
+		results, err = engine.Search(r.Context(), parsed, limit+1, offset)
+	}
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if s.writeIfSearchUnavailable(w, err) {
 			return
 		}
 		s.logger.Error("CLI search failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "search_failed", err.Error())
 		return
 	}
-	resp.HasMore = len(results) > limit
-	if resp.HasMore {
+	if len(results) > limit {
+		resp.HasMore = true
 		results = results[:limit]
 	}
-	if includeSnippet {
+	if includeSnippet || grouped != nil {
 		metadata, err := s.searchMetadata(r.Context(), resultIDs(results), parsed, true)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "search_failed", err.Error())
@@ -2551,11 +2608,18 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if !s.maskQuerySummaries(w, r, results) {
+	if !s.maskSearchResults(w, r, results, hits) {
 		return
 	}
-	// Search leaves summary BodyText empty; /cli/message serves full bodies.
+	if releaseSnapshot != nil {
+		releaseSnapshot()
+		r = r.WithContext(store.WithoutReadSnapshotContext(r.Context()))
+	}
 	resp.Results = results
+	if grouped != nil {
+		resp.Conversations = conversationHits(hits, results)
+		resp.Results = []query.MessageSummary{}
+	}
 	if !scoped && len(results) == 0 && offset == 0 && len(parsed.TextTerms) > 0 &&
 		len(parsed.AccountAddrs) == 0 && len(parsed.ReceivedAddrs) == 0 &&
 		parsed.DeletionScope != search.DeletionScopeDeleted && parsed.DeletionScope != search.DeletionScopeAny {
@@ -2885,7 +2949,7 @@ func (s *Server) handleCLIAccounts(w http.ResponseWriter, r *http.Request) {
 			// the shared cache may predate a source whose ID was reused.
 			virtual, err = lister.ListVirtualAccountsContext(r.Context())
 		} else {
-			virtual, _, stale, err = s.virtualAccountSnapshots.getVersion(
+			virtual, _, stale, err = s.virtualAccountSnapshots.GetVersion(
 				r.Context(), s.importContext, "", s.virtualAccountCatalogVersion(r.Context(), lister),
 				s.statsSnapshotWait, r.Header.Get(apiprotocol.AllowPendingCountsHeader) == "true",
 				lister.ListVirtualAccountsContext,
@@ -3083,6 +3147,25 @@ func (s *Server) createCLICollection(
 			err,
 			collectionOperationErrorPolicy,
 			"Failed to create collection",
+		)
+	}
+	return result, nil
+}
+
+func (s *Server) renameCLICollection(
+	ctx context.Context,
+	req collectionops.RenameRequest,
+) (collectionops.MutationResult, error) {
+	cliStore, apiErr := s.cliStore()
+	if apiErr != nil {
+		return collectionops.MutationResult{}, apiErr
+	}
+	result, err := collectionops.Rename(ctx, cliStore, req)
+	if err != nil {
+		return collectionops.MutationResult{}, s.operationError(
+			err,
+			collectionOperationErrorPolicy,
+			"Failed to rename collection",
 		)
 	}
 	return result, nil
@@ -3610,6 +3693,9 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, cliErrorMessageNotFound, "Message not found")
 		return
 	}
+	if s.refuseCalendarEvent(w, r, msg.MessageType) {
+		return
+	}
 
 	from := ""
 	if len(msg.From) == 1 {
@@ -3617,7 +3703,9 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	msg.SenderAuth = s.senderAuth(r.Context(), msg.ID, msg.SourceID, msg.MessageType, from)
 	msg.Readout = s.senderClass(r.Context(), msg.ID, from, msg.SenderAuth)
-	s.maskMessageDetail(r, msg)
+	if !s.maskMessageDetail(w, r, msg) {
+		return
+	}
 	writeJSON(w, http.StatusOK, cliMessageResponseFromQuery(msg))
 }
 
@@ -3833,6 +3921,11 @@ func cliMessageResponseFromQuery(msg *query.MessageDetail) cliMessageResponse {
 		MessageType:          msg.MessageType,
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
+		IsDraft:              msg.IsDraft,
+		IsEdited:             msg.IsEdited,
+		Reactions:            msg.Reactions,
+		ReplyToMessageID:     msg.ReplyToMessageID,
+		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,
 		Snippet:              msg.Snippet,
 		SentAt:               msg.SentAt,

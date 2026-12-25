@@ -4,7 +4,7 @@ import "regexp"
 
 // LoopEvidenceTextVersion changes when StripReplyQuotes or Preprocess output
 // used by loop detection changes for the same body and configuration.
-const LoopEvidenceTextVersion = 2
+const LoopEvidenceTextVersion = 3
 
 // notReplyStart begins a line that is not itself an "On ..." attribution, so an
 // authored "On Monday..." line cannot absorb the next reply header.
@@ -20,7 +20,10 @@ const replyAttribution = `(?:on [^\n]*\bwrote:|on [^\n]*\r?\n(?:[ \t]*` + notRep
 const nameWord = `(?-i:\p{Lu}[\p{L}.'-]*)`
 const nameAttribution = nameWord + `(?: ` + nameWord + `){0,3}(?: <[^<>\s@]+@[^<>\s]+>)? wrote:`
 const attribution = `(?:` + replyAttribution + `|` + nameAttribution + `)`
-const quotedHeader = `(?:-{2,}\s*(?:original message|forwarded message)\b|begin forwarded message:\s*$|from:[ \t][^\n]*\n[ \t]*sent:[ \t])`
+
+// HTML-to-text conversion wraps bold Outlook labels in asterisks.
+const outlookHeader = `(?:from:|\*from:\*)[ \t][^\n]*\n[ \t]*(?:sent:|\*sent:\*)[ \t]`
+const quotedHeader = `(?:-{2,}\s*(?:original message|forwarded message)\b|begin forwarded message:\s*$|` + outlookHeader + `)`
 
 var (
 	// quotedReply drops a wrapped attribution and its quoted lines, keeping

@@ -74,6 +74,10 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 	if err := resolveEmbedScopeSourceIDsFor(ctx, s, state, opts.accounts, opts.collections); err != nil {
 		return err
 	}
+	scope := cfg.Vector.Embed.Scope.BuildScope()
+	if err := checkRebuildScope(ctx, s, scope, opts); err != nil {
+		return err
+	}
 	var scopedSources []*store.Source
 	if opts.yield != nil {
 		for _, id := range cfg.Vector.Embed.Scope.SourceIDs {
@@ -166,11 +170,8 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 		Model:         cfg.Vector.Embeddings.Model,
 		Dimension:     cfg.Vector.Embeddings.Dimension,
 		Fingerprint:   cfg.Vector.GenerationFingerprint(),
-		Confirm: func() bool {
-			return opts.yes ||
-				confirmEmbed(cmd, "Start a full rebuild? This builds a new generation and atomically swaps it in when complete. ")
-		},
-		Stderr: errOut,
+		Confirm:       func(prompt string) bool { return opts.yes || confirmEmbed(cmd, prompt) },
+		Stderr:        errOut,
 	}
 	gen, rebuildInProgress, err := pickEmbedGeneration(ctx, backend, genOpts)
 	if err != nil {
@@ -180,7 +181,6 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 	// "Pending" is now the count of live messages still needing work for
 	// this generation (embed_gen <> gen), read from the main DB coverage
 	// rather than a queue table.
-	scope := cfg.Vector.Embed.Scope.BuildScope()
 	if !scope.IsEmpty() {
 		_, _ = fmt.Fprintf(errOut, "Embedding scope: %s\n", scope.Fingerprint())
 	}
@@ -419,6 +419,20 @@ func activateBuiltGeneration(
 	return true, nil
 }
 
+func checkRebuildScope(ctx context.Context, s *store.Store, scope vector.BuildScope, opts managedEmbedOptions) error {
+	if !opts.fullRebuild || len(scope.SourceIDs) == 0 {
+		return nil
+	}
+	live, _, _, _, err := s.CoverageCountsScoped(ctx, 0, scope.MessageTypes, scope.SourceIDs) //nolint:dogsled // Only the live count matters before a generation exists.
+	if err != nil {
+		return fmt.Errorf("coverage counts: %w", err)
+	}
+	if live == 0 {
+		return fmt.Errorf("embedding scope %s matched 0 live messages; sync the scoped accounts first or change --account, --collection, or [vector.embed.scope]", scope.Fingerprint())
+	}
+	return nil
+}
+
 // embedGenerationOpts bundles the inputs pickEmbedGeneration needs.
 // Externalized so tests can drive the logic without the command-line
 // globals.
@@ -430,18 +444,34 @@ type embedGenerationOpts struct {
 	Fingerprint   string // must equal Model:Dimension
 	// Confirm is only called when FullRebuild is true. Returns
 	// true if the user agreed to proceed.
-	Confirm func() bool
+	Confirm func(prompt string) bool
 	Stderr  io.Writer
+}
+
+func (opts embedGenerationOpts) checkBuildingGeneration(building *vector.Generation) error {
+	replacing := building != nil && building.Fingerprint != opts.Fingerprint
+	if replacing {
+		if err := refuseNewerBuilding(building); err != nil {
+			return fmt.Errorf("in-progress rebuild has fingerprint=%q, config has %q — %w", building.Fingerprint, opts.Fingerprint, err)
+		}
+	}
+	if opts.FullRebuild && opts.Confirm != nil {
+		prompt := "Start a full rebuild? "
+		if replacing {
+			prompt = "Discard the unfinished index and start a full rebuild? "
+		}
+		if !opts.Confirm(prompt + "Any active index stays available until the rebuild finishes. ") {
+			return errors.New("aborted")
+		}
+	}
+	return nil
 }
 
 // pickEmbedGeneration resolves which generation this embed run
 // should target. Returns (gen, rebuildInProgress, err):
 //
-//   - FullRebuild: prompt for confirmation, then call
-//     CreateGeneration. That call reuses an existing building
-//     generation with the matching fingerprint (so interrupted
-//     rebuilds resume cleanly), or returns ErrBuildingInProgress
-//     for a mismatch.
+//   - FullRebuild: after confirmation, resume a matching build or
+//     replace an unfinished build with a known policy.
 //   - default mode with a building generation matching the configured
 //     fingerprint: resume it. Building takes precedence over active so
 //     that an in-flight rebuild for the configured embedding settings gets drained
@@ -452,31 +482,13 @@ type embedGenerationOpts struct {
 //     (incremental top-up).
 //   - default mode with a building generation whose fingerprint
 //     differs from the config: error — activating it would silently
-//     swap models. The user must explicitly retire the stale build or
+//     swap models. The user must explicitly rebuild or
 //     change config.
 //   - otherwise: error with a hint to use --full-rebuild.
 //
 // rebuildInProgress is true whenever the target is a building
 // generation; activation is considered only in that case.
 func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embedGenerationOpts) (vector.GenerationID, bool, error) {
-	if opts.SetupIfNeeded {
-		if _, err := setupActiveGeneration(ctx, backend, opts.Fingerprint); err != nil {
-			return 0, false, err
-		}
-	}
-	if opts.FullRebuild && !opts.SetupIfNeeded {
-		if opts.Confirm != nil && !opts.Confirm() {
-			return 0, false, errors.New("aborted")
-		}
-		gen, err := backend.CreateGeneration(ctx, opts.Model, opts.Dimension, opts.Fingerprint)
-		if err != nil {
-			return 0, false, fmt.Errorf("create generation: %w", err)
-		}
-		_, _ = fmt.Fprintf(opts.Stderr, "Building generation %d (%s).\n",
-			gen, opts.Fingerprint)
-		return gen, true, nil
-	}
-
 	// Check building first. The order here matters in two directions:
 	//
 	//  1. A matching in-flight rebuild gets drained even if an
@@ -484,7 +496,7 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 	//     `msgvault embeddings build` would top up the active index forever and
 	//     leave the new build stranded in `building`.
 	//
-	//  2. A mismatched in-flight rebuild is rejected immediately,
+	//  2. An incremental run rejects a mismatched build,
 	//     regardless of whether an active generation matches the
 	//     config. If we deferred to the active path on a config-match
 	//     here, the user could keep embedding into an active index
@@ -494,16 +506,14 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 	if bErr != nil {
 		return 0, false, fmt.Errorf("lookup building generation: %w", bErr)
 	}
+	serving, err := setupActiveGeneration(ctx, backend, opts.Fingerprint)
+	if err != nil {
+		return 0, false, err
+	}
+	if err := opts.checkBuildingGeneration(building); err != nil {
+		return 0, false, err
+	}
 	if building != nil {
-		if opts.SetupIfNeeded && building.Fingerprint != opts.Fingerprint {
-			if err := refuseNewerBuilding(building, opts.Fingerprint); err != nil {
-				return 0, false, err
-			}
-			if err := backend.RetireGeneration(ctx, building.ID, false); err != nil {
-				return 0, false, fmt.Errorf("retire unfinished generation: %w", err)
-			}
-			return pickEmbedGeneration(ctx, backend, opts)
-		}
 		if building.Fingerprint == opts.Fingerprint {
 			// Resume the matching build. Under scan-and-fill there is no
 			// seed pass to re-run on resume — the worker discovers work by
@@ -516,13 +526,27 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 				building.ID, building.Fingerprint)
 			return building.ID, true, nil
 		}
-		return 0, false, fmt.Errorf("in-progress rebuild has fingerprint=%q, config has %q — activate or retire it before running with a different model or embed scope (the fingerprint folds in [vector.embed.scope] message_types/accounts and any --account/--collection flags)",
-			building.Fingerprint, opts.Fingerprint)
+		if !opts.SetupIfNeeded && !opts.FullRebuild {
+			advice := "run msgvault embeddings build --full-rebuild to replace the unfinished index"
+			if serving != nil && serving.Fingerprint == opts.Fingerprint {
+				advice = fmt.Sprintf("run msgvault embeddings retire %d to keep using the active index", building.ID)
+			}
+			return 0, false, fmt.Errorf("in-progress rebuild has fingerprint=%q, config has %q — to resume, restore the original model and rerun with the same --account or --collection flags or [vector.embed.scope] settings. Otherwise, %s", building.Fingerprint, opts.Fingerprint, advice)
+		}
+		if err := backend.RetireGeneration(ctx, building.ID, false); err != nil {
+			return 0, false, fmt.Errorf("retire unfinished generation: %w", err)
+		}
+		_, _ = fmt.Fprintf(opts.Stderr, "Discarded unfinished generation %d (%s).\n", building.ID, building.Fingerprint)
 	}
 
 	if opts.FullRebuild {
-		opts.SetupIfNeeded = false
-		return pickEmbedGeneration(ctx, backend, opts)
+		gen, err := backend.CreateGeneration(ctx, opts.Model, opts.Dimension, opts.Fingerprint)
+		if err != nil {
+			return 0, false, fmt.Errorf("create generation: %w", err)
+		}
+		_, _ = fmt.Fprintf(opts.Stderr, "Building generation %d (%s).\n",
+			gen, opts.Fingerprint)
+		return gen, true, nil
 	}
 	active, err := vector.ResolveActiveForFingerprint(ctx, backend, opts.Fingerprint)
 	if opts.SetupIfNeeded && (errors.Is(err, vector.ErrIndexStale) || errors.Is(err, vector.ErrNotEnabled)) {

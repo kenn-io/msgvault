@@ -15,6 +15,7 @@ import (
 )
 
 type identityCacheFixtureOptions struct {
+	sources        string
 	unsentMessages string
 	meetingGroups  string
 }

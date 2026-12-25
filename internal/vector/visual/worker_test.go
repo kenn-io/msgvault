@@ -22,6 +22,8 @@ type fakeVisualProvider struct {
 	calls    int
 	callback func([]DocumentInput)
 	embed    func(context.Context, []DocumentInput) ([]EmbeddingResult, error)
+	// answers makes text queries succeed.
+	answers bool
 }
 
 func (p *fakeVisualProvider) EmbedDocuments(
@@ -47,6 +49,9 @@ func (p *fakeVisualProvider) EmbedDocuments(
 }
 
 func (p *fakeVisualProvider) EmbedQuery(context.Context, QueryInput) ([]float32, Usage, error) {
+	if p.answers {
+		return []float32{1, 2}, Usage{}, nil
+	}
 	return nil, Usage{}, errors.New("not implemented")
 }
 
@@ -460,7 +465,9 @@ func newTestVisualWorker(
 	t.Helper()
 	worker, err := NewWorker(f.Store, provider, backend, WorkerConfig{
 		Dimension: 2, ProviderTimeout: time.Second,
-		LeaseDuration: 2 * time.Second, RenewInterval: 100 * time.Millisecond,
+		// A renewal must not fall on the same instant as the timeout. That would
+		// cancel its query and make PostgreSQL open a connection inside a bubble.
+		LeaseDuration: 2 * time.Second, RenewInterval: 300 * time.Millisecond,
 		MaxBatchItems: 10,
 	})
 	require.NoError(t, err)
@@ -534,4 +541,85 @@ func TestKitConfigurationFailureCanRecover(t *testing.T) {
 	result, err = worker.Run(t.Context(), work)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), result.Published)
+}
+
+func TestVisualWorkerIsolatesAnItemTheProviderCannotHandle(t *testing.T) {
+	timeout := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	refuse := func(context.Context) error { return providerRetryError(400, 0, false, ErrProviderRefused) }
+	for _, tc := range []struct {
+		name     string
+		fail     func(context.Context) error
+		answers  bool
+		wantKind string
+		reason   string
+	}{
+		{"timeout", timeout, true, OutcomeTerminal, "provider_timeout"},
+		{"refused without a reason", refuse, true, OutcomeTerminal, "provider_rejected"},
+		{"refused, provider in doubt", refuse, false, OutcomeRetryable, "provider_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _, work := workerFixture(t, 3)
+			synctest.Test(t, func(t *testing.T) {
+				require, assert := require.New(t), assert.New(t)
+				bad := work[2].Candidate.Owner
+				provider := &fakeVisualProvider{answers: tc.answers, embed: func(ctx context.Context, documents []DocumentInput) ([]EmbeddingResult, error) {
+					results := make([]EmbeddingResult, len(documents))
+					for i, document := range documents {
+						if document.Owner.MessageID == bad.MessageID {
+							return nil, tc.fail(ctx)
+						}
+						results[i] = EmbeddingResult{Owner: document.Owner, Vector: []float32{1, 2}}
+					}
+					return results, nil
+				}}
+				result, err := newTestVisualWorker(t, f, provider, newFakeVisualBackend()).Run(t.Context(), work)
+				require.NoError(err)
+				assert.Equal(int64(2), result.Published)
+				publication, err := f.Store.GetVisualPublication(t.Context(), work[2].Claim.GenerationID, bad)
+				require.NoError(err)
+				assert.Equal(tc.wantKind, publication.OutcomeKind)
+				assert.Equal(tc.reason, publication.OutcomeReason)
+			})
+		})
+	}
+}
+
+func TestVisualWorkerStopsWhenTheProviderAnswersNothing(t *testing.T) {
+	f, _, work := workerFixture(t, 5)
+	synctest.Test(t, func(t *testing.T) {
+		provider := &fakeVisualProvider{embed: func(ctx context.Context, _ []DocumentInput) ([]EmbeddingResult, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}
+		result, err := newTestVisualWorker(t, f, provider, newFakeVisualBackend()).Run(t.Context(), work)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Zero(t, result.Attempted, "an outage says nothing about the items")
+		assert.Equal(t, 1, provider.callCount())
+	})
+}
+
+func TestVisualWorkerKeepsClaimsOfWaitingItems(t *testing.T) {
+	f, _, work := workerFixture(t, 2)
+	synctest.Test(t, func(t *testing.T) {
+		slow := work[0].Candidate.Owner.MessageID
+		provider := &fakeVisualProvider{answers: true, embed: func(ctx context.Context, documents []DocumentInput) ([]EmbeddingResult, error) {
+			results := make([]EmbeddingResult, len(documents))
+			for i, document := range documents {
+				if document.Owner.MessageID == slow {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				results[i] = EmbeddingResult{Owner: document.Owner, Vector: []float32{1, 2}}
+			}
+			return results, nil
+		}}
+		worker := newTestVisualWorker(t, f, provider, newFakeVisualBackend())
+		// The store compares claims with the current time, which the bubble sets back.
+		for _, item := range work {
+			require.NoError(t, f.Store.RenewVisualWork(t.Context(), item.Claim, time.Now().UTC(), worker.config.LeaseDuration))
+		}
+		result, err := worker.Run(t.Context(), work)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), result.Published, "the second item waits longer than its claim lasts")
+	})
 }

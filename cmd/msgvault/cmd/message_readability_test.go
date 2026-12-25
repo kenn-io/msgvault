@@ -43,6 +43,7 @@ func TestMessageInlineAttachmentMarkers(t *testing.T) {
 		want                      string
 	}{
 		{"inline files", "imessage", marked, "", files, visible},
+		{"RCS files", "rcs", marked, "", files, visible},
 		{"snippet fallback", "imessage", "", marked, files, visible},
 		{"no attachment evidence", "imessage", marked, "", nil, marked},
 		{"other provider", "signal", marked, "", files, marked},
@@ -114,6 +115,7 @@ func TestMessagePhotoOnlyBody(t *testing.T) {
 	for _, msg := range []query.MessageDetail{
 		{MessageType: "imessage", HasAttachments: true},
 		{MessageType: "sms", HasAttachments: true},
+		{MessageType: "rcs", HasAttachments: true},
 		{MessageType: "imessage", Attachments: []query.AttachmentInfo{{ID: 1}}},
 	} {
 		body, present := messageTextBody(&msg, true)

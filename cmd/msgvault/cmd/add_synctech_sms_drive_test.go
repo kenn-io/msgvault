@@ -29,6 +29,8 @@ func TestAddSynctechSMSDriveWritesConfigWithoutSecrets(t *testing.T) {
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	cfg.HomeDir = home
 	cfg.Data.DataDir = home
+	const original = "# My archive\n# [[accounts]]\n[logging]\nlevel = \"info\" # keep this\n"
+	require.NoError(os.WriteFile(filepath.Join(home, "config.toml"), []byte(original+"[synctech_sms]\nsources = []\n"), 0600))
 	cmd := newTestRootCmd()
 	cmd.SetContext(testCtx)
 	cmd.AddCommand(newAddSynctechSMSDriveCmd())
@@ -45,6 +47,7 @@ func TestAddSynctechSMSDriveWritesConfigWithoutSecrets(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(home, "config.toml"))
 	require.NoError(err, "read config")
 	text := string(data)
+	require.True(strings.HasPrefix(text, original), "existing config changed")
 	for _, want := range []string{`[[synctech_sms.sources]]`, `name = "pixel"`, `backend = "drive"`, `folder_id = "drive-folder-id"`, `google_account = "user@example.com"`, `owner_phone = "+15550000001"`} {
 		require.Contains(text, want, "config missing %q", want)
 	}
@@ -123,6 +126,7 @@ func TestSynctechSMSDriveRunSetsUpIdentityAndPostSourceMigration(t *testing.T) {
 	require.NoError(err, "GetOrCreateSource")
 
 	src := synctechDriveTestSource()
+	src.OwnerPhone = "+1 (555) 000-0001"
 	client := fakeSynctechDriveClient{}
 
 	_, err = runSynctechSMSDriveSourceWithClient(testCtx, st, src, synctechImportOptions(src, invocationFromContext(testCtx).cfg), client)
@@ -132,8 +136,8 @@ func TestSynctechSMSDriveRunSetsUpIdentityAndPostSourceMigration(t *testing.T) {
 	synctechIDs, err := st.ListAccountIdentities(synctechSource.ID)
 	require.NoError(err, "ListAccountIdentities synctech")
 	require.Len(synctechIDs, 1, "Synctech should keep only its owner-phone identity")
-	assert.Equal(src.OwnerPhone, synctechIDs[0].Address, "Synctech identity address")
-	assert.Equal("account-identifier", synctechIDs[0].SourceSignal, "Synctech identity signal")
+	assert.Equal("+15550000001", synctechIDs[0].Address, "Synctech identity address")
+	assert.Equal("phone-e164", synctechIDs[0].SourceSignal, "Synctech identity signal")
 
 	emailIDs, err := st.ListAccountIdentities(emailSource.ID)
 	require.NoError(err, "ListAccountIdentities gmail")

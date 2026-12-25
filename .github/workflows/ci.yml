@@ -9,8 +9,8 @@ env:
   GOTRACEBACK: all
   # Compile without absolute source paths, like the Makefile does.
   GOFLAGS: -trimpath
-  PG_MOVED_PKGS: ./internal/matrix ./internal/beeper ./internal/rederive ./internal/chatwoot
-  API_CONTRACT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before) || '' }}
+  PG_MOVED_PKGS: ./internal/matrix ./internal/beeper ./internal/mediasubmit ./internal/rederive ./internal/chatwoot
+  API_CONTRACT_BASE_REF: ${{ github.event.merge_group.base_sha || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before) || '' }}
   API_CONTRACT_MERGE_MAIN: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main' }}
 
 on:
@@ -88,7 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -201,7 +201,7 @@ jobs:
       # renovate: datasource=docker
       DEBIAN_IMAGE: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
     steps:
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -244,7 +244,7 @@ jobs:
       # Registering a binfmt_misc handler needs a privileged container.
       options: --privileged
     steps:
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - uses: actions/download-artifact@v8.0.2
         with:
@@ -306,7 +306,7 @@ jobs:
           trim: "true"
           extra-path: .git/golangci-lint-cache
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Install SQLite development headers
         run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev
@@ -368,7 +368,7 @@ jobs:
           group: linux-test
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Install SQLite development headers
         run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev
@@ -488,13 +488,17 @@ jobs:
         with:
           group: linux-test
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Set API contract base
         if: ${{ matrix.name == 'api' }}
         shell: bash
         run: &set-api-contract-base |
-          if [ -z "$API_CONTRACT_BASE_REF" ]; then
+          # The PR event can name an older base than the merge under test.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            kit-retry 3 5 git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+            BASE_SHA=$(git rev-parse HEAD^1)
+          elif [ -z "$API_CONTRACT_BASE_REF" ]; then
             kit-retry 3 5 git fetch --no-tags --unshallow origin +refs/heads/main:refs/remotes/origin/main
             if [ "$API_CONTRACT_MERGE_MAIN" = true ]; then
               git -c user.name='CI' -c user.email='ci@example.com' merge --no-commit --no-ff refs/remotes/origin/main
@@ -585,7 +589,7 @@ jobs:
           group: macos
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Set API contract base
         shell: bash
@@ -644,7 +648,7 @@ jobs:
         with:
           bun-version-file: web/package.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Install frontend dependencies
         run: DOWNLOAD_RETRY='kit-retry 3 5' make web-install
@@ -695,7 +699,7 @@ jobs:
       # compile it here so the first Playwright test doesn't pay the cold
       # cgo build inside its own timeout.
       - name: Precompile e2e archive fixture
-        run: go test -tags "fts5 sqlite_vec" -run '^$' -count=1 ./internal/query
+        run: go test -tags "fts5 sqlite_vec" -run '^$' -count=1 ./internal/query/analytics
 
       - name: Run deterministic browser and visual tests
         env:
@@ -756,7 +760,7 @@ jobs:
         with:
           bun-version-file: web/package.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Install frontend dependencies
         run: DOWNLOAD_RETRY='kit-retry 3 5' make web-install
@@ -765,7 +769,7 @@ jobs:
 
       # See the frontend job: warm the cgo fixture compile outside test timeouts.
       - name: Precompile e2e archive fixture
-        run: go test -tags "fts5 sqlite_vec" -run '^$' -count=1 ./internal/query
+        run: go test -tags "fts5 sqlite_vec" -run '^$' -count=1 ./internal/query/analytics
 
       - name: Run accessibility, keyboard, security, and mixed-archive gates
         env:
@@ -813,7 +817,7 @@ jobs:
 
       - name: Run mixed-archive analytical reference benchmark
         run: |
-          go test -tags "fts5 sqlite_vec" ./internal/query -run '^$' \
+          go test -tags "fts5 sqlite_vec" ./internal/query/analytics -run '^$' \
             -bench '^BenchmarkExploreLargeArchive$' -benchtime=3x -count=1 \
             | tee large-archive-benchmark.txt
 
@@ -857,7 +861,7 @@ jobs:
           group: windows
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       # sqlite-vec's CGo bindings #include <sqlite3.h>, which isn't on
       # the default include path. Install it from MSYS2 and point
@@ -941,10 +945,15 @@ jobs:
             "go.kenn.io/msgvault/internal/importer"
             "go.kenn.io/msgvault/internal/matrix"
             "go.kenn.io/msgvault/internal/mcp"
+            "go.kenn.io/msgvault/internal/mediasubmit"
             "go.kenn.io/msgvault/internal/muesli"
             "go.kenn.io/msgvault/internal/omi"
             "go.kenn.io/msgvault/internal/peoplesweep"
             "go.kenn.io/msgvault/internal/query"
+            "go.kenn.io/msgvault/internal/query/analytics"
+            "go.kenn.io/msgvault/internal/query/cachepub"
+            "go.kenn.io/msgvault/internal/query/parquettest"
+            "go.kenn.io/msgvault/internal/query/parquetviews"
             "go.kenn.io/msgvault/internal/rederive"
             "go.kenn.io/msgvault/internal/slack"
             "go.kenn.io/msgvault/internal/store"
@@ -1018,7 +1027,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Install SQLite development headers
         shell: bash
@@ -1067,7 +1076,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Set API contract base
         shell: bash
@@ -1129,7 +1138,7 @@ jobs:
           # A 4-core runner is already saturated by one package's shards, so the
           # two slowest packages each split across 3 runners.
           - { name: cli-1, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 1, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/peoplesweep ./internal/mcp ./internal/matrix ./internal/discord ./internal/omi ./internal/teams ./internal/imazingcsv ./internal/backupapp ./internal/muesli ./internal/rederive ./internal/circleback ./internal/carddav }
-          - { name: cli-2, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 2, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/deletion ./internal/beeper ./scripts/contextual-retrieval-eval ./internal/chatwoot ./internal/slack }
+          - { name: cli-2, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 2, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/deletion ./internal/beeper ./internal/mediasubmit ./scripts/contextual-retrieval-eval ./internal/chatwoot ./internal/slack }
           - { name: cli-3, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 3, parts: 3, timeout: 36m, job_timeout: 64 }
           - { name: store-1, package: ./internal/store, part: 1, parts: 3, timeout: 30m, job_timeout: 38 }
           - { name: store-2, package: ./internal/store, part: 2, parts: 3, timeout: 30m, job_timeout: 38 }
@@ -1142,7 +1151,7 @@ jobs:
           - name: vector-sqlite
             job_timeout: 47
             package: ./internal/vector/sqlitevec
-            extra_packages: ./internal/query
+            extra_packages: ./internal/query ./internal/query/analytics ./internal/query/cachepub ./internal/query/parquettest ./internal/query/parquetviews
             timeout: 9m
     runs-on: windows-latest
     timeout-minutes: ${{ matrix.job_timeout }}
@@ -1161,7 +1170,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Install SQLite development headers
         shell: bash
@@ -1234,7 +1243,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Install SQLite development headers
         shell: bash
@@ -1288,7 +1297,7 @@ jobs:
         with:
           group: linux-test
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -1410,7 +1419,7 @@ jobs:
           group: linux-postgres
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -1501,7 +1510,7 @@ jobs:
         with:
           group: linux-postgres
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -1530,6 +1539,21 @@ jobs:
           SHARD_PACKAGE: ${{ matrix.name == 'cli' && './cmd/msgvault/cmd' || format('./internal/{0}', matrix.name) }}
           SHARD_TIMEOUT: ${{ matrix.name == 'store' && '71m' || matrix.name == 'cli' && '18m' || '8m' }}
         run: scripts/test-package-shards.sh "$SHARD_PACKAGE" 4 "fts5 sqlite_vec" "$SHARD_TIMEOUT" "postgres-sharded-${{ matrix.name }}"
+
+      # Merge groups skip the unsharded PostgreSQL job that normally runs these tests.
+      - name: Test store integration with providers and API (PostgreSQL)
+        if: github.event_name == 'merge_group' && matrix.name == 'store'
+        run: |
+          tests=(
+            TestPersonSweepAttributesImazingCSVOutgoingMessagesToPerson
+            TestSenderRelationshipsRawImportOwnershipSurvivesSourceMerge
+            TestListConversationSummaries
+            TestPersonSweepBriefVerifiedEmailHistory
+            TestPersonSweepBriefVerifiedEmailWeeklyHistory
+          )
+          IFS='|'
+          go test -tags "fts5 sqlite_vec" -count=1 -run "^(${tests[*]})$" \
+            ./internal/imazingcsv ./internal/importer ./internal/telegram ./internal/api
 
       - name: Test cache builder in isolated shards (PostgreSQL)
         if: ${{ !cancelled() && matrix.name == 'cli' }}

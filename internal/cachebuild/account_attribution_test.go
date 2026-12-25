@@ -3,7 +3,6 @@ package cachebuild
 import (
 	"database/sql"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -55,7 +55,7 @@ func TestAccountAttributionCacheParity(t *testing.T) {
 			// Both snapshot paths must work at the adaptive builder's minimum budget.
 			_, err = Build(t.Context(), path, cache, true, duckdbutil.BuilderOverrides{MemoryLimit: "256MiB"})
 			require.NoError(err)
-			duck, err := query.NewDuckDBEngine(t.Context(), cache, path, nil)
+			duck, err := analytics.Open(t.Context(), cache, path, nil)
 			require.NoError(err)
 			defer func() { require.NoError(duck.Close()) }()
 			live := query.NewSQLiteEngine(st.DB())
@@ -76,15 +76,6 @@ func TestAccountAttributionCacheParity(t *testing.T) {
 				assert.Equal(liveCount, duckCount, selector)
 				liveRows, err := live.Search(t.Context(), parsed, 100, 0)
 				require.NoError(err)
-				// The live sqlite_scan query selects the same IDs regardless
-				// of how we exported Parquet. Check that path once per selector.
-				if !csv {
-					duckRows, err := duck.Search(t.Context(), parsed, 100, 0)
-					if err == nil || !strings.Contains(err.Error(), "Search requires SQLite") {
-						require.NoError(err, selector)
-						assert.Equal(cachetest.SummaryIDs(liveRows), cachetest.SummaryIDs(duckRows), selector)
-					}
-				}
 				cachedRows, err := duck.SearchFast(t.Context(), parsed, query.MessageFilter{}, 100, 0)
 				require.NoError(err)
 				assert.Equal(cachetest.SummaryIDs(liveRows), cachetest.SummaryIDs(cachedRows), selector)
@@ -155,7 +146,7 @@ func TestAccountScopeCacheParity(t *testing.T) {
 	cache := filepath.Join(t.TempDir(), "analytics")
 	_, err = Build(t.Context(), path, cache, true)
 	require.NoError(err)
-	duck, err := query.NewDuckDBEngine(t.Context(), cache, path, nil)
+	duck, err := analytics.Open(t.Context(), cache, path, nil)
 	require.NoError(err)
 	defer func() { require.NoError(duck.Close()) }()
 	live := query.NewSQLiteEngine(st.DB())

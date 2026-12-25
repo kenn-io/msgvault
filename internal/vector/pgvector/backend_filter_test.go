@@ -386,7 +386,7 @@ func TestVectorSenderTermsBeforeRanking(t *testing.T) {
  INSERT INTO participants(id,email_address,phone_number,display_name) VALUES(1000,'alex@example.com',NULL,'Élodie Kim');
  INSERT INTO message_recipients(message_id,participant_id,recipient_type,display_name) VALUES(1,1000,'from','Álvaro Header'),(2,1000,'from','Other');`)
 	require.NoError(err)
-	filter := vector.Filter{SenderTerms: []string{"kim", "header"}}
+	filter := vector.Filter{SenderTerms: []string{"elodie", "alvaro"}}
 	hits, err := f.b.Search(f.ctx, f.gen, unitVec(4, 0), 10, filter)
 	require.NoError(err)
 	ids := make([]int64, 0, len(hits))
@@ -431,4 +431,23 @@ func TestExactSenderExcludesRelayedEmail(t *testing.T) {
 	if assert.Len(t, hits, 1) {
 		assert.Equal(t, int64(1), hits[0].MessageID)
 	}
+}
+
+func TestConversationScopeBeforeRanking(t *testing.T) {
+	f := seedThree(t)
+	_, err := f.db.ExecContext(f.ctx, `ALTER TABLE messages ADD COLUMN conversation_id BIGINT`)
+	require.NoError(t, err)
+	_, err = f.db.ExecContext(f.ctx, `UPDATE messages SET conversation_id=100+id`)
+	require.NoError(t, err)
+	filter := vector.Filter{ConversationScope: search.ConversationScope{{IsSource: true, ID: 20}, {ID: 103}}}
+	hits, err := f.b.Search(f.ctx, f.gen, unitVec(4, 0), 2, filter)
+	require.NoError(t, err)
+	require.Len(t, hits, 2)
+	assert.ElementsMatch(t, []int64{2, 3}, []int64{hits[0].MessageID, hits[1].MessageID})
+	fused, _, err := f.b.FusedSearch(f.ctx, vector.FusedRequest{
+		FTSTerms: []string{"quantum"}, QueryVec: unitVec(4, 0), Generation: f.gen, KPerSignal: 2, Limit: 2, RRFK: 60, Filter: filter,
+	})
+	require.NoError(t, err)
+	require.Len(t, fused, 2)
+	assert.ElementsMatch(t, []int64{2, 3}, []int64{fused[0].MessageID, fused[1].MessageID})
 }

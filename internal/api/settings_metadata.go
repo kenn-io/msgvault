@@ -60,7 +60,7 @@ var settingsGroups = []SettingGroup{
 			{ID: sectionProvider, Label: "Text embedding provider", Description: "Save endpoint changes before storing a credential."},
 			{ID: "schedule", Label: "Embedding schedule and scope"},
 			{ID: "people", Label: "Person embeddings", Description: "Sends consented person fields to the text embedding provider."},
-			{ID: sectionVisual, Label: "Visual attachment search", Description: "Sends images to a hosted provider. Semantic search must also be on."},
+			{ID: sectionVisual, Label: "Visual attachment search", Description: "Hosted providers receive your images. The built-in model keeps them on your server. Semantic search must also be on."},
 			{ID: "ranking", Label: "Hybrid ranking", Description: "How full-text and semantic results combine."},
 			{ID: "preprocess", Label: "Text preprocessing", Description: "What to strip from message text before embedding it."},
 		},

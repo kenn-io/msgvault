@@ -573,9 +573,6 @@ func (r *Runner) requireVerifiedAndConsented(ctx context.Context, fingerprint st
 	if err != nil {
 		return fmt.Errorf("check exact people inference provider verification: %w", err)
 	}
-	if !verified {
-		return errors.New("people inference requires a successful check for the exact provider profile; run msgvault person provider status")
-	}
 	active, err := r.authority.HasActivePersonInferenceConsent(ctx, fingerprint)
 	if err != nil {
 		return fmt.Errorf("check exact people inference consent: %w", err)
@@ -583,6 +580,10 @@ func (r *Runner) requireVerifiedAndConsented(ctx context.Context, fingerprint st
 	if !active {
 		return fmt.Errorf("%w: people inference requires active exact consent",
 			ErrPersonSweepConsentRevoked)
+	}
+
+	if !verified {
+		return errors.New("people inference requires a successful check for the exact provider profile; run msgvault person provider status")
 	}
 	return nil
 }

@@ -35,14 +35,26 @@ describe('overviewRows', () => {
     { status: 'stale' as const, available: true, chip: 'Stale', tone: 'warning' },
   ])('gates the message build and chip on server coverage ($status)', ({ status, available, chip, tone }) => {
     const rows = overviewRows(lanes(lane('message_embedding')), undefined, undefined, { status, actions: available ? ['build_index'] : [] });
-    expect(row(rows, 'message_embedding').action).toEqual(available ? { kind: 'start', id: 'messages', label: 'Build index' } : undefined);
+    expect(row(rows, 'message_embedding').action).toEqual(available ? { kind: 'start', id: 'messages', label: 'Build index', resumable: status === 'unavailable' } : undefined);
     expect(row(rows, 'message_embedding').chip).toEqual({ text: chip, tone });
   });
 
   it('offers the visual build the server advertises, with its consent line', () => {
-    const rows = overviewRows(lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })), undefined, undefined);
+    const rows = overviewRows(lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })), undefined, visualStatus);
 
     expect(row(rows, 'visual_embedding').action).toMatchObject({ kind: 'start', id: 'visual_build', consent: expect.any(String) });
+  });
+
+  it('holds the visual build until the status says where attachments are processed', () => {
+    const rows = overviewRows(lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })), undefined, undefined);
+
+    expect(row(rows, 'visual_embedding').action).toBeUndefined();
+  });
+
+  it('drops the consent line when the built-in model indexes on this computer', () => {
+    const rows = overviewRows(lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })), undefined, { ...visualStatus, local: true });
+
+    expect(row(rows, 'visual_embedding').action).toEqual({ kind: 'start', id: 'visual_build', label: 'Build visual index' });
   });
 
   it('keeps disabled contacts Off and offers only the advertised sync action', () => {

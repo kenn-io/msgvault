@@ -304,7 +304,7 @@ func (imp *Importer) syncSelfAgents(ctx context.Context, sourceID int64, selfAge
 		if enriched, ok := imp.agents[id]; ok {
 			a = enriched
 		}
-		if _, err := imp.resolveActor(ctx, sourceID, a); err != nil {
+		if _, err := imp.resolveActor(ctx, sourceID, a, ""); err != nil {
 			return err
 		}
 		address := imp.actorIdentifier(a)

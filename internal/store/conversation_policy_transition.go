@@ -1564,32 +1564,31 @@ func (s *Store) populateInheritedPolicyOverridesWith(
 	return nil
 }
 
+// explicitOverride returns the tier that the user chose for the room, or for the
+// room it belongs to. It is empty without such a choice.
+func (c conversationPolicyCandidate) explicitOverride(settings conversationpolicy.Settings) conversationpolicy.Tier {
+	configured := func(providerID string) conversationpolicy.Tier {
+		for _, o := range settings.Overrides {
+			if o.SourceType == c.row.SourceType && o.SourceIdentifier == c.row.SourceIdentifier && o.ConversationID == providerID {
+				return o.Tier
+			}
+		}
+		return ""
+	}
+	override := cmp.Or(c.row.Override, configured(c.row.ProviderID))
+	if override == "" && c.parentProviderID != "" {
+		override = cmp.Or(c.inheritedOverride, configured(c.parentProviderID))
+	}
+	return override
+}
+
 func evaluateConversationPolicyCandidate(
 	c conversationPolicyCandidate,
 	settings conversationpolicy.Settings,
 	now time.Time,
 ) (conversationpolicy.Tier, bool, error) {
 	tier := conversationpolicy.Full
-	override := c.row.Override
-	if override == "" {
-		for _, o := range settings.Overrides {
-			if o.SourceType == c.row.SourceType && o.SourceIdentifier == c.row.SourceIdentifier && o.ConversationID == c.row.ProviderID {
-				override = o.Tier
-				break
-			}
-		}
-	}
-	if override == "" && c.parentProviderID != "" {
-		override = c.inheritedOverride
-		if override == "" {
-			for _, o := range settings.Overrides {
-				if o.SourceType == c.row.SourceType && o.SourceIdentifier == c.row.SourceIdentifier && o.ConversationID == c.parentProviderID {
-					override = o.Tier
-					break
-				}
-			}
-		}
-	}
+	override := c.explicitOverride(settings)
 	var err error
 	if conversationpolicy.Supported(c.row.SourceType) {
 		tier, err = conversationpolicy.Evaluate(conversationpolicy.Input{

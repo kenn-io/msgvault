@@ -58,15 +58,18 @@ type Message struct {
 	AutoRespond     string
 	Precedence      string
 	ListUnsubscribe bool
-	HasCalendarPart bool
-	HasReactionPart bool
-	References      []string
-	BodyText        string
-	BodyHTML        string
-	CalendarParts   []CalendarPart
-	Attachments     []Attachment
-	Errors          []string // Non-fatal parsing errors
-	Incomplete      bool     // The parser reports that some message content was lost.
+	// AuthenticationResults is the topmost header of that name. The receiving
+	// server adds it, if it adds one at all.
+	AuthenticationResults string
+	HasCalendarPart       bool
+	HasReactionPart       bool
+	References            []string
+	BodyText              string
+	BodyHTML              string
+	CalendarParts         []CalendarPart
+	Attachments           []Attachment
+	Errors                []string // Non-fatal parsing errors
+	Incomplete            bool     // The parser reports that some message content was lost.
 }
 
 // CalendarPart is decoded calendar evidence from a physical MIME part.
@@ -156,6 +159,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	msg.Cc = parseAddressList(env, "Cc")
 	msg.Bcc = parseAddressList(env, "Bcc")
 	msg.ReplyTo = parseAddressList(env, "Reply-To")
+	msg.AuthenticationResults = env.GetHeader("Authentication-Results")
 
 	// Parse References header
 	if refs := env.GetHeader("References"); refs != "" {
@@ -225,6 +229,8 @@ func salvageHeaders(raw []byte) *Message {
 		AutoRespond:     firstHeader(headers, "x-autorespond"),
 		Precedence:      firstHeader(headers, "precedence"),
 		ListUnsubscribe: len(headers["list-unsubscribe"]) > 0,
+
+		AuthenticationResults: firstHeader(headers, "authentication-results"),
 	}
 
 	if dateHeader := firstHeader(headers, "date"); dateHeader != "" {

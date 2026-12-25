@@ -40,7 +40,7 @@ func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 		now = time.Date(2026, 11, 20, 16, 30, 0, 0, time.UTC)
 	}
 	var serverURL string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -57,7 +57,7 @@ func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 			}
 			members := []map[string]any{}
 			for i := range count {
-				members = append(members, map[string]any{"id": strconv.Itoa(i), "userId": fmt.Sprintf("user-%d", i), "email": fmt.Sprintf("user-%d@example.test", i)})
+				members = append(members, map[string]any{"id": strconv.Itoa(i), "userId": fmt.Sprintf("user-%d", i), "tenantId": "home", "email": fmt.Sprintf("user-%d@example.test", i)})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"value": members})
 		case strings.Contains(r.URL.Path, "/messages"):
@@ -183,7 +183,7 @@ func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
 			requirements.NoError(err)
 			requirements.NoError(st.AddAccountIdentity(source.ID, "user-0@example.test", "manual"))
 			serverURL := ""
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
 					return
 				}
@@ -208,7 +208,7 @@ func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
 					}
 					members := []any{}
 					for i := range count {
-						members = append(members, map[string]any{"id": strconv.Itoa(i), "userId": fmt.Sprintf("user-%d", i), "email": fmt.Sprintf("user-%d@example.test", i)})
+						members = append(members, map[string]any{"id": strconv.Itoa(i), "userId": fmt.Sprintf("user-%d", i), "tenantId": "home", "email": fmt.Sprintf("user-%d@example.test", i)})
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"value": members})
 				case strings.HasSuffix(r.URL.Path, "/replies"):
@@ -341,7 +341,7 @@ func TestImportMeetingCallNoteIsPolicyEligibleImmediately(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
 					return
 				}
@@ -420,7 +420,7 @@ func TestImportMeetingCallRepeatSyncSkipsExclusivePolicyFence(t *testing.T) {
 				{"participant":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}}},
 				{"participant":{"user":{"id":"u2","displayName":"Bob","userIdentityType":"aadUser"}}}]}}`
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -478,7 +478,7 @@ func TestImportMeetingCallNoteInheritsParentChatOverride(t *testing.T) {
 	noteProviderID := "call:" + escapeSourceIDPart(chatID) + ":" + escapeSourceIDPart("m1")
 	newServer := func(t *testing.T, chatMemberCount int) *httptest.Server {
 		t.Helper()
-		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		return httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 			if selfChatAbsent(w, r) {
 				return
 			}
@@ -628,7 +628,7 @@ func TestImporterRecipientsFollowSenderMergeAfterRosterRead(t *testing.T) {
 			`SELECT source_id FROM conversations WHERE source_conversation_id = ?`), chatID).Scan(&sourceID))
 		require.NoError(st.SetConversationPolicyOverride(t.Context(), sourceID, chatID, tier))
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -639,8 +639,8 @@ func TestImporterRecipientsFollowSenderMergeAfterRosterRead(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			setTier(conversationpolicy.Cold)
 			_, _ = w.Write([]byte(`{"value":[
-				{"id":"mem1","userId":"aad-alice","email":"alice@example.test","displayName":"Alice"},
-				{"id":"mem2","userId":"aad-bob","email":"bob@example.test","displayName":"Bob"}
+				{"id":"mem1","userId":"user-0","tenantId":"home","email":"alice@example.test","displayName":"Alice"},
+				{"id":"mem2","userId":"aad-bob","tenantId":"home","email":"bob@example.test","displayName":"Bob"}
 			]}`))
 		case strings.Contains(r.URL.Path, "/messages"):
 			setTier(conversationpolicy.Full)
@@ -754,6 +754,7 @@ func TestStubRetentionStoredChannelParentAndLegacyEdit(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "legacy"})
 	require.NoError(t, err)
+	imp.res.self = "user-0"
 	batch := []ChatMessage{{ID: "reply", ReplyToID: "root"}, {ID: "legacy", Body: MessageBody{Content: "updated"}}, {ID: "noise"}}
 	drop, err := imp.droppedMessages(ctx, conversationpolicy.Stub, src.ID, room, batch, key)
 	require.NoError(t, err)
@@ -772,7 +773,7 @@ func TestStubConfirmedIdentities(t *testing.T) {
 	room, err := st.EnsureConversation(ctx, src.ID, "team/standard", "channel")
 	require.NoError(t, err)
 	imp := NewImporter(st, nil)
-	imp.ownerID = "user-0"
+	imp.res.self = "user-0"
 	key := func(id string) string { return channelSourceMessageID("team", "standard", id) }
 	email := &IdentitySet{User: &Identity{ID: "Alias@example.test", UserIdentityType: "emailUser"}}
 	root := ChatMessage{ID: "stored", From: email}
@@ -790,42 +791,4 @@ func TestStubConfirmedIdentities(t *testing.T) {
 	drop, err := imp.droppedMessages(ctx, conversationpolicy.Stub, src.ID, room, batch, key)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"other": true}, drop)
-}
-
-func TestStubOwnerFailureKeepsCursorAndSyncsNextChat(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if selfChatAbsent(w, r) {
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/me/chats":
-			_, _ = w.Write([]byte(`{"value":[{"id":"stub-chat","chatType":"group"},{"id":"full-chat","chatType":"group"}]}`))
-		case r.URL.Path == "/me":
-			http.Error(w, "profile unavailable", http.StatusForbidden)
-		case strings.HasSuffix(r.URL.Path, "/members"):
-			_, _ = w.Write([]byte(`{"value":[]}`))
-		case strings.HasSuffix(r.URL.Path, "/messages"):
-			_, _ = w.Write([]byte(`{"value":[{"id":"m1","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z","body":{"contentType":"text","content":"hello"}}]}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	st := testutil.NewTestStore(t)
-	settings := conversationpolicy.RecommendedSettings()
-	settings.Overrides = []conversationpolicy.Override{{SourceType: "teams", SourceIdentifier: "me@example.test", ConversationID: "stub-chat", Tier: conversationpolicy.Stub}}
-	_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
-	require.NoError(t, err)
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
-	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.test"})
-	require.NoError(t, err)
-	assert.EqualValues(t, 1, sum.Errors)
-	assert.EqualValues(t, 1, sum.MessagesAdded)
-	run, err := st.GetLastSuccessfulSync(sum.SourceID)
-	require.NoError(t, err)
-	state, err := LoadSyncState(run.CursorAfter.String)
-	require.NoError(t, err)
-	assert.Empty(t, state.ChatCursor("stub-chat"))
-	assert.Equal(t, "2025-01-01T00:00:00Z", state.ChatCursor("full-chat"))
 }

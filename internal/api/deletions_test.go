@@ -651,6 +651,10 @@ func TestListDeletions(t *testing.T) {
 			CreatedBy: "api", Description: "old mail", GmailIDs: []string{"gm-1", "gm-2"},
 			Filters: deletion.Filters{Account: "work@example.com"},
 		}},
+		deletion.StatusFailed: {{
+			ID: "retry", Status: deletion.StatusFailed, CreatedAt: now.Add(-time.Hour), GmailIDs: []string{"gm-4"},
+			Execution: &deletion.Execution{CompletedAt: &now, Failed: 1, FailedIDs: []string{"gm-4"}},
+		}},
 		deletion.StatusCancelled: {{
 			ID: "batch-2", Status: deletion.StatusCancelled, CreatedAt: now.Add(time.Hour),
 			CreatedBy: "tui", Description: "cancelled batch", GmailIDs: []string{"gm-3"},
@@ -665,7 +669,10 @@ func TestListDeletions(t *testing.T) {
 	require.Equal(http.StatusOK, w.Code, "status (body: %s)", w.Body.String())
 	var resp ListDeletionsResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode")
-	require.Len(resp.Manifests, 2)
+	require.Len(resp.Manifests, 3)
+	assert.Nil(resp.Manifests[1].Succeeded)
+	require.NotNil(resp.Manifests[2].Succeeded)
+	assert.Equal(0, *resp.Manifests[2].Succeeded)
 	assert.Equal("batch-2", resp.Manifests[0].ID, "newest first")
 	assert.Equal("personal@example.com", resp.Manifests[0].Account)
 	assert.Equal("work@example.com", resp.Manifests[1].Account)
@@ -729,19 +736,23 @@ func deleteDeletion(ctx context.Context, srv *Server, id string) *httptest.Respo
 
 func TestCancelDeletion(t *testing.T) {
 	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
+	for _, status := range []deletion.Status{deletion.StatusPending, deletion.StatusFailed} {
+		t.Run(string(status), func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
 
-	st := &deletionMockStore{getStatus: deletion.StatusPending}
-	srv := newDeletionTestServer(t, st, &querytest.MockEngine{})
+			st := &deletionMockStore{getStatus: status}
+			srv := newDeletionTestServer(t, st, &querytest.MockEngine{})
 
-	w := deleteDeletion(t.Context(), srv, "batch-1")
-	require.Equal(http.StatusOK, w.Code, "status (body: %s)", w.Body.String())
-	var resp CancelDeletionResponse
-	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode")
-	assert.Equal("batch-1", resp.ID)
-	assert.Equal("cancelled", resp.Status)
-	assert.Equal([]string{"batch-1"}, st.cancelled)
+			w := deleteDeletion(t.Context(), srv, "batch-1")
+			require.Equal(http.StatusOK, w.Code, "status (body: %s)", w.Body.String())
+			var resp CancelDeletionResponse
+			require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode")
+			assert.Equal("batch-1", resp.ID)
+			assert.Equal("cancelled", resp.Status)
+			assert.Equal([]string{"batch-1"}, st.cancelled)
+		})
+	}
 }
 
 func TestCancelDeletionNotFound(t *testing.T) {
@@ -757,7 +768,7 @@ func TestCancelDeletionNotFound(t *testing.T) {
 
 func TestCancelDeletionNotCancellable(t *testing.T) {
 	t.Parallel()
-	for _, status := range []deletion.Status{deletion.StatusCompleted, deletion.StatusFailed, deletion.StatusCancelled} {
+	for _, status := range []deletion.Status{deletion.StatusCompleted, deletion.StatusCancelled} {
 		st := &deletionMockStore{getStatus: status}
 		srv := newDeletionTestServer(t, st, &querytest.MockEngine{})
 
@@ -782,4 +793,126 @@ func TestCancelDeletionRejectsTraversalID(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "invalid_manifest_id")
 	assert.Empty(t, st.cancelled)
+}
+
+func TestStageDeletionRequiresCompleteSearchIndex(t *testing.T) {
+	t.Parallel()
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	st := &deletionMockStore{}
+	st.messages = []APIMessage{{ID: 1}, {ID: 2}}
+	st.total = 2
+	srv := newDeletionTestServer(t, st, newExploreDuckDBFixture(t))
+	predicate := `{"query":"-invoice","search_mode":"full_text"}`
+
+	explore := postExploreJSON(t, srv, "/api/v1/explore", predicate)
+	requirements.Equal(http.StatusOK, explore.Code, explore.Body.String())
+	var explored ExploreHTTPResponse
+	requirements.NoError(json.Unmarshal(explore.Body.Bytes(), &explored))
+	provenance, err := json.Marshal(explored.SearchProvenance)
+	requirements.NoError(err)
+	selection := fmt.Sprintf(`{"mode":"all_matching","predicate":%s,"cache_revision":%q,"search_provenance":%s}`,
+		predicate, explored.CacheRevision, provenance)
+	preflight := postExploreJSON(t, srv, "/api/v1/explore/preflight", `{"selection":`+selection+`}`)
+	requirements.Equal(http.StatusOK, preflight.Code, preflight.Body.String())
+	var reviewed ExplorePreflightResponse
+	requirements.NoError(json.Unmarshal(preflight.Body.Bytes(), &reviewed))
+	stageBody := fmt.Sprintf(`{"selection":%s,"operation_token":%q}`, selection, reviewed.OperationToken)
+
+	srv.ftsEnsureRunning.Store(true)
+	srv.ftsIndexState.Store(cliSearchIndexStateChecking)
+	refused := postDeletions(t, srv, stageBody)
+	assertions.Equal(http.StatusConflict, refused.Code, refused.Body.String())
+	assertions.Contains(refused.Body.String(), "search_index_incomplete")
+	assertions.Empty(st.saved)
+
+	srv.ftsIndexComplete.Store(true)
+	staged := postDeletions(t, srv, stageBody)
+	assertions.Equal(http.StatusCreated, staged.Code, staged.Body.String())
+	assertions.Len(st.saved, 1)
+}
+
+func TestStageDeletionSemanticSearchNeedsIndexOnlyForExcludedWords(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ query, want string }{
+		{"receipt -invoice", "search_index_incomplete"},
+		{"receipt", "candidate_snapshot_expired"}, // reaches the search, where this snapshot is unknown
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			srv := newDeletionTestServer(t, &deletionMockStore{}, newExploreDuckDBFixture(t))
+			srv.ftsEnsureRunning.Store(true)
+			srv.ftsIndexState.Store(cliSearchIndexStateChecking)
+			refused := postDeletions(t, srv, fmt.Sprintf(
+				`{"operation_token":"token","selection":{"mode":"all_matching","predicate":{"query":%q,"search_mode":"semantic"},"cache_revision":"revision","candidate_snapshot_id":"snapshot"}}`,
+				tc.query))
+			assert.Contains(t, refused.Body.String(), tc.want)
+		})
+	}
+}
+
+func TestStageDeletionIndexUseFollowsQueryAlternatives(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		query     string
+		wantIndex bool
+	}{
+		{"subject:receipt | subject:invoice", false},
+		{"subject:receipt | invoice", true},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			srv := newDeletionTestServer(t, &deletionMockStore{}, newExploreDuckDBFixture(t))
+			srv.ftsEnsureRunning.Store(true)
+			srv.ftsIndexState.Store(cliSearchIndexStateChecking)
+			response := postDeletions(t, srv, fmt.Sprintf(
+				`{"operation_token":"token","selection":{"mode":"all_matching","predicate":{"query":%q,"search_mode":"full_text"},"cache_revision":"revision"}}`,
+				tc.query))
+			if tc.wantIndex {
+				assert.Contains(t, response.Body.String(), "search_index_incomplete")
+			} else {
+				assert.NotContains(t, response.Body.String(), "search_index_incomplete")
+			}
+		})
+	}
+}
+
+func TestSearchIndexWatchNoticesRebuild(t *testing.T) {
+	t.Parallel()
+	srv := &Server{}
+	assert.False(t, srv.watchSearchIndex()(), "not verified yet")
+	srv.ftsIndexComplete.Store(true)
+	intact := srv.watchSearchIndex()
+	assert.True(t, intact())
+	srv.ftsRebuildGen.Add(1)
+	assert.False(t, intact(), "rebuild running")
+	srv.ftsRebuildGen.Add(1)
+	assert.False(t, intact(), "rebuilt while the search ran")
+	assert.True(t, srv.watchSearchIndex()(), "a search after the rebuild")
+}
+
+func TestStageDeletionReportsSkippedMessageIDs(t *testing.T) {
+	t.Parallel()
+	engine := &querytest.MockEngine{
+		GetDeletionTargetsByMessageIDsFunc: func(_ context.Context, ids []int64) ([]query.DeletionTarget, error) {
+			if len(ids) > 0 && ids[0] == 2 {
+				return nil, nil
+			}
+			assert.Equal(t, []int64{1, 2, 3}, ids)
+			return []query.DeletionTarget{
+				{MessageID: 1, SourceID: 9, SourceType: "gmail", SourceIdentifier: "user@example.com", SourceMessageID: "gm-1"},
+			}, nil
+		},
+	}
+	srv := newDeletionTestServer(t, &deletionMockStore{}, engine)
+	for _, dryRun := range []bool{true, false} {
+		w := postDeletions(t, srv, fmt.Sprintf(`{"message_ids":[1,2,3],"dry_run":%t}`, dryRun))
+		require.Less(t, w.Code, http.StatusBadRequest, w.Body.String())
+		var response StageDeletionResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+		assert.Equal(t, 1, response.MessageCount)
+		assert.Equal(t, 3, response.MatchedCount)
+		assert.Equal(t, 2, response.SkippedCount)
+	}
+	w := postDeletions(t, srv, `{"message_ids":[2,3,3]}`)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "Skipped 2: not found, already deleted, or not deletable from their source")
 }
