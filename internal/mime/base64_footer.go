@@ -87,6 +87,18 @@ func decodeBody(parser *enmime.Parser, contentType, encoding string, content []b
 	return decoded, true
 }
 
+// restoreDeclaredUTF8 undoes a legacy encoding that detection preferred for
+// valid UTF-8. Unlike restoreDeclaredCharset it leaves other content alone,
+// because text that is not valid UTF-8 shows where encoded data ends.
+func restoreDeclaredUTF8(raw []byte, decoded *enmime.Part) {
+	if !isUTF8Charset(decoded.OrigCharset) || isUTF8Charset(decoded.Charset) {
+		return
+	}
+	if declared, err := declaredCharsetParser.ReadParts(bytes.NewReader(raw)); err == nil && utf8.Valid(declared.Content) {
+		decoded.Content = declared.Content
+	}
+}
+
 // fullBase64Line is the shortest line that is certainly encoded data. Encoders
 // wrap at 60 characters or more, and no ordinary word is that long.
 const fullBase64Line = 60

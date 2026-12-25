@@ -150,8 +150,8 @@ func TestParseDoesNotTakeDamagedNonASCIIForFooter(t *testing.T) {
 		{"windows-1252", "windows-1252", "SGVsbG8g\n!Q2Fm6SEh\n", "Hello Café!!"},
 		{"windows-1252 symbol", "windows-1252", "SGVsbG8g\n!Q2Fm6SCA\n", "Hello Café €"},
 		{"windows-1252 symbols beside quotes and a no-break space", "windows-1252", "SGVsbG8g\n!k4A1lCAxMKCA\n", "Hello “€5” 10\u00a0€"},
-		{"wrong charset", "utf-8", "SGVsbG8gQ2Fm6SEh\n!bGlzdCEh\n", "Hello Caf\xe9!!list!!"},
-		{"wrong charset in quoted lines", "utf-8", "> SGVsbG8gQ2Fm6SEh\n> Q2Fm6SEh\n", "Hello Caf\xe9!!Caf\xe9!!"},
+		{"wrong charset", "utf-8", "SGVsbG8gQ2Fm6SEh\n!bGlzdCEh\n", "Hello Café!!list!!"},
+		{"wrong charset in quoted lines", "utf-8", "> SGVsbG8gQ2Fm6SEh\n> Q2Fm6SEh\n", "Hello Café!!Café!!"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
