@@ -608,3 +608,25 @@ func TestDraftHTMLInsertOutsideLinkWithAngleBracket(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "<p>See "+link+" now</p>", got)
 }
+
+// An edit that saves must leave a draft that can be edited again.
+func TestDraftHTMLInsertBesideBoldStaysEditable(t *testing.T) {
+	const link = `<p>a <a href="https://x.test"><b>B</b></a> c</p>`
+	const linked = "a *B* <https://x.test> c"
+	for _, tc := range []struct{ markup, plain, edited, want string }{
+		{link, linked, "a *B*! <https://x.test> c", `<p>a <a href="https://x.test"><b>B</b>!</a> c</p>`},
+		{link, linked, "a *B* today <https://x.test> c", `<p>a <a href="https://x.test"><b>B</b> today</a> c</p>`},
+		{"<p>a <i><b>B</b></i> c</p>", "a *B* c", "a *B*   c", "<p>a <i><b>B</b></i>&#160;&#160; c</p>"},
+		{"<p>a <i><b>B</b></i> c</p>", "a *B* c", "a *B*d   c", "<p>a <i><b>B</b></i>d&#160;&#160; c</p>"},
+		{"<p><b>B</b></p><p>c</p>", "*B*\nc", "*B* \nc", "<p><b>B</b> </p><p>c</p>"},
+	} {
+		got, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
+		require.NoError(t, err, tc.edited)
+		assert.Equal(t, tc.want, got)
+		_, err = editDraftHTML(got, tc.edited, tc.edited+"?")
+		assert.NoError(t, err, tc.edited)
+	}
+	// A link inside bold can't keep new text inside it without bolding it.
+	_, err := editDraftHTML(`<p><b><a href="https://x.test">B</a></b> c</p>`, linked[2:], "*B*! <https://x.test> c")
+	require.ErrorContains(t, err, "touches formatting")
+}

@@ -89,6 +89,7 @@ var (
 	// A bold tag's inline run, widened to its link; whitespace is text, never passed.
 	draftBoldEnd   = regexp.MustCompile(`(?i)^(?:</(?:` + draftInline + `|a)\s*>)*</(?:b|strong)\s*>(?:(?:</(?:` + draftInline + `)\s*>)*</a\s*>)?`)
 	draftBoldStart = regexp.MustCompile(`(?i)(?:<a` + draftTagAttrs + `>(?:<(?:` + draftInline + `)` + draftTagAttrs + `>)*)?<(?:b|strong)` + draftTagAttrs + `>(?:<(?:` + draftInline + `|a)` + draftTagAttrs + `>)*$`)
+	draftBoldClose = regexp.MustCompile(`(?i)^(?:</(?:` + draftInline + `)\s*>)*</(?:b|strong)\s*>`) // no link end
 	// A position still inside a link, behind tags the runs above don't step over.
 	draftLinkOpen  = regexp.MustCompile(`(?i)<a` + draftTagAttrs + `>(?:<[a-z][\w:-]*` + draftTagAttrs + `>)*$`)
 	draftLinkClose = regexp.MustCompile(`(?i)^(?:</[^>]*>)*</a\s*>`)
@@ -124,7 +125,12 @@ func draftOutsideBold(original, plain string, spans []draftTextSpan, i, pos int)
 	at, next := -1, draftTextSpan{}
 	if i > 0 && marker(spans[i-1].end, pos) {
 		next = spans[i-1]
-		if tags := draftBoldEnd.FindString(original[next.htmlEnd:]); tags != "" && !draftLinkClose.MatchString(original[next.htmlEnd+len(tags):]) {
+		tail := original[next.htmlEnd:]
+		tags, linked := draftBoldEnd.FindString(tail), strings.HasPrefix(plain[pos:], " <http")
+		if linked { // the link's address follows in plain, so pos is inside it
+			tags = draftBoldClose.FindString(tail)
+		}
+		if tags != "" && (linked || !draftLinkClose.MatchString(tail[len(tags):])) {
 			at = next.htmlEnd + len(tags)
 		}
 	}
@@ -671,7 +677,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 				strings.TrimSpace(draftListMarkers.ReplaceAllString("\n"+strings.ReplaceAll(plain[:spans[0].start], "*", ""), "")) == "" {
 				span, ok = draftTextSpan{htmlStart: firstList, htmlEnd: firstList}, true
 			}
-			if ok {
+			if ok && !(strings.HasSuffix(edit.New, " ") && i < len(spans) && spans[i].start == edit.Start && !spans[i].layout) { // one text node holds both spaces
 				spans = slices.Insert(spans, i, span)
 			}
 		}
