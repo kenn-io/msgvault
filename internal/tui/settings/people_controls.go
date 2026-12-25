@@ -1,4 +1,4 @@
-package tui
+package settings
 
 import (
 	"context"
@@ -53,7 +53,7 @@ func (m Model) peopleInferenceControlBackend() PeopleInferenceControlBackend {
 	return backend
 }
 
-func (m Model) openPeopleInferenceControls() (tea.Model, tea.Cmd) {
+func (m Model) openPeopleInferenceControls() (Model, tea.Cmd) {
 	if m.settings.dirty() {
 		m.settings.status, m.settings.scrollOffset = "Save or discard settings drafts before changing people inference.", 0
 		return m, nil
@@ -88,18 +88,18 @@ func (m Model) closePeopleInferenceControls() Model {
 	return m
 }
 
-func (m Model) handlePeopleInferenceControlKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m Model) handlePeopleInferenceControlKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	s := &m.settings.peopleControls
 	if s.pending || (s.resolvingMutation && s.loading) {
-		if msg.String() == keyNameEsc || msg.String() == keyNameCtrlC {
+		if msg.String() == keyNameEsc || msg.String() == "ctrl+c" {
 			s.exitBlocked = true
 		}
 		return m, nil
 	}
 	switch msg.String() {
-	case keyNameCtrlC:
+	case "ctrl+c":
 		m = m.closePeopleInferenceControls()
-		m.quitting = true
+		m.Quitting = true
 		return m, tea.Quit
 	case keyNameEsc:
 		if s.confirm != "" {
@@ -168,7 +168,7 @@ func (m Model) handlePeopleInferenceControlKey(msg tea.KeyPressMsg) (tea.Model, 
 	return m, nil
 }
 
-func (m Model) handlePeopleInferenceControlMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m Model) handlePeopleInferenceControlMsg(msg tea.Msg) (Model, tea.Cmd) {
 	s := &m.settings.peopleControls
 	switch v := msg.(type) {
 	case peopleControlsLoadedMsg:
@@ -197,8 +197,8 @@ func (m Model) handlePeopleInferenceControlMsg(msg tea.Msg) (tea.Model, tea.Cmd)
 		s.pending, m.settings.scrollOffset = false, 0
 		s.exitBlocked = false
 		if v.err != nil {
-			var conflict *SettingsConflictError
-			if errors.As(v.err, &conflict) && conflict.Scope == SettingsConflictConfig {
+			var conflict *ConflictError
+			if errors.As(v.err, &conflict) && conflict.Scope == ConflictConfig {
 				s.message = "People inference settings changed; review the refreshed status before retrying."
 			} else {
 				s.message = "Could not confirm people inference change: " + v.err.Error()
@@ -278,5 +278,5 @@ func (m Model) peopleControlsParts() (string, string, string, int) {
 		}
 		actions += "\n[r] Refresh  [Esc] Back" + m.settingsRestartAction()
 	}
-	return m.styles.TitleBar.Render("People inference controls"), strings.Join(lines, "\n"), actions, focus
+	return m.Styles.TitleBar.Render("People inference controls"), strings.Join(lines, "\n"), actions, focus
 }

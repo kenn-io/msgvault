@@ -1,4 +1,4 @@
-package tui
+package settings
 
 import (
 	"strings"
@@ -77,7 +77,7 @@ func (m Model) settingsFocusVisible() bool {
 
 func (m Model) settingsScreen() (string, string, string, int) {
 	if m.settings.confirmDiscard {
-		return m.styles.TitleBar.Render("Settings *"), m.styles.ModalTitle.Render("Discard unsaved changes?") + "\n\nYour settings drafts have not been saved.", "[Y] Yes [N/Esc] No", 0
+		return m.Styles.TitleBar.Render("Settings *"), m.Styles.ModalTitle.Render("Discard unsaved changes?") + "\n\nYour settings drafts have not been saved.", "[Y] Yes [N/Esc] No", 0
 	}
 	if m.settings.peopleControls.active {
 		return m.peopleControlsParts()

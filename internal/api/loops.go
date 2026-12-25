@@ -326,9 +326,10 @@ func (s *Server) applyLoopDecision(
 	}
 }
 
-// loopEvidenceGateWait bounds how long one evidence write waits for the
-// operation gate before the request stops saving evidence.
-const loopEvidenceGateWait = 50 * time.Millisecond
+// optionalGateWait bounds how long a read request waits for the operation gate
+// before proceeding without updating a rebuildable index or cache (loop
+// evidence writes and chat membership refreshes).
+const optionalGateWait = 50 * time.Millisecond
 
 // gatedLoopEvidence lets a list read the archive without holding the operation
 // gate for the whole scan. Evidence is a rebuildable cache, so each write takes
@@ -353,7 +354,7 @@ func (g *gatedLoopEvidence) begin(ctx context.Context) (func(), bool) {
 	if g.background {
 		return g.gate.BeginWorkContext(ctx)
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, loopEvidenceGateWait)
+	waitCtx, cancel := context.WithTimeout(ctx, optionalGateWait)
 	defer cancel()
 	release, ok := g.gate.BeginWorkContext(waitCtx)
 	if !ok {

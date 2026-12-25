@@ -543,6 +543,12 @@ func peopleInferenceLane(cfg *config.Config, env setupEnvironment) laneStatus {
 		if err == nil && provider.Auth != peoplesweep.AuthNone && provider.Credential == peoplesweep.CredentialEnv {
 			env.reportMissingCredential(&lane, provider.CredentialEnv)
 		}
+		if err == nil && provider.Credential == peoplesweep.CredentialFile {
+			if _, err := peoplesweep.ReadFileCredential(provider.CredentialFile); err != nil {
+				lane.State = laneStatePending
+				lane.Reason += "; shared provider key file unavailable: " + err.Error()
+			}
+		}
 		if err == nil && provider.Credential == peoplesweep.CredentialStored {
 			profile, credentialErr := sweep.Profile()
 			if credentialErr == nil {

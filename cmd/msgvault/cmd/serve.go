@@ -2674,6 +2674,10 @@ func (a *storeAPIAdapter) ConversationExistsContext(ctx context.Context, convers
 	return a.store.ConversationExistsContext(ctx, conversationID)
 }
 
+func (a *storeAPIAdapter) ChatMembersPendingContext(ctx context.Context) (bool, error) {
+	return a.store.ChatMembersPendingContext(ctx)
+}
+
 func (a *storeAPIAdapter) RefreshChatMembersContext(ctx context.Context) error {
 	return a.store.RefreshChatMembersContext(ctx)
 }

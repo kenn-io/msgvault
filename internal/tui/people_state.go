@@ -6,27 +6,20 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/textinput"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/contactform"
+	"go.kenn.io/msgvault/internal/tui/directory"
+	"go.kenn.io/msgvault/internal/tui/relationship"
 )
 
 const peoplePageSize = 100
 
 var (
-	errPeopleDirectoryChanged    = errors.New("people directory changed; retry to reload")
-	errPeopleInboxInterrupted    = errors.New("inbox load interrupted; retry from this view")
-	errPeopleContentChanged      = errors.New("contact content changed; retry to reload")
-	errPeopleRelationshipChanged = errors.New("relationship activity changed; retry to reload")
+	errPeopleDirectoryChanged = errors.New("people directory changed; retry to reload")
+	errPeopleInboxInterrupted = errors.New("inbox load interrupted; retry from this view")
+	errPeopleContentChanged   = errors.New("contact content changed; retry to reload")
 )
-
-type peopleRelationshipCacheKey struct {
-	canonicalID      int64
-	year             int
-	timezone         string
-	cacheRevision    string
-	identityRevision int64
-}
 
 type peopleLevel uint8
 
@@ -55,118 +48,90 @@ const (
 )
 
 type peopleState struct {
-	level       peopleLevel
-	tab         peopleTab
-	initialized bool
+	level        peopleLevel
+	tab          peopleTab
+	directory    directory.Model
+	cursor       int
+	scrollOffset int
 
-	rows          []query.PersonSummary
-	totalCount    int64
-	nextCursor    string
-	cacheRevision string
-	cursor        int
-	scrollOffset  int
-
-	requestID                    uint64
-	directoryLoading             bool
-	loadingMore                  bool
-	paginationRestarted          bool
-	directoryNotice              string
-	searchActive                 bool
-	searchInput                  textinput.Model
-	searchQuery                  string
-	searchRestoreQuery           string
-	searchDebounceID             uint64
-	completions                  []peoplebrowser.CompletionRow
-	completionCursor             int
-	completionLoading            bool
-	completionErr                error
-	completionCacheRevision      string
-	participantID                int64
-	contact                      *query.PersonSummary
-	contactLoading               bool
-	promoting                    bool
-	attributes                   *peoplebrowser.Attributes
-	attributesLoaded             bool
-	attributesLoading            bool
-	attributeCursor              int
-	attributeScrollOffset        int
-	attributesNotice             string
-	attributesLoadErr            error
-	attributesLoadErrTab         peopleTab
-	brief                        *peoplebrowser.PersonBrief
-	briefLoaded                  bool
-	briefLoading                 bool
-	briefErr                     error
-	briefNotice                  string
-	briefCommandRunning          bool
-	briefRetry                   peopleBriefRetry
-	briefStructured              bool
-	relationshipCalendar         *query.RelationshipCalendarResponse
-	relationshipCalendars        map[peopleRelationshipCacheKey]*query.RelationshipCalendarResponse
-	relationshipYear             int
-	relationshipFirstYear        int
-	relationshipGeneration       uint64
-	relationshipLoading          bool
-	relationshipErr              error
-	relationshipRestarted        bool
-	relationshipCacheRevision    string
-	relationshipIdentityRevision int64
-	inboxTypes                   []peopleInboxType
-	inboxesLoaded                bool
-	inboxesLoading               bool
-	selectedInboxType            string
-	selectedInboxSource          *query.PersonInboxRow
-	conversations                []query.ConversationRow
-	conversationsLoading         bool
-	conversationsNextOffset      int
-	conversationsPendingOffset   int
-	conversationsComplete        bool
-	conversationsCacheRevision   string
-	conversationsRestarted       bool
-	selectedConversationID       int64
-	selectedMessageID            int64
-	conversationLoading          bool
-	conversationNextOffset       int
-	conversationPendingOffset    int
-	conversationComplete         bool
-	conversationCacheRevision    string
-	conversationRestarted        bool
-	messageLoading               bool
-	meetings                     []query.MessageSummary
-	meetingsLoaded               bool
-	meetingsLoading              bool
-	meetingsLoadingMore          bool
-	meetingsNextCursor           string
-	meetingsCacheRevision        string
-	meetingsRestarted            bool
-	meetingsErr                  error
-	files                        []query.FileRow
-	filesLoaded                  bool
-	filesLoading                 bool
-	filesLoadingMore             bool
-	filesNextCursor              string
-	filesCacheRevision           string
-	filesRestarted               bool
-	filesErr                     error
-	fileOpening                  bool
-	fileOpenFailed               bool
-	selectedContentFile          int64
-	selectedContentMessage       int64
-	activity                     []query.EntryRow
-	activityLoaded               bool
-	activityLoading              bool
-	activityLoadingMore          bool
-	activityNextCursor           string
-	activityCacheRevision        string
-	activityRestarted            bool
-	activityErr                  error
-	location                     *time.Location
-	parkedMeetingState           meetingState
-	parkedTextState              textState
-	inboxErr                     error
-	form                         peopleFormState
-	breadcrumbs                  []peopleNavSnapshot
-	err                          error
+	requestID                  uint64
+	participantID              int64
+	contact                    *query.PersonSummary
+	contactLoading             bool
+	promoting                  bool
+	attributes                 *peoplebrowser.Attributes
+	attributesLoaded           bool
+	attributesLoading          bool
+	attributeCursor            int
+	attributeScrollOffset      int
+	attributesNotice           string
+	attributesLoadErr          error
+	attributesLoadErrTab       peopleTab
+	brief                      *peoplebrowser.PersonBrief
+	briefLoaded                bool
+	briefLoading               bool
+	briefErr                   error
+	briefNotice                string
+	briefCommandRunning        bool
+	briefRetry                 peopleBriefRetry
+	briefStructured            bool
+	relationship               relationship.Model
+	inboxTypes                 []peopleInboxType
+	inboxesLoaded              bool
+	inboxesLoading             bool
+	selectedInboxType          string
+	selectedInboxSource        *query.PersonInboxRow
+	conversations              []query.ConversationRow
+	conversationsLoading       bool
+	conversationsNextOffset    int
+	conversationsPendingOffset int
+	conversationsComplete      bool
+	conversationsCacheRevision string
+	conversationsRestarted     bool
+	selectedConversationID     int64
+	selectedMessageID          int64
+	conversationLoading        bool
+	conversationNextOffset     int
+	conversationPendingOffset  int
+	conversationComplete       bool
+	conversationCacheRevision  string
+	conversationRestarted      bool
+	messageLoading             bool
+	meetings                   []query.MessageSummary
+	meetingsLoaded             bool
+	meetingsLoading            bool
+	meetingsLoadingMore        bool
+	meetingsNextCursor         string
+	meetingsCacheRevision      string
+	meetingsRestarted          bool
+	meetingsErr                error
+	files                      []query.FileRow
+	filesLoaded                bool
+	filesLoading               bool
+	filesLoadingMore           bool
+	filesNextCursor            string
+	filesCacheRevision         string
+	filesRestarted             bool
+	filesErr                   error
+	fileOpening                bool
+	fileOpenFailed             bool
+	selectedContentFile        int64
+	selectedContentMessage     int64
+	activity                   []query.EntryRow
+	activityLoaded             bool
+	activityLoading            bool
+	activityLoadingMore        bool
+	activityNextCursor         string
+	activityCacheRevision      string
+	activityRestarted          bool
+	activityErr                error
+	location                   *time.Location
+	parkedMeetingState         meetingState
+	parkedTextState            textState
+	inboxErr                   error
+	form                       contactform.Model
+	breadcrumbs                []peopleNavSnapshot
+	err                        error
 }
 
 // bumpRequestID invalidates every load the contact path keys on the request
@@ -185,14 +150,6 @@ func (p *peopleState) bumpRequestID() {
 	p.briefLoading = false
 	p.briefCommandRunning = false
 	p.promoting = false
-}
-
-func (p *peopleState) clearCompletions() {
-	p.completions = nil
-	p.completionCursor = 0
-	p.completionLoading = false
-	p.completionErr = nil
-	p.completionCacheRevision = ""
 }
 
 func (m *Model) swapPeopleMeetingState() {
@@ -268,13 +225,13 @@ func (m *Model) settlePeopleDirectoryLoad() {
 		m.peopleState.conversationsLoading || m.peopleState.conversationLoading ||
 		m.peopleState.messageLoading)
 	m.peopleState.abandonContentPageLoad(m.peopleState.tab)
-	m.peopleState.directoryLoading = false
-	m.peopleState.loadingMore = false
-	m.peopleState.completionLoading = false
+	m.peopleState.directory.Loading = false
+	m.peopleState.directory.LoadingMore = false
+	m.peopleState.directory.CompletionLoading = false
 	m.peopleState.attributesLoading = false
 	m.peopleState.briefLoading = false
 	m.peopleState.briefCommandRunning = false
-	m.peopleState.abandonRelationshipLoad()
+	m.peopleState.relationship.Abandon()
 	m.peopleState.promoting = false
 	m.peopleState.inboxesLoading = false
 	m.peopleState.conversationsLoading = false
@@ -288,25 +245,6 @@ func (m *Model) settlePeopleDirectoryLoad() {
 	m.updatePeopleLoading()
 }
 
-func (p *peopleState) resetRelationshipContact() {
-	p.abandonRelationshipLoad()
-	p.relationshipCalendar = nil
-	p.relationshipYear = 0
-	p.relationshipFirstYear = 0
-	p.relationshipErr = nil
-	p.relationshipRestarted = false
-	p.relationshipCacheRevision = ""
-	p.relationshipIdentityRevision = 0
-	if p.relationshipCalendars == nil {
-		p.relationshipCalendars = make(map[peopleRelationshipCacheKey]*query.RelationshipCalendarResponse)
-	}
-}
-
-func (p *peopleState) abandonRelationshipLoad() {
-	p.relationshipGeneration++
-	p.relationshipLoading = false
-}
-
 func (p *peopleState) resetAttributes() {
 	p.attributes = nil
 	p.attributesLoaded = false
@@ -317,7 +255,7 @@ func (p *peopleState) resetAttributes() {
 	p.attributesLoadErr = nil
 	p.attributesLoadErrTab = peopleTabOverview
 	p.promoting = false
-	p.form.close()
+	p.form.Close()
 }
 
 // resetBrief drops the brief a previous contact loaded. It is separate from

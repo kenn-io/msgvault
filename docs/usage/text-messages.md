@@ -517,6 +517,7 @@ two other senders, and a title alone does not create participants.
 | `--me` | (required) | Your phone number or email address; determines outgoing identity |
 | `--timezone` | local IANA zone (required on Windows) | Timezone used for dates without an explicit offset |
 | `--contacts` | — | vCard file used to fill empty participant names by phone or email |
+| `--no-default-identity` | `false` | Do not auto-confirm the `--me` value as this source's "me" identity |
 
 Pass `--timezone` if the export came from a different timezone or your local
 zone cannot be resolved. When you omit `--timezone`, msgvault resolves the
@@ -635,6 +636,11 @@ leading `@` removed so refreshed downloads for the same account share one
 source (`instagram_export`). `--self-name` marks sent messages only on an exact
 decoded display-name match and does not confirm a contact identity.
 
+Instagram names every deleted account "Instagram User", so each chat with one
+gets its own person. Import the same export again to separate deleted accounts
+that an earlier import mixed together. Two deleted accounts in one group still
+count as one person.
+
 Each run rereads the export using content-derived message keys, adding new
 messages and retrying missing media without deleting archived messages or
 stored media. `--limit N` caps new messages per run (`0` imports all; negatives
@@ -667,6 +673,7 @@ pass `--format html`, `--format json`, or `--format both`.
 | `--limit` | `0` | Limit number of messages (for testing) |
 | `--no-resume` | `false` | Start fresh instead of resuming an interrupted import |
 | `--checkpoint-interval` | `200` | Save progress every N messages |
+| `--no-default-identity` | `false` | Do not auto-confirm the `--me` value as this source's "me" identity |
 
 ### Examples
 
@@ -693,6 +700,13 @@ msgvault import-synctech-sms <path> --owner-phone <your-number>
 You must pass `--owner-phone` in E.164 format. The importer can bring in SMS,
 MMS, call logs, and MMS attachments from local XML or ZIP backup files.
 
+An MMS among three or more people, including you, is archived as a group chat.
+If a received MMS does not say who sent it, msgvault shows no sender.
+
+If the backup lists your own number in national form, such as `07700900000` for
+`+447700900000`, msgvault counts it as another person. A one-to-one picture
+message can then show as a group chat.
+
 ### Flags
 
 | Flag | Default | Description |
@@ -702,6 +716,7 @@ MMS, call logs, and MMS attachments from local XML or ZIP backup files.
 | `--mms` | `true` | Import MMS records |
 | `--calls` | `true` | Import call logs |
 | `--attachments` | `true` | Import MMS attachments |
+| `--no-default-identity` | `false` | Do not auto-confirm the phone number as this source's "me" identity |
 
 ### Examples
 
@@ -965,6 +980,11 @@ filename is reported missing, never guessed.
 After independently verifying which local file belongs to that reference, restore
 its referenced `export_name` within the conversation directory and replay to
 repair the missing media slot.
+
+Takeout can give the same attachment a different `export_name` in a later export,
+and give its old name to another message's file. Replay then follows the original
+message's own `original_name` in the later export. If either export omits that
+name or repeats it within the message, the attachment stays missing.
 
 Output reports supplied conversations and messages, additions, duplicates,
 unsupported records, unknown senders, unparsed dates, unsupported roster members,

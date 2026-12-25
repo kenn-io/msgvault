@@ -25,6 +25,7 @@ func saveMessengerState(t *testing.T) func() {
 
 	prevCfg := cfg
 	prevLogger := logger
+	prevNoDefaultIdentity := importMessengerNoDefaultIdentity
 	prevMe := importMessengerMe
 	prevFormat := importMessengerFormat
 	prevLimit := importMessengerLimit
@@ -38,6 +39,7 @@ func saveMessengerState(t *testing.T) func() {
 	return func() {
 		cfg = prevCfg
 		logger = prevLogger
+		importMessengerNoDefaultIdentity = prevNoDefaultIdentity
 		importMessengerMe = prevMe
 		importMessengerFormat = prevFormat
 		importMessengerLimit = prevLimit
