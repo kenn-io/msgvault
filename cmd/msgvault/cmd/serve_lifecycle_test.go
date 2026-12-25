@@ -468,7 +468,9 @@ func TestRunServeStatusKeepsInitializingRecordWhenOwnershipHeldDespiteCreateTime
 }
 
 func TestRunServeStatusReportsIncompatibleDaemonVersion(t *testing.T) {
-	const restartAdvice = "Another version of the daemon is running; run `msgvault daemon restart` with the newer of the two versions."
+	expectedRestartAdvice := func(ctx context.Context) string {
+		return fmt.Sprintf("Another version of the daemon is running; run %s with the newer of the two versions (this CLI is %s).", daemonRestartCommand(ctx), Version)
+	}
 
 	t.Run("older incompatible daemon includes health and restart advice", func(t *testing.T) {
 		assert := assert.New(t)
@@ -504,7 +506,7 @@ func TestRunServeStatusReportsIncompatibleDaemonVersion(t *testing.T) {
 				runtimeHost:             host,
 				runtimePort:             strconv.Itoa(port),
 				runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
-				runtimeAPISchemaVersion: "1.0.0",
+				runtimeAPISchemaVersion: "5.122.0",
 				runtimeCreateTime:       matchingProcessCreateTime(t),
 			},
 		})
@@ -517,10 +519,51 @@ func TestRunServeStatusReportsIncompatibleDaemonVersion(t *testing.T) {
 		out := stdout.String()
 		assert.Contains(out, "msgvault running at http://"+net.JoinHostPort(host, portText))
 		assert.Contains(out, "version: v0.29.0")
-		assert.Contains(out, "api:     1.0.0")
+		assert.Contains(out, "api:     5.122.0")
 		assert.Contains(out, "busy:    syncing gmail (running for 14m")
-		assert.Contains(out, restartAdvice)
+		assert.Contains(out, expectedRestartAdvice(cmd.Context()))
 		assert.NotContains(out, "not responding")
+		assert.Empty(stderr.String())
+	})
+
+	t.Run("restart advice preserves home and config selection", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+
+		dataDir := t.TempDir()
+		server := httptestPingDaemon(t)
+		_, err := daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
+			PID:       os.Getpid(),
+			Network:   daemon.NetworkTCP,
+			Address:   net.JoinHostPort(server.Host, strconv.Itoa(server.Port)),
+			Service:   daemonService,
+			Version:   "v0.29.0",
+			StartedAt: time.Now().Add(-2 * time.Minute),
+			Metadata: map[string]string{
+				runtimeHost:             server.Host,
+				runtimePort:             strconv.Itoa(server.Port),
+				runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
+				runtimeAPISchemaVersion: "5.122.0",
+				runtimeCreateTime:       matchingProcessCreateTime(t),
+			},
+		})
+		require.NoError(err, "write incompatible runtime record")
+
+		cfgPath := filepath.Join(dataDir, "archive.toml")
+		homePath := filepath.Join(dataDir, "alt-home")
+		cmd, stdout, stderr := lifecycleTestCommand(t)
+		cmd.SetContext(testInvocationContext(t.Context(), nil, invocationOptions{
+			cfgFile: cfgPath,
+			homeDir: homePath,
+		}))
+		require.NoError(runServeStatus(cmd, dataDir), "runServeStatus")
+
+		out := stdout.String()
+		assert.Contains(out, "--config")
+		assert.Contains(out, cfgPath)
+		assert.Contains(out, "--home")
+		assert.Contains(out, homePath)
+		assert.Contains(out, expectedRestartAdvice(cmd.Context()))
 		assert.Empty(stderr.String())
 	})
 
@@ -553,7 +596,7 @@ func TestRunServeStatusReportsIncompatibleDaemonVersion(t *testing.T) {
 
 		out := stdout.String()
 		assert.Contains(out, "api:     99.0.0")
-		assert.Contains(out, restartAdvice)
+		assert.Contains(out, expectedRestartAdvice(cmd.Context()))
 		assert.NotContains(out, "not responding")
 		assert.Empty(stderr.String())
 	})
