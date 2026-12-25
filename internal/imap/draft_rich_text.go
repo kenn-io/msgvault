@@ -474,7 +474,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 				}
 				runDepth++
 			}
-			if runDepth > 0 {
+			if runDepth > 0 && len(run) <= len("strong a # ") { // longer can't match
 				run += tag + " "
 			}
 		case xhtml.EndTagToken:
@@ -524,7 +524,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if hidden != "" {
 				continue
 			}
-			if runDepth > 0 {
+			if runDepth > 0 && len(run) <= len("strong a # ") { // longer can't match
 				run += "# "
 			}
 			decoded := string(tok.Text())
