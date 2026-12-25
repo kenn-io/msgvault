@@ -248,7 +248,6 @@ func (m *draftTextMatcher) match(from int, value string) (int, []int) {
 
 // matchItem matches value like match, but starts a new list item's search past
 // its marker, so that text such as "1" isn't found in the marker itself.
-// after is the HTML from value on: a typed number on a longer line there is text.
 func (m *draftTextMatcher) matchItem(from int, value string, bold, item, inList bool, after string) (int, []int) {
 	skip := 0
 	if item && strings.TrimSpace(value) != "" {
