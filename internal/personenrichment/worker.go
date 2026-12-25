@@ -1,6 +1,7 @@
 package personenrichment
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -228,9 +229,8 @@ func (w *Worker) processWithLeaseRenewal(ctx context.Context, lease WorkLease) e
 		}
 	}()
 
-	// Only attempts, authorizations and provider calls stop with the lease. Other
-	// writes are fenced, and a renewal overlapping one that releases it reports
-	// it stale, so a renewal error explains only a canceled run.
+	// Losing the lease cancels only attempts and provider work. A renewal can report
+	// it stale because a fenced write released it, so it explains only canceled runs.
 	lease.held = leaseContext
 	processErr := w.processLease(ctx, lease, tokens)
 	cancel()
@@ -484,7 +484,7 @@ func (w *Worker) startAttempt(
 	provider Provider,
 	knownIDs []string,
 ) error {
-	if err := w.work.AuthorizeAttemptDispatch(lease.held, lease.Token); err != nil {
+	if err := cmp.Or(w.work.AuthorizeAttemptDispatch(lease.held, lease.Token), lease.held.Err()); err != nil {
 		if errors.Is(err, ErrSuppressed) {
 			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureSuppressed, 0, "", "enrichment suppressed before dispatch"))
@@ -494,9 +494,6 @@ func (w *Worker) startAttempt(
 				safeFailure(FailurePolicy, 0, "", "enrichment consent revoked before dispatch"))
 		}
 		return fmt.Errorf("authorize person enrichment dispatch: %w", err)
-	}
-	if lease.held.Err() != nil {
-		return lease.held.Err()
 	}
 	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)
 	started, err := provider.Start(callCtx, request)
@@ -598,7 +595,7 @@ func (w *Worker) pollAttempt(
 		GeneratedSchemaHash: active.GeneratedSchemaHash,
 		ProgramFingerprint:  active.ProgramFingerprint, Targets: cloneDurableAttemptTargets(active.Targets),
 	}
-	if err := w.work.AuthorizeAttemptPoll(lease.held, lease.Token); err != nil {
+	if err := cmp.Or(w.work.AuthorizeAttemptPoll(lease.held, lease.Token), lease.held.Err()); err != nil {
 		switch {
 		case errors.Is(err, ErrSuppressed):
 			return w.work.MarkTerminal(ctx, lease.Token,
@@ -609,9 +606,6 @@ func (w *Worker) pollAttempt(
 		default:
 			return fmt.Errorf("authorize person enrichment poll: %w", err)
 		}
-	}
-	if lease.held.Err() != nil {
-		return lease.held.Err()
 	}
 	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)
 	result, err := provider.Poll(callCtx, pollInput)
