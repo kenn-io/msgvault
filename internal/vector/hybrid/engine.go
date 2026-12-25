@@ -345,30 +345,24 @@ func vectorHitsToFused(hits []vector.Hit) []vector.FusedHit {
 	return out
 }
 
-// A plain space within a parsed term marks a phrase. Split other whitespace
-// for hybrid matching only, and skip terms the full-text index can't match.
-// Drop stop words unless nothing else is left; they never boost subjects.
+// Each term is a parsed word or quoted phrase. Skip terms the full-text index
+// can't match. Drop stop words unless nothing else is left; they never boost
+// subjects.
 func ftsTerms(terms []string) (matches, subjectTerms []string) {
 	var kept []string
 	seen := make(map[string]bool, len(terms))
 	for _, term := range terms {
-		fields := []string{term}
-		if !strings.Contains(term, " ") {
-			fields = strings.Fields(term)
+		term = strings.ToLower(term)
+		if seen[term] || !sqldialect.HasFTSToken(term) {
+			continue
 		}
-		for _, field := range fields {
-			field = strings.ToLower(field)
-			if seen[field] || !sqldialect.HasFTSToken(field) {
-				continue
-			}
-			seen[field] = true
-			kept = append(kept, field)
-			word := sqldialect.CanonicalFTSText(field)
-			if !lexical.IsStopWord(word) {
-				matches = append(matches, field)
-				if utf8.RuneCountInString(word) >= 2 {
-					subjectTerms = append(subjectTerms, field)
-				}
+		seen[term] = true
+		kept = append(kept, term)
+		word := sqldialect.CanonicalFTSText(term)
+		if !lexical.IsStopWord(word) {
+			matches = append(matches, term)
+			if utf8.RuneCountInString(word) >= 2 {
+				subjectTerms = append(subjectTerms, term)
 			}
 		}
 	}

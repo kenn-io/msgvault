@@ -264,6 +264,7 @@ func TestFTSTerms(t *testing.T) {
 		{"--- budget ???", []string{"budget"}, []string{"budget"}},
 		{"there x é zebra", []string{"there", "x", "é", "zebra"}, []string{"there", "zebra"}},
 		{"parcel\tzebra\n\"annual plan\"", []string{"parcel", "zebra", "annual plan"}, []string{"parcel", "zebra", "annual plan"}},
+		{"\"annual\tplan\" \"zebra\u00a0budget\"", []string{"annual\tplan", "zebra\u00a0budget"}, []string{"annual\tplan", "zebra\u00a0budget"}},
 		{"is a", []string{"is", "a"}, nil},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
@@ -495,6 +496,8 @@ func TestEngineHybridSentences(t *testing.T) {
 		{`"annual plan"`, []int64{1}},
 		{"is there a zebra?", []int64{1}},
 		{"annual\tplan budget", []int64{1, 2}},
+		{"\"annual\tplan\"", []int64{1}},
+		{"\"annual\u00a0plan\"", []int64{1}},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			q := search.Parse(tc.query)
