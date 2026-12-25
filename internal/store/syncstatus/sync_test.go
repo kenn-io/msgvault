@@ -46,14 +46,12 @@ func TestLastSourceSyncsContext(t *testing.T) {
 	apple := source("whatsapp", "apple")
 	run(apple, "whatsapp_apple_import", old, "")
 	run(apple, "full", recent, "")
+	unsynced := source("slack", "unsynced")
 	got, err := st.LastSourceSyncsContext(ctx)
 	require.NoError(t, err)
-	for _, id := range []int64{chat, mail} {
-		assert.True(t, got[id].HasRun)
-		assert.True(t, old.Equal(got[id].LastSuccessAt), "source %d: %v", id, got[id])
+	for _, id := range []int64{chat, mail, apple} {
+		assert.True(t, old.Equal(got[id]), "source %d: %v", id, got[id])
 	}
-	assert.False(t, got[apple].HasRun)
-	assert.True(t, old.Equal(got[apple].LastSuccessAt))
-	assert.Contains(t, got, files)
-	assert.Equal(t, store.SourceSync{}, got[files])
+	assert.NotContains(t, got, files)
+	assert.NotContains(t, got, unsynced)
 }

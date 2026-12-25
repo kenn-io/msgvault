@@ -3,12 +3,10 @@ package freshness
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -25,63 +23,60 @@ type LoopBehindSource struct {
 // SourceStore reads the account list and its sync history.
 type SourceStore interface {
 	ListSourcesContext(ctx context.Context, sourceType string) ([]*store.Source, error)
-	LastSourceSyncsContext(ctx context.Context) (map[int64]store.SourceSync, error)
+	LastSourceSyncsContext(ctx context.Context) (map[int64]time.Time, error)
 }
 
-// Behind returns accounts that may be missing recent messages.
-// Freshness is advisory. A status lookup failure must not hide open loops.
-func Behind(ctx context.Context, st SourceStore, cfg *config.Config, logger *slog.Logger, now time.Time,
-	schedulable func(*store.Source, []*store.Source) bool,
-) []LoopBehindSource {
-	out := []LoopBehindSource{}
-	if st == nil {
-		return out
-	}
+// behindAfter leaves a daily sync half a day to finish before its account is named.
+const behindAfter = 36 * time.Hour
+
+// Behind returns the accounts msgvault should be syncing that may be missing
+// recent messages. scheduled reports which sources have an enabled schedule.
+func Behind(ctx context.Context, st SourceStore, cfg *config.Config, now time.Time,
+	scheduled func(context.Context, []*store.Source) (map[int64]bool, error),
+) ([]LoopBehindSource, error) {
 	sources, err := st.ListSourcesContext(ctx, "")
 	if err != nil {
-		logger.Warn("failed to list sources for open loops", "error", err)
-		return out
+		return nil, fmt.Errorf("list sources: %w", err)
 	}
 	syncs, err := st.LastSourceSyncsContext(ctx)
 	if err != nil {
-		logger.Warn("failed to read sync times for open loops", "error", err)
-		return out
+		return nil, err
 	}
+	syncing, err := scheduled(ctx, sources)
+	if err != nil {
+		return nil, fmt.Errorf("read sync schedules: %w", err)
+	}
+	out := []LoopBehindSource{}
 	for _, src := range sources {
-		sync := syncs[src.ID]
-		if src.HistoryOnly || src.MergedIntoSourceID != 0 || !sync.LastSuccessAt.Before(now.Add(-loops.ReplyOwedAfter)) {
-			continue
-		}
-		if !schedulable(src, sources) || !loopSource(cfg, src, sync) {
+		last, synced := syncs[src.ID]
+		if !syncing[src.ID] || src.HistoryOnly || src.MergedIntoSourceID != 0 ||
+			cfg.SourceFilterReason(src.SourceType, src.Identifier) != "" ||
+			!feedsLoops(cfg, src) || !last.Before(now.Add(-behindAfter)) {
 			continue
 		}
 		item := LoopBehindSource{
 			SourceID: src.ID, SourceType: src.SourceType, Identifier: src.Identifier,
-			DisplayName: src.DisplayName.String, Hint: loopSyncHint(src, sync.LastSuccessAt.IsZero()),
+			DisplayName: src.DisplayName.String, Hint: loopSyncHint(src, !synced),
 		}
-		if !sync.LastSuccessAt.IsZero() {
-			item.LastSyncedAt = &sync.LastSuccessAt
+		if synced {
+			item.LastSyncedAt = &last
 		}
 		out = append(out, item)
 	}
-	return out
+	return out, nil
 }
 
-func loopSource(cfg *config.Config, src *store.Source, sync store.SourceSync) bool {
+// feedsLoops reports whether a scheduled source brings in messages that can
+// start or clear a loop.
+func feedsLoops(cfg *config.Config, src *store.Source) bool {
 	switch src.SourceType {
-	case "gmail", "imap", "msmail", "teams", "slack", "beeper", "matrix",
-		"inline", "telegram_sync", "chatwoot", "apple_messages", "facebook_messages", "instagram_messages":
-		return sync.HasRun || !sync.HasImport
-	case "whatsapp":
-		return sync.HasRun || slices.ContainsFunc(cfg.WhatsAppApple, func(a config.WhatsAppAppleSource) bool {
-			return a.Enabled && a.Phone == src.Identifier
-		})
+	case "gmail", "imap", "msmail", "teams", "slack", "beeper", "matrix", "inline", "telegram_sync",
+		"chatwoot", "apple_messages", "facebook_messages", "instagram_messages", "whatsapp":
+		return true
 	case "synctech_sms":
-		for _, sms := range cfg.SynctechSMS.Sources {
-			if sms.Enabled && (sms.IncludeSMS || sms.IncludeMMS) && sms.OwnerPhone == src.Identifier {
-				return true
-			}
-		}
+		return slices.ContainsFunc(cfg.ScheduledSynctechSMSSources(), func(sms config.SynctechSMSSource) bool {
+			return sms.OwnerPhone == src.Identifier && (sms.IncludeSMS || sms.IncludeMMS)
+		})
 	}
 	return false
 }

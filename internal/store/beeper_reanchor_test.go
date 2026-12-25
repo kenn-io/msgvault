@@ -60,7 +60,7 @@ func TestApplyBeeperReanchorRetiresRekeysAndClearsMarkerAtomically(t *testing.T)
 	assert.Positive(res.SyncRunID)
 	syncs, err := st.LastSourceSyncsContext(ctx)
 	require.NoError(err)
-	assert.Equal(store.SourceSync{HasRun: true}, syncs[src.ID])
+	assert.NotContains(syncs, src.ID, "a cursor repair fetches no messages")
 
 	// Marker is cleared.
 	_, marked, err := st.GetArchiveMarker(ctx, store.BeeperReanchorMarkerKey(src.ID))

@@ -8208,8 +8208,11 @@ func (l LoopItem) Validate() error {
 }
 
 type LoopListResponse struct {
-	// BehindSources Email and chat accounts that never synced or last synced over 24 hours ago, so newer messages may be missing. person_id does not narrow this list.
+	// BehindSources Email and chat accounts with an enabled sync schedule that never synced or last synced over 36 hours ago, so newer messages may be missing. person_id does not narrow this list.
 	BehindSources []LoopBehindSource `json:"behind_sources" validate:"required"`
+
+	// BehindSourcesUnknown True when sync times or schedules could not be read. behind_sources is then empty, but accounts may still be behind.
+	BehindSourcesUnknown bool `json:"behind_sources_unknown"`
 
 	// CoverageIncomplete True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue
 	CoverageIncomplete bool       `json:"coverage_incomplete"`

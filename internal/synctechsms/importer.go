@@ -2,7 +2,6 @@ package synctechsms
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -47,16 +46,6 @@ func NewImporter(st *store.Store, opts ImportOptions) *Importer {
 	return &Importer{store: st, opts: opts}
 }
 
-// runType names the sync run. The import- prefix keeps calls-only runs out of
-// message freshness checks.
-func (i *Importer) runType() string {
-	fallback := AdapterName
-	if !i.opts.IncludeSMS && !i.opts.IncludeMMS {
-		fallback = "import-synctech-sms-calls"
-	}
-	return cmp.Or(i.opts.RunType, fallback)
-}
-
 func (i *Importer) ImportPath(ctx context.Context, path string) (ImportSummary, error) {
 	if strings.TrimSpace(i.opts.OwnerPhone) == "" {
 		return ImportSummary{}, errors.New("owner phone is required for synctech-sms imports")
@@ -68,7 +57,7 @@ func (i *Importer) ImportPath(ctx context.Context, path string) (ImportSummary, 
 	if phone, err := textimport.NormalizePhone(i.opts.OwnerPhone); err == nil {
 		identityops.ConfirmDefaultIdentity(ctx, io.Discard, i.store, src.ID, phone, phone, "phone-e164", slog.Default())
 	}
-	syncID, err := i.store.StartSync(src.ID, i.runType())
+	syncID, err := i.store.StartSync(src.ID, AdapterName)
 	if err != nil {
 		return ImportSummary{}, fmt.Errorf("start sync: %w", err)
 	}

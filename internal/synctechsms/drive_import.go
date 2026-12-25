@@ -17,7 +17,7 @@ import (
 // files under its own sync run. On failure the summary still counts what was
 // saved.
 func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, sourceID int64, folderID, stableAfter, stagingDir string) (summary ImportSummary, retErr error) {
-	syncID, err := i.store.StartSync(sourceID, i.runType())
+	syncID, err := i.store.StartSync(sourceID, AdapterName)
 	if err != nil {
 		return summary, fmt.Errorf("start sync: %w", err)
 	}

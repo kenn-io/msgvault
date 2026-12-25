@@ -22,6 +22,7 @@
   let coverageIncomplete = $state(false);
   let unreadable = $state(0);
   let behind = $state<LoopBehindSource[]>([]);
+  let behindUnknown = $state(false);
   let checkMore = $state<() => void>(() => {});
 
   $effect(() => {
@@ -42,6 +43,7 @@
         coverageIncomplete = false;
         unreadable = 0;
         behind = [];
+        behindUnknown = false;
         failed = false;
       }
       try {
@@ -56,6 +58,7 @@
         coverageIncomplete = Boolean(result.data.coverage_incomplete);
         unreadable = result.data.skipped_unparseable ?? 0;
         behind = result.data.behind_sources ?? [];
+        behindUnknown = Boolean(result.data.behind_sources_unknown);
       } catch {
         if (controller.signal.aborted) return;
         if (more) checkMoreFailed = true;
@@ -120,6 +123,9 @@
     <p class="muted">
       {unreadable === 1 ? '1 message' : `${unreadable} messages`} could not be read, so a reply in {unreadable === 1 ? 'it' : 'one'} may have settled a loop.
     </p>
+  {/if}
+  {#if !loading && !failed && behindUnknown}
+    <p class="muted">Couldn't read when accounts last synced, so newer messages may be missing.</p>
   {/if}
   {#if !loading && !failed && behind.length > 0}
     <div class="group behind muted">

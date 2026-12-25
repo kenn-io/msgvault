@@ -191,9 +191,7 @@ func (s *Store) LatestSyncRunID(ctx context.Context) (int64, error) {
 	return id, nil
 }
 
-type SourceSync = syncstatus.SourceSync
-
-// LastSourceSyncsContext reports successful message polls by source.
-func (s *Store) LastSourceSyncsContext(ctx context.Context) (map[int64]SourceSync, error) {
+// LastSourceSyncsContext reports each source's last successful message poll.
+func (s *Store) LastSourceSyncsContext(ctx context.Context) (map[int64]time.Time, error) {
 	return syncstatus.LastSourceSyncsContext(ctx, s.db.QueryContext)
 }

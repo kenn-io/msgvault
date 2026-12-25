@@ -8477,10 +8477,13 @@ components:
     LoopListResponse:
       properties:
         behind_sources:
-          description: Email and chat accounts that never synced or last synced over 24 hours ago, so newer messages may be missing. person_id does not narrow this list.
+          description: Email and chat accounts with an enabled sync schedule that never synced or last synced over 36 hours ago, so newer messages may be missing. person_id does not narrow this list.
           items:
             $ref: "#/components/schemas/LoopBehindSource"
           type: array
+        behind_sources_unknown:
+          description: True when sync times or schedules could not be read. behind_sources is then empty, but accounts may still be behind.
+          type: boolean
         coverage_incomplete:
           description: True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue
           type: boolean
@@ -8497,6 +8500,7 @@ components:
           type: boolean
       required:
         - behind_sources
+        - behind_sources_unknown
         - items
         - truncated
         - coverage_incomplete

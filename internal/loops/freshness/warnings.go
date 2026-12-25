@@ -23,6 +23,9 @@ func WriteWarnings(sb *strings.Builder, result generated.LoopListResponse, now t
 	if result.CoverageIncomplete {
 		fmt.Fprint(sb, "More history remains. Run the list again to continue checking.\n")
 	}
+	if result.BehindSourcesUnknown {
+		sb.WriteString("Couldn't read when accounts last synced, so newer messages may be missing.\n")
+	}
 	if len(result.BehindSources) == 0 {
 		return
 	}

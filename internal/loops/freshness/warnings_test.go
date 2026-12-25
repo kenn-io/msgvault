@@ -30,4 +30,8 @@ func TestWriteWarningsBehindSources(t *testing.T) {
 		return strconv.FormatInt(int64(d/(24*time.Hour)), 10) + "d"
 	})
 	assert.Equal(t, warning, out.String())
+
+	out.Reset()
+	freshness.WriteWarnings(&out, generated.LoopListResponse{BehindSourcesUnknown: true}, now, nil)
+	assert.Equal(t, "Couldn't read when accounts last synced, so newer messages may be missing.\n", out.String())
 }

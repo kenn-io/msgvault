@@ -2255,29 +2255,13 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	scheduledSources := make(map[int64][]AccountStatus)
-	if s.scheduler != nil && slices.ContainsFunc(sources, func(source *store.Source) bool {
-		return s.sourceScheduling(source.SourceType, source.Identifier, sources).kind == sourceScheduleAccount
-	}) {
-		resolver, ok := s.store.(scheduleSourceResolver)
-		if !ok {
+	schedules, err := s.accountSchedules(r.Context(), sources)
+	if err != nil {
+		if r.Context().Err() == nil {
+			s.logger.Error("failed to resolve scheduled source", "error", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
-			return
 		}
-		for _, scheduled := range s.scheduler.Status() {
-			matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), scheduled.Email)
-			if err != nil {
-				if r.Context().Err() == nil {
-					s.logger.Error("failed to resolve scheduled source", "error", err)
-					writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
-				}
-				return
-			}
-			matches, _ = scheduler.SelectSyncSources(matches, scheduled.Email)
-			for _, match := range matches {
-				scheduledSources[match.ID] = append(scheduledSources[match.ID], scheduled)
-			}
-		}
+		return
 	}
 	failing := s.syncAlertSnapshot().Failing
 	statuses := make([]SourceStatus, 0, len(sources))
@@ -2285,7 +2269,7 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return
 		}
-		status, err := s.sourceStatus(r.Context(), statusStore, source, sources, scheduledSources[source.ID])
+		status, err := s.sourceStatus(r.Context(), statusStore, source, sources, schedules[source.ID])
 		if err != nil {
 			if r.Context().Err() != nil {
 				return
@@ -2304,6 +2288,46 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, SourceStatusResponse{Sources: statuses})
+}
+
+// accountSchedules returns the scheduled accounts that sync each source.
+func (s *Server) accountSchedules(ctx context.Context, sources []*store.Source) (map[int64][]AccountStatus, error) {
+	schedules := make(map[int64][]AccountStatus)
+	if s.scheduler == nil || !slices.ContainsFunc(sources, func(source *store.Source) bool {
+		return s.sourceScheduling(source.SourceType, source.Identifier, sources).kind == sourceScheduleAccount
+	}) {
+		return schedules, nil
+	}
+	resolver, ok := s.store.(scheduleSourceResolver)
+	if !ok {
+		return nil, errors.New("store cannot resolve scheduled sources")
+	}
+	for _, scheduled := range s.scheduler.Status() {
+		matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(ctx, scheduled.Email)
+		if err != nil {
+			return nil, err
+		}
+		matches, _ = scheduler.SelectSyncSources(matches, scheduled.Email)
+		for _, match := range matches {
+			schedules[match.ID] = append(schedules[match.ID], scheduled)
+		}
+	}
+	return schedules, nil
+}
+
+// scheduledSources reports which sources an account or generic job syncs.
+func (s *Server) scheduledSources(ctx context.Context, sources []*store.Source) (map[int64]bool, error) {
+	schedules, err := s.accountSchedules(ctx, sources)
+	if err != nil || s.scheduler == nil {
+		return nil, err
+	}
+	scheduled := make(map[int64]bool, len(sources))
+	for _, source := range sources {
+		scheduling := s.sourceScheduling(source.SourceType, source.Identifier, sources)
+		scheduled[source.ID] = len(schedules[source.ID]) > 0 ||
+			scheduling.kind == sourceScheduleGeneric && s.scheduler.IsJobScheduled(scheduling.jobName)
+	}
+	return scheduled, nil
 }
 
 // sourceScheduling restricts the singleton Messages job to its import target.

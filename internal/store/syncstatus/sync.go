@@ -19,13 +19,6 @@ func PollingRun(alias string) string {
 // RefreshLabelsMarker identifies label-only runs in full sync fingerprints.
 const RefreshLabelsMarker = ":refresh-labels:"
 
-// SourceSync distinguishes live polls from file imports.
-type SourceSync struct {
-	LastSuccessAt time.Time
-	HasRun        bool
-	HasImport     bool
-}
-
 // ReanchorBaselineMarker identifies cursor repairs that fetched no messages.
 const ReanchorBaselineMarker = "beeper-reanchor:v1"
 
@@ -40,18 +33,16 @@ type Rows interface {
 	Err() error
 }
 
-// LastSourceSyncsContext follows the same run order as source failure alerts.
+// LastSourceSyncsContext reports when each source last polled its messages
+// successfully, and omits sources that never have. It follows the same run
+// order as source failure alerts.
 // WhatsApp file imports share a source type with live accounts. Label refreshes
 // update existing Gmail messages without fetching missing mail.
-// An Apple import can refresh a live account but cannot establish one.
-func LastSourceSyncsContext[R Rows](ctx context.Context, query func(context.Context, string, ...any) (R, error)) (map[int64]SourceSync, error) {
+func LastSourceSyncsContext[R Rows](ctx context.Context, query func(context.Context, string, ...any) (R, error)) (map[int64]time.Time, error) {
 	poll := PollingRun("r") + ` AND r.sync_type NOT LIKE 'import-%'
 		AND (src.source_type <> 'whatsapp' OR r.sync_type NOT IN ('', 'whatsapp_import', 'full'))`
 	rows, err := query(ctx, `
 		SELECT src.id,
-		       EXISTS (SELECT 1 FROM sync_runs r WHERE r.source_id = src.id AND `+poll+`
-		               AND r.sync_type <> 'whatsapp_apple_import'),
-		       EXISTS (SELECT 1 FROM sync_runs r WHERE r.source_id = src.id AND r.sync_type LIKE 'import-%'),
 		       (SELECT r.completed_at FROM sync_runs r
 		         WHERE r.source_id = src.id AND r.status = 'completed' AND `+poll+`
 		           AND COALESCE(r.request_fingerprint, '') <> '`+ReanchorBaselineMarker+`'
@@ -62,16 +53,16 @@ func LastSourceSyncsContext[R Rows](ctx context.Context, query func(context.Cont
 		return nil, fmt.Errorf("list last source syncs: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	out := make(map[int64]SourceSync)
+	out := make(map[int64]time.Time)
 	for rows.Next() {
 		var id int64
 		var last sqliteutil.NullableTimestamp
-		var sync SourceSync
-		if err := rows.Scan(&id, &sync.HasRun, &sync.HasImport, &last); err != nil {
+		if err := rows.Scan(&id, &last); err != nil {
 			return nil, fmt.Errorf("scan last source sync: %w", err)
 		}
-		sync.LastSuccessAt = last.Time
-		out[id] = sync
+		if last.Valid {
+			out[id] = last.Time
+		}
 	}
 	return out, rows.Err()
 }

@@ -58,6 +58,6 @@ func (a *storeAPIAdapter) CachedLoopMessageEvidenceContext(ctx context.Context, 
 	return a.store.CachedLoopMessageEvidenceContext(ctx, id, version)
 }
 
-func (a *storeAPIAdapter) LastSourceSyncsContext(ctx context.Context) (map[int64]store.SourceSync, error) {
+func (a *storeAPIAdapter) LastSourceSyncsContext(ctx context.Context) (map[int64]time.Time, error) {
 	return a.store.LastSourceSyncsContext(ctx)
 }

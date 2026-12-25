@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-24
+last_edited: 2026-12-25
 title: Open loops
 description: See which conversations still wait on your reply, and which replies you are waiting on.
 ---
@@ -37,8 +37,9 @@ another pass.
 ## Accounts that are behind
 
 A reply that hasn't synced can't clear a loop, and a new question can't start
-one. The list therefore names each email or chat account that has never synced,
-or last synced more than 24 hours ago, even when no loops are open:
+one. The list therefore names each email or chat account that msgvault should be
+syncing but that has never synced, or last synced more than 36 hours ago. It
+names them even when no loops are open:
 
 ```text
 No open loops.
@@ -49,27 +50,32 @@ Newer messages may be missing from 2 accounts:
 
 Mail accounts come with the command to run. For the others, open
 [Sources](../web-ui.md#sources-and-sync-status) in the Web UI. The note covers
-all your accounts, even when you list one person's loops.
+all scheduled accounts, even when you list one person's loops.
+
+msgvault should be syncing an account when it has an enabled schedule and the
+config doesn't exclude it. These are never named:
+
+- Accounts with no schedule, or with the schedule turned off, including accounts
+  you sync only by hand.
+- One-time imports, such as mbox files, WhatsApp exports, and a single
+  `import-imessage` run.
+- Accounts the config leaves out, such as those in `beeper.exclude_accounts`.
+- Accounts kept for history only or merged into another account.
+- SMS accounts set to sync only calls.
+- Calendars, meeting sources, and Discord, which don't feed loops.
+- WhatsApp accounts archived through a Matrix bridge. Watch for the Matrix
+  account instead, because its schedule syncs both.
+
+An account that syncs less often than every 36 hours, such as a weekly one, is
+also named once 36 hours have passed, until its next sync.
 
 Only a successful message sync counts, even a partial one such as
 `sync-full --before` or `--limit`, which can leave an account that is missing
-newer messages unnamed for up to 24 hours. Attachment downloads, Gmail label
-refreshes, and calls-only Synctech syncs don't count, so Sources may show a
-later time. Older versions recorded calls-only syncs as message syncs, so
-after you enable SMS or MMS the warning may take up to 24 hours to appear.
+newer messages unnamed for up to 36 hours. Attachment downloads and Gmail label
+refreshes don't count, so Sources may show a later time.
 
-These are never named:
-
-- File imports, such as mbox files and WhatsApp or SMS exports, unless the
-  WhatsApp or SMS account is enabled in the config. Except for WhatsApp and
-  SMS accounts, a connected account that you import a file into before its
-  first sync attempt isn't named until that attempt.
-- SMS accounts set to sync only calls.
-- Accounts kept for history only or merged into another account.
-- Calendars, meeting sources, and Discord, which don't feed loops.
-
-An account you have set up isn't named until msgvault has saved it in the
-archive, which may not happen if its first sync fails.
+If msgvault can't read the sync times or schedules, the list says so instead of
+naming accounts.
 
 ## What counts as a loop
 

@@ -28,6 +28,7 @@ function clientFor(
   skipped = 0,
   coverageIncomplete = false,
   behindSources: object[] = [],
+  behindSourcesUnknown = false,
 ) {
   const fetcher = vi.fn<typeof fetch>(async () =>
     Response.json({
@@ -36,6 +37,7 @@ function clientFor(
       skipped_unparseable: skipped,
       coverage_incomplete: coverageIncomplete,
       behind_sources: behindSources,
+      behind_sources_unknown: behindSourcesUnknown,
     }),
   );
   return { client: createAPIClient(fetcher), fetcher };
@@ -143,6 +145,16 @@ describe("PersonOpenLoops", () => {
       expect(screen.getByText("team@example.com · IMAP · never synced")).toBeDefined();
       view.unmount();
     }
+  });
+
+  it("says when it could not check which accounts are behind", async () => {
+    const { client } = clientFor([loop()], false, 0, false, [], true);
+    render(PersonOpenLoops, { client, personID: 7 });
+    expect(
+      await screen.findByText(
+        "Couldn't read when accounts last synced, so newer messages may be missing.",
+      ),
+    ).toBeDefined();
   });
 
   it("warns when the scan could not cover all stored originals", async () => {
