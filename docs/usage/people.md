@@ -401,7 +401,8 @@ msgvault person directory --last-contact-after 2026-06-01 --last-contact-before 
 contact points, and organizations, and works without semantic search.
 Search without Latin or Greek accents: `zoe` finds Zoë, and `nunez` finds Núñez.
 `strasse` also finds Straße.
-You can also match part of a name, such as `小龙` in 李小龙.
+You can also match part of a name, such as `小龙` in 李小龙, within the first 256
+characters of a word.
 With `--sort name`, Émilie sorts under E and Øyvind under O.
 `--address` matches a literal, case-insensitive substring of addresses and
 identifiers on the person's currently bound participants or current curated
