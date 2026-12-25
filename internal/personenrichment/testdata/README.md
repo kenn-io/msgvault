@@ -40,6 +40,7 @@ The fixtures contain no real person and no credential.
 The named official page and its OpenAPI response schema do not document a
 returned identity envelope, provider person ID, canonical URL, freshness,
 source/citation, or provider/model version fields. Fixtures and the adapter
-omit those fields rather than inventing trust metadata. Consequently, a
-first-time result with no independently verified prior provider ID remains
-identity-rejected and auditable; it cannot project automatically.
+omit those fields rather than inventing trust metadata. The adapter asks
+for `name` and `company` in the structured data instead. A first-time result
+is accepted when both match the request and confidence is at least 900;
+otherwise it remains identity-rejected and auditable.
