@@ -227,12 +227,15 @@
   let visualQuery = $state('');
   let visualQueryDraft = $state('');
   let visualQueryDebounce: ReturnType<typeof setTimeout> | undefined;
+  // Set only while one input event is being handled.
+  let composingInput = false;
   // Each committed visual query is a billable hosted embedding request, so
   // keystrokes edit a local draft and commit only after a typing pause.
   function commitVisualQuery(value: string) {
     visualQueryDraft = value;
-    if (value) removeVisualImage();
     clearTimeout(visualQueryDebounce);
+    if (composingInput) return;
+    if (value) removeVisualImage();
     visualQueryDebounce = setTimeout(() => {
       visualQuery = visualQueryDraft.trim();
     }, 600);
@@ -922,11 +925,14 @@
     {/if}
     {#if visual?.ready}<Toggle bind:checked={hostedVisualSearch} label="Visual search" />{:else if onConfigureVisualSearch}<span>Visual search · <Button size="sm" label="Set up" onclick={onConfigureVisualSearch} /></span>{/if}
     {#if hostedVisualSearch}
-      <!-- A word an input method is still composing cancels the pending search. Each
-           event says so itself: a rebuilt box never gets its compositionend. -->
+      <!-- A word an input method is still composing waits. Capture reads that before the
+           box reports the text; no composition outlives its event, since a rebuilt box
+           never gets its compositionend. -->
       <label
-        oninput={(event) => { if ((event as unknown as InputEvent).isComposing) clearTimeout(visualQueryDebounce); }}
-        oncompositionend={() => commitVisualQuery(visualQueryDraft)}
+        oninputcapture={(event) => { composingInput = (event as unknown as InputEvent).isComposing; }}
+        oninput={() => { composingInput = false; }}
+        oncompositionstart={() => clearTimeout(visualQueryDebounce)}
+        oncompositionend={(event) => commitVisualQuery((event.target as HTMLInputElement).value)}
       >
         Visual query
         <SearchInput
