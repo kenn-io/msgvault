@@ -15,7 +15,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -984,7 +983,7 @@ func laneProvider(plan *setupProvidersPlan, lane string) string {
 
 func writeSetupPlan(w io.Writer, configPath string, plan *setupProvidersPlan) {
 	_, _ = fmt.Fprintf(w, "Provider setup plan for %s\n", configPath)
-	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	table := newTableWriter(w)
 	for _, lane := range plan.Lanes {
 		_, _ = fmt.Fprintf(table, "  %s\t%s\t%s\t%s\t%s\n", lane.Label, lane.Action, dash(lane.Provider), dash(lane.Model), lane.Reason)
 	}

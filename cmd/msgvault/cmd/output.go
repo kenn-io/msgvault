@@ -8,13 +8,15 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/textutil"
 )
+
+// newTableWriter and padRight align command-line columns by terminal cells.
+var newTableWriter, padRight = textutil.NewTableWriter, textutil.PadRight
 
 // Common flag variables used across aggregate commands.
 var (
@@ -74,7 +76,7 @@ func addCommonAggregateFlags(cmd *cobra.Command) {
 func outputAggregateTable(
 	rows []query.AggregateRow, keyHeader string,
 ) {
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	w := newTableWriter(os.Stdout)
 	_, _ = fmt.Fprintf(
 		w, "%s\tCOUNT\tSIZE\tATT SIZE\n",
 		strings.ToUpper(keyHeader),
