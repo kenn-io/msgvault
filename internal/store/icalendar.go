@@ -36,8 +36,6 @@ type PreparedICS struct {
 	component calevent.ICSComponent
 	meta      calevent.ICSMetadata
 	fromEmail bool
-	// hasSeries marks an edit that arrived with its series, which settles the link.
-	hasSeries bool
 	emailID   int64
 	sender    string
 	// forged marks an email that failed the sender check of its receiver.
@@ -61,9 +59,6 @@ func (p PreparedICS) SeriesID() string { return p.meta.SeriesID }
 func (p PreparedICS) EditedSeries() string {
 	if p.component.Event.Kind != calendarExceptionKind {
 		return ""
-	}
-	if p.meta.SeriesID != "" {
-		return p.meta.SeriesID
 	}
 	return p.component.Event.SeriesProviderID
 }
@@ -163,6 +158,23 @@ func PrepareCalendarResource(raw []byte, calendarZone string) ([]PreparedICS, er
 	for i := range prepared {
 		prepared[i].current = true
 	}
+	// One resource holds a whole series, so an edit under another organizer
+	// still belongs to it. A file or email can't link to another organizer.
+	masters := make(map[string]string)
+	for _, item := range prepared {
+		if c := item.component; c.Event.Kind != calendarExceptionKind {
+			if _, seen := masters[c.UID]; seen {
+				masters[c.UID] = ""
+			} else {
+				masters[c.UID] = c.Event.ProviderEventID
+			}
+		}
+	}
+	for i, item := range prepared {
+		if master := masters[item.component.UID]; master != "" && item.EditedSeries() != "" && master != item.EditedSeries() {
+			prepared[i].meta.SeriesID = master
+		}
+	}
 	return prepared, err
 }
 
@@ -193,7 +205,6 @@ func prepareICalendarIn(raw []byte, method, calendarZone string, fromEmail bool)
 	if fromEmail && len(components) > maxEmailCalendarEvents {
 		return nil, &icsInterpretationError{fmt.Errorf("invitation has %d events, more than %d", len(components), maxEmailCalendarEvents)}
 	}
-	masters := make(map[string]string)
 	out := make([]PreparedICS, 0, len(components))
 	attendees := 0
 	for _, c := range components {
@@ -205,24 +216,6 @@ func prepareICalendarIn(raw []byte, method, calendarZone string, fromEmail bool)
 			return nil, &icsInterpretationError{errMeetingRawTooLarge}
 		}
 		out = append(out, PreparedICS{component: c, fromEmail: fromEmail, meta: calevent.ICSMetadata{Sequence: c.Sequence, Stamp: c.Stamp, Status: c.Event.Status, AllDay: c.Event.AllDay}})
-		if !fromEmail && c.Event.Kind != calendarExceptionKind {
-			if _, seen := masters[c.UID]; seen {
-				masters[c.UID] = ""
-			} else {
-				masters[c.UID] = c.Event.ProviderEventID
-			}
-		}
-	}
-	// Only a complete file or server resource can link an edit to its series across organizers.
-	if !fromEmail {
-		for i, item := range out {
-			if master := masters[item.component.UID]; master != "" && item.EditedSeries() != "" {
-				out[i].hasSeries = true
-				if master != item.EditedSeries() {
-					out[i].meta.SeriesID = master
-				}
-			}
-		}
 	}
 	return out, nil
 }
@@ -389,10 +382,6 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			if err := json.Unmarshal([]byte(metadata.String), &old); err != nil {
 				return fmt.Errorf("decode retained ICS metadata: %w", err)
 			}
-			// A file holding only the edit says nothing about its series, so keep the known link.
-			if !item.current && !item.hasSeries {
-				item.meta.SeriesID = cmp.Or(item.meta.SeriesID, old.SeriesID)
-			}
 		}
 		// Keep a series and its edited dates under one organizer, even when only some have a newer revision.
 		organizer := old.Organizer
@@ -437,31 +426,19 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			families[familyKey] = true
 		}
 		apply := !exists || item.current || icsRevisionNewer(item.component, old)
-		sameRevision := item.meta.Sequence == old.Sequence && item.meta.Stamp.Equal(old.Stamp)
-		// A link to another series is metadata, so it applies without a newer revision.
-		seriesMoved := !apply && sameRevision && item.SeriesID() != old.SeriesID
-		if !apply && (relink || seriesMoved) {
-			if relink {
-				old.Organizer = organizer
-			}
-			old.SeriesID = item.SeriesID()
+		if relink && !apply {
+			old.Organizer = organizer
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
 				return err
 			}
-			// A moved link bumps below, with the other changes.
-			if !seriesMoved {
-				if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
-					return err
-				}
+			if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
+				return err
 			}
 		}
-		if seriesMoved {
-			apply = true
-		} else if apply && exists && e.Status == SyncStatusCancelled && !item.current {
+		if apply && exists && e.Status == SyncStatusCancelled && !item.current {
 			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
 			old.Superseded = false
 			old.Organizer = organizer
-			old.SeriesID = item.SeriesID()
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
 				return err
 			}

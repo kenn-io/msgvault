@@ -692,6 +692,26 @@ func TestEmailCalendarDraftFolderChange(t *testing.T) {
 	assert.Len(t, emailEvents(t, st, src.ID), 1)
 }
 
+// A removed IMAP draft loses its Drafts records; the retry must still treat it
+// as never sent.
+func TestEmailCalendarDiscardedDraft(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	ctx := t.Context()
+	src, err := st.GetOrCreateSource("imap", "owner@example.com")
+	require.NoError(t, err)
+	id := persistInviteEmailForSource(t, st, src.ID, "Drafts|1", []byte("Subject: ordinary\r\n\r\nBody"))
+	drafts, err := st.EnsureLabelsBatch(ctx, src.ID, map[string]LabelInfo{"Drafts": {Name: "Drafts", Type: "system", SystemRole: LabelSystemRoleDrafts}})
+	require.NoError(t, err)
+	_, err = st.ReconcileMessageLabels(ctx, id, []int64{drafts["Drafts"]}, true)
+	require.NoError(t, err)
+	require.NoError(t, st.UpsertMessageRawWithFormat(id, inviteEmail(emailCalendarDocument("DTSTART:20270302T120000Z")), "mime"))
+	_, err = st.ReconcileMessageLabels(ctx, id, nil, true)
+	require.NoError(t, err)
+	require.NoError(t, st.MarkMessageDeleted(src.ID, "Drafts|1"))
+	require.NoError(t, st.RetryPendingEmailCalendarsContext(ctx, src.ID))
+	assert.Empty(t, emailEvents(t, st, src.ID))
+}
+
 func TestEmailCalendarCanceledAfterCommit(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	raw := inviteEmail(calendarFamilyDocument())

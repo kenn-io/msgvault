@@ -290,6 +290,8 @@ func TestICalendarGuestChangesFollowEditedDates(t *testing.T) {
 		return "DTSTART:20270303T" + hour + "0000Z\r\nRECURRENCE-ID:20270303T120000Z"
 	}
 	plain := event("", "0", series) + event("", "0", edit("14"))
+	// Only the moved date names an organizer.
+	mixed := event("", "0", series) + event(organizer, "0", edit("14"))
 	guest := event(organizer, "1", series) + event(organizer, "0", edit("14"))
 	for name, tc := range map[string]struct {
 		imports []string
@@ -297,6 +299,8 @@ func TestICalendarGuestChangesFollowEditedDates(t *testing.T) {
 		hour    int
 	}{
 		"date moved again after the guest leaves": {[]string{event("", "0", series), event(organizer, "1", series) + event(organizer, "1", edit("14")), event("", "2", series) + event("", "2", edit("16"))}, "confirmed", 16},
+		"series gains the moved date's organizer": {[]string{mixed, event(organizer, "1", series)}, "confirmed", 14},
+		"old complete file after a newer one":     {[]string{mixed, event(organizer, "1", series) + event(organizer, "0", edit("14")), mixed}, "confirmed", 14},
 		"date cancelled after an old file":        {[]string{plain, guest, plain, event(organizer, "2", "STATUS:CANCELLED\r\n"+edit("14"))}, "cancelled", 12},
 		"only the date revised, old file again":   {[]string{plain, event(organizer, "0", series) + event(organizer, "1", edit("14")), plain, event(organizer, "2", "STATUS:CANCELLED\r\n"+edit("14"))}, "cancelled", 12},
 	} {
@@ -504,6 +508,7 @@ func TestICalendarNominalDurationUnexpandable(t *testing.T) {
 	}
 }
 
+// A calendar server links a moved date to its series across organizers.
 func TestICalendarMovedOccurrenceWithGuestKeepsSeriesLink(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
 	st := testutil.NewTestStore(t)
@@ -512,13 +517,16 @@ func TestICalendarMovedOccurrenceWithGuestKeepsSeriesLink(t *testing.T) {
 	header, _, found := strings.Cut(raw, "BEGIN:VEVENT")
 	requirements.True(found)
 	edit := raw[strings.LastIndex(raw, "BEGIN:VEVENT"):]
-	later := header + strings.NewReplacer("RECURRENCE-ID:", "SEQUENCE:2\r\nRECURRENCE-ID:", "T140000Z", "T150000Z").Replace(edit)
+	series := strings.TrimSuffix(strings.TrimPrefix(raw, header), edit)
+	later := header + series + strings.NewReplacer("RECURRENCE-ID:", "SEQUENCE:2\r\nRECURRENCE-ID:", "T140000Z", "T150000Z").Replace(edit)
 	from := time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
 	for _, step := range []struct {
 		document string
 		hour     int
 	}{{raw, 14}, {later, 15}} {
-		_, err := importICalendarForTest(t, st, source, []byte(step.document))
+		prepared, err := store.PrepareCalendarResource([]byte(step.document), "")
+		requirements.NoError(err)
+		_, err = st.PersistICalendarContext(t.Context(), source, prepared)
 		requirements.NoError(err)
 		page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
 		requirements.NoError(err)
