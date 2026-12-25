@@ -128,6 +128,8 @@ func TestListLoopsAnswersWhileGateBusyWithoutWritingEvidence(t *testing.T) {
 	// The busy requests queued a background fill, which now takes the gate for
 	// each write. A list racing it may find the gate busy and save nothing.
 	srv.importWG.Wait()
+	// Keep the next list from starting a fill that could save rows for it.
+	srv.importsClosed = true
 	// Drop what the fill saved, so only the next list can save evidence.
 	_, err := l.f.Store.DB().ExecContext(t.Context(), `DELETE FROM loop_message_evidence`)
 	require.NoError(err)
