@@ -1790,17 +1790,16 @@ func (s *Store) UpsertMessageWithInsertStatusContext(ctx context.Context, msg *M
 		return 0, false, err
 	}
 	var id int64
-	err := s.withAttributionTxContext(ctx, attributionLockForMessage(msg.SourceID, msg.MessageType), func(tx *loggedTx) error {
-		q := boundQuerier{ctx: ctx, q: tx}
+	err := s.withAttributionPolicyRetryTxContext(ctx, attributionLockForMessage(msg.SourceID, msg.MessageType), func(tx *loggedTx) error {
 		if s.dialect.DriverName() != postgresDriverName {
 			// Reserve the writer before upsertMessageWith reads prior journal state.
-			if _, err := q.Exec(`UPDATE embedding_change_clock SET sequence = sequence WHERE singleton = 1`); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE embedding_change_clock SET sequence = sequence WHERE singleton = 1`); err != nil {
 				return fmt.Errorf("lock message upsert: %w", err)
 			}
 		}
 		var err error
 		var priorType string
-		id, inserted, priorType, err = s.upsertMessageWith(q, msg)
+		id, inserted, priorType, err = s.upsertMessageWith(ctx, tx, msg)
 		if err != nil {
 			return err
 		}
@@ -1844,7 +1843,8 @@ type bodylessMessageJournalState struct {
 }
 
 // upsertMessageWith returns the ID, insertion flag, and prior type.
-func (s *Store) upsertMessageWith(q querier, msg *Message) (int64, bool, string, error) {
+func (s *Store) upsertMessageWith(ctx context.Context, tx *loggedTx, msg *Message) (int64, bool, string, error) {
+	q := boundQuerier{ctx: ctx, q: tx}
 	d := s.dialect
 	journalCandidate := isBodylessMessageJournalCandidate(msg)
 	var prior bodylessMessageJournalState
@@ -1882,6 +1882,14 @@ func (s *Store) upsertMessageWith(q querier, msg *Message) (int64, bool, string,
 			prior.found = true
 		case errors.Is(err, sql.ErrNoRows):
 		default:
+			return 0, false, "", err
+		}
+	}
+	if prior.found && prior.conversationID.Valid && prior.conversationID.Int64 != msg.ConversationID {
+		if err := s.carryMovedMessageOverridesTx(ctx, tx, []movedMessageRoom{{
+			from: prior.conversationID.Int64,
+			to:   msg.ConversationID,
+		}}); err != nil {
 			return 0, false, "", err
 		}
 	}
@@ -2940,7 +2948,9 @@ func (s *Store) PersistMessagesContext(ctx context.Context, batch []*MessagePers
 	if s.IsPostgreSQL() && canBatchPersistMessagesPG(batch) {
 		txCtx = withPGManualTxContext(ctx)
 	}
-	err := s.withAttributionTxContext(txCtx, lock, func(tx *loggedTx) error {
+	err := s.withAttributionPolicyRetryTxContext(txCtx, lock, func(tx *loggedTx) error {
+		clear(ids)
+		clear(calendarRaws)
 		if s.IsPostgreSQL() && canBatchPersistMessagesPG(batch) {
 			batchIDs, handled, err := s.persistMessagesBatchPG(ctx, tx, batch)
 			if err != nil {
@@ -3134,7 +3144,7 @@ func (s *Store) persistMessageWithParticipantsTransaction(
 		calendarRaw = emailCalendarRaw(data)
 		return nil
 	}
-	err := s.withAttributionTxContext(ctx, lock, func(tx *loggedTx) error {
+	err := s.withAttributionPolicyRetryTxContext(ctx, lock, func(tx *loggedTx) error {
 		var err error
 		messageID, err = s.persistMessageWithParticipantsTx(
 			ctx, tx, beforeParticipants, participants, build, prepare, wrappedAfterPersist,
@@ -3310,7 +3320,7 @@ func (s *Store) persistMessageWith(
 		message = &messageCopy
 	}
 
-	messageID, inserted, priorType, err := s.upsertMessageWith(q, message)
+	messageID, inserted, priorType, err := s.upsertMessageWith(ctx, tx, message)
 	if err != nil {
 		return 0, fmt.Errorf("upsert message: %w", err)
 	}

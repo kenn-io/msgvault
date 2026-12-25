@@ -1725,3 +1725,94 @@ func TestNewClientUnreadableMessagesRootNamesDaemon(t *testing.T) {
 	require.ErrorIs(err, os.ErrPermission)
 	require.ErrorContains(err, "msgvault daemon restart")
 }
+
+func TestImportRenamedChatGUIDKeepsColdPolicy(t *testing.T) {
+	const (
+		oldGUID = "iMessage;-;+15555550102"
+		newGUID = "any;-;+15555550102"
+	)
+	for _, saved := range []bool{true, false} {
+		name := "configured"
+		if saved {
+			name = "saved"
+		}
+		t.Run(name, func(t *testing.T) {
+			path, db := testutil.NewIMessageChatDB(t)
+			_, err := db.ExecContext(t.Context(), `
+				UPDATE handle SET id = '+15555550102' WHERE ROWID = 1;
+				INSERT INTO chat (ROWID, guid, chat_identifier, display_name) VALUES (1, ?, '+15555550102', '');
+				INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (1, 1);
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
+					VALUES (1, 'msg-1', 'first cold message', 725760000000000000, 0, 1, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 1);
+			`, oldGUID)
+			require.NoError(t, err)
+
+			st := testutil.NewTestStore(t)
+			src, err := st.GetOrCreateSource("apple_messages", "local")
+			require.NoError(t, err)
+
+			client1, err := NewClient(t.Context(), path)
+			require.NoError(t, err)
+			_, err = client1.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
+			require.NoError(t, client1.Close())
+
+			settings := conversationpolicy.DefaultSettings()
+			if saved {
+				require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, oldGUID, conversationpolicy.Cold))
+			} else {
+				settings.Overrides = []conversationpolicy.Override{{
+					SourceType:       "apple_messages",
+					SourceIdentifier: src.Identifier,
+					ConversationID:   oldGUID,
+					Tier:             conversationpolicy.Cold,
+				}}
+				_, err = st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+				require.NoError(t, err)
+			}
+
+			// Simulate macOS 26 renaming the chat GUID from iMessage;-;... to any;-;...
+			_, err = db.ExecContext(t.Context(), `
+				UPDATE chat SET guid = ? WHERE ROWID = 1;
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
+					VALUES (2, 'msg-2', 'second cold message', 725760060000000000, 0, 1, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 2);
+			`, newGUID)
+			require.NoError(t, err)
+
+			client2, err := NewClient(t.Context(), path)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client2.Close() })
+			_, err = client2.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
+
+			tierOf := func(sourceMsgID string) (string, string) {
+				t.Helper()
+				var convKey, tier string
+				err := st.DB().QueryRowContext(t.Context(), st.Rebind(`
+					SELECT c.source_conversation_id, COALESCE(p.effective_tier, 'full')
+					FROM messages m
+					JOIN conversations c ON c.id = m.conversation_id
+					LEFT JOIN conversation_policy p ON p.conversation_id = m.conversation_id
+					WHERE m.source_id = ? AND m.source_message_id = ?`), src.ID, sourceMsgID).Scan(&convKey, &tier)
+				require.NoError(t, err)
+				return convKey, tier
+			}
+
+			conv1, tier1 := tierOf("1")
+			conv2, tier2 := tierOf("2")
+			assert.Equal(t, newGUID, conv1)
+			assert.Equal(t, newGUID, conv2)
+			assert.Equal(t, "cold", tier1)
+			assert.Equal(t, "cold", tier2)
+
+			_, err = st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+			require.NoError(t, err)
+			_, tier1After := tierOf("1")
+			_, tier2After := tierOf("2")
+			assert.Equal(t, "cold", tier1After)
+			assert.Equal(t, "cold", tier2After)
+		})
+	}
+}

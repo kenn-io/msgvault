@@ -433,7 +433,8 @@ func fetchLidMap(ctx context.Context, db *sql.DB) (map[int64]waLidMapping, error
 		SELECT
 			jm.lid_row_id,
 			COALESCE(phone_jid.user, ''),
-			COALESCE(phone_jid.server, '')
+			COALESCE(phone_jid.server, ''),
+			COALESCE(phone_jid.raw_string, '')
 		FROM jid_map jm
 		JOIN jid phone_jid ON jm.jid_row_id = phone_jid._id
 	`)
@@ -447,7 +448,7 @@ func fetchLidMap(ctx context.Context, db *sql.DB) (map[int64]waLidMapping, error
 
 	for rows.Next() {
 		var m waLidMapping
-		if err := rows.Scan(&m.LidRowID, &m.PhoneUser, &m.PhoneServer); err != nil {
+		if err := rows.Scan(&m.LidRowID, &m.PhoneUser, &m.PhoneServer, &m.PhoneRawString); err != nil {
 			return nil, fmt.Errorf("scan lid mapping: %w", err)
 		}
 		result[m.LidRowID] = m

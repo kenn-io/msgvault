@@ -2,10 +2,178 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"time"
 
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 )
+
+// errMoveExcludedConversation reports that a message upsert is moving a
+// message out of an excluded conversation into a destination room that must
+// inherit the exclusion, which requires retrying under the exclusive
+// conversation policy lock.
+var errMoveExcludedConversation = errors.New("moving a message out of an excluded conversation needs the policy lock")
+
+type movedMessageRoom struct {
+	from int64
+	to   int64
+}
+
+// shouldCarryMovedMessageOverride reports whether moving a message from a room
+// with explicit override fromTier into a room with explicit override toTier
+// should carry fromTier onto the destination room. An explicit Full override on
+// the destination is kept; otherwise, a more-excluding override on the source
+// room carries over so a provider chat-ID change cannot silently expose an
+// excluded chat.
+func shouldCarryMovedMessageOverride(fromTier, toTier conversationpolicy.Tier) bool {
+	if fromTier == "" || fromTier == conversationpolicy.Full || toTier == conversationpolicy.Full {
+		return false
+	}
+	return fromTier.ExcludesMoreThan(toTier)
+}
+
+// carryMovedMessageOverridesTx preserves explicit excluding overrides when
+// upserting existing messages moves them to different conversations. If any
+// destination needs an override carried over and tx does not yet hold the
+// exclusive conversation policy lock, it returns errMoveExcludedConversation so
+// the caller can roll back and retry under that lock.
+func (s *Store) carryMovedMessageOverridesTx(ctx context.Context, tx *loggedTx, moves []movedMessageRoom) error {
+	roomSet := make(map[int64]struct{}, len(moves)*2)
+	var distinct []movedMessageRoom
+	seenMove := make(map[movedMessageRoom]struct{}, len(moves))
+	for _, move := range moves {
+		if move.from <= 0 || move.to <= 0 || move.from == move.to {
+			continue
+		}
+		if _, ok := seenMove[move]; ok {
+			continue
+		}
+		seenMove[move] = struct{}{}
+		distinct = append(distinct, move)
+		roomSet[move.from] = struct{}{}
+		roomSet[move.to] = struct{}{}
+	}
+	if len(distinct) == 0 {
+		return nil
+	}
+	rooms := slices.Sorted(maps.Keys(roomSet))
+	settings, _, err := s.conversationPolicySettingsTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, rooms)
+	if err != nil {
+		return err
+	}
+	overrides := make(map[int64]conversationpolicy.Tier, len(candidates))
+	candidatesByID := make(map[int64]conversationPolicyCandidate, len(candidates))
+	for _, candidate := range candidates {
+		id := candidate.row.ConversationID
+		candidatesByID[id] = candidate
+		if tier := candidate.explicitOverride(settings); tier != "" {
+			overrides[id] = tier
+		}
+	}
+	carried := make(map[int64]conversationpolicy.Tier)
+	for _, move := range distinct {
+		fromTier := overrides[move.from]
+		toTier := overrides[move.to]
+		if existing, ok := carried[move.to]; ok {
+			toTier = existing
+		}
+		if !shouldCarryMovedMessageOverride(fromTier, toTier) {
+			continue
+		}
+		dest, ok := candidatesByID[move.to]
+		if !ok {
+			continue
+		}
+		if conversationpolicy.ValidateOverride(dest.row.SourceType, fromTier) != nil {
+			fromTier = conversationpolicy.Cold
+		}
+		if !shouldCarryMovedMessageOverride(fromTier, toTier) {
+			continue
+		}
+		carried[move.to] = fromTier
+	}
+	if len(carried) == 0 {
+		return nil
+	}
+	if !tx.conversationPolicyExclusive {
+		return errMoveExcludedConversation
+	}
+	refreshSet := make(map[int64]struct{}, len(carried))
+	for _, destID := range slices.Sorted(maps.Keys(carried)) {
+		tier := carried[destID]
+		dest := candidatesByID[destID]
+		previous := conversationpolicy.Full
+		if conversationpolicy.Supported(dest.row.SourceType) {
+			previous = conversationpolicy.Cold
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_policy(conversation_id, override_tier, effective_tier) VALUES (?, ?, ?)
+			ON CONFLICT(conversation_id) DO UPDATE SET override_tier = excluded.override_tier`, destID, string(tier), string(previous)); err != nil {
+			return fmt.Errorf("carry moved message conversation override: %w", err)
+		}
+		if dest.old == "" {
+			if err := markConversationPolicyActivityDirtyWith(boundQuerier{ctx: ctx, q: tx}, destID); err != nil {
+				return err
+			}
+		}
+		refreshSet[destID] = struct{}{}
+		childIDs, err := s.conversationPolicyChildIDsTx(ctx, tx, dest.row.SourceID, dest.row.ProviderID)
+		if err != nil {
+			return err
+		}
+		for _, childID := range childIDs {
+			refreshSet[childID] = struct{}{}
+		}
+	}
+	_, err = s.refreshConversationPolicyTx(ctx, tx, settings, time.Now().UTC(), conversationPolicyRefreshPlan{
+		ids:             slices.Sorted(maps.Keys(refreshSet)),
+		settingsChanged: true,
+		tierOnly:        true,
+	})
+	return err
+}
+
+// withAttributionPolicyRetryTxContext runs fn in an attribution transaction and
+// retries once under the exclusive conversation policy lock if a message moves
+// out of an excluded conversation into a destination that must inherit the
+// exclusion.
+func (s *Store) withAttributionPolicyRetryTxContext(
+	ctx context.Context, lock attributionLock, fn func(*loggedTx) error,
+) error {
+	err := s.withAttributionTxContext(ctx, lock, fn)
+	if !errors.Is(err, errMoveExcludedConversation) || writableSnapshot(ctx, s.db.DB) != nil {
+		return err
+	}
+	return s.withAttributionExclusivePolicyTxContext(ctx, lock, fn)
+}
+
+func (s *Store) withAttributionExclusivePolicyTxContext(
+	ctx context.Context, lock attributionLock, fn func(*loggedTx) error,
+) error {
+	if !s.IsPostgreSQL() {
+		release, err := s.AcquireSQLiteConversationPolicyFence(ctx, ConversationPolicyExclusive)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	lock.Exclusive = true
+	return s.withAttributionPreFenceTxContext(ctx, lock, func(tx *loggedTx) error {
+		if s.IsPostgreSQL() {
+			if err := s.LockPostgresConversationPolicyTx(ctx, tx.callerTransaction(), ConversationPolicyExclusive); err != nil {
+				return err
+			}
+		}
+		tx.conversationPolicyExclusive = true
+		return nil
+	}, fn)
+}
 
 // conversationOverridesTx returns the tier that the user chose for each room, in
 // the archive or in the configuration. Rooms without a choice are left out.

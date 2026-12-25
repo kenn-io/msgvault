@@ -294,6 +294,9 @@ type loggedTx struct {
 	// conversationPolicyShared is set when this transaction holds the shared
 	// conversation policy fence until it ends, so nested writes reuse it.
 	conversationPolicyShared bool
+	// conversationPolicyExclusive is set when this transaction holds the
+	// exclusive conversation policy fence and exclusive identity lock.
+	conversationPolicyExclusive bool
 }
 
 // callerTransaction never opens a connection or changes transaction ownership.
