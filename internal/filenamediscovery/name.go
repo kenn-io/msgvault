@@ -9,9 +9,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/msgvault/internal/namematch"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -44,13 +43,12 @@ const (
 
 var (
 	ErrInvalidQuery = errors.New("filename query requires 1–8 tokens within 128 runes and 64 runes per token")
-	caseFolder      = cases.Fold() // Fold is stateless and safe for concurrent use.
 )
 
 // ParseQuery retains token order and repetitions, counting limits before any
 // candidate retrieval. It rejects rather than truncates an oversized query.
 func ParseQuery(raw string) (Query, error) {
-	normalized := normalize(raw)
+	normalized := textmatch.Fold(raw)
 	if utf8.RuneCountInString(normalized) > MaxQueryRunes {
 		return Query{}, ErrInvalidQuery
 	}
@@ -64,7 +62,7 @@ func ParseQuery(raw string) (Query, error) {
 // ProjectName excludes an oversized name as a whole. Within-limit names with
 // no tokens remain valid projection entries but cannot match a valid query.
 func ProjectName(raw string) (Name, bool) {
-	normalized := normalize(raw)
+	normalized := textmatch.Fold(raw)
 	if utf8.RuneCountInString(normalized) > MaxNameRunes {
 		return Name{}, false
 	}
@@ -81,10 +79,6 @@ func ProjectName(raw string) (Name, bool) {
 		}
 	}
 	return Name{Normalized: normalized, Tokens: unique}, true
-}
-
-func normalize(raw string) string {
-	return norm.NFC.String(caseFolder.String(norm.NFC.String(raw)))
 }
 
 func tokenize(normalized string, maxTokens int) ([]string, bool) {

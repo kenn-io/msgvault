@@ -76,6 +76,20 @@ func TestApplyHighlightPreservesExistingANSISequences(t *testing.T) {
 	assert.NotEqual(text, result)
 }
 
+func TestFindHighlightIntervalsFoldsText(t *testing.T) {
+	for _, tc := range []struct {
+		term, text string
+		want       []HighlightInterval
+	}{
+		{"muller", "an Müller", []HighlightInterval{{3, 9}}},
+		{"strasse", "Straße 1", []HighlightInterval{{0, 6}}},
+		{"muller", "Mu\u0308ller!", []HighlightInterval{{0, 7}}},
+		{"и", "Зайка", nil},
+	} {
+		assert.Equal(t, tc.want, findHighlightIntervals(tc.text, []string{tc.term}), "%s in %s", tc.term, tc.text)
+	}
+}
+
 func TestExtractSearchTermsPipeOR(t *testing.T) {
 	assert.Equal(t, []string{"alpha", "gamma"}, extractSearchTerms("alpha | gamma"))
 }

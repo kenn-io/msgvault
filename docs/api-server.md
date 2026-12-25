@@ -3071,7 +3071,7 @@ snapshot without making provider calls or changing identities.
 names, current structured names, and display names of explicitly bound
 participants, excluding names that appear only in message headers. Every
 whitespace token must match a literal substring (`%`, `_`, and backslash are
-literal, and SQLite folds ASCII case only). Queries must be 1–256 UTF-8 bytes
+literal; letter case and Latin and Greek accents don't matter). Queries must be 1–256 UTF-8 bytes
 after trimming and at most 16 tokens. Each candidate returns canonical
 `person_uid`, `person_id`, revision, and `match_kinds`. `ambiguous` reflects
 the whole query even when `limit=1`, and your client must choose a person

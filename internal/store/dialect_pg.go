@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // Register pgx driver for database/sql
@@ -45,26 +44,27 @@ func (d *PostgreSQLDialect) UnicodeLowerExpression(expr string) string {
 	return "LOWER(" + expr + ")"
 }
 
-// Translate only accented Latin letters. Normalizing the whole string
-// would also split voiced kana and Hangul syllables into searchable parts.
-var pgAccentTranslation = sync.OnceValue(func() string {
-	var from, to strings.Builder
-	for _, span := range unicode.Latin.R16 {
-		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
-			if unicode.ToLower(r) != r {
-				continue
-			}
-			if folded := textutil.FoldAccents(string(r)); folded != string(r) {
-				from.WriteRune(r)
-				to.WriteString(folded)
-			}
+// pgFoldFrom and pgFoldTo map lowercase decomposed letters that textmatch.Fold
+// changes and that carry no mark to remove.
+var pgFoldFrom, pgFoldTo = func() (string, string) {
+	from, to := []rune("øđłςϕϰ"), []rune("odlσφκ")
+	// Full-width digits and lowercase letters.
+	for _, span := range [][2]rune{{'０', '９'}, {'ａ', 'ｚ'}} {
+		for r := span[0]; r <= span[1]; r++ {
+			from, to = append(from, r), append(to, r-0xfee0)
 		}
 	}
-	return "'" + from.String() + "', '" + to.String() + "'"
-})
+	return string(from), string(to)
+}()
 
+// FoldExpression follows textmatch.Fold with built-in functions. It leaves
+// ligatures and other compatibility letters as stored.
 func (d *PostgreSQLDialect) FoldExpression(expr string) string {
-	folded := "regexp_replace(translate(LOWER(" + expr + "), " + pgAccentTranslation() + "), '([a-zß-ɏ])[\u0300-\u036f]+', '\\1', 'g')"
+	folded := "translate(lower(normalize(" + expr + ", NFD)), '" + pgFoldFrom + "', '" + pgFoldTo + "')"
+	// Accents after Latin and Greek letters, then the diaeresis of ё.
+	folded = "regexp_replace(" + folded + ", '([a-zß-ʯα-ω])[\u0300-\u036f]+', '\\1', 'g')"
+	folded = "regexp_replace(" + folded + ", 'е\u0308', 'е', 'g')"
+	folded = "normalize(replace(" + folded + ", 'ß', 'ss'), NFC)"
 	if expr == "?" || strings.HasPrefix(expr, "$") {
 		return folded
 	}

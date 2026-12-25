@@ -713,7 +713,7 @@ func (e *SQLiteEngine) TextAggregate(
 	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
 		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"
-		conditions = append(conditions, `(m.subject LIKE ? ESCAPE '\' OR m.snippet LIKE ? ESCAPE '\')`)
+		conditions = append(conditions, "("+foldedContainsExpression(e.dialect, "m.subject")+" OR "+foldedContainsExpression(e.dialect, "m.snippet")+")")
 		args = append(args, likeTerm, likeTerm)
 	}
 
@@ -886,7 +886,7 @@ func (e *SQLiteEngine) GetTextStats(
 	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
 		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"
-		conditions = append(conditions, `(m.subject LIKE ? ESCAPE '\' OR m.snippet LIKE ? ESCAPE '\')`)
+		conditions = append(conditions, "("+foldedContainsExpression(e.dialect, "m.subject")+" OR "+foldedContainsExpression(e.dialect, "m.snippet")+")")
 		args = append(args, likeTerm, likeTerm)
 	}
 

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/bodycontext"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
@@ -619,6 +620,29 @@ func TestSearchMessageBodies_SQLiteTermProbeUsesSanitizedLiteral(t *testing.T) {
 	assert.Equal(matchedID, messages.Messages[0].ID)
 	require.NotEmpty(messages.Messages[0].BodyContextSnippets)
 	assert.Contains(messages.Messages[0].BodyContextSnippets[0], "foobar")
+}
+
+// TestSearchFastFoldsPreview runs on the selected test store and on DuckDB.
+func TestSearchFastFoldsPreview(t *testing.T) {
+	t.Parallel()
+	check := func(t *testing.T, engine query.Engine, want int64) {
+		t.Helper()
+		rows, err := engine.SearchFast(t.Context(), search.Parse("отчет"), query.MessageFilter{}, 10, 0)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, want, rows[0].ID)
+	}
+	t.Run("store", func(t *testing.T) {
+		f := storetest.New(t)
+		id := createSearchScopeMessage(t, f, "fold-preview", "ordinary subject", "ОТЧЁТ за год", "ordinary body", 0, 0)
+		check(t, query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()), id)
+	})
+	t.Run("duckdb", func(t *testing.T) {
+		builder := parquettest.NewBuilder(t)
+		builder.AddSource("archive@example.test")
+		id := builder.AddMessage(parquettest.MessageOpt{Subject: "ordinary subject", Snippet: "ОТЧЁТ за год"})
+		check(t, query.BuildEngine(builder), id)
+	})
 }
 
 func createSearchScopeMessage(

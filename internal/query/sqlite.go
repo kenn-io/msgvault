@@ -18,7 +18,6 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // SQLiteEngine implements Engine using direct SQL queries.
@@ -890,9 +889,9 @@ func aggregateSearchKeyCondition(
 ) string {
 	switch groupBy {
 	case ViewSenderNames, ViewRecipientNames:
-		return metadataContainsExpression(d, eligibleRecipientNameExpr(recipientAlias, participantAlias))
+		return foldedContainsExpression(d, eligibleRecipientNameExpr(recipientAlias, participantAlias))
 	case ViewLabels:
-		return metadataContainsExpression(d, labelAlias+".name")
+		return foldedContainsExpression(d, labelAlias+".name")
 	default:
 		return ""
 	}
@@ -2652,16 +2651,17 @@ func foldedContainsExpression(d querydialect.Dialect, column string) string {
 	return d.FoldExpression("COALESCE("+column+", '')") + ` LIKE ` + d.FoldExpression("?") + ` ESCAPE '\'`
 }
 
-// buildMetadataSearchQueryParts builds the metadata-only predicate shared by
-// SearchFast and SearchFastCount. Structured operators retain the generic
-// Search semantics, while free text is deliberately kept off the composite
-// body FTS index.
+// metadataContainsExpression ignores letter case only.
 func metadataContainsExpression(d querydialect.Dialect, column string) string {
 	value := d.UnicodeLowerExpression("COALESCE(" + column + ", '')")
 	pattern := d.UnicodeLowerExpression("?")
 	return fmt.Sprintf(`%s LIKE %s ESCAPE '\'`, value, pattern)
 }
 
+// buildMetadataSearchQueryParts builds the metadata-only predicate shared by
+// SearchFast and SearchFastCount. Structured operators retain the generic
+// Search semantics, while free text is deliberately kept off the composite
+// body FTS index.
 func (e *SQLiteEngine) buildMetadataSearchQueryParts(ctx context.Context, q *search.Query) (conditions []string, args []any, ftsJoin string) {
 	conditions, args, ftsJoin = e.buildMetadataSearchCriteria(ctx, q)
 	return append([]string{store.LiveMessagesWhere("m", q.HideDeleted), store.LexicalMessageWhere("m", q.IncludeCold)}, conditions...), args, ftsJoin
@@ -2724,22 +2724,22 @@ func (e *SQLiteEngine) metadataTextMatchCondition(term string) (string, []any) {
 				  )
 			)
 		)`,
-		metadataContainsExpression(e.dialect, "m.subject"),
-		metadataContainsExpression(e.dialect, "m.snippet"),
-		metadataContainsExpression(e.dialect, "p_meta.email_address"),
+		foldedContainsExpression(e.dialect, "m.subject"),
+		foldedContainsExpression(e.dialect, "m.snippet"),
+		foldedContainsExpression(e.dialect, "p_meta.email_address"),
 		store.FullParticipantValueWhere("p_meta.id", "'email'", "p_meta.email_address"),
-		metadataContainsExpression(e.dialect, "p_meta.display_name"),
+		foldedContainsExpression(e.dialect, "p_meta.display_name"),
 		store.FullParticipantNameWhere("p_meta.id", "p_meta.display_name"),
-		metadataContainsExpression(e.dialect, "p_meta.phone_number"),
+		foldedContainsExpression(e.dialect, "p_meta.phone_number"),
 		store.FullParticipantValueWhere("p_meta.id", "'phone'", "p_meta.phone_number"),
-		metadataContainsExpression(e.dialect, "mr_meta.display_name"),
+		foldedContainsExpression(e.dialect, "mr_meta.display_name"),
 		store.FullParticipantNameWhere("p_meta.id", "mr_meta.display_name"),
-		metadataContainsExpression(e.dialect, "mr_meta.email_address"),
-		metadataContainsExpression(e.dialect, "p_direct_meta.email_address"),
+		foldedContainsExpression(e.dialect, "mr_meta.email_address"),
+		foldedContainsExpression(e.dialect, "p_direct_meta.email_address"),
 		store.FullParticipantValueWhere("p_direct_meta.id", "'email'", "p_direct_meta.email_address"),
-		metadataContainsExpression(e.dialect, "p_direct_meta.display_name"),
+		foldedContainsExpression(e.dialect, "p_direct_meta.display_name"),
 		store.FullParticipantNameWhere("p_direct_meta.id", "p_direct_meta.display_name"),
-		metadataContainsExpression(e.dialect, "p_direct_meta.phone_number"),
+		foldedContainsExpression(e.dialect, "p_direct_meta.phone_number"),
 		store.FullParticipantValueWhere("p_direct_meta.id", "'phone'", "p_direct_meta.phone_number"),
 	)
 	args := make([]any, 10)
@@ -2760,12 +2760,8 @@ func (e *SQLiteEngine) buildFilteredMetadataSearchQueryParts(
 	if len(q.TextTerms) > 0 && !metadataSearchScoped(q, filter) && e.hasMetadataFTS(ctx) {
 		for _, term := range q.TextTerms {
 			if candidate, ok := metadataTermCandidate(term); ok {
-				folded, ok := metadataTermCandidate(textutil.FoldAccents(term))
-				if !ok {
-					continue
-				}
 				conditions = append(conditions, metadataCandidateSQL)
-				args = append(args, candidate, folded, folded, folded)
+				args = append(args, candidate, candidate, candidate, candidate)
 			}
 		}
 	}

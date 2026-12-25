@@ -773,10 +773,10 @@ func (s *Store) ResolveTimelinePersonContext(ctx context.Context, kind, value st
 				return fmt.Errorf("%w: empty name", ErrInvalidActivityRequest)
 			}
 			for _, partial := range []bool{false, true} {
-				match, query := "= "+s.dialect.UnicodeLowerExpression("?"), value
-				personName, participantName := s.dialect.UnicodeLowerExpression("p.display_name"), s.dialect.UnicodeLowerExpression("pt.display_name")
+				match, query := "= "+s.dialect.FoldExpression("?"), value
+				personName, participantName := s.dialect.FoldExpression("p.display_name"), s.dialect.FoldExpression("pt.display_name")
 				if partial {
-					match, query = `LIKE `+s.dialect.UnicodeLowerExpression("?")+` ESCAPE '\'`, "%"+escapeLike(value)+"%"
+					match, query = `LIKE `+s.dialect.FoldExpression("?")+` ESCAPE '\'`, "%"+escapeLike(value)+"%"
 				}
 				rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
 				SELECT p.id, COALESCE(p.display_name, ''),

@@ -1987,7 +1987,7 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	// archive that predates it gets every person marked dirty and refreshed
 	// once. Later opens find the ledger entry and skip the backfill; triggers
 	// keep the projection current from then on.
-	if err := s.runOnceMigration(ctx, migrationDirectoryProjectionV1, 2, false, s.backfillDirectoryProjectionContext); err != nil {
+	if err := s.runOnceMigration(ctx, migrationDirectoryProjectionV1, TextFoldVersion, false, s.backfillDirectoryProjectionContext); err != nil {
 		return err
 	}
 	// Legacy databases may hold duplicate (message_id, content_hash)
@@ -3296,6 +3296,14 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	}
 
 	if err := s.ensureFilenameDiscoveryInfrastructure(ctx); err != nil {
+		return err
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationFilenameDiscoveryTextFold, TextFoldVersion, false, s.refoldFilenameDiscovery); err != nil {
+			return fmt.Errorf("refold filename suggestions: %w", err)
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 

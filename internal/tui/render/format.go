@@ -5,10 +5,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
+	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -16,7 +18,7 @@ import (
 
 // HighlightTerms applies highlight styling to all occurrences of search terms in text.
 // Terms are extracted from a search query string using search.ParseOR().
-// Highlighting is case-insensitive. Returns the original text with ANSI highlight codes.
+// Highlighting matches as searches do. Returns the original text with ANSI highlight codes.
 func HighlightTerms(text, searchQuery string) string {
 	if searchQuery == "" || text == "" {
 		return text
@@ -53,8 +55,8 @@ func extractSearchTerms(queryStr string) []string {
 
 type HighlightInterval struct{ Start, End int }
 
-// applyHighlight wraps all case-insensitive occurrences of any term in text
-// with highlightStyle. Matches are located in ANSI-free text, then styling is
+// applyHighlight wraps every occurrence of any term in text, matched as
+// searches match, with highlightStyle. Matches are located in ANSI-free text, then styling is
 // inserted around printable runes so existing terminal sequences remain intact.
 func applyHighlight(text string, terms []string) string {
 	if len(terms) == 0 {
@@ -135,14 +137,22 @@ func ApplyIntervals(text string, intervals []HighlightInterval, current int) str
 	return result.String()
 }
 
-// findHighlightIntervals returns merged [start, end) rune offsets in plain
-// text. Rune offsets avoid byte-index mismatches when Unicode case folding
-// changes encoded length.
+// findHighlightIntervals returns merged [start, end) rune offsets of the
+// matches in plain text, each covering whole letters.
 func findHighlightIntervals(text string, terms []string) []HighlightInterval {
-	lowerRunes := []rune(strings.ToLower(text))
 	var intervals []HighlightInterval
 	for _, term := range terms {
-		intervals = append(intervals, TermIntervals(lowerRunes, []rune(strings.ToLower(term)))...)
+		rest, runes := text, 0
+		for {
+			start, end, _ := textmatch.Find(rest, term, true)
+			if start < 0 {
+				break
+			}
+			first := runes + utf8.RuneCountInString(rest[:start])
+			runes = first + utf8.RuneCountInString(rest[start:end])
+			intervals = append(intervals, HighlightInterval{first, runes})
+			rest = rest[end:]
+		}
 	}
 	if len(intervals) == 0 {
 		return nil

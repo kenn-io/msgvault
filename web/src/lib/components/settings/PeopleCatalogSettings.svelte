@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, Checkbox, Modal, SearchInput, TextInput } from '@kenn-io/kit-ui';
+  import { Button, Checkbox, foldText, Modal, SearchInput, TextInput } from '@kenn-io/kit-ui';
   import { onDestroy, onMount, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
   import type { AttributeDefinition, TargetDescriptor } from '../../api/generated/models';
@@ -22,7 +22,7 @@
   const catalogAbort = new AbortController();
   const fieldMetadata = (field: AttributeDefinition) => [valueTypeOptions.find(option => option.value === field.value_type)?.label ?? 'Other', field.cardinality === 'multi' ? 'several values' : 'one value', field.is_sensitive ? 'Sensitive' : '', field.is_active ? '' : 'Inactive'].filter(Boolean).join(' · ');
   const workMetadata = (target: TargetDescriptor) => ['Jobs', target.cardinality === 'multi' ? 'several values' : '', target.sensitive ? 'Sensitive' : ''].filter(Boolean).join(' · ');
-  const matching = (...parts: string[]) => parts.join(' ').toLowerCase().includes(query.trim().toLowerCase());
+  const matching = (...parts: string[]) => foldText(parts.join(' ')).includes(foldText(query.trim()));
   const visibleFields = $derived([...fields.definitions].sort((a, b) => a.display_order - b.display_order || a.label.localeCompare(b.label)).filter(field => matching(field.label, field.description ?? '', fieldMetadata(field))));
   const work = $derived(targets.find(target => target.kind === 'employment'));
   const visibleWork = $derived(work && matching('Work', work.description, workMetadata(work)) ? work : undefined);

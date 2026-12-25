@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/filemeta"
 	"go.kenn.io/msgvault/internal/personscope"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
@@ -303,7 +304,7 @@ func (b *VisualBackend) sqliteLiveVisualTokens(ctx context.Context, db *sql.DB, 
 		args = append(args, request.MessageID)
 	}
 	if request.Filename != "" {
-		query += ` AND LOWER(COALESCE(a.filename, '')) LIKE '%' || LOWER(?) || '%'`
+		query += ` AND ` + sqliteutil.FoldFunction + `(COALESCE(a.filename, '')) LIKE '%' || ` + sqliteutil.FoldFunction + `(?) || '%'`
 		args = append(args, request.Filename)
 	}
 	if request.MIMEPrefix == "image/" || request.MIMEPrefix == "video/" {

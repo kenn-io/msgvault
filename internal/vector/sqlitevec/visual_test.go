@@ -168,6 +168,16 @@ func TestOpenWithoutTextDimensionSupportsMultimodalOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	assert.Equal(t, visual.VectorToken(token), hits[0].Token)
+
+	_, err = f.Store.DB().ExecContext(t.Context(), `UPDATE attachments SET filename = 'Müller Straße ОТЧЁТ Зайка.mp4'`)
+	require.NoError(t, err)
+	for name, want := range map[string]int{"muller": 1, "strasse": 1, "отчет": 1, "заика": 0} {
+		hits, err = visualBackend.Search(t.Context(), visual.SearchRequest{
+			GenerationID: visual.GenerationID(generation.ID), Vector: query, Limit: 10, Filename: name,
+		})
+		require.NoError(t, err)
+		assert.Len(t, hits, want, name)
+	}
 }
 
 func TestVisualSearchWidensPastDeadVectorClusters(t *testing.T) {
