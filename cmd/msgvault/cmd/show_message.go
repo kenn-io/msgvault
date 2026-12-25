@@ -156,6 +156,8 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	// Date
 	_, _ = fmt.Fprintf(output, "Date:    %s\n", textutil.FormatMessageDate(msg.SentAt, time.RFC1123))
 
+	render.WriteCalendarLines(output, msg.Calendar)
+
 	// Size
 	_, _ = fmt.Fprintf(output, "Size:    %s\n", formatSize(msg.SizeEstimate))
 
@@ -298,6 +300,9 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 		"hidden_text_present":    msg.HiddenTextPresent,
 	}
 
+	if msg.Calendar != nil {
+		output["calendar"] = msg.Calendar
+	}
 	if msg.MessageType != "" {
 		output["message_type"] = msg.MessageType
 	}

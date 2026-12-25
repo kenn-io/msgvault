@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -191,7 +190,7 @@ func writeFeedsTable(out io.Writer, list []feeds.Feed) error {
 		}
 		return nil
 	}
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	w := newTableWriter(out)
 	_, _ = fmt.Fprintln(w, "TITLE\tURL\tLAST CHECK\tSTATUS")
 	for _, feed := range list {
 		checked := "never"

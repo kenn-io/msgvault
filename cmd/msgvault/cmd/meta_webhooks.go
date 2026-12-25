@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/metawebhook"
@@ -35,7 +35,7 @@ type metaWebhookRuntime struct {
 // address. The returned runtime does nothing when the receiver is not
 // configured, or when an app's secret or verify token is missing from the
 // daemon environment.
-func startMetaWebhooks(ctx context.Context, cfg *config.Config, st *store.Store, idle *api.IdleTracker, work scheduler.WorkTracker) (*metaWebhookRuntime, error) {
+func startMetaWebhooks(ctx context.Context, cfg *config.Config, st *store.Store, idle *idletrack.Tracker, work scheduler.WorkTracker) (*metaWebhookRuntime, error) {
 	if cfg.MetaWebhooks.ListenAddr == "" {
 		return &metaWebhookRuntime{}, nil
 	}
