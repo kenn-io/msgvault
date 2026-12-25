@@ -23,8 +23,8 @@ var _ TextEngine = (*SQLiteEngine)(nil)
 var _ TextSnapshotter = (*SQLiteEngine)(nil)
 var _ TextSnapshotReader = (*SQLiteEngine)(nil)
 
-// TextSnapshotRevision tracks chat message changes, including body edits, and
-// conversation titles. Conversation-list revisions hash the ordered metadata.
+// TextSnapshotRevision tracks chat message changes, including body edits,
+// conversation titles, and saved person names. Conversation-list revisions hash the ordered metadata.
 // Timelines filtered by search, label, contact name, or contact phone hash
 // their full filtered result.
 // Pagination is excluded from all revisions.
@@ -53,8 +53,8 @@ func (e *SQLiteEngine) ListConversationsSnapshot(
 }
 
 // ListConversationMessagesSnapshot returns one timeline page and a revision
-// that tracks message and body edits and the conversation title
-// from the same read transaction. Timelines filtered by search, label, contact
+// that tracks message and body edits, the conversation title, and saved person
+// names from the same read transaction. Timelines filtered by search, label, contact
 // name, or contact phone hash their full filtered result.
 func (e *SQLiteEngine) ListConversationMessagesSnapshot(
 	ctx context.Context, conversationID int64, filter TextFilter,
@@ -68,7 +68,9 @@ const sqliteTimelineSnapshotProbe = `SELECT
 	COALESCE(julianday(MAX(content_changed_at)) BETWEEN julianday('now', '-0.002 seconds') AND julianday('now'), 0) AS recent,
 	COALESCE((SELECT updated_at FROM conversations WHERE id = ?), ''),
 	COALESCE((SELECT title FROM conversations WHERE id = ?), ''),
-	COALESCE((SELECT source_conversation_id FROM conversations WHERE id = ?), '')
+	COALESCE((SELECT source_conversation_id FROM conversations WHERE id = ?), ''),
+	COALESCE((SELECT value FROM archive_metadata WHERE key = 'person_display_name_revision'), ''),
+	COALESCE((SELECT value FROM archive_metadata WHERE key = 'identity_revision'), '')
 FROM messages WHERE conversation_id = ?`
 
 func readSQLiteTimelineSnapshot(
@@ -83,12 +85,16 @@ func readSQLiteTimelineSnapshot(
 		var recent bool
 		var changedAt sql.NullString
 		var conversationUpdatedAt, conversationTitle, sourceConversationID string
+		// Rows show saved person names, which change on a rename or when a
+		// handle joins or leaves a person.
+		var personNameRevision, identityRevision string
 		if err := tx.QueryRowContext(ctx, e.dialect.Rebind(sqliteTimelineSnapshotProbe), conversationID, conversationID, conversationID, conversationID).Scan(
 			&count, &changedAt, &recent, &conversationUpdatedAt, &conversationTitle, &sourceConversationID,
+			&personNameRevision, &identityRevision,
 		); err != nil {
 			return nil, fmt.Errorf("probe text timeline snapshot: %w", err)
 		}
-		for _, field := range []any{conversationID, count, changedAt.String, conversationUpdatedAt, conversationTitle, sourceConversationID} {
+		for _, field := range []any{conversationID, count, changedAt.String, conversationUpdatedAt, conversationTitle, sourceConversationID, personNameRevision, identityRevision} {
 			writeSnapshotField(hasher, snapshotFieldBytes(field))
 		}
 		if len(scope.Filter.ParticipantIDs) > 0 {

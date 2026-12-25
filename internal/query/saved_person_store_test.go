@@ -126,3 +126,40 @@ func TestSavedPersonNameOverColdRoomName(t *testing.T) {
 		assert.Len(hits, 1, term)
 	}
 }
+
+// Renaming or removing a saved person changes what a chat timeline shows, so it
+// changes the timeline's revision.
+func TestSavedPersonNameChangesTimelineRevision(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewSQLiteTestStore(t)
+	seeded := storetest.SeedSavedPersonChat(t, st)
+	// A fresh edit stamp would give every read its own revision.
+	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET content_changed_at = '2020-01-01 00:00:00'`)
+	require.NoError(err)
+	engine := query.NewSQLiteEngine(st.DB())
+	read := func() (string, string) {
+		page, revision, err := engine.ListConversationMessagesSnapshot(t.Context(), seeded.Conversation, query.TextFilter{})
+		require.NoError(err)
+		require.Len(page, 1)
+		return page[0].FromName, revision
+	}
+	name, before := read()
+	assert.Equal("Ann Lee", name)
+	_, unchanged := read()
+	assert.Equal(before, unchanged)
+
+	person, err := st.PersonForParticipants([]int64{seeded.Participant})
+	require.NoError(err)
+	require.NotNil(person)
+	person, err = st.UpdatePersonDisplayName(person.ID, person.Revision, new("Ann Park"))
+	require.NoError(err)
+	name, renamed := read()
+	assert.Equal("Ann Park", name)
+	assert.NotEqual(before, renamed)
+
+	require.NoError(st.DeletePerson(person.ID, person.Revision))
+	name, removed := read()
+	assert.Equal(storetest.UnnamedHandle, name)
+	assert.NotEqual(renamed, removed)
+}
