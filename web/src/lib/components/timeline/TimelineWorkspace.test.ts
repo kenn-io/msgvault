@@ -146,6 +146,11 @@ describe('TimelineWorkspace', () => {
     expect(people.getByRole('button', { name: /Alex Example/ }).textContent).toContain('Example Org');
     expect(requests.filter((url) => url.pathname === '/api/v1/people/directory').at(-1)!.searchParams.get('q')).toBe('Alex');
 
+    const composing = [{ isComposing: true }, { keyCode: 229 }];
+    for (const mark of composing) await fireEvent.keyDown(search, { key: 'Enter', ...mark });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(timeline().filter((url) => url.searchParams.has('with'))).toHaveLength(0);
+
     await fireEvent.keyDown(search, { key: 'Enter' });
     await screen.findByText('More than one match');
     // The typed name stays beside the matches it produced.
@@ -160,6 +165,10 @@ describe('TimelineWorkspace', () => {
     expect(screen.queryByRole('region', { name: 'People' })).toBeNull();
     expect((search as HTMLInputElement).value).toBe('');
     await fireEvent.input(search, { target: { value: 'Mor' } });
+    expect(screen.getByRole('region', { name: 'People' })).toBeTruthy();
+    // Safari sends the Escape that dismisses a word after the box is already empty.
+    await fireEvent.input(search, { target: { value: '' } });
+    for (const mark of composing) await fireEvent.keyDown(search, { key: 'Escape', ...mark });
     expect(screen.getByRole('region', { name: 'People' })).toBeTruthy();
     await fireEvent.keyDown(search, { key: 'Escape' });
     expect(screen.queryByRole('region', { name: 'People' })).toBeNull();

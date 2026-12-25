@@ -2613,6 +2613,7 @@ type CliAccountResponse struct {
 	MessageCount       int64            `json:"message_count"`
 	OauthApp           *string          `json:"oauth_app,omitzero"`
 	ReanchorRequired   bool             `json:"reanchor_required"`
+	Retired            bool             `json:"retired"`
 	SourceDeletedCount int64            `json:"source_deleted_count"`
 	Type               string           `json:"type" validate:"required"`
 	VirtualAccounts    []VirtualAccount `json:"virtual_accounts,omitempty"`
@@ -18019,18 +18020,21 @@ func (s SourceReference) Validate() error {
 }
 
 type SourceStatus struct {
-	ActiveSync            *SyncRunStatus     `json:"active_sync,omitempty"`
-	CanSync               bool               `json:"can_sync"`
-	ConsecutiveFailures   *int64             `json:"consecutive_failures,omitempty"`
-	DisplayName           *string            `json:"display_name" validate:"required"`
-	FailingSince          *string            `json:"failing_since,omitzero"`
-	ID                    int64              `json:"id"`
-	Identifier            string             `json:"identifier" validate:"required"`
-	LastSuccessfulSync    *SyncRunStatus     `json:"last_successful_sync,omitempty"`
-	LastSyncAt            *string            `json:"last_sync_at" validate:"required"`
-	LatestSync            *SyncRunStatus     `json:"latest_sync,omitempty"`
-	NeedsSignIn           *bool              `json:"needs_sign_in,omitempty"`
-	NextSyncAt            *string            `json:"next_sync_at" validate:"required"`
+	ActiveSync          *SyncRunStatus `json:"active_sync,omitempty"`
+	CanSync             bool           `json:"can_sync"`
+	ConsecutiveFailures *int64         `json:"consecutive_failures,omitempty"`
+	DisplayName         *string        `json:"display_name" validate:"required"`
+	FailingSince        *string        `json:"failing_since,omitzero"`
+	ID                  int64          `json:"id"`
+	Identifier          string         `json:"identifier" validate:"required"`
+	LastSuccessfulSync  *SyncRunStatus `json:"last_successful_sync,omitempty"`
+	LastSyncAt          *string        `json:"last_sync_at" validate:"required"`
+	LatestSync          *SyncRunStatus `json:"latest_sync,omitempty"`
+	NeedsSignIn         *bool          `json:"needs_sign_in,omitempty"`
+	NextSyncAt          *string        `json:"next_sync_at" validate:"required"`
+
+	// Retired This source was merged into another source.
+	Retired               *bool              `json:"retired,omitempty"`
 	Schedule              *string            `json:"schedule,omitzero"`
 	Scheduled             bool               `json:"scheduled"`
 	SchedulerLastError    *string            `json:"scheduler_last_error,omitzero"`
