@@ -1,6 +1,9 @@
 package savedcontact_test
 
 import (
+	"bytes"
+	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -78,6 +81,47 @@ func assertSavedOwner(t *testing.T, st *store.Store, id, owner int64) {
 	require.NoError(t, err)
 	require.NotNil(t, p)
 	assert.Equal(t, owner, p.ID)
+}
+
+func TestSavedContactServicePhone(t *testing.T) {
+	for _, service := range []string{"whatsapp", "imessage"} {
+		t.Run(service, func(t *testing.T) {
+			f := storetest.New(t)
+			const phone = "+12025550143"
+			owner := curatedContact(f, store.ContactAddressPhone, phone, new(service))
+			id, err := f.Store.EnsurePhoneParticipantContext(t.Context(), phone, "Dana")
+			require.NoError(t, err)
+			require.NoError(t, f.Store.CompleteSync(f.StartSync(), ""))
+			assertSavedOwner(t, f.Store, id, owner)
+		})
+	}
+}
+
+// A shared address matches nobody, so a pass must not retry it per sender.
+func TestSavedContactSharedAddressQueries(t *testing.T) {
+	queries := func(t *testing.T, shared int) int {
+		t.Helper()
+		f := storetest.New(t)
+		for i := range shared {
+			email := fmt.Sprintf("shared%d@example.com", i)
+			f.EnsureParticipant(email, "Shared", "example.com")
+			curatedContact(f, store.ContactAddressEmail, email, nil)
+			curatedContact(f, store.ContactAddressEmail, email, nil)
+		}
+		var logs bytes.Buffer
+		previous := slog.Default()
+		store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		defer func() {
+			slog.SetDefault(previous)
+			store.ConfigureSQLLogging(store.SQLLogOptions{})
+		}()
+		f.Store.AttachSavedContacts(t.Context())
+		return strings.Count(logs.String(), "stmt=")
+	}
+	one := queries(t, 1)
+	require.Positive(t, one)
+	assert.Equal(t, one, queries(t, 10))
 }
 
 func TestSavedContactUnmatched(t *testing.T) {

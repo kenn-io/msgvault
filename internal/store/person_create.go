@@ -201,7 +201,7 @@ func (s *Store) CreateStandalonePersonContext(
 			return err
 		}
 		if input.IfExists == PersonIfExistsReturn {
-			matches, err := s.collectPersonContactMatchesTx(ctx, tx, points, formatted)
+			matches, err := s.collectPersonContactMatchesTx(ctx, tx, points, formatted, false)
 			if err != nil {
 				return err
 			}
@@ -439,8 +439,9 @@ func (s *Store) refusePersonContactDuplicateTx(
 
 // contactOwner is a person or participant that already holds a contact.
 type contactOwner struct {
-	id   int64
-	name string
+	id    int64
+	name  string
+	bound bool // the participant is already attached to a person
 }
 
 // serviceFormattedContactOwners maps the canonical form of an email or phone
@@ -467,15 +468,15 @@ func (s *Store) loadServiceFormattedContactOwnersTx(
 	owners := serviceFormattedContactOwners{
 		persons: map[string][]contactOwner{}, participants: map[string][]contactOwner{},
 	}
-	return owners, owners.load(ctx, tx, points)
+	return owners, owners.loadWhere(ctx, tx, points, "TRUE", s.cardDAVIMessageCloudUserSQL())
 }
 
 // Only query the owner sets requested by the caller.
 func (owners serviceFormattedContactOwners) load(ctx context.Context, tx *loggedTx, points []personCreateContactPoint) error {
-	return owners.loadWhere(ctx, tx, points, "TRUE")
+	return owners.loadWhere(ctx, tx, points, "TRUE", "")
 }
 
-func (owners serviceFormattedContactOwners) loadWhere(ctx context.Context, tx *loggedTx, points []personCreateContactPoint, observationWhere string) error {
+func (owners serviceFormattedContactOwners) loadWhere(ctx context.Context, tx *loggedTx, points []personCreateContactPoint, observationWhere, bridgeUser string) error {
 	// Each kind lists the normalizations whose stored values already match
 	// the canonical form, so the indexed lookup finds them.
 	canonicalNormalizations := map[ContactAddressKind][]any{
@@ -490,22 +491,32 @@ func (owners serviceFormattedContactOwners) loadWhere(ctx context.Context, tx *l
 			continue
 		}
 		placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(canonical)), ", ")
+		// A Beeper iMessage ID carries a participant's number.
+		bridged := ""
+		if kind == ContactAddressPhone && bridgeUser != "" {
+			bridged = `
+				UNION ALL SELECT pi.participant_id, COALESCE(p.display_name, ''), '', ` + bridgeUser + `,
+					EXISTS (SELECT 1 FROM person_participants pp WHERE pp.participant_id = pi.participant_id)
+				FROM participant_identifiers pi JOIN participants p ON p.id = pi.participant_id
+				WHERE pi.identifier_type = 'beeper' AND pi.scope_kind IS NULL AND pi.scope_value IS NULL`
+		}
 		for _, lookup := range []struct {
 			owners map[string][]contactOwner
 			query  string
 		}{
 			{owners.persons, `
-				SELECT c.person_id, COALESCE(p.display_name, ''), c.original_value
+				SELECT c.person_id, COALESCE(p.display_name, ''), c.original_value, CAST(NULL AS TEXT), TRUE
 				FROM person_contact_points c JOIN persons p ON p.id = c.person_id
 				WHERE c.address_kind = ? AND c.normalization NOT IN (` + placeholders + `)
 				  AND c.active_until IS NULL AND c.superseded_at IS NULL
 				ORDER BY c.person_id, c.id`},
 			{owners.participants, `
-				SELECT o.participant_id, COALESCE(p.display_name, ''), o.original_value
+				SELECT o.participant_id, COALESCE(p.display_name, ''), o.original_value, CAST(NULL AS TEXT),
+					EXISTS (SELECT 1 FROM person_participants pp WHERE pp.participant_id = o.participant_id)
 				FROM participant_contact_observations o JOIN participants p ON p.id = o.participant_id
 				WHERE o.address_kind = ? AND o.normalization NOT IN (` + placeholders + `)
-				  AND o.active_until IS NULL AND o.superseded_at IS NULL AND ` + observationWhere + `
-				ORDER BY o.participant_id, o.id`},
+				  AND o.active_until IS NULL AND o.superseded_at IS NULL AND ` + observationWhere + bridged + `
+				ORDER BY 1`},
 		} {
 			if lookup.owners == nil {
 				continue
@@ -531,8 +542,12 @@ func loadServiceFormattedRowsTx(
 	for rows.Next() {
 		var owner contactOwner
 		var original string
-		if err := rows.Scan(&owner.id, &owner.name, &original); err != nil {
+		var user *string
+		if err := rows.Scan(&owner.id, &owner.name, &original, &user, &owner.bound); err != nil {
 			return fmt.Errorf("scan service-formatted %s contact: %w", kind, err)
+		}
+		if user != nil {
+			original = cardDAVIMessageCloudPhone(*user)
 		}
 		// A value that does not normalize as this kind cannot match one.
 		canonical, err := NormalizeServiceValue(nil, kind, original)
@@ -561,11 +576,11 @@ func (s *Store) findObservedContactParticipantTx(
 	ctx context.Context, tx *loggedTx, kind ContactAddressKind, value string,
 	match *PersonContactExistsError,
 ) (bool, error) {
-	observed, observedArgs := personCreateObservedMatches(kind, value)
 	err := tx.QueryRowContext(ctx, `
 		SELECT p.id, COALESCE(p.display_name, '') FROM participants p
-		WHERE p.id IN (SELECT participant_id FROM (`+observed+`) observed)
-		ORDER BY p.id LIMIT 1`, observedArgs...).Scan(&match.ParticipantID, &match.Name)
+		WHERE p.id IN (SELECT participant_id FROM (`+s.observedContacts(false)+`) observed
+			WHERE kind = ? AND value = ?)
+		ORDER BY p.id LIMIT 1`, kind, value).Scan(&match.ParticipantID, &match.Name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -719,7 +734,7 @@ func (s *Store) seedPersonProfileTx(
 			if err != nil {
 				return nil, err
 			}
-			matches, err := s.collectPersonContactMatchesTx(ctx, tx, single, formatted)
+			matches, err := s.collectPersonContactMatchesTx(ctx, tx, single, formatted, false)
 			if err != nil {
 				return nil, err
 			}
