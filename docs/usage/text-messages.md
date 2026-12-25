@@ -145,12 +145,12 @@ date order or timezone.
   separator fail preflight before opening the archive; dated prose and clocks
   stay in the preceding message body. Inputs are bounded to 128 MiB, 250,000
   records, and 1 MiB per record.
-- **Media.** WhatsApp's line-ending `<attached: NAME>` and whole-line
-  `NAME (file attached)` markers resolve inside `--media-dir` (regular files up to 100 MiB, rejecting path
-  traversal and symlinks outside the directory). Missing files can be supplied
-  on a later import of the same TXT; once archived, the first stored file is
-  kept. `<Media omitted>` and marked English iPhone `… omitted` placeholders
-  count omitted media.
+- **Media.** WhatsApp's line-ending `<attached: NAME>` and whole-line `NAME
+  (file attached)` markers resolve inside `--media-dir` (regular files up to 100
+  MiB, rejecting path traversal and symlinks outside the directory). Missing
+  files can be supplied on a later import of the same TXT; once archived, the
+  first stored file is kept. `<Media omitted>` and marked English iPhone `…
+  omitted` placeholders count omitted media.
 
 ### Apple WhatsApp on macOS
 
