@@ -17,7 +17,11 @@ import (
 // (info.version). It tracks the HTTP wire contract, not the binary build
 // version, so clients can reason about compatibility independently of releases.
 //
-// Record each change with a summary in internal/api/testdata/api-version-contracts.
+// An additive change needs no bump unless an older server would widen results or
+// actions (for example, by ignoring a new filter), which takes the next minor. A
+// breaking change, including a change in what an existing route or field means,
+// takes the next major.
+// Record each bump with a summary in internal/api/testdata/api-version-contracts.
 // See docs/development.md#api-schema-version-maintenance. Do not add entries here.
 //
 // 1.1.0: GET /api/v1/cli/search no longer blocks on the FTS completeness

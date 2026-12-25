@@ -472,7 +472,9 @@ docker exec msgvault msgvault sync-full you@gmail.com
 If a CLI command stops before reaching the archive with an error that the
 daemon's API schema version is older than the CLI's API schema, upgrade and
 restart the remote server first (`docker-compose pull && docker-compose up -d`)
-so the server is at the CLI's version or newer.
+so the server is at the CLI's version or newer. A server that passes this
+check can still lack a newer route or option, so if a new command or option
+doesn't work, upgrade the server the same way.
 
 ### Account not syncing after import
 
