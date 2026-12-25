@@ -412,10 +412,9 @@ var personRelationshipDeleteCmd = &cobra.Command{
 }
 
 var personRelationshipReviewsCmd = &cobra.Command{
-	Use:     "reviews",
-	PreRunE: refuseBlankFlags("status"),
-	Short:   "List imported vCard RELATED values awaiting review",
-	Args:    cobra.NoArgs,
+	Use:   "reviews",
+	Short: "List imported vCard RELATED values awaiting review",
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		status := strings.TrimSpace(relationshipReviewStatus)
 		query := &generated.ListPersonRelationshipReviewsQuery{}

@@ -4,8 +4,6 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-
-	"go.kenn.io/msgvault/internal/cliprogress"
 )
 
 var rebuildFTSCmd = &cobra.Command{
@@ -43,13 +41,13 @@ func runHTTPRebuildFTS(cmd *cobra.Command) error {
 	errOut := cmd.ErrOrStderr()
 	_, _ = fmt.Fprintln(errOut, "Rebuilding full-text search index...")
 	n, err := st.RebuildCLIFTS(cmd.Context(), func(done, total int64) {
-		cliprogress.WritePercent(errOut, done, total)
+		writeCLIProgressPercent(errOut, done, total)
 	})
 	if err != nil {
 		_, _ = fmt.Fprintln(errOut)
 		return fmt.Errorf("rebuild FTS: %w", err)
 	}
-	cliprogress.WriteIndexedComplete(errOut, n)
+	writeCLIIndexedProgressComplete(errOut, n)
 	return nil
 }
 

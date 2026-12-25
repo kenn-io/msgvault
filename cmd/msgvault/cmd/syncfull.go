@@ -15,9 +15,6 @@ import (
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
-	"golang.org/x/oauth2"
-
-	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/gmail"
@@ -26,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/sync"
+	"golang.org/x/oauth2"
 )
 
 var (
@@ -42,7 +40,7 @@ var (
 
 var syncFullCmd = &cobra.Command{
 	Use:     "sync-full [email]",
-	PreRunE: refuseBlankSelector("account", "query", "after", "before", "folder", "skip-folder"),
+	PreRunE: refuseBlankSelector("account", "query", "after", "before", "skip-folder"),
 	Short:   "Perform a full sync of Gmail accounts",
 	Long: `Perform a full synchronization of a Gmail account.
 
@@ -884,6 +882,21 @@ func buildSyncQuery() string {
 }
 
 // CLIProgress implements gmail.SyncProgressWithDate for terminal output.
+// progressOutputMode selects how CLIProgress renders updates.
+type progressOutputMode int
+
+const (
+	// progressModeAuto detects the mode from stdout on first use.
+	progressModeAuto progressOutputMode = iota
+	// progressModeTTY redraws a single status line in place with \r.
+	progressModeTTY
+	// progressModePlain emits one newline-terminated update at a lower
+	// cadence. Used when stdout is a pipe — the daemon CLI subprocess,
+	// redirected output, CI — where \r overwriting cannot work and would
+	// interleave with stderr into one unreadable blob.
+	progressModePlain
+)
+
 const (
 	cliProgressTTYInterval   = 2 * time.Second
 	cliProgressPlainInterval = 30 * time.Second
@@ -900,7 +913,7 @@ type CLIProgress struct {
 	processed int64
 	added     int64
 	skipped   int64
-	mode      cliprogress.Mode
+	mode      progressOutputMode
 	out       io.Writer // defaults to os.Stdout; tests inject a buffer
 
 	printedProgress bool      // a sync progress line has been printed
@@ -953,7 +966,7 @@ func (p *CLIProgress) OnLatestDate(date time.Time) {
 // a permanent summary line so even an instant all-skipped resync shows
 // what happened.
 func (p *CLIProgress) OnIMAPListProgress(done, total int, mailbox string, found, unchanged int) {
-	tty := p.outputMode() == cliprogress.ModeTTY
+	tty := p.outputMode() == progressModeTTY
 
 	if done >= total {
 		prefix := ""
@@ -994,12 +1007,12 @@ func (p *CLIProgress) OnIMAPListProgress(done, total int, mailbox string, found,
 	_, _ = fmt.Fprintf(p.writer(), "  Checking folders: %d/%d\n", done, total)
 }
 
-func (p *CLIProgress) outputMode() cliprogress.Mode {
-	if p.mode == cliprogress.ModeAuto {
+func (p *CLIProgress) outputMode() progressOutputMode {
+	if p.mode == progressModeAuto {
 		if isatty.IsTerminal(os.Stdout.Fd()) || isatty.IsCygwinTerminal(os.Stdout.Fd()) {
-			p.mode = cliprogress.ModeTTY
+			p.mode = progressModeTTY
 		} else {
-			p.mode = cliprogress.ModePlain
+			p.mode = progressModePlain
 		}
 	}
 	return p.mode
@@ -1018,7 +1031,7 @@ func (p *CLIProgress) printProgress() {
 	// The first line always prints so a slow fetch (IMAP especially)
 	// shows signs of life as soon as the first page completes.
 	interval := cliProgressTTYInterval
-	if p.outputMode() == cliprogress.ModePlain {
+	if p.outputMode() == progressModePlain {
 		interval = cliProgressPlainInterval
 	}
 	if p.printedProgress && time.Since(p.lastPrint) < interval {
@@ -1034,7 +1047,7 @@ func (p *CLIProgress) printProgress() {
 	}
 
 	// Format elapsed time nicely
-	elapsedStr := cliprogress.FormatDuration(elapsed, cliprogress.DurationSpaced)
+	elapsedStr := formatCLIProgressDuration(elapsed, cliProgressDurationSpaced)
 
 	// Format latest message date if available
 	dateStr := ""
@@ -1042,7 +1055,7 @@ func (p *CLIProgress) printProgress() {
 		dateStr = " | Latest: " + p.latestDate.Format("Jan 2006")
 	}
 
-	if p.outputMode() == cliprogress.ModePlain {
+	if p.outputMode() == progressModePlain {
 		_, _ = fmt.Fprintf(p.writer(),
 			"  Scanned: %07d | Added: %07d | Skipped: %07d | Rate: %.1f/s | Elapsed: %s%s\n",
 			p.processed, p.added, p.skipped, rate, elapsedStr, dateStr)
@@ -1054,7 +1067,7 @@ func (p *CLIProgress) printProgress() {
 }
 
 func (p *CLIProgress) OnComplete(summary *gmail.SyncSummary) {
-	if p.outputMode() == cliprogress.ModePlain {
+	if p.outputMode() == progressModePlain {
 		return // every plain-mode update already ended its line
 	}
 	_, _ = fmt.Fprintln(p.writer()) // terminate the in-place progress line

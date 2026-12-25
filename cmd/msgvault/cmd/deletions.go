@@ -24,7 +24,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
@@ -1745,9 +1744,9 @@ func (p *CLIDeletionProgress) OnProgress(processed, succeeded, failed int) {
 	processedThisRun := processed - p.resumeOffset
 	if processedThisRun > 0 && processed < p.total {
 		remaining := time.Duration(float64(elapsed) / float64(processedThisRun) * float64(p.total-processed))
-		eta = cliprogress.FormatDuration(remaining, cliprogress.DurationCompactMinutes) + " remaining"
+		eta = formatCLIProgressDuration(remaining, cliProgressDurationCompactMinutes) + " remaining"
 	} else if processed >= p.total {
-		eta = cliprogress.FormatDuration(elapsed, cliprogress.DurationCompactMinutes) + " elapsed"
+		eta = formatCLIProgressDuration(elapsed, cliProgressDurationCompactMinutes) + " elapsed"
 	} else {
 		eta = "calculating..."
 	}
@@ -1765,9 +1764,9 @@ func (p *CLIDeletionProgress) OnProgress(processed, succeeded, failed int) {
 }
 
 func (p *CLIDeletionProgress) progressBar(pct float64, width int) string {
-	style := cliprogress.DeletionStyle
+	style := cliDeletionProgressStyle
 	style.Width = width
-	return cliprogress.FormatBar(pct, style)
+	return formatCLIProgressBar(pct, style)
 }
 
 func (p *CLIDeletionProgress) OnComplete(succeeded, failed int) {
@@ -1779,10 +1778,10 @@ func (p *CLIDeletionProgress) OnComplete(succeeded, failed int) {
 	}
 	if failed == 0 {
 		fmt.Printf("  Done: %d deleted in %s\n",
-			succeeded, cliprogress.FormatDuration(elapsed, cliprogress.DurationCompactMinutes))
+			succeeded, formatCLIProgressDuration(elapsed, cliProgressDurationCompactMinutes))
 	} else {
 		fmt.Printf("  Done: %d deleted, %d failed in %s\n",
-			succeeded, failed, cliprogress.FormatDuration(elapsed, cliprogress.DurationCompactMinutes))
+			succeeded, failed, formatCLIProgressDuration(elapsed, cliProgressDurationCompactMinutes))
 	}
 }
 

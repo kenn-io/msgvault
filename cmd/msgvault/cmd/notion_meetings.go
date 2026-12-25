@@ -218,7 +218,7 @@ var addNotionMeetingsCmd = &cobra.Command{
 
 var syncNotionMeetingsCmd = &cobra.Command{
 	Use:     "sync-notion-meetings [identifier]",
-	PreRunE: refuseBlankSelector("identifier", "after"),
+	PreRunE: refuseBlankFlags("after"),
 	Short:   "Sync Notion AI Meeting Notes",
 	Long: `Sync the latest visible Notion AI Meeting Notes into the canonical meeting archive.
 

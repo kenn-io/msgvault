@@ -17,9 +17,8 @@ var updateAccountCmd = newUpdateAccountCmd()
 
 func newUpdateAccountCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "update-account [account]",
-		PreRunE: refuseBlankSelector("account"),
-		Short:   "Update account settings",
+		Use:   "update-account [account]",
+		Short: "Update account settings",
 		Long: `Update settings for an existing account.
 
 Set a display name or archive alias. Provider credentials and identifiers

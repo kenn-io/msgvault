@@ -24,9 +24,8 @@ func newPersonDirectoryCommand() *cobra.Command {
 	var organization, category, contactState string
 	var organizationID, limit int64
 	command := &cobra.Command{
-		Use:     "directory",
-		PreRunE: refuseBlankFlags("address", "cadence", "category", "contact-state", "last-contact-after", "last-contact-before", "organization", "query"),
-		Short:   "Find saved people by name, address, or last contact",
+		Use:   "directory",
+		Short: "Find saved people by name, address, or last contact",
 		Long: `Find durable people without semantic search or changing profiles.
 --query uses lexical matching over current curated names, contact points,
 and organizations. --address matches a literal, case-insensitive substring

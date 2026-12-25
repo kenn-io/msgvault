@@ -231,7 +231,6 @@ func newAddCalendarLocalCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&calAddAll, "all-calendars", false, "include reader/freeBusyReader calendars (default: owner+writer)")
 	cmd.Flags().StringVar(&calAddMinRole, "min-access-role", "", "minimum access role: owner|writer|reader")
 	cmd.Flags().StringSliceVar(&calAddCalendars, "calendars", nil, "comma-separated calendar IDs to register (default: by access role)")
-	keepBlankItems(cmd.Flags(), "calendars")
 	cmd.Flags().BoolVar(&calAddMicrosoft, "microsoft", false, "archive the calendars of a Microsoft 365 or Outlook.com mailbox through Microsoft Graph (read-only)")
 	registerOAuthPreflightedFlag(cmd)
 	cmd.Flags().Bool(calScopeEscalationConfirmedFlag, false, "Internal: Calendar scope escalation was already accepted by the frontend CLI")
@@ -606,7 +605,6 @@ func newSyncCalendarLocalCmdWithClientBuilder(buildClient calendarSyncClientBuil
 	cmd.Flags().BoolVar(&calSyncAll, "all-calendars", false, "include reader/freeBusyReader calendars")
 	cmd.Flags().StringVar(&calSyncMinRole, "min-access-role", "", "minimum access role: owner|writer|reader")
 	cmd.Flags().StringSliceVar(&calSyncCalendars, "calendar", nil, "restrict to specific calendar IDs")
-	keepBlankItems(cmd.Flags(), "calendar")
 	return cmd
 }
 

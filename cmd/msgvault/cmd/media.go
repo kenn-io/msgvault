@@ -21,7 +21,7 @@ func newMediaCmd(open func(context.Context) (*daemonclient.Client, func(), error
 	var request daemonclient.MediaSearchOptions
 	var directions []string
 	var jsonOutput bool
-	search := &cobra.Command{Use: "search <query>", PreRunE: refuseBlankFlags("direction"), Short: "Find transcript and document text in visible messages", Args: cobra.MinimumNArgs(1), RunE: func(command *cobra.Command, args []string) (result error) {
+	search := &cobra.Command{Use: "search <query>", Short: "Find transcript and document text in visible messages", Args: cobra.MinimumNArgs(1), RunE: func(command *cobra.Command, args []string) (result error) {
 		request.Query = strings.Join(args, " ")
 		if request.Limit < 1 || (command.Flags().Changed("person") && request.PersonID <= 0) {
 			return usageErr(command, errors.New("limit and explicit --person must be positive"))
@@ -102,7 +102,6 @@ func newMediaCmd(open func(context.Context) (*daemonclient.Client, func(), error
 	search.Flags().StringVar(&request.Mode, "mode", "lexical", "Search mode: lexical, semantic, or hybrid")
 	search.Flags().Int64Var(&request.PersonID, "person", 0, "Limit to one durable person")
 	search.Flags().StringSliceVar(&directions, "direction", nil, "Person relation: from_person, to_person, or group")
-	keepBlankItems(search.Flags(), "direction")
 	search.Flags().IntVarP(&request.Limit, "limit", "n", 20, "Maximum occurrences per list, 1 to 100")
 	search.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
 	clisearch.SetKeywords(search, "extracted document attachments")

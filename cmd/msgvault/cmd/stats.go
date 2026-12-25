@@ -18,9 +18,8 @@ var (
 )
 
 var statsCmd = &cobra.Command{
-	Use:     "stats",
-	PreRunE: refuseBlankFlags("account", "collection"),
-	Short:   "Show archive message, thread, attachment and account totals",
+	Use:   "stats",
+	Short: "Show archive message, thread, attachment and account totals",
 	Long: `Print archive totals: messages, threads, attachments, labels, accounts,
 and database size. Messages includes active messages and those deleted at
 the source, with separate counts when source-deleted messages exist.

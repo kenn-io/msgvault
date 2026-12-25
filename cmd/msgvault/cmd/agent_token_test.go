@@ -38,7 +38,7 @@ func runAgentTokenCommand(
 	cmd := &cobra.Command{Use: template.Use, Args: template.Args, RunE: template.RunE}
 	cmd.Flags().AddFlagSet(template.Flags())
 	cmd.Flags().VisitAll(func(flag *pflag.Flag) {
-		if value, ok := flag.Value.(pflag.SliceValue); ok && (flag.DefValue == "[]" || flag.DefValue == "") {
+		if value, ok := flag.Value.(pflag.SliceValue); ok && flag.DefValue == "[]" {
 			require.NoError(t, value.Replace(nil))
 		} else {
 			require.NoError(t, flag.Value.Set(flag.DefValue))
@@ -800,11 +800,4 @@ func TestAgentTokenIncomingSenderFlagAndViews(t *testing.T) {
 	output, err = runAgentTokenCommand(ctx, t, agentTokenListCmd)
 	requirementsForTest.NoError(err)
 	assertionsForTest.Contains(output, "incoming senders: codes@example.test,alerts@example.test")
-}
-
-func TestParseAgentTokenSourceIDsRefusesBlankItem(t *testing.T) {
-	for _, raw := range []string{"1, ", "1,,2", ",1"} {
-		_, err := parseAgentTokenSourceIDs(raw)
-		require.ErrorContains(t, err, "invalid --source-ids: blank value", raw)
-	}
 }

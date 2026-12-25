@@ -141,7 +141,7 @@ var addBlandCmd = &cobra.Command{
 
 var syncBlandCmd = &cobra.Command{
 	Use:     "sync-bland [identifier]",
-	PreRunE: refuseBlankSelector("identifier", "after"),
+	PreRunE: refuseBlankFlags("after"),
 	Short:   "Sync Bland recorded calls",
 	Long: `Archive Bland calls, their summaries, retained transcripts and recordings as meetings.
 With no identifier, sync every configured [[bland]] source. --limit bounds the

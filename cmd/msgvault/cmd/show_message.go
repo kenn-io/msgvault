@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-
-	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -159,7 +157,7 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	_, _ = fmt.Fprintf(output, "Date:    %s\n", textutil.FormatMessageDate(msg.SentAt, time.RFC1123))
 
 	// Size
-	_, _ = fmt.Fprintf(output, "Size:    %s\n", cliprogress.FormatSize(msg.SizeEstimate))
+	_, _ = fmt.Fprintf(output, "Size:    %s\n", formatSize(msg.SizeEstimate))
 
 	// Labels
 	if len(msg.Labels) > 0 {
@@ -185,7 +183,7 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 			if att.URL != "" {
 				_, _ = fmt.Fprintf(output, "  • %s (%s, link) %s\n", filename, textutil.SanitizeTerminal(att.MimeType), textutil.SanitizeTerminal(att.URL))
 			} else {
-				_, _ = fmt.Fprintf(output, "  • %s (%s, %s)\n", filename, textutil.SanitizeTerminal(att.MimeType), cliprogress.FormatSize(att.Size))
+				_, _ = fmt.Fprintf(output, "  • %s (%s, %s)\n", filename, textutil.SanitizeTerminal(att.MimeType), formatSize(att.Size))
 			}
 			for _, ref := range att.Docbank {
 				_, _ = fmt.Fprintf(output, "    Docbank node %d (%s)\n", ref.NodeID, textutil.SanitizeTerminal(ref.Endpoint+ref.Folder))

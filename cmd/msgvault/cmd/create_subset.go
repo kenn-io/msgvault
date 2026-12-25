@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-
-	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -166,7 +164,7 @@ func runCreateSubset(cmd *cobra.Command, args []string) error {
 			result.PersonMergePackets, result.OmittedPersonMergePackets)
 	}
 	writeAttachmentOmissionSummary(os.Stdout, os.Stderr, result.OmittedAttachmentFiles)
-	fmt.Printf("Database size: %s\n", cliprogress.FormatSize(result.DBSize))
+	fmt.Printf("Database size: %s\n", formatSize(result.DBSize))
 
 	if int64(subsetRows) > result.Messages {
 		fmt.Fprintf(os.Stderr,

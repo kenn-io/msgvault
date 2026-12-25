@@ -128,7 +128,7 @@ Examples:
 
 var syncMuesliCmd = &cobra.Command{
 	Use:     "sync-muesli [identifier]",
-	PreRunE: refuseBlankSelector("identifier", "after"),
+	PreRunE: refuseBlankFlags("after"),
 	Short:   "Sync meetings from a local Muesli database",
 	Long: `Archive completed Muesli meetings: AI notes, typed notes, transcript, and
 participant emails. With no identifier, every configured [[muesli]] source is

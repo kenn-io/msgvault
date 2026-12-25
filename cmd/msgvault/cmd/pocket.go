@@ -125,7 +125,7 @@ func pocketImportOptions(cmd *cobra.Command) (pocket.ImportOptions, error) {
 }
 
 func newSyncPocketCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "sync-pocket [identifier]", PreRunE: refuseBlankSelector("identifier", "after"), Short: "Sync Pocket transcripts, summaries, and actions", Long: `Sync configured personal Pocket accounts into the meeting archive.
+	cmd := &cobra.Command{Use: "sync-pocket [identifier]", PreRunE: refuseBlankFlags("after"), Short: "Sync Pocket transcripts, summaries, and actions", Long: `Sync configured personal Pocket accounts into the meeting archive.
 
 Each run enumerates all metadata and fetches details in least-attempted order.
 Limited and failed runs preserve that order. Processing sections retain prior

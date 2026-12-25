@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-
-	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
@@ -40,9 +38,8 @@ var (
 )
 
 var searchCmd = &cobra.Command{
-	Use:     "search <query>",
-	PreRunE: refuseBlankFlags("account", "collection", "message-type"),
-	Short:   "Search messages using Gmail-like query syntax",
+	Use:   "search <query>",
+	Short: "Search messages using Gmail-like query syntax",
 	Long: `Search your archive using Gmail-like query syntax. Email, chat, and
 meeting records are all searchable; use message_type: to narrow to one of them.
 
@@ -432,7 +429,7 @@ func formatSummarySize(size int64) string {
 	if size <= 0 {
 		return "-"
 	}
-	return cliprogress.FormatSize(size)
+	return formatSize(size)
 }
 
 func summaryFromDisplay(msg query.MessageSummary) string {
@@ -541,5 +538,4 @@ func init() {
 		"Source deletion scope: active|deleted|any (FTS mode only; [search] default_deletion_scope sets the FTS default)")
 	searchCmd.Flags().StringSliceVar(&searchMessageTypes, "message-type", nil,
 		"Limit results to message type(s), e.g. email, sms, calendar_event, meeting_transcript, or an imported type")
-	keepBlankItems(searchCmd.Flags(), "message-type")
 }

@@ -18,11 +18,9 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/packstore"
-
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/backupapp"
 	"go.kenn.io/msgvault/internal/cachebuild"
-	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query/cachepub"
@@ -59,7 +57,7 @@ var (
 
 	// backupCreateProgress selects backup create's progress rendering mode:
 	// auto (default), bar, or plain. It is hidden/undocumented — see
-	// cliprogress.ResolveClientBackupFlag for why it exists
+	// resolveClientBackupProgressFlag in backup_progress.go for why it exists
 	// at all (the daemon-proxied subprocess can't detect the real terminal).
 	backupCreateProgress string
 )
@@ -99,18 +97,14 @@ var backupVerifyCmd = &cobra.Command{
 	Use:   "verify [SNAPSHOT]",
 	Short: "Verify backup repository integrity",
 	Args:  cobra.MaximumNArgs(1),
-	// A blank snapshot ID would select the latest snapshot.
-	PreRunE: refuseBlankSelector("snapshot ID"),
-	RunE:    runBackupVerify,
+	RunE:  runBackupVerify,
 }
 
 var backupRestoreCmd = &cobra.Command{
 	Use:   "restore [SNAPSHOT]",
 	Short: "Restore a snapshot into a target directory",
 	Args:  cobra.MaximumNArgs(1),
-	// A blank snapshot ID would select the latest snapshot.
-	PreRunE: refuseBlankSelector("snapshot ID"),
-	RunE:    runBackupRestore,
+	RunE:  runBackupRestore,
 }
 
 // resolveBackupRepo applies the standard --repo precedence for every backup
@@ -189,7 +183,7 @@ func printBackupSnapshots(w io.Writer, snapshots []*backup.Manifest) error {
 			documentText = "normalized plaintext"
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			m.SnapshotID, m.CreatedAt, formatCount(st.Messages), documentText, cliprogress.FormatSize(m.BytesAdded), tag)
+			m.SnapshotID, m.CreatedAt, formatCount(st.Messages), documentText, formatSize(m.BytesAdded), tag)
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("write backup list output: %w", err)
@@ -218,17 +212,17 @@ func runBackupVerify(cmd *cobra.Command, args []string) error {
 	// only admits "backup create"), so cmd.OutOrStdout() here is always the
 	// real end-user process's own stdout: auto-detection is safe without a
 	// --progress flag to route it through a subprocess boundary.
-	renderer := cliprogress.NewBackupVerifyRenderer(cmd.OutOrStdout())
+	renderer := newBackupVerifyProgressRenderer(cmd.OutOrStdout())
 	// An error mid-stage leaves the in-place TTY line open; close it so the
 	// error prints on its own row.
-	defer renderer.Finish()
+	defer renderer.finish()
 	result, err := backup.Verify(cmd.Context(), r, backupapp.New(Version), backup.VerifyOptions{
 		SnapshotID:  snapshotID,
 		All:         backupVerifyAll,
 		Quick:       backupVerifyQuick,
 		ForceUnlock: backupVerifyForceUnlock,
 		Jobs:        backupVerifyJobs,
-		Progress:    renderer.Handle,
+		Progress:    renderer.handle,
 	})
 	if err != nil {
 		return fmt.Errorf("verifying backup repository: %w", err)
@@ -270,7 +264,7 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 				return fmt.Errorf("--%s cannot be used with --permissions-only", name)
 			}
 		}
-		if len(args) == 0 {
+		if len(args) == 0 || args[0] == "" {
 			return errors.New("--permissions-only requires an explicit snapshot ID")
 		}
 		if runtime.GOOS != "windows" {
@@ -305,8 +299,8 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 {
 		snapshotID = args[0]
 	}
-	renderer := cliprogress.NewBackupRenderer(cmd.OutOrStdout(), cliprogress.ModeAuto)
-	defer renderer.Finish()
+	renderer := newBackupProgressRenderer(cmd.OutOrStdout(), progressModeAuto)
+	defer renderer.finish()
 	looseAttachments := backupRestoreLooseAttachments || cfg.Data.LooseAttachments
 	res, err := backup.Restore(cmd.Context(), r, backupapp.New(Version), backup.RestoreOptions{
 		SnapshotID:         snapshotID,
@@ -315,7 +309,7 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 		Jobs:               backupRestoreJobs,
 		ForceUnlock:        backupRestoreForceUnlock,
 		SkipIntegrityCheck: !backupRestoreIntegrityCheck,
-		Progress:           renderer.Handle,
+		Progress:           renderer.handle,
 		PackedContent:      backupRestorePackedContentTarget(looseAttachments),
 		TargetCoordinator:  targetCoordinatorOption,
 		AuxiliaryTarget:    backupapp.NewDocumentAuxiliaryTarget(),
@@ -324,7 +318,7 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("restoring snapshot: %w", err)
 	}
 	restored, err := secureRestoredTokens(cmd.Context(), r, res.SnapshotID, backupRestoreTarget, false)
-	renderer.Finish()
+	renderer.finish()
 	summaryErr := printBackupRestoreSummary(cmd.OutOrStdout(), backupRestoreTarget, res, looseAttachments)
 	if slices.Contains(restored, restoredConfigName) {
 		summaryErr = errors.Join(summaryErr, printRestoredConfigNotice(cmd.OutOrStdout(), backupRestoreTarget))
@@ -826,9 +820,9 @@ func printBackupRestoreSummary(w io.Writer, target string, res *backup.RestoreRe
 	}
 	lines := []string{
 		fmt.Sprintf("Restored snapshot %s to %s\n", res.SnapshotID, target),
-		fmt.Sprintf("Database: %s (%s)\n", res.DBPath, cliprogress.FormatSize(res.DBBytes)),
+		fmt.Sprintf("Database: %s (%s)\n", res.DBPath, formatSize(res.DBBytes)),
 		fmt.Sprintf("Attachments: %d (%s); %d packed in %d pack(s), %d loose\n",
-			res.AttachmentBlobs, cliprogress.FormatSize(res.AttachmentBytes), res.PackedAttachmentBlobs,
+			res.AttachmentBlobs, formatSize(res.AttachmentBytes), res.PackedAttachmentBlobs,
 			res.AttachmentPacks, res.LooseAttachmentBlobs),
 	}
 	if len(res.PackFallbacks) > 0 {
@@ -1051,7 +1045,7 @@ func runBackupCreate(cmd *cobra.Command, args []string) error {
 		// real terminal, so its own auto-detection would always fall back to
 		// plain. Resolve "auto" here, using the client's own terminal, and
 		// forward the resolved value explicitly.
-		if err := cliprogress.ResolveClientBackupFlag(cmd); err != nil {
+		if err := resolveClientBackupProgressFlag(cmd); err != nil {
 			return err
 		}
 		return runDaemonCLICommandHTTPFromCobra(cmd, args)
@@ -1144,12 +1138,12 @@ func runBackupCreateLocal(cmd *cobra.Command) error {
 	// "plain" using its own terminal before forwarding this flag; "auto" only
 	// reaches this local-mode fallback in a hypothetical direct (non-proxied)
 	// invocation, in which case it resolves from this process's own stdout.
-	mode, err := cliprogress.BackupModeFromFlag(backupCreateProgress)
+	mode, err := backupProgressModeFromFlag(backupCreateProgress)
 	if err != nil {
 		return err
 	}
-	renderer := cliprogress.NewBackupRenderer(cmd.OutOrStdout(), mode)
-	defer renderer.Finish()
+	renderer := newBackupProgressRenderer(cmd.OutOrStdout(), mode)
+	defer renderer.finish()
 
 	extras, err := backupExtrasSpec(cfg)
 	if err != nil {
@@ -1170,7 +1164,7 @@ func runBackupCreateLocal(cmd *cobra.Command) error {
 		Freezer:               freezer,
 		ForceUnlock:           backupCreateForceUnlock,
 		Jobs:                  backupCreateJobs,
-		Progress:              renderer.Handle,
+		Progress:              renderer.handle,
 	})
 	if err != nil {
 		return fmt.Errorf("creating backup snapshot: %w", err)
@@ -1182,7 +1176,7 @@ func runBackupCreateLocal(cmd *cobra.Command) error {
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created snapshot %s (parent: %s)\n", m.SnapshotID, parent)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Packs added: %d\n", len(m.NewPacks))
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Bytes added: %s\n", cliprogress.FormatSize(m.BytesAdded))
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Bytes added: %s\n", formatSize(m.BytesAdded))
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Duration: %.1fs\n", m.DurationSeconds)
 	return nil
 }

@@ -129,7 +129,7 @@ Examples:
 
 var syncOmiCmd = &cobra.Command{
 	Use:     "sync-omi [identifier]",
-	PreRunE: refuseBlankSelector("identifier", "after"),
+	PreRunE: refuseBlankFlags("after"),
 	Short:   "Sync Omi meeting conversations and transcripts",
 	Long: `Sync meeting conversations and transcripts from Omi.
 

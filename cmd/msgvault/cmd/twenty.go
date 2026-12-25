@@ -106,7 +106,7 @@ var addTwentyCmd = &cobra.Command{
 }
 
 var syncTwentyCmd = &cobra.Command{
-	Use: "sync-twenty [identifier]", PreRunE: refuseBlankSelector("identifier", "after"), Short: "Sync Twenty Call Recorder meetings",
+	Use: "sync-twenty [identifier]", PreRunE: refuseBlankFlags("after"), Short: "Sync Twenty Call Recorder meetings",
 	Long: `Sync summaries and diarized transcripts from Twenty's read-only API.
 
 Each run reads recordings updated since the last successful run. --full

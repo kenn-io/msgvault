@@ -164,7 +164,6 @@ func addMeetingScopeFlags(command *cobra.Command, scope *meetingScopeFlags) {
 	command.Flags().Int64SliceVar(&scope.messageIDs, "id", nil, "Meeting message ID (repeatable)")
 	command.Flags().Int64SliceVar(&scope.sourceIDs, "source-id", nil, "Source ID (repeatable)")
 	command.Flags().StringSliceVar(&scope.domains, "domain", nil, "Exact participant domain (repeatable)")
-	keepBlankItems(command.Flags(), "domain")
 	command.Flags().Int64SliceVar(&scope.participantIDs, "participant-id", nil, "Exact participant ID (repeatable)")
 	command.Flags().Int64Var(&scope.personID, "person-id", 0, "Durable person ID")
 	command.Flags().StringVar(&scope.after, "after", "", "Meetings on or after YYYY-MM-DD")
@@ -262,10 +261,9 @@ func newMeetingActionsCommand(deps meetingCommandDeps) *cobra.Command {
 	var limit int64
 	var jsonOutput bool
 	command := &cobra.Command{
-		Use:     "actions",
-		PreRunE: refuseBlankFlags("after", "before", "domain", "assignee", "status", "query"),
-		Short:   "List archived meeting action evidence",
-		Args:    cobra.NoArgs,
+		Use:   "actions",
+		Short: "List archived meeting action evidence",
+		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			scope, err := scopeFlags.request(command)
 			if err != nil {
@@ -368,10 +366,9 @@ func newMeetingMetricsCommand(deps meetingCommandDeps) *cobra.Command {
 	var scopeFlags meetingScopeFlags
 	var jsonOutput bool
 	command := &cobra.Command{
-		Use:     "metrics",
-		PreRunE: refuseBlankFlags("after", "before", "domain"),
-		Short:   "Show archived meeting duration metrics",
-		Args:    cobra.NoArgs,
+		Use:   "metrics",
+		Short: "Show archived meeting duration metrics",
+		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			scope, err := scopeFlags.request(command)
 			if err != nil {

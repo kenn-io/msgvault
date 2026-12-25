@@ -66,10 +66,9 @@ func newPersonFilesCommand(deps personFilesCommandDeps) *cobra.Command {
 	var limit int
 	var jsonOutput, fuzzyFilename bool
 	command := &cobra.Command{
-		Use:     "files <person-id>",
-		PreRunE: refuseBlankFlags("after", "before", "direction", "filename", "mime-family", "query"),
-		Short:   "Retrieve files related to one durable person",
-		Args:    cobra.ExactArgs(1),
+		Use:   "files <person-id>",
+		Short: "Retrieve files related to one durable person",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			personID, err := positivePersonCLIArg(command, args[0], personValue)
 			if err != nil {
@@ -213,11 +212,9 @@ func newPersonFilesCommand(deps personFilesCommandDeps) *cobra.Command {
 		},
 	}
 	command.Flags().StringSliceVar(&rawDirections, "direction", nil, "Person relation: from_person, to_person, or group")
-	keepBlankItems(command.Flags(), "direction")
 	command.Flags().StringVar(&afterValue, "after", "", "Only messages on or after YYYY-MM-DD or RFC3339")
 	command.Flags().StringVar(&beforeValue, "before", "", "Only messages before YYYY-MM-DD or RFC3339")
 	command.Flags().StringSliceVar(&rawMIMEFamilies, "mime-family", nil, "Stable MIME family (repeatable)")
-	keepBlankItems(command.Flags(), "mime-family")
 	command.Flags().StringVar(&filename, "filename", "", "Case-insensitive filename substring")
 	command.Flags().BoolVar(&fuzzyFilename, "fuzzy-filename", false, "Suggest typo-tolerant filenames in the metadata lane (default limit 20)")
 	command.Flags().StringVar(&lane, "lane", personFilesLaneMetadata, "Retrieval lane: metadata, visual, or all")

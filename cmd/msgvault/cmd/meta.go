@@ -122,7 +122,7 @@ func newAddFacebookCommentsCmd() *cobra.Command {
 func newSyncFacebookCommentsCmd() *cobra.Command {
 	options := meta.ImportOptions{MaxRequests: meta.DefaultMaxRequests}
 	cmd := &cobra.Command{
-		Use: "sync [identifier]", PreRunE: refuseBlankSelector("identifier"), Short: "Archive Facebook Page comments and nested replies",
+		Use: "sync [identifier]", Short: "Archive Facebook Page comments and nested replies",
 		Long: "Sync Facebook Page comments for registered [[facebook_comments]] profiles. Scan returned organic, visitor and ad posts, retaining independent resumable progress for each surface. Tokens come from the daemon environment. Partial writes stay searchable; missing or inaccessible objects never delete archived history.",
 		Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			if options.MaxRequests <= 0 {

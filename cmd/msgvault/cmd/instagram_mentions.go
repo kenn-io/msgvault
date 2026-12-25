@@ -103,7 +103,7 @@ func newAddInstagramMentionsCmd() *cobra.Command {
 func newSyncInstagramMentionsCmd() *cobra.Command {
 	options := meta.ImportOptions{MaxRequests: meta.DefaultMaxRequests}
 	cmd := &cobra.Command{
-		Use: "sync [identifier]", PreRunE: refuseBlankSelector("identifier"), Short: "Archive media that tags the Instagram account",
+		Use: "sync [identifier]", Short: "Archive media that tags the Instagram account",
 		Long: "Archive media in which other accounts tag the linked Instagram account, for registered profiles that set mentions = true. Progress resumes on the next sync. Tokens come from the daemon environment. Media that is no longer returned stays archived.",
 		Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			if options.MaxRequests <= 0 {

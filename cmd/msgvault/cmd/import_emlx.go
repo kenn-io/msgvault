@@ -559,7 +559,6 @@ func init() {
 		&importEmlxAccounts, "account", nil,
 		"Filter to specific account email(s) (repeatable)",
 	)
-	keepBlankItems(importEmlxCmd.Flags(), "account")
 	importEmlxCmd.Flags().StringVar(
 		&importEmlxIdentifier, "identifier", "",
 		"Explicit email/identifier for single-directory import (manual fallback)",

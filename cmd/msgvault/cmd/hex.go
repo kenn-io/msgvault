@@ -115,7 +115,7 @@ Examples:
 
 var syncHexCmd = &cobra.Command{
 	Use:     "sync-hex [identifier]",
-	PreRunE: refuseBlankSelector("identifier", "after"),
+	PreRunE: refuseBlankFlags("after"),
 	Short:   "Sync meetings from a local Hex folder",
 	Long: `Archive stopped Hex meetings: stored notes, transcript, calendar evidence and
 explicit participant emails. With no identifier, every configured [[hex]] source is

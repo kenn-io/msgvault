@@ -47,10 +47,9 @@ var personAttributesCmd = &cobra.Command{
 }
 
 var personAttributesListCmd = &cobra.Command{
-	Use:     cmdUseList + " <person-id>",
-	PreRunE: refuseBlankFlags("slug"),
-	Short:   "List a person's attribute definitions and values",
-	Args:    cobra.ExactArgs(1),
+	Use:   cmdUseList + " <person-id>",
+	Short: "List a person's attribute definitions and values",
+	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		personID, err := positivePersonCLIArg(cmd, args[0], personValue)
 		if err != nil {

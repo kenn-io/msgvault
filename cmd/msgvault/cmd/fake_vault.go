@@ -7,8 +7,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-
-	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/fakevault"
 )
 
@@ -112,7 +110,7 @@ func runFakeVault(cmd *cobra.Command, opts fakeVaultCommandOptions) error {
 	_, _ = fmt.Fprintf(out, "Messages: %d (in %d conversations)\n", sum.Messages, sum.Conversations)
 	_, _ = fmt.Fprintf(out, "Attachment rows: %d\n", sum.AttachmentRows)
 	_, _ = fmt.Fprintf(out, "Attachment content written: %d files, %s\n",
-		sum.AttachmentBlobs, cliprogress.FormatSize(sum.AttachmentBytes))
+		sum.AttachmentBlobs, formatSize(sum.AttachmentBytes))
 	return nil
 }
 

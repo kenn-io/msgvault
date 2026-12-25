@@ -142,7 +142,6 @@ func runSkillsUninstall(out io.Writer, agents []string, dir string) error {
 func init() {
 	skillsInstallCmd.Flags().StringSlice(
 		"agent", nil, "restrict to specific agents (claude, codex)")
-	keepBlankItems(skillsInstallCmd.Flags(), "agent")
 	skillsInstallCmd.Flags().String(
 		"dir", "", "install into this skills directory instead of detected agents")
 	skillsInstallCmd.Flags().Bool(
@@ -151,7 +150,6 @@ func init() {
 
 	skillsUninstallCmd.Flags().StringSlice(
 		"agent", nil, "restrict to specific agents (claude, codex)")
-	keepBlankItems(skillsUninstallCmd.Flags(), "agent")
 	skillsUninstallCmd.Flags().String(
 		"dir", "", "uninstall from this skills directory instead of detected agents")
 	skillsUninstallCmd.MarkFlagsMutuallyExclusive("agent", "dir")

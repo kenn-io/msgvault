@@ -113,7 +113,7 @@ func TestPersonDirectoryCommandMapsDirectoryQueryParameters(t *testing.T) {
 		},
 		{
 			name: "empty optional values",
-			args: []string{"--sort=", "--cursor="},
+			args: []string{"--last-contact-after=", "--last-contact-before=", "--sort=", "--cursor=", "--query=", "--address= "},
 			want: url.Values{"sort": {"last_contact_desc"}},
 		},
 	} {

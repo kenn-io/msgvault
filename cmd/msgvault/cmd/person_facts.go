@@ -123,10 +123,9 @@ func newPersonFactsCommand() *cobra.Command {
 	}
 
 	status := &cobra.Command{
-		Use:     "evidence-status <person-id>",
-		PreRunE: refuseBlankFlags("evidence-key"),
-		Short:   "List immutable person fact evidence status events",
-		Args:    cobra.ExactArgs(1),
+		Use:   "evidence-status <person-id>",
+		Short: "List immutable person fact evidence status events",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			personID, err := positivePersonCLIArg(cmd, args[0], personValue)
 			if err != nil {
@@ -322,7 +321,6 @@ func newPersonFactsCommand() *cobra.Command {
 		command.Flags().BoolVar(&options.jsonOutput, flagJSON, false, "Output as JSON")
 	}
 	for _, command := range []*cobra.Command{evidence, claims, decisions} {
-		command.PreRunE = refuseBlankFlags("target")
 		command.Flags().StringVar(&options.target, "target", "",
 			"Exact target as kind:key:sha256:<64 lowercase hex characters>")
 		addPersonFactCLIPageFlags(command, options)

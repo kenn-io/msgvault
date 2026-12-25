@@ -37,17 +37,16 @@ var agentTokenCmd = &cobra.Command{
 }
 
 var agentTokenIssueCmd = &cobra.Command{
-	Use:     "issue",
-	PreRunE: refuseBlankFlags("source-ids", "expires"),
-	Short:   "Issue a new agent grant token",
-	Args:    cobra.NoArgs,
+	Use:   "issue",
+	Short: "Issue a new agent grant token",
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		if agentTokenLabel == "" {
 			return errors.New("--label is required")
 		}
 		sourceIDs, err := parseAgentTokenSourceIDs(agentTokenSourceIDs)
 		if err != nil {
-			return usageErr(cmd, err)
+			return err
 		}
 		senderSelections, err := parseAgentTokenSenders(agentTokenSenders, "--sender")
 		if err != nil {
@@ -121,14 +120,11 @@ var agentTokenRevokeCmd = &cobra.Command{
 
 // parseAgentTokenSourceIDs parses the comma-separated source IDs flag.
 func parseAgentTokenSourceIDs(raw string) ([]int64, error) {
-	if raw == "" {
-		return nil, nil
-	}
 	var ids []int64
 	for part := range strings.SplitSeq(raw, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
-			return nil, errors.New("invalid --source-ids: blank value")
+			continue
 		}
 		id, err := strconv.ParseInt(part, 10, 64)
 		if err != nil {
