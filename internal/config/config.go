@@ -850,7 +850,7 @@ type PeopleConfig struct {
 	Tiers           persontiers.Config      `toml:"tiers"`
 }
 
-// DayLocation returns the time zone for meeting dates: the [activity] timezone
+// DayLocation returns the display and meeting-date zone: the [activity] timezone
 // if the config file sets one, otherwise the computer's.
 func (c *Config) DayLocation() *time.Location {
 	if c.dayLocation == nil {
