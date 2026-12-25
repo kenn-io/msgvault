@@ -1,5 +1,3 @@
 ### Bug fixes
 
-- Chats and messages from a phone number or email address with no name, such as an
-  iMessage import without contacts, now show the saved contact's name, and `from:`
-  finds them by that name.
+- Messages from a phone number or email address that was imported without a name now show the name of the saved person it belongs to, and `from:` finds them by that name. One-to-one iMessage chats titled with the number or address show the name too.

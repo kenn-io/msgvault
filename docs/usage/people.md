@@ -354,17 +354,20 @@ saved person, both rows in **People** show **Shared profile**, and a profile
 change made on one appears on the other.
 
 Your display-name override also appears in analytics, search results, and
-exports, while original addresses and message content stay available.
-
-Some chats arrive with only a phone number or email address, such as an
-iMessage import without contacts. Once that number is linked to a saved person,
-the chat, its messages, and `from:` searches use the person's saved name. A name
-that came with the messages or contact import takes precedence. To clear
+exports, while original addresses and message content stay available. To clear
 the override, pass `--clear`:
 
 ```bash
 msgvault person set-display-name 7 --clear
 ```
+
+Some senders are imported with only a phone number or email address, for example
+when you import iMessages without `--contacts`. After you link that number or
+address to a saved person, their messages show the person's saved name, and
+`from:` searches find them by it. One-to-one iMessage chats titled with the
+number or address show the saved name too. If the sender was imported with a
+name, their messages and chats keep it. You don't need to import again after you
+link, rename, or unlink someone.
 
 `person delete` is permanent. It removes the profile bindings and retires the
 vCard UID forever; promoting the same observed cluster later creates a new
