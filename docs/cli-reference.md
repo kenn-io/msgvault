@@ -990,6 +990,8 @@ change words in another, and don't renumber a list you delete from.
 These edits are refused when the draft has formatting:
 
 - Removing a bold word and its markers, such as changing `see you *Monday*` to `see you`.
+- Adding text directly after a bold word that ends a line, when the word has
+  other formatting, such as a font or style.
 - Adding lines in or directly after a list item, including a new list item.
 - Deleting a line whose plain text shows an `[image: ...]` marker.
 - Typing a `*` right after a bold word at the end of a line.
