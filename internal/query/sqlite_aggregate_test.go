@@ -94,7 +94,7 @@ func aggregatePlan(t *testing.T, env *testEnv, opts AggregateOptions) string {
 	t.Helper()
 	conditions, args := optsToFilterConditions(env.Engine.dialect, opts, "m.")
 	conditions = append(conditions, emailOnlyFilterM)
-	dim, err := aggDimensionForView(env.Engine.dialect, ViewTime, opts.TimeGranularity)
+	dim, err := aggDimensionForView(t.Context(), env.Engine.dialect, ViewTime, opts.TimeGranularity)
 	require.NoError(t, err)
 	sort, err := sortClause(opts)
 	require.NoError(t, err)

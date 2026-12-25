@@ -19,7 +19,7 @@ func seedMessageDetailSenderRows(t *testing.T, db *sql.DB) {
 	t.Helper()
 	_, err := db.ExecContext(t.Context(), `
 		INSERT INTO sources (id, source_type, identifier) VALUES
-			(1, 'beeper', 'synthetic-network');
+			(1, 'apple_messages', 'local');
 		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type, title) VALUES
 			(1, 1, 'synthetic-chat', 'chat', 'Synthetic Chat');
 		INSERT INTO participants (id, email_address, display_name, phone_number, domain) VALUES

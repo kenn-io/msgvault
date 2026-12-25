@@ -13,7 +13,6 @@ import (
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/mime"
-	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -105,13 +104,11 @@ func effectiveStatsFilter(opts StatsOptions) *MessageFilter {
 // is NULL. alias is the participants-table alias (e.g. "p", "p_filter_to").
 // Works for both SQLite (nullable phone_number) and DuckDB-over-Parquet
 // (phone_number coerced to empty string at export); NULLIF squashes both forms.
-// saved adds expressions tried after display_name, for readers of the archive,
-// whose participant rows do not carry saved person names.
-func participantNameExpr(alias string, saved ...string) string {
+func participantNameExpr(alias string) string {
 	name := "NULLIF(TRIM(" + alias + ".display_name), '')"
 	return fmt.Sprintf(
 		"COALESCE(%s, NULLIF(%s.phone_number, ''), NULLIF(%s.email_address, ''), %s)",
-		strings.Join(append([]string{name}, saved...), ", "), alias, alias, identityindex.ParticipantIdentifierExpr(alias, ""),
+		name, alias, alias, identityindex.ParticipantIdentifierExpr(alias, ""),
 	)
 }
 
@@ -206,7 +203,7 @@ func fetchParticipantsForMessageList(ctx context.Context, db store.SQLReader, re
 		idToIndex[msg.ID] = i
 	}
 	addressExpr := `COALESCE(NULLIF(` + eligibleParticipantEmailExpr("p") + `, ''), NULLIF(` + eligibleParticipantPhoneExpr("p") + `, ''), '')`
-	nameExpr := eligibleRecipientNameExpr("mr", "p")
+	nameExpr := eligibleRecipientNameExpr(ctx, "mr", "p")
 
 	rows, err := db.QueryContext(ctx, rebind(fmt.Sprintf(`
 		SELECT mr.message_id,
@@ -301,8 +298,8 @@ func fetchParticipantsShared(ctx context.Context, db store.SQLReader, rebind reb
 			  AND mr_explicit.recipient_type = 'from'
 		  )
 	`,
-		parquetviews.RecipientNameExpr("mr", "p", store.PersonNameSQL("p.id")),
-		participantNameExpr("p", store.PersonNameSQL("p.id")),
+		eligibleRecipientNameExpr(ctx, "mr", "p"),
+		eligibleParticipantNameExpr(ctx, "p"),
 	)), msg.ID, msg.ID)
 	if err != nil {
 		return err
@@ -490,7 +487,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		FROM messages m
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
 		WHERE %s
-	`, store.ChatTitleSQL("conv"), whereClause)
+	`, store.ChatTitleSQL(ctx, "conv"), whereClause)
 
 	var msg MessageDetail
 	var sentAt, receivedAt, deletedAt sql.NullTime

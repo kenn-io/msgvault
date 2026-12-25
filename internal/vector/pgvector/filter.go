@@ -3,6 +3,7 @@
 package pgvector
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -33,7 +34,7 @@ func escapeLikeSubject(s string) string {
 // are expected to prepend that themselves (filterExistsClause and
 // filteredChunkAndMessageCount seed it from store.LiveMessagesWhere;
 // applyFilterClauses uses it inline).
-func buildPGFilterClauses(f vector.Filter, bind func(any) string, eligible search.SenderEligibility) []string {
+func buildPGFilterClauses(ctx context.Context, f vector.Filter, bind func(any) string, eligible search.SenderEligibility) []string {
 	clauses := search.CandidateConditionsBound(f.AccountScopes, f.ParticipantGroups, f.DomainGroups, "m", bind)
 	if len(f.MessageIDs) > 0 {
 		clauses = append(clauses, fmt.Sprintf("m.id = ANY(%s::bigint[])", bind(int64Array(f.MessageIDs))))
@@ -69,7 +70,7 @@ func buildPGFilterClauses(f vector.Filter, bind func(any) string, eligible searc
 		clauses = append(clauses, "("+strings.Join(parts, " OR ")+")")
 	}
 	for _, term := range f.SenderTerms {
-		predicate, _, senderArgs := search.SenderLookup(term, (&store.PostgreSQLDialect{}).UnicodeLowerExpression, (&store.PostgreSQLDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", store.SavedSenderNamesSQL, eligible)
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.PostgreSQLDialect{}).UnicodeLowerExpression, (&store.PostgreSQLDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", store.SavedSenderNamesSQL(ctx), eligible)
 		for _, arg := range senderArgs {
 			predicate = strings.Replace(predicate, "?", bind(arg), 1)
 		}
@@ -186,13 +187,13 @@ func buildPGFilterClauses(f vector.Filter, bind func(any) string, eligible searc
 	}
 
 	if !f.Exclude.IsEmpty() {
-		clauses = append(clauses, buildPGExclusionClauses(f.Exclude, bind, eligible)...)
+		clauses = append(clauses, buildPGExclusionClauses(ctx, f.Exclude, bind, eligible)...)
 	}
 
 	return clauses
 }
 
-func buildPGExclusionClauses(excl vector.FilterExclusions, bind func(any) string, eligible search.SenderEligibility) []string {
+func buildPGExclusionClauses(ctx context.Context, excl vector.FilterExclusions, bind func(any) string, eligible search.SenderEligibility) []string {
 	var clauses []string
 	if len(excl.ConversationIDs) > 0 {
 		clauses = append(clauses, fmt.Sprintf("(m.conversation_id IS NULL OR NOT (m.conversation_id = ANY(%s::bigint[])))", bind(int64Array(excl.ConversationIDs))))
@@ -218,7 +219,7 @@ func buildPGExclusionClauses(excl vector.FilterExclusions, bind func(any) string
 		clauses = append(clauses, "NOT ("+strings.Join(parts, " OR ")+")")
 	}
 	for _, term := range excl.SenderTerms {
-		predicate, _, senderArgs := search.SenderLookup(term, (&store.PostgreSQLDialect{}).UnicodeLowerExpression, (&store.PostgreSQLDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", store.SavedSenderNamesSQL, eligible)
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.PostgreSQLDialect{}).UnicodeLowerExpression, (&store.PostgreSQLDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", store.SavedSenderNamesSQL(ctx), eligible)
 		for _, arg := range senderArgs {
 			predicate = strings.Replace(predicate, "?", bind(arg), 1)
 		}
@@ -293,8 +294,8 @@ func buildPGExclusionClauses(excl vector.FilterExclusions, bind func(any) string
 // buildPGFilterFragment converts buildPGFilterClauses output into the
 // " AND ..." string appended after an existing WHERE predicate. Returns
 // "" when the filter is empty so callers can safely concatenate.
-func buildPGFilterFragment(f vector.Filter, bind func(any) string, eligible search.SenderEligibility) string {
-	clauses := buildPGFilterClauses(f, bind, eligible)
+func buildPGFilterFragment(ctx context.Context, f vector.Filter, bind func(any) string, eligible search.SenderEligibility) string {
+	clauses := buildPGFilterClauses(ctx, f, bind, eligible)
 	if len(clauses) == 0 {
 		return ""
 	}

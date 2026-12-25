@@ -51,9 +51,9 @@ const participantSenderJoinsSQL = `LEFT JOIN message_recipients mr ON mr.id = (
 var participantSenderAddressSQL = `COALESCE(CASE WHEN mr.is_relayed THEN NULLIF(mr.email_address, '') END, ` +
 	participantContactValueSQL(ContactAddressEmail, "p.email_address") + `)`
 
-var participantDisplaySQL = func() string {
+func participantDisplaySQL(ctx context.Context) string {
 	name := `COALESCE(` + participantNameValueSQL("mr.display_name") + `,` +
-		participantNameValueSQL("p.display_name") + `,` + PersonNameSQL("p.id") + `)`
+		participantNameValueSQL("p.display_name") + `,` + PersonNameSQL(ctx, "p.id") + `)`
 	address := `COALESCE(` + participantSenderAddressSQL + `,` +
 		participantContactValueSQL(ContactAddressPhone, "p.phone_number") + `)`
 	// Evaluate the eligibility checks once; repeating them makes PostgreSQL compile thousands of query functions.
@@ -63,16 +63,22 @@ var participantDisplaySQL = func() string {
 			THEN name || ' <' || address || '>'
 			ELSE COALESCE(NULLIF(address, ''), NULLIF(TRIM(name), ''), ` + participantIdentifierSQL + `, '')
 		END, '') FROM display_values)`
-}()
+}
+
+func participantSenderNameSQL(ctx context.Context) string {
+	return `COALESCE(NULLIF(TRIM(COALESCE(` + participantNameValueSQL("mr.display_name") + `,` + participantNameValueSQL("p.display_name") + `,` + PersonNameSQL(ctx, "p.id") + `)), ''), ` + participantIdentifierSQL + `, '')`
+}
+
+func participantSummarySenderSQL(ctx context.Context) string {
+	return participantDisplaySQL(ctx) + ` as from_display,
+			` + participantSenderEmailSQL + ` as from_email,
+			` + participantSenderNameSQL(ctx) + ` as from_name,
+			` + participantSenderPhoneSQL + ` as from_phone`
+}
 
 var (
-	participantSenderEmailSQL   = `COALESCE(` + participantSenderAddressSQL + `, '')`
-	participantSenderNameSQL    = `COALESCE(NULLIF(TRIM(COALESCE(` + participantNameValueSQL("mr.display_name") + `,` + participantNameValueSQL("p.display_name") + `,` + PersonNameSQL("p.id") + `)), ''), ` + participantIdentifierSQL + `, '')`
-	participantSenderPhoneSQL   = `COALESCE(` + participantContactValueSQL(ContactAddressPhone, "p.phone_number") + `, '')`
-	participantSummarySenderSQL = participantDisplaySQL + ` as from_display,
-			` + participantSenderEmailSQL + ` as from_email,
-			` + participantSenderNameSQL + ` as from_name,
-			` + participantSenderPhoneSQL + ` as from_phone`
+	participantSenderEmailSQL = `COALESCE(` + participantSenderAddressSQL + `, '')`
+	participantSenderPhoneSQL = `COALESCE(` + participantContactValueSQL(ContactAddressPhone, "p.phone_number") + `, '')`
 )
 
 // APIMessage represents a message for API responses.
@@ -247,7 +253,7 @@ func (s *Store) ListMessagesContext(ctx context.Context, offset, limit int, sour
 		WHERE %s
 		ORDER BY COALESCE(m.sent_at, m.received_at, m.internal_date) DESC NULLS LAST, m.id DESC
 		LIMIT ? OFFSET ?
-	`, participantSummarySenderSQL, LiveMessagesWhere("m", true)+scope)
+	`, participantSummarySenderSQL(ctx), LiveMessagesWhere("m", true)+scope)
 
 	var (
 		total    int64
@@ -346,7 +352,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		`+participantSenderJoinsSQL+`
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.id = ?%s
-	`, ChatTitleSQL("c"), participantSummarySenderSQL, scope)
+	`, ChatTitleSQL(ctx, "c"), participantSummarySenderSQL(ctx), scope)
 
 	var m APIMessage
 	// sentAt is a COALESCE expression; use nullableTimestamp so
@@ -554,7 +560,7 @@ func (s *Store) messageSummariesByIDs(ctx context.Context, ids []int64, visibili
 		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.id IN (%s) AND %s%s
-	`, participantSummarySenderSQL, strings.Join(placeholders, ","), visibility, scope)
+	`, participantSummarySenderSQL(ctx), strings.Join(placeholders, ","), visibility, scope)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("get message summaries: %w", err)
@@ -696,7 +702,7 @@ func (s *Store) buildMessageSearchSQLMode(ctx context.Context, q *search.Query, 
 }
 
 func (s *Store) buildMessageSearchSQLWithVisibilityMode(ctx context.Context, q *search.Query, ftsAvailable bool, visibility string, rowIDs bool) messageSearchSQL {
-	plan := s.buildMessageSearchCriteria(q, ftsAvailable, rowIDs)
+	plan := s.buildMessageSearchCriteria(ctx, q, ftsAvailable, rowIDs)
 	s.preferOperatorLookups(ctx, &plan)
 	// The policy condition binds no arguments; keep it after the operator
 	// conditions so each condition stays aligned with its arguments.
@@ -709,10 +715,10 @@ func (s *Store) buildMessageSearchSQLWithVisibilityMode(ctx context.Context, q *
 	return plan
 }
 
-func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs bool) messageSearchSQL {
+func (s *Store) buildMessageSearchCriteria(ctx context.Context, q *search.Query, ftsAvailable, rowIDs bool) messageSearchSQL {
 	if q.HasOR() {
 		conditions, args := CombineOR(q, func(branch *search.Query) ([]string, []any) {
-			plan := s.buildMessageSearchCriteria(branch, ftsAvailable, true)
+			plan := s.buildMessageSearchCriteria(ctx, branch, ftsAvailable, true)
 			return plan.conditions, plan.args
 		})
 		return messageSearchSQL{conditions: conditions, where: strings.Join(conditions, " AND "), args: args, orderBy: messageSearchDateOrder, fts: ftsAvailable && q.HasAnyTextTerms()}
@@ -936,7 +942,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	// already narrowed by another filter.
 	var operators []searchOperator
 	for _, address := range q.FromAddrs {
-		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SavedSenderNamesSQL, SenderEligibility)
+		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SavedSenderNamesSQL(ctx), SenderEligibility)
 		if !rowIDs {
 			operators = append(operators, searchOperator{condition: len(conditions), matching: matching, args: senderArgs})
 		}
@@ -1090,7 +1096,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		args = append(args, q.Exclude.BeforeDate.UTC())
 	}
 	for _, address := range q.Exclude.FromAddrs {
-		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SavedSenderNamesSQL, SenderEligibility)
+		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SavedSenderNamesSQL(ctx), SenderEligibility)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}
@@ -1206,7 +1212,7 @@ func (s *Store) preferOperatorLookups(ctx context.Context, plan *messageSearchSQ
 	}
 }
 
-func messageSearchPageSQL(plan messageSearchSQL, offset, limit int) (string, []any) {
+func messageSearchPageSQL(ctx context.Context, plan messageSearchSQL, offset, limit int) (string, []any) {
 	rankColumn := ""
 	innerOrder := plan.orderBy
 	outerOrder := messageSearchDateOrder
@@ -1246,7 +1252,7 @@ func messageSearchPageSQL(plan messageSearchSQL, offset, limit int) (string, []a
 		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		ORDER BY %s
-	`, participantSummarySenderSQL, rankColumn, plan.indexHint, plan.join, plan.where, innerOrder, outerOrder)
+	`, participantSummarySenderSQL(ctx), rankColumn, plan.indexHint, plan.join, plan.where, innerOrder, outerOrder)
 
 	// Bind rank in the SELECT list before WHERE; ORDER BY reuses its alias.
 	args := make([]any, 0, len(plan.args)+len(plan.orderArgs)+2)
@@ -1303,7 +1309,7 @@ func (s *Store) searchMessagesQueryWithThreshold(ctx context.Context, q *search.
 						return nil
 					},
 					func(context.Context) error {
-						searchSQL, resultArgs := messageSearchPageSQL(plan, offset, limit)
+						searchSQL, resultArgs := messageSearchPageSQL(ctx, plan, offset, limit)
 						rows, err := s.db.QueryContext(rankedCtx, searchSQL, resultArgs...)
 						if err != nil {
 							rankedQueryErr = err
@@ -1325,7 +1331,7 @@ func (s *Store) searchMessagesQueryWithThreshold(ctx context.Context, q *search.
 					return rankedScanErr
 				}
 			}
-			searchSQL, resultArgs := messageSearchPageSQL(pagePlan, offset, limit)
+			searchSQL, resultArgs := messageSearchPageSQL(ctx, pagePlan, offset, limit)
 			rows, err := s.db.QueryContext(ctx, searchSQL, resultArgs...)
 			if err != nil {
 				queryErr = err
@@ -1437,7 +1443,7 @@ func (s *Store) searchMessagesLike(query string, offset, limit int) ([]APIMessag
 		AND (LOWER(m.subject) LIKE ? ESCAPE '\' OR LOWER(m.snippet) LIKE ? ESCAPE '\')
 		ORDER BY COALESCE(m.sent_at, m.received_at, m.internal_date) DESC, m.id DESC
 		LIMIT ? OFFSET ?
-	`, participantSummarySenderSQL, LiveMessagesWhere("m", true)+" AND "+FullMessageWhere("m"))
+	`, participantSummarySenderSQL(context.Background()), LiveMessagesWhere("m", true)+" AND "+FullMessageWhere("m"))
 
 	rows, err := s.db.Query(searchQuery, likePattern, likePattern, limit, offset)
 	if err != nil {
@@ -1659,7 +1665,7 @@ func (s *Store) fetchRecipientsInto(
 		FROM message_recipients mr
 		JOIN participants p ON p.id = mr.participant_id
 		WHERE mr.message_id IN (%s) AND mr.recipient_type = ?
-	`, participantDisplaySQL, strings.Join(placeholders, ","))
+	`, participantDisplaySQL(ctx), strings.Join(placeholders, ","))
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -1749,7 +1755,7 @@ func (s *Store) getRecipients(ctx context.Context, messageID int64, recipientTyp
 		FROM message_recipients mr
 		JOIN participants p ON p.id = mr.participant_id
 		WHERE mr.message_id = ? AND mr.recipient_type = ?
-	`, participantDisplaySQL)
+	`, participantDisplaySQL(ctx))
 	rows, err := s.db.QueryContext(ctx, query, messageID, recipientType)
 	if err != nil {
 		return nil, fmt.Errorf("get recipients: %w", err)

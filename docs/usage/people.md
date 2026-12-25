@@ -369,6 +369,9 @@ number or address show the saved name too. If the sender was imported with a
 name, their messages and chats keep it. You don't need to import again after you
 link, rename, or unlink someone.
 
+Saved names come from your own address book and edits. Agent tokens and other
+callers limited to some accounts don't get them, and can't search by them.
+
 `person delete` is permanent. It removes the profile bindings and retires the
 vCard UID forever; promoting the same observed cluster later creates a new
 person and UID.

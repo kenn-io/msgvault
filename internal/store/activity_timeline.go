@@ -355,7 +355,7 @@ func loadTimelineDisplaysTx(ctx context.Context, tx *loggedTx, ids []int64) (map
 	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(m.hidden_text_present, FALSE),
-		       COALESCE(c.conversation_type, ''), COALESCE(`+ChatTitleSQL("c")+`, '')
+		       COALESCE(c.conversation_type, ''), COALESCE(`+ChatTitleSQL(ctx, "c")+`, '')
 		FROM messages m
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.id IN (`+marks+`)`, args...)
@@ -596,7 +596,7 @@ func (s *Store) GetTimelineMessageContext(ctx context.Context, messageID int64) 
 			SELECT ae.message_id, ae.source_id, COALESCE(ae.conversation_id, 0),
 			       ae.channel, ae.direction, ae.occurred_at, ae.local_date,
 			       COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(m.hidden_text_present, FALSE),
-			       COALESCE(c.conversation_type, ''), COALESCE(`+ChatTitleSQL("c")+`, '')
+			       COALESCE(c.conversation_type, ''), COALESCE(`+ChatTitleSQL(ctx, "c")+`, '')
 			FROM activity_events ae
 			JOIN messages m ON m.id = ae.message_id
 			LEFT JOIN conversations c ON c.id = m.conversation_id

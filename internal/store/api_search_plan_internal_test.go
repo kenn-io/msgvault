@@ -21,7 +21,7 @@ func TestSearchFTSSelectsPageBeforeDetails(t *testing.T) {
 	dbtest.SkipIfPostgres(t, "SQLite query plan")
 	st := openTestStore(t)
 	plan := st.buildMessageSearchSQL(t.Context(), search.Parse("project"), true)
-	statement, args := messageSearchPageSQL(plan, 0, 50)
+	statement, args := messageSearchPageSQL(t.Context(), plan, 0, 50)
 	explain := dbtest.ExplainQueryPlan(t, st.db.DB, statement, args...)
 	sort := strings.Index(explain, "USE TEMP B-TREE FOR ORDER BY")
 	require.GreaterOrEqual(t, sort, 0, explain)

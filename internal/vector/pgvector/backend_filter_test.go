@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
@@ -36,7 +37,7 @@ func TestVectorFilterMessageIDsBeforeRanking(t *testing.T) {
 		args = append(args, v)
 		return fmt.Sprintf("$%d", len(args))
 	}
-	clauses := buildPGFilterClauses(vector.Filter{MessageIDs: []int64{7, 11}}, bind, nil)
+	clauses := buildPGFilterClauses(t.Context(), vector.Filter{MessageIDs: []int64{7, 11}}, bind, nil)
 	require.Len(t, clauses, 1)
 	assert.Equal(t, "m.id = ANY($1::bigint[])", clauses[0])
 	assert.Equal(t, []any{`{7,11}`}, args)
@@ -144,7 +145,7 @@ func TestBuildPGFilterClausesExactListID(t *testing.T) {
 		return fmt.Sprintf("$%d", len(args))
 	}
 
-	clauses := buildPGFilterClauses(vector.Filter{ListID: "<Dev@Example.Test>"}, bind, nil)
+	clauses := buildPGFilterClauses(t.Context(), vector.Filter{ListID: "<Dev@Example.Test>"}, bind, nil)
 
 	require.Equal(t, []string{"LOWER(m.list_id) = LOWER($1)"}, clauses)
 	assert.Equal(t, []any{"<Dev@Example.Test>"}, args)
@@ -157,7 +158,7 @@ func TestBuildPGFilterClausesMessageTypes(t *testing.T) {
 		return fmt.Sprintf("$%d", len(args))
 	}
 
-	clauses := buildPGFilterClauses(vector.Filter{MessageTypes: []string{"sms", "mms"}}, bind, nil)
+	clauses := buildPGFilterClauses(t.Context(), vector.Filter{MessageTypes: []string{"sms", "mms"}}, bind, nil)
 
 	require.Len(t, clauses, 1)
 	assert.Equal(t, "(m.message_type = ANY($1::text[]))", clauses[0])
@@ -171,7 +172,7 @@ func TestBuildPGFilterClausesConversationIDs(t *testing.T) {
 		return fmt.Sprintf("$%d", len(args))
 	}
 
-	clauses := buildPGFilterClauses(vector.Filter{ConversationIDs: []int64{7, 11}}, bind, nil)
+	clauses := buildPGFilterClauses(t.Context(), vector.Filter{ConversationIDs: []int64{7, 11}}, bind, nil)
 
 	require.Len(t, clauses, 1)
 	assert.Equal(t, "m.conversation_id = ANY($1::bigint[])", clauses[0])
@@ -185,7 +186,7 @@ func TestBuildPGFilterClausesLegacyEmail(t *testing.T) {
 		return fmt.Sprintf("$%d", len(args))
 	}
 
-	clauses := buildPGFilterClauses(vector.Filter{MessageTypes: []string{"email"}}, bind, nil)
+	clauses := buildPGFilterClauses(t.Context(), vector.Filter{MessageTypes: []string{"email"}}, bind, nil)
 
 	require.Len(t, clauses, 1)
 	assert.Contains(t, clauses[0], "m.message_type IS NULL")
@@ -413,6 +414,10 @@ func TestVectorSenderTermsBeforeRanking(t *testing.T) {
 	require.NoError(err)
 	require.Len(saved, 1)
 	assert.Equal(int64(3), saved[0].MessageID)
+
+	scoped, err := f.b.Search(sourcescope.WithSourceIDs(f.ctx, []int64{1}), f.gen, unitVec(4, 0), 10, vector.Filter{SenderTerms: []string{"ann"}})
+	require.NoError(err)
+	assert.Empty(scoped)
 }
 
 func TestVectorRelayedSenderDomain(t *testing.T) {

@@ -1682,7 +1682,7 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 		clauses = append(clauses, "("+strings.Join(messageTypeClauses, " OR ")+")")
 	}
 	for _, term := range f.SenderTerms {
-		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", store.SavedSenderNamesSQL, b.senderEligibility())
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", store.SavedSenderNamesSQL(ctx), b.senderEligibility())
 		clauses = append(clauses, predicate)
 		args = append(args, senderArgs...)
 	}
@@ -1825,7 +1825,7 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 	}
 
 	if !f.Exclude.IsEmpty() {
-		clauses = append(clauses, b.buildSQLiteExclusionClauses(f.Exclude, func(v any) string {
+		clauses = append(clauses, b.buildSQLiteExclusionClauses(ctx, f.Exclude, func(v any) string {
 			args = append(args, v)
 			return "?"
 		})...)
@@ -1857,7 +1857,7 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 	return out, nil
 }
 
-func (b *Backend) buildSQLiteExclusionClauses(excl vector.FilterExclusions, bind func(any) string) []string {
+func (b *Backend) buildSQLiteExclusionClauses(ctx context.Context, excl vector.FilterExclusions, bind func(any) string) []string {
 	var clauses []string
 	bindInt64In := func(col string, ids []int64) string {
 		placeholders := make([]string, len(ids))
@@ -1897,7 +1897,7 @@ func (b *Backend) buildSQLiteExclusionClauses(excl vector.FilterExclusions, bind
 		clauses = append(clauses, "NOT ("+strings.Join(parts, " OR ")+")")
 	}
 	for _, term := range excl.SenderTerms {
-		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", store.SavedSenderNamesSQL, b.senderEligibility())
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", store.SavedSenderNamesSQL(ctx), b.senderEligibility())
 		for _, arg := range senderArgs {
 			predicate = strings.Replace(predicate, "?", bind(arg), 1)
 		}

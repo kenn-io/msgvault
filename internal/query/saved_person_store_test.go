@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -73,11 +74,12 @@ func TestSavedPersonNameOverColdRoomName(t *testing.T) {
 	message, err := st.GetMessageContext(t.Context(), id)
 	require.NoError(err)
 	assert.Equal("Ann Lee", message.FromName)
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	assertMessageAndThreadSender(t, engine, id, "Ann Lee")
 
 	_, total, err := st.SearchMessagesQuery(search.Parse("from:Ann"), 0, 10)
 	require.NoError(err)
 	assert.Equal(int64(1), total, "store from:")
-	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
 	rows, err := engine.Search(t.Context(), search.Parse("from:Ann"), 10, 0)
 	require.NoError(err)
 	assert.Len(rows, 1, "engine from:")
@@ -123,4 +125,72 @@ func TestSavedPersonNameChangesTimelineRevision(t *testing.T) {
 	name, removed := read()
 	assert.Equal(storetest.UnnamedHandle, name)
 	assert.NotEqual(renamed, removed)
+}
+
+// assertMessageAndThreadSender checks the sender name that reading one message
+// and reading its thread show.
+func assertMessageAndThreadSender(t *testing.T, engine query.Engine, id int64, want string) {
+	t.Helper()
+	require := require.New(t)
+	assert := assert.New(t)
+	detail, err := engine.GetMessage(t.Context(), id)
+	require.NoError(err)
+	require.Len(detail.From, 1)
+	assert.Equal(want, detail.From[0].Name, "message")
+	reader, ok := engine.(query.OriginalMessageReader)
+	require.True(ok)
+	page, err := reader.ListThread(t.Context(), query.ThreadQuery{ID: id, Limit: 10})
+	require.NoError(err)
+	require.Len(page.Messages, 1)
+	require.Len(page.Messages[0].From, 1)
+	assert.Equal(want, page.Messages[0].From[0].Name, "thread")
+}
+
+// A caller with a source scope finds and reads an unnamed handle by its number,
+// not by the owner's saved name.
+func TestSavedPersonNameWithheldFromSourceScopedCallers(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	seeded := storetest.SeedSavedPersonChat(t, st)
+	require.NoError(st.ReplaceMessageRecipients(seeded.Message, "from", []int64{seeded.Participant}, []string{""}))
+	ctx := sourcescope.WithSourceIDs(t.Context(), []int64{seeded.Source})
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	const handle = storetest.UnnamedHandle
+
+	detail, err := engine.GetMessage(ctx, seeded.Message)
+	require.NoError(err)
+	require.Len(detail.From, 1)
+	assert.Equal(handle, detail.From[0].Name, "message sender")
+
+	reader, ok := engine.(query.OriginalMessageReader)
+	require.True(ok)
+	page, err := reader.ListThread(ctx, query.ThreadQuery{ID: seeded.Message, Limit: 10})
+	require.NoError(err)
+	require.Len(page.Messages, 1)
+	require.Len(page.Messages[0].From, 1)
+	assert.Equal(handle, page.Messages[0].From[0].Name, "thread sender")
+
+	rows, err := engine.ListMessages(ctx, query.MessageFilter{Pagination: query.Pagination{Limit: 10}})
+	require.NoError(err)
+	require.Len(rows, 1)
+	assert.Equal(handle, rows[0].FromName, "list sender")
+	assert.Equal(handle, rows[0].ConversationTitle, "list chat title")
+
+	named, err := engine.ListMessages(ctx, query.MessageFilter{SenderName: "Ann Lee", Pagination: query.Pagination{Limit: 10}})
+	require.NoError(err)
+	assert.Empty(named, "sender name filter")
+
+	named, err = engine.ListMessages(ctx, query.MessageFilter{SenderName: handle, Pagination: query.Pagination{Limit: 10}})
+	require.NoError(err)
+	assert.Len(named, 1, "handle as sender name")
+
+	found, err := engine.Search(ctx, search.Parse("from:Ann"), 10, 0)
+	require.NoError(err)
+	assert.Empty(found, "from:")
+	for _, term := range []string{"Ann", "An"} {
+		hits, err := engine.SearchFast(ctx, &search.Query{TextTerms: []string{term}}, query.MessageFilter{}, 10, 0)
+		require.NoError(err)
+		assert.Empty(hits, "metadata %s", term)
+	}
 }

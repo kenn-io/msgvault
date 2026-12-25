@@ -118,7 +118,7 @@ func readSQLiteTimelineSnapshot(
 		}
 
 		if collectPage {
-			query, args := e.sqliteConversationMessagesQuery(conversationID, scope.Filter)
+			query, args := e.sqliteConversationMessagesQuery(ctx, conversationID, scope.Filter)
 			rows, err := tx.QueryContext(ctx, e.dialect.Rebind(query), args...)
 			if err != nil {
 				return nil, fmt.Errorf("query text timeline snapshot: %w", err)
@@ -149,7 +149,7 @@ func readSQLiteTextSnapshot[T any](
 	scan textSnapshotRowScanner[T],
 ) ([]T, string, error) {
 	return withSQLiteTextSnapshot(ctx, e, scope, func(tx *sql.Tx, hasher hash.Hash) ([]T, error) {
-		query, args := e.sqliteTextSnapshotQuery(scope)
+		query, args := e.sqliteTextSnapshotQuery(ctx, scope)
 		rows, err := tx.QueryContext(ctx, e.dialect.Rebind(query), args...)
 		if err != nil {
 			return nil, fmt.Errorf("query text snapshot: %w", err)
@@ -345,8 +345,8 @@ func writeSnapshotField(hasher hash.Hash, value []byte) {
 	_, _ = hasher.Write(value)
 }
 
-func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string, []any) {
-	where, args := buildSQLiteTextFilterConditions(e.dialect, scope.Filter)
+func (e *SQLiteEngine) sqliteTextSnapshotQuery(ctx context.Context, scope TextSnapshotScope) (string, []any) {
+	where, args := buildSQLiteTextFilterConditions(ctx, e.dialect, scope.Filter)
 	if scope.ConversationID == nil {
 		where += " AND " + store.FullMessageWhere("m")
 	}
@@ -378,7 +378,7 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 			LEFT JOIN conversations c ON c.id = m.conversation_id
 			WHERE %s
 			ORDER BY m.sent_at %s, m.id %s
-		`, eligibleParticipantEmailExpr("p_sender"), eligibleParticipantNameExpr("p_sender"), eligibleParticipantPhoneExpr("p_sender"), store.ChatTitleSQL("c"), where, direction, direction), args
+		`, eligibleParticipantEmailExpr("p_sender"), eligibleParticipantNameExpr(ctx, "p_sender"), eligibleParticipantPhoneExpr("p_sender"), store.ChatTitleSQL(ctx, "c"), where, direction, direction), args
 	}
 
 	var orderBy string
@@ -414,7 +414,7 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 		WHERE %s
 		GROUP BY c.id, c.title, s.source_type
 		ORDER BY %s
-	`, store.ChatTitleSQL("c"), where, where, orderBy), args
+	`, store.ChatTitleSQL(ctx, "c"), where, where, orderBy), args
 }
 
 // sqliteTimestampLayouts lists the datetime string formats emitted by SQLite
@@ -490,7 +490,7 @@ func sqliteTextParticipantCondition(conversation string, participantIDs []int64)
 
 // buildSQLiteTextFilterConditions builds WHERE conditions from a TextFilter.
 // All conditions use the m. prefix for the messages table.
-func buildSQLiteTextFilterConditions(d querydialect.Dialect, filter TextFilter) (string, []any) {
+func buildSQLiteTextFilterConditions(ctx context.Context, d querydialect.Dialect, filter TextFilter) (string, []any) {
 	conditions := []string{textMsgTypeFilter(), store.LiveMessagesWhere("m", false)}
 	var args []any
 
@@ -534,7 +534,7 @@ func buildSQLiteTextFilterConditions(d querydialect.Dialect, filter TextFilter) 
 				(SELECT mr_fb.participant_id FROM message_recipients mr_fb
 				 WHERE mr_fb.message_id = m.id AND mr_fb.recipient_type = 'from'
 				 LIMIT 1))
-			  AND `+eligibleParticipantNameExpr("p_cn")+` = ?
+			  AND `+eligibleParticipantNameExpr(ctx, "p_cn")+` = ?
 		)`)
 		args = append(args, filter.ContactName)
 	}
@@ -594,7 +594,7 @@ func buildSQLiteTextFilterConditions(d querydialect.Dialect, filter TextFilter) 
 func (e *SQLiteEngine) ListConversations(
 	ctx context.Context, filter TextFilter,
 ) ([]ConversationRow, error) {
-	query, args := e.sqliteTextSnapshotQuery(TextSnapshotScope{Filter: filter})
+	query, args := e.sqliteTextSnapshotQuery(ctx, TextSnapshotScope{Filter: filter})
 
 	limit := filter.Pagination.Limit
 	if limit == 0 {
@@ -647,7 +647,7 @@ func eligibleTextContactExpr(alias string) string {
 
 // textAggSQLiteDimension returns the dimension definition for a text aggregate view.
 func textAggSQLiteDimension(
-	d querydialect.Dialect, view TextViewType, granularity TimeGranularity,
+	ctx context.Context, d querydialect.Dialect, view TextViewType, granularity TimeGranularity,
 ) (aggDimension, error) {
 	switch view {
 	case TextViewContacts:
@@ -662,7 +662,7 @@ func textAggSQLiteDimension(
 			whereExpr: keyExpr + " IS NOT NULL",
 		}, nil
 	case TextViewContactNames:
-		nameExpr := "NULLIF(" + eligibleParticipantNameExpr("p_agg") + ", '')"
+		nameExpr := "NULLIF(" + eligibleParticipantNameExpr(ctx, "p_agg") + ", '')"
 		senderJoin := `JOIN participants p_agg ON p_agg.id = COALESCE(m.sender_id,
 			(SELECT mr_fb.participant_id FROM message_recipients mr_fb
 			 WHERE mr_fb.message_id = m.id AND mr_fb.recipient_type = 'from'
@@ -679,7 +679,7 @@ func textAggSQLiteDimension(
 			whereExpr: "s_agg.source_type IS NOT NULL",
 		}, nil
 	case TextViewLabels:
-		return aggDimensionForView(d, ViewLabels, granularity)
+		return aggDimensionForView(ctx, d, ViewLabels, granularity)
 	case TextViewTime:
 		var timeExprStr string
 		switch granularity {
@@ -708,14 +708,14 @@ func (e *SQLiteEngine) TextAggregate(
 	viewType TextViewType,
 	opts TextAggregateOptions,
 ) ([]AggregateRow, error) {
-	dim, err := textAggSQLiteDimension(e.dialect, viewType, opts.EffectiveTimeGranularity())
+	dim, err := textAggSQLiteDimension(ctx, e.dialect, viewType, opts.EffectiveTimeGranularity())
 	if err != nil {
 		return nil, err
 	}
 
 	filter := opts.Drill.Filter()
 	filter.SourceID, filter.After, filter.Before = opts.SourceID, opts.After, opts.Before
-	where, args := buildSQLiteTextFilterConditions(e.dialect, filter)
+	where, args := buildSQLiteTextFilterConditions(ctx, e.dialect, filter)
 	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
 		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"
@@ -750,7 +750,7 @@ func (e *SQLiteEngine) TextAggregate(
 func (e *SQLiteEngine) ListConversationMessages(
 	ctx context.Context, convID int64, filter TextFilter,
 ) ([]MessageSummary, error) {
-	query, args := e.sqliteConversationMessagesQuery(convID, filter)
+	query, args := e.sqliteConversationMessagesQuery(ctx, convID, filter)
 
 	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -761,8 +761,8 @@ func (e *SQLiteEngine) ListConversationMessages(
 	return scanMessageSummaries(rows)
 }
 
-func (e *SQLiteEngine) sqliteConversationMessagesQuery(convID int64, filter TextFilter) (string, []any) {
-	where, args := buildSQLiteTextFilterConditions(e.dialect, filter)
+func (e *SQLiteEngine) sqliteConversationMessagesQuery(ctx context.Context, convID int64, filter TextFilter) (string, []any) {
+	where, args := buildSQLiteTextFilterConditions(ctx, e.dialect, filter)
 	where += " AND m.conversation_id = ?"
 	args = append(args, convID)
 
@@ -796,7 +796,7 @@ func (e *SQLiteEngine) sqliteConversationMessagesQuery(convID int64, filter Text
 		WHERE %s
 		ORDER BY m.sent_at %s, m.id %s
 		LIMIT ? OFFSET ?
-	`, eligibleParticipantEmailExpr("p_sender"), eligibleParticipantNameExpr("p_sender"), eligibleParticipantPhoneExpr("p_sender"), store.ChatTitleSQL("c"), where, sqliteDirection(filter.SortDirection), sqliteDirection(filter.SortDirection))
+	`, eligibleParticipantEmailExpr("p_sender"), eligibleParticipantNameExpr(ctx, "p_sender"), eligibleParticipantPhoneExpr("p_sender"), store.ChatTitleSQL(ctx, "c"), where, sqliteDirection(filter.SortDirection), sqliteDirection(filter.SortDirection))
 
 	args = append(args, limit, filter.Pagination.Offset)
 
@@ -854,7 +854,7 @@ func sqliteFTSTextSearch(
 		WHERE %s
 		ORDER BY m.sent_at DESC
 		LIMIT ? OFFSET ?
-	`, eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr("p"), eligibleParticipantPhoneExpr("p"), store.ChatTitleSQL("c"), strings.Join(conditions, " AND "))
+	`, eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr(ctx, "p"), eligibleParticipantPhoneExpr("p"), store.ChatTitleSQL(ctx, "c"), strings.Join(conditions, " AND "))
 
 	rows, err := db.QueryContext(ctx, sqlQuery, append(args, limit, offset)...)
 	if err != nil {
@@ -888,7 +888,7 @@ func (e *SQLiteEngine) GetTextStats(
 
 	filter := opts.Drill.Filter()
 	filter.SourceID = opts.SourceID
-	where, args := buildSQLiteTextFilterConditions(e.dialect, filter)
+	where, args := buildSQLiteTextFilterConditions(ctx, e.dialect, filter)
 	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
 		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"

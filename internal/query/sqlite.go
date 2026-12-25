@@ -182,7 +182,7 @@ type aggDimension struct {
 // eligibleParticipantNameExpr applies conversation-policy eligibility to
 // every fallback stored on a shared participant row. A currently Full message
 // may share its participant with a Cold room whose roster supplied the name.
-func eligibleParticipantNameExpr(alias string) string {
+func eligibleParticipantNameExpr(ctx context.Context, alias string) string {
 	displayName := `CASE WHEN ` + store.FullParticipantNameWhere(alias+`.id`, alias+`.display_name`) +
 		` THEN NULLIF(TRIM(` + alias + `.display_name), '') END`
 	phone := `CASE WHEN ` + store.FullParticipantValueWhere(alias+`.id`, `'phone'`, alias+`.phone_number`) +
@@ -190,7 +190,7 @@ func eligibleParticipantNameExpr(alias string) string {
 	email := `CASE WHEN ` + store.FullParticipantValueWhere(alias+`.id`, `'email'`, alias+`.email_address`) +
 		` THEN NULLIF(` + alias + `.email_address, '') END`
 	// A service ID is a display fallback, never an observed name.
-	return `COALESCE(` + displayName + `, ` + store.PersonNameSQL(alias+`.id`) + `, ` + phone + `, ` + email + `, ` + identityindex.ParticipantIdentifierExpr(alias, "") + `, '')`
+	return `COALESCE(` + displayName + `, ` + store.PersonNameSQL(ctx, alias+`.id`) + `, ` + phone + `, ` + email + `, ` + identityindex.ParticipantIdentifierExpr(alias, "") + `, '')`
 }
 
 // eligibleSenderAddressSQL admits a From row whose sender address may be
@@ -210,7 +210,7 @@ func eligibleSenderEmailExpr(alias string) string {
 // participant fallback fields against their own current evidence.
 // It follows recipientNameExpr's order: a relayed author's envelope address
 // precedes the participant's email, and a numeric X ID is the last label.
-func eligibleRecipientNameExpr(mrAlias, participantAlias string) string {
+func eligibleRecipientNameExpr(ctx context.Context, mrAlias, participantAlias string) string {
 	messageName := `CASE WHEN ` + store.FullParticipantNameWhere(participantAlias+`.id`, mrAlias+`.display_name`) +
 		` THEN NULLIF(TRIM(` + mrAlias + `.display_name), '') END`
 	displayName := `CASE WHEN ` + store.FullParticipantNameWhere(participantAlias+`.id`, participantAlias+`.display_name`) +
@@ -220,7 +220,7 @@ func eligibleRecipientNameExpr(mrAlias, participantAlias string) string {
 	relayed := `CASE WHEN ` + mrAlias + `.is_relayed THEN NULLIF(` + mrAlias + `.email_address, '') END`
 	email := `CASE WHEN ` + store.FullParticipantValueWhere(participantAlias+`.id`, `'email'`, participantAlias+`.email_address`) +
 		` THEN NULLIF(` + participantAlias + `.email_address, '') END`
-	return `COALESCE(` + messageName + `, ` + displayName + `, ` + store.PersonNameSQL(participantAlias+`.id`) + `, ` + phone + `, ` + relayed + `, ` + email + `, ` + identityindex.ParticipantIdentifierExpr(participantAlias, "") + `, '')`
+	return `COALESCE(` + messageName + `, ` + displayName + `, ` + store.PersonNameSQL(ctx, participantAlias+`.id`) + `, ` + phone + `, ` + relayed + `, ` + email + `, ` + identityindex.ParticipantIdentifierExpr(participantAlias, "") + `, '')`
 }
 
 func eligibleParticipantAddressMatchSQL(alias string) string {
@@ -246,7 +246,7 @@ func eligibleParticipantPhoneExpr(alias string) string {
 }
 
 // aggDimensionForView returns the SQL dimension definition for a given ViewType.
-func aggDimensionForView(d querydialect.Dialect, view ViewType, timeGranularity TimeGranularity) (aggDimension, error) {
+func aggDimensionForView(ctx context.Context, d querydialect.Dialect, view ViewType, timeGranularity TimeGranularity) (aggDimension, error) {
 	switch view {
 	case ViewSenders:
 		return aggDimension{
@@ -256,7 +256,7 @@ func aggDimensionForView(d querydialect.Dialect, view ViewType, timeGranularity 
 			whereExpr: identityindex.SenderAddressExpr("mr", "p") + " IS NOT NULL AND " + eligibleSenderAddressSQL("mr", "p"),
 		}, nil
 	case ViewSenderNames:
-		nameExpr := eligibleRecipientNameExpr("mr", "p")
+		nameExpr := eligibleRecipientNameExpr(ctx, "mr", "p")
 		return aggDimension{
 			keyExpr: nameExpr,
 			joins: `JOIN message_recipients mr ON mr.message_id = m.id AND mr.recipient_type = 'from'
@@ -276,7 +276,7 @@ func aggDimensionForView(d querydialect.Dialect, view ViewType, timeGranularity 
 						AND mr_dup.recipient_type IN ('to', 'cc', 'bcc') AND mr_dup.id < mr.id)`,
 		}, nil
 	case ViewRecipientNames:
-		nameExpr := eligibleRecipientNameExpr("mr", "p")
+		nameExpr := eligibleRecipientNameExpr(ctx, "mr", "p")
 		return aggDimension{
 			keyExpr: nameExpr,
 			joins: `JOIN message_recipients mr ON mr.message_id = m.id AND mr.recipient_type IN ('to', 'cc', 'bcc')
@@ -468,12 +468,12 @@ func sortClause(opts AggregateOptions) (string, error) {
 // buildFilterJoinsAndConditions builds JOIN and WHERE clauses from a MessageFilter.
 // Returns joinClauses (already joined by \n), conditions (slice), and args.
 // This is used for SubAggregate to apply drill-down filters before sub-grouping.
-func (e *SQLiteEngine) buildFilterJoinsAndConditions(filter MessageFilter) (string, []string, []any) {
-	predicate, args := senderMatchSQL(filter, 0)
-	return e.buildFilterWithSender(filter, "m.source_id", predicate, args)
+func (e *SQLiteEngine) buildFilterJoinsAndConditions(ctx context.Context, filter MessageFilter) (string, []string, []any) {
+	predicate, args := senderMatchSQL(ctx, filter, 0)
+	return e.buildFilterWithSender(ctx, filter, "m.source_id", predicate, args)
 }
 
-func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn string, senderPredicate string, senderArgs []any) (string, []string, []any) {
+func (e *SQLiteEngine) buildFilterWithSender(ctx context.Context, filter MessageFilter, sourceColumn string, senderPredicate string, senderArgs []any) (string, []string, []any) {
 	// Structured filters use membership or correlated subqueries, so this
 	// builder emits no JOIN of its own. The empty join slot is preserved because callers
 	// (SubAggregate) concatenate the search-side FTS join onto it.
@@ -555,7 +555,7 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 			SELECT 1 FROM participants p_direct_sender
 			WHERE p_direct_sender.id = m.sender_id
 			  AND %s = ?
-			))`, eligibleRecipientNameExpr("mr_filter_from", "p_filter_from"), eligibleParticipantNameExpr("p_direct_sender")))
+			))`, eligibleRecipientNameExpr(ctx, "mr_filter_from", "p_filter_from"), eligibleParticipantNameExpr(ctx, "p_direct_sender")))
 			args = append(args, filter.SenderName, filter.SenderName)
 		}
 	}
@@ -572,7 +572,7 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 			SELECT 1 FROM participants p_ds
 			WHERE p_ds.id = m.sender_id
 			  AND %s != ''
-		))`, eligibleRecipientNameExpr("mr_sn", "p_sn"), eligibleParticipantNameExpr("p_ds")))
+		))`, eligibleRecipientNameExpr(ctx, "mr_sn", "p_sn"), eligibleParticipantNameExpr(ctx, "p_ds")))
 	}
 
 	// Recipient + recipient-name filters — use EXISTS to avoid 1:N join
@@ -591,7 +591,7 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 			  AND mr_filter_to.recipient_type IN ('to', 'cc', 'bcc')
 			  AND %s
 			  AND %s = ?
-		)`, eligibleParticipantAddressMatchSQL("p_filter_to"), eligibleRecipientNameExpr("mr_filter_to", "p_filter_to")))
+		)`, eligibleParticipantAddressMatchSQL("p_filter_to"), eligibleRecipientNameExpr(ctx, "mr_filter_to", "p_filter_to")))
 		args = append(args, filter.Recipient, filter.Recipient, filter.RecipientName)
 	} else if filter.Recipient != "" {
 		conditions = append(conditions, `EXISTS (
@@ -620,7 +620,7 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 			WHERE mr_filter_to.message_id = m.id
 			  AND mr_filter_to.recipient_type IN ('to', 'cc', 'bcc')
 			  AND %s = ?
-		)`, eligibleRecipientNameExpr("mr_filter_to", "p_filter_to")))
+		)`, eligibleRecipientNameExpr(ctx, "mr_filter_to", "p_filter_to")))
 		args = append(args, filter.RecipientName)
 	} else if filter.RecipientName == "" && filter.MatchesEmpty(ViewRecipientNames) {
 		conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
@@ -629,7 +629,7 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 			WHERE mr_rn.message_id = m.id
 			  AND mr_rn.recipient_type IN ('to', 'cc', 'bcc')
 			  AND %s != ''
-		)`, eligibleRecipientNameExpr("mr_rn", "p_rn")))
+		)`, eligibleRecipientNameExpr(ctx, "mr_rn", "p_rn")))
 	}
 
 	// Domain filter — use EXISTS so a message with multiple 'from' rows sharing
@@ -733,7 +733,7 @@ func (e *SQLiteEngine) SubAggregate(ctx context.Context, filter MessageFilter, g
 	if opts.HideDeletedFromSource {
 		filter.HideDeletedFromSource = true
 	}
-	filterJoins, filterConditions, args := e.buildFilterJoinsAndConditions(filter)
+	filterJoins, filterConditions, args := e.buildFilterJoinsAndConditions(ctx, filter)
 
 	// Add opts-based conditions. Note: optsToFilterConditions emits
 	// its own LiveMessagesWhere clause (correct for the Aggregate
@@ -853,7 +853,7 @@ func (e *SQLiteEngine) buildAggregateSearchParts(
 		q.Labels = nil
 	}
 
-	keyCondition := aggregateSearchKeyCondition(e.dialect, groupBy, "mr", "p", "l")
+	keyCondition := aggregateSearchKeyCondition(ctx, e.dialect, groupBy, "mr", "p", "l")
 	if (len(q.TextTerms) > 0 || len(q.Exclude.TextTerms) > 0) && keyCondition != "" {
 		textTerms := q.TextTerms
 		exclTextTerms := q.Exclude.TextTerms
@@ -886,11 +886,11 @@ func (e *SQLiteEngine) buildAggregateSearchParts(
 }
 
 func aggregateSearchKeyCondition(
-	d querydialect.Dialect, groupBy ViewType, recipientAlias, participantAlias, labelAlias string,
+	ctx context.Context, d querydialect.Dialect, groupBy ViewType, recipientAlias, participantAlias, labelAlias string,
 ) string {
 	switch groupBy {
 	case ViewSenderNames, ViewRecipientNames:
-		return metadataContainsExpression(d, eligibleRecipientNameExpr(recipientAlias, participantAlias))
+		return metadataContainsExpression(d, eligibleRecipientNameExpr(ctx, recipientAlias, participantAlias))
 	case ViewLabels:
 		return metadataContainsExpression(d, labelAlias+".name")
 	default:
@@ -972,7 +972,7 @@ func (e *SQLiteEngine) buildAggregateStatsSearchParts(
 		})
 		return conditions, args, ""
 	}
-	keyCondition := aggregateSearchKeyCondition(e.dialect, groupBy, "mr_key", "p_key", "l_key")
+	keyCondition := aggregateSearchKeyCondition(ctx, e.dialect, groupBy, "mr_key", "p_key", "l_key")
 	var conditions []string
 	var args []any
 	if groupBy == ViewLabels && (len(q.Labels) > 0 || len(q.TextTerms) > 0 || len(q.Exclude.TextTerms) > 0) {
@@ -1045,7 +1045,7 @@ func (e *SQLiteEngine) buildAggregateStatsSearchParts(
 // executeAggregate is the shared implementation for Aggregate and SubAggregate.
 func (e *SQLiteEngine) executeAggregate(ctx context.Context, groupBy ViewType, opts AggregateOptions, filterJoins string, filterConditions []string, args []any) ([]AggregateRow, error) {
 	filterConditions, args = e.appendIncomingScope(ctx, filterConditions, args)
-	dim, err := aggDimensionForView(e.dialect, groupBy, opts.TimeGranularity)
+	dim, err := aggDimensionForView(ctx, e.dialect, groupBy, opts.TimeGranularity)
 	if err != nil {
 		return nil, err
 	}
@@ -1102,7 +1102,7 @@ func (e *SQLiteEngine) effectiveSenderMessageBound() int {
 
 // senderMatchSQL owns the address and same-row name rules for both query paths.
 // A zero limit builds the EXISTS predicate; otherwise senderCandidateSQL applies it.
-func senderMatchSQL(filter MessageFilter, limit int) (string, []any) {
+func senderMatchSQL(ctx context.Context, filter MessageFilter, limit int) (string, []any) {
 	if filter.Sender == "" {
 		return "", nil
 	}
@@ -1112,8 +1112,8 @@ func senderMatchSQL(filter MessageFilter, limit int) (string, []any) {
 	fromArgs := []any{strings.ToLower(filter.Sender), filter.Sender, filter.Sender}
 	directArgs := []any{filter.Sender, filter.Sender}
 	if filter.SenderName != "" {
-		fromName = " AND " + eligibleRecipientNameExpr("mr_filter_from", "p_filter_from") + " = ?"
-		directName = " AND " + eligibleParticipantNameExpr("p_direct_sender") + " = ?"
+		fromName = " AND " + eligibleRecipientNameExpr(ctx, "mr_filter_from", "p_filter_from") + " = ?"
+		directName = " AND " + eligibleParticipantNameExpr(ctx, "p_direct_sender") + " = ?"
 		fromArgs = append(fromArgs, filter.SenderName)
 		directArgs = append(directArgs, filter.SenderName)
 	}
@@ -1166,18 +1166,18 @@ func (e *SQLiteEngine) appendIncomingScope(ctx context.Context, conditions []str
 
 // ListMessages retrieves messages matching the filter.
 func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) ([]MessageSummary, error) {
-	senderPredicate, senderArgs := senderMatchSQL(filter, 0)
+	senderPredicate, senderArgs := senderMatchSQL(ctx, filter, 0)
 	membership := false
 	if _, sqlite := e.dialect.(querydialect.SQLite); sqlite && filter.Sender != "" {
 		// Probe only indexed sender rows, before visibility, name, or other filters.
 		bound := e.effectiveSenderMessageBound()
-		candidateSQL, candidateArgs := senderMatchSQL(MessageFilter{Sender: filter.Sender}, bound+1)
+		candidateSQL, candidateArgs := senderMatchSQL(ctx, MessageFilter{Sender: filter.Sender}, bound+1)
 		var count int
 		if err := e.QueryRowContext(ctx, candidateSQL, candidateArgs...).Scan(&count); err != nil {
 			return nil, fmt.Errorf("probe sender candidates: %w", err)
 		}
 		if count <= bound {
-			candidateSQL, senderArgs = senderMatchSQL(filter, -1)
+			candidateSQL, senderArgs = senderMatchSQL(ctx, filter, -1)
 			senderPredicate = "m.id IN (" + candidateSQL + ")"
 			membership = true
 		}
@@ -1186,7 +1186,7 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 	if filter.Sorting.Field == MessageSortByDate && filter.ConversationID == nil {
 		sourceColumn = e.dialect.SourceTimelineColumn()
 	}
-	filterJoins, conditions, args := e.buildFilterWithSender(filter, sourceColumn, senderPredicate, senderArgs)
+	filterJoins, conditions, args := e.buildFilterWithSender(ctx, filter, sourceColumn, senderPredicate, senderArgs)
 	conditions, args = appendIDFilter(conditions, args, sourceColumn, nil, sourcescope.IDs(ctx))
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
 
@@ -1243,7 +1243,7 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		WHERE %s
 		ORDER BY %s
 		LIMIT ? OFFSET ?
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), store.ChatTitleSQL("conv"), sqliteSenderJoin, filterJoins, whereClause, orderBy)
+	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr(ctx, "mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), store.ChatTitleSQL(ctx, "conv"), sqliteSenderJoin, filterJoins, whereClause, orderBy)
 
 	args = append(args, limit, offset)
 
@@ -1389,7 +1389,7 @@ func (e *SQLiteEngine) fetchMessageSummariesByIDsInto(
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
 		WHERE m.id IN (%s) AND %s
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), store.ChatTitleSQL("conv"), sqliteSenderJoin, strings.Join(placeholders, ","), store.LiveMessagesWhere("m", true)+" AND "+store.FullMessageWhere("m"))
+	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr(ctx, "mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), store.ChatTitleSQL(ctx, "conv"), sqliteSenderJoin, strings.Join(placeholders, ","), store.LiveMessagesWhere("m", true)+" AND "+store.FullMessageWhere("m"))
 
 	rows, err := e.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -1595,7 +1595,7 @@ func (e *SQLiteEngine) GetTotalStats(ctx context.Context, opts StatsOptions) (*T
 	var conditions []string
 	var args []any
 	if filter := effectiveStatsFilter(opts); filter != nil {
-		_, conditions, args = e.buildFilterJoinsAndConditions(*filter)
+		_, conditions, args = e.buildFilterJoinsAndConditions(ctx, *filter)
 		if filter.MessageType == "" && shouldDefaultStatsToEmail(opts) {
 			conditions = append(conditions, emailOnlyFilterM)
 		}
@@ -1764,7 +1764,7 @@ func (e *SQLiteEngine) GetDeletionTargetsByFilter(ctx context.Context, filter Me
 	// must never honor an opt-in.
 	conditions = append(conditions, store.LiveMessagesWhere("m", true), store.FullMessageWhere("m"), ArchiveOnlyDeletionTargetGuard)
 	if filter.HasEmptyTargets() {
-		_, emptyConditions, emptyArgs := e.buildFilterJoinsAndConditions(MessageFilter{
+		_, emptyConditions, emptyArgs := e.buildFilterJoinsAndConditions(ctx, MessageFilter{
 			EmptyValueTargets:     filter.EmptyValueTargets,
 			HideDeletedFromSource: true,
 		})
@@ -1802,7 +1802,7 @@ func (e *SQLiteEngine) GetDeletionTargetsByFilter(ctx context.Context, filter Me
 	// by a cold room must not stage messages the displayed group excludes.
 	if filter.Sender != "" || filter.SenderName != "" || filter.Recipient != "" ||
 		filter.RecipientName != "" || filter.Domain != "" {
-		_, participantConditions, participantArgs := e.buildFilterJoinsAndConditions(MessageFilter{
+		_, participantConditions, participantArgs := e.buildFilterJoinsAndConditions(ctx, MessageFilter{
 			Sender: filter.Sender, SenderName: filter.SenderName,
 			Recipient: filter.Recipient, RecipientName: filter.RecipientName,
 			Domain: filter.Domain, HideDeletedFromSource: true,
@@ -1986,13 +1986,13 @@ func (e *SQLiteEngine) GetDeletionTargetsByAggregateSearch(
 		return nil, errors.New("include:cold is for lexical search only; remove it before selecting provider deletion targets")
 	}
 	filter.HideDeletedFromSource = true
-	filterJoins, conditions, args := e.buildFilterJoinsAndConditions(filter)
+	filterJoins, conditions, args := e.buildFilterJoinsAndConditions(ctx, filter)
 	conditions = append(conditions, ArchiveOnlyDeletionTargetGuard)
 	timeGranularity := filter.TimeRange.Granularity
 	if groupBy == ViewTime {
 		timeGranularity = inferTimeGranularity(timeGranularity, key)
 	}
-	dim, err := aggDimensionForView(e.dialect, groupBy, timeGranularity)
+	dim, err := aggDimensionForView(ctx, e.dialect, groupBy, timeGranularity)
 	if err != nil {
 		return nil, err
 	}
@@ -2451,7 +2451,7 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 	}
 	if recipientType == "from" {
 		for _, address := range addresses {
-			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", e.senderIndex(ctx), store.SavedSenderNamesSQL, store.SenderEligibility)
+			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", e.senderIndex(ctx), store.SavedSenderNamesSQL(ctx), store.SenderEligibility)
 			conditions = append(conditions, "m.id "+membership+" ("+matching+")")
 			args = append(args, senderArgs...)
 		}
@@ -2666,12 +2666,12 @@ func (e *SQLiteEngine) buildMetadataSearchCriteria(ctx context.Context, q *searc
 	conditions, args, ftsJoin = e.buildSearchCriteria(ctx, &structured, false)
 
 	for _, term := range q.TextTerms {
-		cond, termArgs := e.metadataTextMatchCondition(term)
+		cond, termArgs := e.metadataTextMatchCondition(ctx, term)
 		conditions = append(conditions, cond)
 		args = append(args, termArgs...)
 	}
 	for _, term := range q.Exclude.TextTerms {
-		cond, termArgs := e.metadataTextMatchCondition(term)
+		cond, termArgs := e.metadataTextMatchCondition(ctx, term)
 		conditions = append(conditions, "NOT "+cond)
 		args = append(args, termArgs...)
 	}
@@ -2679,13 +2679,13 @@ func (e *SQLiteEngine) buildMetadataSearchCriteria(ctx context.Context, q *searc
 	return conditions, args, ftsJoin
 }
 
-func (e *SQLiteEngine) metadataTextMatchCondition(term string) (string, []any) {
+func (e *SQLiteEngine) metadataTextMatchCondition(ctx context.Context, term string) (string, []any) {
 	pattern := "%" + escapeSQLiteLike(term) + "%"
 	// A participant without a name of its own to show matches its saved person's.
 	savedName := func(p string) string {
 		return `(NOT (COALESCE(TRIM(` + p + `.display_name), '') <> '' AND ` +
 			store.FullParticipantNameWhere(p+".id", p+".display_name") + `) AND ` +
-			metadataContainsExpression(e.dialect, store.PersonNameSQL(p+".id")) + `)`
+			metadataContainsExpression(e.dialect, store.PersonNameSQL(ctx, p+".id")) + `)`
 	}
 	cond := fmt.Sprintf(`(
 			%s OR
@@ -2759,12 +2759,12 @@ func (e *SQLiteEngine) buildFilteredMetadataSearchQueryParts(
 					continue
 				}
 				pattern := "%" + escapeSQLiteLike(term) + "%"
-				conditions = append(conditions, metadataCandidateSQL)
+				conditions = append(conditions, metadataCandidateSQL(ctx))
 				args = append(args, candidate, folded, pattern, folded, pattern, folded)
 			}
 		}
 	}
-	_, filterConditions, filterArgs := e.buildFilterJoinsAndConditions(filter)
+	_, filterConditions, filterArgs := e.buildFilterJoinsAndConditions(ctx, filter)
 	conditions = append(filterConditions, conditions...)
 	args = append(filterArgs, args...)
 	return conditions, args, ftsJoin
@@ -2780,7 +2780,7 @@ func (e *SQLiteEngine) buildFilteredDeepSearchQueryParts(
 	filter = filter.Clone()
 	filter.includeCold = searchQuery.IncludeCold
 	filter.Pagination = Pagination{}
-	_, filterConditions, filterArgs := e.buildFilterJoinsAndConditions(filter)
+	_, filterConditions, filterArgs := e.buildFilterJoinsAndConditions(ctx, filter)
 	searchConditions, searchArgs, searchJoin := e.buildSearchQueryParts(ctx, searchQuery)
 	searchConditions = append(filterConditions, searchConditions...)
 	searchArgs = append(filterArgs, searchArgs...)
@@ -2902,7 +2902,7 @@ func (e *SQLiteEngine) executeOrderedSearchQuery(ctx context.Context, conditions
 		args = append(args, limit, offset)
 		order = "page.score, " + order
 	}
-	query := searchPageSQL(page, order)
+	query := searchPageSQL(ctx, page, order)
 
 	rows, err := e.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -2983,7 +2983,7 @@ func (e *SQLiteEngine) pageIDs(joins, where, orderBy string, args []any, limit, 
 }
 
 // searchPageSQL loads sender and conversation details for one page of IDs.
-func searchPageSQL(page, order string) string {
+func searchPageSQL(ctx context.Context, page, order string) string {
 	return fmt.Sprintf(`
 		SELECT
 			m.id,
@@ -3009,7 +3009,7 @@ func searchPageSQL(page, order string) string {
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
 		ORDER BY %s
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), store.ChatTitleSQL("conv"), page, sqliteSenderJoin, order)
+	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr(ctx, "mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), store.ChatTitleSQL(ctx, "conv"), page, sqliteSenderJoin, order)
 }
 
 // MergeFilterIntoQuery combines a MessageFilter context with a search.Query.

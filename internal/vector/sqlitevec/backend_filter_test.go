@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 )
@@ -340,6 +341,10 @@ func TestVectorSenderTermsBeforeRanking(t *testing.T) {
 	require.NoError(err)
 	require.Len(saved, 1)
 	assert.Equal(int64(3), saved[0].MessageID)
+
+	scoped, err := b.Search(sourcescope.WithSourceIDs(ctx, []int64{1}), gen, unitVec(768, 0), 10, vector.Filter{SenderTerms: []string{"ann"}})
+	require.NoError(err)
+	assert.Empty(scoped)
 }
 
 func TestExactSenderExcludesRelayedEmail(t *testing.T) {

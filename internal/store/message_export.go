@@ -247,7 +247,7 @@ func (s *Store) exportMessageSources(
 }
 
 // messageExportConversationsQuery builds the conversation export query and its arguments.
-func messageExportConversationsQuery(filter MessageExportFilter) (string, []any) {
+func messageExportConversationsQuery(ctx context.Context, filter MessageExportFilter) (string, []any) {
 	predicate, args := messageExportPredicate("m", filter, true)
 	var sourcePredicate string
 	if len(filter.SourceIDs) > 0 {
@@ -257,7 +257,7 @@ func messageExportConversationsQuery(filter MessageExportFilter) (string, []any)
 	}
 	return `
 		SELECT s.source_type, s.identifier, c.source_conversation_id,
-		       COALESCE(` + ChatTitleSQL("c") + `, ''), c.conversation_type,
+		       COALESCE(` + ChatTitleSQL(ctx, "c") + `, ''), c.conversation_type,
 		       COALESCE(c.metadata, '{}')
 		FROM conversations c
 		JOIN sources s ON s.id = c.source_id
@@ -276,7 +276,7 @@ func (s *Store) exportMessageConversations(
 	sink MessageExportSink,
 	counts *MessageExportCounts,
 ) error {
-	query, args := messageExportConversationsQuery(filter)
+	query, args := messageExportConversationsQuery(ctx, filter)
 	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(query), args...)
 	if err != nil {
 		return fmt.Errorf("query message export conversations: %w", err)
@@ -365,7 +365,7 @@ func (s *Store) exportMessageRows(
 		           THEN COALESCE(mr_from.display_name, '')
 		           ELSE ''
 		       END,
-		       COALESCE(`+PersonNameSQL("p_sender.id")+`, ''),
+		       COALESCE(`+PersonNameSQL(ctx, "p_sender.id")+`, ''),
 		       COALESCE(p_sender.display_name, ''),
 		       COALESCE(`+identityindex.SenderAddressExpr("mr_from", "p_sender")+`, p_sender.phone_number, '')
 		FROM messages m

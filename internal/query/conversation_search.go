@@ -109,7 +109,7 @@ func (e *SQLiteEngine) conversationRank(ctx context.Context, join string, terms 
 // Join the three roles inline. Expanding another CTE after the metadata
 // predicates can exhaust SQLite's cursor limit.
 // A missing From row uses sender_id and preserves hits without participants.
-func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility string) string {
+func (e *SQLiteEngine) conversationSearchSQL(ctx context.Context, join, where, rank, visibility string) string {
 	instant := "m.sent_at"
 	if e.dialect.FTSJoin() != "" {
 		instant = sqliteutil.TimestampKeyFunction + "(m.sent_at)"
@@ -165,7 +165,7 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility strin
 		instant, rank, join, where, representative, visibility, instant,
 		store.FullParticipantValueWhere("mr.participant_id", "'email'", "mr.email_address"),
 		store.FullParticipantNameWhere("mr.participant_id", "mr.display_name"),
-		eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr("p"))
+		eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr(ctx, "p"))
 }
 
 func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []string, args []any, join string, terms []string, visibility string, body, relevance bool, limit, offset int) (*SearchFastResult, error) {
@@ -174,7 +174,7 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 	// when requested. Reapply only visibility rules that can vary by message.
 	visible, scopeArgs := appendSourceFilter([]string{visibility}, nil, "m.", nil, sourcescope.IDs(ctx))
 	visible, scopeArgs = e.appendIncomingScope(ctx, visible, scopeArgs)
-	query := e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank, strings.Join(visible, " AND "))
+	query := e.conversationSearchSQL(ctx, join, strings.Join(conditions, " AND "), rank, strings.Join(visible, " AND "))
 	args = append(args, relevance, limit+1, offset, limit, limit)
 	rows, err := e.QueryContext(ctx, query, append(args, scopeArgs...)...)
 	if err != nil {

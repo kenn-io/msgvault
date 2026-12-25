@@ -36,17 +36,11 @@ func DirectSenderNameExpr() string {
 // land in message_recipients with an empty (non-NULL) display_name, so a
 // plain COALESCE would let that empty value mask the backfilled contact name
 // on the participant. mrAlias/pAlias are the message_recipients and
-// participants table aliases (typically "mr" and "p"). saved adds expressions
-// tried after the participant's name, for readers of the archive, whose
-// participant rows do not carry saved person names.
-func RecipientNameExpr(mrAlias, pAlias string, saved ...string) string {
-	names := append([]string{
-		"NULLIF(TRIM(" + mrAlias + ".display_name), '')",
-		"NULLIF(TRIM(" + pAlias + ".display_name), '')",
-	}, saved...)
+// participants table aliases (typically "mr" and "p").
+func RecipientNameExpr(mrAlias, pAlias string) string {
 	return fmt.Sprintf(
-		"COALESCE(%s, NULLIF(%s.phone_number, ''), NULLIF(%s, ''), %s, '')",
-		strings.Join(names, ", "), pAlias, identityindex.SenderAddressExpr(mrAlias, pAlias), identityindex.ParticipantIdentifierExpr(pAlias, ""),
+		"COALESCE(NULLIF(TRIM(%s.display_name), ''), NULLIF(TRIM(%s.display_name), ''), NULLIF(%s.phone_number, ''), NULLIF(%s, ''), %s, '')",
+		mrAlias, pAlias, pAlias, identityindex.SenderAddressExpr(mrAlias, pAlias), identityindex.ParticipantIdentifierExpr(pAlias, ""),
 	)
 }
 

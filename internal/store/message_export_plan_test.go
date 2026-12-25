@@ -18,7 +18,7 @@ func TestMessageExportConversationsQuerySeeksBySourceSQLite(t *testing.T) {
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	start := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
 
-	query, args := messageExportConversationsQuery(MessageExportFilter{
+	query, args := messageExportConversationsQuery(t.Context(), MessageExportFilter{
 		Start: start, End: start.Add(time.Hour),
 		SourceIDs: []int64{1}, MessageTypes: []string{"wanted"},
 	})
