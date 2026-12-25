@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -132,7 +133,7 @@ func contactLookupToolError(operation string, err error) (*contract.Result, erro
 	case errors.Is(err, store.ErrPersonUIDGone):
 		code = "person_uid_gone"
 	default:
-		var coded daemonAPIErrorCoder
+		var coded messages.DaemonAPIErrorCoder
 		if errors.As(err, &coded) {
 			switch coded.APIErrorCode() {
 			case "invalid_contact_lookup", "person_not_found", "person_uid_gone", "contact_lookup_unavailable":

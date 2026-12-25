@@ -1,4 +1,4 @@
-package mcp
+package messages
 
 import (
 	"go.kenn.io/msgvault/internal/mcp/searchapi"

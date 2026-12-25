@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -135,7 +136,7 @@ func parseDirectoryDate(args map[string]any, key string) (time.Time, bool, error
 }
 
 func directoryDaemonError(err error) *contract.Result {
-	var coded daemonAPIErrorCoder
+	var coded messages.DaemonAPIErrorCoder
 	if !errors.As(err, &coded) {
 		return nil
 	}

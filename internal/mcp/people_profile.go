@@ -9,6 +9,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -286,7 +287,7 @@ func (h *handlers) getPersonProfile(ctx context.Context, req contract.Request) (
 		if personProfileMissing(err) {
 			return contract.ErrorResult(personProfileNotFoundMessage), nil
 		}
-		var coded daemonAPIErrorCoder
+		var coded messages.DaemonAPIErrorCoder
 		if errors.As(err, &coded) && coded.APIErrorCode() == "person_uid_ambiguous" {
 			return contract.ErrorResult("vcard_uid is mapped to multiple people; use person_id from search_people"), nil
 		}

@@ -11,6 +11,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/explorecatalog"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/store"
@@ -176,7 +177,7 @@ func (h *handlers) runSavedView(ctx context.Context, req contract.Request) (*con
 	}
 	cursor, _ := args["cursor"].(string)
 	timezone, _ := args["timezone"].(string)
-	page, err := h.savedViews.RunSavedView(ctx, id, searchLimitArg(args), cursor, timezone)
+	page, err := h.savedViews.RunSavedView(ctx, id, messages.SearchLimitArg(args), cursor, timezone)
 	if err != nil {
 		return savedViewHandlerError("run Saved View", err)
 	}
@@ -301,7 +302,7 @@ func savedViewHandlerError(operation string, err error) (*contract.Result, error
 	case errors.Is(err, store.ErrSavedViewRevisionConflict):
 		return contract.ErrorResult("saved_view_revision_conflict: Saved View changed; read the latest revision and retry"), nil
 	}
-	if result := translateVectorErr(err); result != nil {
+	if result := messages.TranslateVectorErr(err); result != nil {
 		return result, nil
 	}
 	if result := translateSavedViewRunError(err); result != nil {
@@ -315,7 +316,7 @@ func savedViewHandlerError(operation string, err error) (*contract.Result, error
 // restart pagination, wait for an index, or fix the definition. Anything
 // else stays an internal error.
 func translateSavedViewRunError(err error) *contract.Result {
-	var coded daemonAPIErrorCoder
+	var coded messages.DaemonAPIErrorCoder
 	if !errors.As(err, &coded) {
 		return nil
 	}

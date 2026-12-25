@@ -33,7 +33,7 @@ type attachmentService struct {
 
 func (h *handlers) attachmentService() attachmentService {
 	return attachmentService{
-		engine:         h.engine,
+		engine:         h.Engine,
 		attachmentsDir: h.attachmentsDir,
 		reader:         h.attachmentReader,
 	}

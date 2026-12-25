@@ -39,7 +39,7 @@ func getPersonCardDefinition() toolDefinition {
 }
 
 func (h *handlers) getPersonCard(ctx context.Context, req contract.Request) (*contract.Result, error) {
-	if h.delegatedOnly || h.personCards == nil {
+	if h.DelegatedOnly || h.personCards == nil {
 		return contract.ErrorResult("Person cards require owner access"), nil
 	}
 	args := req.GetArguments()

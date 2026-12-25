@@ -147,7 +147,10 @@ func TestMCPListDirectoryPeopleSanitizesUnavailableAndNilPages(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			backend := &directoryPeopleBackend{page: test.page, err: test.err}
-			h := &handlers{engine: &querytest.MockEngine{}, directoryBackend: backend}
+			h := &handlers{
+				Engine:           &querytest.MockEngine{},
+				directoryBackend: backend,
+			}
 			result, err := h.listDirectoryPeople(t.Context(), contract.Request{Arguments: map[string]any{}})
 			require.Error(t, err)
 			assert.Nil(t, result)
@@ -159,9 +162,7 @@ func TestMCPListDirectoryPeopleSanitizesUnavailableAndNilPages(t *testing.T) {
 
 func TestMCPListDirectoryPeopleRequiresDirectoryLister(t *testing.T) {
 	require := require.New(t)
-	result, err := (&handlers{
-		engine: &querytest.MockEngine{},
-	}).listDirectoryPeople(t.Context(), contract.Request{Arguments: map[string]any{}})
+	result, err := (&handlers{Engine: &querytest.MockEngine{}}).listDirectoryPeople(t.Context(), contract.Request{Arguments: map[string]any{}})
 	require.Error(err)
 	assert.Nil(t, result)
 	var internal *contract.InternalError

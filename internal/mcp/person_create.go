@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -101,7 +102,7 @@ func personCreateRefusal(err error) bool {
 	if errors.Is(err, store.ErrPersonContactExists) || errors.Is(err, store.ErrPersonCreateInvalid) {
 		return true
 	}
-	var coded daemonAPIErrorCoder
+	var coded messages.DaemonAPIErrorCoder
 	if !errors.As(err, &coded) {
 		return false
 	}

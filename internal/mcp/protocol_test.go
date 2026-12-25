@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -601,7 +602,7 @@ func TestMCPModernHTTPHeaderAgreement(t *testing.T) {
 		Engine: &querytest.MockEngine{},
 	}, HTTPOptions{}).Handler
 	discoverBody := `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
-	toolBody := task3ToolCallBody(1, ToolGetStats, `{}`)
+	toolBody := task3ToolCallBody(1, messages.ToolGetStats, `{}`)
 	tests := []struct {
 		name       string
 		request    *http.Request
@@ -741,7 +742,7 @@ func TestMCPModernHTTPCancellation(t *testing.T) {
 	}
 	handler := newMCPHTTPServer(ServeOptions{Engine: engine}, HTTPOptions{}).Handler
 	ctx, cancel := context.WithCancel(t.Context())
-	req := task3ModernRequest(t.Context(), "tools/call", ToolGetStats, task3ToolCallBody(1, ToolGetStats, `{}`)).WithContext(ctx)
+	req := task3ModernRequest(t.Context(), "tools/call", messages.ToolGetStats, task3ToolCallBody(1, messages.ToolGetStats, `{}`)).WithContext(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -882,8 +883,8 @@ func TestMCPInvocationLimitRateBurst(t *testing.T) {
 	handler := newMCPHTTPServerWithPolicy(ServeOptions{Engine: engine}, HTTPOptions{}, policy).Handler
 
 	for id := 1; id <= 2; id++ {
-		body := task3ToolCallBody(id, ToolGetStats, `{}`)
-		recorder, response := task3Serve(handler, task3ModernRequest(t.Context(), "tools/call", ToolGetStats, body))
+		body := task3ToolCallBody(id, messages.ToolGetStats, `{}`)
+		recorder, response := task3Serve(handler, task3ModernRequest(t.Context(), "tools/call", messages.ToolGetStats, body))
 		task3RequireSuccess(t, recorder, response)
 		assert.Equal(true, response.Result["isError"], "result: %#v", response.Result)
 		assert.Equal("server is busy; retry this tool call later", task3ToolErrorText(t, response))
@@ -1036,8 +1037,8 @@ func TestMCPInvocationLimitConcurrentCallsShareHTTPPolicy(t *testing.T) {
 	for id := 1; id <= 8; id++ {
 		go func() {
 			defer wait.Done()
-			body := task3ToolCallBody(id, ToolGetStats, `{}`)
-			_, _ = task3Serve(handler, task3ModernRequest(t.Context(), "tools/call", ToolGetStats, body))
+			body := task3ToolCallBody(id, messages.ToolGetStats, `{}`)
+			_, _ = task3Serve(handler, task3ModernRequest(t.Context(), "tools/call", messages.ToolGetStats, body))
 		}()
 	}
 	for range 8 {
@@ -1054,10 +1055,10 @@ func TestMCPInvocationLimitConcurrentCallsShareHTTPPolicy(t *testing.T) {
 	var ninthResponse task3RPCResponse
 	go func() {
 		defer close(ninthDone)
-		body := task3ToolCallBody(9, ToolGetStats, `{}`)
+		body := task3ToolCallBody(9, messages.ToolGetStats, `{}`)
 		ninthRecorder, ninthResponse = task3Serve(
 			handler,
-			task3ModernRequest(t.Context(), "tools/call", ToolGetStats, body),
+			task3ModernRequest(t.Context(), "tools/call", messages.ToolGetStats, body),
 		)
 	}()
 

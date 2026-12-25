@@ -7,6 +7,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -128,7 +129,7 @@ func (h *handlers) getPersonAgenda(ctx context.Context, req contract.Request) (*
 	}
 	result, err := h.personAgendaBackend.ListPersonAgenda(ctx, personID)
 	if err != nil {
-		var coded daemonAPIErrorCoder
+		var coded messages.DaemonAPIErrorCoder
 		if errors.As(err, &coded) {
 			switch coded.APIErrorCode() {
 			case "task_integration_unavailable":

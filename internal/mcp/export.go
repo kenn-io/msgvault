@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/download"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/mcp/readermarks"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -32,7 +33,7 @@ type exportEMLResponse struct {
 }
 
 func (h *handlers) originalMessageReader() (query.OriginalMessageReader, *contract.Result) {
-	reader, ok := h.engine.(query.OriginalMessageReader)
+	reader, ok := h.Engine.(query.OriginalMessageReader)
 	if !ok {
 		return nil, contract.ErrorResult(query.ErrOriginalExportUnsupported.Error())
 	}
@@ -124,7 +125,7 @@ func originalExportError(operation string, err error) (*contract.Result, error) 
 	case errors.Is(err, query.ErrOriginalExportUnsupported):
 		return contract.ErrorResult(query.ErrOriginalExportUnsupported.Error()), nil
 	}
-	return dependencyError(operation, err)
+	return messages.DependencyError(operation, err)
 }
 
 func (h *handlers) listThread(ctx context.Context, req contract.Request) (*contract.Result, error) {
@@ -166,7 +167,7 @@ func (h *handlers) listThread(ctx context.Context, req contract.Request) (*contr
 	if err != nil {
 		return originalExportError("list thread", err)
 	}
-	if err := readermarks.Thread(ctx, h.marks, page); err != nil {
+	if err := readermarks.Thread(ctx, h.Marks, page); err != nil {
 		return nil, contract.NewInternalError("load thread marks", err)
 	}
 	return contract.JSONResult(page)

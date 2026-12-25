@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 )
 
@@ -74,7 +75,7 @@ func (h *handlers) listRelationships(ctx context.Context, req contract.Request) 
 }
 
 func relationshipPaginationDaemonError(err error) *contract.Result {
-	var coded daemonAPIErrorCoder
+	var coded messages.DaemonAPIErrorCoder
 	if !errors.As(err, &coded) {
 		return nil
 	}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -42,7 +43,7 @@ func (h *handlers) findChat(ctx context.Context, req contract.Request) (*contrac
 	}
 	page, err := h.chatDiscoveryBackend.SearchChats(ctx, q)
 	if err != nil {
-		var coded daemonAPIErrorCoder
+		var coded messages.DaemonAPIErrorCoder
 		if errors.As(err, &coded) && coded.APIErrorCode() == "invalid_query" {
 			return contract.ErrorResult("invalid_query: chat discovery query is invalid"), nil
 		}

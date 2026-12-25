@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -139,12 +140,12 @@ func updatePersonNotesDefinition(_ *handlers) toolDefinition {
 		ToolUpdatePersonNotes,
 		"Update private Notes for a durable person. MCP writes use enrichment provenance. Observed contacts must be promoted explicitly first.",
 		closedObject(map[string]*jsonschema.Schema{
-			contract.ArgPersonID: safeIDSchema("Durable person profile ID"),
-			bodyFormatText:       stringSchema("Non-blank note text; multiline UTF-8 is preserved"),
-			contract.ArgMode:     mode,
+			contract.ArgPersonID:    safeIDSchema("Durable person profile ID"),
+			messages.BodyFormatText: stringSchema("Non-blank note text; multiline UTF-8 is preserved"),
+			contract.ArgMode:        mode,
 			"expected_value_id": safeIDSchema(
 				"Required for replace when Notes exist; forbidden for append or first-value creation"),
-		}, contract.ArgPersonID, bodyFormatText),
+		}, contract.ArgPersonID, messages.BodyFormatText),
 		outputSchemaFor[updatePersonNotesResponse](),
 		func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			return h.updatePersonNotes(ctx, req)
@@ -159,9 +160,9 @@ func (h *handlers) searchPeople(ctx context.Context, req contract.Request) (*con
 	queryText, _ := args[contract.ArgQuery].(string)
 	queryText = strings.TrimSpace(queryText)
 	rawCursor, _ := args[contract.ArgCursor].(string)
-	limit := contract.LimitArg(args, contract.ArgLimit, defaultSearchLimit)
+	limit := contract.LimitArg(args, contract.ArgLimit, messages.DefaultSearchLimit)
 	if limit <= 0 {
-		limit = defaultSearchLimit
+		limit = messages.DefaultSearchLimit
 	}
 	lister, ok := h.peopleBackend.(peoplebrowser.ProfileLister)
 	if !ok {
@@ -545,7 +546,7 @@ func (h *handlers) updatePersonNotes(ctx context.Context, req contract.Request) 
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
-	text, _ := args[bodyFormatText].(string)
+	text, _ := args[messages.BodyFormatText].(string)
 	if strings.TrimSpace(text) == "" {
 		return contract.ErrorResult("text must not be blank"), nil
 	}
@@ -669,6 +670,6 @@ func notesAttribute(attributes *peoplebrowser.Attributes) (
 const explicitPromotionMessage = "person profile not found; invoke promote_person with the observed participant_id before updating notes"
 
 func personProfileMissing(err error) bool {
-	var coded daemonAPIErrorCoder
+	var coded messages.DaemonAPIErrorCoder
 	return errors.As(err, &coded) && coded.APIErrorCode() == "person_profile_not_found"
 }

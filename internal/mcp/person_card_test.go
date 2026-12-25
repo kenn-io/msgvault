@@ -69,7 +69,10 @@ func TestGetPersonCardMCPToolOwnerOnlyAndArgs(t *testing.T) {
 	assert.NotContains(t, toolsByName(t, rawListTools(t, delegatedOpts, false)), ToolGetPersonCard)
 
 	// Direct handler call under delegatedOnly rejects fail-closed.
-	h := &handlers{delegatedOnly: true, personCards: backend}
+	h := &handlers{
+		DelegatedOnly: true,
+		personCards:   backend,
+	}
 	denied, err := h.getPersonCard(t.Context(), contract.Request{Arguments: map[string]any{"ref": "person:42"}})
 	require.NoError(t, err)
 	assert.True(t, denied.IsError)

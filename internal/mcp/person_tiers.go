@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -76,7 +77,7 @@ func (h *handlers) explainPersonTier(ctx context.Context, req contract.Request) 
 // personTierDaemonError turns the daemon errors a caller can act on into tool
 // errors; anything else stays an internal error.
 func personTierDaemonError(err error) *contract.Result {
-	var coded daemonAPIErrorCoder
+	var coded messages.DaemonAPIErrorCoder
 	if !errors.As(err, &coded) {
 		return nil
 	}
