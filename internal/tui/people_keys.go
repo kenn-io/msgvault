@@ -7,7 +7,6 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 )
 
@@ -30,7 +29,7 @@ func (m Model) handlePeopleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.peopleState.level == peopleLevelMeetingDetail && m.meetingState.detailSearchActive {
 		return m.handleMeetingDetailSearchInput(msg)
 	}
-	if m.peopleState.searchActive {
+	if m.peopleState.directory.SearchActive {
 		return m.handlePeopleSearchInput(msg)
 	}
 	if updated, cmd, handled := m.handleGlobalKeys(msg); handled {
@@ -120,26 +119,24 @@ func (m Model) handlePeopleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "/":
-		m.peopleState.searchActive = true
-		m.peopleState.searchRestoreQuery = m.peopleState.searchQuery
-		m.peopleState.searchInput.SetValue(m.peopleState.searchQuery)
-		return m, m.peopleState.searchInput.Focus()
+		cmd := m.peopleState.directory.BeginSearch()
+		return m, cmd
 	case keyNameEsc, keyNameBackspace:
-		if m.peopleState.searchQuery == "" {
+		if m.peopleState.directory.SearchQuery == "" {
 			return m, nil
 		}
-		m.peopleState.searchQuery = ""
-		m.peopleState.searchInput.SetValue("")
+		m.peopleState.directory.SearchQuery = ""
+		m.peopleState.directory.SearchInput.SetValue("")
 		return m.reloadPeopleDirectory()
 	case "r":
 		if m.peopleState.err != nil {
 			return m.reloadPeopleDirectory()
 		}
 	case keyNameEnter:
-		if m.peopleState.cursor < 0 || m.peopleState.cursor >= len(m.peopleState.rows) {
+		if m.peopleState.cursor < 0 || m.peopleState.cursor >= len(m.peopleState.directory.Rows) {
 			return m, nil
 		}
-		return m.openPeopleContact(m.peopleState.rows[m.peopleState.cursor].ID)
+		return m.openPeopleContact(m.peopleState.directory.Rows[m.peopleState.cursor].ID)
 	}
 	return m, nil
 }
@@ -1098,53 +1095,19 @@ func (m Model) handlePeopleAttributesKey(
 }
 
 func (m Model) handlePeopleSearchInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	d := &m.peopleState.directory
 	switch msg.String() {
-	case "up", "ctrl+p":
-		if len(m.peopleState.completions) > 0 {
-			m.peopleState.completionCursor = max(m.peopleState.completionCursor-1, 0)
-			return m, nil
-		}
-	case keyNameDown, "ctrl+n":
-		if len(m.peopleState.completions) > 0 {
-			m.peopleState.completionCursor = min(
-				m.peopleState.completionCursor+1, len(m.peopleState.completions)-1,
-			)
-			return m, nil
-		}
-	case keyNameTab:
-		if completion, ok := m.selectedPeopleCompletion(); ok {
-			m.peopleState.searchInput.SetValue(completion.Value)
-			return m.schedulePeopleSearchDebounce(nil)
-		}
 	case keyNameEnter:
-		if completion, ok := m.selectedPeopleCompletion(); ok {
-			m.peopleState.searchActive = false
-			m.peopleState.searchInput.Blur()
-			m.peopleState.searchDebounceID++
-			m.peopleState.requestID++
-			m.peopleState.clearCompletions()
+		completion, selected := d.CommitSearch()
+		m.peopleState.requestID++
+		if selected {
 			return m.openPeopleContact(completion.ParticipantID)
 		}
-		m.peopleState.searchActive = false
-		m.peopleState.searchInput.Blur()
-		m.peopleState.searchDebounceID++
-		m.peopleState.requestID++
-		m.peopleState.searchQuery = strings.TrimSpace(m.peopleState.searchInput.Value())
-		m.peopleState.clearCompletions()
 		return m.startPeopleDirectoryLoad()
 	case keyNameEsc:
-		restoreQuery := m.peopleState.searchRestoreQuery
-		restartCommittedQuery := !m.peopleState.initialized ||
-			(m.peopleState.directoryLoading && !m.peopleState.loadingMore) ||
-			m.peopleState.searchQuery != restoreQuery
-		m.peopleState.searchActive = false
-		m.peopleState.searchInput.Blur()
-		m.peopleState.searchQuery = restoreQuery
-		m.peopleState.searchInput.SetValue(restoreQuery)
-		m.peopleState.searchDebounceID++
+		reload := d.CancelSearch()
 		m.peopleState.requestID++
-		m.peopleState.clearCompletions()
-		if restartCommittedQuery {
+		if reload {
 			return m.startPeopleDirectoryLoad()
 		}
 		m.settlePeopleDirectoryLoad()
@@ -1152,30 +1115,22 @@ func (m Model) handlePeopleSearchInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd)
 	case keyNameCtrlC:
 		m.quitting = true
 		return m, tea.Quit
-	default:
-		var inputCmd tea.Cmd
-		m.peopleState.searchInput, inputCmd = m.peopleState.searchInput.Update(msg)
-		return m.schedulePeopleSearchDebounce(inputCmd)
 	}
-	return m, nil
-}
-
-func (m Model) selectedPeopleCompletion() (peoplebrowser.CompletionRow, bool) {
-	if m.peopleState.completionCursor < 0 ||
-		m.peopleState.completionCursor >= len(m.peopleState.completions) {
-		return peoplebrowser.CompletionRow{}, false
+	inputCmd, changed := d.EditSearch(msg)
+	if !changed {
+		return m, nil
 	}
-	return m.peopleState.completions[m.peopleState.completionCursor], true
+	return m.schedulePeopleSearchDebounce(inputCmd)
 }
 
 func (m Model) schedulePeopleSearchDebounce(inputCmd tea.Cmd) (tea.Model, tea.Cmd) {
-	m.peopleState.searchDebounceID++
+	m.peopleState.directory.SearchDebounceID++
 	m.peopleState.requestID++
 	m.settlePeopleDirectoryLoad()
-	m.peopleState.clearCompletions()
+	m.peopleState.directory.ClearCompletions()
 	debounce := peopleSearchDebounceMsg{
-		query:      strings.TrimSpace(m.peopleState.searchInput.Value()),
-		debounceID: m.peopleState.searchDebounceID, requestID: m.peopleState.requestID,
+		query:      strings.TrimSpace(m.peopleState.directory.SearchInput.Value()),
+		debounceID: m.peopleState.directory.SearchDebounceID, requestID: m.peopleState.requestID,
 		presentationGeneration: m.presentationGeneration,
 	}
 	debounceCmd := tea.Tick(peopleSearchDebounceDelay, func(time.Time) tea.Msg { return debounce })
@@ -1185,20 +1140,16 @@ func (m Model) schedulePeopleSearchDebounce(inputCmd tea.Cmd) (tea.Model, tea.Cm
 func (m Model) handlePeopleSearchDebounce(msg peopleSearchDebounceMsg) (tea.Model, tea.Cmd) {
 	if m.mode != modePeople || msg.presentationGeneration != m.presentationGeneration ||
 		msg.requestID != m.peopleState.requestID ||
-		msg.debounceID != m.peopleState.searchDebounceID || !m.peopleState.searchActive {
+		msg.debounceID != m.peopleState.directory.SearchDebounceID || !m.peopleState.directory.SearchActive {
 		return m, nil
 	}
-	m.peopleState.searchQuery = msg.query
+	m.peopleState.directory.SearchQuery = msg.query
 	m, directoryCmd := m.startPeopleDirectoryLoad()
+	m.peopleState.directory.ClearCompletions()
 	if msg.query == "" {
-		m.peopleState.clearCompletions()
 		return m, directoryCmd
 	}
-	m.peopleState.completionLoading = true
-	m.peopleState.completionErr = nil
-	m.peopleState.completions = nil
-	m.peopleState.completionCursor = 0
-	m.peopleState.completionCacheRevision = ""
+	m.peopleState.directory.CompletionLoading = true
 	return m, tea.Batch(directoryCmd, m.loadPeopleCompletions(msg.query))
 }
 
@@ -1226,17 +1177,10 @@ func (m Model) openPeopleContact(participantID int64) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) startPeopleDirectoryLoad() (Model, tea.Cmd) {
-	m.peopleState.initialized = false
-	m.peopleState.rows = nil
-	m.peopleState.totalCount = 0
-	m.peopleState.nextCursor = ""
-	m.peopleState.cacheRevision = ""
+	m.peopleState.directory.StartLoad()
 	m.peopleState.cursor = 0
 	m.peopleState.scrollOffset = 0
-	m.peopleState.paginationRestarted = false
 	m.peopleState.err = nil
-	m.peopleState.directoryLoading = true
-	m.peopleState.loadingMore = false
 	m.loading = true
 	spinCmd := m.startSpinner()
 	return m, tea.Batch(spinCmd, m.loadPeopleDirectory("", false))
@@ -1248,7 +1192,7 @@ func (m Model) reloadPeopleDirectory() (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) navigatePeopleDirectory(key string) bool {
-	count := len(m.peopleState.rows)
+	count := len(m.peopleState.directory.Rows)
 	changed := false
 	switch key {
 	case "up", "k":
@@ -1286,15 +1230,11 @@ func (m *Model) navigatePeopleDirectory(key string) bool {
 }
 
 func (m *Model) maybeLoadMorePeople() tea.Cmd {
-	if len(m.peopleState.rows) == 0 || m.peopleState.nextCursor == "" ||
-		m.peopleState.loadingMore || m.peopleState.directoryLoading ||
-		m.peopleState.err != nil ||
-		m.peopleState.cursor < max(len(m.peopleState.rows)-5, 0) {
+	d := &m.peopleState.directory
+	if m.peopleState.err != nil || !d.StartNextPage(m.peopleState.cursor) {
 		return nil
 	}
 	m.peopleState.requestID++
-	m.peopleState.directoryLoading = true
-	m.peopleState.loadingMore = true
 	m.loading = true
-	return m.loadPeopleDirectory(m.peopleState.nextCursor, true)
+	return m.loadPeopleDirectory(d.NextCursor, true)
 }

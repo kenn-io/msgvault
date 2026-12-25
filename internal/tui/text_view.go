@@ -416,7 +416,7 @@ func (m Model) textAggregateView() string {
 			indicator = m.styles.CursorRow.Render("\u25b6  ")
 		}
 
-		key := peopleCell(row.Key, keyWidth)
+		key := render.Cell(row.Key, keyWidth)
 
 		line := fmt.Sprintf(
 			"%s %*s %*s %*s",

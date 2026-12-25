@@ -12,7 +12,7 @@ import (
 
 func TestPeopleOverviewRelationshipStatesAndPositionBeforeNotes(t *testing.T) {
 	assert := assert.New(t)
-	contact := testPerson(7, "Heatmap Person")
+	contact := tuitest.Person(7, "Heatmap Person")
 	contact.Profile = nil
 	model := peopleContentModel(&fakePeopleBackend{}, &contact)
 	model.width = 120
@@ -39,7 +39,7 @@ func TestPeopleOverviewRelationshipStatesAndPositionBeforeNotes(t *testing.T) {
 }
 
 func TestPeopleOverviewHelpIncludesRelationshipYearNavigation(t *testing.T) {
-	contact := testPerson(7, "Help Person")
+	contact := tuitest.Person(7, "Help Person")
 	model := peopleContentModel(&fakePeopleBackend{}, &contact)
 	model.height = 80
 	help := tuitest.StripANSI(model.renderHelpModal())
@@ -50,7 +50,7 @@ func TestPeopleOverviewHelpIncludesRelationshipYearNavigation(t *testing.T) {
 }
 
 func TestPeopleOverviewHeatmapScrollKeepsNotesReachable(t *testing.T) {
-	contact := testPerson(7, "Scrollable Person")
+	contact := tuitest.Person(7, "Scrollable Person")
 	contact.Profile = nil
 	model := peopleContentModel(&fakePeopleBackend{}, &contact)
 	model.width = 70

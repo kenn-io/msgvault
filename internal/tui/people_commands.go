@@ -205,7 +205,7 @@ type peopleActivityMessageLoadedMsg struct {
 func (m Model) loadPeopleDirectory(cursor string, appendResults bool) tea.Cmd {
 	backend := m.peopleBackend
 	request := peoplebrowser.SearchRequest{
-		Query: m.peopleState.searchQuery, Cursor: cursor, Limit: peoplePageSize,
+		Query: m.peopleState.directory.SearchQuery, Cursor: cursor, Limit: peoplePageSize,
 	}
 	requestID := m.peopleState.requestID
 	presentationGeneration := m.presentationGeneration
@@ -249,30 +249,12 @@ func (m Model) loadPeopleCompletions(queryText string) tea.Cmd {
 }
 
 func (m Model) handlePeopleCompletionLoaded(msg peopleCompletionLoadedMsg) (tea.Model, tea.Cmd) {
-	if m.mode != modePeople || !m.peopleState.searchActive ||
+	if m.mode != modePeople || !m.peopleState.directory.SearchActive ||
 		msg.presentationGeneration != m.presentationGeneration ||
-		msg.requestID != m.peopleState.requestID || msg.query != m.peopleState.searchQuery {
+		msg.requestID != m.peopleState.requestID || msg.query != m.peopleState.directory.SearchQuery {
 		return m, nil
 	}
-	m.peopleState.completionLoading = false
-	if msg.err != nil {
-		m.peopleState.completions = nil
-		m.peopleState.completionCursor = 0
-		m.peopleState.completionCacheRevision = ""
-		m.peopleState.completionErr = fmt.Errorf("complete people search: %w", msg.err)
-		return m, nil
-	}
-	if msg.page == nil {
-		m.peopleState.completions = nil
-		m.peopleState.completionCursor = 0
-		m.peopleState.completionCacheRevision = ""
-		m.peopleState.completionErr = errors.New("complete people search: empty response")
-		return m, nil
-	}
-	m.peopleState.completions = append([]peoplebrowser.CompletionRow(nil), msg.page.Rows...)
-	m.peopleState.completionCursor = 0
-	m.peopleState.completionCacheRevision = msg.page.CacheRevision
-	m.peopleState.completionErr = nil
+	m.peopleState.directory.SetCompletions(msg.page, msg.err)
 	return m, nil
 }
 
@@ -281,8 +263,8 @@ func (m Model) handlePeopleDirectoryLoaded(msg peopleDirectoryLoadedMsg) (tea.Mo
 		msg.requestID != m.peopleState.requestID {
 		return m, nil
 	}
-	m.peopleState.directoryLoading = false
-	m.peopleState.loadingMore = false
+	m.peopleState.directory.Loading = false
+	m.peopleState.directory.LoadingMore = false
 
 	if msg.err != nil {
 		if isPeopleRevisionChange(msg.err) {
@@ -297,45 +279,30 @@ func (m Model) handlePeopleDirectoryLoaded(msg peopleDirectoryLoadedMsg) (tea.Mo
 		m.updatePeopleLoading()
 		return m, nil
 	}
-	if msg.append && m.peopleState.cacheRevision != "" &&
-		msg.page.CacheRevision != m.peopleState.cacheRevision {
+	if !m.peopleState.directory.ApplyPage(msg.page, msg.append) {
 		return m.handlePeopleDirectoryDrift()
 	}
-
 	m.peopleState.err = nil
-	m.peopleState.initialized = true
-	if msg.append {
-		m.peopleState.rows = append(m.peopleState.rows, msg.page.Rows...)
-	} else {
-		m.peopleState.rows = append([]query.PersonSummary(nil), msg.page.Rows...)
+	if !msg.append {
 		m.peopleState.cursor = 0
 		m.peopleState.scrollOffset = 0
 	}
-	m.peopleState.totalCount = msg.page.TotalCount
-	m.peopleState.nextCursor = msg.page.NextCursor
-	m.peopleState.cacheRevision = msg.page.CacheRevision
 	m.updatePeopleLoading()
 	return m, nil
 }
 
 func (m Model) handlePeopleDirectoryDrift() (tea.Model, tea.Cmd) {
-	if m.peopleState.paginationRestarted {
+	if m.peopleState.directory.PaginationRestarted {
 		m.peopleState.err = errPeopleDirectoryChanged
 		m.updatePeopleLoading()
 		return m, nil
 	}
-	m.peopleState.paginationRestarted = true
-	m.peopleState.initialized = false
-	m.peopleState.rows = nil
-	m.peopleState.totalCount = 0
-	m.peopleState.nextCursor = ""
-	m.peopleState.cacheRevision = ""
+	m.peopleState.directory.StartLoad()
+	m.peopleState.directory.PaginationRestarted = true
 	m.peopleState.cursor = 0
 	m.peopleState.scrollOffset = 0
 	m.peopleState.err = nil
 	m.peopleState.requestID++
-	m.peopleState.directoryLoading = true
-	m.peopleState.loadingMore = false
 	m.loading = true
 	return m, m.loadPeopleDirectory("", false)
 }
@@ -422,7 +389,7 @@ func (m Model) handlePeopleContactLoaded(msg peopleContactLoadedMsg) (tea.Model,
 			m.textState.messages = nil
 			m.peopleState.requestID++
 			m, cmd := m.startPeopleDirectoryLoad()
-			m.peopleState.directoryNotice = "Contact is no longer available; the directory was refreshed."
+			m.peopleState.directory.Notice = "Contact is no longer available; the directory was refreshed."
 			return m, cmd
 		}
 		m.peopleState.err = fmt.Errorf("load contact: %w", msg.err)
@@ -1644,7 +1611,7 @@ func (m *Model) updatePeopleLoading() {
 	if m.mode != modePeople {
 		return
 	}
-	m.loading = m.peopleState.directoryLoading || m.peopleState.contactLoading ||
+	m.loading = m.peopleState.directory.Loading || m.peopleState.contactLoading ||
 		m.peopleState.attributesLoading || m.peopleState.relationshipLoading ||
 		m.peopleState.briefLoading || m.peopleState.briefCommandRunning ||
 		m.peopleState.promoting ||

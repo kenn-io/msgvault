@@ -245,7 +245,7 @@ func (m Model) settingsShortcutAvailable() bool {
 	}
 	switch m.mode {
 	case modePeople:
-		if m.peopleState.form.overlay != peopleOverlayNone || m.peopleState.searchActive {
+		if m.peopleState.form.overlay != peopleOverlayNone || m.peopleState.directory.SearchActive {
 			return false
 		}
 		if (m.peopleState.level == peopleLevelMessage ||

@@ -142,7 +142,7 @@ func testPersonBrief() *peoplebrowser.PersonBrief {
 // peopleBriefModel opens a promoted contact on the Overview tab with the brief
 // already loaded, which is the state every reading test starts from.
 func peopleBriefModel(backend peoplebrowser.Backend, brief *peoplebrowser.PersonBrief) Model {
-	contact := testPerson(7, "Brief Person")
+	contact := tuitest.Person(7, "Brief Person")
 	contact.Profile = &query.PersonProfile{ID: 51, Revision: 2}
 	model := peopleModel(backend)
 	model.mode = modePeople

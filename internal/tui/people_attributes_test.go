@@ -117,7 +117,7 @@ func clonePeopleSetRequest(request peoplebrowser.SetAttributeRequest) peoplebrow
 func peopleAttributesModel(
 	backend peoplebrowser.Backend, groups ...peoplebrowser.AttributeGroup,
 ) Model {
-	contact := testPerson(7, "Attribute Person")
+	contact := tuitest.Person(7, "Attribute Person")
 	contact.Profile = &query.PersonProfile{ID: 51, Revision: 2}
 	model := peopleModel(backend)
 	model.mode = modePeople
@@ -178,7 +178,7 @@ func TestPeoplePromotionIsExplicitAndKeepsContactTab(t *testing.T) {
 		promoted:       &store.Person{ID: 51, Revision: 1, ParticipantIDs: []int64{7}},
 		attributePages: []*peoplebrowser.Attributes{{PersonID: 51}},
 	}
-	contact := testPerson(7, "Observed Person")
+	contact := tuitest.Person(7, "Observed Person")
 	model := peopleModel(backend)
 	model.mode = modePeople
 	model.peopleState.level = peopleLevelContact
@@ -223,7 +223,7 @@ func TestPeoplePromotionBlocksTabChangesAndDuplicateRequest(t *testing.T) {
 		promoted:       &store.Person{ID: 51, Revision: 1, ParticipantIDs: []int64{7}},
 		attributePages: []*peoplebrowser.Attributes{{PersonID: 51}},
 	}
-	contact := testPerson(7, "Observed Person")
+	contact := tuitest.Person(7, "Observed Person")
 	model := peopleModel(backend)
 	model.mode = modePeople
 	model.peopleState.level = peopleLevelContact
@@ -265,7 +265,7 @@ func TestPeoplePromotionBlocksTabChangesAndDuplicateRequest(t *testing.T) {
 
 func TestPeoplePromotionResponseRejectsStaleContext(t *testing.T) {
 	newModel := func() Model {
-		contact := testPerson(7, "Observed Person")
+		contact := tuitest.Person(7, "Observed Person")
 		model := peopleModel(&fakePeopleAttributesBackend{})
 		model.mode = modePeople
 		model.presentationGeneration = 10
