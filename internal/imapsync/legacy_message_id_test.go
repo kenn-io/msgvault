@@ -1,16 +1,19 @@
-package cmd
+package imapsync
 
 import (
 	"fmt"
+	"log/slog"
 	"testing"
 
 	imapapi "github.com/emersion/go-imap/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	msgsync "go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/imaptest"
 )
 
 func TestIMAPLegacyMessageIDFullSyncPersistsMemberships(t *testing.T) {
@@ -46,8 +49,7 @@ func TestIMAPLegacyMessageIDFullSyncPersistsMemberships(t *testing.T) {
 				initial := newScriptedRFC7162Client(t, addr, imaplib.WithFolderFilter([]string{"INBOX"}, nil))
 				initialOptions := msgsync.DefaultOptions()
 				initialOptions.SourceType = sourceTypeIMAP
-				initialSummary, err := newMessageSyncer(initial, st, initialOptions,
-					testInvocationWithConfig(testConfigValue())).Full(t.Context(), source.Identifier)
+				initialSummary, err := msgsync.New(initial, st, initialOptions).Full(t.Context(), source.Identifier)
 				require.NoError(err)
 				require.Zero(initialSummary.Errors)
 				require.NoError(initial.Close())
@@ -55,18 +57,17 @@ func TestIMAPLegacyMessageIDFullSyncPersistsMemberships(t *testing.T) {
 				// After a filtered import, both a full scan and a repeated refresh must
 				// publish the same two mailbox memberships.
 				for attempt := range 2 {
-					client := newScriptedRFC7162Client(t, addr, imapFolderStateOptions(st, source, true, testConfigValue(), testDiscardLogger())...)
+					client := newScriptedRFC7162Client(t, addr, FolderStateOptions(st, source, true, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
 					options := msgsync.DefaultOptions()
 					options.SourceType = sourceTypeIMAP
 					options.NoResume = true
-					summary, err := newMessageSyncer(client, st, options,
-						testInvocationWithConfig(testConfigValue())).
+					summary, err := msgsync.New(client, st, options).
 						FullWithFinalizer(t.Context(), source, func(summary *gmail.SyncSummary) error {
-							return saveIMAPFolderStates(t.Context(), st, source, client, summary, 0)
+							return SaveFolderStates(t.Context(), st, source, client, summary, 0)
 						})
 					require.NoError(err, "sync attempt %d", attempt+1)
 					require.Zero(summary.Errors)
-					assert.Equal(2, imapMembershipRowCount(t, st, source.ID))
+					assert.Equal(2, imaptest.MembershipRowCount(t, st, source.ID))
 
 					var count int
 					require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
@@ -86,7 +87,7 @@ func TestIMAPLegacyMessageIDFullSyncPersistsMemberships(t *testing.T) {
 					storedRaw, err := st.GetMessageRaw(folderID)
 					require.NoError(err)
 					assert.Equal(raw, storedRaw)
-					states, err := loadIMAPFolderStates(st, source.ID)
+					states, err := loadFolderStates(st, source.ID)
 					require.NoError(err)
 					assert.Len(states, 2)
 					require.NoError(client.Close())
