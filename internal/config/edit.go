@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"go.kenn.io/msgvault/internal/cronexpr"
+	"go.kenn.io/msgvault/internal/personenrichment"
 )
 
 var (
@@ -897,21 +899,25 @@ func syncConfigDirectory(path string, open func(string) (syncDirectoryHandle, er
 	return nil
 }
 
-// validateEditableCandidate accepts people-enrichment problems already in
-// previous: they only turn lookups off, so they must not block other edits.
-// An edit that turns lookups on excuses none.
+// validateEditableCandidate lets a file whose people-enrichment settings were
+// already wrong take edits that neither turn lookups on nor break a provider:
+// wrong settings only keep lookups off.
 func validateEditableCandidate(previous ConfigFile, cfg *Config) error {
-	existing := make(map[string]bool)
-	// An unreadable previous file excuses nothing.
-	loaded, err := LoadClientConfigFile(previous, "")
-	if err == nil && (loaded.People.Enrichment.Enabled || !cfg.People.Enrichment.Enabled) {
-		for _, problem := range loaded.People.Enrichment.Problems() {
-			existing[problem.Error()] = true
+	next := cfg.People.Enrichment
+	if invalid := next.Validate(); invalid != nil {
+		loaded, err := LoadClientConfigFile(previous, "")
+		if err != nil {
+			return invalid
 		}
-	}
-	for _, problem := range cfg.People.Enrichment.Problems() {
-		if !existing[problem.Error()] {
-			return problem
+		old := loaded.People.Enrichment
+		if old.Validate() == nil || next.Enabled && !old.Enabled {
+			return invalid
+		}
+		for _, provider := range next.Providers {
+			same := func(p personenrichment.ProviderConfig) bool { return reflect.DeepEqual(p, provider) }
+			if err := provider.Validate(); err != nil && !slices.ContainsFunc(old.Providers, same) {
+				return fmt.Errorf("provider %q: %w", provider.Name, err)
+			}
 		}
 	}
 	if cfg.Vector.AnyLaneEnabled() {

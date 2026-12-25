@@ -129,16 +129,17 @@ max_requests_per_day = 0
 	unrelated, err := EditConfigFile(path, before.ETag, []Edit{{Key: "sync.rate_limit_qps", Value: 3}})
 	requirements.NoError(err)
 
-	_, err = EditConfigFile(path, unrelated.ETag, []Edit{{Key: "people.enrichment.batch_size", Value: -1}})
-	requirements.ErrorIs(err, ErrInvalidConfigCandidate)
-	requirements.ErrorContains(err, "batch_size")
-
 	_, err = EditConfigFile(path, unrelated.ETag, []Edit{{Key: "people.enrichment.enabled", Value: true}})
 	requirements.ErrorIs(err, ErrInvalidConfigCandidate)
 	requirements.ErrorContains(err, "max_requests_per_day")
 
 	loaded, err := LoadConfigFile(unrelated, "")
 	requirements.NoError(err)
+	stillBroken := loaded.People.Enrichment.Providers[1]
+	stillBroken.MaxRequestsPerDay = -1
+	_, err = EditPersonEnrichmentProvider(path, unrelated.ETag, "b", stillBroken)
+	requirements.ErrorContains(err, `provider "b"`)
+
 	repaired := loaded.People.Enrichment.Providers[0]
 	repaired.MaxRequestsPerDay = 100
 	written, err := EditPersonEnrichmentProvider(path, unrelated.ETag, "a", repaired)
