@@ -557,6 +557,9 @@ func (m Model) textTimelineView() string {
 		if from == "" {
 			from = "Unknown"
 		}
+		if msg.IsDraft {
+			from = draftMarker + from
+		}
 		timeStr := textutil.FormatMessageDate(msg.SentAt, "2006-01-02 15:04")
 		if m.textState.globalSearchTimeline {
 			// Global hits span conversations, so name each hit's group

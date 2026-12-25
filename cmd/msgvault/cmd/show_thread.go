@@ -6,7 +6,9 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -109,12 +111,7 @@ Examples:
 				return fmt.Errorf("write thread: %w", err)
 			}
 			for _, msg := range messages {
-				date := "undated"
-				if !msg.SentAt.IsZero() {
-					date = msg.SentAt.Format("2006-01-02 15:04:05Z07:00")
-				}
-				body, _ := messageTextBody(msg, stripQuoted)
-				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "\nMessage %d · %s · %s\n%s\n%s\n", msg.ID, date, render.FormatAddresses(msg.From), textutil.SanitizeTerminal(msg.Subject), textutil.SanitizeTerminalMultiline(body)); err != nil {
+				if err := writeThreadMessage(cmd.OutOrStdout(), msg, stripQuoted); err != nil {
 					return fmt.Errorf("write thread: %w", err)
 				}
 			}
@@ -129,6 +126,52 @@ Examples:
 }
 
 func init() { rootCmd.AddCommand(newShowThreadCmd()) }
+
+// writeThreadMessage adds a mark or line only when the message has one.
+func writeThreadMessage(w io.Writer, msg *query.MessageDetail, stripQuoted bool) error {
+	var out strings.Builder
+	date := "undated"
+	if !msg.SentAt.IsZero() {
+		date = msg.SentAt.Format("2006-01-02 15:04:05Z07:00")
+	}
+	fmt.Fprintf(&out, "\nMessage %d · %s · %s", msg.ID, date, render.FormatAddresses(msg.From))
+	marks := messageStateMarks(msg)
+	if msg.DeletedAt != nil {
+		marks = append(marks, "deleted from source")
+	}
+	for _, mark := range marks {
+		out.WriteString(" · " + mark)
+	}
+	out.WriteString("\n")
+	if msg.ReplyToMessageID != nil {
+		fmt.Fprintf(&out, "↳ replying to message %d\n", *msg.ReplyToMessageID)
+	}
+
+	var extras []string
+	if len(msg.Reactions) > 0 {
+		extras = append(extras, "Reactions: "+formatReactions(msg.Reactions))
+	}
+	var files []string
+	for _, att := range msg.Attachments {
+		if att.Filename != "" {
+			files = append(files, textutil.SanitizeTerminal(att.Filename))
+		}
+	}
+	if len(files) > 0 {
+		extras = append(extras, "Files: "+strings.Join(files, ", "))
+	}
+	body, _ := messageTextBody(msg, stripQuoted)
+	body = textutil.SanitizeTerminalMultiline(body)
+	if len(extras) > 0 {
+		body = strings.TrimRight(body, "\n")
+	}
+	fmt.Fprintf(&out, "%s\n%s\n", textutil.SanitizeTerminal(msg.Subject), body)
+	for _, line := range extras {
+		out.WriteString(line + "\n")
+	}
+	_, err := io.WriteString(w, out.String())
+	return err
+}
 
 func loadThreadMessages(ctx context.Context, client *daemonclient.Client, page *query.ThreadPage) ([]*query.MessageDetail, error) {
 	messages := make([]*query.MessageDetail, len(page.Messages))

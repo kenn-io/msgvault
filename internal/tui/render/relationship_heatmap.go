@@ -1,4 +1,4 @@
-package tui
+package render
 
 import (
 	"fmt"
@@ -9,7 +9,6 @@ import (
 	"charm.land/lipgloss/v2"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
-	"go.kenn.io/msgvault/internal/tui/render"
 )
 
 const relationshipHeatCellWidth = 2
@@ -20,7 +19,7 @@ type relationshipHeatPanel struct {
 }
 
 func relationshipHeatCell(
-	styles render.Styles, level identityindex.HeatLevel, future, noColor bool,
+	styles Styles, level identityindex.HeatLevel, future, noColor bool,
 ) string {
 	if future {
 		return strings.Repeat(" ", relationshipHeatCellWidth)
@@ -48,10 +47,10 @@ func relationshipHeatLevelIndex(level identityindex.HeatLevel) int {
 	}
 }
 
-func relationshipHeatmapLines(
+func RelationshipHeatmapLines(
 	calendar *query.RelationshipCalendarResponse,
 	width int,
-	styles render.Styles,
+	styles Styles,
 	noColor bool,
 ) []string {
 	if calendar == nil {
@@ -73,7 +72,7 @@ func relationshipHeatmapLines(
 	if calendar.Timezone == "UTC" {
 		yearLabel += " · UTC"
 	}
-	lines := []string{relationshipAlignedLine("● Relationship", yearLabel, width)}
+	lines := []string{RelationshipAlignedLine("● Relationship", yearLabel, width)}
 	for _, panel := range panels {
 		lines = append(lines, relationshipHeatPanelLines(calendar, panel, styles, noColor)...)
 	}
@@ -98,14 +97,14 @@ func relationshipHeatmapLines(
 		}
 	}
 	legend += legendBuilder.String()
-	lines = append(lines, legend+"More", relationshipAlignedLine(
+	lines = append(lines, legend+"More", RelationshipAlignedLine(
 		fmt.Sprintf("Current %d/100", calendar.Current.Temperature),
 		fmt.Sprintf("Peak %d/100 - %d", calendar.PeakTemperature, calendar.PeakYear),
 		width,
 	))
 	previous := "[ previous year"
 	next := "next year ]"
-	lines = append(lines, relationshipAlignedLine(previous, next, width))
+	lines = append(lines, RelationshipAlignedLine(previous, next, width))
 	return lines
 }
 
@@ -119,7 +118,7 @@ func relationshipHeatPanelWidth(panel relationshipHeatPanel) int {
 func relationshipHeatPanelLines(
 	calendar *query.RelationshipCalendarResponse,
 	panel relationshipHeatPanel,
-	styles render.Styles,
+	styles Styles,
 	noColor bool,
 ) []string {
 	gridStart := previousSunday(panel.start)
@@ -162,15 +161,15 @@ func relationshipHeatPanelLines(
 	return lines
 }
 
-func relationshipAlignedLine(left, right string, width int) string {
+func RelationshipAlignedLine(left, right string, width int) string {
 	leftWidth := lipgloss.Width(left)
 	rightWidth := lipgloss.Width(right)
 	gap := width - leftWidth - rightWidth
 	if gap < 1 {
 		if right == "" {
-			return render.TruncateToWidth(left, width)
+			return TruncateToWidth(left, width)
 		}
-		return render.TruncateToWidth(left+" "+right, width)
+		return TruncateToWidth(left+" "+right, width)
 	}
 	return left + strings.Repeat(" ", gap) + right
 }

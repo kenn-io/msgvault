@@ -168,6 +168,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/mcp \
 	./internal/mcp/download \
 	./internal/mcp/mcptest \
+	./internal/mcp/readermarks \
 	./internal/mcp/searchapi \
 	./internal/mcpevents \
 	./internal/mediasubmit \

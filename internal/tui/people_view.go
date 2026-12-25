@@ -535,7 +535,7 @@ func (m Model) peopleContactTabLines() []string {
 
 func (m Model) peopleOverviewRelationshipLines() []string {
 	year := m.peopleState.relationshipYear
-	heading := relationshipAlignedLine("● Relationship", strconv.Itoa(year), max(m.width, 1))
+	heading := render.RelationshipAlignedLine("● Relationship", strconv.Itoa(year), max(m.width, 1))
 	switch {
 	case m.peopleState.contact != nil && m.peopleState.contact.ActivityCount == 0:
 		return []string{"", "No sent or received messages with this contact yet."}
@@ -546,7 +546,7 @@ func (m Model) peopleOverviewRelationshipLines() []string {
 	case m.peopleState.relationshipCalendar == nil:
 		return []string{"", heading, "Relationship activity has not loaded." + m.reloadHint(" Press r to retry.")}
 	default:
-		return append([]string{""}, relationshipHeatmapLines(
+		return append([]string{""}, render.RelationshipHeatmapLines(
 			m.peopleState.relationshipCalendar,
 			max(m.width, 1),
 			m.styles,

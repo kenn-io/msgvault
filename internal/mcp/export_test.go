@@ -71,6 +71,7 @@ func newExportFixture(t *testing.T) exportFixture {
 	noRaw := f.NewMessage().WithSourceMessageID("export-no-raw").
 		WithSentAt(time.Date(2026, 1, 2, 4, 4, 5, 0, time.UTC)).Create(t, f.Store)
 	h := newTestHandlers(engine)
+	h.marks = f.Store
 	t.Cleanup(h.downloads.Close)
 	return exportFixture{f: f, engine: engine, h: h, withRaw: withRaw, noRaw: noRaw}
 }
@@ -233,6 +234,7 @@ type listThreadResp struct {
 		SourceMessageID string          `json:"source_message_id"`
 		SentAt          string          `json:"sent_at"`
 		HasRaw          bool            `json:"has_raw"`
+		IsDraft         bool            `json:"is_draft"`
 		From            []query.Address `json:"from"`
 	} `json:"messages"`
 }
@@ -242,6 +244,8 @@ func TestListThread(t *testing.T) {
 	must := require.New(t)
 	x := newExportFixture(t)
 
+	_, err := x.f.Store.DB().ExecContext(t.Context(), x.f.Store.Rebind("UPDATE messages SET is_sent=FALSE WHERE id=?"), x.noRaw)
+	must.NoError(err)
 	byID := mcptest.RunTool[listThreadResp](t, ToolListThread, x.h.listThread, map[string]any{"id": float64(x.noRaw)})
 	must.Len(byID.Messages, 2)
 	checks.Equal(x.withRaw, byID.Messages[0].ID)
@@ -249,6 +253,8 @@ func TestListThread(t *testing.T) {
 	checks.Equal("2026-01-02T03:04:05Z", byID.Messages[0].SentAt)
 	checks.Equal(x.noRaw, byID.Messages[1].ID)
 	checks.False(byID.Messages[1].HasRaw)
+	checks.False(byID.Messages[0].IsDraft)
+	checks.True(byID.Messages[1].IsDraft)
 	checks.Equal(int64(2), byID.Total)
 	checks.False(byID.HasMore)
 	checks.Equal(x.noRaw, byID.MessageID)
