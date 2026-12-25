@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-25"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -170,7 +170,7 @@ multiple JSON objects, and caps the request body at 1 MiB.
 | `event_id` | Required for update/delete/move/respond |
 | `event` | Partial writable event fields: `summary`, `description`, `location`, `start`, `end`, `recurrence`, `attendees`, `reminders`; omitted update fields are preserved, explicit empty values clear |
 | `add_attendees` | Guest email array for update, preserving existing attendees; excludes `event.attendees` replacement |
-| `send_updates` | `none` by default, `all`, or `externalOnly` |
+| `send_updates` | `none` by default, `all`, or `externalOnly`. Writes with `all` or `externalOnly` fail with `calendar_denied` if the account’s Gmail source or any affected calendar source has an explicit `off` or `draft_only` policy. An IMAP source for the same address doesn’t control Google Calendar. |
 | `scope`, `original_start` | Recurring scope `single` (default), `all`, or `future` for update/delete; original occurrence start is RFC3339 or an all-day date |
 | `destination` | Required calendar ID or alias for move |
 | `response` | Required self RSVP: `accepted`, `declined`, or `tentative` |
@@ -235,7 +235,37 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.138.0**.
+it is separate from the binary release version. The current schema is **5.155.0**.
+
+Schema 5.155.0 adds `retired`, which marks a source merged into another source, to two routes:
+
+- `GET /api/v1/cli/accounts` returns `retired` as true or false on every account. It stays true when the reader cannot see the successor and `merged_into_source_id` is 0.
+- `GET /api/v1/sources/status` returns `retired: true` on merged sources and omits the field on others.
+
+Schema 5.154.0 adds `sort` to `GET /api/v1/cli/search`. `date`, the default, returns keyword matches newest first, and `relevance` returns the best match first. Other values return 400 `invalid_sort`.
+
+Schema 5.153.0 adds [message marks](#message-marks) to message reads.
+
+Schema 5.152.0 adds `publish_policy` (`manual` or `all`) to CardDAV book
+responses and to `PATCH /api/v1/carddav/books/{id}` requests. See
+[automatic publication](usage/people-carddav.md#publish-everyone-on-sync).
+
+Schema 5.151.0 adds optional chat handles to CardDAV book responses and role updates.
+
+Schema 5.150.0 adds account and email domain rules to delivery policies.
+
+Schema 5.149.0 lets text aggregates and stats use the same filters as their drill-down views.
+
+Schema 5.148.0 adds optional `source_conversation_id` to `GET /api/v1/messages/{id}` and lets you filter `GET /api/v1/search/similar` by `source_id`.
+
+Schema 5.147.0 adds `group_by=conversation` to keyword search, which [returns one entry per conversation](#group-keyword-matches-by-conversation).
+
+Schema 5.143.0 adds `raw_versions` to `GET /api/v1/messages/{id}` when
+a message has earlier raw payloads. Each entry contains only `replaced_at`
+and `raw_format`, oldest first. The saved bytes are unavailable through
+the API.
+
+Schema 5.142.0 adds `conversation_scope` to Explore and saved views and reports visible entry counts for each saved selector.
 
 Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person has more than one card in the address book you publish to.
 
@@ -987,6 +1017,11 @@ ID. The start and progress responses share the same shape:
 and updates. Check `summary.errors` alongside the terminal status when you
 assess coverage. Detailed failure information lives in daemon logs and sync-run
 diagnostics rather than the job's generic `error` field.
+
+A running import pauses when another change is waiting, then resumes under the same `job_id`.
+IMAP and `noresume` imports rescan from the start.
+If a pause interrupts recovery from expired Gmail history, the job's counts are approximate: a retry can count a change twice or omit work an earlier attempt saved.
+If other changes keep arriving faster than a rescan can finish, the import makes no progress until they stop.
 
 ### Disconnects, failures, and restarts
 
@@ -2287,7 +2322,23 @@ always present and empty results setting `verified: false`. Verification covers
 the `From` domain as reported by the pinned receiving server. List and search
 responses omit this field.
 
-For a reply, message details and `GET /api/v1/cli/message` include
+### Message marks
+
+Message reads, including lists, search results, threads, and conversation
+windows, carry these fields when they apply:
+
+| Field | Meaning |
+|---|---|
+| `is_draft` | The message is an unsent draft. |
+| `is_edited` | The sender edited the message. |
+| `reactions` | Current reactions, each with `type` and `value`. |
+| `reply_to_message_id` | The archive ID of the parent message. |
+| `attachment_names` | Attached file names, in message and thread lists. |
+
+Explore rows carry `is_draft` for the message whose text they show. When a
+message is withheld as verification content, its file names are masked.
+
+For a reply, message reads include
 `reply_to_message_id`, the archive ID of its parent message. Some sources,
 including Slack, record the thread's first message as the parent rather than
 the message answered. The field is left out when:
@@ -2744,6 +2795,43 @@ and parameter names, with `text` marking free text. It excludes query values
 and unknown operator names. `remote_addr` is the connected peer address;
 forwarded-address headers do not replace it.
 
+#### Group keyword matches by conversation
+
+API schema 5.147.0 accepts `group_by=conversation` on `GET /api/v1/search/fast`,
+`GET /api/v1/search/deep` with `scope=body`, and `GET /api/v1/cli/search`.
+With DuckDB, grouped searches run against the live SQL database.
+Each endpoint applies its usual filters before grouping. Omit `group_by` for
+individual messages. Empty, repeated or unsupported `group_by` values return
+`400 invalid_group_by`. Engines without grouped search return
+`501 conversation_search_unavailable`.
+
+`limit` and `offset` count conversations. The `conversations` array contains
+one entry per conversation, newest matching message first. Each entry includes
+the best-ranked matching `message`, `newest_at`, `message_count`, and
+`participants` (senders and To/Cc recipients). The date, count, and participants
+cover every message in the conversation that the search's deletion filter and the
+caller's access allow, matching or not, so `newest_at` can be out of order.
+An archive owner who sent a message is listed last.
+Distinct people can have identical labels.
+Ties and searches without a relevance score use the newest match.
+The nested `message.sent_at` can precede `newest_at`.
+Undated groups use the same zero timestamp as undated messages.
+Use `has_more` to page forward.
+An omitted `has_more` means the page is final.
+
+On the final page of grouped body search, `total_count` gives the total
+number of matching conversations when known. It is `-1` on earlier pages
+and on empty pages with a positive offset.
+
+The ordinary `messages` or `results` array is empty. Body search
+returns `body_contexts` for each returned `message`. It checks stored text only
+for those messages, so an undetected stale index entry for another message can
+affect which conversations match, their order, and pagination until the
+index is rebuilt.
+CLI search includes available match excerpts automatically. Grouped fast
+search returns `total_count: -1` and requires a positive page size with no
+`view_type`.
+
 ### Find archived chats {#find-archived-chats}
 
 **Endpoint:** `GET /api/v1/conversations/search`
@@ -2798,7 +2886,7 @@ Operator-only queries such as `q=from:alice` have nothing to embed and return
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `q` | string | (required) | Search query |
+| `q` | string | (required) | Search query. Quote a phrase to match its words in order, such as `"annual plan"`. |
 | `mode` | enum | `fts` | `fts`, `vector`, `hybrid`, or `auto` |
 | `page` | int | `1` | One-based page number (`mode=vector|hybrid` reject `page>1`; `mode=auto` derives `offset = (page - 1) * page_size` for hybrid when `offset` is omitted or `0`) |
 | `page_size` | int | `20` | Results per page (max 100 for FTS, max `[vector].search.max_page_size_hybrid` for vector/hybrid) |
@@ -3085,6 +3173,10 @@ Read sync status for all sources, or filter to one source type with
 deployments because it exposes active, latest, and last-successful
 sync runs without triggering a sync.
 
+Starting with schema 5.155.0, a source merged into another source has
+`retired: true`. Other sources omit the field, including unmerged
+history-only sources.
+
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `source_type` | string | — | Optional source-type filter, for example `gmail`, `imap`, or `synctech_sms` |
@@ -3156,8 +3248,10 @@ out are still missing: `total`, and `groups` by `cause` (`unreadable`,
 folder, and `remote_images_off` is true when linked images wait on the Archive
 remote images setting. `from_imports` says some remaining messages came from
 MBOX, EML, or Maildir imports, which only importing the same file again retries.
-`from_pst` says some came from a PST import, which settles them only when it
-starts over and skips no folders. `from_syncs` says some came from syncs.
+`from_pst` says some came from a PST import. Only importing the same PST again
+from the start, with no folders skipped, settles them; a later export of the
+mailbox doesn't, even when it adds a complete copy of the message. `from_syncs`
+says some came from syncs.
 `imports_need_attachments` is true when some import omissions miss attachments
 or images, which a re-import saves only without `--no-attachments`.
 
@@ -3593,8 +3687,8 @@ responses include a warning about operations that need the cache along with
 recovery instructions after a failed build. An archive with no messages gets
 no warning.
 
-Grouping, person filters, semantic and hybrid search, per-row exact-match
-counts, bulk actions, **Files**, **People**, and the reader's **Open person**
+Grouping, person filters, date filters with a `timezone` other than `UTC`,
+semantic and hybrid search, per-row exact-match counts, bulk actions, **Files**, **People**, and the reader's **Open person**
 action still require the cache. A live cursor expires when the archive changes
 or the replacement cache publishes; restart pagination after
 `409 archive_revision_changed`.
@@ -3602,6 +3696,11 @@ or the replacement cache publishes; restart pagination after
 ### Participant and domain timelines
 
 `POST /api/v1/participants/{id}/timeline` and `POST /api/v1/domains/{domain}/timeline` omit drafts and unsent items. Participant timelines include events and meetings only when the archive owner participated. These rules apply to every caller, including CLI and MCP clients.
+
+`POST /api/v1/explore` and both timeline routes accept `timezone`, an IANA zone
+such as `America/New_York`. All-day calendar events then match the `after` and
+`before` filters as if they start at midnight in that zone on their own date.
+Other items match by their exact time, with or without `timezone`.
 
 ### Group analytical results
 
@@ -3743,7 +3842,7 @@ Web UI and run by the API:
 |-------|-----------------|
 | `query` | Free text. Empty means no text search. |
 | `search_mode` | `full_text`, `semantic`, `hybrid`. Defaults to `full_text` when a query is present. |
-| `filters[].field` | An Explore filter dimension: `source`, `identity`, `participant`, `domain`, `mailing_list`, `message_type`, `kind`, `after`, `before`, `deletion`, `account`, `inbox_state`, `read_state`. The legacy aliases `source_id` and `participant_id` are accepted and executed as `source` and `participant`. |
+| `filters[].field` | One of `source`, `conversation_scope`, `identity`, `participant`, `domain`, `mailing_list`, `message_type`, `kind`, `after`, `before`, `deletion`, `account`, `inbox_state`, or `read_state`. The legacy aliases `source_id` and `participant_id` are accepted and executed as `source` and `participant`. |
 | `filters[].operator` | `eq` or `in`. |
 | `filters[].values` | One or more non-empty strings. Numeric identifiers are decimal strings so they survive JavaScript clients unchanged. |
 | `grouping` | A drill-down chain of Explore grouping dimensions: `source`, `participant`, `domain`, `message_type`, `mailing_list`, `kind`, `year`, `month`. |
@@ -3761,6 +3860,21 @@ RFC3339 timestamp each and appear at most once, `deletion` takes `active` or
 next to a matching single-value `source` filter, and at most one `sort` entry
 is allowed. The same vocabulary is published as enums in the OpenAPI document,
 so generated clients validate it before a request is sent.
+
+Use one `conversation_scope` filter to combine whole sources and exact
+conversations. For example, this view includes every visible entry from
+source 2 plus conversation 812 from another account.
+
+```json
+{"filters":[{"field":"conversation_scope","operator":"in","values":["source:2","conversation:812"]}]}
+```
+
+Each value takes a positive decimal ID from this archive. Use the local
+`conversation_id` for a room. A provider room ID or title won't match.
+The same values work with `"dimension":"conversation_scope"` in Explore.
+Other filters narrow the selection, so drilling into a source keeps only
+the selected entries from that source. Entries retain their original
+accounts. The view leaves other history in place and infers no network.
 
 Provider mailbox filters accept `inbox_state` values `inbox`, `outside`, or
 `unknown`, and `read_state` values `unread`, `read`, or `unknown`. Each dimension
@@ -3855,6 +3969,19 @@ match count. These pages report `candidate_snapshot_id` and reject an incomplete
 candidate pool. `search_deletion_scope` is `active` when a semantic search
 narrowed an unrestricted deletion context. `next_cursor` is present while more
 results remain.
+
+For a view with `conversation_scope`, the first page includes `scope_counts`
+when Explore can report an exact entry total. Each distinct value gets the
+number of visible entries matching the query and all filters before pagination.
+A chat counts as one entry, even in grouped and file views. An entry selected
+through its source and its conversation contributes to both counts and
+appears only once in results. Hidden, missing and filtered-out selections
+all report zero without titles or content. Semantic and hybrid searches and
+truncated candidate sets omit these counts.
+
+```json
+{"scope_counts":[{"value":"conversation:812","count":0},{"value":"source:2","count":17}]}
+```
 
 A missing view returns `404 saved_view_not_found`, and a stored definition the
 current daemon cannot execute, such as one written under another schema
@@ -4042,7 +4169,9 @@ token is validated but not consumed.
 
 Lists deletion manifests, newest first. The optional `status` parameter
 filters by one of `pending`, `in_progress`, `completed`, `failed`, or
-`cancelled`; omitting it returns all statuses.
+`cancelled`; omitting it returns all statuses. A failed manifest can include
+`succeeded`, the number of messages deleted before the batch stopped with
+failures.
 
 **Response:**
 
@@ -4068,9 +4197,9 @@ filters by one of `pending`, `in_progress`, `completed`, `failed`, or
 
 **Endpoint:** `DELETE /api/v1/deletions/{id}`
 
-Cancels (unstages) a pending or in-progress deletion manifest. Returns `404`
-for an unknown manifest ID and `409 not_cancellable` for manifests that are
-already completed, failed, or cancelled.
+Cancels a pending, in-progress, or failed deletion manifest. Messages already
+deleted at the source stay deleted. Returns `404` for an unknown manifest ID and
+`409 not_cancellable` for manifests that are already completed or cancelled.
 
 **Response:**
 

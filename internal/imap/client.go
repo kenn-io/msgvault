@@ -17,16 +17,27 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cenkalti/backoff/v7"
 	imap "github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	gmailapi "go.kenn.io/msgvault/internal/gmail"
+	"go.kenn.io/msgvault/internal/namematch"
 	"golang.org/x/time/rate"
 )
 
 // Option is a functional option for Client.
 type Option func(*Client)
+
+// WithListPageSize sets how many message IDs to return between checkpoints.
+func WithListPageSize(size int) Option {
+	return func(c *Client) {
+		if size > 0 {
+			c.listPageSize = size
+		}
+	}
+}
 
 // WithLogger sets the logger.
 func WithLogger(logger *slog.Logger) Option {
@@ -126,11 +137,12 @@ type Client struct {
 
 	mu                          sync.Mutex
 	conn                        *imapclient.Client
-	selectedMailbox             string               // currently selected mailbox
-	selectedUIDValidity         uint32               // UIDVALIDITY from the last SELECT
-	expectedUIDValidity         map[string]uint32    // per mailbox, required before removing messages
-	selectedNumMessages         uint32               // EXISTS count from the last SELECT
-	mailboxCache                []string             // cached list of selectable mailboxes
+	selectedMailbox             string            // currently selected mailbox
+	selectedUIDValidity         uint32            // UIDVALIDITY from the last SELECT
+	expectedUIDValidity         map[string]uint32 // per mailbox, required before removing messages
+	selectedNumMessages         uint32            // EXISTS count from the last SELECT
+	mailboxCache                []string          // cached list of selectable mailboxes
+	listPageSize                int
 	messageListCache            []gmailapi.MessageID // full message ID list, built once per session
 	trashMailboxes              map[string]bool      // LIST-advertised \Trash mailboxes, or fallback Trash names
 	trashMailbox                string               // cached primary trash mailbox name
@@ -152,6 +164,8 @@ type Client struct {
 	labelMapComplete            bool                 // latest listing collected every mailbox membership
 	since                       time.Time            // IMAP SINCE date filter (zero = no filter)
 	before                      time.Time            // IMAP BEFORE date filter (zero = no filter)
+
+	repeatedIDs map[string]map[string]bool // Message-ID to folders containing multiple UIDs
 
 	mailboxAttrs map[string][]imap.MailboxAttr // LIST attributes by selectable mailbox
 
@@ -1134,13 +1148,9 @@ func (c *Client) enumerateMailbox(
 	return uids, nil
 }
 
-// fetchMailboxMessageIDs fetches RFC822 Message-ID headers for all
-// UIDs in the given mailbox. Returns the valid Message-IDs and the UIDs whose
-// header had no usable Message-ID, so callers can fetch those copies raw.
+// fetchMailboxMessageIDs counts each Message-ID in the mailbox and returns
+// the UIDs whose header was empty and those the server never returned.
 // Caller must hold mu.
-// fetchMailboxMessageIDs reads the Message-ID header of every supplied UID and
-// returns the membership map for the mailbox, the UIDs whose header was empty,
-// and the UIDs the server never returned at all.
 //
 // The last of those three is not the same as the second. A UID with an empty
 // header is a live message this run could not identify. A UID left out of the
@@ -1148,7 +1158,7 @@ func (c *Client) enumerateMailbox(
 // silence as absence removes the message from the published topology.
 func (c *Client) fetchMailboxMessageIDs(
 	ctx context.Context, mailbox string, uids []imap.UID,
-) (map[string]bool, []imap.UID, []imap.UID, error) {
+) (map[string]int, []imap.UID, []imap.UID, error) {
 	if len(uids) == 0 {
 		return nil, nil, nil, nil
 	}
@@ -1169,7 +1179,7 @@ func (c *Client) fetchMailboxMessageIDs(
 		}
 	}
 
-	result := make(map[string]bool, len(uids))
+	result := make(map[string]int, len(uids))
 	var unidentified []imap.UID
 	var missing []imap.UID
 
@@ -1221,7 +1231,7 @@ func (c *Client) fetchMailboxMessageIDs(
 // returned and reports which UIDs those were.
 func (c *Client) recordMessageIDResults(
 	mailbox string,
-	result map[string]bool,
+	result map[string]int,
 	unidentified *[]imap.UID,
 	msgs []*imapclient.FetchMessageBuffer,
 ) map[imap.UID]bool {
@@ -1237,7 +1247,7 @@ func (c *Client) recordMessageIDResults(
 		if rfc822MessageID == "" {
 			*unidentified = append(*unidentified, msg.UID)
 		} else {
-			result[rfc822MessageID] = true
+			result[rfc822MessageID]++
 		}
 	}
 	return seen
@@ -1312,7 +1322,10 @@ func (c *Client) buildLabelMap(
 			})
 		}
 
-		for msgID := range msgIDs {
+		for msgID, count := range msgIDs {
+			if count > 1 {
+				c.recordRepeatedIDLocked(mailbox, msgID)
+			}
 			c.msgIDToLabels[msgID] = append(
 				c.msgIDToLabels[msgID], mailbox)
 		}
@@ -1336,6 +1349,7 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 	// this listing additive rather than authoritative.
 	c.labelMapComplete = false
 	c.seenRFC822IDs = nil
+	c.repeatedIDs = nil
 	c.seenTrustedRFC822IDs = nil
 	c.relocationTargets = nil
 	c.preferredRawSourceIDs = nil
@@ -1345,10 +1359,11 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 
 	var allMailboxes, listMailboxes []string
 	var isGmailAllMail bool
-	buildMailboxPlan := func() error {
-		mailboxes, listErr := c.listMailboxesLocked(ctx)
-		if listErr != nil {
-			return listErr
+	buildMailboxPlan := func(mailboxes []string) error {
+		for _, folder := range c.folderFilterInclude {
+			if len(filterMailboxes(mailboxes, []string{folder}, nil)) == 0 {
+				return unknownFolderError(folder, mailboxes)
+			}
 		}
 		for _, folder := range c.folderFilterExclude {
 			if len(filterMailboxes(mailboxes, []string{folder}, nil)) == 0 {
@@ -1385,18 +1400,19 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 		return nil
 	}
 
-	err := buildMailboxPlan()
+	mailboxes, err := c.listMailboxesLocked(ctx)
+	if isNetworkError(err) {
+		if reconErr := c.reconnect(ctx); reconErr != nil {
+			return fmt.Errorf("reconnect after LIST error: %w", reconErr)
+		}
+		c.clearMailboxDiscoveryLocked()
+		mailboxes, err = c.listMailboxesLocked(ctx)
+	}
 	if err != nil {
-		if isNetworkError(err) {
-			if reconErr := c.reconnect(ctx); reconErr != nil {
-				return fmt.Errorf("reconnect after LIST error: %w", reconErr)
-			}
-			c.clearMailboxDiscoveryLocked()
-			err = buildMailboxPlan()
-		}
-		if err != nil {
-			return err
-		}
+		return err
+	}
+	if err := buildMailboxPlan(mailboxes); err != nil {
+		return err
 	}
 	// Folder-state tracking skips unchanged mailboxes via STATUS
 	// UIDVALIDITY/UIDNEXT. Disabled under a date filter because a
@@ -1433,8 +1449,12 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 				return fmt.Errorf("reconnect after QRESYNC failure: %w", reconErr)
 			}
 			c.clearMailboxDiscoveryLocked()
-			if listErr := buildMailboxPlan(); listErr != nil {
+			mailboxes, listErr := c.listMailboxesLocked(ctx)
+			if listErr != nil {
 				return fmt.Errorf("LIST after QRESYNC fallback: %w", listErr)
+			}
+			if err := buildMailboxPlan(mailboxes); err != nil {
+				return err
 			}
 			c.observedFolderStates = make(map[string]FolderState, len(allMailboxes))
 			folderStatuses = c.observeFolderStates(ctx, allMailboxes)
@@ -1780,6 +1800,23 @@ func (c *Client) effectiveFolderIncludeLocked() []string {
 	return c.config.Folders
 }
 
+func unknownFolderError(folder string, mailboxes []string) error {
+	want := strings.ToLower(folder)
+	allowTypo := utf8.RuneCountInString(want) > 1
+	var suggestions []string
+	for _, mailbox := range mailboxes {
+		name := strings.ToLower(mailbox)
+		leaf := name[strings.LastIndexAny(name, "./")+1:]
+		if strings.Contains(name, want) || allowTypo && (namematch.AtMostOne(name, want) || namematch.AtMostOne(leaf, want)) {
+			suggestions = append(suggestions, strconv.Quote(mailbox))
+		}
+	}
+	if len(suggestions) == 0 {
+		return fmt.Errorf("unknown IMAP folder %q", folder)
+	}
+	return fmt.Errorf("unknown IMAP folder %q. Did you mean %s?", folder, strings.Join(suggestions, ", "))
+}
+
 // filterMailboxes applies an include list (allow-list) and/or an
 // exclude list (deny-list) to the mailbox names returned by LIST.
 // Include and exclude are case-insensitive. Empty lists are no-ops.
@@ -1950,7 +1987,7 @@ func (c *Client) ListMailboxes(ctx context.Context) ([]MailboxInfo, error) {
 // ListMessages returns a page of message IDs from all IMAP mailboxes.
 //
 // The first call (pageToken == "") enumerates all mailboxes and caches the full
-// list of message IDs; subsequent calls return successive pages of listPageSize
+// list of message IDs; subsequent calls return successive pages
 // using the returned NextPageToken as a numeric offset. This matches the Gmail
 // pagination contract so the sync loop checkpoints and reports progress
 // frequently on large mailboxes.
@@ -1986,7 +2023,11 @@ func (c *Client) ListMessages(ctx context.Context, query string, pageToken strin
 		return &gmailapi.MessageListResponse{ResultSizeEstimate: total}, nil
 	}
 
-	end := min(offset+listPageSize, len(all))
+	pageSize := c.listPageSize
+	if pageSize == 0 {
+		pageSize = listPageSize
+	}
+	end := offset + min(pageSize, len(all)-offset)
 
 	nextToken := ""
 	if end < len(all) {

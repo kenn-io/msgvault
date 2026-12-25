@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/personfacts"
 )
 
 var errSeededAttributeDefinitionCreateConflict = errors.New(
@@ -18,7 +20,7 @@ const maxSeededAttributeDefinitionAttempts = 5
 const (
 	AttributeUniversalIDPronouns              = "5260f45d-7647-4929-9f06-7ebd4d0bd654"
 	AttributeUniversalIDPrimaryChannel        = "59e9a7d3-4904-4d0e-97d1-d0680e1e9e55"
-	AttributeUniversalIDContactFrequency      = "34b52841-dcf5-40c6-a24e-628b049e85b2"
+	AttributeUniversalIDContactFrequency      = personfacts.AttributeUniversalIDContactFrequency
 	AttributeUniversalIDAskMeAbout            = "93c658a1-2346-4a6e-98c2-abfa29209334"
 	AttributeUniversalIDLastContacted         = "6e843902-1685-4e23-a107-819220c7dd8d"
 	AttributeUniversalIDNotes                 = "b72b3cf7-509f-4286-a0f0-bb039c85ff40"
@@ -27,7 +29,7 @@ const (
 	AttributeUniversalIDMembership            = "fbf748ac-585a-4f79-aac3-f7eda023b5e4"
 	AttributeUniversalIDReligion              = "4425dff2-5da8-4398-8d91-9ec54defa1c0"
 	AttributeUniversalIDPolitics              = "f897f0b4-45fa-469a-97d5-c7d98517a50e"
-	AttributeUniversalIDPersonality           = "64142a35-ab0f-43cc-9828-87aaa362c693"
+	AttributeUniversalIDPersonality           = personfacts.AttributeUniversalIDPersonality
 	AttributeUniversalIDFamilyPets            = "e0775bae-cf07-4d06-9cc2-cb09a5358d82"
 	AttributeUniversalIDInterestsFunNow       = "e8c815d5-3568-429b-a93b-00220b0a1b43"
 	AttributeUniversalIDInterestsFunGrowingUp = "7ffd6a23-74cc-4e05-ad6b-7d765d883a94"

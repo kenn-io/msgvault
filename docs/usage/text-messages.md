@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-24"
+last_edited: "2026-12-25"
 title: Text Messages
 description: Import chats and texts from common exports, and browse synchronized Teams and Discord conversations in msgvault.
 ---
@@ -139,18 +139,24 @@ date order or timezone.
   may duplicate that person's history. An export with fewer than two such
   messages can also re-add messages first imported after the rename. Search by
   the original name or number to find a matched sender.
-- **Supported headers and bounds.** Supports numeric Android
-  `date, time - payload` and iOS `[date, time] payload` headers with multiline
-  bodies. Unrecognized lines that start with a date, numeric clock, and header
-  separator fail preflight before opening the archive; dated prose and clocks
-  stay in the preceding message body. Inputs are bounded to 128 MiB, 250,000
-  records, and 1 MiB per record.
-- **Media.** Whole-line `<attached: NAME>` and `NAME (file attached)` markers
-  resolve inside `--media-dir` (regular files up to 100 MiB, rejecting path
-  traversal and symlinks outside the directory). Missing files can be supplied
-  on a later import of the same TXT; once archived, the first stored file is
-  kept. `<Media omitted>` and marked English iPhone `… omitted` placeholders
-  count omitted media.
+- **Supported headers and bounds.** Supports numeric Android `date, time -
+  payload` and iOS `[date, time] payload` headers, with or without the comma
+  after the date, and multiline bodies. One export must use the comma on every
+  header or on none. Without it, a later line that starts with a date and time
+  also fails if its date separator differs from line 1's. Unrecognized lines
+  that start with a date, numeric clock, and header separator fail preflight
+  before opening the archive; dated prose and clocks stay in the preceding
+  message body. Inputs are bounded to 128 MiB, 250,000 records, and 1 MiB per
+  record.
+- **Media.** WhatsApp's `<attached: NAME>` and whole-line
+  `NAME (file attached)` markers resolve inside `--media-dir` (regular files up
+  to 100 MiB, rejecting path traversal and symlinks outside the directory).
+  `<attached: NAME>` must start the line or follow the invisible U+200E mark
+  after an iPhone document's name and page count. Only the edited-message note
+  may come after it.
+  Missing files can be supplied on a later import of the same TXT; once
+  archived, the first stored file is kept. `<Media omitted>` and marked English
+  iPhone `… omitted` placeholders count omitted media.
 
 ### Apple WhatsApp on macOS
 
@@ -216,9 +222,20 @@ reject `--after` and `--before`.
 | Apple `ChatStorage.sqlite`                     | Text and URL messages from direct and group chats, reply links to archived quotes, sender attribution, and available contact, participant, and push names | Media downloads and reactions                   |
 
 When you use `--contacts` for name matching, vCard phone numbers must include a
-country code. msgvault does not guess a country for local numbers. Apple
-imports can also fall back to the sender names stored by WhatsApp when no
-stronger name is available. Exports without the optional group-participant
+country code. msgvault does not guess a country for local numbers.
+For Mexican numbers with or without a 1 after +52, and Brazilian mobile
+numbers with or without the 9 after the area code, WhatsApp and your contact
+card can use different spellings. A single card can list either spelling or
+both. Separate cards for the two spellings stop msgvault from linking them,
+but a link or name from an earlier import stays (the link until you unlink
+it). When both spellings already belong to separate saved people, msgvault
+does not link them, and a chat whose spelling your card does not list stays
+unnamed. Rerun `import-whatsapp --contacts` with your vCard after importing
+iMessage, Signal, or other sources to link their entries to earlier WhatsApp
+chats.
+
+Apple imports can also fall back to the sender names stored by WhatsApp when
+no stronger name is available. Exports without the optional group-participant
 table can still be imported.
 
 Pass your own phone number with `--phone` for either format. msgvault records
@@ -346,7 +363,7 @@ that leaves enough time for a full read. **Sources** shows
 the run history and offers **Sync now**.
 
 !!! warning
-    **Full Disk Access required.** macOS protects `~/Library/Messages/chat.db`. Before running this command, grant Full Disk Access to your terminal app in **System Settings > Privacy & Security > Full Disk Access**.
+    **Full Disk Access required.** macOS protects `~/Library/Messages/chat.db`, and the msgvault background service reads it. The service has your terminal's access only if that terminal started it. Grant Full Disk Access to your terminal app in **System Settings > Privacy & Security > Full Disk Access**, then run `msgvault daemon restart` from that terminal before importing, with the same `--home`, `--config`, or `MSGVAULT_HOME` as the import if you use one. If launchd or another supervisor runs the service, grant access to that service and restart it through the supervisor instead.
 
 This import is read-only and does not modify your iMessage database. New imports
 store tapbacks as reactions on their target messages. Tapbacks on different parts
@@ -402,6 +419,8 @@ msgvault imported them as iMessage, the next full read corrects both.
 
 Each full read updates archived messages to match `chat.db`.
 msgvault marks edited messages and removes any parts the sender unsent.
+The first import to see a newly unsent part also erases that message's saved
+earlier versions; later edits keep history as usual.
 Edited text replaces the archived text. When a message no longer has text in
 `chat.db` (such as when someone unsends a message on iOS 16, macOS 13, or
 later), the next full read clears its archived text and snippet, and keyword

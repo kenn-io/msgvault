@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/cacheops"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -357,10 +358,10 @@ func printCacheStats(out io.Writer, errOut io.Writer, stats *cacheops.CacheStats
 				return err
 			}
 		}
-		if err := writeCacheStatsLine(out, "  Total size:        %.1f MB\n", float64(stats.TotalSizeBytes)/1024/1024); err != nil {
+		if err := writeCacheStatsLine(out, "  Total size:        %s\n", export.FormatBytesLong(stats.TotalSizeBytes)); err != nil {
 			return err
 		}
-		if err := writeCacheStatsLine(out, "  Attachment size:   %.1f MB\n", float64(stats.AttachmentSizeBytes)/1024/1024); err != nil {
+		if err := writeCacheStatsLine(out, "  Attachment size:   %s\n", export.FormatBytesLong(stats.AttachmentSizeBytes)); err != nil {
 			return err
 		}
 		if stats.LastSyncAt != nil {
@@ -388,6 +389,9 @@ func writeCacheStatsLine(w io.Writer, format string, args ...any) error {
 	return nil
 }
 
+// buildCacheAfterWrite is replaced in tests that do not check the cache.
+var buildCacheAfterWrite = cachebuild.BuildAuto
+
 // rebuildCacheAfterWrite refreshes the SQLite-backed analytics cache after a
 // write operation. Cache maintenance is part of the operation result: SQLite
 // remains authoritative, but callers must surface any refresh failure.
@@ -408,7 +412,7 @@ func rebuildCacheAfterWrite(ctx context.Context, dbPath string, state *invocatio
 	if !staleness.NeedsBuild {
 		return nil
 	}
-	result, err := cachebuild.BuildAuto(ctx, dbPath, analyticsDir, cachebuild.AnalyticsBuilderOverrides(cfg.Analytics))
+	result, err := buildCacheAfterWrite(ctx, dbPath, analyticsDir, cachebuild.AnalyticsBuilderOverrides(cfg.Analytics))
 	if err != nil {
 		return fmt.Errorf("refresh analytics cache: %w", err)
 	}

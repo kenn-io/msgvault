@@ -143,6 +143,37 @@ func TestMediaSearchCLIDaemonRoundTrip(t *testing.T) {
 	}
 }
 
+func TestMediaSearchCLIAlignsWideFilenames(t *testing.T) {
+	t.Parallel()
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(generated.MediaSearchResponse{
+			ActualMode: "lexical", Degradations: []string{}, Coverage: generated.SearchCoverage{State: "complete"}, Results: []generated.MediaSearchResult{},
+			Attachments: &generated.MediaAttachmentSearch{RequestedMode: "lexical", ActualMode: "lexical", Coverage: generated.SearchCoverage{State: "complete"}, Degradations: []string{}, Results: []generated.MediaAttachmentResult{
+				{MessageID: 1, ConversationID: 2, AttachmentID: 3, Filename: "四半期報告書.pdf", Excerpt: "first"},
+				{MessageID: 4, ConversationID: 5, AttachmentID: 6, Filename: "a.pdf", Excerpt: "second"},
+			}},
+		})
+	}))
+	t.Cleanup(daemon.Close)
+	command := newMediaCmd(func(context.Context) (*daemonclient.Client, func(), error) {
+		client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true})
+		return client, func() {
+			if client != nil {
+				_ = client.Close()
+			}
+		}, err
+	})
+	var output bytes.Buffer
+	command.SetOut(&output)
+	command.SetArgs([]string{"search", "report"})
+	require.NoError(t, command.ExecuteContext(t.Context()))
+
+	assert.Contains(t, output.String(), "MESSAGE  CONVERSATION  ATTACHMENT  FILENAME          EXCERPT\n"+
+		"1        2             3           四半期報告書.pdf  first\n"+
+		"4        5             6           a.pdf             second\n")
+}
+
 func TestMediaSearchCLINumericGuards(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{"search", "words", "--person", "-1"}, {"search", "words", "--limit", "0"}} {

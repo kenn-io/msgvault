@@ -46,6 +46,7 @@ import {
 
 const STATE_PARAMETER = 'explore';
 const FILTER_DIMENSIONS = new Set([
+  'conversation_scope',
   'inbox_state',
   'read_state',
   'account',

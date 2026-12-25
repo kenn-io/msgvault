@@ -140,6 +140,7 @@ func TestReimportClearedIMessageDateRebuildsExistingCache(t *testing.T) {
 }
 
 func TestFinishImessageImportSkipsCacheBuildForPostgres(t *testing.T) {
+	useRealCacheRebuild(t)
 	assert, require := assert.New(t), require.New(t)
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "msgvault.db"))
 	src, err := resolveImessageSource(st)
@@ -190,7 +191,9 @@ func TestPrintImessageSummaryPointsAtMessagesRootForCustomDatabase(t *testing.T)
 	importImessageDBPath, importImessageMessagesRoot = "/copy/chat.db", ""
 	done := captureStdout(t)
 	printImessageSummary(summary, time.Now())
-	assert.Contains(done(), "--messages-root")
+	output := done()
+	assert.Contains(output, "--messages-root")
+	assert.Contains(output, "msgvault daemon restart")
 
 	importImessageDBPath, importImessageMessagesRoot = "", ""
 	done = captureStdout(t)

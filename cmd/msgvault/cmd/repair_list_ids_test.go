@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -21,6 +21,7 @@ import (
 // cache revision for an already-current archive. The fixture uses the archive's
 // real zlib MIME rows rather than a repair stub.
 func TestRunRepairListIDsLocalDryRunApplyAndNoop(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	assert := assert.New(t)
@@ -39,7 +40,7 @@ func TestRunRepairListIDsLocalDryRunApplyAndNoop(t *testing.T) {
 	markListIDRepairMigrationPending(t, pendingMigration, cfg)
 	assert.False(listIDRepairMigrationApplied(t, pendingMigration, cfg))
 	beforeRevision := listIDRepairArchiveRevision(t, cfg)
-	beforeCacheState, err := query.ReadCacheSyncState(cfg.AnalyticsDir())
+	beforeCacheState, err := cachepub.ReadCacheSyncState(cfg.AnalyticsDir())
 	require.NoError(err)
 	assert.Equal(beforeRevision, beforeCacheState.DerivedDataRevision)
 
@@ -73,7 +74,7 @@ func TestRunRepairListIDsLocalDryRunApplyAndNoop(t *testing.T) {
 		listIDRepairArchiveValue(t, messageIDs.missing, cfg))
 	assert.Equal(sql.NullString{}, listIDRepairArchiveValue(t, messageIDs.stale, cfg))
 	assert.Equal(beforeRevision+1, listIDRepairArchiveRevision(t, cfg))
-	afterCacheState, err := query.ReadCacheSyncState(cfg.AnalyticsDir())
+	afterCacheState, err := cachepub.ReadCacheSyncState(cfg.AnalyticsDir())
 	require.NoError(err)
 	assert.Equal(beforeRevision+1, afterCacheState.DerivedDataRevision)
 
@@ -89,6 +90,7 @@ func TestRunRepairListIDsLocalDryRunApplyAndNoop(t *testing.T) {
 }
 
 func TestRunRepairListIDsLocalApplySurfacesCacheRefreshFailure(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	assert := assert.New(t)

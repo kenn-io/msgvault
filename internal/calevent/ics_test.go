@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/text/encoding/unicode"
 )
 
 func TestICSCancelRejectsDateOnlyDTSTAMP(t *testing.T) {
@@ -16,6 +17,19 @@ func TestICSCancelRejectsDateOnlyDTSTAMP(t *testing.T) {
 	raw = strings.Replace(raw, "DTSTAMP:20270301T120000Z", "DTSTAMP:20270302", 1)
 	_, err := ParseICS([]byte(raw), "", "")
 	require.ErrorContains(t, err, "DTSTAMP")
+}
+
+func TestICSUTF16BOM(t *testing.T) {
+	for _, order := range []unicode.Endianness{unicode.LittleEndian, unicode.BigEndian} {
+		text := strings.Replace(icsExample, "Example\\, meeting", "ऊर्जा", 1)
+		raw, err := unicode.UTF16(order, unicode.UseBOM).NewEncoder().Bytes([]byte(text))
+		require.NoError(t, err)
+		components, err := ParseICS(raw, "", "")
+		require.NoError(t, err)
+		require.Len(t, components, 1)
+		assert.Equal(t, "ऊर्जा", components[0].Summary)
+		assert.Equal(t, raw, components[0].Raw)
+	}
 }
 
 func TestICSUTF8BOM(t *testing.T) {
@@ -156,6 +170,18 @@ func TestICSCalendarTimeZoneRetained(t *testing.T) {
 }
 
 func TestICSDecode(t *testing.T) {
+	t.Run("fold inside a UTF-8 character", func(t *testing.T) {
+		const title = "Встреча с Анной"
+		raw := strings.Replace(icsExample, "SUMMARY:Example\\, meeting", "SUMMARY:"+title[:1]+"\r\n "+title[1:], 1)
+		raw = strings.Replace(raw, "CN=Guest", "CN=André", 1)
+		components, err := ParseICS([]byte(raw), "", "")
+		require.NoError(t, err)
+		require.Len(t, components, 1)
+		assert.Equal(t, title, components[0].Summary)
+		require.NotEmpty(t, components[0].Event.Attendees)
+		assert.Equal(t, "André", components[0].Event.Attendees[0].DisplayName)
+		assert.Equal(t, []byte(raw), components[0].Raw)
+	})
 	t.Run("non UTF-8 text", func(t *testing.T) {
 		assertions, requirements := assert.New(t), require.New(t)
 		raw := strings.Replace(icsExample, "SUMMARY:Example\\, meeting", "SUMMARY:Caf\xe9 planning", 1)

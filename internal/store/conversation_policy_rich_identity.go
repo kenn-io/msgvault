@@ -6,15 +6,18 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/textimport"
 )
 
 // ConversationParticipantIdentity contains already-fetched provider metadata.
 // Directory/network lookup belongs to the caller, outside the policy fence.
 type ConversationParticipantIdentity struct {
-	IdentifierType  string
-	IdentifierValue string
-	DisplayName     string
-	Email           string
+	IdentifierType     string
+	IdentifierValue    string
+	DisplayName        string
+	RefreshDisplayName bool
+	Email              string
 	// UnverifiedEmail is an address that the provider does not vouch for. It is
 	// recorded as an observation, but never selects or joins a contact.
 	UnverifiedEmail string
@@ -215,6 +218,11 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 			if err := tx.QueryRowContext(ctx, `SELECT c.source_id,src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`, room).Scan(&sourceID, &sourceType); err != nil {
 				return err
 			}
+			if input.RefreshDisplayName && sourceType == sourceTypeBeeper {
+				if err := s.refreshBeeperNameTx(ctx, tx, result.ParticipantID, sourceID, room, input.DisplayName); err != nil {
+					return err
+				}
+			}
 			if email := cmp.Or(input.Email, input.UnverifiedEmail); email != "" {
 				if err := s.recordProviderEmailObservationTx(ctx, tx, result.ParticipantID, sourceID, room, email); err != nil {
 					return err
@@ -326,18 +334,34 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 				return recordAdmittedObservations()
 			}
 		}
+		var insertedEmail bool
 		switch {
 		case input.Phone != "":
 			result.ParticipantID, err = s.ensureParticipantByPhoneTx(ctx, tx, input.Phone, input.DisplayName, input.IdentifierType)
 			result.ByPhone = true
 		case input.Email != "":
 			_, domain, _ := strings.Cut(input.Email, "@")
-			result.ParticipantID, err = ensureParticipantWith(boundQuerier{ctx: ctx, q: tx}, s.dialect, input.Email, input.DisplayName, domain, func() error { return s.bumpParticipantDisplayNameRevisionContext(ctx, tx) })
+			result.ParticipantID, err = ensureParticipantWith(boundQuerier{ctx: ctx, q: tx}, s.dialect, input.Email, input.DisplayName, domain, func() error {
+				insertedEmail = true
+				return s.bumpParticipantDisplayNameRevisionContext(ctx, tx)
+			})
 		default:
 			result.ParticipantID, err = s.ensureParticipantByIdentifierTx(ctx, tx, input.IdentifierType, input.IdentifierValue, input.DisplayName)
 		}
 		if err != nil {
 			return err
+		}
+		// Keep both addresses available for future mail imports.
+		if previous != 0 && previousEmail != "" && insertedEmail {
+			link, err := s.canLinkChatEmailTx(ctx, tx, input, previous, result.ParticipantID)
+			if err != nil {
+				return err
+			}
+			if link {
+				if _, _, err := s.linkParticipantsTx(ctx, tx, previous, result.ParticipantID, 0, true, nil, nil); err != nil {
+					return err
+				}
+			}
 		}
 		// Merge a bare fallback into a newly resolved email or phone participant,
 		// and let an email participant gain a phone number that nobody has yet.
@@ -359,6 +383,41 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		return ConversationParticipantResolution{}, err
 	}
 	return result, nil
+}
+
+// linkedParticipantsCTE includes the incoming account’s saved person, the new participant, and their links.
+const linkedParticipantsCTE = `WITH RECURSIVE linked(id) AS (
+	SELECT id FROM participants WHERE id IN (?, ?)
+	UNION
+	SELECT participant_id FROM person_participants
+	WHERE person_id IN (SELECT person_id FROM person_participants WHERE participant_id=?)
+	UNION
+	SELECT CASE WHEN l.participant_a=linked.id THEN l.participant_b ELSE l.participant_a END
+	FROM linked JOIN participant_links l ON l.participant_a=linked.id OR l.participant_b=linked.id
+) `
+
+func (s *Store) canLinkChatEmailTx(ctx context.Context, tx *loggedTx, input ConversationParticipantIdentity, previous, next int64) (bool, error) {
+	var link bool
+	err := tx.QueryRowContext(ctx, linkedParticipantsCTE+`SELECT
+		NOT EXISTS (SELECT 1 FROM participant_identifiers peer
+			WHERE peer.participant_id=incoming.participant_id AND peer.identifier_type=incoming.identifier_type
+			AND peer.id<>incoming.id AND COALESCE(peer.service_id,0)=COALESCE(incoming.service_id,0))
+		AND NOT EXISTS (SELECT 1 FROM participant_identifiers
+			WHERE `+s.dialect.UnicodeLowerExpression("identifier_value")+`=? AND participant_id NOT IN (SELECT id FROM linked))
+		AND NOT EXISTS (SELECT 1 FROM participants
+			WHERE `+s.dialect.UnicodeLowerExpression("email_address")+`=? AND id NOT IN (SELECT id FROM linked))
+		AND NOT EXISTS (SELECT 1 FROM person_contact_points cp
+			WHERE cp.address_kind='email' AND `+s.dialect.UnicodeLowerExpression("cp.normalized_value")+`=? AND cp.active_until IS NULL AND cp.superseded_at IS NULL
+			AND NOT EXISTS (SELECT 1 FROM person_participants pp
+				WHERE pp.person_id=cp.person_id AND pp.participant_id=incoming.participant_id))
+		AND NOT EXISTS (SELECT 1 FROM participant_contact_observations
+			WHERE address_kind='email' AND `+s.dialect.UnicodeLowerExpression("normalized_value")+`=? AND active_until IS NULL AND superseded_at IS NULL
+			AND participant_id NOT IN (SELECT id FROM linked))
+		FROM participant_identifiers incoming
+		WHERE incoming.participant_id=? AND incoming.identifier_type=? AND incoming.identifier_value=?`,
+		previous, next, previous, input.Email, input.Email, input.Email, input.Email,
+		previous, input.IdentifierType, input.IdentifierValue).Scan(&link)
+	return link, err
 }
 
 func conversationParticipantFastPathEligible(
@@ -386,14 +445,21 @@ func (s *Store) admittedConversationObservationsPresentTx(
 	ctx context.Context, tx *loggedTx, room, participantID int64, storedDisplayName string, input ConversationParticipantIdentity,
 ) (bool, error) {
 	needDisplayName := input.DisplayName != "" && strings.TrimSpace(storedDisplayName) == input.DisplayName
+	checkRename := input.RefreshDisplayName && !needDisplayName && !beeperPlaceholder(input.DisplayName)
 	email := cmp.Or(input.Email, input.UnverifiedEmail)
-	if email == "" && input.Phone == "" && input.IdentifierType == sourceTypeBeeper && !needDisplayName {
+	if !checkRename && email == "" && input.Phone == "" && input.IdentifierType == sourceTypeBeeper && !needDisplayName {
 		return true, nil
 	}
 	var sourceID int64
 	var sourceType string
 	if err := tx.QueryRowContext(ctx, `SELECT c.source_id,src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`, room).Scan(&sourceID, &sourceType); err != nil {
 		return false, err
+	}
+	if checkRename && sourceType == sourceTypeBeeper {
+		rename, err := canRefreshBeeperNameTx(ctx, tx, participantID, sourceID, room, strings.TrimSpace(storedDisplayName))
+		if err != nil || rename {
+			return false, err
+		}
 	}
 	hasEdge := func(obsID int64) (bool, error) {
 		var ok bool
@@ -481,4 +547,52 @@ func (s *Store) admittedConversationObservationsPresentTx(
 		}
 	}
 	return true, nil
+}
+
+func beeperPlaceholder(name string) bool {
+	if name == "" || (strings.HasPrefix(name, "@") && strings.Contains(name, ":")) || strings.HasPrefix(name, "beeper:") {
+		return true
+	}
+	_, err := textimport.NormalizePhone(name)
+	return err == nil
+}
+
+func (s *Store) refreshBeeperNameTx(ctx context.Context, tx *loggedTx, participantID, sourceID, room int64, name string) error {
+	if beeperPlaceholder(name) {
+		return nil
+	}
+	var old string
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(display_name,'') FROM participants WHERE id=?", participantID).Scan(&old); err != nil {
+		return err
+	}
+	current := strings.TrimSpace(old)
+	if current == name {
+		return nil
+	}
+	rename, err := canRefreshBeeperNameTx(ctx, tx, participantID, sourceID, room, current)
+	if err != nil || !rename {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, "UPDATE participants SET display_name=? WHERE id=? AND COALESCE(display_name,'')=?", name, participantID, old)
+	if err != nil {
+		return err
+	}
+	changed, err := s.bumpParticipantDisplayNameRevisionIfChangedContext(ctx, tx, result)
+	if err != nil || !changed {
+		return err
+	}
+	return s.invalidateParticipantPersonEnrichmentTx(ctx, tx, participantID)
+}
+
+func canRefreshBeeperNameTx(ctx context.Context, tx *loggedTx, participantID, sourceID, room int64, current string) (bool, error) {
+	if current == "" {
+		return true, nil
+	}
+	var ours, external bool
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN o.source_id=? AND oc.conversation_id=? THEN 1 END)>0,
+            COUNT(CASE WHEN s.source_type IS NULL OR s.source_type<>? THEN 1 END)>0
+            FROM participant_contact_observations o LEFT JOIN sources s ON s.id=o.source_id
+            LEFT JOIN participant_contact_observation_conversations oc ON oc.observation_id=o.id
+            WHERE o.participant_id=? AND o.address_kind=? AND o.original_value=?`, sourceID, room, sourceTypeBeeper, participantID, ContactAddressDisplayName, current).Scan(&ours, &external)
+	return !external && (ours || beeperPlaceholder(current)), err
 }

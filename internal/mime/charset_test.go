@@ -10,6 +10,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/japanese"
 )
 
 const charsetHTML = "<html><body><p>Sehr geehrte Damen und Herren, ich wende mich wegen der Heizkörper an Sie.</p><div>Dies ist ein Hinweis zur Ablesung. Bitte senden Sie die Angaben im Laufe der kommenden Woche an die Verwaltung.</div><p>Mit freundlichen Grüßen</p></body></html>"
@@ -29,6 +32,79 @@ func charsetPart(t *testing.T, charset, transfer, body string) string {
 		body = base64.StdEncoding.EncodeToString([]byte(body))
 	}
 	return fmt.Sprintf("Content-Type: text/html; charset=%s\r\nContent-Transfer-Encoding: %s\r\n\r\n%s", charset, transfer, body)
+}
+
+func TestParse_DeclaredLegacyBodies(t *testing.T) {
+	for _, tc := range []struct {
+		label string
+		enc   encoding.Encoding
+		text  string
+		want  string
+	}{
+		{"iso8859_5", charmap.ISO8859_5, "Привет", ""},
+		{"cp-28595", charmap.ISO8859_5, "Привет", ""},
+		{"windows-1251", charmap.Windows1251, strings.Repeat("Thank you for your message. Please send us the documents before the meeting next week. ", 6) + "Иван Петров", ""},
+		{"iso-8859-1", japanese.ShiftJIS, strings.Repeat("こんにちは世界。今日はいい天気ですね。", 10), ""},
+		{"windows-1251", nil, "Привет", ""},
+		{"us-ascii", japanese.ShiftJIS, strings.Repeat("こんにちは世界。今日はいい天気ですね。", 10), ""},
+		{"utf-8", nil, "café\x92s", "café’s"},
+		{"us-ascii", nil, "café\x92s", "café’s"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			body := tc.text
+			if tc.enc != nil {
+				var err error
+				body, err = tc.enc.NewEncoder().String(body)
+				require.NoError(t, err)
+			}
+			msg := mustParse(t, []byte("Content-Type: text/plain; charset="+tc.label+"\r\n\r\n"+body))
+			if tc.want == "" {
+				tc.want = tc.text
+			}
+			assert.Equal(t, tc.want, msg.BodyText)
+		})
+	}
+}
+
+func TestParse_DeclaredHTMLMeta(t *testing.T) {
+	want := strings.Repeat("こんにちは世界。今日はいい天気ですね。", 10)
+	body, err := japanese.ShiftJIS.NewEncoder().String(want)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		label, body, want string
+		multipart         bool
+	}{
+		{"shift_jis", "\x82\xb1\x82\xf1\x82\xc9\x82\xbf\x82\xcd", "こんにちは", false},
+		{"iso-2022-jp", "\x1b$BF|K\\\x1b(B", "日本", true},
+		{"hz-gb-2312", "~{VPND~}", "中文", true},
+		{"windows-1252", body, want, false},
+		{"utf-8", body, want, false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			prefix := "<meta charset=" + tc.label + ">"
+			raw := "Content-Type: text/html\r\n\r\n" + prefix + tc.body
+			if tc.multipart {
+				raw = "Content-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\n" + raw + "\r\n--b--\r\n"
+			}
+			assert.Equal(t, prefix+tc.want, mustParse(t, []byte(raw)).BodyHTML)
+		})
+	}
+}
+
+func TestParse_DeclaredHTMLAttachmentOnly(t *testing.T) {
+	raw := "Content-Type: text/html; charset=utf-8\r\nContent-Disposition: attachment; filename=file.html\r\n\r\n<p>Attached</p>"
+	msg := mustParse(t, []byte(raw))
+	assert.Empty(t, msg.BodyHTML)
+	assert.Empty(t, msg.BodyText)
+	require.Len(t, msg.Attachments, 1)
+}
+
+func TestParse_DeclaredLegacyAttachment(t *testing.T) {
+	const data = "\xbf\xe0\xd8\xd2\xd5\xe2"
+	raw := "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain; charset=iso8859_5\r\n\r\n" + data + "\r\n--b\r\nContent-Type: text/plain; charset=iso8859_5; name=file.txt\r\n\r\n" + data + "\r\n--b--\r\n"
+	msg := mustParse(t, []byte(raw))
+	require.Len(t, msg.Attachments, 1)
+	assert.Equal(t, []byte(data), msg.Attachments[0].Content)
 }
 
 // The German prose makes the charset detector prefer Windows-1252 over valid UTF-8.

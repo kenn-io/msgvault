@@ -45,7 +45,7 @@ If you already have OAuth configured, you can skip that step during the flow. Wh
 - Prompts for the remote hostname or IP and port.
 - Generates a random API key.
 - Creates `<MSGVAULT_HOME>/nas-bundle`.
-- Writes a server-ready `config.toml`, including `[activity]` with the timezone you choose and `[oauth]` when OAuth credentials are configured.
+- Writes a server-ready `config.toml`, including `[activity]` when you choose a timezone or your config already sets one, and `[oauth]` when OAuth credentials are configured.
 - Copies `client_secret.json` into the bundle when OAuth credentials are configured.
 - Writes a `docker-compose.yml` for deployment.
 - Prints the command for uploading the OAuth token once the account is added.
@@ -472,7 +472,9 @@ docker exec msgvault msgvault sync-full you@gmail.com
 If a CLI command stops before reaching the archive with an error that the
 daemon's API schema version is older than the CLI's API schema, upgrade and
 restart the remote server first (`docker-compose pull && docker-compose up -d`)
-so the server is at the CLI's version or newer.
+so the server is at the CLI's version or newer. A server that passes this
+check can still lack a newer route or option, so if a new command or option
+doesn't work, upgrade the server the same way.
 
 ### Account not syncing after import
 

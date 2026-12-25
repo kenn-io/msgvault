@@ -4,6 +4,10 @@
 
 export type FastSearchParams = {
   /**
+   * Group results by conversation
+   */
+  group_by?: string;
+  /**
    * Search query; full text accepts standalone pipe-separated OR alternatives
    */
   q: string;

@@ -23,6 +23,10 @@ type ActivityCounterpart struct {
 	OwnerAddress  string
 }
 
+func (c *ActivityCandidate) directChatReceived() bool {
+	return c.ConversationType == string(MessageExportConversationDirectChat) && !c.SourceIsFromMe && !c.directRecipientUnknown
+}
+
 // ActivityQueueObservation is the exact durable queue generation observed
 // beside a candidate. Historical scans preserve drained rows too; an absent
 // row is distinct from revision zero so Task 4 can reserve it without ABA.
@@ -53,6 +57,8 @@ type ActivityCandidate struct {
 	// archive owner sent a message outranks counterpart resolution, which can
 	// miss entirely when the sender participant is unresolved.
 	SourceIsFromMe          bool
+	appleSource             bool
+	directRecipientUnknown  bool
 	Queue                   ActivityQueueObservation
 	TimezoneTransition      ActivityTimezoneTransition
 	DirectLimitTransition   ActivityDirectLimitTransition
@@ -124,17 +130,21 @@ func (s *Store) activityUnsentSQL() string {
 
 func activityUnsentInSchemaSQL(dialect Dialect, schema string) string {
 	return `(NOT COALESCE(m.is_sent, TRUE) OR (` + draftEvidenceInSchemaSQL(schema, "m", "src") + `
-		AND NOT ` + sentConfirmedSQL(dialect, schema, "m", "src") + `))`
+		AND NOT ` + SentConfirmedSQL(dialect, schema, "m", "src") + `))`
 }
 
-// sentConfirmedSQL is true when message m has saved IMAP Sent origin or a Sent
-// label of its own source, which stay after dedup retains draft evidence.
-func sentConfirmedSQL(dialect Dialect, schema, m, src string) string {
-	origin := m + `.metadata ->> 'imap_content_origin'`
+func imapContentOriginSQL(dialect Dialect, m string) string {
+	metadata := m + ".metadata"
 	if dialect.DriverName() != postgresDriverName {
-		origin = `CASE WHEN json_valid(` + m + `.metadata) THEN ` + m + `.metadata ->> 'imap_content_origin' END`
+		metadata = "(CASE WHEN json_valid(" + metadata + ") THEN " + metadata + " END)"
 	}
-	return `(COALESCE(` + origin + `, '') = 'sent'
+	return `COALESCE(` + metadata + ` ->> 'imap_content_origin', '')`
+}
+
+// SentConfirmedSQL recognizes saved sent evidence after a folder change or a
+// current Sent label belonging to the message source.
+func SentConfirmedSQL(dialect Dialect, schema, m, src string) string {
+	return `(` + imapContentOriginSQL(dialect, m) + ` = 'sent'
 		OR EXISTS (SELECT 1 FROM ` + schema + `message_labels ml JOIN ` + schema + `labels l ON l.id = ml.label_id
 		WHERE ml.message_id = ` + m + `.id AND l.source_id = ` + m + `.source_id
 		  AND (` + sentFolderLabelSQL("l") + ` OR ` + sentGmailLabelSQL("l", src) + `)))`
@@ -146,6 +156,8 @@ func (s *Store) activityCandidateColumns() string {
 	COALESCE(c.conversation_type, ''), COALESCE(m.message_type, ''),
 	m.sent_at, m.received_at, m.internal_date, m.last_modified,
 	m.deleted_at, m.deleted_from_source_at, m.metadata,
+	src.source_type = 'apple_messages',
+	COALESCE(src.source_type = 'apple_messages' AND (c.source_conversation_id LIKE 'no-chat-%' OR c.source_conversation_id = '' OR m.source_is_from_me IS NULL), FALSE),
 	COALESCE(m.source_is_from_me, FALSE), ` + s.activityUnsentSQL() + `, ` + calevent.EmailInviteSQL("m.message_type", "src.source_type", "EXISTS (SELECT 1 FROM source_merge_archive_only_messages a WHERE a.message_id = m.id)") + `,
 	CASE WHEN ` + FullMessageWhere("m") + ` THEN 1 ELSE 0 END,
 	r.identity_revision, r.account_identity_revision,
@@ -440,6 +452,8 @@ func scanActivityCandidateRows(rows rowsScanner) ([]ActivityCandidate, error) {
 			&row.deletedAt,
 			&row.deletedFromSourceAt,
 			&row.metadata,
+			&row.candidate.appleSource,
+			&row.candidate.directRecipientUnknown,
 			&row.candidate.SourceIsFromMe,
 			&row.candidate.Unsent,
 			&row.emailInvite,
@@ -755,8 +769,9 @@ func (s *Store) attachActivityCounterpartChunkContext(
 			ParticipantID: participantID,
 			PersonID:      personID,
 			RecipientType: recipientType,
-			IsOwner:       isOwner != 0,
-			OwnerAddress:  ownerAddress,
+			// Apple Messages records the device owner as the recipient even without a handle.
+			IsOwner:      isOwner != 0 || (candidate.appleSource && candidate.directChatReceived() && recipientType == "to"),
+			OwnerAddress: ownerAddress,
 		})
 	}
 	if err := rows.Err(); err != nil {

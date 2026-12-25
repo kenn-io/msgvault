@@ -7,11 +7,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -119,6 +121,7 @@ type MessagePersistData struct {
 	BodyHTML                  sql.NullString
 	RawMIME                   []byte
 	RawFormat                 string
+	ClearRawHistory           bool // Replace the raw payload without retaining any retracted content.
 	Recipients                []RecipientSet
 	LabelIDs                  []int64
 	LabelRefs                 []MessageLabelRef
@@ -1251,24 +1254,22 @@ func (s *Store) GetMessageMetadataContext(ctx context.Context, messageID int64) 
 // GetMessageIDByRFC822ID returns the internal ID of a message
 // with the given RFC822 Message-ID for this source, or 0 if
 // no match exists.
-func (s *Store) GetMessageIDByRFC822ID(
-	ctx context.Context,
-	sourceID int64, rfc822ID string,
-) (int64, error) {
-	var id int64
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id FROM messages
+func (s *Store) GetMessageIDByRFC822ID(ctx context.Context, sourceID int64, rfc822ID string) (int64, error) {
+	ids, err := s.GetMessageIDsByRFC822ID(ctx, sourceID, rfc822ID)
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	return ids[0], nil
+}
+
+// GetMessageIDsByRFC822ID returns current rows in archive order, including reused IDs.
+func (s *Store) GetMessageIDsByRFC822ID(ctx context.Context, sourceID int64, rfc822ID string) ([]int64, error) {
+	return s.queryIDs(ctx, nil, `SELECT id FROM messages
 		 WHERE source_id = ? AND rfc822_message_id = ?
 		   AND NOT EXISTS (
 		     SELECT 1 FROM source_merge_archive_only_messages am
 		     WHERE am.message_id = messages.id
-		   )`,
-		sourceID, rfc822ID,
-	).Scan(&id)
-	if err == sql.ErrNoRows {
-		return 0, nil
-	}
-	return id, err
+		   ) ORDER BY id`, sourceID, rfc822ID)
 }
 
 // RFC822MessageIDsContext returns the Message-IDs of current email copies.
@@ -1444,6 +1445,7 @@ func (s *Store) updateMessageOnDedup(
 // MigrateSourceMessageID rewrites a legacy source_message_id to a new value
 // for one conversation. If the new ID already exists, dependents are repointed
 // and the legacy row is removed so future imports converge on the new key.
+// Migration preserves the deletion mark until the importer observes live content.
 // It reports whether either message ID already existed.
 func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversationID int64, legacySourceMessageID, newSourceMessageID string) (bool, error) {
 	if legacySourceMessageID == "" || legacySourceMessageID == newSourceMessageID {
@@ -1467,13 +1469,6 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 		}
 		if err == nil {
 			existed = true
-			if _, err = tx.ExecContext(
-				ctx,
-				`UPDATE messages SET deleted_from_source_at = NULL WHERE id = ?`,
-				newID,
-			); err != nil {
-				return fmt.Errorf("clear migrated message deletion marker: %w", err)
-			}
 
 			var legacyID int64
 			legacyErr := tx.QueryRowContext(
@@ -1546,7 +1541,7 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 		result, err := tx.ExecContext(
 			ctx,
 			`UPDATE messages
-			 SET source_message_id = ?, deleted_from_source_at = NULL
+			 SET source_message_id = ?
 			 WHERE source_id = ? AND conversation_id = ? AND source_message_id = ?`,
 			newSourceMessageID, sourceID, conversationID, legacySourceMessageID,
 		)
@@ -1781,11 +1776,18 @@ func (s *Store) UpsertMessage(msg *Message) (int64, error) {
 
 // UpsertMessageContext honors cancellation during UpsertMessage.
 func (s *Store) UpsertMessageContext(ctx context.Context, msg *Message) (int64, error) {
+	id, _, err := s.UpsertMessageWithInsertStatusContext(ctx, msg)
+	return id, err
+}
+
+// UpsertMessageWithInsertStatusContext also reports whether the message is new to incremental exports.
+func (s *Store) UpsertMessageWithInsertStatusContext(ctx context.Context, msg *Message) (int64, bool, error) {
+	var inserted bool
 	if msg == nil {
-		return 0, errors.New("upsert message requires a message")
+		return 0, false, errors.New("upsert message requires a message")
 	}
 	if err := s.requireSyncSource(msg.SourceID); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	var id int64
 	err := s.withAttributionTxContext(ctx, attributionLockForMessage(msg.SourceID, msg.MessageType), func(tx *loggedTx) error {
@@ -1797,9 +1799,8 @@ func (s *Store) UpsertMessageContext(ctx context.Context, msg *Message) (int64, 
 			}
 		}
 		var err error
-		var inserted bool
 		var priorType string
-		id, inserted, priorType, err = upsertMessageWith(q, s.dialect, msg)
+		id, inserted, priorType, err = s.upsertMessageWith(q, msg)
 		if err != nil {
 			return err
 		}
@@ -1819,7 +1820,7 @@ func (s *Store) UpsertMessageContext(ctx context.Context, msg *Message) (int64, 
 		}
 		return nil
 	})
-	return id, err
+	return id, inserted, err
 }
 
 func isBodylessMessageJournalCandidate(msg *Message) bool {
@@ -1842,9 +1843,9 @@ type bodylessMessageJournalState struct {
 	deleted        bool
 }
 
-// upsertMessageWith reports whether the row was newly inserted and, for updates,
-// the prior message_type stored in messages.
-func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string, error) {
+// upsertMessageWith returns the ID, insertion flag, and prior type.
+func (s *Store) upsertMessageWith(q querier, msg *Message) (int64, bool, string, error) {
+	d := s.dialect
 	journalCandidate := isBodylessMessageJournalCandidate(msg)
 	var prior bodylessMessageJournalState
 	if journalCandidate {
@@ -1964,6 +1965,11 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string,
 			if err := markConversationPolicyActivitiesDirtyWith(q, dirtyConvs); err != nil {
 				return 0, false, "", err
 			}
+		}
+	}
+	if prior.conversationID.Valid && prior.conversationID.Int64 != msg.ConversationID {
+		if err := s.recomputeConversationStatsWith(q, "id = ?", prior.conversationID.Int64); err != nil {
+			return 0, false, "", err
 		}
 	}
 	return id, !prior.found, prior.messageType.String, nil
@@ -2329,7 +2335,114 @@ func compressRawPayload(dst *bytes.Buffer, wp **zlib.Writer, rawData []byte) err
 	return nil
 }
 
+const archiveRawSQL = `
+	INSERT INTO message_raw_history (message_id, raw_data, raw_format, compression)
+	SELECT message_id, raw_data, raw_format, compression FROM message_raw WHERE message_id = `
+
+const discordRawFormat = "discord_json"
+
+// Discord signs its attachment links again on every fetch, rotating ex, is, and
+// hm query parameters without an edit. These links also appear in embeds,
+// forwarded and quoted messages, and components. Unescaped quotes keep message
+// text out, while non-signature query parameters and fragments are preserved so
+// real URL edits still archive the earlier raw payload.
+var discordSignedLinkRE = regexp.MustCompile(
+	`("(?:proxy_)?(?:icon_)?url"\s*:\s*"https://(?:cdn\.discordapp\.com|media\.discordapp\.net)/(?:ephemeral-)?attachments/[^"?#\\]+)\?([^"#\\]*(?:\\.[^"#\\]*)*)((?:#(?:[^"\\]|\\.)*)?")`)
+
+// Presigned S3 and Google Cloud Storage links change these query parameters.
+// A trailing hyphen matches every parameter with that prefix.
+var mediaSignatureKeys = []string{"signature", "Signature", "Expires", "X-Amz-", "X-Goog-"}
+
+// Other providers re-sign these media links without an edit.
+var signedMediaLinkREs = map[string]*regexp.Regexp{
+	"inline_cli_json": mediaLinkRE(`cdn_url`),
+	"inline_mcp_json": mediaLinkRE(`url`),
+	"chatwoot_json":   mediaLinkRE(`(?:data|recording)_url`),
+	"circleback_json": mediaLinkRE(`recordingUrl`),
+	// Calls taken from Chatwoot keep its payload.
+	"meeting_json": mediaLinkRE(`(?:data|recording)_url`),
+}
+
+func mediaLinkRE(field string) *regexp.Regexp {
+	return regexp.MustCompile(`("` + field + `"\s*:\s*"https://[^"?#\\]+)\?([^"#\\]*(?:\\.[^"#\\]*)*)((?:#(?:[^"\\]|\\.)*)?")`)
+}
+
+func mediaPayloadChanged(old, plain []byte, format string) bool {
+	re := signedMediaLinkREs[format]
+	return re == nil || !bytes.Equal(stripSignatureParams(re, old, mediaSignatureKeys...), stripSignatureParams(re, plain, mediaSignatureKeys...))
+}
+
+func stripSignatureParams(re *regexp.Regexp, raw []byte, signatureKeys ...string) []byte {
+	return re.ReplaceAllFunc(raw, func(match []byte) []byte {
+		parts := re.FindSubmatch(match)
+		// Some encoders write & as \u0026.
+		query := bytes.Split(bytes.ReplaceAll(parts[2], []byte(`\u0026`), []byte("&")), []byte("&"))
+		kept := make([][]byte, 0, len(query))
+		droppedSig := false
+		for _, param := range query {
+			key, _, _ := bytes.Cut(param, []byte("="))
+			if slices.ContainsFunc(signatureKeys, func(signature string) bool {
+				return string(key) == signature || strings.HasSuffix(signature, "-") && strings.HasPrefix(string(key), signature)
+			}) {
+				droppedSig = true
+				continue
+			}
+			kept = append(kept, param)
+		}
+		if droppedSig {
+			for len(kept) > 0 && len(kept[len(kept)-1]) == 0 {
+				kept = kept[:len(kept)-1]
+			}
+		}
+		var out bytes.Buffer
+		out.Grow(len(match))
+		out.Write(parts[1])
+		if len(kept) > 0 {
+			out.WriteByte('?')
+			for i, param := range kept {
+				if i > 0 {
+					out.WriteByte('&')
+				}
+				out.Write(param)
+			}
+		}
+		out.Write(parts[3])
+		return out.Bytes()
+	})
+}
+
+// Different encodings can represent identical bytes. Preserve an unreadable
+// old payload too, since overwriting it would lose the only copy.
+func rawPayloadChanged(stored []byte, compression sql.NullString, plain []byte, format string) bool {
+	old, err := decodeMessageRaw(stored, compression)
+	if err != nil {
+		return true
+	}
+	if bytes.Equal(old, plain) {
+		return false
+	}
+	switch format {
+	case "linkedin-export-row-json", "imazing_csv_json":
+		// Older importers wrote the same CSV fields in arbitrary map order.
+		var previous, current map[string]string
+		return json.Unmarshal(old, &previous) != nil || json.Unmarshal(plain, &current) != nil || !maps.Equal(previous, current)
+	case discordRawFormat:
+		previous, current := jsontext.Value(bytes.Clone(old)), jsontext.Value(bytes.Clone(plain))
+		if previous.Canonicalize() != nil || current.Canonicalize() != nil {
+			return true
+		}
+		return !bytes.Equal(stripSignatureParams(discordSignedLinkRE, previous, "ex", "is", "hm"),
+			stripSignatureParams(discordSignedLinkRE, current, "ex", "is", "hm"))
+	default:
+		return mediaPayloadChanged(old, plain, format)
+	}
+}
+
 func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, format string) error {
+	return persistRaw(q, messageID, rawData, format, false)
+}
+
+func persistRaw(q querier, messageID int64, rawData []byte, format string, clearHistory bool) error {
 	var compressed bytes.Buffer
 	var w *zlib.Writer
 	defer func() {
@@ -2342,6 +2455,13 @@ func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, form
 		return err
 	}
 
+	if clearHistory {
+		if _, err := q.Exec("DELETE FROM message_raw_history WHERE message_id = ?", messageID); err != nil {
+			return fmt.Errorf("clear raw history: %w", err)
+		}
+	} else if err := archivePreviousRaw(q, messageID, compressed.Bytes(), rawData, format); err != nil {
+		return err
+	}
 	_, err := q.Exec(`
 		INSERT INTO message_raw (message_id, raw_data, raw_format, compression)
 		VALUES (?, ?, ?, 'zlib')
@@ -2351,6 +2471,54 @@ func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, form
 			compression = excluded.compression
 	`, messageID, compressed.Bytes(), format)
 	return err
+}
+
+func archivePreviousRaw(q querier, messageID int64, compressed, rawData []byte, format string) error {
+	// The caller holds the message lock. Skip fetching and decoding the old
+	// blob when it is already the same zlib stream, regardless of format.
+	var stored []byte
+	var compression sql.NullString
+	err := q.QueryRow(`
+		SELECT raw_data, compression FROM message_raw
+		WHERE message_id = ? AND (raw_data <> ? OR COALESCE(compression, '') <> 'zlib')
+	`, messageID, compressed).Scan(&stored, &compression)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read previous raw payload: %w", err)
+	}
+	if err == nil && rawPayloadChanged(stored, compression, rawData, format) {
+		if _, err := q.Exec(archiveRawSQL+"?", messageID); err != nil {
+			return fmt.Errorf("archive previous raw payload: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// MessageRawVersion describes a superseded payload without exposing its bytes.
+type MessageRawVersion struct {
+	ReplacedAt time.Time `json:"replaced_at"`
+	RawFormat  string    `json:"raw_format"`
+}
+
+// MessageRawVersionsContext lists earlier payloads for a visible message.
+// IDs preserve replacement order even when several writes share a timestamp.
+func MessageRawVersionsContext(ctx context.Context, db SQLReader, rebind func(string) string, id int64) ([]MessageRawVersion, error) {
+	rows, err := db.QueryContext(ctx, rebind(`
+		SELECT replaced_at, raw_format FROM message_raw_history
+		WHERE message_id = ? ORDER BY replaced_at, id`), id)
+	if err != nil {
+		return nil, fmt.Errorf("list earlier raw versions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var versions []MessageRawVersion
+	for rows.Next() {
+		var v MessageRawVersion
+		if err := rows.Scan(&v.ReplacedAt, &v.RawFormat); err != nil {
+			return nil, err
+		}
+		versions = append(versions, v)
+	}
+	return versions, rows.Err()
 }
 
 // ErrInvalidMessageRaw marks raw message data that cannot be decompressed.
@@ -2728,7 +2896,7 @@ func (s *Store) persistMessageSnapshotAfter(ctx context.Context, tx *loggedTx, d
 	}
 	if len(data.Attachments) > 0 {
 		for _, attachment := range data.Attachments {
-			attachment = attachment.normalized()
+			attachment = attachment.Normalized()
 			if err := attachment.validate(); err != nil {
 				return err
 			}
@@ -3142,7 +3310,7 @@ func (s *Store) persistMessageWith(
 		message = &messageCopy
 	}
 
-	messageID, inserted, priorType, err := upsertMessageWith(q, s.dialect, message)
+	messageID, inserted, priorType, err := s.upsertMessageWith(q, message)
 	if err != nil {
 		return 0, fmt.Errorf("upsert message: %w", err)
 	}
@@ -3181,8 +3349,14 @@ func (s *Store) persistMessageWith(
 		if rawFormat == "" {
 			rawFormat = "mime"
 		}
-		if err := upsertEmailRaw(q, messageID, data.RawMIME, rawFormat); err != nil {
-			return 0, fmt.Errorf("upsert raw: %w", err)
+		var rawErr error
+		if data.ClearRawHistory {
+			rawErr = persistRaw(q, messageID, data.RawMIME, rawFormat, true)
+		} else {
+			rawErr = upsertEmailRaw(q, messageID, data.RawMIME, rawFormat)
+		}
+		if rawErr != nil {
+			return 0, fmt.Errorf("upsert raw: %w", rawErr)
 		}
 		// Only email has linkage, so other message types skip the refresh's lookups.
 		if IsEmailMessageType(message.MessageType) {
@@ -5033,6 +5207,13 @@ func (s *Store) MarkMessagesDeletedBySourceMessageIDBatch(ctx context.Context, s
 	return firstErr
 }
 
+// HasMessagesForSource includes hidden messages and those deleted from the source.
+func (s *Store) HasMessagesForSource(ctx context.Context, sourceID int64) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE source_id = ?)`, sourceID).Scan(&exists)
+	return exists, err
+}
+
 // CountMessagesForSource returns the count of messages for a specific source (account).
 func (s *Store) CountMessagesForSource(sourceID int64) (int64, error) {
 	return s.CountMessagesForSourceContext(context.Background(), sourceID)
@@ -5825,13 +6006,14 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 		return nil
 	}, func(tx *loggedTx) error {
 		var classified bool
+		var priorTitle string
 		var sourceType, sourceIdentifier, priorType string
 		err := tx.QueryRowContext(ctx, `SELECT c.id,
 			EXISTS(SELECT 1 FROM conversation_policy p WHERE p.conversation_id = c.id),
-			src.source_type, src.identifier, c.conversation_type
+			src.source_type, src.identifier, c.conversation_type, COALESCE(c.title, '')
 			FROM conversations c JOIN sources src ON src.id = c.source_id
 			WHERE c.source_id = ? AND c.source_conversation_id = ?`, sourceID, providerID).
-			Scan(&id, &classified, &sourceType, &sourceIdentifier, &priorType)
+			Scan(&id, &classified, &sourceType, &sourceIdentifier, &priorType, &priorTitle)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -5855,19 +6037,20 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 		if s.ensureConversationFastPathHook != nil {
 			s.ensureConversationFastPathHook()
 		}
-		q := boundQuerier{ctx: ctx, q: tx}
-		if legacy {
-			id, err = ensureConversation(q, s.dialect, sourceID, providerID, title)
-		} else {
-			id, err = ensureConversationWithType(q, s.dialect, sourceID, providerID, conversationType, title)
+		// Even a no-op SQLite upsert advances the AUTOINCREMENT counter.
+		if legacy || (priorType == conversationType && (title == "" || title == priorTitle)) {
+			ok = true
+			return nil
 		}
+		q := boundQuerier{ctx: ctx, q: tx}
+		id, err = ensureConversationWithType(q, s.dialect, sourceID, providerID, conversationType, title)
 		if err != nil {
 			return err
 		}
 		ok = true
 		// A Beeper self proof is valid only for the room type it was observed
 		// in, so a type change can change the room's attributed activity.
-		if !legacy && priorType != conversationType {
+		if priorType != conversationType {
 			return markConversationPolicyActivityDirtyWith(q, id)
 		}
 		return nil
@@ -8406,7 +8589,27 @@ func recomputeMessageSizeEstimateWith(q querier, messageID int64) error {
 }
 
 func recomputeMessageAttachmentStatsWith(q querier, messageID int64) error {
-	_, err := q.Exec(`
+	_, err := updateMessageAttachmentStats(q, messageID)
+	return err
+}
+
+// RepairMessageAttachmentStatsContext invalidates exports only when stored counts or flags change.
+func (s *Store) RepairMessageAttachmentStatsContext(ctx context.Context, messageID int64) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
+			return err
+		}
+		result, err := updateMessageAttachmentStats(q, messageID)
+		if err != nil {
+			return err
+		}
+		return s.invalidateChangedAttachments(ctx, tx, result)
+	})
+}
+
+func updateMessageAttachmentStats(q querier, messageID int64) (sql.Result, error) {
+	return q.Exec(`
 		WITH stats AS (
 			SELECT COUNT(*) AS attachment_count
 			FROM attachments
@@ -8422,7 +8625,6 @@ func recomputeMessageAttachmentStatsWith(q querier, messageID int64) error {
 		    OR messages.attachment_count IS DISTINCT FROM stats.attachment_count
 		  )
 	`, messageID, messageID)
-	return err
 }
 
 type AttachmentRef struct {
@@ -8498,7 +8700,7 @@ func (s *Store) replaceMessageAttachmentsWhereTxContext(ctx context.Context,
 			ContentID:          ref.ContentID,
 			State:              ref.State,
 			SkipReason:         ref.SkipReason,
-		}.normalized()
+		}.Normalized()
 		if write.SourcePartKey == "" && write.SourceAttachmentID != "" {
 			// Provider attachment IDs are already namespaced by every caller of
 			// this replacement path. They are the stable occurrence identity;
@@ -8879,6 +9081,15 @@ func (s *Store) ScanArchivedRawMessages(sourceID int64, format string, afterID i
 
 // ScanArchivedRawMessagesContext honors cancellation during ScanArchivedRawMessages.
 func (s *Store) ScanArchivedRawMessagesContext(ctx context.Context, sourceID int64, format string, afterID int64, limit int) ([]ArchivedRawMessage, error) {
+	return s.scanArchivedRawMessages(ctx, sourceID, format, afterID, limit, false)
+}
+
+// ScanArchivedICSForRepairContext returns corrupt events with RawDecodeError so repair can count them.
+func (s *Store) ScanArchivedICSForRepairContext(ctx context.Context, sourceID, afterID int64, limit int) ([]ArchivedRawMessage, error) {
+	return s.scanArchivedRawMessages(ctx, sourceID, "ics", afterID, limit, true)
+}
+
+func (s *Store) scanArchivedRawMessages(ctx context.Context, sourceID int64, format string, afterID int64, limit int, tolerateCorruption bool) ([]ArchivedRawMessage, error) {
 	rows, err := s.db.QueryContext(ctx, s.Rebind(archivedRawScanSQL), sourceID, afterID, format, limit)
 	if err != nil {
 		return nil, fmt.Errorf("scan archived raw messages: %w", err)
@@ -8892,8 +9103,8 @@ func (s *Store) ScanArchivedRawMessagesContext(ctx context.Context, sourceID int
 		if err := rows.Scan(&item.MessageID, &item.ConversationID, &item.SourceMessageID, &raw, &compression, &item.BodyText, &item.Snippet); err != nil {
 			return nil, err
 		}
-		if item.RawData, err = decompressArchivedRaw(item.MessageID, raw, compression); err != nil {
-			return nil, err
+		if item.RawData, item.RawDecodeError = decompressArchivedRaw(item.MessageID, raw, compression); item.RawDecodeError != nil && !tolerateCorruption {
+			return nil, item.RawDecodeError
 		}
 		out = append(out, item)
 	}
@@ -9724,4 +9935,44 @@ func (s *Store) ResolveDeferredMessageRepliesContext(ctx context.Context, source
 			return nil
 		}
 	}
+}
+
+// SetMessageSentContext corrects the delivery state from archived provider metadata.
+func (s *Store) SetMessageSentContext(ctx context.Context, id int64, sent bool) error {
+	_, err := s.db.ExecContext(ctx, s.Rebind("UPDATE messages SET is_sent = ? WHERE id = ?"), sent, id)
+	return err
+}
+
+// SynctechMember is one member of a SyncTech conversation.
+type SynctechMember struct {
+	ConversationID, ParticipantID int64
+	Address, DisplayName, Title   string
+	MemberCount                   int
+}
+
+// SynctechMembers lists the members of every conversation in a source.
+func (s *Store) SynctechMembers(ctx context.Context, sourceID int64) ([]SynctechMember, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT c.id, p.id, COALESCE(NULLIF(p.phone_number, ''), (SELECT MIN(pi.identifier_value)
+				FROM participant_identifiers pi WHERE pi.participant_id = p.id AND pi.identifier_type = 'synctech_sms'), ''),
+			COALESCE(p.display_name, ''), COUNT(*) OVER (PARTITION BY c.id),
+			COALESCE(c.title, '')
+		FROM conversations c
+		JOIN conversation_participants cp ON cp.conversation_id = c.id
+		JOIN participants p ON p.id = cp.participant_id
+		WHERE c.source_id = ?
+		ORDER BY c.id, p.id`, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var members []SynctechMember
+	for rows.Next() {
+		var m SynctechMember
+		if err := rows.Scan(&m.ConversationID, &m.ParticipantID, &m.Address, &m.DisplayName, &m.MemberCount, &m.Title); err != nil {
+			return nil, err
+		}
+		members = append(members, m)
+	}
+	return members, rows.Err()
 }

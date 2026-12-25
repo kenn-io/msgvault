@@ -12,7 +12,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
@@ -23,7 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
@@ -104,7 +103,9 @@ var backupRestoreCmd = &cobra.Command{
 	Use:   "restore [SNAPSHOT]",
 	Short: "Restore a snapshot into a target directory",
 	Args:  cobra.MaximumNArgs(1),
-	RunE:  runBackupRestore,
+	// A blank SNAPSHOT from an unset variable would restore the latest.
+	PreRunE: refuseBlankSelector("snapshot ID"),
+	RunE:    runBackupRestore,
 }
 
 // resolveBackupRepo applies the standard --repo precedence for every backup
@@ -167,7 +168,7 @@ func printBackupSnapshots(w io.Writer, snapshots []*backup.Manifest) error {
 		}
 		return nil
 	}
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	tw := newTableWriter(w)
 	_, _ = fmt.Fprintln(tw, "SNAPSHOT\tCREATED\tMESSAGES\tDOCUMENT TEXT\tBYTES ADDED\tTAG")
 	for _, m := range snapshots {
 		tag := m.Options.Tag
@@ -595,7 +596,7 @@ func (l *daemonRestoreTargetLease) invalidateRestoreCache(ctx context.Context, r
 
 	// Lock files are siblings of analytics. Create them through the pinned
 	// root and verify the path-based flock acquired the same inodes.
-	for _, name := range []string{cachebuild.CacheBuilderLockPath(cache), query.CacheBuildLockPath(cache)} {
+	for _, name := range []string{cachebuild.CacheBuilderLockPath(cache), cachepub.CacheBuildLockPath(cache)} {
 		f, err := root.OpenFile(name, os.O_CREATE|os.O_RDWR, 0600)
 		if err != nil {
 			return fmt.Errorf("open pinned cache lock: %w", err)
@@ -625,7 +626,7 @@ func (l *daemonRestoreTargetLease) invalidateRestoreCache(ctx context.Context, r
 				return fmt.Errorf("restore cache lock %s changed", name)
 			}
 		}
-		err := root.Remove(query.CacheStatePath(cache))
+		err := root.Remove(cachepub.CacheStatePath(cache))
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -1205,7 +1206,7 @@ func newBackupFreezer(ctx context.Context, cfg *config.Config) (backup.FreezeCoo
 		APIKey:           cfg.Server.AuthenticationKey(),
 		LocalDaemonToken: rt.Record.Metadata[runtimeShutdownToken],
 		AllowInsecure:    true,
-		HTTPClient:       provedDaemonHTTPClient(currentDaemonRecords(cfg.Data.DataDir, rt.Record)),
+		HTTPClient:       provedDaemonHTTPClient(onlyDaemonRecord(rt.Record), currentDaemonRecords(cfg.Data.DataDir)),
 	})
 	if err != nil {
 		return nil, func() {}, fmt.Errorf("backup create: connecting to daemon: %w", err)

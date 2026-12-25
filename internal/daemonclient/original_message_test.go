@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -134,11 +135,14 @@ func TestEngineListsThreadThroughDaemon(t *testing.T) {
 	d := newOriginalDaemon(t)
 	ctx := t.Context()
 
+	_, err := d.st.DB().ExecContext(ctx, d.st.Rebind("UPDATE messages SET is_sent=FALSE WHERE id=?"), d.noRaw)
+	must.NoError(err)
 	page, err := d.engine.ListThread(ctx, query.ThreadQuery{ThreadID: "thread-daemon", Limit: 1, Offset: 1})
 	must.NoError(err)
 	must.Len(page.Messages, 1)
 	checks.Equal(d.noRaw, page.Messages[0].ID)
 	checks.False(page.Messages[0].HasRaw)
+	checks.True(page.Messages[0].IsDraft)
 	checks.Equal(int64(2), page.Total)
 	checks.Equal(1, page.Offset)
 	checks.False(page.HasMore)
@@ -193,7 +197,7 @@ func TestEngineRawIDDoesNotFallBackAfterDedupPurge(t *testing.T) {
 func TestEngineMapsUnsupportedOriginalExportThroughDaemon(t *testing.T) {
 	must := require.New(t)
 	st := testutil.NewTestStore(t)
-	engine, err := query.NewDuckDBEngine(t.Context(), "", "", nil)
+	engine, err := analytics.Open(t.Context(), "", "", nil)
 	must.NoError(err)
 	t.Cleanup(func() { _ = engine.Close() })
 	server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{

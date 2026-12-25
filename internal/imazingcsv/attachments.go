@@ -14,10 +14,10 @@ import (
 	"strings"
 	"unicode"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const defaultMaxAttachmentBytes int64 = 100 << 20
@@ -142,7 +142,7 @@ func convertedAttachmentName(name string) string {
 	if converted, ok := convertedExtensions[strings.ToLower(ext)]; ok {
 		ext = converted
 	}
-	return dir + textutil.PrefixRunes(stem, 40) + ext
+	return dir + textcut.PrefixRunes(stem, 40) + ext
 }
 
 // datedFiles returns the sorted files that carry the name iMazing gives a

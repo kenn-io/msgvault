@@ -1,12 +1,13 @@
 package query
 
 import (
-	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/parquettest"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 )
 
@@ -36,48 +37,15 @@ func TestMetadataSearchDuckDBLazyStats(t *testing.T) {
 	assert.Equal(with.TotalCount, countOnly.TotalCount)
 }
 
-func searchSenderGroupRows(profile domainPopulationProfile) []int64 {
-	var senderGroups []int64
-	var visit func(domainPopulationProfile)
-	visit = func(p domainPopulationProfile) {
-		if strings.Contains(p.Type, "GROUP_BY") && strings.Contains(fmt.Sprint(p.ExtraInfo["Aggregates"]), `"first"`) {
-			senderGroups = append(senderGroups, p.IntermediateRows)
-		}
-		for _, child := range p.Children {
-			visit(child)
-		}
-	}
-	visit(profile)
-	return senderGroups
-}
-
-func TestMetadataSearchCachedPageSenderProfile(t *testing.T) {
-	t.Parallel()
-	b := NewTestDataBuilder(t)
-	b.AddSource("owner@example.com")
-	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
-	for range 4 {
-		id := b.AddMessage(MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &sender})
-		b.AddFrom(id, sender, "Sender")
-	}
-	engine := b.BuildEngine()
-	profile, err := profileQuery(t, engine, func() error {
-		_, err := engine.SearchFastWithStats(t.Context(), search.Parse("has:attachment"), "has:attachment", MessageFilter{}, ViewNoStats, 2, 0)
-		return err
-	})
-	require.NoError(t, err)
-	assert.Equal(t, []int64{2}, searchSenderGroupRows(profile))
-}
-
 func TestMetadataSearchPageSenders(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("owner@example.com")
 	phone := b.AddPhoneParticipant("+12025550123", "Phone Sender")
-	first := b.AddMessage(MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &phone})
-	second := b.AddMessage(MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &phone})
+	first := b.AddMessage(parquettest.MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &phone})
+	second := b.AddMessage(parquettest.MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &phone})
 	b.AddFrom(second, phone, "Header Sender")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	listed, err := engine.ListMessages(t.Context(), MessageFilter{})
 	require.NoError(t, err)
 	require.Len(t, listed, 2)
@@ -113,17 +81,18 @@ func TestMetadataSearchPageSenders(t *testing.T) {
 }
 
 func TestDuckDBSearchColdPageDirectSender(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("archive@example.com")
 	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
-	fullID := b.AddMessage(MessageOpt{Subject: "needle", SenderID: &sender})
-	coldID := b.AddMessage(MessageOpt{Subject: "needle", SenderID: &sender})
+	fullID := b.AddMessage(parquettest.MessageOpt{Subject: "needle", SenderID: &sender})
+	coldID := b.AddMessage(parquettest.MessageOpt{Subject: "needle", SenderID: &sender})
 	dir, cleanup := b.Build()
 	t.Cleanup(cleanup)
-	rewriteParquetForTest(t, firstRequiredParquetForTest(t, dir, datasetMessages), messagesCols+", conversation_tier", `
+	parquettest.RewriteParquet(t, parquettest.FirstRequiredParquet(t, dir, parquetviews.DatasetMessages), parquettest.MessagesCols+", conversation_tier", `
 		(1::BIGINT, 1::BIGINT, 'msg1', 200::BIGINT, 'needle', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'full'),
-		(2::BIGINT, 1::BIGINT, 'msg2', 201::BIGINT, 'needle', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'cold')`)
-	republishCacheStateForTest(t, dir)
+		(2::BIGINT, 1::BIGINT, 'msg2', 201::BIGINT, 'needle', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'cold'),
+		(3::BIGINT, 1::BIGINT, 'msg3', 202::BIGINT, 'needle', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, NULL)`)
+	parquettest.RepublishCacheState(t, dir)
 	e, err := NewDuckDBEngine(t.Context(), dir, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, e.Close()) })
@@ -146,4 +115,28 @@ func TestDuckDBSearchColdPageDirectSender(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page.Messages, 1)
 	assert.Equal(t, fullID, page.Messages[0].ID)
+}
+
+func TestMetadataSearchCachedSort(t *testing.T) {
+	t.Parallel()
+	b := parquettest.NewBuilder(t)
+	b.AddSource("owner@example.com")
+	for _, subject := range []string{"invoice B", "invoice C", "invoice A"} {
+		b.AddMessage(parquettest.MessageOpt{Subject: subject})
+	}
+	engine := BuildEngine(b)
+	q := search.Parse("subject:invoice")
+	page := func(dir SortDirection) []string {
+		t.Helper()
+		filter := MessageFilter{Sorting: MessageSorting{Field: MessageSortBySubject, Direction: dir}}
+		result, err := engine.SearchFastWithStats(t.Context(), q, "subject:invoice", filter, ViewNoStats, 2, 0)
+		require.NoError(t, err)
+		require.Len(t, result.Messages, 2)
+		return []string{result.Messages[0].Subject, result.Messages[1].Subject}
+	}
+	assert.Equal(t, []string{"invoice A", "invoice B"}, page(SortAsc))
+	table := engine.searchCacheTable
+	require.NotEmpty(t, table)
+	assert.Equal(t, []string{"invoice C", "invoice B"}, page(SortDesc))
+	assert.Equal(t, table, engine.searchCacheTable)
 }

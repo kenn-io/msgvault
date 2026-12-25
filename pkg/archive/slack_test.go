@@ -126,6 +126,7 @@ func TestSlackInspectionReportsCredentialScopes(t *testing.T) {
 
 func exerciseSlackReplacement(t *testing.T, runtime *archive.Archive) {
 	t.Helper()
+	archive.WithoutSlackPacing(t)
 	assert := assert.New(t)
 	require := require.New(t)
 	peer := &slackPeer{rootTS: fmt.Sprintf("%d.000001", time.Now().Add(-time.Hour).Unix())}

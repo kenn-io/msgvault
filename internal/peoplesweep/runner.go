@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/kit/textcut"
 )
 
 const (
@@ -655,7 +656,7 @@ func (r *Runner) validate(
 		return response, nil, fmt.Errorf("%w: missing authoritative version metadata", ErrInvalidStructuredOutput)
 	}
 	if len(response.Output) > maxValidationCandidateBytes {
-		return response, newValidationFailure(response.Output[:maxValidationCandidateBytes],
+		return response, newValidationFailure(response.Output,
 			"candidate exceeds the local validation limit", request.repair), nil
 	}
 	var output any
@@ -672,11 +673,11 @@ func (r *Runner) validate(
 
 func newValidationFailure(candidate jsontext.Value, message string, repair bool) *ValidationFailure {
 	if len(candidate) > maxValidationCandidateBytes {
-		candidate = candidate[:maxValidationCandidateBytes]
+		// The character after the limit shows whether the limit splits one.
+		head := string(candidate[:min(len(candidate), maxValidationCandidateBytes+utf8.UTFMax)])
+		candidate = candidate[:len(textcut.PrefixBytes(head, maxValidationCandidateBytes))]
 	}
-	if len(message) > maxValidationMessageBytes {
-		message = message[:maxValidationMessageBytes]
-	}
+	message = textcut.PrefixBytes(message, maxValidationMessageBytes)
 	return &ValidationFailure{Candidate: append(jsontext.Value(nil), candidate...),
 		Errors: []string{message}, repair: repair, summary: message}
 }

@@ -35,6 +35,7 @@ type PersonContactPointVCardProjection struct {
 	Value       string  `json:"value"`
 	ServiceType *string `json:"service_type"`
 	ValueType   *string `json:"value_type"`
+	XUser       *string `json:"-"`
 }
 
 // VCardValue returns the unescaped export value, or empty when the contact
@@ -254,6 +255,9 @@ func (s *Store) SupersedePersonContactPointContext(
 		if err := s.reviewInferenceExportChangesTx(ctx, tx, personID, func() error {
 			return s.supersedePersonContactPointTx(ctx, tx, personID, contactPointID, activeUntil)
 		}); err != nil {
+			return err
+		}
+		if err := s.releaseMatchedMembersTx(ctx, tx, personID); err != nil {
 			return err
 		}
 		if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {

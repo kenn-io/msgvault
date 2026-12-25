@@ -11,6 +11,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
@@ -29,14 +30,14 @@ func TestQuickstartMessageExample(t *testing.T) {
 	}
 	session := task5ConnectClient(t, ServeOptions{Engine: &querytest.MockEngine{Messages: map[int64]*query.MessageDetail{message.ID: message}}}, false)
 	arguments := map[string]any{"id": message.ID, "max_chars": 13}
-	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolGetMessage, Arguments: arguments})
+	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: messages.ToolGetMessage, Arguments: arguments})
 	requirements.NoError(err)
 	requirements.False(result.IsError)
 	response, ok := result.StructuredContent.(map[string]any)
 	requirements.True(ok)
 	assertions.Equal("Hello, Alice.", response["body_text"])
 	assertions.Equal(true, response["has_more"])
-	fixture := map[string]any{"tool": ToolGetMessage, "arguments": arguments, "response": response}
+	fixture := map[string]any{"tool": messages.ToolGetMessage, "arguments": arguments, "response": response}
 	encoded, err := json.MarshalIndent(fixture, "", "  ")
 	requirements.NoError(err)
 	encoded = append(encoded, '\n')
@@ -66,7 +67,7 @@ func TestQuickstartMessageExample(t *testing.T) {
 		"regenerate the guide example with -update-guide-examples, then make agent-guide")
 
 	// Follow the example's returned byte window through the real handler.
-	result, err = session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolGetMessage, Arguments: map[string]any{"id": message.ID, "offset": 13}})
+	result, err = session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: messages.ToolGetMessage, Arguments: map[string]any{"id": message.ID, "offset": 13}})
 	requirements.NoError(err)
 	requirements.False(result.IsError)
 	response, ok = result.StructuredContent.(map[string]any)

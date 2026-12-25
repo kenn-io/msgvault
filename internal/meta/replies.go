@@ -20,6 +20,18 @@ var (
 	ErrReplyNotArchived = errors.New("the reply was posted but is not archived yet; the next sync archives it")
 )
 
+// CheckReplyDelivery checks the account rule for previews and sends.
+func CheckReplyDelivery(ctx context.Context, st *store.Store, sourceID int64) error {
+	policy, err := st.GetDeliveryPolicyContext(ctx, store.DeliveryPolicyQuery{SourceID: sourceID})
+	if err != nil {
+		return err
+	}
+	if policy.BlocksPublicDelivery() {
+		return store.ErrAccountSendingBlocked
+	}
+	return nil
+}
+
 // ReplyToComment posts body as a public reply to target and archives the
 // reply. The send is recorded before Meta is called, so when Meta's answer is
 // lost an identical reply is refused until ClearUnknownReply.
@@ -33,6 +45,9 @@ func ReplyToComment(ctx context.Context, st *store.Store, client *Client, target
 		return "", err
 	}
 	defer func() { retErr = errors.Join(retErr, execution.Release()) }()
+	if err := CheckReplyDelivery(ctx, st, target.SourceID); err != nil {
+		return "", err
+	}
 	prior, err := st.LatestMetaCommentReplyContext(ctx, target.SourceID, target.CommentID, body)
 	switch {
 	case err == nil && prior.State == store.MetaCommentReplySent:

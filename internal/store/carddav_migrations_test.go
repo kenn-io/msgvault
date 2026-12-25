@@ -228,12 +228,15 @@ func assertCardDAVRoleReconcileUpgrade(t *testing.T, st *store.Store) {
 
 	_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE carddav_address_books DROP COLUMN needs_full_reconcile`)
 	require.NoError(t, err, "recreate the pre-role-reconcile address book schema")
+	_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE carddav_address_books DROP COLUMN chat_handles`)
+	require.NoError(t, err)
 	require.NoError(t, st.InitSchema(), "upgrade legacy CardDAV role state")
 
 	upgraded, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(t, err)
 	require.Len(t, upgraded, 1)
 	assert.False(t, upgraded[0].NeedsFullReconcile)
+	assert.False(t, upgraded[0].IsChatHandles)
 }
 
 func assertCardDAVSyncTokenUpgrade(t *testing.T, st *store.Store) {

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -178,7 +177,7 @@ or a CardDAV contact is imported.`,
 		if personJSON {
 			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.People, json.Deterministic(true))
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		w := newTableWriter(cmd.OutOrStdout())
 		_, _ = fmt.Fprintln(w, "ID\tDISPLAY NAME\tVCARD UID\tPARTICIPANTS\tREVISION")
 		for _, person := range resp.JSON200.People {
 			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%d\n", person.ID,
@@ -614,7 +613,7 @@ func writePersonSplitResult(cmd *cobra.Command, result *generated.PersonSplitRes
 }
 
 func writePersonMergeHistory(cmd *cobra.Command, history []generated.PersonMergeSummary) error {
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	w := newTableWriter(cmd.OutOrStdout())
 	_, _ = fmt.Fprintln(w, "MERGE\tSURVIVOR\tABSORBED\tCURRENT\tSPLITS\tPENDING\tROWS")
 	for _, summary := range history {
 		current := "-"
@@ -660,7 +659,7 @@ func writePersonMergeCandidates(
 	oneCell := func(text string) string {
 		return strings.ReplaceAll(textutil.SanitizeTerminal(text), "\t", " ")
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	w := newTableWriter(cmd.OutOrStdout())
 	_, _ = fmt.Fprintln(w, "\nCANDIDATE\tFIELD\tSTATE\tSIDE\tVALUE")
 	for _, candidate := range detail.ReviewCandidates {
 		for _, side := range []struct {

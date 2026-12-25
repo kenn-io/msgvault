@@ -40,6 +40,7 @@ func TestImportEMLCommandRequiresMailboxRoot(t *testing.T) {
 }
 
 func TestImportEMLCommandRefreshesCacheAfterPostMigrationFailure(t *testing.T) {
+	useRealCacheRebuild(t)
 	require := require.New(t)
 	dataDir := t.TempDir()
 	testCfg := lifecycleTestConfig(dataDir)

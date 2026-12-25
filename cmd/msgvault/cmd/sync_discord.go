@@ -33,8 +33,9 @@ func newSyncDiscordCmd(deps discordCommandDeps) *cobra.Command {
 func newSyncDiscordLocalCmd(deps discordCommandDeps) *cobra.Command {
 	opts := syncDiscordOptions{}
 	cmd := &cobra.Command{
-		Use:   "sync-discord [guild-id-or-name]",
-		Short: "Sync registered Discord guild history",
+		Use:     "sync-discord [guild-id-or-name]",
+		PreRunE: refuseBlankSelector("guild", "after"),
+		Short:   "Sync registered Discord guild history",
 		Long: `Sync one registered Discord guild, or every registered guild when no
 argument is supplied. Guilds run sequentially in stable source order, and one
 guild failure does not prevent later guilds from running.`,
@@ -152,8 +153,15 @@ func writeDiscordSyncIssues(out io.Writer, summary *discord.ImportSummary) {
 		_, _ = fmt.Fprintf(out, "  Warning: %s for %s (%s)\n", label, target, discordIssueStatus(issue.StatusCode, issue.DiscordCode, string(issue.Kind)))
 	}
 	for _, issue := range summary.ContainerIssues {
+		target := issue.ContainerID
+		if issue.Name != "" {
+			target = fmt.Sprintf("%s (%s)", issue.Name, issue.ContainerID)
+		}
 		label := "Container unavailable"
 		switch issue.Kind {
+		case discord.ContainerIssueOwnerIDMissing:
+			_, _ = fmt.Fprintf(out, "  Warning: Stub room requires your Discord user ID: %s: msgvault identity add --source-id %d <numeric-discord-user-id>\n", target, summary.SourceID)
+			continue
 		case discord.ContainerIssueAPI:
 			label = "Container sync failed"
 		case discord.ContainerIssueForbidden:
@@ -162,10 +170,6 @@ func writeDiscordSyncIssues(out io.Writer, summary *discord.ImportSummary) {
 			label = "Container missing upstream"
 		case discord.ContainerIssueHistoryHidden:
 			label = "Container lists no messages, but archived ones still exist"
-		}
-		target := issue.ContainerID
-		if issue.Name != "" {
-			target = fmt.Sprintf("%s (%s)", issue.Name, issue.ContainerID)
 		}
 		_, _ = fmt.Fprintf(out, "  Warning: %s: %s (%s)\n", label, target, discordIssueStatus(issue.StatusCode, issue.DiscordCode, string(issue.Kind)))
 	}

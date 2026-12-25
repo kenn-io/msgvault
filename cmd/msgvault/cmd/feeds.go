@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/feeds"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 func feedUserAgent() string {
@@ -190,7 +190,7 @@ func writeFeedsTable(out io.Writer, list []feeds.Feed) error {
 		}
 		return nil
 	}
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	w := newTableWriter(out)
 	_, _ = fmt.Fprintln(w, "TITLE\tURL\tLAST CHECK\tSTATUS")
 	for _, feed := range list {
 		checked := "never"
@@ -206,7 +206,7 @@ func writeFeedsTable(out io.Writer, list []feeds.Feed) error {
 		case feed.State.CheckedAt == nil:
 			status = "waiting for sync"
 		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", feed.State.Title, feed.URL, checked, status)
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", textutil.SanitizeTerminal(feed.State.Title), feed.URL, checked, status)
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("write feeds: %w", err)

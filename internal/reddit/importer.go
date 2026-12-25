@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // Import retains archived originals. Repeating the directory safely fills missing
@@ -223,7 +223,7 @@ func importBatch(ctx context.Context, st *store.Store, sourceID int64, owner, ow
 			metadata = &sql.NullString{String: string(encoded), Valid: true}
 		}
 		id, err := st.PersistMessageContext(ctx, &store.MessagePersistData{
-			Message:      &store.Message{SourceID: sourceID, SourceMessageID: key, MessageType: "reddit_" + kind, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, SenderID: sql.NullInt64{Int64: senderID, Valid: senderID != 0}, IsFromMe: sender != "" && strings.EqualFold(sender, owner), Subject: sql.NullString{String: subject, Valid: subject != ""}, Snippet: sql.NullString{String: textutil.PrefixRunes(body, 200), Valid: body != ""}, SizeEstimate: int64(len(body))},
+			Message:      &store.Message{SourceID: sourceID, SourceMessageID: key, MessageType: "reddit_" + kind, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, SenderID: sql.NullInt64{Int64: senderID, Valid: senderID != 0}, IsFromMe: sender != "" && strings.EqualFold(sender, owner), Subject: sql.NullString{String: subject, Valid: subject != ""}, Snippet: sql.NullString{String: textcut.PrefixRunes(body, 200), Valid: body != ""}, SizeEstimate: int64(len(body))},
 			Conversation: &store.ConversationPersistData{SourceConversationID: conv, ConversationType: convType, Title: title, Participants: members, PreserveExistingParticipants: true},
 			BodyText:     sql.NullString{String: body, Valid: body != ""}, RawMIME: raw, RawFormat: "reddit_csv_row", Metadata: metadata, Recipients: recipients, FTS: &store.FTSDoc{Body: body, Subject: subject},
 		})

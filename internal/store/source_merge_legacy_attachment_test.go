@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"strings"
 	"testing"
 
@@ -27,8 +28,8 @@ func TestMergeSourcesKeepsConflictingLegacyAttachmentDetailsVisible(t *testing.T
 			require.NoError(err)
 			into, err := st.GetOrCreateSource("gmail", "live@example.test")
 			require.NoError(err)
-			live := emailMergeFixtureMessage(t, st, into.ID, "live", []string{"recipient@example.test"}, true)
-			history := emailMergeFixtureMessage(t, st, from.ID, "history", []string{"recipient@example.test"}, true)
+			live := storetest.EmailMergeMessage(t, st, into.ID, "live", []string{"recipient@example.test"}, true)
+			history := storetest.EmailMergeMessage(t, st, from.ID, "history", []string{"recipient@example.test"}, true)
 			hash := strings.Repeat("a", 64)
 			require.NoError(st.UpsertAttachment(t.Context(), live, "current.txt", "text/plain", "synthetic/content", hash, 12))
 			require.NoError(st.UpsertAttachment(t.Context(), history, test.filename, test.mimeType, "synthetic/content", hash, 12))

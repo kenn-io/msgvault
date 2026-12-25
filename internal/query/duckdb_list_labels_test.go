@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
@@ -17,12 +18,12 @@ func TestDuckDBEngine_ListMessages_IncludesLabels(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceID := b.AddSource("owner@example.com")
-	labeled := b.AddMessage(MessageOpt{
+	labeled := b.AddMessage(parquettest.MessageOpt{
 		Subject: "Labeled", SentAt: time.Date(2026, 8, 20, 10, 0, 0, 0, time.UTC), ConversationID: 501,
 	})
-	unlabeled := b.AddMessage(MessageOpt{
+	unlabeled := b.AddMessage(parquettest.MessageOpt{
 		Subject: "Unlabeled", SentAt: time.Date(2026, 8, 20, 9, 0, 0, 0, time.UTC), ConversationID: 502,
 	})
 	analyticsDir, cleanup := b.Build()
