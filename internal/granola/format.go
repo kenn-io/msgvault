@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 )
 
@@ -61,8 +62,8 @@ func noteTitle(n *Note, loc *time.Location) string {
 	if n.CalendarEvent != nil && n.CalendarEvent.EventTitle != "" {
 		return n.CalendarEvent.EventTitle
 	}
-	if t := noteStartTime(n); !t.IsZero() {
-		return "Meeting on " + titleDay(t, loc)
+	if t := noteStartIn(n, loc); !t.IsZero() {
+		return "Meeting on " + t.In(loc).Format("2006-01-02")
 	}
 	return "Meeting"
 }
@@ -99,12 +100,14 @@ func whenLine(n *Note) string {
 	return "When: " + start.Format("2006-01-02 15:04")
 }
 
-// titleDay is the date of t in loc. A date with no time is that date anywhere.
-func titleDay(t time.Time, loc *time.Location) string {
+// noteStartIn is noteStartTime, except that a start with no time of day is the
+// start of that day in loc, so the meeting keeps its date there.
+func noteStartIn(n *Note, loc *time.Location) time.Time {
+	t := noteStartTime(n)
 	if t.Location() == bareDate {
-		loc = bareDate
+		t, _, _ = calrecur.CivilDateBoundary(t.Format(time.DateOnly), loc)
 	}
-	return t.In(loc).Format("2006-01-02")
+	return t
 }
 
 // speakerLabel resolves a display label for a transcript segment: the

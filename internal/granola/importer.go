@@ -343,7 +343,7 @@ func (imp *Importer) ingestNote(
 		SourceMessageID:      n.ID,
 		SourceConversationID: "meeting:" + n.ID,
 		Title:                noteTitle(n, imp.location),
-		StartedAt:            noteStartTime(n).UTC(),
+		StartedAt:            noteStartIn(n, imp.location).UTC(),
 		Body:                 body,
 		Snippet:              meetingarchive.Snippet(body),
 		Metadata:             metaJSON,
