@@ -760,17 +760,17 @@ type detailSpan struct {
 // phrase.
 func (m Model) detailFindMatches(query string) [][]detailSpan {
 	header, body := m.detailText()
+	needle := []rune(strings.ToLower(query))
 	var matches [][]detailSpan
 	for line, source := range header {
-		for _, found := range render.TermIntervals(ansi.Strip(source), query) {
+		for _, found := range render.TermIntervals([]rune(strings.ToLower(ansi.Strip(source))), needle) {
 			matches = append(matches, []detailSpan{{found, line}})
 		}
 	}
 
 	line := len(header) // screen line where the body line starts
 	for source := range strings.SplitSeq(body, "\n") {
-		plain := ansi.Strip(source)
-		text := []rune(plain)
+		text := []rune(strings.ToLower(ansi.Strip(source)))
 		// Locate each screen line in the body line. wrapText drops only the
 		// spaces at a break; each segment keeps them so they stay countable.
 		var segments []render.HighlightInterval
@@ -789,7 +789,7 @@ func (m Model) detailFindMatches(query string) [][]detailSpan {
 		}
 
 		first := 0
-		for _, found := range render.TermIntervals(plain, query) {
+		for _, found := range render.TermIntervals(text, needle) {
 			for first < len(segments) && segments[first].End <= found.Start {
 				first++
 			}

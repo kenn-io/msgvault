@@ -5,7 +5,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/msgvault/internal/query"
 )
 
@@ -239,12 +238,12 @@ func (m Model) handleMeetingDetailSearchInput(msg tea.KeyPressMsg) (tea.Model, t
 func (m *Model) findMeetingDetailMatches() {
 	m.meetingState.detailSearchMatches = nil
 	m.meetingState.detailSearchMatchIndex = 0
-	query := m.meetingState.detailSearchQuery
-	if query == "" {
+	needle := strings.ToLower(m.meetingState.detailSearchQuery)
+	if needle == "" {
 		return
 	}
 	for index, line := range m.meetingDetailLines() {
-		if start, _, _ := textmatch.Find(ansi.Strip(line), query, true); start >= 0 {
+		if strings.Contains(strings.ToLower(ansi.Strip(line)), needle) {
 			m.meetingState.detailSearchMatches = append(m.meetingState.detailSearchMatches, index)
 		}
 	}

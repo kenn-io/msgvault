@@ -76,6 +76,11 @@ func TestVisualBackendStoresSearchesAndDeletesActivePublication(t *testing.T) {
 	found, err := visualBackend.Search(ctx, visual.SearchRequest{GenerationID: 7, Vector: vector, Limit: 10, Filename: "отчет"})
 	requirements.NoError(err)
 	assertions.Len(found, 1)
+	for _, wildcard := range []string{"отч_т", "от%т"} {
+		hits, err := visualBackend.Search(ctx, visual.SearchRequest{GenerationID: 7, Vector: vector, Limit: 10, Filename: wildcard})
+		requirements.NoError(err)
+		assertions.Empty(hits, "LIKE wildcard %q must be literal", wildcard)
+	}
 
 	personRequest := visual.SearchRequest{
 		GenerationID: 7, Vector: vector, Limit: 10,

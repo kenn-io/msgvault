@@ -113,10 +113,6 @@ type Dialect interface {
 	// connection; PostgreSQL uses its collation-aware LOWER implementation.
 	UnicodeLowerExpression(expr string) string
 	FoldExpression(expr string) string
-	// FoldPrecheck returns a regular expression that every stored value whose
-	// fold contains term's fold matches, or "" when folding is cheap enough to
-	// need none.
-	FoldPrecheck(term string) string
 
 	// DateParam normalizes an instant for the backend timestamp representation.
 	DateParam(value time.Time) any
@@ -151,8 +147,6 @@ func (SQLite) UnicodeLowerExpression(expr string) string {
 func (SQLite) FoldExpression(expr string) string {
 	return (&store.SQLiteDialect{}).FoldExpression(expr)
 }
-
-func (SQLite) FoldPrecheck(string) string { return "" }
 
 func (SQLite) DateParam(value time.Time) any {
 	return TimeUTC(value).Format(TimestampLayout)
@@ -252,10 +246,6 @@ func (PostgreSQL) UnicodeLowerExpression(expr string) string {
 
 func (PostgreSQL) FoldExpression(expr string) string {
 	return (&store.PostgreSQLDialect{}).FoldExpression(expr)
-}
-
-func (PostgreSQL) FoldPrecheck(term string) string {
-	return sqldialect.PostgreSQLFoldPrecheck(term)
 }
 
 func (PostgreSQL) DateParam(value time.Time) any {

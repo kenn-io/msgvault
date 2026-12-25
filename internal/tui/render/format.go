@@ -2,14 +2,13 @@ package render
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
-	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -38,7 +37,7 @@ func AttachmentLabel(msg query.MessageSummary) string {
 
 // HighlightTerms applies highlight styling to all occurrences of search terms in text.
 // Terms are extracted from a search query string using search.ParseOR().
-// Highlighting matches as searches do. Returns the original text with ANSI highlight codes.
+// Highlighting is case-insensitive. Returns the original text with ANSI highlight codes.
 func HighlightTerms(text, searchQuery string) string {
 	if searchQuery == "" || text == "" {
 		return text
@@ -75,8 +74,8 @@ func extractSearchTerms(queryStr string) []string {
 
 type HighlightInterval struct{ Start, End int }
 
-// applyHighlight wraps every occurrence of any term in text, matched as
-// searches match, with highlightStyle. Matches are located in ANSI-free text, then styling is
+// applyHighlight wraps all case-insensitive occurrences of any term in text
+// with highlightStyle. Matches are located in ANSI-free text, then styling is
 // inserted around printable runes so existing terminal sequences remain intact.
 func applyHighlight(text string, terms []string) string {
 	if len(terms) == 0 {
@@ -157,12 +156,14 @@ func ApplyIntervals(text string, intervals []HighlightInterval, current int) str
 	return result.String()
 }
 
-// findHighlightIntervals returns merged [start, end) rune offsets of the
-// matches in plain text, each covering whole letters.
+// findHighlightIntervals returns merged [start, end) rune offsets in plain
+// text. Rune offsets avoid byte-index mismatches when Unicode case folding
+// changes encoded length.
 func findHighlightIntervals(text string, terms []string) []HighlightInterval {
+	lowerRunes := []rune(strings.ToLower(text))
 	var intervals []HighlightInterval
 	for _, term := range terms {
-		intervals = append(intervals, TermIntervals(text, term)...)
+		intervals = append(intervals, TermIntervals(lowerRunes, []rune(strings.ToLower(term)))...)
 	}
 	if len(intervals) == 0 {
 		return nil
@@ -188,21 +189,21 @@ func findHighlightIntervals(text string, terms []string) []HighlightInterval {
 	return merged
 }
 
-// TermIntervals returns the rune offsets of each non-overlapping match of term
-// in plain text, matched as searches match and covering whole letters.
-func TermIntervals(text, term string) []HighlightInterval {
-	var intervals []HighlightInterval
-	runes := 0
-	for {
-		start, end, _ := textmatch.Find(text, term, true)
-		if start < 0 {
-			return intervals
-		}
-		first := runes + utf8.RuneCountInString(text[:start])
-		runes = first + utf8.RuneCountInString(text[start:end])
-		intervals = append(intervals, HighlightInterval{first, runes})
-		text = text[end:]
+// TermIntervals returns each non-overlapping occurrence of term in text. Both
+// must already be lower case.
+func TermIntervals(text, term []rune) []HighlightInterval {
+	tLen := len(term)
+	if tLen == 0 {
+		return nil
 	}
+	var intervals []HighlightInterval
+	for i := 0; i <= len(text)-tLen; i++ {
+		if slices.Equal(text[i:i+tLen], term) {
+			intervals = append(intervals, HighlightInterval{i, i + tLen})
+			i += tLen - 1 // skip past this match
+		}
+	}
+	return intervals
 }
 
 // FormatBytes formats a byte count as a human-readable string (e.g., "1.5 KB").

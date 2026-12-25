@@ -304,8 +304,8 @@ func (b *VisualBackend) sqliteLiveVisualTokens(ctx context.Context, db *sql.DB, 
 		args = append(args, request.MessageID)
 	}
 	if request.Filename != "" {
-		query += ` AND ` + sqliteutil.FoldFunction + `(COALESCE(a.filename, '')) LIKE '%' || ` + sqliteutil.FoldFunction + `(?) || '%'`
-		args = append(args, request.Filename)
+		query += ` AND ` + sqliteutil.FoldFunction + `(COALESCE(a.filename, '')) LIKE ` + sqliteutil.FoldFunction + `(?) ESCAPE '\'`
+		args = append(args, "%"+escapeLikeSubject(request.Filename)+"%")
 	}
 	if request.MIMEPrefix == "image/" || request.MIMEPrefix == "video/" {
 		query += " AND " + filemeta.MIMEFamilySQL("a.mime_type", "a.filename") + " = ?"

@@ -15,9 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
-
-	"go.kenn.io/kit/search/textmatch"
 
 	"go.kenn.io/msgvault/internal/contactcadence"
 	"go.kenn.io/msgvault/internal/namematch"
@@ -29,7 +28,7 @@ const (
 	maxDirectoryQueryRunes                 = 256
 	maxDirectoryCursorBytes                = 1024
 	maxDirectoryFirstRawCandidateChunkSize = 64
-	directoryCursorVersion                 = 7
+	directoryCursorVersion                 = 6
 	directoryLastContactKeyLayout          = "2006-01-02T15:04:05.000000000Z"
 	DirectoryPeopleSortMostOverdue         = "most_overdue"
 	DirectoryPeopleSortNextDue             = "next_due"
@@ -196,10 +195,6 @@ func normalizeDirectoryPeopleQuery(query DirectoryPeopleQuery) (normalizedDirect
 		return normalized, fmt.Errorf("%w: unknown contact state", ErrInvalidDirectoryQuery)
 	}
 	normalized.terms = directoryTokens(query.Query)
-	if len(normalized.terms) == 0 {
-		// Punctuation alone matches nobody rather than listing everyone.
-		normalized.terms = strings.Fields(textmatch.Fold(query.Query))
-	}
 	normalized.query = strings.Join(normalized.terms, " ")
 	normalized.limit = query.Limit
 	if normalized.limit <= 0 {
@@ -597,16 +592,16 @@ func (s *Store) verifyDirectoryCandidateTokensTx(ctx context.Context, tx *logged
 func directoryCandidateQuality(tokens, terms []string) (int, bool) {
 	quality := 0
 	for _, term := range terms {
-		best, found := 4, false
+		best, found := 3, false
+		cjk := strings.ContainsFunc(term, directoryCJK)
 		for _, token := range tokens {
 			switch {
 			case token == term:
 				best, found = 0, true
-			case best > 1 && strings.Contains(token, term):
-				// A prefix ranks above a mid-word match.
-				best, found = min(best, 1+min(strings.Index(token, term), 1)), true
-			case utf8.RuneCountInString(term) >= 4 && directoryEditDistanceAtMostOne(token, term) && best > 3:
-				best, found = 3, true
+			case best > 1 && (strings.HasPrefix(token, term) || cjk && strings.Contains(token, term)):
+				best, found = 1, true
+			case utf8.RuneCountInString(term) >= 4 && directoryEditDistanceAtMostOne(token, term) && best > 2:
+				best, found = 2, true
 			}
 		}
 		if !found {
@@ -623,20 +618,26 @@ func directoryEditDistanceAtMostOne(left, right string) bool {
 	return namematch.AtMostOne(left, right)
 }
 
+func directoryCJK(r rune) bool {
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+}
+
 func directoryTermProjectionSQL(term string, index int) (string, []any) {
 	key, end := directoryKey(term), directoryPrefixEnd(directoryKey(term))
 	parts := []string{`SELECT person_id, 0 AS match_quality, ` + strconv.Itoa(index) + ` AS term_index FROM directory_person_tokens WHERE token_key = ?`, `SELECT person_id, 1 AS match_quality, ` + strconv.Itoa(index) + ` AS term_index FROM directory_person_tokens WHERE token_key >= ? AND token_key < ?`}
 	args := []any{key, key, end}
-	parts = append(parts, `SELECT person_id, 2 AS match_quality, `+strconv.Itoa(index)+` AS term_index FROM directory_person_tokens WHERE token_key LIKE ?`)
-	args = append(args, "%"+key+"%")
+	if strings.ContainsFunc(term, directoryCJK) {
+		parts = append(parts, `SELECT person_id, 1 AS match_quality, `+strconv.Itoa(index)+` AS term_index FROM directory_person_tokens WHERE token_key LIKE ?`)
+		args = append(args, "%"+key+"%")
+	}
 	if utf8.RuneCountInString(term) >= 4 {
 		deletes := append([]string{term}, directoryDeleteKeys(term)...)
-		parts = append(parts, `SELECT person_id, 3 AS match_quality, `+strconv.Itoa(index)+` AS term_index FROM directory_person_token_deletes WHERE delete_key IN (`+directoryPlaceholders(len(deletes))+`)`)
+		parts = append(parts, `SELECT person_id, 2 AS match_quality, `+strconv.Itoa(index)+` AS term_index FROM directory_person_token_deletes WHERE delete_key IN (`+directoryPlaceholders(len(deletes))+`)`)
 		for _, value := range deletes {
 			args = append(args, directoryKey(value))
 		}
 		fuzzy := directoryFuzzyTokenKeys(term)
-		parts = append(parts, `SELECT person_id, 3 AS match_quality, `+strconv.Itoa(index)+` AS term_index FROM directory_person_tokens WHERE token_key IN (`+directoryPlaceholders(len(fuzzy))+`)`)
+		parts = append(parts, `SELECT person_id, 2 AS match_quality, `+strconv.Itoa(index)+` AS term_index FROM directory_person_tokens WHERE token_key IN (`+directoryPlaceholders(len(fuzzy))+`)`)
 		for _, value := range fuzzy {
 			args = append(args, directoryKey(value))
 		}
@@ -787,7 +788,7 @@ func decodeDirectoryPeopleCursor(value string) (directoryPeopleCursor, error) {
 		cursor.Version != directoryCursorVersion ||
 		!validLowerSHA256(cursor.Fingerprint) ||
 		!validLowerSHA256(cursor.AnchorHash) ||
-		cursor.Quality < 0 || cursor.Quality > 3 ||
+		cursor.Quality < 0 || cursor.Quality > 2 ||
 		cursor.PersonID <= 0 {
 		return directoryPeopleCursor{}, ErrInvalidDirectoryCursor
 	}

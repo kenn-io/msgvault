@@ -21,9 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
-	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
-	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -31,7 +29,7 @@ import (
 )
 
 // TestTextFoldExamples runs the shared examples through the SQL that filters
-// use: the selected test store's, with PostgreSQL's precheck, and DuckDB's.
+// use: the selected test store's and DuckDB's.
 func TestTextFoldExamples(t *testing.T) {
 	t.Parallel()
 	// Beyond the shared examples: matches that start or end inside one stored
@@ -48,10 +46,8 @@ func TestTextFoldExamples(t *testing.T) {
 
 	st := testutil.NewTestStore(t)
 	var dialect store.Dialect = &store.SQLiteDialect{}
-	precheck := func(string) string { return "" }
 	if st.IsPostgreSQL() {
 		dialect = &store.PostgreSQLDialect{}
-		precheck = sqldialect.PostgreSQLFoldPrecheck
 	}
 
 	duck, err := sql.Open("duckdb", "")
@@ -61,14 +57,13 @@ func TestTextFoldExamples(t *testing.T) {
 	require.NoError(t, duckdbutil.RegisterFold(t.Context(), duck))
 
 	for _, backend := range []struct {
-		name     string
-		db       *sql.DB
-		rebind   func(string) string
-		fold     func(string) string
-		precheck func(string) string
+		name   string
+		db     *sql.DB
+		rebind func(string) string
+		fold   func(string) string
 	}{
-		{"store", st.DB(), st.Rebind, dialect.FoldExpression, precheck},
-		{"duckdb", duck, func(q string) string { return q }, parquetviews.FoldExpression, func(string) string { return "" }},
+		{"store", st.DB(), st.Rebind, dialect.FoldExpression},
+		{"duckdb", duck, func(q string) string { return q }, parquetviews.FoldExpression},
 	} {
 		t.Run(backend.name, func(t *testing.T) {
 			_, err := backend.db.ExecContext(t.Context(), `CREATE TABLE fold_examples (id INTEGER, body TEXT)`)
@@ -83,11 +78,7 @@ func TestTextFoldExamples(t *testing.T) {
 			like := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 			for i, e := range examples {
 				var count int
-				stmt, args := match, []any{i, "%" + like.Replace(e.Query) + "%"}
-				if pattern := backend.precheck(e.Query); pattern != "" {
-					stmt, args = stmt+` AND body ~ ?`, append(args, pattern)
-				}
-				require.NoError(t, backend.db.QueryRowContext(t.Context(), backend.rebind(stmt), args...).Scan(&count))
+				require.NoError(t, backend.db.QueryRowContext(t.Context(), backend.rebind(match), i, "%"+like.Replace(e.Query)+"%").Scan(&count))
 				assert.Equal(t, e.Match, count == 1, "%q in %q", e.Query, e.Text)
 			}
 		})
@@ -163,17 +154,61 @@ func TestPostgreSQLFoldInCLocaleDatabase(t *testing.T) {
 	db, err := sql.Open("pgx", target.String())
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, db.Close()) })
+	require.NoError(store.EnsurePostgresFoldFunction(ctx, db))
 
 	dialect := &store.PostgreSQLDialect{}
-	stmt := `SELECT ` + dialect.FoldExpression("body") + `, ` +
-		strings.Replace(dialect.FoldExpression("?"), "?", "body", 1) +
-		` FROM (SELECT $1::text AS body) AS input`
+	stmt := `SELECT ` + dialect.FoldExpression("body") + ` FROM (SELECT $1::text AS body) AS input`
 	for _, text := range []string{"ОТЧЁТ", "Отчет", "Øyvind", "ΑΘΉΝΑ"} {
-		var column, parameter string
-		require.NoError(db.QueryRowContext(ctx, stmt, text).Scan(&column, &parameter))
-		assert.Equal(t, textmatch.Fold(text), column, "column %q", text)
-		assert.Equal(t, textmatch.Fold(text), parameter, "parameter %q", text)
+		var folded string
+		require.NoError(db.QueryRowContext(ctx, stmt, text).Scan(&folded))
+		assert.Equal(t, textmatch.Fold(text), folded, "%q", text)
 	}
+}
+
+// A non-UTF8 PostgreSQL database upgrades without failing and keeps case-only
+// matching.
+func TestPostgreSQLUpgradeSQLASCII(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	if !st.IsPostgreSQL() {
+		t.Skip("PostgreSQL only")
+	}
+	require := require.New(t)
+	ctx := t.Context()
+	var name string
+	require.NoError(st.DB().QueryRowContext(ctx,
+		`SELECT 'msgvault_ascii_' || substr(md5(random()::text), 1, 12)`).Scan(&name))
+	_, err := st.DB().ExecContext(ctx,
+		`CREATE DATABASE `+name+` ENCODING 'SQL_ASCII' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0`)
+	require.NoError(err)
+	t.Cleanup(func() {
+		_, err := st.DB().ExecContext(context.WithoutCancel(ctx), `DROP DATABASE `+name+` WITH (FORCE)`)
+		assert.NoError(t, err)
+	})
+	target, err := url.Parse(os.Getenv("MSGVAULT_TEST_DB"))
+	require.NoError(err)
+	target.Path = "/" + name
+
+	asciiStore, err := store.OpenPostgresContext(ctx, target.String())
+	require.NoError(err)
+	t.Cleanup(func() { assert.NoError(t, asciiStore.Close()) })
+	require.NoError(asciiStore.InitSchemaContext(ctx))
+
+	source, err := asciiStore.GetOrCreateSource("gmail", "archive@example.test")
+	require.NoError(err)
+	convID, err := asciiStore.EnsureConversation(ctx, source.ID, "thread-1", "Thread")
+	require.NoError(err)
+	msgID, err := asciiStore.UpsertMessage(&store.Message{
+		ConversationID: convID, SourceID: source.ID, SourceMessageID: "ascii-1",
+		MessageType: "email", Subject: sql.NullString{String: "Müller", Valid: true},
+	})
+	require.NoError(err)
+
+	engine := query.NewEngine(asciiStore.DB(), true)
+	rows, err := engine.SearchFast(ctx, search.Parse("subject:ller"), query.MessageFilter{}, 10, 0)
+	require.NoError(err)
+	require.Len(rows, 1)
+	assert.Equal(t, msgID, rows[0].ID)
 }
 
 // A Turkish name column must not hide "Iris" from a suggestion for "iris".
@@ -298,116 +333,15 @@ func assertTextFoldFilters(t *testing.T, engine query.Engine, term, text string,
 	}
 }
 
-// Grouped views and their totals must find a message by its subject, preview or
-// sender alone, and the Recipients view by a recipient's name too, whether or not
-// the full-text index can be used.
-func TestAggregateSearchFoldsMessageText(t *testing.T) {
-	t.Parallel()
-	const term, text, filler = "отчет", "ОТЧЁТ", "zz"
-	// Each message has its own sender, recipient and label, named for the field
-	// that holds text.
-	fields := []string{"subject", "preview", "sender", "recipient", "none"}
-	address := func(field string) string { return field + "@z.zz" }
-	toAddress := func(field string) string { return "to-" + field + "@z.zz" }
-	toName := func(field string) string {
-		if field == "recipient" {
-			return text
-		}
-		return filler
-	}
-	content := func(field string) (subject, snippet, name string) {
-		subject, snippet, name = filler, filler, filler
-		switch field {
-		case "subject":
-			subject = text
-		case "preview":
-			snippet = text
-		case "sender":
-			name = text
-		}
-		return subject, snippet, name
-	}
-
-	f := storetest.New(t)
-	for _, field := range fields {
-		subject, snippet, name := content(field)
-		id := f.NewMessage().WithSourceMessageID(field).
-			WithSubject(subject).WithSnippet(snippet).Create(t, f.Store)
-		require.NoError(t, f.Store.ReplaceMessageRecipients(id, "from",
-			[]int64{f.EnsureParticipant(address(field), name, "z.zz")}, []string{name}))
-		require.NoError(t, f.Store.ReplaceMessageRecipients(id, "to",
-			[]int64{f.EnsureParticipant(toAddress(field), toName(field), "z.zz")}, []string{toName(field)}))
-		labelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, field, field, "user")
-		require.NoError(t, err)
-		require.NoError(t, f.Store.ReplaceMessageLabels(id, []int64{labelID}))
-	}
-	indexed := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
-	var dialect querydialect.Dialect = querydialect.SQLite{}
-	if f.Store.IsPostgreSQL() {
-		dialect = querydialect.PostgreSQL{}
-	}
-	unindexed := query.NewEngineWithDialect(f.Store.DB(), dialect)
-	unindexed.SetFTSSearchReady(func() bool { return false })
-
-	b := parquettest.NewBuilder(t)
-	b.AddSource("archive@example.test")
-	for _, field := range fields {
-		subject, snippet, name := content(field)
-		id := b.AddMessage(parquettest.MessageOpt{Subject: subject, Snippet: snippet})
-		b.AddFrom(id, b.AddParticipant(address(field), "z.zz", name), name)
-		b.AddTo(id, b.AddParticipant(toAddress(field), "z.zz", toName(field)), toName(field))
-		b.AddMessageLabel(id, b.AddLabel(field))
-	}
-
-	for name, engine := range map[string]query.Engine{
-		"store": indexed, "store without index": unindexed, "duckdb": query.BuildEngine(b),
-	} {
-		t.Run(name, func(t *testing.T) {
-			for _, view := range []struct {
-				view          query.ViewType
-				key           func(string) string
-				found, others []string
-			}{
-				{query.ViewLabels, func(field string) string { return field },
-					[]string{"subject", "preview", "sender"}, []string{"recipient", "none"}},
-				{query.ViewSenders, address,
-					[]string{"subject", "preview", "sender"}, []string{"recipient", "none"}},
-				{query.ViewRecipients, toAddress,
-					[]string{"subject", "preview", "sender", "recipient"}, []string{"none"}},
-			} {
-				for expr, want := range map[string][]string{term: view.found, "-" + term: view.others} {
-					rows, err := engine.Aggregate(t.Context(), view.view, query.AggregateOptions{SearchQuery: expr, Limit: 10})
-					require.NoError(t, err)
-					wantKeys, keys := []string{}, []string{}
-					for _, field := range want {
-						wantKeys = append(wantKeys, view.key(field))
-					}
-					for _, row := range rows {
-						keys = append(keys, row.Key)
-					}
-					assert.ElementsMatch(t, wantKeys, keys, "%s rows in view %v", expr, view.view)
-
-					stats, err := engine.GetTotalStats(t.Context(), query.StatsOptions{SearchQuery: expr, GroupBy: view.view})
-					require.NoError(t, err)
-					assert.Equal(t, int64(len(want)), stats.MessageCount, "%s count in view %v", expr, view.view)
-				}
-			}
-		})
-	}
-}
-
-// Name searches match mid-word. Category and organization filters take a whole
-// name, and organization lookup the start of one.
+// Category and organization filters take a whole name, and organization lookup
+// the start of one.
 func TestPeopleFiltersFoldText(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		query, text          string
-		match, organizations bool
+		query, text string
 	}{
-		{"отчет", "ОТЧЁТ", true, true},
-		{"Müller", "Muller", true, true},
-		{"йк", "Зайка", true, false},
-		{"!", "！", false, false},
+		{"отчет", "ОТЧЁТ"},
+		{"Müller", "Muller"},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			t.Parallel()
@@ -415,10 +349,7 @@ func TestPeopleFiltersFoldText(t *testing.T) {
 			ctx := t.Context()
 			st := testutil.NewTestStore(t)
 			person := createNamedPerson(t, st, tc.text)
-			want := []int64{}
-			if tc.match {
-				want = []int64{person.ID}
-			}
+			want := []int64{person.ID}
 
 			page, err := st.DirectoryPeoplePageContext(ctx, store.DirectoryPeopleQuery{Query: tc.query})
 			require.NoError(err)
@@ -434,11 +365,8 @@ func TestPeopleFiltersFoldText(t *testing.T) {
 
 			completions, err := st.CompletePersonProfilesContext(ctx, store.PersonCompletionQuery{Query: tc.query, Limit: 8})
 			require.NoError(err)
-			assert.Equal(t, tc.match, len(completions) > 0, "completion")
+			assert.NotEmpty(t, completions, "completion")
 
-			if !tc.organizations {
-				return
-			}
 			for name, filter := range map[string]store.DirectoryPeopleQuery{
 				"category":     {Category: tc.query},
 				"organization": {Organization: tc.query},

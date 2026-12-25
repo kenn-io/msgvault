@@ -1826,6 +1826,9 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	// INVALID, buildLargeIndexesConcurrently repairs it without blocking writers.
 	freshPostgreSQLSchema := false
 	if s.IsPostgreSQL() {
+		if err := EnsurePostgresFoldFunction(ctx, s.db.DB); err != nil {
+			return err
+		}
 		var messagesTableExists bool
 		if err := s.db.QueryRowContext(ctx, `
 			SELECT EXISTS (

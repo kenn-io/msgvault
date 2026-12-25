@@ -181,6 +181,13 @@ func TestOpenWithoutTextDimensionSupportsMultimodalOnly(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Len(t, hits, 1)
+	for _, wildcard := range []string{"отч_т", "от%т"} {
+		hits, err = visualBackend.Search(t.Context(), visual.SearchRequest{
+			GenerationID: visual.GenerationID(generation.ID), Vector: query, Limit: 10, Filename: wildcard,
+		})
+		require.NoError(t, err)
+		assert.Empty(t, hits, "LIKE wildcard %q must be literal", wildcard)
+	}
 }
 
 func TestVisualSearchWidensPastDeadVectorClusters(t *testing.T) {

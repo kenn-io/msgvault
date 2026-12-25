@@ -746,10 +746,13 @@ func (e *SQLiteEngine) SubAggregate(ctx context.Context, filter MessageFilter, g
 		filterConditions = append(filterConditions, emailOnlyFilterM)
 	}
 
-	searchConds, searchArgs :=
+	searchJoins, searchConds, searchArgs :=
 		e.buildAggregateSearchParts(ctx, parseAnalyticsSearch(opts.SearchQuery, defaultsToEmail(nil, &filter, opts.AccountScopes)), groupBy, false)
 	filterConditions = append(filterConditions, searchConds...)
 	args = append(args, searchArgs...)
+	if searchJoins != "" {
+		filterJoins += "\n" + searchJoins
+	}
 
 	return e.executeAggregate(ctx, groupBy, opts, filterJoins, filterConditions, args)
 }
@@ -761,13 +764,13 @@ func (e *SQLiteEngine) Aggregate(ctx context.Context, groupBy ViewType, opts Agg
 		conditions = append(conditions, emailOnlyFilterM)
 	}
 
-	searchConds, searchArgs :=
+	searchJoins, searchConds, searchArgs :=
 		e.buildAggregateSearchParts(ctx, parseAnalyticsSearch(opts.SearchQuery, defaultsToEmail(nil, nil, opts.AccountScopes)), groupBy, false)
 	conditions = append(conditions, searchConds...)
 	args = append(args, searchArgs...)
 
 	return e.executeAggregate(
-		ctx, groupBy, opts, "", conditions, args,
+		ctx, groupBy, opts, searchJoins, conditions, args,
 	)
 }
 
@@ -813,19 +816,21 @@ func SQLiteMessageTypeCondition(alias string, messageTypes []string) (string, []
 	return "(" + strings.Join(conditions, " OR ") + ")", args
 }
 
-// buildAggregateSearchParts builds the WHERE conditions for a search in
-// aggregate views. For Labels view with label search, it filters the grouping
-// column directly.
+// buildAggregateSearchParts parses a search query for aggregate views
+// and returns (joins, conditions, args). For Labels view with label
+// search, filters the grouping column directly.
 func (e *SQLiteEngine) buildAggregateSearchParts(
 	ctx context.Context, q *search.Query, groupBy ViewType, rowIDs bool,
-) ([]string, []any) {
+) (string, []string, []any) {
 	if q.HasOR() {
-		return store.CombineOR(q, func(branch *search.Query) ([]string, []any) {
-			return e.buildAggregateSearchParts(ctx, branch, groupBy, true)
+		conditions, args := store.CombineOR(q, func(branch *search.Query) ([]string, []any) {
+			_, conditions, args := e.buildAggregateSearchParts(ctx, branch, groupBy, true)
+			return conditions, args
 		})
+		return "", conditions, args
 	}
 	if q.IsEmpty() {
-		return nil, nil
+		return "", nil, nil
 	}
 
 	var conditions []string
@@ -838,41 +843,57 @@ func (e *SQLiteEngine) buildAggregateSearchParts(
 	if groupBy == ViewLabels && len(q.Labels) > 0 {
 		var labelParts []string
 		for _, label := range q.Labels {
-			condition, conditionArgs := foldedContainsExpression(e.dialect, "l.name", label)
-			labelParts = append(labelParts, condition)
-			args = append(args, conditionArgs...)
+			labelParts = append(labelParts, foldedContainsExpression(e.dialect, "l.name"))
+			args = append(args,
+				"%"+escapeSQLiteLike(label)+"%")
 		}
 		conditions = append(conditions,
 			"("+strings.Join(labelParts, " OR ")+")")
 		q.Labels = nil
 	}
 
-	textTerms, exclTextTerms := q.TextTerms, q.Exclude.TextTerms
-	q.TextTerms, q.Exclude.TextTerms = nil, nil
-	// Without text terms there is no FTS join; every structured filter is an
-	// EXISTS subquery or a messages column.
-	searchConds, searchArgs, _ := e.buildSearchCriteria(ctx, q, rowIDs)
+	keyCondition := aggregateSearchKeyCondition(e.dialect, groupBy, "mr", "p", "l")
+	if (len(q.TextTerms) > 0 || len(q.Exclude.TextTerms) > 0) && keyCondition != "" {
+		textTerms := q.TextTerms
+		exclTextTerms := q.Exclude.TextTerms
+		q.TextTerms = nil
+		q.Exclude.TextTerms = nil
+		searchConds, searchArgs, ftsJoin := e.buildSearchCriteria(ctx, q, rowIDs)
+		conditions = append(conditions, searchConds...)
+		args = append(args, searchArgs...)
+		if len(textTerms) > 0 {
+			textConds, textArgs := e.buildAggregateTextSearchConditions(ctx, textTerms, keyCondition, false)
+			conditions = append(conditions, textConds...)
+			args = append(args, textArgs...)
+		}
+		if len(exclTextTerms) > 0 {
+			textConds, textArgs := e.buildAggregateTextSearchConditions(ctx, exclTextTerms, keyCondition, true)
+			conditions = append(conditions, textConds...)
+			args = append(args, textArgs...)
+		}
+		return ftsJoin, conditions, args
+	}
+
+	searchConds, searchArgs, ftsJoin :=
+		e.buildSearchCriteria(ctx, q, rowIDs)
 	conditions = append(conditions, searchConds...)
 	args = append(args, searchArgs...)
-	textConds, textArgs := e.buildAggregateTextSearchConditions(
-		ctx, textTerms, exclTextTerms, aggregateSearchKeyColumns(groupBy, "mr", "p", "l"))
-	return append(conditions, textConds...), append(args, textArgs...)
+
+	// The only join buildSearchQueryParts emits is the optional FTS join;
+	// all structured filters are EXISTS subqueries.
+	return ftsJoin, conditions, args
 }
 
-// aggregateSearchKeyColumns returns the grouped text a free-text term may also
-// match, or nil for views grouped by something else.
-func aggregateSearchKeyColumns(
-	groupBy ViewType, recipientAlias, participantAlias, labelAlias string,
-) []string {
+func aggregateSearchKeyCondition(
+	d querydialect.Dialect, groupBy ViewType, recipientAlias, participantAlias, labelAlias string,
+) string {
 	switch groupBy {
 	case ViewSenderNames, ViewRecipientNames:
-		return []string{eligibleRecipientNameExpr(recipientAlias, participantAlias)}
-	case ViewRecipients:
-		return []string{participantAlias + ".email_address", eligibleParticipantNameExpr(participantAlias)}
+		return metadataContainsExpression(d, eligibleRecipientNameExpr(recipientAlias, participantAlias))
 	case ViewLabels:
-		return []string{labelAlias + ".name"}
+		return metadataContainsExpression(d, labelAlias+".name")
 	default:
-		return nil
+		return ""
 	}
 }
 
@@ -886,7 +907,7 @@ func aggregateStatsSearchKeyCondition(groupBy ViewType, keyConditions string) st
 			  AND mr_key.recipient_type = 'from'
 			  AND (%s)
 		)`, keyConditions)
-	case ViewRecipients, ViewRecipientNames:
+	case ViewRecipientNames:
 		return fmt.Sprintf(`EXISTS (
 			SELECT 1 FROM message_recipients mr_key
 			JOIN participants p_key ON p_key.id = mr_key.participant_id
@@ -905,88 +926,119 @@ func aggregateStatsSearchKeyCondition(groupBy ViewType, keyConditions string) st
 	}
 }
 
-// buildAggregateTextSearchConditions matches each free-text term against the
-// full-text index, the subject, preview and sender, and any keyColumns.
 func (e *SQLiteEngine) buildAggregateTextSearchConditions(
-	ctx context.Context, terms, excluded, keyColumns []string,
+	ctx context.Context, terms []string, keyCondition string, negate bool,
 ) ([]string, []any) {
-	var conditions []string
+	conditions := make([]string, 0, len(terms))
 	var args []any
-	hasFTS := len(terms)+len(excluded) > 0 && e.hasFTSTable(ctx)
-	appendTerm := func(term string, negate bool) {
-		var matches []string
+	hasFTS := e.hasFTSTable(ctx)
+	for _, term := range terms {
+		var textCondition string
+		var textArgs []any
 		if hasFTS {
 			expr, arg := e.dialect.BuildFTSTerm([]string{term})
 			if arg != "" && e.dialect.FTSJoin() != "" {
 				expr = store.SQLiteFTSRowIDCondition(expr)
 			}
-			matches = append(matches, expr)
+			textCondition = expr
 			if arg != "" {
-				args = append(args, arg)
+				textArgs = append(textArgs, arg)
 			}
+		} else {
+			textCondition = `(LOWER(COALESCE(m.subject, '')) LIKE LOWER(?) ESCAPE '\' OR LOWER(COALESCE(m.snippet, '')) LIKE LOWER(?) ESCAPE '\')`
+			pattern := "%" + escapeSQLiteLike(term) + "%"
+			textArgs = append(textArgs, pattern, pattern)
 		}
-		// The index keeps accents and letters that the shared text rule folds.
-		metadata, metadataArgs := e.metadataTextMatchCondition(term, true)
-		matches = append(matches, metadata)
-		args = append(args, metadataArgs...)
-		for _, keyColumn := range keyColumns {
-			key, keyArgs := foldedContainsExpression(e.dialect, keyColumn, term)
-			matches = append(matches, key)
-			args = append(args, keyArgs...)
-		}
-		combined := "(" + strings.Join(matches, " OR ") + ")"
+
+		combined := "(" + textCondition + " OR " + keyCondition + ")"
 		if negate {
 			combined = "NOT COALESCE(" + combined + ", FALSE)"
 		}
 		conditions = append(conditions, combined)
-	}
-	for _, term := range terms {
-		appendTerm(term, false)
-	}
-	for _, term := range excluded {
-		appendTerm(term, true)
+		args = append(args, textArgs...)
+		args = append(args, "%"+escapeSQLiteLike(term)+"%")
 	}
 	return conditions, args
 }
 
 func (e *SQLiteEngine) buildAggregateStatsSearchParts(
 	ctx context.Context, q *search.Query, groupBy ViewType, rowIDs bool,
-) ([]string, []any) {
+) ([]string, []any, string) {
 	if q.HasOR() {
-		return store.CombineOR(q, func(branch *search.Query) ([]string, []any) {
-			return e.buildAggregateStatsSearchParts(ctx, branch, groupBy, true)
+		conditions, args := store.CombineOR(q, func(branch *search.Query) ([]string, []any) {
+			conditions, args, _ := e.buildAggregateStatsSearchParts(ctx, branch, groupBy, true)
+			return conditions, args
 		})
+		return conditions, args, ""
 	}
-
-	// Conditions on the grouped text must all hold for a single row.
-	var rowConditions []string
-	var rowArgs []any
-	if groupBy == ViewLabels && len(q.Labels) > 0 {
-		labelParts := make([]string, 0, len(q.Labels))
-		for _, label := range q.Labels {
-			condition, conditionArgs := foldedContainsExpression(e.dialect, "l_key.name", label)
-			labelParts = append(labelParts, condition)
-			rowArgs = append(rowArgs, conditionArgs...)
-		}
-		rowConditions = append(rowConditions, "("+strings.Join(labelParts, " OR ")+")")
-		q.Labels = nil
-	}
-	keyColumns := aggregateSearchKeyColumns(groupBy, "mr_key", "p_key", "l_key")
-	textConditions, textArgs := e.buildAggregateTextSearchConditions(ctx, q.TextTerms, q.Exclude.TextTerms, keyColumns)
-	rowConditions = append(rowConditions, textConditions...)
-	rowArgs = append(rowArgs, textArgs...)
-	q.TextTerms, q.Exclude.TextTerms = nil, nil
-
+	keyCondition := aggregateSearchKeyCondition(e.dialect, groupBy, "mr_key", "p_key", "l_key")
 	var conditions []string
 	var args []any
-	if len(rowConditions) > 0 {
-		if len(keyColumns) > 0 {
-			rowConditions = []string{aggregateStatsSearchKeyCondition(groupBy, strings.Join(rowConditions, " AND "))}
+	if groupBy == ViewLabels && (len(q.Labels) > 0 || len(q.TextTerms) > 0 || len(q.Exclude.TextTerms) > 0) {
+		var labelRowConditions []string
+		var labelRowArgs []any
+		labelParts := make([]string, 0, len(q.Labels))
+		for _, label := range q.Labels {
+			labelParts = append(labelParts, foldedContainsExpression(e.dialect, "l_key.name"))
+			labelRowArgs = append(labelRowArgs, "%"+escapeSQLiteLike(label)+"%")
 		}
-		conditions, args = rowConditions, rowArgs
+		if len(labelParts) > 0 {
+			labelRowConditions = append(labelRowConditions,
+				"("+strings.Join(labelParts, " OR ")+")")
+		}
+		q.Labels = nil
+
+		if len(q.TextTerms) > 0 {
+			textConditions, textArgs := e.buildAggregateTextSearchConditions(ctx, q.TextTerms, keyCondition, false)
+			labelRowConditions = append(labelRowConditions, textConditions...)
+			labelRowArgs = append(labelRowArgs, textArgs...)
+			q.TextTerms = nil
+		}
+		if len(q.Exclude.TextTerms) > 0 {
+			textConditions, textArgs := e.buildAggregateTextSearchConditions(ctx, q.Exclude.TextTerms, keyCondition, true)
+			labelRowConditions = append(labelRowConditions, textConditions...)
+			labelRowArgs = append(labelRowArgs, textArgs...)
+			q.Exclude.TextTerms = nil
+		}
+
+		conditions = append(conditions,
+			aggregateStatsSearchKeyCondition(groupBy, strings.Join(labelRowConditions, " AND ")))
+		args = append(args, labelRowArgs...)
+		searchConditions, searchArgs, ftsJoin := e.buildSearchCriteria(ctx, q, rowIDs)
+		conditions = append(conditions, searchConditions...)
+		args = append(args, searchArgs...)
+		return conditions, args, ftsJoin
 	}
-	searchConditions, searchArgs, _ := e.buildSearchCriteria(ctx, q, rowIDs)
-	return append(conditions, searchConditions...), append(args, searchArgs...)
+	if (len(q.TextTerms) == 0 && len(q.Exclude.TextTerms) == 0) || keyCondition == "" {
+		searchConditions, searchArgs, ftsJoin := e.buildSearchCriteria(ctx, q, rowIDs)
+		conditions = append(conditions, searchConditions...)
+		args = append(args, searchArgs...)
+		return conditions, args, ftsJoin
+	}
+
+	textTerms := q.TextTerms
+	exclTextTerms := q.Exclude.TextTerms
+	q.TextTerms = nil
+	q.Exclude.TextTerms = nil
+	searchConditions, searchArgs, ftsJoin := e.buildSearchCriteria(ctx, q, rowIDs)
+	conditions = append(conditions, searchConditions...)
+	args = append(args, searchArgs...)
+	var keyTextConditions []string
+	var keyTextArgs []any
+	if len(textTerms) > 0 {
+		tc, ta := e.buildAggregateTextSearchConditions(ctx, textTerms, keyCondition, false)
+		keyTextConditions = append(keyTextConditions, tc...)
+		keyTextArgs = append(keyTextArgs, ta...)
+	}
+	if len(exclTextTerms) > 0 {
+		tc, ta := e.buildAggregateTextSearchConditions(ctx, exclTextTerms, keyCondition, true)
+		keyTextConditions = append(keyTextConditions, tc...)
+		keyTextArgs = append(keyTextArgs, ta...)
+	}
+	conditions = append(conditions,
+		aggregateStatsSearchKeyCondition(groupBy, strings.Join(keyTextConditions, " AND ")))
+	args = append(args, keyTextArgs...)
+	return conditions, args, ftsJoin
 }
 
 // executeAggregate is the shared implementation for Aggregate and SubAggregate.
@@ -1531,8 +1583,9 @@ func (e *SQLiteEngine) GetTotalStats(ctx context.Context, opts StatsOptions) (*T
 	// Build search conditions when SearchQuery is set.
 	var searchConditions []string
 	var searchArgs []any
+	var searchFTSJoin string
 	if opts.SearchQuery != "" {
-		searchConditions, searchArgs =
+		searchConditions, searchArgs, searchFTSJoin =
 			e.buildAggregateStatsSearchParts(ctx, parseAnalyticsSearch(opts.SearchQuery, !opts.SearchScope && defaultsToEmail(nil, opts.Filter, nil)), opts.GroupBy, false)
 	}
 
@@ -1572,26 +1625,69 @@ func (e *SQLiteEngine) GetTotalStats(ctx context.Context, opts StatsOptions) (*T
 		whereClause = strings.Join(conditions, " AND ")
 	}
 
+	// Build join clause for search. buildSearchQueryParts only ever emits
+	// the optional FTS join (every structured filter is an EXISTS
+	// subquery), so the FTS join is the sole join template here.
+	joinClause := ""
+	if searchFTSJoin != "" {
+		joinClause += searchFTSJoin + "\n"
+	}
 	if statsUseMatchingPopulation(opts) {
-		return e.getSearchMatchStats(ctx, conditions, args, "")
+		return e.getSearchMatchStats(ctx, conditions, args, searchFTSJoin)
 	}
 
-	msgQuery := fmt.Sprintf(`
-		SELECT
-			COUNT(*),
-			COALESCE(SUM(CASE WHEN m.deleted_from_source_at IS NULL THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN m.deleted_from_source_at IS NOT NULL THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(size_estimate), 0)
-		FROM messages m
-		WHERE %s
-	`, whereClause)
+	// Message stats — when the FTS join is present, use a subquery so the
+	// outer COUNT sees only messages rows. The FTS JOIN is 1:1, and the
+	// search filters from buildSearchQueryParts are all EXISTS-based (no
+	// 1:N multiplication). SELECT without DISTINCT is correct and avoids the
+	// PostgreSQL restriction that bans SELECT DISTINCT in subqueries with ORDER BY.
+	var msgQuery string
+	if joinClause != "" {
+		msgQuery = fmt.Sprintf(`
+			SELECT
+				COUNT(*),
+				COALESCE(SUM(CASE WHEN deleted_from_source_at IS NULL THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN deleted_from_source_at IS NOT NULL THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(size_estimate), 0)
+			FROM messages
+			WHERE id IN (
+				SELECT m.id FROM messages m
+				%s
+				WHERE %s
+			)
+		`, joinClause, whereClause)
+	} else {
+		msgQuery = fmt.Sprintf(`
+			SELECT
+				COUNT(*),
+				COALESCE(SUM(CASE WHEN m.deleted_from_source_at IS NULL THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN m.deleted_from_source_at IS NOT NULL THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(size_estimate), 0)
+			FROM messages m
+			WHERE %s
+		`, whereClause)
+	}
 
-	attQuery := fmt.Sprintf(`
-		SELECT COUNT(*), COALESCE(SUM(a.size), 0)
-		FROM attachments a
-		JOIN messages m ON m.id = a.message_id
-		WHERE %s
-	`, whereClause)
+	// Attachment stats — use IN subquery only when search joins are present.
+	var attQuery string
+	if joinClause != "" {
+		attQuery = fmt.Sprintf(`
+			SELECT COUNT(*), COALESCE(SUM(a.size), 0)
+			FROM attachments a
+			WHERE a.message_id IN (
+				SELECT m.id FROM messages m
+				%s
+				WHERE %s
+			)
+		`, joinClause, whereClause)
+	} else {
+		attQuery = fmt.Sprintf(`
+			SELECT COUNT(*), COALESCE(SUM(a.size), 0)
+			FROM attachments a
+			JOIN messages m ON m.id = a.message_id
+			WHERE %s
+		`, whereClause)
+	}
 
 	// Inventory counts include permitted accounts and labels with no messages.
 	labelConditions, labelArgs := appendSourceFilter([]string{"TRUE"}, nil, "", opts.SourceID, nil)
@@ -1899,7 +1995,7 @@ func (e *SQLiteEngine) GetDeletionTargetsByAggregateSearch(
 	if err != nil {
 		return nil, err
 	}
-	searchConditions, searchArgs := e.buildAggregateSearchParts(ctx, parsed, groupBy, false)
+	searchJoin, searchConditions, searchArgs := e.buildAggregateSearchParts(ctx, parsed, groupBy, false)
 	conditions = append(conditions, searchConditions...)
 	args = append(args, searchArgs...)
 	if dim.whereExpr != "" {
@@ -1919,6 +2015,9 @@ func (e *SQLiteEngine) GetDeletionTargetsByAggregateSearch(
 	joins := dim.joins
 	if filterJoins != "" {
 		joins += "\n" + filterJoins
+	}
+	if searchJoin != "" {
+		joins += "\n" + searchJoin
 	}
 	queryText := fmt.Sprintf(`
 		SELECT m.id, m.source_id, s_gmail.source_type, s_gmail.identifier,
@@ -2107,14 +2206,13 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 	// Label filter - case-insensitive substring match using EXISTS
 	// so each label term can match a different row in message_labels.
 	for _, label := range q.Labels {
-		condition, conditionArgs := foldedContainsExpression(e.dialect, "l_lbl.name", label)
 		conditions = append(conditions, fmt.Sprintf(`EXISTS (
 			SELECT 1 FROM message_labels ml_lbl
 			JOIN labels l_lbl ON l_lbl.id = ml_lbl.label_id
 			WHERE ml_lbl.message_id = m.id
 			  AND %s
-		)`, condition))
-		args = append(args, conditionArgs...)
+		)`, foldedContainsExpression(e.dialect, "l_lbl.name")))
+		args = append(args, "%"+escapeSQLiteLike(label)+"%")
 	}
 	for _, label := range q.ExactLabels {
 		conditions = append(conditions, `EXISTS (
@@ -2130,9 +2228,8 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 	// SQLite and PostgreSQL retain the same case-insensitive substring contract.
 	if len(q.SubjectTerms) > 0 {
 		for _, term := range q.SubjectTerms {
-			condition, conditionArgs := foldedContainsExpression(e.dialect, "m.subject", term)
-			conditions = append(conditions, condition)
-			args = append(args, conditionArgs...)
+			conditions = append(conditions, foldedContainsExpression(e.dialect, "m.subject"))
+			args = append(args, "%"+escapeSQLiteLike(term)+"%")
 		}
 	}
 
@@ -2153,9 +2250,8 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 	conditions, args = appendAccountScopeConditions(conditions, args, q.AccountScopes, "m")
 
 	for _, filename := range q.Filenames {
-		condition, conditionArgs := foldedContainsExpression(e.dialect, "fa.filename", filename)
-		conditions = append(conditions, "EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND "+condition+")")
-		args = append(args, conditionArgs...)
+		conditions = append(conditions, "EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND "+foldedContainsExpression(e.dialect, "fa.filename")+")")
+		args = append(args, "%"+escapeSQLiteLike(filename)+"%")
 	}
 
 	// message_type: filter (e.g. sms, whatsapp, calendar_event). The store
@@ -2251,19 +2347,17 @@ func (e *SQLiteEngine) appendSQLiteExclusionConditions(
 	conditions, args = e.appendSQLiteAddressCondition(ctx, conditions, args, excl.BccAddrs, "bcc", true)
 
 	for _, label := range excl.Labels {
-		condition, conditionArgs := foldedContainsExpression(e.dialect, "l_lbl.name", label)
 		conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
 			SELECT 1 FROM message_labels ml_lbl
 			JOIN labels l_lbl ON l_lbl.id = ml_lbl.label_id
 			WHERE ml_lbl.message_id = m.id
 			  AND %s
-		)`, condition))
-		args = append(args, conditionArgs...)
+		)`, foldedContainsExpression(e.dialect, "l_lbl.name")))
+		args = append(args, "%"+escapeSQLiteLike(label)+"%")
 	}
 	for _, term := range excl.SubjectTerms {
-		condition, conditionArgs := foldedContainsExpression(e.dialect, "m.subject", term)
-		conditions = append(conditions, "NOT ("+condition+")")
-		args = append(args, conditionArgs...)
+		conditions = append(conditions, "NOT ("+foldedContainsExpression(e.dialect, "m.subject")+")")
+		args = append(args, "%"+escapeSQLiteLike(term)+"%")
 	}
 	for _, listID := range excl.ListIDs {
 		if strings.TrimSpace(listID) == "" {
@@ -2277,9 +2371,8 @@ func (e *SQLiteEngine) appendSQLiteExclusionConditions(
 		args = append(args, exclAccountArgs...)
 	}
 	for _, filename := range excl.Filenames {
-		condition, conditionArgs := foldedContainsExpression(e.dialect, "fa.filename", filename)
-		conditions = append(conditions, "NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND "+condition+")")
-		args = append(args, conditionArgs...)
+		conditions = append(conditions, "NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND "+foldedContainsExpression(e.dialect, "fa.filename")+")")
+		args = append(args, "%"+escapeSQLiteLike(filename)+"%")
 	}
 	if len(excl.MessageTypes) > 0 {
 		condition, conditionArgs := SQLiteMessageTypeCondition("m", excl.MessageTypes)
@@ -2538,28 +2631,18 @@ func (e *SQLiteEngine) bodySearchParts(ctx context.Context, q *search.Query) ([]
 	return conditions, args, ftsJoin, nil
 }
 
-// foldedContainsExpression tests column for term under the shared text rule.
-func foldedContainsExpression(d querydialect.Dialect, column, term string) (string, []any) {
-	value := "COALESCE(" + column + ", '')"
-	condition := d.FoldExpression(value) + ` LIKE ` + d.FoldExpression("?") + ` ESCAPE '\'`
-	pattern := "%" + escapeSQLiteLike(term) + "%"
-	if precheck := d.FoldPrecheck(term); precheck != "" {
-		return "(" + value + " ~ ? AND " + condition + ")", []any{precheck, pattern}
-	}
-	return condition, []any{pattern}
-}
-
-// metadataContainsExpression ignores letter case only.
-func metadataContainsExpression(d querydialect.Dialect, column string) string {
-	value := d.UnicodeLowerExpression("COALESCE(" + column + ", '')")
-	pattern := d.UnicodeLowerExpression("?")
-	return fmt.Sprintf(`%s LIKE %s ESCAPE '\'`, value, pattern)
+func foldedContainsExpression(d querydialect.Dialect, column string) string {
+	return d.FoldExpression("COALESCE("+column+", '')") + ` LIKE ` + d.FoldExpression("?") + ` ESCAPE '\'`
 }
 
 // buildMetadataSearchQueryParts builds the metadata-only predicate shared by
 // SearchFast and SearchFastCount. Structured operators retain the generic
 // Search semantics, while free text is deliberately kept off the composite
 // body FTS index.
+func metadataContainsExpression(d querydialect.Dialect, column string) string {
+	return foldedContainsExpression(d, column)
+}
+
 func (e *SQLiteEngine) buildMetadataSearchQueryParts(ctx context.Context, q *search.Query) (conditions []string, args []any, ftsJoin string) {
 	conditions, args, ftsJoin = e.buildMetadataSearchCriteria(ctx, q)
 	return append([]string{store.LiveMessagesWhere("m", q.HideDeleted), store.LexicalMessageWhere("m", q.IncludeCold)}, conditions...), args, ftsJoin
@@ -2580,12 +2663,12 @@ func (e *SQLiteEngine) buildMetadataSearchCriteria(ctx context.Context, q *searc
 	conditions, args, ftsJoin = e.buildSearchCriteria(ctx, &structured, false)
 
 	for _, term := range q.TextTerms {
-		cond, termArgs := e.metadataTextMatchCondition(term, false)
+		cond, termArgs := e.metadataTextMatchCondition(term)
 		conditions = append(conditions, cond)
 		args = append(args, termArgs...)
 	}
 	for _, term := range q.Exclude.TextTerms {
-		cond, termArgs := e.metadataTextMatchCondition(term, false)
+		cond, termArgs := e.metadataTextMatchCondition(term)
 		conditions = append(conditions, "NOT "+cond)
 		args = append(args, termArgs...)
 	}
@@ -2593,19 +2676,8 @@ func (e *SQLiteEngine) buildMetadataSearchCriteria(ctx context.Context, q *searc
 	return conditions, args, ftsJoin
 }
 
-// metadataTextMatchCondition matches term against the subject, preview and
-// participants, or only the sender among them.
-func (e *SQLiteEngine) metadataTextMatchCondition(term string, senderOnly bool) (string, []any) {
-	recipients := ""
-	if senderOnly {
-		recipients = "AND mr_meta.recipient_type = 'from'"
-	}
-	var args []any
-	contains := func(column string) string {
-		condition, conditionArgs := foldedContainsExpression(e.dialect, column, term)
-		args = append(args, conditionArgs...)
-		return condition
-	}
+func (e *SQLiteEngine) metadataTextMatchCondition(term string) (string, []any) {
+	pattern := "%" + escapeSQLiteLike(term) + "%"
 	cond := fmt.Sprintf(`(
 			%s OR
 			%s OR
@@ -2613,7 +2685,7 @@ func (e *SQLiteEngine) metadataTextMatchCondition(term string, senderOnly bool) 
 				SELECT 1
 				FROM message_recipients mr_meta
 				JOIN participants p_meta ON p_meta.id = mr_meta.participant_id
-				WHERE mr_meta.message_id = m.id %s
+				WHERE mr_meta.message_id = m.id
 				  AND (
 					(%s AND %s) OR
 					(%s AND %s) OR
@@ -2633,25 +2705,28 @@ func (e *SQLiteEngine) metadataTextMatchCondition(term string, senderOnly bool) 
 				  )
 			)
 		)`,
-		contains("m.subject"),
-		contains("m.snippet"),
-		recipients,
-		contains("p_meta.email_address"),
+		metadataContainsExpression(e.dialect, "m.subject"),
+		metadataContainsExpression(e.dialect, "m.snippet"),
+		metadataContainsExpression(e.dialect, "p_meta.email_address"),
 		store.FullParticipantValueWhere("p_meta.id", "'email'", "p_meta.email_address"),
-		contains("p_meta.display_name"),
+		metadataContainsExpression(e.dialect, "p_meta.display_name"),
 		store.FullParticipantNameWhere("p_meta.id", "p_meta.display_name"),
-		contains("p_meta.phone_number"),
+		metadataContainsExpression(e.dialect, "p_meta.phone_number"),
 		store.FullParticipantValueWhere("p_meta.id", "'phone'", "p_meta.phone_number"),
-		contains("mr_meta.display_name"),
+		metadataContainsExpression(e.dialect, "mr_meta.display_name"),
 		store.FullParticipantNameWhere("p_meta.id", "mr_meta.display_name"),
-		contains("mr_meta.email_address"),
-		contains("p_direct_meta.email_address"),
+		metadataContainsExpression(e.dialect, "mr_meta.email_address"),
+		metadataContainsExpression(e.dialect, "p_direct_meta.email_address"),
 		store.FullParticipantValueWhere("p_direct_meta.id", "'email'", "p_direct_meta.email_address"),
-		contains("p_direct_meta.display_name"),
+		metadataContainsExpression(e.dialect, "p_direct_meta.display_name"),
 		store.FullParticipantNameWhere("p_direct_meta.id", "p_direct_meta.display_name"),
-		contains("p_direct_meta.phone_number"),
+		metadataContainsExpression(e.dialect, "p_direct_meta.phone_number"),
 		store.FullParticipantValueWhere("p_direct_meta.id", "'phone'", "p_direct_meta.phone_number"),
 	)
+	args := make([]any, 10)
+	for i := range args {
+		args[i] = pattern
+	}
 	return cond, args
 }
 

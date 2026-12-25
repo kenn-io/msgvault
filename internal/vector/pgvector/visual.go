@@ -139,9 +139,9 @@ func (b *VisualBackend) Search(ctx context.Context, request visual.SearchRequest
 	}
 	if request.Filename != "" {
 		dialect := &store.PostgreSQLDialect{}
-		query += ` AND ` + dialect.FoldExpression("COALESCE(a.filename, '')") + ` LIKE '%' || ` +
-			dialect.FoldExpression("$"+strconv.Itoa(len(args)+1)) + ` || '%'`
-		args = append(args, request.Filename)
+		query += ` AND ` + dialect.FoldExpression("COALESCE(a.filename, '')") + ` LIKE ` +
+			dialect.FoldExpression("$"+strconv.Itoa(len(args)+1)) + ` ESCAPE '\'`
+		args = append(args, "%"+escapeLikeSubject(request.Filename)+"%")
 	}
 	if request.MIMEPrefix == "image/" || request.MIMEPrefix == "video/" {
 		query += " AND " + filemeta.MIMEFamilySQL("a.mime_type", "a.filename") + " = $" + strconv.Itoa(len(args)+1)

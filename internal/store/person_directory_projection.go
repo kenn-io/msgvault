@@ -576,7 +576,7 @@ func directoryFilterText(value string) string {
 func directoryTokens(value string) []string {
 	value = textmatch.Fold(value)
 	return strings.FieldsFunc(value, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r)
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
 	})
 }
 

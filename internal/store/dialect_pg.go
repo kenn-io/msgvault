@@ -9,13 +9,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // Register pgx driver for database/sql
+	"go.kenn.io/kit/search/postgres"
+	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/msgvault/internal/sqldialect"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // PostgreSQLDialect implements Dialect for PostgreSQL.
@@ -45,9 +48,53 @@ func (d *PostgreSQLDialect) UnicodeLowerExpression(expr string) string {
 	return "LOWER(" + expr + ")"
 }
 
-// FoldExpression follows textmatch.Fold with built-in functions.
+// FoldExpression calls the msgvault_fold SQL function installed at schema setup.
 func (d *PostgreSQLDialect) FoldExpression(expr string) string {
-	return sqldialect.FoldPostgreSQL(expr)
+	return "msgvault_fold(" + expr + ")"
+}
+
+var pgLatinAccentTranslation = sync.OnceValue(func() string {
+	var from, to strings.Builder
+	for _, span := range unicode.Latin.R16 {
+		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
+			if unicode.ToLower(r) != r {
+				continue
+			}
+			if folded := textmatch.Fold(string(r)); folded != string(r) && utf8.RuneCountInString(folded) == 1 {
+				from.WriteRune(r)
+				to.WriteString(folded)
+			}
+		}
+	}
+	return "'" + from.String() + "', '" + to.String() + "'"
+})
+
+func postgresFoldFunctionSQL(encoding string, hasICU bool) string {
+	var body string
+	switch {
+	case encoding != "UTF8":
+		body = "lower(value)"
+	case hasICU:
+		body = postgres.FoldBody("value")
+	default:
+		folded := "regexp_replace(translate(lower(value), " + pgLatinAccentTranslation() + "), '([a-zß-ɏ])[\u0300-\u036f]+', E'\\\\1', 'g')"
+		body = "CASE WHEN octet_length(value) = char_length(value) THEN lower(value) ELSE " + folded + " END"
+	}
+	return "CREATE OR REPLACE FUNCTION msgvault_fold(value text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE RETURN " + body
+}
+
+// EnsurePostgresFoldFunction installs msgvault_fold(text) on a PostgreSQL
+// database, matching the database encoding and ICU support.
+func EnsurePostgresFoldFunction(ctx context.Context, db *sql.DB) error {
+	var encoding string
+	var hasICU bool
+	if err := db.QueryRowContext(ctx, `SELECT getdatabaseencoding(), EXISTS (SELECT 1 FROM pg_collation WHERE collname = 'und-x-icu')`).Scan(&encoding, &hasICU); err != nil {
+		return fmt.Errorf("inspect PostgreSQL text folding support: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, postgresFoldFunctionSQL(encoding, hasICU)); err != nil {
+		return fmt.Errorf("install PostgreSQL msgvault_fold function: %w", err)
+	}
+	return nil
 }
 
 func (d *PostgreSQLDialect) BlobPrefixSQL(column string) string {
