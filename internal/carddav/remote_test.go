@@ -23,6 +23,7 @@ type memoryRemote struct {
 	cards   map[string][]byte
 	etags   map[string]string
 	version int
+	pullErr error
 	puts    int
 	// writeErr, when set, fails every write before it is sent.
 	writeErr error
@@ -45,6 +46,9 @@ func (m *memoryRemote) Discover(context.Context, string) (Discovery, error) { re
 func (m *memoryRemote) Pull(
 	_ context.Context, _ store.CardDAVAddressBook, _ string, _ *Budget,
 ) (store.CardDAVSyncPlan, error) {
+	if m.pullErr != nil {
+		return store.CardDAVSyncPlan{}, m.pullErr
+	}
 	plan := store.CardDAVSyncPlan{ReplaceAll: true, NextSyncToken: strconv.Itoa(m.version)}
 	for href, body := range m.cards {
 		resource, err := parseRemoteResource(href, m.etags[href], body)
@@ -97,19 +101,24 @@ func (m *memoryRemote) CreateHref(collectionURL, uid string) (string, error) {
 
 func (m *memoryRemote) Limits() (time.Duration, int64) { return time.Minute, defaultOperationBytes }
 
-func TestServiceSyncsAndPublishesThroughAnyRemote(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-
+func memoryBook(t *testing.T) (*store.Store, store.CardDAVAddressBook) {
+	t.Helper()
 	st := testutil.NewTestStore(t)
 	allowed := true
 	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
 		BaseURL: "https://memory.test", Username: "alice", PrincipalURL: "https://memory.test/principal/", HomeURL: "https://memory.test/books/",
 		Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://memory.test/books/personal/", DisplayName: "Personal", CanCreate: &allowed}},
 	})
-	require.NoError(err)
-	book := books[0]
+	require.NoError(t, err)
+	return st, books[0]
+}
+
+func TestServiceSyncsAndPublishesThroughAnyRemote(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	st, book := memoryBook(t)
 	remote := newMemoryRemote()
 	remote.set(book.CanonicalURL+"bob", []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:bob\r\nFN:Bob Remote\r\nEMAIL:bob@example.test\r\nEND:VCARD\r\n"))
 	service := NewRemoteService(st, remote)

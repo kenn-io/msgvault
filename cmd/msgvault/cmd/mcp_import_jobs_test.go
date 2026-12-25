@@ -235,3 +235,35 @@ func TestMCPImportRealWorker(t *testing.T) {
 		})
 	}
 }
+
+func TestImportFailureWhileWriteWaits(t *testing.T) {
+	gate := api.NewSerialOperationGate()
+	logger := slog.New(slog.DiscardHandler)
+	sched, media := newServeSchedulers(nil, logger, noopWorkTracker{}, gate, nil)
+	t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
+	a := &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t), embeddingsScheduler: sched, logger: logger}
+	source, err := a.store.GetOrCreateSource("gmail", "archive@example.com")
+	require.NoError(t, err)
+	_, err = a.store.CreateSyncOperation(source.ID, "failure")
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	release, ok := gate.BeginLabeledWorkContext(ctx, "import")
+	require.True(t, ok)
+	defer release()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if unlock, acquired := gate.BeginRequestWorkContext(ctx, "save view"); acquired {
+			unlock()
+		}
+	}()
+	req := api.CLISyncRequest{OperationID: "failure", Full: true, YieldGate: func() bool { return false }}
+	err = a.runCLISyncOperationWithRunner(ctx, req, nil, func(attempt context.Context, args []string, emit func(string, string) error) error {
+		<-attempt.Done()
+		return classifyDaemonCLIWaitErr(helperProcessCommand(ctx, "exit3").Run(), args, emit)
+	})
+	cancel()
+	<-done
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+}

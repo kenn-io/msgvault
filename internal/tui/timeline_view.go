@@ -8,6 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/timeline"
+	"go.kenn.io/msgvault/internal/tui/render"
 )
 
 type timelineRowKind uint8
@@ -52,7 +53,7 @@ func (m *Model) rebuildTimelineRows() {
 	rows := make([]timelineRow, 0, len(lines))
 	rendered := make([]timeline.RenderedEntry, 0, len(entries))
 	appendWrapped := func(kind timelineRowKind, text, first, rest string, width int) {
-		for i, part := range wrapText(text, width) {
+		for i, part := range render.WrapText(text, width) {
 			prefix := rest
 			if i == 0 {
 				prefix = first
@@ -136,8 +137,8 @@ func (m Model) renderTimelineView() string {
 }
 
 func (m Model) timelineErrorLine() string {
-	text := truncateToWidth(" "+textutil.SanitizeTerminal(m.timelineState.err.Error()), max(m.width, 1))
-	return m.styles.err.Render(padRight(text, m.width))
+	text := render.TruncateToWidth(" "+textutil.SanitizeTerminal(m.timelineState.err.Error()), max(m.width, 1))
+	return m.styles.Err.Render(render.PadRight(text, m.width))
 }
 
 func (m Model) timelineHeaderView() string {
@@ -145,7 +146,7 @@ func (m Model) timelineHeaderView() string {
 	if m.version != "" && m.version != "dev" && m.version != "unknown" {
 		titleText = fmt.Sprintf("msgvault [%s]", m.version)
 	}
-	line1 := m.styles.titleBar.Render(padRight(titleText+" [Timeline]", max(m.width-2, 0)))
+	line1 := m.styles.TitleBar.Render(render.PadRight(titleText+" [Timeline]", max(m.width-2, 0)))
 
 	state := m.timelineState
 	breadcrumb := "Timeline"
@@ -163,9 +164,9 @@ func (m Model) timelineHeaderView() string {
 	case timelineReaderMeeting:
 		breadcrumb += " / " + timelineReaderSubject(state.meeting.detail != nil, func() string { return state.meeting.detail.Subject })
 	}
-	right := m.styles.stats.Render(position)
+	right := m.styles.Stats.Render(position)
 	room := max(m.width-lipgloss.Width(right)-4, 1)
-	left := m.styles.stats.Render(" " + truncateRunes(breadcrumb, room) + " ")
+	left := m.styles.Stats.Render(" " + render.TruncateRunes(breadcrumb, room) + " ")
 	gap := max(m.width-lipgloss.Width(left)-lipgloss.Width(right), 0)
 	return line1 + "\n" + left + strings.Repeat(" ", gap) + right
 }
@@ -174,13 +175,13 @@ func timelineReaderSubject(loaded bool, subject func() string) string {
 	if !loaded {
 		return "Loading…"
 	}
-	return truncateRunes(textutil.SanitizeTerminal(subject()), 50)
+	return render.TruncateRunes(textutil.SanitizeTerminal(subject()), 50)
 }
 
 func (m Model) timelineListView() string {
 	state := m.timelineState
 	visible := m.timelineVisibleRows()
-	blank := m.styles.normalRow.Render(strings.Repeat(" ", max(m.width, 0)))
+	blank := m.styles.NormalRow.Render(strings.Repeat(" ", max(m.width, 0)))
 	lines := make([]string, 0, visible+1)
 	switch {
 	case len(state.rows) > 0:
@@ -193,7 +194,7 @@ func (m Model) timelineListView() string {
 			lines = append(lines, m.renderTimelineRow(state.rows[i], i == selected))
 		}
 	case state.loading:
-		lines = append(lines, m.styles.loading.Render(padRight(m.spinnerIndicator()+" Loading timeline...", m.width)))
+		lines = append(lines, m.styles.Loading.Render(render.PadRight(m.spinnerIndicator()+" Loading timeline...", m.width)))
 	case state.err != nil:
 		lines = append(lines, m.timelineErrorLine())
 	}
@@ -207,7 +208,7 @@ func (m Model) timelineListView() string {
 	case len(state.rows) > 0 && state.err != nil:
 		lines = append(lines, m.timelineErrorLine())
 	case m.flashMessage != "":
-		lines = append(lines, m.styles.flash.Render(padRight(" "+m.flashMessage, m.width)))
+		lines = append(lines, m.styles.Flash.Render(render.PadRight(" "+m.flashMessage, m.width)))
 	case len(state.rows) > 0 && state.loading:
 		lines = append(lines, m.renderInfoLine(m.spinnerIndicator()+" Loading timeline...", true))
 	default:
@@ -220,22 +221,22 @@ func (m Model) renderTimelineRow(row timelineRow, selected bool) string {
 	width := max(m.width, 1)
 	switch row.kind {
 	case timelineRowHeading:
-		return m.styles.tableHeader.Render(padRight(truncateToWidth(" "+row.text, width), width))
+		return m.styles.TableHeader.Render(render.PadRight(render.TruncateToWidth(" "+row.text, width), width))
 	case timelineRowEntry:
-		indicator, style := listIndicatorBlank, m.styles.normalRow
+		indicator, style := listIndicatorBlank, m.styles.NormalRow
 		if selected {
-			indicator, style = "▶  ", m.styles.cursorRow
+			indicator, style = "▶  ", m.styles.CursorRow
 		}
 		line := indicator + row.text
 		if lipgloss.Width(line) > width {
-			line = truncateToWidth(line, max(width-1, 1)) + "…"
+			line = render.TruncateToWidth(line, max(width-1, 1)) + "…"
 		}
-		return style.Render(padRight(line, width))
+		return style.Render(render.PadRight(line, width))
 	case timelineRowQuote:
-		bar := m.styles.separator.Render(timelineQuoteBar)
-		return m.styles.normalRow.Render(padRight(timelineIndent+bar+row.text, width))
+		bar := m.styles.Separator.Render(timelineQuoteBar)
+		return m.styles.NormalRow.Render(render.PadRight(timelineIndent+bar+row.text, width))
 	case timelineRowText:
-		return m.styles.normalRow.Render(padRight(truncateToWidth(timelineIndent+row.text, width), width))
+		return m.styles.NormalRow.Render(render.PadRight(render.TruncateToWidth(timelineIndent+row.text, width), width))
 	}
 	return ""
 }
@@ -269,8 +270,8 @@ func (m Model) timelineFooterView() string {
 		}
 		keys = slices.DeleteFunc(keys, func(key string) bool { return key == optional })
 	}
-	footer := truncateToWidth(" "+strings.Join(keys, " │ "), contentWidth)
-	return m.styles.footer.Render(padRight(footer, contentWidth))
+	footer := render.TruncateToWidth(" "+strings.Join(keys, " │ "), contentWidth)
+	return m.styles.Footer.Render(render.PadRight(footer, contentWidth))
 }
 
 var timelineHelpLines = []string{

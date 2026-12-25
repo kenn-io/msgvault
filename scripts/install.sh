@@ -113,9 +113,9 @@ install_release() {
         printf '%s must contain only %s\n' "$filename" "$binary" >&2
         return 1
     fi
-        tar -xzf "$archive" -C "$tmpdir" "$binary" || return 1
+        tar -xzf "$archive" -C "$tmpdir" "$binary" || { return 1; }
     [ -f "$program" ] || return 1
-    chmod +x "$program" || return 1
+    chmod +x "$program" || { return 1; }
     if ! mkdir -p "$install_dir" 2>/dev/null; then
         echo "Cannot create $install_dir" >&2
         return 1
@@ -168,7 +168,10 @@ configure_path() {
             quoted=$(printf '%s' "$install_dir" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")
             line="fish_add_path --append --path '$quoted'"
             set -- "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish" ;;
-        *) printf 'Add msgvault to PATH in your shell startup file. For POSIX shells, add:\n  %s\n' "$line"; return 0 ;;
+        *)
+            printf "In sh, ksh, and similar shells, run this line to use msgvault in this terminal, and add it to your shell's startup file for new terminals:\n  %s\n" "$line"
+            printf "In other shells, such as tcsh, add %s to PATH both in this terminal and in your shell's startup file.\n" "$install_dir"
+            return 0 ;;
     esac
     manual=
     if [ -z "$HOME" ]; then

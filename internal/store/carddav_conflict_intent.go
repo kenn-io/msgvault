@@ -218,7 +218,7 @@ func (s *Store) CommitCardDAVConflictLocalIntentContext(ctx context.Context, inp
 		if source.ConnectionGeneration != current.ConnectionGeneration || source.Book.SyncRevision != current.BookSyncRevision {
 			return ErrCardDAVStalePlan
 		}
-		if input.Tombstone || input.Remote.Href != current.Href || input.Remote.SemanticHash != current.OutgoingSemanticHash || len(input.Remote.RemoteBody) == 0 || input.Remote.RemoteETag == "" {
+		if !input.confirmsWrite(current) {
 			return ErrCardDAVPublicationMismatch
 		}
 		// Canonical confirmation settles only captured evidence, even if inference

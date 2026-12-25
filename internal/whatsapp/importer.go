@@ -603,14 +603,17 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 
 	maxSize := opts.MaxMediaFileSize
 	if maxSize <= 0 {
-		maxSize = 100 * 1024 * 1024 // 100MB default
+		maxSize = DefaultOptions().MaxMediaFileSize
 	}
 	if info.Size() > maxSize {
+		summary.MediaOversized++
 		return "", "", 0
 	}
 
 	relStoragePath, contentHash, storedSize, err := export.StoreAttachmentFromFile(ctx, opts.AttachmentsDir, file, maxSize)
 	if err != nil {
+		summary.Errors++
+		imp.progress.OnError(fmt.Errorf("copy media file %q: %w", relPath, err))
 		// contentHash is non-empty when hashing succeeded but storage failed;
 		// callers use it to attach metadata to the unstored attachment row.
 		return "", contentHash, 0

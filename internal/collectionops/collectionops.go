@@ -18,7 +18,7 @@ var (
 	// ErrNoValidAccounts reports an account list with no usable entries.
 	ErrNoValidAccounts = errors.New("no valid accounts in --accounts")
 	// ErrNameRequired reports a missing collection name.
-	ErrNameRequired = errors.New("collection name is required")
+	ErrNameRequired = store.ErrCollectionNameRequired
 )
 
 // AccountResolverStore is the source/collection lookup surface needed to
@@ -35,6 +35,7 @@ type Store interface {
 	CreateCollection(name, description string, sourceIDs []int64) (*store.Collection, error)
 	AddSourcesToCollection(name string, sourceIDs []int64) error
 	RemoveSourcesFromCollection(name string, sourceIDs []int64) error
+	RenameCollectionContext(ctx context.Context, name, newName string) error
 	DeleteCollection(name string) error
 }
 
@@ -42,6 +43,11 @@ type Store interface {
 type CreateRequest struct {
 	Name     string   `json:"name"`
 	Accounts []string `json:"accounts"`
+}
+
+type RenameRequest struct {
+	Name    string `json:"name"`
+	NewName string `json:"new_name"`
 }
 
 // SourcesRequest adds or removes account identifiers from a collection.
@@ -118,6 +124,13 @@ func RemoveSources(ctx context.Context, st Store, name string, req SourcesReques
 		return MutationResult{}, storeMutationError(err)
 	}
 	return MutationResult{Name: name, SourceCount: len(sourceIDs)}, nil
+}
+
+func Rename(ctx context.Context, st Store, req RenameRequest) (MutationResult, error) {
+	if err := st.RenameCollectionContext(ctx, req.Name, req.NewName); err != nil {
+		return MutationResult{}, storeMutationError(err)
+	}
+	return MutationResult{Name: strings.TrimSpace(req.NewName)}, nil
 }
 
 // Delete deletes a collection without deleting member sources or messages.
@@ -293,7 +306,7 @@ func storeMutationError(err error) error {
 	switch {
 	case errors.Is(err, store.ErrCollectionNotFound):
 		return opserr.NotFound(err)
-	case errors.Is(err, store.ErrCollectionExists), errors.Is(err, store.ErrCollectionImmutable):
+	case errors.Is(err, ErrNameRequired), errors.Is(err, store.ErrCollectionExists), errors.Is(err, store.ErrCollectionImmutable):
 		return opserr.Invalid(err)
 	default:
 		return opserr.Internal(err)
