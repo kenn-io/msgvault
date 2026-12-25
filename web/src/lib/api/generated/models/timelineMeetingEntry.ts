@@ -9,6 +9,7 @@ export interface TimelineMeetingEntry {
   attendees?: TimelinePerson[];
   end: string;
   end_date?: string;
+  event_type?: string;
   linked_transcript_ids?: number[];
   start: string;
   start_date?: string;

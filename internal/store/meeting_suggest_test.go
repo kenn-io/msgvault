@@ -494,3 +494,20 @@ func TestMeetingSuggestionsBudgetAfterFirstResult(t *testing.T) {
 	r.Len(page.Suggestions, 1)
 	r.ErrorIs(err, ErrQueryTooBroad)
 }
+
+func TestMeetingSuggestionsLateNotePrefersTimedMeeting(t *testing.T) {
+	r := require.New(t)
+	st := newRFC822IDBackfillBackendStore(t)
+	calendarFixture(t, st, "holiday", `{"id":"holiday","summary":"School holidays","start":{"date":"2027-03-14"},"end":{"date":"2027-03-15"}}`)
+	_, meeting := calendarFixture(t, st, "budget", `{"id":"budget","summary":"Budget review","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T10:30:00Z"}}`)
+	data, note := projectionFixture(t, st, "late-note", "meeting_json", `{}`)
+	data.Message.SentAt = sql.NullTime{Time: time.Date(2027, 3, 14, 10, 25, 0, 0, time.UTC), Valid: true}
+	_, err := st.UpsertMessage(data.Message)
+	r.NoError(err)
+	_, err = st.db.ExecContext(t.Context(), `UPDATE meeting_details SET duration_seconds=1800 WHERE message_id=?`, note)
+	r.NoError(err)
+	page, err := st.SuggestMeetingLinksContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note}, 10, nil)
+	r.NoError(err)
+	r.Len(page.Suggestions, 2)
+	r.Equal(fmt.Sprintf("evt:%d", meeting), page.Suggestions[0].Ref)
+}

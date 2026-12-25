@@ -385,7 +385,7 @@ func TestChatProfileBeeperEmail(t *testing.T) {
 
 func TestChatProfileNewEmailObservedBySameCardDAVPerson(t *testing.T) {
 	require := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	ctx := t.Context()
 	source, err := st.GetOrCreateSource("slack", "T1:UME")
 	require.NoError(err)

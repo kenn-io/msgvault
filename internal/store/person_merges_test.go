@@ -162,7 +162,7 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		ctx := t.Context()
-		st, _, book := newCardDAVResourceStore(t)
+		st, _, book := storetest.NewCardDAVStore(t)
 		survivor := mustPromotedPerson(t.Context(), t, st, "carddav-merge-survivor@example.com", "Survivor")
 		absorbed := mustPromotedPerson(t.Context(), t, st, "carddav-merge-absorbed@example.com", "Absorbed")
 
@@ -233,7 +233,7 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 	t.Run("publication blocks merge", func(t *testing.T) {
 		require := require.New(t)
 		ctx := t.Context()
-		st, _, _ := newCardDAVResourceStore(t)
+		st, _, _ := storetest.NewCardDAVStore(t)
 		survivor := mustPromotedPerson(t.Context(), t, st, "carddav-published-survivor@example.com", "Survivor")
 		absorbed := mustPromotedPerson(t.Context(), t, st, "carddav-published-absorbed@example.com", "Absorbed")
 		_, err := st.DB().ExecContext(ctx, st.Rebind(

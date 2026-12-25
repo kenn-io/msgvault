@@ -227,8 +227,8 @@ func TestRepairHistoricalAttachmentRolesPreservesMergedLegacyAttachment(t *testi
 	into, err := st.GetOrCreateSource("gmail", "repair-live@example.test")
 	require.NoError(err)
 	recipients := []string{"recipient@example.test"}
-	survivorID := emailMergeFixtureMessage(t, st, into.ID, "live-message", recipients, true)
-	historyID := emailMergeFixtureMessage(t, st, from.ID, "history-message", recipients, true)
+	survivorID := storetest.EmailMergeMessage(t, st, into.ID, "live-message", recipients, true)
+	historyID := storetest.EmailMergeMessage(t, st, from.ID, "history-message", recipients, true)
 	raw := historicalMIME(t, "attachment", "history-part", "same-bytes")
 	parsed, err := internalmime.Parse(raw)
 	require.NoError(err)

@@ -3,6 +3,7 @@ package store_test
 import (
 	"database/sql"
 	"fmt"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"strconv"
 	"strings"
 	"testing"
@@ -30,43 +31,6 @@ func mergeFixtureMessage(t *testing.T, st *store.Store, sourceID int64, chat, pr
 	return message, conversation
 }
 
-func emailMergeFixtureMessage(
-	t *testing.T,
-	st *store.Store,
-	sourceID int64,
-	providerID string,
-	recipients []string,
-	includeEnvelope bool,
-) int64 {
-	t.Helper()
-	sender, err := st.EnsureParticipant("sender@example.test", "Example Sender", "example.test")
-	require.NoError(t, err)
-	conversation, err := st.EnsureConversationWithType(sourceID, "thread-example", "email_thread", "Example subject")
-	require.NoError(t, err)
-	messageID, err := st.UpsertMessage(&store.Message{
-		SourceID: sourceID, ConversationID: conversation, SourceMessageID: providerID,
-		MessageType: "email", SenderID: sql.NullInt64{Int64: sender, Valid: true},
-		SentAt:  sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true},
-		Subject: sql.NullString{String: "Example subject", Valid: true},
-	})
-	require.NoError(t, err)
-	require.NoError(t, st.UpsertMessageBody(messageID,
-		sql.NullString{String: "same body", Valid: true}, sql.NullString{}))
-	for _, address := range recipients {
-		participant, err := st.EnsureParticipant(address, "Example Recipient", "example.test")
-		require.NoError(t, err)
-		envelope := address
-		if !includeEnvelope {
-			envelope = ""
-		}
-		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO message_recipients(
-			message_id, participant_id, recipient_type, email_address
-		) VALUES (?, ?, 'to', ?)`), messageID, participant, envelope)
-		require.NoError(t, err)
-	}
-	return messageID
-}
-
 func TestMergeSourcesEmailFingerprintRequiresMatchingCompleteRecipients(t *testing.T) {
 	tests := []struct {
 		name            string
@@ -89,8 +53,8 @@ func TestMergeSourcesEmailFingerprintRequiresMatchingCompleteRecipients(t *testi
 			require.NoError(err)
 			into, err := st.GetOrCreateSource("gmail", "live@example.test")
 			require.NoError(err)
-			emailMergeFixtureMessage(t, st, into.ID, "live-message", test.destinationTo, test.includeEnvelope)
-			incoming := emailMergeFixtureMessage(t, st, from.ID, "history-message", test.incomingTo, test.includeEnvelope)
+			storetest.EmailMergeMessage(t, st, into.ID, "live-message", test.destinationTo, test.includeEnvelope)
+			incoming := storetest.EmailMergeMessage(t, st, from.ID, "history-message", test.incomingTo, test.includeEnvelope)
 
 			result, err := st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
 				FromSourceID: from.ID, IntoSourceID: into.ID,
@@ -126,8 +90,8 @@ func TestMergeSourcesRFC822MatchKeepsHistoryVisibleWhenSurvivorLacksContent(t *t
 			into, err := st.GetOrCreateSource("gmail", "live@example.test")
 			require.NoError(err)
 			recipients := []string{"recipient@example.test"}
-			survivor := emailMergeFixtureMessage(t, st, into.ID, "live-message", recipients, true)
-			history := emailMergeFixtureMessage(t, st, from.ID, "history-message", recipients, true)
+			survivor := storetest.EmailMergeMessage(t, st, into.ID, "live-message", recipients, true)
+			history := storetest.EmailMergeMessage(t, st, from.ID, "history-message", recipients, true)
 			for _, messageID := range []int64{survivor, history} {
 				_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET rfc822_message_id = ? WHERE id = ?`), "<complete-match@example.test>", messageID)
 				require.NoError(err)
@@ -204,8 +168,8 @@ func TestMessageIDsWithLabelContextExcludesArchiveOnlyMessages(t *testing.T) {
 	require.NoError(err)
 	rfc822MessageID := "<shared@example.test>"
 	recipients := []string{"recipient@example.test"}
-	liveID := emailMergeFixtureMessage(t, st, into.ID, "provider-live", recipients, true)
-	historyID := emailMergeFixtureMessage(t, st, from.ID, "provider-history", recipients, true)
+	liveID := storetest.EmailMergeMessage(t, st, into.ID, "provider-live", recipients, true)
+	historyID := storetest.EmailMergeMessage(t, st, from.ID, "provider-history", recipients, true)
 	for _, id := range []int64{liveID, historyID} {
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET rfc822_message_id = ? WHERE id = ?`), rfc822MessageID, id)
 		require.NoError(err)
@@ -499,8 +463,8 @@ func mergedMIMEAttachmentFixture(
 	into, err := st.GetOrCreateSource("gmail", "mime-live@example.test")
 	require.NoError(err)
 	recipients := []string{"recipient@example.test"}
-	survivorID := emailMergeFixtureMessage(t, st, into.ID, "live-message", recipients, true)
-	historyID := emailMergeFixtureMessage(t, st, from.ID, "history-message", recipients, true)
+	survivorID := storetest.EmailMergeMessage(t, st, into.ID, "live-message", recipients, true)
+	historyID := storetest.EmailMergeMessage(t, st, from.ID, "history-message", recipients, true)
 	hash := strings.Repeat("b", 64)
 	for messageID, partKey := range map[int64]string{
 		survivorID: "mime:live", historyID: "mime:history",
@@ -595,8 +559,8 @@ func TestSourceMergePreservedLegacyMIMEAttachmentSurvivesReplacement(t *testing.
 	into, err := st.GetOrCreateSource("gmail", "legacy-live@example.test")
 	require.NoError(err)
 	recipients := []string{"recipient@example.test"}
-	survivorID := emailMergeFixtureMessage(t, st, into.ID, "live-message", recipients, true)
-	historyID := emailMergeFixtureMessage(t, st, from.ID, "history-message", recipients, true)
+	survivorID := storetest.EmailMergeMessage(t, st, into.ID, "live-message", recipients, true)
+	historyID := storetest.EmailMergeMessage(t, st, from.ID, "history-message", recipients, true)
 	hash := strings.Repeat("c", 64)
 	storagePath := hash[:2] + "/" + hash
 
@@ -1253,8 +1217,8 @@ func TestMergeSourcesDoesNotDuplicateEquivalentKeyedAttachments(t *testing.T) {
 	require.NoError(err)
 	into, err := st.GetOrCreateSource("gmail", "live@example.test")
 	require.NoError(err)
-	survivor := emailMergeFixtureMessage(t, st, into.ID, "live", []string{"recipient@example.test"}, true)
-	historical := emailMergeFixtureMessage(t, st, from.ID, "historical", []string{"recipient@example.test"}, true)
+	survivor := storetest.EmailMergeMessage(t, st, into.ID, "live", []string{"recipient@example.test"}, true)
+	historical := storetest.EmailMergeMessage(t, st, from.ID, "historical", []string{"recipient@example.test"}, true)
 	for _, id := range []int64{survivor, historical} {
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO attachments(message_id, filename, mime_type, size, content_hash, storage_path, source_part_key)
    VALUES (?, 'report.pdf', 'application/pdf', 123, ?, 'dd/test', 'mime:1')`), id, strings.Repeat("d", 64))
