@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
+	"html"
+	"regexp"
 	"strings"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/gcal/gcalmodel"
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -335,7 +338,23 @@ func serializeBody(ev gcal.Event) string {
 			names = append(names, a.DisplayName)
 		}
 	}
-	return calevent.BodyText(ev.Summary, whenLine(ev), ev.Location, ev.Description, names)
+	return calevent.BodyText(ev.Summary, whenLine(ev), ev.Location, descriptionText(ev.Description), names)
+}
+
+// linkAddressRe captures href values and angle-bracketed URLs or email addresses.
+var linkAddressRe = regexp.MustCompile(`(?i)\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))|<((?:https?|mailto|tel):[^<>\s]*|[^<>\s@]+@[^<>\s@]+)>`)
+
+// descriptionText renders a description, then lists the link addresses its
+// visible text dropped, after the prose so phrases still run across links.
+func descriptionText(description string) string {
+	text := mime.VisibleText(description)
+	for _, m := range linkAddressRe.FindAllStringSubmatch(description, -1) {
+		address := html.UnescapeString(strings.TrimSpace(m[1] + m[2] + m[3] + m[4]))
+		if !strings.Contains(text, address) {
+			text += "\n" + address
+		}
+	}
+	return text
 }
 
 // whenLine renders a human/searchable time range.

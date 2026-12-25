@@ -26,14 +26,14 @@ const SourceType = "msmail"
 
 // walkPrefix marks the saved nextLink of a walk. A walk must finish in one
 // run, because its end looks up the archived messages it did not return, so
-// an interrupted walk starts over. Known messages are not downloaded again.
+// an interrupted walk starts over.
 const walkPrefix = "walk:"
 
-// categoryDeltaPrefix identifies cursors created with categories and isRead
-// in $select. Older cursors, opaque or with the earlier categories-v1: prefix,
+// categoryDeltaPrefix identifies cursors created with categories, isRead, and isDraft
+// in $select. Older cursors, including mailbox-state-v1:,
 // cannot gain fields, so their folders rewalk once. The old cursor covers
 // content changes until the replacement walk finishes.
-const categoryDeltaPrefix = "mailbox-state-v1:"
+const categoryDeltaPrefix = "mailbox-state-v2:"
 
 // retryPrefix marks a saved-state key that names a message to download again.
 const retryPrefix = "retry:"
@@ -43,7 +43,7 @@ const retryPrefix = "retry:"
 const fetchWorkers = 4
 
 // systemFolders maps Graph well-known folder names to the label system role
-// they carry. Each one is labelled "system"; only Sent Items and Drafts have a role.
+// they carry. Each one is labelled "system"; Sent Items and Drafts have a role.
 var systemFolders = map[string]string{
 	"inbox":        "",
 	"sentitems":    store.LabelSystemRoleSent,
@@ -177,7 +177,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		case strings.HasPrefix(link, categoryDeltaPrefix):
 			link = strings.TrimPrefix(link, categoryDeltaPrefix)
 		default:
-			oldCursor = strings.TrimPrefix(link, "categories-v1:")
+			oldCursor = strings.TrimPrefix(strings.TrimPrefix(link, "categories-v1:"), "mailbox-state-v1:")
 			link, seen = DeltaStartURL(f.ID), map[string]bool{}
 		}
 		for {
@@ -188,8 +188,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 				continue
 			}
 			if errors.Is(perr, msgraph.ErrGone) && !restarted {
-				// The token expired. Walk the folder again; messages already
-				// in the vault are not downloaded again.
+				// The token expired. Walk the folder again.
 				log.Info("delta token expired, walking folder again", "folder", f.Path)
 				link, seen, restarted = DeltaStartURL(f.ID), map[string]bool{}, true
 				continue
@@ -361,7 +360,7 @@ func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string
 // them again. A message in Deleted Items keeps its mark, as a Gmail message in
 // Trash does. In an incremental round (seen is nil), known messages are also
 // downloaded again, because delta reports them only when they changed. A walk
-// (seen is not nil) returns every message, so it downloads again only drafts,
+// (seen is not nil) returns every message, so it downloads again drafts and newly sent messages,
 // whose content can change under the same ID. Removed messages are looked up
 // with relocate. A walk collects the IDs of live messages in seen.
 func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMessage, seen map[string]bool) error {
@@ -384,6 +383,14 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 	if err != nil {
 		return err
 	}
+	// A sent message can have the same ID as a draft whose invitation was removed.
+	var unsent map[string]bool
+	if seen != nil && folderID != s.drafts && len(known) > 0 {
+		unsent, err = s.st.UnsentMessagesContext(ctx, s.sourceID, liveIDs)
+		if err != nil {
+			return err
+		}
+	}
 	var todo []DeltaMessage
 	for _, m := range live {
 		id, ok := known[m.ID]
@@ -399,7 +406,7 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 		if err := s.setFolder(ctx, id, folderLabel, m.Categories); err != nil {
 			return err
 		}
-		if seen == nil || (s.drafts != "" && folderID == s.drafts) {
+		if seen == nil || (unsent[m.ID] && m.IsDraft != nil && !*m.IsDraft) || (s.drafts != "" && folderID == s.drafts) {
 			m.archiveID = id
 			todo = append(todo, m)
 			continue
@@ -576,7 +583,7 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 		}
 		// The marker clears only after the message is stored and its
 		// observation is saved.
-		if err := s.download(ctx, parent, []DeltaMessage{{ID: id, ReceivedDateTime: info.ReceivedDateTime, Categories: info.Categories, IsRead: info.IsRead, archiveID: known[id]}}); err != nil {
+		if err := s.download(ctx, parent, []DeltaMessage{{ID: id, ReceivedDateTime: info.ReceivedDateTime, Categories: info.Categories, IsRead: info.IsRead, IsDraft: info.IsDraft, archiveID: known[id]}}); err != nil {
 			s.cursors[key] = parent
 			return err
 		}
@@ -759,8 +766,12 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 				continue
 			}
 		}
-		if err := importer.IngestRawMessage(ctx, s.st, s.sourceID, s.opts.Email, s.opts.AttachmentsDir,
-			labelIDs, r.msg.ID, hex.EncodeToString(sum[:]), r.raw, r.msg.ReceivedDateTime, s.log, s.opts.RelayedSenders); err != nil {
+		var sent sql.NullBool
+		if r.msg.IsDraft != nil {
+			sent = sql.NullBool{Bool: !*r.msg.IsDraft, Valid: true}
+		}
+		if err := importer.IngestRawMessageWithSentState(ctx, s.st, s.sourceID, s.opts.Email, s.opts.AttachmentsDir,
+			labelIDs, r.msg.ID, hex.EncodeToString(sum[:]), r.raw, r.msg.ReceivedDateTime, s.log, s.opts.RelayedSenders, sent); err != nil {
 			storeErr = fmt.Errorf("store message %s: %w", r.msg.ID, err)
 			s.sum.Errors++
 			if r.msg.archiveID == 0 {
