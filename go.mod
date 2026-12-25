@@ -48,7 +48,7 @@ require (
 	github.com/icholy/digest v1.2.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/jhillyerd/enmime/v2 v2.5.0
-	github.com/kenn-io/kennembed v0.0.0-20261222231105-2252464de241
+	github.com/kenn-io/kennembed v0.4.0
 	github.com/mattn/go-isatty v0.0.24
 	github.com/mattn/go-runewidth v0.0.31
 	github.com/mattn/go-sqlite3 v1.14.53
@@ -64,7 +64,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/teambition/rrule-go v1.8.2
 	github.com/yuin/goldmark v1.8.6
-	go.kenn.io/docbank v0.22.1-0.20261225055408-f73c5c4d612b
+	go.kenn.io/docbank v0.22.1-0.20261225092218-90b1ece48a88
 	go.kenn.io/kata v0.28.0
 	go.kenn.io/kit v0.72.1-0.20261225055912-53cb73ac13ec
 	go.opentelemetry.io/otel v1.48.0
