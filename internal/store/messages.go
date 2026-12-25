@@ -6028,23 +6028,19 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 			s.ensureConversationFastPathHook()
 		}
 		// Even a no-op SQLite upsert advances the AUTOINCREMENT counter.
-		if (title == "" || title == priorTitle) && (legacy || priorType == conversationType) {
+		if legacy || (priorType == conversationType && (title == "" || title == priorTitle)) {
 			ok = true
 			return nil
 		}
 		q := boundQuerier{ctx: ctx, q: tx}
-		if legacy {
-			id, err = ensureConversation(q, s.dialect, sourceID, providerID, title)
-		} else {
-			id, err = ensureConversationWithType(q, s.dialect, sourceID, providerID, conversationType, title)
-		}
+		id, err = ensureConversationWithType(q, s.dialect, sourceID, providerID, conversationType, title)
 		if err != nil {
 			return err
 		}
 		ok = true
 		// A Beeper self proof is valid only for the room type it was observed
 		// in, so a type change can change the room's attributed activity.
-		if !legacy && priorType != conversationType {
+		if priorType != conversationType {
 			return markConversationPolicyActivityDirtyWith(q, id)
 		}
 		return nil
