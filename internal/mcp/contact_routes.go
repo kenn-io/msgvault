@@ -25,7 +25,7 @@ func findContactCandidatesDefinition() toolDefinition {
 	d := readDefinition(ToolFindContactCandidates,
 		"Find durable people by saved names, current structured names or bound observed names. All literal whitespace tokens must match; SQL wildcard characters are literal. Returns every candidate with a stable person_uid and explicit ambiguity, even with limit=1. Choose the person before getting routes; never silently select a duplicate. "+contactRouteHandling,
 		closedObject(map[string]*jsonschema.Schema{
-			"query":    stringSchema("Name query: 1..256 UTF-8 bytes, at most 16 tokens; ignores letter case and Latin and Greek accents"),
+			"query":    stringSchema("1..256 UTF-8 bytes, at most 16 tokens; ignores case and Latin/Greek accents"),
 			"limit":    boundedIntegerWithDefault("Maximum candidates, default 20", 1, 100, 20),
 			"after_id": boundedIntegerSchema("Last candidate person_id from the previous page", 0, contract.MaxJSONSafeInteger),
 		}, "query"), outputSchemaFor[store.ContactCandidatePage](), (*handlers).findContactCandidates)
