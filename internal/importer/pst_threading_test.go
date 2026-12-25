@@ -91,7 +91,8 @@ func TestPstThreadingPipeline(t *testing.T) {
 				require.NoError(err)
 				sourceID := fmt.Sprintf("pst-synthetic-%d", i)
 				require.NoError(IngestRawMessage(t.Context(), st, src.ID, "owner@example.test", "", nil, sourceID, strconv.Itoa(i), raw, time.Time{}, slog.Default(), nil))
-				require.NoError(recordPstMessageHeaders(t.Context(), st, src.ID, sourceID, raw))
+				_, err = recordPstMessageHeaders(t.Context(), st, src.ID, sourceID, raw)
+				require.NoError(err)
 			}
 			require.NoError(st.ResolveEmailReplyParentsContext(t.Context(), src.ID, 0, nil))
 			require.NoError(st.ReconcilePstEmailThreadsContext(t.Context(), src.ID))
@@ -170,4 +171,27 @@ func TestImportPst_RerunRepairsMissingIdentifiers(t *testing.T) {
 		require.NoError(err)
 		assert.Equal(rawBefore[id], sha256.Sum256(raw))
 	}
+}
+
+func TestPstMessageIngester_RebuildsAnalyticsOnlyForSavedMail(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("pst", "owner@example.test")
+	require.NoError(err)
+	revision := func() int64 {
+		n, err := st.DerivedDataRevisionContext(t.Context())
+		require.NoError(err)
+		return n
+	}
+	dir := t.TempDir()
+	ingest := func(files ...pstreader.AttachmentEntry) {
+		raw, err := pstreader.BuildRFC5322(&pstreader.MessageEntry{Subject: "report", SenderEmail: "sender@example.test", BodyText: "see attached"}, files)
+		require.NoError(err)
+		require.NoError(pstMessageIngester(nil, nil)(t.Context(), st, src.ID, src.Identifier, dir, nil, "pst-a-1", "hash", raw, time.Unix(1, 0), slog.Default()))
+	}
+	before := revision()
+	ingest(pstFile("a.bin"))
+	require.Equal(before, revision(), "the next export includes a new email and its file")
+	ingest(pstFile("a.bin"), pstFile("b.bin"))
+	require.Greater(revision(), before)
 }

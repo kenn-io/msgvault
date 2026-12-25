@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jhillyerd/enmime/v2"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/store"
@@ -17,7 +16,7 @@ import (
 
 // updateEarlierCopy gives every earlier copy the files it lacks, and the first one this folder label and its remote images.
 func updateEarlierCopy(
-	ctx context.Context, st *store.Store, messageIDs []int64, labelID int64, raw []byte,
+	ctx context.Context, st *store.Store, messageIDs []int64, labelID int64, raw []byte, exported bool,
 	attachmentsDir string, log *slog.Logger, images *remoteimage.Fetcher,
 ) error {
 	if labelID != 0 {
@@ -30,7 +29,7 @@ func updateEarlierCopy(
 	parsed, _ := mime.ParseWithRecovery(raw, "(MIME parse error)")
 	var errs []error
 	for _, id := range messageIDs {
-		errs = append(errs, addMissingFiles(context.WithoutCancel(ctx), st, attachmentsDir, id, parsed.Attachments))
+		errs = append(errs, addMissingFiles(context.WithoutCancel(ctx), st, attachmentsDir, id, parsed.Attachments, exported))
 	}
 	if images == nil || attachmentsDir == "" {
 		return errors.Join(errs...)
@@ -39,7 +38,7 @@ func updateEarlierCopy(
 }
 
 // addMissingFiles saves the files no row holds, and never rewrites a saved row.
-func addMissingFiles(ctx context.Context, st *store.Store, attachmentsDir string, messageID int64, files []mime.Attachment) (errs error) {
+func addMissingFiles(ctx context.Context, st *store.Store, attachmentsDir string, messageID int64, files []mime.Attachment, exported bool) (errs error) {
 	rows, err := st.MessageMIMEAttachmentsContext(ctx, messageID)
 	if err != nil {
 		return &attachmentCompletionError{fmt.Errorf("list attachments: %w", err)}
@@ -61,7 +60,7 @@ func addMissingFiles(ctx context.Context, st *store.Store, attachmentsDir string
 				row.SourcePartKey += ":" + row.ContentHash
 			}
 			row.KeepUnkeyed = true
-			err = st.UpsertAttachmentRecordWithStats(ctx, messageID, *row, true)
+			err = st.UpsertAttachmentRecordWithStats(ctx, messageID, *row, exported)
 		}
 		if err != nil {
 			errs = errors.Join(errs, &attachmentCompletionError{fmt.Errorf("add attachment %q: %w", f.Filename, err)})
@@ -84,11 +83,11 @@ func archiveEarlierImages(
 	return errors.Join(err, ctx.Err())
 }
 
-// earlierPstCopies returns other PSTs' copies of raw, which may have more files or fewer.
+// earlierPstCopies returns other PSTs' copies of raw: those with its exact files or, with none, those with more or fewer.
 func earlierPstCopies(
 	ctx context.Context, st *store.Store, sourceID int64, archivePrefix string,
 	raw []byte, fallbackDate time.Time,
-) (matches []int64, err error) {
+) ([]int64, error) {
 	rfcID, _, _ := mime.ParseThreadingHeaders(raw)
 	copies, err := st.PstCopiesByMessageIDContext(ctx, sourceID, rfcID, archivePrefix)
 	if err != nil || len(copies) == 0 {
@@ -106,6 +105,9 @@ func earlierPstCopies(
 	if len(parsed.From) > 0 {
 		from = parsed.From[0].Email
 	}
+	var ids, exact []int64
+	var files [][]mime.Attachment
+	mixed := false // two copies hold files the other lacks, so they're different emails
 	for _, c := range copies {
 		if parseErr != nil || !c.SentAt.Valid || c.SentAt.Time.Unix() != sentAt.Unix() || c.From != from {
 			continue
@@ -119,25 +121,23 @@ func earlierPstCopies(
 		for _, r := range rows {
 			saved.Attachments = append(saved.Attachments, mime.Attachment{ContentHash: r.ContentHash})
 		}
-		if err == nil && originals[c.ID] != nil && saved.Subject == parsed.Subject && slices.Equal(pstBody(originals[c.ID]), pstBody(raw)) &&
-			(pstFilesWithin(saved.Attachments, parsed.Attachments) || pstFilesWithin(parsed.Attachments, saved.Attachments)) {
-			matches = append(matches, c.ID)
+		headers, _, _ := strings.Cut("\n"+string(originals[c.ID]), "\r\n\r\n")
+		sameSubject := saved.Subject == parsed.Subject || !strings.Contains(strings.ToLower(headers), "\nsubject:") // older versions could leave it out
+		if err == nil && originals[c.ID] != nil && sameSubject && saved.BodyText == parsed.BodyText && saved.BodyHTML == parsed.BodyHTML && pstFilesNest(saved.Attachments, parsed.Attachments) {
+			mixed = mixed || slices.ContainsFunc(files, func(f []mime.Attachment) bool { return !pstFilesNest(f, saved.Attachments) })
+			ids, files = append(ids, c.ID), append(files, saved.Attachments)
+			if pstFilesWithin(saved.Attachments, parsed.Attachments) && pstFilesWithin(parsed.Attachments, saved.Attachments) {
+				exact = append(exact, c.ID)
+			}
 		}
 	}
-	return matches, nil
+	if mixed || len(exact) > 0 {
+		return exact, nil
+	}
+	return ids, nil
 }
 
-// pstBody returns raw's text and HTML. Its files, which some exports can't read, are base64.
-func pstBody(raw []byte) (body []string) {
-	part, err := enmime.ReadParts(strings.NewReader(string(raw)))
-	if err != nil {
-		return []string{string(raw)}
-	}
-	for _, p := range part.DepthMatchAll(func(p *enmime.Part) bool { return p.Header.Get("Content-Transfer-Encoding") == "quoted-printable" }) {
-		body = append(body, p.ContentType, string(p.Content))
-	}
-	return body
-}
+func pstFilesNest(a, b []mime.Attachment) bool { return pstFilesWithin(a, b) || pstFilesWithin(b, a) }
 
 func pstFilesWithin(some, all []mime.Attachment) bool {
 	return !slices.ContainsFunc(some, func(a mime.Attachment) bool {

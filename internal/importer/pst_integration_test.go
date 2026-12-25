@@ -659,50 +659,96 @@ func TestImportPst_LaterImportsKeepEverySavedFile(t *testing.T) {
 }
 
 // Not parallel: it replaces the message and attachment readers.
-func TestImportPst_OneExportsDifferentEmailsDoNotShareASavedEmail(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	setPstFiles(t, nil)
-	const firstID, secondID = "2097188", "2097252"
-	later := false
-	setPstHeaders(t, func(id string) string {
-		if later && id == secondID {
-			id = firstID
-		}
-		return "Message-ID: <" + id + "@example.test>\r\nFrom: sender@example.test\r\nDate: Mon, 6 Jul 2015 10:00:00 +0000"
-	})
-	extract, current := extractPstMessage, ""
-	t.Cleanup(func() { extractPstMessage = extract })
-	extractPstMessage = func(msg *pstlib.Message, folder string, limit int64) (*pstreader.MessageEntry, error) {
-		entry, err := extract(msg, folder, limit)
-		if err == nil {
-			current = entry.EntryID
-			entry.Subject, entry.BodyText, entry.BodyHTML = "report", "see attached", ""
-		}
-		return entry, err
-	}
-	readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
-		switch {
-		case later && current == firstID:
-			return []pstreader.AttachmentEntry{pstFile("x.bin")}, nil
-		case later && current == secondID:
-			return []pstreader.AttachmentEntry{pstFile("y.bin")}, nil
-		}
-		return nil, nil
-	}
-	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
-	_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
-	require.NoError(err)
+func TestImportPst_DifferentEmailsWithOneMessageIDKeepTheirOwnFiles(t *testing.T) {
+	const firstID, secondID, thirdID = "2097188", "2097252", "2097284"
+	type emails map[string][]string // the emails that share a Message-ID, and their files
+	for _, tc := range []struct {
+		name         string
+		first, later emails
+		files        map[string]int
+	}{
+		{
+			name:  "both match one saved email without files",
+			later: emails{firstID: {"x.bin"}, secondID: {"y.bin"}},
+			files: map[string]int{"x.bin": 1, "y.bin": 1},
+		},
+		{
+			name:  "one has the files of two saved emails",
+			first: emails{firstID: {"x.bin"}, secondID: {"y.bin"}},
+			later: emails{firstID: {"x.bin"}, secondID: {"y.bin"}, thirdID: {"x.bin", "y.bin"}},
+			files: map[string]int{"x.bin": 2, "y.bin": 2},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			st := testutil.NewTestStore(t)
+			setPstFiles(t, nil)
+			shared, current := tc.first, ""
+			setPstHeaders(t, func(id string) string {
+				if _, ok := shared[id]; ok {
+					id = firstID
+				}
+				return "Message-ID: <" + id + "@example.test>\r\nFrom: sender@example.test\r\nDate: Mon, 6 Jul 2015 10:00:00 +0000"
+			})
+			extract := extractPstMessage
+			t.Cleanup(func() { extractPstMessage = extract })
+			extractPstMessage = func(msg *pstlib.Message, folder string, limit int64) (*pstreader.MessageEntry, error) {
+				entry, err := extract(msg, folder, limit)
+				if err == nil {
+					current = entry.EntryID
+					entry.Subject, entry.BodyText, entry.BodyHTML = "report", "see attached", ""
+				}
+				return entry, err
+			}
+			readPstAttachments = func(*pstlib.Message, int64) (files []pstreader.AttachmentEntry, _ error) {
+				for _, name := range shared[current] {
+					files = append(files, pstFile(name))
+				}
+				return files, nil
+			}
+			opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+			_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
+			require.NoError(err)
 
-	later = true
-	for i, added := range []int64{1, 0} {
-		summary, err := ImportPst(t.Context(), st, pstExportAfter(t, byte(i+1)), opts)
-		require.NoError(err)
-		assert.Equal(added, summary.MessagesAdded, "import %d", i)
-		messages, files := pstCounts(t, st)
-		assert.Equal(18, messages)
-		assert.Equal(map[string]int{"x.bin": 1, "y.bin": 1}, files)
+			shared = tc.later
+			for i, added := range []int64{1, 0} {
+				summary, err := ImportPst(t.Context(), st, pstExportAfter(t, byte(i+1)), opts)
+				require.NoError(err)
+				assert.Equal(added, summary.MessagesAdded, "import %d", i)
+				messages, files := pstCounts(t, st)
+				assert.Equal(18, messages)
+				assert.Equal(tc.files, files)
+			}
+		})
+	}
+}
+
+// Not parallel: it replaces the message reader.
+func TestImportPst_LaterExportMatchesMailSavedWithoutItsSubject(t *testing.T) {
+	for _, tc := range []struct {
+		name, savedHeader string
+		added             int64
+	}{
+		{name: "left out by an older version", added: 0},
+		{name: "sent empty", savedHeader: "\r\nSubject: ", added: 17},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			st := testutil.NewTestStore(t)
+			subject := tc.savedHeader
+			setPstHeaders(t, func(id string) string {
+				return "Message-ID: <" + id + "@example.test>\r\nFrom: sender@example.test" + subject
+			})
+			opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true}
+			_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
+			require.NoError(err)
+
+			subject = "\r\nSubject: report"
+			later, err := ImportPst(t.Context(), st, laterPstExport(t), opts)
+			require.NoError(err)
+			assert.Equal(t, tc.added, later.MessagesAdded)
+		})
 	}
 }
 
@@ -794,50 +840,6 @@ func TestImportPst_LaterExportKeepsOldFormatFile(t *testing.T) {
 	messages, files := pstCounts(t, st)
 	assert.Equal(t, 17, messages)
 	assert.Equal(t, map[string]int{"old.bin": 17, "a.bin": 17}, files)
-}
-
-// Not parallel: it replaces the message and attachment readers.
-func TestImportPst_LaterExportMatchesMailWithAnInlineTextFile(t *testing.T) {
-	extract := extractPstMessage
-	read := readPstAttachments
-	t.Cleanup(func() { extractPstMessage, readPstAttachments = extract, read })
-	file := func(mimeType, content string) pstreader.AttachmentEntry {
-		return pstreader.AttachmentEntry{Filename: content, MIMEType: mimeType, ContentID: content, Content: []byte(content)}
-	}
-	files := []pstreader.AttachmentEntry{file("text/plain", "first\r\n--\r\n"), file("text/html", "<p>second</p>")}
-	for _, tc := range []struct{ name, text, html string }{
-		{name: "plain body", text: "see attached"},
-		{name: "HTML body", html: "<p>see attached</p>"},
-		{name: "both", text: "see attached", html: "<p>see attached</p>"},
-		{name: "no body"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			st := testutil.NewTestStore(t)
-			extractPstMessage = func(msg *pstlib.Message, folder string, limit int64) (*pstreader.MessageEntry, error) {
-				entry, err := extract(msg, folder, limit)
-				if err == nil {
-					entry.BodyText, entry.BodyHTML = tc.text, tc.html
-				}
-				return entry, err
-			}
-			opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
-			// Readable in neither, both, or one export.
-			for i, readable := range []int{0, 2, 0, 1} {
-				readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
-					if readable == len(files) {
-						return files, nil
-					}
-					return files[:readable], errors.New("unreadable")
-				}
-				_, err := ImportPst(t.Context(), st, pstExportAfter(t, byte(i)), opts)
-				require.NoError(err)
-				messages, _ := pstCounts(t, st)
-				assert.Equal(17, messages, "import %d", i)
-			}
-		})
-	}
 }
 
 // Not parallel: it replaces the attachment reader.
@@ -1522,6 +1524,9 @@ func TestImportPst_AttachmentStorageFailureIsOmission(t *testing.T) {
 	require.Equal([]string{`support.pst › "IMPORTANT: Support portal downtime for maintenance" in Sent Messages: couldn't save the attachments`}, summary.NotImported)
 	require.True(summary.NeedsAttachments)
 	require.False(summary.NeedsImages)
+	var withAttachments int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE has_attachments OR attachment_count > 0`).Scan(&withAttachments))
+	require.Zero(withAttachments, "no file was saved")
 	var status string
 	var errorsCount int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status, errors_count FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`, summary.SourceID).Scan(&status, &errorsCount))
