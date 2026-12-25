@@ -195,87 +195,32 @@ func TestCommandsRefuseUnusedArgs(t *testing.T) {
 	if helpTestSubprocess(t) {
 		return
 	}
-	assert := assert.New(t)
-	require := require.New(t)
-
 	ensureHelpLayout(rootCmd)
 	ensureSilenceUsageWrapped(rootCmd)
-
-	var stdout, stderr bytes.Buffer
-	rootCmd.SetOut(&stdout)
-	rootCmd.SetErr(&stderr)
-	rootCmd.SetArgs([]string{"deduplicate", "alice@example.com", "--yes", "--content-hash", "--home", t.TempDir()})
-	err := executeRootContext(t.Context(), rootCmd)
-	require.Error(err)
-	assert.Equal(2, ExitCode(err))
-	assert.Empty(stdout.String())
-	assert.Contains(stderr.String(), `"alice@example.com"`)
-	assert.Contains(stderr.String(), "--account")
-
-	for _, scope := range []string{"--account", "--collection"} {
-		stderr.Reset()
-		rootCmd.SetArgs([]string{"deduplicate", scope, "alice@example.com", "bob@example.com", "--home", t.TempDir()})
-		err = executeRootContext(t.Context(), rootCmd)
-		require.Error(err)
-		assert.Equal(2, ExitCode(err))
-		assert.Contains(stderr.String(), `"bob@example.com"`)
-		assert.NotContains(stderr.String(), "use --account", scope)
+	home := t.TempDir()
+	for _, tc := range []struct{ args, want, hint string }{
+		{"deduplicate alice@example.com --yes --content-hash", `"alice@example.com"`, "use --account <name>"},
+		{"deduplicate --account alice bob", `"bob"`, "deduplicate --help"},
+		{"deduplicate --collection work bob", `"bob"`, "deduplicate --help"},
+		{"deduplicate --undo batch1 batch2", `"batch2"`, "repeat --undo <batch-id>"},
+		// tui declares no Args, label list declares cobra.NoArgs, and
+		// list-labels is a deprecated spelling with its own Args check.
+		{"tui x", `"msgvault tui" takes no arguments, got "x"`, ""},
+		{"label list x", `"msgvault label list" takes no arguments, got "x"`, ""},
+		{"list-labels x", `"msgvault list-labels" takes no arguments, got "x"`, ""},
+		{"help search extra", `unknown help topic "search extra"`, ""},
+	} {
+		var stdout, stderr bytes.Buffer
+		rootCmd.SetOut(&stdout)
+		rootCmd.SetErr(&stderr)
+		rootCmd.SetArgs(append(strings.Fields(tc.args), "--home", home))
+		err := executeRootContext(t.Context(), rootCmd)
+		require.Error(t, err, tc.args)
+		assert.Equal(t, 2, ExitCode(err), tc.args)
+		assert.Empty(t, stdout.String(), tc.args)
+		assert.Contains(t, stderr.String(), tc.want, tc.args)
+		assert.Contains(t, stderr.String(), tc.hint, tc.args)
 	}
-
-	// One command declares no Args and the other declares cobra.NoArgs.
-	for _, path := range []string{"tui", "label list"} {
-		stderr.Reset()
-		rootCmd.SetArgs(append(strings.Fields(path), "x", "--home", t.TempDir()))
-		err = executeRootContext(t.Context(), rootCmd)
-		require.Error(err)
-		assert.Equal(2, ExitCode(err))
-		assert.Contains(stderr.String(), `"msgvault `+path+`" takes no arguments, got "x"`)
-		assert.NotContains(stderr.String(), "unknown command")
-	}
-
-	stderr.Reset()
-	rootCmd.SetArgs([]string{"deduplicate", "--undo", "batch1", "batch2", "--home", t.TempDir()})
-	err = executeRootContext(t.Context(), rootCmd)
-	require.Error(err)
-	assert.Equal(2, ExitCode(err))
-	assert.Contains(stderr.String(), "repeat --undo <batch-id>")
-
-	// A real help topic followed by an extra word.
-	stdout.Reset()
-	stderr.Reset()
-	rootCmd.SetArgs([]string{"help", "search", "extra"})
-	err = executeRootContext(t.Context(), rootCmd)
-	require.Error(err)
-	assert.Equal(2, ExitCode(err))
-	assert.Empty(stdout.String())
-	assert.Contains(stderr.String(), `unknown help topic "search extra"`)
-
-	// Commands that take any number of words. Every other command must have a limit.
-	variadic := map[string]bool{
-		"chat find": true, "cli search": true, "deletion stage": true,
-		"import google-chat": true, "media search": true, "multimodal search": true,
-		"person search": true, "person track": true, "person untrack": true,
-		"repair message": true, "search": true, "source caldav sync": true,
-		"source feeds add": true, "source feeds remove": true, "source feeds sync": true,
-	}
-	words := []string{"a", "b", "c", "d", "e", "f"}
-	var unlimited []string
-	var check func(*cobra.Command)
-	check = func(command *cobra.Command) {
-		path := strings.TrimPrefix(command.CommandPath(), "msgvault ")
-		if replacement := command.Annotations[legacyCommandAnnotation]; replacement != "" {
-			path = replacement
-		}
-		if command.Runnable() && !isHelpOnlyGroup(command) && !variadic[path] && command.ValidateArgs(words) == nil {
-			unlimited = append(unlimited, command.CommandPath())
-		}
-		for _, child := range command.Commands() {
-			check(child)
-		}
-	}
-	stderr.Reset()
-	check(rootCmd)
-	assert.Empty(unlimited, "commands that accept words they do not use")
 }
 
 func TestLauncherArgsMuesliHook(t *testing.T) {

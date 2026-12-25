@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"go.kenn.io/kit/cliargs"
 	"go.kenn.io/msgvault/internal/cligrammar"
 )
 
@@ -54,7 +55,6 @@ func ensureCommandGrammar(root *cobra.Command) {
 	for name, definition := range grammarGroups {
 		topLevelCommandGroups[name] = definition.group
 	}
-	refuseUnusedArgs(root)
 	for _, move := range cligrammar.Moves() {
 		original := directCommand(root, move.Legacy)
 		if original == nil {
@@ -78,9 +78,7 @@ func ensureCommandGrammar(root *cobra.Command) {
 		if directCommand(parent, name) != nil {
 			panic("duplicate canonical CLI path: " + move.Canonical)
 		}
-		canonical := cloneCommandDefinition(original, name)
-		markLegacyCommandTree(original, move.Canonical)
-		parent.AddCommand(canonical)
+		parent.AddCommand(cloneCommandDefinition(original, name))
 	}
 	// Commands added after the grammar have only canonical paths.
 	directCommand(root, "message").AddCommand(newMessageSendCommand())
@@ -116,11 +114,17 @@ func ensureCommandGrammar(root *cobra.Command) {
 	if search := directCommand(root, "search"); search != nil && !slices.Contains(search.Aliases, "find") {
 		search.Aliases = append(search.Aliases, "find")
 	}
+	refuseExtraHelpWords(root)
+	cliargs.RefuseExtra(root)
+	// Marking gives a command an Args check, which RefuseExtra would leave as is.
+	for _, move := range cligrammar.Moves() {
+		markLegacyCommandTree(directCommand(root, move.Legacy), move.Canonical)
+	}
 }
 
-// Cobra accepts any words for a command that declares no Args, then drops them.
-func refuseUnusedArgs(root *cobra.Command) {
-	// Cobra's help command would print a topic's help and drop the words after it.
+// RefuseExtra leaves Cobra's help command alone, and that command prints a
+// topic's help and drops the words after it.
+func refuseExtraHelpWords(root *cobra.Command) {
 	root.InitDefaultHelpCmd()
 	directCommand(root, "help").Args = func(cmd *cobra.Command, args []string) error {
 		if _, rest, err := cmd.Root().Find(args); err != nil || len(rest) > 0 {
@@ -129,16 +133,6 @@ func refuseUnusedArgs(root *cobra.Command) {
 		}
 		return nil
 	}
-	var walk func(*cobra.Command)
-	walk = func(command *cobra.Command) {
-		if command.Args == nil && command.Runnable() {
-			command.Args = cobra.NoArgs
-		}
-		for _, child := range command.Commands() {
-			walk(child)
-		}
-	}
-	walk(root)
 }
 
 func directCommand(parent *cobra.Command, name string) *cobra.Command {
