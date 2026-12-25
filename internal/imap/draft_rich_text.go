@@ -677,7 +677,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if edit.Start == 0 && firstList >= 0 && len(spans) > 0 && spans[0].inList && strings.HasSuffix(edit.New, "\n") && strings.TrimSpace(draftListMarkers.ReplaceAllString("\n"+strings.ReplaceAll(plain[:spans[0].start], "*", ""), "")) == "" {
 				at, inList = firstList, false
 			}
-			if at >= 0 && !(inList && strings.Contains(edit.New, "\n")) {
+			if at >= 0 && (!inList || !strings.Contains(edit.New, "\n")) {
 				spans = slices.Insert(spans, i, draftTextSpan{start: edit.Start, end: edit.Start, htmlStart: at, htmlEnd: at, layout: true, edits: []udiff.Edit{{New: edit.New}}})
 				continue
 			}
