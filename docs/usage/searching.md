@@ -92,9 +92,12 @@ Terms shorter than three Unicode characters, terms containing NUL or invalid UTF
 
 msgvault supports a local subset of Gmail-like search syntax.
 
+Sender names, subjects, attachment filenames, and labels match without Latin accents, including in exclusions.
+For example, `from:zoe` finds Zoë, and `subject:cafe` finds Café.
+
 | Operator | Description | Example |
 |---|---|---|
-| `from:` | Sender name, address, or domain | `from:alice@example.com` |
+| `from:` | Sender name, address, or domain | `from:alice@example.com`, `from:"Alice Example"` |
 | `to:` | Recipient address | `to:bob@example.com` |
 | `cc:` | CC recipient | `cc:team@example.com` |
 | `bcc:` | BCC recipient | `bcc:admin@example.com` |
@@ -116,6 +119,23 @@ msgvault supports a local subset of Gmail-like search syntax.
 | `include:cold` | Include cold large chat rooms (lexical search only) | `include:cold release` |
 
 Bare words and `"quoted phrases"` run a full-text search across message subjects and bodies.
+
+### Quotes, dates, and pasted addresses
+
+- Curly quotes (`“annual plan”`, `‘annual plan’`, `„annual plan“`), angle quotes (`«annual plan»`), and paired single quotes (`'annual plan'`) work like straight double quotes, including after a filter such as `subject:`. Paired quotes keep `subject:'2026 | budget'` together as one phrase. Apostrophes inside words and unmatched single quotes stay literal, as in `O’Neil` or `the '26 plan`.
+- Write dates as `YYYY-MM-DD`. Slash dates work only when they have one reading: `after:20/05/2026` is May 20, while `after:02/05/2026` could be February 5 or May 2 and returns an error.
+- `from:`, `to:`, `cc:`, and `bcc:` accept an address pasted from a mail header, such as `from:"Example, Alice <alice@example.com>"`, and ignore a comma or semicolon at the end. The display name can contain `@`, as in `from:"@alice <alice@example.com>"`. Use one address per filter. To exclude two senders, write `-from:alice@example.com -from:bob@example.com`.
+
+### Words and symbols that don't combine terms
+
+Every word must match already, so leave out `AND`. msgvault searches for an unquoted `AND`, `OR`, or `NOT` as an ordinary word, doesn't group words in parentheses or braces, and shows a warning with the form to use:
+
+- For `annual AND plan`, use `annual plan`.
+- For `annual NOT draft`, use `annual -draft`.
+- For `annual OR yearly` or `{annual yearly}`, use `annual | yearly`.
+- For `subject:(annual plan)`, use `subject:annual subject:plan`.
+
+Vector and hybrid searches in the CLI don't show these warnings.
 
 ### Exclude terms and filters
 
@@ -144,15 +164,17 @@ Several confirmed addresses can deliver into one archive source, for example wor
 - Confirming or removing an address updates the messages it affects before the command returns. If that update is interrupted, the running daemon or the next sync finishes it, and Explore lists each source with waiting messages alongside a Retry option.
 - Both operators work in full-text, vector, and hybrid search.
 
-In the TUI account picker and the Web UI's Explore account filter, a source whose confirmed addresses split its mail lists each address under it, plus an **Unattributed** entry for mail that no confirmed address claims. The **Unattributed** entry also appears while older mail is still waiting for repair. MCP tools accept the same entries as their `account` argument: the keys that `get_stats` lists (`identity:...` or `unattributed:...`). A source's own address or display name, in any letter case, still selects that whole source, while any other confirmed address selects the mail attributed to it on every source.
+In the TUI account picker and the Web UI's Explore account filter, a source whose confirmed addresses split its mail lists each address under it, plus an **Unattributed** entry for mail that no confirmed address claims. The **Unattributed** entry also appears while older mail is still waiting for repair. MCP tools accept the same entries as their `account` argument: the keys that `get_stats` lists (`identity:...` or `unattributed:...`). A source's own address or display name, in any letter case, still selects that whole source, while any other confirmed address selects the mail attributed to it on every source. If several sources share an address, [pass `source_id`](chat.md#accounts-that-share-an-address) to pick one.
 
 Delivery headers are routing hints rather than proof that you own an address, and attribution never lets msgvault send from it. The [design record](https://github.com/kenn-io/msgvault/blob/main/docs/internal/received-as-identity-design.md) lists the headers and the order msgvault trusts them in.
 
 ### Domain search
 
-`from:` matches full email addresses exactly, domains by suffix, and other values as literal substrings of the sender's name, address, or phone number. Every repeated `from:` value must match. On SQLite archives with metadata search indexes, sender fragments of at least three Unicode characters use those indexes instead of scanning every sender row; shorter fragments fall back to a full sender scan. On SQLite, when the search words, the dates, or both leave fewer than 2,048 messages, `msgvault search` checks the sender on only those messages instead.
+`from:` matches full email addresses exactly, domains as described below, and other values as literal substrings of the sender's name, address, or phone number. Every repeated `from:` value must match. On SQLite archives with metadata search indexes, sender fragments of at least three Unicode characters use those indexes instead of scanning every sender row; shorter fragments fall back to a full sender scan. On SQLite, when the search words, the dates, or both leave fewer than 2,048 messages, `msgvault search` checks the sender on only those messages instead.
 
-The `from:`, `to:`, `cc:`, and `bcc:` operators recognize bare domain names with common TLDs. For example, `from:example.com` matches all messages from the `example.com` domain. For uncommon TLDs, add an explicit `@` prefix, such as `from:@brand.pizza`.
+The `from:`, `to:`, `cc:`, and `bcc:` operators recognize bare domain names with common TLDs. For example, `from:example.com` matches all messages from the `example.com` domain, but not from `mail.example.com`. For uncommon TLDs, add an explicit `@` prefix, such as `from:@brand.pizza`.
+
+A dotted name can look like a domain, so these values also match the whole part of an address before the `@`. For example, `from:wei.wu` finds `wei.wu@example.com` and `bob@wei.wu`, but not `x.wei.wu@example.com`. To match only the domain, use `from:@wei.wu` or the same form with `to:`, `cc:`, or `bcc:`. For example, `to:@wei.wu` excludes `bob@wei.wu.com`.
 
 ## Match any of several searches
 
@@ -160,7 +182,7 @@ Put `|` between complete searches, for example `alpha beta | gamma`, to match me
 
 To search for a literal pipe, quote it as `"a | b"`, `'a | b'`, `subject:"a|b"`, or `label:"a|b"`. Every branch must contain search criteria, and a leading or trailing ` | `, such as `| foo` or `foo |`, returns an error. A query can have up to 8 branches, and OR results sort by date. DuckDB search needs direct access to SQLite to run pipe OR; its scanner fallback cannot run these queries.
 
-Pipe OR works in CLI `--mode=fts`, Web Explore full-text search, TUI fast and deep search, MCP `search_metadata`, HTTP message search and aggregates, and search-based deletion staging. Texts, including TUI Texts mode and the `/api/v1/text/*` endpoints, keep pipes as literal text. Vector, hybrid, semantic, and exact body-only search also read pipes as text.
+Pipe OR works in CLI `--mode=fts`, Web Explore full-text search, TUI fast and deep search, MCP `search_metadata`, HTTP message search and aggregates, and search-based deletion staging. Texts, including TUI Texts mode and the `/api/v1/text/*` endpoints, keep pipes as literal text. Vector, hybrid, semantic, and exact body-only search also read pipes as text. TUI semantic search reports invalid filters instead of searching for them as plain text.
 
 See [staged deletion with MCP](https://msgvault.io/docs/usage/chat/#staged-deletion-via-mcp) for search modes, supported sources, skipped matches, and selection limits.
 
@@ -374,5 +396,11 @@ msgvault search 'planning the next release after:2026-01-01' --mode vector --sor
 ```
 
 `after:` and `newer_than:` narrow candidates before semantic ranking. Passing `--sort date` displays the retrieved vector or hybrid page newest first; it does not select the newest messages from the entire archive. Increase `--limit` to consider more ranked hits. Leave `--sort` unset to preserve ranking.
+
+Keyword results are newest first. Pass `--sort relevance` to put the best match first, so a message with your words in its subject usually comes before a newer one that only mentions them. Searches with ` | `, searches with only filters, and archives without a full-text index stay newest first.
+
+```bash
+msgvault search 'annual plan' --sort relevance
+```
 
 When a first-page FTS query with free text finds nothing and hybrid is usable, search suggests `--mode hybrid` on stderr while keeping JSON stdout parseable.

@@ -37,29 +37,29 @@ func (f EntryKeyFacts) EntryKey() string {
 }
 
 // IsChatEntry reports whether a message is grouped under its conversation
-// entry. It is the Go equivalent of sqlIsChatPredicate.
+// entry. It is the Go equivalent of identityindex.IsChatSQL.
 func IsChatEntry(messageType, conversationType string) bool {
 	return identityindex.IsChat(messageType, conversationType)
 }
 
-// sqlMessageEntryKeyExpr renders the per-message entry key. alias prefixes
+// SQLMessageEntryKeyExpr renders the per-message entry key. alias prefixes
 // the source_id, source_message_id, and message_id columns ("" or "s.").
-func sqlMessageEntryKeyExpr(alias string) string {
+func SQLMessageEntryKeyExpr(alias string) string {
 	return "'source:' || CAST(" + alias + "source_id AS VARCHAR) || ':message:' || " +
 		"COALESCE(NULLIF(" + alias + "source_message_id, ''), CAST(" + alias + "message_id AS VARCHAR))"
 }
 
-// sqlConversationEntryKeyExpr renders the chat conversation entry key.
-func sqlConversationEntryKeyExpr(alias string) string {
+// SQLConversationEntryKeyExpr renders the chat conversation entry key.
+func SQLConversationEntryKeyExpr(alias string) string {
 	return "'source:' || CAST(" + alias + "source_id AS VARCHAR) || ':conversation:' || " +
 		"CAST(" + alias + "conversation_id AS VARCHAR)"
 }
 
-// sqlEntryKeyExpr renders the canonical entry key of one message row: the
+// SQLEntryKeyExpr renders the canonical entry key of one message row: the
 // conversation key for chat-classified rows, the message key otherwise.
 // Keep equivalent to EntryKeyFacts.EntryKey.
-func sqlEntryKeyExpr(alias string) string {
-	return "CASE WHEN " + sqlIsChatPredicate(alias+"message_type", alias+"conversation_type") +
-		"\n\t\tTHEN " + sqlConversationEntryKeyExpr(alias) +
-		"\n\t\tELSE " + sqlMessageEntryKeyExpr(alias) + " END"
+func SQLEntryKeyExpr(alias string) string {
+	return "CASE WHEN " + identityindex.IsChatSQL(alias+"message_type", alias+"conversation_type") +
+		"\n\t\tTHEN " + SQLConversationEntryKeyExpr(alias) +
+		"\n\t\tELSE " + SQLMessageEntryKeyExpr(alias) + " END"
 }

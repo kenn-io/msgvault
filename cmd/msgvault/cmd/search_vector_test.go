@@ -92,7 +92,7 @@ func TestOutputHybridResultsJSONHiddenTextPresent(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	done := captureStdout(t)
 	err := outputHybridResultsJSON(&daemonclient.CLIHybridSearch{Results: []daemonclient.CLIHybridSearchResult{
-		{ID: 1, Message: query.MessageSummary{HiddenTextPresent: true}},
+		{ID: 1, Message: query.MessageSummary{HiddenTextPresent: true, IsDraft: true}},
 		{ID: 2, Message: query.MessageSummary{HiddenTextPresent: false}},
 	}}, false)
 	out := done()
@@ -103,6 +103,8 @@ func TestOutputHybridResultsJSONHiddenTextPresent(t *testing.T) {
 	require.NoError(json.Unmarshal([]byte(out), &result))
 	require.Len(result.Results, 2)
 	assert.Equal(true, result.Results[0]["hidden_text_present"])
+	assert.Equal(true, result.Results[0]["is_draft"])
+	assert.Equal(false, result.Results[1]["is_draft"])
 	assert.Equal(false, result.Results[1]["hidden_text_present"])
 }
 

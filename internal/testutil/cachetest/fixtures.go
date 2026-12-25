@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -533,10 +534,10 @@ func WriteSyncState(t *testing.T, analyticsDir string, lastMessageID int64) {
 // WriteSyncStateAt writes a _last_sync.json file with an explicit timestamp.
 func WriteSyncStateAt(t *testing.T, analyticsDir string, lastMessageID int64, syncAt time.Time) {
 	t.Helper()
-	state := query.CacheSyncState{
+	state := cachepub.CacheSyncState{
 		LastMessageID: lastMessageID,
 		LastSyncAt:    syncAt,
-		SchemaVersion: query.CacheSchemaVersion,
+		SchemaVersion: cachepub.CacheSchemaVersion,
 		// These fingerprints hash zero rows in these fixtures, so they are
 		// the empty-input sha256 digest.
 		ConversationParticipantsFingerprint: "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -546,7 +547,7 @@ func WriteSyncStateAt(t *testing.T, analyticsDir string, lastMessageID int64, sy
 	WriteTestCacheState(t, analyticsDir, state)
 }
 
-func WriteTestCacheState(t *testing.T, analyticsDir string, state query.CacheSyncState) {
+func WriteTestCacheState(t *testing.T, analyticsDir string, state cachepub.CacheSyncState) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(analyticsDir, 0755), "MkdirAll analytics")
 	data, err := json.Marshal(state)
@@ -565,7 +566,7 @@ func CreateFakeParquet(t *testing.T, analyticsDir string) {
 	requirementsForTest.NoError(os.MkdirAll(msgDir, 0755), "MkdirAll messages")
 	requirementsForTest.NoError(os.WriteFile(filepath.Join(msgDir, "data.parquet"), []byte("fake"), 0o600), "write messages parquet")
 	// Other required tables use flat layout.
-	for _, dir := range query.RequiredParquetDirs {
+	for _, dir := range cachepub.RequiredParquetDirs {
 		if dir == "messages" {
 			continue
 		}
@@ -573,21 +574,21 @@ func CreateFakeParquet(t *testing.T, analyticsDir string) {
 		requirementsForTest.NoError(os.MkdirAll(d, 0755), "MkdirAll %s", dir)
 		requirementsForTest.NoError(os.WriteFile(filepath.Join(d, "data.parquet"), []byte("fake"), 0o600), "write %s parquet", dir)
 	}
-	state, err := query.ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	if err == nil {
-		fingerprint, fingerprintErr := query.CacheDatasetFingerprint(analyticsDir)
+		fingerprint, fingerprintErr := cachepub.CacheDatasetFingerprint(analyticsDir)
 		requirementsForTest.NoError(fingerprintErr)
 		state.PublishedAt = time.Now().UTC()
 		state.DatasetFingerprint = fingerprint
 		data, marshalErr := json.Marshal(state)
 		requirementsForTest.NoError(marshalErr)
-		requirementsForTest.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), data, 0o600))
+		requirementsForTest.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), data, 0o600))
 	}
 }
 
-func MustInspectCacheReadiness(t *testing.T, analyticsDir string) query.CacheReadiness {
+func MustInspectCacheReadiness(t *testing.T, analyticsDir string) cachepub.CacheReadiness {
 	t.Helper()
-	readiness, err := query.InspectCacheReadiness(analyticsDir)
+	readiness, err := cachepub.InspectCacheReadiness(analyticsDir)
 	require.NoError(t, err)
 	return readiness
 }

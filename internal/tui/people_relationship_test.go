@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 type fakePeopleRelationshipBackend struct {
@@ -57,7 +58,7 @@ func (b *fakePeopleRelationshipBackend) RelationshipCalendar(
 
 func relationshipCalendarMessage(t *testing.T, cmd tea.Cmd) peopleRelationshipLoadedMsg {
 	t.Helper()
-	for _, msg := range runBatchCommand(t, cmd) {
+	for _, msg := range tuitest.RunBatch(t, cmd) {
 		if loaded, ok := msg.(peopleRelationshipLoadedMsg); ok {
 			return loaded
 		}
@@ -76,7 +77,7 @@ func TestPeopleOverviewDraftOnlySkipsRelationshipCalendar(t *testing.T) {
 	model := peopleContentModel(backend, &contact)
 	cmd := model.beginPeopleRelationshipLoad()
 	assert.Nil(cmd)
-	overview := stripANSI(strings.Join(model.peopleContactTabLines(), "\n"))
+	overview := tuitest.StripANSI(strings.Join(model.peopleContactTabLines(), "\n"))
 	assert.Contains(overview, "No sent or received messages with this contact yet.")
 	assert.NotContains(overview, "has not loaded")
 	assert.NotContains(overview, "Press r to retry")
@@ -196,7 +197,7 @@ func TestPeopleRelationshipYearNavigationDoesNotAbandonAttributesLoad(t *testing
 		"calendar navigation must not invalidate unrelated Overview requests")
 	assert.True(model.peopleState.attributesLoading)
 
-	attributesLoaded := runPeopleCommandMessage[peopleAttributesLoadedMsg](t, attributesCmd)
+	attributesLoaded := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, attributesCmd)
 	model = sendMsg(t, model, attributesLoaded)
 	assert.False(model.peopleState.attributesLoading)
 	assert.True(model.peopleState.attributesLoaded)
@@ -373,8 +374,8 @@ func TestPeopleModeReentryRestartsAbandonedRelationshipLoad(t *testing.T) {
 	assert.Equal(modePeople, model.mode)
 	assert.True(model.peopleState.relationshipLoading)
 	require.NotNil(restarted, "re-entering Overview restarts the abandoned calendar request")
-	assert.Contains(stripANSI(model.renderView()), "Loading relationship activity")
-	assert.NotContains(stripANSI(model.renderView()), "Press r to retry")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Loading relationship activity")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "Press r to retry")
 
 	loaded := relationshipCalendarMessage(t, restarted)
 	require.Len(backend.calendarRequests, 1)

@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/tui/actions"
 )
 
 type meetingMessagesLoadedMsg struct {
@@ -166,7 +167,7 @@ func (m Model) handleMeetingSearchLoaded(msg meetingSearchLoadedMsg) (tea.Model,
 	m.meetingState.searchOffset = len(m.meetingState.messages)
 	m.meetingState.searchComplete = len(msg.messages) < searchPageSize
 	if active && msg.offset == 0 {
-		cmd := m.acceptedSearchAction(msg.query, searchModeFast, len(msg.messages))
+		cmd := m.acceptedSearchAction(msg.query, actions.SearchModeFast, len(msg.messages))
 		return m, cmd
 	}
 	return m, nil

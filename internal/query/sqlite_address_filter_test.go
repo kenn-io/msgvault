@@ -233,7 +233,7 @@ func TestSearchChecksCommonSenderOnNarrowHits(t *testing.T) {
 	dbtest.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	env := &testEnv{TestDB: dbtest.WrapDB(t, testutil.NewSQLiteTestStore(t).DB()), Ctx: t.Context()}
 	env.SeedStandardDataSet()
-	sender := env.AddParticipant(dbtest.ParticipantOpts{DisplayName: new("Morgan Reed")})
+	sender := env.AddParticipant(dbtest.ParticipantOpts{DisplayName: new("Morgan René")})
 	// Each filter alone reaches the limit, but their overlap is one below it.
 	const limit = 3
 	for range limit {
@@ -245,7 +245,7 @@ func TestSearchChecksCommonSenderOnNarrowHits(t *testing.T) {
 	env.EnableFTS()
 	env.Engine.senderCandidateLimitOverride = limit
 
-	for _, text := range []string{"from:morgan meeting after:2025-01-01", "from:morgan zanzibar after:2026-12-20", "from:morgan zanzibar", "from:morgan after:2026-12-20", "from:morgan zanzibar | from:absent zanzibar"} {
+	for _, text := range []string{"from:morgan meeting after:2025-01-01", "from:morgan zanzibar after:2026-12-20", "from:morgan zanzibar", "from:rene zanzibar", "from:morgan after:2026-12-20", "from:morgan zanzibar | from:absent zanzibar"} {
 		q := search.ParseOR(text)
 		assertMessageIDs(t, env.MustSearch(q, 3, 0), []int64{want})
 		plan := explainSearchPlan(t, env, q)

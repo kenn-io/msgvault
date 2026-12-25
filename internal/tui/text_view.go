@@ -8,6 +8,7 @@ import (
 	"github.com/mattn/go-runewidth"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/tui/render"
 )
 
 // renderTextView renders the current Texts mode view.
@@ -36,11 +37,13 @@ func (m Model) renderTextView() string {
 func (m Model) textHeaderView() string {
 	line1 := m.textTitleBar()
 
-	breadcrumb := m.textBreadcrumb()
-	statsStr := m.textStatsString()
-
-	breadcrumbStyled := m.styles.stats.Render(" " + breadcrumb + " ")
-	statsStyled := m.styles.stats.Render(statsStr + " ")
+	statsStyled := m.styles.Stats.Render(m.textStatsString() + " ")
+	// The totals keep their place; a long breadcrumb gets what's left.
+	room := m.width - lipgloss.Width(statsStyled) - lipgloss.Width(m.styles.Stats.Render("  "))
+	label, grouping := m.textBreadcrumbParts()
+	label = render.TruncateRunes(label, max(room-lipgloss.Width(grouping), 0))
+	breadcrumb := render.TruncateRunes(label+grouping, max(room, 0))
+	breadcrumbStyled := m.styles.Stats.Render(" " + breadcrumb + " ")
 	gap := max(m.width-
 		lipgloss.Width(breadcrumbStyled)-
 		lipgloss.Width(statsStyled), 0)
@@ -70,77 +73,74 @@ func (m Model) textTitleBar() string {
 	}
 
 	content := fmt.Sprintf("%s - %s", titleText, accountStr)
-	return m.styles.titleBar.Render(padRight(content, m.width-2))
+	return m.styles.TitleBar.Render(render.PadRight(content, m.width-2))
 }
 
 // textBreadcrumb builds the breadcrumb for the current text view.
 func (m Model) textBreadcrumb() string {
+	label, grouping := m.textBreadcrumbParts()
+	return label + grouping
+}
+
+// textBreadcrumbParts splits off the grouping name, which a narrow header
+// keeps while it shortens the rest.
+func (m Model) textBreadcrumbParts() (label, grouping string) {
+	drill := textDrillLabel(m.textState.filter.Drill())
 	switch m.textState.level {
-	case textLevelConversations:
-		return "Conversations"
+	case textLevelConversations, textLevelDrillConversations:
+		if drill == "" {
+			return "Conversations", ""
+		}
+		// Tab back to the conversation list keeps the filters.
+		if m.textState.level == textLevelConversations {
+			return drill, " (by Conversations)"
+		}
+		return drill, ""
 	case textLevelAggregate:
-		return m.textState.viewType.String()
-	case textLevelDrillConversations:
-		return fmt.Sprintf(
-			"%s: %s",
-			textViewTypePrefix(m.textState.viewType),
-			textDrillKey(m),
-		)
+		if drill == "" {
+			return m.textState.viewType.String(), ""
+		}
+		return drill, fmt.Sprintf(" (by %s)", m.textState.viewType)
 	case textLevelTimeline:
 		order := "\u2191 oldest first"
 		if m.textState.filter.SortDirection == query.SortDesc {
 			order = "\u2193 newest first"
 		}
-		return "Timeline " + order
+		return "Timeline " + order, ""
 	case textLevelDetail:
-		return "Message"
+		return "Message", ""
 	}
-	return ""
+	return "", ""
 }
 
-// textDrillKey returns the active drill filter key for breadcrumbs.
-func textDrillKey(m Model) string {
-	f := m.textState.filter
-	if f.ContactPhone != "" {
-		return truncateRunes(f.ContactPhone, 30)
+// textDrillLabel names every active drill filter, so the screen shows what
+// the rows and counts are limited to. The month is short, so it goes first
+// where a narrow header can't cut it off.
+func textDrillLabel(d query.TextDrill) string {
+	var parts []string
+	for _, part := range []struct{ prefix, key string }{
+		{"Time", d.TimePeriod},
+		{"Contact", d.ContactPhone},
+		{"Name", d.ContactName},
+		{"Source", d.SourceType},
+		{"Label", d.Label},
+	} {
+		if part.key != "" {
+			parts = append(parts, part.prefix+": "+render.TruncateRunes(textutil.SanitizeTerminal(part.key), 30))
+		}
 	}
-	if f.ContactName != "" {
-		return truncateRunes(f.ContactName, 30)
-	}
-	if f.SourceType != "" {
-		return f.SourceType
-	}
-	if f.Label != "" {
-		return truncateRunes(f.Label, 30)
-	}
-	return "?"
+	return strings.Join(parts, " > ")
 }
 
-// textViewTypePrefix returns a short prefix for text view breadcrumbs.
-func textViewTypePrefix(vt query.TextViewType) string {
-	switch vt {
-	case query.TextViewContacts:
-		return "Contact"
-	case query.TextViewContactNames:
-		return "Name"
-	case query.TextViewSources:
-		return "Source"
-	case query.TextViewLabels:
-		return "Label"
-	case query.TextViewTime:
-		return "Time"
-	default:
-		return "?"
-	}
-}
-
-// textStatsString builds the stats summary for the Texts header.
+// textStatsString builds the stats summary for the Texts header. The totals
+// count the lists, so a conversation and search results show none.
 func (m Model) textStatsString() string {
-	if m.textState.stats != nil {
+	overMessages := m.textState.level == textLevelTimeline || m.textState.level == textLevelDetail
+	if m.textState.stats != nil && !overMessages {
 		return fmt.Sprintf(
 			"%d msgs | %s",
 			m.textState.stats.MessageCount,
-			formatBytes(m.textState.stats.TotalSize),
+			render.FormatBytes(m.textState.stats.TotalSize),
 		)
 	}
 	return ""
@@ -163,22 +163,22 @@ func (m Model) textConversationsView() string {
 	if len(m.textState.conversations) == 0 && !m.loading {
 		var sb strings.Builder
 		// Still render header + separator for consistent height
-		sb.WriteString(m.styles.tableHeader.Render(
-			padRight("   Conversations", m.width),
+		sb.WriteString(m.styles.TableHeader.Render(
+			render.PadRight("   Conversations", m.width),
 		))
 		sb.WriteString("\n")
-		sb.WriteString(m.styles.separator.Render(
+		sb.WriteString(m.styles.Separator.Render(
 			strings.Repeat("\u2500", m.width),
 		))
 		sb.WriteString("\n")
-		sb.WriteString(m.styles.normalRow.Render(
-			padRight("   No conversations", m.width),
+		sb.WriteString(m.styles.NormalRow.Render(
+			render.PadRight("   No conversations", m.width),
 		))
 		sb.WriteString("\n")
 		// 1 "No data" + (pageSize-2) blanks = pageSize-1 data rows,
 		// then +1 info line = pageSize body rows total.
 		for i := 1; i < m.pageSize-1; i++ {
-			sb.WriteString(m.styles.normalRow.Render(
+			sb.WriteString(m.styles.NormalRow.Render(
 				strings.Repeat(" ", m.width),
 			))
 			sb.WriteString("\n")
@@ -243,11 +243,11 @@ func (m Model) textConversationsView() string {
 		lastMsgWidth, lastLabel,
 	)
 	sb.WriteString(
-		m.styles.tableHeader.Render(padRight(headerRow, m.width)),
+		m.styles.TableHeader.Render(render.PadRight(headerRow, m.width)),
 	)
 	sb.WriteString("\n")
 	sb.WriteString(
-		m.styles.separator.Render(strings.Repeat("\u2500", m.width)),
+		m.styles.Separator.Render(strings.Repeat("\u2500", m.width)),
 	)
 	sb.WriteString("\n")
 
@@ -258,19 +258,19 @@ func (m Model) textConversationsView() string {
 
 		indicator := listIndicatorBlank
 		if isCursor {
-			indicator = m.styles.cursorRow.Render("\u25b6  ")
+			indicator = m.styles.CursorRow.Render("\u25b6  ")
 		}
 
 		title := textutil.SanitizeTerminal(conv.Title)
 		if title == "" {
 			title = fmt.Sprintf("(conv %d)", conv.ConversationID)
 		}
-		title = truncateRunes(title, nameWidth)
+		title = render.TruncateRunes(title, nameWidth)
 		title = fmt.Sprintf("%-*s", nameWidth, title)
 
-		source := truncateRunes(conv.SourceType, sourceWidth)
+		source := render.TruncateRunes(conv.SourceType, sourceWidth)
 		source = fmt.Sprintf("%-*s", sourceWidth, source)
-		msgs := formatCount(conv.MessageCount)
+		msgs := render.FormatCount(conv.MessageCount)
 		lastMsg := textutil.FormatMessageDate(conv.LastMessageAt, "2006-01-02 15:04")
 
 		line := fmt.Sprintf(
@@ -282,16 +282,16 @@ func (m Model) textConversationsView() string {
 
 		var style lipgloss.Style
 		if isCursor {
-			style = m.styles.cursorRow
+			style = m.styles.CursorRow
 		} else if i%2 == 0 {
-			style = m.styles.normalRow
+			style = m.styles.NormalRow
 		} else {
-			style = m.styles.altRow
+			style = m.styles.AltRow
 		}
 
 		sb.WriteString(indicator)
 		sb.WriteString(
-			style.Render(padRight(line, m.width-3)),
+			style.Render(render.PadRight(line, m.width-3)),
 		)
 		sb.WriteString("\n")
 	}
@@ -300,7 +300,7 @@ func (m Model) textConversationsView() string {
 	dataRows := endRow - m.textState.scrollOffset
 	for i := dataRows; i < availRows; i++ {
 		sb.WriteString(
-			m.styles.normalRow.Render(strings.Repeat(" ", m.width)),
+			m.styles.NormalRow.Render(strings.Repeat(" ", m.width)),
 		)
 		sb.WriteString("\n")
 	}
@@ -323,22 +323,22 @@ func (m Model) textConversationsView() string {
 func (m Model) textAggregateView() string {
 	if len(m.textState.aggregateRows) == 0 && !m.loading {
 		var sb strings.Builder
-		sb.WriteString(m.styles.tableHeader.Render(
-			padRight(listIndicatorBlank+m.textState.viewType.String(), m.width),
+		sb.WriteString(m.styles.TableHeader.Render(
+			render.PadRight(listIndicatorBlank+m.textState.viewType.String(), m.width),
 		))
 		sb.WriteString("\n")
-		sb.WriteString(m.styles.separator.Render(
+		sb.WriteString(m.styles.Separator.Render(
 			strings.Repeat("\u2500", m.width),
 		))
 		sb.WriteString("\n")
-		sb.WriteString(m.styles.normalRow.Render(
-			padRight("   No data", m.width),
+		sb.WriteString(m.styles.NormalRow.Render(
+			render.PadRight("   No data", m.width),
 		))
 		sb.WriteString("\n")
 		// 1 "No data" + (pageSize-2) blanks = pageSize-1 data rows,
 		// then +1 info line = pageSize body rows total.
 		for i := 1; i < m.pageSize-1; i++ {
-			sb.WriteString(m.styles.normalRow.Render(
+			sb.WriteString(m.styles.NormalRow.Render(
 				strings.Repeat(" ", m.width),
 			))
 			sb.WriteString("\n")
@@ -399,11 +399,11 @@ func (m Model) textAggregateView() string {
 		attachWidth, attachLabel,
 	)
 	sb.WriteString(
-		m.styles.tableHeader.Render(padRight(headerRow, m.width)),
+		m.styles.TableHeader.Render(render.PadRight(headerRow, m.width)),
 	)
 	sb.WriteString("\n")
 	sb.WriteString(
-		m.styles.separator.Render(strings.Repeat("\u2500", m.width)),
+		m.styles.Separator.Render(strings.Repeat("\u2500", m.width)),
 	)
 	sb.WriteString("\n")
 
@@ -413,32 +413,32 @@ func (m Model) textAggregateView() string {
 
 		indicator := listIndicatorBlank
 		if isCursor {
-			indicator = m.styles.cursorRow.Render("\u25b6  ")
+			indicator = m.styles.CursorRow.Render("\u25b6  ")
 		}
 
-		key := truncateRunes(textutil.SanitizeTerminal(row.Key), keyWidth)
+		key := render.TruncateRunes(textutil.SanitizeTerminal(row.Key), keyWidth)
 		key = fmt.Sprintf("%-*s", keyWidth, key)
 
 		line := fmt.Sprintf(
 			"%s %*s %*s %*s",
 			key,
-			countWidth, formatCount(row.Count),
-			sizeWidth, formatBytes(row.TotalSize),
-			attachWidth, formatBytes(row.AttachmentSize),
+			countWidth, render.FormatCount(row.Count),
+			sizeWidth, render.FormatBytes(row.TotalSize),
+			attachWidth, render.FormatBytes(row.AttachmentSize),
 		)
 
 		var style lipgloss.Style
 		if isCursor {
-			style = m.styles.cursorRow
+			style = m.styles.CursorRow
 		} else if i%2 == 0 {
-			style = m.styles.normalRow
+			style = m.styles.NormalRow
 		} else {
-			style = m.styles.altRow
+			style = m.styles.AltRow
 		}
 
 		sb.WriteString(indicator)
 		sb.WriteString(
-			style.Render(padRight(line, m.width-3)),
+			style.Render(render.PadRight(line, m.width-3)),
 		)
 		sb.WriteString("\n")
 	}
@@ -450,7 +450,7 @@ func (m Model) textAggregateView() string {
 	}
 	for i := dataRows; i < aggAvailRows; i++ {
 		sb.WriteString(
-			m.styles.normalRow.Render(strings.Repeat(" ", m.width)),
+			m.styles.NormalRow.Render(strings.Repeat(" ", m.width)),
 		)
 		sb.WriteString("\n")
 	}
@@ -477,22 +477,22 @@ func (m Model) textAggregateView() string {
 func (m Model) textTimelineView() string {
 	if len(m.textState.messages) == 0 && !m.loading {
 		var sb strings.Builder
-		sb.WriteString(m.styles.tableHeader.Render(
-			padRight("   Messages", m.width),
+		sb.WriteString(m.styles.TableHeader.Render(
+			render.PadRight("   Messages", m.width),
 		))
 		sb.WriteString("\n")
-		sb.WriteString(m.styles.separator.Render(
+		sb.WriteString(m.styles.Separator.Render(
 			strings.Repeat("\u2500", m.width),
 		))
 		sb.WriteString("\n")
-		sb.WriteString(m.styles.normalRow.Render(
-			padRight("   No messages", m.width),
+		sb.WriteString(m.styles.NormalRow.Render(
+			render.PadRight("   No messages", m.width),
 		))
 		sb.WriteString("\n")
 		// 1 "No messages" + (pageSize-2) blanks = pageSize-1 data rows,
 		// then +1 info line = pageSize body rows total.
 		for i := 1; i < m.pageSize-1; i++ {
-			sb.WriteString(m.styles.normalRow.Render(
+			sb.WriteString(m.styles.NormalRow.Render(
 				strings.Repeat(" ", m.width),
 			))
 			sb.WriteString("\n")
@@ -520,13 +520,13 @@ func (m Model) textTimelineView() string {
 		convTitle = "Messages"
 	}
 	sb.WriteString(
-		m.styles.tableHeader.Render(
-			padRight(listIndicatorBlank+convTitle, m.width),
+		m.styles.TableHeader.Render(
+			render.PadRight(listIndicatorBlank+convTitle, m.width),
 		),
 	)
 	sb.WriteString("\n")
 	sb.WriteString(
-		m.styles.separator.Render(strings.Repeat("\u2500", m.width)),
+		m.styles.Separator.Render(strings.Repeat("\u2500", m.width)),
 	)
 	sb.WriteString("\n")
 
@@ -557,6 +557,9 @@ func (m Model) textTimelineView() string {
 		if from == "" {
 			from = "Unknown"
 		}
+		if msg.IsDraft {
+			from = draftMarker + from
+		}
 		timeStr := textutil.FormatMessageDate(msg.SentAt, "2006-01-02 15:04")
 		if m.textState.globalSearchTimeline {
 			// Global hits span conversations, so name each hit's group
@@ -567,9 +570,9 @@ func (m Model) textTimelineView() string {
 				const sep = " · "
 				titleRoom := min(runewidth.StringWidth(title), avail/2)
 				senderMax := max(avail-runewidth.StringWidth(sep)-titleRoom, 1)
-				from = truncateRunes(from, senderMax) + sep + title
+				from = render.TruncateRunes(from, senderMax) + sep + title
 			}
-			from = truncateRunes(from, avail)
+			from = render.TruncateRunes(from, avail)
 		}
 		// Right-justify timestamp: sender on left, time on right
 		gap := max(bodyWidth-runewidth.StringWidth(from)-len(timeStr), 2)
@@ -587,7 +590,7 @@ func (m Model) textTimelineView() string {
 		if body == "" {
 			body = "(no text)"
 		}
-		for _, wline := range wrapText(body, bodyWidth) {
+		for _, wline := range render.WrapText(body, bodyWidth) {
 			allLines = append(allLines, chatLine{
 				text: wline, msgIdx: i,
 			})
@@ -632,16 +635,16 @@ func (m Model) textTimelineView() string {
 
 		var style lipgloss.Style
 		if isCursorMsg {
-			style = m.styles.cursorRow
+			style = m.styles.CursorRow
 		} else if cl.msgIdx%2 == 0 {
-			style = m.styles.normalRow
+			style = m.styles.NormalRow
 		} else {
-			style = m.styles.altRow
+			style = m.styles.AltRow
 		}
 
 		indicator := listIndicatorBlank
 		if cl.isFirst && isCursorMsg {
-			indicator = m.styles.cursorRow.Render("\u25b6  ")
+			indicator = m.styles.CursorRow.Render("\u25b6  ")
 		}
 
 		if cl.isFirst {
@@ -649,7 +652,7 @@ func (m Model) textTimelineView() string {
 			sb.WriteString(indicator)
 			sb.WriteString(
 				style.Bold(true).Render(
-					padRight(cl.text, m.width-3),
+					render.PadRight(cl.text, m.width-3),
 				),
 			)
 		} else {
@@ -657,7 +660,7 @@ func (m Model) textTimelineView() string {
 			sb.WriteString(listIndicatorBlank)
 			sb.WriteString(
 				style.Render(
-					padRight("  "+cl.text, m.width-3),
+					render.PadRight("  "+cl.text, m.width-3),
 				),
 			)
 		}
@@ -668,7 +671,7 @@ func (m Model) textTimelineView() string {
 	// Fill remaining space
 	for linesWritten < visibleLines {
 		sb.WriteString(
-			m.styles.normalRow.Render(
+			m.styles.NormalRow.Render(
 				strings.Repeat(" ", m.width),
 			),
 		)
@@ -699,31 +702,16 @@ func (m Model) textFooterView() string {
 	var posStr string
 
 	switch m.textState.level {
-	case textLevelConversations, textLevelDrillConversations:
-		keys = []string{
-			helpLabelUp, helpLabelDown, helpLabelEnter,
-			"Tab group", "s sort", "A acct",
-			"m email", helpLabelHelp,
+	case textLevelConversations, textLevelAggregate,
+		textLevelDrillConversations:
+		keys = []string{helpLabelEnter}
+		// Without a breadcrumb, Esc has nowhere to go.
+		if len(m.textState.breadcrumbs) > 0 {
+			keys = append(keys, helpLabelBack)
 		}
-		if m.textState.level == textLevelDrillConversations {
-			keys = append([]string{helpLabelUp, helpLabelDown, helpLabelEnter,
-				helpLabelBack, "Tab group", "s sort",
-				"m email", helpLabelHelp}, []string{}...)
-		}
-		n := len(m.textState.conversations)
-		if n > 0 {
-			posStr = fmt.Sprintf(
-				" %d/%d ", m.textState.cursor+1, n,
-			)
-		}
-
-	case textLevelAggregate:
-		keys = []string{
-			helpLabelUp, helpLabelDown, helpLabelEnter,
-			helpLabelBack, "Tab group", "s sort",
-			"m email", helpLabelHelp,
-		}
-		n := len(m.textState.aggregateRows)
+		keys = append(keys, "Tab group", "s sort", "A acct",
+			helpLabelMode, helpLabelHelp)
+		n := m.textRowCount()
 		if n > 0 {
 			posStr = fmt.Sprintf(
 				" %d/%d ", m.textState.cursor+1, n,
@@ -734,7 +722,7 @@ func (m Model) textFooterView() string {
 		keys = []string{
 			"\u2191/\u2193 navigate", "r reverse",
 			"/ search", helpLabelBack,
-			"m email", helpLabelHelp,
+			helpLabelMode, helpLabelHelp,
 		}
 		n := len(m.textState.messages)
 		if n > 0 {
@@ -762,7 +750,7 @@ func (m Model) textFooterView() string {
 		lipgloss.Width(keysStr)-
 		lipgloss.Width(posStr)-2, 0)
 
-	return m.styles.footer.Render(
+	return m.styles.Footer.Render(
 		keysStr + strings.Repeat(" ", gap) + posStr,
 	)
 }

@@ -181,6 +181,7 @@ type CLISearchRequest struct {
 	Account        string
 	Collection     string
 	DeletionScope  string
+	Sort           string
 	MessageTypes   []string
 	Limit          int
 	Offset         int
@@ -268,6 +269,7 @@ type CLIHybridSearchMatch struct {
 }
 
 type SimilarSearchRequest struct {
+	SourceID      *int64
 	AccountScopes []search.AccountScope
 	MessageID     int64
 	Limit         int
@@ -945,6 +947,15 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 	if err := rejectQueryAccountScopes(search.ParseOR(req.Query)); err != nil {
 		return nil, err
 	}
+	if req.Sort == "relevance" {
+		health, err := c.Health(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if health == nil || health.APISchemaVersion == nil || !apiSchemaVersionAtLeast(*health.APISchemaVersion, "5.154.0") {
+			return nil, errors.New("keyword relevance sorting requires daemon API schema 5.154.0 or newer; upgrade the daemon")
+		}
+	}
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.SearchCLIResp, error) {
 		return client.SearchCLIWithResponse(ctx, &generated.SearchCLIRequestOptions{
 			Query: &generated.SearchCLIQuery{
@@ -955,6 +966,7 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 				Account:        optionalString(req.Account),
 				Collection:     optionalString(req.Collection),
 				DeletionScope:  optionalString(req.DeletionScope),
+				Sort:           optionalString(req.Sort),
 				MessageType:    optionalMessageTypes(req.MessageTypes),
 				Limit:          optionalPositiveInt64(req.Limit),
 				Offset:         optionalPositiveInt64(req.Offset),
@@ -1044,6 +1056,7 @@ func (c *Client) FindSimilarMessages(
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.FindSimilarMessagesResp, error) {
 		return client.FindSimilarMessagesWithResponse(ctx, &generated.FindSimilarMessagesRequestOptions{
 			Query: &generated.FindSimilarMessagesQuery{
+				SourceID:      req.SourceID,
 				MessageID:     req.MessageID,
 				AccountScopes: encodedAccountScopes(req.AccountScopes),
 				Limit:         optionalPositiveInt64(req.Limit),

@@ -487,6 +487,7 @@ type CLISyncRequest struct {
 	After                 string
 	Limit                 int
 	OperationID           string
+	YieldGate             func() bool `json:"-"`
 	Folders               []string
 	SkipFolders           []string
 }
@@ -886,6 +887,10 @@ type cliAccountResponse struct {
 
 type cliMessageResponse struct {
 	senderclass.Readout
+
+	IsDraft   bool                    `json:"is_draft,omitzero"`
+	IsEdited  bool                    `json:"is_edited,omitzero"`
+	Reactions []store.MessageReaction `json:"reactions,omitempty"`
 
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
@@ -2503,6 +2508,14 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parsed.DeletionScope = deletionScope
+	switch r.URL.Query().Get("sort") {
+	case "", "date":
+	case "relevance":
+		parsed.SortRelevance = true
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_sort", "Use date or relevance for sort.")
+		return
+	}
 	for _, raw := range r.URL.Query()["message_type"] {
 		for typ := range strings.SplitSeq(raw, ",") {
 			typ = strings.TrimSpace(strings.ToLower(typ))
@@ -2945,7 +2958,7 @@ func (s *Server) handleCLIAccounts(w http.ResponseWriter, r *http.Request) {
 			// the shared cache may predate a source whose ID was reused.
 			virtual, err = lister.ListVirtualAccountsContext(r.Context())
 		} else {
-			virtual, _, stale, err = s.virtualAccountSnapshots.getVersion(
+			virtual, _, stale, err = s.virtualAccountSnapshots.GetVersion(
 				r.Context(), s.importContext, "", s.virtualAccountCatalogVersion(r.Context(), lister),
 				s.statsSnapshotWait, r.Header.Get(apiprotocol.AllowPendingCountsHeader) == "true",
 				lister.ListVirtualAccountsContext,
@@ -3917,6 +3930,9 @@ func cliMessageResponseFromQuery(msg *query.MessageDetail) cliMessageResponse {
 		MessageType:          msg.MessageType,
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
+		IsDraft:              msg.IsDraft,
+		IsEdited:             msg.IsEdited,
+		Reactions:            msg.Reactions,
 		ReplyToMessageID:     msg.ReplyToMessageID,
 		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,

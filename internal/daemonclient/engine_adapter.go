@@ -5,6 +5,7 @@ import (
 	scopejson "encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/mail"
 	"slices"
 	"strings"
 	"time"
@@ -101,30 +102,22 @@ func (e *Engine) SearchSemanticMessages(
 	if parsedQuery.IncludeCold {
 		return nil, fmt.Errorf("%w: use Fast or Deep search with include:cold", query.ErrSemanticSearchRefused)
 	}
-	parseErr := parsedQuery.Err()
-	queryMessageTypes := parsedQuery.MessageTypes
-	if parseErr != nil {
-		// Semantic input is natural language. Quote the complete input so the
-		// daemon parser treats operator-shaped text literally instead of
-		// rejecting it before hybrid search can embed it.
-		transportQuery = search.Format(&search.Query{TextTerms: []string{transportQuery}})
-		queryMessageTypes = nil
+	if err := parsedQuery.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", query.ErrSemanticSearchRefused, err)
 	}
 
-	messageTypes, noMessageTypeMatches := query.ScopedMessageTypes(queryMessageTypes, filter.MessageType)
+	messageTypes, noMessageTypeMatches := query.ScopedMessageTypes(parsedQuery.MessageTypes, filter.MessageType)
 	if noMessageTypeMatches {
 		return &query.SemanticMessageSearchResult{}, nil
 	}
-	if parseErr == nil && len(parsedQuery.TextTerms) == 0 {
+	if len(parsedQuery.TextTerms) == 0 {
 		return nil, fmt.Errorf("%w: semantic search requires free text", query.ErrSemanticSearchRefused)
 	}
-	if parseErr == nil {
-		// Carry message types through the structured API parameter after
-		// intersecting them with the TUI view. Removing them from q prevents
-		// the daemon from combining the query and view scopes as a union.
-		parsedQuery.MessageTypes = nil
-		transportQuery = search.Format(parsedQuery)
-	}
+	// Carry message types through the structured API parameter after
+	// intersecting them with the TUI view. Removing them from q prevents
+	// the daemon from combining the query and view scopes as a union.
+	parsedQuery.MessageTypes = nil
+	transportQuery = search.Format(parsedQuery)
 
 	response, err := e.store.GetCLIHybridSearch(ctx, CLIHybridSearchRequest{
 		Query:        transportQuery,
@@ -411,6 +404,11 @@ func textAggregateQuery(viewType query.TextViewType, opts query.TextAggregateOpt
 		SearchQuery:     optionalString(opts.SearchQuery),
 		After:           optionalTimeRFC3339(opts.After),
 		Before:          optionalTimeRFC3339(opts.Before),
+		ContactPhone:    optionalString(opts.Drill.ContactPhone),
+		ContactName:     optionalString(opts.Drill.ContactName),
+		SourceType:      optionalString(opts.Drill.SourceType),
+		Label:           optionalString(opts.Drill.Label),
+		TimePeriod:      optionalString(opts.Drill.TimePeriod),
 	}
 }
 
@@ -584,13 +582,24 @@ func queryAttachmentFromGenerated(att *generated.AttachmentInfo) *query.Attachme
 	}
 }
 
+func senderEmail(email, name, from string) string {
+	if email != "" || name != "" || from == "" {
+		return email
+	}
+	if addr, err := mail.ParseAddress(from); err == nil {
+		return addr.Address
+	}
+	return ""
+}
+
 func querySummaryFromAPIMessage(msg store.APIMessage, recipients *generated.MessageRecipients) query.MessageSummary {
 	to, cc, bcc := messageRecipients(&msg, recipients)
-	fromEmail := msg.FromEmail
-	if fromEmail == "" {
-		fromEmail = msg.From
-	}
 	return query.MessageSummary{
+		IsDraft:              msg.IsDraft,
+		IsEdited:             msg.IsEdited,
+		Reactions:            msg.Reactions,
+		ReplyToMessageID:     msg.ReplyToMessageID,
+		AttachmentNames:      msg.AttachmentNames,
 		ID:                   msg.ID,
 		SourceID:             msg.SourceID,
 		SourceMessageID:      msg.SourceMessageID,
@@ -598,7 +607,7 @@ func querySummaryFromAPIMessage(msg store.APIMessage, recipients *generated.Mess
 		SourceConversationID: msg.SourceConversationID,
 		Subject:              msg.Subject,
 		MessageType:          msg.MessageType,
-		FromEmail:            fromEmail,
+		FromEmail:            senderEmail(msg.FromEmail, msg.FromName, msg.From),
 		FromName:             msg.FromName,
 		FromPhone:            msg.FromPhone,
 		To:                   to,
@@ -805,6 +814,9 @@ func queryDetailFromAPIMessage(msg *store.APIMessage, recipients *generated.Mess
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
 		ReplyToMessageID:     msg.ReplyToMessageID,
+		IsDraft:              msg.IsDraft,
+		IsEdited:             msg.IsEdited,
+		Reactions:            msg.Reactions,
 		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,
 		ID:                   msg.ID,
@@ -857,7 +869,7 @@ func apiMessageFromAddress(msg *store.APIMessage) []query.Address {
 		identifier = msg.FromPhone
 	}
 	if identifier == "" {
-		identifier = msg.From
+		identifier = senderEmail("", msg.FromName, msg.From)
 	}
 	if identifier == "" && msg.FromName == "" {
 		return nil
@@ -898,6 +910,10 @@ func (e *Engine) GetMessageSummariesByIDs(ctx context.Context, ids []int64) ([]q
 			continue
 		}
 		summary := query.MessageSummary{
+			IsDraft:              md.IsDraft,
+			IsEdited:             md.IsEdited,
+			Reactions:            md.Reactions,
+			ReplyToMessageID:     md.ReplyToMessageID,
 			ID:                   md.ID,
 			WebURL:               md.WebURL,
 			SourceID:             md.SourceID,
@@ -913,6 +929,11 @@ func (e *Engine) GetMessageSummariesByIDs(ctx context.Context, ids []int64) ([]q
 			HiddenTextPresent:    md.HiddenTextPresent,
 			AttachmentCount:      len(md.Attachments),
 			Labels:               md.Labels,
+		}
+		for _, file := range md.Attachments {
+			if file.Filename != "" {
+				summary.AttachmentNames = append(summary.AttachmentNames, file.Filename)
+			}
 		}
 		// Carry sender details from the first From address so daemon-backed
 		// MCP search_messages/find_similar_messages responses don't
@@ -1562,8 +1583,13 @@ func (e *Engine) GetTextStats(ctx context.Context, opts query.TextStatsOptions) 
 	resp, err := APIResponse(e.store, func(client *apiclient.Client) (*generated.GetTextStatsResp, error) {
 		return client.GetTextStatsWithResponse(ctx, &generated.GetTextStatsRequestOptions{
 			Query: &generated.GetTextStatsQuery{
-				SourceID:    copyInt64(opts.SourceID),
-				SearchQuery: optionalString(opts.SearchQuery),
+				SourceID:     copyInt64(opts.SourceID),
+				SearchQuery:  optionalString(opts.SearchQuery),
+				ContactPhone: optionalString(opts.Drill.ContactPhone),
+				ContactName:  optionalString(opts.Drill.ContactName),
+				SourceType:   optionalString(opts.Drill.SourceType),
+				Label:        optionalString(opts.Drill.Label),
+				TimePeriod:   optionalString(opts.Drill.TimePeriod),
 			},
 		})
 	})
