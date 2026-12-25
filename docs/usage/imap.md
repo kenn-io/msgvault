@@ -352,7 +352,9 @@ source on the daemon host.
     ```
 
     Leave out `--all` for a direct reply. If you sent the parent yourself, a
-    direct reply goes to the people you sent it to. To target a different live IMAP
+    direct reply goes to the people you sent it to. For mail from your address
+    that is in Sent and went to someone else, msgvault ignores Reply-To, with or
+    without `--all`. To target a different live IMAP
     destination, pass `--account <account>` or `--source-id <id>`. If the parent
     is offline, one of those selectors is required.
 
