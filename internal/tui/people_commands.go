@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/contactform"
 )
 
 type peopleDirectoryLoadedMsg struct {
@@ -1511,11 +1512,7 @@ func (m Model) handlePeopleAttributesLoaded(
 		m.peopleState.attributesLoadErr = fmt.Errorf("load attributes failed: %w", msg.err)
 		m.peopleState.attributesLoadErrTab = msg.tab
 		m.peopleState.attributesNotice = ""
-		if m.peopleState.form.staleReloadPending {
-			m.peopleState.form.serverValue = ""
-			m.peopleState.form.serverValuePresent = false
-			m.peopleState.form.notice = "Server reload failed. Draft preserved; press Enter to retry reload or Esc to cancel."
-		}
+		m.peopleState.form.ReloadFailed()
 		m.updatePeopleLoading()
 		return m, nil
 	}
@@ -1523,11 +1520,7 @@ func (m Model) handlePeopleAttributesLoaded(
 		m.peopleState.attributesLoadErr = errors.New("load attributes failed: empty or mismatched response")
 		m.peopleState.attributesLoadErrTab = msg.tab
 		m.peopleState.attributesNotice = ""
-		if m.peopleState.form.staleReloadPending {
-			m.peopleState.form.serverValue = ""
-			m.peopleState.form.serverValuePresent = false
-			m.peopleState.form.notice = "Server reload failed. Draft preserved; press Enter to retry reload or Esc to cancel."
-		}
+		m.peopleState.form.ReloadFailed()
 		m.updatePeopleLoading()
 		return m, nil
 	}
@@ -1542,7 +1535,7 @@ func (m Model) handlePeopleAttributesLoaded(
 		m.peopleState.attributeCursor, m.peopleState.attributeScrollOffset,
 		m.peopleAttributesDataRows(),
 	)
-	m.refreshStalePeopleForm(msg.attributes)
+	m.peopleState.form.RefreshStale(msg.attributes)
 	m.updatePeopleLoading()
 	return m, nil
 }
@@ -1550,19 +1543,19 @@ func (m Model) handlePeopleAttributesLoaded(
 func (m Model) handlePeopleFieldCreated(msg peopleFieldCreatedMsg) (tea.Model, tea.Cmd) {
 	if !m.peopleAsyncContextMatches(
 		msg.presentationGeneration, msg.requestID, msg.participantID, msg.personID, msg.tab,
-	) || m.peopleState.form.overlay != peopleOverlayNewField {
+	) || m.peopleState.form.Overlay != contactform.NewField {
 		return m, nil
 	}
-	m.peopleState.form.submitting = false
+	m.peopleState.form.Submitting = false
 	if msg.err != nil {
-		m.peopleState.form.notice = fmt.Sprintf("Create field failed: %v.", msg.err) + peopleFormRetryHint(msg.err, "Enter")
+		m.peopleState.form.Notice = fmt.Sprintf("Create field failed: %v.", msg.err) + peopleFormRetryHint(msg.err, "Enter")
 		return m, nil
 	}
 	if msg.definition == nil {
-		m.peopleState.form.notice = "Create field failed: empty response. Enter to retry."
+		m.peopleState.form.Notice = "Create field failed: empty response. Enter to retry."
 		return m, nil
 	}
-	m.peopleState.form = newPeopleValueForm(*msg.definition, nil, 0)
+	m.peopleState.form = contactform.Value(*msg.definition, nil, 0)
 	m.peopleState.bumpRequestID()
 	m.peopleState.attributesLoading = true
 	m.loading = true
@@ -1572,34 +1565,29 @@ func (m Model) handlePeopleFieldCreated(msg peopleFieldCreatedMsg) (tea.Model, t
 func (m Model) handlePeopleAttributeSet(msg peopleAttributeSetMsg) (tea.Model, tea.Cmd) {
 	if !m.peopleAsyncContextMatches(
 		msg.presentationGeneration, msg.requestID, msg.participantID, msg.personID, msg.tab,
-	) || m.peopleState.form.overlay != peopleOverlayAttributeValue {
+	) || m.peopleState.form.Overlay != contactform.AttributeValue {
 		return m, nil
 	}
-	m.peopleState.form.submitting = false
+	m.peopleState.form.Submitting = false
 	if msg.err != nil {
 		if stale, ok := stalePeopleValue(msg.err); ok {
-			m.peopleState.form.expectedValueID = stale.CurrentValueID
-			m.peopleState.form.serverValue = ""
-			m.peopleState.form.serverValuePresent = false
-			m.peopleState.form.staleConflict = true
-			m.peopleState.form.staleReloadPending = true
-			m.peopleState.form.notice = "Value changed on the server. Reloading the current server value; draft preserved."
+			m.peopleState.form.MarkStale(stale.CurrentValueID)
 			m.peopleState.bumpRequestID()
 			m.peopleState.attributesLoading = true
 			m.loading = true
 			return m, m.loadPeopleAttributes(msg.personID, msg.tab)
 		}
 		saveKey := "Enter"
-		if m.peopleState.form.longText {
+		if m.peopleState.form.LongText {
 			saveKey = "Ctrl+S"
 		}
-		m.peopleState.form.notice = fmt.Sprintf("Save failed: %v.", msg.err) + peopleFormRetryHint(msg.err, saveKey)
+		m.peopleState.form.Notice = fmt.Sprintf("Save failed: %v.", msg.err) + peopleFormRetryHint(msg.err, saveKey)
 		return m, nil
 	}
 	// The write response is intentionally not copied into loaded values. The
 	// following server reload is the only source of displayed current values.
 	_ = msg.write
-	m.peopleState.form.close()
+	m.peopleState.form.Close()
 	m.peopleState.attributesNotice = "Value saved. Reloading attributes..."
 	m.peopleState.bumpRequestID()
 	m.peopleState.attributesLoading = true

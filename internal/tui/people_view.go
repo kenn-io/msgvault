@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/contactform"
 	"go.kenn.io/msgvault/internal/tui/directory"
 	"go.kenn.io/msgvault/internal/tui/render"
 )
@@ -34,7 +35,7 @@ func (m Model) renderPeopleView() string {
 	if m.modal != modalNone {
 		content = m.overlayModal(content)
 	}
-	return m.renderPeopleFormOverlay(content)
+	return m.peopleState.form.OverlayView(content, m.width, &m.styles)
 }
 
 func (m Model) peopleTitle() string {
@@ -361,7 +362,7 @@ func (m Model) peopleOverviewNotesLines() []string {
 	if current == nil {
 		return []string{"", " Notes", " No notes yet"}
 	}
-	value := textutil.SanitizeTerminalMultiline(peopleAttributeValueString(current.Value))
+	value := textutil.SanitizeTerminalMultiline(contactform.ValueString(current.Value))
 	noteLines := strings.Split(value, "\n")
 	lines := []string{"", " Notes"}
 	for _, line := range noteLines {

@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/contactform"
 	"go.kenn.io/msgvault/internal/tui/directory"
 	"go.kenn.io/msgvault/internal/tui/render"
 	"go.kenn.io/msgvault/internal/tui/settings"
@@ -2351,7 +2352,7 @@ func (m Model) settingsShortcutAvailable() bool {
 	}
 	switch m.mode {
 	case modePeople:
-		if m.peopleState.form.overlay != peopleOverlayNone || m.peopleState.directory.SearchActive {
+		if m.peopleState.form.Overlay != contactform.None || m.peopleState.directory.SearchActive {
 			return false
 		}
 		if (m.peopleState.level == peopleLevelMessage ||

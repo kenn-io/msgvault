@@ -8,6 +8,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/contactform"
 	"go.kenn.io/msgvault/internal/tui/directory"
 )
 
@@ -145,7 +146,7 @@ type peopleState struct {
 	parkedMeetingState           meetingState
 	parkedTextState              textState
 	inboxErr                     error
-	form                         peopleFormState
+	form                         contactform.Model
 	breadcrumbs                  []peopleNavSnapshot
 	err                          error
 }
@@ -290,7 +291,7 @@ func (p *peopleState) resetAttributes() {
 	p.attributesLoadErr = nil
 	p.attributesLoadErrTab = peopleTabOverview
 	p.promoting = false
-	p.form.close()
+	p.form.Close()
 }
 
 // resetBrief drops the brief a previous contact loaded. It is separate from

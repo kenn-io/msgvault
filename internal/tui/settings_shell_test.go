@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/tui/contactform"
 	"go.kenn.io/msgvault/internal/tui/settings"
 	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
@@ -108,12 +109,12 @@ func TestSettingsShortcutDoesNotStealCommaFromActiveTextInputs(t *testing.T) {
 	t.Run("attribute editor", func(t *testing.T) {
 		model := NewBuilder().Build()
 		model.mode = modePeople
-		model.peopleState.form = newPeopleFieldForm()
+		model.peopleState.form = contactform.Field()
 
 		model, _ = sendKey(t, model, key(','))
 
 		assert.False(t, model.settings.Active())
-		assert.Equal(t, ",", model.peopleState.form.nameInput.Value())
+		assert.Equal(t, ",", model.peopleState.form.NameInput.Value())
 	})
 }
 

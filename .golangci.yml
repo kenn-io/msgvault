@@ -255,7 +255,7 @@ linters:
               - go.kenn.io/msgvault/internal/api=144400
               - go.kenn.io/msgvault/internal/store=222000
               - go.kenn.io/msgvault/internal/store_test=149000
-              - go.kenn.io/msgvault/internal/tui=40600
+              - go.kenn.io/msgvault/internal/tui=39900
           benchtest:
             enabled: true
           disable:

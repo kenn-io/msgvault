@@ -8,13 +8,14 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/contactform"
 )
 
 const peopleSearchDebounceDelay = 250 * time.Millisecond
 const peopleCompletionLimit = 8
 
 func (m Model) handlePeopleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.peopleState.form.overlay != peopleOverlayNone {
+	if m.peopleState.form.Overlay != contactform.None {
 		return m.handlePeopleFormKey(msg)
 	}
 	if m.modal != modalNone {
@@ -1048,7 +1049,7 @@ func (m Model) handlePeopleAttributesKey(
 			m.peopleState.attributesNotice = peoplePromotionInstruction
 			return m, nil, true
 		}
-		m.peopleState.form = newPeopleFieldForm()
+		m.peopleState.form = contactform.Field()
 		m.peopleState.attributesNotice = ""
 		return m, textinput.Blink, true
 	case keyNameEnter:
