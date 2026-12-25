@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/mcp/readermarks"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 )
 
 type exportEMLResponse struct {
@@ -122,8 +123,8 @@ func originalExportError(operation string, err error) (*contract.Result, error) 
 		return contract.ErrorResult(err.Error()), nil
 	case errors.Is(err, query.ErrOriginalMessageTooLarge):
 		return contract.ErrorResult(download.ErrTooLarge.Error()), nil
-	case errors.Is(err, store.ErrMessageHidden):
-		return contract.ErrorResult(store.ErrMessageHidden.Error()), nil
+	case errors.Is(err, visibility.ErrMessageHidden):
+		return contract.ErrorResult(visibility.ErrMessageHidden.Error()), nil
 	case errors.Is(err, store.ErrMessageNotFound):
 		return contract.ErrorResult("message not found"), nil
 	case errors.Is(err, query.ErrThreadNotFound):

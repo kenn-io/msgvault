@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -553,7 +554,7 @@ func TestResolveMessageID(t *testing.T) {
 		{name: "internal before provider", ref: strconv.FormatInt(internal, 10), want: internal},
 		{name: "numeric provider fallback", ref: "999999", want: numeric},
 		{name: "source-deleted retained", ref: "source-deleted", want: deleted},
-		{name: "hidden internal before provider", ref: strconv.FormatInt(loser, 10), wantErr: store.ErrMessageHidden},
+		{name: "hidden internal before provider", ref: strconv.FormatInt(loser, 10), wantErr: visibility.ErrMessageHidden},
 		{name: "ambiguous provider", ref: "shared", wantErr: query.ErrAmbiguousReference},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

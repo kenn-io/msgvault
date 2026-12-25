@@ -41,6 +41,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/tasklinks"
@@ -143,28 +144,9 @@ func (s *Server) listMessages(ctx context.Context, offset, limit int, sourceIDs 
 	return s.store.ListMessages(offset, limit)
 }
 
-// The store retains hidden messages for undo. Check visibility before
-// reading their details or serving cached content.
-func (s *Server) checkMessageVisibility(ctx context.Context, id int64) error {
-	reader, ok := s.store.(interface {
-		MessageVisibleContext(ctx context.Context, id int64) (bool, error)
-	})
-	if !ok {
-		return nil
-	}
-	visible, err := reader.MessageVisibleContext(ctx, id)
-	if err != nil {
-		return err
-	}
-	if !visible {
-		return store.ErrMessageNotFound
-	}
-	return nil
-}
-
 // getMessage calls the context-aware store variant when available.
 func (s *Server) getMessage(ctx context.Context, id int64) (*APIMessage, error) {
-	if err := s.checkMessageVisibility(ctx, id); err != nil {
+	if err := visibility.CheckMessage(ctx, s.store, id); err != nil {
 		return nil, err
 	}
 	if cs, ok := s.store.(CtxMessageStore); ok {

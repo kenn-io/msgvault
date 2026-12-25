@@ -33,6 +33,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -1502,7 +1503,7 @@ func (c *Client) GetCLIMessage(ctx context.Context, id string) (*query.MessageDe
 			})
 		},
 		func(resp *generated.GetCLIMessageResp) error {
-			if err := originalExportError(APIResponseError(resp, nil)); errors.Is(err, store.ErrMessageHidden) {
+			if err := originalExportError(APIResponseError(resp, nil)); errors.Is(err, visibility.ErrMessageHidden) {
 				return err
 			}
 			return fmt.Errorf("message %s: %w", id, store.ErrMessageNotFound)

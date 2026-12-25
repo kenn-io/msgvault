@@ -3,10 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"go.kenn.io/kit/pack"
@@ -106,19 +104,8 @@ func scanPackIndexEntries(
 	return entries, nil
 }
 
-func normalizeBlobHash(blobHash string) (string, error) {
-	normalized := strings.ToLower(blobHash)
-	if len(normalized) != 64 {
-		return "", fmt.Errorf("malformed blob hash %q: must be exactly 64 hex characters", blobHash)
-	}
-	if _, err := hex.DecodeString(normalized); err != nil {
-		return "", fmt.Errorf("malformed blob hash %q: contains non-hexadecimal characters", blobHash)
-	}
-	return normalized, nil
-}
-
 func validateCanonicalBlobHash(blobHash string) error {
-	normalized, err := normalizeBlobHash(blobHash)
+	normalized, err := packdb.NormalizeBlobHash(blobHash)
 	if err != nil {
 		return err
 	}
@@ -249,7 +236,7 @@ func (s *Store) recordPackedBlobs(
 			}
 		}
 		for _, alias := range aliases {
-			normalized, err := normalizeBlobHash(alias)
+			normalized, err := packdb.NormalizeBlobHash(alias)
 			if err != nil {
 				return fmt.Errorf("pack index entry %s alias: %w", e.BlobHash, err)
 			}
@@ -310,7 +297,7 @@ func (s *Store) CanonicalizeAttachmentBlobPaths(blobHash string) error {
 // local row's alias so loose reads remain consistent with the local path.
 func (s *Store) CanonicalizeAttachmentBlobAliases(blobHash string, originalHashes []string) error {
 	ctx := context.Background()
-	normalized, err := normalizeBlobHash(blobHash)
+	normalized, err := packdb.NormalizeBlobHash(blobHash)
 	if err != nil {
 		return err
 	}
@@ -318,7 +305,7 @@ func (s *Store) CanonicalizeAttachmentBlobAliases(blobHash string, originalHashe
 		return fmt.Errorf("canonicalize attachment blob %s: no original hash aliases", normalized)
 	}
 	for _, original := range originalHashes {
-		alias, err := normalizeBlobHash(original)
+		alias, err := packdb.NormalizeBlobHash(original)
 		if err != nil {
 			return fmt.Errorf("canonicalize attachment blob %s alias: %w", normalized, err)
 		}
@@ -495,7 +482,7 @@ const resolveAttachmentBlobSQL = `
 // the liveness authority, so stale unreferenced index rows are never exposed
 // to the production read path.
 func (s *Store) ResolveAttachmentBlobContext(ctx context.Context, blobHash string) (AttachmentBlobLocation, error) {
-	canonicalHash, err := normalizeBlobHash(blobHash)
+	canonicalHash, err := packdb.NormalizeBlobHash(blobHash)
 	if err != nil {
 		return AttachmentBlobLocation{}, err
 	}
@@ -658,7 +645,7 @@ func (s *Store) ListUnpackedBlobsContext(ctx context.Context) ([]UnpackedBlob, e
 			if err != nil {
 				return fmt.Errorf("scan unpacked blob: %w", err)
 			}
-			canonicalHash, normalizeErr := normalizeBlobHash(hash)
+			canonicalHash, normalizeErr := packdb.NormalizeBlobHash(hash)
 			key := "valid:" + canonicalHash
 			if normalizeErr != nil {
 				canonicalHash = hash

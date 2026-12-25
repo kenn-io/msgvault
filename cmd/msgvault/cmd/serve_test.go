@@ -2778,6 +2778,18 @@ func TestStoreAPIAdapterCLIAttachmentDistinguishesUnlinkedAndHidden(t *testing.T
 	_, err := f.Store.MergeDuplicates(t.Context(), keep, []int64{drop}, "batch")
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusNotFound, download().Code)
+
+	// The store fallback can read hidden rows for undo, so the API must gate it.
+	fallback := api.NewServerWithOptions(api.ServerOptions{
+		Config: cfg, Store: &storeAPIAdapter{store: f.Store}, Logger: slog.New(slog.DiscardHandler),
+	})
+	t.Cleanup(func() { assert.NoError(t, fallback.Shutdown(context.WithoutCancel(t.Context()))) })
+	for id, want := range map[int64]int{keep: http.StatusOK, drop: http.StatusNotFound} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", id), nil)
+		fallback.Router().ServeHTTP(w, req)
+		assert.Equal(t, want, w.Code, w.Body.String())
+	}
 }
 
 func TestStoreAPIAdapterServesCLIDeleteDeduped(t *testing.T) {

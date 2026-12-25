@@ -292,11 +292,6 @@ func (s *Store) ListMessagesContext(ctx context.Context, offset, limit int, sour
 // callers can use errors.Is to distinguish absence from real DB errors.
 var ErrMessageNotFound = errors.New("message not found")
 
-// ErrMessageHidden is returned for an internal ID whose row is a hidden
-// duplicate. It wraps ErrMessageNotFound; code that retries a missing number as
-// a provider message ID must check it first, or it can open another message.
-var ErrMessageHidden = fmt.Errorf("%w: hidden as a duplicate; if deduplication hid it, restore it with 'msgvault deduplicate --undo <batch-id>'", ErrMessageNotFound)
-
 // GetMessageSourceContext resolves only the source attached to one message.
 // Callers use it to authorize access before reading message content.
 func (s *Store) GetMessageSourceContext(ctx context.Context, messageID int64) (*Source, error) {
@@ -311,17 +306,6 @@ func (s *Store) GetMessageSourceContext(ctx context.Context, messageID int64) (*
 		return nil, fmt.Errorf("get message %d source: %w", messageID, err)
 	}
 	return s.GetSourceByIDContext(ctx, sourceID)
-}
-
-// MessageVisibleContext reports whether message id exists and is not hidden.
-// Callers check it before serving cached content or calling GetMessage, which
-// still reads hidden rows for recovery.
-func (s *Store) MessageVisibleContext(ctx context.Context, id int64) (bool, error) {
-	var visible bool
-	err := s.db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM messages WHERE id = ? AND `+LiveMessagesWhere("", false)+`)`, id,
-	).Scan(&visible)
-	return visible, err
 }
 
 // GetMessage returns a single message with full details.

@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -82,7 +83,7 @@ func originalExportError(err error) error {
 	case apiErrorCodeMessageNotFound:
 		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: store.ErrMessageNotFound}
 	case apiErrorCodeMessageHidden:
-		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: store.ErrMessageHidden}
+		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: visibility.ErrMessageHidden}
 	case "thread_not_found":
 		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: query.ErrThreadNotFound}
 	case "original_message_too_large":

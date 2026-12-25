@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 )
 
 var (
@@ -100,14 +101,14 @@ type MessageIDResolver interface {
 var _ MessageIDResolver = (*SQLiteEngine)(nil)
 
 // ResolveMessageID resolves live archive messages, trying a positive internal ID before an unambiguous provider message ID.
-// A hidden internal ID returns store.ErrMessageHidden and never tries the provider message ID.
+// A hidden internal ID returns visibility.ErrMessageHidden and never tries the provider message ID.
 func (e *SQLiteEngine) ResolveMessageID(ctx context.Context, ref string) (int64, string, error) {
 	if n, err := strconv.ParseInt(ref, 10, 64); err == nil && n > 0 {
 		record, err := e.resolveMessageRef(ctx, MessageRef{ID: n}, nil)
 		if err == nil {
 			return record.MessageID, record.SourceMessageID, nil
 		}
-		if !errors.Is(err, store.ErrMessageNotFound) || errors.Is(err, store.ErrMessageHidden) {
+		if !errors.Is(err, store.ErrMessageNotFound) || errors.Is(err, visibility.ErrMessageHidden) {
 			return 0, "", err
 		}
 	}
@@ -154,7 +155,7 @@ func (e *SQLiteEngine) ReadOriginalMessage(ctx context.Context, ref MessageRef, 
 	return &OriginalMessage{MessageRecord: *record, MIME: mime}, nil
 }
 
-// resolveMessageRef resolves ref and reports store.ErrMessageHidden when its
+// resolveMessageRef resolves ref and reports visibility.ErrMessageHidden when its
 // internal ID names a hidden duplicate the caller may otherwise read.
 func (e *SQLiteEngine) resolveMessageRef(ctx context.Context, ref MessageRef, sourceIDs []int64) (*MessageRecord, error) {
 	record, err := e.resolveMessageRecord(ctx, ref, sourceIDs)
@@ -177,7 +178,7 @@ func (e *SQLiteEngine) resolveMessageRef(ctx context.Context, ref MessageRef, so
 		return nil, fmt.Errorf("check hidden message: %w", err)
 	}
 	if hidden {
-		return nil, store.ErrMessageHidden
+		return nil, visibility.ErrMessageHidden
 	}
 	return nil, err
 }

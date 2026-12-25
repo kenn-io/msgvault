@@ -43,6 +43,7 @@ import (
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 )
 
 // CLIStore exposes archive operations needed by CLI-compatible HTTP routes.
@@ -3696,7 +3697,7 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusRequestEntityTooLarge, "remote_message_too_large", "Message content exceeds the remote client byte limit")
 			return
 		}
-		if errors.Is(err, store.ErrMessageHidden) {
+		if errors.Is(err, visibility.ErrMessageHidden) {
 			s.writeOriginalExportError(w, "resolve message", err)
 			return
 		}
@@ -3791,9 +3792,6 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var attachments []query.AttachmentInfo
-	catalog, hasCatalog := s.store.(interface {
-		AttachmentBlobHiddenContext(ctx context.Context, hash string) (bool, error)
-	})
 	// Scoped reads require a visible candidate. Only the archive catalog can
 	// distinguish a hidden hash from an unlinked blob the owner can recover.
 	if s.sourceScopedRead(r) {
@@ -3803,8 +3801,8 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 			writeAPIHTTPError(w, apiErr)
 			return
 		}
-	} else if hasCatalog {
-		hidden, err := catalog.AttachmentBlobHiddenContext(r.Context(), contentHash)
+	} else {
+		hidden, err := visibility.AttachmentBlobHidden(r.Context(), s.store, contentHash)
 		if err != nil {
 			s.logger.Error("failed to check attachment visibility", "error", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to look up attachment")
@@ -3922,7 +3920,7 @@ func (s *Server) resolveCLIMessage(r *http.Request, idStr string) (*query.Messag
 		}
 		// A hidden internal ID must not open the message whose provider ID is the same number.
 		if resolver, ok := s.queryEngineForContext(r.Context()).(query.MessageIDResolver); ok && msg == nil {
-			if _, _, err := resolver.ResolveMessageID(r.Context(), idStr); errors.Is(err, store.ErrMessageHidden) {
+			if _, _, err := resolver.ResolveMessageID(r.Context(), idStr); errors.Is(err, visibility.ErrMessageHidden) {
 				return nil, err
 			}
 		}

@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 )
 
 const (
@@ -87,7 +88,7 @@ func runExportEMLHTTP(cmd *cobra.Command, messageRef, outputPath string) error {
 		ref.SourceMessageID = messageRef
 	}
 	original, err := engine.ReadOriginalMessage(cmd.Context(), ref, 0)
-	if ref.ID != 0 && errors.Is(err, store.ErrMessageNotFound) && !errors.Is(err, store.ErrMessageHidden) {
+	if ref.ID != 0 && errors.Is(err, store.ErrMessageNotFound) && !errors.Is(err, visibility.ErrMessageHidden) {
 		ref.ID, ref.SourceMessageID = 0, messageRef
 		original, err = engine.ReadOriginalMessage(cmd.Context(), ref, 0)
 	}
@@ -159,7 +160,7 @@ func runExportEMLThread(cmd *cobra.Command, messageRef, account, outputDir strin
 	}
 
 	header, err := engine.ListThread(cmd.Context(), query.ThreadQuery{MessageRef: ref, All: true})
-	if ref.ID != 0 && errors.Is(err, store.ErrMessageNotFound) && !errors.Is(err, store.ErrMessageHidden) {
+	if ref.ID != 0 && errors.Is(err, store.ErrMessageNotFound) && !errors.Is(err, visibility.ErrMessageHidden) {
 		ref.ID, ref.SourceMessageID = 0, messageRef
 		header, err = engine.ListThread(cmd.Context(), query.ThreadQuery{MessageRef: ref, All: true})
 	}

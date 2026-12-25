@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 )
 
 const (
@@ -41,7 +42,7 @@ func withHint(err error, hint string) error {
 }
 
 func notFoundMessageErr(ref string, cause error) error {
-	if errors.Is(cause, store.ErrMessageHidden) {
+	if errors.Is(cause, visibility.ErrMessageHidden) {
 		return &cliError{
 			Kind:     cliNotFoundKind,
 			Code:     "message_hidden",

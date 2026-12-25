@@ -72,6 +72,7 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/syncerr"
 	"go.kenn.io/msgvault/internal/synctechsms"
@@ -2887,12 +2888,10 @@ func (a *storeAPIAdapter) PopulateMessageBodiesContext(ctx context.Context, mess
 	return a.store.PopulateMessageBodiesContext(ctx, messages)
 }
 
-func (a *storeAPIAdapter) MessageVisibleContext(ctx context.Context, id int64) (bool, error) {
-	return a.store.MessageVisibleContext(ctx, id)
-}
+var _ visibility.Archive = (*storeAPIAdapter)(nil)
 
-func (a *storeAPIAdapter) AttachmentBlobHiddenContext(ctx context.Context, hash string) (bool, error) {
-	return a.store.AttachmentBlobHiddenContext(ctx, hash)
+func (a *storeAPIAdapter) Rebind(query string) string {
+	return a.store.Rebind(query)
 }
 
 func (a *storeAPIAdapter) GetMessageContext(ctx context.Context, id int64) (*api.APIMessage, error) {
