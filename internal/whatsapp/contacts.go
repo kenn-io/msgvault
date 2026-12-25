@@ -78,6 +78,9 @@ func ImportContacts(ctx context.Context, s *store.Store, vcfPath string) (matche
 			if updated {
 				matched++
 			}
+			if err := s.RefreshPhoneSenderFTSContext(ctx, other, "whatsapp"); err != nil {
+				errCount++
+			}
 		}
 	}
 
