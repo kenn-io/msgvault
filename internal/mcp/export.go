@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/mcp/messages"
+	"go.kenn.io/msgvault/internal/mcp/readermarks"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -165,6 +166,9 @@ func (h *handlers) listThread(ctx context.Context, req contract.Request) (*contr
 	page, err := reader.ListThread(ctx, q)
 	if err != nil {
 		return originalExportError("list thread", err)
+	}
+	if err := readermarks.Thread(ctx, h.Marks, page); err != nil {
+		return nil, contract.NewInternalError("load thread marks", err)
 	}
 	return contract.JSONResult(page)
 }

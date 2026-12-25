@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/readermarks"
 	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/msgsegment"
@@ -111,6 +112,7 @@ func listLimitArg(args map[string]any) int {
 }
 
 type Handlers struct {
+	Marks              *store.Store
 	DelegatedOnly      bool
 	Engine             query.Engine
 	HybridSearcher     searchapi.HybridSearcher
@@ -599,6 +601,9 @@ func (h *Handlers) SearchMetadata(ctx context.Context, req contract.Request) (*c
 		if err != nil {
 			return nil, contract.NewInternalError("search metadata by conversation", err)
 		}
+		if err := readermarks.Search(ctx, h.Marks, result); err != nil {
+			return nil, contract.NewInternalError("load message marks", err)
+		}
 		hits := result.Conversations
 		return contract.JSONResult(MetadataPage[query.ConversationHit]{
 			paginatedResponse: newPaginatedResponseNoTotal(hits, offset, result.HasMore),
@@ -608,6 +613,9 @@ func (h *Handlers) SearchMetadata(ctx context.Context, req contract.Request) (*c
 	result, err := h.Engine.SearchFastWithStats(ctx, q, queryStr, filter, query.ViewNoStats, limit+1, offset)
 	if err != nil {
 		return nil, contract.NewInternalError("search metadata", err)
+	}
+	if err := readermarks.Search(ctx, h.Marks, result); err != nil {
+		return nil, contract.NewInternalError("load message marks", err)
 	}
 	hasMore := len(result.Messages) > limit
 	if hasMore {
@@ -696,6 +704,9 @@ func (h *Handlers) SearchMessageBodies(ctx context.Context, req contract.Request
 	}
 	if err != nil {
 		return bodySearchError(err)
+	}
+	if err := readermarks.Search(ctx, h.Marks, result); err != nil {
+		return nil, contract.NewInternalError("load message marks", err)
 	}
 	count := len(result.Messages)
 	if grouped != nil {
@@ -1557,6 +1568,10 @@ func contextWindow(bodyLen, pos, termLen, contextChars int) (start, end int) {
 type GetMessageResponse struct {
 	senderclass.Readout
 
+	IsDraft   bool                    `json:"is_draft,omitzero"`
+	IsEdited  bool                    `json:"is_edited,omitzero"`
+	Reactions []store.MessageReaction `json:"reactions,omitempty"`
+
 	SenderAuth           *senderauth.Verdict       `json:"sender_auth,omitempty"`
 	SegmentsVersion      string                    `json:"segments_version,omitempty" jsonschema:"Segment classification version, present when plain-text ranges were requested."`
 	Segments             []msgsegment.Segment      `json:"segments,omitempty" jsonschema:"Ranges overlapping this body window, with absolute, unclipped byte offsets."`
@@ -1616,6 +1631,9 @@ func (h *Handlers) GetMessage(ctx context.Context, req contract.Request) (*contr
 		return contract.ErrorResult("message not found"), nil
 	}
 
+	if err := readermarks.Message(ctx, h.Marks, msg); err != nil {
+		return nil, contract.NewInternalError("load message marks", err)
+	}
 	maxChars := contract.IntArg(args, contract.ArgMaxChars, defaultBodyChars)
 	if maxChars <= 0 {
 		maxChars = defaultBodyChars
@@ -1670,6 +1688,9 @@ func (h *Handlers) GetMessage(ctx context.Context, req contract.Request) (*contr
 
 	response := GetMessageResponse{
 		Readout:              msg.Readout,
+		IsDraft:              msg.IsDraft,
+		IsEdited:             msg.IsEdited,
+		Reactions:            msg.Reactions,
 		SenderAuth:           msg.SenderAuth,
 		Calendar:             msg.Calendar,
 		WebURL:               msg.WebURL,
@@ -2016,6 +2037,9 @@ func (h *Handlers) ListMessages(ctx context.Context, req contract.Request) (*con
 		results = results[:pageLimit]
 	}
 
+	if err := readermarks.Summaries(ctx, h.Marks, results); err != nil {
+		return nil, contract.NewInternalError("load message marks", err)
+	}
 	return contract.JSONResult(ListMessagesResponse(newPaginatedResponseNoTotal(results, offset, hasMore)))
 }
 

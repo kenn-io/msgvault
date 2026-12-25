@@ -1523,6 +1523,16 @@ func TestExploreGroupsPaginatesCompletePopulation(t *testing.T) {
 	assertions.Equal(firstPage.TotalCount, secondPage.TotalCount)
 }
 
+type draftMarksStore struct {
+	*mockStore
+
+	draft int64
+}
+
+func (s draftMarksStore) LoadMessageMarks(context.Context, []int64) (map[int64]store.MessageMarks, error) {
+	return map[int64]store.MessageMarks{s.draft: {IsDraft: true}}, nil
+}
+
 func TestExploreSemanticUsesStrongestConversationHitInsteadOfChronologicalAnchor(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
@@ -1540,13 +1550,14 @@ func TestExploreSemanticUsesStrongestConversationHitInsteadOfChronologicalAnchor
 		},
 	}
 	hybridEngine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 2}, hybrid.Config{ExpectedFingerprint: "test:2"})
-	store := &mockStore{messages: []APIMessage{
+	archive := &mockStore{messages: []APIMessage{
 		{ID: strongest, Snippet: "strongest conversation excerpt"},
 		{ID: email, Snippet: "email excerpt"},
 		{ID: anchor, Snippet: "newest conversation excerpt"},
 	}, total: 3, stats: &StoreStats{}}
 	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}}, Store: store, Engine: engine,
+		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+		Store:  draftMarksStore{mockStore: archive, draft: strongest}, Engine: engine,
 		HybridEngine: hybridEngine, Backend: backend, Logger: testLogger(),
 	})
 
@@ -1555,6 +1566,8 @@ func TestExploreSemanticUsesStrongestConversationHitInsteadOfChronologicalAnchor
 	var body ExploreHTTPResponse
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 	requirements.Len(body.Rows, 2)
+	assertions.True(body.Rows[0].IsDraft, "the mark follows the excerpt's message, not the anchor")
+	assertions.False(body.Rows[1].IsDraft)
 	assertions.Equal(query.EntryConversation, body.Rows[0].Kind)
 	requirements.NotNil(body.Rows[0].AnchorMessageID)
 	assertions.Equal(anchor, *body.Rows[0].AnchorMessageID, "row identity remains chronological")

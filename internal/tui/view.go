@@ -441,6 +441,9 @@ func (m Model) aggregateTableView() string {
 	return sb.String()
 }
 
+// draftMarker flags an unsent message in message, thread, and chat rows.
+const draftMarker = "[DRAFT] "
+
 // messageListView renders the message list.
 func (m Model) messageListView() string {
 	// Non-search empty state: show simple "No messages" without header/info line.
@@ -563,6 +566,9 @@ func (m Model) messageListView() string {
 		}
 		if msg.HasAttachments {
 			subject = "📎 " + subject
+		}
+		if msg.IsDraft {
+			subject = draftMarker + subject
 		}
 		subject = render.TruncateRunes(subject, subjectWidth)
 		subject = fmt.Sprintf("%-*s", subjectWidth, subject)
@@ -1012,6 +1018,9 @@ func (m Model) threadView() string {
 		}
 		if msg.DeletedAt != nil {
 			fromSubject = "🗑 " + fromSubject // Deleted from server indicator
+		}
+		if msg.IsDraft {
+			fromSubject = draftMarker + fromSubject
 		}
 		fromSubject = render.TruncateRunes(fromSubject, fromSubjectWidth)
 		fromSubject = fmt.Sprintf("%-*s", fromSubjectWidth, fromSubject)

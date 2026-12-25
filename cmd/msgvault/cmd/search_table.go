@@ -65,14 +65,18 @@ func (c searchTableCell) display(width int) string {
 }
 
 // searchTableStates returns nil when the page needs no state column.
-// Use a fixed order and only exact system labels, never arbitrary user labels.
-func searchTableStates(count int, labels func(int) []string) []string {
+// DRAFT comes from the row's is_draft, because a sent message can keep its
+// draft label. The other states match exact system labels, never user labels.
+func searchTableStates(count int, state func(int) ([]string, bool)) []string {
 	states := make([]string, count)
 	hasState := false
 	for i := range count {
-		rowLabels := labels(i)
+		rowLabels, draft := state(i)
 		var matches []string
-		for _, state := range []string{"DRAFT", "SENT", "SPAM", "TRASH"} {
+		if draft {
+			matches = append(matches, "DRAFT")
+		}
+		for _, state := range []string{"SENT", "SPAM", "TRASH"} {
 			if slices.Contains(rowLabels, state) {
 				matches = append(matches, state)
 			}
