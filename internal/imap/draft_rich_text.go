@@ -104,14 +104,6 @@ func appendDraftBreak(spans []draftTextSpan, before, plain string, from int, blo
 	return append(spans, draftTextSpan{start: from, end: from + len(gap), htmlStart: prev.htmlEnd + start, htmlEnd: prev.htmlEnd + end, value: gap, layout: true})
 }
 
-// draftAtMarker reads " new" added ahead of a " *" that no text holds as "new " at the marker.
-func draftAtMarker(plain string, next []draftTextSpan, e udiff.Edit) udiff.Edit {
-	if e.Start == e.End && len(next) > 0 && next[0].start == e.Start+2 && plain[e.Start:next[0].start] == " *" && strings.HasPrefix(e.New, " ") {
-		return udiff.Edit{Start: e.Start + 1, End: e.Start + 1, New: e.New[1:] + " "}
-	}
-	return e
-}
-
 // draftDeletesBlankAfter reports whether the deletion covering the text that
 // ends at offset at also removes a blank line after it.
 func draftDeletesBlankAfter(plain string, at int, edits []udiff.Edit) bool {
@@ -267,8 +259,7 @@ func (m *draftTextMatcher) matchItem(from int, value string, bold, item, inList 
 	}
 	offset, positions := m.match(from+skip, value)
 	if skip > 0 && inList && (offset < 0 || !draftDecorationOnly(m.plain[from:from+skip+offset], bold, true)) {
-		rest, _, _ := strings.Cut(after, "</li>") // the item's end also ends the line
-		line, _, _ := strings.Cut(msgmime.StripHTML(strings.ReplaceAll(rest, "\n", " ")), "\n")
+		line, _, _ := strings.Cut(msgmime.StripHTML(strings.ReplaceAll(strings.SplitN(after, "</li>", 2)[0], "\n", " ")), "\n") // the item's end also ends the line
 		if len(strings.Fields(line)) > 1 || line == strings.TrimSpace(strings.SplitN(strings.TrimSpace(m.plain[from:]), "\n", 2)[0]) {
 			return m.match(from, value)
 		}
@@ -301,9 +292,6 @@ func draftHTMLText(value string, before, after byte) string {
 
 // Inline tags that enclose nothing, so never nest text.
 var draftVoidTags = []string{"area", "base", "col", "embed", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
-
-// The inline runs that hold a bold word and nothing but its own link.
-var draftBoldRuns = []string{"b # ", "strong # ", "a b # ", "b a # ", "a strong # ", "strong a # "}
 
 // Elements that show something the plain text may leave out.
 var draftUnwrittenTags = []string{"hr", "img", "svg", "video", "audio", "iframe", "object", "embed", "canvas", "input"}
@@ -529,7 +517,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			}
 			if hidden == "" && runDepth > 0 && !isBlockOrStructuralTag(tag) && !slices.Contains(draftVoidTags, tag) {
 				runDepth--
-				if n := len(spans); runDepth == 0 && n > 0 && spans[n-1].htmlStart >= runStart && slices.Contains(draftBoldRuns, run) {
+				if n := len(spans); runDepth == 0 && n > 0 && spans[n-1].htmlStart >= runStart && slices.Contains([]string{"b # ", "strong # ", "a b # ", "b a # ", "a strong # ", "strong a # "}, run) { // bold alone, or with its own link
 					spans[n-1].boldStart, spans[n-1].boldEnd = runStart, htmlAt
 				}
 			}
@@ -670,7 +658,11 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		}
 		delta += len(edit.New) - (edit.End - edit.Start)
 		// Words beside a bold word, and lines above an opening list, go outside their tags.
-		if edit = draftAtMarker(plain, spans[i:], edit); edit.Start == edit.End {
+		if edit.Start == edit.End {
+			// A diff may put " new" ahead of " *" after a list marker; read it as "new " at the marker.
+			if i < len(spans) && spans[i].start == edit.Start+2 && plain[edit.Start:spans[i].start] == " *" && strings.HasPrefix(edit.New, " ") {
+				edit = udiff.Edit{Start: edit.Start + 1, End: edit.Start + 1, New: edit.New[1:] + " "}
+			}
 			at, inList := -1, false
 			if !strings.Contains(edit.New, "*") {
 				if i > 0 && spans[i-1].boldEnd > 0 && !spans[i-1].linkAddress && (i == len(spans) || spans[i].start >= edit.Start) {
