@@ -2680,6 +2680,10 @@ func (e *SQLiteEngine) buildMetadataSearchCriteria(ctx context.Context, q *searc
 
 func (e *SQLiteEngine) metadataTextMatchCondition(term string) (string, []any) {
 	pattern := "%" + escapeSQLiteLike(term) + "%"
+	contains := foldedContainsExpression
+	if _, pg := e.dialect.(querydialect.PostgreSQL); pg {
+		contains = metadataContainsExpression
+	}
 	cond := fmt.Sprintf(`(
 			%s OR
 			%s OR
@@ -2707,22 +2711,22 @@ func (e *SQLiteEngine) metadataTextMatchCondition(term string) (string, []any) {
 				  )
 			)
 		)`,
-		foldedContainsExpression(e.dialect, "m.subject"),
-		foldedContainsExpression(e.dialect, "m.snippet"),
-		foldedContainsExpression(e.dialect, "p_meta.email_address"),
+		contains(e.dialect, "m.subject"),
+		contains(e.dialect, "m.snippet"),
+		contains(e.dialect, "p_meta.email_address"),
 		store.FullParticipantValueWhere("p_meta.id", "'email'", "p_meta.email_address"),
-		foldedContainsExpression(e.dialect, "p_meta.display_name"),
+		contains(e.dialect, "p_meta.display_name"),
 		store.FullParticipantNameWhere("p_meta.id", "p_meta.display_name"),
-		foldedContainsExpression(e.dialect, "p_meta.phone_number"),
+		contains(e.dialect, "p_meta.phone_number"),
 		store.FullParticipantValueWhere("p_meta.id", "'phone'", "p_meta.phone_number"),
-		foldedContainsExpression(e.dialect, "mr_meta.display_name"),
+		contains(e.dialect, "mr_meta.display_name"),
 		store.FullParticipantNameWhere("p_meta.id", "mr_meta.display_name"),
-		foldedContainsExpression(e.dialect, "mr_meta.email_address"),
-		foldedContainsExpression(e.dialect, "p_direct_meta.email_address"),
+		contains(e.dialect, "mr_meta.email_address"),
+		contains(e.dialect, "p_direct_meta.email_address"),
 		store.FullParticipantValueWhere("p_direct_meta.id", "'email'", "p_direct_meta.email_address"),
-		foldedContainsExpression(e.dialect, "p_direct_meta.display_name"),
+		contains(e.dialect, "p_direct_meta.display_name"),
 		store.FullParticipantNameWhere("p_direct_meta.id", "p_direct_meta.display_name"),
-		foldedContainsExpression(e.dialect, "p_direct_meta.phone_number"),
+		contains(e.dialect, "p_direct_meta.phone_number"),
 		store.FullParticipantValueWhere("p_direct_meta.id", "'phone'", "p_direct_meta.phone_number"),
 	)
 	args := make([]any, 10)

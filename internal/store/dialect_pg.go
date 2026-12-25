@@ -57,9 +57,6 @@ var pgLatinAccentTranslation = sync.OnceValue(func() string {
 	var from, to strings.Builder
 	for _, span := range unicode.Latin.R16 {
 		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
-			if unicode.ToLower(r) != r {
-				continue
-			}
 			if folded := textmatch.Fold(string(r)); folded != string(r) && utf8.RuneCountInString(folded) == 1 {
 				from.WriteRune(r)
 				to.WriteString(folded)

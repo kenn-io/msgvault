@@ -1,8 +1,11 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"database/sql/driver"
+	"net/url"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -164,4 +167,33 @@ func TestPostgresFoldFunctionFallbacks(t *testing.T) {
 	noICU := postgresFoldFunctionSQL("UTF8", false)
 	assert.Contains(t, noICU, "translate(lower(value)")
 	assert.NotContains(t, noICU, "und-x-icu")
+	assert.Contains(t, noICU, "É")
+	if !IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
+		return
+	}
+	ctx := t.Context()
+	adminDB, err := sql.Open("pgx", os.Getenv("MSGVAULT_TEST_DB"))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, adminDB.Close()) })
+	var name string
+	require.NoError(t, adminDB.QueryRowContext(ctx,
+		`SELECT 'msgvault_noicu_' || substr(md5(random()::text), 1, 12)`).Scan(&name))
+	_, err = adminDB.ExecContext(ctx,
+		`CREATE DATABASE `+name+` ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0`)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := adminDB.ExecContext(context.WithoutCancel(ctx), `DROP DATABASE `+name+` WITH (FORCE)`)
+		assert.NoError(t, err)
+	})
+	target, err := url.Parse(os.Getenv("MSGVAULT_TEST_DB"))
+	require.NoError(t, err)
+	target.Path = "/" + name
+	db, err := sql.Open("pgx", target.String())
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
+	_, err = db.ExecContext(ctx, noICU)
+	require.NoError(t, err)
+	var folded string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT msgvault_fold('École')`).Scan(&folded))
+	assert.Equal(t, "ecole", folded)
 }
