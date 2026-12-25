@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/deletion"
@@ -15,6 +16,8 @@ import (
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestSelectionToggle(t *testing.T) {
@@ -87,7 +90,7 @@ func TestSelectAllVisibleStopsAtTheLastDrawnRow(t *testing.T) {
 			messages[i].Subject = fmt.Sprintf("subject-%03d", i+1)
 		}
 		model := deletionScopeModel(t, &querytest.MockEngine{}, messages)
-		screen := stripANSI(model.renderView())
+		screen := tuitest.StripANSI(model.renderView())
 		drawn := strings.Count(screen, "subject-")
 		require.Positive(t, drawn)
 
@@ -103,7 +106,7 @@ func TestSelectAllVisibleStopsAtTheLastDrawnRow(t *testing.T) {
 			rows[i] = makeRow(fmt.Sprintf("group-%03d", i+1), 1)
 		}
 		model := NewBuilder().WithRows(rows...).Build()
-		drawn := strings.Count(stripANSI(model.renderView()), "group-")
+		drawn := strings.Count(tuitest.StripANSI(model.renderView()), "group-")
 		require.Positive(t, drawn)
 
 		model = applyAggregateKey(t, model, key('S'))
@@ -113,7 +116,7 @@ func TestSelectAllVisibleStopsAtTheLastDrawnRow(t *testing.T) {
 	t.Run("message list without room for rows", func(t *testing.T) {
 		model := deletionScopeModel(t, &querytest.MockEngine{}, makeMessages(3))
 		model = resizeModel(t, model, 100, 6)
-		require.NotContains(t, stripANSI(model.renderView()), "Subject 1")
+		require.NotContains(t, tuitest.StripANSI(model.renderView()), "Subject 1")
 
 		model = applyMessageListKey(t, model, key('S'))
 		assert.Empty(t, model.selection.messageIDs)
@@ -126,7 +129,7 @@ func TestSelectAllVisibleStopsAtTheLastDrawnRow(t *testing.T) {
 	t.Run("groups without room for rows", func(t *testing.T) {
 		model := NewBuilder().WithRows(makeRow("group-001", 1)).WithGmailIDs("msg1").Build()
 		model = resizeModel(t, model, 100, 6)
-		require.NotContains(t, stripANSI(model.renderView()), "group-")
+		require.NotContains(t, tuitest.StripANSI(model.renderView()), "group-")
 
 		model = applyAggregateKey(t, model, key('S'))
 		assertSelectionCount(t, model, 0)
@@ -152,7 +155,7 @@ func TestSpaceIgnoresACursorRowThatIsNotDrawn(t *testing.T) {
 		}
 		model = resizeModel(t, model, 100, 12)
 		require.Equal(t, 10, model.cursor)
-		require.NotContains(t, stripANSI(model.renderView()), "subject-011")
+		require.NotContains(t, tuitest.StripANSI(model.renderView()), "subject-011")
 
 		model = applyMessageListKey(t, model, key(' '))
 		assert.Empty(t, model.selection.messageIDs)
@@ -173,7 +176,7 @@ func TestSpaceIgnoresACursorRowThatIsNotDrawn(t *testing.T) {
 		}
 		model = resizeModel(t, model, 100, 12)
 		require.Equal(t, 10, model.cursor)
-		require.NotContains(t, stripANSI(model.renderView()), "group-011")
+		require.NotContains(t, tuitest.StripANSI(model.renderView()), "group-011")
 
 		model = applyAggregateKey(t, model, key(' '))
 		assertSelectionCount(t, model, 0)
@@ -275,7 +278,7 @@ func deletionScopeModel(t *testing.T, engine *querytest.MockEngine, messages []q
 		WithAccounts(query.AccountInfo{ID: 1, SourceType: "gmail", Identifier: "user@example.com"}).
 		Build()
 	model.engine = engine
-	model.actions = NewActionController(engine, t.TempDir(), nil)
+	model.actions = actions.NewController(engine, t.TempDir(), nil)
 	return model
 }
 
@@ -308,7 +311,7 @@ func TestDeletionKeyScope(t *testing.T) {
 		ListResults:     deletionScopeMessages(2),
 		DeletionTargets: allTargets,
 		GetDeletionTargetsByFilterFunc: func(_ context.Context, filter query.MessageFilter) ([]query.DeletionTarget, error) {
-			assert.Equal(t, emailMessageType, filter.MessageType)
+			assert.Equal(t, actions.EmailMessageType, filter.MessageType)
 			return allTargets, nil
 		},
 	}
@@ -398,7 +401,7 @@ func TestUppercaseDSearchStagesOnlySourceDeletableMessages(t *testing.T) {
 	engine := &querytest.MockEngine{
 		GetDeletionTargetsBySearchFunc: func(_ context.Context, parsed *search.Query, filter query.MessageFilter, mode query.DeletionSearchMode) ([]query.DeletionTarget, error) {
 			assert.Equal(t, []string{"invoice"}, parsed.TextTerms)
-			assert.Equal(t, emailMessageType, filter.MessageType)
+			assert.Equal(t, actions.EmailMessageType, filter.MessageType)
 			assert.Equal(t, query.DeletionSearchFast, mode)
 			return []query.DeletionTarget{{
 				MessageID: 1, SourceID: 1, SourceType: "gmail",
@@ -412,7 +415,7 @@ func TestUppercaseDSearchStagesOnlySourceDeletableMessages(t *testing.T) {
 		{ID: 2, SourceType: "mbox", Identifier: "archive.mbox"},
 	}
 	model.searchQuery = "invoice"
-	model.searchMode = searchModeFast
+	model.searchMode = actions.SearchModeFast
 
 	model, cmd := applyMessageListKeyWithCmd(t, model, key('D'))
 	model = finishDeletionResolution(t, model, cmd)
@@ -422,13 +425,13 @@ func TestUppercaseDSearchStagesOnlySourceDeletableMessages(t *testing.T) {
 }
 
 func TestUppercaseDStagesEveryFastSearchMatch(t *testing.T) {
-	allMessages := deletionScopeMessages(searchPageSize + 1)
+	allMessages := deletionScopeMessages(3)
 	var calls int
 	engine := &querytest.MockEngine{
 		GetDeletionTargetsBySearchFunc: func(_ context.Context, parsed *search.Query, filter query.MessageFilter, mode query.DeletionSearchMode) ([]query.DeletionTarget, error) {
 			calls++
 			assert.Equal(t, []string{"invoice"}, parsed.TextTerms)
-			assert.Equal(t, emailMessageType, filter.MessageType)
+			assert.Equal(t, actions.EmailMessageType, filter.MessageType)
 			assert.Equal(t, query.Pagination{}, filter.Pagination)
 			assert.Equal(t, query.DeletionSearchFast, mode)
 			return deletionScopeTargets(allMessages), nil
@@ -436,18 +439,19 @@ func TestUppercaseDStagesEveryFastSearchMatch(t *testing.T) {
 	}
 	model := deletionScopeModel(t, engine, allMessages[:1])
 	model.searchQuery = "invoice"
-	model.searchMode = searchModeFast
+	model.searchMode = actions.SearchModeFast
 
 	model, cmd := applyMessageListKeyWithCmd(t, model, key('D'))
 	assert.Equal(t, 0, calls, "search must not run on the update loop")
 	model = finishDeletionResolution(t, model, cmd)
 
-	assertPendingManifestGmailIDs(t, model, len(allMessages))
+	require.NotNil(t, model.pendingManifest)
+	assert.ElementsMatch(t, []string{"message-001", "message-002", "message-003"}, model.pendingManifest.GmailIDs)
 	assert.Equal(t, 1, calls)
 }
 
 func TestUppercaseDStagesEveryDeepSearchMatchWithinFilter(t *testing.T) {
-	allMessages := deletionScopeMessages(searchPageSize + 1)
+	allMessages := deletionScopeMessages(3)
 	var calls int
 	engine := &querytest.MockEngine{
 		GetDeletionTargetsBySearchFunc: func(_ context.Context, parsed *search.Query, filter query.MessageFilter, mode query.DeletionSearchMode) ([]query.DeletionTarget, error) {
@@ -455,13 +459,14 @@ func TestUppercaseDStagesEveryDeepSearchMatchWithinFilter(t *testing.T) {
 			assert.Equal(t, []string{"invoice"}, parsed.TextTerms)
 			assert.Equal(t, "alice@example.com", filter.Sender)
 			assert.True(t, filter.MatchesEmpty(query.ViewSenderNames))
+			assert.Equal(t, query.Pagination{}, filter.Pagination)
 			assert.Equal(t, query.DeletionSearchDeep, mode)
 			return deletionScopeTargets(allMessages), nil
 		},
 	}
 	model := deletionScopeModel(t, engine, allMessages[:1])
 	model.searchQuery = "invoice"
-	model.searchMode = searchModeDeep
+	model.searchMode = actions.SearchModeDeep
 	model.drillFilter.Sender = "alice@example.com"
 	model.drillFilter.SetEmptyTarget(query.ViewSenderNames)
 
@@ -469,7 +474,8 @@ func TestUppercaseDStagesEveryDeepSearchMatchWithinFilter(t *testing.T) {
 	assert.Equal(t, 0, calls, "search must not run on the update loop")
 	model = finishDeletionResolution(t, model, cmd)
 
-	assertPendingManifestGmailIDs(t, model, len(allMessages))
+	require.NotNil(t, model.pendingManifest)
+	assert.ElementsMatch(t, []string{"message-001", "message-002", "message-003"}, model.pendingManifest.GmailIDs)
 	assert.Equal(t, 1, calls)
 }
 
@@ -479,9 +485,9 @@ func TestUppercaseDSearchRequiresStableResolver(t *testing.T) {
 	engine := engineWithoutDeletionSearchResolver{Engine: baseEngine}
 	model := deletionScopeModel(t, baseEngine, messages)
 	model.engine = engine
-	model.actions = NewActionController(engine, t.TempDir(), nil)
+	model.actions = actions.NewController(engine, t.TempDir(), nil)
 	model.searchQuery = "invoice"
-	model.searchMode = searchModeFast
+	model.searchMode = actions.SearchModeFast
 
 	model, cmd := applyMessageListKeyWithCmd(t, model, key('D'))
 	model = finishDeletionResolution(t, model, cmd)
@@ -494,7 +500,7 @@ func TestUppercaseDRejectsSemanticSearch(t *testing.T) {
 	engine := &querytest.MockEngine{}
 	model := deletionScopeModel(t, engine, deletionScopeMessages(1))
 	model.searchQuery = "find the invoice"
-	model.searchMode = searchModeSemantic
+	model.searchMode = actions.SearchModeSemantic
 
 	model, cmd := applyMessageListKeyWithCmd(t, model, key('D'))
 	model = finishDeletionResolution(t, model, cmd)
@@ -512,7 +518,7 @@ func TestUppercaseDRejectsMalformedSearchQuery(t *testing.T) {
 	}
 	model := deletionScopeModel(t, engine, deletionScopeMessages(1))
 	model.searchQuery = "before:not-a-date"
-	model.searchMode = searchModeFast
+	model.searchMode = actions.SearchModeFast
 
 	model, cmd := applyMessageListKeyWithCmd(t, model, key('D'))
 	model = finishDeletionResolution(t, model, cmd)
@@ -533,20 +539,20 @@ func TestUppercaseDReportsNoMatchingDeletableMessages(t *testing.T) {
 
 	assertModal(t, model, modalDeleteResult)
 	assert.Contains(t, model.modalResult, "no deletable messages match the current filter or search")
-	assert.NotContains(t, stripANSI(model.renderDeleteResultModal()), "[r] Retry")
+	assert.NotContains(t, tuitest.StripANSI(model.renderDeleteResultModal()), "[r] Retry")
 }
 
 func TestAllMatchesManifestRecordsMatchScopeInsteadOfStaleSelection(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	controller := NewActionController(&querytest.MockEngine{
+	controller := actions.NewController(&querytest.MockEngine{
 		GetDeletionTargetsByFilterFunc: func(_ context.Context, filter query.MessageFilter) ([]query.DeletionTarget, error) {
 			assertions.Equal("current@example.com", filter.Sender)
 			return deletionScopeTargets(deletionScopeMessages(2)), nil
 		},
 	}, t.TempDir(), nil)
 
-	manifest, err := controller.StageForDeletion(DeletionContext{
+	manifest, err := controller.StageForDeletion(actions.DeletionContext{
 		AllMatches:         true,
 		AggregateSelection: map[string]bool{"stale@example.com": true},
 		MessageSelection:   map[int64]bool{99: true},
@@ -594,17 +600,17 @@ func TestAllMatchesCanonicalEmptySearchUsesFilterScope(t *testing.T) {
 					return deletionScopeTargets(deletionScopeMessages(1)), nil
 				},
 			}
-			controller := NewActionController(engine, t.TempDir(), nil)
+			controller := actions.NewController(engine, t.TempDir(), nil)
 
-			manifest, err := controller.StageForDeletion(DeletionContext{
-				AllMatches: true, SearchQuery: tt.searchQuery, SearchMode: searchModeFast,
+			manifest, err := controller.StageForDeletion(actions.DeletionContext{
+				AllMatches: true, SearchQuery: tt.searchQuery, SearchMode: actions.SearchModeFast,
 			})
 
 			requirements.NoError(err)
 			assertions.Equal(1, filterCalls)
 			assertions.Zero(searchCalls)
 			assertions.Equal("all-matches", manifest.Description)
-			var provenance allMatchesManifestProvenance
+			var provenance actions.AllMatchesManifestProvenance
 			requirements.NoError(json.Unmarshal(manifest.RawFilter, &provenance))
 			assertions.Empty(provenance.SearchQuery)
 			assertions.Empty(provenance.SearchMode)
@@ -837,6 +843,22 @@ func TestDKeyAutoSelectsCurrentRow(t *testing.T) {
 	assertModal(t, m, modalDeleteConfirm)
 }
 
+func TestDKeySelectedSenderWithoutDeletionTargets(t *testing.T) {
+	model := NewBuilder().
+		WithSize(48, 24).
+		WithViewType(query.ViewSenders).
+		WithRows(makeRow("alice@example.com", 2)).
+		Build()
+	model = selectRow(t, model)
+	model = applyAggregateKey(t, model, key('d'))
+
+	assertModal(t, model, modalDeleteResult)
+	view := model.overlayModal(strings.Repeat("\n", model.height-1))
+	assert.Contains(t, view, "can only stage mail still in")
+	assert.Contains(t, view, "a Gmail or Microsoft Graph source")
+	assert.LessOrEqual(t, lipgloss.Width(view), 48)
+}
+
 func TestDKeyWithExistingSelection(t *testing.T) {
 	model := NewBuilder().
 		WithRows(
@@ -872,7 +894,7 @@ func TestUppercaseDStagesCurrentAggregateRowDespiteExistingSelection(t *testing.
 		WithSelectedAggregates("alice@example.com").
 		Build()
 	model.engine = engine
-	model.actions = NewActionController(engine, t.TempDir(), nil)
+	model.actions = actions.NewController(engine, t.TempDir(), nil)
 	model.cursor = 1
 
 	updated, cmd := applyAggregateKeyWithCmd(t, model, key('D'))
@@ -912,9 +934,9 @@ func TestUppercaseDAggregateStagesOnlyDisplayedSearchAndAttachmentMatches(t *tes
 		WithAccounts(query.AccountInfo{ID: 1, SourceType: "gmail", Identifier: "test@gmail.com"}).
 		Build()
 	model.engine = engine
-	model.actions = NewActionController(engine, t.TempDir(), nil)
+	model.actions = actions.NewController(engine, t.TempDir(), nil)
 	model.searchQuery = "Hello"
-	model.searchMode = searchModeFast
+	model.searchMode = actions.SearchModeFast
 	model.filters.attachmentsOnly = true
 
 	model, cmd := applyAggregateKeyWithCmd(t, model, key('D'))
@@ -1002,6 +1024,15 @@ func TestSearchDropsHiddenMessageSelection(t *testing.T) {
 		stagesCurrentRow(t, model, "message-003")
 	})
 
+	t.Run("sorting results drops selection", func(t *testing.T) {
+		model := searchFor(t, setup(t), "invoice")
+		model = applySearchResults(t, model, model.searchRequestID, results, 2)
+		model, _ = sendKey(t, model, key(' ')) // select message-003
+		model, _ = sendKey(t, model, key('s'))
+		model = applySearchResults(t, model, model.searchRequestID, results, 2)
+		assert.Empty(t, model.selection.messageIDs)
+	})
+
 	t.Run("Esc back to the full list", func(t *testing.T) {
 		model := searchFor(t, setup(t), "invoice")
 		model = applySearchResults(t, model, model.searchRequestID, results, 2)
@@ -1050,7 +1081,7 @@ func TestSearchDropsHiddenGroupSelection(t *testing.T) {
 	setup := func(t *testing.T) Model {
 		t.Helper()
 		model := NewBuilder().WithRows(alice, bob).Build()
-		model.actions = NewActionController(engine, t.TempDir(), nil)
+		model.actions = actions.NewController(engine, t.TempDir(), nil)
 		model, _ = sendKey(t, model, keyDown())
 		model, _ = sendKey(t, model, key(' ')) // select bob
 		return model
@@ -1127,7 +1158,7 @@ func TestSelectionKeysWaitForReload(t *testing.T) {
 	grouped := func(t *testing.T) Model {
 		t.Helper()
 		model := NewBuilder().WithRows(makeRow("alice@example.com", 1)).Build()
-		model.actions = NewActionController(&querytest.MockEngine{}, t.TempDir(), nil)
+		model.actions = actions.NewController(&querytest.MockEngine{}, t.TempDir(), nil)
 		model.searchQuery = "invoice"
 		return model
 	}
@@ -1237,7 +1268,7 @@ func TestUnchangedFilterDialogKeepsSearchPicks(t *testing.T) {
 // were about to be replaced: going back must reload it before "d" can act.
 func TestBackToViewLeftWhileLoadingReloadsIt(t *testing.T) {
 	model := NewBuilder().WithRows(makeRow("alice@example.com", 1)).Build()
-	model.actions = NewActionController(&querytest.MockEngine{}, t.TempDir(), nil)
+	model.actions = actions.NewController(&querytest.MockEngine{}, t.TempDir(), nil)
 	model.searchQuery = "invoice"
 	model, _ = sendKey(t, model, keyEsc())
 	model, _ = sendKey(t, model, key('a'))

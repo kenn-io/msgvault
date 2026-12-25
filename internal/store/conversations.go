@@ -60,6 +60,23 @@ func (s *Store) ConversationExistsContext(ctx context.Context, conversationID in
 	return exists, nil
 }
 
+// SetConversationGroupChat marks an archived conversation as a group.
+func (s *Store) SetConversationGroupChat(ctx context.Context, sourceID, conversationID int64) error {
+	if err := s.requireSyncSource(sourceID); err != nil {
+		return err
+	}
+	write := func(q querier) error {
+		_, err := q.Exec(fmt.Sprintf(`UPDATE conversations SET conversation_type = 'group_chat', updated_at = %s
+			WHERE id = ? AND source_id = ? AND conversation_type <> 'group_chat'`, s.dialect.Now()),
+			conversationID, sourceID)
+		return err
+	}
+	if s.syncGeneration != nil {
+		return s.withTxContext(ctx, func(tx *loggedTx) error { return write(boundQuerier{ctx: ctx, q: tx}) })
+	}
+	return write(boundQuerier{ctx: ctx, q: s.db})
+}
+
 // conversationRangeClause builds the optional time-bound SQL fragment for the
 // conversation window, plus the matching bind args in the order
 // they must appear (start before end). Either bound may be nil to leave that
@@ -960,6 +977,7 @@ func (s *Store) ConversationMetadataBatchContext(ctx context.Context,
 	if err != nil {
 		return nil, fmt.Errorf("load conversation metadata batch: %w", err)
 	}
+	keyByRequestedID(s, metadata, sourceConversationIDs)
 	return metadata, nil
 }
 
@@ -980,6 +998,7 @@ func (s *Store) ConversationTitlesBatchContext(ctx context.Context, sourceID int
 	if err != nil {
 		return nil, fmt.Errorf("load conversation titles batch: %w", err)
 	}
+	keyByRequestedID(s, titles, ids)
 	return titles, nil
 }
 

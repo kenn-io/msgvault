@@ -13,16 +13,28 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/fsname"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
 )
 
+const mailImportInterruptedMessage = "Import interrupted. Run again to resume."
+
 type mailImportInterruptedError struct{}
 
 func (*mailImportInterruptedError) Error() string { return context.Canceled.Error() }
 func (*mailImportInterruptedError) Unwrap() error { return context.Canceled }
+
+func reportEarlyMailImportInterrupt(ctx context.Context, cmd *cobra.Command, runErr *error) {
+	if ctx.Err() != nil && importer.OnlyErrorsOf(*runErr, context.Canceled) {
+		if _, reported := errors.AsType[*mailImportInterruptedError](*runErr); !reported {
+			*runErr = reportMailImportInterrupt(cmd, false)
+		}
+	}
+}
 
 var (
 	importMboxSourceType         string
@@ -73,16 +85,12 @@ Examples:
 		}
 
 		identifier := args[0]
-		exportPath := config.ExpandTilde(config.UnquoteWindowsPath(args[1]))
+		exportPath := config.ExpandTilde(fsname.UnquoteWindowsPath(args[1]))
 
 		// Handle Ctrl+C gracefully (save checkpoint and exit cleanly).
 		ctx, cancel := context.WithCancel(cmd.Context())
 		defer cancel()
-		defer func() {
-			if ctx.Err() != nil && importer.OnlyErrorsOf(runErr, context.Canceled) {
-				runErr = &mailImportInterruptedError{}
-			}
-		}()
+		defer reportEarlyMailImportInterrupt(ctx, cmd, &runErr)
 		sigChan := make(chan os.Signal, 2)
 		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 		done := make(chan struct{})
@@ -252,8 +260,9 @@ Examples:
 		}
 
 		out := cmd.OutOrStdout()
-		if ctx.Err() != nil {
-			_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
+		interrupted := ctx.Err() != nil
+		if interrupted {
+			_, _ = fmt.Fprintln(out, mailImportInterruptedMessage)
 		} else if totalErrors > 0 {
 			_, _ = fmt.Fprintln(out, "Import complete (with errors).")
 		} else {
@@ -276,7 +285,7 @@ Examples:
 		}
 		_, _ = fmt.Fprintf(out, "  Labels updated: %d messages\n", totalLabelsUpdated)
 		_, _ = fmt.Fprintf(out, "  Errors:         %d\n", totalErrors)
-		_, _ = fmt.Fprintf(out, "  Bytes:          %.2f MB\n", float64(totalBytes)/(1024*1024))
+		_, _ = fmt.Fprintf(out, "  Bytes:          %s\n", export.FormatBytesLong(totalBytes))
 
 		cacheErr := rebuildCacheAfterWrite(ctx, dbPath, state)
 
@@ -286,7 +295,7 @@ Examples:
 		if cacheErr != nil {
 			return cacheErr
 		}
-		if ctx.Err() != nil {
+		if interrupted {
 			return &mailImportInterruptedError{}
 		}
 		return cacheErr

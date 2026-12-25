@@ -77,6 +77,7 @@ func serveRunningDaemon(t *testing.T, home, version string, apiVersion int, even
 	t.Cleanup(server.Close)
 	rt := daemonRuntimeForHTTPServer(t, server, daemonAPIKeyFingerprint(""))
 	rt.Record.PID = pid
+	rt.Record.Metadata[runtimeShutdownToken] = proveTestDaemon(t, server, pid)
 	rt.Record.Version = version
 	rt.Record.Metadata[runtimeAPIVersion] = strconv.Itoa(apiVersion)
 	rt.Record.Metadata[runtimeCreateTime] = strconv.FormatInt(created, 10)

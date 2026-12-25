@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-08-30
+last_edited: "2026-12-25"
 title: Deduplication
 description: Find and merge duplicate messages across accounts and collections with a reversible, five-rung safety ladder that never deletes anything by default.
 ---
@@ -12,8 +12,16 @@ Over time, an archive gathers overlapping sources such as a current Gmail sync, 
 
 Detection runs in two passes:
 
-1. **Message-ID pass.** msgvault groups messages by their RFC 822 `Message-ID` header, so each distinct ID forms one duplicate group. This pass is the default and works reliably for email.
+1. **Message-ID pass.** msgvault groups messages by their RFC 822 `Message-ID` header, so each distinct ID forms one duplicate group. This pass is the default and works reliably for email. Different emails can share an ID, because the sender chooses it and some scanners use one ID for everything. msgvault keeps such emails apart, as described below.
 2. **Content-hash pass.** When you pass `--content-hash`, msgvault also groups messages by a normalized hash of their raw MIME content. This catches duplicates whose `Message-ID` headers were stripped or rewritten in transit, as well as messages that never had a `Message-ID`.
+
+Messages with the same `Message-ID` count as copies of one email unless their content contradicts:
+
+- **Text.** One copy may have more text than the other, such as a list footer or an "external sender" banner. If each has text that the other lacks, they are different emails.
+- **Attachments.** One copy may lack attachments. If each has an attachment that the other lacks, they are different emails. Text files are ignored, because sources store their line endings differently.
+- **Date.** If the dates differ, the text must be the same.
+
+msgvault reads the original emails for this, and the parsed text and attachments when the archive has no original. A copy without a stored body or attachments does not contradict another one. If different emails use an ID, msgvault is stricter: only copies with the same text, date, and attachments are merged, so a list copy with a footer stays visible next to the original. The content-hash pass skips these messages. The report says how many IDs are used by different emails. These emails stay visible.
 
 The two passes run in sequence and do not merge into one transitive set. If a content-hash group contains two distinct Message-ID survivors, msgvault keeps both. If a group mixes a Message-ID survivor with a sent copy that has no Message-ID, msgvault skips it so the sent-copy protection below is never bypassed.
 
@@ -30,15 +38,16 @@ Survivor selection is deterministic and explainable, and dry-run output prints t
 3. Fewer Apple Mail attachment placeholders.
 4. More attachments.
 5. An attachment-presence signal when attachment counts tie.
-6. For Message-ID groups, the conversation that can keep the newest message after rules 1–5. On a tie, prefer a conversation with a pinned message, then the newest pinned message. Dated messages beat undated ones.
-7. For Message-ID groups, the conversation with the most messages, then the one with the lower conversation ID.
-8. A larger payload.
-9. Higher source metadata quality.
-10. Richer label or folder metadata.
-11. Earlier archive timestamp.
-12. A stable row ID, as the final tie-breaker.
+6. More saved attachment files, when rules 4 and 5 don't apply. Downloaded remote images don't count.
+7. For Message-ID groups, the conversation that can keep the newest message after rules 1–6. On a tie, prefer a conversation with a pinned message, then the newest pinned message. Dated messages beat undated ones.
+8. For Message-ID groups, the conversation with the most messages, then the one with the lower conversation ID.
+9. A larger payload.
+10. Higher source metadata quality.
+11. Richer label or folder metadata.
+12. Earlier archive timestamp.
+13. A stable row ID, as the final tie-breaker.
 
-Rules 6 and 7 help keep questions with their replies when overlapping imports hold the same thread as separate conversations. A pinned message is one that has to stay in its conversation, because it has no other copy with the same `Message-ID` or because all copies tied after rules 1–5 are in that conversation. Apply both rules to the whole group if any copy tied after rules 1–5 belongs to a conversation with more than one message. A thread can still split if its conversations each have a pinned message, if an earlier rule picks the survivor, or if a conversation without the reply holds a newer message, even one that could also survive elsewhere. To apply these rules to messages you already deduplicated, undo that batch and run `deduplicate` again.
+Rules 7 and 8 help keep questions with their replies when overlapping imports hold the same thread as separate conversations. A pinned message is one that has to stay in its conversation, because it has no other copy with the same `Message-ID` or because all copies tied after rules 1–6 are in that conversation. Apply both rules to the whole group if any copy tied after rules 1–6 belongs to a conversation with more than one message. A thread can still split if its conversations each have a pinned message, if an earlier rule picks the survivor, or if a conversation without the reply holds a newer message, even one that could also survive elsewhere. To apply these rules to messages you already deduplicated, undo that batch and run `deduplicate` again.
 
 Earlier rules win outright, and later rules apply only when all earlier ones tie.
 The attachment-count, attachment-presence, and payload-size rules apply only
@@ -68,6 +77,13 @@ even when normalized MIME hashes differ.
 
 The survivor inherits the union of labels from the copies it replaces, and
 backfills raw MIME from a non-survivor if it was missing the original payload.
+When msgvault hides an ordinary duplicate, it also copies the duplicate's
+earlier raw versions to the survivor, skipping any the survivor already has.
+The hidden copy keeps its own, and `--undo` leaves the copied versions on the
+survivor. If a copy it would hide is kept only in the archive after an
+`account merge` and has earlier versions, msgvault skips the whole group.
+In [Beeper chat deduplication](#duplicate-beeper-chats-after-an-account-merge),
+a duplicate with earlier versions stays visible for review.
 
 ```mermaid
 flowchart TD
@@ -83,16 +99,17 @@ flowchart TD
     Q --> G{All eligible normalized MIME hashes match?}
     G -- Yes --> H[4. Attachment count]
     H --> I[5. Attachment presence]
-    I --> R[6. Message-ID groups: newest message the conversation can keep, then newest pinned message]
-    G -- No --> R
-    R --> S[7. Message-ID groups: most messages in conversation, then lower conversation ID]
+    I --> R[7. Message-ID groups: newest message the conversation can keep, then newest pinned message]
+    G -- No --> U[6. Saved attachment files]
+    U --> R
+    R --> S[8. Message-ID groups: most messages in conversation, then lower conversation ID]
     S --> T{All eligible normalized MIME hashes match?}
-    T -- Yes --> J[8. Payload size]
-    J --> K[9. Source metadata quality]
+    T -- Yes --> J[9. Payload size]
+    J --> K[10. Source metadata quality]
     T -- No --> K
-    K --> L[10. Label or folder richness]
-    L --> M[11. Earlier archive timestamp]
-    M --> N[12. Stable row ID]
+    K --> L[11. Label or folder richness]
+    L --> M[12. Earlier archive timestamp]
+    M --> N[13. Stable row ID]
 ```
 
 ## Choose a scope
@@ -259,7 +276,7 @@ See [Deleting Email](/docs/usage/deletion/) for the full workflow.
 
 ## What undo restores
 
-`deduplicate --undo <batch-id>` restores the rows that batch hid and cancels any pending remote-deletion manifest the batch staged that has not yet executed. If you pass several `--undo` flags, msgvault undoes those batches in order. You cannot combine `--undo` with `--account`, `--collection`, or `--dry-run`.
+`deduplicate --undo <batch-id>` restores the rows that batch hid and cancels any remote-deletion manifest the batch staged that is pending or has failed messages left to retry. If you pass several `--undo` flags, msgvault undoes those batches in order. You cannot combine `--undo` with `--account`, `--collection`, or `--dry-run`.
 
 Undo is not full time travel. It does not:
 

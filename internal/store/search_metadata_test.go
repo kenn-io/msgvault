@@ -73,6 +73,20 @@ func TestSearchMetadataSkipsUnnamedAttachments(t *testing.T) {
 	assert.Equal(2, metadata[id].AttachmentCount)
 }
 
+func TestSearchMetadataExcerptKeepsMatchAfterHugeCharacter(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	if f.Store.IsPostgreSQL() {
+		t.Skip("match excerpts use SQLite FTS5")
+	}
+	id := f.NewMessage().WithSubject("Plan").Create(t, f.Store)
+	body := strings.Repeat("a ", 60) + "e" + strings.Repeat("\u0301", 200) + " needle tail"
+	require.NoError(f.Store.UpsertFTS(id, "Plan", body, "", "", ""))
+	metadata, err := f.Store.GetSearchMetadata(t.Context(), []int64{id}, search.Parse("needle"), true)
+	require.NoError(err)
+	assert.Contains(t, metadata[id].MatchSnippet, "needle")
+}
+
 func TestSearchMetadataORExcerpts(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

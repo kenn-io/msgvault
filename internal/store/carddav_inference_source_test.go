@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"fmt"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ func inferenceReviewPerson(t *testing.T, st *store.Store) int64 {
 func TestCardDAVReviewSourceUnpublishedTarget(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	id := inferenceReviewPerson(t, st)
 	source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id)
 	require.NoError(err)
@@ -76,7 +77,7 @@ func TestCardDAVReviewSourceMappedEnvelopeAndConflict(t *testing.T) {
 func TestCardDAVReviewSourcePendingRetainsCapturedTarget(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, _, book := newCardDAVResourceStore(t)
+	st, _, book := storetest.NewCardDAVStore(t)
 	id := inferenceReviewPerson(t, st)
 	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), id)
 	require.NoError(err)
@@ -125,7 +126,7 @@ func TestCardDAVInferenceApprovalClearedWhenDiscoveryDeletesBook(t *testing.T) {
 		t.Run(fmt.Sprintf("identity_change_%t", identityChange), func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			id := inferenceReviewPerson(t, st)
 			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO person_carddav_inference_state
  (person_id,inference_revision,approved_revision,approved_connection_generation,approved_address_book_id)
@@ -168,7 +169,7 @@ func TestCardDAVInferenceApprovalClearedWhenDiscoveryDeletesBook(t *testing.T) {
 func TestCardDAVReviewSourceSettledPublicationRequiresUsableTarget(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, _, book := newCardDAVResourceStore(t)
+	st, _, book := storetest.NewCardDAVStore(t)
 	id, _ := settleCardDAVTestPublication(t, st, book, "review-settled")
 	source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id)
 	require.NoError(err)
@@ -185,7 +186,7 @@ func TestCardDAVReviewSourceSettledPublicationRequiresUsableTarget(t *testing.T)
 }
 
 func TestCardDAVReviewSourceRejectsPublicationMissingCapturedBook(t *testing.T) {
-	st, _, book := newCardDAVResourceStore(t)
+	st, _, book := storetest.NewCardDAVStore(t)
 	id, _ := settleCardDAVTestPublication(t, st, book, "review-missing-book")
 	// Settled legacy rows allow NULL scope, but cannot authorize choosing a new
 	// target on behalf of a publication that still claims to be desired.
@@ -197,17 +198,8 @@ func TestCardDAVReviewSourceRejectsPublicationMissingCapturedBook(t *testing.T) 
 
 func TestCardDAVInitialContactsFilterBoundAddresses(t *testing.T) {
 	ctx := t.Context()
-	st, _, _ := newCardDAVResourceStore(t)
+	st, _, _ := storetest.NewCardDAVStore(t)
 	owner := inferenceReviewPerson(t, st)
-	for _, input := range []store.PersonContactPointInput{
-		{AddressKind: store.ContactAddressEmail, OriginalValue: "held@example.test"},
-		{AddressKind: store.ContactAddressPhone, OriginalValue: "+1 (202) 555-0100", ServiceSlug: new("telegram")},
-	} {
-		input.Envelope.Source = store.ProvenanceUser
-		_, err := st.AddPersonContactPointContext(ctx, owner, input)
-		require.NoError(t, err)
-	}
-
 	// A different person's automatic binding also holds a service identifier.
 	work, err := st.EnsureParticipant("work@example.test", "Ana Example", "example.test")
 	require.NoError(t, err)
@@ -236,6 +228,14 @@ func TestCardDAVInitialContactsFilterBoundAddresses(t *testing.T) {
 	}
 	person, _, err := st.CreatePersonFromParticipantContext(ctx, primary)
 	require.NoError(t, err)
+	for _, input := range []store.PersonContactPointInput{
+		{AddressKind: store.ContactAddressEmail, OriginalValue: "held@example.test"},
+		{AddressKind: store.ContactAddressPhone, OriginalValue: "+1 (202) 555-0100", ServiceSlug: new("telegram")},
+	} {
+		input.Envelope.Source = store.ProvenanceUser
+		_, err := st.AddPersonContactPointContext(ctx, owner, input)
+		require.NoError(t, err)
+	}
 	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressEmail, OriginalValue: "saved@example.test",
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
@@ -262,7 +262,7 @@ func TestCardDAVInitialContactsFilterBoundAddresses(t *testing.T) {
 
 func TestCardDAVInitialContactsCheckRoomSupportAtPrepare(t *testing.T) {
 	ctx := t.Context()
-	st, _, _ := newCardDAVResourceStore(t)
+	st, _, _ := storetest.NewCardDAVStore(t)
 	_, err := st.ConfigureConversationPolicy(ctx, conversationpolicy.RecommendedSettings(), time.Now())
 	require.NoError(t, err)
 	account, err := st.GetOrCreateSource("slack", "chat")

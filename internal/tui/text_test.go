@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func newTextTimelineDetailModel(t *testing.T) (Model, *[]int64) {
@@ -61,7 +62,7 @@ func TestTextTimelineOpensMessageDetail(t *testing.T) {
 	model = sendMsg(t, model, cmd())
 	assert.Equal([]int64{42}, *requested)
 	assert.NotEqual(textLevelTimeline, model.textState.level)
-	view := stripANSI(model.renderTextView())
+	view := tuitest.StripANSI(model.renderTextView())
 	assert.Contains(view, "distinct full body needle")
 	assert.NotContains(view, "short preview")
 
@@ -152,7 +153,7 @@ func TestTextTimelineClearedSearchRejectsDelayedResponse(t *testing.T) {
 	model, _ = sendKey(t, model, keyEsc())
 	updated, report := model.Update(pending())
 	if report != nil {
-		_ = runBatchCommand(t, report)
+		_ = tuitest.RunBatch(t, report)
 	}
 	assert.Empty(t, events)
 	assert.Equal(t, original, asModel(t, updated).textState.messages)
@@ -264,7 +265,7 @@ func TestGlobalTextSearchReverseKeepsHits(t *testing.T) {
 	assert.True(model.textState.globalSearchTimeline)
 	assert.False(model.loading)
 	assert.Zero(model.textState.cursor)
-	view := stripANSI(model.renderTextView())
+	view := tuitest.StripANSI(model.renderTextView())
 	assert.Contains(view, "Itinerary older")
 	assert.Contains(view, "Itinerary newer")
 	assert.Contains(model.textBreadcrumb(), "oldest first")
@@ -342,7 +343,7 @@ func TestGlobalTextSearchShowsConversationTitles(t *testing.T) {
 	require.True(model.textState.globalSearchTimeline)
 	require.Len(model.textState.messages, 5)
 
-	view := stripANSI(model.renderTextView())
+	view := tuitest.StripANSI(model.renderTextView())
 	assert.Contains(lineContaining(t, view, "Ana"), "Ana · Garden club")
 	assert.Contains(lineContaining(t, view, "Ben"), "Ben · School council")
 	assert.Contains(view, "Budget vote 0")
@@ -368,7 +369,7 @@ func TestGlobalTextSearchShowsConversationTitles(t *testing.T) {
 func TestConversationTimelineSenderLineOmitsConversationTitle(t *testing.T) {
 	assert := assert.New(t)
 	model, _ := newTextTimelineDetailModel(t)
-	model.textState.conversations = []query.ConversationRow{{ConversationID: 701, Title: "Garden club"}}
+	model.textState.conversations = []query.ConversationRow{{ConversationID: 701, Title: "Garden\u202e club"}}
 	model.textState.messages = []query.MessageSummary{{
 		ID: 42, ConversationID: 701, FromName: "Ana", ConversationTitle: "Garden club",
 		Snippet: "Budget vote 0", SentAt: time.Date(2026, 8, 20, 12, 30, 0, 0, time.UTC),
@@ -376,11 +377,37 @@ func TestConversationTimelineSenderLineOmitsConversationTitle(t *testing.T) {
 	model.textState.cursor = 0
 	model.textState.scrollOffset = 0
 
-	view := stripANSI(model.renderTextView())
+	view := tuitest.StripANSI(model.renderTextView())
 	sender := lineContaining(t, view, "Ana")
 	assert.NotContains(sender, "Garden club")
 	assert.Contains(sender, "2026-08-20 12:30")
 	assert.Equal(1, strings.Count(view, "Garden club"), "only the conversation heading names the group")
+}
+
+func TestConversationTimelineMarksAttachments(t *testing.T) {
+	assert := assert.New(t)
+	model, _ := newTextTimelineDetailModel(t)
+	model.pageSize = 20
+	long := strings.Repeat("a", 100) + ".jpg"
+	model.textState.messages = []query.MessageSummary{
+		{ID: 42, FromName: "Ana", HasAttachments: true, AttachmentCount: 1, AttachmentNames: []string{"voice.amr"}},
+		{ID: 43, FromName: "Ben", HasAttachments: true, Snippet: "Look at this", AttachmentCount: 3, AttachmentNames: []string{long, long, long}},
+		{ID: 44, FromName: "Cam", Snippet: "See you"},
+	}
+	model.textState.cursor = 0
+	model.textState.scrollOffset = 0
+
+	view := tuitest.StripANSI(model.renderTextView())
+	lines := strings.Split(view, "\n")
+	i := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "Look at this") })
+	require.Positive(t, i, "missing caption in:\n%s", view)
+	assert.Contains(lines[i-1], "📎 aaa", "one attachment row above the caption")
+	assert.Contains(lines[i-1], "...")
+	right := func(line string) int { return lipgloss.Width(strings.TrimRight(line, " ")) }
+	assert.Equal(right(lines[i-2]), right(lines[i-1]), "a cut line ends under the timestamp")
+	assert.Contains(view, "📎 voice.amr")
+	assert.Equal(2, strings.Count(view, "📎"))
+	assert.NotContains(view, "(no text)")
 }
 
 type pagedConversationTextEngine struct {

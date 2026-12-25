@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-24"
 title: Configuration
 description: Configuration file reference, environment variables, and file locations.
 ---
@@ -298,6 +298,10 @@ passing check does not grant consent on its own; run
 `msgvault person provider consent <name> --yes` as a separate step. Live
 credential checks are optional developer or operator verification and are never
 CI requirements.
+
+### Shared provider
+
+Another local application can offer a provider through `[people.sweep.shared]` with `label`, `endpoint`, `model`, and either optional `key_env`, the name of an environment variable containing a bearer token, or `key_file`, the absolute path to an owner-only file containing the bearer token. The endpoint must be loopback and support OpenAI chat completions with a strict JSON schema and `max_completion_tokens`. On every upstream provider change, the supplier must use a new endpoint, model, key variable name, or key file path that has never been used before, and revoke the old token, so the person can consent to a new profile. msgvault rereads the offer before each request and stops sending if it is removed or its label, endpoint, model, or key reference changes. A changed offer is a new profile and needs its own check and consent.
 
 ### `[people.sweep]`
 
@@ -834,19 +838,45 @@ explicit child `include` can override an excluded parent, and an explicit child
 
 Conversation policy decides how much of a chat room flows into search,
 embeddings, people features and analytics. It uses the provider's archived roster, with the same
-participant-count rules as media policy. Newer `main` builds enforce two tiers:
+participant-count rules as media policy. Newer `main` builds enforce four tiers:
 
 | Tier | Behavior |
 | --- | --- |
 | `full` | Archive text and include it in default search, embeddings, people features and analytics. |
 | `cold` | Archive text, but leave it out of default lexical search, semantic search inputs, Explore, Files, graph, identity suggestions, enrichment and relationship analytics. |
-| `stub` (future) | Keep your own messages, direct replies and explicit mentions of you, plus room metadata. |
-| `skip` (future) | Stop importing room history. |
+| `stub` | Keep your own messages, direct replies and explicit mentions of you, plus room metadata. |
+| `skip` | Stop importing room history. |
 
 Cold text is never deleted. Message and conversation detail requests still read
 it, and lexical search finds it with `--include-cold` or `include:cold`.
 Include-cold never makes cold text eligible for embedding or semantic search.
-`stub` and `skip` settings are rejected until retention and purge support ships.
+
+`stub` and `skip` work for Slack, Slackdump, Beeper, Discord (including data
+packages) and Teams. Other sources, including native `sync-telegram`, reject
+them. Both tiers preserve the roster and existing history. Search retained text
+with `include:cold`.
+
+Slack and Slackdump keep replies under `stub` only when the parent author is
+known to be you, unless the message is yours or mentions you. For older Beeper
+messages without a mention list, a Matrix link to your ID counts as a mention
+outside the quoted reply. Teams reads your ID from Graph and leaves out call
+records in meeting chats under `stub`.
+
+Slack `sync-slack --maintenance` doesn't refresh a kept reply whose parent was
+left out and is more than 30 days old. Run `sync-slack --full` to refresh it.
+
+For Discord sync, run `msgvault identity add --source-id <source-id> <numeric-discord-user-id>`.
+Without a numeric user ID, sync records a channel error for each `stub` room
+and continues with other rooms. After adding your ID, sync again without
+`--full`. Discord keeps replies whose parent it cannot return.
+
+`skip` also stops updates and deletion marks for stored messages.
+A tier set on a single Teams call note doesn't stop sync from updating it; set
+the meeting chat to `skip` instead.
+
+After switching back to `full` or `cold`, run the provider’s sync with
+`--full` or reimport the Slackdump export. For a Discord data package,
+reimport the package. It contains only your own messages.
 
 Automatic classification is off by default. To enable it for Beeper, Slack
 (including Slackdump imports), Discord, or Teams, set that provider's
@@ -884,6 +914,9 @@ msgvault policy list
 msgvault policy set 1 example-room cold
 msgvault policy reset 1 example-room
 ```
+
+If you merge two accounts, or an Outlook file import joins two mail threads, the
+result is `cold` if one of the two was set to `cold`.
 
 `list` prints JSON with source IDs, provider room IDs, roster status, effective
 tiers and selected overrides. Use its source ID and provider ID with `set` or
@@ -1103,11 +1136,15 @@ The command runs without a shell and receives the details in its environment:
 | `MSGVAULT_SYNC_ALERT_FAILING_SINCE` | RFC 3339 time of the first failure in the run |
 | `MSGVAULT_SYNC_ALERT_LAST_SUCCESS_AT` | RFC 3339 time of the last successful sync before the failures began; empty if none |
 
-For a webhook, call `curl` from the command. The daemon stops the command after
-30 seconds and logs a failure, which never affects syncing. It checks the sync
-history after each daemon sync and every 5 minutes, so an alert for a sync run
+For a webhook, call `curl` from the command. The daemon stops the command and
+the programs it started after 30 seconds and logs a failure, which never affects
+syncing. It checks the sync history after each daemon sync and every 5 minutes, so an alert for a sync run
 from the CLI can take up to 5 minutes. Restart the daemon
 after changing `alert_command`.
+
+A program the command leaves running in the background must redirect its own
+output, for example with `>/dev/null 2>&1`, or the daemon logs the command as
+failed with `exec: WaitDelay expired` 5 seconds after it exits.
 
 ### `[server]`
 
@@ -1234,9 +1271,12 @@ client never auto-restarts a remote server. When automatic replacement is
 suppressed for a daemon that would otherwise be replaced, local commands print
 both versions and `msgvault daemon restart` to stderr.
 
-A local daemon whose API schema is older than the CLI's cannot serve it. Under
-`"newer"` and `"always"`, the CLI replaces that daemon, including one from
-another source build of the same release. With `"never"`, or with
+A local daemon that reports an older API schema version than the CLI's cannot
+serve it. Under `"newer"` and `"always"`, the CLI replaces that daemon, including
+one from another source build of the same release. Most API additions do not raise
+the schema version, so under `"newer"` an older source build of the same release
+can keep running without a route or option your CLI has; run
+`msgvault daemon restart` to replace it. With `"never"`, or with
 `daemon_auto_start = false`, the CLI stops with an error that tells you to
 upgrade the daemon. Run `msgvault daemon restart`, or restart it through your
 supervisor.
@@ -3057,7 +3097,7 @@ Tune hybrid ranking parameters applied at query time.
 |---|---|---|
 | `rrf_k` | `60` | Reciprocal Rank Fusion constant. Higher values flatten score differences between signals. |
 | `k_per_signal` | `100` | Candidate pool size drawn from each signal (BM25 or vector) before fusion. |
-| `subject_boost` | `2.0` | Multiplier applied when a query term matches a message's subject line. |
+| `subject_boost` | `2.0` | Hybrid score multiplier for a message whose subject contains a query term as a whole word or phrase. It applies once per message and ignores single characters and common words such as "is" and "a". Set to `1` to turn it off. |
 | `max_page_size_hybrid` | `50` | Hard cap on `page_size` for vector/hybrid responses. Set to `0` to disable clamping. |
 | `sqlite_accelerator` | `auto` | Use a ready SQLite approximate index. Set to `exact` to keep exhaustive vector search. PostgreSQL ignores this setting. |
 | `ann_nprobe` | `8` | SQLite index partitions searched per query. Higher values trade latency for recall. |
@@ -3225,7 +3265,7 @@ batches or two minutes.
 | Key | Default | Description |
 |---|---|---|
 | `schedule` | `17 * * * *` | 5-field cron used by `msgvault serve`. Empty disables the scheduled job. |
-| `timezone` | `UTC` | IANA zone name for day bucketing. `Local` is rejected because the projection keys replay on the persisted zone name. |
+| `timezone` | `UTC` | IANA zone name for day bucketing. If you set it, it also applies to mail and chat dates in `msgvault search` and the terminal UI, and to [meeting dates](usage/meetings.md#understand-meeting-time-and-coverage). These otherwise use the computer's time zone. Calendar events keep their dates. Plain dates in `before:` and `after:` and the terminal UI's time groups stay in UTC; to search a local date, [add a UTC offset](usage/searching.md#quotes-dates-and-pasted-addresses). `Local` is rejected because the projection keys replay on the persisted zone name. |
 | `max_direct_counterparts` | `25` | Largest conversation still projected as direct activity between its participants. |
 | `batch_size` | `500` | Messages per projection batch. |
 

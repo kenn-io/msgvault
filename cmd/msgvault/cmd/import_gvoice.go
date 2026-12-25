@@ -24,8 +24,9 @@ var (
 )
 
 var importGvoiceCmd = &cobra.Command{
-	Use:   "import-gvoice <takeout-voice-dir>",
-	Short: "Import Google Voice history from Takeout export",
+	Use:     "import-gvoice <takeout-voice-dir>",
+	PreRunE: refuseBlankFlags("after", "before"),
+	Short:   "Import Google Voice history from Takeout export",
 	Long: `Import Google Voice texts, calls, and voicemails from a
 Google Takeout export.
 

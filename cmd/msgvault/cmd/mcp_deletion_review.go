@@ -43,7 +43,7 @@ var deletionSelectionRefusals = []string{
 	"invalid_presentation", "invalid_explore_request", "index_scope_mismatch", "lexical_search_required",
 	"lexical_index_unavailable", "vector_not_enabled", "semantic_search_unavailable", "index_building",
 	"candidate_snapshot_required", "candidate_snapshot_expired", "candidate_pool_saturated",
-	"archive_revision_changed", "search_revision_changed", "operation_token_invalid", "selection_changed",
+	"archive_revision_changed", "search_revision_changed", "search_index_incomplete", "operation_token_invalid", "selection_changed",
 	"no_messages_matched", "selection_not_deletable", "multi_account_selection", "source_resolution_conflict",
 }
 

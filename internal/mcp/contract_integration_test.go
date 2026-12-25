@@ -13,6 +13,9 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/messages"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/savedview"
@@ -23,30 +26,30 @@ import (
 )
 
 var task5StableToolNames = []string{
-	ToolAggregate,
+	messages.ToolAggregate,
 	ToolCreateSavedView,
 	ToolDeleteSavedView,
 	ToolExportAttachment,
 	ToolExportEML,
-	ToolFindSimilarMessages,
+	messages.ToolFindSimilarMessages,
 	ToolGetAttachment,
-	ToolGetMessage,
+	messages.ToolGetMessage,
 	ToolGetMessageRecords,
 	ToolGetSavedView,
-	ToolGetStats,
-	ToolListMessages,
+	messages.ToolGetStats,
+	messages.ToolListMessages,
 	ToolListSavedViews,
 	ToolListThread,
 	ToolSkills,
 	ToolRunSavedView,
-	ToolSearchByDomains,
-	ToolSearchInMessage,
-	ToolSearchMessageBodies,
-	ToolSearchMessages,
-	ToolSearchMetadata,
-	ToolSearchPersonFiles,
+	messages.ToolSearchByDomains,
+	messages.ToolSearchInMessage,
+	messages.ToolSearchMessageBodies,
+	messages.ToolSearchMessages,
+	messages.ToolSearchMetadata,
+	messages.ToolSearchPersonFiles,
 	ToolSearchTools,
-	ToolSemanticSearchMessages,
+	messages.ToolSemanticSearchMessages,
 	ToolStageDeletion,
 	ToolUpdateSavedView,
 }
@@ -263,7 +266,7 @@ func newTask5Fixture(t *testing.T, shape string) task5Fixture {
 			return slices.Clone(attachmentBytes), nil
 		}),
 		ManifestSaver:      saver,
-		PersonFileSearcher: &recordingPersonFileSearcher{},
+		PersonFileSearcher: &mcptest.RecordingPersonFileSearcher{},
 		SavedViews: &task5SavedViewService{view: store.SavedView{
 			ID: 7, Name: "Archive notes", SchemaVersion: store.CurrentSavedViewSchemaVersion, Revision: 1,
 			CanonicalState: json.RawMessage(`{"query":"needle","search_mode":"full_text","presentation":"table"}`),
@@ -272,21 +275,21 @@ func newTask5Fixture(t *testing.T, shape string) task5Fixture {
 	}
 
 	rrf, vectorScore := 0.45, 0.91
-	remoteHybrid := hybridSearcherFunc(func(_ context.Context, _ HybridSearchRequest) (*HybridSearchResult, error) {
-		return &HybridSearchResult{
-			Hits: []HybridSearchHit{{
+	remoteHybrid := mcptest.HybridSearcherFunc(func(_ context.Context, _ searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
+		return &searchapi.HybridSearchResult{
+			Hits: []searchapi.HybridSearchHit{{
 				ID: 42, RRFScore: &rrf, VectorScore: &vectorScore, SubjectBoosted: true,
-				Matches: []HybridSearchMatch{{Snippet: "needle appears in the deterministic archive body", Score: 0.91}},
+				Matches: []searchapi.HybridSearchMatch{{Snippet: "needle appears in the deterministic archive body", Score: 0.91}},
 			}},
 			PoolSaturated: true,
-			Generation:    HybridGeneration{ID: 7, Model: "fixture-embed", Dimension: 4, Fingerprint: "fixture-embed:4", State: "active"},
+			Generation:    searchapi.HybridGeneration{ID: 7, Model: "fixture-embed", Dimension: 4, Fingerprint: "fixture-embed:4", State: "active"},
 			HasMore:       false,
 		}, nil
 	})
-	remoteSimilar := similarSearcherFunc(func(_ context.Context, req SimilarSearchRequest) (*SimilarSearchResult, error) {
-		return &SimilarSearchResult{
+	remoteSimilar := mcptest.SimilarSearcherFunc(func(_ context.Context, req searchapi.SimilarSearchRequest) (*searchapi.SimilarSearchResult, error) {
+		return &searchapi.SimilarSearchResult{
 			SeedMessageID: req.MessageID,
-			Generation:    HybridGeneration{ID: 7, Model: "fixture-embed", Dimension: 4, Fingerprint: "fixture-embed:4", State: "active"},
+			Generation:    searchapi.HybridGeneration{ID: 7, Model: "fixture-embed", Dimension: 4, Fingerprint: "fixture-embed:4", State: "active"},
 			Messages: []query.MessageSummary{{
 				ID: similarMessage.ID, SourceID: similarMessage.SourceID, SourceMessageID: similarMessage.SourceMessageID,
 				ConversationID: similarMessage.ConversationID, SourceConversationID: similarMessage.SourceConversationID,
@@ -306,19 +309,19 @@ func newTask5Fixture(t *testing.T, shape string) task5Fixture {
 		opts.HybridSearcher = remoteHybrid
 		opts.SimilarSearcher = remoteSimilar
 	case "111":
-		cfg := testSimilarVectorConfig()
-		backend := &fakeBackend{
-			loadVec:    []float32{1, 0, 0, 0},
-			active:     testSimilarActiveGeneration(cfg),
-			searchHits: []vector.Hit{{MessageID: 42, Score: 0.95, Rank: 1}, {MessageID: 43, Score: 0.87, Rank: 2}},
-			stats:      map[vector.GenerationID]vector.Stats{7: {EmbeddingCount: 2}},
-			chunkHits: map[int64][]vector.ChunkHit{
+		cfg := mcptest.SimilarVectorConfig()
+		backend := &mcptest.FakeBackend{
+			LoadVec:         []float32{1, 0, 0, 0},
+			Active:          mcptest.SimilarActiveGeneration(cfg),
+			SearchHits:      []vector.Hit{{MessageID: 42, Score: 0.95, Rank: 1}, {MessageID: 43, Score: 0.87, Rank: 2}},
+			GenerationStats: map[vector.GenerationID]vector.Stats{7: {EmbeddingCount: 2}},
+			ChunkHits: map[int64][]vector.ChunkHit{
 				42: {{ChunkIndex: 0, ChunkCharStart: 0, ChunkCharEnd: 18, Score: 0.92}},
 			},
 		}
 		opts.VectorCfg = cfg
 		opts.Backend = backend
-		opts.HybridEngine = hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
+		opts.HybridEngine = hybrid.NewEngine(backend, nil, mcptest.RealEmbedder{Dim: 4}, hybrid.Config{
 			ExpectedFingerprint: cfg.GenerationFingerprint(), RRFK: 60, KPerSignal: 10,
 		})
 	default:
@@ -340,7 +343,7 @@ func task5ExpectedTools(shape string, allowWrites bool) []string {
 			name == ToolExportAttachment || name == ToolStageDeletion || name == ToolUpdateSavedView) {
 			continue
 		}
-		if shape != "001" && shape != "101" && shape != "111" && name == ToolFindSimilarMessages {
+		if shape != "001" && shape != "101" && shape != "111" && name == messages.ToolFindSimilarMessages {
 			continue
 		}
 		want = append(want, name)
@@ -361,20 +364,20 @@ func task5ToolArguments(name, shape, exportDir string) (map[string]any, bool) {
 		}, true
 	case ToolDeleteSavedView:
 		return map[string]any{"id": 7, "revision": 1}, true
-	case ToolSearchMessages:
+	case messages.ToolSearchMessages:
 		return map[string]any{"query": "needle", "limit": 1}, true
-	case ToolSearchMetadata:
+	case messages.ToolSearchMetadata:
 		return map[string]any{"query": "subject:archive", "account": "alice@example.com", "limit": 1}, true
-	case ToolSearchPersonFiles:
+	case messages.ToolSearchPersonFiles:
 		return map[string]any{"person_id": 40, "limit": 1}, true
-	case ToolSearchMessageBodies:
+	case messages.ToolSearchMessageBodies:
 		return map[string]any{"query": "needle", "limit": 1}, true
-	case ToolSemanticSearchMessages:
+	case messages.ToolSemanticSearchMessages:
 		if shape == "000" || shape == "001" {
 			return map[string]any{"query": "needle"}, true
 		}
 		return map[string]any{"query": "needle", "mode": "vector", "limit": 1, "explain": true}, true
-	case ToolGetMessage:
+	case messages.ToolGetMessage:
 		return map[string]any{"id": 42, "max_chars": 80, "body_format": "text"}, true
 	case ToolGetMessageRecords:
 		return map[string]any{"message_id": 42}, true
@@ -388,25 +391,25 @@ func task5ToolArguments(name, shape, exportDir string) (map[string]any, bool) {
 		return map[string]any{"id": 42, "limit": 10}, true
 	case ToolExportAttachment:
 		return map[string]any{"attachment_id": 7, "destination": exportDir}, true
-	case ToolListMessages:
+	case messages.ToolListMessages:
 		return map[string]any{"account": "alice@example.com", "limit": 1}, true
 	case ToolListSavedViews:
 		return map[string]any{}, true
 	case ToolRunSavedView:
 		return map[string]any{"id": 7, "limit": 1}, true
-	case ToolGetStats:
+	case messages.ToolGetStats:
 		return map[string]any{}, true
-	case ToolAggregate:
+	case messages.ToolAggregate:
 		return map[string]any{"group_by": "domain", "account": "alice@example.com", "limit": 1}, true
 	case ToolStageDeletion:
 		return map[string]any{"from": "alice@example.com"}, true
 	case ToolUpdateSavedView:
 		return map[string]any{"id": 7, "revision": 1, "name": "Updated view"}, true
-	case ToolSearchByDomains:
+	case messages.ToolSearchByDomains:
 		return map[string]any{"domains": "example.com", "limit": 1}, true
-	case ToolFindSimilarMessages:
+	case messages.ToolFindSimilarMessages:
 		return map[string]any{"message_id": 42, "limit": 1}, true
-	case ToolSearchInMessage:
+	case messages.ToolSearchInMessage:
 		if shape == "111" {
 			return map[string]any{"id": 42, "query": "needle", "mode": "vector", "min_score": 0.5, "limit": 2}, true
 		}
@@ -488,12 +491,12 @@ func task5AssertRepresentativeResult(
 	case ToolSearchTools:
 		value := task5StructuredAs[toolDiscoveryResponse](t, result)
 		must.NotEmpty(value.Results)
-	case ToolSearchPersonFiles:
+	case messages.ToolSearchPersonFiles:
 		value := task5StructuredAs[generated.PersonFileSearchHTTPResponse](t, result)
 		must.Len(value.Files, 1)
 		checks.Equal(int64(18), value.Files[0].MessageID)
 		checks.Equal([]generated.PersonFileProvenanceRoles{generated.From}, value.Files[0].PersonProvenance.Roles)
-	case ToolSearchMetadata:
+	case messages.ToolSearchMetadata:
 		value := task5StructuredAs[struct {
 			Data []struct {
 				ID      int64  `json:"id"`
@@ -512,7 +515,7 @@ func task5AssertRepresentativeResult(
 		checks.Equal("bob@example.com", value.Data[0].To[0].Email)
 		checks.Equal("Bob Example", value.Data[0].To[0].Name)
 		checks.Equal(int64(1), value.Total)
-	case ToolSearchMessageBodies:
+	case messages.ToolSearchMessageBodies:
 		value := task5StructuredAs[struct {
 			Mode string `json:"mode"`
 			Data []struct {
@@ -527,7 +530,7 @@ func task5AssertRepresentativeResult(
 		checks.Equal(int64(42), value.Data[0].ID)
 		must.Len(value.Data[0].Matches, 1)
 		checks.Equal("needle appears in the deterministic archive body", value.Data[0].Matches[0].Snippet)
-	case ToolSemanticSearchMessages:
+	case messages.ToolSemanticSearchMessages:
 		value := task5StructuredAs[struct {
 			Mode       string `json:"mode"`
 			Generation struct {
@@ -563,7 +566,7 @@ func task5AssertRepresentativeResult(
 		checks.Equal(int64(42), value.MessageID)
 		checks.Equal("none", value.Kind)
 		checks.Empty(value.Records)
-	case ToolGetMessage:
+	case messages.ToolGetMessage:
 		value := task5StructuredAs[struct {
 			ID              int64  `json:"id"`
 			SourceMessageID string `json:"source_message_id"`
@@ -619,7 +622,7 @@ func task5AssertRepresentativeResult(
 		exported, err := os.ReadFile(wantPath)
 		must.NoError(err)
 		checks.Equal(fixture.attachmentBytes, exported)
-	case ToolGetStats:
+	case messages.ToolGetStats:
 		value := task5StructuredAs[struct {
 			Stats struct {
 				MessageCount    int64 `json:"MessageCount"`
@@ -637,7 +640,7 @@ func task5AssertRepresentativeResult(
 		must.Len(value.Accounts, 1)
 		checks.Equal(int64(1), value.Accounts[0].ID)
 		checks.Equal("alice@example.com", value.Accounts[0].Identifier)
-	case ToolAggregate:
+	case messages.ToolAggregate:
 		value := task5StructuredAs[struct {
 			Data []struct {
 				Key             string
@@ -655,7 +658,7 @@ func task5AssertRepresentativeResult(
 		checks.Equal(int64(len(fixture.attachmentBytes)), value.Data[0].AttachmentSize)
 		checks.Equal(int64(1), value.Data[0].AttachmentCount)
 		checks.Equal(int64(1), value.Data[0].TotalUnique)
-	case ToolFindSimilarMessages:
+	case messages.ToolFindSimilarMessages:
 		value := task5StructuredAs[struct {
 			SeedMessageID int64 `json:"seed_message_id"`
 			Returned      int   `json:"returned"`
@@ -675,7 +678,7 @@ func task5AssertRepresentativeResult(
 		must.Len(value.Messages, 1)
 		checks.Equal(int64(43), value.Messages[0].ID)
 		checks.Equal("A related archive note", value.Messages[0].Subject)
-	case ToolSearchInMessage:
+	case messages.ToolSearchInMessage:
 		value := task5StructuredAs[struct {
 			Data []struct {
 				Snippet string   `json:"snippet"`
@@ -737,7 +740,7 @@ func TestAllAdvertisedToolOutputs(t *testing.T) {
 					must.True(ok, "advertised tool %q lacks a literal argument fixture", tool.Name)
 					result, err := client.CallTool(ctx, &sdkmcp.CallToolParams{Name: tool.Name, Arguments: arguments})
 					must.NoError(err, "call %s", tool.Name)
-					if tool.Name == ToolSemanticSearchMessages && (shape == "000" || shape == "001") {
+					if tool.Name == messages.ToolSemanticSearchMessages && (shape == "000" || shape == "001") {
 						must.True(result.IsError)
 						must.NotEmpty(result.Content)
 						text, ok := result.Content[0].(*sdkmcp.TextContent)

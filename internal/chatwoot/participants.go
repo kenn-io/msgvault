@@ -28,13 +28,26 @@ func (imp *Importer) actorIdentifier(a Actor) string {
 	return fmt.Sprintf("%s/accounts/%d/%s/%d", imp.client.baseURL, imp.client.accountID, actorKind(a), a.ID)
 }
 
-// envelopeEmail keeps staff and bot addresses out of message envelopes. Store
+// envelopeEmail keeps staff, bot, and unproven addresses out of message envelopes. Store
 // then attributes their ownership through provider identifiers alone.
-func envelopeEmail(a Actor) string {
-	if actorKind(a) != "contact" {
-		return ""
+func envelopeEmail(a Actor, channel string) string {
+	if email, _ := provenAddresses(a, channel); actorKind(a) == "contact" {
+		return email
 	}
-	return a.Email
+	return ""
+}
+
+// provenAddresses returns the addresses of a contact that the inbox channel
+// itself uses to reach them. A visitor of a website can enter any others.
+func provenAddresses(a Actor, channel string) (email, phone string) {
+	switch channel {
+	case "Channel::Email":
+		return a.Email, ""
+	case "Channel::Whatsapp", "Channel::TwilioSms", "Channel::Sms", "Channel::Voice":
+		return "", a.PhoneNumber
+	default:
+		return "", ""
+	}
 }
 
 func actorName(a Actor) string {
@@ -44,7 +57,9 @@ func actorName(a Actor) string {
 	return a.AvailableName
 }
 
-func (imp *Importer) resolveActor(ctx context.Context, sourceID int64, a Actor) (int64, error) {
+// resolveActor returns the participant of a. channel is the type of the inbox
+// that a contact wrote to, and is not used for others.
+func (imp *Importer) resolveActor(ctx context.Context, sourceID int64, a Actor, channel string) (int64, error) {
 	if a.ID <= 0 || actorKind(a) == "unknown" {
 		return 0, nil
 	}
@@ -76,13 +91,14 @@ func (imp *Importer) resolveActor(ctx context.Context, sourceID int64, a Actor) 
 	}
 	if pid == 0 {
 		bindIdentifier := true
-		// Explicit contact addresses can join native mail/phone archives. Staff
+		// Proven contact addresses can join native mail/phone archives. Staff
 		// and bot identities remain provider-scoped; names are never identities.
+		email, phone := provenAddresses(a, channel)
 		switch {
-		case actorKind(a) == "contact" && strings.HasPrefix(a.PhoneNumber, "+"):
-			pid, err = imp.store.EnsureParticipantByPhone(ctx, a.PhoneNumber, actorName(a), SourceType)
-		case actorKind(a) == "contact" && strings.Contains(a.Email, "@"):
-			email := strings.ToLower(strings.TrimSpace(a.Email))
+		case actorKind(a) == "contact" && strings.HasPrefix(phone, "+"):
+			pid, err = imp.store.EnsureParticipantByPhone(ctx, phone, actorName(a), SourceType)
+		case actorKind(a) == "contact" && strings.Contains(email, "@"):
+			email = strings.ToLower(strings.TrimSpace(email))
 			pid, err = imp.store.EnsureParticipantContext(ctx, email, actorName(a), email[strings.LastIndex(email, "@")+1:])
 		default:
 			pid, err = imp.store.EnsureParticipantByIdentifierContext(ctx, SourceType, identifier, actorName(a))

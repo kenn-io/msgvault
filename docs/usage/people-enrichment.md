@@ -120,15 +120,47 @@ msgvault person enrichment run --person 7 --provider public-profile \
   --idempotency-key person-7-initial-lookup --json
 ```
 
-If you retry that operation, reuse the same idempotency key. The command prints
-the saved run state. A job waiting on a provider or retry delay can stay in
-progress, and the daemon resumes queued and running work on later scheduled
-wakes. Tracking, changed identity, expired claims, and the configured refresh
-interval can also create maintenance work.
+If you retry that operation, reuse the same idempotency key. The command
+prints the outcome for that person and the cost the provider reported. A job
+waiting on a provider or retry delay can stay in progress, and the daemon
+resumes queued and running work on later scheduled wakes. Tracking, changed
+identity, expired claims, and the configured refresh interval can also create
+maintenance work.
 
 Any change to the consented policy creates a different fingerprint and requires
-new consent. Sweep-provider consent and semantic-embedding consent do not cover
-external enrichment.
+new consent. The exception is editing a field's description when you use Exa
+`people` lookups. Exa never receives descriptions in that mode, so your consent
+stays.
+Sweep-provider consent and semantic-embedding consent do not cover external
+enrichment.
+
+## See what happened and fix problems
+
+`history` lists past lookups, newest first, with the outcome and cost of each.
+`status` shows each provider's setup problems, consent, requests today, reported
+cost, and people waiting. Requests today and the daily limit count lookups, so
+retries after a rate limit aren't counted again.
+
+```bash
+msgvault person enrichment history --person 7 --limit 20
+msgvault person enrichment status
+```
+
+Costs are in millionths of a US dollar, and `unknown` means the provider
+reported none. The `status` total leaves out charges the provider didn't
+report. Exa reports an estimated cost, so its per-lookup amounts and totals are
+estimates. `history` and `run` mark them `(estimate)`, and their `--json` output
+and `status --json` set `cost_estimated`.
+
+- **Wrong setting or deleted field.** Settings and `status` explain what to fix.
+  Other providers can keep running until you restart the daemon. If the problem
+  remains, msgvault starts without running any lookups. Fix it and restart the daemon.
+- **Failed lookup.** msgvault tries again after `refresh_interval`.
+- **Refused API key or empty balance.** msgvault tries again at the first
+  scheduled run after an hour. Run a lookup for one person to try now.
+- **Request limit used up.** Lookups resume after 00:00 UTC.
+- **Not sent.** The outcome says which details are missing. Add them to the
+  person's profile, or allow the provider to receive them.
 
 ## Stop lookups for a person or provider
 
@@ -138,6 +170,11 @@ person. This mode does not accept `--provider` or identifier metadata:
 ```bash
 msgvault person enrichment suppress --person 7 --reason opt_out
 ```
+
+The opt-out covers the person as well as those identifiers. It still applies
+after their name, company, or address changes, and after you merge them with
+another person. Lookups also stop when any identifier msgvault knows for a
+person is suppressed, even if the request would not include it.
 
 `--reason` accepts `opt_out` or `data_subject_request`. To suppress a single
 identifier without putting its value in a command argument, provide it on

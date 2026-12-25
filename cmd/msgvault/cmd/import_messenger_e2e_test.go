@@ -25,6 +25,7 @@ func saveMessengerState(t *testing.T) func() {
 
 	prevCfg := cfg
 	prevLogger := logger
+	prevNoDefaultIdentity := importMessengerNoDefaultIdentity
 	prevMe := importMessengerMe
 	prevFormat := importMessengerFormat
 	prevLimit := importMessengerLimit
@@ -38,6 +39,7 @@ func saveMessengerState(t *testing.T) func() {
 	return func() {
 		cfg = prevCfg
 		logger = prevLogger
+		importMessengerNoDefaultIdentity = prevNoDefaultIdentity
 		importMessengerMe = prevMe
 		importMessengerFormat = prevFormat
 		importMessengerLimit = prevLimit
@@ -164,7 +166,7 @@ func TestImportMessenger_FailuresSuggestRetry(t *testing.T) {
 	}
 }
 
-func TestImportMessengerRunsPostSourceMigrationWithoutMessengerIdentity(t *testing.T) {
+func TestImportMessengerRunsPostSourceMigrationWithMessengerIdentity(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	tmp := t.TempDir()
@@ -209,7 +211,8 @@ func TestImportMessengerRunsPostSourceMigrationWithoutMessengerIdentity(t *testi
 	assert.Equal("facebook_messenger", messengerSources[0].SourceType, "messenger source type")
 	messengerIDs, err := st.ListAccountIdentities(messengerSources[0].ID)
 	require.NoError(err, "ListAccountIdentities messenger")
-	assert.Empty(messengerIDs, "legacy email identities must not be written to the Messenger source")
+	require.Len(messengerIDs, 1)
+	assert.Equal(importMessengerMe, messengerIDs[0].Address, "only the Messenger handle belongs on this source")
 }
 
 func TestImportMessenger_MissingDir(t *testing.T) {

@@ -12,11 +12,13 @@ import (
 	"sync"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/httpretry"
 	"go.kenn.io/msgvault/internal/personfacts"
 )
 
 type WorkerOptions struct {
+	PauseSince           time.Time
 	Owner                string
 	LeaseDuration        time.Duration
 	RenewEvery           time.Duration
@@ -170,8 +172,12 @@ func (w *Worker) RunOnce(ctx context.Context, runID int64) (processed bool, err 
 		if now.IsZero() {
 			return false, errors.New("person enrichment worker clock returned zero time")
 		}
+		paused, err := w.providerPaused(ctx, w.options.ProviderFingerprints[providerName], now)
+		if err != nil {
+			return false, err
+		}
 		lease, claimErr := w.work.ClaimWork(ctx, ClaimOptions{
-			RunID: runID, Owner: w.options.Owner, ProviderName: providerName,
+			RunID: runID, Owner: w.options.Owner, ProviderName: providerName, Paused: paused,
 			ProfileFingerprint: w.options.ProviderFingerprints[providerName],
 			Now:                now, LeaseDuration: w.options.LeaseDuration,
 		})
@@ -234,6 +240,13 @@ func (w *Worker) processWithLeaseRenewal(ctx context.Context, lease WorkLease) e
 func (w *Worker) processLease(
 	ctx context.Context, lease WorkLease, tokens *leaseTokenState,
 ) error {
+	// An uncertain start is settled before any read that could put it back in
+	// line for another paid lookup.
+	if active := lease.ActiveAttempt; active != nil &&
+		(active.State == "uncertain_start" || active.State == "starting") {
+		return w.work.MarkUncertainStart(ctx, lease.Token,
+			safeFailure(FailureUncertainStart, 0, active.RequestID, "start outcome is uncertain"))
+	}
 	profile, err := w.work.LoadProviderProfile(ctx, lease.ProfileFingerprint)
 	if err != nil {
 		return w.releaseRetry(ctx, lease, nil, safeFailure(FailureTransient, 0, "", "profile unavailable"))
@@ -246,6 +259,9 @@ func (w *Worker) processLease(
 		return w.releaseRetry(ctx, lease, nil, safeFailure(FailureTransient, 0, "", "request state unavailable"))
 	}
 	request, hashes, err := BuildRequest(input, profile)
+	if errors.Is(err, errMissingIdentity) && lease.ActiveAttempt == nil {
+		return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "missing_identity")
+	}
 	if err != nil {
 		return w.terminalizePolicyDrift(ctx, lease, input, RequestHashes{})
 	}
@@ -274,7 +290,7 @@ func (w *Worker) processLease(
 			safeFailure(FailureTransient, 0, "", "provider identity state unavailable"))
 	}
 	authorization, err := w.gate.Authorize(ctx, EgressInput{
-		Request: request, Profile: profile, KnownProviderPersonIDs: knownIDs,
+		Request: request, Profile: profile, KnownProviderPersonIDs: knownIDs, Person: input,
 	})
 	if err != nil {
 		switch {
@@ -443,9 +459,6 @@ func (w *Worker) resumeAttempt(
 				safeFailure(FailureUncertainStart, 0, active.RequestID, "jobless start cannot be replayed"))
 		}
 		return w.pollAttempt(ctx, lease, request, profile, config, provider, knownIDs)
-	case "uncertain_start", "starting":
-		return w.work.MarkUncertainStart(ctx, lease.Token,
-			safeFailure(FailureUncertainStart, 0, active.RequestID, "start outcome is uncertain"))
 	default:
 		return w.work.MarkTerminal(ctx, lease.Token,
 			safeFailure(FailureInvalidOutput, 0, active.RequestID, "invalid durable attempt state"))
@@ -723,6 +736,15 @@ func (w *Worker) persistProviderFailure(
 	return w.work.MarkTerminal(ctx, lease.Token, failure)
 }
 
+func (w *Worker) providerPaused(ctx context.Context, fingerprint string, now time.Time) (bool, error) {
+	since := w.options.PauseSince
+	if since.IsZero() {
+		since = now.Add(-time.Hour)
+	}
+	class, err := w.work.EnrichmentPauseReason(ctx, fingerprint, since)
+	return class != "", err
+}
+
 func classifyProviderFailure(err error) (SafeFailure, string) {
 	if providerErr, ok := errors.AsType[*ProviderError](err); ok {
 		class := providerErr.Class
@@ -804,12 +826,8 @@ func activeAttemptCount(lease WorkLease) int64 {
 }
 
 func safeFailure(class FailureClass, status int, requestID, message string) SafeFailure {
-	if len(requestID) > 512 {
-		requestID = requestID[:512]
-	}
-	if len(message) > 512 {
-		message = message[:512]
-	}
+	requestID = textcut.PrefixBytes(requestID, 512)
+	message = textcut.PrefixBytes(message, 512)
 	return SafeFailure{
 		Class: class, HTTPStatus: status,
 		ProviderRequestID: requestID, Message: message,

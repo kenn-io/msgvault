@@ -243,3 +243,17 @@ END:VCALENDAR]]></C:calendar-data><D:resourcetype><D:collection/><C:calendar/></
 		})
 	}
 }
+
+func TestReplaceInvalidXMLCharacters(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"ordinary", "<a>caf\u00e9 &amp; &#233;</a>", "<a>caf\u00e9 &amp; &#233;</a>"},
+		{"raw", "<a>x\x0by</a>", "<a>x\uFFFDy</a>"},
+		{"invalid UTF-8", "<a>x\xffy</a>", "<a>x\uFFFDy</a>"},
+		{"references", "<a>&#11;&#x1F;&#9;</a>", "<a>\uFFFD\uFFFD&#9;</a>"},
+		{"CDATA keeps its text", "<a>&#11;<![CDATA[&#11;\x0b]]>&#11;</a>", "<a>\uFFFD<![CDATA[&#11;\uFFFD]]>\uFFFD</a>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, string(replaceInvalidXMLCharacters([]byte(tc.body))))
+		})
+	}
+}

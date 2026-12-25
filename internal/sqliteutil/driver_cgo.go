@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/mattn/go-sqlite3"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // Available reports whether this build includes the SQLite driver.
@@ -30,9 +31,23 @@ const DefaultJournalSizeLimit int64 = 64 << 20
 
 var registerDriverOnce sync.Once
 
-// RegisterUnicodeLower adds the deterministic Unicode-aware lowercasing
-// function used by metadata search to a SQLite connection.
+// ApplyTestDiskSync turns off disk syncs on conn after SkipDiskSyncForTests.
+// Otherwise it does nothing.
+func ApplyTestDiskSync(conn *sqlite3.SQLiteConn) error {
+	if !skipDiskSync.Load() {
+		return nil
+	}
+	if _, err := conn.Exec("PRAGMA synchronous = OFF", nil); err != nil {
+		return fmt.Errorf("turn off disk syncs for tests: %w", err)
+	}
+	return nil
+}
+
+// RegisterUnicodeLower installs both deterministic text functions used by metadata search.
 func RegisterUnicodeLower(conn *sqlite3.SQLiteConn) error {
+	if err := conn.RegisterFunc(FoldFunction, textutil.FoldAccents, true); err != nil {
+		return fmt.Errorf("register %s: %w", FoldFunction, err)
+	}
 	if err := conn.RegisterFunc(UnicodeLowerFunction, strings.ToLower, true); err != nil {
 		return fmt.Errorf("register %s: %w", UnicodeLowerFunction, err)
 	}
@@ -58,6 +73,9 @@ func DriverName() string {
 	registerDriverOnce.Do(func() {
 		sql.Register(driverName, &sqlite3.SQLiteDriver{
 			ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+				if err := ApplyTestDiskSync(conn); err != nil {
+					return err
+				}
 				if err := setJournalSizeLimit(conn, DefaultJournalSizeLimit); err != nil {
 					return err
 				}
@@ -69,6 +87,25 @@ func DriverName() string {
 		})
 	})
 	return driverName
+}
+
+var registerImportDriverOnce sync.Once
+
+// ImportDriverName returns a go-sqlite3 driver for files that another program
+// wrote. The views of such a file cannot use the functions and virtual tables
+// that msgvault adds to every connection in the process, such as vector search.
+func ImportDriverName() string {
+	registerImportDriverOnce.Do(func() {
+		sql.Register(importDriverName, &sqlite3.SQLiteDriver{
+			ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+				if _, err := conn.Exec("PRAGMA trusted_schema = OFF", nil); err != nil {
+					return fmt.Errorf("set trusted_schema: %w", err)
+				}
+				return nil
+			},
+		})
+	})
+	return importDriverName
 }
 
 func setJournalSizeLimit(conn *sqlite3.SQLiteConn, limitBytes int64) error {

@@ -11,12 +11,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/messages"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 type unavailablePersonFiles struct{ err error }
 
-func (s unavailablePersonFiles) SearchPersonFiles(context.Context, PersonFileSearchRequest) (generated.PersonFileSearchHTTPResponse, error) {
+func (s unavailablePersonFiles) SearchPersonFiles(context.Context, searchapi.PersonFileSearchRequest) (generated.PersonFileSearchHTTPResponse, error) {
 	return generated.PersonFileSearchHTTPResponse{}, s.err
 }
 
@@ -38,11 +42,11 @@ func TestLocalRecoveryErrorsAreSafeAcrossMCPHandlers(t *testing.T) {
 	h := &handlers{embeddingStatus: client}
 	tests := []struct {
 		name    string
-		handler toolHandler
+		handler mcptest.ToolHandler
 		args    map[string]any
 	}{
-		{"wrapped", func(context.Context, toolRequest) (*toolResult, error) {
-			return nil, newInternalError("read stats", local)
+		{"wrapped", func(context.Context, contract.Request) (*contract.Result, error) {
+			return nil, contract.NewInternalError("read stats", local)
 		}, nil},
 		{"embeddings", h.getEmbeddingStatus, map[string]any{"source_id": float64(7)}},
 	}
@@ -71,13 +75,22 @@ func TestRemoteDaemonUnavailableCodeKeepsExistingClassification(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	remote := &daemonclient.APIError{Status: 503, Code: "daemon_unavailable", Message: "remote diagnostic"}
-	assertions.Nil(translateDaemonRequestError(remote))
-	_, _, err := officialToolHandler(func(context.Context, toolRequest) (*toolResult, error) {
-		return nil, newInternalError("remote", remote)
+	assertions.Nil(messages.TranslateDaemonRequestError(remote))
+	_, _, err := officialToolHandler(func(context.Context, contract.Request) (*contract.Result, error) {
+		return nil, contract.NewInternalError("remote", remote)
 	})(t.Context(), &sdkmcp.CallToolRequest{}, nil)
 	requirements.Error(err)
 	assertions.Contains(err.Error(), "internal server error")
-	h := &handlers{personFileSearcher: unavailablePersonFiles{remote}}
-	result := runToolExpectError(t, ToolSearchPersonFiles, h.searchPersonFiles, map[string]any{"person_id": float64(7)})
-	assertions.Equal("person file search failed: "+remote.Error(), resultText(t, result))
+	h := &handlers{PersonFileSearcher: unavailablePersonFiles{remote}}
+	result := mcptest.RunToolExpectError(t, messages.ToolSearchPersonFiles, h.SearchPersonFiles, map[string]any{"person_id": float64(7)})
+	assertions.Equal("person file search failed: "+remote.Error(), mcptest.ResultText(t, result))
+}
+
+func TestDaemonBusyReportsRunningOperation(t *testing.T) {
+	busy := &daemonclient.OperationInProgressError{Message: "msgvault import-mbox has been running for 19s"}
+	result, err := messages.DependencyError("save deletion manifest", fmt.Errorf("backend request: %w", busy))
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.True(t, result.IsError)
+	assert.Equal(t, "daemon busy: msgvault import-mbox has been running for 19s; retry later", mcptest.ResultText(t, result))
 }

@@ -79,7 +79,7 @@ func newPersonProvenanceFixture(t *testing.T) personProvenanceFixture {
 	f.unselected = message(group, "unselected", other)
 	recipient(f.unselected, person, "to")
 	bulk := func(statement string, args ...any) {
-		_, err := tx.ExecContext(ctx, st.Rebind(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) `+statement), args...)
+		_, err := tx.ExecContext(ctx, st.Rebind(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) `+statement), args...) //nolint:kennlint // benchtest: query plans need a realistic row count
 		require.NoError(err)
 	}
 	bulk(`INSERT INTO messages(source_id,conversation_id,source_message_id,message_type,sender_id) SELECT ?, ?, 'group-' || i, 'email', ? FROM n`, source.ID, group, other)

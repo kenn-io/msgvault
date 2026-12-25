@@ -14,16 +14,17 @@ import (
 // fakeMsg is one message held by the fake Slack server. Channel messages
 // live oldest→newest; ts values are assigned by the test.
 type fakeMsg struct {
-	TS        string
-	ThreadTS  string
-	User      string
-	BotID     string
-	Username  string
-	Subtype   string
-	Text      string
-	Edited    bool
-	Reactions []map[string]any
-	Files     []map[string]any
+	TS           string
+	ParentUserID string
+	ThreadTS     string
+	User         string
+	BotID        string
+	Username     string
+	Subtype      string
+	Text         string
+	Edited       bool
+	Reactions    []map[string]any
+	Files        []map[string]any
 	// LegacyAttachments/Blocks emit as "attachments"/"blocks" (bot payloads).
 	LegacyAttachments []map[string]any
 	Blocks            []map[string]any
@@ -46,6 +47,13 @@ func (m *fakeMsg) toJSON() map[string]any {
 	}
 	if m.ThreadTS != "" {
 		out["thread_ts"] = m.ThreadTS
+		if m.ParentUserID != "" {
+			if m.Subtype == "thread_broadcast" {
+				out["root"] = map[string]string{"user": m.ParentUserID}
+			} else {
+				out["parent_user_id"] = m.ParentUserID
+			}
+		}
 	}
 	if len(m.Replies) > 0 {
 		out["thread_ts"] = m.TS

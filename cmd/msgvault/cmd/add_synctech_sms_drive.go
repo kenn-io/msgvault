@@ -2,14 +2,12 @@ package cmd
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
@@ -17,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/synctechsms"
+	"go.kenn.io/msgvault/internal/textimport"
 	"google.golang.org/api/drive/v3"
 	"google.golang.org/api/option"
 )
@@ -40,8 +39,8 @@ func newAddSynctechSMSDriveCmd() *cobra.Command {
 				return errors.New("configuration is unavailable")
 			}
 			cfg := state.cfg
-			if opts.OwnerPhone == "" {
-				return errors.New("--owner-phone is required")
+			if err := validateSynctechOwnerPhone(cmd, opts.OwnerPhone); err != nil {
+				return err
 			}
 			if opts.FolderID == "" {
 				return errors.New("--folder-id is required")
@@ -50,10 +49,10 @@ func newAddSynctechSMSDriveCmd() *cobra.Command {
 				return errors.New("--google-account is required")
 			}
 			if !isDaemonCLISubprocess() {
-				// Complete OAuth in this process — which owns the user's
-				// browser — before proxying; the daemon subprocess's
-				// idempotent token check then skips the browser flow.
-				if !opts.SkipAuthForTest && !IsRemoteMode(state) {
+				// Sign in here, where the browser is, before proxying. Other
+				// numbers go to the daemon first, which refuses them unless
+				// already archived and then signs in itself.
+				if !opts.SkipAuthForTest && !IsRemoteMode(state) && textimport.IsE164(opts.OwnerPhone) {
 					if err := ensureSynctechSMSDriveToken(cmd.Context(), opts.GoogleAccount, opts.OAuthApp); err != nil {
 						return err
 					}
@@ -202,7 +201,9 @@ func ensureConfiguredSynctechSMSSource(ctx context.Context, st *store.Store, src
 	if state == nil || state.logger == nil {
 		return nil, errors.New("invocation state is unavailable")
 	}
-	identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, src.Name, opts.OwnerPhone, "account-identifier", state.logger)
+	if phone, err := textimport.NormalizePhone(opts.OwnerPhone); err == nil {
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, src.Name, phone, "phone-e164", state.logger)
+	}
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, st, state); err != nil {
 		return nil, fmt.Errorf("post-source-create migrations: %w", err)
 	}
@@ -242,134 +243,12 @@ func runSynctechSMSDriveSourceWithClient(ctx context.Context, st *store.Store, s
 		return summary, errors.New("configuration is unavailable")
 	}
 	cfg := state.cfg
-	logger := state.logger
 	source, err := ensureConfiguredSynctechSMSSource(ctx, st, src, opts, state)
 	if err != nil {
 		return summary, err
 	}
-	syncID, err := st.StartSync(source.ID, synctechsms.AdapterName)
-	if err != nil {
-		return summary, fmt.Errorf("start sync: %w", err)
-	}
-	st = st.ScopedToSync(source.ID, syncID)
-	completed := false
-	defer func() {
-		if !completed && retErr != nil {
-			total := int64(summary.SMSImported + summary.MMSImported + summary.CallsImported)
-			if failErr := st.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, retErr.Error(), &store.Checkpoint{MessagesProcessed: int64(summary.RecordsProcessed), MessagesAdded: total}); failErr != nil {
-				logger.Error("failed to mark synctech-sms Drive sync failed",
-					"source", src.Name,
-					"sync_id", syncID,
-					"error", failErr,
-				)
-			}
-		}
-	}()
-	files, err := client.ListBackupFiles(ctx, src.FolderID)
-	if err != nil {
-		return summary, fmt.Errorf("list Drive backup files: %w", err)
-	}
-	imported, err := st.ListImportedSourceItemChecksums(ctx, source.ID, "drive")
-	if err != nil {
-		return summary, fmt.Errorf("list imported Drive checksums: %w", err)
-	}
-	stableAfter, err := time.ParseDuration(src.StableAfter)
-	if err != nil {
-		return summary, fmt.Errorf("parse stable_after: %w", err)
-	}
-	selected := synctechsms.SelectStableDriveFiles(files, time.Now(), stableAfter, imported)
 	stagingDir := filepath.Join(cfg.Data.DataDir, "imports", "synctech-sms", src.Name)
-	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
-		return summary, fmt.Errorf("create staging directory: %w", err)
-	}
-	imp := synctechsms.NewImporter(st, opts)
-	var importErr error
-	for _, file := range selected {
-		fileSummary, err := importOneDriveBackup(ctx, st, imp, client, source.ID, file, stagingDir)
-		summary.FilesSeen += fileSummary.FilesSeen
-		summary.FilesImported += fileSummary.FilesImported
-		summary.RecordsProcessed += fileSummary.RecordsProcessed
-		summary.SMSImported += fileSummary.SMSImported
-		summary.MMSImported += fileSummary.MMSImported
-		summary.CallsImported += fileSummary.CallsImported
-		summary.AttachmentsImported += fileSummary.AttachmentsImported
-		summary.MessageIDs = append(summary.MessageIDs, fileSummary.MessageIDs...)
-		if err != nil {
-			importErr = err
-			break
-		}
-	}
-	if summary.FilesImported > 0 || len(summary.MessageIDs) > 0 {
-		// Records commit one at a time, so a cancel or failure partway
-		// through a file, even the first, still leaves saved messages whose
-		// conversations need current statistics. MessageIDs also holds an
-		// MMS message whose attachments failed after its row committed.
-		if err := st.RecomputeConversationStatsContext(context.WithoutCancel(ctx), source.ID); err != nil {
-			return summary, errors.Join(importErr, fmt.Errorf("recompute conversation stats: %w", err))
-		}
-	}
-	if importErr != nil {
-		return summary, importErr
-	}
-	totalRecords := int64(summary.SMSImported + summary.MMSImported + summary.CallsImported)
-	if err := st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
-		MessagesProcessed: int64(summary.RecordsProcessed),
-		MessagesAdded:     totalRecords,
-	}); err != nil {
-		return summary, fmt.Errorf("update sync checkpoint: %w", err)
-	}
-	if err := st.TouchSourceLastSyncAt(ctx, source.ID); err != nil {
-		return summary, fmt.Errorf("touch source last sync: %w", err)
-	}
-	if err := st.CompleteSync(syncID, ""); err != nil {
-		return summary, fmt.Errorf("complete sync: %w", err)
-	}
-	completed = true
-	return summary, nil
-}
-
-func importOneDriveBackup(ctx context.Context, st *store.Store, imp *synctechsms.Importer, client synctechsms.DriveClient, sourceID int64, file synctechsms.DriveFile, stagingDir string) (synctechsms.ImportSummary, error) {
-	staged := filepath.Join(stagingDir, file.ID+"-"+filepath.Base(file.Name))
-	// Defer cleanup before the download starts so a partial file from a
-	// failed DownloadToFile is removed too, not just successful imports.
-	// Scoping this to a per-file helper keeps defers from piling up
-	// across many files in a single scheduled run.
-	defer func() { _ = os.Remove(staged) }()
-
-	item := store.SourceImportItem{
-		SourceID:   sourceID,
-		Provider:   "drive",
-		ProviderID: file.ID,
-		Name:       file.Name,
-		Checksum:   file.Checksum,
-		Size:       file.Size,
-		ModifiedAt: sql.NullTime{Time: file.ModifiedTime, Valid: !file.ModifiedTime.IsZero()},
-		Status:     "pending",
-	}
-	if err := st.UpsertSourceImportItem(ctx, item); err != nil {
-		return synctechsms.ImportSummary{}, err
-	}
-	if err := client.DownloadToFile(ctx, file.ID, staged); err != nil {
-		item.Status = "failed"
-		item.ErrorMessage = sql.NullString{String: err.Error(), Valid: true}
-		_ = st.UpsertSourceImportItem(ctx, item)
-		return synctechsms.ImportSummary{}, err
-	}
-	summary, err := imp.ImportPathIntoSource(ctx, sourceID, staged)
-	if err != nil {
-		item.Status = "failed"
-		item.ErrorMessage = sql.NullString{String: err.Error(), Valid: true}
-		_ = st.UpsertSourceImportItem(ctx, item)
-		return summary, err
-	}
-	item.Status = "imported"
-	item.ImportedAt = sql.NullTime{Time: time.Now(), Valid: true}
-	item.RecordsImported = summary.SMSImported + summary.MMSImported + summary.CallsImported
-	item.ErrorMessage = sql.NullString{}
-	if err := st.UpsertSourceImportItem(ctx, item); err != nil {
-		return summary, err
-	}
-	return summary, nil
+	return synctechsms.NewImporter(st, opts).ImportDriveFolder(ctx, client, source.ID, src.FolderID, src.StableAfter, stagingDir)
 }
 
 func newSynctechSMSDriveClient(ctx context.Context, src config.SynctechSMSSource) (synctechsms.DriveClient, error) {

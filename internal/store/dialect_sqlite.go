@@ -40,6 +40,10 @@ func (d *SQLiteDialect) UnicodeLowerExpression(expr string) string {
 	return sqliteutil.UnicodeLowerFunction + "(" + expr + ")"
 }
 
+func (d *SQLiteDialect) FoldExpression(expr string) string {
+	return sqliteutil.FoldFunction + "(" + expr + ")"
+}
+
 func (d *SQLiteDialect) BlobPrefixSQL(column string) string {
 	return "SUBSTR(" + column + ", 1, ?)"
 }
@@ -406,7 +410,7 @@ func (d *SQLiteDialect) InsertOrIgnoreSuffix() string { return "" }
 func (d *SQLiteDialect) FTSUpsert(q querier, doc FTSDoc) error {
 	_, err := q.Exec(
 		`INSERT OR REPLACE INTO messages_fts(rowid, message_id, subject, body, from_addr, to_addr, cc_addr)
-		VALUES (?, ?, ?, ?, ?, ?, ? || COALESCE(char(10) || NULLIF(`+voiceSearchSQL(false, "?")+`, ''), ''))`,
+		VALUES (?, ?, ?, ?, ?, ?, ? || COALESCE(char(10) || NULLIF(`+voiceSearchSQL(false, bigintParam)+`, ''), ''))`,
 		doc.MessageID, doc.MessageID, doc.Subject, doc.Body,
 		doc.FromAddr, doc.ToAddrs, doc.CcAddrs, doc.MessageID,
 	)
@@ -1977,7 +1981,9 @@ func (d *SQLiteDialect) LegacyColumnMigrations() []ColumnMigration {
 		{`ALTER TABLE meeting_details ADD COLUMN link_key TEXT`, "meeting_details.link_key"},
 		{`ALTER TABLE calendar_events ADD COLUMN ical_uid TEXT NOT NULL DEFAULT ''`, "calendar_events.ical_uid"},
 		{`ALTER TABLE person_fact_decisions ADD COLUMN outcome TEXT`, "person_fact_decisions.outcome"},
+		{`ALTER TABLE person_fact_evidence ADD COLUMN cited_message_id INTEGER`, "person_fact_evidence.cited_message_id"},
 		{`ALTER TABLE carddav_sync_runs ADD COLUMN binding_conflicts INTEGER CHECK (binding_conflicts IS NULL OR binding_conflicts >= 0)`, "carddav_sync_runs.binding_conflicts"},
+		{`ALTER TABLE person_participants ADD COLUMN match_owned BOOLEAN NOT NULL DEFAULT FALSE`, "person_participants.match_owned"},
 		{`ALTER TABLE person_participants ADD COLUMN carddav_owned BOOLEAN NOT NULL DEFAULT FALSE`, "person_participants.carddav_owned"},
 		{`ALTER TABLE carddav_resources ADD COLUMN owns_display_name BOOLEAN NOT NULL DEFAULT FALSE`, "carddav_resources.owns_display_name"},
 		{`ALTER TABLE carddav_resources ADD COLUMN locally_published BOOLEAN NOT NULL DEFAULT FALSE`, "carddav_resources.locally_published"},
@@ -1988,6 +1994,8 @@ func (d *SQLiteDialect) LegacyColumnMigrations() []ColumnMigration {
 		{`ALTER TABLE carddav_publications ADD COLUMN approved_mutation_revision INTEGER`, "carddav_publications.approved_mutation_revision"},
 		{`ALTER TABLE person_sweep_cursors ADD COLUMN backstop_upper_key TEXT NOT NULL DEFAULT ''`, "person_sweep_cursors.backstop_upper_key"},
 		{`ALTER TABLE person_sweep_cursors ADD COLUMN backstop_after_key TEXT NOT NULL DEFAULT ''`, "person_sweep_cursors.backstop_after_key"},
+		{`ALTER TABLE carddav_address_books ADD COLUMN chat_handles BOOLEAN NOT NULL DEFAULT FALSE`, "carddav_address_books.chat_handles"},
+		{`ALTER TABLE carddav_address_books ADD COLUMN publish_policy TEXT NOT NULL DEFAULT 'manual'`, "carddav_address_books.publish_policy"},
 		{`ALTER TABLE carddav_address_books ADD COLUMN needs_full_reconcile BOOLEAN NOT NULL DEFAULT FALSE`, "carddav_address_books.needs_full_reconcile"},
 		{`ALTER TABLE carddav_address_books ADD COLUMN sync_token TEXT NOT NULL DEFAULT ''`, "carddav_address_books.sync_token"},
 		{`ALTER TABLE carddav_conflicts ADD COLUMN review_revision INTEGER NOT NULL DEFAULT 1`, "carddav_conflicts.review_revision"},

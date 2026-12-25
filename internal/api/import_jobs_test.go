@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,7 +19,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
+	mailsync "go.kenn.io/msgvault/internal/sync"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 type importJobTestStore struct {
@@ -260,7 +264,24 @@ func TestImportJobUsesDurableSyncOperationForProgressAndSummary(t *testing.T) {
 		synctest.Wait()
 		_, result, _ := getImportJob(t, srv, created.JobID)
 		assert.Equal("done", result.Status)
-		assert.NotNil(result.Summary)
+		require.NotNil(result.Summary)
+		assert.Equal(ImportJobSummary{Processed: 17, Added: 9, Updated: 3, Skipped: 5, Errors: 1}, *result.Summary)
+
+		pause := sql.NullString{Valid: true, String: store.SyncOperationPause}
+		op.Runs = []*store.SyncRun{
+			{Status: store.SyncStatusPaused, ErrorMessage: pause, MessagesProcessed: 100, MessagesAdded: 124, MessagesUpdated: 4, ErrorsCount: 3},
+			{Status: store.SyncStatusPaused, ErrorMessage: pause, MessagesProcessed: 120, MessagesAdded: 159, ErrorsCount: 2},
+			{MessagesProcessed: 110, MessagesAdded: 155, MessagesUpdated: 2, ErrorsCount: 1},
+		}
+		assert.Nil(syncRunStatus(op.Runs[0]).ErrorMessage)
+		_, rescanned, _ := getImportJob(t, srv, created.JobID)
+		assert.Equal(&ImportJobSummary{Processed: 163, Added: 159, Updated: 4, Errors: 1}, rescanned.Summary)
+
+		// Gmail pauses for catch-up without retrying the recovery scan.
+		op.Runs[2].Status = store.SyncStatusPaused
+		op.Runs = append(op.Runs, &store.SyncRun{MessagesProcessed: 8, MessagesAdded: 3, MessagesUpdated: 1, ErrorsCount: 2})
+		_, recovered, _ := getImportJob(t, srv, created.JobID)
+		assert.Equal(&ImportJobSummary{Processed: 171, Added: 162, Updated: 5, Skipped: 4, Errors: 3}, recovered.Summary)
 	})
 }
 
@@ -270,7 +291,8 @@ func TestImportJobHoldsIdleWorkLeaseUntilWorkerFinishes(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 		st := newImportJobTestStore()
-		tracker := NewIdleTracker(time.Hour, func() {})
+		fired := make(chan struct{}, 1)
+		tracker := idletrack.New(time.Hour, func() { fired <- struct{}{} })
 		srv := NewServerWithOptions(ServerOptions{
 			Config: &config.Config{}, Store: st, IdleTracker: tracker, Logger: testLogger(),
 		})
@@ -281,17 +303,15 @@ func TestImportJobHoldsIdleWorkLeaseUntilWorkerFinishes(t *testing.T) {
 
 		submitImportJob(t, srv, `{"account":"archive@example.com"}`)
 		<-st.started
-		tracker.mu.Lock()
-		activeWork := tracker.activeWork
-		tracker.mu.Unlock()
-		assert.Equal(1, activeWork)
+		go tracker.Run(t.Context())
+		time.Sleep(2 * time.Hour)
+		synctest.Wait()
+		assert.Empty(fired, "running import must prevent idle shutdown")
 
 		st.finish()
+		time.Sleep(2 * time.Hour)
 		synctest.Wait()
-		tracker.mu.Lock()
-		activeWork = tracker.activeWork
-		tracker.mu.Unlock()
-		assert.Equal(0, activeWork)
+		assert.NotEmpty(fired, "finished import must let the daemon idle out")
 	})
 }
 
@@ -481,4 +501,66 @@ func TestGetImportJobReturnsNotFoundForUnknownID(t *testing.T) {
 	srv := NewServer(&config.Config{}, newImportJobTestStore(), nil, testLogger())
 	code, _, body := getImportJob(t, srv, "missing")
 	assert.Equal(t, http.StatusNotFound, code, body)
+}
+
+type pausedHistoryAPI struct {
+	*gmail.MockAPI
+
+	cancel context.CancelFunc
+}
+
+func (a *pausedHistoryAPI) GetProfile(ctx context.Context) (*gmail.Profile, error) {
+	a.HistoryID++
+	return a.MockAPI.GetProfile(ctx)
+}
+
+func (a *pausedHistoryAPI) ListHistory(ctx context.Context, id uint64, token string) (*gmail.HistoryResponse, error) {
+	if token != "" {
+		a.cancel()
+		return nil, ctx.Err()
+	}
+	page, err := a.MockAPI.ListHistory(ctx, id, token)
+	page.NextPageToken = "next"
+	return page, err
+}
+
+func TestImportJobPausedGmailCatchup(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewSQLiteTestStoreAt(t, t.TempDir()+"/archive.db")
+	source, err := s.GetOrCreateSource("gmail", "test@example.com")
+	require.NoError(t, err)
+	opts := mailsync.DefaultOptions()
+	opts.OperationID = "paused-history"
+	_, err = s.CreateSyncOperation(source.ID, opts.OperationID)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	api := &pausedHistoryAPI{MockAPI: gmail.NewMockAPI(), cancel: cancel}
+	api.MessagePages = [][]string{{"scan"}}
+	for _, id := range []string{"scan", "later"} {
+		api.AddMessage(id, []byte("Subject: "+id+"\r\n\r\nbody"), []string{"INBOX"})
+	}
+	api.HistoryRecords = []gmail.HistoryRecord{{
+		MessagesAdded: []gmail.HistoryMessage{{Message: gmail.MessageID{ID: "later", ThreadID: "thread_later"}}},
+		LabelsAdded:   []gmail.HistoryLabelChange{{Message: gmail.MessageID{ID: "scan", ThreadID: "thread_scan"}, LabelIDs: []string{"INBOX"}}},
+	}}
+	_, err = mailsync.New(api, s, opts).RecoverExpiredHistory(ctx, source)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, s.PauseSyncOperationRuns(t.Context(), opts.OperationID))
+	op, err := s.GetSyncOperation(opts.OperationID)
+	require.NoError(t, err)
+	response, err := importJobResponse(s, op)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, response.Added)
+
+	_, err = mailsync.New(api.MockAPI, s, opts).Full(t.Context(), source.Identifier)
+	require.NoError(t, err)
+	op, err = s.GetSyncOperation(opts.OperationID)
+	require.NoError(t, err)
+	op.Status = "done"
+	response, err = importJobResponse(s, op)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, response.Added)
+	assert.EqualValues(t, 3, response.Processed)
+	assert.EqualValues(t, 1, response.Summary.Updated)
 }

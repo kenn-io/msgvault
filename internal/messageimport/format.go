@@ -10,9 +10,9 @@ import (
 	"net/url"
 	"strings"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/mime"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // Snapshot is one normalized message as msgvault stores it.
@@ -90,7 +90,7 @@ func buildMessageSnapshot(platform, sourceIdentifier string, req NormalizedReque
 		SentAt:               sql.NullTime{Time: req.SentAt, Valid: message.SentAt != ""},
 		BodyText:             bodyText,
 		BodyHTML:             bodyHTML,
-		Snippet:              textutil.PrefixRunes(bodyText, 200),
+		Snippet:              textcut.PrefixRunes(bodyText, 200),
 		Metadata:             metadata,
 		Raw:                  raw,
 		Related:              message.Related,

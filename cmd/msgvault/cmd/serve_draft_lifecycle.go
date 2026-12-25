@@ -6,6 +6,8 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/mail"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,18 +20,21 @@ import (
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/verification"
 )
 
 type draftLifecycleIntent struct {
 	draftLintOptions
 
-	lint         draftlint.Result
-	Operation    string
-	DraftID      string
-	Revision     int64
-	Body         string
-	JSON         bool
-	MetadataOnly bool // Set by delegated authorization, never by CLI arguments.
+	lint      draftlint.Result
+	Operation string
+	DraftID   string
+	Revision  int64
+	Body      string
+	JSON      bool
+	// Set by delegated authorization, never by CLI arguments.
+	MetadataOnly         bool
+	WithholdVerification bool
 	// ConversationID lists a conversation's local chat drafts in place of DraftID.
 	ConversationID int64
 }
@@ -57,6 +62,7 @@ type draftLifecycleObservation struct {
 }
 
 type draftLifecycleOutput struct {
+	draftEnvelope
 	draftRecipientAdvisory
 
 	Status               string                     `json:"status"`
@@ -275,6 +281,32 @@ func (a *storeAPIAdapter) draftRecoveryOutput(
 	return a.draftLifecycleOutput(ctx, draft, status, providerObservation, observation)
 }
 
+// withholdsContent reports whether the agent gets only the metadata of a draft
+// whose stored and pending MIME are given.
+func (i draftLifecycleIntent) withholdsContent(mimes ...string) bool {
+	if i.MetadataOnly {
+		return true
+	}
+	return i.WithholdVerification && slices.ContainsFunc(mimes, func(raw string) bool {
+		return raw != "" && draftHasVerificationContent([]byte(raw))
+	})
+}
+
+func draftHasVerificationContent(raw []byte) bool {
+	parsed, err := msgmime.Parse(raw)
+	if err != nil {
+		return true
+	}
+	content := verification.Content{Subject: parsed.Subject, Text: parsed.BodyText, HTML: parsed.BodyHTML}
+	for _, attachment := range parsed.Attachments {
+		if api.CheckAttachmentVerification(&content, attachment.Filename, attachment.ContentType, attachment.Content) {
+			return true
+		}
+		content.Filenames = append(content.Filenames, attachment.Filename)
+	}
+	return verification.Is(content)
+}
+
 func emitDraftLifecycleOutput(
 	emit func(api.CLIRunEvent) error,
 	stream string,
@@ -285,10 +317,13 @@ func emitDraftLifecycleOutput(
 	if emit == nil {
 		return nil
 	}
-	if intent.MetadataOnly {
+	if intent.withholdsContent(output.RawMIME, output.CandidateContent) {
 		output.Content = ""
 		output.RawMIME = ""
 		output.CandidateContent = ""
+	}
+	if intent.Operation == api.CLIRunDraftGetCommand && output.RawMIME != "" {
+		output.draftEnvelope = readDraftEnvelope(output.RawMIME)
 	}
 	if intent.JSON {
 		data, err := jsonv2.Marshal(output)
@@ -303,6 +338,7 @@ func emitDraftLifecycleOutput(
 	fmt.Fprintf(&data, "status: %s\n", textutil.SanitizeTerminal(output.Status))
 	fmt.Fprintf(&data, "receipt (revision %d): %s\n",
 		output.Revision, textutil.SanitizeTerminal(formatDraftLifecycleReceipt(output.Receipt)))
+	output.writeText(&data)
 	fmt.Fprintf(&data, "content:\n%s\n",
 		strings.TrimRight(textutil.SanitizeTerminalMultiline(output.Content), "\n"))
 	if output.PendingOperation != "" {
@@ -465,6 +501,7 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 			return err
 		}
 		intent.MetadataOnly = !canReadContent
+		intent.WithholdVerification = !req.Grant.HasPermission(agentgrant.PermissionVerificationRead)
 	}
 	if intent.Operation == api.CLIRunDraftGetCommand {
 		provider := &draftLifecycleObservation{State: "not_checked", Code: "not_checked"}
@@ -983,6 +1020,11 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftContent(
 			return false, draftReplyNotPermitted(fmt.Errorf("load managed draft sender: %w", err))
 		}
 		if grant.AllowsSender(permission, ref, senderKey) {
+			// An edit keeps the subject and attachments. With new text beside
+			// it, a code in them might no longer be recognized.
+			if intent.Operation == api.CLIRunDraftEditCommand && !grant.HasPermission(agentgrant.PermissionVerificationRead) && draftHasVerificationContent(raw) {
+				return false, draftReplyNotPermitted(errors.New("the draft has verification content, which needs verification.read"))
+			}
 			return grant.AllowsSender(agentgrant.PermissionDraftCreate, ref, senderKey) ||
 				grant.AllowsSender(agentgrant.PermissionDraftEdit, ref, senderKey), nil
 		}
@@ -1412,4 +1454,63 @@ func firstAddress(addresses []msgmime.Address) string {
 		return ""
 	}
 	return addresses[0].Email
+}
+
+type draftEnvelope struct {
+	From        string           `json:"from,omitempty"`
+	Recipients  *draftRecipients `json:"recipients,omitempty"`
+	Subject     string           `json:"subject,omitempty"`
+	Attachments []string         `json:"attachments,omitempty"`
+}
+
+func readDraftEnvelope(raw string) draftEnvelope {
+	msg, err := msgmime.Parse([]byte(raw))
+	if err != nil {
+		return draftEnvelope{}
+	}
+	message, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		return draftEnvelope{}
+	}
+	addresses := func(name string) []string {
+		list, err := imaplib.HeaderAddresses(message.Header, name)
+		if err != nil {
+			return message.Header[name]
+		}
+		values := make([]string, len(list))
+		for i, addr := range list {
+			values[i] = addr.Address
+			if addr.Name != "" {
+				values[i] = fmt.Sprintf("%q <%s>", addr.Name, addr.Address)
+			}
+		}
+		return values
+	}
+	envelope := draftEnvelope{
+		From: strings.Join(addresses("From"), ", "), Subject: msg.Subject,
+		Recipients: &draftRecipients{To: addresses("To"), Cc: addresses("Cc"), Bcc: addresses("Bcc")},
+	}
+	for _, part := range msg.Attachments {
+		if part.Filename != "" {
+			envelope.Attachments = append(envelope.Attachments, part.Filename)
+		}
+	}
+	return envelope
+}
+
+func (e draftEnvelope) writeText(out *strings.Builder) {
+	if e.Recipients == nil {
+		return
+	}
+	line := func(label, value string) {
+		if value != "" {
+			fmt.Fprintf(out, "%s: %s\n", label, textutil.SanitizeTerminal(value))
+		}
+	}
+	line("from", e.From)
+	line("to", strings.Join(e.Recipients.To, ", "))
+	line("cc", strings.Join(e.Recipients.Cc, ", "))
+	line("bcc", strings.Join(e.Recipients.Bcc, ", "))
+	line("subject", e.Subject)
+	line("attachments", strings.Join(e.Attachments, ", "))
 }

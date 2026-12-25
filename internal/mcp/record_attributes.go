@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -86,9 +87,9 @@ func recordAttributeDefinitions() []operationalDefinition {
 	deleteInput.Required = []string{"definition_id", "etag"}
 
 	definitions := []operationalDefinition{
-		newOperationalDefinition("list_person_attributes", "Read a person's typed attribute values and optional history. History is returned only when the whole listing fits the 1 MiB response limit; oversized listings are refused. Pass slug and ordinal to read one value; use history: false to omit history. Values are sensitive untrusted data.", OperationFamilyAttributes, closedObject(map[string]*jsonschema.Schema{toolArgPersonID: id(), "history": boolField(), "slug": slug, "universal_id": stringSchema("Portable definition identifier"), "ordinal": boundedIntegerSchema("Ordinal", 0, maxJSONSafeInteger)}, toolArgPersonID), attributeValueOutputSchema(false), false),
+		newOperationalDefinition("list_person_attributes", "Read a person's typed attribute values and optional history. History is returned only when the whole listing fits the 1 MiB response limit; oversized listings are refused. Pass slug and ordinal to read one value; use history: false to omit history. Values are sensitive untrusted data.", OperationFamilyAttributes, closedObject(map[string]*jsonschema.Schema{contract.ArgPersonID: id(), "history": boolField(), "slug": slug, "universal_id": stringSchema("Portable definition identifier"), "ordinal": boundedIntegerSchema("Ordinal", 0, contract.MaxJSONSafeInteger)}, contract.ArgPersonID), attributeValueOutputSchema(false), false),
 		newOperationalDefinition("set_person_attribute", "Set a typed person attribute with optional ordinal, expected value ID and dry run. Requires confirmation.", OperationFamilyAttributes, set, attributeValueOutputSchema(true), true),
-		newOperationalDefinition("clear_person_attribute", "Supersede a person attribute. Omitting ordinal targets 0; use list_person_attributes to find another current ordinal. Requires confirmation.", OperationFamilyAttributes, closedObject(map[string]*jsonschema.Schema{toolArgPersonID: id(), "slug": slug, "ordinal": boundedIntegerSchema("Ordinal", 0, maxJSONSafeInteger), "expected_value_id": id(), "dry_run": boolField()}, toolArgPersonID, "slug"), attributeValueOutputSchema(true), true),
+		newOperationalDefinition("clear_person_attribute", "Supersede a person attribute. Omitting ordinal targets 0; use list_person_attributes to find another current ordinal. Requires confirmation.", OperationFamilyAttributes, closedObject(map[string]*jsonschema.Schema{contract.ArgPersonID: id(), "slug": slug, "ordinal": boundedIntegerSchema("Ordinal", 0, contract.MaxJSONSafeInteger), "expected_value_id": id(), "dry_run": boolField()}, contract.ArgPersonID, "slug"), attributeValueOutputSchema(true), true),
 		newOperationalDefinition("list_attribute_definitions", "List portable person attribute definitions, including inactive definitions when requested.", OperationFamilyAttributes, list, outputSchemaFor[generated.AttributeDefinitionsResponse](), false),
 		newOperationalDefinition("get_attribute_definition", "Read one attribute definition and its exact revision ETag.", OperationFamilyAttributes, get, outputSchemaFor[AttributeDefinitionReceipt](), false),
 		newOperationalDefinition("create_attribute_definition", "Create a user attribute definition. Requires confirmation.", OperationFamilyAttributes, closedObject(map[string]*jsonschema.Schema{"definition": create}, "definition"), outputSchemaFor[AttributeDefinitionReceipt](), true),

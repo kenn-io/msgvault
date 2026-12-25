@@ -227,6 +227,11 @@ func packetForProfile(packet EvidencePacket, profile ProviderProfile) (EvidenceP
 	eligible := make(map[string]struct{}, len(canonical.Catalog.Targets))
 	targets := make([]personfacts.TargetDescriptor, 0, len(canonical.Catalog.Targets))
 	for _, target := range canonical.Catalog.Targets {
+		// Keep owner-set fields in the cursor catalog, but out of both provider programs.
+		switch target.UniversalID {
+		case personfacts.AttributeUniversalIDContactFrequency, personfacts.AttributeUniversalIDPersonality:
+			continue
+		}
 		if target.Sensitive && !profile.AllowSensitive {
 			continue
 		}

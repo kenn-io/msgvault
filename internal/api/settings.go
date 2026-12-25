@@ -18,8 +18,10 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -922,6 +924,23 @@ func (s *Server) buildSettingsResponse(
 	if err != nil {
 		return SettingsResponse{}, err
 	}
+	if len(providers) > 0 {
+		if reader, ok := s.store.(interface {
+			PersonEnrichmentProviderStatesContext(ctx context.Context, cfg personenrichment.Config) ([]store.PersonEnrichmentProviderState, error)
+		}); ok {
+			states, err := reader.PersonEnrichmentProviderStatesContext(ctx, cfg.People.Enrichment)
+			if err != nil {
+				return SettingsResponse{}, err
+			}
+			for _, state := range states {
+				for i := range providers {
+					if providers[i].Name == state.Name && providers[i].Notice == "" {
+						providers[i].Notice = state.Notice
+					}
+				}
+			}
+		}
+	}
 	return SettingsResponse{
 		Groups: append([]SettingGroup(nil), settingsGroups...), Settings: settings,
 		PersonEnrichmentProviders: providers, CredentialETag: credentials.ETag,
@@ -988,9 +1007,13 @@ func staleStoredCredentialIDs(committed *config.Config, credentials providercred
 			ids = append(ids, binding.credentialID)
 		}
 	}
+	// Removal or a readable address elsewhere severs a key; invalid settings do not.
+	providers := committed.People.Enrichment.Providers
 	for _, id := range credentials.StoredPersonEnrichmentIDs() {
-		binding, ok := providerCredentialBindingForID(committed, id)
-		if !ok || storedCredentialOriginMismatch(credentials, id, binding.endpoint) {
+		if !slices.ContainsFunc(providers, func(p personenrichment.ProviderConfig) bool {
+			return providercredentials.PersonEnrichmentID(p.Name) == id &&
+				(safePublicProviderEndpoint(p.Endpoint) == "" || !storedCredentialOriginMismatch(credentials, id, p.Endpoint))
+		}) {
 			ids = append(ids, id)
 		}
 	}

@@ -743,3 +743,40 @@ func TestRateLimitDoesNotBlockOtherAPI(t *testing.T) {
 		assert.Equal(t, 1, summary.Added)
 	})
 }
+
+func TestSyncArchivesDiscussionsBesideForbiddenOnes(t *testing.T) {
+	const forbidden = `{"type":"FORBIDDEN","path":%s,"message":"Resource protected by organization SAML enforcement"}`
+	listed := true
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/graphql": func(w http.ResponseWriter, r *http.Request) {
+			switch query := graphQLQuery(t, r); {
+			case strings.Contains(query, "repositoryDiscussions(") && listed:
+				_, _ = fmt.Fprintf(w, `{"data":{"viewer":{"activity":{"nodes":[null,{"id":"D1","updatedAt":"2026-01-01T00:00:00Z"}],"pageInfo":{}}}},"errors":[`+forbidden+`]}`, `["viewer","activity","nodes",0]`)
+			case strings.Contains(query, "repositoryDiscussionComments(") && listed:
+				_, _ = fmt.Fprint(w, `{"data":{"viewer":{"activity":{"nodes":[{"discussion":{"id":"D2","updatedAt":"2026-01-01T00:00:00Z"}}],"pageInfo":{}}}}}`)
+			case strings.Contains(query, "viewer"):
+				_, _ = fmt.Fprint(w, `{"data":{"viewer":{}}}`)
+			case strings.Contains(query, "nodes(ids:"):
+				_, _ = fmt.Fprintf(w, `{"data":{"nodes":[null,null]},"errors":[{"type":"NOT_FOUND","path":["nodes",1],"message":"gone"},`+forbidden+`]}`, `["nodes",0]`)
+			default:
+				_, _ = fmt.Fprint(w, `{"data":{"node":{"id":"D","number":5,"repository":{"nameWithOwner":"Example/Repo"},"title":"Hello","body":"Opening","createdAt":"2026-01-01T00:00:00Z","author":{"login":"Other"},"comments":{"pageInfo":{}}}}}`)
+			}
+		},
+	})
+	st := testutil.NewTestStore(t)
+	syncer := NewSyncer(st, client)
+	first, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+
+	listed = false
+	_, err = syncer.Sync(t.Context())
+	require.NoError(t, err)
+	threads, err := followedThreads(t.Context(), st, first.SourceID)
+	require.NoError(t, err)
+	unfollowed := map[string]bool{}
+	for _, thread := range threads {
+		unfollowed[thread.NodeID] = thread.Unfollowed
+	}
+	assert.Equal(t, map[string]bool{"D1": false, "D2": true}, unfollowed,
+		"a refused discussion stays followed, and a deleted one does not")
+}

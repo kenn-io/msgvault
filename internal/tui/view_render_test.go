@@ -6,12 +6,15 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 // TestFooterPositionDisplay verifies footer position indicator in message list view.
@@ -222,6 +225,48 @@ func TestHighlightedColumnsAligned(t *testing.T) {
 	}
 }
 
+// TestListSizesSurviveWideCharacters verifies that rows with an attachment
+// marker or double-width characters keep the columns to their right on screen.
+func TestListSizesSurviveWideCharacters(t *testing.T) {
+	const wide = "山田太郎 会議の議事録"
+	msg := query.MessageSummary{
+		ID: 1, SourceID: 7, FromName: wide, Subject: wide, SizeEstimate: 648,
+		HasAttachments: true,
+	}
+	row := query.AggregateRow{Key: wide, Count: 3, TotalSize: 648, AttachmentSize: 512}
+	m := NewBuilder().WithMessages(msg).WithRows(row).WithSize(100, 24).Build()
+	m.threadMessages = []query.MessageSummary{msg}
+	m.accounts = []query.AccountInfo{{ID: 7, Identifier: "notes@example.com"}}
+	m.meetingState.messages = []query.MessageSummary{msg}
+	m.textState.aggregateRows = []query.AggregateRow{row}
+	m.textState.conversations = []query.ConversationRow{{
+		Title: wide, SourceType: "whatsapp", MessageCount: 3,
+		LastMessageAt: time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local),
+	}}
+
+	for _, tc := range []struct {
+		name, screen, want string // want is the end of the data row
+	}{
+		{"messages", m.messageListView(), "648 B"},
+		{"thread", m.threadView(), "648 B"},
+		{"aggregates", m.aggregateTableView(), "648 B        512 B"},
+		{"text conversations", m.textConversationsView(), "2026-01-02 15:04"},
+		{"text aggregates", m.textAggregateView(), "648 B        512 B"},
+		{"meetings", m.meetingListView(), "notes@ex..."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dataRow string
+			for line := range strings.SplitSeq(tuitest.StripANSI(tc.screen), "\n") {
+				if strings.Contains(line, "山田") {
+					dataRow = line
+					break
+				}
+			}
+			assert.Contains(t, dataRow, tc.want)
+		})
+	}
+}
+
 // TestViewTypeRestoredAfterEscFromSubAggregate verifies viewType is restored when
 // navigating back from sub-aggregate to message list.
 
@@ -253,7 +298,7 @@ func TestHeaderShowsTitleBar(t *testing.T) {
 
 			require.GreaterOrEqual(t, len(lines), 2, "expected at least 2 header lines")
 
-			titleText := stripANSI(lines[0])
+			titleText := tuitest.StripANSI(lines[0])
 			assert.Contains(titleText, "msgvault", "title bar")
 			if tt.wantVersion {
 				assert.Contains(titleText, tt.wantText, "title bar version")
@@ -605,7 +650,7 @@ func TestListIDRenderingSanitizesTerminalControls(t *testing.T) {
 	table := model.aggregateTableView()
 	assert.NotContains(table, "\x1b[2J")
 	assert.NotContains(table, "\u009b")
-	assert.Contains(stripANSI(table), wantListID)
+	assert.Contains(tuitest.StripANSI(table), wantListID)
 	assert.Equal(rawListID, model.rows[0].Key, "rendering must preserve the raw drill key")
 
 	model.level = levelDrillDown
@@ -769,7 +814,7 @@ func TestListsViewRendersDistinctHeaderAndBreadcrumb(t *testing.T) {
 		WithViewType(query.ViewLists).
 		Build()
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 
 	assert.Contains(t, view, "List ID")
 	assert.Equal(t, "LI", viewTypePrefix(query.ViewLists))
@@ -890,10 +935,15 @@ func TestBuildDetailLinesSanitizesMultilineBody(t *testing.T) {
 	assert := assert.New(t)
 	model := NewBuilder().WithSize(80, 24).Build()
 	model.messageDetail = &query.MessageDetail{
+		Subject:  "re\u202eport",
+		From:     []query.Address{{Name: "A\u202ena", Email: "ana@example.org"}},
 		BodyText: "first line\n\x1b]52;c;evil\x07second line\u009b",
 	}
 
 	output := strings.Join(model.buildDetailLines(), "\n")
+	assert.NotContains(output, "\u202e")
+	assert.Contains(output, "report")
+	assert.Contains(output, "Ana")
 	assert.Contains(output, "first line\nsecond line")
 	assert.NotContains(output, "\x1b")
 	assert.NotContains(output, "\x07")
@@ -906,7 +956,7 @@ func TestBuildDetailLinesSanitizesMultilineBody(t *testing.T) {
 // Note: This test mutates the global lipgloss color profile. Do not add t.Parallel().
 func TestModalCompositingPreservesANSI(t *testing.T) {
 	assert := assert.New(t)
-	forceColorProfile(t)
+	tuitest.ForceColorProfile(t)
 
 	model := NewBuilder().
 		WithRows(
@@ -972,7 +1022,7 @@ func TestExportAttachmentsModal(t *testing.T) {
 	// Should have all attachments selected by default
 	assert.Len(m.exportSelection, 2)
 	assert.True(m.exportSelection[0] && m.exportSelection[1], "expected all attachments to be selected by default")
-	modal := stripANSI(m.renderExportAttachmentsModal())
+	modal := tuitest.StripANSI(m.renderExportAttachmentsModal())
 	assert.Contains(modal, "[d] Download")
 	assert.Contains(modal, "[o] Open")
 	assert.Contains(modal, "[Enter] Export zip")
@@ -1021,7 +1071,7 @@ func TestAttachmentActionResultOpensResultModal(t *testing.T) {
 	model := NewBuilder().WithLevel(levelMessageDetail).Build()
 	model.loading = true
 
-	m := sendMsg(t, model, ExportResultMsg{
+	m := sendMsg(t, model, actions.ExportResultMsg{
 		Title:  "Download Complete",
 		Result: "Saved to /tmp/invoice.pdf",
 	})
@@ -1030,7 +1080,7 @@ func TestAttachmentActionResultOpensResultModal(t *testing.T) {
 	assert.Equal("Download Complete", m.modalResultTitle)
 	assert.Equal("Saved to /tmp/invoice.pdf", m.modalResult)
 	assert.False(m.loading)
-	view := stripANSI(m.renderExportResultModal())
+	view := tuitest.StripANSI(m.renderExportResultModal())
 	assert.Contains(view, "Download Complete")
 	assert.Contains(view, "/tmp/invoice.pdf")
 }
@@ -1145,7 +1195,7 @@ func TestHeaderUpdateNoticeNamesUpgradeCommand(t *testing.T) {
 			model := NewBuilder().WithSize(140, 24).WithDistribution(tc.distribution).Build()
 			updated, _ := model.Update(updateCheckMsg{version: "v2.0.0"})
 
-			title := stripANSI(asModel(t, updated).buildTitleBar())
+			title := tuitest.StripANSI(asModel(t, updated).buildTitleBar())
 
 			assert.Contains(t, title, tc.want)
 			assert.NotContains(t, title, tc.notWant)
@@ -1184,11 +1234,11 @@ func TestEmptyArchiveSourceSetup(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%dx%d", tt.name, size.width, size.height), func(t *testing.T) {
 				model := NewBuilder().WithSize(size.width, size.height).Build()
 				model.loading = false
-				noData := stripANSI(model.aggregateTableView())
+				noData := tuitest.StripANSI(model.aggregateTableView())
 				assert.Contains(t, noData, "No data")
 				updated, _ := model.Update(tt.message)
 				model = asModel(t, updated)
-				view := stripANSI(model.aggregateTableView())
+				view := tuitest.StripANSI(model.aggregateTableView())
 				for _, want := range tt.want {
 					assert.Contains(t, view, want)
 				}
@@ -1201,10 +1251,10 @@ func TestEmptyArchiveSourceSetup(t *testing.T) {
 		t.Run(fmt.Sprintf("short terminal keeps the command and height/%dx%d", size.width, size.height), func(t *testing.T) {
 			model := NewBuilder().WithSize(size.width, size.height).Build()
 			model.loading = false
-			noData := stripANSI(model.aggregateTableView())
+			noData := tuitest.StripANSI(model.aggregateTableView())
 			updated, _ := model.Update(accountsLoadedMsg{})
 			model = asModel(t, updated)
-			view := stripANSI(model.aggregateTableView())
+			view := tuitest.StripANSI(model.aggregateTableView())
 			assert.Contains(t, strings.Join(strings.Fields(view), " "), "msgvault add-account <email>")
 			assert.Contains(t, view, "web UI")
 			assert.Equal(t, strings.Count(noData, "\n"), strings.Count(view, "\n"))
@@ -1220,6 +1270,37 @@ func TestDetailViewsShowLinkedMessages(t *testing.T) {
 	for _, lines := range [][]string{model.buildDetailLines(), model.meetingDetailLines()} {
 		assert.Contains(t, lines, "Linked message: 7")
 		assert.Contains(t, lines, "Linked message: 9")
+	}
+}
+
+func TestSearchFooterPosition(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		level       viewLevel
+		query       string
+		total       int64
+		allMessages bool
+		fromThread  bool
+		want        string
+	}{
+		{name: "list", level: levelMessageList, query: "garden", total: 4, want: "1/4 "},
+		{name: "list from All Messages", level: levelMessageList, query: "garden", total: 4, allMessages: true, want: "1/4 "},
+		{name: "list with unknown total", level: levelMessageList, query: "garden", total: -1, want: "1/4+"},
+		{name: "All Messages without a search", level: levelMessageList, allMessages: true, want: "1 of 12 "},
+		{name: "message", level: levelMessageDetail, query: "garden", total: 4, allMessages: true, want: "msg 1/4 "},
+		{name: "message with unknown total", level: levelMessageDetail, query: "garden", total: -1, want: "msg 1/4+"},
+		{name: "message from a thread", level: levelMessageDetail, query: "garden", total: -1, fromThread: true, want: "msg 1/6 "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := NewBuilder().WithMessages(makeMessages(4)...).
+				WithSize(100, 30).WithLevel(tc.level).
+				WithStats(&query.TotalStats{MessageCount: 12}).Build()
+			model.searchQuery, model.searchTotalCount = tc.query, tc.total
+			model.allMessages = tc.allMessages
+			model.threadMessages, model.detailFromThread = makeMessages(6), tc.fromThread
+
+			assert.Contains(t, model.footerView(), tc.want)
+		})
 	}
 }
 
@@ -1264,4 +1345,41 @@ func TestBreadcrumbNamesEveryFilter(t *testing.T) {
 			assert.LessOrEqual(t, lipgloss.Width(model.headerView()), tc.width)
 		})
 	}
+}
+
+func TestThreadViewMarksDrafts(t *testing.T) {
+	model := NewBuilder().WithLevel(levelThreadView).Build()
+	model.threadMessages = []query.MessageSummary{
+		{ID: 1, FromEmail: "alice@example.com", Subject: "Plan"},
+		{ID: 2, FromEmail: "me@example.com", Subject: "Re: Plan", IsDraft: true},
+	}
+	model = resizeModel(t, model, 100, 20)
+
+	view := tuitest.StripANSI(model.View().Content)
+	assert.Contains(t, view, "[DRAFT] me@example.com: Re: Plan")
+	assert.NotContains(t, view, "[DRAFT] alice@example.com")
+}
+
+func TestMessageListMarksDrafts(t *testing.T) {
+	model := NewBuilder().WithLevel(levelMessageList).WithMessages(
+		query.MessageSummary{ID: 1, FromEmail: "alice@example.com", Subject: "Plan"},
+		query.MessageSummary{ID: 2, FromEmail: "me@example.com", Subject: "Re: Plan", IsDraft: true},
+	).Build()
+	model = resizeModel(t, model, 100, 20)
+
+	view := tuitest.StripANSI(model.View().Content)
+	assert.Contains(t, view, "[DRAFT] Re: Plan")
+	assert.NotContains(t, view, "[DRAFT] Plan")
+}
+
+func TestTextTimelineMarksDrafts(t *testing.T) {
+	model := NewBuilder().WithSize(100, 24).Build()
+	model.textState.messages = []query.MessageSummary{
+		{ID: 1, FromName: "Ann", Snippet: "Friday?"},
+		{ID: 2, FromName: "Me", Snippet: "Yes", IsDraft: true},
+	}
+
+	view := tuitest.StripANSI(model.textTimelineView())
+	assert.Contains(t, view, "[DRAFT] Me")
+	assert.NotContains(t, view, "[DRAFT] Ann")
 }

@@ -11,6 +11,8 @@ import (
 // ExploreRequest is the canonical modality-neutral analytical request. The
 // API layer validates the finite grouping/sort catalog before constructing it.
 type ExploreRequest struct {
+	// CollectScopeCounts requests the unpaged entry counts for a saved view.
+	CollectScopeCounts func([]SavedViewScopeCount) `json:"-"`
 	// PersonInteractionsOnly excludes owner-absent events and meetings from person timelines.
 	PersonInteractionsOnly bool `json:"-"`
 	// SentOnly excludes unsent messages before grouping for contact activity timelines.
@@ -64,10 +66,13 @@ type Context struct {
 	ReadStates    []string              `json:"read_states,omitempty"`
 	AccountScopes []search.AccountScope `json:"account_scopes,omitempty"`
 
-	SourceIDs      []int64            `json:"source_ids,omitempty"`
-	ParticipantIDs []int64            `json:"participant_ids,omitempty"`
-	Domains        []string           `json:"domains,omitempty"`
-	Identity       *IdentityPredicate `json:"-"`
+	// ConversationScope selects any listed source or conversation. Other
+	// filters, including SourceIDs from a drill-down, narrow this union.
+	ConversationScope search.ConversationScope `json:"conversation_scope,omitempty"`
+	SourceIDs         []int64                  `json:"source_ids,omitempty"`
+	ParticipantIDs    []int64                  `json:"participant_ids,omitempty"`
+	Domains           []string                 `json:"domains,omitempty"`
+	Identity          *IdentityPredicate       `json:"-"`
 	// AdditionalParticipantGroups holds extra participant filters beyond the
 	// primary ParticipantIDs group. Each inner slice is OR'd internally (any
 	// member matches) but the groups themselves are AND'd together, and
@@ -90,6 +95,10 @@ type Context struct {
 	After                       *time.Time     `json:"after,omitempty"`
 	Before                      *time.Time     `json:"before,omitempty"`
 	Deletion                    DeletionFilter `json:"deletion,omitempty"`
+	// Timezone is the viewer's IANA zone behind After and Before. When set,
+	// all-day calendar events match those bounds by their own date.
+	Timezone  string `json:"timezone,omitempty"`
+	allDayIDs []int64
 }
 
 type DeletionFilter string
@@ -178,6 +187,7 @@ type SearchProvenance struct {
 // EntryRow is one logical archive row. Chat/text rows aggregate messages only
 // after Context has been applied; other modalities retain durable item units.
 type EntryRow struct {
+	IsDraft                    bool         `json:"is_draft,omitzero"`
 	SenderParticipantID        *int64       `json:"sender_participant_id,omitzero" nullable:"false" doc:"Participant who sent the anchor message, when known."`
 	SenderLabel                string       `json:"sender_label,omitempty"`
 	InboxState                 string       `json:"inbox_state,omitempty" enum:"inbox,outside,unknown" doc:"Provider Inbox membership last observed by sync; missing observations are unknown."`

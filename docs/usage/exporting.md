@@ -76,7 +76,13 @@ uses the source key and conversation `id`, with a closed `conversation_type`
 vocabulary of `email_thread`, `channel`, `thread`, `direct_chat`, `group_chat`,
 `meeting`, `calendar`, and `other`. Each message record uses the source key and
 message `id`, and includes full normalized text, a nullable normalized author,
-`occurred_at`, and `deleted_from_source`.
+`occurred_at`, `deleted_from_source`, and these fields:
+
+- `reply_to_id`: the parent's message `id`, or `null` when there is no visible
+  parent. A parent deleted at the source keeps its ID.
+- `edited`: `true` when the sender edited the message.
+- `reactions`: current reactions, each with `type` and `value`.
+- `attachment_names`: attached file names.
 
 Downstream consumers should require one manifest first, the phase order above,
 one completion record last, and completion counts that match the observed record
@@ -172,5 +178,8 @@ msgvault export-attachments 18f0abc123def
 | `-o`, `--output` | Output directory (default: current directory) |
 
 msgvault sanitizes and deduplicates filenames automatically, and shortens very
-long names while keeping their extension. It never overwrites existing files, and
-appends a numeric suffix when a filename conflicts.
+long names while keeping their extension. A leading dot becomes an underscore,
+so an attachment cannot become a hidden settings file such as `.zshenv`. It never
+overwrites existing files, and appends a numeric suffix when a filename
+conflicts. On macOS and Windows, exported files are marked as downloaded, so the
+system checks them when you open them.

@@ -2,6 +2,7 @@ package caldav
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -315,24 +316,48 @@ func standupMaster(extra string) string {
 }
 
 func TestSyncRestoresAnOccurrenceWhoseMoveWasUndone(t *testing.T) {
-	assertions := assert.New(t)
-	f := newFixture(t)
-	f.sync()
+	for name, moved := range map[string]string{"no guest": standup, "guest on moved occurrence": strings.Replace(standup, "RECURRENCE-ID", "ORGANIZER:mailto:host@example.org\r\nATTENDEE:mailto:guest@example.org\r\nRECURRENCE-ID", 1)} {
+		t.Run(name, func(t *testing.T) {
+			assertions := assert.New(t)
+			f := newFixture(t)
+			f.server.set("standup.ics", moved)
+			f.sync()
+			check := func() {
+				got := f.occurrences()
+				assert.NotContains(t, got, "01-19 14:00 Standup")
+				assert.Contains(t, got, "01-19 16:00 Standup (moved)")
+				assert.Len(t, got, 5)
+			}
+			check()
+			if moved != standup {
+				// Re-sync a move archived before series IDs were recorded.
+				var raw []byte
+				require.NoError(t, f.st.DB().QueryRowContext(t.Context(), "SELECT metadata FROM messages WHERE subject='Standup (moved)'").Scan(&raw))
+				var metadata map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(raw, &metadata))
+				delete(metadata, "series_id")
+				raw, err := json.Marshal(metadata)
+				require.NoError(t, err)
+				_, err = f.st.DB().ExecContext(t.Context(), f.st.Rebind("UPDATE messages SET metadata=? WHERE subject='Standup (moved)'"), string(raw))
+				require.NoError(t, err)
+				f.sync()
+				check()
+			}
+			f.server.set("standup.ics", standupMaster(""))
+			for range 2 {
+				f.sync()
+				assertions.Contains(f.occurrences(), "01-19 14:00 Standup")
+				assertions.NotContains(f.occurrences(), "01-19 16:00 Standup (moved)")
+				assertions.NotContains(f.occurrences(), "01-19 16:00 Standup (moved) (deleted)")
+			}
+			assertions.False(f.movedEditDeleted(), "an undone edit stays archived, not deleted")
 
-	f.server.set("standup.ics", standupMaster(""))
-	for range 2 {
-		f.sync()
-		assertions.Contains(f.occurrences(), "01-19 14:00 Standup")
-		assertions.NotContains(f.occurrences(), "01-19 16:00 Standup (moved)")
-		assertions.NotContains(f.occurrences(), "01-19 16:00 Standup (moved) (deleted)")
+			// Moving the occurrence again brings back the same edit unchanged.
+			f.server.set("standup.ics", moved)
+			f.sync()
+			check()
+		})
 	}
-	assertions.False(f.movedEditDeleted(), "an undone edit stays archived, not deleted")
-
-	// Moving the occurrence again brings back the same edit unchanged.
-	f.server.set("standup.ics", standup)
-	f.sync()
-	assertions.Contains(f.occurrences(), "01-19 16:00 Standup (moved)")
-	assertions.NotContains(f.occurrences(), "01-19 14:00 Standup")
 }
 
 func TestSyncMarksTheEditOfACancelledOccurrenceDeleted(t *testing.T) {

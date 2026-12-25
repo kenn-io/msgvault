@@ -27,6 +27,7 @@ type Runner struct {
 	BriefPackets  []map[string]any
 
 	ExtractionRequests int
+	ExtractionInput    string
 	Candidate          func(map[string]any) jsontext.Value
 }
 
@@ -71,6 +72,7 @@ func (r *Runner) RunPreparedStructured(
 	}
 	if request.ProgramID != peoplesweep.BriefProgramID {
 		r.ExtractionRequests++
+		r.ExtractionInput = request.InputText
 		response.Output = jsontext.Value(`{"claims":[]}`)
 		return response, nil
 	}

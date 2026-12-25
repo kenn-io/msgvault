@@ -617,7 +617,7 @@ func TestConnectRetry_CancellationAtBlockingStages(t *testing.T) {
 				go func() {
 					conn, err := counted.Accept()
 					if err == nil {
-						<-ctx.Done()
+						<-t.Context().Done() // Keep the server silent until the client returns.
 						_ = conn.Close()
 					}
 				}()
@@ -636,7 +636,7 @@ func TestConnectRetry_CancellationAtBlockingStages(t *testing.T) {
 				go func() {
 					conn, err := counted.Accept()
 					if err == nil {
-						<-ctx.Done()
+						<-t.Context().Done() // Keep the server silent until the client returns.
 						_ = conn.Close()
 					}
 				}()

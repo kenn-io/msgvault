@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 )
 
@@ -237,14 +238,14 @@ func (s *Store) insertPersonFactEvidenceTx(
 	var insertedID int64
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO person_fact_evidence
-			(person_id, evidence_key, source_class, directness, authority, source_ref,
+			(person_id, evidence_key, source_class, directness, authority, source_ref, cited_message_id,
 			 source_url, subject_person_id, subject_ref, span_start, span_end, excerpt,
 			 content_sha256, source_version, event_time, recorded_time, identity_score)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT DO NOTHING
 		RETURNING id`,
 		personID, evidenceKey, input.SourceClass, input.Directness, input.Authority,
-		input.SourceRef, input.SourceURL, personFactOptionalInt64(input.SubjectPersonID), input.SubjectRef,
+		input.SourceRef, personFactCitedMessageID(input), input.SourceURL, personFactOptionalInt64(input.SubjectPersonID), input.SubjectRef,
 		personFactOptionalInt64(input.SpanStart), personFactOptionalInt64(input.SpanEnd), input.Excerpt,
 		input.ContentSHA256, input.SourceVersion, input.EventTime, input.RecordedTime,
 		input.IdentityScore,
@@ -1575,4 +1576,17 @@ func seededPreference(key string) bool {
 		return true
 	}
 	return false
+}
+
+// personFactCitedMessageID is the archive message the evidence cites, or nil
+// when it cites none. Message moves read it to find the people they affect.
+func personFactCitedMessageID(input personfacts.EvidenceInput) any {
+	if input.SourceClass != personfacts.EvidenceArchive {
+		return nil
+	}
+	ref, err := peoplesweep.DecodePersonSweepEvidenceRef(input.SourceRef)
+	if err != nil {
+		return nil
+	}
+	return ref.MessageID
 }

@@ -68,8 +68,13 @@ func (r *davRemote) Pull(
 		return store.CardDAVSyncPlan{}, err
 	}
 	resources := make([]store.CardDAVRemoteResource, 0, len(plan.Members))
+	var skipped []string
 	for _, member := range plan.Members {
-		resource, err := parseRemoteResource(member.Href, member.ETag, member.Body)
+		var resource store.CardDAVRemoteResource
+		err := member.Err
+		if err == nil {
+			resource, err = parseRemoteResource(member.Href, member.ETag, member.Body)
+		}
 		if errors.Is(err, ErrGroupCard) {
 			// A group is outside the people snapshot. If it replaced a
 			// contact, retire the old local mapping on incremental pulls too.
@@ -79,13 +84,16 @@ func (r *davRemote) Pull(
 			continue
 		}
 		if err != nil {
-			return store.CardDAVSyncPlan{}, err
+			// Someone else can write this card. It must not stop the others.
+			slog.WarnContext(ctx, "skip unreadable CardDAV contact", "href", member.Href, "error", err)
+			skipped = append(skipped, member.Href)
+			continue
 		}
 		resources = append(resources, resource)
 	}
 	return store.CardDAVSyncPlan{
 		ReplaceAll: plan.ReplaceAll, NextSyncToken: plan.NextSyncToken,
-		Upserts: resources, RemovedHrefs: plan.RemovedHrefs,
+		Upserts: resources, RemovedHrefs: plan.RemovedHrefs, SkippedHrefs: skipped,
 	}, nil
 }
 
@@ -430,6 +438,10 @@ func (r *davRemote) fetchMembersIndividually(
 			missing = append(missing, href)
 			continue
 		}
+		if errors.Is(err, ErrResponseLimit) {
+			resources = append(resources, Member{Href: href, Err: err})
+			continue
+		}
 		if err != nil {
 			return nil, nil, err
 		}
@@ -527,7 +539,10 @@ func (r *davRemote) fetchMultiget(
 	}
 	depth := 0
 	response, err := r.do(ctx, Request{Method: "REPORT", URL: collection.String(), Depth: &depth, Body: body}, budget)
-	if r.calendar && errors.Is(err, ErrResponseLimit) && len(hrefs) > 1 {
+	if errors.Is(err, ErrResponseLimit) {
+		if len(hrefs) == 1 {
+			return []Member{{Href: hrefs[0], Err: err}}, nil, nil
+		}
 		mid := len(hrefs) / 2
 		left, leftMissing, err := r.fetchMultiget(ctx, collection, hrefs[:mid], budget)
 		if err != nil {

@@ -522,6 +522,13 @@ func writeInstagramThread(
 	existed := err == nil
 	ftsTitlePending := instagramFTSTitlePending(existingMeta)
 	titleChanged := existed && thread.title != "" && thread.title != priorTitle
+	if existingConvID != 0 {
+		legacy := instagramAddress(account, "", instagramDeletedName)
+		deleted := instagramAddress(account, thread.key, instagramDeletedName)
+		if err := st.SplitConversationParticipantContext(ctx, sourceID, existingConvID, legacy.Email, deleted); err != nil {
+			return fmt.Errorf("separate deleted Instagram account: %w", err)
+		}
+	}
 	if len(thread.messages) == 0 && len(thread.participants) == 0 && !titleChanged && !ftsTitlePending {
 		return nil
 	}
@@ -546,7 +553,7 @@ func writeInstagramThread(
 	sort.Strings(names)
 	addrs := make([]mime.Address, 0, len(names))
 	for _, name := range names {
-		addrs = append(addrs, instagramAddress(account, name))
+		addrs = append(addrs, instagramAddress(account, thread.key, name))
 	}
 	var partIDs map[string]int64
 	if len(addrs) > 0 {
@@ -758,7 +765,7 @@ func writeInstagramThread(
 		if err := writeInstagramAttachments(ctx, st, root, messageID, m.Attachments, opts.AttachmentsDir, summary); err != nil {
 			return err
 		}
-		if err := writeInstagramReactions(ctx, st, account, messageID, m.SentAt, newReactions, summary); err != nil {
+		if err := writeInstagramReactions(ctx, st, account, thread.key, messageID, m.SentAt, newReactions, summary); err != nil {
 			return err
 		}
 	}
@@ -985,12 +992,12 @@ func mergeInstagramReactions(archived, incoming []Reaction) ([]Reaction, []React
 	return merged, added
 }
 
-func writeInstagramReactions(ctx context.Context, st *store.Store, account string, messageID int64, sentAt time.Time, raw []Reaction, summary *InstagramImportSummary) error {
+func writeInstagramReactions(ctx context.Context, st *store.Store, account, threadKey string, messageID int64, sentAt time.Time, raw []Reaction, summary *InstagramImportSummary) error {
 	for _, r := range raw {
 		if r.Actor == "" {
 			continue
 		}
-		addr := instagramAddress(account, r.Actor)
+		addr := instagramAddress(account, threadKey, r.Actor)
 		ids, err := st.EnsureParticipantsBatch(ctx, []mime.Address{addr})
 		if err != nil {
 			return err
@@ -1009,6 +1016,14 @@ func instagramHash(value string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))
 }
 
-func instagramAddress(account, name string) mime.Address {
-	return mime.Address{Name: name, Email: instagramHash(account+"\x00"+name) + "@instagram.messages", Domain: "instagram.messages"}
+const instagramDeletedName = "Instagram User"
+
+func instagramAddress(account, threadKey, name string) mime.Address {
+	var local string
+	if name == instagramDeletedName && threadKey != "" {
+		local = "deleted-" + instagramHash(account+"\x00"+threadKey)
+	} else {
+		local = instagramHash(account + "\x00" + name)
+	}
+	return mime.Address{Name: name, Email: local + "@instagram.messages", Domain: "instagram.messages"}
 }

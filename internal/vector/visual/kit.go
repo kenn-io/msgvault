@@ -113,6 +113,9 @@ func kitError(err error) error {
 			return providerError(ErrProviderUnauthorized, api.StatusCode, err)
 		case api.InputRejected():
 			return providerError(ErrProviderRejected, api.StatusCode, err)
+		case api.StatusCode == http.StatusBadRequest || api.StatusCode == http.StatusUnsupportedMediaType ||
+			api.StatusCode == http.StatusUnprocessableEntity:
+			return providerRetryError(api.StatusCode, api.RetryAfter, api.RetryAfter > 0, errors.Join(ErrProviderRefused, err))
 		default:
 			return providerRetryError(api.StatusCode, api.RetryAfter, api.RetryAfter > 0, err)
 		}

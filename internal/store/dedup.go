@@ -56,6 +56,7 @@ type DuplicateMessageRow struct {
 	SentAt           time.Time
 	ArchivedAt       time.Time
 	HasRawMIME       bool
+	SavedFiles       int // attachment files the archive holds, remote images aside
 	PayloadBytes     int64
 	AttachmentCount  int
 	HasAttachments   bool
@@ -68,6 +69,47 @@ type DuplicateMessageRow struct {
 	// case-sensitive for synthetic identifiers (Matrix MXIDs, chat
 	// handles).
 	FromEmail string
+}
+
+// DuplicateContent is the parsed content that decides whether two messages with
+// the same Message-ID are copies of one email.
+type DuplicateContent struct {
+	Text, HTML  string
+	Attachments []DuplicateAttachment
+}
+
+// DuplicateAttachment is one attachment. ContentHash is empty if the archive does
+// not have its bytes.
+type DuplicateAttachment struct {
+	ContentHash, MimeType string
+}
+
+// DuplicateContentContext loads the parsed content of one message. It leaves out
+// images that msgvault downloaded later, because they are not part of the email.
+func (s *Store) DuplicateContentContext(ctx context.Context, messageID int64) (DuplicateContent, error) {
+	var content DuplicateContent
+	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT COALESCE(body_text, ''), COALESCE(body_html, '')
+		FROM message_bodies WHERE message_id = ?`), messageID).Scan(&content.Text, &content.HTML)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return DuplicateContent{}, fmt.Errorf("read body of message %d: %w", messageID, err)
+	}
+	rows, err := s.db.QueryContext(ctx, s.Rebind(`SELECT COALESCE(content_hash, ''), COALESCE(mime_type, '')
+		FROM attachments WHERE message_id = ? AND COALESCE(source_attachment_id, '') NOT LIKE 'remote-image:%'`), messageID)
+	if err != nil {
+		return DuplicateContent{}, fmt.Errorf("read attachments of message %d: %w", messageID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var attachment DuplicateAttachment
+		if err := rows.Scan(&attachment.ContentHash, &attachment.MimeType); err != nil {
+			return DuplicateContent{}, fmt.Errorf("scan attachment of message %d: %w", messageID, err)
+		}
+		content.Attachments = append(content.Attachments, attachment)
+	}
+	if err := rows.Err(); err != nil {
+		return DuplicateContent{}, fmt.Errorf("read attachments of message %d: %w", messageID, err)
+	}
+	return content, nil
 }
 
 // MergeResult holds the counts from a MergeDuplicates operation.
@@ -313,6 +355,8 @@ var duplicateGroupMessageColumns = `m.id, m.conversation_id, m.source_id, s.sour
 		               WHERE c.id = m.conversation_id AND c.source_id = m.source_id), '')
 		           ELSE '' END AS provider_thread_key,
 		       (CASE WHEN mr.message_id IS NOT NULL THEN 1 ELSE 0 END) AS has_raw,
+		       (SELECT COUNT(*) FROM attachments a WHERE a.message_id = m.id
+		          AND SUBSTR(COALESCE(a.source_part_key, ''), 1, 13) <> 'remote-image:') AS saved_files,
 		       COALESCE(m.size_estimate, 0) AS payload_bytes,
 		       COALESCE(m.attachment_count, 0) AS attachment_count,
 		       CASE WHEN COALESCE(m.has_attachments, FALSE) THEN 1 ELSE 0 END AS has_attachments,
@@ -391,7 +435,7 @@ func (s *Store) GetDuplicateGroupMessages(
 			&dm.ID, &dm.ConversationID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
 			&dm.SourceMessageID, &dm.Subject, &sentAt, &archivedAt,
 			&evidence.rfc822ID, &evidence.metadata, &evidence.hasReplyParent, &evidence.providerThreadKey,
-			&hasRaw, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,
+			&hasRaw, &dm.SavedFiles, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,
 			&dm.LabelCount, &isFromMe, &hasSent,
 			&dm.FromEmail, &archiveOnly,
 		); err != nil {
@@ -498,7 +542,7 @@ func (s *Store) GetDuplicateGroupMessagesBatchContext(
 				&rfc822ID, &dm.ID, &dm.ConversationID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
 				&dm.SourceMessageID, &dm.Subject, &sentAt, &archivedAt,
 				&evidence.rfc822ID, &evidence.metadata, &evidence.hasReplyParent, &evidence.providerThreadKey,
-				&hasRaw, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,
+				&hasRaw, &dm.SavedFiles, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,
 				&dm.LabelCount, &isFromMe, &hasSent,
 				&dm.FromEmail, &archiveOnly,
 			); err != nil {
@@ -615,6 +659,19 @@ func (s *Store) MergeDuplicates(
 				return fmt.Errorf("count hidden duplicates: %w", err)
 			}
 			hidden += n
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO message_raw_history (message_id, raw_data, raw_format, compression, replaced_at)
+				SELECT ?, d.raw_data, d.raw_format, d.compression, d.replaced_at
+				FROM message_raw_history d
+				WHERE d.message_id = ? AND NOT EXISTS (
+					SELECT 1 FROM message_raw_history s
+					WHERE s.message_id = ? AND s.replaced_at = d.replaced_at
+					  AND s.raw_format = d.raw_format AND s.raw_data = d.raw_data
+					  AND s.compression IS NOT DISTINCT FROM d.compression
+				)
+				ORDER BY d.id`, survivorID, dupID, survivorID); err != nil {
+				return fmt.Errorf("copy raw history from %d: %w", dupID, err)
+			}
 		}
 		if err := s.journalDedupChange(ctx, tx, hidden); err != nil {
 			return err
@@ -1337,7 +1394,7 @@ func deriveRFC822MessageID(rawData []byte, compression sql.NullString) (string, 
 	if err != nil {
 		return "", false
 	}
-	normalizedID := mime.NormalizeMessageID(parsed.MessageID)
+	normalizedID := mime.StorableMessageID(mime.NormalizeMessageID(parsed.MessageID))
 	return normalizedID, normalizedID != ""
 }
 

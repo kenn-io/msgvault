@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-08"
+last_edited: "2026-12-15"
 title: Beeper
 description: Archive every chat network connected to Beeper Desktop through its local API.
 ---
@@ -19,8 +19,10 @@ typed between the check and the write can still be lost.
 
 To send right away instead, the owner can run
 [`msgvault message send`](../cli-reference.md#message-send). It sends only to a
-direct chat with one person whose delivery policy is `send_allowed`, and refuses
-every other chat before contacting Beeper.
+verified direct chat with one person and still requires the source's
+`[[beeper.drafts]]` grant. The person's [delivery policy](../cli-reference.md#person-delivery-policies)
+must be `send_allowed`, or the account must allow sending if the person has
+no rule. Set the account to `off` to block all sending while keeping drafts available.
 
 You can also archive or unarchive an entire Beeper chat from msgvault using
 `msgvault archive --message <id> --whole-chat` and
@@ -37,6 +39,12 @@ refuses merged chats and mismatched chat identities, and is not available to
   daemon. The local API listens on `localhost:23373` only.
 - A Beeper Desktop access token. To create one, open **Settings → Developer**
   in Beeper Desktop.
+
+Use this only on a computer whose users you trust. Beeper's local API uses plain
+HTTP and cannot prove that it is Beeper. While Beeper Desktop is closed, another
+user's program can listen on its port, and the next sync would send it your
+access token. If you share the computer, turn off scheduled Beeper syncs and sync
+only while Beeper Desktop is open. You can revoke a token in Beeper Desktop.
 
 ## Review identities across sources
 
@@ -107,10 +115,12 @@ the next run continues from the saved checkpoint. Later runs fetch only chats
 with new activity.
 
 Every incremental run rechecks messages from the last 24 hours so edits,
-deletions, and reaction changes are captured. msgvault rewrites only messages
+deletions, and reaction changes are captured. After a gap between syncs, it
+starts 24 hours before the newest chat activity the account's last complete sync
+saw. The recheck stops after 50 pages per chat. msgvault rewrites only messages
 that changed since they were archived and counts them as `updated` in the
-summary, while `added` counts only messages archived for the first time. Older
-in-place changes are picked up only by `--full` runs. If linking a reply to its
+summary, while `added` counts only messages archived for the first time. Changes
+to messages older than that are picked up only by `--full` runs. If linking a reply to its
 original message fails, Sources names the failed reply and its chat, and the
 next sync that reads that chat retries it.
 
@@ -149,6 +159,16 @@ failures, pass the same global options, such as `--local`.
   Groups keep their member lists and admin roles.
 - Reactions, reply relationships, mentions, and edit or deletion markers. Any
   content archived before a deletion stays archived.
+- Contact names. When you save or rename a contact, the new name replaces a
+  phone number, an internal ID, or an earlier name that msgvault recorded from
+  the same chat on the same Beeper account, on old messages too. A name from your
+  imported address book stays. So does a name stored before msgvault recorded
+  where names came from, or recorded only in a chat that no longer syncs.
+- Whether your message failed to send. If your reply failed, the question it
+  answers stays in `msgvault loops list`. Each sync rechecks messages from the
+  last 24 hours, or further back after a gap between syncs, up to 50 pages per chat.
+  If a reply outside that range has failed or gone through since, run
+  `msgvault source beeper sync --full` to update it.
 - Voice-note transcriptions, when Beeper has them, appended to the message body
   so they are searchable.
 - Attachment metadata and eligible downloaded photos, videos, voice notes, and
@@ -165,6 +185,10 @@ failures, pass the same global options, such as `--local`.
   copies imported by earlier versions can be previewed and hidden with
   [`source beeper sync repair-merged`](../cli-reference.md#source-beeper-sync-repair-merged).
   Copies without sufficient matching evidence remain visible.
+  Earlier versions could move merged messages back to the original chats. To
+  regroup them, run `msgvault source beeper sync --full` once.
+  When Beeper merges chats that are already archived, earlier messages can stay
+  in the original chats; `msgvault source beeper sync --full` regroups them.
 
 ### Media downloads and retries
 
@@ -251,6 +275,11 @@ longer holds, and rewrites only derived columns. Raw payloads, downloaded
 media, and sync cursors stay untouched, so it is idempotent.
 
 ## Link previews
+
+You can find a message by the title or summary of a link in it. msgvault adds
+both below the message as quoted text, starting with `Link preview:`. A question
+in a preview, such as an article title, doesn't count as a question from the
+sender in `msgvault loops list`.
 
 When media arrives as a forwarded link preview, such as an Instagram reel or an
 x.com post, msgvault records the URL it previews in
@@ -505,6 +534,12 @@ sources appears twice in search. To search one copy, see
 
 ## Caveats
 
+- **Disconnected accounts.** If you log an account out of Beeper, sync reports
+  that it "is not connected in Beeper". Reconnect it in Beeper Desktop, and
+  scheduled sync resumes. If Sources shows `Re-anchor required` for the account,
+  for example because an earlier version paused it, reconnect it and run
+  `msgvault source beeper sync --account <id>` once. Sync resumes if the saved message
+  IDs still match Beeper. Otherwise, re-anchor the account as described below.
 - **Reinstalling Beeper Desktop.** Beeper's message IDs are stable only per
   installation. On every run, msgvault verifies several anchor messages across
   distinct chats. Ordinary churn, such as deleting an anchored chat, is
@@ -519,8 +554,10 @@ sources appears twice in search. To search one copy, see
   the live head and skips existing unarchived live messages in normal syncs,
   while `backfill` imports live history and may duplicate unmatched archived
   messages), and apply with `--yes`.
-  After re-anchoring (or after restoring the original Beeper Desktop database),
-  run `msgvault sync-beeper --account <id>` to resume syncing.
+  Scheduled sync resumes after you apply the re-anchor. If you restore the
+  original Beeper Desktop database instead, run
+  `msgvault source beeper sync --account <id>` once. Scheduled sync then resumes if the
+  saved message IDs match.
 - **Remote daemons.** The Beeper API is loopback-only, so the msgvault daemon
   must run on the same machine as Beeper Desktop.
 - **iMessage.** Beeper carries iMessage only on macOS, so archiving it this way

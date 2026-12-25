@@ -30,7 +30,7 @@ func (s *assemblySourceStub) LoadPersonSweepWindow(_ context.Context, request Wi
 	return s.windows[request.Mode], nil
 }
 
-func (s *assemblySourceStub) LoadPersonFactState(_ context.Context, _ int64, catalog personfacts.Catalog) (PersonFactState, error) {
+func (s *assemblySourceStub) LoadPersonFactState(_ context.Context, _ int64, catalog personfacts.Catalog, _ FactScope) (PersonFactState, error) {
 	s.stateCatalog = catalog
 	return s.state, nil
 }

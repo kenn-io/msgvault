@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-23"
+last_edited: "2026-12-25"
 title: Importing Local Email
 description: Bring local email archives into msgvault, or backfill older Gmail and IMAP messages.
 ---
@@ -460,7 +460,27 @@ source, msgvault stores it once and attaches labels from each location.
 PST imports namespace source message IDs with a stable archive fingerprint, so
 importing multiple PST files into the same source does not collide on Outlook
 EntryIDs that are only unique inside a single archive. Rerunning the same PST
-file is idempotent, and it resumes from checkpoints by default.
+file is idempotent, and it resumes from checkpoints by default. If you
+first imported it with `--no-attachments`, a rerun without that flag doesn't add
+the attachments.
+
+Importing a later export of the same mailbox under the same identifier adds only
+new mail. A message whose Message-ID, date, and sender match one already imported
+from a PST is skipped and gets the folder's label. The archived copy keeps the
+attachments it has, even if the later export's differ. With
+`[sync] archive_remote_images` on, its missing remote images are still fetched,
+unless you pass `--no-attachments`.
+
+If the archived copy is missing attachments, because you used `--no-attachments`
+or the import couldn't save them, a later export that has them all adds the
+message again as a complete copy. The incomplete copy stays, so you see the
+message twice. On a SQLite archive, `msgvault deduplicate` hides the incomplete
+copy. For attachments listed under "Not imported", you can instead import the
+original PST again with `--no-resume`, which adds them to the archived message.
+
+A message is also added again if it has no date, or no Message-ID that msgvault
+can save (missing, malformed, or over 2,600 bytes). If an earlier import stored
+wrong dates, run `msgvault repair-dates --apply` first.
 
 ### Repeat Apple Mail imports
 
