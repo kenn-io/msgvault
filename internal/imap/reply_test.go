@@ -231,6 +231,7 @@ func TestReplyToSentMessage(t *testing.T) {
 		{"me@example.org", "<>", "", "me@example.org"},
 		{"me@example.org", "friend@example.org", "Reply-To: me@example.org, me@example.org\r\n", "friend@example.org"},
 		{"me@example.org", "friend@example.org", "Reply-To: team@example.org\r\n", "friend@example.org"},
+		{"Me @ Home <me@example.org>", "friend@example.org", "Reply-To: team@example.org\r\n", "friend@example.org"},
 		{"me@example.org", "me@example.org", "Reply-To: team@example.org\r\n", "team@example.org"},
 		{"me@example.org", "<>", "Reply-To: team@example.org\r\n", "team@example.org"},
 		{"Me <me@example.org> (sales < support)", "friend@example.org", "Reply-To: team@example.org\r\n", "friend@example.org"},

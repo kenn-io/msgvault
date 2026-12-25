@@ -212,7 +212,10 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		return ok
 	}
 	authors, _, authorsErr := parseAddresses(header.Get("From")) // A comment may hold a later "<".
-	own := options.Sent && authorsErr == nil && !slices.ContainsFunc(authors, func(a *mail.Address) bool { return !self(a) })
+	if _, closed := msgmime.StripAddressDecorations(header.Get("From")); authorsErr != nil && closed {
+		authors = []*mail.Address{trailingAddress(header.Get("From"))} // An unquoted name such as Me @ Home.
+	}
+	own := options.Sent && len(authors) > 0 && !slices.ContainsFunc(authors, func(a *mail.Address) bool { return a == nil || !self(a) })
 	if own { // Reply-To is for others' answers.
 		recipients, err := HeaderAddresses(header, "To")
 		own = err != nil || slices.ContainsFunc(recipients, func(a *mail.Address) bool { return !self(a) })
@@ -265,9 +268,6 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		if err != nil {
 			return nil, nil, err
 		}
-	}
-	if own {
-		primary = parentTo
 	}
 	seen := make(map[string]struct{}, len(primary)+len(parentTo)+len(parentCc))
 	appendVisible := func(dst []*mail.Address, addresses []*mail.Address) []*mail.Address {
