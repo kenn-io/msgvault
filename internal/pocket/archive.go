@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/store"
@@ -155,11 +156,7 @@ func makeSnapshot(sourceID int64, account Account, rec Recording, content meetin
 	}
 	body.WriteString(content.Transcript.Text)
 	text := strings.TrimSpace(body.String())
-	snippet := []rune(text)
-	if len(snippet) > 200 {
-		snippet = snippet[:200]
-	}
-	snapshot := meetingarchive.Snapshot{SourceID: sourceID, AccountEmail: account.Email, SourceMessageID: rec.ID, SourceConversationID: rec.ID, Title: title, StartedAt: rec.StartedAt, Body: text, Snippet: string(snippet), Raw: raw, RawFormat: "pocket_json", Metadata: metadata}
+	snapshot := meetingarchive.Snapshot{SourceID: sourceID, AccountEmail: account.Email, SourceMessageID: rec.ID, SourceConversationID: rec.ID, Title: title, StartedAt: rec.StartedAt, Body: text, Snippet: textcut.PrefixRunes(text, 200), Raw: raw, RawFormat: "pocket_json", Metadata: metadata}
 	if rec.Owner != nil && strings.TrimSpace(rec.Owner.Email) != "" {
 		snapshot.Organizer = &meetingarchive.Person{Email: rec.Owner.Email, Name: rec.Owner.Name}
 	}

@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -1487,7 +1486,7 @@ func (r evalReport) table(w io.Writer) error {
 	if _, err := fmt.Fprintln(w, "\nRun configuration"); err != nil {
 		return fmt.Errorf("write eval report: %w", err)
 	}
-	pw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	pw := newTableWriter(w)
 	_, _ = fmt.Fprintf(pw, "  topics\t%s\n", r.prov.TopicsPath)
 	_, _ = fmt.Fprintf(pw, "  qrels\t%s\n", r.prov.QrelsPath)
 	_, _ = fmt.Fprintf(pw, "  corpus\t%d live messages, %d conversations\n",
@@ -1518,7 +1517,7 @@ func (r evalReport) table(w io.Writer) error {
 	if _, err := fmt.Fprintln(w, ""); err != nil {
 		return fmt.Errorf("write eval report: %w", err)
 	}
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	tw := newTableWriter(w)
 	// "topics" is per mode, not per run: a mode that cannot answer some topic
 	// (a filter-only query has nothing to embed) scores fewer of them, and the
 	// means are only comparable if the denominators are visible.
@@ -1546,7 +1545,7 @@ func (r evalReport) table(w io.Writer) error {
 		if _, err := fmt.Fprintln(w, "\nBy query category"); err != nil {
 			return fmt.Errorf("write eval report: %w", err)
 		}
-		cw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		cw := newTableWriter(w)
 		_, _ = fmt.Fprintf(cw, "MODE\tCATEGORY\ttopics\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			pCol, ndcgCol, rCol, hit1Col, hit10Col, mapCol, mrrCol)
 		for _, m := range r.modes {

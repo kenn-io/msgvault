@@ -128,6 +128,7 @@ type ExploreHTTPRequest struct {
 	Cursor              string                  `json:"cursor,omitempty"`
 	Limit               int                     `json:"limit,omitzero" minimum:"0" maximum:"5000"`
 	CandidateSnapshotID string                  `json:"candidate_snapshot_id,omitempty"`
+	Timezone            string                  `json:"timezone,omitempty" doc:"IANA timezone of the after and before filters; all-day calendar events then match by their own date"`
 }
 
 type ExploreHTTPResponse struct {
@@ -951,7 +952,7 @@ func (s *Server) prepareExploreRequest(w http.ResponseWriter, r *http.Request, r
 		writeError(w, http.StatusBadRequest, "invalid_sort", err.Error())
 		return explorePrepared{}, false
 	}
-	ctx, err := exploreContext(request.Filters)
+	ctx, err := request.exploreContext()
 	if err != nil {
 		s.writeExploreFilterError(w, err, "invalid_filter")
 		return explorePrepared{}, false
@@ -1146,6 +1147,12 @@ func sameDomainSet(a, b []string) bool {
 		return result
 	}
 	return slices.Equal(normalize(a), normalize(b))
+}
+
+func (r ExploreHTTPRequest) exploreContext() (query.Context, error) {
+	c, err := exploreContext(r.Filters)
+	c.Timezone = r.Timezone
+	return c, err
 }
 
 // exploreContext parses the filter list into a query.Context. Repeated
@@ -1512,7 +1519,7 @@ func prepareExplorePredicate(request ExploreHTTPRequest) (explorePrepared, error
 	if err := validateExploreEntrySort(&request); err != nil {
 		return explorePrepared{}, err
 	}
-	ctx, err := exploreContext(request.Filters)
+	ctx, err := request.exploreContext()
 	if err != nil {
 		return explorePrepared{}, err
 	}
@@ -1594,7 +1601,7 @@ func (s *Server) resolveExploreSearchWith(
 		writeError(w, http.StatusServiceUnavailable, "lexical_index_unavailable", "The full-text index is unavailable")
 		return query.SearchSpec{}, "", false
 	}
-	filters, err := exploreContext(request.Filters)
+	filters, err := request.exploreContext()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 		return query.SearchSpec{}, "", false
@@ -1610,7 +1617,7 @@ func (s *Server) resolveExploreSearchWith(
 	// empty and unrestricted searches silently omitted source-deleted
 	// messages the FTS index does contain.
 	parsed.DeletionScope = lexicalDeletionScope(filters.Deletion)
-	matchable := applyLexicalFilterPushdown(parsed, filters)
+	matchable := query.ApplyLexicalFilterPushdown(parsed, filters)
 	if matchable {
 		st, _ := s.store.(ClusterLookupStore)
 		if err := personscope.ExpandGroups(ctx, s.queryEngineForContext(ctx), st, parsed.ParticipantGroups); err != nil {
@@ -1652,66 +1659,6 @@ func (s *Server) resolveExploreSearchWith(
 		Mode: query.SearchFullText, Query: request.Query, CandidateMessageIDs: ids,
 		LexicalIndexRevision: revision, CandidatePoolSaturated: saturated,
 	}, "", true
-}
-
-// applyLexicalFilterPushdown intersects supported filters with query operators
-// before the lexical and vector candidate caps. All filters still apply in
-// the analytical query. An empty intersection lets us skip the index.
-func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) bool {
-	if len(filters.ParticipantIDs) > 0 {
-		parsed.ParticipantGroups = append(parsed.ParticipantGroups, filters.ParticipantIDs)
-	}
-	parsed.ParticipantGroups = append(parsed.ParticipantGroups, filters.AdditionalParticipantGroups...)
-	for _, group := range append([][]string{filters.Domains}, filters.AdditionalDomainGroups...) {
-		if len(group) > 0 {
-			parsed.DomainGroups = append(parsed.DomainGroups, group)
-		}
-	}
-	parsed.AccountScopes = append(parsed.AccountScopes, search.CloneAccountScopes(filters.AccountScopes)...)
-	if len(filters.SourceIDs) > 0 {
-		if len(parsed.AccountIDs) == 0 {
-			parsed.AccountIDs = slices.Clone(filters.SourceIDs)
-		} else {
-			parsed.AccountIDs = slices.DeleteFunc(slices.Clone(parsed.AccountIDs), func(id int64) bool {
-				return !slices.Contains(filters.SourceIDs, id)
-			})
-			if len(parsed.AccountIDs) == 0 {
-				return false
-			}
-		}
-	}
-	parsed.ConversationScope = filters.ConversationScope
-	if len(filters.MessageTypes) > 0 {
-		// The parser lowercases message_type: values and stored types are
-		// lowercase, so lowercased filter values intersect exactly.
-		types := make([]string, 0, len(filters.MessageTypes))
-		for _, messageType := range filters.MessageTypes {
-			types = append(types, strings.ToLower(messageType))
-		}
-		types, noMatches := search.IntersectValues(parsed.MessageTypes, types)
-		if noMatches {
-			return false
-		}
-		parsed.MessageTypes = types
-	}
-	appendListGroup := func(values []string) {
-		if len(values) > 0 {
-			parsed.ListIDExactGroups = append(parsed.ListIDExactGroups, slices.Clone(values))
-		}
-	}
-	appendListGroup(filters.MailingLists)
-	for _, group := range filters.AdditionalMailingListGroups {
-		appendListGroup(group)
-	}
-	if filters.After != nil && (parsed.AfterDate == nil || filters.After.After(*parsed.AfterDate)) {
-		bound := *filters.After
-		parsed.AfterDate = &bound
-	}
-	if filters.Before != nil && (parsed.BeforeDate == nil || filters.Before.Before(*parsed.BeforeDate)) {
-		bound := *filters.Before
-		parsed.BeforeDate = &bound
-	}
-	return true
 }
 
 func requireCompleteCandidatePool(w http.ResponseWriter, spec query.SearchSpec) bool {
@@ -1793,7 +1740,7 @@ func (s *Server) resolveExploreVectorSearch(
 		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
 		return query.SearchSpec{}, "", false
 	}
-	exploreCtx, err := exploreContext(request.Filters)
+	exploreCtx, err := request.exploreContext()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 		return query.SearchSpec{}, "", false
@@ -1816,13 +1763,20 @@ func (s *Server) resolveExploreVectorSearch(
 		// scope. deletion:deleted never reaches here — it was rejected above.
 		lexicalSpec, _, ok = s.resolveExploreSearch(ctx, w, ExploreHTTPRequest{
 			Query: search.Format(parsed), SearchMode: exploreSearchModeFullText,
-			Filters: withActiveDeletionFilter(request.Filters),
+			Filters: withActiveDeletionFilter(request.Filters), Timezone: request.Timezone,
 		})
 		if !ok {
 			return query.SearchSpec{}, "", false
 		}
 	}
-	if !applyLexicalFilterPushdown(parsed, exploreCtx) {
+	// Mirror the lexical resolver's pushdown semantics: request source and
+	// message-type filters intersect with equivalent query operators, and
+	// date bounds only tighten. Because the vector backends OR the values
+	// within each filter dimension, appending here would broaden the
+	// candidate predicate beyond what the query text alone matches. An
+	// empty intersection can match nothing, so it skips the vector index
+	// entirely instead of running a broadened query.
+	if !query.ApplyLexicalFilterPushdown(parsed, exploreCtx) {
 		return s.resolveEmptyVectorCandidates(ctx, w, request, state, requestHash, lexicalSpec)
 	}
 	st, _ := s.store.(ClusterLookupStore)
@@ -2008,7 +1962,7 @@ func lexicalDeletionScope(deletion query.DeletionFilter) search.DeletionScope {
 
 func exploreSnapshotRequestHash(request ExploreHTTPRequest) string {
 	candidateRequest := ExploreHTTPRequest{
-		Filters: request.Filters, Query: request.Query, SearchMode: request.SearchMode,
+		Filters: request.Filters, Query: request.Query, SearchMode: request.SearchMode, Timezone: request.Timezone,
 	}
 	canonicalizeExploreRequest(&candidateRequest)
 	return hashCanonicalValue(candidateRequest, false)
@@ -2068,8 +2022,8 @@ func canonicalizeParsedExploreQuery(parsed *search.Query) *search.Query {
 	// Exact candidate membership already captures the resolved date boundary.
 	// Excluding clock-derived instants keeps an unchanged relative-date query
 	// stable across cursor pages.
-	canonical.BeforeDate = nil
-	canonical.AfterDate = nil
+	canonical.BeforeDate, canonical.TimedBeforeDate = nil, nil
+	canonical.AfterDate, canonical.TimedAfterDate = nil, nil
 	canonical.UnsupportedOperators = nil
 	return &canonical
 }

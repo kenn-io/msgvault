@@ -24,25 +24,24 @@ func FullActivityEventWhere(alias string) string {
 	return `EXISTS (SELECT 1 FROM messages policy_activity_message WHERE policy_activity_message.id=` + alias + `.message_id AND ` + FullMessageWhere("policy_activity_message") + `)`
 }
 
-// LexicalMessageWhere admits only full conversations, plus cold when explicitly requested.
+// LexicalMessageWhere admits only full conversations, plus retained history when explicitly requested.
 // Source deletion visibility is an independent caller predicate.
 func LexicalMessageWhere(alias string, includeCold bool) string {
 	full := FullMessageWhere(alias)
 	if !includeCold {
 		return full
 	}
-	return "(" + full + " OR EXISTS (SELECT 1 FROM conversation_policy policy_cold WHERE policy_cold.conversation_id=" + alias + ".conversation_id AND policy_cold.effective_tier='cold'))"
+	return "(" + full + " OR EXISTS (SELECT 1 FROM conversation_policy policy_retained WHERE policy_retained.conversation_id=" + alias + ".conversation_id))"
 }
 
 // sqliteLexicalMessageWhere builds the set of excluded conversations once per query.
 func sqliteLexicalMessageWhere(alias string, includeCold bool) string {
-	allowed := "'full'"
-	if includeCold {
-		allowed += ",'cold'"
+	excluded := ""
+	if !includeCold {
+		excluded = `SELECT conversation_id FROM conversation_policy WHERE effective_tier <> 'full'
+		UNION ALL`
 	}
-	return alias + `.conversation_id NOT IN (
-		SELECT conversation_id FROM conversation_policy WHERE effective_tier NOT IN (` + allowed + `)
-		UNION ALL
+	return alias + `.conversation_id NOT IN (` + excluded + `
 		SELECT excluded_conversation.id FROM conversations excluded_conversation JOIN sources excluded_source ON excluded_source.id=excluded_conversation.source_id
 		WHERE excluded_source.source_type IN (` + chatSourceTypes + `)
 		AND NOT EXISTS (SELECT 1 FROM conversation_policy excluded_policy WHERE excluded_policy.conversation_id=excluded_conversation.id)

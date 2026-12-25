@@ -272,13 +272,6 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 	if req.Filter.HasAttachment != nil {
 		hasAttachment = sql.NullBool{Valid: true, Bool: *req.Filter.HasAttachment}
 	}
-	var after, before sql.NullString
-	if req.Filter.After != nil {
-		after = sql.NullString{Valid: true, String: req.Filter.After.UTC().Format(time.RFC3339Nano)}
-	}
-	if req.Filter.Before != nil {
-		before = sql.NullString{Valid: true, String: req.Filter.Before.UTC().Format(time.RFC3339Nano)}
-	}
 	var largerThan, smallerThan sql.NullInt64
 	if req.Filter.LargerThan != nil {
 		largerThan = sql.NullInt64{Valid: true, Int64: *req.Filter.LargerThan}
@@ -404,8 +397,6 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 	   %s
 	   %s
        AND (:has_attachment IS NULL OR m.has_attachments = :has_attachment)
-       AND (:after IS NULL OR julianday(m.sent_at) >= julianday(:after))
-       AND (:before IS NULL OR julianday(m.sent_at) < julianday(:before))
        AND (:larger_than IS NULL OR m.size_estimate > :larger_than)
        AND (:smaller_than IS NULL OR m.size_estimate < :smaller_than)
        AND (:subject_patterns IS NULL OR NOT EXISTS (
@@ -477,12 +468,18 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 			   AND ve.embedding_revision = m.embedding_revision
 		)`
 	}
-	var accountArgs []any
-	if clauses := search.CandidateConditionsBound(req.Filter.AccountScopes, req.Filter.ParticipantGroups, req.Filter.DomainGroups, "m", func(v any) string {
-		name := fmt.Sprintf("account_scope_%d", len(accountArgs))
-		accountArgs = append(accountArgs, sql.Named(name, v))
+	var scopeArgs []any
+	bindScope := func(v any) string {
+		name := fmt.Sprintf("scope_%d", len(scopeArgs))
+		scopeArgs = append(scopeArgs, sql.Named(name, v))
 		return ":" + name
-	}); len(clauses) > 0 {
+	}
+	clauses := search.CandidateConditionsBound(req.Filter.AccountScopes, req.Filter.ParticipantGroups, req.Filter.DomainGroups, "m", bindScope)
+	f := req.Filter
+	clauses = append(clauses, search.DateConditions(f.After, f.Before, f.TimedAfter, f.TimedBefore, "julianday(m.sent_at)", false, func(t time.Time) string {
+		return "julianday(" + bindScope(t.UTC().Format(time.RFC3339Nano)) + ")"
+	})...)
+	if len(clauses) > 0 {
 		filterWhere += " AND " + strings.Join(clauses, " AND ")
 	}
 	var excludeArgs []any
@@ -645,8 +642,6 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 		sql.Named("message_type_filter", len(req.Filter.MessageTypes) > 0),
 		sql.Named("include_legacy_email", includeLegacyEmail),
 		sql.Named("has_attachment", hasAttachment),
-		sql.Named("after", after),
-		sql.Named("before", before),
 		sql.Named("larger_than", largerThan),
 		sql.Named("smaller_than", smallerThan),
 		sql.Named("subject_patterns", subjectPatterns),
@@ -671,7 +666,7 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 	filterArgs = append(filterArgs, ccGroupArgs...)
 	filterArgs = append(filterArgs, bccGroupArgs...)
 	filterArgs = append(filterArgs, labelGroupArgs...)
-	filterArgs = append(filterArgs, accountArgs...)
+	filterArgs = append(filterArgs, scopeArgs...)
 	filterArgs = append(filterArgs, excludeArgs...)
 
 	// Two ceilings bound the widening loop. The generation-wide

@@ -17,9 +17,9 @@ import (
 	"go.kenn.io/msgvault/internal/imazingcsv"
 )
 
-// The supported subset is intentional: numeric dates, comma, colon clocks,
-// and either Android's dash or iOS's brackets. Never guess date order.
-var textHeader = regexp.MustCompile(`^(\[?)([0-9]{1,4}[/.-][0-9]{1,2}[/.-][0-9]{1,4}), ([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:[ \x{00a0}\x{202f}]+(?:[AaPp][Mm]|[AaPp]\. ?[Mm]\.))?)(\] | - )(.*)$`)
+// The supported subset is intentional: numeric dates, an optional comma, colon
+// clocks, and either Android's dash or iOS's brackets. Never guess date order.
+var textHeader = regexp.MustCompile(`^(\[?)([0-9]{1,4}[/.-][0-9]{1,2}[/.-][0-9]{1,4})(,?) ([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:[ \x{00a0}\x{202f}]+(?:[AaPp][Mm]|[AaPp]\. ?[Mm]\.))?)(\] | - )(.*)$`)
 
 // A date, clock, and separator may mark an unfamiliar header.
 var textDateStart = regexp.MustCompile(`^[\s\p{Z}]*\[?[\s\p{Z}]*(?:\p{Nd}{1,4}[/.-]\p{Nd}{1,2}[/.-]\p{Nd}{1,4}|\p{Nd}{1,2}\.? \p{L}+\.? \p{Nd}{2,4}|\p{L}+\.? \p{Nd}{1,2},? \p{Nd}{4})[,،]?[\s\p{Z}]+\p{Nd}{1,2}[:.]\p{Nd}{2}(?:[:.]\p{Nd}{2})?(?:[\s\p{Z}]+(?:[AaPp][Mm]|[AaPp]\. ?[Mm]\.))?(?:[\s\p{Z}]+[-\p{Pd}][\s\p{Z}]+|\][\s\p{Z}]*|:[\s\p{Z}]+)`)
@@ -59,6 +59,7 @@ func parseText(ctx context.Context, reader io.Reader, order string, loc *time.Lo
 			rows[len(rows)-1].Raw = rawRecord.String()
 		}
 	}
+	var first []string
 	line := 0
 	for scanner.Scan() {
 		line++
@@ -77,6 +78,14 @@ func parseText(ctx context.Context, reader io.Reader, order string, loc *time.Lo
 		}
 		header := strings.TrimLeft(raw, "\u200e\u200f\u202a\u202b\u202c")
 		match := textHeader.FindStringSubmatch(header)
+		if match != nil && (match[1] == "[") != (match[5] == "] ") {
+			return nil, "", fmt.Errorf("line %d: mismatched header delimiter", line)
+		}
+		if match != nil && first != nil {
+			if reason := textHeaderConflict(first, match); reason != "" {
+				return nil, "", fmt.Errorf("line %d: unsupported or malformed TXT header; edit the line if it is message text (%s)", line, reason)
+			}
+		}
 		if match == nil {
 			if len(rows) == 0 || textDateStart.MatchString(header) {
 				return nil, "", fmt.Errorf("line %d: unsupported or malformed TXT header; edit the line if it is message text", line)
@@ -92,16 +101,13 @@ func parseText(ctx context.Context, reader io.Reader, order string, loc *time.Lo
 			row.EndLine = line
 			continue
 		}
-		if (match[1] == "[") != (match[4] == "] ") {
-			return nil, "", fmt.Errorf("line %d: mismatched header delimiter", line)
-		}
 		if len(rows) >= limits.Records {
 			return nil, "", fmt.Errorf("line %d: TXT exceeds %d records", line, limits.Records)
 		}
 		if len(raw) > limits.RecordBytes {
 			return nil, "", fmt.Errorf("line %d: record exceeds %d bytes", line, limits.RecordBytes)
 		}
-		wall, precision, err := textWallTime(match[2], match[3], order)
+		wall, precision, err := textWallTime(match[2], match[4], order)
 		if err != nil {
 			return nil, "", fmt.Errorf("line %d: %w", line, err)
 		}
@@ -109,8 +115,8 @@ func parseText(ctx context.Context, reader io.Reader, order string, loc *time.Lo
 		if err != nil {
 			return nil, "", fmt.Errorf("line %d: %w", line, err)
 		}
-		row := textRecord{Timestamp: match[2] + ", " + match[3], WallTime: wall, Precision: precision, Body: match[5], Kind: "notice", Raw: raw, StartLine: line, EndLine: line, SentAt: instant}
-		if sender, body, ok := strings.Cut(match[5], ": "); ok && sender != "" && !textNotice.MatchString(sender) {
+		row := textRecord{Timestamp: match[2] + match[3] + " " + match[4], WallTime: wall, Precision: precision, Body: match[6], Kind: "notice", Raw: raw, StartLine: line, EndLine: line, SentAt: instant}
+		if sender, body, ok := strings.Cut(match[6], ": "); ok && sender != "" && !textNotice.MatchString(sender) {
 			row.Sender = sender
 			row.Body = body
 			row.Kind = "message"
@@ -121,6 +127,9 @@ func parseText(ctx context.Context, reader io.Reader, order string, loc *time.Lo
 		body.WriteString(row.Body)
 		rawRecord.WriteString(row.Raw)
 		rows = append(rows, row)
+		if first == nil {
+			first = match
+		}
 	}
 	if limited.N == 0 {
 		return nil, "", fmt.Errorf("TXT exceeds %d byte limit", limits.Bytes)
@@ -133,6 +142,20 @@ func parseText(ctx context.Context, reader io.Reader, order string, loc *time.Lo
 	}
 	flush()
 	return rows, hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// textHeaderConflict says why a header-shaped line cannot start a record in
+// the export whose first header is given.
+func textHeaderConflict(first, match []string) string {
+	separator := func(date string) byte { return date[strings.IndexAny(date, "/.-")] }
+	switch {
+	case match[3] != first[3]:
+		return "the comma after the date differs from line 1"
+	// Without the comma, dated agenda text has the shape of a header.
+	case match[3] == "" && separator(match[2]) != separator(first[2]):
+		return "the date separator differs from line 1"
+	}
+	return ""
 }
 
 func textWallTime(date, clock, order string) (string, string, error) {

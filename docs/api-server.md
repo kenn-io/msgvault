@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-24"
+last_edited: "2026-12-25"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -3248,8 +3248,10 @@ out are still missing: `total`, and `groups` by `cause` (`unreadable`,
 folder, and `remote_images_off` is true when linked images wait on the Archive
 remote images setting. `from_imports` says some remaining messages came from
 MBOX, EML, or Maildir imports, which only importing the same file again retries.
-`from_pst` says some came from a PST import, which settles them only when it
-starts over and skips no folders. `from_syncs` says some came from syncs.
+`from_pst` says some came from a PST import. Only importing the same PST again
+from the start, with no folders skipped, settles them; a later export of the
+mailbox doesn't, even when it adds a complete copy of the message. `from_syncs`
+says some came from syncs.
 `imports_need_attachments` is true when some import omissions miss attachments
 or images, which a re-import saves only without `--no-attachments`.
 
@@ -3685,8 +3687,8 @@ responses include a warning about operations that need the cache along with
 recovery instructions after a failed build. An archive with no messages gets
 no warning.
 
-Grouping, person filters, semantic and hybrid search, per-row exact-match
-counts, bulk actions, **Files**, **People**, and the reader's **Open person**
+Grouping, person filters, date filters with a `timezone` other than `UTC`,
+semantic and hybrid search, per-row exact-match counts, bulk actions, **Files**, **People**, and the reader's **Open person**
 action still require the cache. A live cursor expires when the archive changes
 or the replacement cache publishes; restart pagination after
 `409 archive_revision_changed`.
@@ -3694,6 +3696,11 @@ or the replacement cache publishes; restart pagination after
 ### Participant and domain timelines
 
 `POST /api/v1/participants/{id}/timeline` and `POST /api/v1/domains/{domain}/timeline` omit drafts and unsent items. Participant timelines include events and meetings only when the archive owner participated. These rules apply to every caller, including CLI and MCP clients.
+
+`POST /api/v1/explore` and both timeline routes accept `timezone`, an IANA zone
+such as `America/New_York`. All-day calendar events then match the `after` and
+`before` filters as if they start at midnight in that zone on their own date.
+Other items match by their exact time, with or without `timezone`.
 
 ### Group analytical results
 

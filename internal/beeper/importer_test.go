@@ -948,7 +948,10 @@ func TestImportSecondRunIncremental(t *testing.T) {
 	assert := assert.New(t)
 
 	f := beepertest.New(t)
-	f.AddChat(e2eChat())
+	ch := e2eChat()
+	// Keep the old history outside the next sync's reconciliation window.
+	ch.LastActivity = time.Now().Add(-time.Hour).UTC()
+	f.AddChat(ch)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -2309,7 +2312,7 @@ func TestImportTailScanThrottled(t *testing.T) {
 	f := beepertest.New(t)
 	f.AddChat(&beepertest.Chat{
 		ID: "!quiet:beeper.local", AccountID: "signal", Network: "Signal", Title: "Quiet", Type: "single",
-		LastActivity: base,
+		LastActivity: time.Now().UTC(), // Keep the old message outside reconciliation so a backward request means a tail probe.
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
 		Msgs: []beepertest.Message{
 			{ID: "q1", SortKey: 1, Timestamp: base, Text: "hello", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
@@ -2686,4 +2689,79 @@ func TestImportWatermarkHeldOnFetchError(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT COUNT(*) FROM messages WHERE source_id = ? AND source_message_id = 'b99'`), src.ID).Scan(&count))
 	require.Equal(1, count, "the missed message must be archived once the fetch heals")
+}
+
+func TestImportRechecksFailedReplyOnResume(t *testing.T) {
+	f := beepertest.New(t)
+	f.PageSize = 1
+	ch := recentChat()
+	reply := &ch.Msgs[4]
+	reply.IsSender, reply.SenderID, reply.SenderName = true, "@me:beeper.local", "Test User"
+	reply.SendStatus = "FAIL_RETRIABLE"
+	f.AddChat(ch)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", Limit: 1})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, sum.MessagesProcessed)
+	const query = "SELECT is_sent FROM messages WHERE source_message_id='s4'"
+	var sent bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), query).Scan(&sent))
+	require.False(t, sent)
+
+	reply.SendStatus = "SUCCESS"
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(t, err)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), query).Scan(&sent))
+	assert.True(t, sent)
+}
+
+func TestImportRechecksFailedReply(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		count int
+		age   time.Duration
+	}{
+		{"busy chat", maxReconcilePages, time.Hour},
+		{"delayed sync", 1, 25 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := beepertest.New(t)
+			f.PageSize = 1
+			ch := recentChat()
+			base := time.Now().UTC().Truncate(time.Second).Add(-tc.age)
+			ch.Msgs = nil
+			for i := range tc.count {
+				ch.Msgs = append(ch.Msgs, beepertest.Message{ID: strconv.Itoa(i), SortKey: i, Timestamp: base.Add(time.Duration(i) * time.Second), Text: "reply", IsSender: true, SenderID: "@me:beeper.local"})
+			}
+			ch.LastActivity = ch.Msgs[tc.count-1].Timestamp
+			ch.Msgs[0].SendStatus = "FAIL_RETRIABLE"
+			f.AddChat(ch)
+			imp, st, done := newTestImporter(t, f)
+			defer done()
+			for _, status := range []string{"FAIL_RETRIABLE", "SUCCESS"} {
+				ch.Msgs[0].SendStatus = status
+				_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+				require.NoError(t, err)
+				var sent bool
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT is_sent FROM messages WHERE source_message_id='0'").Scan(&sent))
+				assert.Equal(t, status == "SUCCESS", sent)
+			}
+		})
+	}
+}
+
+func TestImportDisconnectedEmptyAccount(t *testing.T) {
+	f := beepertest.New(t)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	src, err := st.GetOrCreateSource("beeper", "signal")
+	require.NoError(t, err)
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.ErrorIs(t, err, ErrAccountNotConnected)
+	require.NoError(t, st.SetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(src.ID), "paused"))
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.ErrorIs(t, err, ErrAccountNotConnected)
+	require.ErrorContains(t, err, "msgvault source beeper sync --account signal")
 }

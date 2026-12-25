@@ -120,6 +120,7 @@ HTTP Mode:
 			TextEngine:            textEngine,
 			PeopleBackend:         peopleBackend,
 			LocalTimezone:         localTimezone,
+			DisplayLocation:       currentCfg.DayLocation(),
 			Timeline:              tuiTimelineBackend(cmd.Context(), backend.client),
 			ManifestSaver:         backend.client,
 			AttachmentReader:      tuiAttachmentOpener{client: backend.client},

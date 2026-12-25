@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-25"
 title: Text Messages
 description: Import chats and texts from common exports, and browse synchronized Teams and Discord conversations in msgvault.
 ---
@@ -139,12 +139,15 @@ date order or timezone.
   may duplicate that person's history. An export with fewer than two such
   messages can also re-add messages first imported after the rename. Search by
   the original name or number to find a matched sender.
-- **Supported headers and bounds.** Supports numeric Android
-  `date, time - payload` and iOS `[date, time] payload` headers with multiline
-  bodies. Unrecognized lines that start with a date, numeric clock, and header
-  separator fail preflight before opening the archive; dated prose and clocks
-  stay in the preceding message body. Inputs are bounded to 128 MiB, 250,000
-  records, and 1 MiB per record.
+- **Supported headers and bounds.** Supports numeric Android `date, time -
+  payload` and iOS `[date, time] payload` headers, with or without the comma
+  after the date, and multiline bodies. One export must use the comma on every
+  header or on none. Without it, a later line that starts with a date and time
+  also fails if its date separator differs from line 1's. Unrecognized lines
+  that start with a date, numeric clock, and header separator fail preflight
+  before opening the archive; dated prose and clocks stay in the preceding
+  message body. Inputs are bounded to 128 MiB, 250,000 records, and 1 MiB per
+  record.
 - **Media.** WhatsApp's `<attached: NAME>` and whole-line
   `NAME (file attached)` markers resolve inside `--media-dir` (regular files up
   to 100 MiB, rejecting path traversal and symlinks outside the directory).
@@ -360,7 +363,7 @@ that leaves enough time for a full read. **Sources** shows
 the run history and offers **Sync now**.
 
 !!! warning
-    **Full Disk Access required.** macOS protects `~/Library/Messages/chat.db`. Before running this command, grant Full Disk Access to your terminal app in **System Settings > Privacy & Security > Full Disk Access**.
+    **Full Disk Access required.** macOS protects `~/Library/Messages/chat.db`, and the msgvault background service reads it. The service has your terminal's access only if that terminal started it. Grant Full Disk Access to your terminal app in **System Settings > Privacy & Security > Full Disk Access**, then run `msgvault daemon restart` from that terminal before importing, with the same `--home`, `--config`, or `MSGVAULT_HOME` as the import if you use one. If launchd or another supervisor runs the service, grant access to that service and restart it through the supervisor instead.
 
 This import is read-only and does not modify your iMessage database. New imports
 store tapbacks as reactions on their target messages. Tapbacks on different parts

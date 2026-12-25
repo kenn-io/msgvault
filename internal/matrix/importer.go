@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -1544,11 +1545,7 @@ func (imp *Importer) persistReaction(ctx context.Context, sourceID, convID int64
 const maxReactionRunes = 256
 
 func reactionValue(key string) string {
-	runes := []rune(key)
-	if len(runes) > maxReactionRunes {
-		return string(runes[:maxReactionRunes])
-	}
-	return key
+	return textcut.PrefixRunes(key, maxReactionRunes)
 }
 
 // eventTime returns the time an event claims, and whether to believe it. The
@@ -1561,11 +1558,7 @@ func eventTime(evt *event.Event) (time.Time, bool) {
 }
 
 func snippet(body string) string {
-	runes := []rune(body)
-	if len(runes) > 100 {
-		return string(runes[:100])
-	}
-	return body
+	return textcut.PrefixRunes(body, 100)
 }
 
 func (imp *Importer) mergedMetadata(ctx context.Context, messageID int64, values map[string]any) ([]byte, error) {

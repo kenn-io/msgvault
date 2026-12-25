@@ -57,6 +57,9 @@ type TimelineBurst struct {
 	Snippet         string
 	HiddenText      bool
 	Counterparts    []TimelineCounterpart
+
+	ConversationType  string
+	ConversationTitle string
 }
 
 // TimelineBurstPage is a capped slice of bursts plus truncation signal.
@@ -78,6 +81,9 @@ type TimelineMessage struct {
 	Snippet        string
 	HiddenText     bool
 	Counterparts   []TimelineCounterpart
+
+	ConversationType  string
+	ConversationTitle string
 }
 
 // TimelinePersonCandidate is one saved person or unbound participant match.
@@ -317,6 +323,8 @@ func (s *Store) ListTimelineBurstsContext(ctx context.Context, q TimelineBurstQu
 				page.Bursts[i].Subject = d.subject
 				page.Bursts[i].Snippet = d.snippet
 				page.Bursts[i].HiddenText = d.hiddenText
+				page.Bursts[i].ConversationType = d.conversationType
+				page.Bursts[i].ConversationTitle = sourcescope.ConversationTitle(ctx, page.Bursts[i].SourceID, d.conversationTitle)
 			}
 			if people := counterparts[id]; len(people) > 0 {
 				page.Bursts[i].Counterparts = people
@@ -328,9 +336,11 @@ func (s *Store) ListTimelineBurstsContext(ctx context.Context, q TimelineBurstQu
 }
 
 type timelineMessageDisplay struct {
-	subject    string
-	snippet    string
-	hiddenText bool
+	subject           string
+	snippet           string
+	hiddenText        bool
+	conversationType  string
+	conversationTitle string
 }
 
 func loadTimelineDisplaysTx(ctx context.Context, tx *loggedTx, ids []int64) (map[int64]timelineMessageDisplay, error) {
@@ -344,9 +354,11 @@ func loadTimelineDisplaysTx(ctx context.Context, tx *loggedTx, ids []int64) (map
 		args = append(args, id)
 	}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, COALESCE(subject, ''), COALESCE(snippet, ''), COALESCE(hidden_text_present, FALSE)
-		FROM messages
-		WHERE id IN (`+marks+`)`, args...)
+		SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(m.hidden_text_present, FALSE),
+		       COALESCE(c.conversation_type, ''), COALESCE(c.title, '')
+		FROM messages m
+		LEFT JOIN conversations c ON c.id = m.conversation_id
+		WHERE m.id IN (`+marks+`)`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read timeline message displays: %w", err)
 	}
@@ -354,7 +366,7 @@ func loadTimelineDisplaysTx(ctx context.Context, tx *loggedTx, ids []int64) (map
 	for rows.Next() {
 		var id int64
 		var d timelineMessageDisplay
-		if err := rows.Scan(&id, &d.subject, &d.snippet, &d.hiddenText); err != nil {
+		if err := rows.Scan(&id, &d.subject, &d.snippet, &d.hiddenText, &d.conversationType, &d.conversationTitle); err != nil {
 			return nil, fmt.Errorf("scan timeline message display: %w", err)
 		}
 		out[id] = d
@@ -583,13 +595,16 @@ func (s *Store) GetTimelineMessageContext(ctx context.Context, messageID int64) 
 		err := tx.QueryRowContext(ctx, `
 			SELECT ae.message_id, ae.source_id, COALESCE(ae.conversation_id, 0),
 			       ae.channel, ae.direction, ae.occurred_at, ae.local_date,
-			       COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(m.hidden_text_present, FALSE)
+			       COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(m.hidden_text_present, FALSE),
+			       COALESCE(c.conversation_type, ''), COALESCE(c.title, '')
 			FROM activity_events ae
 			JOIN messages m ON m.id = ae.message_id
+			LEFT JOIN conversations c ON c.id = m.conversation_id
 			WHERE ae.message_id = ? AND `+FullActivityEventWhere("ae")+scope, args...).Scan(
 			&out.ID, &out.SourceID, &out.ConversationID,
 			&channel, &direction, &occurred, &out.LocalDate,
 			&out.Subject, &out.Snippet, &out.HiddenText,
+			&out.ConversationType, &out.ConversationTitle,
 		)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrMessageNotFound
@@ -597,6 +612,7 @@ func (s *Store) GetTimelineMessageContext(ctx context.Context, messageID int64) 
 		if err != nil {
 			return fmt.Errorf("read timeline message %d: %w", messageID, err)
 		}
+		out.ConversationTitle = sourcescope.ConversationTitle(ctx, out.SourceID, out.ConversationTitle)
 		out.Channel = ActivityChannel(channel)
 		out.Direction = ActivityDirection(direction)
 		out.OccurredAt = occurred.Time.UTC()

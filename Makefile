@@ -154,6 +154,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/hex \
 	./internal/identityops \
 	./internal/imap \
+	./internal/imapsync \
 	./internal/imazingcsv \
 	./internal/imessage \
 	./internal/importer \
@@ -207,6 +208,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/reddit \
 	./internal/rederive \
 	./internal/remoteimage \
+	./internal/roomretention \
 	./internal/savedview \
 	./internal/scheduler \
 	./internal/signalandroid \
@@ -214,11 +216,14 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/conversationtest \
 	./internal/store/icalendartest \
+	./internal/store/messagetest \
 	./internal/store/packcatalog \
 	./internal/store/savedcontact \
 	./internal/store/storerecords \
 	./internal/store/subsetcopy \
+	./internal/store/valuetest \
 	./internal/timeline \
 	./internal/sync \
 	./internal/synctechsms \
@@ -229,6 +234,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/testutil \
 	./internal/testutil/brieftest \
 	./internal/testutil/cachetest \
+	./internal/testutil/imaptest \
 	./internal/testutil/storetest \
 	./internal/testutil/msginspect \
 	./internal/textimport \

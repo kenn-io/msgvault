@@ -685,3 +685,215 @@ func TestMergedChatQuietRunDoesNotArmOtherAccountAnchor(t *testing.T) {
 	assertions.False(sum3.ReanchorRequired)
 	assertions.EqualValues(0, sum3.MessagesAdded)
 }
+
+func TestMergedMemberStaysEmpty(t *testing.T) {
+	ctx := t.Context()
+	f := beepertest.New(t)
+	old := e2eChat()
+	old.Msgs = old.Msgs[:2]
+	f.AddChat(old)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal"}
+	sum, err := imp.Import(ctx, opts)
+	require.NoError(t, err)
+	merged := *old
+	merged.ID = "!merged:example.test"
+	merged.Merge = &wire.ChatMerge{ChatIDs: []string{old.ID}, DefaultChatID: old.ID}
+	merged.LastActivity = time.Now().UTC()
+	old.SearchAccountID = "hidden"
+	old.MergedIntoChatID = merged.ID
+	f.AddChat(&merged)
+	counts := map[string]int{old.ID: 0, merged.ID: 2}
+	for _, mode := range []string{"merge", "daily", "full", "remerge"} {
+		if mode == "remerge" {
+			next := merged
+			next.ID = "!next:example.test"
+			next.LastActivity = time.Now().UTC()
+			merged.SearchAccountID = "hidden"
+			merged.MergedIntoChatID = next.ID
+			old.MergedIntoChatID = next.ID
+			f.AddChat(&next)
+			counts[merged.ID], counts[next.ID] = 0, 2
+		}
+		if mode == "daily" {
+			state, err := imp.loadResumeState(ctx, sum.SourceID, false)
+			require.NoError(t, err)
+			state.LastTailScan = formatWatermark(time.Now().Add(-48 * time.Hour))
+			blob, err := state.Marshal()
+			require.NoError(t, err)
+			_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE sync_runs SET cursor_after=? WHERE id=(SELECT MAX(id) FROM sync_runs)"), blob)
+			require.NoError(t, err)
+		}
+		opts.Full = mode == "full"
+		_, err = imp.Import(ctx, opts)
+		require.NoError(t, err)
+		for id, want := range counts {
+			var count, actual int
+			require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind("SELECT message_count,(SELECT COUNT(*) FROM messages WHERE conversation_id=c.id) FROM conversations c WHERE source_conversation_id=?"), id).Scan(&count, &actual))
+			assert.Equal(t, want, count, mode)
+			assert.Equal(t, want, actual, mode)
+		}
+	}
+}
+
+func TestMergedChatQuietSyncSkipsRecount(t *testing.T) {
+	ctx := t.Context()
+	f := beepertest.New(t)
+	chat := e2eChat()
+	chat.Merge = &wire.ChatMerge{ChatIDs: []string{"!member:example.test"}}
+	f.AddChat(chat)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	sum, err := imp.Import(ctx, opts)
+	require.NoError(t, err)
+	require.Positive(t, sum.MessagesAdded)
+
+	// A recount only writes changed counts, so use a sentinel to detect it.
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE conversations SET message_count=99 WHERE source_id=?"), sum.SourceID)
+	require.NoError(t, err)
+	chat.SearchAccountID = "hidden"
+	_, err = imp.Import(ctx, opts)
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind("SELECT message_count FROM conversations WHERE source_id=?"), sum.SourceID).Scan(&count))
+	assert.Equal(t, 99, count)
+}
+
+func TestMergedChatDoesNotRepeatInitialBackfill(t *testing.T) {
+	f := beepertest.New(t)
+	member := e2eChat()
+	member.Msgs = member.Msgs[:1]
+	merged := *member
+	merged.ID = "!merged:example.test"
+	merged.Merge = &wire.ChatMerge{ChatIDs: []string{member.ID}}
+	merged.LastActivity = member.LastActivity.Add(time.Hour)
+	member.MergedIntoChatID = merged.ID
+	f.AddChat(&merged)
+	f.AddChat(member)
+	imp, _, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	first, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, first.MessagesAdded)
+
+	second, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Zero(t, second.MessagesProcessed)
+}
+
+func TestMergedChatBackfillsUnfinishedMember(t *testing.T) {
+	for _, mode := range []string{"new", "partial"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			f := beepertest.New(t)
+			f.PageSize = 1
+			member := e2eChat()
+			member.Msgs = member.Msgs[:4]
+			merged := *member
+			merged.ID = "!merged:example.test"
+			merged.Merge = &wire.ChatMerge{ChatIDs: []string{"!other:example.test"}}
+			merged.Msgs = member.Msgs[3:]
+			member.Msgs = member.Msgs[:3]
+			f.AddChat(&merged)
+			imp, st, done := newTestImporter(t, f)
+			defer done()
+			opts := ImportOptions{AccountID: "signal", NoMedia: true}
+			sum, err := imp.Import(ctx, opts)
+			require.NoError(t, err)
+			state, err := imp.loadResumeState(ctx, sum.SourceID, false)
+			require.NoError(t, err)
+			require.True(t, state.Chats[merged.ID].Done)
+			f.AddChat(member)
+			syncOne := func(id string, limit int) {
+				t.Helper()
+				detail, err := imp.client.GetChat(ctx, id)
+				require.NoError(t, err)
+				opts.Limit = limit
+				_, _, err = imp.syncChat(ctx, 0, sum.SourceID, detail, opts, state, time.Now().Add(-time.Hour), false, false, &ImportSummary{})
+				require.NoError(t, err)
+			}
+			if mode == "partial" {
+				syncOne(member.ID, 1)
+				require.False(t, state.Chats[member.ID].Done)
+				require.Len(t, queryStoredBeeperMessages(t, st), 2)
+			}
+			member.MergedIntoChatID = merged.ID
+			merged.Merge.ChatIDs = append(merged.Merge.ChatIDs, member.ID)
+			f.PrependMsgs(merged.ID, member.Msgs...)
+			syncOne(member.ID, 0)
+			// Resume from a checkpoint taken before the container's next turn.
+			base, err := imp.loadResumeState(ctx, sum.SourceID, false)
+			require.NoError(t, err)
+			base.Merge(state)
+			state = base
+			syncOne(merged.ID, 0)
+			assert.Len(t, queryStoredBeeperMessages(t, st), 4)
+			assert.True(t, state.Chats[merged.ID].Done)
+		})
+	}
+}
+
+// serial: changes tailScanInterval.
+func TestMergedMemberLinksPendingReply(t *testing.T) {
+	oldInterval := tailScanInterval
+	tailScanInterval = 0
+	t.Cleanup(func() { tailScanInterval = oldInterval })
+
+	require := require.New(t)
+	base := time.Now().Add(-96 * time.Hour).UTC().Truncate(time.Second)
+	msg := func(id string, sortKey int) beepertest.Message {
+		return beepertest.Message{
+			ID: id, SortKey: sortKey, Timestamp: base.Add(time.Duration(sortKey) * time.Hour),
+			Text: id, SenderID: "@15550100010:beeper.local", SenderName: "Alice",
+		}
+	}
+	f := beepertest.New(t)
+	f.PageSize = 1
+	member := e2eChat()
+	member.Msgs = []beepertest.Message{msg("parent", 1)}
+	member.LastActivity = member.Msgs[0].Timestamp
+	merged := *member
+	merged.ID = "!merged:example.test"
+	merged.Merge = &wire.ChatMerge{ChatIDs: []string{"!other:example.test"}}
+	merged.Msgs = []beepertest.Message{msg("first", 0), msg("last", 10)}
+	// The combined chat's daily reads stop well short of the reply.
+	merged.Msgs[1].Timestamp = time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	merged.LastActivity = merged.Msgs[1].Timestamp
+	f.AddChat(member)
+	f.AddChat(&merged)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(err)
+
+	reply := msg("reply", 2)
+	reply.LinkedMessageID = "parent"
+	f.Mu.Lock()
+	member.Msgs = append(member.Msgs, reply)
+	member.LastActivity = time.Now().UTC()
+	f.Mu.Unlock()
+	release := failWritesWhen(t, st, "messages", "UPDATE", "NEW.reply_to_message_id IS NOT NULL")
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(err)
+	require.Equal([][2]string{{"reply", "parent"}}, latestBeeperState(t, imp).Chats[member.ID].PendingReplies)
+	release()
+
+	f.Mu.Lock()
+	member.MergedIntoChatID = merged.ID
+	merged.Merge.ChatIDs = append(merged.Merge.ChatIDs, member.ID)
+	merged.Msgs = []beepertest.Message{merged.Msgs[0], member.Msgs[0], reply, merged.Msgs[1]}
+	f.Mu.Unlock()
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(err)
+
+	var parent sql.NullString
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT p.source_message_id FROM messages m LEFT JOIN messages p ON p.id = m.reply_to_message_id WHERE m.source_message_id = ?`),
+		"reply").Scan(&parent))
+	assert.Equal(t, sql.NullString{String: "parent", Valid: true}, parent)
+	assert.Empty(t, latestBeeperState(t, imp).Chats[member.ID].PendingReplies)
+}
