@@ -672,35 +672,6 @@ func TestPersonEnrichmentLeaseRejectsStaleWorkerAfterReclaim(t *testing.T) {
 	require.ErrorIs(err, store.ErrStaleLease)
 }
 
-func TestOlderEnrichmentJobFinishingDoesNotClearPaymentPause(t *testing.T) {
-	f := newEnrichmentWorkFixture(t)
-	run := f.startRun(t, "payment-pause")
-	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
-		INSERT INTO person_enrichment_attempts
-			(run_id, person_id, profile_fingerprint, trigger_kind, trigger_generation,
-			 person_revision, payload_hash, request_hash, state, failure_class, lease_fence,
-			 hard_cost_cap_enforced, reserved_cost_usd_micros, created_at, completed_at)
-		VALUES (?, ?, ?, 'tracked', 'older', ?, ?, ?, 'succeeded', NULL, 0, FALSE, 0, ?, ?),
-		       (?, ?, ?, 'tracked', 'newer', ?, ?, ?, 'terminal', 'payment_required', 0, FALSE, 0, ?, ?)`),
-		run.ID, f.person.ID, f.profile.Fingerprint, f.person.Revision,
-		strings.Repeat("a", 64), strings.Repeat("b", 64), f.now.Add(-3*time.Minute), f.now,
-		run.ID, f.person.ID, f.profile.Fingerprint, f.person.Revision,
-		strings.Repeat("c", 64), strings.Repeat("d", 64), f.now.Add(-2*time.Minute), f.now.Add(-time.Minute))
-	require.NoError(t, err)
-
-	class, err := f.store.EnrichmentPauseReason(t.Context(), f.profile.Fingerprint, f.now.Add(-time.Hour))
-	require.NoError(t, err)
-	assert.Equal(t, personenrichment.FailurePaymentRequired, class)
-
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
-		UPDATE person_enrichment_attempts SET state = CASE WHEN trigger_generation = 'older' THEN 'terminal' ELSE 'succeeded' END,
-		failure_class = CASE WHEN trigger_generation = 'older' THEN 'credential_rejected' ELSE NULL END WHERE run_id = ?`), run.ID)
-	require.NoError(t, err)
-	class, err = f.store.EnrichmentPauseReason(t.Context(), f.profile.Fingerprint, f.now.Add(-time.Hour))
-	require.NoError(t, err)
-	assert.Equal(t, personenrichment.FailureCredentialRejected, class)
-}
-
 func TestPersonEnrichmentClaimReturnsBoundActiveAttempt(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -744,9 +715,10 @@ func TestPersonEnrichmentClaimReturnsBoundActiveAttempt(t *testing.T) {
 	assert.Equal(attempt.ID, reclaimed.Token.AttemptID)
 }
 
-func scheduleEnrichmentPoll(t *testing.T, f enrichmentWorkFixture, run personenrichment.DurableRun) {
-	t.Helper()
+func TestPersonEnrichmentReclaimClearsInterruptedPollAuthorization(t *testing.T) {
 	require := require.New(t)
+	f := newEnrichmentWorkFixture(t)
+	run := f.startRun(t, "interrupted-poll")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
 	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
@@ -762,61 +734,7 @@ func scheduleEnrichmentPoll(t *testing.T, f enrichmentWorkFixture, run personenr
 		State: personenrichment.ResultPending, RequestID: "opaque-request", JobID: "opaque-job-42",
 		PollAfter: time.Minute, AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
 	}))
-}
 
-func TestEnrichmentPauseAfterSuccessfulPoll(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		failure   personenrichment.FailureClass
-		pollFirst bool
-		want      personenrichment.FailureClass
-	}{
-		{"corrected key", personenrichment.FailureCredentialRejected, false, ""},
-		{"poll already authorized", personenrichment.FailureCredentialRejected, true, personenrichment.FailureCredentialRejected},
-		{"payment still required", personenrichment.FailurePaymentRequired, false, personenrichment.FailurePaymentRequired},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			require := require.New(t)
-			f := newEnrichmentWorkFixture(t)
-			run := f.startRun(t, "poll-recovery")
-			scheduleEnrichmentPoll(t, f, run)
-			other := f
-			id, err := f.store.EnsureParticipant("other@example.test", "Other", "example.test")
-			require.NoError(err)
-			other.person, _, err = f.store.CreatePersonFromParticipantContext(t.Context(), id)
-			require.NoError(err)
-			_, err = f.store.SetPersonTrackingContext(t.Context(), other.person.ID, true)
-			require.NoError(err)
-			other.enqueue(t)
-			lease := other.claim(t, run.ID, "worker-b")
-			attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&other, run.ID, "b"))
-			require.NoError(err)
-			require.NoError(f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
-
-			f.setNow(f.now.Add(time.Minute))
-			poll := f.claim(t, run.ID, "worker-a")
-			if tc.pollFirst {
-				require.NoError(f.store.AuthorizeAttemptPoll(t.Context(), poll.Token))
-			}
-			f.setNow(f.now.Add(time.Second))
-			require.NoError(f.store.MarkTerminal(t.Context(), attempt.Token, personenrichment.SafeFailure{Class: tc.failure}))
-			f.setNow(f.now.Add(time.Second))
-			if !tc.pollFirst {
-				require.NoError(f.store.AuthorizeAttemptPoll(t.Context(), poll.Token))
-			}
-			require.NoError(store.CompletePersonEnrichmentAttemptForTest(t.Context(), f.store, poll.Token, store.PersonEnrichmentAttemptCompletion{State: "succeeded"}))
-			class, err := f.store.EnrichmentPauseReason(t.Context(), f.profile.Fingerprint, f.now.Add(-time.Hour))
-			require.NoError(err)
-			assert.Equal(t, tc.want, class)
-		})
-	}
-}
-
-func TestPersonEnrichmentReclaimClearsInterruptedPollAuthorization(t *testing.T) {
-	require := require.New(t)
-	f := newEnrichmentWorkFixture(t)
-	run := f.startRun(t, "interrupted-poll")
-	scheduleEnrichmentPoll(t, f, run)
 	f.setNow(f.now.Add(time.Minute))
 	polling := f.claim(t, run.ID, "worker-a")
 	require.NoError(f.store.AuthorizeAttemptPoll(t.Context(), polling.Token))

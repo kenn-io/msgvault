@@ -79,34 +79,12 @@ func (s *Store) ResolveSavedPersonEnrichmentProfile(ctx context.Context, provide
 	return profile, nil
 }
 
-// ResolveEnabledEnrichmentProfiles checks all providers at startup. When saving
-// one provider, check it first and allow unrelated settings to be repaired later.
+// ResolveEnabledEnrichmentProfiles checks the enabled providers against their
+// saved rows. See personenrichment.ResolveEnabledProfiles.
 func (s *Store) ResolveEnabledEnrichmentProfiles(ctx context.Context, providers []personenrichment.ProviderConfig, catalog personfacts.Catalog, updated *personenrichment.ProviderConfig) (map[string]personenrichment.ProviderProfile, error) {
-	profiles := make(map[string]personenrichment.ProviderProfile)
-	names := make(map[string]string)
-	if updated != nil {
-		providers = append([]personenrichment.ProviderConfig{*updated}, providers...)
-	}
-	for i, provider := range providers {
-		if !provider.Enabled || (updated != nil && i > 0 && provider.Name == updated.Name) {
-			continue
-		}
-		profile, err := s.ResolveSavedPersonEnrichmentProfile(ctx, provider, catalog)
-		if err != nil {
-			if updated != nil && i > 0 {
-				continue
-			}
-			return nil, fmt.Errorf("provider %q: %w", provider.Name, err)
-		}
-		if name, ok := names[profile.Fingerprint]; ok {
-			return nil, fmt.Errorf("providers %q and %q have the same settings; enable only one", name, provider.Name)
-		}
-		if updated == nil || i == 0 {
-			names[profile.Fingerprint] = provider.Name
-		}
-		profiles[provider.Name] = profile
-	}
-	return profiles, nil
+	return personenrichment.ResolveEnabledProfiles(providers, updated, func(provider personenrichment.ProviderConfig) (personenrichment.ProviderProfile, error) {
+		return s.ResolveSavedPersonEnrichmentProfile(ctx, provider, catalog)
+	})
 }
 
 // ListPersonEnrichmentProfilesContext returns immutable policies in stable
@@ -369,28 +347,7 @@ func (s *Store) ResolvePersonEnrichmentProfile(ctx context.Context, provider per
 	if err != nil {
 		return profile, err
 	}
-	for _, old := range active {
-		if old.Fingerprint == profile.Fingerprint {
-			return profile, nil
-		}
-		if len(old.Targets) != len(profile.Targets) {
-			continue
-		}
-		match := true
-		for i, target := range old.Targets {
-			if !profile.MatchesTarget(target, profile.Targets[i]) {
-				match = false
-				break
-			}
-		}
-		if match {
-			restored, err := provider.Profile(personfacts.Catalog{Targets: old.Targets})
-			if err == nil && restored.Fingerprint == old.Fingerprint {
-				return old, nil
-			}
-		}
-	}
-	return profile, nil
+	return provider.ConsentedProfile(profile, active), nil
 }
 
 func (s *Store) activeEnrichmentProfiles(ctx context.Context, name string) ([]personenrichment.ProviderProfile, error) {
