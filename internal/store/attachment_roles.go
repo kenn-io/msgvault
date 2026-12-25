@@ -59,6 +59,7 @@ type AttachmentWrite struct {
 	RoleSource         AttachmentRoleSource
 	SourcePartKey      string
 	ContentID          string
+	KeepUnkeyed        bool // don't replace a row with the same content but no part key
 	// State and SkipReason distinguish unfinished fetches from deliberate policy exclusions.
 	State      attachmentpolicy.DownloadState
 	SkipReason attachmentpolicy.SkipReason
@@ -220,18 +221,6 @@ func (s *Store) UpsertAttachmentRecordPreservingStored(
 func (s *Store) UpsertAttachmentRecordWithStats(
 	ctx context.Context, messageID int64, write AttachmentWrite, invalidateCache bool,
 ) error {
-	return s.writeAttachmentRecordWithStats(ctx, messageID, write, updateAttachmentConflicts, invalidateCache)
-}
-
-// AddAttachmentRecordWithStats is UpsertAttachmentRecordWithStats for a file no
-// row holds, so a row without a part key but with the same content stays as it is.
-func (s *Store) AddAttachmentRecordWithStats(ctx context.Context, messageID int64, write AttachmentWrite) error {
-	return s.writeAttachmentRecordWithStats(ctx, messageID, write, preserveLegacyAttachmentRows, true)
-}
-
-func (s *Store) writeAttachmentRecordWithStats(
-	ctx context.Context, messageID int64, write AttachmentWrite, policy attachmentConflictPolicy, invalidateCache bool,
-) error {
 	write = write.Normalized()
 	if err := write.validate(); err != nil {
 		return err
@@ -241,7 +230,7 @@ func (s *Store) writeAttachmentRecordWithStats(
 		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
 			return err
 		}
-		if err := s.upsertAttachmentRecordWithPolicy(q, messageID, write, policy); err != nil {
+		if err := s.upsertAttachmentRecord(q, messageID, write); err != nil {
 			return err
 		}
 		if err := recomputeMessageAttachmentStatsWith(q, messageID); err != nil {
@@ -397,7 +386,7 @@ func (s *Store) upsertAttachmentRecordWithPolicy(
 		keyedConflictPredicate = " WHERE attachments.source_attachment_id IS NULL"
 	}
 
-	if conflictPolicy != preserveLegacyAttachmentRows && write.SourcePartKey != "" && write.ContentHash != "" {
+	if conflictPolicy != preserveLegacyAttachmentRows && !write.KeepUnkeyed && write.SourcePartKey != "" && write.ContentHash != "" {
 		// Upgrade the pre-provenance row in place when a resync supplies a
 		// stable source occurrence for the same bytes. This preserves its row
 		// identity and prevents a later raw-MIME repair from colliding with a

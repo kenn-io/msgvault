@@ -91,7 +91,8 @@ func TestPstThreadingPipeline(t *testing.T) {
 				require.NoError(err)
 				sourceID := fmt.Sprintf("pst-synthetic-%d", i)
 				require.NoError(IngestRawMessage(t.Context(), st, src.ID, "owner@example.test", "", nil, sourceID, strconv.Itoa(i), raw, time.Time{}, slog.Default(), nil))
-				require.NoError(recordPstMessageHeaders(t.Context(), st, src.ID, sourceID, raw))
+				_, err = recordPstMessageHeaders(t.Context(), st, src.ID, sourceID, raw)
+				require.NoError(err)
 			}
 			require.NoError(st.ResolveEmailReplyParentsContext(t.Context(), src.ID, 0, nil))
 			require.NoError(st.ReconcilePstEmailThreadsContext(t.Context(), src.ID))

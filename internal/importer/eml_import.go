@@ -125,7 +125,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	}
 	ingestFn := opts.IngestFunc
 	if ingestFn == nil {
-		ingestFn = strictRawMessageIngester(opts.RemoteImages, false, opts.RelayedSenders)
+		ingestFn = strictRawMessageIngester(opts.RemoteImages, opts.RelayedSenders)
 	}
 	log := opts.Logger
 	if log == nil {

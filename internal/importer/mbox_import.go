@@ -950,7 +950,7 @@ func mboxMessageIngester(images *remoteimage.Fetcher, groupFallback string, rule
 		return ingestRawMessageWithCompletion(
 			ctx, st, sourceID, identifier, attachmentsDir,
 			labelIDs, sourceMsgID, rawHash,
-			msg.Raw, fallbackDate, log, images, threadID, true, true, false, rules, sql.NullBool{},
+			msg.Raw, fallbackDate, log, images, threadID, true, true, rules, sql.NullBool{},
 		)
 	}
 }

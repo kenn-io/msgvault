@@ -444,6 +444,7 @@ func importPstWithBatchSize(
 
 	type pendingPstMessage struct {
 		Raw         []byte
+		RFC822ID    string
 		RawHash     string
 		SourceMsgID string
 		Where       string
@@ -476,7 +477,7 @@ func importPstWithBatchSize(
 
 	// A clean batch commits the threading facts with the messages. Repairs,
 	// incomplete reads, and downloads still need per-message saving markers.
-	saveNew := func(existing, withRaw map[string]int64, candidates map[string]bool) []bool {
+	saveNew := func(existing, withRaw map[string]int64, earlier map[string][]int64) []bool {
 		if retryArchive || opts.IngestFunc != nil || opts.RemoteImages != nil {
 			return nil
 		}
@@ -487,7 +488,7 @@ func importPstWithBatchSize(
 			if ctx.Err() != nil {
 				return nil
 			}
-			if _, archived := existing[p.SourceMsgID]; archived || seen[p.SourceMsgID] || candidates[p.SourceMsgID] {
+			if _, archived := existing[p.SourceMsgID]; archived || seen[p.SourceMsgID] || len(earlier[p.SourceMsgID]) > 0 {
 				continue
 			}
 			seen[p.SourceMsgID] = true
@@ -589,15 +590,13 @@ func importPstWithBatchSize(
 			return failCheck(errAny)
 		}
 
-		// candidates are the messages new to this archive whose Message-ID others
-		// saved. Each is compared in turn below, after the files before it are added.
-		candidates := make(map[string]bool)
+		// earlier maps a message new to this archive to the copies others saved.
+		earlier := make(map[string][]int64)
 		for _, p := range pending {
 			if _, archived := existingAny[p.SourceMsgID]; archived {
 				continue
 			}
-			rfcID, _, _ := mime.ParseThreadingHeaders(p.Raw)
-			copies, err := st.PstCopiesByMessageIDContext(ctx, src.ID, rfcID, messagePrefix)
+			ids, err := earlierPstCopies(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate)
 			if ctx.Err() != nil {
 				stopAt(0)
 				return true
@@ -605,12 +604,12 @@ func importPstWithBatchSize(
 			if err != nil {
 				return failCheck(err)
 			}
-			if len(copies) > 0 {
-				candidates[p.SourceMsgID] = true
+			if len(ids) > 0 {
+				earlier[p.SourceMsgID] = ids
 			}
 		}
 		before := cp.MessagesProcessed
-		saved := saveNew(existingAny, existingWithRaw, candidates)
+		saved := saveNew(existingAny, existingWithRaw, earlier)
 		for i, p := range pending {
 			if saved != nil && saved[i] {
 				cp.MessagesProcessed++
@@ -622,34 +621,14 @@ func importPstWithBatchSize(
 				return true
 			}
 
-			var earlier []int64
-			var files []mime.Attachment
-			if candidates[p.SourceMsgID] {
-				var err error
-				earlier, files, err = earlierPstCopies(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate)
-				if err == nil && len(earlier) == 0 {
-					// Another folder in this batch can list the same message.
-					var found map[string]int64
-					found, err = st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{p.SourceMsgID})
-					maps.Copy(existingWithRaw, found)
-				}
-				if ctx.Err() != nil {
-					stopAt(i)
-					return true
-				}
-				if err != nil {
-					return failCheck(err)
-				}
-			}
-
 			cp.MessagesProcessed++
 			summary.MessagesProcessed++
 
-			if len(earlier) > 0 {
+			if ids := earlier[p.SourceMsgID]; len(ids) > 0 {
 				if p.AttachmentKind != "" && !omit(p.SourceMsgID+"#attachments", p.AttachmentKind, p.Where) {
 					continue
 				}
-				if err := updateEarlierCopy(ctx, st, earlier, p.LabelID, files, opts.AttachmentsDir, log, opts.RemoteImages); err != nil {
+				if err := updateEarlierCopy(ctx, st, ids, p.LabelID, p.Raw, opts.AttachmentsDir, log, opts.RemoteImages); err != nil {
 					if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
 						stopAt(i)
 						return true
@@ -949,7 +928,15 @@ func importPstWithBatchSize(
 				fallbackDate = entry.CreationTime
 			}
 
+			rfcID, _, _ := mime.ParseThreadingHeaders(raw)
+			// Save the last email with this Message-ID first, so this one is compared with the files it added.
+			sameID := slices.ContainsFunc(pending, func(p pendingPstMessage) bool { return rfcID != "" && p.RFC822ID == rfcID })
+			if sameID && flushPending() {
+				summary.HardErrors = hardErrors
+				return summary, nil
+			}
 			pending = append(pending, pendingPstMessage{
+				RFC822ID:       rfcID,
 				Raw:            raw,
 				RawHash:        rawHash,
 				SourceMsgID:    sourceMsgID,
