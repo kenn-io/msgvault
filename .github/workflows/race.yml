@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The same split as ci.yml's test and test-sharded jobs.
+        # Each job runs the package shards or everything else, as `make test` does.
         include:
           - name: unsharded
             command: make test-unsharded TEST_TIMEOUT=100m
