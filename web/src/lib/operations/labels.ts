@@ -19,6 +19,9 @@ export const OPERATION_ACTION_LABELS: Readonly<Record<OperationAction, string>> 
   carddav_sync: 'Start CardDAV sync', visual_build: 'Build visual index', visual_resume: 'Resume visual index'
 };
 
+/** Shown beside every build button that uploads to a hosted provider. */
+export const BUILD_VISUAL_CONSENT = 'Sends attachments to your search provider. With Voyage, also sends part of the message text.';
+
 export interface OperationSettingsTarget {
   settingsCategory: string;
   settingsAuthority: SettingsNavigationAuthority | '';

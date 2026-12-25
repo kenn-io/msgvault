@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -483,7 +484,7 @@ func sqliteTextParticipantCondition(conversation string, participantIDs []int64)
 
 // buildSQLiteTextFilterConditions builds WHERE conditions from a TextFilter.
 // All conditions use the m. prefix for the messages table.
-func buildSQLiteTextFilterConditions(d Dialect, filter TextFilter) (string, []any) {
+func buildSQLiteTextFilterConditions(d querydialect.Dialect, filter TextFilter) (string, []any) {
 	conditions := []string{textMsgTypeFilter(), store.LiveMessagesWhere("m", false)}
 	var args []any
 
@@ -543,7 +544,7 @@ func buildSQLiteTextFilterConditions(d Dialect, filter TextFilter) (string, []an
 			SELECT 1 FROM message_labels ml_lf
 			JOIN labels lbl_lf ON lbl_lf.id = ml_lf.label_id
 			WHERE ml_lf.message_id = m.id
-			  AND LOWER(lbl_lf.name) = LOWER(?)
+			  AND `+exactLabelCondition(d, "lbl_lf.name")+`
 		)`)
 		args = append(args, filter.Label)
 	}
@@ -640,7 +641,7 @@ func eligibleTextContactExpr(alias string) string {
 
 // textAggSQLiteDimension returns the dimension definition for a text aggregate view.
 func textAggSQLiteDimension(
-	view TextViewType, granularity TimeGranularity,
+	d querydialect.Dialect, view TextViewType, granularity TimeGranularity,
 ) (aggDimension, error) {
 	switch view {
 	case TextViewContacts:
@@ -672,12 +673,7 @@ func textAggSQLiteDimension(
 			whereExpr: "s_agg.source_type IS NOT NULL",
 		}, nil
 	case TextViewLabels:
-		return aggDimension{
-			keyExpr: "lbl_agg.name",
-			joins: `JOIN message_labels ml_agg ON ml_agg.message_id = m.id
-				JOIN labels lbl_agg ON lbl_agg.id = ml_agg.label_id`,
-			whereExpr: "lbl_agg.name IS NOT NULL",
-		}, nil
+		return aggDimensionForView(d, ViewLabels, granularity)
 	case TextViewTime:
 		var timeExprStr string
 		switch granularity {
@@ -706,26 +702,15 @@ func (e *SQLiteEngine) TextAggregate(
 	viewType TextViewType,
 	opts TextAggregateOptions,
 ) ([]AggregateRow, error) {
-	dim, err := textAggSQLiteDimension(viewType, opts.EffectiveTimeGranularity())
+	dim, err := textAggSQLiteDimension(e.dialect, viewType, opts.EffectiveTimeGranularity())
 	if err != nil {
 		return nil, err
 	}
 
-	conditions := []string{textMsgTypeFilter(), store.LiveMessagesWhere("m", false), store.FullMessageWhere("m")}
-	var args []any
-
-	if opts.SourceID != nil {
-		conditions = append(conditions, "m.source_id = ?")
-		args = append(args, *opts.SourceID)
-	}
-	if opts.After != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", ">="))
-		args = append(args, e.dialect.DateParam(*opts.After))
-	}
-	if opts.Before != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", "<"))
-		args = append(args, e.dialect.DateParam(*opts.Before))
-	}
+	filter := opts.Drill.Filter()
+	filter.SourceID, filter.After, filter.Before = opts.SourceID, opts.After, opts.Before
+	where, args := buildSQLiteTextFilterConditions(e.dialect, filter)
+	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
 		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"
 		conditions = append(conditions, `(m.subject LIKE ? ESCAPE '\' OR m.snippet LIKE ? ESCAPE '\')`)
@@ -895,13 +880,10 @@ func (e *SQLiteEngine) GetTextStats(
 ) (*TotalStats, error) {
 	stats := &TotalStats{}
 
-	conditions := []string{textMsgTypeFilter(), store.LiveMessagesWhere("m", false), store.FullMessageWhere("m")}
-	var args []any
-
-	if opts.SourceID != nil {
-		conditions = append(conditions, "m.source_id = ?")
-		args = append(args, *opts.SourceID)
-	}
+	filter := opts.Drill.Filter()
+	filter.SourceID = opts.SourceID
+	where, args := buildSQLiteTextFilterConditions(e.dialect, filter)
+	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
 		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"
 		conditions = append(conditions, `(m.subject LIKE ? ESCAPE '\' OR m.snippet LIKE ? ESCAPE '\')`)
@@ -948,7 +930,7 @@ func (e *SQLiteEngine) GetTextStats(
 	}
 
 	labelQuery := fmt.Sprintf(`
-		SELECT COUNT(DISTINCT lbl.name)
+		SELECT COUNT(DISTINCT `+e.dialect.UnicodeLowerExpression("lbl.name")+`)
 		FROM messages m
 		JOIN message_labels ml ON ml.message_id = m.id
 		JOIN labels lbl ON lbl.id = ml.label_id

@@ -7,7 +7,7 @@ import (
 
 	"go.kenn.io/kit/packstore"
 
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packrestore"
 )
 
 // PackedRestoreTarget supplies msgvault's production pack policy and opens
@@ -55,5 +55,5 @@ func (t *PackedRestoreTarget) OpenRestoreCatalog(
 	ctx context.Context,
 	db *sql.DB,
 ) (packstore.RestoreCatalog, error) {
-	return store.NewRestorePackCatalog(ctx, db)
+	return packrestore.NewCatalog(ctx, db)
 }

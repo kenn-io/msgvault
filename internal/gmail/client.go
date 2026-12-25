@@ -106,6 +106,9 @@ func NewClient(tokenSource oauth2.TokenSource, opts ...ClientOption) *Client {
 	}
 
 	// Apply options
+	// The transport adds the access token to every request, including one that
+	// follows a redirect. Google's APIs do not redirect.
+	c.httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	for _, opt := range opts {
 		opt(c)
 	}

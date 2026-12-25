@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 )
 
 func TestRefresherCoalescesRequests(t *testing.T) {
@@ -114,11 +115,11 @@ func TestShutdownBackgroundCacheRefresherStopsDelayedRequests(t *testing.T) {
 
 func TestBuildCacheSubprocessWaitHonorsCancellation(t *testing.T) {
 	require := require.New(t)
-	buildCacheMu.Lock()
+	cachebuild.BuildMu.Lock()
 	locked := true
 	unlock := func() {
 		if locked {
-			buildCacheMu.Unlock()
+			cachebuild.BuildMu.Unlock()
 			locked = false
 		}
 	}

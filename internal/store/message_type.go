@@ -6,6 +6,9 @@ const (
 	MessageTypeGoogleChat = "google_chat"
 )
 
+// emailMessagePredicate is the SQL equivalent of IsEmailMessageType for messages m.
+const emailMessagePredicate = `COALESCE(m.message_type, '') IN ('', '` + MessageTypeEmail + `')`
+
 // IsEmailMessageType reports whether a messages.message_type value denotes an
 // email row. Rows imported before message_type existed carry a NULL/empty
 // value and are treated as email everywhere, matching the SQL email filters

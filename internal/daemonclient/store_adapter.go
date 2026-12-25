@@ -77,6 +77,11 @@ func generatedMessageToAPIMessage(m generated.MessageSummary) store.APIMessage {
 	}
 	return store.APIMessage{
 		ID:                m.ID,
+		IsDraft:           boolValue(m.IsDraft),
+		IsEdited:          boolValue(m.IsEdited),
+		Reactions:         reactionsFromGenerated(m.Reactions),
+		ReplyToMessageID:  m.ReplyToMessageID,
+		AttachmentNames:   m.AttachmentNames,
 		SourceID:          int64Value(m.SourceID),
 		SourceMessageID:   stringValue(m.SourceMessageID),
 		ConversationID:    int64Value(m.ConversationID),
@@ -123,10 +128,16 @@ func generatedDetailToAPIMessage(m *generated.MessageDetail) *store.APIMessage {
 		}
 	}
 	msg := &store.APIMessage{
-		RelatedMessageID:  m.RelatedMessageID,
-		ImportedRecords:   importedRecordsFromGenerated(m.ImportedRecords),
-		LinkedMessageIDs:  m.LinkedMessageIds,
-		ConversationTitle: stringValue(m.ConversationTitle),
+		ReplyToMessageID:     m.ReplyToMessageID,
+		IsDraft:              boolValue(m.IsDraft),
+		IsEdited:             boolValue(m.IsEdited),
+		Reactions:            reactionsFromGenerated(m.Reactions),
+		RelatedMessageID:     m.RelatedMessageID,
+		ImportedRecords:      importedRecordsFromGenerated(m.ImportedRecords),
+		LinkedMessageIDs:     m.LinkedMessageIds,
+		RawVersions:          rawVersionsFromGenerated(m.RawVersions),
+		SourceConversationID: stringValue(m.SourceConversationID),
+		ConversationTitle:    stringValue(m.ConversationTitle),
 
 		ID:                m.ID,
 		IsFromMe:          boolValue(m.IsFromMe),
@@ -211,6 +222,14 @@ func (c *Client) GetMessage(id int64) (*store.APIMessage, error) {
 
 // GetMessageContext fetches a single message by ID using the supplied context.
 func (c *Client) GetMessageContext(ctx context.Context, id int64) (*store.APIMessage, error) {
+	msg, err := c.getMessageDetail(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return generatedDetailToAPIMessage(msg), nil
+}
+
+func (c *Client) getMessageDetail(ctx context.Context, id int64) (*generated.MessageDetail, error) {
 	resp, err := APIResponseWithNotFound(
 		c,
 		func(client *apiclient.Client) (*generated.GetMessageResp, error) {
@@ -226,7 +245,7 @@ func (c *Client) GetMessageContext(ctx context.Context, id int64) (*store.APIMes
 		return nil, err
 	}
 
-	return generatedDetailToAPIMessage(resp.JSON200), nil
+	return resp.JSON200, nil
 }
 
 // SearchMessages searches messages via the daemon API.

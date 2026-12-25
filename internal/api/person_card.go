@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/jsontext"
@@ -56,7 +57,7 @@ var (
 	_ PersonCardMeetingsStore = (*store.Store)(nil)
 )
 
-func (s *Server) registerPersonCardRoutes(api huma.API) {
+func registerPersonCardRoutes(api huma.API) {
 	op := rawAPIV1Operation("getPersonCard", http.MethodGet, "/people/{ref}/card", "Prepare a bounded person card (owner only)")
 	op.Description = "Read-only current profile projection with dated citations, ranked follow-ups, and explicit gaps. as_of is an evaluation time, not a historical snapshot."
 	minItems := float64(personcard.MinMaxItems)
@@ -91,7 +92,7 @@ func (s *Server) registerPersonCardRoutes(api huma.API) {
 	}
 	op.Responses = jsonResponsesFor[personcard.PersonCardResult](api)
 	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, op, s.handleGetPersonCard)
+	registerRawHumaRoute(api, op, withServer((*Server).handleGetPersonCard))
 }
 
 func parsePersonCardOptions(q url.Values, now time.Time) (personcard.Options, string) {
@@ -416,7 +417,7 @@ func (s *Server) gatherPersonCardBrief(ctx context.Context, personID int64, in *
 	if brief == nil || brief.Status == "rejected" {
 		return
 	}
-	pointers, err := briefs.ListPersonBriefEvidenceContext(ctx, brief.ID)
+	pointers, err := s.personBriefEvidence(ctx, briefs, brief.ID)
 	if err != nil {
 		s.recordPersonCardGap(in, "brief_unavailable", err)
 		return
@@ -507,22 +508,19 @@ func (s *Server) gatherPersonCardActions(ctx context.Context, person *store.Pers
 		if text == "" {
 			text = strings.TrimSpace(row.Action.Description)
 		}
-		assignee := strings.TrimSpace(row.Action.AssigneeName)
-		if assignee == "" {
-			assignee = strings.TrimSpace(row.Action.AssigneeEmail)
-		}
 		var occurred time.Time
 		if row.Meeting.OccurredAt != nil {
 			occurred = *row.Meeting.OccurredAt
 		}
 		in.Actions = append(in.Actions, personcard.Action{
-			MessageID:  row.Meeting.MessageID,
-			Ordinal:    row.Action.Ordinal,
-			Status:     string(row.Action.Status),
-			Text:       text,
-			Assignee:   assignee,
-			DueDate:    row.Action.DueDate,
-			OccurredAt: occurred,
+			MessageID:     row.Meeting.MessageID,
+			Ordinal:       row.Action.Ordinal,
+			Status:        string(row.Action.Status),
+			Text:          text,
+			Assignee:      row.Action.AssigneeName,
+			AssigneeEmail: row.Action.AssigneeEmail,
+			DueDate:       row.Action.DueDate,
+			OccurredAt:    occurred,
 		})
 	}
 }
@@ -565,13 +563,25 @@ func (s *Server) gatherPersonCardMeetings(ctx context.Context, person *store.Per
 					if obs.AddressKind != store.ContactAddressEmail {
 						continue
 					}
+					address := cmp.Or(obs.NormalizedValue, obs.OriginalValue)
 					if normalized, normErr := store.NormalizeServiceValue(nil, store.ContactAddressEmail, obs.OriginalValue); normErr == nil && normalized != "" {
-						addEmail(normalized)
-					} else if obs.NormalizedValue != "" {
-						addEmail(obs.NormalizedValue)
-					} else {
-						addEmail(obs.OriginalValue)
+						address = normalized
 					}
+					if slices.Contains(emails, strings.ToLower(strings.TrimSpace(address))) {
+						continue
+					}
+					// A chat contact can report the address of somebody else, whose
+					// invitations do not belong on this card.
+					matches, err := backend.ResolveEmailMatchesContext(ctx, address)
+					if err != nil {
+						s.recordPersonCardGap(in, "meetings_unavailable", err)
+						return
+					}
+					if slices.ContainsFunc(matches.PersonIDs, func(id int64) bool { return id != person.ID }) ||
+						slices.ContainsFunc(matches.ParticipantIDs, func(id int64) bool { return !slices.Contains(obsParticipantIDs, id) }) {
+						continue
+					}
+					addEmail(address)
 				}
 			}
 		}

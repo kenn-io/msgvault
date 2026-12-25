@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-02"
+last_edited: "2026-12-22"
 title: Matrix
 description: Archive Matrix room history with keys from your account's backup.
 ---
@@ -73,6 +73,9 @@ through each joined room with `/messages`. It checkpoints each room and saves
 re-running skips event IDs already archived and picks up from the saved room
 cursor. When an incremental timeline is cut short, msgvault reads `/messages`
 back to the previous sync token before committing the new one.
+
+`sync-matrix --full` doesn't add coordinates to location messages archived by
+earlier versions.
 
 To filter rooms, configure include and exclude lists with exact Matrix room IDs
 in the [`[matrix]` settings](../configuration.md#matrix). If a room appears in

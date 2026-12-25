@@ -82,7 +82,7 @@ func TestAssembleDocumentUsesMediaOnlyWhenContextNormalizesEmpty(t *testing.T) {
 }
 
 func TestAssembleDocumentChatContext(t *testing.T) {
-	for _, kind := range []string{"telegram", "instagram"} {
+	for _, kind := range []string{"telegram", "instagram", "rcs"} {
 		request := revisionRequest()
 		request.Context = MessageContext{Body: "Photo caption", MessageType: kind}
 		doc, _, err := AssembleDocument(request)

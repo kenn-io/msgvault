@@ -1,3 +1,10 @@
+import { civilDateLabel } from '../timeline/format';
+import type { CalendarProjection } from '../api/generated/models';
+
+export function allDayDate(calendar?: CalendarProjection): string | undefined {
+  return calendar?.all_day ? calendar.start ?? undefined : undefined;
+}
+
 export function messageCount(count: number): string {
   return `${count.toLocaleString()} ${count === 1 ? 'message' : 'messages'}`;
 }
@@ -25,7 +32,8 @@ export function formatDateTime(value: string | null | undefined, timeStyle: 'sho
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle }).format(date);
 }
 
-export function formatShortDate(value: string): string {
+export function formatShortDate(value: string, allDay?: string): string {
+  if (allDay) return civilDateLabel(allDay, String(new Date().getFullYear()));
   const date = new Date(value);
   if (Number.isNaN(date.valueOf())) return value;
   return new Intl.DateTimeFormat(undefined, {
@@ -34,7 +42,8 @@ export function formatShortDate(value: string): string {
 }
 
 // "Nov 3, 9:00 AM": the short date, with the year only outside this year, then the time.
-export function formatShortDateTime(value: string): string {
+export function formatShortDateTime(value: string, allDay?: string): string {
+  if (allDay) return formatShortDate(value, allDay);
   const date = new Date(value);
   if (Number.isNaN(date.valueOf())) return value;
   return `${formatShortDate(value)}, ${new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(date)}`;

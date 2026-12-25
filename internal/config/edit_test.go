@@ -61,6 +61,34 @@ func overridePinnedPublicationSync(ops *configFileOps, open func(string) (syncDi
 func (handle *failingDirectoryHandle) Sync() error  { return handle.syncErr }
 func (handle *failingDirectoryHandle) Close() error { return handle.closeErr }
 
+func TestInsertSettingBeforeNextSectionComments(t *testing.T) {
+	const tail = "\n  # Mail settings\n# Sync schedule\n[mail]\n"
+	for _, section := range []string{"[server]\n", "[server]\nnote = \"\"\"hello\n# goodbye\"\"\"\n"} {
+		want := section + "port = 8080\n" + tail
+		lines, err := editTOMLPath(splitTOMLLines(section+tail), []string{"server", "port"}, "8080", false)
+		require.NoError(t, err)
+		assert.Equal(t, want, string(joinTOMLLines(lines)))
+
+		lines, err = editExactTOMLTableValue(splitTOMLLines(section+tail), 0, []string{"server"}, "port", 8080)
+		require.NoError(t, err)
+		assert.Equal(t, want, string(joinTOMLLines(lines)))
+	}
+}
+
+func TestRemoveTableWithMultilineStringEndingInCommentLikeText(t *testing.T) {
+	const tail = "\n# Mail settings\n[mail]\n"
+	lines := splitTOMLLines("[server]\nnote = \"\"\"hello\n# goodbye\"\"\"\n" + tail)
+	got := removeTOMLTable(lines, 0, []string{"server"})
+	assert.Equal(t, tail, string(joinTOMLLines(got)))
+}
+
+func TestRemoveTableAfterEscapedQuote(t *testing.T) {
+	const tail = "# Keep this reminder\n"
+	lines := splitTOMLLines("[server]\n" + `username = """work\""""` + "\n" + tail)
+	got := removeTOMLTable(lines, 0, []string{"server"})
+	assert.Equal(t, tail, string(joinTOMLLines(got)))
+}
+
 func TestEditConfigPreservesUntargetedTOML(t *testing.T) {
 	tests := []struct {
 		name   string

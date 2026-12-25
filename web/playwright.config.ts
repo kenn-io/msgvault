@@ -32,7 +32,8 @@ export default defineConfig({
       // across developer laptops and the Linux CI runner.
       workers: 1
     },
-    { name: 'e2e', testMatch: e2eSpecs, workers: 1 }
+    // accessibility.spec.ts holds most of this suite's time, so files alone cannot balance the workers.
+    { name: 'e2e', testMatch: e2eSpecs, fullyParallel: true }
   ],
   // CI containers run the archive-fixture generation and first renders much
   // slower than developer machines; keep the strict budget locally.

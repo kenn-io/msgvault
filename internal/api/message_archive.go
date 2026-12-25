@@ -16,7 +16,7 @@ type MessageArchiveStore interface {
 	ArchiveMessage(ctx context.Context, id int64, change emailtags.ArchiveChange, grant *agentgrant.Grant, beginMutation func(context.Context) (func(), error)) (*emailtags.ArchiveResult, error)
 }
 
-func (s *Server) registerMessageArchiveRoute(api huma.API) {
+func registerMessageArchiveRoute(api huma.API) {
 	op := rawAPIV1Operation("archiveMessage", http.MethodPost, "/messages/{id}/archive", "Set a Gmail message or Beeper chat archive state")
 	op.Parameters = []*huma.Param{param("id", "path", huma.TypeInteger, "Archived message ID", true)}
 	op.RequestBody = jsonRequestBodyFor[emailtags.ArchiveChange](api)
@@ -26,7 +26,7 @@ func (s *Server) registerMessageArchiveRoute(api huma.API) {
 			op.Responses[key] = response
 		}
 	}
-	registerRawHumaRoute(api, op, s.handleMessageArchive)
+	registerRawHumaRoute(api, op, withServer((*Server).handleMessageArchive))
 }
 
 func decodeArchiveChange(w http.ResponseWriter, r *http.Request, change *emailtags.ArchiveChange) bool {

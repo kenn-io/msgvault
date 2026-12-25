@@ -8,6 +8,8 @@ import type { CliMessageResponseSenderClass } from "./cliMessageResponseSenderCl
 import type { CliMessageResponseSenderClassBasis } from "./cliMessageResponseSenderClassBasis";
 import type { CliMessageResponseSenderRelationship } from "./cliMessageResponseSenderRelationship";
 import type { ImportedRecord } from "./importedRecord";
+import type { MessageRawVersion } from "./messageRawVersion";
+import type { MessageReaction } from "./messageReaction";
 import type { SenderAuthVerdict } from "./senderAuthVerdict";
 
 export interface CliMessageResponse {
@@ -25,12 +27,18 @@ export interface CliMessageResponse {
   hidden_text_present: boolean;
   id: number;
   imported_records?: ImportedRecord[];
+  is_draft?: boolean;
+  is_edited?: boolean;
   labels: string[];
   linked_message_ids?: number[];
   message_type?: string;
+  /** Earlier raw payloads replaced by later writes, oldest first */
+  raw_versions?: MessageRawVersion[];
+  reactions?: MessageReaction[];
   /** @nullable */
   received_at: string | null;
   related_message_id?: number;
+  reply_to_message_id?: number;
   rfc822_message_id?: string;
   sender_auth?: SenderAuthVerdict;
   /** Authentication-gated sender identity class, derived at read time. */

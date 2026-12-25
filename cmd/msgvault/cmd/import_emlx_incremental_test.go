@@ -8,12 +8,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/email"
 )
 
 func TestImportEmlxCacheFailurePreservesSuccessfulImport(t *testing.T) {
+	useRealCacheRebuild(t)
 	for _, mode := range []string{"manual", "auto"} {
 		t.Run(mode, func(t *testing.T) {
 			requirements := require.New(t)
@@ -27,8 +29,8 @@ func TestImportEmlxCacheFailurePreservesSuccessfulImport(t *testing.T) {
 				Header("Message-ID", "<cache-cli@example.test>").Body("cachepersistedneedle").Bytes()
 			emlxBudgetWriteFile(t, filepath.Join(account, "Inbox.mbox"), "1.emlx", raw)
 			sentinel := errors.New("synthetic cache failure")
-			buildCacheBeforeMessagesExportHook = func() error { return sentinel }
-			t.Cleanup(func() { buildCacheBeforeMessagesExportHook = nil })
+			cachebuild.BuildCacheBeforeMessagesExportHook = func() error { return sentinel }
+			t.Cleanup(func() { cachebuild.BuildCacheBeforeMessagesExportHook = nil })
 			run := emlxBudgetCommand(t, home)
 			args := []string{account, "--identifier", "owner@example.test"}
 			if mode == "auto" {
@@ -51,10 +53,11 @@ func TestImportEmlxCacheFailurePreservesSuccessfulImport(t *testing.T) {
 }
 
 func TestImportEmlxFailureDoesNotClaimSuccess(t *testing.T) {
+	useRealCacheRebuild(t)
 	home := t.TempDir()
 	sentinel := errors.New("synthetic cache failure")
-	buildCacheBeforeMessagesExportHook = func() error { return sentinel }
-	t.Cleanup(func() { buildCacheBeforeMessagesExportHook = nil })
+	cachebuild.BuildCacheBeforeMessagesExportHook = func() error { return sentinel }
+	t.Cleanup(func() { cachebuild.BuildCacheBeforeMessagesExportHook = nil })
 	run := emlxBudgetCommand(t, home)
 	_, err := run(filepath.Join(home, "missing"), "--identifier", "owner@example.test")
 	require.ErrorIs(t, err, sentinel)
@@ -113,6 +116,7 @@ func TestImportEmlxCommandFullReconcileRepairsSearch(t *testing.T) {
 }
 
 func TestImportEmlxNoBuildCacheSkipsCacheRefresh(t *testing.T) {
+	useRealCacheRebuild(t)
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	account := filepath.Join(home, "Mail", "V10", "11111111-2222-3333-4444-555555555555")
@@ -124,9 +128,9 @@ func TestImportEmlxNoBuildCacheSkipsCacheRefresh(t *testing.T) {
 	_, err = run(account, "--identifier", "owner@example.test", "--no-build-cache")
 	require.NoError(t, err)
 
-	readiness, err := query.InspectCacheReadiness(filepath.Join(home, "analytics"))
+	readiness, err := cachepub.InspectCacheReadiness(filepath.Join(home, "analytics"))
 	require.NoError(t, err)
-	assert.Equal(t, query.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
+	assert.Equal(t, cachepub.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
 
 	st, err := store.Open(filepath.Join(home, "msgvault.db"))
 	require.NoError(t, err)

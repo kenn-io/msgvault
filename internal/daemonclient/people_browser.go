@@ -856,7 +856,7 @@ func entryRowFromGenerated(row generated.EntryRow) query.EntryRow {
 		readState = string(*row.ReadState)
 	}
 	return query.EntryRow{
-		InboxState: inboxState, ReadState: readState,
+		InboxState: inboxState, ReadState: readState, IsDraft: boolValue(row.IsDraft),
 		Key: row.Key, Kind: query.EntryKind(row.Kind), AnchorMessageID: copyInt64(row.AnchorMessageID),
 		ConversationID: copyInt64(row.ConversationID), OccurredAt: row.OccurredAt,
 		Match: query.MatchSummary{
@@ -870,6 +870,7 @@ func entryRowFromGenerated(row generated.EntryRow) query.EntryRow {
 		ParticipantIDs:             append([]int64(nil), row.ParticipantIds...),
 		ParticipantLabels:          append([]string(nil), row.ParticipantLabels...),
 		SenderLabel:                stringValue(row.SenderLabel),
+		SenderParticipantID:        copyInt64(row.SenderParticipantID),
 		MatchedSenderIdentities:    append([]string(nil), row.MatchedSenderIdentities...),
 		MatchedRecipientIdentities: append([]string(nil), row.MatchedRecipientIdentities...),
 		MessageCount:               row.MessageCount, HasAttachments: row.HasAttachments,

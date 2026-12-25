@@ -8,7 +8,7 @@ import (
 	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
 
-var placeholder = regexp.MustCompile(`\{\{[\pL_][\pL\pN_]*\}\}|\{[\pL_][\pL\pN_]*\}|\[(?:TODO|TBD|NAME|(?i:insert)[^\]\r\n]*)\]|<[A-Z][A-Z_]+>|\b(?:FIRST_NAME|LAST_NAME|COMPANY_NAME|XXX)\b|\bTODO:`)
+var placeholder = regexp.MustCompile(`\{\{[\pL_][\pL\pN_]*\}\}|\{[\pL_][\pL\pN_]*\}|\[(?:TODO|TBD|(?i:your name|name|company)|(?i:insert)[^\]\r\n]*)\]|<[A-Z][A-Z_]+>|\b(?:FIRST_NAME|LAST_NAME|COMPANY_NAME|XXX)\b|\bTODO:`)
 
 func Check(in Input) Result {
 	var r Result
@@ -28,12 +28,22 @@ func Check(in Input) Result {
 	runes := 0
 	offset := 0
 	for _, loc := range placeholder.FindAllStringIndex(scan, -1) {
+		match := in.Body[loc[0]:loc[1]]
+		switch strings.ToLower(match) {
+		case "[your name]", "[name]", "[company]":
+			// Allow indexing expressions and Markdown links.
+			prev, _ := utf8.DecodeLastRuneInString(scan[:loc[0]])
+			index := 'a' <= prev && prev <= 'z' || 'A' <= prev && prev <= 'Z' || '0' <= prev && prev <= '9'
+			if index || strings.HasPrefix(scan[loc[1]:], "(") {
+				continue
+			}
+		}
 		start := runes + utf8.RuneCountInString(in.Body[offset:loc[0]])
 		end := start + utf8.RuneCountInString(in.Body[loc[0]:loc[1]])
 		runes, offset = end, loc[1]
 		// <URL> and {id} are common in technical text; only clear markers block.
 		severity := "error"
-		if match := in.Body[loc[0]:loc[1]]; match == "XXX" || match == "TODO:" || strings.HasPrefix(match, "<") || strings.HasPrefix(match, "{") && !strings.HasPrefix(match, "{{") {
+		if match == "XXX" || match == "TODO:" || strings.HasPrefix(match, "<") || strings.HasPrefix(match, "{") && !strings.HasPrefix(match, "{{") {
 			severity = "warn"
 		}
 		r.Warnings = append(r.Warnings, Warning{Code: CodeUnresolvedPlaceholder, Severity: severity, Span: &Span{start, end}, Message: "The text contains a template placeholder."})

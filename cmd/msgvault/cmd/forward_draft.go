@@ -22,5 +22,7 @@ func newDraftForwardCommand() *cobra.Command {
 	command.Flags().String("body", "", "forwarding note")
 	addDraftLintFlags(command)
 	command.Flags().Bool("json", false, "emit one JSON result")
+	command.MarkFlagsOneRequired("account", "source-id")
+	command.MarkFlagsOneRequired("to", "cc", "bcc")
 	return command
 }

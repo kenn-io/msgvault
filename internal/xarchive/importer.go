@@ -35,6 +35,10 @@ type event struct {
 	Join    *struct {
 		Participants []string `json:"participantsSnapshot"`
 	} `json:"joinConversation"`
+	NameUpdate *struct {
+		Name      *string `json:"name"`
+		CreatedAt string  `json:"createdAt"`
+	} `json:"conversationNameUpdate"`
 }
 
 type provenance struct {
@@ -42,6 +46,20 @@ type provenance struct {
 	Conversation string         `json:"conversation_id"`
 	Owner        string         `json:"owner_id"`
 	Membership   jsontext.Value `json:"observed_membership_event,omitempty"`
+}
+
+type groupName struct {
+	name string
+	at   time.Time
+}
+
+func setGroupTitles(ctx context.Context, st *store.Store, sourceID int64, names map[int64]groupName) error {
+	for convID, latest := range names {
+		if err := st.SetConversationTitle(ctx, sourceID, convID, latest.name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Import replays supplied local files, preserving first-imported messages and
@@ -103,6 +121,8 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 		return summary, err
 	}
 	var convID int64
+	// A group can span archive parts, and events can arrive newest first.
+	names := make(map[int64]groupName)
 	retErr = a.events(ctx, func(rec record) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -128,6 +148,16 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 		if json.Unmarshal(rec.Raw, &e) != nil {
 			summary.InvalidRecords++
 			return nil //nolint:nilerr // Count malformed records and continue importing later messages.
+		}
+		if update := e.NameUpdate; rec.Group && update != nil {
+			at, err := time.Parse(time.RFC3339Nano, update.CreatedAt)
+			if err != nil || update.Name == nil {
+				summary.InvalidRecords++
+				return nil //nolint:nilerr // Count malformed renames and continue importing.
+			}
+			if previous, ok := names[convID]; !ok || at.After(previous.at) {
+				names[convID] = groupName{*update.Name, at}
+			}
 		}
 		prov := provenance{Filename: rec.Filename, Conversation: rec.Peer, Owner: owner}
 		if e.Join != nil && rec.Group {
@@ -225,5 +255,8 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 		summary.MessagesAdded++
 		return nil
 	})
+	if retErr == nil {
+		retErr = setGroupTitles(ctx, st, source.ID, names)
+	}
 	return summary, retErr
 }

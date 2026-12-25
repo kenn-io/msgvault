@@ -72,6 +72,47 @@ func TestMessageDateRepairsListAndApplyCandidates(t *testing.T) {
 	}
 }
 
+func TestMessageDateRepairsIncludePstInternalDates(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	lower := time.Date(1990, 1, 1, 0, 0, 0, 0, time.UTC)
+	upper := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
+	sentAt := time.Date(2015, 3, 6, 16, 19, 13, 0, time.UTC)
+
+	newMessage := func(sourceMessageID string, internalDate time.Time) int64 {
+		id := f.NewMessage().WithSourceMessageID(sourceMessageID).WithSentAt(sentAt).Create(t, f.Store)
+		_, err := f.Store.DB().ExecContext(t.Context(),
+			f.Store.Rebind("UPDATE messages SET internal_date = ? WHERE id = ?"), internalDate, id)
+		require.NoError(err)
+		return id
+	}
+	badDate := time.Date(6118, 9, 26, 0, 1, 40, 0, time.UTC)
+	affectedID := newMessage("pst-e892af7026d8-1", badDate)
+	newMessage("pst-e892af7026d8-2", sentAt)
+	newMessage("other", badDate)
+
+	candidates, err := f.Store.ListMessageDateRepairCandidates(t.Context(), lower, upper)
+	require.NoError(err)
+	require.Len(candidates, 1)
+	assert.Equal(affectedID, candidates[0].ID)
+
+	require.NoError(f.Store.ApplyMessageDateRepairs(t.Context(), []store.MessageDateRepair{{
+		ID:                     affectedID,
+		SentAt:                 sentAt,
+		InternalDate:           sql.NullTime{Time: sentAt, Valid: true},
+		ExpectedLastModifiedAt: candidates[0].LastModifiedAt,
+	}}, lower, upper))
+	var got time.Time
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(),
+		f.Store.Rebind("SELECT internal_date FROM messages WHERE id = ?"), affectedID).Scan(&got))
+	assert.Equal(sentAt, got.UTC())
+
+	candidates, err = f.Store.ListMessageDateRepairCandidates(t.Context(), lower, upper)
+	require.NoError(err)
+	assert.Empty(candidates)
+}
+
 func TestMessageDateRepairsCompareOffsetTimestampsByInstant(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

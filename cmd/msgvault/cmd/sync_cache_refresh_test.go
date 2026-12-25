@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -28,18 +29,18 @@ func TestManualSyncRefreshVerifiesConversationOnlyChangesInBackground(t *testing
 		MessageType: "email", SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true},
 	})
 	require.NoError(err)
-	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	_, err = cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	require.NoError(err)
 	_, err = s.EnsureConversationWithType(source.ID, "thread-1", "email_thread", "Updated title")
 	require.NoError(err)
-	light, err := cacheNeedsBuildForServing(t.Context(), c.DatabaseDSN(), c.AnalyticsDir())
+	light, err := cachebuild.NeedsBuildForServing(t.Context(), c.DatabaseDSN(), c.AnalyticsDir())
 	require.NoError(err)
 	require.False(light.NeedsBuild, "conversation titles have no indexed staleness signal")
 
 	ctx, cancel := context.WithCancel(t.Context())
-	verified := make(chan cacheStaleness, 1)
+	verified := make(chan cachebuild.Staleness, 1)
 	jobs := newCacheBuildJobs(ctx, nil, func(context.Context, buildCacheMode) error {
-		verified <- cacheNeedsBuildContext(t.Context(), c.DatabaseDSN(), c.AnalyticsDir())
+		verified <- cachebuild.NeedsBuildContext(t.Context(), c.DatabaseDSN(), c.AnalyticsDir())
 		return nil
 	})
 	// Cleanup runs after t.Context() is canceled.
@@ -87,9 +88,9 @@ func TestManualSyncRefreshChecksFilesBeforeThrottling(t *testing.T) {
 				require.NoError(os.Remove(shards[0]))
 			}
 			ctx, cancel := context.WithCancel(t.Context())
-			completed := make(chan *buildResult, 1)
+			completed := make(chan *cachebuild.Result, 1)
 			jobs := newCacheBuildJobs(ctx, nil, func(context.Context, buildCacheMode) error {
-				result, err := buildCacheScheduled(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(),
+				result, err := cachebuild.BuildScheduled(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(),
 					c.Analytics.MinRebuildInterval, time.Now)
 				completed <- result
 				return err
@@ -113,7 +114,7 @@ func TestManualSyncRefreshChecksFilesBeforeThrottling(t *testing.T) {
 			default:
 				require.FailNow("manual sync did not queue cache verification")
 			}
-			engine, err := openDaemonDuckDBEngine(t.Context(), c, s)
+			engine, err := cachebuild.OpenDaemonDuckDBEngine(t.Context(), c, s)
 			require.NoError(err)
 			t.Cleanup(func() { _ = engine.Close() })
 			result, err := engine.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")

@@ -510,8 +510,7 @@ func newPersonMergeShowCommand() *cobra.Command {
 			if jsonOutput {
 				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
 			}
-			writePersonMergeDetail(cmd, resp.JSON200)
-			return nil
+			return writePersonMergeDetail(cmd, resp.JSON200)
 		},
 	}
 	command.Flags().BoolVar(&snapshot, "snapshot", false, "Show the verified merge snapshot")
@@ -633,7 +632,9 @@ func writePersonMergeHistory(cmd *cobra.Command, history []generated.PersonMerge
 	return nil
 }
 
-func writePersonMergeDetail(cmd *cobra.Command, detail *generated.PersonMergeDetail) {
+func writePersonMergeDetail(
+	cmd *cobra.Command, detail *generated.PersonMergeDetail,
+) error {
 	current := "-"
 	if detail.Merge.CurrentPersonID != nil {
 		current = strconv.FormatInt(*detail.Merge.CurrentPersonID, 10)
@@ -645,6 +646,39 @@ func writePersonMergeDetail(cmd *cobra.Command, detail *generated.PersonMergeDet
 		detail.Merge.AbsorbedPersonID, detail.Merge.AbsorbedVcardUID, current,
 		len(detail.Participants), len(detail.Rows), len(detail.Splits),
 		len(detail.ReviewCandidates), detail.Merge.SnapshotSha256)
+	return writePersonMergeCandidates(cmd, detail)
+}
+
+// writePersonMergeCandidates lists the values each review candidate chooses
+// between, one per line so long values don't widen the other columns.
+func writePersonMergeCandidates(
+	cmd *cobra.Command, detail *generated.PersonMergeDetail,
+) error {
+	if len(detail.ReviewCandidates) == 0 {
+		return nil
+	}
+	oneCell := func(text string) string {
+		return strings.ReplaceAll(textutil.SanitizeTerminal(text), "\t", " ")
+	}
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "\nCANDIDATE\tFIELD\tSTATE\tSIDE\tVALUE")
+	for _, candidate := range detail.ReviewCandidates {
+		for _, side := range []struct {
+			name  string
+			value *string
+		}{{"survivor", candidate.SurvivorValue}, {"absorbed", candidate.AbsorbedValue}} {
+			value := "(unavailable)"
+			if side.value != nil {
+				value = strconv.Quote(*side.value)
+			}
+			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", candidate.ID,
+				oneCell(stringOrEmpty(candidate.FieldLabel)), candidate.State, side.name, value)
+		}
+	}
+	if err := w.Flush(); err != nil {
+		return fmt.Errorf("flush person merge candidates: %w", err)
+	}
+	return nil
 }
 
 func positivePersonCLIRevision(cmd *cobra.Command, revision int64, kind string) error {

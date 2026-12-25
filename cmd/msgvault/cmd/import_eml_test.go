@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
@@ -39,6 +40,7 @@ func TestImportEMLCommandRequiresMailboxRoot(t *testing.T) {
 }
 
 func TestImportEMLCommandRefreshesCacheAfterPostMigrationFailure(t *testing.T) {
+	useRealCacheRebuild(t)
 	require := require.New(t)
 	dataDir := t.TempDir()
 	testCfg := lifecycleTestConfig(dataDir)
@@ -66,8 +68,8 @@ func TestImportEMLCommandRefreshesCacheAfterPostMigrationFailure(t *testing.T) {
 	))
 
 	cacheSentinel := errors.New("EML cache refresh sentinel")
-	buildCacheBeforeMessagesExportHook = func() error { return cacheSentinel }
-	t.Cleanup(func() { buildCacheBeforeMessagesExportHook = nil })
+	cachebuild.BuildCacheBeforeMessagesExportHook = func() error { return cacheSentinel }
+	t.Cleanup(func() { cachebuild.BuildCacheBeforeMessagesExportHook = nil })
 
 	cmd := newImportEMLCommand()
 	cmd.SetContext(testCtx)

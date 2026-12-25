@@ -31,9 +31,8 @@ func TestRunServeFailedRestartKeepsRunningDaemonKey(t *testing.T) { //nolint:par
 	t.Setenv("MSGVAULT_REMOTE_URL", "")
 	t.Setenv("MSGVAULT_ALLOW_INSECURE", "false")
 	home := t.TempDir()
-	port := freeTCPPort(t)
 	path := filepath.Join(home, "config.toml")
-	require.NoError(os.WriteFile(path, []byte(fmt.Sprintf("[server]\nbind_addr = '127.0.0.1'\napi_port = %d\ndaemon_auto_start = false\ndaemon_auto_restart = 'never'\n[analytics]\nengine = 'sql'\n", port)), 0o600))
+	require.NoError(os.WriteFile(path, []byte("[server]\nbind_addr = '127.0.0.1'\napi_port = 0\ndaemon_auto_start = false\ndaemon_auto_restart = 'never'\n[analytics]\nengine = 'sql'\n"), 0o600))
 	running, err := config.Load(path, home)
 	require.NoError(err)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -50,7 +49,7 @@ func TestRunServeFailedRestartKeepsRunningDaemonKey(t *testing.T) { //nolint:par
 			require.Fail("daemon did not stop")
 		}
 	})
-	waitForServeHealthBounded(t, port, done)
+	waitForServeHealth(t, home, done)
 	clientConfig, err := config.Load(path, home)
 	require.NoError(err)
 	initial, _, err := OpenHTTPStore(withStoreResolverConfig(t, clientConfig))
@@ -82,9 +81,8 @@ func TestRunServeRejectedContenderKeepsRunningDaemonKey(t *testing.T) { //nolint
 	t.Setenv("MSGVAULT_REMOTE_URL", "")
 	t.Setenv("MSGVAULT_ALLOW_INSECURE", "false")
 	home := t.TempDir()
-	port := freeTCPPort(t)
 	path := filepath.Join(home, "config.toml")
-	require.NoError(os.WriteFile(path, []byte(fmt.Sprintf("[server]\nbind_addr = '127.0.0.1'\napi_port = %d\ndaemon_auto_start = false\ndaemon_auto_restart = 'never'\n[analytics]\nengine = 'sql'\n", port)), 0o600))
+	require.NoError(os.WriteFile(path, []byte("[server]\nbind_addr = '127.0.0.1'\napi_port = 0\ndaemon_auto_start = false\ndaemon_auto_restart = 'never'\n[analytics]\nengine = 'sql'\n"), 0o600))
 	running, err := config.Load(path, home)
 	require.NoError(err)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -101,7 +99,7 @@ func TestRunServeRejectedContenderKeepsRunningDaemonKey(t *testing.T) { //nolint
 			require.Fail("daemon did not stop")
 		}
 	})
-	waitForServeHealthBounded(t, port, done)
+	port := waitForServeHealth(t, home, done)
 	clientConfig, err := config.Load(path, home)
 	require.NoError(err)
 	initial, _, err := OpenHTTPStore(withStoreResolverConfig(t, clientConfig))
@@ -157,10 +155,9 @@ func TestRunServeEnvironmentOnlyAuthenticatedRestart(t *testing.T) { //nolint:pa
 	assert := assert.New(t)
 	require := require.New(t)
 	home := t.TempDir()
-	port := freeTCPPort(t)
 	t.Setenv("MSGVAULT_HOME", home)
 	t.Setenv("MSGVAULT_BIND_ADDR", "0.0.0.0")
-	t.Setenv("MSGVAULT_API_PORT", strconv.Itoa(port))
+	t.Setenv("MSGVAULT_API_PORT", "0")
 	var firstKey string
 	for start := range 2 {
 		cfg, err := config.Load("", home)
@@ -185,7 +182,7 @@ func TestRunServeEnvironmentOnlyAuthenticatedRestart(t *testing.T) { //nolint:pa
 		}
 		t.Cleanup(stop)
 		go func() { done <- runServe(command, nil) }()
-		waitForServeHealthBounded(t, port, done)
+		port := waitForServeHealth(t, home, done)
 		key, err := providercredentials.ReadSecretFile(cfg.ServerKeyFilePath())
 		require.NoError(err)
 		if start == 0 {

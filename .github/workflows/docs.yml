@@ -15,12 +15,12 @@ concurrency:
 
 jobs:
   docs:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Install ripgrep
         run: |

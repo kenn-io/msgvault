@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-14"
+last_edited: "2026-12-15"
 title: People and Profiles
 description: Find people across your archive, keep their details together, and understand your contact history.
 ---
@@ -66,9 +66,10 @@ emails and 200 phones, and phone numbers must normalize to the international
 `+<country-code><number>` E.164 format.
 
 Passing `--org` creates a current, primary employment record. It reuses the
-company that employment facts would match by name or alias, or creates a company when
-none matches. If the name matches several companies, creation stops; create the
-person without `--org`, then add the employment with
+active organization with that name or alias, whatever its kind, or creates a
+company when none matches. If several match, it uses the only company among them.
+If they include no company, or more than one, creation stops; create the person
+without `--org`, then add the employment with
 `msgvault employment add --person <id> --organization <id>`. Passing `--title`
 requires `--org` and sets that employment's title.
 
@@ -113,8 +114,9 @@ Both conflicts exit with an error. Text-mode ambiguity errors give a summary;
 [person creation conflict details](../api-server.md#person-creation-conflicts)
 for both response shapes.
 
-Without `--publish`, the new person stays in your archive. Add `--publish` to
-send the profile to your configured
+Without `--publish`, the new person is saved only in your archive. If your write
+target uses [the `all` policy](people-carddav.md#publish-everyone-on-sync), the
+next sync can publish them. Add `--publish` to send the profile now to your
 [CardDAV write target](people-carddav.md#sync-and-publish-selected-people). If
 publication fails, the person stays saved, and the command prints their ID along
 with instructions to retry publication or review the preview.
@@ -327,8 +329,13 @@ See [how meetings connect to people](/docs/usage/meetings/#how-meetings-connect-
 
 Linking another cluster into a promoted one expands that profile's participant
 bindings, whereas linking two clusters that already belong to different profiles
-reports a conflict instead of silently merging curated data. Unlinking evidence
-does not move or delete profile bindings.
+reports a conflict instead of silently merging curated data. If msgvault itself
+made the link and later withdraws it, for example because you removed the account
+that supported it, the contact that the link added leaves the profile again.
+Contacts that you linked or confirmed stay. Unlinking evidence yourself
+does not move or delete profile bindings. After you unlink an address from a
+saved person, both rows in **People** show **Shared profile**, and a profile
+change made on one appears on the other.
 
 Your display-name override also appears in analytics, search results, and
 exports, while original addresses and message content stay available. To clear
@@ -376,6 +383,9 @@ msgvault person directory --last-contact-after 2026-06-01 --last-contact-before 
 
 `--query` runs the Directory's lexical search over current curated names,
 contact points, and organizations, and works without semantic search.
+Search without Latin accents: `zoe` finds Zoë, and `nunez` finds Núñez.
+For Chinese, Japanese, and Korean names, you can also match part of a name, such as `小龙` in 李小龙.
+With `--sort name`, Émilie sorts under E and Øyvind under O.
 `--address` matches a literal, case-insensitive substring of addresses and
 identifiers on the person's currently bound participants or current curated
 contact points, with `%`, `_`, and backslash treated as ordinary characters.
@@ -619,7 +629,7 @@ both accept a date or RFC3339 timestamp.
 [Person briefs](/docs/usage/people-briefs/) summarize recent chat and text
 messages with citations. The guide covers enrollment, generation, reading in
 **People** **Details** or the TUI, refresh timing, and saved versions.
-Email-only contacts cannot receive a brief yet.
+For email-only contacts, [enable verified email](../configuration.md#peoplesweepbrief).
 
 ## Keep a person’s follow-ups in view
 
@@ -633,7 +643,12 @@ schema 0.21.0 or later.
 ## Configure provider-backed person sweeps
 
 [Profile automation](/docs/usage/people-automation/) maintains facts for people
-you choose to track. Follow that guide to check and consent to a provider,
+you choose to track. Set `contact_frequency` and `personality` by hand. Sweeps
+no longer extract either field, even when you allow sensitive attributes. If
+you edit or delete the source message, a value an earlier sweep wrote can
+still be withdrawn or replaced by an earlier one.
+
+Follow that guide to check and consent to a provider,
 change its policy, recover stale consent after an upgrade, and inspect or pin
 automatic facts. [External enrichment](/docs/usage/people-enrichment/) has a
 separate setup for looking up public information.
@@ -653,7 +668,11 @@ msgvault person merge 7 12 \
 ```
 
 Conflicting single-value attributes stay reviewable rather than being dropped.
-Inspect the merge and decide each candidate explicitly:
+`merge-show` lists each candidate's ID, field, state, and both values.
+Recorded values appear in quotes, including `""` for an empty string.
+If snapshot verification fails, both values appear as `(unavailable)`.
+Line breaks appear as `\n` and tabs as `\t`. Inspect the
+merge, then pass a candidate ID to `merge-candidate` to decide it:
 
 ```bash
 msgvault person merge-history 7

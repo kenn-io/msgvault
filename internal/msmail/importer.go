@@ -380,7 +380,7 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 		}
 	}
 
-	known, err := s.st.MessageExistsBatchContext(ctx, s.sourceID, append(liveIDs, removedIDs...))
+	known, err := s.st.MessageExistsBatchContext(ctx, s.sourceID, liveIDs)
 	if err != nil {
 		return err
 	}
@@ -410,11 +410,10 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 		return err
 	}
 
-	removed := map[string]int64{}
-	for _, id := range removedIDs {
-		if msgID, ok := known[id]; ok {
-			removed[id] = msgID
-		}
+	// A removal can refer to a message first downloaded on this page.
+	removed, err := s.st.MessageExistsBatchContext(ctx, s.sourceID, removedIDs)
+	if err != nil {
+		return err
 	}
 	return s.relocate(ctx, removed)
 }

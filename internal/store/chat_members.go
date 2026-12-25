@@ -239,7 +239,7 @@ func enqueueChatMembers(q querier, conversationID int64) error {
 func enqueueChatMembersForMessage(q querier, messageID int64) error {
 	if _, err := q.Exec(`INSERT INTO chat_members_dirty (conversation_id)
 		SELECT c.id FROM messages m JOIN conversations c ON c.id = m.conversation_id
-		WHERE m.id = ? AND c.conversation_type IN `+chatConversationTypesSQL+`
+		WHERE m.id = `+bigintParam+` AND c.conversation_type IN `+chatConversationTypesSQL+`
 		ON CONFLICT (conversation_id) DO UPDATE SET conversation_id = excluded.conversation_id`, messageID); err != nil {
 		return fmt.Errorf("enqueue chat members for message %d: %w", messageID, err)
 	}

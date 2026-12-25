@@ -26,7 +26,8 @@ const participantIdentifierType = "slack"
 type participantResolver struct {
 	store  *store.Store
 	teamID string
-	// users caches users.list rows by user ID for display names and titles.
+	client *Client
+	// users caches directory profiles and users.info misses for this run.
 	users map[string]User
 	// rich caches email-based resolutions; fallback caches bare-ID ones.
 	// Kept separate so a fallback cached before the users refresh cannot
@@ -126,10 +127,36 @@ func (r *participantResolver) identifierValue(userID string) string {
 // load-bearing for cross-archive dedup, so callers treat failure as fatal
 // for the run.
 func (r *participantResolver) loadUsers(ctx context.Context, c *Client) error {
+	r.client = c
 	return c.AllUsers(ctx, func(u User) error {
 		r.users[u.ID] = u
 		return nil
 	})
+}
+
+// Slack Connect peers can be absent from users.list. Reuse an archived
+// name when Slack can't supply a profile, and retry on the next sync.
+func (r *participantResolver) loadMissingUser(ctx context.Context, id string) error {
+	if _, ok := r.users[id]; ok || id == "" || r.client == nil {
+		return nil
+	}
+	u, err := r.client.userInfo(ctx, id)
+	if err != nil {
+		pid, _, err := r.store.ParticipantByIdentifierContext(ctx, participantIdentifierType, r.identifierValue(id))
+		if err != nil {
+			return err
+		}
+		u = User{}
+		if pid != 0 {
+			names, err := r.store.ParticipantDisplayNamesContext(ctx, []int64{pid})
+			if err != nil {
+				return err
+			}
+			u.Profile.DisplayName = names[pid]
+		}
+	}
+	r.users[id] = u
+	return nil
 }
 
 // loadUserSnapshot seeds identity resolution from an offline Slack export.
@@ -225,6 +252,12 @@ func (r *participantResolver) resolveIdentity(ctx context.Context, room int64, k
 // user IDs such as direct-chat recipients) name, before the page transaction
 // opens, and serves them to that page's writes.
 func (r *participantResolver) resolvePage(ctx context.Context, room int64, msgs []Message, extraUserIDs ...string) error {
+	// A sender may also appear in an earlier message's mentions or reactions.
+	for i := range msgs {
+		if err := r.loadMissingUser(ctx, msgs[i].User); err != nil {
+			return err
+		}
+	}
 	r.page = nil
 	r.resolving = make(map[string]int64)
 	defer func() { r.resolving = nil }()

@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	testemail "go.kenn.io/msgvault/internal/testutil/email"
+	"go.kenn.io/msgvault/internal/testutil/msginspect"
 )
 
 // panicOnBatchAPI wraps a MockAPI and panics when GetMessagesRawBatch is called.
@@ -910,6 +911,36 @@ func TestFullSyncCanceledFailsRunAndKeepsCheckpointResumable(t *testing.T) {
 	assert.Equal("page_1", summary.ResumedFromToken, "resume picks up at the saved page token")
 	assert.Equal(int64(4), summary.MessagesAdded, "resumed summary carries pre-cancellation progress")
 	assertMessageCount(t, env.Store, 4)
+}
+
+// cancelOnProgress cancels after a page's messages are committed and before
+// its checkpoint is saved.
+type cancelOnProgress struct {
+	gmail.NullProgress
+
+	cancel context.CancelFunc
+}
+
+func (p cancelOnProgress) OnProgress(int64, int64, int64) { p.cancel() }
+
+func TestFullSyncCanceledBeforePageCheckpointKeepsAddedCount(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	env := newTestEnv(t)
+	env.Mock.Profile.HistoryID = 12345
+	seedPagedMessages(env, 4)
+
+	ctx, cancel := context.WithCancel(env.Context)
+	defer cancel()
+	syncer := New(&cancelOnSecondListAPI{MockAPI: env.Mock}, env.Store, nil).
+		WithProgress(cancelOnProgress{cancel: cancel})
+	_, err := syncer.Full(ctx, testEmail)
+	require.ErrorIs(err, context.Canceled)
+	assertMessageCount(t, env.Store, 2)
+
+	summary, err := New(env.Mock, env.Store, nil).Full(env.Context, testEmail)
+	require.NoError(err, "resumed sync")
+	assert.Equal(t, int64(4), summary.MessagesAdded)
 }
 
 func TestFullSyncRestartsWhenCheckpointRequestDiffers(t *testing.T) {
@@ -2318,6 +2349,105 @@ func TestRecoverExpiredHistoryConsumesChangesAfterSnapshotCursor(t *testing.T) {
 	assert.Equal("2000", refreshed.SyncCursor.String, "persisted history cursor")
 }
 
+func TestRecoveryPausedDuringCatchupDiscovery(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	source := seedConfirmedSentIdentity(t, env)
+	seedMessages(env, 1, 2000, "present")
+	env.Mock.MessagePages = [][]string{{"present"}}
+	env.Mock.HistoryRecords = []gmail.HistoryRecord{historyAdded("msg-sent")}
+	env.Mock.HistoryID = 2000
+	opts := DefaultOptions()
+	opts.OperationID = "catchup-discovery"
+	_, err := env.Store.CreateSyncOperation(source.ID, opts.OperationID)
+	require.NoError(t, err)
+	installFailingIdentityDiscovery(t, env, "fail_catchup_discovery")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	logs := newSyncLogCapture(func(record slog.Record) {
+		if record.Message == identityDiscoveryRetryLogMessage {
+			cancel()
+		}
+	})
+	api := &recoveryProfileSequenceAPI{MockAPI: env.Mock, historyIDs: []uint64{1500, 2000}}
+	_, err = New(api, env.Store, opts).WithLogger(logs.logger()).RecoverExpiredHistory(ctx, source)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, env.Store.PauseSyncOperationRuns(t.Context(), opts.OperationID))
+	run, err := env.Store.GetLatestSync(source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, run.MessagesAdded)
+	assert.Zero(t, run.MessagesProcessed)
+
+	_, err = env.Store.DB().ExecContext(t.Context(), "DROP TRIGGER fail_catchup_discovery")
+	require.NoError(t, err)
+	_, err = New(env.Mock, env.Store, opts).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	op, err := env.Store.GetSyncOperation(opts.OperationID)
+	require.NoError(t, err)
+	var added int64
+	for _, run := range op.Runs {
+		if run.SyncType == "incremental" {
+			added += run.MessagesAdded
+		}
+	}
+	assert.EqualValues(t, 1, added)
+}
+
+func TestRecoveryPausedDuringScanDiscovery(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.Mock.Labels = []*gmail.Label{{ID: "SENT", Name: "SENT"}, {ID: "INBOX", Name: "INBOX"}}
+	seedMessages(env, 1, 1000)
+	env.Mock.AddMessage("msg-sent", testemail.NewMessage().
+		From("sent-alias@example.test").Bytes(), []string{"SENT"})
+	runFullSync(t, env)
+	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+	require.NoError(t, err)
+	// Confirmed after the first sync, so the rescan has signals to write.
+	require.NoError(t, env.Store.AddAccountIdentity(source.ID, "sent-alias@example.test", "manual"))
+	env.Mock.Messages["msg-sent"].LabelIDs = []string{"SENT", "INBOX"}
+	installFailingIdentityDiscovery(t, env, "fail_scan_discovery")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	logs := newSyncLogCapture(func(record slog.Record) {
+		if record.Message == identityDiscoveryRetryLogMessage {
+			cancel()
+		}
+	})
+	api := &labelMetadataSnapshotAPI{MockAPI: env.Mock, complete: true}
+	_, err = New(api, env.Store, DefaultOptions()).WithLogger(logs.logger()).RecoverExpiredHistory(ctx, source)
+	require.ErrorIs(t, err, context.Canceled)
+	run, err := env.Store.GetLatestSync(source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, run.MessagesUpdated)
+}
+
+func TestRecoveryYieldDuringCatchup(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	source := env.CreateSource(t)
+	seedMessages(env, 1, 1000, "present")
+	opts := DefaultOptions()
+	opts.OperationID = "catchup-yield"
+	_, err := env.Store.CreateSyncOperation(source.ID, opts.OperationID)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	api := &recoveryProfileSequenceAPI{MockAPI: env.Mock, historyIDs: []uint64{1500, 2000}, beforeFetch: func(call int) {
+		if call == 1 {
+			cancel()
+		}
+	}}
+	_, err = New(api, env.Store, opts).RecoverExpiredHistory(ctx, source)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, env.Store.PauseSyncOperationRuns(t.Context(), opts.OperationID))
+	op, err := env.Store.GetSyncOperation(opts.OperationID)
+	require.NoError(t, err)
+	require.NotEmpty(t, op.Runs)
+	require.EqualValues(t, 1, op.Runs[0].MessagesAdded)
+	assert.True(t, op.Runs[0].PausedForChange(), "the replay must replace the scan totals")
+}
+
 func TestRecoverExpiredHistoryRetainsSourceOwnershipThroughCatchup(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
@@ -3100,14 +3230,14 @@ func TestFullSync_Latin1InFromName(t *testing.T) {
 	// Verify the participant display_name in the participants table is valid UTF-8.
 	// Before the fix, raw Latin-1 bytes would be stored as-is, causing DuckDB errors
 	// when exporting to Parquet.
-	displayName, err := env.Store.InspectParticipantDisplayName("sender@example.com")
+	displayName, err := msginspect.ParticipantDisplayName(env.Store, "sender@example.com")
 	require.NoError(err, "InspectParticipantDisplayName")
 	// EnsureUTF8 should convert the Latin-1 \xC9 to the UTF-8 É (U+00C9)
 	want := "Jane DoeÉric"
 	assert.Equal(want, displayName, "participant display_name")
 
 	// Also verify the message_recipients display_name is valid
-	recipDisplayName, err := env.Store.InspectDisplayName("msg", "from", "sender@example.com")
+	recipDisplayName, err := msginspect.DisplayName(env.Store, "msg", "from", "sender@example.com")
 	require.NoError(err, "InspectDisplayName")
 	assert.Equal(want, recipDisplayName, "recipient display_name")
 }
@@ -3151,14 +3281,14 @@ func TestFullSync_InvalidUTF8InAllAddressFields(t *testing.T) {
 	}
 	for _, tt := range tests {
 		// Verify participants table has valid UTF-8
-		displayName, err := env.Store.InspectParticipantDisplayName(tt.email)
+		displayName, err := msginspect.ParticipantDisplayName(env.Store, tt.email)
 		require.NoError(err, "InspectParticipantDisplayName(%s)", tt.email)
 		titled := strings.ToUpper(tt.recipType[:1]) + tt.recipType[1:]
 		want := "\u201c" + titled + "\u201d Name"
 		assert.Equal(want, displayName, "participant %s display_name", tt.email)
 
 		// Verify message_recipients table has valid UTF-8
-		recipName, err := env.Store.InspectDisplayName("msg", tt.recipType, tt.email)
+		recipName, err := msginspect.DisplayName(env.Store, "msg", tt.recipType, tt.email)
 		require.NoError(err, "InspectDisplayName(%s, %s)", tt.recipType, tt.email)
 		assert.Equal(want, recipName, "recipient %s/%s display_name", tt.recipType, tt.email)
 	}
@@ -3198,7 +3328,7 @@ func TestFullSync_InvalidUTF8InAttachmentFilename(t *testing.T) {
 	assertSummary(t, summary, WantSummary{Added: new(int64(1))})
 	assertAttachmentCount(t, env.Store, 1)
 
-	filename, mimeType, err := env.Store.InspectAttachment("msg-attach")
+	filename, mimeType, err := msginspect.Attachment(env.Store, "msg-attach")
 	require.NoError(t, err, "InspectAttachment")
 
 	// Enmime replaces the invalid \xE9 byte with U+FFFD (replacement character).
@@ -3244,7 +3374,7 @@ func TestFullSync_InvalidPartContentType(t *testing.T) {
 	require.Len(results, 1)
 	assert.Equal("Statement ready", results[0].Subject)
 
-	filename, mimeType, err := env.Store.InspectAttachment("msg-invalid-content-type")
+	filename, mimeType, err := msginspect.Attachment(env.Store, "msg-invalid-content-type")
 	require.NoError(err)
 	assert.Equal("statement.pdf", filename)
 	assert.Equal("application/octet-stream", mimeType)
@@ -3274,17 +3404,17 @@ func TestFullSync_MultipleEncodingIssuesSameMessage(t *testing.T) {
 	assertSummary(t, summary, WantSummary{Added: new(int64(1)), Errors: new(int64(0))})
 
 	// From name: Latin-1 \xC9 → UTF-8 É
-	fromName, err := env.Store.InspectParticipantDisplayName("from@example.com")
+	fromName, err := msginspect.ParticipantDisplayName(env.Store, "from@example.com")
 	require.NoError(err, "InspectParticipantDisplayName(from)")
 	assert.Equal("DoeÉric", fromName, "from display_name")
 
 	// To name: Windows-1252 \x93/\x94 → Unicode left/right double quotes
-	toName, err := env.Store.InspectParticipantDisplayName("to@example.com")
+	toName, err := msginspect.ParticipantDisplayName(env.Store, "to@example.com")
 	require.NoError(err, "InspectParticipantDisplayName(to)")
 	assert.Equal("\u201cQuoted\u201d", toName, "to display_name")
 
 	// Subject: Latin-1 \xE9 → UTF-8 é (already validated by existing code path)
-	insp, err := env.Store.InspectMessage("msg")
+	insp, err := msginspect.Message(env.Store, "msg")
 	require.NoError(err, "InspectMessage")
 	assert.Contains(insp.RecipientDisplayName["from:from@example.com"], "É", "from recipient display_name should contain É")
 }
@@ -3548,7 +3678,7 @@ func TestFullSyncImplausibleDateUsesOldestReceivedTimestamp(t *testing.T) {
 
 	runFullSync(t, env)
 
-	sentAt, internalDate, err := env.Store.InspectMessageDates("msg-implausible-date")
+	sentAt, internalDate, err := msginspect.MessageDates(env.Store, "msg-implausible-date")
 	require.NoError(err, "InspectMessageDates")
 	assert.Contains(sentAt, "2007-01-02", "sent_at")
 	assert.Contains(internalDate, "2015-05-05", "internal_date")
@@ -3653,6 +3783,41 @@ func TestInitSyncState_NewSync(t *testing.T) {
 	assert.Empty(state.pageToken, "pageToken")
 	assert.NotZero(state.syncID, "expected non-zero syncID")
 	assert.Equal(int64(0), state.checkpoint.MessagesProcessed, "MessagesProcessed")
+}
+
+func TestInitSyncState_RescanAfterPause(t *testing.T) {
+	t.Parallel()
+	for name, recovery := range map[string]bool{"full": false, "history recovery": true} {
+		t.Run(name, func(t *testing.T) {
+			env := newTestEnv(t)
+			source := env.CreateSource(t)
+			const operation = "rescan"
+			_, err := env.Store.CreateSyncOperation(source.ID, operation)
+			require.NoError(t, err)
+			id, err := env.Store.StartSyncOperation(t.Context(), source.ID, operation)
+			require.NoError(t, err)
+			require.NoError(t, env.Store.ScopedToSync(source.ID, id).PinSyncHandoffCursorContext(t.Context(), id, "1000"))
+			require.NoError(t, env.Store.FailSyncWithCheckpoint(id, context.Canceled.Error(), &store.Checkpoint{MessagesProcessed: 10, MessagesAdded: 3, MessagesUpdated: 4}))
+			require.NoError(t, env.Store.PauseSyncOperationRuns(t.Context(), operation))
+			execution, err := env.Store.AcquireSyncExecutionContext(t.Context(), source.ID)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = execution.Release() })
+			env.Syncer.opts.OperationID = operation
+			env.Syncer.opts.NoResume = true
+			init := env.Syncer.initSyncState
+			if recovery {
+				init = env.Syncer.initHistoryRecoveryState
+			}
+			state, err := init(t.Context(), source.ID, execution)
+			require.NoError(t, err)
+			if !recovery {
+				assert.Equal(t, "1000", state.handoffCursor)
+			}
+			assert.Zero(t, state.checkpoint.MessagesProcessed)
+			assert.EqualValues(t, 3, state.checkpoint.MessagesAdded)
+			assert.EqualValues(t, 4, state.checkpoint.MessagesUpdated)
+		})
+	}
 }
 
 func TestInitSyncState_Resume(t *testing.T) {
@@ -4573,6 +4738,28 @@ func TestIMAPThreading(t *testing.T) {
 	assert.Equal(t, 2, convCount, "expected 2 conversations (1 thread + 1 standalone)")
 }
 
+func TestIMAPThreadsByOversizedMessageID(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.SetOptions(t, func(o *Options) { o.SourceType = sourceTypeIMAP })
+	long := strings.Repeat("a", 2600) + "@example.com"
+	root := testemail.NewMessage().Subject("Root").Header("Message-ID", "<"+long+">").Body("Root.").Bytes()
+	reply := testemail.NewMessage().Subject("Re: Root").Header("Message-ID", "<reply@example.com>").
+		Header("In-Reply-To", "<"+long+">").Header("References", "<"+long+">").Body("Reply.").Bytes()
+	env.Mock.Profile.MessagesTotal = 2
+	env.Mock.Profile.HistoryID = 100
+	env.Mock.AddMessage("INBOX|1", root, []string{"INBOX"})
+	env.Mock.AddMessage("INBOX|2", reply, []string{"INBOX"})
+	runFullSync(t, env)
+	assertThreadSourceID(t, env.Store, "INBOX|1", long)
+	assertThreadSourceID(t, env.Store, "INBOX|2", long)
+
+	var stored sql.NullString
+	require.NoError(t, env.Store.DB().QueryRowContext(t.Context(), env.Store.Rebind(
+		`SELECT rfc822_message_id FROM messages WHERE source_message_id = ?`), "INBOX|1").Scan(&stored))
+	assert.False(t, stored.Valid, "the ID is too long to be saved with the message")
+}
+
 // TestIMAPCrossSyncDedup verifies that a message imported from one mailbox
 // is not re-imported when it appears under a different mailbox|uid on a
 // subsequent sync (e.g. moved from All Mail to Trash).
@@ -4653,6 +4840,9 @@ func TestIMAPFullRescanWithoutAllReconcilesMovedMessage(t *testing.T) {
 	summary := runFullSync(t, env)
 	assertSummary(t, summary, WantSummary{Added: new(int64(1))})
 	assertMessageHasLabel(t, env.Store, "INBOX|1", "INBOX")
+	inbox, statusErr := user.Status("INBOX", &imapv2.StatusOptions{UIDValidity: true})
+	require.NoError(statusErr)
+	firstClient.ExpectUIDValidity(map[string]uint32{"INBOX": inbox.UIDValidity})
 	require.NoError(firstClient.TrashMessage(env.Context, "INBOX|1"))
 	require.NoError(firstClient.Close())
 
@@ -4786,6 +4976,9 @@ func TestIMAPUnsupportedQresyncMoveUsesFullFallback(t *testing.T) {
 	assertSummary(t, summary, WantSummary{Added: new(int64(1))})
 	saved := firstClient.ObservedFolderStates()
 	require.NotEmpty(saved)
+	inbox, statusErr := user.Status("INBOX", &imapv2.StatusOptions{UIDValidity: true})
+	require.NoError(statusErr)
+	firstClient.ExpectUIDValidity(map[string]uint32{"INBOX": inbox.UIDValidity})
 	require.NoError(firstClient.TrashMessage(env.Context, "INBOX|1"))
 	require.NoError(firstClient.Close())
 
@@ -5377,6 +5570,9 @@ func TestIMAPFilteredMoveReconcilesBeforeAdvancingFolderState(t *testing.T) {
 	saved := firstClient.ObservedFolderStates()
 	require.NotEmpty(saved)
 	trashBefore := saved["Trash"]
+	inbox, statusErr := user.Status("INBOX", &imapv2.StatusOptions{UIDValidity: true})
+	require.NoError(statusErr)
+	firstClient.ExpectUIDValidity(map[string]uint32{"INBOX": inbox.UIDValidity})
 	require.NoError(firstClient.TrashMessage(env.Context, "INBOX|1"))
 	require.NoError(firstClient.Close())
 
@@ -6539,4 +6735,25 @@ func TestStopOnExpiredHistoryRecovery(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFullSyncReplayedPageCountsFetchErrorOnce(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	seedPagedMessages(env, 4)
+	env.Mock.Profile.HistoryID = 12345
+	env.Mock.GetMessageError["msg3"] = errors.New("fetch failed")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	logs := newSyncLogCapture(func(record slog.Record) {
+		if record.Message == "failed to fetch message" {
+			cancel()
+		}
+	})
+	_, err := New(env.Mock, env.Store, nil).WithLogger(logs.logger()).Full(ctx, testEmail)
+	require.ErrorIs(t, err, context.Canceled)
+	summary, err := New(env.Mock, env.Store, nil).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	require.Equal(t, "page_1", summary.ResumedFromToken)
+	assert.EqualValues(t, 1, summary.Errors)
 }

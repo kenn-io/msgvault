@@ -98,22 +98,22 @@ type PersonSearchResponse struct {
 	Results []PersonSearchResult `json:"results"`
 }
 
-func (s *Server) registerPersonProfileRoutes(api huma.API) {
-	s.registerStandalonePersonRoute(api)
+func registerPersonProfileRoutes(api huma.API) {
+	registerStandalonePersonRoute(api)
 	search := rawAPIV1Operation("searchPeople", http.MethodPost, "/people/search",
 		"Search durable people semantically")
 	search.Description = "Ranks supported current searchable non-sensitive profile fields, excluding private Notes and observations. Sends query text to the configured embedding provider under separate people consent. Optional organization_id restricts results to current employment at an active canonical organization. Ranking is not exhaustive."
 	search.RequestBody = jsonRequestBodyFor[PersonSearchRequest](api)
 	search.Responses = jsonResponsesFor[PersonSearchResponse](api)
 	addErrorResponses(api, search.Responses, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, search, s.handleSemanticPersonSearch)
+	registerRawHumaRoute(api, search, withServer((*Server).handleSemanticPersonSearch))
 
 	list := rawAPIV1Operation("listPeople", http.MethodGet, "/people", "List durable person profiles")
 	list.Description = "Durable people are curated profiles; /api/v1/participants exposes observed analytical groupings. " +
 		"The listing is deliberately unpaginated: persons exist only through explicit promotion, so the set stays small."
 	list.Responses = jsonResponsesFor[PeopleResponse](api)
 	addErrorResponses(api, list.Responses, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, list, s.handleListPeople)
+	registerRawHumaRoute(api, list, withServer((*Server).handleListPeople))
 
 	directory := rawAPIV1Operation("listDirectoryPeople", http.MethodGet, "/people/directory",
 		"Query durable people for the Directory")
@@ -121,7 +121,7 @@ func (s *Server) registerPersonProfileRoutes(api huma.API) {
 	addDirectoryPeopleParameters(&directory)
 	directory.Responses = jsonResponsesFor[DirectoryPeopleResponse](api)
 	addErrorResponses(api, directory.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, directory, s.handleDirectoryPeople)
+	registerRawHumaRoute(api, directory, withServer((*Server).handleDirectoryPeople))
 
 	create := rawAPIV1Operation("createPerson", http.MethodPost, "/people", "Promote a participant cluster to a durable person")
 	create.Description = "Returns 201 when a new person is created, or 200 when the cluster is already " +
@@ -134,14 +134,14 @@ func (s *Server) registerPersonProfileRoutes(api huma.API) {
 	addPersonETagHeader(create.Responses[httpStatusKey(http.StatusOK)])
 	addPersonETagHeader(create.Responses[httpStatusKey(http.StatusCreated)])
 	addErrorResponses(api, create.Responses, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, create, s.handleCreatePerson)
+	registerRawHumaRoute(api, create, withServer((*Server).handleCreatePerson))
 
 	get := rawAPIV1Operation("getPersonProfile", http.MethodGet, "/people/{id}", "Get a durable person profile")
 	addPersonIDParameter(&get)
 	get.Responses = jsonResponsesFor[store.Person](api)
 	addPersonETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
 	addErrorResponses(api, get.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, get, s.handleGetPersonProfile)
+	registerRawHumaRoute(api, get, withServer((*Server).handleGetPersonProfile))
 
 	getByUID := rawAPIV1Operation("getPersonByUID", http.MethodGet,
 		"/people/by-uid", "Look up a durable person by vCard or CardDAV UID")
@@ -152,7 +152,7 @@ func (s *Server) registerPersonProfileRoutes(api huma.API) {
 	getByUID.Responses = jsonResponsesFor[store.Person](api)
 	addErrorResponses(api, getByUID.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, getByUID, s.handleGetPersonByUID)
+	registerRawHumaRoute(api, getByUID, withServer((*Server).handleGetPersonByUID))
 
 	patch := rawAPIV1Operation("patchPerson", http.MethodPatch, "/people/{id}", "Update a durable person's display name")
 	addPersonIDParameter(&patch)
@@ -162,7 +162,7 @@ func (s *Server) registerPersonProfileRoutes(api huma.API) {
 	addPersonETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
 	addErrorResponses(api, patch.Responses, http.StatusConflict, http.StatusNotFound,
 		http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, patch, s.handlePatchPerson)
+	registerRawHumaRoute(api, patch, withServer((*Server).handlePatchPerson))
 
 	remove := rawAPIV1Operation("deletePerson", http.MethodDelete, "/people/{id}", "Delete a durable person profile")
 	remove.Description = "Deletion is permanent: the person's participant bindings are removed and its vCard UID " +
@@ -174,7 +174,7 @@ func (s *Server) registerPersonProfileRoutes(api huma.API) {
 	addErrorResponses(api, remove.Responses, http.StatusBadRequest, http.StatusUnauthorized,
 		http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired,
 		http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, remove, s.handleDeletePerson)
+	registerRawHumaRoute(api, remove, withServer((*Server).handleDeletePerson))
 }
 
 func (s *Server) handleSemanticPersonSearch(w http.ResponseWriter, r *http.Request) {

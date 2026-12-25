@@ -743,7 +743,7 @@ func (c *personFactOrganizationCandidateGateConn) QueryContext(
 	rows, err := queryer.QueryContext(ctx, query, args)
 	if err != nil || ctx.Value(personFactOrganizationCandidateGateActorKey{}) != true ||
 		!strings.Contains(strings.Join(strings.Fields(query), " "),
-			"SELECT o.id FROM organizations o WHERE o.kind = 'company'") {
+			"SELECT o.id, o.kind FROM organizations o WHERE o.retired_at IS NULL") {
 		return rows, err
 	}
 	return &personFactOrganizationCandidateGateRows{

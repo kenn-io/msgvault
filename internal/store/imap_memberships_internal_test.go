@@ -13,10 +13,8 @@ import (
 func TestCaptureInitialIMAPBaselineSkipsReconciledHistory(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	st, err := Open(filepath.Join(t.TempDir(), "imap-baseline.db"))
-	requirements.NoError(err)
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "imap-baseline.db"))
 	t.Cleanup(func() { requirements.NoError(st.Close()) })
-	requirements.NoError(st.InitSchema())
 	source, err := st.GetOrCreateSource("imap", "baseline-internal@example.test")
 	requirements.NoError(err)
 	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "baseline", "Baseline")
@@ -64,20 +62,16 @@ func TestCaptureInitialIMAPBaselineSkipsReconciledHistory(t *testing.T) {
 func TestUntrackedIMAPMessagesUsesStampIndexSQLite(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "imap-capture-plan.db"))
-	requirements.NoError(err)
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "imap-capture-plan.db"))
 	t.Cleanup(func() { requirements.NoError(st.Close()) })
-	requirements.NoError(st.InitSchema())
 	plan := explainPlan(t, st, untrackedIMAPMessagesQuery(true, true), 1, "2026-01-01 00:00:00.000")
 	assertions.Contains(plan, "SEARCH messages USING INDEX idx_messages_source_content_changed (source_id=? AND content_changed_at>?)")
 }
 
 func TestIMAPMembershipGenerationSeekUsesPrimaryKeySQLite(t *testing.T) {
 	requirements := require.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "imap-generation-plan.db"))
-	requirements.NoError(err)
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "imap-generation-plan.db"))
 	t.Cleanup(func() { requirements.NoError(st.Close()) })
-	requirements.NoError(st.InitSchema())
 	for _, test := range []struct {
 		name  string
 		query string
@@ -99,12 +93,10 @@ func TestIMAPMembershipGenerationSeekUsesPrimaryKeySQLite(t *testing.T) {
 func TestIMAPMembershipMailboxesUsesMessageIndexWithStaleStatsSQLite(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "imap-mailboxes-plan.db"))
-	requirements.NoError(err)
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "imap-mailboxes-plan.db"))
 	t.Cleanup(func() { requirements.NoError(st.Close()) })
-	requirements.NoError(st.InitSchema())
 	seedLiveMessages(t, st, 2000)
-	_, err = st.db.Exec(`INSERT INTO imap_message_memberships (source_id, mailbox, uidvalidity, uid, message_id)
+	_, err := st.db.Exec(`INSERT INTO imap_message_memberships (source_id, mailbox, uidvalidity, uid, message_id)
 		VALUES (1, 'INBOX', 1, 1, 1)`)
 	requirements.NoError(err)
 	_, err = st.db.Exec(`ANALYZE imap_message_memberships`)

@@ -7,8 +7,10 @@ import (
 	"sync"
 
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -25,7 +27,7 @@ type daemonAnalyticsInitHandle struct {
 	mu         sync.Mutex
 	err        error
 	swapped    bool
-	liveEngine *query.LiveExploreEngine
+	liveEngine *analytics.LiveExploreEngine
 	// provisional is the cache engine installed before the full freshness
 	// check; the initializer's goroutine sets it and shutdown reads it after
 	// the goroutine has exited.
@@ -144,8 +146,8 @@ func newDaemonSQLiteEngine(s *store.Store) *query.SQLiteEngine {
 	return eng
 }
 
-func newDaemonLiveExploreEngine(s *store.Store, archivePath string) *query.LiveExploreEngine {
-	eng := query.NewLiveExploreEngine(s.DB(), archivePath)
+func newDaemonLiveExploreEngine(s *store.Store, archivePath string) *analytics.LiveExploreEngine {
+	eng := analytics.NewLiveExploreEngine(s.DB(), archivePath)
 	eng.SetFTSSearchReady(s.FTSSearchReady)
 	return eng
 }
@@ -230,7 +232,7 @@ func newDaemonAnalyticsCacheActivator(c *config.Config, s *store.Store, server *
 		if server.AnalyticsMode() == api.AnalyticsModeDuckDB {
 			return nil
 		}
-		engine, err := openDaemonDuckDBEngine(ctx, c, s)
+		engine, err := cachebuild.OpenDaemonDuckDBEngine(ctx, c, s)
 		if err != nil {
 			return fmt.Errorf("activate analytics cache: %w", err)
 		}

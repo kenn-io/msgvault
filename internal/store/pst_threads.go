@@ -4,9 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/mime"
 )
 
@@ -24,7 +27,7 @@ func (s *Store) ReconcilePstEmailThreadsContext(ctx context.Context, sourceID in
 	if err := s.requireSyncSource(sourceID); err != nil {
 		return err
 	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	reconcile := func(tx *loggedTx, policyLocked bool) error {
 		groups, err := loadPstThreadGroups(ctx, tx, sourceID)
 		if err != nil {
 			return err
@@ -34,9 +37,18 @@ func (s *Store) ReconcilePstEmailThreadsContext(ctx context.Context, sourceID in
 			return err
 		}
 		facts.join(groups)
-		return s.applyPstThreadGroups(ctx, tx, sourceID, groups)
-	})
+		return s.applyPstThreadGroups(ctx, tx, sourceID, groups, policyLocked)
+	}
+	err := s.withTxContext(ctx, func(tx *loggedTx) error { return reconcile(tx, false) })
+	if errors.Is(err, errPstExcludedThread) {
+		return s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error { return reconcile(tx, true) })
+	}
+	return err
 }
+
+// errPstExcludedThread reports that a join involves a conversation the user
+// excluded, which needs the policy lock.
+var errPstExcludedThread = errors.New("joining an excluded conversation needs the policy lock")
 
 // pstThreadGroups is a union-find over one source's email conversations.
 type pstThreadGroups struct {
@@ -191,7 +203,7 @@ func (f *pstThreadFacts) join(groups *pstThreadGroups) {
 	}
 }
 
-func (s *Store) applyPstThreadGroups(ctx context.Context, tx *loggedTx, sourceID int64, groups *pstThreadGroups) error {
+func (s *Store) applyPstThreadGroups(ctx context.Context, tx *loggedTx, sourceID int64, groups *pstThreadGroups, policyLocked bool) error {
 	ids := make([]int64, 0, len(groups.parents))
 	for id := range groups.parents {
 		ids = append(ids, id)
@@ -221,11 +233,35 @@ func (s *Store) applyPstThreadGroups(ctx context.Context, tx *loggedTx, sourceID
 	if len(affected) == 0 {
 		return nil
 	}
+	rooms := slices.Sorted(maps.Keys(affected))
+	overrides, err := s.conversationOverridesTx(ctx, tx, rooms)
+	if err != nil {
+		return err
+	}
+	excluded := slices.ContainsFunc(rooms, func(id int64) bool { return overrides[id] != "" && overrides[id] != conversationpolicy.Full })
+	if excluded && !policyLocked {
+		return errPstExcludedThread
+	}
 	for _, id := range ids {
 		if affected[id] {
 			if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id = ?", id); err != nil {
 				return err
 			}
+		}
+	}
+	if excluded {
+		state, err := s.captureConversationPolicyRoomsTx(ctx, tx, rooms)
+		if err != nil {
+			return err
+		}
+		state.sourceRooms = rooms
+		for _, id := range rooms {
+			if err := s.carryConversationOverrideTx(ctx, tx, overrides, id, groups.find(id)); err != nil {
+				return err
+			}
+		}
+		if err := s.finishConversationPolicyLifecycleTx(ctx, tx, state); err != nil {
+			return err
 		}
 	}
 	return s.bumpDerivedDataRevisionContext(ctx, tx)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -38,7 +39,7 @@ type ParticipantCompletionHTTPResponse struct {
 	CacheRevision string                         `json:"cache_revision"`
 }
 
-func (s *Server) registerParticipantCompletionRoute(api huma.API) {
+func registerParticipantCompletionRoute(api huma.API) {
 	op := rawAPIV1Operation(
 		"completeParticipants", http.MethodPost, "/participants/completions",
 		"Complete observed people by typed contact primitives",
@@ -48,7 +49,7 @@ func (s *Server) registerParticipantCompletionRoute(api huma.API) {
 	op.Responses = jsonResponsesFor[ParticipantCompletionHTTPResponse](api)
 	addErrorResponses(api, op.Responses, http.StatusBadRequest,
 		http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, op, s.handleCompleteParticipants)
+	registerRawHumaRoute(api, op, withServer((*Server).handleCompleteParticipants))
 }
 
 func (s *Server) handleCompleteParticipants(w http.ResponseWriter, r *http.Request) {
@@ -82,7 +83,7 @@ func (s *Server) handleCompleteParticipants(w http.ResponseWriter, r *http.Reque
 
 	completer, ok := s.queryEngineForContext(r.Context()).(query.PeopleCompleter)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	profiles, ok := s.store.(PersonCompletionStore)

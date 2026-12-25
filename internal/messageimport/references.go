@@ -15,6 +15,15 @@ import (
 // reference can arrive before its target or match several archived copies.
 type MessageReference = store.MessageImportReference
 
+const maxRFCMessageIDChars = 512
+
+// ValidRFCMessageID reports whether a normalized Message-ID is accepted as a
+// reference.
+func ValidRFCMessageID(id string) bool {
+	return strings.IndexFunc(id, unicode.IsControl) < 0 &&
+		apiimport.ValidateBoundedRequired("rfc822_message_id", id, maxRFCMessageIDChars) == nil
+}
+
 func normalizeReferences(refs []MessageReference) ([]MessageReference, error) {
 	out := slices.Clone(refs)
 	for i, ref := range out {
@@ -36,7 +45,7 @@ func normalizeReferences(refs []MessageReference) ([]MessageReference, error) {
 			if ref.ExternalID != "" || ref.SourceIdentifier != "" || id == "" || strings.IndexFunc(id, unicode.IsControl) >= 0 {
 				return nil, apiimport.ValidationError("message.related[%d] requires a single Message-ID or a source and external ID", i)
 			}
-			if err := apiimport.ValidateBoundedRequired("message.related.rfc822_message_id", id, 512); err != nil {
+			if err := apiimport.ValidateBoundedRequired("message.related.rfc822_message_id", id, maxRFCMessageIDChars); err != nil {
 				return nil, err
 			}
 			ref.RFCMessageID = id

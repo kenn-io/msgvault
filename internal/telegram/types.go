@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/attachmentpolicy"
 )
 
 const SourceType = "telegram"
@@ -45,10 +47,12 @@ func (c *Chat) PeerKey() string {
 func (c *Chat) ConvType() string { return chatTypes[c.Type].conversation }
 
 type PendingMedia struct {
-	Slot      string
-	MediaType string
-	Filename  string
-	MIMEType  string
+	Slot       string
+	MediaType  string
+	Filename   string
+	MIMEType   string
+	State      attachmentpolicy.DownloadState
+	SkipReason attachmentpolicy.SkipReason
 }
 
 type Message struct {
@@ -66,6 +70,7 @@ type Message struct {
 	Poll                jsontext.Value `json:"poll,omitempty"`
 	LocationInformation jsontext.Value `json:"location_information,omitempty"`
 	ContactInformation  jsontext.Value `json:"contact_information,omitempty"`
+	ForwardedFromID     string         `json:"forwarded_from_id"`
 	ForwardedFrom       string         `json:"forwarded_from"`
 	TextEntities        []textEntity   `json:"text_entities"`
 	ContactVCard        string         `json:"contact_vcard"`
@@ -89,6 +94,9 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*m = Message(decoded)
+	if m.ForwardedFrom == "" {
+		m.ForwardedFrom = m.ForwardedFromID
+	}
 	m.RawPayload = bytes.Clone(data)
 	m.RawFormat = exportRawFormat
 	return nil

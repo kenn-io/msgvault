@@ -17,10 +17,7 @@ import (
 func TestCapturePersonMergeSnapshotIncludesRootsBindingsAndReferencedRows(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, err := Open(filepath.Join(t.TempDir(), "capture.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "capture.db"))
 
 	survivorParticipant, err := st.EnsureParticipant("survivor@example.com", "Survivor", "example.com")
 	require.NoError(err)
@@ -108,11 +105,7 @@ func TestCapturePersonMergeSnapshotIncludesRootsBindingsAndReferencedRows(t *tes
 }
 
 func TestPersonMergeTableInventoryClassifiesEveryPersonReference(t *testing.T) {
-	require := require.New(t)
-	st, err := Open(filepath.Join(t.TempDir(), "inventory.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "inventory.db"))
 	assertPersonMergeTableInventory(t, st)
 }
 

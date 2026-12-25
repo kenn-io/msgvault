@@ -47,7 +47,7 @@ func runImportGvoice(cmd *cobra.Command, args []string) error {
 	}
 	cfg := state.cfg
 	if !isDaemonCLISubprocess() {
-		return runDaemonCLICommandHTTPFromCobra(cmd, args)
+		return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 	}
 
 	takeoutDir := args[0]

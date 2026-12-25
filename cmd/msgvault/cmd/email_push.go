@@ -332,7 +332,7 @@ func runIMAPPushListener(ctx context.Context, binding emailPushBinding, st *stor
 	retry := func(attempt int) bool {
 		delay := retryDelay(attempt)
 		logger.Warn("email push IMAP reconnecting; polling fallback retained", "source_id", binding.sourceID, "retry_in", delay)
-		return waitEmailPushRetry(listenerCtx, delay)
+		return waitForRetry(listenerCtx, delay)
 	}
 	for attempt := 0; listenerCtx.Err() == nil; attempt++ {
 		src, err := binding.current(listenerCtx, st)
@@ -404,7 +404,7 @@ func imapPushRetryDelay(attempt int) time.Duration {
 	return base + time.Duration(rand.Int64N(int64(base))) //nolint:gosec // Retry jitter is not a security primitive.
 }
 
-func waitEmailPushRetry(ctx context.Context, delay time.Duration) bool {
+func waitForRetry(ctx context.Context, delay time.Duration) bool {
 	if delay <= 0 {
 		return ctx.Err() == nil
 	}

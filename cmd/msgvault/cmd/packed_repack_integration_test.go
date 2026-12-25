@@ -28,6 +28,7 @@ import (
 	msgexport "go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -88,7 +89,7 @@ func TestPackedRestoreReadsThroughAPIMCPAndExports(t *testing.T) {
 	require.NoError(os.WriteFile(loosePath, content, 0o600))
 	require.NoError(st.UpsertAttachment(t.Context(), messageID, "restored.bin", "application/octet-stream",
 		hash[:2]+"/"+hash, hash, len(content)))
-	sourceBlobs, err := attachmentstore.New(store.NewPackCatalog(st), attachmentsDir)
+	sourceBlobs, err := attachmentstore.New(packcatalog.New(st), attachmentsDir)
 	require.NoError(err)
 	t.Cleanup(func() { _ = sourceBlobs.Close() })
 	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
@@ -109,7 +110,7 @@ func TestPackedRestoreReadsThroughAPIMCPAndExports(t *testing.T) {
 	restoredStore, err := store.OpenForTest(t.Context(), res.DBPath)
 	require.NoError(err)
 	t.Cleanup(func() { _ = restoredStore.Close() })
-	restoredBlobs, err := attachmentstore.New(store.NewPackCatalog(restoredStore), filepath.Join(target, "attachments"))
+	restoredBlobs, err := attachmentstore.New(packcatalog.New(restoredStore), filepath.Join(target, "attachments"))
 	require.NoError(err)
 	t.Cleanup(func() { _ = restoredBlobs.Close() })
 

@@ -74,8 +74,9 @@ already holds is reported and left out. That email stays with its current
 holder, unlinked and unmerged. A blog that is a bare domain gets `https://`. A
 blog with another scheme, or one that is not a valid address, is left out. The
 company appears on the proposed card for approval. It reuses a
-matching organization, or creates one when none matches, as `--org` does. A
-company that matches several organizations is left out. Add it with
+matching organization, or creates one when none matches, [as `--org`
+does](people.md#create-a-person). If several organizations match and `--org`
+could not pick one, the company is left out. Add it with
 `msgvault employment add --person <id> --organization <id>`. A profile with no
 name uses an observed name from the login's linked participants, else the
 login. See the

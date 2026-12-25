@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/timeline"
@@ -152,6 +153,32 @@ func newTimelineTestServer(t *testing.T) timelineAPIFixture {
 		msg1ID: msg1ID,
 		evtRef: "evt:" + strconv.FormatInt(evtID, 10),
 	}
+}
+
+func TestTimelineContinuesLoopEvidence(t *testing.T) { //nolint:paralleltest // overrides the package-wide evidence budget
+	t.Cleanup(loops.OverrideListEvidenceBudgetForTest(0))
+	fx := newTimelineTestServer(t)
+	t.Cleanup(func() { shutdownLoopServer(t, fx.srv) })
+	read := func(query string) timeline.Timeline {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?"+query, nil)
+		req.Header.Set("X-Api-Key", "owner-key")
+		rec := httptest.NewRecorder()
+		fx.srv.Router().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var tl timeline.Timeline
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
+		return tl
+	}
+	const alice = "with=alice@example.test"
+	require.True(t, read(alice).LoopsIncomplete)
+	fx.srv.importWG.Wait()
+	require.False(t, read(alice).LoopsIncomplete)
+
+	// Bob's messages should still need preparation after viewing Alice.
+	const day = "date=2026-10-22"
+	require.True(t, read(day).LoopsIncomplete)
+	fx.srv.importWG.Wait()
+	assert.False(t, read(day).LoopsIncomplete)
 }
 
 func TestTimelineHTTPEndpoint(t *testing.T) {
@@ -448,6 +475,7 @@ func TestTimelineHTTPEndpoint(t *testing.T) {
 		fx.srv.Router().ServeHTTP(rec, req)
 		require.Equal(http.StatusOK, rec.Code, rec.Body.String())
 
+		fx.srv.importWG.Wait()
 		var cached int
 		require.NoError(fx.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM loop_message_evidence`).Scan(&cached))
 		assert.Equal(0, cached, "timeline GET must not write loop evidence while operationGate is busy")
@@ -489,6 +517,36 @@ func TestTimelineReadQueuesProjection(t *testing.T) {
 			srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline", nil))
 			assert.Equal(t, tc.status, rec.Code, rec.Body.String())
 			assert.Equal(t, []string{ActivityProjectionJob}, sched.startedJobs)
+		})
+	}
+}
+
+func TestFillsUncheckedMailWithCompleteCoverage(t *testing.T) {
+	for _, endpoint := range []string{"loops", "timeline"} {
+		t.Run(endpoint, func(t *testing.T) {
+			f := storetest.New(t)
+			f.PersistEmail(storetest.EmailSpec{From: "no-reply@example.test", To: []string{storetest.OwnerAddress}, Body: "Receipt.", SentAt: time.Now().Add(-48 * time.Hour)})
+			srv := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
+			t.Cleanup(func() { shutdownLoopServer(t, srv) })
+			if endpoint == "loops" {
+				fixture := loopFixture{f: f, router: srv.Router()}
+				assert.False(t, fixture.list(t, "").CoverageIncomplete)
+			} else {
+				projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+				require.NoError(t, err)
+				_, err = projector.RunOnce(t.Context())
+				require.NoError(t, err)
+				rec := httptest.NewRecorder()
+				srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline", nil))
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				var tl timeline.Timeline
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
+				assert.False(t, tl.LoopsIncomplete)
+			}
+			srv.importWG.Wait()
+			result, err := loops.List(t.Context(), f.Store, loops.Options{}, time.Now())
+			require.NoError(t, err)
+			assert.False(t, result.Unchecked)
 		})
 	}
 }

@@ -757,15 +757,19 @@ type CardDAVBookResponse struct {
 	WriteTarget        bool   `json:"write_target"`
 	Subscribed         bool   `json:"subscribed"`
 	LookupSource       bool   `json:"lookup_source"`
+	ChatHandles        bool   `json:"chat_handles,omitzero"`
 	NeedsFullReconcile bool   `json:"needs_full_reconcile"`
+	PublishPolicy      string `json:"publish_policy" enum:"manual,all"`
 }
 type CardDAVBooksResponse struct {
 	Books []CardDAVBookResponse `json:"books"`
 }
 type CardDAVBookRolesRequest struct {
-	WriteTarget  *bool `json:"write_target" nullable:"false"`
-	Subscribed   *bool `json:"subscribed" nullable:"false"`
-	LookupSource *bool `json:"lookup_source" nullable:"false"`
+	PublishPolicy *string `json:"publish_policy,omitempty" nullable:"false" enum:"manual,all" doc:"all publishes every eligible saved person on each sync and requires write_target; manual publishes only people you choose. Omit to keep the current write target’s policy. A book that stops being the write target returns to manual."`
+	ChatHandles   *bool   `json:"chat_handles,omitzero" nullable:"false" doc:"Include linked public chat handles on the write target. Omit to keep the setting while this book remains the target. Other books always store false."`
+	WriteTarget   *bool   `json:"write_target" nullable:"false"`
+	Subscribed    *bool   `json:"subscribed" nullable:"false"`
+	LookupSource  *bool   `json:"lookup_source" nullable:"false"`
 	// Expected refuses the change with carddav_roles_changed unless the
 	// book's roles and the write target still match what the caller read.
 	Expected *CardDAVBookRolesExpectation `json:"expected,omitempty" nullable:"false"`
@@ -1092,9 +1096,9 @@ func (c *CardDAVController) Runs(ctx context.Context, limit int, beforeID *int64
 	return result, nil
 }
 
-func (s *Server) registerCardDAVRoutes(api huma.API) {
-	s.registerCardDAVParticipantBindingRoutes(api)
-	s.registerMicrosoftCardDAVAuthorization(api)
+func registerCardDAVRoutes(api huma.API) {
+	registerCardDAVParticipantBindingRoutes(api)
+	registerMicrosoftCardDAVAuthorization(api)
 	authorize := rawAPIV1Operation("beginGoogleCardDAVAuthorization", http.MethodPost, "/carddav/google/authorize", "Start Google Contacts authorization in a browser")
 	authorize.Description = "Start sign-in from the msgvault Web UI. The Origin header must match the redirect_uri origin, and redirect_uri must be the Web UI's root URL. For terminal authorization, use msgvault carddav authorize-google."
 	authorize.Parameters = append(authorize.Parameters, &huma.Param{Name: "Origin", In: "header", Required: true,
@@ -1103,11 +1107,11 @@ func (s *Server) registerCardDAVRoutes(api huma.API) {
 	authorize.Responses = jsonResponsesFor[CardDAVGoogleAuthorizeResponse](api)
 	addErrorResponses(api, authorize.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
 	addCardDAVRetryAfterHeader(authorize.Responses)
-	registerRawHumaRoute(api, authorize, s.handleGoogleCardDAVAuthorize)
-	registerAPIV1RawHumaNDJSONRouteWithRequest[CardDAVGoogleSignInRequest, mailSignInEvent](api, "startGoogleCardDAVSignIn", http.MethodPost, "/carddav/google/sign-in", "Sign in to Google Contacts through the daemon's loopback callback", s.handleGoogleCardDAVSignIn)
-	registerCardDAVJSONRouteWithRequest[CardDAVGoogleCallbackRequest, StatusMessageResponse](api, "completeGoogleCardDAVAuthorization", http.MethodPost, "/carddav/google/callback", "Complete Google Contacts authorization", s.handleGoogleCardDAVCallback, http.StatusBadRequest, http.StatusServiceUnavailable)
-	registerCardDAVJSONRoute[CardDAVConnectionsResponse](api, "listCardDAVConnections", http.MethodGet, "/carddav/connections", "List saved CardDAV connections", s.handleCardDAVConnections, http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerCardDAVJSONRoute[CardDAVStatusResponse](api, "getCardDAVStatus", http.MethodGet, "/carddav/status", "Get CardDAV synchronization status", s.handleCardDAVStatus, http.StatusInternalServerError, http.StatusServiceUnavailable)
+	registerRawHumaRoute(api, authorize, withServer((*Server).handleGoogleCardDAVAuthorize))
+	registerAPIV1RawHumaNDJSONRouteWithRequest[CardDAVGoogleSignInRequest, mailSignInEvent](api, "startGoogleCardDAVSignIn", http.MethodPost, "/carddav/google/sign-in", "Sign in to Google Contacts through the daemon's loopback callback", withServer((*Server).handleGoogleCardDAVSignIn))
+	registerCardDAVJSONRouteWithRequest[CardDAVGoogleCallbackRequest, StatusMessageResponse](api, "completeGoogleCardDAVAuthorization", http.MethodPost, "/carddav/google/callback", "Complete Google Contacts authorization", withServer((*Server).handleGoogleCardDAVCallback), http.StatusBadRequest, http.StatusServiceUnavailable)
+	registerCardDAVJSONRoute[CardDAVConnectionsResponse](api, "listCardDAVConnections", http.MethodGet, "/carddav/connections", "List saved CardDAV connections", withServer((*Server).handleCardDAVConnections), http.StatusInternalServerError, http.StatusServiceUnavailable)
+	registerCardDAVJSONRoute[CardDAVStatusResponse](api, "getCardDAVStatus", http.MethodGet, "/carddav/status", "Get CardDAV synchronization status", withServer((*Server).handleCardDAVStatus), http.StatusInternalServerError, http.StatusServiceUnavailable)
 	runs := rawAPIV1Operation("listCardDAVRuns", http.MethodGet, "/carddav/runs", "List CardDAV synchronization runs")
 	limit := queryIntegerParam("limit", "Maximum runs to return (default 25, max 100)")
 	minimum, maximum := float64(1), float64(100)
@@ -1117,20 +1121,20 @@ func (s *Server) registerCardDAVRoutes(api huma.API) {
 	runs.Parameters = append(runs.Parameters, limit, before, cardDAVConnectionParam())
 	runs.Responses = jsonResponsesFor[CardDAVRunsResponse](api)
 	addErrorResponses(api, runs.Responses, http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, runs, s.handleCardDAVRuns)
-	registerCardDAVJSONRouteWithRequest[CardDAVAccountRequest, CardDAVAccountResponse](api, "testCardDAVAccount", http.MethodPost, "/carddav/account/test", "Test a CardDAV account", s.handleCardDAVAccountTest, http.StatusBadRequest, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
-	registerCardDAVJSONRouteWithRequest[CardDAVAccountRequest, CardDAVAccountResponse](api, "saveCardDAVAccount", http.MethodPut, "/carddav/account", "Discover and save a CardDAV account", s.handleCardDAVAccountSave, http.StatusBadRequest, http.StatusConflict, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
-	registerCardDAVJSONRoute[CardDAVBooksResponse](api, "listCardDAVBooks", http.MethodGet, "/carddav/books", "List CardDAV address books", s.handleCardDAVBooks, http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerCardDAVIDJSONRouteWithRequest[CardDAVBookRolesRequest, CardDAVBookResponse](api, "updateCardDAVBookRoles", http.MethodPatch, "/carddav/books/{id}", "id", "Update CardDAV address book roles", s.handleCardDAVBookRoles, http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerCardDAVIDJSONRoute[CardDAVPublicationResponse](api, "getCardDAVPublication", http.MethodGet, "/carddav/publications/{person_id}", "person_id", "Get CardDAV publication state", s.handleCardDAVPublication, http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerCardDAVIDJSONRoute[CardDAVPublicationResponse](api, "publishCardDAVPerson", http.MethodPost, "/carddav/publications/{person_id}", "person_id", "Publish a person to CardDAV", s.handleCardDAVPublish, http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
-	registerCardDAVIDJSONRoute[CardDAVPublicationPreviewResponse](api, "previewCardDAVPublication", http.MethodGet, "/carddav/publications/{person_id}/preview", "person_id", "Preview the exact vCard and approval token for a person's publication", s.handleCardDAVPublicationPreview, http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
-	registerCardDAVIDJSONRouteWithRequest[CardDAVPublicationApprovalRequest, CardDAVPublicationResponse](api, "approveCardDAVPublication", http.MethodPost, "/carddav/publications/{person_id}/approve", "person_id", "Approve a publication preview; conflicts require explicit resolution", s.handleCardDAVPublicationApprove, http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
-	registerCardDAVIDJSONRoute[CardDAVPublicationResponse](api, "unpublishCardDAVPerson", http.MethodDelete, "/carddav/publications/{person_id}", "person_id", "Unpublish a person from CardDAV", s.handleCardDAVUnpublish, http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
-	registerCardDAVJSONRoute[CardDAVConflictsResponse](api, "listCardDAVConflicts", http.MethodGet, "/carddav/conflicts", "List unresolved CardDAV conflicts", s.handleCardDAVConflicts, http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerCardDAVIDJSONRoute[CardDAVConflictDetailResponse](api, "getCardDAVConflict", http.MethodGet, "/carddav/conflicts/{id}", "id", "Inspect a CardDAV conflict", s.handleCardDAVConflict, http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerCardDAVIDJSONRouteWithRequest[CardDAVResolveRequest, CardDAVConflictResolutionResponse](api, "resolveCardDAVConflict", http.MethodPost, "/carddav/conflicts/{id}/resolve", "id", "Resolve a CardDAV conflict", s.handleCardDAVResolve, http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
-	registerCardDAVJSONRouteWithRequest[CardDAVSyncRequest, carddav.SyncResult](api, "syncCardDAV", http.MethodPost, "/carddav/sync", "Trigger CardDAV synchronization", s.handleCardDAVSync, http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
+	registerRawHumaRoute(api, runs, withServer((*Server).handleCardDAVRuns))
+	registerCardDAVJSONRouteWithRequest[CardDAVAccountRequest, CardDAVAccountResponse](api, "testCardDAVAccount", http.MethodPost, "/carddav/account/test", "Test a CardDAV account", withServer((*Server).handleCardDAVAccountTest), http.StatusBadRequest, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
+	registerCardDAVJSONRouteWithRequest[CardDAVAccountRequest, CardDAVAccountResponse](api, "saveCardDAVAccount", http.MethodPut, "/carddav/account", "Discover and save a CardDAV account", withServer((*Server).handleCardDAVAccountSave), http.StatusBadRequest, http.StatusConflict, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
+	registerCardDAVJSONRoute[CardDAVBooksResponse](api, "listCardDAVBooks", http.MethodGet, "/carddav/books", "List CardDAV address books", withServer((*Server).handleCardDAVBooks), http.StatusInternalServerError, http.StatusServiceUnavailable)
+	registerCardDAVIDJSONRouteWithRequest[CardDAVBookRolesRequest, CardDAVBookResponse](api, "updateCardDAVBookRoles", http.MethodPatch, "/carddav/books/{id}", "id", "Update CardDAV address book roles", withServer((*Server).handleCardDAVBookRoles), http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError, http.StatusServiceUnavailable)
+	registerCardDAVIDJSONRoute[CardDAVPublicationResponse](api, "getCardDAVPublication", http.MethodGet, "/carddav/publications/{person_id}", "person_id", "Get CardDAV publication state", withServer((*Server).handleCardDAVPublication), http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable)
+	registerCardDAVIDJSONRoute[CardDAVPublicationResponse](api, "publishCardDAVPerson", http.MethodPost, "/carddav/publications/{person_id}", "person_id", "Publish a person to CardDAV", withServer((*Server).handleCardDAVPublish), http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
+	registerCardDAVIDJSONRoute[CardDAVPublicationPreviewResponse](api, "previewCardDAVPublication", http.MethodGet, "/carddav/publications/{person_id}/preview", "person_id", "Preview the exact vCard and approval token for a person's publication", withServer((*Server).handleCardDAVPublicationPreview), http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
+	registerCardDAVIDJSONRouteWithRequest[CardDAVPublicationApprovalRequest, CardDAVPublicationResponse](api, "approveCardDAVPublication", http.MethodPost, "/carddav/publications/{person_id}/approve", "person_id", "Approve a publication preview; conflicts require explicit resolution", withServer((*Server).handleCardDAVPublicationApprove), http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
+	registerCardDAVIDJSONRoute[CardDAVPublicationResponse](api, "unpublishCardDAVPerson", http.MethodDelete, "/carddav/publications/{person_id}", "person_id", "Unpublish a person from CardDAV", withServer((*Server).handleCardDAVUnpublish), http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
+	registerCardDAVJSONRoute[CardDAVConflictsResponse](api, "listCardDAVConflicts", http.MethodGet, "/carddav/conflicts", "List unresolved CardDAV conflicts", withServer((*Server).handleCardDAVConflicts), http.StatusInternalServerError, http.StatusServiceUnavailable)
+	registerCardDAVIDJSONRoute[CardDAVConflictDetailResponse](api, "getCardDAVConflict", http.MethodGet, "/carddav/conflicts/{id}", "id", "Inspect a CardDAV conflict", withServer((*Server).handleCardDAVConflict), http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable)
+	registerCardDAVIDJSONRouteWithRequest[CardDAVResolveRequest, CardDAVConflictResolutionResponse](api, "resolveCardDAVConflict", http.MethodPost, "/carddav/conflicts/{id}/resolve", "id", "Resolve a CardDAV conflict", withServer((*Server).handleCardDAVResolve), http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
+	registerCardDAVJSONRouteWithRequest[CardDAVSyncRequest, carddav.SyncResult](api, "syncCardDAV", http.MethodPost, "/carddav/sync", "Trigger CardDAV synchronization", withServer((*Server).handleCardDAVSync), http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
 }
 
 func (s *Server) handleCardDAVStatus(w http.ResponseWriter, r *http.Request) {
@@ -1268,7 +1272,7 @@ func registerCardDAVIDJSONRoute[Resp any](api huma.API, operationID, method, pat
 	if operationID == "unpublishCardDAVPerson" {
 		minimum := float64(1)
 		op.Parameters = append(op.Parameters, &huma.Param{Name: "expected_address_book_id", In: queryParamLocation,
-			Description: "Refuse with carddav_publication_changed unless the person is published in this book and it is the write target",
+			Description: "Require the current write target and any existing publication to match this book or return carddav_publication_changed. For an unpublished person, record an exclusion from automatic publication.",
 			Schema:      &huma.Schema{Type: huma.TypeInteger, Format: formatInt64, Minimum: &minimum}})
 	}
 	op.Responses = jsonResponsesFor[Resp](api)
@@ -1432,23 +1436,28 @@ func (s *Server) writeCardDAVOperationError(
 		writeError(w, http.StatusConflict, "carddav_conflict_stale", "CardDAV conflict changed; refresh before trying again")
 	case errors.Is(err, carddav.ErrCardDAVConflictPending):
 		writeError(w, http.StatusConflict, "carddav_conflict_pending", "Resolve the existing CardDAV conflict before trying again")
+	case errors.Is(err, store.ErrCardDAVResourceAmbiguous):
+		writeError(w, http.StatusConflict, "carddav_resource_ambiguous", "This person has more than one card in this address book. Split the merge that added the extra one (History, or msgvault person split). If there isn't one, delete the extra card and sync.")
 	case errors.Is(err, store.ErrCardDAVPublicationPending):
 		writeError(w, http.StatusConflict, "carddav_publication_pending", "CardDAV publication is pending; refresh before trying again")
 	case errors.Is(err, store.ErrCardDAVInferenceReviewRequired):
 		writeError(w, http.StatusConflict, "carddav_inference_review_required", "Inferred profile changes need review; preview the publication and approve it with the returned token")
 	case errors.Is(err, store.ErrCardDAVPublicationChanged):
 		writeError(w, http.StatusConflict, "carddav_publication_changed", "CardDAV publication changed; read it again before retrying")
+	case errors.Is(err, store.ErrCardDAVPublishPolicyNeedsWriteTarget), errors.Is(err, store.ErrCardDAVInvalidPublishPolicy):
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 	case errors.Is(err, store.ErrCardDAVRolesChanged):
 		writeError(w, http.StatusConflict, "carddav_roles_changed", "CardDAV address book roles changed; read the books again before retrying")
 	case errors.Is(err, store.ErrCardDAVReviewStale):
 		writeError(w, http.StatusConflict, "carddav_review_stale", "CardDAV publication review is stale; preview again before approving")
+	case errors.Is(err, store.ErrCardDAVChatHandlesTarget):
+		writeError(w, http.StatusBadRequest, "bad_request", "chat_handles requires write_target and subscribed")
 	case errors.Is(err, store.ErrCardDAVStalePlan),
 		errors.Is(err, store.ErrCardDAVSyncActive),
 		errors.Is(err, store.ErrCardDAVWriteTargetSubscribed),
 		errors.Is(err, store.ErrCardDAVReadOnlyAddressBook),
 		errors.Is(err, store.ErrCardDAVRoleChangePending),
 		errors.Is(err, store.ErrCardDAVPublicationMismatch),
-		errors.Is(err, store.ErrCardDAVResourceAmbiguous),
 		errors.Is(err, store.ErrCardDAVNoWriteTarget):
 		writeError(w, http.StatusConflict, "conflict", message)
 	case errors.Is(err, store.ErrCardDAVRetryAfter):
@@ -1479,7 +1488,7 @@ func setCardDAVRetryAfterHeader(w http.ResponseWriter, delay time.Duration) {
 }
 
 func bookResponse(b store.CardDAVAddressBook) CardDAVBookResponse {
-	return CardDAVBookResponse{ID: b.ID, AccountID: b.AccountID, Name: b.DisplayName, URL: b.CanonicalURL, WriteTarget: b.IsWriteTarget, Subscribed: b.IsSubscribed, LookupSource: b.IsLookupSource, NeedsFullReconcile: b.NeedsFullReconcile}
+	return CardDAVBookResponse{ID: b.ID, AccountID: b.AccountID, Name: b.DisplayName, URL: b.CanonicalURL, WriteTarget: b.IsWriteTarget, Subscribed: b.IsSubscribed, LookupSource: b.IsLookupSource, NeedsFullReconcile: b.NeedsFullReconcile, ChatHandles: b.IsChatHandles, PublishPolicy: b.PublishPolicy}
 }
 func (s *Server) handleCardDAVBooks(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil {
@@ -1619,14 +1628,19 @@ func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req CardDAVBookRolesRequest
-	if !decodeCardDAV(w, r, &req) {
+	fields, ok := decodeEntityRequestFields(w, r, &req, "CardDAV book roles")
+	if !ok {
+		return
+	}
+	if isJSONNull(fields["chat_handles"]) {
+		writeError(w, http.StatusBadRequest, "bad_request", "chat_handles must be a boolean")
 		return
 	}
 	if req.WriteTarget == nil || req.Subscribed == nil || req.LookupSource == nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "write_target, subscribed, and lookup_source are required")
 		return
 	}
-	roles := carddav.BookRoles{WriteTarget: *req.WriteTarget, Subscribed: *req.Subscribed, LookupSource: *req.LookupSource}
+	roles := carddav.BookRoles{WriteTarget: *req.WriteTarget, Subscribed: *req.Subscribed, LookupSource: *req.LookupSource, PublishPolicy: req.PublishPolicy, ChatHandles: req.ChatHandles}
 	if e := req.Expected; e != nil {
 		if e.Subscribed == nil || e.LookupSource == nil || e.WriteTargetBookID == nil || *e.WriteTargetBookID < 0 {
 			writeError(w, http.StatusBadRequest, "bad_request", "expected needs subscribed, lookup_source, and a write_target_book_id of 0 or more")

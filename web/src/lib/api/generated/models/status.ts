@@ -19,6 +19,8 @@ export interface Status {
   journal_cursor: number;
   journal_high_water: number;
   journal_lag: number;
+  /** The built-in model indexes attachments on the daemon's computer */
+  local: boolean;
   reconciliation_complete: boolean;
   retryable: number;
   stale: number;

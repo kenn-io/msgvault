@@ -18,12 +18,12 @@ type ContactRouteStore interface {
 
 var _ ContactRouteStore = (*store.Store)(nil)
 
-func (s *Server) registerContactRouteRoutes(api huma.API) {
+func registerContactRouteRoutes(api huma.API) {
 	candidates := rawAPIV1Operation("findContactCandidates", http.MethodGet, "/people/contact-candidates", "Find durable people by saved or observed names without selecting a duplicate")
 	candidates.Parameters = []*huma.Param{queryStringParam("query", "Literal name tokens; all tokens must match. 1..256 UTF-8 bytes, at most 16 tokens. Wildcards are literal.", true), contactIntegerParam("limit", 1, 100), contactIntegerParam("after_id", 0, 0)}
 	candidates.Responses = jsonResponsesFor[store.ContactCandidatePage](api)
 	addErrorResponses(api, candidates.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, candidates, s.handleFindContactCandidates)
+	registerRawHumaRoute(api, candidates, withServer((*Server).handleFindContactCandidates))
 
 	routes := rawAPIV1Operation("getPersonMessagingRoutes", http.MethodGet, "/people/messaging-routes", "Read one person's archived messaging routes and contact evidence by stable UID")
 	routes.Parameters = []*huma.Param{queryStringParam("person_uid", "Canonical or retired person UID. Tombstones return 410; unknown UIDs return 404.", true), queryStringParam("network", "Lowercase service name such as whatsapp or discord; unknown networks remain visible as unresolved.", false), contactIntegerParam("source_id", 0, 0), contactIntegerParam("limit", 1, 100)}
@@ -32,7 +32,7 @@ func (s *Server) registerContactRouteRoutes(api huma.API) {
 	}
 	routes.Responses = jsonResponsesFor[store.PersonMessagingRoutesPage](api)
 	addErrorResponses(api, routes.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, routes, s.handleGetPersonMessagingRoutes)
+	registerRawHumaRoute(api, routes, withServer((*Server).handleGetPersonMessagingRoutes))
 }
 
 func contactIntegerParam(name string, minimum, maximum float64) *huma.Param {

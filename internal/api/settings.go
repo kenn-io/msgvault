@@ -355,6 +355,8 @@ var settingsCatalog = []settingDefinition{
 	intSetting("teams.max_media_mb", settingsGroupAttachments, func(c *config.Config) int { return c.Teams.MaxMediaMB }),
 	intSetting("imessage.media_max_participants", settingsGroupAttachments, func(c *config.Config) int { return c.IMessage.MediaMaxParticipants }),
 	intSetting("imessage.max_media_mb", settingsGroupAttachments, func(c *config.Config) int { return c.IMessage.MaxMediaMB }),
+	configuredBoolSetting("telegram.media", settingsGroupAttachments, func(c *config.Config) bool { return c.Telegram.MediaEnabled() }, func(c *config.Config) bool { return c.Telegram.Media == nil }),
+	intSetting("telegram.max_media_mb", settingsGroupAttachments, func(c *config.Config) int { return c.Telegram.MaxMediaMB }),
 	stringSetting("activity.timezone", "archive", nil, func(c *config.Config) string { return c.Activity.Timezone }),
 	intSetting("activity.max_direct_counterparts", "archive", func(c *config.Config) int { return c.Activity.MaxDirectCounterparts }),
 	intSetting("activity.batch_size", "archive", func(c *config.Config) int { return c.Activity.BatchSize }),
@@ -383,12 +385,12 @@ var settingsCatalog = []settingDefinition{
 	stringSetting("integrations.kata.default_project", "integrations", nil, func(c *config.Config) string { return c.Integrations.Kata.DefaultProject }),
 }
 
-func (s *Server) registerSettingsRoutes(api huma.API) {
+func registerSettingsRoutes(api huma.API) {
 	get := rawAPIV1Operation("getSettings", http.MethodGet, "/settings", "Get browser-managed settings")
 	get.Responses = jsonResponsesFor[SettingsResponse](api)
 	addSettingsETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
 	addSettingsCredentialETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, get, s.handleGetSettings)
+	registerRawHumaRoute(api, get, withServer((*Server).handleGetSettings))
 
 	patch := rawAPIV1Operation("patchSettings", http.MethodPatch, "/settings", "Update browser-managed settings")
 	patch.Parameters = append(patch.Parameters, &huma.Param{
@@ -411,10 +413,10 @@ func (s *Server) registerSettingsRoutes(api huma.API) {
 	}
 	addSettingsETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
 	addSettingsCredentialETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, patch, s.handlePatchSettings)
-	s.registerProviderCredentialSettingsRoutes(api)
-	s.registerPersonEnrichmentSettingsRoute(api)
-	s.registerPeopleInferenceSettingsRoute(api)
+	registerRawHumaRoute(api, patch, withServer((*Server).handlePatchSettings))
+	registerProviderCredentialSettingsRoutes(api)
+	registerPersonEnrichmentSettingsRoute(api)
+	registerPeopleInferenceSettingsRoute(api)
 }
 
 func addSettingsETagHeader(response *huma.Response) {
@@ -641,22 +643,9 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	enabled, endpoint, touched := current.Integrations.Kata.Enabled, current.Integrations.Kata.Endpoint, false
-	for _, edit := range edits {
-		switch edit.Key {
-		case "integrations.kata.enabled":
-			enabled = edit.Value.(bool) //nolint:forcetypeassert // settingsEdits validates and converts the value.
-			touched = true
-		case "integrations.kata.endpoint":
-			endpoint = edit.Value.(string) //nolint:forcetypeassert // settingsEdits validates and converts the value.
-			touched = true
-		}
-	}
-	if touched && enabled && strings.TrimSpace(endpoint) == "" {
-		if _, err := taskclient.DiscoverLocalKata(r.Context()); err != nil {
-			writeError(w, http.StatusUnprocessableEntity, "validation_failed", taskclient.LocalKataMessage())
-			return
-		}
+	if message := connectionProblem(r.Context(), current.Integrations, edits); message != "" {
+		writeError(w, http.StatusUnprocessableEntity, "validation_failed", message)
+		return
 	}
 	suppressionEdits, updatedCredentials, generatedSuppression, err :=
 		prepareFirstEnrichmentEnable(current, request.Updates, credentials)
@@ -701,6 +690,59 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(settingsCredentialETagHeader, credentials.ETag)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, response)
+}
+
+// connectionProblem says why an enabled task or Kata connection these edits
+// change can't work after a restart, or "" when nothing is known to stop it.
+func connectionProblem(ctx context.Context, current config.IntegrationsConfig, edits []config.Edit) string {
+	tasks, kata := current.Tasks, current.Kata
+	tasksEdited, kataEdited := false, false
+	for _, edit := range edits {
+		tasksEdited = tasksEdited || strings.HasPrefix(edit.Key, "integrations.tasks.")
+		kataEdited = kataEdited || strings.HasPrefix(edit.Key, "integrations.kata.")
+		switch value := edit.Value.(type) {
+		case bool:
+			switch edit.Key {
+			case "integrations.tasks.enabled":
+				tasks.Enabled = value
+			case "integrations.kata.enabled":
+				kata.Enabled = value
+			case "integrations.kata.trust_private_network":
+				kata.TrustPrivateNetwork = value
+			}
+		case string:
+			switch edit.Key {
+			case "integrations.tasks.endpoint":
+				tasks.Endpoint = value
+			case "integrations.tasks.api_key":
+				tasks.APIKey = value
+			case "integrations.kata.endpoint":
+				kata.Endpoint = value
+			case "integrations.kata.api_key":
+				kata.APIKey = value
+			}
+		}
+	}
+	needsKey := func(options taskclient.ClientOptions) bool {
+		_, err := taskclient.New(options)
+		return errors.Is(err, taskclient.ErrAuthenticationRequired)
+	}
+	if tasksEdited && tasks.Enabled && needsKey(taskclient.ClientOptions{Endpoint: tasks.Endpoint, APIKey: tasks.APIKey}) {
+		return taskclient.KeyRequiredMessage
+	}
+	if !kataEdited || !kata.Enabled {
+		return ""
+	}
+	if strings.TrimSpace(kata.Endpoint) == "" {
+		if _, err := taskclient.DiscoverLocalKata(ctx); err != nil {
+			return taskclient.NoLocalKataMessage
+		}
+		return ""
+	}
+	if needsKey(taskclient.ClientOptions{Endpoint: kata.Endpoint, APIKey: kata.APIKey, TrustPrivateNetwork: kata.TrustPrivateNetwork}) {
+		return taskclient.KeyRequiredMessage
+	}
+	return ""
 }
 
 func writeFirstEnrichmentEnableError(w http.ResponseWriter, err error) {
@@ -1126,7 +1168,7 @@ func validateSettingUpdate(key string, value any, options []string) error {
 	case "log.sql_slow_ms", "beeper.media_max_participants", "beeper.max_media_mb",
 		"slack.media_max_participants", "slack.max_media_mb", "inline.media_max_participants", "inline.max_media_mb", "discord.media_max_participants",
 		"discord.max_media_mb", "teams.media_max_participants", "teams.max_media_mb",
-		"imessage.media_max_participants", "imessage.max_media_mb",
+		"imessage.media_max_participants", "imessage.max_media_mb", "telegram.max_media_mb",
 		"vector.search.max_page_size_hybrid":
 		integer, ok := value.(int)
 		if !ok || integer < 0 {

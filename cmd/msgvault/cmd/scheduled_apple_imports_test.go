@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/imessage"
 	"go.kenn.io/msgvault/internal/store"
@@ -125,7 +126,7 @@ func TestRunScheduledIMessage(t *testing.T) {
 		st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 		req.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-		_, err = buildCache(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+		_, err = cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
 		req.NoError(err)
 		_, err = st.DB().ExecContext(t.Context(), `UPDATE participants SET display_name = 'Renamed peer' WHERE email_address = 'peer@example.test'`)
 		req.NoError(err)
@@ -133,7 +134,7 @@ func TestRunScheduledIMessage(t *testing.T) {
 		var title string
 		req.NoError(st.DB().QueryRowContext(t.Context(), `SELECT title FROM conversations`).Scan(&title))
 		check.Equal("Renamed peer", title)
-		stale := cacheNeedsBuildForScheduledRefresh(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
+		stale := cachebuild.NeedsBuildForScheduledRefresh(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
 		check.True(stale.NeedsBuild)
 		check.True(stale.HasConversationTypeDrift)
 		check.False(stale.FullRebuild)
@@ -160,9 +161,9 @@ func TestRunScheduledIMessage(t *testing.T) {
 		src, err := resolveImessageSource(st)
 		require.NoError(err)
 		require.NoError(st.AddAccountIdentity(src.ID, cfg.IMessage.Me, "manual"))
-		_, err = buildCache(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+		_, err = cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
 		require.NoError(err)
-		assert.False(cacheNeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild)
+		assert.False(cachebuild.NeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild)
 		_, err = chat.ExecContext(t.Context(), `UPDATE message SET text = 'Edited message'`)
 		require.NoError(err)
 		src, err = st.GetSourceByID(src.ID)
@@ -174,10 +175,10 @@ func TestRunScheduledIMessage(t *testing.T) {
 		require.NoError(err)
 		require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encoded)))
 		require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
-		edited := cacheNeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
+		edited := cachebuild.NeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
 		assert.True(edited.NeedsBuild)
 		assert.True(edited.FullRebuild)
-		_, err = buildCache(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+		_, err = cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
 		require.NoError(err)
 		_, err = chat.ExecContext(t.Context(), `UPDATE message SET date = ?`, int64(math.MaxInt64))
 		require.NoError(err)
@@ -192,7 +193,7 @@ func TestRunScheduledIMessage(t *testing.T) {
 		run, err := st.GetLastSuccessfulSyncByType(t.Context(), src.ID, "imessage_import")
 		require.NoError(err)
 		assert.Equal(int64(1), run.MessagesUpdated)
-		stale := cacheNeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
+		stale := cachebuild.NeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
 		assert.True(stale.NeedsBuild)
 		assert.True(stale.FullRebuild)
 	})
@@ -281,7 +282,7 @@ func TestScheduledAppleImportFailingToOpenRecordsFailedRun(t *testing.T) {
 			ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 			path := tc.fixture(t)
 			require.NoError(tc.run(ctx, st, path))
-			_, err := buildCache(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+			_, err := cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
 			require.NoError(err)
 
 			runErr := tc.run(ctx, st, missing(t))
@@ -295,7 +296,7 @@ func TestScheduledAppleImportFailingToOpenRecordsFailedRun(t *testing.T) {
 			assert.Equal(store.SyncStatusFailed, run.Status)
 			require.True(run.ErrorMessage.Valid)
 			assert.Equal(runErr.Error(), run.ErrorMessage.String)
-			assert.False(cacheNeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild,
+			assert.False(cachebuild.NeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild,
 				"an attempt that wrote nothing must not force a cache rebuild")
 
 			require.NoError(tc.run(ctx, st, path))

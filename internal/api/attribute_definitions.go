@@ -97,7 +97,7 @@ type PatchAttributeDefinitionRequest struct {
 	IsActive     *bool   `json:"is_active,omitzero" nullable:"false"`
 }
 
-func (s *Server) registerAttributeDefinitionRoutes(api huma.API) {
+func registerAttributeDefinitionRoutes(api huma.API) {
 	list := rawAPIV1Operation("listAttributeDefinitions", http.MethodGet,
 		"/attribute-definitions", "List portable attribute definitions")
 	list.Parameters = append(list.Parameters,
@@ -105,7 +105,7 @@ func (s *Server) registerAttributeDefinitionRoutes(api huma.API) {
 		queryBooleanParam("include_hidden", "Include deactivated definitions"))
 	list.Responses = jsonResponsesFor[AttributeDefinitionsResponse](api)
 	addErrorResponses(api, list.Responses, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, list, s.handleListAttributeDefinitions)
+	registerRawHumaRoute(api, list, withServer((*Server).handleListAttributeDefinitions))
 
 	create := rawAPIV1Operation("createAttributeDefinition", http.MethodPost,
 		"/attribute-definitions", "Create a user attribute definition")
@@ -114,7 +114,7 @@ func (s *Server) registerAttributeDefinitionRoutes(api huma.API) {
 	addAttributeDefinitionETagHeader(create.Responses[httpStatusKey(http.StatusCreated)])
 	addErrorResponses(api, create.Responses, http.StatusBadRequest,
 		http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, create, s.handleCreateAttributeDefinition)
+	registerRawHumaRoute(api, create, withServer((*Server).handleCreateAttributeDefinition))
 
 	get := rawAPIV1Operation("getAttributeDefinition", http.MethodGet,
 		"/attribute-definitions/{id}", "Get one attribute definition")
@@ -122,7 +122,7 @@ func (s *Server) registerAttributeDefinitionRoutes(api huma.API) {
 	get.Responses = jsonResponsesFor[store.AttributeDefinition](api)
 	addAttributeDefinitionETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
 	addErrorResponses(api, get.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, get, s.handleGetAttributeDefinition)
+	registerRawHumaRoute(api, get, withServer((*Server).handleGetAttributeDefinition))
 
 	patch := rawAPIV1Operation("patchAttributeDefinition", http.MethodPatch,
 		"/attribute-definitions/{id}", "Update mutable attribute definition fields")
@@ -133,7 +133,7 @@ func (s *Server) registerAttributeDefinitionRoutes(api huma.API) {
 	addAttributeDefinitionETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
 	addErrorResponses(api, patch.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, patch, s.handlePatchAttributeDefinition)
+	registerRawHumaRoute(api, patch, withServer((*Server).handlePatchAttributeDefinition))
 
 	remove := rawAPIV1Operation("deleteAttributeDefinition", http.MethodDelete,
 		"/attribute-definitions/{id}", "Delete a user attribute definition")
@@ -143,7 +143,7 @@ func (s *Server) registerAttributeDefinitionRoutes(api huma.API) {
 	remove.Responses["default"] = errorResponseFor(api)
 	addErrorResponses(api, remove.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, remove, s.handleDeleteAttributeDefinition)
+	registerRawHumaRoute(api, remove, withServer((*Server).handleDeleteAttributeDefinition))
 }
 
 func (s *Server) handleListAttributeDefinitions(w http.ResponseWriter, r *http.Request) {

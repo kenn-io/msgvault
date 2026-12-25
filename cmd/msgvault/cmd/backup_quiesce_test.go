@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
 )
 
 // quiesceFreezeCoordinator plays the daemon's side of a backup freeze for
@@ -131,7 +132,7 @@ func TestBackupQuiesceOrderingAndGating(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		analyticsDir := filepath.Join(t.TempDir(), "analytics")
-		other, err := cacheBuilderFileLock(analyticsDir)
+		other, err := cachebuild.CacheBuilderFileLock(analyticsDir)
 		require.NoError(err)
 		held, err := other.TryLock()
 		require.NoError(err)
@@ -236,7 +237,7 @@ func TestBackupQuiesceOrderingAndGating(t *testing.T) {
 // dropping it.
 func builderLockFree(t *testing.T, analyticsDir string) bool {
 	t.Helper()
-	probe, err := cacheBuilderFileLock(analyticsDir)
+	probe, err := cachebuild.CacheBuilderFileLock(analyticsDir)
 	require.NoError(t, err)
 	got, err := probe.TryLock()
 	require.NoError(t, err)

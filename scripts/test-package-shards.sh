@@ -38,7 +38,9 @@ test_binary="$work/tests"
 # as verbose test output.
 (cd "$script_dir" && go build -o "$work/gotestsum" gotest.tools/gotestsum && go build -o "$work/test2json" cmd/test2json)
 
-go test -c -o "$test_binary" ${tags:+-tags "$tags"} "$package"
+# Like go test without -c, leave out debugger data, which slows linking a lot.
+# Stack traces do not need it.
+go test -c -ldflags="-s -w" -o "$test_binary" ${tags:+-tags "$tags"} "$package"
 if [ ! -x "$test_binary" ]; then
 	# go test -c writes nothing for a package without test files.
 	echo "No tests found in $package"

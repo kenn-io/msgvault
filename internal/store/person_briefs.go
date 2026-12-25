@@ -118,7 +118,8 @@ type PersonBriefInsert struct {
 // item as unsupported rather than hiding it.
 type PersonBriefEvidencePointer struct {
 	// PacketEvidenceID joins saved structure to aligned pointers on API reads.
-	PacketEvidenceID string    `json:"-"`
+	PacketEvidenceID string `json:"-"`
+	sourceVersion    string
 	Ordinal          int       `json:"ordinal"`
 	EvidenceID       int64     `json:"evidence_id"`
 	EvidenceKey      string    `json:"evidence_key"`
@@ -127,6 +128,11 @@ type PersonBriefEvidencePointer struct {
 	Directness       string    `json:"directness"`
 	EventTime        time.Time `json:"event_time"`
 	Supported        bool      `json:"evidence_supported"`
+}
+
+// IsVerifiedEmail reports whether this citation depends on a receiver pin.
+func (p PersonBriefEvidencePointer) IsVerifiedEmail() bool {
+	return strings.HasPrefix(p.sourceVersion, briefEmailVersionFamily)
 }
 
 // PersonBriefEligibility is one enrolled and tracked person with the metadata a
@@ -391,18 +397,31 @@ func (s *Store) ListPersonBriefEvidenceContext(
 	ctx context.Context, briefID int64,
 ) ([]PersonBriefEvidencePointer, error) {
 	erasurePending := s.evidenceErasurePendingContext(ctx)
-	rows, err := s.db.QueryContext(ctx, s.Rebind(`
+	pointers, err := s.personBriefEvidence(ctx, s.db, briefID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.redactDeletedMessageBriefEvidence(ctx, ReadDBContext(ctx, s.db.DB), erasurePending, pointers); err != nil {
+		return nil, err
+	}
+	return pointers, nil
+}
+
+const personBriefEvidenceSupportSQL = `(SELECT event.supported
+	FROM person_fact_evidence_status_events event
+	JOIN person_fact_generations generation ON generation.id = event.generation_id
+	WHERE event.person_id = evidence.person_id
+	  AND event.evidence_key = evidence.evidence_key
+	  AND event.source_version = evidence.source_version
+	ORDER BY generation.resolved_at DESC, event.id DESC
+	LIMIT 1)`
+
+func (s *Store) personBriefEvidence(ctx context.Context, reader contextRowsQuerier, briefID int64) ([]PersonBriefEvidencePointer, error) {
+	rows, err := reader.QueryContext(ctx, s.Rebind(`
 		SELECT pointer.ordinal, evidence.id, evidence.evidence_key, evidence.source_ref,
 		       evidence.source_url, evidence.directness, evidence.event_time,
 		       evidence.source_version, evidence.content_sha256,
-		       (SELECT event.supported
-		        FROM person_fact_evidence_status_events event
-		        JOIN person_fact_generations generation ON generation.id = event.generation_id
-		        WHERE event.person_id = evidence.person_id
-		          AND event.evidence_key = evidence.evidence_key
-		          AND event.source_version = evidence.source_version
-		        ORDER BY generation.resolved_at DESC, event.id DESC
-		        LIMIT 1)
+		       `+personBriefEvidenceSupportSQL+`
 		FROM person_brief_evidence pointer
 		JOIN person_fact_evidence evidence ON evidence.id = pointer.evidence_id
 		WHERE pointer.brief_id = ?
@@ -414,29 +433,26 @@ func (s *Store) ListPersonBriefEvidenceContext(
 	pointers := make([]PersonBriefEvidencePointer, 0)
 	for rows.Next() {
 		var (
-			sourceVersion, contentSHA256 string
-			pointer                      PersonBriefEvidencePointer
-			eventTime                    nullableTimestamp
-			supported                    sql.NullBool
+			contentSHA256 string
+			pointer       PersonBriefEvidencePointer
+			eventTime     nullableTimestamp
+			supported     sql.NullBool
 		)
 		if err := rows.Scan(&pointer.Ordinal, &pointer.EvidenceID, &pointer.EvidenceKey,
 			&pointer.SourceRef, &pointer.SourceURL, &pointer.Directness,
-			&eventTime, &sourceVersion, &contentSHA256, &supported); err != nil {
+			&eventTime, &pointer.sourceVersion, &contentSHA256, &supported); err != nil {
 			return nil, fmt.Errorf("scan person brief evidence: %w", err)
 		}
 		if eventTime.Valid {
 			pointer.EventTime = eventTime.Time
 		}
-		pointer.PacketEvidenceID = peoplesweep.PersonSweepEvidenceID(pointer.SourceRef, sourceVersion, contentSHA256)
+		pointer.PacketEvidenceID = peoplesweep.PersonSweepEvidenceID(pointer.SourceRef, pointer.sourceVersion, contentSHA256)
 		// No status event means nothing has invalidated the source yet.
 		pointer.Supported = !supported.Valid || supported.Bool
 		pointers = append(pointers, pointer)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate person brief evidence: %w", err)
-	}
-	if err := s.redactDeletedMessageBriefEvidence(ctx, ReadDBContext(ctx, s.db.DB), erasurePending, pointers); err != nil {
-		return nil, err
 	}
 	return pointers, nil
 }

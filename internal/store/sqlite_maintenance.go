@@ -112,6 +112,15 @@ func (s *Store) SetWALTruncateThresholdForTest(bytes int64) {
 	s.walTruncateThreshold.Store(bytes)
 }
 
+// SetCheckpointBusyLimitForTest shortens how long a WAL checkpoint, including
+// the one in Close, waits for readers. A test that keeps a reader open would
+// otherwise sit through sqliteCheckpointBusyTimeout.
+func (s *Store) SetCheckpointBusyLimitForTest(limit time.Duration) {
+	if dialect, ok := s.dialect.(*SQLiteDialect); ok {
+		dialect.checkpointBusyLimit = limit
+	}
+}
+
 func (s *Store) walTruncateLimit() int64 {
 	if limit := s.walTruncateThreshold.Load(); limit > 0 {
 		return limit

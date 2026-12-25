@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/msginspect"
 )
 
 func TestDiscordRetainedPageUsesLiveOrigin(t *testing.T) {
@@ -72,7 +73,7 @@ func TestDiscordRetainedPageUsesLiveOrigin(t *testing.T) {
 		{"1003", "Application text", "Application presentation"},
 		{"1004", "Automated text", "Automated presentation"},
 	} {
-		archived, err := st.InspectMessage(expected.id)
+		archived, err := msginspect.Message(st, expected.id)
 		requirements.NoError(err)
 		assertions.Equal(expected.text, archived.BodyText)
 		assertions.True(archived.RawDataExists)

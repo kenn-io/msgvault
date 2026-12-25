@@ -136,12 +136,12 @@ type peopleInferenceCredentialAuthorityStore interface {
 	InvalidatePersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error)
 }
 
-func (s *Server) registerPeopleInferenceSettingsRoute(api huma.API) {
+func registerPeopleInferenceSettingsRoute(api huma.API) {
 	operation := rawAPIV1Operation("getSettingsPeopleInference", http.MethodGet,
 		"/settings/people-inference", "Get people inference provider status")
 	operation.Responses = jsonResponsesFor[PeopleInferenceSettingsResponse](api)
 	addSettingsETagHeader(operation.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, operation, s.handleGetPeopleInferenceSettings)
+	registerRawHumaRoute(api, operation, withServer((*Server).handleGetPeopleInferenceSettings))
 
 	selectOperation := rawAPIV1Operation("selectSettingsPeopleInference", http.MethodPost,
 		"/settings/people-inference/select", "Select a checked and consented people inference provider")
@@ -157,7 +157,7 @@ func (s *Server) registerPeopleInferenceSettingsRoute(api huma.API) {
 		selectOperation.Responses[httpStatusKey(status)] = errorResponseFor(api)
 	}
 	addSettingsETagHeader(selectOperation.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, selectOperation, s.handleSelectPeopleInferenceSettings)
+	registerRawHumaRoute(api, selectOperation, withServer((*Server).handleSelectPeopleInferenceSettings))
 
 	createOperation := rawAPIV1Operation("putSettingsPeopleInferencePreset", http.MethodPut,
 		"/settings/people-inference/providers/{name}", "Create a vendor-bound people inference provider")
@@ -173,7 +173,7 @@ func (s *Server) registerPeopleInferenceSettingsRoute(api huma.API) {
 		createOperation.Responses[httpStatusKey(status)] = errorResponseFor(api)
 	}
 	addSettingsETagHeader(createOperation.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, createOperation, s.handleCreatePeopleInferencePreset)
+	registerRawHumaRoute(api, createOperation, withServer((*Server).handleCreatePeopleInferencePreset))
 
 	keyOperation := rawAPIV1Operation("putSettingsPeopleInferenceKey", http.MethodPut,
 		"/settings/people-inference/providers/{name}/key", "Set a write-only people inference API key")
@@ -190,7 +190,7 @@ func (s *Server) registerPeopleInferenceSettingsRoute(api huma.API) {
 		keyOperation.Responses[httpStatusKey(status)] = errorResponseFor(api)
 	}
 	addSettingsETagHeader(keyOperation.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, keyOperation, s.handlePutPeopleInferenceKey)
+	registerRawHumaRoute(api, keyOperation, withServer((*Server).handlePutPeopleInferenceKey))
 
 	deleteKeyOperation := rawAPIV1Operation("deleteSettingsPeopleInferenceKey", http.MethodDelete,
 		"/settings/people-inference/providers/{name}/key", "Clear a stored people inference API key")
@@ -206,7 +206,7 @@ func (s *Server) registerPeopleInferenceSettingsRoute(api huma.API) {
 		deleteKeyOperation.Responses[httpStatusKey(status)] = errorResponseFor(api)
 	}
 	addSettingsETagHeader(deleteKeyOperation.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, deleteKeyOperation, s.handleDeletePeopleInferenceKey)
+	registerRawHumaRoute(api, deleteKeyOperation, withServer((*Server).handleDeletePeopleInferenceKey))
 
 	checkOperation := rawAPIV1Operation("checkSettingsPeopleInferenceProvider", http.MethodPost,
 		"/settings/people-inference/providers/{name}/check", "Run a synthetic people inference provider check")
@@ -221,7 +221,7 @@ func (s *Server) registerPeopleInferenceSettingsRoute(api huma.API) {
 		http.StatusInternalServerError} {
 		checkOperation.Responses[httpStatusKey(status)] = errorResponseFor(api)
 	}
-	registerRawHumaRoute(api, checkOperation, s.handleCheckPeopleInferenceProvider)
+	registerRawHumaRoute(api, checkOperation, withServer((*Server).handleCheckPeopleInferenceProvider))
 
 	consentOperation := rawAPIV1Operation("consentSettingsPeopleInferenceProvider", http.MethodPost,
 		"/settings/people-inference/providers/{name}/consent", "Grant exact people inference consent")
@@ -237,7 +237,7 @@ func (s *Server) registerPeopleInferenceSettingsRoute(api huma.API) {
 		consentOperation.Responses[httpStatusKey(status)] = errorResponseFor(api)
 	}
 	addSettingsETagHeader(consentOperation.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, consentOperation, s.handleConsentPeopleInferenceProvider)
+	registerRawHumaRoute(api, consentOperation, withServer((*Server).handleConsentPeopleInferenceProvider))
 
 	revokeOperation := rawAPIV1Operation("revokeSettingsPeopleInferenceProvider", http.MethodPost,
 		"/settings/people-inference/providers/{name}/revoke", "Revoke exact people inference consent")
@@ -252,7 +252,7 @@ func (s *Server) registerPeopleInferenceSettingsRoute(api huma.API) {
 		revokeOperation.Responses[httpStatusKey(status)] = errorResponseFor(api)
 	}
 	addSettingsETagHeader(revokeOperation.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, revokeOperation, s.handleRevokePeopleInferenceProvider)
+	registerRawHumaRoute(api, revokeOperation, withServer((*Server).handleRevokePeopleInferenceProvider))
 
 	disableOperation := rawAPIV1Operation("disableSettingsPeopleInference", http.MethodPost,
 		"/settings/people-inference/disable", "Disable people inference and revoke active consent")
@@ -266,7 +266,7 @@ func (s *Server) registerPeopleInferenceSettingsRoute(api huma.API) {
 		disableOperation.Responses[httpStatusKey(status)] = errorResponseFor(api)
 	}
 	addSettingsETagHeader(disableOperation.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, disableOperation, s.handleDisablePeopleInference)
+	registerRawHumaRoute(api, disableOperation, withServer((*Server).handleDisablePeopleInference))
 
 	removeOperation := rawAPIV1Operation("deleteSettingsPeopleInferenceProvider", http.MethodDelete,
 		"/settings/people-inference/providers/{name}", "Remove a people inference provider profile")
@@ -282,7 +282,7 @@ func (s *Server) registerPeopleInferenceSettingsRoute(api huma.API) {
 		removeOperation.Responses[httpStatusKey(status)] = errorResponseFor(api)
 	}
 	addSettingsETagHeader(removeOperation.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, removeOperation, s.handleRemovePeopleInferenceProvider)
+	registerRawHumaRoute(api, removeOperation, withServer((*Server).handleRemovePeopleInferenceProvider))
 
 	loginOperation := rawAPIV1Operation("startSettingsPeopleCodexLogin", http.MethodPost,
 		"/settings/people-inference/codex/login", "Start a private Codex device login")
@@ -292,15 +292,15 @@ func (s *Server) registerPeopleInferenceSettingsRoute(api huma.API) {
 		http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusGatewayTimeout} {
 		loginOperation.Responses[httpStatusKey(status)] = errorResponseFor(api)
 	}
-	registerRawHumaRoute(api, loginOperation, s.handleStartPeopleCodexLogin)
+	registerRawHumaRoute(api, loginOperation, withServer((*Server).handleStartPeopleCodexLogin))
 
 	for _, route := range []struct {
 		method, id, path, description string
 		handler                       http.HandlerFunc
 	}{
-		{http.MethodGet, "getSettingsPeopleCodexLogin", "/settings/people-inference/codex/login/{id}", "Get Codex device login status", s.handleGetPeopleCodexLogin},
-		{http.MethodDelete, "cancelSettingsPeopleCodexLogin", "/settings/people-inference/codex/login/{id}", "Cancel Codex device login", s.handleCancelPeopleCodexLogin},
-		{http.MethodGet, "getSettingsPeopleCodexModels", "/settings/people-inference/codex/login/{id}/models", "List models for completed Codex login", s.handleGetPeopleCodexModels},
+		{http.MethodGet, "getSettingsPeopleCodexLogin", "/settings/people-inference/codex/login/{id}", "Get Codex device login status", withServer((*Server).handleGetPeopleCodexLogin)},
+		{http.MethodDelete, "cancelSettingsPeopleCodexLogin", "/settings/people-inference/codex/login/{id}", "Cancel Codex device login", withServer((*Server).handleCancelPeopleCodexLogin)},
+		{http.MethodGet, "getSettingsPeopleCodexModels", "/settings/people-inference/codex/login/{id}/models", "List models for completed Codex login", withServer((*Server).handleGetPeopleCodexModels)},
 	} {
 		operation := rawAPIV1Operation(route.id, route.method, route.path, route.description)
 		operation.Parameters = append(operation.Parameters,
@@ -336,7 +336,7 @@ func (s *Server) registerPeopleInferenceSettingsRoute(api huma.API) {
 		codexProfileOperation.Responses[httpStatusKey(status)] = errorResponseFor(api)
 	}
 	addSettingsETagHeader(codexProfileOperation.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, codexProfileOperation, s.handlePutPeopleCodexProfile)
+	registerRawHumaRoute(api, codexProfileOperation, withServer((*Server).handlePutPeopleCodexProfile))
 }
 
 func (s *Server) handleGetPeopleInferenceSettings(w http.ResponseWriter, r *http.Request) {

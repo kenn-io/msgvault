@@ -1,6 +1,10 @@
 package tui
 
-import "go.kenn.io/msgvault/internal/query"
+import (
+	"slices"
+
+	"go.kenn.io/msgvault/internal/query"
+)
 
 // tuiMode represents the top-level content mode.
 type tuiMode int
@@ -59,11 +63,15 @@ const (
 
 // textState holds all state for the Texts mode TUI.
 type textState struct {
-	sourceID             *int64 // Account selector; independent of Email and navigation snapshots.
-	viewType             query.TextViewType
-	level                textViewLevel
-	conversations        []query.ConversationRow
-	aggregateRows        []query.AggregateRow
+	sourceID      *int64 // Account selector; independent of Email and navigation snapshots.
+	viewType      query.TextViewType
+	level         textViewLevel
+	conversations []query.ConversationRow
+	aggregateRows []query.AggregateRow
+
+	conversationsLoadingMore bool // A next page is in flight
+	conversationsComplete    bool // The loaded list has no further page
+
 	messages             []query.MessageSummary
 	cursor               int
 	scrollOffset         int
@@ -90,6 +98,22 @@ type textNavSnapshot struct {
 	selectedConvID       int64
 	selectedMessageID    int64
 	globalSearchTimeline bool
+}
+
+// replaceConversationsKeepingSelection swaps in a reread list and moves the
+// cursor with the highlighted chat, keeping it on the same screen row.
+func (ts *textState) replaceConversationsKeepingSelection(rows []query.ConversationRow) {
+	if ts.cursor < len(ts.conversations) {
+		id := ts.conversations[ts.cursor].ConversationID
+		i := slices.IndexFunc(rows, func(row query.ConversationRow) bool {
+			return row.ConversationID == id
+		})
+		if i >= 0 {
+			ts.scrollOffset = max(ts.scrollOffset+i-ts.cursor, 0)
+			ts.cursor = i
+		}
+	}
+	ts.conversations = rows
 }
 
 // clampCursorToConversations ensures cursor and scrollOffset

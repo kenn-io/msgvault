@@ -8,10 +8,14 @@ import type { ImportedRecord } from "./importedRecord";
 import type { MessageDetailSenderClass } from "./messageDetailSenderClass";
 import type { MessageDetailSenderClassBasis } from "./messageDetailSenderClassBasis";
 import type { MessageDetailSenderRelationship } from "./messageDetailSenderRelationship";
+import type { MessageRawVersion } from "./messageRawVersion";
+import type { MessageReaction } from "./messageReaction";
+import type { MessageRecipients } from "./messageRecipients";
 import type { SenderAuthVerdict } from "./senderAuthVerdict";
 
 export interface MessageDetail {
   attachment_count?: number;
+  attachment_names?: string[];
   attachments: AttachmentInfo[];
   bcc?: string[];
   body: string;
@@ -37,12 +41,20 @@ export interface MessageDetail {
   id: number;
   /** Explicit transactional claims supplied with an imported message */
   imported_records?: ImportedRecord[];
+  is_draft?: boolean;
+  is_edited?: boolean;
   is_from_me?: boolean;
   labels: string[];
   /** Visible messages explicitly linked from either side of an import */
   linked_message_ids?: number[];
   message_type?: string;
+  /** Earlier raw payloads replaced by later writes, oldest first */
+  raw_versions?: MessageRawVersion[];
+  reactions?: MessageReaction[];
+  /** Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep. */
+  recipients?: MessageRecipients;
   related_message_id?: number;
+  reply_to_message_id?: number;
   sender_auth?: SenderAuthVerdict;
   /** Authentication-gated sender identity class, derived at read time. */
   sender_class?: MessageDetailSenderClass;
@@ -53,6 +65,7 @@ export interface MessageDetail {
   sent_at: string;
   size_bytes: number;
   snippet: string;
+  source_conversation_id?: string;
   source_id?: number;
   source_message_id?: string;
   subject: string;

@@ -8,7 +8,7 @@ import (
 
 // AutomationEvidenceVersion changes when parsing or classifying automation
 // signals changes, so persisted loop evidence is recomputed with the new rules.
-const AutomationEvidenceVersion = 2
+const AutomationEvidenceVersion = 5
 
 // AutomationSignals records MIME evidence rather than deciding whether a
 // conversation deserves a reply. The parser owns this value type so archive
@@ -19,6 +19,7 @@ type AutomationSignals struct {
 	ListID          bool
 	ListUnsubscribe bool
 	CalendarPart    bool
+	ReactionPart    bool
 	ReplyToNoReply  bool
 }
 
@@ -43,13 +44,18 @@ func (m *Message) AutomationSignals() AutomationSignals {
 	// raw field on Message, but compare only its keyword with "no".
 	autoSubmitted, _, _ := strings.Cut(stripAddressDecorations(m.AutoSubmitted), ";")
 	autoSubmitted = strings.TrimSpace(autoSubmitted)
+	autoRespond := strings.ToLower(strings.TrimSpace(m.AutoRespond))
 	result := AutomationSignals{
-		AutoSubmitted:   autoSubmitted != "" && !strings.EqualFold(autoSubmitted, "no"),
+		AutoSubmitted: autoSubmitted != "" && !strings.EqualFold(autoSubmitted, "no") ||
+			autoRespond != "" && autoRespond != "no" && autoRespond != "false" && autoRespond != "0",
 		ListID:          m.ListID != "",
 		ListUnsubscribe: m.ListUnsubscribe,
 		CalendarPart:    m.HasCalendarPart,
+		ReactionPart:    m.HasReactionPart,
 	}
 	switch strings.ToLower(strings.TrimSpace(m.Precedence)) {
+	case "auto_reply":
+		result.AutoSubmitted = true
 	case "bulk", "list", "junk":
 		result.PrecedenceBulk = true
 	}
@@ -66,4 +72,36 @@ func hasCalendarPart(root *enmime.Part) bool {
 	return root.DepthMatchFirst(func(p *enmime.Part) bool {
 		return strings.EqualFold(p.ContentType, "text/calendar")
 	}) != nil
+}
+
+func hasReactionPart(root *enmime.Part) bool {
+	return root.DepthMatchFirst(func(p *enmime.Part) bool {
+		if !strings.EqualFold(p.ContentType, "text/vnd.google.email-reaction+json") {
+			return false
+		}
+		for ; p != nil; p = p.Parent {
+			if strings.EqualFold(p.Disposition, "attachment") || hasIndependentBody(p) {
+				return false
+			}
+		}
+		return true
+	}) != nil
+}
+
+// Alternative parts describe the same message. Mixed siblings can carry a separate reply.
+func hasIndependentBody(part *enmime.Part) bool {
+	if part.Parent == nil || !strings.EqualFold(part.Parent.ContentType, "multipart/mixed") {
+		return false
+	}
+	for sibling := part.Parent.FirstChild; sibling != nil; sibling = sibling.NextSibling {
+		if sibling != part && sibling.DepthMatchFirst(isInlineBody) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func isInlineBody(p *enmime.Part) bool {
+	return (strings.EqualFold(p.ContentType, "text/plain") || strings.EqualFold(p.ContentType, "text/html")) &&
+		!strings.EqualFold(p.Disposition, "attachment") && strings.TrimSpace(string(p.Content)) != ""
 }

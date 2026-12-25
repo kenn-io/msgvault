@@ -21,7 +21,7 @@ import (
 func TestPersonMigration_UpgradesAndIsIdempotent(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require.NoError(t, RegisterExtension())
-	db, err := sql.Open(DriverName(), filepath.Join(t.TempDir(), "vectors.db"))
+	db, err := sql.Open(DriverName(), filepath.Join(t.TempDir(), "vectors.db")+"?_synchronous=OFF")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
@@ -52,7 +52,7 @@ func TestPersonMigration_UpgradesAndIsIdempotent(t *testing.T) {
 func TestPersonMigration_RebuildsLegacyL2TableForCosine(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require.NoError(t, RegisterExtension())
-	db, err := sql.Open(DriverName(), filepath.Join(t.TempDir(), "vectors.db"))
+	db, err := sql.Open(DriverName(), filepath.Join(t.TempDir(), "vectors.db")+"?_synchronous=OFF")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	ctx := t.Context()
@@ -357,7 +357,7 @@ func newPersonBackendForTest(t *testing.T) (*Backend, context.Context) {
 	t.Helper()
 	ctx := t.Context()
 	mainDB := openMainDBWithOneMessage(t)
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(t.TempDir(), "vectors.db"),
 		Dimension: 4,
 		MainDB:    mainDB,

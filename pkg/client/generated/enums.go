@@ -193,6 +193,41 @@ func (c CardDAVAccountRequestProvider) Validate() error {
 	}
 }
 
+type CardDAVBookResponsePublishPolicy string
+
+const (
+	CardDAVBookResponsePublishPolicyAll    CardDAVBookResponsePublishPolicy = "all"
+	CardDAVBookResponsePublishPolicyManual CardDAVBookResponsePublishPolicy = "manual"
+)
+
+// Validate checks if the CardDAVBookResponsePublishPolicy value is valid
+func (c CardDAVBookResponsePublishPolicy) Validate() error {
+	switch c {
+	case CardDAVBookResponsePublishPolicyAll, CardDAVBookResponsePublishPolicyManual:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CardDAVBookResponsePublishPolicy value, got: %v", c))
+	}
+}
+
+// CardDAVBookRolesRequestPublishPolicy all publishes every eligible saved person on each sync and requires write_target; manual publishes only people you choose. Omit to keep the current write target’s policy. A book that stops being the write target returns to manual.
+type CardDAVBookRolesRequestPublishPolicy string
+
+const (
+	CardDAVBookRolesRequestPublishPolicyAll    CardDAVBookRolesRequestPublishPolicy = "all"
+	CardDAVBookRolesRequestPublishPolicyManual CardDAVBookRolesRequestPublishPolicy = "manual"
+)
+
+// Validate checks if the CardDAVBookRolesRequestPublishPolicy value is valid
+func (c CardDAVBookRolesRequestPublishPolicy) Validate() error {
+	switch c {
+	case CardDAVBookRolesRequestPublishPolicyAll, CardDAVBookRolesRequestPublishPolicyManual:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CardDAVBookRolesRequestPublishPolicy value, got: %v", c))
+	}
+}
+
 type CardDAVConflictDetailResponseResolution string
 
 const (
@@ -850,25 +885,26 @@ func (e ExploreCacheUnavailableResponseReadiness) Validate() error {
 type ExploreFilterDimension string
 
 const (
-	ExploreFilterDimensionAccount     ExploreFilterDimension = "account"
-	ExploreFilterDimensionAfter       ExploreFilterDimension = "after"
-	ExploreFilterDimensionBefore      ExploreFilterDimension = "before"
-	ExploreFilterDimensionDeletion    ExploreFilterDimension = "deletion"
-	ExploreFilterDimensionDomain      ExploreFilterDimension = "domain"
-	ExploreFilterDimensionIdentity    ExploreFilterDimension = "identity"
-	ExploreFilterDimensionInboxState  ExploreFilterDimension = "inbox_state"
-	ExploreFilterDimensionKind        ExploreFilterDimension = "kind"
-	ExploreFilterDimensionMailingList ExploreFilterDimension = "mailing_list"
-	ExploreFilterDimensionMessageType ExploreFilterDimension = "message_type"
-	ExploreFilterDimensionParticipant ExploreFilterDimension = "participant"
-	ExploreFilterDimensionReadState   ExploreFilterDimension = "read_state"
-	ExploreFilterDimensionSource      ExploreFilterDimension = "source"
+	ExploreFilterDimensionAccount           ExploreFilterDimension = "account"
+	ExploreFilterDimensionAfter             ExploreFilterDimension = "after"
+	ExploreFilterDimensionBefore            ExploreFilterDimension = "before"
+	ExploreFilterDimensionConversationScope ExploreFilterDimension = "conversation_scope"
+	ExploreFilterDimensionDeletion          ExploreFilterDimension = "deletion"
+	ExploreFilterDimensionDomain            ExploreFilterDimension = "domain"
+	ExploreFilterDimensionIdentity          ExploreFilterDimension = "identity"
+	ExploreFilterDimensionInboxState        ExploreFilterDimension = "inbox_state"
+	ExploreFilterDimensionKind              ExploreFilterDimension = "kind"
+	ExploreFilterDimensionMailingList       ExploreFilterDimension = "mailing_list"
+	ExploreFilterDimensionMessageType       ExploreFilterDimension = "message_type"
+	ExploreFilterDimensionParticipant       ExploreFilterDimension = "participant"
+	ExploreFilterDimensionReadState         ExploreFilterDimension = "read_state"
+	ExploreFilterDimensionSource            ExploreFilterDimension = "source"
 )
 
 // Validate checks if the ExploreFilterDimension value is valid
 func (e ExploreFilterDimension) Validate() error {
 	switch e {
-	case ExploreFilterDimensionAccount, ExploreFilterDimensionAfter, ExploreFilterDimensionBefore, ExploreFilterDimensionDeletion, ExploreFilterDimensionDomain, ExploreFilterDimensionIdentity, ExploreFilterDimensionInboxState, ExploreFilterDimensionKind, ExploreFilterDimensionMailingList, ExploreFilterDimensionMessageType, ExploreFilterDimensionParticipant, ExploreFilterDimensionReadState, ExploreFilterDimensionSource:
+	case ExploreFilterDimensionAccount, ExploreFilterDimensionAfter, ExploreFilterDimensionBefore, ExploreFilterDimensionConversationScope, ExploreFilterDimensionDeletion, ExploreFilterDimensionDomain, ExploreFilterDimensionIdentity, ExploreFilterDimensionInboxState, ExploreFilterDimensionKind, ExploreFilterDimensionMailingList, ExploreFilterDimensionMessageType, ExploreFilterDimensionParticipant, ExploreFilterDimensionReadState, ExploreFilterDimensionSource:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ExploreFilterDimension value, got: %v", e))
@@ -3129,27 +3165,28 @@ func (r RunSavedViewResponseResultKind) Validate() error {
 type SavedViewFilterField string
 
 const (
-	SavedViewFilterFieldAccount       SavedViewFilterField = "account"
-	SavedViewFilterFieldAfter         SavedViewFilterField = "after"
-	SavedViewFilterFieldBefore        SavedViewFilterField = "before"
-	SavedViewFilterFieldDeletion      SavedViewFilterField = "deletion"
-	SavedViewFilterFieldDomain        SavedViewFilterField = "domain"
-	SavedViewFilterFieldIdentity      SavedViewFilterField = "identity"
-	SavedViewFilterFieldInboxState    SavedViewFilterField = "inbox_state"
-	SavedViewFilterFieldKind          SavedViewFilterField = "kind"
-	SavedViewFilterFieldMailingList   SavedViewFilterField = "mailing_list"
-	SavedViewFilterFieldMessageType   SavedViewFilterField = "message_type"
-	SavedViewFilterFieldParticipant   SavedViewFilterField = "participant"
-	SavedViewFilterFieldParticipantID SavedViewFilterField = "participant_id"
-	SavedViewFilterFieldReadState     SavedViewFilterField = "read_state"
-	SavedViewFilterFieldSource        SavedViewFilterField = "source"
-	SavedViewFilterFieldSourceID      SavedViewFilterField = "source_id"
+	SavedViewFilterFieldAccount           SavedViewFilterField = "account"
+	SavedViewFilterFieldAfter             SavedViewFilterField = "after"
+	SavedViewFilterFieldBefore            SavedViewFilterField = "before"
+	SavedViewFilterFieldConversationScope SavedViewFilterField = "conversation_scope"
+	SavedViewFilterFieldDeletion          SavedViewFilterField = "deletion"
+	SavedViewFilterFieldDomain            SavedViewFilterField = "domain"
+	SavedViewFilterFieldIdentity          SavedViewFilterField = "identity"
+	SavedViewFilterFieldInboxState        SavedViewFilterField = "inbox_state"
+	SavedViewFilterFieldKind              SavedViewFilterField = "kind"
+	SavedViewFilterFieldMailingList       SavedViewFilterField = "mailing_list"
+	SavedViewFilterFieldMessageType       SavedViewFilterField = "message_type"
+	SavedViewFilterFieldParticipant       SavedViewFilterField = "participant"
+	SavedViewFilterFieldParticipantID     SavedViewFilterField = "participant_id"
+	SavedViewFilterFieldReadState         SavedViewFilterField = "read_state"
+	SavedViewFilterFieldSource            SavedViewFilterField = "source"
+	SavedViewFilterFieldSourceID          SavedViewFilterField = "source_id"
 )
 
 // Validate checks if the SavedViewFilterField value is valid
 func (s SavedViewFilterField) Validate() error {
 	switch s {
-	case SavedViewFilterFieldAccount, SavedViewFilterFieldAfter, SavedViewFilterFieldBefore, SavedViewFilterFieldDeletion, SavedViewFilterFieldDomain, SavedViewFilterFieldIdentity, SavedViewFilterFieldInboxState, SavedViewFilterFieldKind, SavedViewFilterFieldMailingList, SavedViewFilterFieldMessageType, SavedViewFilterFieldParticipant, SavedViewFilterFieldParticipantID, SavedViewFilterFieldReadState, SavedViewFilterFieldSource, SavedViewFilterFieldSourceID:
+	case SavedViewFilterFieldAccount, SavedViewFilterFieldAfter, SavedViewFilterFieldBefore, SavedViewFilterFieldConversationScope, SavedViewFilterFieldDeletion, SavedViewFilterFieldDomain, SavedViewFilterFieldIdentity, SavedViewFilterFieldInboxState, SavedViewFilterFieldKind, SavedViewFilterFieldMailingList, SavedViewFilterFieldMessageType, SavedViewFilterFieldParticipant, SavedViewFilterFieldParticipantID, SavedViewFilterFieldReadState, SavedViewFilterFieldSource, SavedViewFilterFieldSourceID:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SavedViewFilterField value, got: %v", s))

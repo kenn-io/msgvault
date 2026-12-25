@@ -101,12 +101,12 @@ func (b *VisualBackend) pruneVisualPolicyBatch(ctx context.Context, cursor visua
 			next.native = selected[len(selected)-1].Token
 		}
 	}
+	current, err := b.backend.policyStore.VisualPolicyTokensCurrent(ctx, tx, selected)
+	if err != nil {
+		return 0, cursor, false, err
+	}
 	for _, token := range selected {
-		current, err := b.backend.policyStore.VisualPolicyTokenCurrent(ctx, tx, token.Token)
-		if err != nil {
-			return 0, cursor, false, err
-		}
-		if !current {
+		if !current[token.Token] {
 			tokens = append(tokens, token)
 		}
 	}

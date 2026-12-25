@@ -29,7 +29,7 @@ type importEndpoint[Req, Resp any] struct {
 	respond   func(apiimport.Result) Resp
 }
 
-func registerImportRoute[Req, Resp any](s *Server, api huma.API, e importEndpoint[Req, Resp]) {
+func registerImportRoute[Req, Resp any](api huma.API, e importEndpoint[Req, Resp]) {
 	op := rawAPIV1Operation(e.operationID, http.MethodPost, strings.TrimPrefix(e.path, "/api/v1"), e.summary)
 	op.RequestBody = jsonRequestBodyFor[Req](api)
 	e.hardenSchemas(api.OpenAPI())
@@ -44,7 +44,7 @@ func registerImportRoute[Req, Resp any](s *Server, api huma.API, e importEndpoin
 		http.StatusServiceUnavailable,
 	}
 	registerRawHumaRoute(api, op, func(w http.ResponseWriter, r *http.Request) {
-		handleImport(s, w, r, e)
+		handleImport(servingServer(r.Context()), w, r, e)
 	})
 }
 

@@ -6,16 +6,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
 func TestPersonSweepWorkerForcedBriefWithoutArchiveHistory(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	f := newBriefWorkerEndToEndFixture(t, "brief-empty-archive")
+	f := brieftest.New(t, "brief-empty-archive")
 	journal := newPersonSweepJournalFixture(t, false, true)
 	st := journal.store
 	personID := journal.bobPersonID
-	profile, err := f.config.Profile()
+	profile, err := f.Config.Profile()
 	require.NoError(err)
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
 	require.NoError(err)
@@ -23,11 +24,11 @@ func TestPersonSweepWorkerForcedBriefWithoutArchiveHistory(t *testing.T) {
 	require.NoError(err)
 	_, err = st.SetPersonBriefEnrollmentContext(t.Context(), personID, true, "test-owner", true)
 	require.NoError(err)
-	f.worker.Store, f.worker.Source, f.worker.Sink = st, st, st
-	f.worker.Catalog, f.worker.Brief, f.worker.Archive = st, st, st
-	f.worker.Context = peoplesweep.NewContextRetriever(st)
+	f.Worker.Store, f.Worker.Source, f.Worker.Sink = st, st, st
+	f.Worker.Catalog, f.Worker.Brief, f.Worker.Archive = st, st, st
+	f.Worker.Context = peoplesweep.NewContextRetriever(st)
 
-	result, err := f.worker.Run(t.Context(), peoplesweep.RunRequest{
+	result, err := f.Worker.Run(t.Context(), peoplesweep.RunRequest{
 		Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
 		PersonID: personID, Limit: 1, Brief: peoplesweep.BriefModeForce,
 	})

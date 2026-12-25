@@ -20,6 +20,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
@@ -183,23 +184,23 @@ type fileMetadataCatalog interface {
 	GetFileMetadataBatch(ctx context.Context, ids []int64) (map[int64]store.FileMetadata, error)
 }
 
-func (s *Server) registerFilesRoutes(api huma.API) {
-	s.registerFileSuggestionRoutes(api)
+func registerFilesRoutes(api huma.API) {
+	registerFileSuggestionRoutes(api)
 	registerExploreRoute[FileSearchHTTPRequest, FileSearchHTTPResponse](
-		api, "searchFiles", "/files/search", "Search analytical files", s.handleSearchFiles,
+		api, "searchFiles", "/files/search", "Search analytical files", withServer((*Server).handleSearchFiles),
 	)
 	registerPersonFileRoute(api, "searchParticipantFiles", "/participants/{id}/files/search",
-		"Search one participant cluster's analytical files", "", s.handleSearchParticipantFiles)
+		"Search one participant cluster's analytical files", "", withServer((*Server).handleSearchParticipantFiles))
 	registerPersonFileRoute(api, "searchPersonFiles", "/people/{id}/files/search",
-		"Search one durable person's analytical files", "Durable person ID", s.handleSearchPersonFiles)
+		"Search one durable person's analytical files", "Durable person ID", withServer((*Server).handleSearchPersonFiles))
 	registerExploreRoute[FileSearchHTTPRequest, FileSearchHTTPResponse](
-		api, "searchDomainFiles", "/domains/{domain}/files/search", "Search one domain's analytical files", s.handleSearchDomainFiles,
+		api, "searchDomainFiles", "/domains/{domain}/files/search", "Search one domain's analytical files", withServer((*Server).handleSearchDomainFiles),
 	)
 	registerExploreRoute[FileGroupsHTTPRequest, FileGroupsHTTPResponse](
-		api, "groupFiles", "/files/groups", "Group analytical files", s.handleGroupFiles,
+		api, "groupFiles", "/files/groups", "Group analytical files", withServer((*Server).handleGroupFiles),
 	)
 	registerAPIV1RawHumaJSONRoute[FileMetadataResponse](
-		api, "getFile", http.MethodGet, "/files/{id}", "Get authoritative file metadata", s.handleGetFile,
+		api, "getFile", http.MethodGet, "/files/{id}", "Get authoritative file metadata", withServer((*Server).handleGetFile),
 	)
 }
 
@@ -289,7 +290,7 @@ func (s *Server) handleGroupFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	grouper, ok := s.queryEngineForContext(r.Context()).(query.FileGrouper)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	result, err := grouper.GroupFiles(r.Context(), query.FileGroupRequest{
@@ -456,7 +457,7 @@ func (s *Server) handleSearchFilesRequest(
 	}
 	searcher, ok := s.queryEngineForContext(r.Context()).(query.FileSearcher)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	fileRequest := query.FileSearchRequest{

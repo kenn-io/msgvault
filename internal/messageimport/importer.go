@@ -136,7 +136,7 @@ func persistData(sourceID int64, snapshot Snapshot, senderID int64) *store.Messa
 			PreserveAttachmentStats: true,
 			SourceMessageID:         snapshot.SourceMessageID,
 			MessageType:             snapshot.MessageType,
-			SentAt:                  sql.NullTime{Time: snapshot.SentAt, Valid: true},
+			SentAt:                  snapshot.SentAt,
 			SenderID:                sql.NullInt64{Int64: senderID, Valid: true},
 			Subject:                 sql.NullString{String: snapshot.Title, Valid: snapshot.Title != ""},
 			Snippet:                 sql.NullString{String: snapshot.Snippet, Valid: snapshot.Snippet != ""},
@@ -228,8 +228,8 @@ func resolveSender(ctx context.Context, st *store.Store, sourceID int64, snapsho
 		// Like the sender name, the number is this source's evidence.
 		id, err = st.EnsurePhoneParticipantFromSourceContext(ctx, sourceID, sender.Phone, sender.Name)
 	default:
-		id, err = st.EnsureParticipantByIdentifierContext(ctx,
-			SenderIdentifierType, senderIdentifier(snapshot.SourceIdentifier, sender), sender.Name)
+		identifier, legacy := senderIdentifier(snapshot.SourceIdentifier, sender)
+		id, err = st.EnsureParticipantByIdentifierWithFallbackContext(ctx, SenderIdentifierType, identifier, legacy, sender.Name)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("resolve message sender: %w", err)

@@ -7,10 +7,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
 type personSweepJournalFixture struct {
@@ -26,32 +26,19 @@ type personSweepJournalFixture struct {
 func newPersonSweepJournalFixture(t *testing.T, trackAlice, trackBob bool) personSweepJournalFixture {
 	t.Helper()
 	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource("slack", "person-sweep-journal")
-	require.NoError(t, err)
-	conversationID, err := st.EnsureConversationWithType(
-		source.ID, "person-sweep-chat", "direct_chat", "Synthetic chat")
-	require.NoError(t, err)
-	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), source.ID, "person-sweep-chat", conversationpolicy.Full))
-	aliceID, err := st.EnsureParticipant("alice@example.test", "Alice", "example.test")
-	require.NoError(t, err)
-	bobID, err := st.EnsureParticipant("bob@example.test", "Bob", "example.test")
-	require.NoError(t, err)
-	alice, _, err := st.CreatePersonFromParticipant(aliceID)
-	require.NoError(t, err)
-	bob, _, err := st.CreatePersonFromParticipant(bobID)
-	require.NoError(t, err)
+	chat := brieftest.NewChat(t, st)
 	if trackAlice {
-		_, err = st.SetPersonTrackingContext(t.Context(), alice.ID, true)
+		_, err := st.SetPersonTrackingContext(t.Context(), chat.AlicePersonID, true)
 		require.NoError(t, err)
 	}
 	if trackBob {
-		_, err = st.SetPersonTrackingContext(t.Context(), bob.ID, true)
+		_, err := st.SetPersonTrackingContext(t.Context(), chat.BobPersonID, true)
 		require.NoError(t, err)
 	}
 	return personSweepJournalFixture{
-		store: st, sourceID: source.ID, conversationID: conversationID,
-		aliceID: aliceID, bobID: bobID,
-		alicePersonID: alice.ID, bobPersonID: bob.ID,
+		store: st, sourceID: chat.SourceID, conversationID: chat.ConversationID,
+		aliceID: chat.AliceID, bobID: chat.BobID,
+		alicePersonID: chat.AlicePersonID, bobPersonID: chat.BobPersonID,
 	}
 }
 
@@ -84,6 +71,22 @@ func personSweepChangesAfter(
 	changes, err := st.ScanPersonSweepChanges(t.Context(), personID, after, 1_000)
 	require.NoError(t, err)
 	return changes
+}
+
+func TestPersonSweepJournalStartsWithFirstFollow(t *testing.T) {
+	f := newPersonSweepJournalFixture(t, false, false)
+	now := time.Now().UTC()
+	before := latestPersonSweepSequence(t, f.store)
+	f.insertMessage(t, "before-follow", "chat", f.aliceID, now)
+	assert.Equal(t, before, latestPersonSweepSequence(t, f.store))
+
+	_, err := f.store.SetPersonTrackingContext(t.Context(), f.alicePersonID, true)
+	require.NoError(t, err)
+	afterFollow := latestPersonSweepSequence(t, f.store)
+	id := f.insertMessage(t, "after-follow", "chat", f.aliceID, now)
+	changes := personSweepChangesAfter(t, f.store, f.alicePersonID, afterFollow)
+	require.Len(t, changes, 1)
+	assert.Equal(t, id, changes[0].MessageID)
 }
 
 func TestPersonSweepJournalCapturesLateOldMessage(t *testing.T) {

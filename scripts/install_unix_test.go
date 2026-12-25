@@ -165,6 +165,8 @@ exit 1
 				cmd.Dir = home
 				output, err := cmd.CombinedOutput()
 				require.NoError(err, string(output))
+				assert.Contains(string(output), "msgvault database init")
+				assert.Contains(string(output), "msgvault source gmail add you@gmail.com")
 				if tc.optOut != "" || tc.shell == "sh" {
 					assert.NotContains(string(output), "Open a new terminal")
 					if tc.shell == "sh" {

@@ -577,14 +577,33 @@ describe('FilesWorkspace', () => {
     });
     await screen.findByText('fixture.pdf');
 
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'To them' }));
+    const from = screen.getByRole<HTMLInputElement>('checkbox', { name: 'From them' });
+    const to = screen.getByRole<HTMLInputElement>('checkbox', { name: 'To them' });
+    expect(from.disabled).toBe(true);
+    expect(to.disabled).toBe(false);
+
+    await fireEvent.click(to);
     await waitFor(() => expect(requests).toHaveLength(2));
     await expect(requests[1]!.clone().json()).resolves.toMatchObject({
       directions: ['from_person', 'to_person']
     });
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Group conversations' }));
+    expect(from.disabled).toBe(false);
+    expect(to.disabled).toBe(false);
+
+    await fireEvent.click(from);
     await waitFor(() => expect(requests).toHaveLength(3));
     await expect(requests[2]!.clone().json()).resolves.toMatchObject({
+      directions: ['to_person']
+    });
+    expect(from.checked).toBe(false);
+    expect(to.checked).toBe(true);
+    expect(to.disabled).toBe(true);
+
+    await fireEvent.click(from);
+    await waitFor(() => expect(requests).toHaveLength(4));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Group conversations' }));
+    await waitFor(() => expect(requests).toHaveLength(5));
+    await expect(requests[4]!.clone().json()).resolves.toMatchObject({
       directions: ['from_person', 'to_person', 'group']
     });
 

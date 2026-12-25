@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-24"
 title: Deleting Email
 description: Stage messages for deletion, review manifests, and delete mail from Gmail, IMAP, or Microsoft Graph mail.
 ---
@@ -38,6 +38,8 @@ msgvault stage-delete 'label:Newsletters' --source-id 3 --dry-run
 
 MCP query staging also includes IMAP mail; see [staged deletion via MCP](chat.md#staged-deletion-via-mcp).
 
+Staging by words in message text needs a complete full-text index. While msgvault checks or rebuilds the index, it refuses and asks you to try again.
+
 If you already have internal message IDs, stage them directly:
 
 ```bash
@@ -60,7 +62,7 @@ You can review and stage deletions directly from the **Messages** view:
 
 The **Staged deletions** workspace lists batches by date, message count, and status. Select a row to inspect its account, description, and failed message IDs. If the account cannot be read, the panel shows "Account unavailable". Select **Cancel batch** and confirm to cancel the batch immediately. The sidebar shows **Staged deletions** while a listed batch is pending, running, or failed, and **Go to Staged deletions** in the command palette always opens the history. Executing a staged batch still requires the CLI command described below.
 
-Preflight validates that your selection still matches and that the cache or search revision has not moved, but it does not check which accounts the matched messages belong to. Because each deletion manifest executes against exactly one mailbox, staging "all matching" across an unfiltered or multi-account view fails with a `multi_account_selection` error even after preflight succeeds. Before you stage an all-matching selection that could span more than one account, filter to a single source or account using `A` in the TUI or the source filter in the Web UI.
+Each batch deletes mail from one account, so you can't stage a selection that holds Gmail or Microsoft mail from two or more. The review dialog names the accounts and disables **Stage N messages**. Changing the account filter clears your selection. In the TUI, press `A` to choose one account before you stage.
 
 ## Stage bulk deletions from aggregate groups
 
@@ -131,6 +133,12 @@ For IMAP messages without a Message-ID, a restored copy is ingested as a new mes
 
 Pass `--permanent` to request irreversible deletion. Gmail uses its batch API, and IMAP runs `UID STORE \Deleted` followed by `UID EXPUNGE` for each message. Permanent IMAP deletion requires UIDPLUS and is refused when the server lacks it. Microsoft Graph mail calls `permanentDelete` for each message, and you cannot restore those messages in Outlook. Dry-run mode works for all providers.
 
+Moving IMAP mail to Trash needs a server that supports MOVE or UIDPLUS. Without either, msgvault refuses rather than risk removing other messages.
+
+An IMAP batch works only while each mailbox keeps the message numbering it had at your last sync. If the server renumbers a mailbox after you stage a batch, msgvault leaves its messages alone and records the failure. Batches staged by a version that did not record the numbering are refused too. In both cases, sync the account and stage the messages again.
+
+Before msgvault moves or deletes an IMAP message, it checks that the message is still in the folder where you staged it. If you moved or deleted it in the meantime, msgvault leaves the archive as it is and counts the message as failed. The next sync shows where the message is.
+
 ## Enable remote deletion
 
 Remote deletion is opt-in. Before running `delete-staged`, enable it in the invoking CLI's configuration or pass consent for a single command. Staging and review do not require this setting.
@@ -195,11 +203,27 @@ IMAP accounts do not need a permission upgrade. IMAP credentials already have fu
 
 ## Resume interrupted deletions
 
-If execution stops partway through due to a network error, Ctrl+C, or a scope error, run the same command again to pick up where it left off. msgvault tracks failed messages individually and retries them automatically on the next run before continuing with the remaining messages.
+If execution stops partway through due to a network error, Ctrl+C, or a scope error, run the same command again to pick up where it left off. msgvault tracks failed messages individually and retries them on the next run before continuing with the remaining messages.
+
+## Retry failed messages
+
+If the mail server refuses some messages, `delete-staged` finishes the rest of the batch, exits non-zero, and prints the command that retries it. The batch shows as `partly failed (4 deleted, 2 failed)`, or `failed` when nothing was deleted:
+
+```bash
+# Retry only the failed messages in one batch
+msgvault delete-staged BATCH_ID
+
+# Retry a batch that was started with --permanent
+msgvault delete-staged BATCH_ID --permanent
+```
+
+A retry asks for the same confirmation as the first run and must use the same mode, Trash or `--permanent`. Without a batch ID, `delete-staged` retries failed batches only when no pending or in-progress batch matches, so newly staged mail runs first. To give up on messages that never delete, cancel the batch.
+
+If msgvault rejects a batch because its account or messages no longer match the archive, you can't retry it. Stage the messages again. Do the same for failed messages in batches that earlier versions marked completed.
 
 ## Cancel deletions
 
-You can cancel a specific batch or cancel all pending and in-progress batches:
+You can cancel a specific batch or cancel all pending, in-progress, and failed batches. Messages already deleted at the source stay deleted:
 
 ```bash
 # List available batches
@@ -208,7 +232,7 @@ msgvault cancel-deletion
 # Cancel a specific batch
 msgvault cancel-deletion <batch-id>
 
-# Cancel all pending and in-progress batches
+# Cancel all pending, in-progress, and failed batches
 msgvault cancel-deletion --all
 ```
 

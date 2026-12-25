@@ -35,15 +35,15 @@ func (s *Server) SetLocalEmbeddings(controller LocalEmbeddingsController) {
 	s.importMu.Unlock()
 }
 
-func (s *Server) registerLocalEmbeddingsRoutes(api huma.API) {
+func registerLocalEmbeddingsRoutes(api huma.API) {
 	get := rawAPIV1Operation("getLocalEmbeddings", http.MethodGet, "/embeddings/local", "Get local search setup")
 	get.Responses = jsonResponsesFor[LocalEmbeddingsStatus](api)
 	addErrorResponses(api, get.Responses, http.StatusUnauthorized, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, get, s.handleGetLocalEmbeddings)
+	registerRawHumaRoute(api, get, withServer((*Server).handleGetLocalEmbeddings))
 	post := rawAPIV1Operation("enableLocalEmbeddings", http.MethodPost, "/embeddings/local", "Turn on local search")
 	post.Responses = jsonResponsesFor[LocalEmbeddingsStatus](api, http.StatusAccepted)
 	addErrorResponses(api, post.Responses, http.StatusUnauthorized, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, post, s.handleEnableLocalEmbeddings)
+	registerRawHumaRoute(api, post, withServer((*Server).handleEnableLocalEmbeddings))
 }
 
 func (s *Server) handleGetLocalEmbeddings(w http.ResponseWriter, r *http.Request) {

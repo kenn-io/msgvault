@@ -283,6 +283,7 @@ func TestServeStatusCommandUsesAuthenticatedHealthForOperationDetails(t *testing
 			runtimeAPISchemaVersion: api.APISchemaVersion,
 			runtimeAuthFingerprint:  daemonAPIKeyFingerprint("secret-key"),
 			runtimeCreateTime:       matchingProcessCreateTime(t),
+			runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(err, "write runtime record")
@@ -392,8 +393,9 @@ func TestFetchDaemonOperationUsesAuthenticatedHealth(t *testing.T) {
 		Address: net.JoinHostPort(host, portText),
 		Service: daemonService,
 		Metadata: map[string]string{
-			runtimeHost: host,
-			runtimePort: portText,
+			runtimeHost:          host,
+			runtimePort:          portText,
+			runtimeShutdownToken: proveTestDaemon(t, server, os.Getpid()),
 		},
 	}, "secret-key")
 
@@ -674,12 +676,16 @@ func testStopLiveDaemons(
 		metadata[runtimeCreateTime] = recordedCreateTime
 	}
 
+	version := Version
+	if !identityEndpointSupported {
+		version = "0.18.0" // the last release without the identity endpoint
+	}
 	_, err = daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
 		PID:      os.Getpid(),
 		Network:  daemon.NetworkTCP,
 		Address:  net.JoinHostPort(host, portText),
 		Service:  daemonService,
-		Version:  Version,
+		Version:  version,
 		Metadata: metadata,
 	})
 	require.NoError(err, "write runtime record")
@@ -813,6 +819,30 @@ func TestRunServeRestartDoesNotLaunchOverInitializingIdentityMismatch(t *testing
 	require.Error(err, "restart must stop when daemon ownership is already held")
 	require.ErrorContains(err, "daemon lock", "error explains the ownership conflict")
 	assert.False(started, "restart must not launch a duplicate daemon")
+}
+
+// A daemon that msgvault starts by itself exits after its idle limit.
+func TestRunServeAutomaticDaemonExitsWhenIdle(t *testing.T) {
+	t.Setenv(serveBackgroundChildEnv, "1")
+	t.Setenv(servePersistentChildEnv, "false")
+	t.Setenv(daemonIdleTimeoutEnv, "1ms")
+	c := lifecycleTestConfig(t.TempDir())
+	c.Server.APIPort = 0
+	c.Vector.Enabled = false
+	c.Analytics.Engine = config.AnalyticsEngineSQL
+	ctx, cancel := context.WithCancel(t.Context())
+	cmd := &cobra.Command{Use: "serve"}
+	cmd.SetContext(testInvocationContext(ctx, c, invocationOptions{}))
+	done := make(chan error, 1)
+	go func() { done <- runServe(cmd, nil); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(serveLifecycleTestTimeout):
+		require.FailNow(t, "an idle automatic daemon must exit")
+	}
 }
 
 func TestRunServeStatusNoDaemonWritesOnlyStdout(t *testing.T) {
@@ -1146,6 +1176,32 @@ func TestRunServeStartDoesNotDowngradeNewerDaemon(t *testing.T) {
 	assert.Empty(stderr.String())
 }
 
+func TestDaemonUpgradeProgressGoesToStderr(t *testing.T) {
+	clearServerKeyEnvironment(t)
+	restoreStopWaitPacing(t, 0, time.Second)
+	rec := daemon.RuntimeRecord{PID: os.Getpid(), Metadata: map[string]string{runtimeCreateTime: "1000"}}
+	stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return 1000, true })
+	previousShutdown := requestDaemonShutdownForRun
+	t.Cleanup(func() { requestDaemonShutdownForRun = previousShutdown })
+	requestDaemonShutdownForRun = func(daemon.RuntimeRecord) (bool, error) {
+		// Keep the daemon present through the quiet window, then simulate PID reuse.
+		created := int64(1000)
+		stubProcessCreateTimeMillis(t, func(int) (int64, bool) {
+			current := created
+			created = 100000
+			return current, true
+		})
+		return true, nil
+	}
+
+	stdout, stderr := captureStdout(t), captureStderr(t)
+	err := stopDaemonRuntimeForUpgradeImpl(*lifecycleTestConfig(t.TempDir()), daemonRuntimeFromRecord(rec), testDiscardLogger())
+	out, diagnostics := stdout(), stderr()
+	require.NoError(t, err)
+	assert.Empty(t, out)
+	assert.Contains(t, diagnostics, "Waiting up to")
+}
+
 func TestRunServeStartUpgradesOlderDaemon(t *testing.T) {
 	assert := assert.New(t)
 	require :=
@@ -1453,7 +1509,8 @@ func TestReportBackgroundLaunchInProgressUsesCanonicalCommand(t *testing.T) {
 func TestRunServeRestartStartsWhenNoDaemonIsRunning(t *testing.T) {
 	dataDir := t.TempDir()
 	waitCh := make(chan error)
-	stubStartServeBackgroundProcess(t, func(*config.Config, backgroundServeStartOptions) (*backgroundServeProcess, error) {
+	stubStartServeBackgroundProcess(t, func(_ *config.Config, opts backgroundServeStartOptions) (*backgroundServeProcess, error) {
+		assert.True(t, opts.Persistent, "a restarted daemon has no idle limit")
 		return &backgroundServeProcess{
 			PID:     778,
 			LogPath: "/tmp/msgvault-serve.log",
@@ -1746,14 +1803,14 @@ func TestRequestDaemonShutdownUsesRuntimeToken(t *testing.T) {
 			runtimePort:             portText,
 			runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
 			runtimeAPISchemaVersion: api.APISchemaVersion,
-			runtimeShutdownToken:    "test-runtime-token",
+			runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(
 		err, "request shutdown")
 
 	assert.True(requested, "shutdown requested")
-	assert.Equal("test-runtime-token", gotToken, "shutdown token")
+	assert.Equal(testDaemonSecret, gotToken, "shutdown token")
 }
 
 func TestNewDaemonIdleTrackerDisabled(t *testing.T) {

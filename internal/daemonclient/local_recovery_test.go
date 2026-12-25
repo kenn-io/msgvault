@@ -16,6 +16,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/apiprotocol"
+	"go.kenn.io/msgvault/internal/daemonauth"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -99,6 +101,7 @@ func TestLocalDaemonRecoveryReplaysBodyAndRefreshesCredentials(t *testing.T) {
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "/api/v1/example?cursor=next", r.URL.RequestURI())
 		assert.Equal(t, "replacement-key", r.Header.Get("X-Api-Key"))
+		assert.True(t, daemonauth.VerifyClientProof("replacement-token", r.Header.Get(apiprotocol.LocalClientProofHeader)))
 		assert.Equal(t, "synthetic-trace", r.Header.Get("X-Trace"))
 		body, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
@@ -109,7 +112,7 @@ func TestLocalDaemonRecoveryReplaysBodyAndRefreshesCredentials(t *testing.T) {
 	client, err := New(Config{URL: closedLocalDaemonURL(t), AllowInsecure: true})
 	requirements.NoError(err)
 	client.EnableLocalDaemonRecovery(func(context.Context) (LocalDaemonEndpoint, error) {
-		return LocalDaemonEndpoint{URL: target.URL, APIKey: "replacement-key"}, nil
+		return LocalDaemonEndpoint{URL: target.URL, APIKey: "replacement-key", RuntimeToken: "replacement-token"}, nil
 	})
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, client.BaseURL()+"/api/v1/example?cursor=next", strings.NewReader(`{"value":"synthetic"}`))
 	requirements.NoError(err)

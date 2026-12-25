@@ -42,7 +42,7 @@ function settingsDoc(overrides: Setting = {}) {
   return {
     groups: [{ id: 'browser', label: 'Browser' }, { id: 'server', label: 'Server' }, { id: 'archive', label: 'Archive' }, { id: 'deletion', label: 'Deletion' }, { id: 'integrations', label: 'Integrations' }, { id: 'enrichment', label: 'People lookups' }, { id: 'sources', label: 'Sources' }, { id: 'attachments', label: 'Attachments' }, { id: 'search', label: 'Search', sections: [
       { id: 'people', label: 'Person embeddings', description: 'Sends consented person fields to the text embedding provider.' },
-      { id: 'visual', label: 'Visual attachment search', description: 'Sends images to a hosted provider. Semantic search must also be on.' }
+      { id: 'visual', label: 'Visual attachment search', description: 'Hosted providers receive your images. The built-in model keeps them on your server. Semantic search must also be on.' }
     ] }],
     settings: [
       setting('web.theme', 'browser', 'string', 'system', {
@@ -1067,19 +1067,46 @@ it('keeps credential and provider saves immediate while workspace drafts remain 
   expect(seen.find(request => request.path.endsWith('/providers/primary'))?.body).toMatchObject({ endpoint: 'https://changed.example.test' });
 });
 
-it('starts the visual index from Overview and refreshes its row', async () => {
-  let built = false;
-  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
-    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: built ? [] : ['visual_build'] })) });
+it('warns before a hosted visual build and refreshes the Overview row afterward', async () => {
+  let body: unknown;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), async request => {
+    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: body ? [] : ['visual_build'] })) });
+    if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local: false });
     if (request.url.endsWith('/multimodal/build')) {
-      built = true;
+      body = await request.json();
       return Response.json({});
     }
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   const name = 'Build visual index, Visual search';
-  await fireEvent.click(await screen.findByRole('button', { name }));
+  const description = 'Sends attachments to your search provider. With Voyage, also sends part of the message text.';
+  const button = await screen.findByRole('button', { name, description });
+  expect(screen.getByText(description)).toBeDefined();
+  await fireEvent.click(button);
+  await waitFor(() => expect(body).toEqual({ consent: true }));
   await waitFor(() => expect(screen.queryByRole('button', { name })).toBeNull());
+});
+
+it('requests a built-in visual build without consent and warns if the provider became hosted', async () => {
+  let local = true;
+  let body: unknown;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), async request => {
+    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
+    if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local });
+    if (request.url.endsWith('/multimodal/build')) {
+      body = await request.json();
+      local = false;
+      return Response.json({ error: 'visual_consent_required', message: 'Confirm the upload.' }, { status: 400 });
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  const button = await screen.findByRole('button', { name: 'Build visual index, Visual search' });
+  expect(screen.queryByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.')).toBeNull();
+  expect(button.getAttribute('aria-describedby')).toBeNull();
+  await fireEvent.click(button);
+  await waitFor(() => expect(body).toEqual({ consent: false }));
+  await screen.findByText('Your search provider changed. Start again to confirm the upload.');
+  await screen.findByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.');
 });
 
 it('keeps feature rows during refresh and recovers from a later status failure', async () => {
@@ -1316,15 +1343,39 @@ it('marks failed coverage refreshes unavailable without hiding Overview', async 
   expect(within(features).getByText('Source sync')).toBeDefined();
 });
 
+it('follows an index build started and ended elsewhere', async () => {
+  let running = false;
+  let failed = false;
+  const run = (state: 'running' | 'failed') => ({ id: 'run-1', kind: 'message_embedding' as const, lane: 'messages' as const, state, started_at: '2026-01-01T00:00:00Z', counters: [] });
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
+    if (request.url.endsWith('/operations/status')) {
+      return Response.json({ lanes: lanes(lane('message_embedding', running ? { active: run('running') } : failed ? { latest: run('failed') } : {})) });
+    }
+    if (request.url.includes('/search/coverage')) {
+      return Response.json({ eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: running ? 'initializing' : 'unavailable', actions: running ? [] : ['build_index'] });
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  const name = 'Build index, Search by meaning';
+  await screen.findByRole('button', { name });
+  running = true;
+  await operationsController.refreshStatus(true);
+  await waitFor(() => expect(screen.queryByRole('button', { name })).toBeNull());
+  running = false;
+  failed = true;
+  await operationsController.refreshStatus(true);
+  await screen.findByRole('button', { name });
+});
+
 it.each([
   { name: 'Search by meaning', kind: 'message_embedding' as const, path: '/embeddings/status', status: { ...embeddingStatus, current: 2, pending: 8 } },
   { name: 'Visual search', kind: 'visual_embedding' as const, path: '/multimodal/status', status: { ...visualStatus, current: 2 } },
 ])('clears $name progress when a refresh fails over the network', async ({ name, kind, path, status }) => {
-  let reads = 0;
+  let offline = false;
   const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
     if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane(kind, { active: { id: 'run-1', kind, lane: lane(kind).lane, state: 'running', started_at: '2026-01-01T00:00:00Z', counters: [] } })) });
     if (request.url.endsWith(path)) {
-      if (++reads > 1) throw new TypeError('Failed to fetch');
+      if (offline) throw new TypeError('Failed to fetch');
       return Response.json(status);
     }
   });
@@ -1332,6 +1383,7 @@ it.each([
   await screen.findByRole('list', { name: 'Features' });
   const row = document.querySelector<HTMLElement>(`[data-feature="${kind}"]`)!;
   await within(row).findByText('Building 2 of 10');
+  offline = true;
   await fireEvent.click(screen.getByRole('button', { name: 'Refresh feature status' }));
   expect(await within(row).findByText('Running')).toBeDefined();
   expect(within(row).queryByText('Building 2 of 10')).toBeNull();
@@ -1355,7 +1407,7 @@ it('refreshes a pending message rebuild and keeps Contacts available', async () 
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
   try {
-    await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
     await waitFor(() => expect(seen.some(request => request.path === '/api/v1/cli/run')).toBe(true));
     const row = document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
     await waitFor(() => {
@@ -1501,7 +1553,7 @@ it('builds the index after a failed local status read without turning on local s
   });
   render(SettingsWorkspace, { client, operationsController });
   await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
-  await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
   await waitFor(() => expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(1));
   await waitFor(() => expect(screen.getByRole('button', { name: 'Build index, Search by meaning' })).toHaveProperty('disabled', false));
   expect(localPosts(seen)).toEqual([]);
@@ -1517,15 +1569,15 @@ it.each([
   const { client, operationsController, seen } = fixture(settingsDoc(), request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
-    // The failed build left an unfinished index, so the server offers no build action.
-    if (path === '/api/v1/search/coverage') return Response.json(runs ? { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'initializing', actions: [] } : { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'unavailable', actions: ['build_index'] });
+    // The failed build left a partial index and nothing running, so the server offers no build action.
+    if (path === '/api/v1/search/coverage') return Response.json(runs ? { eligible_count: 10, embedded_count: 2, percentage: 20, cache_revision: 'cache-1', status: 'incomplete', actions: [] } : { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'unavailable', actions: ['build_index'] });
     if (path === '/api/v1/cli/run') return ++runs === 1 ? Response.json({ error: 'internal', message: 'embedding endpoint failed' }, { status: 500 }) : pending;
     if (path === '/api/v1/embeddings/local') return Response.json(localStatus(local));
   });
   render(SettingsWorkspace, { client, operationsController });
   const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
   await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
-  await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
   await waitFor(() => expect(within(row()).queryByRole('button', { name: 'Build index, Search by meaning' })).toBeNull());
   const retry = await within(row()).findByRole('button', { name: 'Retry, Search by meaning' });
   // Matches the Retry a failed build shows while Build index is still offered.
@@ -1542,6 +1594,23 @@ it.each([
   }
 });
 
+it('offers no Retry when the build is rejected because another one is already running', async () => {
+  let runs = 0;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json(runs ? { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'initializing', actions: [] } : { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'unavailable', actions: ['build_index'] });
+    if (path === '/api/v1/cli/run') { runs += 1; return Response.json({ error: 'conflict', message: 'a build is already running' }, { status: 409 }); }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
+  const row = document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
+  await within(row).findByText('Initializing');
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('already running'));
+  expect(within(row).queryByRole('button', { name: 'Retry, Search by meaning' })).toBeNull();
+});
+
 it('offers Retry after a manual index build fails and drops it once a build succeeds', async () => {
   let runs = 0;
   const { client, operationsController, seen } = fixture(settingsDoc(), request => {
@@ -1553,11 +1622,11 @@ it('offers Retry after a manual index build fails and drops it once a build succ
   render(SettingsWorkspace, { client, operationsController });
   const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
   await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
-  await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
   await waitFor(() => expect(within(row()).getByRole('button', { name: 'Retry, Search by meaning' })).toBeDefined());
   expect(screen.getByRole('alert').textContent).toContain('disk full');
   await fireEvent.click(within(row()).getByRole('button', { name: 'Retry, Search by meaning' }));
-  await fireEvent.click(within(row()).getByRole('button', { name: 'Confirm full rebuild' }));
+  await fireEvent.click(within(row()).getByRole('button', { name: 'Confirm build' }));
   await waitFor(() => expect(within(row()).getByRole('button', { name: 'Build index, Search by meaning' })).toBeDefined());
   expect(screen.queryByRole('alert')).toBeNull();
   expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(2);

@@ -69,7 +69,7 @@ func (s *Store) validatePendingCreateTx(ctx context.Context, tx *loggedTx, pendi
 // ValidateCardDAVPendingCreateRetryContext checks immutable authorization after
 // canonical absence has been observed. The service holds the person operation guard.
 func (s *Store) ValidateCardDAVPendingCreateRetryContext(ctx context.Context, pending CardDAVPublication) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return s.withCardDAVWrite(ctx, "validate CardDAV pending create retry", nil, func(tx *loggedTx) error {
 		current, err := s.validatePendingCreateTx(ctx, tx, pending)
 		if err != nil {
 			return err
@@ -77,13 +77,17 @@ func (s *Store) ValidateCardDAVPendingCreateRetryContext(ctx context.Context, pe
 		if !current.HasExactBodyApproval() {
 			return ErrCardDAVInferenceReviewRequired
 		}
-		return nil
+		handles, err := s.loadPersonVCardChatHandlesTx(ctx, tx, current.PersonID, current.AddressBookID, current.Href, nil)
+		if err != nil {
+			return err
+		}
+		return validateCardDAVRetryHandles(current.OutgoingEnvelopeMetadata, handles)
 	})
 }
 
 func (s *Store) ApprovePendingCardDAVCreateContext(ctx context.Context, plan CardDAVPendingCreateApprovalPlan) (*CardDAVPublication, error) {
 	var approved *CardDAVPublication
-	err := s.withTxOptionsContext(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "approve pending CardDAV create", &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(tx *loggedTx) error {
 		identity, err := getCardDAVPublicationFrom(ctx, tx, plan.Fence.PersonID, "")
 		if err != nil {
 			return err
@@ -127,7 +131,7 @@ func (s *Store) ApprovePendingCardDAVCreateContext(ctx context.Context, plan Car
 // CancelAbsentCardDAVCreateContext consumes canonical absence under the same
 // durable fences as replay. Deleting the intent also removes all artifact metadata.
 func (s *Store) CancelAbsentCardDAVCreateContext(ctx context.Context, pending CardDAVPublication) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return s.withCardDAVWrite(ctx, "cancel absent CardDAV create", nil, func(tx *loggedTx) error {
 		current, err := s.validatePendingCreateTx(ctx, tx, pending)
 		if err != nil {
 			return err
@@ -154,6 +158,9 @@ func (s *Store) CancelAbsentCardDAVCreateContext(ctx context.Context, pending Ca
 			}
 		}
 		if err := s.clearPersonCardDAVInferenceApprovalTx(ctx, tx, current.PersonID); err != nil {
+			return err
+		}
+		if err := recordCardDAVPublishOptOutTx(ctx, tx, current.AddressBookID, current.PersonID); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM carddav_publications WHERE person_id=? AND mutation_revision=?`, current.PersonID, current.MutationRevision)
@@ -193,7 +200,7 @@ func (s *Store) loadCardDAVConflictReviewSourceTx(ctx context.Context, tx *logge
 	if resource.PersonID == nil {
 		return nil, ErrCardDAVConflictStale
 	}
-	snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID)
+	snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID, conflict.AddressBookID, conflict.Href)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +304,7 @@ func (s *Store) ApproveCardDAVConflictLocalContext(ctx context.Context, plan Car
 	if plan.Fence.ConflictID == nil {
 		return ErrCardDAVInvalidPlan
 	}
-	err := s.withTxOptionsContext(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "approve local CardDAV resolution", &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(tx *loggedTx) error {
 		source, err := s.lockCardDAVConflictReviewTx(ctx, tx, *plan.Fence.ConflictID)
 		if err != nil {
 			return err

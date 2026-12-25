@@ -4,7 +4,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createAPIClient } from '../api/client';
 import { ExploreLoader, type ExploreLoaderCallbacks } from './loader.svelte';
 import { CACHE_REFRESH_POLL_MS as RETRY } from './refresh-watch';
-import { LOAD_THROUGH_END_MAX_PAGES } from './paging';
+import { END_BULK_PAGES } from './paging';
 import { ExploreState } from './state.svelte';
 
 function exploreResponse(overrides: Record<string, unknown> = {}) {
@@ -189,28 +189,41 @@ describe('ExploreLoader', () => {
     state.destroy();
   });
 
-  it('caps loadThroughEnd at LOAD_THROUGH_END_MAX_PAGES and reports a paging notice', async () => {
+  it.each([
+    { action: 'End', savedRow: null, anchored: false, limits: [500, 5000, 5000] },
+    { action: 'Back', savedRow: 10500, anchored: true, limits: [500, 5000, 5000] },
+    { action: 'End during a scroll request', savedRow: null, anchored: false, limits: [500, 500, 5000, 4500] },
+    { action: 'Back', savedRow: 600, anchored: true, limits: [500, 500] },
+    { action: 'Back', savedRow: 600, anchored: false, limits: [500, 500] }
+  ])('requests $limits for $action (saved row $savedRow, anchored: $anchored)', async ({ action, savedRow, anchored, limits: expected }) => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
-    let explorePostCount = 0;
+    const limits: number[] = [];
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
-      if (path !== '/api/v1/explore') return Response.json(exploreResponse());
-      explorePostCount += 1;
-      const page = explorePostCount;
+      const request = input as Request;
+      if (new URL(request.url).pathname !== '/api/v1/explore') return Response.json(exploreResponse());
+      const { cursor, limit } = await request.clone().json();
+      limits.push(limit);
+      const offset = Number(cursor ?? 0);
       return Response.json(exploreResponse({
-        rows: [entry(page)], total_count: 10_000, next_cursor: `cursor-${page}`
+        rows: Array.from({ length: limit }, (_, index) => entry(offset + index + 1)),
+        total_count: 40_000, next_cursor: String(offset + limit)
       }));
     });
     const state = new ExploreState(window);
-    const notices: (string | null)[] = [];
-    const { loader, cleanup } = setup(fetchFn, state, { onPagingNotice: (message) => notices.push(message) });
-    await vi.waitFor(() => expect(loader.rows).toHaveLength(1));
-
-    await loader.loadThroughEnd();
-
-    expect(explorePostCount).toBe(1 + LOAD_THROUGH_END_MAX_PAGES);
-    expect(notices).toEqual([expect.stringContaining('press End again to continue')]);
-
+    if (savedRow !== null) {
+      const activeRow = `message:${savedRow}` as const;
+      state.replaceTransient({ activeRow, scrollAnchor: anchored ? { key: activeRow, offset: 0, row: savedRow - 1 } : null });
+    }
+    const { loader, cleanup } = setup(fetchFn, state);
+    if (action === 'Back') {
+      await vi.waitFor(() => expect(state.peekRestorationEpoch()).toBeUndefined(), { timeout: 5000 });
+    } else {
+      await vi.waitFor(() => expect(loader.rows).toHaveLength(500));
+      if (action !== 'End') void loader.loadMore();
+      await loader.loadThroughEnd();
+    }
+    expect(limits).toEqual(expected);
+    expect(loader.rows.at(-1)?.key).toBe(`message:${expected.reduce((sum, limit) => sum + limit, 0)}`);
     cleanup();
     state.destroy();
   });
@@ -218,7 +231,7 @@ describe('ExploreLoader', () => {
   it('clears the paging notice once a later loadThroughEnd reaches the true end', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     let explorePostCount = 0;
-    const totalPages = 1 + LOAD_THROUGH_END_MAX_PAGES + 2;
+    const totalPages = 1 + END_BULK_PAGES + 2;
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
       if (path !== '/api/v1/explore') return Response.json(exploreResponse());
@@ -235,7 +248,8 @@ describe('ExploreLoader', () => {
     await vi.waitFor(() => expect(loader.rows).toHaveLength(1));
 
     await loader.loadThroughEnd();
-    expect(notices.at(-1)).toMatch(/press End again to continue/);
+    expect(explorePostCount).toBe(1 + END_BULK_PAGES);
+    expect(notices).toEqual([expect.stringContaining('press End again to continue')]);
 
     await loader.loadThroughEnd();
     expect(explorePostCount).toBe(totalPages);

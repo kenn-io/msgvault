@@ -88,16 +88,16 @@ type MeetingMetricsRequest struct {
 	Explore *MeetingExploreScope `json:"explore,omitempty"`
 }
 
-func (s *Server) registerMeetingRoutes(api huma.API) {
-	registerMeetingRoute[MeetingDecisionRequest, store.MeetingLinkDecisionResult](api, "decideMeetingLink", "/meetings/links/decisions", "Link or split archived meeting copies", s.handleMeetingDecision)
+func registerMeetingRoutes(api huma.API) {
+	registerMeetingRoute[MeetingDecisionRequest, store.MeetingLinkDecisionResult](api, "decideMeetingLink", "/meetings/links/decisions", "Link or split archived meeting copies", withServer((*Server).handleMeetingDecision))
 	registerMeetingRoute[MeetingContextRequest, meetingcontent.PacketResult](
-		api, "getMeetingContext", "/meetings/context", "Render bounded archived meeting context", s.handleMeetingContext,
+		api, "getMeetingContext", "/meetings/context", "Render bounded archived meeting context", withServer((*Server).handleMeetingContext),
 	)
 	registerMeetingRoute[MeetingActionsRequest, meetingcontent.ActionsPage](
-		api, "listMeetingActionItems", "/meetings/actions", "List archived meeting action items", s.handleMeetingActions,
+		api, "listMeetingActionItems", "/meetings/actions", "List archived meeting action items", withServer((*Server).handleMeetingActions),
 	)
 	registerMeetingRoute[MeetingMetricsRequest, meetingcontent.Metrics](
-		api, "getMeetingMetrics", "/meetings/metrics", "Get archived meeting duration metrics", s.handleMeetingMetrics,
+		api, "getMeetingMetrics", "/meetings/metrics", "Get archived meeting duration metrics", withServer((*Server).handleMeetingMetrics),
 	)
 }
 

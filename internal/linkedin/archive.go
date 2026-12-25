@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -28,7 +29,9 @@ type csvFile struct {
 
 type row map[string]string
 
-func discover(root string) ([]csvFile, func() error, error) {
+var numericSuffix = regexp.MustCompile(`_[0-9]+\.csv$`)
+
+func discover(root string, summary *Summary) ([]csvFile, func() error, error) {
 	info, err := os.Stat(root)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open export: %w", err)
@@ -53,16 +56,28 @@ func discover(root string) ([]csvFile, func() error, error) {
 		if walkErr != nil {
 			return walkErr
 		}
-		if !entry.Type().IsRegular() {
+		if entry.IsDir() && entry.Name() == "__MACOSX" {
+			return fs.SkipDir
+		}
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), "._") {
 			return nil
 		}
 		kind := strings.ToLower(path.Base(name))
-		if strings.EqualFold(path.Base(path.Dir(name)), "messages") && strings.HasSuffix(kind, ".csv") {
+		if !strings.HasSuffix(kind, ".csv") {
+			return nil
+		}
+		kind = numericSuffix.ReplaceAllString(kind, ".csv")
+		if strings.EqualFold(path.Base(path.Dir(name)), "messages") {
 			kind = "messages.csv"
+		}
+		if !entry.Type().IsRegular() {
+			kind = ""
 		}
 		switch kind {
 		case "messages.csv", "comments.csv", "shares.csv", "connections.csv":
 			files = append(files, csvFile{name: name, kind: kind, open: func() (io.ReadCloser, error) { return archive.Open(name) }})
+		default:
+			summary.UnusedCSVs = append(summary.UnusedCSVs, strings.ToValidUTF8(name, "\uFFFD"))
 		}
 		return nil
 	})
@@ -72,6 +87,9 @@ func discover(root string) ([]csvFile, func() error, error) {
 	}
 	if len(files) == 0 {
 		_ = closeArchive()
+		if len(summary.UnusedCSVs) > 0 {
+			return nil, nil, fmt.Errorf("no supported CSV files found in export; unused CSVs: %q", summary.UnusedCSVs)
+		}
 		return nil, nil, errors.New("no supported CSV files found in export")
 	}
 	// Enrichment precedes messages; posts precede comments even in a ZIP whose

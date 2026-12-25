@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import corpus from './cron-corpus.json';
-import { CRON_PRESETS, describeCron, joinCron, parseCron, scheduleSummary, splitCron } from './cron';
+import { CRON_PRESETS, describeCron, joinCron, parseCron, scheduleSummary, splitCron, timeZoneNames } from './cron';
 
 describe('parseCron', () => {
   it('labels each token with its field and position', () => {
@@ -181,5 +181,29 @@ describe('scheduleSummary', () => {
     expect(scheduleSummary('0 2 * * L')).toBe('0 2 * * L');
     expect(scheduleSummary('')).toBe('');
     expect(scheduleSummary(undefined)).toBe('');
+  });
+});
+
+describe('timeZoneNames', () => {
+  it('lists the zones known at build time when the browser cannot list them', () => {
+    const supportedValuesOf = Object.getOwnPropertyDescriptor(Intl, 'supportedValuesOf')!;
+    Object.defineProperty(Intl, 'supportedValuesOf', { value: undefined, configurable: true });
+    try {
+      const zones = timeZoneNames();
+      expect(zones).toEqual(expect.arrayContaining(['Europe/Berlin', 'America/New_York']));
+      expect(zones[0]).toBe('UTC');
+      expect(zones.lastIndexOf('UTC')).toBe(0);
+    } finally {
+      Object.defineProperty(Intl, 'supportedValuesOf', supportedValuesOf);
+    }
+  });
+
+  it('prefers the list from the browser', () => {
+    const spy = vi.spyOn(Intl, 'supportedValuesOf').mockReturnValue(['Asia/Tokyo', 'UTC']);
+    try {
+      expect(timeZoneNames()).toEqual(['UTC', 'Asia/Tokyo']);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

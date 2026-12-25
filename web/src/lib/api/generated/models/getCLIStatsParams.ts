@@ -11,4 +11,8 @@ export type GetCLIStatsParams = {
    * Restrict to one collection
    */
   collection?: string;
+  /**
+   * Restrict to one source ID; cannot be combined with account or collection
+   */
+  source_id?: number;
 };

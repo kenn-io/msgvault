@@ -185,6 +185,15 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "conversation_anchor_not_found", "Anchor message is not in this conversation")
 		return
 	}
+	if !fillMessageMarks(s, w, r, window.Messages, func(row *store.APIMessage) int64 { return row.ID }, func(row *store.APIMessage, m store.MessageMarks) {
+		row.IsDraft, row.IsEdited, row.Reactions = m.IsDraft, m.IsEdited, m.Reactions
+		row.ReplyToMessageID = m.ReplyToMessageID
+	}) {
+		return
+	}
+	if !maskForeignStoreMessages(s, w, r, window.Messages) {
+		return
+	}
 	messages := make([]MessageDetail, 0, len(window.Messages))
 	for _, message := range window.Messages {
 		tabTitle := ""
@@ -192,6 +201,7 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
 			tabTitle = messageTabTitle(message.ConversationType, message.MessageType, messageVerificationContent(message.Subject, message.Snippet, message.ConversationTitle, message.BodyText, message.BodyHTML, len(message.Attachments), func(i int) string { return message.Attachments[i].Filename }))
 		}
 		detail := MessageDetail{
+			Calendar:         message.Calendar,
 			RelatedMessageID: message.RelatedMessageID,
 			LinkedMessageIDs: message.LinkedMessageIDs,
 			TabTitle:         tabTitle,

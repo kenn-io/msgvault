@@ -16,7 +16,7 @@ type MeetingSuggestionStore interface {
 	SuggestMeetingLinksContext(ctx context.Context, ref store.MeetingLinkRef, limit int, classify func(context.Context, []int64) (map[int64]bool, error)) (store.MeetingSuggestionPage, error)
 }
 
-func (s *Server) registerMeetingSuggestionRoute(api huma.API) {
+func registerMeetingSuggestionRoute(api huma.API) {
 	op := rawAPIV1Operation("suggestMeetingLinks", http.MethodGet, "/meetings/suggestions", "Suggest links between meeting notes and calendar events")
 	op.Tags = []string{"Meetings"}
 	limit := contactIntegerParam("limit", 1, 100)
@@ -25,7 +25,7 @@ func (s *Server) registerMeetingSuggestionRoute(api huma.API) {
 	op.Responses = jsonResponsesFor[store.MeetingSuggestionPage](api)
 	op.Errors = []int{400, 401, 403, 404, 500, 503}
 	addErrorResponses(api, op.Responses, op.Errors...)
-	registerRawHumaRoute(api, op, s.handleMeetingSuggestions)
+	registerRawHumaRoute(api, op, withServer((*Server).handleMeetingSuggestions))
 }
 
 func (s *Server) handleMeetingSuggestions(w http.ResponseWriter, r *http.Request) {

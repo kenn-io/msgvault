@@ -611,6 +611,7 @@ const (
 	// effective default is one number wherever the policy is resolved.
 	DefaultChatMaxMediaBytes       int64         = attachmentpolicy.DefaultChatMaxBytes
 	DefaultDiscordMaxMediaBytes    int64         = 50 << 20
+	DefaultTelegramMaxMediaBytes   int64         = 8 << 20
 	DefaultDiscordEditRescanWindow time.Duration = 7 * 24 * time.Hour
 
 	// DefaultMediaMaxParticipants is the participant cap applied to Beeper,
@@ -1479,6 +1480,11 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	}
 	cfg.deferDaemonError(cfg.Server.validateDaemonSettings())
 	cfg.deferDaemonError(cfg.Sync.Validate())
+	for _, acc := range cfg.ScheduledAccounts() {
+		if err := cronexpr.Validate(acc.Schedule); err != nil {
+			cfg.deferDaemonError(fmt.Errorf("invalid schedule %q for account %q: %w", acc.Schedule, acc.Email, err))
+		}
+	}
 	cfg.Analytics.ApplyDefaults()
 	if err := cfg.Analytics.Validate(); err != nil {
 		return nil, err
@@ -1797,6 +1803,21 @@ func (c *Config) DatabaseDSN() string {
 	return filepath.Join(c.Data.DataDir, "msgvault.db")
 }
 
+// DatabaseLabel returns the database location for output and logs. A server URL
+// loses its user name, password and options.
+func (c *Config) DatabaseLabel() string {
+	dsn := c.DatabaseDSN()
+	scheme, _, ok := strings.Cut(dsn, "://")
+	if !ok || strings.HasPrefix(dsn, "file:") {
+		return dsn
+	}
+	server, err := url.Parse(dsn)
+	if err != nil {
+		return scheme + "://<redacted>"
+	}
+	return (&url.URL{Scheme: server.Scheme, Host: server.Host, Path: server.Path}).String()
+}
+
 // DatabasePath returns the on-disk SQLite filesystem path for backup
 // operations (VACUUM INTO, copies). It accepts the plain filesystem
 // path and the SQLite "file:" URI form, decoding any percent-encoded
@@ -1812,7 +1833,7 @@ func (c *Config) DatabasePath() (string, error) {
 		return "", fmt.Errorf(
 			"backup operations require a SQLite filesystem DSN; "+
 				"got non-file DSN %q (set [data].database_url to a "+
-				"plain filesystem path or file: URI)", dsn,
+				"plain filesystem path or file: URI)", c.DatabaseLabel(),
 		)
 	}
 	_, path, err := sqliteutil.ResolveDSN(dsn)
@@ -2044,6 +2065,22 @@ type TelegramConfig struct {
 	Chats        []string `toml:"chats"`
 	ExcludeChats []string `toml:"exclude_chats"`
 	Channels     bool     `toml:"channels"`
+	// Media toggles media download (nil/absent = disabled).
+	Media *bool `toml:"media"`
+	// MaxMediaMB caps individual media downloads in MiB (0 = 8).
+	MaxMediaMB int `toml:"max_media_mb"`
+}
+
+// MediaEnabled reports whether media download is on (default false).
+func (t TelegramConfig) MediaEnabled() bool {
+	return t.Media != nil && *t.Media
+}
+
+// MediaPolicy resolves the [telegram] media settings. Telegram has no scope
+// or participant limit, so only media and max_media_mb apply.
+func (t TelegramConfig) MediaPolicy() attachmentpolicy.Policy {
+	media := t.MediaEnabled()
+	return resolveMediaPolicy(&media, "", 0, t.MaxMediaMB, DefaultTelegramMaxMediaBytes, MediaAccountConfig{}, false)
 }
 
 // SlackConfig configures Slack workspace archive sources ([slack] table).
@@ -2248,6 +2285,7 @@ func (c *Config) validateMediaPolicies() error {
 		{name: "teams", policy: c.Teams.MediaPolicy(""), providerMaxMB: c.Teams.MaxMediaMB,
 			accountMaxMedia: mediaAccountMaximums(c.Teams.AccountsConfig)},
 		{name: "imessage", policy: c.IMessage.MediaPolicy(), providerMaxMB: c.IMessage.MaxMediaMB},
+		{name: "telegram", policy: c.Telegram.MediaPolicy(), providerMaxMB: c.Telegram.MaxMediaMB},
 	}
 	for _, provider := range providers {
 		if !validMaxMediaMB(provider.providerMaxMB) {

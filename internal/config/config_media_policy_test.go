@@ -28,6 +28,24 @@ func TestMediaPolicyDefaultsCapGroupRoomMedia(t *testing.T) {
 	assert.Equal(attachmentpolicy.Policy{
 		Scope: attachmentpolicy.ScopeAll, MaxParticipants: DefaultMediaMaxParticipants, MaxBytes: DefaultChatMaxMediaBytes,
 	}, cfg.IMessage.MediaPolicy())
+	assert.Equal(attachmentpolicy.Policy{
+		Scope: attachmentpolicy.ScopeAll, MaxBytes: DefaultTelegramMaxMediaBytes, DisabledReason: attachmentpolicy.SkipPolicyScope,
+	}, cfg.Telegram.MediaPolicy())
+}
+
+func TestLoadTelegramMediaPolicy(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(os.WriteFile(configPath, []byte("[telegram]\nmedia = true\nmax_media_mb = 40\n"), 0o644))
+
+	cfg, err := Load(configPath, "")
+	require.NoError(err)
+
+	assert.True(cfg.Telegram.MediaEnabled())
+	assert.Equal(attachmentpolicy.Policy{
+		Scope: attachmentpolicy.ScopeAll, MaxBytes: 40 << 20,
+	}, cfg.Telegram.MediaPolicy())
 }
 
 func TestLoadMediaPolicyOmittedParticipantCapUsesDefault(t *testing.T) {
@@ -190,6 +208,7 @@ func TestLoadRejectsInvalidMediaPolicies(t *testing.T) {
 		{name: "imessage participants", content: "[imessage]\nmedia_max_participants = -1\n", want: "[imessage]"},
 		{name: "imessage size overflows bytes", content: "[imessage]\nmax_media_mb = 17592186044417\n", want: "[imessage] max_media_mb"},
 		{name: "account size overflows bytes", content: "[teams.accounts_config.a]\nmax_media_mb = 17592186044417\n", want: "max_media_mb"},
+		{name: "telegram size", content: "[telegram]\nmax_media_mb = -1\n", want: "[telegram] max_media_mb"},
 		{name: "account size", content: "[discord.guilds.G01]\nmax_media_mb = -1\n", want: "max_media_mb"},
 	}
 	for _, tt := range tests {

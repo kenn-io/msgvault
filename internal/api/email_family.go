@@ -17,12 +17,12 @@ type EmailFamilyStore interface {
 
 var _ EmailFamilyStore = (*store.Store)(nil)
 
-func (s *Server) registerEmailFamilyRoutes(api huma.API) {
+func registerEmailFamilyRoutes(api huma.API) {
 	op := rawAPIV1Operation("getEmailFamily", http.MethodGet, "/messages/{id}/family", "Read the other archived copies, replies and forwards of an email")
 	op.Parameters = []*huma.Param{pathIntegerParam("Live archived email message ID")}
 	op.Responses = jsonResponsesFor[store.EmailFamily](api)
 	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, op, s.handleGetEmailFamily)
+	registerRawHumaRoute(api, op, withServer((*Server).handleGetEmailFamily))
 }
 
 func (s *Server) handleGetEmailFamily(w http.ResponseWriter, r *http.Request) {

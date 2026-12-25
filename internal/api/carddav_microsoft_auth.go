@@ -175,8 +175,8 @@ func (s *Server) handleMicrosoftCardDAVAuthorization(w http.ResponseWriter, r *h
 	writeJSON(w, http.StatusOK, pending.status)
 }
 
-func (s *Server) registerMicrosoftCardDAVAuthorization(api huma.API) {
-	registerCardDAVJSONRouteWithRequest[CardDAVMicrosoftAuthorizeRequest, CardDAVMicrosoftAuthorizeResponse](api, "beginMicrosoftCardDAVAuthorization", http.MethodPost, "/carddav/microsoft/authorize", "Start Microsoft Contacts authorization", s.handleMicrosoftCardDAVAuthorize, http.StatusBadRequest, http.StatusServiceUnavailable)
+func registerMicrosoftCardDAVAuthorization(api huma.API) {
+	registerCardDAVJSONRouteWithRequest[CardDAVMicrosoftAuthorizeRequest, CardDAVMicrosoftAuthorizeResponse](api, "beginMicrosoftCardDAVAuthorization", http.MethodPost, "/carddav/microsoft/authorize", "Start Microsoft Contacts authorization", withServer((*Server).handleMicrosoftCardDAVAuthorize), http.StatusBadRequest, http.StatusServiceUnavailable)
 	for _, method := range []string{http.MethodGet, http.MethodDelete} {
 		op := rawAPIV1Operation("getMicrosoftCardDAVAuthorization", method, "/carddav/microsoft/authorize/{state}", "Get Microsoft Contacts authorization")
 		if method == http.MethodDelete {
@@ -188,6 +188,6 @@ func (s *Server) registerMicrosoftCardDAVAuthorization(api huma.API) {
 		}
 		op.Parameters = append(op.Parameters, &huma.Param{Name: "state", In: pathKey, Required: true, Schema: &huma.Schema{Type: huma.TypeString}})
 		addErrorResponses(api, op.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-		registerRawHumaRoute(api, op, s.handleMicrosoftCardDAVAuthorization)
+		registerRawHumaRoute(api, op, withServer((*Server).handleMicrosoftCardDAVAuthorization))
 	}
 }

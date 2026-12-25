@@ -103,10 +103,19 @@ preset never changes credentials. Keep the server's weights fixed for the
 selected model reference. Replacing them under the same name and URL
 requires an explicit full rebuild.
 
-A recorded shared choice alone cannot enable Nemotron. If search currently
-inherits a shared provider, save that provider in `[vector.embeddings]` and
-enable `[vector]` before switching. The daemon needs those settings to keep
-serving the current index.
+If another app recorded a Nemotron server for msgvault to use, you don't need
+to run setup. When no text embedding provider is configured in msgvault, it
+uses that server at its next start and rebuilds the message index with this
+preset's chunk and batch sizes and the vector width recorded for the server.
+A `batch_size` saved under `[vector.embeddings]` in `config.toml` is kept.
+Search by meaning is unavailable until the rebuild finishes. Keyword search
+keeps working, and `config.toml` doesn't change.
+
+To keep the current index searchable during the rebuild, switch with the setup
+command before msgvault restarts and follows the shared choice. If search
+currently inherits a shared provider, first save that provider in
+`[vector.embeddings]` and enable `[vector]`. The daemon needs those settings
+to keep serving the current index.
 
 Setup stops if it cannot resolve a required key. When vector search is
 enabled, setup also stops if people search has active consent for the
@@ -127,7 +136,8 @@ search separately after the switch.
   Fix the failure, then choose **Retry** in **Settings** or repeat setup to
   resume the same generation. If the archive or account scope changed,
   review the new scope and run setup again.
-- The client sends up to eight chunks per batch. Slow requests can time out
+- The client sends up to eight chunks per batch, unless it follows a recorded
+  server and `config.toml` has a saved `batch_size`. Slow requests can time out
   and retry in smaller batches. It adds `passage: ` to each chunk and
   `query: ` to each search once. Chunks cover up to 2,048 source runes
   with 68 runes of overlap. The 64-chunk cap reaches at most 126,788 runes.
@@ -200,13 +210,15 @@ search separately after the switch.
 
 On Windows, the sqlite-vec CGo binding needs `sqlite3.h` at compile time, and
 the MinGW 15 toolchain needs two extra flags to link arrow-go/v18's helpers.
+Setting `CGO_CFLAGS` replaces Go's default flags, so keep `-O2`. Without it,
+SQLite runs unoptimized.
 To set up everything automatically, run `powershell -File scripts/build.ps1`.
 If you prefer to invoke `go build` yourself from PowerShell, run:
 
 ```powershell
 C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed mingw-w64-x86_64-sqlite3
 $env:CGO_ENABLED = "1"
-$env:CGO_CFLAGS = "-IC:/msys64/mingw64/include -fgnu89-inline"
+$env:CGO_CFLAGS = "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
 $env:CGO_LDFLAGS = "-Wl,--allow-multiple-definition"
 go build -tags "fts5 sqlite_vec" -o msgvault.exe ./cmd/msgvault
 ```

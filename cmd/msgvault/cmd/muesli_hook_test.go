@@ -3,7 +3,6 @@ package cmd
 import (
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -38,13 +37,13 @@ func TestMuesliHookInstallerReplacesEarlierLink(t *testing.T) {
 	hook := filepath.Join(dir, name)
 	// A package upgrade removed the version an earlier install pointed at.
 	require.NoError(os.Symlink(filepath.Join(t.TempDir(), "removed-version", "msgvault"), hook))
-	path, err := installMuesliHook(dir)
+	executable, err := os.Executable()
+	require.NoError(err)
+	path, err := installMuesliHook(dir, executable, executable)
 	require.NoError(err)
 	assert.Equal(hook, path)
 	installed, err := os.Stat(path)
 	require.NoError(err, "the hook must resolve after reinstalling")
-	executable, err := os.Executable()
-	require.NoError(err)
 	running, err := os.Stat(executable)
 	require.NoError(err)
 	assert.True(os.SameFile(running, installed))
@@ -60,56 +59,31 @@ func TestMuesliHookInstallerRefusesToReplaceFile(t *testing.T) {
 	}
 	hook := filepath.Join(dir, name)
 	require.NoError(os.WriteFile(hook, []byte("synthetic user script"), 0o700))
-	_, err := installMuesliHook(dir)
+	executable, err := os.Executable()
+	require.NoError(err)
+	_, err = installMuesliHook(dir, executable, executable)
 	require.Error(err)
 	data, err := os.ReadFile(hook)
 	require.NoError(err)
 	assert.Equal("synthetic user script", string(data))
 }
 
-func testMuesliHookBuiltArtifactDispatch(t *testing.T, binary string) {
-	t.Helper()
+// A package manager's bin entry links to a versioned file that an upgrade
+// removes; the hook must keep pointing at the bin entry.
+func TestMuesliHookInstallerKeepsInvokedPath(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	suffix := ""
 	if runtime.GOOS == "windows" {
 		suffix = ".exe"
 	}
-	alias := filepath.Join(t.TempDir(), "msgvault-muesli-hook"+suffix)
-	require.NoError(os.Symlink(binary, alias))
-	command := exec.CommandContext(t.Context(), alias, "serve", "--help")
-	command.Env = append(os.Environ(), "MSGVAULT_HOME="+t.TempDir())
-	output, err := command.CombinedOutput()
-	require.NoError(err, string(output))
-	assert.Contains(string(output), "Run msgvault as a long-running daemon")
-	command = exec.CommandContext(t.Context(), alias)
-	command.Env = append(os.Environ(), "MSGVAULT_HOME="+t.TempDir())
-	command.Stdin = strings.NewReader(`{}`)
-	output, err = command.CombinedOutput()
-	require.Error(err)
-	assert.Contains(string(output), "invalid Muesli completion event")
-	t.Run("installed executable suffix", func(t *testing.T) {
-		testMuesliHookInstallerExecutableSuffix(t, binary)
-	})
-	t.Run("installed through a stable symlink", func(t *testing.T) {
-		testMuesliHookInstallerKeepsInvokedPath(t, binary, suffix)
-	})
-}
-
-// A package manager's bin entry links to a versioned file that an upgrade
-// removes; the hook must keep pointing at the bin entry.
-func testMuesliHookInstallerKeepsInvokedPath(t *testing.T, binary, suffix string) {
-	t.Helper()
-	assert := assert.New(t)
-	require := require.New(t)
+	executable := filepath.Join(t.TempDir(), "msgvault"+suffix)
+	require.NoError(os.WriteFile(executable, nil, 0o700))
 	stable := filepath.Join(t.TempDir(), "msgvault"+suffix)
-	require.NoError(os.Symlink(binary, stable))
+	require.NoError(os.Symlink(executable, stable))
 	dir := t.TempDir()
-	command := exec.CommandContext(t.Context(), stable, "muesli-hook", "--install", dir)
-	command.Env = append(os.Environ(), "MSGVAULT_HOME="+t.TempDir())
-	output, err := command.Output()
-	require.NoError(err, string(output))
-	hook := strings.TrimSpace(string(output))
+	hook, err := installMuesliHook(dir, executable, stable)
+	require.NoError(err)
 	target, err := os.Readlink(hook)
 	require.NoError(err)
 	assert.Equal(stable, target)
@@ -122,40 +96,29 @@ func testMuesliHookInstallerKeepsInvokedPath(t *testing.T, binary, suffix string
 	for _, reinstall := range []struct{ invoked, installDir string }{
 		{hook, dir}, {hook, alias}, {aliasHook, dir},
 	} {
-		command = exec.CommandContext(t.Context(), reinstall.invoked, "muesli-hook", "--install", reinstall.installDir)
-		command.Env = append(os.Environ(), "MSGVAULT_HOME="+t.TempDir())
-		output, err = command.Output()
-		require.NoError(err, string(output))
+		_, err = installMuesliHook(reinstall.installDir, executable, reinstall.invoked)
+		require.NoError(err)
 		target, err = os.Readlink(hook)
 		require.NoError(err)
 		assert.Equal(stable, target, "reinstall via %s into %s", reinstall.invoked, reinstall.installDir)
 	}
 }
 
-func testMuesliHookInstallerExecutableSuffix(t *testing.T, binary string) {
-	t.Helper()
-	assert := assert.New(t)
+func TestMuesliHookInstallerKeepsExecutableSuffix(t *testing.T) {
 	require := require.New(t)
 	executable := filepath.Join(t.TempDir(), "msgvault.exe")
-	src, err := os.Open(binary)
-	require.NoError(err)
-	t.Cleanup(func() { assert.NoError(src.Close()) })
-	dst, err := os.OpenFile(executable, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
-	require.NoError(err)
-	_, err = io.Copy(dst, src)
-	require.NoError(err)
-	require.NoError(dst.Close())
+	require.NoError(os.WriteFile(executable, nil, 0o700))
 	dir := t.TempDir()
-	command := exec.CommandContext(t.Context(), executable, "muesli-hook", "--install", dir)
-	command.Env = append(os.Environ(), "MSGVAULT_HOME="+t.TempDir())
-	output, err := command.Output()
-	require.NoError(err, string(output))
-	alias := strings.TrimSpace(string(output))
-	assert.Equal(filepath.Join(dir, "msgvault-muesli-hook.exe"), alias)
-	command = exec.CommandContext(t.Context(), alias)
-	command.Env = append(os.Environ(), "MSGVAULT_HOME="+t.TempDir())
-	command.Stdin = strings.NewReader(`{}`)
-	output, err = command.CombinedOutput()
-	require.Error(err)
-	assert.Contains(string(output), "invalid Muesli completion event")
+	hook, err := installMuesliHook(dir, executable, executable)
+	require.NoError(err)
+	assert.Equal(t, filepath.Join(dir, "msgvault-muesli-hook.exe"), hook)
+}
+
+func TestMuesliHookNameReadsCompletionEvent(t *testing.T) {
+	args := LauncherArgs([]string{filepath.Join(t.TempDir(), "msgvault-muesli-hook")})
+	args = append([]string{"--home", t.TempDir()}, args[1:]...)
+	var stderr strings.Builder
+	err := executeRootForTest(t.Context(), strings.NewReader(`{}`), io.Discard, &stderr, args...)
+	require.Error(t, err)
+	assert.Contains(t, stderr.String(), "invalid Muesli completion event")
 }

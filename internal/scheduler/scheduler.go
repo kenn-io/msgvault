@@ -266,6 +266,13 @@ func (s *Scheduler) WithWorkTracker(tracker WorkTracker) *Scheduler {
 	return s
 }
 
+// WithYieldPollInterval sets how often a running job checks for waiters.
+// Tests outside this package use it to avoid the real five-second wait.
+func (s *Scheduler) WithYieldPollInterval(interval time.Duration) *Scheduler {
+	s.yieldPollInterval = interval
+	return s
+}
+
 // WithAccountPreemptionPolicy reports whether an account sync can safely
 // yield to other scheduled work. When unset, account syncs remain preemptible.
 func (s *Scheduler) WithAccountPreemptionPolicy(policy func(string) bool) *Scheduler {
@@ -1098,15 +1105,22 @@ const preemptAfter = time.Minute
 // jobctx.ErrRunBudgetExceeded. Other jobs keep their own runtime budgets. The
 // returned stop function must be called when the job finishes.
 func (s *Scheduler) jobContext(label string, preemptible, cooperative bool, maxRuntime time.Duration) (context.Context, func()) {
-	return s.cooperativeJobContext(s.ctx, label, preemptible, cooperative, maxRuntime)
+	return s.cooperativeJobContext(s.ctx, label, preemptible, cooperative, maxRuntime, s.yieldPollInterval)
+}
+
+// YieldingJobContext cancels a daemon subprocess when a request needs the gate.
+func (s *Scheduler) YieldingJobContext(ctx context.Context, label string) (context.Context, func()) {
+	// Leave time in the request's ten-second wait for the child to
+	// checkpoint, close the archive, and exit.
+	return s.cooperativeJobContext(ctx, label, false, false, 0, 250*time.Millisecond)
 }
 
 // CooperativeJobContext gives daemon-owned work the same yield policy as scheduled jobs.
 func (s *Scheduler) CooperativeJobContext(ctx context.Context, label string) (context.Context, func()) {
-	return s.cooperativeJobContext(ctx, label, true, true, 0)
+	return s.cooperativeJobContext(ctx, label, true, true, 0, s.yieldPollInterval)
 }
 
-func (s *Scheduler) cooperativeJobContext(parent context.Context, label string, preemptible, cooperative bool, maxRuntime time.Duration) (context.Context, func()) {
+func (s *Scheduler) cooperativeJobContext(parent context.Context, label string, preemptible, cooperative bool, maxRuntime, pollInterval time.Duration) (context.Context, func()) {
 	started := time.Now()
 	baseCtx, cancelShutdown := context.WithCancel(parent)
 	stopShutdown := context.AfterFunc(s.ctx, cancelShutdown)
@@ -1120,7 +1134,6 @@ func (s *Scheduler) cooperativeJobContext(parent context.Context, label string, 
 	if s.work == nil {
 		return preemptCtx, func() { stopBudget(); stopShutdown(); cancelShutdown() }
 	}
-	pollInterval := s.yieldPollInterval
 	if pollInterval <= 0 {
 		pollInterval = yieldPollInterval
 	}
@@ -1259,18 +1272,7 @@ func NormalizeCronExpr(expr string) string {
 	return trimmed
 }
 
-// ValidateCronExpr validates a cron expression without scheduling anything.
-// It accepts what the scheduler's parser accepts: five fields, optionally
-// preceded by a "CRON_TZ=<zone>" or "TZ=<zone>" prefix. It also rejects a
-// field made only of commas, which the parser stores but never matches.
+// ValidateCronExpr validates a schedule without registering a job.
 func ValidateCronExpr(expr string) error {
-	for field := range strings.FieldsSeq(expr) {
-		if strings.Trim(field, ",") == "" {
-			return fmt.Errorf("invalid cron expression: field %q lists no values", field)
-		}
-	}
-	if _, err := cronexpr.Parser.Parse(expr); err != nil {
-		return fmt.Errorf("invalid cron expression: %w", err)
-	}
-	return nil
+	return cronexpr.Validate(expr)
 }

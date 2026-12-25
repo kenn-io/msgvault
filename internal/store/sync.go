@@ -412,6 +412,7 @@ func scanSyncRun(sc scanner) (*SyncRun, error) {
 
 // SyncRun represents a sync operation in progress or completed.
 type SyncRun struct {
+	SyncType           string
 	ID                 int64
 	SourceID           int64
 	StartedAt          time.Time
@@ -902,7 +903,7 @@ func (s *Store) getSyncOperation(operationID string) (*SyncOperation, error) {
 	rows, err := s.db.Query(`
 		SELECT id, source_id, started_at, completed_at, status,
 		       messages_processed, messages_added, messages_updated, errors_count,
-		       error_message, cursor_before, cursor_after
+		       error_message, cursor_before, cursor_after, COALESCE(sync_type, '')
 		FROM sync_runs
 		WHERE operation_id = ?
 		ORDER BY id
@@ -918,7 +919,7 @@ func (s *Store) getSyncOperation(operationID string) (*SyncOperation, error) {
 		if err := rows.Scan(
 			&run.ID, &run.SourceID, &startedAt, &run.CompletedAt, &run.Status,
 			&run.MessagesProcessed, &run.MessagesAdded, &run.MessagesUpdated, &run.ErrorsCount,
-			&run.ErrorMessage, &run.CursorBefore, &run.CursorAfter,
+			&run.ErrorMessage, &run.CursorBefore, &run.CursorAfter, &run.SyncType,
 		); err != nil {
 			return nil, err
 		}
@@ -943,6 +944,23 @@ func (s *Store) recoverSyncSourceIfUnowned(ctx context.Context, sourceID int64) 
 		return false, err
 	}
 	return true, execution.Release()
+}
+
+// SyncOperationPause distinguishes a daemon yield from a history recovery pause.
+const SyncOperationPause = "paused for a waiting change"
+
+func (r *SyncRun) PausedForChange() bool {
+	return r.Status == SyncStatusPaused && r.ErrorMessage.Valid && r.ErrorMessage.String == SyncOperationPause
+}
+
+// PauseSyncOperationRuns closes runs left open by a stopped child without
+// losing their checkpoints or releasing the operation's source reservation.
+func (s *Store) PauseSyncOperationRuns(ctx context.Context, operationID string) error {
+	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`
+		UPDATE sync_runs SET status = 'paused', completed_at = %s, error_message = ?
+		WHERE operation_id = ? AND status IN ('running', 'failed', 'paused')
+	`, s.dialect.Now()), SyncOperationPause, operationID)
+	return err
 }
 
 // FinishSyncOperation records the first terminal result for an operation.
@@ -1041,6 +1059,24 @@ func (s *Store) UpdateSyncCheckpointContext(ctx context.Context, syncID int64, c
 		})
 	}
 	return write(boundQuerier{ctx: ctx, q: s.db})
+}
+
+// UpdateSyncMessagesAdded records a run's added count without advancing the
+// rest of its checkpoint.
+func (s *Store) UpdateSyncMessagesAdded(syncID, added int64) error {
+	const query = `UPDATE sync_runs SET messages_added = ? WHERE id = ?`
+	if s.syncGeneration == nil {
+		_, err := s.db.Exec(query, added, syncID)
+		return err
+	}
+	if syncID != s.syncGeneration.runID {
+		return fmt.Errorf("count sync run %d through scoped run %d: %w",
+			syncID, s.syncGeneration.runID, ErrSyncRunSuperseded)
+	}
+	return s.withTx(func(tx *loggedTx) error {
+		_, err := tx.Exec(query, added, syncID)
+		return err
+	})
 }
 
 // PinSyncHandoffCursorContext records the history cursor a resumable recovery
@@ -1200,6 +1236,31 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 	`, sourceID, lowerBound, SyncRunItemStatusError)
 	if err != nil {
 		return nil, fmt.Errorf("list unresolved sync item errors: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanSyncRunItems(rows)
+}
+
+// ListRemoteImageErrorsContext returns the failed outcomes of a message that had
+// remote images to save, oldest first, since the message was last complete. The
+// failure can also be about its other files.
+func (s *Store) ListRemoteImageErrorsContext(ctx context.Context, sourceID int64, sourceMessageID string) ([]SyncRunItem, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT i.id, i.sync_run_id, i.source_message_id, i.phase, i.status,
+		       i.error_kind, i.error_message, i.created_at
+		FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
+		WHERE i.phase = 'ingest' AND i.source_message_id = ? AND r.source_id = ? AND i.status = ?
+		  AND i.error_kind IN ('remote_image_error', 'attachment_remote_image_error')
+		  AND NOT EXISTS (
+			SELECT 1 FROM sync_run_items settled JOIN sync_runs settled_run ON settled_run.id = settled.sync_run_id
+			WHERE settled.source_message_id = i.source_message_id AND settled.id > i.id
+			  AND settled.phase IN ('fetch', 'ingest') AND settled.status = 'resolved'
+			  AND settled_run.source_id = r.source_id
+		  )
+		ORDER BY i.id
+	`, sourceMessageID, sourceID, SyncRunItemStatusError)
+	if err != nil {
+		return nil, fmt.Errorf("list remote image errors: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	return scanSyncRunItems(rows)

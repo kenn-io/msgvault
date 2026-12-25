@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-24"
 title: Calendars
 description: Archive Google Calendar, Microsoft 365, and CalDAV calendar events alongside your email, with full-text and semantic search over meetings, organizers, and attendees.
 ---
@@ -151,6 +151,11 @@ events marked deleted.
   month, as in Outlook.
 - Cancelled occurrences of a series do not appear, because Graph reports only
   their dates.
+- When Outlook names a time zone msgvault doesn't know, a repeating event uses
+  the mailbox's time zone, or UTC if that is unknown too. Its dates and times are
+  then only approximate: meetings may be an hour or a day off, and cancelled ones
+  may still show. The event's text starts this warning with "Time zone unknown".
+  All-day events keep their dates.
 - Meeting rooms keep the `room` attendee role and do not become contacts.
 
 **Options.**
@@ -311,9 +316,18 @@ msgvault calendar delete team EVENT_ID --account person@example.com
 
 Guest notifications default to `sendUpdates=none`, which suppresses
 notifications without preventing guest or invitation state from changing. Pass
-`--send-updates all` or `externalOnly` to send notifications. Guest changes,
-RSVPs, and edits, deletes, or moves of events with guests require
-`invite_calendars` as well as `write_calendars`. Moving an event also checks
+`--send-updates all` or `externalOnly` to send notifications. If you set the
+[delivery policy](../cli-reference.md#person-delivery-policies) to `off` or
+`draft_only`, msgvault refuses the entire write, including a dry run.
+The default `draft_only` doesn't block notifications. You can still write
+without notifying guests with `--send-updates none`.
+Set either rule on the Gmail source to block guest notifications from every
+calendar on that Google account, even before the first calendar sync.
+Set it on a calendar source to block notifications from just that calendar.
+
+Guest changes, RSVPs, and edits, deletes, or moves of events with guests require
+`invite_calendars` as well as `write_calendars`. For `--scope all`, guests that
+only single occurrences have count as well. Moving an event also checks
 roles and permissions on both calendars. The `respond` command changes only the
 attendee marked as self by Google, and organizers can't respond to their own
 event.
@@ -323,8 +337,8 @@ without changing Google or your archive. Pass `--read-only` to reject every
 event write, including a dry run. For all-day events, use `--all-day` with
 date-only bounds; `--to` is exclusive. For timed events, pass RFC3339
 timestamps with an offset, or local `YYYY-MM-DDTHH:MM` with an IANA `--tz`.
-Timed recurrences use the target calendar's time zone when the event has no
-explicit zone. See the [CLI contract](../cli-reference.md#calendar) for field
+A repeating timed event uses `--tz` if you pass it, otherwise the event's
+existing time zone, otherwise the calendar's. See the [CLI contract](../cli-reference.md#calendar) for field
 and reminder flags.
 
 Recurring edits default to `--scope single`. Pass `--original-start` when
@@ -381,12 +395,14 @@ You can query availability without event-write consent:
 msgvault calendar freebusy team --account person@example.com \
   --from 2026-10-02T00:00:00Z --to 2026-10-03T00:00:00Z --json
 msgvault calendar conflicts team --account person@example.com \
-  --calendars team,other@example.com \
+  --calendars other@example.com \
   --from 2026-10-02T00:00:00Z --to 2026-10-03T00:00:00Z --json
 ```
 
-Conflicts are overlapping busy periods across the selected calendars. If a
-provider returns an error, msgvault reports it instead of treating an
+Conflicts are overlapping busy periods between the first calendar and those in
+`--calendars`, or between any two of them. Name at least two different
+calendars: Google merges overlapping events in one calendar into a single busy
+period, so msgvault refuses to check one calendar alone. If a provider returns an error, msgvault reports it instead of treating an
 unavailable calendar as free time.
 
 The [HTTP API](../api-server.md#calendar-control) and
@@ -425,10 +441,19 @@ You can search calendar events like any other message. Pass
 ```bash
 # Keyword search across event summaries, locations, descriptions, and attendees
 msgvault search "standup" --message-type calendar_event
-
-# Everything on a calendar within a date range
-msgvault search "after:2024-01-01 before:2024-04-01" --message-type calendar_event
 ```
+
+To see everything that takes place in a date range, list the events instead:
+
+```bash
+msgvault calendar events --from 2027-03-01 --to 2027-04-01
+```
+
+`after:` and `before:` in a search match only the date an event starts, and a
+repeating event only by its first date. A search for March misses a weekly class
+that began in January, and a search for March 3 misses a trip from March 2 to
+March 5. `calendar events` lists both. See
+[List archived events](#list-archived-events).
 
 When [vector search](/docs/usage/vector-search/) is enabled, synced events
 become eligible for embedding and show up in semantic searches with

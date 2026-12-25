@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/cachetest"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
@@ -67,7 +68,7 @@ func TestRunChildReloadsPlannerStatistics(t *testing.T) {
 			args := []any{source, "2010-01-01 00:00:00", "2010-01-08 00:00:00"}
 			var held []*sql.Conn
 			for range 2 {
-				assert.Contains(explainQueryPlan(t, s, query, args...), "idx_messages_source")
+				assert.Contains(cachetest.ExplainQueryPlan(t, s, query, args...), "idx_messages_source")
 				conn, err := s.DB().Conn(t.Context())
 				require.NoError(err)
 				held = append(held, conn)
@@ -101,7 +102,7 @@ func TestRunChildReloadsPlannerStatistics(t *testing.T) {
 			assert.Equal("204 102", stat, "reload preserves the child's full statistics")
 			// Reserve each checked connection until every serving slot is checked.
 			for range 2 {
-				assert.Contains(explainQueryPlan(t, s, query, args...), "idx_messages_sent_at")
+				assert.Contains(cachetest.ExplainQueryPlan(t, s, query, args...), "idx_messages_sent_at")
 				conn, err := s.DB().Conn(t.Context())
 				require.NoError(err)
 				defer func() { _ = conn.Close() }()

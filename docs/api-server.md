@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-14"
+last_edited: "2026-12-24"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -128,7 +128,9 @@ contacting upstream providers. Accepts required RFC3339 `from` and `to` bounds
 or exceptions overlapping the window) return `400 query_too_broad`. When
 recurrence expansion hits its per-series or request step limits, the endpoint
 returns HTTP `200` with completed occurrences and lists incomplete series under
-`unexpandable`; inspect `unexpandable` to confirm completeness. Requires owner
+`unexpandable`; inspect `unexpandable` to confirm completeness. It also
+names events whose attendees or emailed series were left out of a very large
+listing. Requires owner
 authentication or a delegated agent token with `calendar.event.read`, which
 limits results to the grant's calendar sources (with optional delegated
 `account`, `collection`, `source_id`, or `source_ids` narrowing) and masks
@@ -168,11 +170,11 @@ multiple JSON objects, and caps the request body at 1 MiB.
 | `event_id` | Required for update/delete/move/respond |
 | `event` | Partial writable event fields: `summary`, `description`, `location`, `start`, `end`, `recurrence`, `attendees`, `reminders`; omitted update fields are preserved, explicit empty values clear |
 | `add_attendees` | Guest email array for update, preserving existing attendees; excludes `event.attendees` replacement |
-| `send_updates` | `none` by default, `all`, or `externalOnly` |
+| `send_updates` | `none` by default, `all`, or `externalOnly`. Writes with `all` or `externalOnly` fail with `calendar_denied` if the account’s Gmail source or any affected calendar source has an explicit `off` or `draft_only` policy. An IMAP source for the same address doesn’t control Google Calendar. |
 | `scope`, `original_start` | Recurring scope `single` (default), `all`, or `future` for update/delete; original occurrence start is RFC3339 or an all-day date |
 | `destination` | Required calendar ID or alias for move |
 | `response` | Required self RSVP: `accepted`, `declined`, or `tentative` |
-| `time_min`, `time_max`, `calendar_ids`, `time_zone` | Availability range, selected calendars (at most 50), and IANA time zone; explicit `calendar_ids` are the only calendars validated and authorized |
+| `time_min`, `time_max`, `calendar_ids`, `time_zone` | Availability range, selected calendars (at most 50), and IANA time zone; explicit `calendar_ids` are the only calendars validated and authorized; `conflicts` needs at least two different calendars |
 | `dry_run`, `read_only` | Verify and plan without writes; reject all event mutations |
 | `expected_plan_fingerprint` | Optional precondition from a prior dry run; return 409 `calendar_plan_changed` before writing if the current write plan, normalized OAuth account, or normalized notification mode differs |
 
@@ -233,7 +235,42 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.88.0**.
+it is separate from the binary release version. The current schema is **5.154.0**.
+
+Schema 5.154.0 adds `sort` to `GET /api/v1/cli/search`. `date`, the default, returns keyword matches newest first, and `relevance` returns the best match first. Other values return 400 `invalid_sort`.
+
+Schema 5.153.0 adds [message marks](#message-marks) to message reads.
+
+Schema 5.152.0 adds `publish_policy` (`manual` or `all`) to CardDAV book
+responses and to `PATCH /api/v1/carddav/books/{id}` requests. See
+[automatic publication](usage/people-carddav.md#publish-everyone-on-sync).
+
+Schema 5.151.0 adds optional chat handles to CardDAV book responses and role updates.
+
+Schema 5.150.0 adds account and email domain rules to delivery policies.
+
+Schema 5.149.0 lets text aggregates and stats use the same filters as their drill-down views.
+
+Schema 5.148.0 adds optional `source_conversation_id` to `GET /api/v1/messages/{id}` and lets you filter `GET /api/v1/search/similar` by `source_id`.
+
+Schema 5.147.0 adds `group_by=conversation` to keyword search, which [returns one entry per conversation](#group-keyword-matches-by-conversation).
+
+Schema 5.143.0 adds `raw_versions` to `GET /api/v1/messages/{id}` when
+a message has earlier raw payloads. Each entry contains only `replaced_at`
+and `raw_format`, oldest first. The saved bytes are unavailable through
+the API.
+
+Schema 5.142.0 adds `conversation_scope` to Explore and saved views and reports visible entry counts for each saved selector.
+
+Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person has more than one card in the address book you publish to.
+
+Schema 5.137.0 adds optional `reply_to_message_id` to [message details](#get-apiv1messagesid) and `GET /api/v1/cli/message`.
+
+Schema 5.136.0 accepts `{"consent":false}` on `POST /api/v1/multimodal/build` only when the daemon uses the built-in model.
+For a hosted provider, the daemon returns 400 `visual_consent_required` before starting a build.
+Send `{"consent":true}` only after the user confirms that attachments, and for Voyage part of the message text, may be sent to the provider.
+
+Schema 5.131.0 adds `local` to visual attachment status, which is true when the built-in model indexes attachments on the daemon's computer.
 
 Schema 5.118.0 adds `needs_sign_in` to source status and `POST /api/v1/mail-sign-in/reconnect` and `POST /api/v1/mail-sign-in/callback`, which [reconnect a Gmail source](#mail-sign-in).
 
@@ -399,7 +436,7 @@ Schema 3.33.0 adds the read-only [person tier preview](#get-apiv1peopletiers) an
 
 Schema 3.34.0 adds `calls_short` and `calls_long`, the answered-call counts, to person tier signals.
 
-Schema 3.28.0 adds `calendar` to `GET /messages/{id}` and the CLI message route for calendar events: `status`, `sequence`, `start`, `end`, `all_day`, `time_zone`, and `ical_uid`. A field is `null` when the stored event does not carry it, such as a cancellation recorded before any details were seen. Calendar sync does not store a `sequence` of 0, so a `null` sequence usually means 0.
+Schema 3.28.0 adds `calendar` to `GET /messages/{id}` and the CLI message route for calendar events: `status`, `sequence`, `start`, `end`, `all_day`, `time_zone`, and `ical_uid`. A field is `null` when the stored event does not carry it, such as a cancellation recorded before any details were seen. A cancelled all-day occurrence without a start of its own reports its original date as `start`, with `all_day: true`. Calendar sync does not store a `sequence` of 0, so a `null` sequence usually means 0.
 
 Schema 3.30.0 adds `hidden_text_present` to message details and search rows. It is a best-effort flag: true means the stored HTML likely hides readable text, and false does not guarantee that text is visible.
 
@@ -976,6 +1013,11 @@ and updates. Check `summary.errors` alongside the terminal status when you
 assess coverage. Detailed failure information lives in daemon logs and sync-run
 diagnostics rather than the job's generic `error` field.
 
+A running import pauses when another change is waiting, then resumes under the same `job_id`.
+IMAP and `noresume` imports rescan from the start.
+If a pause interrupts recovery from expired Gmail history, the job's counts are approximate: a retry can count a change twice or omit work an earlier attempt saved.
+If other changes keep arriving faster than a rescan can finish, the import makes no progress until they stop.
+
 ### Disconnects, failures, and restarts
 
 Closing your HTTP connection does not cancel a submitted job, though daemon
@@ -1289,7 +1331,9 @@ For older versions, when citation order cannot be accounted for exactly,
 `evidence_ordinals` is empty and a client falls back to the whole `evidence`
 array rather than guessing a citation. `evidence` lists the
 archive items the brief used as a whole, with `evidence_supported: false` once a
-later status event invalidates an item's source. `dropped_item_count` counts the
+later status event invalidates an item's source. Email citations also report
+`false` in any version if verified email is off or the receiver is no longer
+pinned for that source. `dropped_item_count` counts the
 structured items msgvault refused. Responses set `Cache-Control: no-store`, and
 a brief can include short evidence-backed event and outcome quotes. The
 boundary contains retained event source references, the admission watermark,
@@ -1356,8 +1400,9 @@ no request body.
 `brief_version` is the version the attempt stored, or `0` when it stored none.
 `brief_failure_class` names a brief-generation failure when the overall attempt
 succeeded, and it can also be empty with version `0`: having no eligible
-evidence is a successful attempt that produces no brief, as with an email-only
-person. The forced run bypasses the minimum interval and the new-activity check,
+evidence is a successful attempt that produces no brief. This can happen for
+an email-only contact when [verified email](configuration.md#peoplesweepbrief)
+is off. The forced run bypasses the minimum interval and the new-activity check,
 but still requires enrollment, a consented provider profile with
 `allow_sensitive = true`, and available budget. It spends provider budget on
 every call it makes, and when a person's cursors are already caught up, it may
@@ -1367,6 +1412,7 @@ Before running, generation checks for these conditions:
 
 | Status | Code | Meaning |
 |---|---|---|
+| `409` | `person_brief_consent_required` | Run `msgvault person provider consent` to review the provider disclosure, then rerun it with `--yes` to grant consent; if you changed the provider since the daemon started, also run `msgvault daemon restart` |
 | `409` | `person_brief_not_enrolled` | Enroll the person first |
 | `409` | `person_brief_lane_disabled` | `[people.sweep.brief] enabled` is `false` |
 | `409` | `person_brief_policy_refused` | The provider profile does not allow sensitive content |
@@ -1374,10 +1420,11 @@ Before running, generation checks for these conditions:
 | `409` | `person_brief_busy` | Another worker holds the person's sweep lease; retry after it finishes |
 | `503` | `brief_generation_unavailable` | The daemon started without the people sweep worker, for example with `[people.sweep] enabled = false` |
 
-Briefs use only supported chat and text-message sources within
-`conversation_text`; email, meeting transcripts, documents, and owner-authored
-messages are excluded. A scheduled sweep skips brief generation if the profile
-does not permit its sources or sensitive content.
+Briefs use supported chat and text messages within `conversation_text`.
+Email in that lane requires [`verified_email`](configuration.md#peoplesweepbrief)
+and verification by a pinned receiver. Meeting transcripts, documents, and
+owner-authored messages stay excluded. A scheduled sweep skips brief generation
+if the profile does not permit its sources or sensitive content.
 
 After enabling sweeps or changing the selected provider, restart the daemon.
 Manual brief generation uses the configuration loaded at startup.
@@ -1648,8 +1695,11 @@ page.
 Pass `person_id` to select messages sent by a person's currently linked
 identities, repeat `source_id` or `conversation_id` to select those sources or
 conversations, and set `incoming_only=true` to exclude owner-sent messages on a
-best-effort basis. Direction corrections do not move the change watermark, so
-they can leave a missed or stale result. Different filters combine with AND,
+best-effort basis. For an account that marks its sent mail, an email counts as
+owner-sent only with that mark. An email that merely has your address as its
+sender counts as incoming, because its real sender can enter any address.
+Direction corrections do not move the change watermark, so they can leave a
+missed or stale result. Different filters combine with AND,
 while values within one list combine with OR, up to 50 positive IDs per list.
 Owners and agents with `search.read` can also call the MCP `list_changes` tool.
 Linking a new identity keeps your cursor valid and applies to later changes;
@@ -2267,6 +2317,36 @@ always present and empty results setting `verified: false`. Verification covers
 the `From` domain as reported by the pinned receiving server. List and search
 responses omit this field.
 
+### Message marks
+
+Message reads, including lists, search results, threads, and conversation
+windows, carry these fields when they apply:
+
+| Field | Meaning |
+|---|---|
+| `is_draft` | The message is an unsent draft. |
+| `is_edited` | The sender edited the message. |
+| `reactions` | Current reactions, each with `type` and `value`. |
+| `reply_to_message_id` | The archive ID of the parent message. |
+| `attachment_names` | Attached file names, in message and thread lists. |
+
+Explore rows carry `is_draft` for the message whose text they show. When a
+message is withheld as verification content, its file names are masked.
+
+For a reply, message reads include
+`reply_to_message_id`, the archive ID of its parent message. Some sources,
+including Slack, record the thread's first message as the parent rather than
+the message answered. The field is left out when:
+
+- The archive has no parent linked to the message.
+- The parent is hidden as a duplicate.
+- The caller's access does not cover the parent.
+
+An omitted field therefore does not prove that a message is not a reply.
+A parent that was deleted from its source, or that belongs to another source the
+caller can read, is still included. Conversation windows, lists, and search
+results never include the field.
+
 ---
 
 ### Related copies {#get-apiv1messagesidfamily}
@@ -2710,6 +2790,43 @@ and parameter names, with `text` marking free text. It excludes query values
 and unknown operator names. `remote_addr` is the connected peer address;
 forwarded-address headers do not replace it.
 
+#### Group keyword matches by conversation
+
+API schema 5.147.0 accepts `group_by=conversation` on `GET /api/v1/search/fast`,
+`GET /api/v1/search/deep` with `scope=body`, and `GET /api/v1/cli/search`.
+With DuckDB, grouped searches run against the live SQL database.
+Each endpoint applies its usual filters before grouping. Omit `group_by` for
+individual messages. Empty, repeated or unsupported `group_by` values return
+`400 invalid_group_by`. Engines without grouped search return
+`501 conversation_search_unavailable`.
+
+`limit` and `offset` count conversations. The `conversations` array contains
+one entry per conversation, newest matching message first. Each entry includes
+the best-ranked matching `message`, `newest_at`, `message_count`, and
+`participants` (senders and To/Cc recipients). The date, count, and participants
+cover every message in the conversation that the search's deletion filter and the
+caller's access allow, matching or not, so `newest_at` can be out of order.
+An archive owner who sent a message is listed last.
+Distinct people can have identical labels.
+Ties and searches without a relevance score use the newest match.
+The nested `message.sent_at` can precede `newest_at`.
+Undated groups use the same zero timestamp as undated messages.
+Use `has_more` to page forward.
+An omitted `has_more` means the page is final.
+
+On the final page of grouped body search, `total_count` gives the total
+number of matching conversations when known. It is `-1` on earlier pages
+and on empty pages with a positive offset.
+
+The ordinary `messages` or `results` array is empty. Body search
+returns `body_contexts` for each returned `message`. It checks stored text only
+for those messages, so an undetected stale index entry for another message can
+affect which conversations match, their order, and pagination until the
+index is rebuilt.
+CLI search includes available match excerpts automatically. Grouped fast
+search returns `total_count: -1` and requires a positive page size with no
+`view_type`.
+
 ### Find archived chats {#find-archived-chats}
 
 **Endpoint:** `GET /api/v1/conversations/search`
@@ -2764,7 +2881,7 @@ Operator-only queries such as `q=from:alice` have nothing to embed and return
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `q` | string | (required) | Search query |
+| `q` | string | (required) | Search query. Quote a phrase to match its words in order, such as `"annual plan"`. |
 | `mode` | enum | `fts` | `fts`, `vector`, `hybrid`, or `auto` |
 | `page` | int | `1` | One-based page number (`mode=vector|hybrid` reject `page>1`; `mode=auto` derives `offset = (page - 1) * page_size` for hybrid when `offset` is omitted or `0`) |
 | `page_size` | int | `20` | Results per page (max 100 for FTS, max `[vector].search.max_page_size_hybrid` for vector/hybrid) |
@@ -3651,10 +3768,21 @@ Gmail and Microsoft Graph mail subset that can be staged, and the difference is
 the number of items staging skips. A chat conversation counts as one item.
 
 `unavailable_actions` lists actions this selection does not support. A
-`stage_deletion` entry means nothing in the selection can be deleted from its
-source, so staging fails with `409 selection_not_deletable`. A selection that
-mixes deletable and non-deletable items omits that entry: staging takes the
-deletable subset and reports the rest as skipped.
+`stage_deletion` entry means staging this selection would fail, for one of
+three reasons:
+
+- The selection matches no items. Staging returns `400 no_messages_matched`.
+  The `reason` is the same as when nothing can be deleted.
+- The selection matches items, but none can be deleted from their source.
+  Staging returns `409 selection_not_deletable`.
+- The deletable items come from more than one account. Staging returns
+  `400 multi_account_selection`. The `reason` is `multi_account_selection:`
+  followed by the account names, such as
+  `multi_account_selection:home@example.com (gmail), work@example.com (msmail)`. Add a filter for
+  one account and run preflight again.
+
+Items that can't be deleted don't block staging when others can. Staging skips
+them, and their accounts don't count toward the one-account limit.
 
 The `operation_token` binds to this exact selection, its match count, and the
 current cache revision. It expires at `expires_at` (five minutes after issue)
@@ -3698,7 +3826,7 @@ Web UI and run by the API:
 |-------|-----------------|
 | `query` | Free text. Empty means no text search. |
 | `search_mode` | `full_text`, `semantic`, `hybrid`. Defaults to `full_text` when a query is present. |
-| `filters[].field` | An Explore filter dimension: `source`, `identity`, `participant`, `domain`, `mailing_list`, `message_type`, `kind`, `after`, `before`, `deletion`, `account`, `inbox_state`, `read_state`. The legacy aliases `source_id` and `participant_id` are accepted and executed as `source` and `participant`. |
+| `filters[].field` | One of `source`, `conversation_scope`, `identity`, `participant`, `domain`, `mailing_list`, `message_type`, `kind`, `after`, `before`, `deletion`, `account`, `inbox_state`, or `read_state`. The legacy aliases `source_id` and `participant_id` are accepted and executed as `source` and `participant`. |
 | `filters[].operator` | `eq` or `in`. |
 | `filters[].values` | One or more non-empty strings. Numeric identifiers are decimal strings so they survive JavaScript clients unchanged. |
 | `grouping` | A drill-down chain of Explore grouping dimensions: `source`, `participant`, `domain`, `message_type`, `mailing_list`, `kind`, `year`, `month`. |
@@ -3716,6 +3844,21 @@ RFC3339 timestamp each and appear at most once, `deletion` takes `active` or
 next to a matching single-value `source` filter, and at most one `sort` entry
 is allowed. The same vocabulary is published as enums in the OpenAPI document,
 so generated clients validate it before a request is sent.
+
+Use one `conversation_scope` filter to combine whole sources and exact
+conversations. For example, this view includes every visible entry from
+source 2 plus conversation 812 from another account.
+
+```json
+{"filters":[{"field":"conversation_scope","operator":"in","values":["source:2","conversation:812"]}]}
+```
+
+Each value takes a positive decimal ID from this archive. Use the local
+`conversation_id` for a room. A provider room ID or title won't match.
+The same values work with `"dimension":"conversation_scope"` in Explore.
+Other filters narrow the selection, so drilling into a source keeps only
+the selected entries from that source. Entries retain their original
+accounts. The view leaves other history in place and infers no network.
 
 Provider mailbox filters accept `inbox_state` values `inbox`, `outside`, or
 `unknown`, and `read_state` values `unread`, `read`, or `unknown`. Each dimension
@@ -3810,6 +3953,19 @@ match count. These pages report `candidate_snapshot_id` and reject an incomplete
 candidate pool. `search_deletion_scope` is `active` when a semantic search
 narrowed an unrestricted deletion context. `next_cursor` is present while more
 results remain.
+
+For a view with `conversation_scope`, the first page includes `scope_counts`
+when Explore can report an exact entry total. Each distinct value gets the
+number of visible entries matching the query and all filters before pagination.
+A chat counts as one entry, even in grouped and file views. An entry selected
+through its source and its conversation contributes to both counts and
+appears only once in results. Hidden, missing and filtered-out selections
+all report zero without titles or content. Semantic and hybrid searches and
+truncated candidate sets omit these counts.
+
+```json
+{"scope_counts":[{"value":"conversation:812","count":0},{"value":"source:2","count":17}]}
+```
 
 A missing view returns `404 saved_view_not_found`, and a stored definition the
 current daemon cannot execute, such as one written under another schema
@@ -3997,7 +4153,9 @@ token is validated but not consumed.
 
 Lists deletion manifests, newest first. The optional `status` parameter
 filters by one of `pending`, `in_progress`, `completed`, `failed`, or
-`cancelled`; omitting it returns all statuses.
+`cancelled`; omitting it returns all statuses. A failed manifest can include
+`succeeded`, the number of messages deleted before the batch stopped with
+failures.
 
 **Response:**
 
@@ -4023,9 +4181,9 @@ filters by one of `pending`, `in_progress`, `completed`, `failed`, or
 
 **Endpoint:** `DELETE /api/v1/deletions/{id}`
 
-Cancels (unstages) a pending or in-progress deletion manifest. Returns `404`
-for an unknown manifest ID and `409 not_cancellable` for manifests that are
-already completed, failed, or cancelled.
+Cancels a pending, in-progress, or failed deletion manifest. Messages already
+deleted at the source stay deleted. Returns `404` for an unknown manifest ID and
+`409 not_cancellable` for manifests that are already completed or cancelled.
 
 **Response:**
 
@@ -4071,6 +4229,13 @@ The API uses two separate general rate limiters, configurable under
   Keying by credential isolates distinct agents and prevents a reverse proxy
   from collapsing all authenticated callers into one IP bucket.
 
+If the API key has fewer than 20 characters, requests with the correct key also
+get `429` while failed attempts from the same address have used up its limit.
+Otherwise a guessed key would work at once, however many guesses were refused.
+Behind a proxy on the same computer all callers share one address, so use a
+longer random key there, for example from `openssl rand -hex 32`. Commands on the
+daemon's own computer are not held back.
+
 When a request exceeds a limit, the server responds with HTTP `429` and a
 `Retry-After` header telling you how long to wait before retrying. The
 `msgvault` daemon client honors `Retry-After` on `429` responses automatically
@@ -4091,6 +4256,11 @@ concurrency caps with a brief queue wait:
 - `GET /api/v1/media/search`: 1 req/s (burst 2), up to 2 concurrent requests
 - `GET /api/v1/multimodal/status?coverage=1`: 1 request per 15 seconds (burst 1), 1 concurrent scan
 
+Remote clients can run one `GET /api/v1/cli/messages/export` at a time; a second
+one waits briefly and then gets `429 message_export_busy`. An export to a remote
+client, or within a host's source scope, ends when the client reads nothing for
+one minute.
+
 ## CORS
 
 Cross-Origin Resource Sharing is disabled by default. To allow browser-based
@@ -4102,6 +4272,11 @@ cors_origins = ["http://localhost:3000", "https://my-dashboard.example.com"]
 cors_credentials = true
 cors_max_age = 3600
 ```
+
+Without an API key, the daemon answers reads from web pages of other sites only
+if `cors_origins` lists their exact origin. The entry `"*"` allows any site to
+call the API with a key, but opens nothing on a daemon that has no key. Changes
+from other sites always need a key.
 
 ## Scheduled sync
 
@@ -4173,13 +4348,20 @@ alongside the live source
 identity. Unscoped reads return only granted sources, and explicit accounts,
 collections, and source ID sets must fit entirely inside the grant. The
 message change feed requires `search.read` and applies the same source scope;
-`GET /api/v1/calendar/events` requires `calendar.event.read`. A missing
+`GET /api/v1/calendar/events` requires `calendar.event.read`, and message and
+thread reads of a calendar event require it in addition to `message.read`. A missing
 permission or an account selector outside the grant returns
 `403 permission_denied` naming the permission, while a message, thread, or
 attachment outside the grant returns the same `404` as a missing one. At most
 two agent reads run at once; others wait, and a request that ends while waiting
 returns `503 agent_read_busy`. Unsupported routes stay owner-only, including
 SQL, exports, writes, configuration, and grant management.
+
+msgvault keeps one name, email address and phone number per contact, and any
+account can provide them. A read within granted sources leaves out a value that no
+granted source supports, and shows the address on the message instead. The
+timeline then lists the participants of each message without your saved profiles.
+Names in aggregate views are not checked this way.
 
 Delegated reads use the daemon's ordinary request deadline, normally 60 seconds.
 
@@ -4363,8 +4545,11 @@ exists only in its original MIME using subject, snippet, title, and filenames.
 
 Search rows are masked in place without changing membership or counts.
 
-Search can still confirm a withheld value through exact or prefix queries, and
-draft output can include verification content; these known limits are covered
-by later slices for search confirmation and draft quotes. Grant
-`verification.read` only when the delegated reader should receive verification
-content.
+Without `verification.read`, `draft-reply` refuses a parent that contains
+verification content with `not_permitted`, draft reads return only the metadata
+of a draft that contains it in its text or in a text attachment, and
+`draft-edit` refuses to change such a mail draft.
+
+Search can still confirm a withheld value through exact or prefix queries; a
+later slice covers this known limit. Grant `verification.read` only when the
+delegated reader should receive verification content.

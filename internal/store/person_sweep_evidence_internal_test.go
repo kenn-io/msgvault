@@ -52,3 +52,16 @@ func TestPersonSweepHistoricalCandidatesBoundUsesTheJournalMessageIndex(t *testi
 	}
 	checks.Equal(2, boundSteps, "both bound subqueries appear in the plan:\n%s", joined)
 }
+
+func TestBriefIncomingEmailSQLMatchesMessageType(t *testing.T) {
+	st := openTestStore(t)
+	for _, messageType := range []string{"", MessageTypeEmail, MessageTypeGoogleChat, "chat", "meeting_transcript", "Email", " email "} {
+		for _, outbound := range []bool{false, true} {
+			var incoming bool
+			err := st.db.QueryRowContext(t.Context(), "SELECT "+briefIncomingEmailSQL+
+				" FROM (SELECT ? AS message_type, ? AS is_from_me) m", messageType, outbound).Scan(&incoming)
+			require.NoError(t, err)
+			assert.Equal(t, IsEmailMessageType(messageType) && !outbound, incoming, "type %q, outbound %t", messageType, outbound)
+		}
+	}
+}

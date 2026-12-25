@@ -53,6 +53,12 @@ describe('EverythingTable', () => {
     }
   });
 
+  it('marks only the draft row beside its title', () => {
+    render(EverythingTable, { rows: [row(1, { title: 'Sent' }), row(2, { title: 'Unsent', is_draft: true })] });
+    expect(screen.getAllByText('Draft')).toHaveLength(1);
+    expect(screen.getByText('Draft').closest('td')?.textContent).toContain('Unsent');
+  });
+
   it('sorts by the Time header on wide screens and leaves no hidden button on a phone', async () => {
     const onTimeSort = vi.fn();
     const wide = render(EverythingTable, { rows: [row(1)], timeSort: 'asc', onTimeSort });
@@ -272,7 +278,7 @@ describe('EverythingTable', () => {
 
   it('requests another cursor page when navigation or scrolling reaches the loaded boundary', async () => {
     const onLoadMore = vi.fn().mockResolvedValue(undefined);
-    render(EverythingTable, {
+    const view = render(EverythingTable, {
       rows: [row(1), row(2)],
       selection: new ExploreSelectionState(),
       hasMore: true,
@@ -281,14 +287,64 @@ describe('EverythingTable', () => {
     const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
     grid.focus();
 
+    onLoadMore.mockImplementationOnce(() => view.rerender({ pageError: 'Could not load more' }));
     await fireEvent.keyDown(grid, { key: 'j' });
+    await waitFor(() => expect(onLoadMore).toHaveBeenCalledOnce());
+    onLoadMore.mockClear();
     await fireEvent.keyDown(grid, { key: 'j' });
-    expect(onLoadMore).toHaveBeenCalled();
+    expect(onLoadMore).toHaveBeenCalledOnce();
 
     onLoadMore.mockClear();
     Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: 36, writable: true });
     await fireEvent.scroll(scrollBoxOf(grid));
     expect(onLoadMore).toHaveBeenCalled();
+  });
+
+  it('loads the next page while 200 rows still lie ahead, and not on End', async () => {
+    const onLoadMore = vi.fn().mockResolvedValue(undefined);
+    const view = render(EverythingTable, {
+      rows: Array.from({ length: 500 }, (_, index) => row(index)),
+      hasMore: true,
+      onLoadMore
+    });
+    const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
+    const box = scrollBoxOf(grid);
+    grid.focus();
+    Object.defineProperty(box, 'scrollTop', { configurable: true, value: 250 * 36, writable: true });
+    await fireEvent.scroll(box);
+    expect(onLoadMore).not.toHaveBeenCalled();
+
+    box.scrollTop = 295 * 36;
+    await fireEvent.scroll(box);
+    expect(onLoadMore).toHaveBeenCalledOnce();
+
+    onLoadMore.mockClear();
+    await fireEvent.keyDown(grid, { key: 'End' });
+    expect(onLoadMore).not.toHaveBeenCalled();
+
+    await view.rerender({ pageError: 'Could not load more' });
+    box.scrollTop = 295 * 36;
+    await fireEvent.scroll(box);
+    expect(onLoadMore).not.toHaveBeenCalled();
+
+    box.scrollTop = 490 * 36;
+    await fireEvent.scroll(box);
+    expect(onLoadMore).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { key: 'j', start: 320 },
+    { key: 'PageDown', start: 320 },
+    { key: 'j', start: 499 }
+  ])('requests one page on $key from row $start even if loading fails', async ({ key, start }) => {
+    const props = { rows: Array.from({ length: 500 }, (_, index) => row(index)), focusedKey: `message:${start}` as const, hasMore: true };
+    const onLoadMore = vi.fn(async () => { await view.rerender({ pageError: 'Could not load more' }); });
+    const view = render(EverythingTable, { ...props, onLoadMore });
+    const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
+    grid.focus();
+    await fireEvent.keyDown(grid, { key });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(onLoadMore).toHaveBeenCalledOnce();
   });
 
   it('uses lowercase a to select only non-overscan viewport rows', async () => {
@@ -429,7 +485,7 @@ describe('EverythingTable', () => {
     Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: 36, writable: true });
     await fireEvent.scroll(scrollBoxOf(grid));
 
-    expect(onScrollAnchor).toHaveBeenCalledWith('message:2', 0);
+    expect(onScrollAnchor).toHaveBeenCalledWith('message:2', 0, 1);
   });
 
   it('supports Space, Shift range, A visible, x clear, and Enter open', async () => {
@@ -490,6 +546,11 @@ describe('EverythingTable', () => {
       const text = rendered.container.querySelector('.card time')?.textContent ?? '';
       expect(text).toContain(new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: future.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }).format(future));
       expect(text).toContain(new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(future));
+    });
+
+    it('marks a card whose shown text is an unsent draft', () => {
+      render(EverythingTable, { layout: 'cards', rows: [chat(1), chat(2, { is_draft: true })], selection: new ExploreSelectionState() });
+      expect(screen.getAllByText('Draft')).toHaveLength(1);
     });
 
     it('shows the time of day so same-day cards differ', () => {

@@ -44,6 +44,20 @@ func decodeErrorEnvelope(t *testing.T, w *httptest.ResponseRecorder) ErrorRespon
 	return env
 }
 
+func TestFilterBooleans(t *testing.T) {
+	t.Parallel()
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/?attachments_only=True&hide_deleted=1", nil)
+	filter, err := parseMessageFilter(r)
+	require.NoError(t, err)
+	assert.True(t, filter.WithAttachmentsOnly)
+	assert.True(t, filter.HideDeletedFromSource)
+
+	opts, err := parseAggregateOptions(r)
+	require.NoError(t, err)
+	assert.True(t, opts.WithAttachmentsOnly)
+	assert.True(t, opts.HideDeletedFromSource)
+}
+
 func TestInvalidQueryParamsReturn400(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -52,6 +66,10 @@ func TestInvalidQueryParamsReturn400(t *testing.T) {
 		wantCode  string
 		wantParam string // substring expected in the message
 	}{
+		{"aggregate attachments_only not boolean", "/api/v1/aggregates?view_type=senders&attachments_only=perhaps", "invalid_attachments_only", "attachments_only"},
+		{"aggregate hide_deleted not boolean", "/api/v1/aggregates?view_type=senders&hide_deleted=perhaps", "invalid_hide_deleted", "hide_deleted"},
+		{"filter attachments_only not boolean", "/api/v1/messages/filter?attachments_only=perhaps", "invalid_attachments_only", "attachments_only"},
+		{"filter hide_deleted not boolean", "/api/v1/messages/filter?hide_deleted=perhaps", "invalid_hide_deleted", "hide_deleted"},
 		{"aggregate after not a date", "/api/v1/aggregates?view_type=senders&after=not-a-date", "invalid_after", "after"},
 		{"aggregate before not a date", "/api/v1/aggregates?view_type=senders&before=nope", "invalid_before", "before"},
 		{"aggregate time_granularity bogus", "/api/v1/aggregates?view_type=time&time_granularity=bogus", "invalid_time_granularity", "time_granularity"},

@@ -8,8 +8,9 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -20,6 +21,7 @@ import (
 // issue #748 gap directly: an add-only label merge leaves a label no
 // imap_message_memberships row backs.
 func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	assert := assert.New(t)
@@ -32,10 +34,10 @@ func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
 	t.Cleanup(func() { cfg = savedCfg })
 
 	messageID := newLabelRepairArchive(t, "labels@example.test", cfg)
-	_, err := buildCache(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+	_, err := cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
 	require.NoError(err)
 	beforeRevision := labelRepairArchiveRevision(t, cfg)
-	beforeCacheState, err := query.ReadCacheSyncState(cfg.AnalyticsDir())
+	beforeCacheState, err := cachepub.ReadCacheSyncState(cfg.AnalyticsDir())
 	require.NoError(err)
 	assert.Equal(beforeRevision, beforeCacheState.DerivedDataRevision)
 
@@ -63,7 +65,7 @@ func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
 		applyOut.String())
 	assert.Equal([]string{"INBOX"}, labelRepairArchiveLabels(t, messageID, cfg))
 	assert.Equal(beforeRevision+1, labelRepairArchiveRevision(t, cfg))
-	afterCacheState, err := query.ReadCacheSyncState(cfg.AnalyticsDir())
+	afterCacheState, err := cachepub.ReadCacheSyncState(cfg.AnalyticsDir())
 	require.NoError(err)
 	assert.Equal(beforeRevision+1, afterCacheState.DerivedDataRevision)
 
@@ -168,6 +170,7 @@ func (w *errAfterNWriter) Write(p []byte) (int, error) {
 // is that a real, already-committed change is not lost from the cache just
 // because the command as a whole reports an error.
 func TestRunRepairLabelsLocalRebuildsCacheDespitePartialFailure(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	assert := assert.New(t)
@@ -181,7 +184,7 @@ func TestRunRepairLabelsLocalRebuildsCacheDespitePartialFailure(t *testing.T) {
 
 	newLabelRepairArchive(t, "one@example.test", cfg)
 	newLabelRepairArchive(t, "two@example.test", cfg)
-	_, err := buildCache(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+	_, err := cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
 	require.NoError(err)
 	beforeRevision := labelRepairArchiveRevision(t, cfg)
 
@@ -199,7 +202,7 @@ func TestRunRepairLabelsLocalRebuildsCacheDespitePartialFailure(t *testing.T) {
 	// bumping the revision twice, and the cache rebuild ran anyway and
 	// caught up to it — despite the command itself returning an error.
 	assert.Equal(beforeRevision+2, labelRepairArchiveRevision(t, cfg))
-	cacheState, err := query.ReadCacheSyncState(cfg.AnalyticsDir())
+	cacheState, err := cachepub.ReadCacheSyncState(cfg.AnalyticsDir())
 	require.NoError(err)
 	assert.Equal(beforeRevision+2, cacheState.DerivedDataRevision)
 }

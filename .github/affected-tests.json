@@ -1,0 +1,35 @@
+{
+  "variants": [
+    {"name": "linux", "goos": "linux", "tags": ["fts5", "sqlite_vec"], "cgo": true},
+    {"name": "windows", "goos": "windows", "tags": ["fts5", "sqlite_vec"], "cgo": true}
+  ],
+  "full": ["scripts/stable-mtimes/**", "scripts/test-resources/**"],
+  "ignore": ["docs/**", "web/**", "website/**", "*.md"],
+  "inputs": {
+    "cmd/msgvault/cmd": {
+      "files": ["internal/**/testdata/**"],
+      "packages": ["cmd/msgvault", "internal/testutil/secretcommand/**"]
+    },
+    "internal/api": {
+      "files": ["api/openapi.yaml", "internal/codegenfix/**", "pkg/client/generated/**", "web/tests/e2e/fixtures/**"],
+      "packages": ["internal/codegenfix/**", "internal/testutil/secretcommand/**"]
+    },
+    "internal/attachmentverify": {"files": ["internal/slack/testdata/**"]},
+    "internal/importer": {"files": ["internal/mime/testdata/**", "internal/pst/testdata/**"]},
+    "internal/mcp": {"files": ["api/openapi.yaml", "internal/agentguide/testdata/**"]},
+    "internal/meetingarchive": {"files": ["internal/muesli/testdata/**"]},
+    "internal/peoplesweep": {"packages": ["cmd/msgvault-codex-bridge"]},
+    "internal/query": {"files": ["internal/tiktokexport/testdata/**"]},
+    "internal/savedview": {"files": ["testdata/savedview*"]},
+    "internal/scheduler": {"files": ["web/src/lib/settings/cron-corpus.json"]},
+    "internal/store": {"files": ["internal/emailattribution/testdata/**", "web/src/lib/directory/*.test-fixture.json"]},
+    "internal/testutil/dbtest": {"files": ["internal/store/schema.sql"]},
+    "scripts": {"files": ["docs/assets/**", "docs/screenshots/**"]},
+    "scripts/contextual-retrieval-eval": {"files": ["testdata/contextual-eval/**"]},
+    "internal/cachebuild": {"files": ["internal/fbmessenger/testdata/**"]},
+    "internal/carddav": {"packages": ["internal/testutil/secretcommand/**"]},
+    "internal/oauth": {"packages": ["internal/testutil/secretcommand/**"]},
+    "internal/rederive": {"files": ["internal/mime/testdata/**"]},
+    "internal/sync": {"files": ["internal/mime/testdata/**"]}
+  }
+}

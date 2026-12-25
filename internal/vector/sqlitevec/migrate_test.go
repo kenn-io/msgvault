@@ -469,7 +469,7 @@ func openTestDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require.NoError(t, RegisterExtension(), "register")
-	db, err := sql.Open(DriverName(), path)
+	db, err := sql.Open(DriverName(), path+"?_synchronous=OFF")
 	require.NoError(t, err, "open")
 	return db
 }

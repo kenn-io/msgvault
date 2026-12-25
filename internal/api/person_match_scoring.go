@@ -76,12 +76,12 @@ type personMatchRunStore interface {
 	ListIdentityMatchJudgmentsContext(ctx context.Context, candidateID int64, limit int, beforeID ...int64) ([]store.IdentityMatchJudgment, error)
 }
 
-func (s *Server) registerPersonMatchScoringRoutes(api huma.API) {
+func registerPersonMatchScoringRoutes(api huma.API) {
 	status := rawAPIV1Operation("getPersonMatchScoringStatus", http.MethodGet,
 		"/identity/scoring/status", "Get identity scoring configuration and consent status")
 	status.Responses = jsonResponsesFor[PersonMatchScoringStatus](api)
 	addErrorResponses(api, status.Responses, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, status, s.handlePersonMatchScoringStatus)
+	registerRawHumaRoute(api, status, withServer((*Server).handlePersonMatchScoringStatus))
 	for _, action := range []string{"consent", "revoke"} {
 		summary := "Grant identity scoring consent"
 		if action == "revoke" {
@@ -94,9 +94,9 @@ func (s *Server) registerPersonMatchScoringRoutes(api huma.API) {
 		op.Responses = jsonResponsesFor[PersonMatchConsentDecisionResponse](api)
 		addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
 		if action == "consent" {
-			registerRawHumaRoute(api, op, s.handlePersonMatchScoringConsent)
+			registerRawHumaRoute(api, op, withServer((*Server).handlePersonMatchScoringConsent))
 		} else {
-			registerRawHumaRoute(api, op, s.handlePersonMatchScoringRevoke)
+			registerRawHumaRoute(api, op, withServer((*Server).handlePersonMatchScoringRevoke))
 		}
 	}
 	run := rawAPIV1Operation("runPersonMatchScoring", http.MethodPost,
@@ -105,7 +105,7 @@ func (s *Server) registerPersonMatchScoringRoutes(api huma.API) {
 	run.RequestBody.Required = true
 	run.Responses = jsonResponsesFor[PersonMatchScoringResponse](api)
 	addErrorResponses(api, run.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, run, s.handlePersonMatchScoringRun)
+	registerRawHumaRoute(api, run, withServer((*Server).handlePersonMatchScoringRun))
 	history := rawAPIV1Operation("listPersonMatchJudgments", http.MethodGet,
 		"/identity/scoring/history", "List redacted identity scoring judgments")
 	history.Parameters = append(history.Parameters,
@@ -114,7 +114,7 @@ func (s *Server) registerPersonMatchScoringRoutes(api huma.API) {
 		queryIntegerParam("before_id", "Older judgments with ID below this cursor"))
 	history.Responses = jsonResponsesFor[PersonMatchJudgmentHistoryResponse](api)
 	addErrorResponses(api, history.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, history, s.handlePersonMatchScoringHistory)
+	registerRawHumaRoute(api, history, withServer((*Server).handlePersonMatchScoringHistory))
 }
 
 func (s *Server) personMatchScoringStore(w http.ResponseWriter) (personMatchConsentStore, bool) {

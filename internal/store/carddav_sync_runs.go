@@ -106,7 +106,7 @@ func (s *Store) StartCardDAVSyncRunContext(
 		return nil, fmt.Errorf("%w: account ID must be positive", ErrCardDAVSyncRunInvalid)
 	}
 	var run *CardDAVSyncRun
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "start CardDAV sync run", nil, func(tx *loggedTx) error {
 		row := tx.QueryRowContext(ctx, `INSERT INTO carddav_sync_runs (account_id, trigger, full_sync, state)
 			VALUES (?, ?, ?, 'running') RETURNING `+cardDAVSyncRunColumns, input.AccountID, input.Trigger, input.Full)
 		var err error
@@ -136,7 +136,7 @@ func (s *Store) FinishCardDAVSyncRunContext(
 		return nil, err
 	}
 	var run *CardDAVSyncRun
-	err = s.withTxContext(ctx, func(tx *loggedTx) error {
+	err = s.withCardDAVWrite(ctx, "finish CardDAV sync run", nil, func(tx *loggedTx) error {
 		row := tx.QueryRowContext(ctx, fmt.Sprintf(`UPDATE carddav_sync_runs SET
 			state = ?, finished_at = %s, books = ?, created = ?, updated = ?, removed = ?,
 			binding_conflicts = ?, error_code = ?, error_message = ?
@@ -237,7 +237,7 @@ func (s *Store) ListCardDAVSyncRunsContext(
 // schema initialization and before accepting new CardDAV work.
 func (s *Store) RecoverCardDAVSyncRunsContext(ctx context.Context) (int64, error) {
 	var recovered int64
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "recover CardDAV sync runs", nil, func(tx *loggedTx) error {
 		result, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE carddav_sync_runs SET
 			state = CASE WHEN created > 0 OR updated > 0 OR removed > 0
 			             THEN 'partial' ELSE 'failed' END,

@@ -347,6 +347,21 @@ describe('SourcesWorkspace', () => {
     expect(runs.getByText('Partial')).toBeDefined();
   });
 
+  it('says how to resume a cancelled mail file import', async () => {
+    const imported = (id: number, type: string, status: string, name: string) => source({
+      id, source_type: type, identifier: `reader${id}@example.com`, display_name: name, latest_sync: run(status, 5)
+    });
+    render(SourcesWorkspace, { client: createAPIClient(api([
+      imported(1, 'mbox', 'cancelled', 'Takeout'), imported(2, 'pst', 'cancelled', 'old.pst'),
+      imported(3, 'gmail', 'cancelled', 'Mail'), imported(4, 'mbox', 'completed', 'Done'),
+    ])) });
+    await screen.findByRole('button', { name: 'Details for Takeout' });
+    expect(screen.getAllByText(/^To resume,/).map(line => line.textContent)).toEqual([
+      'To resume, import the cancelled file again with reader1@example.com.',
+      'To resume, import the cancelled file again with reader2@example.com.',
+    ]);
+  });
+
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
       source({ display_name: 'Resuming archive', scheduled: true, scheduler_queued: true,
@@ -702,6 +717,16 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByText('On')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Edit in Settings › Sources' }));
     expect(onOpenSettings).toHaveBeenCalledExactlyOnceWith('sources');
+  });
+
+  it('says Telegram attachment rules apply to every account', async () => {
+    const settings = [{ key: 'telegram.media', kind: 'boolean', value: { boolean: false } }, { key: 'telegram.max_media_mb', kind: 'integer', value: { integer: 8 } }];
+    const fetchFn = api([source({ source_type: 'telegram_sync', identifier: '1001', display_name: 'Ada' })], url => url.pathname.endsWith('/settings') ? Response.json({ settings }) : undefined);
+    render(SourcesWorkspace, { client: createCaptureClient(fetchFn, []) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Ada' }));
+    await screen.findByText('Off');
+    expect(screen.getByText(/^Rules for all .+ accounts\.$/)).toBeDefined();
+    expect(screen.queryByText(/can override/)).toBeNull();
   });
 
   it('turns Sync now into Retry sync after a contacts sync fails', async () => {

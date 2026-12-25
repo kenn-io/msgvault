@@ -228,7 +228,10 @@ schedule.
 - Reply links when their target exists. If a target was deleted, excluded by
   `--after`, or lives in another container, the referenced message and channel
   IDs stay in metadata, so the reply can appear as unavailable.
-- Attachment metadata and, within your configured cap, content-addressed bytes.
+- Forwarded text under a `---------- Forwarded message ----------` line, Text
+  Display text, and embed title links in the message body.
+- Attachment metadata and, within your configured cap, content-addressed bytes,
+  including files in forwarded messages.
 
 Discord message metadata stores the complete nonzero message flag integer in
 `messages.metadata.discord_message_flags`. When that value contains `8192`,
@@ -300,6 +303,10 @@ Deletion detection runs only after a complete, successful scan of the exact
 container and time range. A partial page, cancellation, API failure, or lost
 access never causes msgvault to infer deletions. Upstream-deleted messages are
 marked deleted, while their archived content and attachments stay intact.
+
+If a bot can see a channel but not read its history, Discord lists no messages
+and reports no error. msgvault then asks for one archived message to tell this
+apart from a channel that was really emptied.
 
 A `403` records `container_inaccessible_since`, and a Discord `404 Unknown
 Channel` records `container_missing_since` along with its reason. Neither

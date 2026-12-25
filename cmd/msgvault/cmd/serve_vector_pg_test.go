@@ -87,7 +87,7 @@ func TestRunServePostgreSQLSkipsSQLiteMaintenance(t *testing.T) {
 	clearServerKeyEnvironment(t)
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Data.DatabaseURL = dsn
-	cfg.Server.APIPort = freeTCPPort(t)
+	cfg.Server.APIPort = 0
 	cfg.Analytics.Engine = config.AnalyticsEngineSQL
 	cfg.Analytics.AutoBuildCache = false
 
@@ -109,7 +109,7 @@ func TestRunServePostgreSQLSkipsSQLiteMaintenance(t *testing.T) {
 		}
 		assert.NotContains(logs.String(), "failed to start SQLite maintenance")
 	})
-	waitForServeHealthBounded(t, cfg.Server.APIPort, done)
+	waitForServeHealth(t, cfg.Data.DataDir, done)
 }
 
 // openServePGSchema creates an isolated per-test schema on

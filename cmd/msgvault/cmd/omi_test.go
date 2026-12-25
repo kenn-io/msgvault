@@ -20,10 +20,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/omi"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telemetry"
@@ -84,7 +85,7 @@ func TestScheduledOmiContinuesFullScanForOlderEdits(t *testing.T) {
 			ids, err := st.MessageExistsBatch(src.ID, []string{"recent", "older"})
 			require.NoError(err)
 			analyticsDir := filepath.Join(cfg.Data.DataDir, "analytics")
-			var before query.CacheSyncState
+			var before cachepub.CacheSyncState
 			cachedSnippet := func() string {
 				duck, err := sql.Open("duckdb", "")
 				require.NoError(err)
@@ -94,9 +95,9 @@ func TestScheduledOmiContinuesFullScanForOlderEdits(t *testing.T) {
 				return snippet
 			}
 			if mode == "cache" {
-				_, err = buildCache(t.Context(), cfg.DatabaseDSN(), analyticsDir, false)
+				_, err = cachebuild.Build(t.Context(), cfg.DatabaseDSN(), analyticsDir, false)
 				require.NoError(err)
-				before, err = query.ReadCacheSyncState(analyticsDir)
+				before, err = cachepub.ReadCacheSyncState(analyticsDir)
 				require.NoError(err)
 			}
 			changed = true
@@ -125,23 +126,23 @@ func TestScheduledOmiContinuesFullScanForOlderEdits(t *testing.T) {
 				require.NoError(err)
 				assert.Zero(sum.MeetingsAdded)
 				assert.Zero(sum.MeetingsUpdated)
-				freshness := cacheNeedsBuild(cfg.DatabaseDSN(), analyticsDir)
+				freshness := cachebuild.NeedsBuild(cfg.DatabaseDSN(), analyticsDir)
 				require.True(freshness.NeedsBuild)
 				require.True(freshness.FullRebuild)
 				assert.False(freshness.HasNew)
 				assert.True(freshness.HasDerivedDataDrift)
-				result, err := buildCache(t.Context(), cfg.DatabaseDSN(), analyticsDir, false)
+				result, err := cachebuild.Build(t.Context(), cfg.DatabaseDSN(), analyticsDir, false)
 				require.NoError(err)
 				assert.Equal(int64(2), result.ExportedCount)
 				assert.Contains(cachedSnippet(), "Revised recent")
-				after, err := query.ReadCacheSyncState(analyticsDir)
+				after, err := cachepub.ReadCacheSyncState(analyticsDir)
 				require.NoError(err)
 				var completedID int64
 				require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT MAX(id) FROM sync_runs WHERE status = 'completed'`).Scan(&completedID))
 				assert.Equal(completedID, after.LastCompletedSyncRunID)
 				assert.Greater(after.LastCompletedSyncRunID, before.LastCompletedSyncRunID)
 				assert.Equal(before.DerivedDataRevision, after.DerivedDataRevision)
-				assert.False(cacheNeedsBuild(cfg.DatabaseDSN(), analyticsDir).NeedsBuild)
+				assert.False(cachebuild.NeedsBuild(cfg.DatabaseDSN(), analyticsDir).NeedsBuild)
 				return
 			case "scheduled":
 				require.NoError(runConfiguredOmiSync(t.Context(), st, t.TempDir(), source))
@@ -476,7 +477,7 @@ func TestScheduledOmiYieldsWhileWaitingWithCheckpoint(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	gate := api.NewSerialOperationGate()
-	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "omi")).WithLogger(testDiscardLogger())
+	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "omi")).WithYieldPollInterval(10 * time.Millisecond).WithLogger(testDiscardLogger())
 	t.Cleanup(func() { <-sched.Stop().Done() })
 	require.NoError(registerScheduledOmiJob(sched, state, st, config.OmiSource{Identifier: "work", AccountEmail: "owner@example.com", APIKey: "omi_dev_synthetic", BaseURL: server.URL, Schedule: "0 0 1 1 *"}))
 	_, err = sched.StartJob("omi:work", false)

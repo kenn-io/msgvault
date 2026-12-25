@@ -14,10 +14,8 @@ import (
 func TestMessageExportConversationsQuerySeeksBySourceSQLite(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "message-export-plan.db"))
-	require.NoError(err)
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "message-export-plan.db"))
 	t.Cleanup(func() { require.NoError(st.Close()) })
-	require.NoError(st.InitSchema())
 	start := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
 
 	query, args := messageExportConversationsQuery(MessageExportFilter{

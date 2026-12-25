@@ -6,6 +6,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
 const exploreFilesMaxLimit = 100
@@ -29,9 +30,9 @@ type ExploreFilesHTTPResponse struct {
 	SearchDeletionScope string `json:"search_deletion_scope,omitempty"`
 }
 
-func (s *Server) registerExploreFilesRoute(api huma.API) {
+func registerExploreFilesRoute(api huma.API) {
 	registerExploreRoute[ExploreFilesHTTPRequest, ExploreFilesHTTPResponse](
-		api, "listExploreFiles", "/explore/files", "List bounded chronological attachment facts", s.handleExploreFiles,
+		api, "listExploreFiles", "/explore/files", "List bounded chronological attachment facts", withServer((*Server).handleExploreFiles),
 	)
 }
 
@@ -65,9 +66,10 @@ func (s *Server) handleExploreFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	predicate.query.Search = searchSpec
+	predicate.query.CollectScopeCounts = savedViewScopeCollector(w, request.Cursor, searchSpec)
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	result, err := analyzer.ExploreFiles(r.Context(), query.ExploreFilesRequest{

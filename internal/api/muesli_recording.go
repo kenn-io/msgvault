@@ -15,7 +15,7 @@ type MuesliRecordingImporter interface {
 	ImportMuesliRecording(ctx context.Context, upload muesli.RecordingUpload, input io.Reader, maxBytes int64) (bool, error)
 }
 
-func (s *Server) registerMuesliRecordingRoute(api huma.API) {
+func registerMuesliRecordingRoute(api huma.API) {
 	op := rawAPIV1Operation("importMuesliRecording", http.MethodPost, "/import/muesli/recording", "Stream retained audio for an archived Muesli meeting")
 	for _, name := range []string{"identifier", "account_email", "message_id", "sha256", "size", "no_build_cache"} {
 		typ := huma.TypeString
@@ -33,7 +33,7 @@ func (s *Server) registerMuesliRecordingRoute(api huma.API) {
 	}}
 	op.Responses = jsonResponsesFor[muesli.RemoteResult](api, http.StatusOK)
 	op.Errors = []int{400, 401, 403, 404, 413, 415, 422, 500, 503}
-	registerRawHumaRoute(api, op, s.handleMuesliRecording)
+	registerRawHumaRoute(api, op, withServer((*Server).handleMuesliRecording))
 }
 
 func (s *Server) handleMuesliRecording(w http.ResponseWriter, r *http.Request) {

@@ -99,15 +99,9 @@ func (r *propertyRender) decodeTransferEncoding() error {
 		r.mediaProperty = isInlineMediaName(r.property.Name)
 		return nil
 	}
-	decoded, quotedPrintable, err := decodeLegacyTransfer(r.property)
+	decoded, err := decodeLegacyRawText(r.source, r.property)
 	if err != nil {
 		return fmt.Errorf("decode legacy text %s: %w", r.property.Name, err)
-	}
-	if r.source == Version21 {
-		decoded = escapeLegacyBackslashes(decoded)
-	}
-	if quotedPrintable {
-		decoded = escapeDecodedLineBreaks(decoded)
 	}
 	r.property.RawValue = decoded
 	r.mediaProperty = r.target == Version40 && r.source != Version40 &&
@@ -286,7 +280,7 @@ func (r *propertyRender) telephoneForV4() {
 		value = decoded
 	}
 	uri, ok := telURIFromLegacyNumber(value)
-	if !ok {
+	if !ok || uri != "tel:"+value {
 		r.valueType = valueTypeText
 		return
 	}
@@ -298,12 +292,13 @@ func (r *propertyRender) telephoneForV4() {
 // parameters (such as ext) stay in the text with their ";" escaped, so a
 // structured-value reader does not split the number.
 func (r *propertyRender) telephoneForV3() {
+	value := strings.TrimSpace(r.property.RawValue)
 	// A value declared VALUE=text is literal text however URI-shaped it
 	// looks; only an actual tel URI is respelled.
-	if r.valueType == valueTypeText {
+	if r.valueType == valueTypeText || !IsURIValue(value) {
+		r.property.RawValue = strings.ReplaceAll(r.property.RawValue, `\,`, ",")
 		return
 	}
-	value := strings.TrimSpace(r.property.RawValue)
 	const scheme = "tel:"
 	if len(value) < len(scheme) || !strings.EqualFold(value[:len(scheme)], scheme) {
 		return
@@ -430,7 +425,7 @@ func (r *propertyRender) omittedFromV3View() bool {
 	}
 	name := strings.ToUpper(r.property.Name)
 	switch {
-	case isV4OnlyProperty(name):
+	case IsV4OnlyProperty(name):
 		return true
 	case name == "BDAY" || name == "REV":
 		return r.valueType == valueTypeText
@@ -963,7 +958,8 @@ var v4OnlyParameters = map[string]struct{}{
 	"JSCOMPS": {},
 }
 
-func isV4OnlyProperty(name string) bool {
+// IsV4OnlyProperty reports whether the vCard 3 view omits this property by name.
+func IsV4OnlyProperty(name string) bool {
 	_, ok := v4OnlyProperties[strings.ToUpper(strings.TrimSpace(name))]
 	return ok
 }

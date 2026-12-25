@@ -3,6 +3,7 @@ package store_test
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -98,9 +99,9 @@ func (c *attachmentCorpus) attachmentRowsForHash(hash string) int {
 
 // Deterministic SHA-256-shaped sentinels used throughout the suite.
 var (
-	hashShared = packTestHash("a1ab")
-	hashUniqA  = packTestHash("a2cd")
-	hashUniqB  = packTestHash("a3ef")
+	hashShared = "a1ab" + strings.Repeat("0", 60)
+	hashUniqA  = "a2cd" + strings.Repeat("0", 60)
+	hashUniqB  = "a3ef" + strings.Repeat("0", 60)
 )
 
 func TestGetMessageIncludesAttachmentWithNullableMetadata(t *testing.T) {

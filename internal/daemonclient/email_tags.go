@@ -49,6 +49,7 @@ func decodeMessageTagResponse[T any](resp *http.Response, operation string, resp
 		if err := json.Unmarshal(body, &failure); err != nil || failure.Code == "" {
 			return nil, responseError(fmt.Errorf("%s request failed (HTTP %d)", operation, resp.StatusCode))
 		}
+		failure.Cause = &APIError{Status: resp.StatusCode, Code: failure.Code, Message: failure.Message}
 		return nil, &failure
 	}
 	var result T

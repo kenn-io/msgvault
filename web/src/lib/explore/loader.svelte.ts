@@ -19,7 +19,7 @@ import { parseArchiveMeetingSelection } from '../meetings/archive-selection';
 import { parseRecordingSelection } from '../archive/recording-selection';
 import { parseArchiveSelection } from '../archive/selection';
 import { parseGroupSelection } from './group-context';
-import { LOAD_THROUGH_END_MAX_PAGES } from './paging';
+import { END_BULK_PAGES, EXPLORE_BULK_ROWS, LOAD_THROUGH_END_MAX_PAGES } from './paging';
 import { canonicalFingerprint, predicateFingerprint } from './selection';
 import type { ExploreState } from './state.svelte';
 
@@ -329,7 +329,7 @@ export class ExploreLoader {
     return { status: 'failed' };
   }
 
-  private async performLoadMore(): Promise<PageLoadOutcome> {
+  private async performLoadMore(limit?: number): Promise<PageLoadOutcome> {
     if (!this.nextCursor || !this.pagePredicate || !this.requestController || !this.pageAuthority) {
       return { status: 'exhausted' };
     }
@@ -352,7 +352,7 @@ export class ExploreLoader {
             this.pageGrouping, this.requestController.signal
           )
           : await this.api.groups(predicate, this.pageGrouping, this.requestController.signal))
-        : await this.api.explore({ ...predicate, grouping: undefined, presentation: 'table' }, this.requestController.signal);
+        : await this.api.explore({ ...predicate, limit: limit ?? predicate.limit, grouping: undefined, presentation: 'table' }, this.requestController.signal);
       if (generation !== this.requestGeneration) return { status: 'stale' };
       if (loaded.status === 'unavailable') {
         if (this.restoring) {
@@ -412,9 +412,9 @@ export class ExploreLoader {
 
   /** Dedupes concurrent callers (e.g. a keyboard repeat and a scroll-edge
    * trigger firing in the same tick) onto one in-flight page request. */
-  loadMore = (): Promise<PageLoadOutcome> => {
+  loadMore = (limit?: number): Promise<PageLoadOutcome> => {
     if (this.pageRequest) return this.pageRequest;
-    const pending = this.performLoadMore();
+    const pending = this.performLoadMore(limit);
     this.pageRequest = pending;
     void pending.finally(() => {
       if (this.pageRequest === pending) this.pageRequest = undefined;
@@ -422,17 +422,23 @@ export class ExploreLoader {
     return pending;
   };
 
-  /** Drains cursor pages until exhausted, capped at
-   * `LOAD_THROUGH_END_MAX_PAGES` per press so a huge view cannot spiral into
-   * thousands of round-trips; pressing End again continues from the cursor. */
   loadThroughEnd = async (): Promise<void> => {
+    const entries = this.pageKind === 'entries';
+    const maxPages = entries ? END_BULK_PAGES : LOAD_THROUGH_END_MAX_PAGES;
+    const stopAt = this.rows.length + END_BULK_PAGES * EXPLORE_BULK_ROWS;
+    // Count an in-flight scroll page toward the row budget, not as a bulk request.
+    if (entries && this.pageRequest) {
+      const outcome = await this.pageRequest;
+      if (outcome.status !== 'advanced' && outcome.status !== 'exhausted') return;
+    }
     let pages = 0;
     while (this.nextCursor && !this.requestController?.signal.aborted) {
-      if (pages >= LOAD_THROUGH_END_MAX_PAGES) {
+      const remaining = stopAt - this.rows.length;
+      if (pages >= maxPages || (entries && remaining <= 0)) {
         this.callbacks.onPagingNotice(END_PAUSE_NOTICE);
         return;
       }
-      const outcome = await this.loadMore();
+      const outcome = await this.loadMore(entries ? Math.min(remaining, EXPLORE_BULK_ROWS) : undefined);
       if (outcome.status !== 'advanced') break;
       pages += 1;
     }
@@ -476,13 +482,17 @@ export class ExploreLoader {
       }
       return;
     }
+    const savedRows = (this.state.current.scrollAnchor?.row ?? -1) + 1;
     while (
       generation === this.requestGeneration &&
       this.state.peekRestorationEpoch() === epoch &&
       this.nextCursor &&
       keys.some((key) => !this.hasRestorationKey(key))
     ) {
-      const outcome = await this.loadMore();
+      // Ask only as far as the saved position; past it, or without one, page as usual.
+      const page = this.pagePredicate?.limit ?? 500;
+      const ahead = Math.ceil((savedRows - this.rows.length) / page) * page;
+      const outcome = await this.loadMore(Math.min(EXPLORE_BULK_ROWS, Math.max(page, ahead)));
       if (outcome.status === 'advanced') continue;
       if (outcome.status !== 'exhausted') return;
       break;

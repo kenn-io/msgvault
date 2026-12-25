@@ -79,6 +79,32 @@ func readAll(t *testing.T, log, zone string) ([]Line, Stats) {
 	return lines, stats
 }
 
+func TestReadLogCountsLocalAndUTCTimestampsSeparately(t *testing.T) {
+	const local = "2025-12-06 10:00:01\talex\thi\n"
+	const utc = "2025-12-06 10:00:01.000000Z\talex\thi\n"
+	mixed, _ := readAll(t, local+utc, "UTC")
+	alone, _ := readAll(t, utc, "UTC")
+	require.Len(t, mixed, 2)
+	require.Len(t, alone, 1)
+	assert.Equal(t, alone[0].ID, mixed[1].ID)
+}
+
+func TestReadLogMixedTimestamps(t *testing.T) {
+	log := "2025-12-06 05:00:00\talex\thello\n" +
+		"2025-12-06 10:00:01.123456Z\tblake\thi\n" +
+		"2025-12-06 10:00:01.654321Z\tblake\thi\n"
+	lines, stats := readAll(t, log, "America/New_York")
+	require.Len(t, lines, 3)
+	assert.Equal(t, Stats{}, stats)
+	assert.Equal(t, "hello", lines[0].Text)
+	assert.Equal(t, time.Date(2025, 12, 6, 10, 0, 0, 0, time.UTC), lines[0].SentAt)
+	assert.Equal(t, "blake", lines[1].Nick)
+	assert.Equal(t, time.Date(2025, 12, 6, 10, 0, 1, 123456000, time.UTC), lines[1].SentAt)
+	onlyUTC, _ := readAll(t, "2025-12-06 10:00:01.654321Z\tblake\thi\n", "UTC")
+	require.Len(t, onlyUTC, 1)
+	assert.Equal(t, onlyUTC[0].ID, lines[2].ID)
+}
+
 func TestReadLogKeepsChatAndActions(t *testing.T) {
 	assert := assert.New(t)
 	log := strings.Join([]string{

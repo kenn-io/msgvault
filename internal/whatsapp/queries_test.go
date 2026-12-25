@@ -296,18 +296,20 @@ func TestFetchGroupParticipantsPresent(t *testing.T) {
 	require.NoError(err)
 	require.Len(members, 2)
 	assert.Equal(waGroupMember{
-		GroupJID:     "120255501234567-987654321@g.us",
-		MemberJID:    "12025550124@s.whatsapp.net",
-		MemberUser:   "12025550124",
-		MemberServer: "s.whatsapp.net",
-		Admin:        2,
+		MemberJIDRowID: sql.NullInt64{Int64: 1, Valid: true},
+		GroupJID:       "120255501234567-987654321@g.us",
+		MemberJID:      "12025550124@s.whatsapp.net",
+		MemberUser:     "12025550124",
+		MemberServer:   "s.whatsapp.net",
+		Admin:          2,
 	}, members[0])
 	assert.Equal(waGroupMember{
-		GroupJID:     "120255501234567-987654321@g.us",
-		MemberJID:    "12025550125@s.whatsapp.net",
-		MemberUser:   "12025550125",
-		MemberServer: "s.whatsapp.net",
-		Admin:        0,
+		MemberJIDRowID: sql.NullInt64{Int64: 2, Valid: true},
+		GroupJID:       "120255501234567-987654321@g.us",
+		MemberJID:      "12025550125@s.whatsapp.net",
+		MemberUser:     "12025550125",
+		MemberServer:   "s.whatsapp.net",
+		Admin:          0,
 	}, members[1])
 
 	empty, err := fetchGroupParticipants(t.Context(), db, "120255501234567-222222222@g.us")

@@ -138,6 +138,7 @@ type sigMessage struct {
 	ParentStoryID    int64          `json:"parent_story_id,omitzero"`
 	RemoteDeleted    int64          `json:"remote_deleted,omitzero"`
 	ScheduledDate    int64          `json:"scheduled_date,omitzero"`
+	SharedContacts   string         `json:"shared_contacts,omitzero"` // Signal's own JSON, unparsed
 }
 
 // sigAttachment is one attachment row.

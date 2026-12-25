@@ -26,6 +26,7 @@ func TestStripReplyQuotes(t *testing.T) {
 		{"wrapped attribution", "All set.\nOn Monday, October 12, 2026 at 9:00 AM\nAlex <alex@example.test> wrote:\nCan you send it?", "All set."},
 		{"quoted reply", "All set.\n\nOn Monday, Alex wrote:\n> Can you send it?\n> Thanks", "All set."},
 		{"original message", "Done.\n\n-----Original Message-----\nFrom: Alex\nCan you send it?", "Done."},
+		{"bold Outlook header pair", "Got it, thanks!\n\n*From:* Alex Example\n*Sent:* Monday, October 12\n*To:* Me\nCan you send it?", "Got it, thanks!"},
 		{"outlook header pair", "Done.\n\nFrom: Alex Example\nSent: Monday, October 12\nTo: Me\nCan you send it?", "Done."},
 		{"forwarded", "FYI\n---------- Forwarded message ---------\nFrom: Sam\nCan you send it?", "FYI"},
 		{"forwarded body without an authored request", "FYI\n\nBegin forwarded message:\nFrom: Sam <sam@example.test>\nDate: Monday, October 19, 2026\n\nCan you send it?", "FYI"},
@@ -40,6 +41,7 @@ func TestStripReplyQuotes(t *testing.T) {
 
 func TestMaskReplyQuotes(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"bold Outlook headers", "Hi\r\n*From:* A\r\n*Sent:* B\r\nq", "Hi\r\n         \r\n         \r\n "},
 		{"authored text", "Hello\nWorld", "Hello\nWorld"},
 		{"quoted line", "Hi\n> q\nOK", "Hi\n   \nOK"},
 		{"multibyte line with CRLF", "Hi\r\n> reçu\r\nOK", "Hi\r\n       \r\nOK"},
@@ -58,6 +60,7 @@ func TestMaskDraftReplyQuotes(t *testing.T) {
 		{"On Monday I wrote:\nFIRST_NAME", "FIRST_NAME", ""},
 		{"Thanks\nOn Monday someone wrote:\n> Hello FIRST_NAME\n", "Thanks", "FIRST_NAME"},
 		{"On Monday someone wrote:\n> Hello FIRST_NAME\n\nThanks LAST_NAME", "Thanks LAST_NAME", "FIRST_NAME"},
+		{"Thanks\n*From:* Alex\n*Sent:* Monday\nFIRST_NAME", "Thanks", "FIRST_NAME"},
 		{"Thanks\n--- Forwarded message ---\nFIRST_NAME", "Thanks", "FIRST_NAME"},
 	} {
 		got := MaskDraftReplyQuotes(tc.body)

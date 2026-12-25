@@ -1,8 +1,6 @@
 # msgvault installer for Windows
 # Usage: powershell -ExecutionPolicy ByPass -c "irm https://msgvault.io/install.ps1 | iex"
 
-$ErrorActionPreference = 'Stop'
-
 $repo = 'kenn-io/msgvault'
 $binaryName = 'msgvault.exe'
 
@@ -208,6 +206,10 @@ function Add-ToPath($dir) {
 }
 
 function Install-Msgvault {
+    $ErrorActionPreference = 'Stop'
+    # Windows PowerShell 5.1 spends most of the download rendering progress.
+    $ProgressPreference = 'SilentlyContinue'
+
     Write-Info "Installing msgvault..."
     Write-Host ""
 
@@ -243,10 +245,7 @@ function Install-Msgvault {
     Write-Info "Install directory: $installDir"
     Write-Host ""
 
-    # Create install directory
-    if (-not (Test-Path $installDir)) {
-        New-Item -ItemType Directory -Path $installDir -Force | Out-Null
-    }
+    $installDir = (New-Item -ItemType Directory -Path $installDir -Force).FullName
 
     # Create temp directory
     $tmpDir = Join-Path $env:TEMP "msgvault-install-$(Get-Random)"
@@ -337,15 +336,35 @@ function Install-Msgvault {
 
         $destPath = Join-Path $installDir $binaryName
 
-        # Remove existing binary if present
-        if (Test-Path $destPath) {
-            Remove-Item $destPath -Force
+        # Windows can rename a running executable but can't overwrite it.
+        $staged = Join-Path $installDir ".msgvault-install-$([guid]::NewGuid()).exe"
+        $previous = $null
+        try {
+            Copy-Item -LiteralPath $binaryFile.FullName -Destination $staged
+            if ([IO.File]::Exists($destPath)) {
+                [IO.File]::Move($destPath, "$staged.old")
+                $previous = "$staged.old"
+            }
+            [IO.File]::Move($staged, $destPath)
+        } catch {
+            if ($previous) { [IO.File]::Move($previous, $destPath) }
+            throw
+        } finally {
+            Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
         }
 
-        Move-Item $binaryFile.FullName $destPath -Force
+        # A running process may keep its old binary locked until a later install.
+        Get-ChildItem -LiteralPath $installDir -Filter '.msgvault-install-*.exe.old' -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\.msgvault-install-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe\.old$' } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
 
         Write-Host ""
         Write-Info "Installation complete!"
+        if ($previous) {
+            $command = "& '$($destPath.Replace("'", "''"))'"
+            Write-Warn "Close and reopen any running msgvault programs. If you run the daemon, also run: $command daemon restart"
+            Write-Warn "The web UI's address can change on restart. Close its open tabs and open the address shown by: $command daemon status"
+        }
         Write-Host ""
 
         # Add to PATH
@@ -360,8 +379,8 @@ function Install-Msgvault {
 
         # Get started instructions
         Write-Host "Get started:"
-        Write-Host "  msgvault init-db"
-        Write-Host "  msgvault add-account you@gmail.com"
+        Write-Host "  msgvault database init"
+        Write-Host "  msgvault source gmail add you@gmail.com"
         Write-Host "  msgvault sync-full you@gmail.com --limit 100"
         Write-Host "  msgvault tui"
 

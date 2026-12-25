@@ -34,6 +34,7 @@ func TestImportInstagramRequiresAccountAndSelfName(t *testing.T) {
 }
 
 func TestImportInstagramEndToEndAndFailedMessageFiles(t *testing.T) {
+	useRealCacheRebuild(t)
 	assert := assert.New(t)
 	require := require.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())

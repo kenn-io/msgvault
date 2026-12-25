@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -29,11 +31,21 @@ import (
 
 func assertEndpointOK(t *testing.T, port int, path string) http.Header {
 	t.Helper()
+	return requireEndpointOK(t.Context(), t, port, path)
+}
+
+func requireEndpointOK(ctx context.Context, t require.TestingT, port int, path string) http.Header {
 	client := &http.Client{Timeout: 2 * time.Second}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), nil)
 	require.NoError(t, err)
 	resp, err := client.Do(req)
-	require.NoError(t, err)
+	if err != nil {
+		// On Windows a reply has gone missing after the server logged it.
+		// The goroutines show what the daemon was doing at that moment.
+		var goroutines strings.Builder
+		_ = pprof.Lookup("goroutine").WriteTo(&goroutines, 1)
+		require.NoError(t, err, "GET %s\n%s", path, goroutines.String())
+	}
 	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusOK, resp.StatusCode, path)
 	return resp.Header.Clone()
@@ -75,7 +87,7 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir, cfg.Data.DataDir = dir, dir
 	cfg.Data.DatabaseURL = dbPath
-	cfg.Server.APIPort = freeTCPPort(t)
+	cfg.Server.APIPort = 0
 	cfg.Analytics.Engine = config.AnalyticsEngineSQL
 	cfg.Analytics.AutoBuildCache = false
 	cfg.Vector.Enabled = false
@@ -112,15 +124,15 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- runServe(cmd, nil) }()
 
-	waitForServeHealthBounded(t, cfg.Server.APIPort, done)
+	port := waitForServeHealth(t, cfg.Data.DataDir, done)
 	select {
 	case <-upgradeStarted:
 	case <-time.After(10 * time.Second):
 		requirements.FailNow("background archive upgrade did not start")
 	}
 
-	pingHeaders := assertEndpointOK(t, cfg.Server.APIPort, "/api/ping")
-	healthHeaders := assertEndpointOK(t, cfg.Server.APIPort, "/health")
+	pingHeaders := assertEndpointOK(t, port, "/api/ping")
+	healthHeaders := assertEndpointOK(t, port, "/health")
 	assertions.Equal("pending", pingHeaders.Get("X-Msgvault-Archive-Upgrade"))
 	assertions.Equal("pending", healthHeaders.Get("X-Msgvault-Archive-Upgrade"))
 
@@ -130,9 +142,10 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	assertions.Zero(idxCount)
 
 	close(releaseUpgrade)
-	requirements.Eventually(func() bool {
-		headers := assertEndpointOK(t, cfg.Server.APIPort, "/api/ping")
-		return headers.Get("X-Msgvault-Archive-Upgrade") == ""
+	// A slow poll must not end the wait, so its failure goes to the collector.
+	requirements.EventuallyWithT(func(c *assert.CollectT) {
+		headers := requireEndpointOK(t.Context(), c, port, "/api/ping")
+		assert.Empty(c, headers.Get("X-Msgvault-Archive-Upgrade"))
 	}, 20*time.Second, 50*time.Millisecond, "archive upgrade header must clear after background upgrade finishes")
 
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_message_recipients_email_from', 'idx_attachments_storage_path')`).Scan(&idxCount))
@@ -185,7 +198,7 @@ func TestServePingAndHealthRespondWhileCardDAVCredentialCommandBlocks(t *testing
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir, cfg.Data.DataDir = dir, dir
 	cfg.Data.DatabaseURL = dbPath
-	cfg.Server.APIPort = freeTCPPort(t)
+	cfg.Server.APIPort = 0
 	cfg.Analytics.Engine = config.AnalyticsEngineSQL
 	cfg.Analytics.AutoBuildCache = false
 	cfg.Vector.Enabled = false
@@ -239,9 +252,9 @@ func TestServePingAndHealthRespondWhileCardDAVCredentialCommandBlocks(t *testing
 
 	// HTTP /health and /api/ping must respond while the credential command is
 	// still blocked in the background.
-	waitForServeHealthBounded(t, cfg.Server.APIPort, done)
-	assertEndpointOK(t, cfg.Server.APIPort, "/api/ping")
-	assertEndpointOK(t, cfg.Server.APIPort, "/health")
+	port := waitForServeHealth(t, cfg.Data.DataDir, done)
+	assertEndpointOK(t, port, "/api/ping")
+	assertEndpointOK(t, port, "/health")
 
 	// Prove the very same credential command subprocess is still alive after
 	// HTTP became ready: if HTTP waited for the command to finish or hit its
@@ -302,9 +315,9 @@ func TestServePingAndHealthRespondWhileConversationPolicyRefreshBlocks(t *testin
 	done := make(chan error, 1)
 	go func() { done <- runServe(cmd, nil) }()
 
-	waitForServeHealthBounded(t, cfg.Server.APIPort, done)
-	assertEndpointOK(t, cfg.Server.APIPort, "/api/ping")
-	assertEndpointOK(t, cfg.Server.APIPort, "/health")
+	port := waitForServeHealth(t, cfg.Data.DataDir, done)
+	assertEndpointOK(t, port, "/api/ping")
+	assertEndpointOK(t, port, "/health")
 
 	select {
 	case <-policyStarted:

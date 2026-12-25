@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/msginspect"
 )
 
 func TestSlackRetainedRosterUsesLiveOrigin(t *testing.T) {
@@ -87,7 +88,7 @@ func TestSlackColdMessageIdentitiesPreserveText(t *testing.T) {
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE email_address IS NOT NULL OR COALESCE(display_name,'')<>''`).Scan(&rich))
 	assertions.Zero(rich)
 	assertions.Empty(imp.res.rich)
-	archived, err := st.InspectMessage(sourceMessageID(cc.channelID, msg.TS))
+	archived, err := msginspect.Message(st, sourceMessageID(cc.channelID, msg.TS))
 	requirements.NoError(err)
 	assertions.Contains(archived.BodyText, "Retained")
 	var reactions int
@@ -103,7 +104,7 @@ func TestSlackColdMessageIdentitiesPreserveText(t *testing.T) {
 // other, now under a new email, the second resolution merges the first
 // member's participant away. Membership must save only the survivor while
 // the room still counts both users.
-func TestSlackMembershipFollowsMergeOfEarlierMember(t *testing.T) {
+func TestSlackMembershipKeepsUsersApartWhenAnEmailMoves(t *testing.T) {
 	for _, provider := range []string{"slack", "slackdump"} {
 		t.Run(provider, func(t *testing.T) {
 			requirements := require.New(t)
@@ -140,9 +141,9 @@ func TestSlackMembershipFollowsMergeOfEarlierMember(t *testing.T) {
 			}
 			requirements.NoError(err)
 
-			survivor, _, err := st.ParticipantByIdentifier(participantIdentifierType, "T_SYNTHETIC:U_SELF")
+			self, _, err := st.ParticipantByIdentifier(participantIdentifierType, "T_SYNTHETIC:U_SELF")
 			requirements.NoError(err)
-			requirements.NotEqual(shared, survivor, "the second member's resolution merged the shared participant away")
+			requirements.NotEqual(shared, self, "the address belongs to the other user now")
 			var members []int64
 			rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT participant_id FROM conversation_participants WHERE conversation_id=? ORDER BY participant_id`), room)
 			requirements.NoError(err)
@@ -153,10 +154,12 @@ func TestSlackMembershipFollowsMergeOfEarlierMember(t *testing.T) {
 				members = append(members, id)
 			}
 			requirements.NoError(rows.Err())
-			assertions.Equal([]int64{survivor}, members)
-			if assertions.Len(recipients, 1) {
-				assertions.Equal(survivor, recipients[0].id)
+			assertions.ElementsMatch([]int64{shared, self}, members)
+			var recipientIDs []int64
+			for _, recipient := range recipients {
+				recipientIDs = append(recipientIDs, recipient.id)
 			}
+			assertions.ElementsMatch([]int64{shared, self}, recipientIDs)
 			assertions.Equal(2, count, "both Slack users still count as members")
 			metadata, err := st.GetConversationMetadataContext(t.Context(), room)
 			requirements.NoError(err)

@@ -1,9 +1,13 @@
 package pst
 
 import (
+	"bufio"
 	"errors"
+	"io"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/iotest"
 
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
 	"github.com/mooijtech/go-pst/v6/pkg/properties"
@@ -107,4 +111,47 @@ func TestCollectSubFoldersKeepsReadableSiblings(t *testing.T) {
 	if len(folders) != 2 || folders[0].Name != "Inbox" || folders[1].Name != "Sent Items" {
 		t.Fatalf("folders = %+v, want Inbox and Sent Items", folders)
 	}
+}
+
+func TestCleanSubject(t *testing.T) {
+	for _, tc := range []struct{ subject, want string }{
+		{"\x01\x05FW: First email", "FW: First email"},
+		{"\x01", ""},
+		{"RE: Hello", "RE: Hello"},
+	} {
+		entry, err := ExtractMessage(&pstlib.Message{Identifier: 123, Properties: &properties.Message{Subject: &tc.subject}}, "Inbox", 0)
+		require.NoError(t, err)
+		require.NotNil(t, entry)
+		assert.Equal(t, tc.want, entry.Subject, "%q", tc.subject)
+	}
+}
+
+func TestCollectAttachments(t *testing.T) {
+	link, broken, good := "Budget.xlsx", "broken.pdf", "good.txt"
+	path := "https://example.test/Budget"
+	method := int32(7)
+	get := func(i int) (*properties.Attachment, io.WriterTo, error) {
+		switch i {
+		case 0:
+			return &properties.Attachment{AttachMethod: &method, AttachLongFilename: &link, AttachLongPathname: &path}, nil, nil
+		case 1:
+			return nil, nil, errors.New("bad row")
+		case 2:
+			return &properties.Attachment{AttachMethod: &method}, nil, nil
+		case 3:
+			return &properties.Attachment{AttachFilename: &broken}, bufio.NewReader(iotest.ErrReader(errors.New("damaged"))), nil
+		default:
+			return &properties.Attachment{AttachFilename: &good}, strings.NewReader("hello"), nil
+		}
+	}
+	files, err := collectAttachments(5, get, 100)
+	require.ErrorContains(t, err, "bad row")
+	require.ErrorContains(t, err, broken)
+	require.Len(t, files, 3)
+	assert.Equal(t, link+".link.txt", files[0].Filename)
+	assert.Equal(t, path, string(files[0].Content))
+	assert.Equal(t, "attachment.link.txt", files[1].Filename)
+	assert.Contains(t, string(files[1].Content), "No address")
+	assert.Equal(t, good, files[2].Filename)
+	assert.Equal(t, "hello", string(files[2].Content))
 }

@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/synctechsms"
+	"go.kenn.io/msgvault/internal/textimport"
 	"google.golang.org/api/drive/v3"
 	"google.golang.org/api/option"
 )
@@ -72,7 +73,7 @@ func newAddSynctechSMSDriveCmd() *cobra.Command {
 					return err
 				}
 			}
-			cfg.SynctechSMS.Sources = append(cfg.SynctechSMS.Sources, config.SynctechSMSSource{
+			source := config.SynctechSMSSource{
 				Name:               name,
 				Enabled:            true,
 				Backend:            "drive",
@@ -86,8 +87,8 @@ func newAddSynctechSMSDriveCmd() *cobra.Command {
 				IncludeAttachments: true,
 				StableAfter:        "10m",
 				OAuthApp:           opts.OAuthApp,
-			})
-			if err := cfg.Save(); err != nil {
+			}
+			if err := config.AddSynctechSMSSource(cfg.ConfigFilePath(), source); err != nil {
 				return fmt.Errorf("save config: %w", err)
 			}
 			if !opts.SkipAuthForTest {
@@ -202,7 +203,9 @@ func ensureConfiguredSynctechSMSSource(ctx context.Context, st *store.Store, src
 	if state == nil || state.logger == nil {
 		return nil, errors.New("invocation state is unavailable")
 	}
-	identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, src.Name, opts.OwnerPhone, "account-identifier", state.logger)
+	if phone, err := textimport.NormalizePhone(opts.OwnerPhone); err == nil {
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, src.Name, phone, "phone-e164", state.logger)
+	}
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, st, state); err != nil {
 		return nil, fmt.Errorf("post-source-create migrations: %w", err)
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vcard"
 )
@@ -37,7 +38,7 @@ func TestVCardContactUpgradesBeeperParticipantByPhone(t *testing.T) {
 	require.Len(contacts[0].Phones, 1)
 	require.Len(contacts[0].Emails, 1)
 
-	richID, err := resolver.resolveUser(t.Context(), &User{
+	richID, err := resolver.resolveUser(t.Context(), &wire.User{
 		ID:          "@alice:beeper.local",
 		PhoneNumber: contacts[0].Phones[0],
 		Email:       contacts[0].Emails[0],
@@ -78,7 +79,7 @@ func TestVCardEmailReusesExistingBeeperParticipant(t *testing.T) {
 	require.Empty(contacts[0].Phones)
 	require.Equal([]string{"bob@example.com"}, contacts[0].Emails)
 
-	resolvedID, err := resolver.resolveUser(t.Context(), &User{
+	resolvedID, err := resolver.resolveUser(t.Context(), &wire.User{
 		ID:       "@bob:beeper.local",
 		Email:    contacts[0].Emails[0],
 		FullName: contacts[0].FullName,

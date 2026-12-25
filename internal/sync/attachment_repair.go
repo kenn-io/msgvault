@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -224,7 +225,7 @@ func (s *Syncer) restoreMIMEAttachments(ctx context.Context, target store.Messag
 			return fmt.Errorf("attachment %q was deliberately omitted (%s)", ref.Filename, ref.State)
 		}
 	}
-	catalog := store.NewPackCatalog(s.store)
+	catalog := packcatalog.New(s.store)
 	blobs, err := attachmentstore.New(catalog, s.opts.AttachmentsDir)
 	if err != nil {
 		return err

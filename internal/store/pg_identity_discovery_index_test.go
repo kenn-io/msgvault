@@ -35,6 +35,10 @@ var concurrentlyBuiltIndexes = []struct{ index, table string }{
 	{"idx_calendar_events_series_id", "calendar_events"},
 	{"idx_source_merge_archive_only_original", "source_merge_archive_only_messages"},
 	{"idx_meeting_details_link_key", "meeting_details"},
+	{"idx_imap_message_memberships_message", "imap_message_memberships"},
+	{"idx_reactions_participant", "reactions"},
+	{"idx_visual_publications_current_token", "visual_publications"},
+	{"idx_visual_publications_pending_token", "visual_publications"},
 }
 
 // Both probes below check pg_index.indisvalid rather than just counting rows

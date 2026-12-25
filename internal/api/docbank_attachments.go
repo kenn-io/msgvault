@@ -34,11 +34,12 @@ type DocbankAttachmentReader struct {
 	maxSearchVersions int
 }
 
-func (s *Server) registerDocbankAttachmentRoutes(api huma.API) {
+func registerDocbankAttachmentRoutes(api huma.API) {
 	statusOp := rawAPIV1Operation("getDocbankAttachmentStatus", http.MethodGet,
 		"/integrations/docbank/attachments", "Read attachment mirror status")
 	statusOp.Errors = append(statusOp.Errors, http.StatusServiceUnavailable)
 	huma.Register(api, statusOp, func(ctx context.Context, _ *struct{}) (*struct{ Body DocbankAttachmentStatus }, error) {
+		s := servingServer(ctx)
 		reader := s.docbankAttachments
 		if s.cfg != nil && (!s.cfg.Integrations.Docbank.Enabled || !s.cfg.Integrations.Docbank.AttachmentUploadConsent) {
 			state := "consent_off"
@@ -82,6 +83,7 @@ func (s *Server) registerDocbankAttachmentRoutes(api huma.API) {
 	huma.Register(api, backfillOp, func(ctx context.Context, _ *struct{}) (*struct {
 		Body DocbankAttachmentBackfillResponse
 	}, error) {
+		s := servingServer(ctx)
 		if s.cfg != nil && (!s.cfg.Integrations.Docbank.Enabled || !s.cfg.Integrations.Docbank.AttachmentUploadConsent) {
 			return nil, huma.Error409Conflict("enable the Docbank integration and attachment_upload_consent first")
 		}

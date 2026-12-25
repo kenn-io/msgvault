@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	msgmime "go.kenn.io/msgvault/internal/mime"
 )
 
 func TestNormalizeRawMIME(t *testing.T) {
@@ -66,7 +67,7 @@ func TestNormalizeRawMIME(t *testing.T) {
 			inputCopy := make([]byte, len(tt.input))
 			copy(inputCopy, tt.input)
 
-			result := normalizeRawMIME(tt.input)
+			result := msgmime.NormalizeRawMIME(tt.input)
 
 			assert.True(bytes.Equal(tt.input, inputCopy), "normalizeRawMIME mutated its input buffer")
 
@@ -88,8 +89,8 @@ func TestNormalizeRawMIME_DeterministicOutput(t *testing.T) {
 	raw1 := []byte("Received: from mx1.google.com\r\nFrom: sender@example.com\r\nSubject: Meeting\r\nDate: Mon, 1 Jan 2024 12:00:00 +0000\r\n\r\nLet's meet at 3pm.")
 	raw2 := []byte("Received: from mx2.google.com\r\nDelivered-To: other@example.com\r\nFrom: sender@example.com\r\nSubject: Meeting\r\nDate: Mon, 1 Jan 2024 12:00:00 +0000\r\n\r\nLet's meet at 3pm.")
 
-	hash1 := sha256Hex(normalizeRawMIME(raw1))
-	hash2 := sha256Hex(normalizeRawMIME(raw2))
+	hash1 := msgmime.ContentHash(raw1)
+	hash2 := msgmime.ContentHash(raw2)
 	assert.Equal(t, hash1, hash2, "same message with different transport headers produced different hashes")
 }
 

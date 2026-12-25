@@ -91,12 +91,12 @@ type KataIssueResponse struct {
 	Replayed bool             `json:"replayed" doc:"An earlier request with this Idempotency-Key already created the issue"`
 }
 
-func (s *Server) registerKataIssueRoutes(api huma.API) {
+func registerKataIssueRoutes(api huma.API) {
 	prepare := rawAPIV1Operation("prepareKataEvidence", http.MethodPost, "/integrations/kata/evidence/prepare", "Prepare exact message and file evidence for a Kata issue")
 	prepare.RequestBody = jsonRequestBodyFor[KataEvidencePrepareRequest](api)
 	prepare.Responses = jsonResponsesFor[KataEvidencePrepareResponse](api)
 	addErrorResponses(api, prepare.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, prepare, s.handlePrepareKataEvidence)
+	registerRawHumaRoute(api, prepare, withServer((*Server).handlePrepareKataEvidence))
 
 	create := rawAPIV1Operation("createKataIssue", http.MethodPost, "/integrations/kata/issues", "Create a Kata issue that quotes exact archive evidence")
 	addIdempotencyKeyParameter(&create)
@@ -105,13 +105,13 @@ func (s *Server) registerKataIssueRoutes(api huma.API) {
 	create.Responses = jsonResponsesFor[KataIssueResponse](api, http.StatusCreated)
 	addErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
 	create.Responses[httpStatusKey(http.StatusConflict)] = jsonResponsesFor[KataIssueConflictResponse](api, http.StatusConflict)[httpStatusKey(http.StatusConflict)]
-	registerRawHumaRoute(api, create, s.handleCreateKataIssue)
+	registerRawHumaRoute(api, create, withServer((*Server).handleCreateKataIssue))
 
 	search := rawAPIV1Operation("listOpenKataIssues", http.MethodGet, "/integrations/kata/open-issues", "List or search Kata issues in the configured project")
 	search.Parameters = append(search.Parameters, queryStringParam("q", "Search open issue text by whole word or enter an exact qualified ref, including closed issues, up to 256 bytes", false))
 	search.Responses = jsonResponsesFor[KataIssueListResponse](api)
 	addErrorResponses(api, search.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, search, s.handleListOpenKataIssues)
+	registerRawHumaRoute(api, search, withServer((*Server).handleListOpenKataIssues))
 
 	find := rawAPIV1Operation("findKataIssues", http.MethodGet, "/integrations/kata/issues", "Find Kata issues, open or closed, that cite a message or one of its files")
 	messageID := queryIntegerParam("message_id", "Message the issues cite")
@@ -119,21 +119,21 @@ func (s *Server) registerKataIssueRoutes(api huma.API) {
 	find.Parameters = append(find.Parameters, messageID, queryIntegerParam("attachment_id", "Only issues citing this attachment of the message"))
 	find.Responses = jsonResponsesFor[KataIssueListResponse](api)
 	addErrorResponses(api, find.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, find, s.handleFindKataIssues)
+	registerRawHumaRoute(api, find, withServer((*Server).handleFindKataIssues))
 
 	link := rawAPIV1Operation("linkKataEvidence", http.MethodPost, "/integrations/kata/issues/{ref}/evidence", "Add exact archive evidence to an existing Kata issue")
 	link.Parameters = append(link.Parameters, &huma.Param{Name: "ref", In: pathKey, Required: true, Description: "Kata issue ref, qualified ref or UID", Schema: &huma.Schema{Type: huma.TypeString}})
 	link.RequestBody = jsonRequestBodyFor[KataEvidenceLinkRequest](api)
 	link.Responses = jsonResponsesFor[KataIssueResponse](api)
 	addErrorResponses(api, link.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, link, s.handleLinkKataEvidence)
+	registerRawHumaRoute(api, link, withServer((*Server).handleLinkKataEvidence))
 
 	issueContext := rawAPIV1Operation("getKataIssueContext", http.MethodGet, "/integrations/kata/issues/{ref}/context", "Read each passage a Kata issue cites with its state in the archive today")
 	issueContext.Parameters = append(issueContext.Parameters, &huma.Param{Name: "ref", In: pathKey, Required: true, Description: "Kata issue ref, qualified ref or UID", Schema: &huma.Schema{Type: huma.TypeString}},
 		queryIntegerParam("offset", "Index of the first passage to return; pass next_offset from the previous page"))
 	issueContext.Responses = jsonResponsesFor[KataIssueContextResponse](api)
 	addErrorResponses(api, issueContext.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, issueContext, s.handleKataIssueContext)
+	registerRawHumaRoute(api, issueContext, withServer((*Server).handleKataIssueContext))
 }
 
 func (s *Server) handlePrepareKataEvidence(w http.ResponseWriter, r *http.Request) {

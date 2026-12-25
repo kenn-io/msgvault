@@ -206,6 +206,7 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 		wantNames                []string
 	}{
 		{name: "unchanged", sourceType: "mbox", runs: 1},
+		{name: "stored HTML text", sourceType: "mbox", change: "stored text", runs: 1},
 		{name: "appended", sourceType: "mbox", change: "append", runs: 2},
 		// An archive imported before the header was read gains its labels.
 		{name: "header labels deleted", sourceType: "mbox", change: "delete labels", runs: 2, updated: 1, wantNames: []string{"work", "home"}},
@@ -222,6 +223,10 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "archive.mbox")
 			data := "From sender@example.com Mon Jan 1 00:00:00 2024\nFrom: sender@example.com\nX-Google-Groups: group\nX-Gmail-Labels: work,home\nSubject: One\n\nHello.\n"
 			opts := MboxImportOptions{SourceType: tc.sourceType, Identifier: "me@example.com", Labels: tc.labels, CheckpointInterval: 1}
+			if tc.change == "stored text" {
+				data = strings.Replace(data, "\n\nHello.", "\nContent-Type: text/html\n\n<b>Hello.</b>", 1)
+				opts.NoResume = true
+			}
 			if tc.change == "reader error" {
 				data = "From sender@example.com Mon Jan 1 00:00:00 2024\nSubject: " + strings.Repeat("x", 256) + "\n\nLarge\n\n" + data
 				opts.MaxMessageBytes = 128
@@ -230,6 +235,11 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 			_, err := ImportMbox(t.Context(), st, path, opts)
 			require.NoError(t, err)
 			switch tc.change {
+			case "stored text":
+				_, err = st.DB().ExecContext(t.Context(), "UPDATE message_bodies SET body_text = '*Hello.*'")
+				require.NoError(t, err)
+				_, err = st.DB().ExecContext(t.Context(), "UPDATE messages SET embed_gen = 7, embedding_revision = 3")
+				require.NoError(t, err)
 			case "append":
 				require.NoError(t, os.WriteFile(path, []byte(data+"From other@example.com Mon Jan 1 00:00:01 2024\nSubject: Two\n\nSecond\n"), 0600))
 			case "delete labels":
@@ -244,6 +254,17 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 			var runs int
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
 			assert.Equal(t, tc.runs, runs)
+			if tc.change == "stored text" {
+				var body string
+				var count, gen, revision int
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&count))
+				assert.Equal(t, 1, count)
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT body_text FROM message_bodies").Scan(&body))
+				assert.Equal(t, "*Hello.*", body)
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT embed_gen, embedding_revision FROM messages").Scan(&gen, &revision))
+				assert.Equal(t, 7, gen)
+				assert.Equal(t, 3, revision)
+			}
 			if tc.wantNames != nil {
 				rows, err := st.DB().QueryContext(t.Context(), `SELECT l.name FROM message_labels ml JOIN labels l ON l.id = ml.label_id`)
 				require.NoError(t, err)
@@ -1462,4 +1483,72 @@ func TestImportMbox_InterruptedImagesStayPending(t *testing.T) {
 			assert.Equal(t, 1, count)
 		})
 	}
+}
+
+func TestImportMbox_SkipsMailDeletedInThunderbird(t *testing.T) {
+	st, tmp := testutil.NewTestStore(t), t.TempDir()
+	path := filepath.Join(tmp, "export.mbox")
+	const envelope = "From alice@example.com Mon Jan 1 12:00:00 2024\n"
+	const deletedMark = "X-Mozilla-Status: 0009\nX-Mozilla-Status2: 00000000\n"
+	data := envelope + deletedMark + "From: alice@example.com\nSubject: Deleted\nX-Gmail-Labels: Removed\n\nBye\n" +
+		envelope + "X-Mozilla-Status: 0001\nX-Mozilla-Status2: 00000000\nFrom: alice@example.com\nSubject: Live\n\nHello\n" +
+		envelope + "From: alice@example.com\n" + deletedMark + "Subject: Mark sent by someone else\n\nHello\n"
+	require.NoError(t, os.WriteFile(path, []byte(data), 0600))
+	opts := MboxImportOptions{
+		SourceType: "mbox", Identifier: "alice@example.com", NoResume: true, AttachmentsDir: filepath.Join(tmp, "attachments"),
+	}
+	src, err := st.GetOrCreateSource(opts.SourceType, opts.Identifier)
+	require.NoError(t, err)
+
+	// An older importer recorded the marker but stopped before writing the message.
+	msg, err := mbox.NewReader(strings.NewReader(data)).Next()
+	require.NoError(t, err)
+	runID, err := st.StartSync(src.ID, "import-mbox")
+	require.NoError(t, err)
+	markerID := fmt.Sprintf("mbox:%q#1#%x#saving", path, sha256.Sum256(msg.Raw))
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{
+		SyncRunID: runID, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "mbox_ingest",
+		SourceMessageID: markerID,
+	}))
+	require.NoError(t, st.FailSync(runID, "interrupted"))
+
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), summary.MessagesProcessed)
+	assert.Zero(t, summary.MessagesSkipped)
+	assert.Equal(t, int64(1), summary.MessagesDeleted)
+	assert.Equal(t, int64(2), summary.MessagesAdded)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM labels WHERE name = 'Removed'").Scan(&count))
+	assert.Zero(t, count)
+	var subject string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*), MIN(subject) FROM messages").Scan(&count, &subject))
+	assert.Equal(t, 2, count)
+	assert.Equal(t, "Live", subject)
+
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+}
+
+func TestImportMbox_FailedLookupDoesNotSkipDeletedMail(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	path := filepath.Join(t.TempDir(), "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 12:00:00 2024\nX-Mozilla-Status: 0009\nX-Mozilla-Status2: 00000000\nSubject: One\n\nBody\n"), 0600))
+	_, err := st.DB().ExecContext(t.Context(), `ALTER TABLE message_raw RENAME TO hidden_message_raw`)
+	require.NoError(t, err)
+
+	ingested := 0
+	summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{
+		Identifier: "me@example.com",
+		IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+			ingested++
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), summary.Errors, "the batch and single lookups both fail")
+	assert.Zero(t, summary.MessagesDeleted)
+	assert.Equal(t, 1, ingested)
 }

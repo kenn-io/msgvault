@@ -141,7 +141,7 @@ func (a *archive) sections(o object) error {
 		name := normalized(key)
 		var next string
 		switch name {
-		case "profile", "profileandsettings", "profileinformation", "profilemap":
+		case "profile", "profileandsettings", "profileinformation", "profileinfo", "profilemap":
 			next = "profile"
 		case "directmessage", "directmessages", "chathistory":
 			next = "dm"

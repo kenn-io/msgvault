@@ -16,8 +16,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -97,7 +99,7 @@ func newRelationshipIndexHTTPFixture(t *testing.T) relationshipIndexHTTPFixture 
 	requirementsForTest.NoError(err)
 
 	analyticsDir := filepath.Join(root, "analytics")
-	result, err := buildCache(t.Context(), dbPath, analyticsDir, true)
+	result, err := cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 	requirementsForTest.NoError(err)
 	requirementsForTest.False(result.Skipped)
 
@@ -117,13 +119,12 @@ func insertRelationshipIndexMessage(t *testing.T, st *store.Store, message store
 
 func (f relationshipIndexHTTPFixture) newServer(t *testing.T, disableLegacyViews bool) *api.Server {
 	t.Helper()
-	engine, err := query.NewDuckDBEngine(
+	engine, err := analytics.Open(
 		t.Context(),
 		f.analyticsDir,
 		f.dbPath,
 		f.store.DB(),
 		query.DuckDBOptions{
-			DisableSQLiteScanner:         true,
 			DisableLegacyAnalyticalViews: disableLegacyViews,
 		},
 	)

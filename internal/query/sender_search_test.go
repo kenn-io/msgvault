@@ -1,15 +1,16 @@
 package query
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestSenderSearch(t *testing.T) {
@@ -23,7 +24,7 @@ func TestSenderSearch(t *testing.T) {
 	env.AddMessage(dbtest.MessageOpts{FromID: bob})
 	decoy := env.AddParticipant(dbtest.ParticipantOpts{Email: new("alex@example.company")})
 	env.AddMessage(dbtest.MessageOpts{FromID: decoy})
-	header := env.AddParticipant(dbtest.ParticipantOpts{Email: new("other@elsewhere.test"), DisplayName: new("Élodie Participant")})
+	header := env.AddParticipant(dbtest.ParticipantOpts{Email: new("other@elsewhere.test"), DisplayName: new("Élodie Participant 李Zoë")})
 	id := env.AddMessage(dbtest.MessageOpts{FromID: header})
 	env.SetFromName(id, `Álvaro Header_%\name`)
 	env.AddMessage(dbtest.MessageOpts{FromID: header})
@@ -45,7 +46,7 @@ func TestSenderSearch(t *testing.T) {
 	}{
 		{"from:alex", []int64{100, 101, 102, 103, 105, 109}},
 		{"from:kim", []int64{100, 101, 102, 103}},
-		{"from:élodie", []int64{106, 107}}, {"from:álvaro", []int64{106}},
+		{"from:李zoe", []int64{106, 107}}, {"from:élodie", []int64{106, 107}}, {"from:álvaro", []int64{106}},
 		{"from:alex@", []int64{100, 101, 102, 103, 105}},
 		{"from:alex@exam", nil},
 		{"from:alex@example.com from:jimbob@example.com", nil},
@@ -74,46 +75,17 @@ func TestSenderSearch(t *testing.T) {
 	fast, err := env.Engine.SearchFastWithStats(t.Context(), search.Parse("from:alex"), "from:alex", MessageFilter{}, ViewNoStats, 100, 0)
 	requirements.NoError(err)
 	assert.Equal(t, int64(6), fast.TotalCount)
-
-	t.Run("scanner", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "sender.db")
-		_, err := env.DB.ExecContext(t.Context(), "VACUUM INTO ?", path)
-		require.NoError(t, err)
-		engine, err := NewDuckDBEngine(t.Context(), "", path, nil)
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, engine.Close()) })
-		if !engine.hasSQLite() {
-			t.Skip("DuckDB sqlite_scanner extension unavailable")
-		}
-		for _, tc := range []struct {
-			input string
-			want  []int64
-		}{
-			{"from:álvaro", []int64{106}},
-			{"from:chat", []int64{109}},
-		} {
-			t.Run(tc.input, func(t *testing.T) {
-				rows, err := engine.Search(t.Context(), search.Parse(tc.input), 100, 0)
-				require.NoError(t, err)
-				var ids []int64
-				for _, row := range rows {
-					ids = append(ids, row.ID)
-				}
-				assert.ElementsMatch(t, tc.want, ids)
-			})
-		}
-	})
 }
 
 func TestDuckDBSenderSearch(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("reader@example.org")
 	alex := b.AddParticipant("alex@example.com", "example.com", "Alex Kim")
 	bob := b.AddParticipant("jimbob@example.com", "example.com", "Jim Bob")
 	decoy := b.AddParticipant("alex@example.company", "example.company", "Decoy")
-	header := b.AddParticipant("other@elsewhere.test", "elsewhere.test", "Élodie Participant")
+	header := b.AddParticipant("other@elsewhere.test", "elsewhere.test", "Élodie Participant 李Zoë")
 	for i, sender := range []int64{alex, bob, decoy, header, header} {
-		id := b.AddMessage(MessageOpt{Subject: "senderfixture"})
+		id := b.AddMessage(parquettest.MessageOpt{Subject: "senderfixture"})
 		name := ""
 		if i == 3 {
 			name = "Álvaro Header"
@@ -121,13 +93,13 @@ func TestDuckDBSenderSearch(t *testing.T) {
 		b.AddFrom(id, sender, name)
 	}
 	chat := b.AddPhoneParticipant("+12025550999", "Alex Chat")
-	b.AddMessage(MessageOpt{SenderID: &chat, Subject: "senderfixture"})
-	engine := b.BuildEngine()
+	b.AddMessage(parquettest.MessageOpt{SenderID: &chat, Subject: "senderfixture"})
+	engine := BuildEngine(b)
 	for _, tc := range []struct {
 		input string
 		want  []int64
 	}{
-		{"from:élodie", []int64{4, 5}},
+		{"from:李zoe", []int64{4, 5}}, {"from:élodie", []int64{4, 5}},
 		{"from:álvaro", []int64{4}},
 		{"from:chat", []int64{6}},
 		{"from:bob@example.com", nil},
@@ -197,7 +169,7 @@ func TestRelayedSenderNameSearch(t *testing.T) {
 		term string
 		want []int64
 	}{{"Relay Author", []int64{first, second, third}}, {"New Name", []int64{second}}} {
-		condition, matching, args := search.SenderLookup(tc.term, (&store.SQLiteDialect{}).UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", nil)
+		condition, matching, args := search.SenderLookup(tc.term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", nil)
 		for _, query := range []string{"SELECT m.id FROM messages m WHERE " + condition, matching} {
 			func() {
 				rows, err := env.DB.QueryContext(t.Context(), query, args...)
@@ -238,7 +210,7 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
  (17,1,1,'email','sender-17','envelope without relay','x','2024-02-08',14);
  INSERT INTO message_recipients(message_id,participant_id,recipient_type,display_name,email_address,is_relayed) VALUES
  (10,10,'from','Dana Quill','dana@example.org',FALSE),
- (11,14,'from','Éric Header','other@example.org',FALSE),
+ (11,14,'from','Éric Header Éx','other@example.org',FALSE),
  (12,11,'from','Via Gateway','gateway@relay.example',TRUE),
  (13,11,'from','','list@relay.example',TRUE),
  (14,11,'from','','quillpost@relay.example',TRUE),
@@ -252,7 +224,7 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
 		query string
 		want  []int64
 	}{
-		{"from:quill", []int64{10, 14}},
+		{"from:e\u0301x", []int64{11}}, {"from:eric", []int64{11}}, {"from:quill", []int64{10, 14}},
 		{`from:"dana quill"`, []int64{10}},
 		{"from:ÉRIC", []int64{11}},
 		{"from:gateway", []int64{12}},
@@ -277,12 +249,46 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
 			}
 			conditions, args, join := indexed.buildSearchQueryParts(t.Context(), q)
 			plan := dbtest.ExplainQueryPlan(t, db, searchResultsSQL(join, strings.Join(conditions, " AND ")), append(args, 50, 0)...)
-			if len([]rune(strings.TrimPrefix(tc.query, "from:"))) < 3 {
+			if tc.query == "from:e\u0301x" || len([]rune(strings.TrimPrefix(tc.query, "from:"))) < 3 {
 				assert.NotContains(plan, "recipients_metadata_fts")
 				return
 			}
 			assert.Contains(plan, "recipients_metadata_fts VIRTUAL TABLE INDEX")
 			assert.NotRegexp(`(?m)^SCAN (?:mr2|p2)\b`, plan)
 		})
+	}
+}
+
+func TestDottedAddressSearch(t *testing.T) {
+	f := storetest.New(t)
+	engine := NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	ids := f.CreateMessages(4)
+	b := parquettest.NewBuilder(t)
+	b.AddSource("reader@example.org")
+	for i, email := range []string{"wei.wu@example.org", "x.wei.wu@example.org", "bob@wei.wu", "bob@mail.wei.wu"} {
+		pid := f.EnsureParticipant(email, "", strings.Split(email, "@")[1])
+		for _, kind := range []string{"from", "to"} {
+			require.NoError(t, f.Store.ReplaceMessageRecipients(ids[i], kind, []int64{pid}, nil))
+		}
+		pid = b.AddParticipant(email, strings.Split(email, "@")[1], "")
+		id := b.AddMessage(parquettest.MessageOpt{Subject: "dottedfixture"})
+		b.AddFrom(id, pid, "")
+		b.AddTo(id, pid, "")
+	}
+	duck := BuildEngine(b)
+	for _, op := range []string{"from", "to", "-from", "-to"} {
+		q := search.Parse(op + ":wei.wu")
+		rows, err := engine.Search(t.Context(), q, 10, 0)
+		require.NoError(t, err)
+		other, err := duck.SearchFast(t.Context(), q, MessageFilter{}, 10, 0)
+		require.NoError(t, err)
+		start := int64(1)
+		if strings.HasPrefix(op, "-") {
+			start++
+		}
+		require.Len(t, rows, 2, op)
+		require.Len(t, other, 2, op)
+		assert.ElementsMatch(t, []int64{ids[start-1], ids[start+1]}, []int64{rows[0].ID, rows[1].ID}, op)
+		assert.ElementsMatch(t, []int64{start, start + 2}, []int64{other[0].ID, other[1].ID}, op)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go.kenn.io/kit/pack"
+	"go.kenn.io/msgvault/internal/store/packdb"
 )
 
 // PackUsage combines a sealed pack's immutable footer totals with the subset
@@ -32,7 +33,7 @@ const listPackUsageSQL = `
 	WITH referenced AS (
 	    SELECT i.blob_hash, i.pack_id, i.stored_len, i.raw_len
 	    FROM attachment_pack_index i
-	    WHERE i.blob_hash IN (` + attachmentReferencedHashesSQL + `
+	    WHERE i.blob_hash IN (` + packdb.ReferencedHashesSQL + `
 	    )
 	)
 	SELECT p.pack_id, p.entry_count, p.stored_bytes, p.created_at,
@@ -118,7 +119,7 @@ func (s *Store) ListReferencedPackEntries(ctx context.Context, packID string) ([
 			FROM attachment_pack_index i
 			WHERE i.pack_id = ?
 			  AND (
-			      i.blob_hash IN (`+attachmentReferencedHashesSQL+`)
+			      i.blob_hash IN (`+packdb.ReferencedHashesSQL+`)
 			      OR i.blob_hash != LOWER(i.blob_hash)
 			  )
 			ORDER BY i.pack_offset, i.blob_hash`, packID)
@@ -164,7 +165,7 @@ func (s *Store) CommitRepack(
 				SELECT i.blob_hash
 				FROM attachment_pack_index i
 				WHERE i.pack_id = ?
-				  AND i.blob_hash IN (`+attachmentReferencedHashesSQL+`)`, sourcePackID)
+				  AND i.blob_hash IN (`+packdb.ReferencedHashesSQL+`)`, sourcePackID)
 			if err != nil {
 				return fmt.Errorf("list current referenced mappings for %s: %w", sourcePackID, err)
 			}
@@ -229,7 +230,7 @@ func (s *Store) CommitRepack(
 			if err := tx.QueryRowContext(ctx, `
 				SELECT COUNT(*) FROM attachment_pack_index i
 				WHERE i.pack_id = ?
-				  AND i.blob_hash IN (`+attachmentReferencedHashesSQL+`)`, sourcePackID).Scan(&remaining); err != nil {
+				  AND i.blob_hash IN (`+packdb.ReferencedHashesSQL+`)`, sourcePackID).Scan(&remaining); err != nil {
 				return fmt.Errorf("verify source pack %s is empty: %w", sourcePackID, err)
 			}
 			if remaining != 0 {
@@ -324,7 +325,7 @@ func (s *Store) DeleteEmptyPackRecord(ctx context.Context, packID string) (bool,
 		if err := tx.QueryRowContext(ctx, `
 			SELECT COUNT(*) FROM attachment_pack_index i
 			WHERE i.pack_id = ?
-			  AND i.blob_hash IN (`+attachmentReferencedHashesSQL+`)`, packID).Scan(&live); err != nil {
+			  AND i.blob_hash IN (`+packdb.ReferencedHashesSQL+`)`, packID).Scan(&live); err != nil {
 			return fmt.Errorf("count referenced mappings for pack %s: %w", packID, err)
 		}
 		if live != 0 {

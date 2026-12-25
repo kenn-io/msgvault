@@ -57,25 +57,20 @@ gotestsum = go tool gotestsum --format pkgname-and-test-fails --format-icons tex
 # pgvector lane in .github/workflows/ci.yml carries the same value inline.
 PG_TEST_PARALLEL ?= 4
 
-# Packages whose tests CI runs as shards in their own jobs
-# (scripts/test-package-shards.sh): each is a few thousand tests that run one
-# at a time inside one binary, so left whole it sets the wall clock of the
-# whole lane. The *-unsharded targets run everything else and exist for CI;
-# `make test` and `make test-pg-shipped` still run every package.
-SHARDED_TEST_PKGS := ./cmd/msgvault/cmd ./internal/store ./internal/api
+# The CLI job runs both the command and cache builder shards. The
+# *-unsharded targets run all remaining packages.
+SHARDED_TEST_PKGS := ./cmd/msgvault/cmd ./internal/cachebuild ./internal/store ./internal/api
 TEST_SHARDS ?= 4
 TEST_PROFILE ?= auto
 # Only the automatic SQLite profile adds query and overlaps package jobs.
-SQLITE_SHARDED_TEST_PKGS := $(sort $(SHARDED_TEST_PKGS) ./internal/query)
+SQLITE_SHARDED_TEST_PKGS := $(sort $(SHARDED_TEST_PKGS) ./internal/query ./internal/query/analytics)
 SQLITE_SHARD_TARGETS := $(addprefix test-sqlite-shard/,$(SQLITE_SHARDED_TEST_PKGS))
-GOLANGCI_LINT_VERSION ?= v2.14.0
+# fastgcl builds custom-gcl: golangci-lint with Kit's plugin and a faster engine.
+# .custom-gcl.yml pins the golangci-lint version, and each fastgcl release
+# supports exactly one, so update both together.
+FASTGCL_VERSION := v0.0.4
 GOVULNCHECK_VERSION ?= v1.7.0
 HUMA_CHECK_VERSION := v0.48.4
-GO_INSTALL_BIN := $(shell go env GOBIN)
-ifeq ($(strip $(GO_INSTALL_BIN)),)
-GO_INSTALL_BIN := $(shell go env GOPATH)/bin
-endif
-GOLANGCI_LINT_BIN := $(GO_INSTALL_BIN)/golangci-lint
 CI_TOOLS_BIN := $(shell git rev-parse --path-format=absolute --git-path ci-tools/bin)
 GOEXE := $(shell go env GOEXE)
 CUSTOM_GCL_BIN := $(CI_TOOLS_BIN)/custom-gcl$(GOEXE)
@@ -120,13 +115,16 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/activity \
 	./internal/agentguide/gen \
 	./internal/api \
+	./internal/api/readgate \
+	./internal/api/taskbackend \
 	./internal/apiimport \
 	./internal/attachmentstore \
 	./internal/attachmentverify \
 	./internal/backupapp \
 	./internal/beeper \
+	./internal/beeper/bridge \
 	./internal/bland \
-	./internal/cacheops \
+	./internal/cachebuild \
 	./internal/calcontrol \
 	./internal/caldav \
 	./internal/callsync \
@@ -168,7 +166,13 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/loops \
 	./internal/matrix \
 	./internal/mcp \
+	./internal/mcp/download \
+	./internal/mcp/mcptest \
+	./internal/mcp/messages \
+	./internal/mcp/readermarks \
+	./internal/mcp/searchapi \
 	./internal/mcpevents \
+	./internal/mediasubmit \
 	./internal/meetingarchive \
 	./internal/meetingidentity \
 	./internal/meetingimport \
@@ -194,7 +198,10 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/postgresprofile \
 	./internal/provideridentity \
 	./internal/query \
+	./internal/query/analytics \
+	./internal/query/bodycontext \
 	./internal/query/querytest \
+	./internal/query/querydialect \
 	./internal/recordingref \
 	./internal/reddit \
 	./internal/rederive \
@@ -206,6 +213,8 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/icalendartest \
+	./internal/store/packcatalog \
 	./internal/timeline \
 	./internal/sync \
 	./internal/synctechsms \
@@ -214,11 +223,17 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/telegramsync \
 	./internal/telemetry \
 	./internal/testutil \
+	./internal/testutil/brieftest \
+	./internal/testutil/cachetest \
 	./internal/testutil/storetest \
+	./internal/testutil/msginspect \
 	./internal/textimport \
 	./internal/textutil \
 	./internal/tiktokexport \
 	./internal/tui \
+	./internal/tui/actions \
+	./internal/tui/render \
+	./internal/tui/tuitest \
 	./internal/twenty \
 	./internal/twilio \
 	./internal/update \
@@ -331,7 +346,8 @@ install: build
 # Clean build artifacts
 clean:
 	rm -f msgvault msgvault.exe msgvault-codex-bridge mimeshootout
-	rm -rf bin/
+	rm -rf bin web/dist web/node_modules docs/.venv
+	if [ -d internal/web/dist ]; then find internal/web/dist -mindepth 1 -maxdepth 1 ! -name stub.html -exec rm -rf {} +; fi
 
 # Scale the SQLite suite when both CPU and memory budgets allow it. An explicit
 # TEST_SHARDS, a database URL, or TEST_PROFILE=standard keeps the existing layout.
@@ -417,7 +433,7 @@ test-pg-nocgo: require-test-db
 #
 # Run the unsharded remainder first, then the large packages as shards. The
 # steps stay sequential here so at most TEST_SHARDS test processes share the
-# configured PostgreSQL server; CI gives each package its own job and server.
+# configured PostgreSQL server; the CLI job shares its server with the cache builder.
 test-pg-shipped: require-test-db
 	$(MAKE) test-pg-shipped-unsharded
 	$(MAKE) test-shards
@@ -529,7 +545,7 @@ openapi: api-generate
 # API client checks remain runnable on systems without Bun.
 web-install: $(WEB_INSTALL_STAMP)
 
-$(WEB_INSTALL_STAMP): web/package.json web/bun.lock
+$(WEB_INSTALL_STAMP): web/package.json web/bun.lock $(wildcard web/patches/*.patch)
 	cd web && $(DOWNLOAD_RETRY) bun install --frozen-lockfile
 	@touch $(WEB_INSTALL_STAMP)
 
@@ -594,22 +610,20 @@ smoke-standalone:
 fmt:
 	go fmt ./...
 
-# Install the pinned linter used by CI; lint-ci runs this first, so skip it when already installed.
-lint-tools:
-	@if [ "$$("$(GOLANGCI_LINT_BIN)" version --short 2>/dev/null)" = "$(GOLANGCI_LINT_VERSION:v%=%)" ]; then exit 0; fi; \
-	$(DOWNLOAD_RETRY) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+# Prepare the linter in its own CI step.
+lint-tools: custom-gcl
 
 # Build golangci-lint with the plugins in .custom-gcl.yml into the
 # repository-owned tool path. Strip repo-local Git variables so a build run
 # from the commit hook does not inherit GIT_DIR. An existing binary is reused
-# while it is newer than .custom-gcl.yml and reports GOLANGCI_LINT_VERSION.
-custom-gcl: lint-tools
-	@if [ -x "$(CUSTOM_GCL_BIN)" ] && [ "$(CUSTOM_GCL_BIN)" -nt .custom-gcl.yml ]; then case "$$("$(CUSTOM_GCL_BIN)" version --short 2>/dev/null)" in "$(GOLANGCI_LINT_VERSION)"-custom-gcl-*) exit 0;; esac; fi; \
+# while it comes from fastgcl and is newer than .custom-gcl.yml and this file,
+# which pin all versions.
+custom-gcl:
+	@if [ -x "$(CUSTOM_GCL_BIN)" ] && [ "$(CUSTOM_GCL_BIN)" -nt .custom-gcl.yml ] && [ "$(CUSTOM_GCL_BIN)" -nt Makefile ]; then case "$$("$(CUSTOM_GCL_BIN)" version --short 2>/dev/null)" in *-custom-gcl-fast-*) exit 0;; esac; fi; \
 	mkdir -p "$(CI_TOOLS_BIN)"; \
 	unset_args=$$(git rev-parse --local-env-vars 2>/dev/null | sed 's/^/-u /' | tr '\n' ' '); \
-	env $$unset_args GOFLAGS=-buildvcs=false $(DOWNLOAD_RETRY) "$(GOLANGCI_LINT_BIN)" custom \
-		--destination "$(CI_TOOLS_BIN)" --name custom-gcl \
-		--version "$(GOLANGCI_LINT_VERSION)"
+	env $$unset_args GOFLAGS=-buildvcs=false $(DOWNLOAD_RETRY) go run go.kenn.io/fastgcl@$(FASTGCL_VERSION) \
+		-destination "$(CI_TOOLS_BIN)" -name custom-gcl
 
 # Run linter (auto-fix)
 lint: custom-gcl
@@ -667,7 +681,7 @@ tidy:
 
 # Run benchmarks (query engine smoke test)
 bench:
-	go test -tags "$(BUILD_TAGS)" -run=^$$ -bench=. -benchtime=1s -count=1 ./internal/query/
+	go test -tags "$(BUILD_TAGS)" -run=^$$ -bench=. -benchtime=1s -count=1 ./internal/query/ ./internal/query/analytics
 
 # Install docs dependencies
 docs-install:
@@ -775,7 +789,7 @@ help:
 	@echo "  smoke-web-release - Build and exercise an isolated release-style daemon"
 	@echo "  smoke-standalone - Check a built/downloaded executable (BINARY=./msgvault)"
 	@echo "  install-hooks  - Install pre-commit and pre-push hooks via prek"
-	@echo "  clean          - Remove build artifacts"
+	@echo "  clean          - Remove build artifacts and worktree-local dependencies"
 	@echo ""
 	@echo "  docs-install   - Install docs dependencies"
 	@echo "  docs-build     - Build docs site"

@@ -12,8 +12,9 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -86,6 +87,7 @@ func TestImportIMazingCSVReportsSummary(t *testing.T) {
 // the analytics cache, not stay invisible until the next maintenance build,
 // even though the command returns an error.
 func TestImportIMazingCSVRebuildsCacheAfterPartialImportFailure(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	assert := assert.New(t)
@@ -125,11 +127,11 @@ func TestImportIMazingCSVRebuildsCacheAfterPartialImportFailure(t *testing.T) {
 	require.NoError(st.Close())
 	assert.Equal(1, messages, "the message committed before the import error must be stored")
 
-	cacheState, err := query.ReadCacheSyncState(cfg.AnalyticsDir())
+	cacheState, err := cachepub.ReadCacheSyncState(cfg.AnalyticsDir())
 	require.NoError(err, "the analytics cache must exist after a partially failed import")
 	assert.Equal(revision, cacheState.DerivedDataRevision,
 		"the analytics cache must catch up to the partial import's committed revision")
-	staleness := cacheNeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
+	staleness := cachebuild.NeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
 	assert.False(staleness.NeedsBuild, "a failed import must not leave the analytics cache stale")
 }
 

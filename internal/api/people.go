@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
 type IdentitySearchSort struct {
@@ -70,37 +71,37 @@ type identitySearchPrepared struct {
 
 var domainFactPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
 
-func (s *Server) registerParticipantRoutes(api huma.API) {
-	s.registerParticipantCompletionRoute(api)
+func registerParticipantRoutes(api huma.API) {
+	registerParticipantCompletionRoute(api)
 	registerExploreRoute[IdentitySearchHTTPRequest, ParticipantSearchHTTPResponse](
-		api, "searchParticipants", "/participants/search", "Search observed participant clusters", s.handleSearchParticipants,
+		api, "searchParticipants", "/participants/search", "Search observed participant clusters", withServer((*Server).handleSearchParticipants),
 	)
 	getParticipantOp := rawAPIV1Operation("getParticipant", http.MethodGet, "/participants/{id}", "Get one observed participant cluster")
 	getParticipantOp.Parameters = append(getParticipantOp.Parameters,
 		queryBooleanParam("include_sender_ceiling", "Include sender_class_ceiling and sender_class_ceiling_basis (defaults to true)"))
 	getParticipantOp.Responses = jsonResponsesFor[query.PersonSummary](api)
 	getParticipantOp.Responses[httpStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
-	registerRawHumaRoute(api, getParticipantOp, s.handleGetParticipant)
+	registerRawHumaRoute(api, getParticipantOp, withServer((*Server).handleGetParticipant))
 	registerAnalyticalDetailRoute[query.PersonInboxResponse](
-		api, "listParticipantInboxes", http.MethodGet, "/participants/{id}/inboxes", "List one participant cluster's messaging inboxes", s.handleParticipantInboxes,
+		api, "listParticipantInboxes", http.MethodGet, "/participants/{id}/inboxes", "List one participant cluster's messaging inboxes", withServer((*Server).handleParticipantInboxes),
 	)
 	registerExploreRoute[ExploreHTTPRequest, ParticipantContextSummaryHTTPResponse](
-		api, "getParticipantContextSummary", "/participants/{id}/summary", "Get one participant cluster's contextual analytical summary", s.handleParticipantContextSummary,
+		api, "getParticipantContextSummary", "/participants/{id}/summary", "Get one participant cluster's contextual analytical summary", withServer((*Server).handleParticipantContextSummary),
 	)
 	registerExploreRoute[ExploreHTTPRequest, ExploreHTTPResponse](
-		api, "getParticipantTimeline", "/participants/{id}/timeline", "Get one participant cluster's canonical activity timeline", s.handleParticipantTimeline,
+		api, "getParticipantTimeline", "/participants/{id}/timeline", "Get one participant cluster's canonical activity timeline", withServer((*Server).handleParticipantTimeline),
 	)
 	registerExploreRoute[IdentitySearchHTTPRequest, DomainSearchHTTPResponse](
-		api, "searchDomains", "/domains/search", "Search analytical domains", s.handleSearchDomains,
+		api, "searchDomains", "/domains/search", "Search analytical domains", withServer((*Server).handleSearchDomains),
 	)
 	registerAnalyticalDetailRoute[query.DomainSummary](
-		api, "getDomain", http.MethodGet, "/domains/{domain}", "Get one analytical domain", s.handleGetDomain,
+		api, "getDomain", http.MethodGet, "/domains/{domain}", "Get one analytical domain", withServer((*Server).handleGetDomain),
 	)
 	registerExploreRoute[ExploreHTTPRequest, DomainContextSummaryHTTPResponse](
-		api, "getDomainContextSummary", "/domains/{domain}/summary", "Get one domain's contextual analytical summary", s.handleDomainContextSummary,
+		api, "getDomainContextSummary", "/domains/{domain}/summary", "Get one domain's contextual analytical summary", withServer((*Server).handleDomainContextSummary),
 	)
 	registerExploreRoute[ExploreHTTPRequest, ExploreHTTPResponse](
-		api, "getDomainTimeline", "/domains/{domain}/timeline", "Get one domain's canonical activity timeline", s.handleDomainTimeline,
+		api, "getDomainTimeline", "/domains/{domain}/timeline", "Get one domain's canonical activity timeline", withServer((*Server).handleDomainTimeline),
 	)
 }
 
@@ -123,7 +124,7 @@ func (s *Server) handleSearchParticipants(w http.ResponseWriter, r *http.Request
 	}
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.PeopleAnalyzer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	result, err := analyzer.SearchPeople(r.Context(), query.PersonSearchRequest{
@@ -138,6 +139,14 @@ func (s *Server) handleSearchParticipants(w http.ResponseWriter, r *http.Request
 	if request.Cursor != "" && prepared.cursor.Revision != result.CacheRevision {
 		writeError(w, http.StatusConflict, "archive_revision_changed", "The committed analytical cache changed; restart pagination")
 		return
+	}
+	ids := make([]int64, len(result.Rows))
+	for index, row := range result.Rows {
+		ids[index] = row.ID
+	}
+	shared := s.sharedProfiles(r.Context(), ids, false)
+	for index := range result.Rows {
+		result.Rows[index].SharedProfile = shared[result.Rows[index].ID]
 	}
 	response := ParticipantSearchHTTPResponse{Rows: result.Rows, TotalCount: result.TotalCount, CacheRevision: result.CacheRevision,
 		SearchProvenance: result.SearchProvenance, CandidateSnapshotID: prepared.snapshotID}
@@ -156,7 +165,7 @@ func (s *Server) handleSearchDomains(w http.ResponseWriter, r *http.Request) {
 	}
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.PeopleAnalyzer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	result, err := analyzer.SearchDomains(r.Context(), query.DomainSearchRequest{
@@ -243,7 +252,7 @@ func (s *Server) handleGetParticipant(w http.ResponseWriter, r *http.Request) {
 	}
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.PeopleAnalyzer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	members := s.clusterMemberIDs(id)
@@ -359,7 +368,7 @@ func (s *Server) handleParticipantContextSummary(w http.ResponseWriter, r *http.
 	}
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.PeopleAnalyzer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	// Scope the summary to the whole identity cluster so alias-owned
@@ -386,7 +395,7 @@ func (s *Server) handleGetDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.PeopleAnalyzer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	result, err := analyzer.GetDomain(r.Context(), domain, query.Context{})
@@ -412,7 +421,7 @@ func (s *Server) handleDomainContextSummary(w http.ResponseWriter, r *http.Reque
 	}
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.PeopleAnalyzer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	result, err := analyzer.GetDomainSummary(r.Context(), domain, explore)

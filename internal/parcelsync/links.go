@@ -31,7 +31,7 @@ func readStored(stored store.StoredMessage, kind string) (messageimport.Imported
 	for field := range prior.Metadata {
 		if field == "writer_version" {
 			version, ok := prior.Metadata[field].(float64)
-			if !ok || version != storedVersion {
+			if !ok || version > storedVersion {
 				return prior, errUnreadableStored
 			}
 			continue
@@ -128,7 +128,9 @@ func shipmentReferences(ctx context.Context, st *store.Store, item delivery, pri
 			return refs, errors.Join(collected, err)
 		}
 		ref := mime.NormalizeMessageID(messageIDs[id])
-		if ref != "" && !seen[ref] {
+		// A mail whose Message-ID cannot be a reference must not fail the
+		// whole delivery. Only the link to that mail is lost.
+		if messageimport.ValidRFCMessageID(ref) && !seen[ref] {
 			mentioned, err := mentionsTracking(ctx, st, id, pattern)
 			if ctx.Err() != nil {
 				// The read didn't finish, so this mail is still unchecked.

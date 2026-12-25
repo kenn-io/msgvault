@@ -63,12 +63,10 @@ func seedLiveMessages(tb testing.TB, s *Store, n int) {
 func TestSearchMessageIDs_HasAttachmentUsesIndex(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	s, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "attachment.db"))
-	requirements.NoError(err)
+	s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "attachment.db"))
 	t.Cleanup(func() { requirements.NoError(s.Close()) })
-	requirements.NoError(s.InitSchema())
 	seedLiveMessages(t, s, 2000)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE messages SET has_attachments = 1 WHERE id IN (1, 3, 5, 6, 7)`)
+	_, err := s.db.ExecContext(t.Context(), `UPDATE messages SET has_attachments = 1 WHERE id IN (1, 3, 5, 6, 7)`)
 	requirements.NoError(err)
 	_, err = s.db.ExecContext(t.Context(), `UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = 7`)
 	requirements.NoError(err)
@@ -119,10 +117,8 @@ func explainPlan(t *testing.T, s *Store, sql string, args ...any) string {
 }
 
 func TestListMessagesManySelectedSources(t *testing.T) {
-	s, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "sources.db"))
-	require.NoError(t, err)
+	s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "sources.db"))
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	require.NoError(t, s.InitSchema())
 	seedLiveMessages(t, s, 1)
 	ids := make([]int64, 7000)
 	for i := range ids {
@@ -215,10 +211,8 @@ func TestSearchMessages_DateBoundsUseInstantIndex(t *testing.T) {
 
 func TestConversationWindow_UsesConversationTimelineIndex(t *testing.T) {
 	requirements := require.New(t)
-	s, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "window-plan.db"))
-	requirements.NoError(err)
+	s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "window-plan.db"))
 	t.Cleanup(func() { requirements.NoError(s.Close()) })
-	requirements.NoError(s.InitSchema())
 	seedLiveMessages(t, s, 2000)
 	start := time.Date(2015, 1, 1, 1, 0, 0, 0, time.UTC)
 	for _, dated := range []bool{false, true} {

@@ -2,6 +2,7 @@
   import { Button, Chip } from '@kenn-io/kit-ui';
 
   import {
+    BUILD_VISUAL_CONSENT,
     OPERATION_ACTION_LABELS,
     OPERATION_KIND_LABELS,
     RELATED_STATUS_LABELS,
@@ -12,22 +13,28 @@
     triggerLabel,
     type RelatedStatus
   } from '../../operations/labels';
+  import type { Status as VisualStatus } from '../../api/generated/models';
   import type { OperationAction, OperationRunDetail } from '../../operations/models';
   import { formatDateTime } from '../../util/format';
 
   let {
     detail,
     actionPending = null,
+    visualStatus = undefined,
     onNavigate = () => undefined,
     onAction = () => undefined
   }: {
     detail: OperationRunDetail;
     actionPending?: OperationAction | null;
+    visualStatus?: VisualStatus;
     onNavigate?: (target: RelatedStatus, button: HTMLButtonElement) => void;
-    onAction?: (action: OperationAction) => void;
+    onAction?: (action: OperationAction, confirmed: boolean) => void;
   } = $props();
 
+  const consentID = $props.id();
   const stateChip = $derived(operationStateChip(detail.state));
+  // An unread status may mean a hosted provider, so only a built-in status drops the warning.
+  const warned = $derived(detail.supported_actions.includes('visual_build') && !visualStatus?.local);
 </script>
 
 <section class="detail" aria-label="Operation run detail">
@@ -78,9 +85,11 @@
           tone="info"
           label={actionPending === action ? `${OPERATION_ACTION_LABELS[action]}…` : OPERATION_ACTION_LABELS[action]}
           disabled={actionPending !== null}
-          onclick={() => onAction(action)}
+          ariaDescribedby={action === 'visual_build' && warned ? consentID : undefined}
+          onclick={() => onAction(action, action === 'visual_build' && warned)}
         />
       {/each}
+      {#if warned}<p id={consentID} class="muted consent">{BUILD_VISUAL_CONSENT}</p>{/if}
     </div>
   {/if}
 </section>
@@ -95,5 +104,6 @@
   dd { display: flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-sm); }
   .error { display: grid; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--status-error-ink); border-radius: var(--radius-md); background: var(--status-error-bg); color: var(--status-error-ink); }
   .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .consent { flex-basis: 100%; }
   .muted { color: var(--text-muted); font-size: var(--font-size-sm); }
 </style>

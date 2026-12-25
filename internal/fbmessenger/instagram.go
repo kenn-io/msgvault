@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,10 +27,10 @@ import (
 )
 
 const (
-	// InstagramSourceType identifies personal Instagram inbox JSON exports,
+	// InstagramSourceType identifies personal Instagram message JSON exports,
 	// distinct from live Meta Graph API instagram_messages sources.
 	InstagramSourceType  = "instagram_export"
-	instagramInboxRel    = "your_instagram_activity/messages/inbox"
+	instagramMessagesRel = "your_instagram_activity/messages"
 	maxInstagramJSON     = 64 << 20
 	instagramFTSTitleKey = "instagram_fts_title_pending"
 )
@@ -54,7 +55,7 @@ type FailedFile struct {
 	Err  error
 }
 
-// InstagramImportSummary describes the outcome of an Instagram inbox import.
+// InstagramImportSummary describes the outcome of an Instagram import.
 type InstagramImportSummary struct {
 	SourceID                                                          int64
 	Duration                                                          time.Duration
@@ -109,8 +110,8 @@ type instagramParsedThread struct {
 	messages             []instagramParsedMessage
 }
 
-// ImportInstagram imports retained Instagram inbox JSON threads and available
-// media from an extracted Meta account download.
+// ImportInstagram imports retained Instagram inbox and message request JSON threads
+// and available media from an extracted Meta account download.
 func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportOptions) (summary *InstagramImportSummary, retErr error) {
 	start := time.Now()
 	summary = &InstagramImportSummary{}
@@ -144,14 +145,19 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 	}
 	defer func() { _ = root.Close() }()
 
-	threads, skipped, err := discoverInstagramThreads(root)
-	if err != nil {
-		return summary, err
+	var threads []string
+	// Read both copies of accepted requests, applying inbox metadata last.
+	for _, folder := range []string{"message_requests", "inbox"} {
+		found, skipped, err := discoverInstagramThreads(root, folder)
+		if err != nil {
+			return summary, err
+		}
+		threads = append(threads, found...)
+		summary.FilesSkipped += skipped
 	}
-	summary.FilesSkipped += skipped
-	summary.Incomplete = skipped > 0
+	summary.Incomplete = summary.FilesSkipped > 0
 	if len(threads) == 0 {
-		return summary, errors.New("instagram: no supported inbox message_<N>.json files; HTML, ZIP and other layouts are unsupported")
+		return summary, errors.New("instagram: no supported inbox or message_requests message_<N>.json files; HTML, ZIP and other layouts are unsupported")
 	}
 
 	source, err := st.GetOrCreateSourceContext(ctx, InstagramSourceType, account)
@@ -220,18 +226,19 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 	return summary, nil
 }
 
-func discoverInstagramThreads(root *os.Root) ([]string, int64, error) {
-	dir, err := root.Open(filepath.FromSlash(instagramInboxRel))
+func discoverInstagramThreads(root *os.Root, folder string) ([]string, int64, error) {
+	parent := path.Join(instagramMessagesRel, folder)
+	dir, err := root.Open(filepath.FromSlash(parent))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, 0, nil
 	}
 	if err != nil {
-		return nil, 0, fmt.Errorf("instagram: open inbox: %w", err)
+		return nil, 0, fmt.Errorf("instagram: open %s: %w", folder, err)
 	}
 	entries, err := dir.ReadDir(-1)
 	_ = dir.Close()
 	if err != nil {
-		return nil, 0, fmt.Errorf("instagram: read inbox: %w", err)
+		return nil, 0, fmt.Errorf("instagram: read %s: %w", folder, err)
 	}
 	var threads []string
 	var skipped int64
@@ -239,7 +246,8 @@ func discoverInstagramThreads(root *os.Root) ([]string, int64, error) {
 		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
-		sub, err := root.Open(filepath.FromSlash(path.Join(instagramInboxRel, entry.Name())))
+		relDir := path.Join(parent, entry.Name())
+		sub, err := root.Open(filepath.FromSlash(relDir))
 		if err != nil {
 			skipped++
 			continue
@@ -262,11 +270,18 @@ func discoverInstagramThreads(root *os.Root) ([]string, int64, error) {
 			}
 		}
 		if hasJSON {
-			threads = append(threads, entry.Name())
+			threads = append(threads, relDir)
 		}
 	}
 	sort.Strings(threads)
 	return threads, skipped, nil
+}
+
+func instagramMediaKeyURI(uri string) string {
+	if rest, ok := strings.CutPrefix(uri, instagramMessagesRel+"/message_requests/"); ok {
+		return instagramMessagesRel + "/inbox/" + rest
+	}
+	return uri
 }
 
 func instagramShardNumber(name string) (int, bool) {
@@ -296,8 +311,8 @@ func openInstagramRegularFile(root *os.Root, rel string) (*os.File, error) {
 	return root.Open(osRel)
 }
 
-func parseInstagramThread(ctx context.Context, root *os.Root, threadName string, summary *InstagramImportSummary, seenKeys map[string]string) (*instagramParsedThread, error) {
-	relDir := path.Join(instagramInboxRel, threadName)
+func parseInstagramThread(ctx context.Context, root *os.Root, relDir string, summary *InstagramImportSummary, seenKeys map[string]string) (*instagramParsedThread, error) {
+	fallbackKey := "inbox/" + path.Base(relDir)
 	dir, err := root.Open(filepath.FromSlash(relDir))
 	if err != nil {
 		return nil, fmt.Errorf("open thread dir: %w", err)
@@ -365,12 +380,15 @@ func parseInstagramThread(ctx context.Context, root *os.Root, threadName string,
 		}
 		key := DecodeMojibake(decoded.ThreadPath)
 		if key == "" {
-			key = "inbox/" + threadName
+			key = fallbackKey
+		} else if name, ok := strings.CutPrefix(key, "message_requests/"); ok && name == path.Base(relDir) {
+			// Accepted requests move to inbox. Keep the existing inbox IDs for both exports.
+			key = "inbox/" + name
 		}
 		if parsed.key != "" && parsed.key != key {
 			return nil, errors.New("conversation paths conflict between message files")
 		}
-		if prev, ok := seenKeys[key]; ok && prev != relDir {
+		if prev, ok := seenKeys[key]; ok && prev != path.Base(relDir) {
 			return nil, errors.New("conflicting thread_path across directories")
 		}
 		parsed.key = key
@@ -402,13 +420,13 @@ func parseInstagramThread(ctx context.Context, root *os.Root, threadName string,
 		}
 	}
 	if parsed.key == "" {
-		parsed.key = "inbox/" + threadName
+		parsed.key = fallbackKey
 	}
 	if headerRead {
-		if prev, ok := seenKeys[parsed.key]; ok && prev != relDir {
+		if prev, ok := seenKeys[parsed.key]; ok && prev != path.Base(relDir) {
 			return nil, errors.New("conflicting thread_path across directories")
 		}
-		seenKeys[parsed.key] = relDir
+		seenKeys[parsed.key] = path.Base(relDir)
 	}
 	sort.SliceStable(parsed.messages, func(i, j int) bool {
 		return parsed.messages[i].SentAt.Before(parsed.messages[j].SentAt)
@@ -597,6 +615,10 @@ func writeInstagramThread(
 	plainMsgs := make([]Message, len(thread.messages))
 	for i, m := range thread.messages {
 		plainMsgs[i] = m.Message
+		plainMsgs[i].Attachments = slices.Clone(m.Attachments)
+		for j, att := range m.Attachments {
+			plainMsgs[i].Attachments[j].URI = instagramMediaKeyURI(att.URI)
+		}
 	}
 	assigned, preserve, err := assignMessageKeys(ctx, st, sourceID, convID, thread.key+"__", formatJSON, plainMsgs)
 	if err != nil {
@@ -832,7 +854,7 @@ func writeInstagramAttachments(ctx context.Context, st *store.Store, root *os.Ro
 		if att.Kind == "sticker" {
 			role, roleSource = store.AttachmentRoleSticker, store.AttachmentRoleSourceProviderExplicit
 		}
-		slot := "instagram:media:" + instagramHash(att.Kind+":"+path.Clean(att.URI))
+		slot := "instagram:media:" + instagramHash(att.Kind+":"+instagramMediaKeyURI(path.Clean(att.URI)))
 		if prev, found := existing[slot]; found && prev.StoragePath != "" {
 			continue
 		}

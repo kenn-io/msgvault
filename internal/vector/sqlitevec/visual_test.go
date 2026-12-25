@@ -27,7 +27,7 @@ func TestVisualBackendPublishesOnlyCurrentLiveTokens(t *testing.T) {
 	require.NoError(t, err)
 	f := &storetest.Fixture{T: t, Store: st, Source: source, ConvID: conversationID}
 	generation, owner, token := publishVisualVectorOwner(t, f)
-	backend, err := Open(t.Context(), Options{
+	backend, err := openFixtureBackend(t.Context(), Options{
 		Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 768,
 		MainDB: f.Store.DB(),
 	})
@@ -61,9 +61,15 @@ func TestVisualBackendPublishesOnlyCurrentLiveTokens(t *testing.T) {
 			Directions:     []personscope.Direction{personscope.FromPerson},
 		},
 	}
+	personRequest.MIMEPrefix = "video/"
 	hits, err = visualBackend.Search(t.Context(), personRequest)
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
+	personRequest.MIMEPrefix = "image/"
+	hits, err = visualBackend.Search(t.Context(), personRequest)
+	require.NoError(t, err)
+	assert.Empty(t, hits)
+	personRequest.MIMEPrefix = ""
 	personRequest.Person.ParticipantIDs = []int64{otherParticipant}
 	hits, err = visualBackend.Search(t.Context(), personRequest)
 	require.NoError(t, err)
@@ -86,7 +92,7 @@ func TestVisualBackendPublishesOnlyCurrentLiveTokens(t *testing.T) {
 
 func TestVisualBackendRejectsWrongDimension(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	backend, err := Open(t.Context(), Options{Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 768})
+	backend, err := openFixtureBackend(t.Context(), Options{Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 768})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backend.Close() })
 	assert.Error(t, backend.Visual().PutUnpublished(t.Context(), "token", []float32{1}))
@@ -100,7 +106,7 @@ func publishVisualVectorOwner(t *testing.T, f *storetest.Fixture) (store.VisualG
 	messageID := f.CreateMessage("visual-backend")
 	hash := strings.Repeat("b", 64)
 	require.NoError(t, f.Store.UpsertAttachmentRecord(t.Context(), messageID, store.AttachmentWrite{
-		Filename: "image.png", MIMEType: "image/png", ContentHash: hash,
+		Filename: "clip.mp4", MIMEType: "application/octet-stream", ContentHash: hash,
 		StoragePath: hash[:2] + "/" + hash, Size: 10, SourcePartKey: "part:1",
 		Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics,
 	}))
@@ -140,7 +146,7 @@ func TestOpenWithoutTextDimensionSupportsMultimodalOnly(t *testing.T) {
 
 	// A multimodal-only configuration has no text embedding dimension:
 	// Open must still migrate and serve the visual backend.
-	backend, err := Open(t.Context(), Options{
+	backend, err := openFixtureBackend(t.Context(), Options{
 		Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 0,
 		MainDB: f.Store.DB(),
 	})
@@ -173,7 +179,7 @@ func TestVisualSearchWidensPastDeadVectorClusters(t *testing.T) {
 	require.NoError(t, err)
 	f := &storetest.Fixture{T: t, Store: st, Source: source, ConvID: conversationID}
 	generation, _, token := publishVisualVectorOwner(t, f)
-	backend, err := Open(t.Context(), Options{
+	backend, err := openFixtureBackend(t.Context(), Options{
 		Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 0,
 		MainDB: f.Store.DB(),
 	})
@@ -233,7 +239,7 @@ func TestVisualPersonFilterCoversLegacyFromRecipientSenders(t *testing.T) {
 		VALUES (?, ?, 'from')`), owner.MessageID, participantID)
 	require.NoError(t, err)
 
-	backend, err := Open(t.Context(), Options{
+	backend, err := openFixtureBackend(t.Context(), Options{
 		Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 0,
 		MainDB: st.DB(),
 	})

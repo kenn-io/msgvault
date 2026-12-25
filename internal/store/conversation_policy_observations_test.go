@@ -1597,6 +1597,8 @@ func TestFullRoomSupportsFormattedPhoneNumber(t *testing.T) {
 	}{
 		{"+1 (202) 555-0123", []sighting{{full, "+1 (202) 555-0123"}}, true},
 		{"+1 (202) 555-0199", []sighting{{cold, "+1 (202) 555-0199"}}, false},
+		{"+44 (0)20 7946 0018", []sighting{{full, "+442079460018"}}, true},
+		{"+44 (0)20 7946 0019", []sighting{{cold, "+442079460019"}}, false},
 		// The observation keeps its first spelling when the Full sighting
 		// deduplicates into it.
 		{"+1 (202) 555-0177", []sighting{{cold, "+12025550177"}, {full, "+1 (202) 555-0177"}}, true},

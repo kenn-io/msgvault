@@ -13,7 +13,7 @@ import (
 func (m *Message) normalizeText() {
 	for _, field := range []*string{
 		&m.Subject, &m.RawDateHeader, &m.BodyText, &m.BodyHTML,
-		&m.AutoSubmitted, &m.Precedence,
+		&m.AutoSubmitted, &m.AutoRespond, &m.Precedence,
 	} {
 		*field = textutil.ReplaceNUL(*field)
 	}

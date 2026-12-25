@@ -166,14 +166,14 @@ type SetPersonFactPinRequest struct {
 	Pinned bool `json:"pinned"`
 }
 
-func (s *Server) registerPersonFactRoutes(api huma.API) {
+func registerPersonFactRoutes(api huma.API) {
 	catalog := rawAPIV1Operation("listPersonFactTargets", http.MethodGet,
 		"/person-fact-targets", "List eligible automatic person fact targets")
 	catalog.Parameters = append(catalog.Parameters,
 		queryBooleanParam("include_sensitive", "Include sensitive targets"))
 	catalog.Responses = jsonResponsesFor[personfacts.Catalog](api)
 	addErrorResponses(api, catalog.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, catalog, s.handleListPersonFactTargets)
+	registerRawHumaRoute(api, catalog, withServer((*Server).handleListPersonFactTargets))
 
 	evidence := personFactHistoryOperation("listPersonFactEvidence", "/people/{id}/fact-evidence",
 		"List immutable person fact evidence")
@@ -183,7 +183,7 @@ func (s *Server) registerPersonFactRoutes(api huma.API) {
 	evidence.Responses = jsonResponsesFor[PersonFactEvidenceResponse](api)
 	addErrorResponses(api, evidence.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, evidence, s.handleListPersonFactEvidence)
+	registerRawHumaRoute(api, evidence, withServer((*Server).handleListPersonFactEvidence))
 
 	status := rawAPIV1Operation("listPersonFactEvidenceStatusEvents", http.MethodGet,
 		"/people/{id}/fact-evidence-status-events", "List person fact evidence status history")
@@ -196,14 +196,14 @@ func (s *Server) registerPersonFactRoutes(api huma.API) {
 	status.Responses = jsonResponsesFor[PersonFactEvidenceStatusEventsResponse](api)
 	addErrorResponses(api, status.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, status, s.handleListPersonFactEvidenceStatusEvents)
+	registerRawHumaRoute(api, status, withServer((*Server).handleListPersonFactEvidenceStatusEvents))
 
 	claims := personFactHistoryOperation("listPersonFactClaims", "/people/{id}/fact-claims",
 		"List immutable person fact claims")
 	claims.Responses = jsonResponsesFor[PersonFactClaimsResponse](api)
 	addErrorResponses(api, claims.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, claims, s.handleListPersonFactClaims)
+	registerRawHumaRoute(api, claims, withServer((*Server).handleListPersonFactClaims))
 
 	decisions := personFactHistoryOperation("listPersonFactDecisions", "/people/{id}/fact-decisions",
 		"List immutable person fact decisions")
@@ -211,14 +211,14 @@ func (s *Server) registerPersonFactRoutes(api huma.API) {
 	decisions.Responses = jsonResponsesFor[PersonFactDecisionsResponse](api)
 	addErrorResponses(api, decisions.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, decisions, s.handleListPersonFactDecisions)
+	registerRawHumaRoute(api, decisions, withServer((*Server).handleListPersonFactDecisions))
 
 	summary := rawAPIV1Operation("getPersonFactSummary", http.MethodGet,
 		"/people/{id}/fact-summary", "Get person fact summary")
 	addPersonIDParameter(&summary)
 	summary.Responses = jsonResponsesFor[personfacts.FactSummary](api)
 	addErrorResponses(api, summary.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, summary, s.handlePersonFactSummary)
+	registerRawHumaRoute(api, summary, withServer((*Server).handlePersonFactSummary))
 
 	pins := rawAPIV1Operation("listPersonFactPins", http.MethodGet,
 		"/people/{id}/fact-pins", "List effective person fact pins")
@@ -226,7 +226,7 @@ func (s *Server) registerPersonFactRoutes(api huma.API) {
 	pins.Responses = jsonResponsesFor[PersonFactPinsResponse](api)
 	addErrorResponses(api, pins.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, pins, s.handleListPersonFactPins)
+	registerRawHumaRoute(api, pins, withServer((*Server).handleListPersonFactPins))
 
 	setPin := rawAPIV1Operation("setPersonFactPin", http.MethodPut,
 		"/people/{id}/fact-pins/{kind}/{key}", "Replace an effective person fact pin")
@@ -246,7 +246,7 @@ func (s *Server) registerPersonFactRoutes(api huma.API) {
 	setPin.Responses = jsonResponsesFor[PersonFactPinWrite](api)
 	addErrorResponses(api, setPin.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, setPin, s.handleSetPersonFactPin)
+	registerRawHumaRoute(api, setPin, withServer((*Server).handleSetPersonFactPin))
 }
 
 func personFactHistoryOperation(operationID, path, summary string) huma.Operation {

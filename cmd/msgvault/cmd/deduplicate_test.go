@@ -717,7 +717,7 @@ func TestDeduplicatePlanFingerprintChangesWhenRemoteDeletionTargetsChange(t *tes
 	require.NoError(err, "fingerprint confirmed plan")
 
 	changedRaw := []byte("Message-ID: <remote-target-change@example.test>\r\n" +
-		"From: sender@example.test\r\nSubject: Different message\r\n\r\nDifferent body")
+		"From: sender@example.test\r\nSubject: Different message\r\n\r\nSame body with a footer")
 	require.NoError(f.Store.UpsertMessageRaw(messageIDs[1], changedRaw), "change duplicate raw MIME")
 	changedReport, err := engine.Scan(t.Context())
 	require.NoError(err, "rescan changed plan")
@@ -750,6 +750,7 @@ func resetDeduplicateRoutingGlobals(t *testing.T) {
 	savedPlanFingerprint := dedupPlanFingerprint
 	savedSourcePlans := dedupSourcePlans
 	savedSourceID := dedupSourceID
+	savedAcross, savedPairs := dedupAcrossConversations, dedupChatPairs
 	dedupDryRun = false
 	dedupNoBackup = false
 	dedupPrefer = ""
@@ -763,6 +764,7 @@ func resetDeduplicateRoutingGlobals(t *testing.T) {
 	dedupPlanFingerprint = ""
 	dedupSourcePlans = nil
 	dedupSourceID = 0
+	dedupAcrossConversations, dedupChatPairs = false, nil
 	t.Cleanup(func() {
 		dedupDryRun = savedDryRun
 		dedupNoBackup = savedNoBackup
@@ -777,6 +779,7 @@ func resetDeduplicateRoutingGlobals(t *testing.T) {
 		dedupPlanFingerprint = savedPlanFingerprint
 		dedupSourcePlans = savedSourcePlans
 		dedupSourceID = savedSourceID
+		dedupAcrossConversations, dedupChatPairs = savedAcross, savedPairs
 	})
 }
 
@@ -785,6 +788,8 @@ func newDeduplicateRoutingTestCommand() *cobra.Command {
 		Use:  deduplicateCommandName,
 		RunE: runDeduplicate,
 	}
+	cmd.Flags().BoolVar(&dedupAcrossConversations, "across-conversations", false, "")
+	cmd.Flags().StringArrayVar(&dedupChatPairs, "pair", nil, "")
 	cmd.Flags().BoolVar(&dedupDryRun, "dry-run", false, "")
 	cmd.Flags().BoolVar(&dedupNoBackup, "no-backup", false, "")
 	cmd.Flags().StringVar(&dedupPrefer, "prefer", "", "")
@@ -798,6 +803,9 @@ func newDeduplicateRoutingTestCommand() *cobra.Command {
 	cmd.Flags().StringVar(&dedupPlanFingerprint, "dedup-plan-fingerprint", "", "")
 	cmd.Flags().StringArrayVar(&dedupSourcePlans, "dedup-source-plan", nil, "")
 	cmd.Flags().Int64Var(&dedupSourceID, "dedup-source-id", 0, "")
+	for _, flag := range []string{"collection", "content-hash", "prefer", "delete-dups-from-source-server", "undo"} {
+		cmd.MarkFlagsMutuallyExclusive("across-conversations", flag)
+	}
 	return cmd
 }
 

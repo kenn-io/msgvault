@@ -72,7 +72,7 @@ type IdentityMatchRejectResponse struct {
 	CacheState       string                       `json:"cache_state" enum:"ready,stale"`
 }
 
-func (s *Server) registerIdentityMatchRoutes(api huma.API) {
+func registerIdentityMatchRoutes(api huma.API) {
 	list := rawAPIV1Operation("listIdentityMatchCandidates", http.MethodGet,
 		"/identity/match-candidates", "List reviewable identity match candidates")
 	list.Description = "Candidates are evidence-backed suggestions, never applied links. " +
@@ -81,13 +81,13 @@ func (s *Server) registerIdentityMatchRoutes(api huma.API) {
 		"for an explicit decision."
 	list.Responses = jsonResponsesFor[IdentityMatchCandidatesResponse](api)
 	addErrorResponses(api, list.Responses, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, list, s.handleListIdentityMatchCandidates)
+	registerRawHumaRoute(api, list, withServer((*Server).handleListIdentityMatchCandidates))
 
 	get := rawAPIV1Operation("getIdentityMatchCandidate", http.MethodGet,
 		"/identity/match-candidates/{id}", "Get an identity match candidate for review")
 	get.Responses = jsonResponsesFor[store.IdentityMatchCandidate](api)
 	addErrorResponses(api, get.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, get, s.handleGetIdentityMatchCandidate)
+	registerRawHumaRoute(api, get, withServer((*Server).handleGetIdentityMatchCandidate))
 
 	for _, action := range []string{"accept", "reject"} {
 		op := rawAPIV1Operation("review"+strings.ToUpper(action[:1])+action[1:]+"IdentityMatchCandidate",
@@ -106,9 +106,9 @@ func (s *Server) registerIdentityMatchRoutes(api huma.API) {
 			http.StatusNotFound, http.StatusServiceUnavailable)
 		if action == "accept" {
 			op.Responses[httpStatusKey(http.StatusConflict)] = personMergeConflictResponseFor(api)
-			registerRawHumaRoute(api, op, s.handleReviewedIdentityMatchAccept)
+			registerRawHumaRoute(api, op, withServer((*Server).handleReviewedIdentityMatchAccept))
 		} else {
-			registerRawHumaRoute(api, op, s.handleReviewedIdentityMatchReject)
+			registerRawHumaRoute(api, op, withServer((*Server).handleReviewedIdentityMatchReject))
 		}
 	}
 }

@@ -80,25 +80,25 @@ type PatchPersonRelationshipRequest struct {
 	Notes   *string `json:"notes,omitzero" nullable:"true"`
 }
 
-func (s *Server) registerPersonRelationshipRoutes(api huma.API) {
+func registerPersonRelationshipRoutes(api huma.API) {
 	listTypes := rawAPIV1Operation("listRelationshipTypes", http.MethodGet, "/relationship-types", "List person relationship types")
 	listTypes.Responses = jsonResponsesFor[RelationshipTypesResponse](api)
 	addErrorResponses(api, listTypes.Responses, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, listTypes, s.handleListRelationshipTypes)
+	registerRawHumaRoute(api, listTypes, withServer((*Server).handleListRelationshipTypes))
 
 	createType := rawAPIV1Operation("createRelationshipType", http.MethodPost, "/relationship-types", "Create a user-owned relationship type")
 	createType.RequestBody = jsonRequestBodyFor[CreateRelationshipTypeRequest](api)
 	createType.Responses = jsonResponsesFor[store.RelationshipType](api, http.StatusCreated)
 	addRelationshipTypeHeaders(createType.Responses[httpStatusKey(http.StatusCreated)], true)
 	addErrorResponses(api, createType.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, createType, s.handleCreateRelationshipType)
+	registerRawHumaRoute(api, createType, withServer((*Server).handleCreateRelationshipType))
 
 	getType := rawAPIV1Operation("getRelationshipType", http.MethodGet, "/relationship-types/{id}", "Get a relationship type")
 	addRelationshipIDParameter(&getType, "Relationship type ID")
 	getType.Responses = jsonResponsesFor[store.RelationshipType](api)
 	addRelationshipTypeHeaders(getType.Responses[httpStatusKey(http.StatusOK)], false)
 	addErrorResponses(api, getType.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, getType, s.handleGetRelationshipType)
+	registerRawHumaRoute(api, getType, withServer((*Server).handleGetRelationshipType))
 
 	patchType := rawAPIV1Operation("patchRelationshipType", http.MethodPatch, "/relationship-types/{id}", "Update a relationship type")
 	addRelationshipIDParameter(&patchType, "Relationship type ID")
@@ -107,7 +107,7 @@ func (s *Server) registerPersonRelationshipRoutes(api huma.API) {
 	patchType.Responses = jsonResponsesFor[store.RelationshipType](api)
 	addRelationshipTypeHeaders(patchType.Responses[httpStatusKey(http.StatusOK)], false)
 	addErrorResponses(api, patchType.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, patchType, s.handlePatchRelationshipType)
+	registerRawHumaRoute(api, patchType, withServer((*Server).handlePatchRelationshipType))
 
 	deleteType := rawAPIV1Operation("deleteRelationshipType", http.MethodDelete, "/relationship-types/{id}", "Delete an unused relationship type")
 	addRelationshipIDParameter(&deleteType, "Relationship type ID")
@@ -115,28 +115,28 @@ func (s *Server) registerPersonRelationshipRoutes(api huma.API) {
 	deleteType.Responses = rawHumaResponses(http.StatusNoContent)
 	deleteType.Responses["default"] = errorResponseFor(api)
 	addErrorResponses(api, deleteType.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, deleteType, s.handleDeleteRelationshipType)
+	registerRawHumaRoute(api, deleteType, withServer((*Server).handleDeleteRelationshipType))
 
 	listForPerson := rawAPIV1Operation("listPersonRelationships", http.MethodGet, "/people/{id}/relationships", "List one person's relationships")
 	addRelationshipIDParameter(&listForPerson, "Durable person ID")
 	listForPerson.Parameters = append(listForPerson.Parameters, &huma.Param{Name: "include_ended", In: queryParamLocation, Schema: &huma.Schema{Type: huma.TypeBoolean}})
 	listForPerson.Responses = jsonResponsesFor[PersonRelationshipsResponse](api)
 	addErrorResponses(api, listForPerson.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, listForPerson, s.handleListPersonRelationships)
+	registerRawHumaRoute(api, listForPerson, withServer((*Server).handleListPersonRelationships))
 
 	createEdge := rawAPIV1Operation("createPersonRelationship", http.MethodPost, "/person-relationships", "Declare a relationship between two persons")
 	createEdge.RequestBody = jsonRequestBodyFor[CreatePersonRelationshipRequest](api)
 	createEdge.Responses = jsonResponsesFor[store.PersonRelationship](api, http.StatusCreated)
 	addPersonRelationshipHeaders(createEdge.Responses[httpStatusKey(http.StatusCreated)], true)
 	addErrorResponses(api, createEdge.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, createEdge, s.handleCreatePersonRelationship)
+	registerRawHumaRoute(api, createEdge, withServer((*Server).handleCreatePersonRelationship))
 
 	getEdge := rawAPIV1Operation("getPersonRelationship", http.MethodGet, "/person-relationships/{id}", "Get one person relationship")
 	addRelationshipIDParameter(&getEdge, "Person relationship ID")
 	getEdge.Responses = jsonResponsesFor[store.PersonRelationship](api)
 	addPersonRelationshipHeaders(getEdge.Responses[httpStatusKey(http.StatusOK)], false)
 	addErrorResponses(api, getEdge.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, getEdge, s.handleGetPersonRelationship)
+	registerRawHumaRoute(api, getEdge, withServer((*Server).handleGetPersonRelationship))
 
 	patchEdge := rawAPIV1Operation("patchPersonRelationship", http.MethodPatch, "/person-relationships/{id}", "End a relationship or replace its notes")
 	addRelationshipIDParameter(&patchEdge, "Person relationship ID")
@@ -145,7 +145,7 @@ func (s *Server) registerPersonRelationshipRoutes(api huma.API) {
 	patchEdge.Responses = jsonResponsesFor[store.PersonRelationship](api)
 	addPersonRelationshipHeaders(patchEdge.Responses[httpStatusKey(http.StatusOK)], false)
 	addErrorResponses(api, patchEdge.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, patchEdge, s.handlePatchPersonRelationship)
+	registerRawHumaRoute(api, patchEdge, withServer((*Server).handlePatchPersonRelationship))
 
 	deleteEdge := rawAPIV1Operation("deletePersonRelationship", http.MethodDelete, "/person-relationships/{id}", "Delete a person relationship")
 	addRelationshipIDParameter(&deleteEdge, "Person relationship ID")
@@ -153,7 +153,7 @@ func (s *Server) registerPersonRelationshipRoutes(api huma.API) {
 	deleteEdge.Responses = rawHumaResponses(http.StatusNoContent)
 	deleteEdge.Responses["default"] = errorResponseFor(api)
 	addErrorResponses(api, deleteEdge.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, deleteEdge, s.handleDeletePersonRelationship)
+	registerRawHumaRoute(api, deleteEdge, withServer((*Server).handleDeletePersonRelationship))
 
 	listReviews := rawAPIV1Operation("listPersonRelationshipReviews", http.MethodGet, "/person-relationship-reviews", "List imported RELATED values awaiting review")
 	listReviews.Parameters = append(listReviews.Parameters,
@@ -162,7 +162,7 @@ func (s *Server) registerPersonRelationshipRoutes(api huma.API) {
 	)
 	listReviews.Responses = jsonResponsesFor[RelationshipReviewsResponse](api)
 	addErrorResponses(api, listReviews.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, listReviews, s.handleListRelationshipReviews)
+	registerRawHumaRoute(api, listReviews, withServer((*Server).handleListRelationshipReviews))
 }
 
 func (s *Server) handleListRelationshipTypes(w http.ResponseWriter, r *http.Request) {

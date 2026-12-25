@@ -439,6 +439,8 @@ try {
 
     $tags = @('fts5', 'sqlite_vec')
     $includeDir = Initialize-SqliteHeader $cacheRoot
+    # Setting CGO_CFLAGS replaces Go's default. Without -O2, SQLite runs unoptimized.
+    if (-not $env:CGO_CFLAGS) { $env:CGO_CFLAGS = '-O2 -g' }
     Add-CgoFlag 'CGO_CFLAGS' (Format-CgoPathFlag '-I' $includeDir)
     Add-CgoFlag 'CGO_CFLAGS' '-fgnu89-inline'
     Add-CgoFlag 'CGO_LDFLAGS' '-Wl,--allow-multiple-definition'

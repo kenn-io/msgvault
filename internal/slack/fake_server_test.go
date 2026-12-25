@@ -138,9 +138,11 @@ type fakeSlack struct {
 	pageSize int
 	scopes   string
 
-	mu    sync.Mutex
-	users []map[string]any
-	convs []*fakeConv
+	mu        sync.Mutex
+	users     []map[string]any
+	userInfo  map[string]map[string]any
+	infoCalls []string
+	convs     []*fakeConv
 	// failHistory / failReplies / failMembers make the named channel / root
 	// ts answer a method error (a non-retryable fetch failure).
 	failHistory  map[string]bool
@@ -174,6 +176,7 @@ type fakeSlack struct {
 	// failHistoryContinuations fails only history requests carrying a page
 	// cursor, emulating a walk that dies partway through a multi-page window.
 	failHistoryContinuations bool
+	historyLimited           bool
 	// invalidHistoryCursors makes conversations.history reject the named
 	// cursor strings as expired/invalid Slack pagination state.
 	invalidHistoryCursors map[string]bool
@@ -254,6 +257,17 @@ func (f *fakeSlack) serve() *httptest.Server {
 		})
 	})
 	mux.HandleFunc("/users.list", f.handleUsersList)
+	mux.HandleFunc("/users.info", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		id := r.FormValue("user")
+		f.infoCalls = append(f.infoCalls, id)
+		if user := f.userInfo[id]; user != nil {
+			f.reply(w, map[string]any{"user": user})
+			return
+		}
+		f.replyErr(w, "user_not_found")
+	})
 	mux.HandleFunc("/users.conversations", f.handleUsersConversations)
 	mux.HandleFunc("/conversations.list", f.handleUsersConversations)
 	mux.HandleFunc("/conversations.members", f.handleMembers)
@@ -439,6 +453,7 @@ func (f *fakeSlack) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	f.reply(w, map[string]any{
 		"messages":          msgs,
+		"is_limited":        f.historyLimited,
 		"has_more":          next != "" && !f.forceHasMoreFalse,
 		"response_metadata": map[string]any{"next_cursor": next},
 	})

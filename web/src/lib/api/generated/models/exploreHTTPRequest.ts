@@ -14,7 +14,7 @@ export interface ExploreHTTPRequest {
   grouping?: ExploreGroupDimension[];
   /**
    * @minimum 0
-   * @maximum 500
+   * @maximum 5000
    */
   limit?: number;
   presentation?: ExploreHTTPRequestPresentation;

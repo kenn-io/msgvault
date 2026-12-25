@@ -76,20 +76,20 @@ type PersonFileSuggestionHTTPResponse struct {
 	IndexRevision         string                    `json:"index_revision"`
 }
 
-func (s *Server) registerFileSuggestionRoutes(api huma.API) {
+func registerFileSuggestionRoutes(api huma.API) {
 	op := rawAPIV1Operation("suggestFiles", http.MethodPost, "/files/suggest", "Suggest bounded attachment filenames")
 	op.Tags = []string{"Exploration"}
 	op.RequestBody = jsonRequestBodyFor[FileSuggestionHTTPRequest](api)
 	op.Responses = jsonResponsesFor[FileSuggestionHTTPResponse](api)
 	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, op, s.handleSuggestFiles)
+	registerRawHumaRoute(api, op, withServer((*Server).handleSuggestFiles))
 	op = rawAPIV1Operation("suggestPersonFiles", http.MethodPost, "/people/{id}/files/suggest", "Suggest bounded attachment filenames for one person")
 	op.Tags = []string{"Exploration"}
 	op.Parameters = append(op.Parameters, &huma.Param{Name: "id", In: pathKey, Required: true, Description: "Durable person ID", Schema: &huma.Schema{Type: huma.TypeInteger, Format: formatInt64}})
 	op.RequestBody = jsonRequestBodyFor[PersonFileSuggestionHTTPRequest](api)
 	op.Responses = jsonResponsesFor[PersonFileSuggestionHTTPResponse](api)
 	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, op, s.handleSuggestPersonFiles)
+	registerRawHumaRoute(api, op, withServer((*Server).handleSuggestPersonFiles))
 }
 
 func decodeFilenameSuggestionJSON[T any](w http.ResponseWriter, r *http.Request, dst *T) bool {

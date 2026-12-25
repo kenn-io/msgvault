@@ -148,6 +148,7 @@ func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, er
 	if err != nil {
 		return total, err
 	}
+	var pulledTarget store.CardDAVAddressBook
 	for _, initial := range books {
 		if !initial.IsSubscribed && !initial.IsLookupSource {
 			continue
@@ -164,6 +165,9 @@ func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, er
 		if applied == nil {
 			continue
 		}
+		if initial.IsWriteTarget && initial.IsSubscribed && initial.PublishPolicy == "all" {
+			pulledTarget = initial
+		}
 		total.Books++
 		total.Created += applied.Created
 		total.Updated += applied.Updated
@@ -177,6 +181,14 @@ func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, er
 	}
 	if _, err := s.store.SweepResolvedCardDAVConflictsContext(operationCtx, time.Now()); err != nil {
 		failures = append(failures, err)
+	}
+	if pulledTarget.ID != 0 {
+		if err := s.publishByPolicy(ctx, pulledTarget); err != nil {
+			failures = append(failures, err)
+			if isGlobalSyncFailure(ctx, err) {
+				return total, errors.Join(failures...)
+			}
+		}
 	}
 	return total, errors.Join(failures...)
 }
@@ -415,7 +427,7 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 			}
 		case "FN":
 			if resource.DisplayName == "" {
-				value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, property)
+				value, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, property)
 				if err != nil {
 					return store.CardDAVRemoteResource{}, fmt.Errorf("decode CardDAV FN: %w", err)
 				}
@@ -431,7 +443,7 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 			property.RawValue = decoded
 			value, uri, err := vcard.ContactPointValue(envelope.RenderMetadata.StoredVersion, property)
 			if err != nil {
-				return store.CardDAVRemoteResource{}, fmt.Errorf("decode CardDAV %s: %w", property.Name, err)
+				continue
 			}
 			if value != "" {
 				if strings.EqualFold(property.Name, "EMAIL") {
@@ -444,6 +456,9 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 				}
 			}
 		}
+	}
+	if resource.DisplayName == "" {
+		resource.DisplayName = envelope.FallbackFullName()
 	}
 	return resource, nil
 }

@@ -9,7 +9,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/extensions"
 	"go.kenn.io/msgvault/internal/messageimport"
+	"go.kenn.io/msgvault/internal/mime"
+	"golang.org/x/net/html"
 )
 
 const (
@@ -35,7 +38,7 @@ func itemKey(feedURL string, item *gofeed.Item, link string) string {
 		key = link
 	}
 	if key == "" {
-		key = "sha256:" + hashParts(item.Title, item.Published, item.Updated, item.Content, item.Description)
+		key = "sha256:" + hashParts(item.Title, item.Published, item.Updated, item.Content, keyDescription(item))
 	}
 	key = hashParts(feedURL)[:feedPrefixChars] + ":" + key
 	if utf8.RuneCountInString(key) > maxExternalIDChars {
@@ -44,18 +47,34 @@ func itemKey(feedURL string, item *gofeed.Item, link string) string {
 	return key
 }
 
+func keyDescription(item *gofeed.Item) string {
+	if strings.TrimSpace(item.Title) == "" && strings.TrimSpace(item.Content) == "" && strings.TrimSpace(item.Description) == "" {
+		body, _ := mediaDescription(item.Extensions["media"])
+		return body
+	}
+	return item.Description
+}
+
+func datedKey(key string, published time.Time) string {
+	return "sha256:" + hashParts(key, published.UTC().Format(time.RFC3339Nano))
+}
+
 // itemMessage maps one feed item to an import message. Relative links
 // resolve against documentURL, the address the feed document came from, as
 // RFC 4287 and RFC 3986 have it; gofeed has already applied any xml:base.
 // firstSeen dates an item that carries no date; feeds archive each item once,
-// so that date stays as first recorded.
+// so that date stays as first recorded. linkRoom is what this sync may still add
+// to the feed's items. Below zero, there was no room for this item's addresses.
 func itemMessage(
-	feedURL, documentURL string, feed *gofeed.Feed, item *gofeed.Item, firstSeen time.Time,
+	feedURL, documentURL, key string, feed *gofeed.Feed, item *gofeed.Item, firstSeen time.Time, linkRoom *int,
 ) messageimport.ImportedMessage {
 	if documentURL == "" {
 		documentURL = feedURL
 	}
 	link := resolveURL(documentURL, item.Link)
+	sender := itemSender(feedURL, documentURL, feed, item)
+	// These two must be absolute, so they come before the links in the content.
+	*linkRoom -= len(link) + len(sender.URL)
 	sentAt := firstSeen
 	switch {
 	case item.PublishedParsed != nil:
@@ -63,18 +82,22 @@ func itemMessage(
 	case item.UpdatedParsed != nil:
 		sentAt = *item.UpdatedParsed
 	}
+	title := strings.TrimSpace(item.Title)
+	if item.Custom[customTitleIsHTML] != "" {
+		title = plainTitle(title)
+	}
 	message := messageimport.ImportedMessage{
-		ExternalID:  itemKey(feedURL, item, link),
+		ExternalID:  key,
 		MessageType: MessageType,
 		Conversation: messageimport.MessageImportConversation{
 			ExternalID: conversationKey(feedURL),
 			Title:      truncate(feedTitle(feedURL, feed), maxTitleChars),
 		},
-		Sender:   itemSender(feedURL, documentURL, feed, item),
-		Title:    truncate(strings.TrimSpace(item.Title), maxTitleChars),
+		Sender:   sender,
+		Title:    truncate(title, maxTitleChars),
 		URL:      link,
 		SentAt:   sentAt.UTC().Format(time.RFC3339Nano),
-		Metadata: itemMetadata(item, documentURL),
+		Metadata: itemMetadata(item, documentURL, linkRoom),
 	}
 	body, plain := itemBody(item)
 	if message.Title == "" && body == "" {
@@ -83,19 +106,56 @@ func itemMessage(
 	if plain {
 		message.BodyText = body
 	} else {
-		message.BodyHTML = absoluteURLs(body, documentURL, maxItemHTMLBytes)
+		message.BodyHTML = absoluteURLs(body, documentURL, min(maxItemHTMLBytes, len(body)+*linkRoom))
+		*linkRoom -= max(0, len(message.BodyHTML)-len(body))
 	}
 	return message
 }
 
-// itemBody is the item's content, else its summary, and whether it is plain
+func plainTitle(title string) string {
+	// Protect literal less-than signs from StripHTML's tag matcher.
+	tokens := html.NewTokenizer(strings.NewReader(title))
+	var source strings.Builder
+	for kind := tokens.Next(); kind != html.ErrorToken; kind = tokens.Next() {
+		if kind == html.CommentToken {
+			continue
+		}
+		raw := string(tokens.Raw())
+		if kind == html.TextToken {
+			raw = strings.ReplaceAll(raw, "<", "&lt;")
+		}
+		source.WriteString(raw)
+	}
+	return strings.Join(strings.Fields(mime.StripHTML(source.String())), " ")
+}
+
+// itemBody is the item's content, summary, or media description, and whether it is plain
 // text rather than HTML. RSS bodies are HTML; parseFeed marks the Atom and
 // JSON Feed ones that are plain text.
 func itemBody(item *gofeed.Item) (string, bool) {
 	if content := strings.TrimSpace(item.Content); content != "" {
 		return content, item.Custom[customContentIsText] != ""
 	}
-	return strings.TrimSpace(item.Description), item.Custom[customDescriptionIsText] != ""
+	if summary := strings.TrimSpace(item.Description); summary != "" {
+		return summary, item.Custom[customDescriptionIsText] != ""
+	}
+	return mediaDescription(item.Extensions["media"])
+}
+
+func mediaDescription(media map[string][]ext.Extension) (string, bool) {
+	for _, d := range media["description"] {
+		if body := strings.TrimSpace(d.Value); body != "" {
+			return body, !strings.EqualFold(d.Attrs["type"], "html")
+		}
+	}
+	for _, name := range []string{"group", "content"} {
+		for _, child := range media[name] {
+			if body, plain := mediaDescription(child.Children); body != "" {
+				return body, plain
+			}
+		}
+	}
+	return "", false
 }
 
 // itemSender names who wrote an item. An author with a URL is that site's
@@ -132,8 +192,18 @@ func firstAuthor(authors []*gofeed.Person) *gofeed.Person {
 	return nil
 }
 
-func itemMetadata(item *gofeed.Item, base string) map[string]any {
+func itemMetadata(item *gofeed.Item, base string, linkRoom *int) map[string]any {
 	metadata := map[string]any{}
+	// resolve keeps an address as published once the feed has used its room.
+	resolve := func(published string) string {
+		resolved := resolveURL(base, published)
+		grown := max(0, len(resolved)-len(published))
+		if grown > *linkRoom {
+			return published
+		}
+		*linkRoom -= grown
+		return resolved
+	}
 	if len(item.Categories) > 0 {
 		metadata["categories"] = item.Categories
 	}
@@ -142,7 +212,7 @@ func itemMetadata(item *gofeed.Item, base string) map[string]any {
 		if enclosure == nil {
 			continue
 		}
-		if href := resolveURL(base, enclosure.URL); href != "" {
+		if href := resolve(enclosure.URL); href != "" {
 			entry := map[string]any{"url": href}
 			if enclosure.Type != "" {
 				entry["type"] = enclosure.Type
@@ -157,7 +227,7 @@ func itemMetadata(item *gofeed.Item, base string) map[string]any {
 		metadata["enclosures"] = enclosures
 	}
 	if item.Image != nil {
-		if image := resolveURL(base, item.Image.URL); image != "" {
+		if image := resolve(item.Image.URL); image != "" {
 			metadata["image"] = image
 		}
 	}

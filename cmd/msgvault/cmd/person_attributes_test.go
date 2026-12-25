@@ -198,6 +198,23 @@ func TestPersonAttributesClearForwardsOrdinalAndExpectedValueID(t *testing.T) {
 	assert.Contains(output, "Superseded")
 }
 
+func TestPersonAttributesListKeepsMultilineNoteOnOneRow(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		response := strings.Replace(testPersonNotesAttributesJSON, `Private\ncontext`, `Private\ncontext\there  today`, 1)
+		_, err := w.Write([]byte(response))
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
+	output, err := runAttributeCommand(ctx, t, personAttributesListCmd, "7")
+	require.NoError(t, err)
+	rows := strings.Split(strings.TrimSpace(output), "\n")
+	require.Len(t, rows, 2)
+	assert.Contains(t, rows[1], "Private context here  today")
+	assert.Equal(t, strings.Index(rows[0], "SOURCE"), strings.Index(rows[1], "user"))
+}
+
 func TestPersonAttributesListPreset(t *testing.T) {
 	// The archive renamed the contact interval to "interval" and gave
 	// "contact_frequency" to an unrelated attribute.

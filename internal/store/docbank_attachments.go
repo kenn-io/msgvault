@@ -169,7 +169,7 @@ func (r docbankAttachmentPackResolver) Resolve(ctx context.Context, hash packsto
 	if err != nil || entry == nil {
 		return packstore.Location{}, err
 	}
-	indexed, err := fromStorePackEntry(*entry)
+	indexed, err := entry.IndexEntry()
 	if err != nil {
 		return packstore.Location{}, err
 	}

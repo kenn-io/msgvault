@@ -3,6 +3,7 @@
   import { onDestroy, setContext, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
 
+  import { allDayDate } from '../../util/format';
   import {
     getConversation as generatedGetConversation,
     getTaskIntegrationStatus,
@@ -420,10 +421,12 @@
       recipientParticipants: message.to_participants?.map((recipient) => ({ display: recipient.display, participantID: recipient.participant_id })),
       recipients: message.to ?? [],
       sentAt: message.sent_at,
+      allDayDate: allDayDate(message.calendar),
       snippet: message.snippet,
       messageType: message.message_type,
       relatedMessageId: message.related_message_id,
       fromMe: message.is_from_me,
+      isDraft: message.is_draft,
       bodyOmitted: message.body_omitted,
       linkedMessageIds: message.linked_message_ids,
       body: message.body,

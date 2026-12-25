@@ -1,6 +1,7 @@
 package imap
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
@@ -8,11 +9,13 @@ import (
 	"fmt"
 	stdmime "mime"
 	"net/mail"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/emersion/go-message/charset"
+	"github.com/emersion/go-message/textproto"
 
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -48,10 +51,11 @@ type ComposeOptions struct {
 }
 
 type plainTextEnvelope struct {
-	From, To, Cc, Bcc, ReplyTo []*mail.Address
-	Subject                    string
-	MessageID                  string
-	InReplyTo, References      []string
+	From, To, Cc, Bcc     []*mail.Address
+	Routing               draftRouting
+	Subject               string
+	MessageID             string
+	InReplyTo, References []string
 }
 
 // BuildReply composes a single plain-text reply from an archived message.
@@ -80,7 +84,7 @@ func BuildReplyWithOptions(parentRaw []byte, from, body string, options ReplyOpt
 	if err := validateSingletonHeaders(parent.Header); err != nil {
 		return ReplyDraft{}, err
 	}
-	to, cc, err := replyRecipients(parent.Header, fromAddress, options)
+	to, cc, err := replyRecipients(parentRaw, parent.Header, fromAddress, options)
 	if err != nil {
 		return ReplyDraft{}, err
 	}
@@ -133,12 +137,21 @@ func messageIDList(id string) []string {
 	return []string{id}
 }
 
-func replyRecipients(header mail.Header, from *mail.Address, options ReplyOptions) (to, cc []*mail.Address, err error) {
-	replyTo := header.Get("Reply-To")
+func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, options ReplyOptions) (to, cc []*mail.Address, err error) {
+	replyTo, absent := header.Get("Reply-To"), header["Reply-To"] == nil
 	if replyTo == "" {
 		replyTo = header.Get("From")
 	}
 	primary, parseErr := parentAddressParser.ParseList(replyTo)
+	if parseErr != nil && absent {
+		// Only recover From, and only to an address the archive reads there.
+		sender, err := parentAddressParser.Parse(replyTo[max(strings.LastIndexByte(replyTo, '<'), 0):])
+		archived, archiveErr := msgmime.Parse(parentRaw)
+		if err != nil || archiveErr != nil || !slices.ContainsFunc(archived.From, func(a msgmime.Address) bool { return strings.EqualFold(a.Email, sender.Address) }) {
+			return nil, nil, errors.New("parent has invalid From or Reply-To")
+		}
+		primary, parseErr = []*mail.Address{sender}, nil
+	}
 	if parseErr != nil || len(primary) == 0 {
 		return nil, nil, errors.New("parent has invalid From or Reply-To")
 	}
@@ -191,7 +204,8 @@ func replyRecipients(header mail.Header, from *mail.Address, options ReplyOption
 	to = appendVisible(to, parentTo)
 	cc = appendVisible(cc, parentCc)
 	if len(to) == 0 && len(cc) == 0 {
-		return nil, nil, errors.New("reply-all has no recipients outside the sending account")
+		clear(excluded)
+		return appendVisible(nil, primary), nil, nil
 	}
 	return to, cc, nil
 }
@@ -391,8 +405,8 @@ func writeFoldedHeader(raw *bytes.Buffer, name, value string) {
 	raw.WriteString(line + "\r\n")
 }
 
-// BuildDraftReplacement keeps the envelope and thread headers of a plain-text
-// draft while replacing its body and assigning a new Date and Message-ID.
+// BuildDraftReplacement replaces a draft body while preserving its envelope
+// and thread headers and assigning a new Date and Message-ID.
 func BuildDraftReplacement(currentRaw []byte, body string, now time.Time, messageID string) (ReplyDraft, error) {
 	if len(currentRaw) == 0 {
 		return ReplyDraft{}, errors.New("draft message is empty")
@@ -407,21 +421,47 @@ func BuildDraftReplacement(currentRaw []byte, body string, now time.Time, messag
 	if err := validateSingletonHeaders(message.Header); err != nil {
 		return ReplyDraft{}, err
 	}
+	for _, name := range []string{"Content-Type", "Content-Disposition", "Content-Transfer-Encoding"} {
+		if len(headerValues(message.Header, name)) > 1 {
+			return ReplyDraft{}, fmt.Errorf("duplicate draft %s header", name)
+		}
+	}
+	if disposition := message.Header.Get("Content-Disposition"); disposition != "" {
+		kind, params, err := stdmime.ParseMediaType(disposition)
+		if err != nil || strings.EqualFold(kind, "attachment") || params["filename"] != "" {
+			return ReplyDraft{}, errors.New("draft body is a file")
+		}
+	}
 	contentType := message.Header.Get("Content-Type")
+	var richType string
+	var richParams map[string]string
 	if contentType != "" {
-		mediaType, _, err := stdmime.ParseMediaType(contentType)
+		mediaType, params, err := stdmime.ParseMediaType(contentType)
 		if err != nil {
 			return ReplyDraft{}, fmt.Errorf("invalid draft Content-Type: %w", err)
 		}
-		if !strings.EqualFold(mediaType, "text/plain") {
-			return ReplyDraft{}, errors.New("draft replacement requires a plain-text message")
+		if params["name"] != "" {
+			return ReplyDraft{}, errors.New("draft body is a file")
+		}
+		if mediaType == "multipart/alternative" || mediaType == "multipart/mixed" || mediaType == "multipart/related" {
+			switch strings.ToLower(message.Header.Get("Content-Transfer-Encoding")) {
+			case "", "7bit", "8bit", "binary":
+			default:
+				return ReplyDraft{}, errors.New("unsupported multipart transfer encoding")
+			}
+			richType, richParams = mediaType, params
+		} else if !strings.EqualFold(mediaType, "text/plain") {
+			return ReplyDraft{}, errors.New("draft replacement requires a plain-text message or text and HTML alternatives")
 		}
 	}
 	parsedCurrent, err := msgmime.Parse(currentRaw)
 	if err != nil {
 		return ReplyDraft{}, fmt.Errorf("parse draft MIME: %w", err)
 	}
-	if len(parsedCurrent.Attachments) != 0 || parsedCurrent.BodyHTML != "" {
+	if parsedCurrent.Incomplete {
+		return ReplyDraft{}, errors.New("draft MIME has severe parse errors")
+	}
+	if richType == "" && (len(parsedCurrent.Attachments) != 0 || parsedCurrent.BodyHTML != "") {
 		return ReplyDraft{}, errors.New("draft replacement does not support multipart or attachments")
 	}
 
@@ -441,7 +481,7 @@ func BuildDraftReplacement(currentRaw []byte, body string, now time.Time, messag
 	if err != nil {
 		return ReplyDraft{}, err
 	}
-	replyTo, err := parseDraftHeaderAddresses(message.Header, "Reply-To", false)
+	routing, err := parseDraftRouting(message.Header, currentRaw)
 	if err != nil {
 		return ReplyDraft{}, err
 	}
@@ -471,11 +511,15 @@ func BuildDraftReplacement(currentRaw []byte, body string, now time.Time, messag
 		return ReplyDraft{}, err
 	}
 
-	return renderPlainTextDraft(plainTextEnvelope{
-		From: from, To: to, Cc: cc, Bcc: bcc, ReplyTo: replyTo,
+	envelope := plainTextEnvelope{
+		From: from, To: to, Cc: cc, Bcc: bcc, Routing: routing,
 		Subject: subject, MessageID: messageID,
 		InReplyTo: inReplyTo, References: references,
-	}, body, now)
+	}
+	if richType != "" {
+		return renderRichDraft(envelope, body, now, currentRaw, message.Body, richType, richParams)
+	}
+	return renderPlainTextDraft(envelope, body, now)
 }
 
 func parseDraftHeaderAddresses(header mail.Header, name string, required bool) ([]*mail.Address, error) {
@@ -496,4 +540,53 @@ func parseDraftHeaderAddresses(header mail.Header, name string, required bool) (
 		}
 	}
 	return addresses, nil
+}
+
+type draftRouting struct {
+	raw []byte
+}
+
+func parseDraftRouting(header mail.Header, currentRaw []byte) (draftRouting, error) {
+	var routing draftRouting
+	if values := headerValues(header, "Sender"); len(values) > 0 {
+		if len(values) != 1 {
+			return draftRouting{}, errors.New("draft must contain at most one Sender header")
+		}
+		sender, err := parentAddressParser.Parse(values[0])
+		if err != nil || validateAddress(sender) != nil {
+			return draftRouting{}, errors.New("invalid draft Sender header")
+		}
+	}
+	replyTo, err := parseDraftHeaderAddresses(header, "Reply-To", false)
+	if err != nil {
+		return draftRouting{}, err
+	}
+	if values := headerValues(header, "Reply-To"); len(values) > 1 || (len(values) == 1 && len(replyTo) == 0) {
+		return draftRouting{}, errors.New("invalid draft Reply-To header")
+	}
+	// Refolding can collapse significant spaces inside quoted local parts.
+	fields, err := textproto.ReadHeader(bufio.NewReader(bytes.NewReader(currentRaw)))
+	if err != nil {
+		return draftRouting{}, fmt.Errorf("read draft headers: %w", err)
+	}
+	for _, name := range []string{"Sender", "Reply-To"} {
+		// The parsers can disagree about whitespace before the colon.
+		if fields.FieldsByKey(name).Len() != len(headerValues(header, name)) {
+			return draftRouting{}, fmt.Errorf("ambiguous draft %s header", name)
+		}
+		field, err := fields.Raw(name)
+		if err != nil {
+			return draftRouting{}, fmt.Errorf("read draft %s header: %w", name, err)
+		}
+		// The address parser discards comments without checking their bytes.
+		if !validHeaderValue(strings.NewReplacer("\r\n", " ", "\t", " ").Replace(string(field))) {
+			return draftRouting{}, fmt.Errorf("invalid draft %s header", name)
+		}
+		routing.raw = append(routing.raw, field...)
+	}
+	return routing, nil
+}
+
+func (r draftRouting) writeHeaders(raw *bytes.Buffer) {
+	raw.Write(r.raw)
 }

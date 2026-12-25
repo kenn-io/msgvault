@@ -23,11 +23,11 @@ type mailFilesResponse struct {
 	Files []mailFile `json:"files"`
 }
 
-func (s *Server) registerMailFileRoutes(api huma.API) {
+func registerMailFileRoutes(api huma.API) {
 	op := rawAPIV1Operation("listMailFiles", http.MethodGet, "/mail-files", "List mail files in Downloads")
 	op.Responses = jsonResponsesFor[mailFilesResponse](api)
 	addErrorResponses(api, op.Responses, http.StatusUnauthorized, http.StatusInternalServerError)
-	registerRawHumaRoute(api, op, s.handleListMailFiles)
+	registerRawHumaRoute(api, op, withServer((*Server).handleListMailFiles))
 }
 
 func (s *Server) handleListMailFiles(w http.ResponseWriter, r *http.Request) {

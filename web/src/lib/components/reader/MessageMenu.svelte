@@ -59,7 +59,7 @@
 
 {#if hasItems}
   <Menu align="end" onopenchange={(open) => { if (open) onError?.(''); }}>
-    <MenuTrigger ariaLabel={`More actions for ${message.sender || 'Unknown sender'} on ${formatShortDateTime(message.sentAt)}`} title="More actions">
+    <MenuTrigger ariaLabel={`More actions for ${message.sender || 'Unknown sender'} on ${formatShortDateTime(message.sentAt, message.allDayDate)}`} title="More actions">
       <Ellipsis size={16} aria-hidden="true" />
     </MenuTrigger>
     <MenuContent ariaLabel="Message actions">

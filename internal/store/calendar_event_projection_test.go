@@ -248,12 +248,10 @@ func TestCopySubsetRebuildsCalendarEvents(t *testing.T) {
 	}
 	requirements := require.New(t)
 	path := filepath.Join(t.TempDir(), "source.db")
-	st, err := OpenForTest(t.Context(), path)
-	requirements.NoError(err)
-	requirements.NoError(st.InitSchemaContext(t.Context()))
+	st := sqliteTestStoreAt(t, path)
 	_, id := calendarFixture(t, st, "subset", calendarRaw)
 	// Stale derived data must not be copied or trusted.
-	_, err = st.db.Exec(`UPDATE calendar_events SET provider_event_id = 'stale'`)
+	_, err := st.db.Exec(`UPDATE calendar_events SET provider_event_id = 'stale'`)
 	requirements.NoError(err)
 	requirements.NoError(st.Close())
 	dest := filepath.Join(t.TempDir(), "subset")

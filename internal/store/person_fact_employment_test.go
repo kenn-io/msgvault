@@ -61,6 +61,18 @@ func TestPersonFactEmploymentResolvesOrganizationReferences(t *testing.T) {
 			},
 		},
 		{
+			name: "school by id",
+			seed: func(t *testing.T, st *Store) *Organization {
+				t.Helper()
+				org, err := st.CreateOrganizationContext(t.Context(), OrganizationInput{Name: "School", Kind: OrganizationKindSchool})
+				require.NoError(t, err)
+				return org
+			},
+			submitted: func(org *Organization) string {
+				return fmt.Sprintf(`{"organization":{"id":%d,"name":"School"},"title":"Engineer"}`, org.ID)
+			},
+		},
+		{
 			name: "exact domain",
 			seed: func(t *testing.T, st *Store) *Organization {
 				t.Helper()
@@ -269,17 +281,6 @@ func TestPersonFactEmploymentInvalidValuesDoNotRollbackValidSibling(t *testing.T
 				_, err := st.db.Exec(`UPDATE organizations SET retired_at = CURRENT_TIMESTAMP WHERE id = ?`, organization.ID)
 				require.NoError(err)
 				return fmt.Sprintf(`{"organization":{"id":%d,"name":"Retired"},"title":"Engineer"}`, organization.ID)
-			},
-		},
-		{
-			name: "non-company organization",
-			employment: func(t *testing.T, st *Store) string {
-				t.Helper()
-				require := require.New(t)
-				organization := createPersonFactOrganization(t, st, "School", "school.invalid-ref")
-				_, err := st.db.Exec(`UPDATE organizations SET kind = ? WHERE id = ?`, OrganizationKindSchool, organization.ID)
-				require.NoError(err)
-				return fmt.Sprintf(`{"organization":{"id":%d,"name":"School"},"title":"Engineer"}`, organization.ID)
 			},
 		},
 		{

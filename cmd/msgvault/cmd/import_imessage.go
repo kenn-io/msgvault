@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/imessage"
 	"go.kenn.io/msgvault/internal/importer"
@@ -100,7 +101,7 @@ func runImportImessage(cmd *cobra.Command, args []string) error {
 		return errors.New("configuration is unavailable")
 	}
 	if !isDaemonCLISubprocess() {
-		return runDaemonCLICommandHTTPFromCobra(cmd, args)
+		return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 	}
 
 	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
@@ -227,12 +228,12 @@ func finishImessageImport(ctx context.Context, s *store.Store, state *invocation
 		// A date clear also leaves the message ID unchanged, so it must re-export
 		// messages.parquet as well as the affected conversation datasets, while
 		// still keeping committed email message_records.
-		if _, err := buildCacheFullKeepingMailRecords(
+		if _, err := cachebuild.BuildFullKeepingMailRecords(
 			ctx,
 			dbPath,
 			cfg.AnalyticsDir(),
 			"iMessage post-import updates",
-			analyticsBuilderOverrides(cfg.Analytics),
+			cachebuild.AnalyticsBuilderOverrides(cfg.Analytics),
 		); err != nil {
 			return fmt.Errorf("refresh analytics cache: %w", err)
 		}

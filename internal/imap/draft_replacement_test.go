@@ -1,6 +1,9 @@
 package imap
 
 import (
+	"fmt"
+	"net/mail"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,7 +83,7 @@ func TestBuildDraftReplacementPreservesBaselineBytes(t *testing.T) {
 		"To: \"Bob Example\" <bob@example.test>\r\n" +
 		"Cc: \"Carol Example\" <carol@example.test>\r\n" +
 		"Bcc: \"Secret Example\" <secret@example.test>\r\n" +
-		"Reply-To: \"Replies Example\" <replies@example.test>\r\n" +
+		"Reply-To: Replies Example <replies@example.test>\r\n" +
 		"Subject: =?UTF-8?q?R=C3=A9sum=C3=A9_=E2=9C=93?=\r\n" +
 		"Message-ID: <replacement@example.test>\r\n" +
 		"In-Reply-To: <parent@example.test>\r\n" +
@@ -118,4 +121,76 @@ func TestBuildDraftReplacementRejectsMalformedOrRichDraft(t *testing.T) {
 	}
 	_, err := BuildDraftReplacement([]byte("From: alice@example.com\r\nTo: bob@example.com\r\n\r\nold"), "bad\x00body", time.Now(), "")
 	requirements.Error(err)
+}
+
+func TestBuildIMAPDraftReplacementRouting(t *testing.T) {
+	for name, raw := range map[string][]byte{
+		"plain":   []byte("From: sender@example.test\r\nTo: recipient@example.test\r\n\r\nold"),
+		"forward": buildTestForward(t, "old").Raw,
+		"rich": []byte("From: sender@example.test\r\nTo: recipient@example.test\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n" +
+			"--a\r\nContent-Type: text/plain\r\n\r\nold\r\n--a\r\nContent-Type: text/html\r\n\r\n<p>old</p>\r\n--a--\r\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			headers := "Sender: Assistant <assistant@example.test>\r\nReply-To: bookings@example.test\r\n"
+			replacement, err := BuildIMAPDraftReplacement(append([]byte(headers), raw...), "updated", time.Now(), "")
+			require.NoError(t, err)
+			assert.Contains(t, string(replacement.Raw), "Sender: Assistant <assistant@example.test>\r\n")
+			reply, err := BuildReply(replacement.Raw, "recipient@example.test", "response", time.Now(), "")
+			require.NoError(t, err)
+			require.Len(t, reply.Parsed.To, 1)
+			assert.Equal(t, "bookings@example.test", reply.Parsed.To[0].Email)
+
+			quoted := "Sender: \"Front   Desk\" <\"booking  desk\"@example.test>\r\nReply-To: \"booking  desk\"@example.test\r\n"
+			editedQuoted, err := BuildIMAPDraftReplacement(append([]byte(quoted), raw...), "updated", time.Now(), "")
+			require.NoError(t, err)
+			assert.Contains(t, string(editedQuoted.Raw), quoted)
+			reply, err = BuildReply(editedQuoted.Raw, "recipient@example.test", "response", time.Now(), "")
+			require.NoError(t, err)
+			require.Len(t, reply.Parsed.To, 1)
+			assert.Equal(t, "booking  desk@example.test", reply.Parsed.To[0].Email)
+
+			addresses := make([]string, 50)
+			for i := range addresses {
+				addresses[i] = fmt.Sprintf("booking%02d@example.test", i)
+			}
+			folded := "Reply-To: " + strings.Join(addresses, ",\r\n\t") + "\r\n"
+			edited, err := BuildIMAPDraftReplacement(append([]byte(folded), raw...), "updated", time.Now(), "")
+			require.NoError(t, err)
+			head, _, found := strings.Cut(string(edited.Raw), "\r\n\r\n")
+			require.True(t, found)
+			message, err := mail.ReadMessage(strings.NewReader(string(edited.Raw)))
+			require.NoError(t, err)
+			got, err := message.Header.AddressList("Reply-To")
+			require.NoError(t, err)
+			require.Len(t, got, len(addresses))
+			for i, address := range got {
+				assert.Equal(t, addresses[i], address.Address)
+			}
+			for line := range strings.SplitSeq(head, "\r\n") {
+				assert.LessOrEqual(t, len(line), 998)
+			}
+
+			for _, invalid := range []string{
+				"Sender: a@example.test, b@example.test",
+				"Sender: a@example.test\r\nSender: b@example.test",
+				"Sender : first@example.test\r\nSender: second@example.test",
+				"Reply-To : first@example.test\r\nReply-To: second@example.test",
+				"Reply-To: invalid",
+				"Reply-To: nobody:;",
+				"Reply-To: a@example.test\r\nReply-To: b@example.test",
+				"Sender: a@example.test (front\x00desk)",
+				"Sender: a@example.test (front\rdesk)",
+				"Sender: a@example.test (front\x7fdesk)",
+				"Sender: a@example.test (front\xffdesk)",
+				"Reply-To: a@example.test (front\x00desk)",
+				"Reply-To: a@example.test (front\rdesk)",
+				"Reply-To: a@example.test (front\x7fdesk)",
+				"Reply-To: a@example.test (front\xffdesk)",
+				"Reply-To: a@example.test (front \xc3\r\n \xa9 desk)",
+			} {
+				_, err := BuildIMAPDraftReplacement(append([]byte(invalid+"\r\n"), raw...), "updated", time.Now(), "")
+				assert.Error(t, err, "%q", invalid)
+			}
+		})
+	}
 }

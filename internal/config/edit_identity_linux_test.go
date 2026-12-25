@@ -292,3 +292,15 @@ func TestEditConfigWithoutBirthTime(t *testing.T) {
 		})
 	}
 }
+
+func TestReadConfigWithoutStatx(t *testing.T) {
+	statx := linuxStatx
+	t.Cleanup(func() { linuxStatx = statx })
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte("[web]\n"), 0o600))
+	for _, errno := range []unix.Errno{unix.ENOSYS, unix.EPERM} {
+		linuxStatx = func(int, string, int, int, *unix.Statx_t) error { return errno }
+		_, err := ReadConfigFile(path)
+		assert.NoError(t, err)
+	}
+}

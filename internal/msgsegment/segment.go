@@ -7,8 +7,9 @@ import (
 )
 
 const (
-	Version      = "seg-v3"
-	MaxBodyBytes = 1 << 20
+	ForwardedSeparator = "---------- Forwarded message ----------"
+	Version            = "seg-v3"
+	MaxBodyBytes       = 1 << 20
 )
 
 type Kind string

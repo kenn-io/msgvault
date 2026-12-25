@@ -93,7 +93,7 @@ type cliDeletionPurgeExecuteOutput struct {
 	Body cliDeletionPurgeExecuteResponse
 }
 
-func (s *Server) registerCLIDeletionPurgeHumaRoutes(api huma.API) {
+func registerCLIDeletionPurgeHumaRoutes(api huma.API) {
 	huma.Register(api, withAPIKeySecurity(huma.Operation{
 		OperationID:      "planCLIDeletionPurge",
 		Method:           http.MethodPost,
@@ -108,6 +108,7 @@ func (s *Server) registerCLIDeletionPurgeHumaRoutes(api huma.API) {
 			http.StatusServiceUnavailable,
 		},
 	}), func(ctx context.Context, input *cliDeletionPurgePlanInput) (*cliDeletionPurgePlanOutput, error) {
+		s := servingServer(ctx)
 		result, err := s.planCLIDeletionPurge(ctx, input.Body)
 		if err != nil {
 			return nil, err
@@ -129,6 +130,7 @@ func (s *Server) registerCLIDeletionPurgeHumaRoutes(api huma.API) {
 			http.StatusServiceUnavailable,
 		},
 	}), func(ctx context.Context, input *cliDeletionPurgeExecuteInput) (*cliDeletionPurgeExecuteOutput, error) {
+		s := servingServer(ctx)
 		result, err := s.executeCLIDeletionPurge(ctx, input.Body)
 		if err != nil {
 			return nil, err

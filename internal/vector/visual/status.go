@@ -34,6 +34,7 @@ type DuplicateCostRisk struct {
 
 type Status struct {
 	Generation       store.VisualGeneration `json:"generation"`
+	Local            bool                   `json:"local" doc:"The built-in model indexes attachments on the daemon's computer"`
 	Eligible         int64                  `json:"eligible"`
 	Current          int64                  `json:"current"`
 	Stale            int64                  `json:"stale"`

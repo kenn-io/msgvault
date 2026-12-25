@@ -1,12 +1,12 @@
 ---
-last_edited: "2026-12-15"
+last_edited: "2026-12-22"
 title: CardDAV Contacts
-description: Bring address-book contacts into msgvault, publish selected profiles, and resolve competing edits.
+description: Bring address-book contacts into msgvault, publish profiles, and resolve competing edits.
 ---
 
 Connect msgvault profiles to an external address book with CardDAV.
 You can import contacts, keep subscribed books in sync, and publish selected
-saved people so their contact details appear in your usual contacts app.
+people or [everyone on sync](#publish-everyone-on-sync) to your usual contacts app.
 
 msgvault acts as a CardDAV **client**. Each connection uses one account and can
 hold several address books, and you can configure multiple independent
@@ -288,7 +288,7 @@ Review these roles before your first sync:
 
 | Role | Effect |
 |---|---|
-| **Write target** / “Publish here” | The one book that receives explicitly published profiles. It must also be subscribed. |
+| **Write target** / “Publish here” | The one book that receives published profiles. It must also be subscribed. |
 | **Subscribed** / “Sync contacts” | Import unbound cards as profiles and synchronize later contact changes. |
 | **Lookup source** | Retain cards for identity lookup without importing every unbound card as a profile. |
 
@@ -310,6 +310,99 @@ An API client can send `expected` with
 is none). If any of them changed since the client read them, the daemon makes
 no change and returns `409 carddav_roles_changed`. This needs API schema
 5.59.0 or newer.
+
+### Publish everyone on sync
+
+Books start with the `manual` policy, which publishes only the people you
+choose. To publish every eligible saved person to the write target, repeat its
+current roles and add `--publish-policy all`:
+
+```bash
+msgvault carddav books set-role 3 --write-target --subscribed --lookup-source --publish-policy all
+```
+
+**Review what you are sharing first.** The next sync can send hundreds of
+profiles, including Private Notes and other details that were only in your
+archive. People who already have a card in this book become published too, so
+unpublishing them later deletes that card. If your contacts app also shows
+another book you import from, people from that book can appear twice.
+
+Each sync first imports changes from the write target, then publishes eligible
+people, including anyone saved since the last run. The next sync picks up anyone still waiting.
+
+Sync doesn't add a person when:
+
+- [inferred changes](#review-inferred-changes-before-they-are-exported) on
+  their card need review;
+- one of their cards, in any book, has an unresolved conflict;
+- an imported card might belong to them and still needs
+  [identity match review](people.md#review-identity-matches);
+- they are linked to a contact group or to several cards in this book.
+
+If you unpublish someone, or delete their card on your phone, later syncs keep
+them off that book until you publish them again. This applies to removals made
+under `manual` too, but not to other books: if you move the write target and
+choose `all` there, sync can publish them to the new book. Older versions kept
+no record of removals, so `all` can bring back people you removed before
+upgrading. If a deletion conflicts with local edits, choose `keep_remote` to
+accept it.
+
+Returning to `manual` stops new publications. People already published keep
+syncing until you run `msgvault person unpublish <person-id>`. Moving the write
+target resets the old book to `manual`.
+
+### Include public chat handles on published cards
+
+Chat handles are off by default. Run `msgvault carddav books` to check the
+book ID and roles. Repeat the book's current roles when you enable handles.
+For example, if book 3 is also a lookup source, run
+
+```bash
+msgvault carddav books set-role 3 --write-target --subscribed --lookup-source --chat-handles
+```
+
+Omit `--lookup-source` if that role is off. Use `--chat-handles=false` with
+the same roles to stop sharing handles. Finish pending writes first. Omitting
+`--chat-handles` keeps the setting while the book remains the write target.
+Removing the role or switching targets clears consent on the former target.
+You must opt in again if you switch back. Enabling handles requires both
+`--write-target` and `--subscribed`. If either is missing, the command leaves
+the book unchanged.
+
+API schema 5.151.0 adds the optional boolean `chat_handles` to
+`PATCH /api/v1/carddav/books/{id}` with the same rules. Book responses omit
+the field when sharing is off. Use the CLI or API to change this setting.
+The Web UI and MCP can still change roles.
+
+The next publish or sync includes current public usernames and profile links
+for linked participants with a recorded service. Preview a card with
+`msgvault person publish <id> --preview`. For chats with room policies,
+the observation needs support from a Full room. Email addresses used as
+usernames, phone numbers, all-numeric usernames, scoped usernames, internal
+IDs and unclassified accounts stay private.
+When a Signal username lacks a service, msgvault uses the service recorded
+for the exact Beeper account and user that supplied it. This works with or
+without a native provider ID.
+
+Native Discord and Meta imports don’t record public handles. Linked accounts can still supply them through Beeper.
+A display name or provider ID alone does not qualify. If a pending create
+has no remote card and a handle loses its last Full room, msgvault discards
+the stale request. The next reconciliation uses current evidence.
+
+On vCard 3 books such as iCloud, usernames use Apple's form, for example
+`X-SOCIALPROFILE;type=signal;x-user=alice.01:x-apple:alice.01`.
+Profile URLs stay intact, for example
+`X-SOCIALPROFILE;type=linkedin:https://profiles.example/alice`.
+Display in Apple Contacts is untested. vCard 4 books use
+`SOCIALPROFILE` with `SERVICE-TYPE`. Outlook hides these fields. Curated
+profiles and `IMPP` entries keep their existing behavior. A matching curated
+contact point suppresses a generated handle only if the card shows it.
+
+msgvault tracks generated lines locally. Pulling a card back doesn't turn
+them into contact points. A later publish can restore a line deleted remotely.
+A profile can still appear alongside the generated line if you spelled it
+differently in the remote address book or the provider rewrote it.
+Simultaneous local and remote edits can still cause a conflict.
 
 ## Connect cards to archived identities
 
@@ -336,6 +429,14 @@ Each match includes that participant's existing identity links. A saved person
 can cover several identity clusters; CardDAV does not create new links between
 them. Unchanged cards are checked on each sync, so participants arriving later
 are picked up too. Lookup-only books do not create bindings.
+
+When a card has no formatted name (`FN`), msgvault uses its structured name
+(`N`), or its organization (`ORG`) without the department. `N:Diaz;Ann` becomes
+"Ann Diaz", and `ORG:Acme;Sales` becomes "Acme".
+
+Contacts that earlier msgvault versions synced without a name stay unnamed
+until their card changes on the server. If you've edited the profile, or the
+card was matched to an existing person, name that person yourself.
 
 A new card is attached to an existing person when one of its addresses
 belongs to one of that person's participants, under the same matching rules,
@@ -440,6 +541,9 @@ choose **More actions → Publish to address book**, and turn on
 **Publish person to CardDAV**. A contact UID tracks that published person
 across syncs, and later profile changes reconcile to the write target. Turning
 publication off removes the remote card while keeping the local profile.
+Deleting a published card in the address book does the same: the next sync
+unpublishes the person, keeps their profile, and does not recreate the card.
+To restore the card, publish the person again.
 
 The first time you publish a promoted person to a new card, msgvault sends
 eligible primary email addresses and international phone numbers from the
@@ -455,11 +559,10 @@ Removing that field later does not restore the entry. A remote edit, even a
 change to phone number formatting, can turn the entry into a saved contact
 field on sync.
 
-Sync does not add linked identities to existing cards or look them up again
-when recreating a remotely deleted card. Unlinking a participant or excluding
-a conversation does not retract an address already sent. Remove it from the
-remote card to retract it. Unpublishing deletes the remote card. Publishing
-again uses the identities linked at that time.
+Sync does not add linked identities to existing cards. Unlinking a participant
+or excluding a conversation does not retract an address already sent. Remove it
+from the remote card to retract it. Unpublishing deletes the remote card.
+Publishing again uses the identities linked at that time.
 
 When a card uses the person's display name, changing that display name updates
 the card on the next publish or sync. A formatted or structured profile name
@@ -476,6 +579,11 @@ msgvault replaces that line when it is the card's first plain `FN` line, still
 matches the first upload, and was never imported from the address book. Names
 with parameters, grouped names, repeated names, and names changed since the
 first upload stay on the card.
+
+Publishing writes each phone number saved on the profile as it was entered or
+imported. `020 7946 0018` keeps its spaces and leading zero. An imported vCard
+3.0 number that contains `;` still loses its spaces when it can be read as a
+telephone link, such as `020 7946 0018;ext=5`.
 
 You can run the same publish and unpublish actions from the CLI:
 
@@ -494,7 +602,9 @@ This command saves the person locally first, then follows the same publication
 path as `person publish`. If publication fails, the local person stays saved
 and the command reports their ID. Retry with
 `msgvault person publish <person-id>`, or use the preview and approval steps
-below when review is required. Omitting `--publish` keeps creation local. See
+below when review is required. Without `--publish`, the person stays local until
+you publish them or a sync does under the
+[`all` policy](#publish-everyone-on-sync). See
 [Create a person](people.md#create-a-person) for contact types, duplicate
 refusal, and the API and MCP contracts.
 
@@ -621,7 +731,9 @@ imported from other books.
 If both msgvault and the address book changed the same card, or if a remote
 edit would overwrite another owner's value, msgvault records a conflict for
 review. It also records edit/delete conflicts instead of silently choosing a
-side.
+side. Deleting a card in the address book is a conflict only if msgvault also
+changed the person's profile since the last sync, or if the card already has an
+unresolved conflict.
 
 ```bash
 msgvault carddav conflicts list
@@ -654,9 +766,11 @@ the client read it, the daemon makes no change and returns
 `409 carddav_conflict_stale`. This needs API schema 5.59.0 or newer.
 
 `DELETE /api/v1/carddav/publications/{person_id}` likewise accepts
-`expected_address_book_id`, the book the client saw the person published in.
-The daemon then deletes the remote contact only from that book, and only while
-it is still the write target. Otherwise it returns
+`expected_address_book_id`. For a person who hasn't been published yet, naming
+the current write target records an exclusion from automatic publication.
+For a published person, the daemon deletes the remote contact only if the
+named book holds the publication and is still the write target.
+If the book doesn't match or isn't the write target, the daemon returns
 `409 carddav_publication_changed`, after possibly finishing an earlier pending
 publication for that person.
 
@@ -670,11 +784,15 @@ follows:
   the next sync keeps it, and that imported name takes priority over later
   display-name changes.
 - If the remote card has no formatted name and no other profile name would take
-  its place, `keep_remote` clears the display name. This applies to any
+  its place, `keep_remote` sets the display name from the card's structured name
+  or organization, or clears it when the card has neither. This applies to any
   published card, whatever supplied its earlier name.
 
 Typed local profile names remain protected.
 
 You cannot merge a saved person who has an active CardDAV publication with
-another profile. Remove the publication and settle pending work first, then
-follow the [profile merge workflow](/docs/usage/people/#merge-duplicate-profiles-and-reverse-a-merge).
+another profile. Unpublish both people and settle pending work before the
+[merge](/docs/usage/people/#merge-duplicate-profiles-and-reverse-a-merge).
+Because you unpublished them, later syncs keep the merged person off that book,
+even under `all`, until you run `msgvault person publish <person-id>`. If you
+split the merge first, both people stay off the book until you publish each one.

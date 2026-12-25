@@ -4,7 +4,9 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -19,6 +21,7 @@ type instagramImportFixture struct {
 	linkedID                                string
 	media                                   []IGMedia
 	comments, replies                       []IGComment
+	failures                                map[string]APIError
 	calls, pageReads, linkReads, mediaReads atomic.Int32
 }
 
@@ -32,6 +35,10 @@ func newInstagramImportFixture(t *testing.T) (*instagramImportFixture, *Client) 
 	}
 	c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
+		if failure, ok := f.failures[r.URL.Path]; ok {
+			writeGraphError(w, failure)
+			return
+		}
 		items := []any{}
 		switch r.URL.Path {
 		case "/v26.0/me":
@@ -135,6 +142,28 @@ func TestInstagramImportVerificationBudgetAndFences(t *testing.T) {
 	_, err = imp.ImportInstagram(t.Context(), "9", "100", "200", ImportOptions{})
 	require.ErrorIs(err, store.ErrSourceRetired)
 	assert.Equal(before, f.calls.Load(), "retired source refuses before provider reads")
+}
+
+func TestInstagramImportResumesPastCommentMissingFromMeta(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewSQLiteTestStore(t)
+	f, c := newInstagramImportFixture(t)
+	imp := NewImporter(st, c)
+	src, err := imp.RegisterInstagram(t.Context(), "9", "100", "200")
+	require.NoError(err)
+	// Page check, account check, media page and comment page; the replies of
+	// comment 400 are left for the next run.
+	sum, err := imp.ImportInstagram(t.Context(), "9", "100", "200", ImportOptions{MaxRequests: 4})
+	require.NoError(err)
+	require.True(sum.Partial)
+
+	f.failures = map[string]APIError{"/v26.0/400/replies": {Status: http.StatusBadRequest, Code: 100, Subcode: 33}}
+	sum, err = imp.ImportInstagram(t.Context(), "9", "100", "200", ImportOptions{})
+	require.NoError(err)
+	assert.False(sum.Partial)
+	exists, err := st.MessageExistsBatch(src.ID, []string{"300", "400", "401", "500"})
+	require.NoError(err)
+	assert.ElementsMatch([]string{"300", "400", "401"}, slices.Collect(maps.Keys(exists)))
 }
 
 func TestInstagramImportMediaRepliesAndLateComments(t *testing.T) {

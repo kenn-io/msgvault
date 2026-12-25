@@ -29,7 +29,7 @@ func Detect(conv store.LoopConversation, r Reader) (Detection, error) {
 		if err != nil {
 			return Detection{}, err
 		}
-		if w.isSettledParticipantMessage(m) {
+		if (m.Forwarded && !m.HasFileAttachment) || w.isSettledParticipantMessage(m) {
 			continue
 		}
 		neutral, err := w.neutral(m)
@@ -256,7 +256,7 @@ func (w *walker) vouched(m store.LoopMessage) (bool, error) {
 // something, its original leaves it in play, and you can name who it waits on.
 // Anchor choice and lastAsk share it, so both count the same questions.
 func (w *walker) opens(m store.LoopMessage) (kind string, counterparty store.LoopParticipant, ok bool, err error) {
-	if w.answered[m.ID] || (m.Direction == store.DirectionInbound && !w.addressedToOwner(m)) {
+	if m.Forwarded || w.answered[m.ID] || (m.Direction == store.DirectionInbound && !w.addressedToOwner(m)) {
 		return "", store.LoopParticipant{}, false, nil
 	}
 	evidence, err := w.facts(m.ID)

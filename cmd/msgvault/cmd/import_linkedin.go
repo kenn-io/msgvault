@@ -80,6 +80,11 @@ func runImportLinkedIn(cmd *cobra.Command, archive string, opts linkedin.Options
 	if err != nil {
 		return fmt.Errorf("write LinkedIn import summary: %w", err)
 	}
+	for _, name := range summary.UnusedCSVs {
+		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Unused CSV: %q\n", name); err != nil {
+			return fmt.Errorf("write unused CSV name: %w", err)
+		}
+	}
 	return nil
 }
 

@@ -43,6 +43,7 @@ export interface ArchiveMessageSummary {
   sender: string;
   recipients: string[];
   sentAt: string;
+  allDayDate?: string;
   snippet: string;
 }
 
@@ -64,6 +65,8 @@ export interface ArchiveMessageDetail extends ArchiveMessageSummary {
   fromMe?: boolean;
   /** The owner's participant, set on messages the owner sent. */
   ownerParticipantID?: number;
+  /** The message was not sent. */
+  isDraft?: boolean;
   /** The conversation window sent only a snippet; the body loads on demand. */
   bodyOmitted?: boolean;
   linkedMessageIds?: number[];

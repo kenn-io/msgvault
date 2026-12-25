@@ -35,6 +35,7 @@ func newLoopFixture(t *testing.T) *loopFixture {
 	owed := f.PersistEmail(storetest.EmailSpec{Thread: "owed", From: alex, To: []string{owner}, Subject: "Contract draft", Body: "Can you send the contract?", SentAt: now.Add(-5 * 24 * time.Hour)})
 	f.PersistEmail(storetest.EmailSpec{Thread: "asked", From: owner, To: []string{sam}, Subject: "Lunch Friday?", Body: "Are you free?", SentAt: now.Add(-20 * 24 * time.Hour)})
 	server := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
+	t.Cleanup(func() { shutdownLoopServer(t, server) })
 	return &loopFixture{f: f, router: server.Router(), owed: owed}
 }
 
@@ -95,6 +96,7 @@ func TestListLoopsAnswersWhileGateBusyWithoutWritingEvidence(t *testing.T) {
 		Logger:        testLogger(),
 		OperationGate: gate,
 	})
+	t.Cleanup(func() { shutdownLoopServer(t, srv) })
 	evidence := func() int {
 		var count int
 		require.NoError(l.f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence`).Scan(&count))
@@ -146,6 +148,7 @@ func TestListLoopsHeldDuringBackupFreezeWithoutWritingEvidence(t *testing.T) { /
 		Logger:        testLogger(),
 		OperationGate: NewSerialOperationGate(),
 	})
+	t.Cleanup(func() { shutdownLoopServer(t, srv) })
 	evidence := func() int {
 		var count int
 		require.NoError(l.f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence`).Scan(&count))
@@ -244,13 +247,16 @@ func TestLoopRoutesUnavailableWithoutStoreCapability(t *testing.T) {
 }
 
 func TestLoopActionsRetryAfterIncompleteEvidence(t *testing.T) {
+	// serial: changes the package global listEvidenceBudget.
+	const budget = 5
+	t.Cleanup(loops.OverrideListEvidenceBudgetForTest(budget))
 	for _, action := range []string{"done", "snooze"} {
 		t.Run(action, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			f := storetest.New(t)
 			now := time.Now().UTC()
-			storetest.PersistLoopOriginalReadFixture(f, loops.MaxListEvidenceComputations+1, now)
+			storetest.PersistLoopOriginalReadFixture(f, budget+1, now)
 			var anchor, conversationID int64
 			require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT id, conversation_id FROM messages WHERE subject = 'Can you send the contract?'`).Scan(&anchor, &conversationID))
 			_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET conversation_id = ?`), conversationID)

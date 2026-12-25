@@ -667,8 +667,12 @@
       coverageRetryRevision += 1;
       return;
     }
+    const status = session.coverage?.status ?? 'unavailable';
+    if (session.coverage) {
+      session.coverage = { ...session.coverage, status: 'initializing', detail: undefined, actions: [] };
+    }
     try {
-      await api.runCoverageAction(action, session.coverage?.status ?? 'unavailable');
+      await api.runCoverageAction(action, status);
       coverageRetryRevision += 1;
     } catch (cause) {
       session.coverage = {
@@ -895,7 +899,7 @@
                 scrollAnchor={exploreState.current.scrollAnchor}
                 restoring={loader.restoring}
                 onOpen={openRow}
-                onScrollAnchor={(key, offset) => exploreState.replaceTransient({ scrollAnchor: { key, offset } })}
+                onScrollAnchor={(key, offset, row) => exploreState.replaceTransient({ scrollAnchor: { key, offset, row } })}
                 onLoadMore={loader.loadMore}
                 onLoadThroughEnd={loader.loadThroughEnd}
                 onActiveKey={(activeRow) => exploreState.replaceTransient({ activeRow })}
@@ -929,7 +933,7 @@
                 errorAction={searchErrorAction}
                 pageError={loader.pageError && (searchMessage ?? loader.pageError)}
                 onOpen={openRow}
-                onScrollAnchor={(key, offset) => exploreState.replaceTransient({ scrollAnchor: { key, offset } })}
+                onScrollAnchor={(key, offset, row) => exploreState.replaceTransient({ scrollAnchor: { key, offset, row } })}
                 onLoadMore={loader.loadMore}
                 onLoadThroughEnd={loader.loadThroughEnd}
                 onActiveKey={(activeRow) => exploreState.replaceTransient({ activeRow })}

@@ -37,6 +37,23 @@ func icsSource(t *testing.T, st *Store) int64 {
 	return source.ID
 }
 
+func TestICalendarUIDCommas(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	const props = "DTSTAMP:20270301T120000Z\r\nORGANIZER:mailto:owner@example.com\r\nDTSTART:20270302T120000Z\r\nEND:VEVENT\r\n"
+	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:series,1@example.com\r\n" + props +
+		"BEGIN:VEVENT\r\nUID:series,2@example.com\r\n" + props +
+		"END:VCALENDAR\r\n"
+	_, err := importICalendarForTest(t, st, source, []byte(raw))
+	require.NoError(t, err)
+	var uids []string
+	for _, id := range emailEvents(t, st, source) {
+		uids = append(uids, calendarRows(t, st, id)[0].Event.ICalUID)
+	}
+	assert.ElementsMatch(t, []string{"series,1@example.com", "series,2@example.com"}, uids)
+}
+
 func TestICalendarDeclaredTimeZone(t *testing.T) {
 	requirements := require.New(t)
 	st := newRFC822IDBackfillBackendStore(t)
@@ -52,6 +69,9 @@ func TestICalendarDeclaredTimeZone(t *testing.T) {
 		row := calendarRows(t, st, id)[0]
 		requirements.NotNil(row.Event.Start)
 		requirements.Equal("2027-01-15T14:00:00Z", row.Event.Start.Format(time.RFC3339))
+		var body string
+		requirements.NoError(st.db.QueryRowContext(t.Context(), "SELECT body_text FROM message_bodies WHERE message_id=?", id).Scan(&body))
+		assert.Contains(t, body, "When: 2027-01-15 09:00")
 	}
 }
 
@@ -202,7 +222,7 @@ func TestICSFamilyLookupUsesIndexes(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
 	t.Setenv("MSGVAULT_TEST_DB", "")
 	st := newRFC822IDBackfillBackendStore(t)
-	rows, err := st.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+icsFamilyQuery, 0, 1, 1, "family", "family", 1, "family", 1, "family")
+	rows, err := st.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+icsFamilyQuery, 0, 1, 1, "family", "family", 1, "family", 1)
 	requirements.NoError(err)
 	defer func() { requirements.NoError(rows.Close()) }()
 	var details []string
@@ -515,4 +535,68 @@ func TestICalendarNominalDurationUnexpandable(t *testing.T) {
 			r.Contains(page.Unexpandable[0].Reason, "unsupported")
 		})
 	}
+}
+
+func TestICalendarCancelledAllDayOccurrence(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	_, err := importICalendarForTest(t, st, source, calendarDocument("CANCEL", "STATUS:CANCELLED\r\nRECURRENCE-ID;VALUE=DATE:20261031"))
+	require.NoError(t, err)
+	ids := emailEvents(t, st, source)
+	require.Len(t, ids, 1)
+	dates, err := st.AllDayDates(t.Context(), ids)
+	require.NoError(t, err)
+	assert.Equal(t, "2026-10-31", dates[ids[0]])
+}
+
+func TestICalendarCancelSeriesAfterAddingGuest(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	const series = "DTSTAMP:20270301T120000Z\r\nDTSTART:20270302T110000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Lunch\r\nDESCRIPTION:Bring snacks"
+	const organizer = "ORGANIZER:mailto:owner@example.com"
+	for _, raw := range [][]byte{
+		calendarDocument("PUBLISH", series),
+		calendarDocument("PUBLISH", series+"\r\n"+organizer+"\r\nATTENDEE:mailto:guest@example.com\r\nSEQUENCE:1"),
+		calendarDocument("CANCEL", organizer+"\r\nDTSTAMP:20270301T130000Z\r\nSEQUENCE:2\r\nSUMMARY:Lunch\r\nRRULE:FREQ=DAILY;COUNT=2"),
+	} {
+		_, err := importICalendarForTest(t, st, source, raw)
+		require.NoError(t, err)
+	}
+	ids := emailEvents(t, st, source)
+	require.Len(t, ids, 1)
+	event := calendarRows(t, st, ids[0])[0].Event
+	assert.Equal(t, "cancelled", event.Status)
+	assert.Equal(t, "series", event.Kind)
+	require.NotNil(t, event.Start)
+	assert.Equal(t, time.Date(2027, 3, 2, 11, 0, 0, 0, time.UTC), event.Start.UTC())
+	var emails []string
+	for _, attendee := range event.Attendees {
+		emails = append(emails, attendee.Email)
+	}
+	assert.Contains(t, emails, "guest@example.com")
+	raw, err := st.GetMessageRaw(ids[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "DESCRIPTION:Bring snacks")
+}
+
+func TestICalendarNameSearch(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER;CN=Brackenridge:mailto:host@example.org\r\nATTENDEE:mailto:host@example.org\r\nATTENDEE;CN=Wintergreen:mailto:guest@example.org")
+	_, err := importICalendarForTest(t, st, icsSource(t, st), raw)
+	require.NoError(t, err)
+	for _, name := range []string{"Brackenridge", "Wintergreen"} {
+		_, total, err := st.SearchMessagesQueryContext(t.Context(), search.Parse(name), 0, 10)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, total, name)
+	}
+}
+
+func TestCalendarSeriesRejectsTimedMoveAfterAllDayChange(t *testing.T) {
+	series, err := PrepareICalendar(calendarDocument("REQUEST", "DTSTAMP:20270302T120000Z\r\nDTSTART;VALUE=DATE:20270302\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:All day"))
+	require.NoError(t, err)
+	family, err := PrepareICalendar(calendarFamilyDocument())
+	require.NoError(t, err)
+	generated, known := calendarSeriesGenerates(t.Context(), series[0], family[1])
+	assert.False(t, generated)
+	assert.True(t, known)
 }

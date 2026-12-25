@@ -85,19 +85,13 @@ func parseComposeAddresses(name string, values []string) ([]*mail.Address, error
 }
 
 func renderPlainTextDraft(envelope plainTextEnvelope, body string, now time.Time) (ReplyDraft, error) {
-	if len(envelope.From) != 1 {
-		return ReplyDraft{}, errors.New("draft requires one From address")
+	if err := validatePlainTextEnvelope(envelope); err != nil {
+		return ReplyDraft{}, err
 	}
 	fromValue := formatAddresses(envelope.From)
 	toValue := formatAddresses(envelope.To)
 	ccValue := formatAddresses(envelope.Cc)
 	bccValue := formatAddresses(envelope.Bcc)
-	replyToValue := formatAddresses(envelope.ReplyTo)
-	for _, value := range []string{fromValue, toValue, ccValue, bccValue, replyToValue, envelope.Subject} {
-		if value != "" && !validHeaderValue(value) {
-			return ReplyDraft{}, errors.New("invalid draft header")
-		}
-	}
 
 	var raw bytes.Buffer
 	writeHeader := func(name, value string) {
@@ -114,9 +108,7 @@ func renderPlainTextDraft(envelope plainTextEnvelope, body string, now time.Time
 	if bccValue != "" {
 		writeHeader("Bcc", bccValue)
 	}
-	if replyToValue != "" {
-		writeHeader("Reply-To", replyToValue)
-	}
+	envelope.Routing.writeHeaders(&raw)
 	if envelope.Subject != "" {
 		if isASCII(envelope.Subject) {
 			writeHeader("Subject", envelope.Subject)
@@ -149,4 +141,21 @@ func renderPlainTextDraft(envelope plainTextEnvelope, body string, now time.Time
 		return ReplyDraft{}, fmt.Errorf("parse composed draft: %w", err)
 	}
 	return ReplyDraft{Raw: raw.Bytes(), Parsed: parsed}, nil
+}
+
+func validatePlainTextEnvelope(envelope plainTextEnvelope) error {
+	if len(envelope.From) != 1 {
+		return errors.New("draft requires one From address")
+	}
+	fromValue := formatAddresses(envelope.From)
+	toValue := formatAddresses(envelope.To)
+	ccValue := formatAddresses(envelope.Cc)
+	bccValue := formatAddresses(envelope.Bcc)
+	for _, value := range []string{fromValue, toValue, ccValue, bccValue, envelope.Subject} {
+		if value != "" && !validHeaderValue(value) {
+			return errors.New("invalid draft header")
+		}
+	}
+
+	return nil
 }

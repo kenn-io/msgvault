@@ -164,16 +164,14 @@ func setupActiveGeneration(ctx context.Context, backend vector.Backend, fingerpr
 	if err != nil {
 		return nil, fmt.Errorf("lookup active generation: %w", err)
 	}
-	if active.Fingerprint != fingerprint && vector.NewerGenerationPolicy(active.Fingerprint) {
-		return nil, fmt.Errorf("active generation %d uses an unknown or newer embedding policy; use a newer msgvault to replace it, or retire it explicitly with msgvault embeddings retire %d", active.ID, active.ID)
+	if active.Fingerprint != fingerprint && vector.NewerGenerationPolicy(active) {
+		return nil, fmt.Errorf("active generation %d uses an unknown or newer embedding policy; use a newer msgvault to replace it, or retire it explicitly with msgvault embeddings retire --force-active %d", active.ID, active.ID)
 	}
 	return &active, nil
 }
 
-// refuseNewerBuilding fails when an unfinished index differs from the
-// fingerprint and uses an unknown or newer embedding policy.
-func refuseNewerBuilding(building *vector.Generation, fingerprint string) error {
-	if building != nil && building.Fingerprint != fingerprint && vector.NewerGenerationPolicy(building.Fingerprint) {
+func refuseNewerBuilding(building *vector.Generation) error {
+	if vector.NewerGenerationPolicy(*building) {
 		return fmt.Errorf("unfinished generation %d uses an unknown or newer embedding policy; use a newer msgvault to finish it, or retire it explicitly with msgvault embeddings retire %d", building.ID, building.ID)
 	}
 	return nil

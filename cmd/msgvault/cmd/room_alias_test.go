@@ -7,7 +7,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -22,9 +24,9 @@ func TestRoomAliasDetailUsesLiveMembershipBeforeCacheRebuild(t *testing.T) {
 		SentAt: sql.NullTime{Time: f.lastAt.Add(time.Hour), Valid: true},
 	})
 	requirements.NoError(f.store.ReplaceMessageRecipients(message, "to", []int64{room}, []string{"Room"}))
-	_, err = buildCache(t.Context(), f.dbPath, f.analyticsDir, true)
+	_, err = cachebuild.Build(t.Context(), f.dbPath, f.analyticsDir, true)
 	requirements.NoError(err)
-	engine, err := query.NewDuckDBEngine(t.Context(), f.analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), f.analyticsDir, "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() {
 		if engine != nil {
@@ -48,9 +50,9 @@ func TestRoomAliasDetailUsesLiveMembershipBeforeCacheRebuild(t *testing.T) {
 	// Retain the linked cache while the live store removes the link.
 	requirements.NoError(engine.Close())
 	engine = nil
-	_, err = buildCache(t.Context(), f.dbPath, f.analyticsDir, true)
+	_, err = cachebuild.Build(t.Context(), f.dbPath, f.analyticsDir, true)
 	requirements.NoError(err)
-	engine, err = query.NewDuckDBEngine(t.Context(), f.analyticsDir, "", nil)
+	engine, err = analytics.Open(t.Context(), f.analyticsDir, "", nil)
 	requirements.NoError(err)
 	_, err = f.store.UnlinkParticipants(room, f.personID)
 	requirements.NoError(err)

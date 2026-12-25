@@ -787,6 +787,11 @@ func assembleOrdinaryDocument(row AssemblyMessage, policy AssemblyPolicy) (Docum
 	if len(chunks) == 0 {
 		return Document{}, false
 	}
+	for i := range chunks {
+		// A chunk is a part of the text. Without a copy, each document of a
+		// batch keeps the whole body of its message in memory.
+		chunks[i].Text = strings.Clone(chunks[i].Text)
+	}
 	key := "message:" + strconv.FormatInt(row.ID, 10)
 	return Document{
 		Key: key, Kind: "ordinary-message", ScopeKey: key,

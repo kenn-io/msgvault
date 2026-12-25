@@ -15,7 +15,7 @@ type MessageTagStore interface {
 	MessageTags(ctx context.Context, id int64, change *emailtags.MessageTagChange, mailbox string, acquireWrite func(context.Context) (func(), error)) (*emailtags.MessageTagResult, error)
 }
 
-func (s *Server) registerEmailTagRoutes(api huma.API) {
+func registerEmailTagRoutes(api huma.API) {
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
 		id, summary := "getMessageTags", "Read native email tags"
 		if method == http.MethodPost {
@@ -34,7 +34,7 @@ func (s *Server) registerEmailTagRoutes(api huma.API) {
 				op.Responses[key] = response
 			}
 		}
-		registerRawHumaRoute(api, op, s.handleMessageTags)
+		registerRawHumaRoute(api, op, withServer((*Server).handleMessageTags))
 	}
 }
 

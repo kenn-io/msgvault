@@ -14,13 +14,13 @@ type MuesliImporter interface {
 	ImportMuesli(ctx context.Context, req muesli.RemoteRequest) (muesli.RemoteResult, error)
 }
 
-func (s *Server) registerMuesliImportRoute(api huma.API) {
-	s.registerMuesliRecordingRoute(api)
+func registerMuesliImportRoute(api huma.API) {
+	registerMuesliRecordingRoute(api)
 	op := rawAPIV1Operation("importMuesli", http.MethodPost, "/import/muesli", "Import one recorder-local Muesli meeting")
 	op.RequestBody = jsonRequestBodyFor[muesli.RemoteRequest](api)
 	op.Responses = jsonResponsesFor[muesli.RemoteResult](api, http.StatusOK, http.StatusCreated)
 	op.Errors = []int{400, 401, 404, 413, 415, 422, 500, 503}
-	registerRawHumaRoute(api, op, s.handleMuesliImport)
+	registerRawHumaRoute(api, op, withServer((*Server).handleMuesliImport))
 }
 
 var muesliImportErrors = recorderImportErrors{"Muesli", muesli.ErrRemoteMalformed, muesli.ErrRemoteTooLarge, muesli.ErrRemoteValidation, muesli.ErrRemoteRecordValidation}

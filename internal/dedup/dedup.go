@@ -36,17 +36,12 @@
 package dedup
 
 import (
-	"bufio"
-	"bytes"
-	"compress/zlib"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net/textproto"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -198,6 +193,8 @@ type DuplicateMessage struct {
 	FromEmail        string
 	MatchedIdentity  bool
 
+	conversationID int64
+	conversation   conversationRank
 	normalizedHash string
 	appleParts     []msgmime.PartFingerprint
 }
@@ -213,18 +210,22 @@ func (m DuplicateMessage) IsSentCopy() bool {
 
 // Report summarises the results of a dedup scan.
 type Report struct {
-	TotalMessages              int64
-	DuplicateGroups            int
-	DuplicateMessages          int            // messages that would be pruned
-	BySourcePair               map[string]int // "gmail+mbox" -> groups
-	SampleGroups               []DuplicateGroup
-	Groups                     []DuplicateGroup
-	RFC822IDsReady             int64
-	BackfillCandidates         int64
-	BackfillFailed             int64
-	BackfillPlanDigest         string
-	rfc822Backfill             store.RFC822IDBackfillPlan
-	ContentHashGroups          int
+	TotalMessages      int64
+	DuplicateGroups    int
+	DuplicateMessages  int            // messages that would be pruned
+	BySourcePair       map[string]int // "gmail+mbox" -> groups
+	SampleGroups       []DuplicateGroup
+	Groups             []DuplicateGroup
+	RFC822IDsReady     int64
+	BackfillCandidates int64
+	BackfillFailed     int64
+	BackfillPlanDigest string
+	rfc822Backfill     store.RFC822IDBackfillPlan
+	ContentHashGroups  int
+	// SharedMessageIDs counts Message-IDs that different emails use. These
+	// emails are not duplicates of each other.
+	SharedMessageIDs           int
+	sharedIDMessages           []int64 // already compared by content, so the content-hash pass skips them
 	SkippedDecompressionErrors int
 }
 
@@ -400,9 +401,45 @@ func rawMessageIDs(messagesByGroup map[string][]store.DuplicateMessageRow) []int
 	return ids
 }
 
+type copyStatus uint8
+
+const (
+	pinned copyStatus = iota // A message outside duplicate groups stays where it is.
+	movable
+	excluded
+)
+
+type conversationRank struct {
+	newest       time.Time
+	count        int
+	pinned       bool
+	newestPinned time.Time
+}
+
+func rankConversations(rows []store.DuplicateConversationMessage, status map[int64]copyStatus) map[int64]conversationRank {
+	ranks := make(map[int64]conversationRank)
+	for _, m := range rows {
+		rank := ranks[m.ConversationID]
+		rank.count++
+		if status[m.ID] != excluded && m.SentAt.Valid && m.SentAt.Time.After(rank.newest) {
+			rank.newest = m.SentAt.Time
+		}
+		if status[m.ID] == pinned {
+			rank.pinned = true
+			if m.SentAt.Valid && m.SentAt.Time.After(rank.newestPinned) {
+				rank.newestPinned = m.SentAt.Time
+			}
+		}
+		ranks[m.ConversationID] = rank
+	}
+	return ranks
+}
+
 func (e *Engine) appendMessageIDGroups(
 	ctx context.Context, report *Report, data scanData,
 ) error {
+	status := make(map[int64]copyStatus)
+	var ids []int64
 	for _, storeGroup := range data.groups {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -426,8 +463,54 @@ func (e *Engine) appendMessageIDGroups(
 		if len(group.Messages) < 2 {
 			continue
 		}
-		e.selectSurvivor(&group)
-		report.Groups = append(report.Groups, group)
+		reader := newContentReader(e.store)
+		emails, err := splitByContent(ctx, reader, group.Messages)
+		if err != nil {
+			return err
+		}
+		if len(emails) > 1 {
+			report.SharedMessageIDs++
+			if emails, err = sameContent(ctx, reader, group.Messages); err != nil {
+				return err
+			}
+			for _, message := range group.Messages {
+				report.sharedIDMessages = append(report.sharedIDMessages, message.ID)
+			}
+		}
+		for _, copies := range emails {
+			if len(copies) < 2 {
+				continue
+			}
+			group := DuplicateGroup{Key: group.Key, KeyType: group.KeyType, Messages: copies}
+			report.Groups = append(report.Groups, group)
+			for _, m := range copies {
+				status[m.ID] = excluded
+				ids = append(ids, m.conversationID)
+			}
+			finalists, _ := e.survivorCandidates(&group)
+			id := copies[finalists[0]].conversationID
+			state := pinned
+			if slices.ContainsFunc(finalists, func(i int) bool { return copies[i].conversationID != id }) {
+				state = movable
+			}
+			for _, i := range finalists {
+				status[copies[i].ID] = state
+			}
+		}
+	}
+	slices.Sort(ids)
+	rows, err := e.store.DuplicateConversationMessages(ctx, slices.Compact(ids), e.config.AccountSourceIDs...)
+	if err != nil {
+		return fmt.Errorf("load duplicate conversations: %w", err)
+	}
+	ranks := rankConversations(rows, status)
+	for i := range report.Groups {
+		group := &report.Groups[i]
+		for j := range group.Messages {
+			m := &group.Messages[j]
+			m.conversation = ranks[m.conversationID]
+		}
+		e.selectSurvivor(group)
 	}
 	return nil
 }
@@ -451,13 +534,16 @@ func (e *Engine) duplicateMessage(
 		HasAttachments: row.HasAttachments, LabelCount: row.LabelCount,
 		ArchivedAt: row.ArchivedAt, IsFromMe: row.IsFromMe,
 		HasSentLabel: row.HasSentLabel, FromEmail: row.FromEmail,
-		MatchedIdentity: matched, normalizedHash: rawInfo.normalizedHash,
+		conversationID: row.ConversationID, MatchedIdentity: matched, normalizedHash: rawInfo.normalizedHash,
 		appleParts: rawInfo.appleParts,
 	}
 }
 
 func (e *Engine) appendContentHashGroups(ctx context.Context, report *Report) error {
 	excludeIDs := make(map[int64]bool, len(report.Groups)*2)
+	for _, id := range report.sharedIDMessages {
+		excludeIDs[id] = true
+	}
 	messageIDSurvivors := make(map[int64]bool, len(report.Groups))
 	for _, group := range report.Groups {
 		for i, message := range group.Messages {
@@ -587,7 +673,7 @@ func (e *Engine) scanNormalizedHashGroups(
 	for range numWorkers {
 		wg.Go(func() {
 			for item := range work {
-				hash, err := normalizedRawMIMEHash(item.rawData, item.compress)
+				hash, err := msgmime.NormalizedRawMIMEHash(item.rawData, item.compress)
 				if err != nil {
 					if decompressionFailures.Add(1) <= maxDecompressionWarns {
 						e.logger.Warn("content-hash: raw MIME fingerprint failed",
@@ -700,120 +786,6 @@ func (e *Engine) scanNormalizedHashGroups(
 	return groups, skipped, nil
 }
 
-// transportHeaders vary across otherwise-identical copies of the same email.
-var transportHeaders = map[string]bool{
-	"Received":                   true,
-	"Delivered-To":               true,
-	"Return-Path":                true,
-	"X-Received":                 true,
-	"X-Gmail-Labels":             true,
-	"X-Gmail-Received":           true,
-	"X-Google-Smtp-Source":       true,
-	"X-Gm-Message-State":         true,
-	"Authentication-Results":     true,
-	"Dkim-Signature":             true,
-	"Arc-Seal":                   true,
-	"Arc-Message-Signature":      true,
-	"Arc-Authentication-Results": true,
-	"X-Google-Dkim-Signature":    true,
-	"X-Forwarded-To":             true,
-	"X-Forwarded-For":            true,
-	"X-Original-To":              true,
-	"X-Apple-Mail-Labels":        true,
-}
-
-// normalizeRawMIME strips transport/export-specific headers before hashing.
-func normalizeRawMIME(raw []byte) []byte {
-	crlfEnd := bytes.Index(raw, []byte("\r\n\r\n"))
-	lfEnd := bytes.Index(raw, []byte("\n\n"))
-	headerEnd := -1
-	switch {
-	case crlfEnd >= 0 && lfEnd >= 0:
-		headerEnd = min(crlfEnd, lfEnd)
-	case crlfEnd >= 0:
-		headerEnd = crlfEnd
-	case lfEnd >= 0:
-		headerEnd = lfEnd
-	}
-	if headerEnd == -1 {
-		return raw
-	}
-
-	headerSection := raw[:headerEnd]
-	// Find the start of the actual body after the blank line.
-	var bodyStart int
-	switch {
-	case bytes.HasPrefix(raw[headerEnd:], []byte("\r\n\r\n")):
-		bodyStart = headerEnd + 4
-	case bytes.HasPrefix(raw[headerEnd:], []byte("\n\n")):
-		bodyStart = headerEnd + 2
-	default:
-		return raw
-	}
-	body := raw[bodyStart:]
-
-	// Copy headerSection before appending to avoid mutating the
-	// underlying raw buffer (headerSection is a sub-slice of raw).
-	hdrBuf := make([]byte, len(headerSection)+4)
-	copy(hdrBuf, headerSection)
-	copy(hdrBuf[len(headerSection):], "\r\n\r\n")
-	reader := textproto.NewReader(bufio.NewReader(bytes.NewReader(hdrBuf)))
-	mimeHeader, err := reader.ReadMIMEHeader()
-	if err != nil {
-		return raw
-	}
-
-	var kept []string
-	for key := range mimeHeader {
-		if !transportHeaders[textproto.CanonicalMIMEHeaderKey(key)] {
-			kept = append(kept, key)
-		}
-	}
-	sort.Strings(kept)
-
-	var buf bytes.Buffer
-	for _, key := range kept {
-		for _, val := range mimeHeader[key] {
-			fmt.Fprintf(&buf, "%s: %s\n", key, val)
-		}
-	}
-	buf.WriteString("\n") // canonical header/body separator
-	buf.Write(body)
-	return buf.Bytes()
-}
-
-func sha256Hex(data []byte) string {
-	h := sha256.Sum256(data)
-	return hex.EncodeToString(h[:])
-}
-
-func normalizedRawMIMEHash(raw []byte, compression string) (string, error) {
-	raw, err := decodeRawMIME(raw, compression)
-	if err != nil {
-		return "", err
-	}
-	return sha256Hex(normalizeRawMIME(raw)), nil
-}
-
-func decodeRawMIME(raw []byte, compression string) ([]byte, error) {
-	if compression == "zlib" {
-		r, err := zlib.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return nil, fmt.Errorf("open zlib raw MIME: %w", err)
-		}
-		decompressed, readErr := io.ReadAll(r)
-		closeErr := r.Close()
-		if readErr != nil {
-			return nil, fmt.Errorf("decompress raw MIME: %w", readErr)
-		}
-		if closeErr != nil {
-			return nil, fmt.Errorf("close zlib raw MIME: %w", closeErr)
-		}
-		raw = decompressed
-	}
-	return raw, nil
-}
-
 type duplicateRawMIMEInfo struct {
 	normalizedHash  string
 	rfc822MessageID string
@@ -836,14 +808,14 @@ func (e *Engine) inspectDuplicateRawMIME(
 		messageIDs,
 		func(messageID int64, rawData []byte, compression string) {
 			info := duplicateRawMIMEInfo{messageIDChecked: true}
-			raw, decodeErr := decodeRawMIME(rawData, compression)
+			raw, decodeErr := msgmime.DecodeRawMIME(rawData, compression)
 			if decodeErr != nil {
 				infoByID[messageID] = info
 				e.logger.Warn("dedup: raw MIME fingerprint failed",
 					"message_id", messageID, "err", decodeErr)
 				return
 			}
-			info.normalizedHash = sha256Hex(normalizeRawMIME(raw))
+			info.normalizedHash = msgmime.ContentHash(raw)
 			parsed, parts, _ := msgmime.ParseWithRecoveryAndPartFingerprints(raw, "")
 			if parsed != nil {
 				info.rfc822MessageID = msgmime.NormalizeMessageID(parsed.MessageID)
@@ -879,7 +851,7 @@ func (e *Engine) fingerprintApplePlaceholderGroups(ctx context.Context, data sca
 	}
 	slices.Sort(ids)
 	return e.store.StreamMessageRawContext(ctx, ids, func(messageID int64, rawData []byte, compression string) {
-		raw, err := decodeRawMIME(rawData, compression)
+		raw, err := msgmime.DecodeRawMIME(rawData, compression)
 		if err != nil {
 			e.logger.Warn("dedup: raw MIME part fingerprint failed",
 				"message_id", messageID, "err", err)
@@ -909,6 +881,18 @@ func (e *Engine) selectSurvivor(group *DuplicateGroup) {
 		return
 	}
 
+	candidates, matchingPayload := e.survivorCandidates(group)
+	useConversation := slices.ContainsFunc(candidates, func(i int) bool { return group.Messages[i].conversation.count > 1 })
+	group.Survivor = candidates[0]
+	for _, i := range candidates[1:] {
+		if isBetter(group.Messages[i], group.Messages[group.Survivor], matchingPayload, useConversation) {
+			group.Survivor = i
+		}
+	}
+}
+
+// survivorCandidates keeps every copy tied at the conversation rule.
+func (e *Engine) survivorCandidates(group *DuplicateGroup) ([]int, bool) {
 	priorityMap := make(map[string]int)
 	for i, st := range e.config.SourcePreference {
 		priorityMap[st] = i
@@ -939,8 +923,8 @@ func (e *Engine) selectSurvivor(group *DuplicateGroup) {
 	// and pairwise comparisons cannot introduce ordering cycles. Only copies
 	// of the preferred source can survive, so only they must match. Content-hash
 	// groups carry no part fingerprints, so the gate stays off for them.
-	useAppleCompleteness := appleCopiesMatch(
-		group.Messages, preferredSourceCandidates(group.Messages, candidates, priorityMap))
+	preferred := preferredSourceCandidates(group.Messages, candidates, priorityMap)
+	useAppleCompleteness := appleCopiesMatch(group.Messages, preferred)
 
 	// Pairwise content checks can create a comparison cycle in mixed-hash
 	// groups. Enable completeness as one group-wide ordering tier instead.
@@ -953,16 +937,17 @@ func (e *Engine) selectSurvivor(group *DuplicateGroup) {
 		}
 	}
 
-	best := candidates[0]
-	for _, i := range candidates[1:] {
-		if e.isBetter(
-			group.Messages[i], group.Messages[best], priorityMap,
-			usePayloadCompleteness, useAppleCompleteness,
-		) {
-			best = i
+	best := preferred[:1]
+	for _, i := range preferred[1:] {
+		better, decided := copyPreference(group.Messages[i], group.Messages[best[0]], usePayloadCompleteness, useAppleCompleteness)
+		if better {
+			best = best[:0]
+		}
+		if better || !decided {
+			best = append(best, i)
 		}
 	}
-	group.Survivor = best
+	return best, usePayloadCompleteness
 }
 
 func preferredSourceCandidates(
@@ -1031,33 +1016,42 @@ func allIndexes(n int) []int {
 	return out
 }
 
-// isBetter returns true if candidate is a better survivor than current.
-// Attachment and payload-size metadata are trusted only when normalized raw
-// MIME proves that every eligible row contains the same message content.
-func (e *Engine) isBetter(
-	candidate, current DuplicateMessage,
-	priorityMap map[string]int,
-	usePayloadCompleteness, useAppleCompleteness bool,
-) bool {
-	candPri := sourcePriority(candidate.SourceType, priorityMap)
-	currPri := sourcePriority(current.SourceType, priorityMap)
-	if candPri != currPri {
-		return candPri < currPri
-	}
+func copyPreference(candidate, current DuplicateMessage, usePayloadCompleteness, useAppleCompleteness bool) (bool, bool) {
 	if candidate.HasRawMIME != current.HasRawMIME {
-		return candidate.HasRawMIME
+		return candidate.HasRawMIME, true
 	}
 	if useAppleCompleteness {
 		candPlaceholders := applePlaceholderCount(candidate.appleParts)
 		currPlaceholders := applePlaceholderCount(current.appleParts)
 		if candPlaceholders != currPlaceholders {
-			return candPlaceholders < currPlaceholders
+			return candPlaceholders < currPlaceholders, true
 		}
 	}
 	if usePayloadCompleteness {
-		if better, decided := payloadCompletenessPreference(candidate, current); decided {
-			return better
+		return payloadCompletenessPreference(candidate, current)
+	}
+	return false, false
+}
+
+func isBetter(candidate, current DuplicateMessage, usePayloadCompleteness, useConversation bool) bool {
+	a, b := candidate.conversation, current.conversation
+	if useConversation && candidate.conversationID != current.conversationID {
+		if !a.newest.Equal(b.newest) {
+			return a.newest.After(b.newest)
 		}
+		if a.pinned != b.pinned {
+			return a.pinned
+		}
+		if !a.newestPinned.Equal(b.newestPinned) {
+			return a.newestPinned.After(b.newestPinned)
+		}
+		if a.count != b.count {
+			return a.count > b.count
+		}
+		return candidate.conversationID < current.conversationID
+	}
+	if usePayloadCompleteness && candidate.PayloadBytes != current.PayloadBytes {
+		return candidate.PayloadBytes > current.PayloadBytes
 	}
 	if candidate.MetadataQuality != current.MetadataQuality {
 		return candidate.MetadataQuality > current.MetadataQuality
@@ -1077,9 +1071,6 @@ func payloadCompletenessPreference(candidate, current DuplicateMessage) (bool, b
 	}
 	if candidate.HasAttachments != current.HasAttachments {
 		return candidate.HasAttachments, true
-	}
-	if candidate.PayloadBytes != current.PayloadBytes {
-		return candidate.PayloadBytes > current.PayloadBytes, true
 	}
 	return false, false
 }
@@ -1542,7 +1533,7 @@ func dedupStrings(in []string) []string {
 }
 
 // Undo restores every message with the given batch ID and cancels any
-// pending deletion manifests that dedup created for that batch.
+// pending or retryable deletion manifests that dedup created for that batch.
 //
 // Manifest cancellation is best-effort: if cancelling one manifest
 // fails, the remaining manifests are still attempted, and any errors
@@ -1586,6 +1577,15 @@ func (e *Engine) Undo(ctx context.Context, batchID string) (int64, []string, err
 		return restored, nil, fmt.Errorf("list in-progress: %w", err)
 	}
 
+	failed, err := mgr.ListFailed()
+	if err != nil {
+		return restored, nil, fmt.Errorf("list failed: %w", err)
+	}
+	for _, m := range failed {
+		if m.Retryable() {
+			pending = append(pending, m)
+		}
+	}
 	var stillExecuting []string
 	var cancelErrs []error
 	cancelled := 0
@@ -1669,6 +1669,15 @@ func formatBackfillStatus(sb *strings.Builder, report *Report) {
 		fmt.Fprintf(sb,
 			"%d message%s could not provide a usable Message-ID and will be skipped.\n",
 			report.BackfillFailed, pluralSuffix(report.BackfillFailed))
+		wroteStatus = true
+	}
+	if report.SharedMessageIDs > 0 {
+		verb := "are"
+		if report.SharedMessageIDs == 1 {
+			verb = "is"
+		}
+		fmt.Fprintf(sb, "%d Message-ID%s %s used by messages with different content; these messages stay visible.\n",
+			report.SharedMessageIDs, pluralSuffix(int64(report.SharedMessageIDs)), verb)
 		wroteStatus = true
 	}
 	if wroteStatus {
@@ -1808,6 +1817,7 @@ func (e *Engine) formatDetectionMethodology(sb *strings.Builder) {
 	sb.WriteString("Detection:\n")
 	sb.WriteString("  Message-ID is primary; content-hash is a supplementary fallback.\n")
 	sb.WriteString("  Messages are grouped by the RFC822 Message-ID header.\n")
+	sb.WriteString("  Messages that share an ID but contradict each other in text, attachments, or date are kept apart.\n")
 	sb.WriteString("  Derivable Message-IDs missing from stored metadata are planned during the scan\n")
 	sb.WriteString("  and applied only after confirmation; dedup rescans and stops if the plan changes.")
 	if !e.config.ContentHashFallback {
@@ -1829,7 +1839,9 @@ func (e *Engine) formatSurvivorMethodology(sb *strings.Builder) {
 	}
 	sb.WriteString("  Tiebreakers: has raw MIME > for Message-ID groups whose preferred-source copies parse and match " +
 		"outside placeholders, fewer X-Apple-Content-Length placeholders > when all eligible copies have matching normalized MIME, " +
-		"more attachments > attachment signal > larger payload; then metadata quality > more labels > " +
+		"more attachments > attachment signal > for Message-ID groups with any remaining copy in a conversation with several messages, " +
+		"newest message the conversation can keep after earlier rules > newest message only that conversation can keep > " +
+		"most messages in the conversation > lower conversation ID > when all eligible copies have matching normalized MIME, larger payload; then metadata quality > more labels > " +
 		"earlier archived_at > lower id.\n")
 	sb.WriteString("  Metadata quality: one point each for native provider message ID, threading evidence, and Message-ID.\n\n")
 }

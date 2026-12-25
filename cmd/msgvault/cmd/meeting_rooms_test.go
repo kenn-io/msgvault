@@ -7,8 +7,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -28,9 +30,9 @@ func TestImportedMeetingRosterExcludesRoomGroups(t *testing.T) {
 	}, meetingarchive.UpsertOptions{})
 	requirements.NoError(err)
 	analyticsDir := filepath.Join(root, "analytics")
-	_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
+	_, err = cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { requirements.NoError(engine.Close()) })
 	for _, dimension := range []string{"participant", "domain"} {

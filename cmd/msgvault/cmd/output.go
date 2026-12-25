@@ -25,18 +25,18 @@ var (
 )
 
 // parseCommonFlags converts string flags to AggregateOptions.
-func parseCommonFlags() (query.AggregateOptions, error) {
+func parseCommonFlags(cmd *cobra.Command) (query.AggregateOptions, error) {
 	opts := query.DefaultAggregateOptions()
 
 	if aggLimit <= 0 {
-		return opts, fmt.Errorf("limit must be a positive integer, got %d", aggLimit)
+		return opts, usageErr(cmd, fmt.Errorf("limit must be a positive integer, got %d", aggLimit))
 	}
 	opts.Limit = aggLimit
 
 	if aggAfter != "" {
 		t, err := time.Parse("2006-01-02", aggAfter)
 		if err != nil {
-			return opts, fmt.Errorf("invalid after date: %w", err)
+			return opts, validationErr(cmd, fmt.Errorf("invalid after date: %w", err))
 		}
 		opts.After = &t
 	}
@@ -44,7 +44,7 @@ func parseCommonFlags() (query.AggregateOptions, error) {
 	if aggBefore != "" {
 		t, err := time.Parse("2006-01-02", aggBefore)
 		if err != nil {
-			return opts, fmt.Errorf("invalid before date: %w", err)
+			return opts, validationErr(cmd, fmt.Errorf("invalid before date: %w", err))
 		}
 		opts.Before = &t
 	}

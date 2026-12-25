@@ -72,12 +72,13 @@ func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 		},
 	} {
 		for _, outcome := range []struct {
-			name                                             string
-			indexState                                       string
-			fails, paused, outputFails, json, body, nonempty bool
+			name                                                      string
+			indexState                                                string
+			fails, paused, outputFails, json, body, nonempty, grouped bool
 		}{
 			{name: "success"},
 			{name: "nonempty", nonempty: true},
+			{name: "conversation", nonempty: true, grouped: true},
 			{name: "failure", fails: true},
 			{name: "building", indexState: "building"},
 			{name: "paused", paused: true},
@@ -89,7 +90,7 @@ func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 			if outcome.nonempty && action != "search" && action != "media" && action != "visual" && action != "vector" && action != "hybrid" {
 				continue
 			}
-			if outcome.indexState != "" && action != "search" {
+			if (outcome.indexState != "" || outcome.grouped) && action != "search" {
 				continue
 			}
 			if outcome.paused && action != "sync-omi" || outputFails && action != "show-message" {
@@ -130,6 +131,10 @@ func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 					}
 					switch action {
 					case "search":
+						if outcome.grouped {
+							_, _ = w.Write([]byte(`{"results":[],"conversations":[{"message":{"id":1,"subject":"Synthetic result"},"message_count":1,"participants":[]}]}`))
+							return
+						}
 						_, _ = fmt.Fprintf(w, `{"results":%s,"index_state":%q}`, results, outcome.indexState)
 					case "show-message":
 						_, _ = w.Write([]byte(`{"id":1,"message_type":"email"}`))
@@ -157,8 +162,9 @@ func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 				t.Cleanup(resetSearchFlags)
 				cmd := &cobra.Command{Use: action}
 				cmd.SetContext(configureRemoteSyncTest(t, server.URL))
-				if strings.HasPrefix(action, "sync") {
-					cmd.SetOut(&bytes.Buffer{})
+				var stdout bytes.Buffer
+				if strings.HasPrefix(action, "sync") || action == "visual" {
+					cmd.SetOut(&stdout)
 				} else {
 					cmd.SetOut(os.Stdout)
 				}
@@ -177,6 +183,9 @@ func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 					showMessageJSON, showMessageBodyOnly = outcome.json, outcome.body
 					t.Cleanup(func() { showMessageJSON, showMessageBodyOnly = oldJSON, oldBody })
 				}
+				if outcome.grouped {
+					searchGroupBy = "conversation"
+				}
 				err := run(cmd)
 				invocationFromCommand(cmd).sends.Wait(time.Second)
 				if fails || outputFails {
@@ -189,9 +198,10 @@ func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 				}
 				kind := map[string]string{"search": "text", "media": "text", "show-message": "", "visual": "semantic", "vector": "semantic", "hybrid": "hybrid"}[action]
 				if action == "sync-omi" && !fails {
-					output, ok := cmd.OutOrStdout().(*bytes.Buffer)
-					require.True(ok)
-					assert.Equal("Omi sync output", output.String())
+					assert.Equal("Omi sync output", stdout.String())
+				}
+				if action == "visual" && outcome.nonempty {
+					assert.Contains(stdout.String(), "unknown")
 				}
 				if action == "muesli-hook" || fails || outputFails || outcome.paused {
 					assert.Empty(events)

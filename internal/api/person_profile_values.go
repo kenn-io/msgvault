@@ -156,7 +156,7 @@ type PersonMediaInputRequest struct {
 	Envelope      ValueEnvelopeInput    `json:"envelope"`
 }
 
-func (s *Server) registerPersonProfileValueRoutes(api huma.API) {
+func registerPersonProfileValueRoutes(api huma.API) {
 	get := rawAPIV1Operation(
 		"getPersonStructuredProfile", http.MethodGet, "/people/{id}/profile",
 		"Get a person's current structured profile",
@@ -168,7 +168,7 @@ func (s *Server) registerPersonProfileValueRoutes(api huma.API) {
 	addPersonETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
 	addErrorResponses(api, get.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, get, s.handleGetPersonStructuredProfile)
+	registerRawHumaRoute(api, get, withServer((*Server).handleGetPersonStructuredProfile))
 
 	patch := rawAPIV1Operation(
 		"patchPersonStructuredProfile", http.MethodPatch, "/people/{id}/profile",
@@ -184,7 +184,7 @@ func (s *Server) registerPersonProfileValueRoutes(api huma.API) {
 	addErrorResponses(api, patch.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusPreconditionRequired, http.StatusRequestEntityTooLarge,
 		http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, patch, s.handlePatchPersonStructuredProfile)
+	registerRawHumaRoute(api, patch, withServer((*Server).handlePatchPersonStructuredProfile))
 
 	history := rawAPIV1Operation(
 		"getPersonProfileHistory", http.MethodGet, "/people/{id}/profile/history",
@@ -196,7 +196,7 @@ func (s *Server) registerPersonProfileValueRoutes(api huma.API) {
 	history.Responses = jsonResponsesFor[store.PersonProfileHistory](api)
 	addErrorResponses(api, history.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, history, s.handleGetPersonProfileHistory)
+	registerRawHumaRoute(api, history, withServer((*Server).handleGetPersonProfileHistory))
 
 	mediaContent := rawAPIV1Operation(
 		"getPersonProfileMediaContent", http.MethodGet,
@@ -213,7 +213,7 @@ func (s *Server) registerPersonProfileValueRoutes(api huma.API) {
 		http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound,
 		http.StatusInternalServerError, http.StatusServiceUnavailable,
 	)
-	registerRawHumaRoute(api, mediaContent, s.handleGetPersonProfileMediaContent)
+	registerRawHumaRoute(api, mediaContent, withServer((*Server).handleGetPersonProfileMediaContent))
 }
 
 func (s *Server) handleGetPersonStructuredProfile(w http.ResponseWriter, r *http.Request) {

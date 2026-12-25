@@ -15,6 +15,10 @@ func TestParseAutomationSignals(t *testing.T) {
 		want          AutomationSignals
 	}{
 		{"ordinary", "", AutomationSignals{}},
+		{"autorespond false", "X-Autorespond: FaLsE\n", AutomationSignals{}},
+		{"autorespond zero", "X-Autorespond: 0\n", AutomationSignals{}},
+		{"autorespond custom", "X-Autorespond: vacation\n", AutomationSignals{AutoSubmitted: true}},
+		{"reaction attachment", "Content-Type: text/vnd.google.email-reaction+json\nContent-Disposition: attachment\n", AutomationSignals{}},
 		{"list id", "List-Id: Updates <updates.example.test>\n", AutomationSignals{ListID: true}},
 		{"bulk", "Precedence: BuLk\n", AutomationSignals{PrecedenceBulk: true}},
 		{"list", "Precedence: list\n", AutomationSignals{PrecedenceBulk: true}},
@@ -33,6 +37,16 @@ func TestParseAutomationSignals(t *testing.T) {
 			assert.Equal(t, tt.want, msg.AutomationSignals())
 		})
 	}
+}
+
+func TestMixedReactionWithQuestion(t *testing.T) {
+	raw := "From: alex@example.test\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n" +
+		"--x\r\nContent-Type: text/plain\r\n\r\nCan you review this?\r\n" +
+		"--x\r\nContent-Type: text/vnd.google.email-reaction+json\r\nContent-Disposition: inline\r\n\r\n" +
+		`{"version":1,"emoji":"👍"}` + "\r\n--x--\r\n"
+	msg, err := Parse([]byte(raw))
+	require.NoError(t, err)
+	assert.False(t, msg.AutomationSignals().ReactionPart)
 }
 
 func TestParseAutomationNestedCalendar(t *testing.T) {

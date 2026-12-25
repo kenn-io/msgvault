@@ -13,14 +13,14 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 )
 
-func policyTestMux(srv *Server) *http.ServeMux {
+func policyTestMux(srv *Server) http.Handler {
 	mux := http.NewServeMux()
-	api := srv.setupHumaAPI(mux)
-	v1 := srv.setupAPIV1Group(api)
+	api := setupHumaAPI(mux, "")
+	v1 := setupAPIV1Group(api)
 	registerRawHumaRoute(v1, rawAPIV1Operation("unclassifiedTestOperation", http.MethodGet, "/policy-test/unclassifiedTestOperation", "Exercise operation authorization"), func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
-	return mux
+	return srv.serve(mux)
 }
 
 func TestUnknownOperationRetainsCredentialBoundariesHTTP(t *testing.T) {

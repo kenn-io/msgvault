@@ -15,14 +15,14 @@ const (
 	maxMCPEventsRequestBytes = 64 << 10
 )
 
-func (s *Server) registerMCPEventsRoutes(apiV1 huma.API) {
+func registerMCPEventsRoutes(apiV1 huma.API) {
 	registerMCPEventsMutation[mcpevents.MCPEventsSubscribeRequest, mcpevents.MCPEventsSubscribeResult](
 		apiV1, "mcpEventsSubscribe", http.MethodPost, "/mcp-events/subscribe",
-		"Subscribe to native MCP Events", s.handleMCPEventsSubscribe,
+		"Subscribe to native MCP Events", withServer((*Server).handleMCPEventsSubscribe),
 	)
 	registerMCPEventsMutation[mcpevents.MCPEventsUnsubscribeRequest, mcpevents.MCPEventsUnsubscribeResult](
 		apiV1, "mcpEventsUnsubscribe", http.MethodPost, "/mcp-events/unsubscribe",
-		"Unsubscribe from native MCP Events", s.handleMCPEventsUnsubscribe,
+		"Unsubscribe from native MCP Events", withServer((*Server).handleMCPEventsUnsubscribe),
 	)
 }
 

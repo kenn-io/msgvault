@@ -20,19 +20,19 @@ type PersonTierStore interface {
 
 var _ PersonTierStore = (*store.Store)(nil)
 
-func (s *Server) registerPersonTierRoutes(api huma.API) {
+func registerPersonTierRoutes(api huma.API) {
 	preview := rawAPIV1Operation("previewPersonTiers", http.MethodGet,
 		"/people/tiers", "List saved people in tier 1 or 2")
 	preview.Responses = jsonResponsesFor[store.PersonTierPreview](api)
 	addErrorResponses(api, preview.Responses, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, preview, s.handlePreviewPersonTiers)
+	registerRawHumaRoute(api, preview, withServer((*Server).handlePreviewPersonTiers))
 
 	explain := rawAPIV1Operation("explainPersonTier", http.MethodGet,
 		"/people/{id}/tier", "Show every count behind one person's tier")
 	addPersonIDParameter(&explain)
 	explain.Responses = jsonResponsesFor[store.PersonTierExplanation](api)
 	addErrorResponses(api, explain.Responses, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, explain, s.handleExplainPersonTier)
+	registerRawHumaRoute(api, explain, withServer((*Server).handleExplainPersonTier))
 }
 
 func (s *Server) handlePreviewPersonTiers(w http.ResponseWriter, r *http.Request) {

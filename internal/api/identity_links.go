@@ -368,18 +368,18 @@ type IdentityLinkResponse struct {
 	CacheState       string `json:"cache_state" enum:"ready,stale"`
 }
 
-func (s *Server) registerIdentityLinkRoutes(api huma.API) {
+func registerIdentityLinkRoutes(api huma.API) {
 	registerAPIV1RawHumaJSONRouteWithErrors[IdentityLinkResponse](api, "refreshIdentityCache", http.MethodPost,
-		"/identity/cache-refresh", "Refresh identity datasets", s.handleRefreshIdentityCache, http.StatusServiceUnavailable)
+		"/identity/cache-refresh", "Refresh identity datasets", withServer((*Server).handleRefreshIdentityCache), http.StatusServiceUnavailable)
 	link := rawAPIV1Operation("linkIdentityParticipants", http.MethodPost,
 		"/identity/links", "Assert two participants are the same person")
 	link.RequestBody = jsonRequestBodyFor[IdentityLinkRequest](api)
 	link.Responses = jsonResponsesFor[IdentityLinkResponse](api)
 	link.Responses[httpStatusKey(http.StatusConflict)] = personMergeConflictResponseFor(api)
-	registerRawHumaRoute(api, link, s.handleLinkIdentity)
+	registerRawHumaRoute(api, link, withServer((*Server).handleLinkIdentity))
 	registerAPIV1RawHumaJSONRouteWithRequest[IdentityLinkRequest, IdentityLinkResponse](
 		api, "unlinkIdentityParticipants", http.MethodPost, "/identity/unlinks",
-		"Remove a link edge between two participants", s.handleUnlinkIdentity,
+		"Remove a link edge between two participants", withServer((*Server).handleUnlinkIdentity),
 	)
 }
 

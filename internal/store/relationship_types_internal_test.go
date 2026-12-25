@@ -9,10 +9,7 @@ import (
 
 func TestCheckRelationshipTypeDeleteCASResultRejectsZeroAffectedRows(t *testing.T) {
 	require := require.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "relationship-types.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "relationship-types.db"))
 
 	created, err := st.CreateRelationshipTypeContext(t.Context(), RelationshipTypeInput{
 		Slug: "mentor", ForwardLabel: "mentor", ReverseLabel: "mentee",

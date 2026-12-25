@@ -24,7 +24,7 @@ func newMediaCmd(open func(context.Context) (*daemonclient.Client, func(), error
 	search := &cobra.Command{Use: "search <query>", Short: "Find transcript and document text in visible messages", Args: cobra.MinimumNArgs(1), RunE: func(command *cobra.Command, args []string) (result error) {
 		request.Query = strings.Join(args, " ")
 		if request.Limit < 1 || (command.Flags().Changed("person") && request.PersonID <= 0) {
-			return errors.New("limit and explicit --person must be positive")
+			return usageErr(command, errors.New("limit and explicit --person must be positive"))
 		}
 		request.Directions = make([]personscope.Direction, len(directions))
 		for i, direction := range directions {

@@ -48,7 +48,11 @@ var muesliHookCmd = &cobra.Command{
   msgvault muesli-hook --install /path/to/launchers`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		if muesliHookInstall != "" {
-			path, err := installMuesliHook(muesliHookInstall)
+			executable, err := os.Executable()
+			if err != nil {
+				return fmt.Errorf("install Muesli hook: %w", err)
+			}
+			path, err := installMuesliHook(muesliHookInstall, executable, os.Args[0])
 			if err == nil {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), path)
 			}
@@ -80,11 +84,7 @@ var muesliHookCmd = &cobra.Command{
 // keeps a package manager's stable path, such as Homebrew's bin symlink, so an
 // upgrade that removes the versioned file does not break the hook. Reinstalling
 // replaces an earlier hook link but never another file.
-func installMuesliHook(dir string) (string, error) {
-	executable, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("install Muesli hook: %w", err)
-	}
+func installMuesliHook(dir, executable, invokedAs string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("install Muesli hook: %w", err)
 	}
@@ -100,7 +100,7 @@ func installMuesliHook(dir string) (string, error) {
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("install Muesli hook: %w", err)
 	}
-	target := muesliHookTarget(executable, path)
+	target := muesliHookTarget(executable, invokedAs, path)
 	if hookEntry(target) == hookEntry(path) {
 		return "", fmt.Errorf("install Muesli hook: run the install from msgvault, not from %s", path)
 	}
@@ -120,8 +120,8 @@ func installMuesliHook(dir string) (string, error) {
 // muesliHookTarget prefers the invoked path over os.Executable, which resolves
 // symlinks on some platforms, when both name the same file. Reinstalling by
 // running the hook itself keeps the hook's current target.
-func muesliHookTarget(executable, hook string) string {
-	invoked, err := exec.LookPath(os.Args[0])
+func muesliHookTarget(executable, invokedAs, hook string) string {
+	invoked, err := exec.LookPath(invokedAs)
 	if err != nil {
 		return executable
 	}

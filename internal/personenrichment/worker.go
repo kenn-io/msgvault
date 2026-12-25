@@ -274,7 +274,7 @@ func (w *Worker) processLease(
 			safeFailure(FailureTransient, 0, "", "provider identity state unavailable"))
 	}
 	authorization, err := w.gate.Authorize(ctx, EgressInput{
-		Request: request, Profile: profile, KnownProviderPersonIDs: knownIDs,
+		Request: request, Profile: profile, KnownProviderPersonIDs: knownIDs, Person: input,
 	})
 	if err != nil {
 		switch {

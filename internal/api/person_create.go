@@ -14,7 +14,7 @@ type StandalonePersonStore interface {
 	CreateStandalonePersonContext(ctx context.Context, input store.PersonCreateInput) (*store.Person, error)
 }
 
-func (s *Server) registerStandalonePersonRoute(api huma.API) {
+func registerStandalonePersonRoute(api huma.API) {
 	op := rawAPIV1Operation("createStandalonePerson", http.MethodPost, "/people/create",
 		"Create a person without message participants")
 	op.Description = "Creates a durable profile with a new vCard UID and user-curated contact data. " +
@@ -26,7 +26,7 @@ func (s *Server) registerStandalonePersonRoute(api huma.API) {
 	addPersonETagHeader(op.Responses[httpStatusKey(http.StatusCreated)])
 	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
 	op.Responses[httpStatusKey(http.StatusConflict)] = jsonResponsesFor[PersonCreateErrorResponse](api, http.StatusConflict)[httpStatusKey(http.StatusConflict)]
-	registerRawHumaRoute(api, op, s.handleCreateStandalonePerson)
+	registerRawHumaRoute(api, op, withServer((*Server).handleCreateStandalonePerson))
 }
 
 func (s *Server) handleCreateStandalonePerson(w http.ResponseWriter, r *http.Request) {

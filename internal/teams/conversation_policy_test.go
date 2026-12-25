@@ -37,7 +37,7 @@ func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 	// from the real service.
 	now := time.Now()
 	var serverURL string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -52,7 +52,7 @@ func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 			}
 			members := []map[string]any{}
 			for i := range count {
-				members = append(members, map[string]any{"id": strconv.Itoa(i), "userId": fmt.Sprintf("user-%d", i), "email": fmt.Sprintf("user-%d@example.test", i)})
+				members = append(members, map[string]any{"id": strconv.Itoa(i), "userId": fmt.Sprintf("user-%d", i), "tenantId": "home", "email": fmt.Sprintf("user-%d@example.test", i)})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"value": members})
 		case strings.Contains(r.URL.Path, "/messages"):
@@ -102,7 +102,7 @@ func TestImporterColdPolicyRetainsTextAndMediaPolicy(t *testing.T) {
 			}
 			_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
 			requirements.NoError(err)
-			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 			sum, err := imp.Import(t.Context(), ImportOptions{Email: "user-0@example.test", AttachmentsDir: t.TempDir(), MediaPolicy: attachmentpolicy.Policy{MaxParticipants: 1}})
 			requirements.NoError(err)
 			assertions.EqualValues(1, sum.MessagesAdded)
@@ -138,7 +138,7 @@ func TestImporterColdPolicySameSyncActivityPromotion(t *testing.T) {
 			source, err := st.GetOrCreateSource("teams", "user-0@example.test")
 			requirements.NoError(err)
 			requirements.NoError(st.AddAccountIdentity(source.ID, "user-0@example.test", "manual"))
-			sum, importErr := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)).Import(t.Context(), ImportOptions{Email: "user-0@example.test"})
+			sum, importErr := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).Import(t.Context(), ImportOptions{Email: "user-0@example.test"})
 			requirements.NoError(importErr)
 			wantMessages := 1
 			if signal == "reply" {
@@ -166,7 +166,7 @@ func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
 			requirements.NoError(err)
 			requirements.NoError(st.AddAccountIdentity(source.ID, "user-0@example.test", "manual"))
 			serverURL := ""
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
 					return
 				}
@@ -185,7 +185,7 @@ func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
 					}
 					members := []any{}
 					for i := range count {
-						members = append(members, map[string]any{"id": strconv.Itoa(i), "userId": fmt.Sprintf("user-%d", i), "email": fmt.Sprintf("user-%d@example.test", i)})
+						members = append(members, map[string]any{"id": strconv.Itoa(i), "userId": fmt.Sprintf("user-%d", i), "tenantId": "home", "email": fmt.Sprintf("user-%d@example.test", i)})
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"value": members})
 				case strings.HasSuffix(r.URL.Path, "/replies"):
@@ -219,7 +219,7 @@ func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
 			}))
 			defer srv.Close()
 			serverURL = srv.URL
-			sum, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)).Import(t.Context(), ImportOptions{Email: "user-0@example.test", IncludeChannels: true})
+			sum, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).Import(t.Context(), ImportOptions{Email: "user-0@example.test", IncludeChannels: true})
 			requirements.NoError(err)
 			assertions.EqualValues(2, sum.ChannelsProcessed)
 			want := conversationpolicy.Cold
@@ -249,7 +249,7 @@ func TestImporterStopsWhenRosterCannotBeRecorded(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_roster_write BEFORE UPDATE OF metadata ON conversations
 		BEGIN SELECT RAISE(ABORT, 'synthetic roster write failure'); END`)
 	requirements.NoError(err)
-	sum, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)).Import(t.Context(), ImportOptions{Email: "user-0@example.test"})
+	sum, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).Import(t.Context(), ImportOptions{Email: "user-0@example.test"})
 	requirements.ErrorContains(err, "synthetic roster write failure")
 	assert.Zero(t, sum.MessagesProcessed, "messages are not imported against unrecorded membership")
 }
@@ -265,7 +265,7 @@ func TestImporterIdleSyncSkipsExclusivePolicyFence(t *testing.T) {
 	st := testutil.NewSQLiteTestStore(t)
 	_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
 	requirements.NoError(err)
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 
 	_, err = imp.Import(t.Context(), ImportOptions{Email: "user-0@example.test"})
 	requirements.NoError(err)
@@ -308,7 +308,7 @@ func TestImportMeetingCallNoteIsPolicyEligibleImmediately(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
 					return
 				}
@@ -335,7 +335,7 @@ func TestImportMeetingCallNoteIsPolicyEligibleImmediately(t *testing.T) {
 				_, err := st.ConfigureConversationPolicy(t.Context(), tc.settings, time.Now())
 				requirements.NoError(err)
 			}
-			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 			sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
 			requirements.NoError(err)
 
@@ -387,7 +387,7 @@ func TestImportMeetingCallRepeatSyncSkipsExclusivePolicyFence(t *testing.T) {
 				{"participant":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}}},
 				{"participant":{"user":{"id":"u2","displayName":"Bob","userIdentityType":"aadUser"}}}]}}`
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -412,7 +412,7 @@ func TestImportMeetingCallRepeatSyncSkipsExclusivePolicyFence(t *testing.T) {
 	st := testutil.NewSQLiteTestStore(t)
 	_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
 	requirements.NoError(err)
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 
 	_, err = imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Full: true})
 	requirements.NoError(err)
@@ -445,7 +445,7 @@ func TestImportMeetingCallNoteInheritsParentChatOverride(t *testing.T) {
 	noteProviderID := "call:" + escapeSourceIDPart(chatID) + ":" + escapeSourceIDPart("m1")
 	newServer := func(t *testing.T, chatMemberCount int) *httptest.Server {
 		t.Helper()
-		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		return httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 			if selfChatAbsent(w, r) {
 				return
 			}
@@ -500,7 +500,7 @@ func TestImportMeetingCallNoteInheritsParentChatOverride(t *testing.T) {
 		_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
 		requirements.NoError(err)
 
-		imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+		imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 		sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
 		requirements.NoError(err)
 
@@ -529,7 +529,7 @@ func TestImportMeetingCallNoteInheritsParentChatOverride(t *testing.T) {
 		_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
 		requirements.NoError(err)
 
-		imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+		imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 		sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
 		requirements.NoError(err)
 
@@ -568,7 +568,7 @@ func TestImportMeetingCallNoteInheritsParentChatOverride(t *testing.T) {
 		_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
 		requirements.NoError(err)
 
-		imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+		imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 		sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
 		requirements.NoError(err)
 
@@ -595,7 +595,7 @@ func TestImporterRecipientsFollowSenderMergeAfterRosterRead(t *testing.T) {
 			`SELECT source_id FROM conversations WHERE source_conversation_id = ?`), chatID).Scan(&sourceID))
 		require.NoError(st.SetConversationPolicyOverride(t.Context(), sourceID, chatID, tier))
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -606,8 +606,8 @@ func TestImporterRecipientsFollowSenderMergeAfterRosterRead(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			setTier(conversationpolicy.Cold)
 			_, _ = w.Write([]byte(`{"value":[
-				{"id":"mem1","userId":"aad-alice","email":"alice@example.test","displayName":"Alice"},
-				{"id":"mem2","userId":"aad-bob","email":"bob@example.test","displayName":"Bob"}
+				{"id":"mem1","userId":"user-0","tenantId":"home","email":"alice@example.test","displayName":"Alice"},
+				{"id":"mem2","userId":"aad-bob","tenantId":"home","email":"bob@example.test","displayName":"Bob"}
 			]}`))
 		case strings.Contains(r.URL.Path, "/messages"):
 			setTier(conversationpolicy.Full)
@@ -624,7 +624,7 @@ func TestImporterRecipientsFollowSenderMergeAfterRosterRead(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	summary, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
 	require.NoError(err)
 	assert.Zero(summary.Errors)

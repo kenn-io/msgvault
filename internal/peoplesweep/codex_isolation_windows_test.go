@@ -5,7 +5,6 @@ package peoplesweep
 import (
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,20 +22,14 @@ func TestCodexWindowsSnapshotPreservesExecutableSuffix(t *testing.T) {
 }
 
 func TestCodexWindowsVersionTimeoutTerminatesDescendantJob(t *testing.T) {
-	checks := assert.New(t)
 	must := require.New(t)
-	lateMarker := filepath.Join(t.TempDir(), "windows-descendant-marker")
+	lifeline := newCodexFixtureLifeline(t)
 	executable, contents := buildCodexIsolationExecutableFixture(t, codexIsolationExecutableFixture{
-		version: codexIsolationFixtureVersion, mode: "descendant", marker: lateMarker,
+		version: codexIsolationFixtureVersion, mode: "descendant", address: lifeline.address,
 	})
-	attestation, err := prepareReleasedCodexIsolation(
-		executable, CodexExecutionBoundaryV1, codexIsolationFixtureRegistry(contents),
-	)
-	must.NoError(err)
-	t.Cleanup(func() { must.NoError(attestation.Close()) })
+	attestation := prepareKilledCodexFixture(t, executable, contents)
 
-	_, err = codexExecutableVersion(t.Context(), attestation.VerifiedExecutable())
+	_, err := codexExecutableVersion(t.Context(), attestation.VerifiedExecutable(), codexFixtureDeadline)
 	must.Error(err)
-	time.Sleep(time.Second) //nolint:kennlint // sleeptest: waits past the fixture process's late write
-	checks.NoFileExists(lateMarker, "the Job Object must terminate the stdout-holding descendant")
+	assertCodexFixtureKilled(t, lifeline.connected(t), "the Job Object must terminate the stdout-holding descendant")
 }

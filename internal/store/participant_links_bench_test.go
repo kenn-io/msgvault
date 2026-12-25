@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -85,16 +84,7 @@ func seedDisjointOwnedParticipantLinks(tb testing.TB, st *Store, unlinked, edges
 func BenchmarkMergeParticipantsUnrelatedEdges(b *testing.B) {
 	for _, edges := range []int{1000, 10000, 100000} {
 		b.Run(strconv.Itoa(edges), func(b *testing.B) {
-			var st *Store
-			if testDB := os.Getenv("MSGVAULT_TEST_DB"); IsPostgresURL(testDB) {
-				st = newUninitializedPGStoreInternal(b, testDB)
-			} else {
-				var err error
-				st, err = OpenForTest(b.Context(), filepath.Join(b.TempDir(), "merge.db"))
-				require.NoError(b, err)
-				b.Cleanup(func() { require.NoError(b, st.Close()) })
-			}
-			require.NoError(b, st.InitSchema())
+			st := openBenchStore(b)
 			seedDisjointOwnedParticipantLinks(b, st, 0, edges)
 			override := ""
 			if st.IsPostgreSQL() {

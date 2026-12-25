@@ -16,10 +16,8 @@ import (
 
 func TestDocumentSearchPersonScopeUsesMessageAndDeliveryPK(t *testing.T) {
 	dbtest.SkipIfPostgres(t, "SQLite query plan")
-	s, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "plan.db"))
-	require.NoError(t, err)
+	s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "plan.db"))
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	require.NoError(t, s.InitSchema())
 
 	ctx := t.Context()
 	src, err := s.GetOrCreateSource("gmail", "plan@example.com")

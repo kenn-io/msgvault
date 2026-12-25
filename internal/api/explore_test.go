@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -106,6 +108,15 @@ func TestExploreOldestFirstPagesAndBindsCursorToDirection(t *testing.T) {
 	var page ExploreHTTPResponse
 	requirements.NoError(json.Unmarshal(first.Body.Bytes(), &page))
 	requirements.NotEmpty(page.NextCursor)
+	bulk := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":5000,"cursor":"`+page.NextCursor+`"}`)
+	requirements.Equal(http.StatusOK, bulk.Code, bulk.Body.String())
+	var rest ExploreHTTPResponse
+	requirements.NoError(json.Unmarshal(bulk.Body.Bytes(), &rest))
+	assertions.Equal(newest, append(page.Rows, rest.Rows...))
+	assertions.Empty(rest.NextCursor)
+	oversized := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":5001}`)
+	assertions.Equal(http.StatusBadRequest, oversized.Code)
+
 	flipped := postExploreJSON(t, srv, "/api/v1/explore",
 		`{"limit":1,"sort":[{"field":"occurred_at","direction":"asc"}],"cursor":"`+page.NextCursor+`"}`)
 	assertions.Equal(http.StatusBadRequest, flipped.Code, flipped.Body.String())
@@ -135,7 +146,7 @@ func TestExploreUnavailableReturnsNamedReadinessAndRecovery(t *testing.T) {
 	var body ExploreCacheUnavailableResponse
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 	assertions.Equal("analytical_cache_unavailable", body.Error)
-	assertions.Equal(query.CacheAbsent, body.Readiness)
+	assertions.Equal(cachepub.CacheAbsent, body.Readiness)
 	assertions.NotEmpty(body.RecoveryAction)
 }
 
@@ -152,7 +163,7 @@ func TestExploreReportsTransientCacheInitialization(t *testing.T) {
 	var body ExploreCacheUnavailableResponse
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 	assertions.Equal("analytical_cache_unavailable", body.Error)
-	assertions.Equal(query.CacheReadiness("building"), body.Readiness)
+	assertions.Equal(cachepub.CacheReadiness("building"), body.Readiness)
 	assertions.Equal("The analytical cache is being prepared", body.Message)
 	assertions.Empty(body.RecoveryAction, "an in-progress automatic build must not prescribe a manual rebuild")
 	var generatedBody generated.ExploreCacheUnavailableResponse
@@ -246,7 +257,7 @@ func TestLiveExploreWarnings(t *testing.T) {
 func TestLiveExploreOmitsCacheWarningsForEmptyArchive(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "archive.db")
 	st := testutil.NewSQLiteTestStoreAt(t, path)
-	engine := query.NewLiveExploreEngine(st.DB(), path)
+	engine := analytics.NewLiveExploreEngine(st.DB(), path)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	empty := newTestServerWithEngine(t, engine)
 	filled, _, _ := liveExploreTestServer(t)
@@ -348,7 +359,7 @@ func liveExploreTestServer(t *testing.T) (*Server, *store.Store, string) {
 	requirements.NoError(err)
 	_, err = st.RebuildFTS(nil)
 	requirements.NoError(err)
-	engine := query.NewLiveExploreEngine(st.DB(), path)
+	engine := analytics.NewLiveExploreEngine(st.DB(), path)
 	t.Cleanup(func() { requirements.NoError(engine.Close()) })
 	srv := newTestServerWithEngine(t, engine)
 	srv.SetAnalyticsEngine(engine, AnalyticsModeSQLFallback)
@@ -360,7 +371,7 @@ func TestLiveExploreRefusesSemanticBeforeCandidatesOrReader(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	srv, _, _ := liveExploreTestServer(t)
-	engine, ok := srv.queryEngineForContext(t.Context()).(*query.LiveExploreEngine)
+	engine, ok := srv.queryEngineForContext(t.Context()).(*analytics.LiveExploreEngine)
 	requirements.True(ok)
 	_, release, _, err := engine.BeginExploreSnapshot(t.Context())
 	requirements.NoError(err)
@@ -447,7 +458,7 @@ func TestLiveExploreSearchSharesSnapshot(t *testing.T) {
 		require.NotNil(finish)
 		require.False(archive.FTSSearchReady())
 
-		engine := query.NewLiveExploreEngine(archive.DB(), dbPath)
+		engine := analytics.NewLiveExploreEngine(archive.DB(), dbPath)
 		engine.SetFTSSearchReady(archive.FTSSearchReady)
 		t.Cleanup(func() { require.NoError(engine.Close()) })
 
@@ -494,12 +505,12 @@ func TestExploreUnavailableUsesRequestInitializationSnapshot(t *testing.T) {
 
 	response := httptest.NewRecorder()
 	ctx := context.WithValue(t.Context(), analyticsEngineContextKey{}, snapshot)
-	srv.writeExploreUnavailable(ctx, response, query.CacheAbsent)
+	srv.writeExploreUnavailable(ctx, response, cachepub.CacheAbsent)
 
 	requirements.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
 	var body ExploreCacheUnavailableResponse
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
-	assertions.Equal(query.CacheReadiness("building"), body.Readiness)
+	assertions.Equal(cachepub.CacheReadiness("building"), body.Readiness)
 }
 
 func TestExploreServerStateBoundsAndExpiresTransientCapabilities(t *testing.T) {
@@ -555,4 +566,37 @@ func TestLiveExploreRejectsCursorAfterChatMoves(t *testing.T) {
 	response = postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1,"cursor":"`+first.NextCursor+`"}`)
 	assert.Equal(t, http.StatusConflict, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), "archive_revision_changed")
+}
+
+func TestExploreDraftRow(t *testing.T) {
+	srv, st, _ := liveExploreTestServer(t)
+	srv.store = st
+	_, err := st.DB().ExecContext(t.Context(), "UPDATE messages SET is_sent=FALSE WHERE id=2")
+	require.NoError(t, err)
+	response := postExploreJSON(t, srv, "/api/v1/explore", `{"query":"needle","search_mode":"full_text"}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var page struct {
+		Rows []query.EntryRow `json:"rows"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+	require.Len(t, page.Rows, 2)
+	for _, row := range page.Rows {
+		require.NotNil(t, row.AnchorMessageID)
+		assert.Equal(t, *row.AnchorMessageID == 2, row.IsDraft)
+	}
+
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES(2,1,'chat','direct_chat');
+ INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,snippet,sent_at,is_sent) VALUES
+ (3,1,'incoming',2,'sms','haystack','2026-07-03T00:00:00Z',TRUE),(4,1,'unsent',2,'sms','haystack reply','2026-07-04T00:00:00Z',FALSE);
+ INSERT INTO message_bodies(message_id,body_text) VALUES(3,'haystack'),(4,'haystack reply');`)
+	require.NoError(t, err)
+	_, err = st.RebuildFTS(nil)
+	require.NoError(t, err)
+	response = postExploreJSON(t, srv, "/api/v1/explore", `{"query":"haystack","search_mode":"full_text"}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	page.Rows = nil
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+	require.Len(t, page.Rows, 1)
+	assert.Equal(t, query.EntryConversation, page.Rows[0].Kind)
+	assert.True(t, page.Rows[0].IsDraft)
 }

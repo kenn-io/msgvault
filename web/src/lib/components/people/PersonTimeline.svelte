@@ -30,7 +30,7 @@
     scrollAnchor?: ExploreScrollAnchor | null;
     restoring?: boolean;
     onActiveKey?: (key: string) => void;
-    onScrollAnchor?: (key: string, offset: number) => void;
+    onScrollAnchor?: (key: string, offset: number, row: number) => void;
     onVisibleRows?: (keys: string[]) => void;
     timeSort?: SortDirection;
     onTimeSort?: () => void;

@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"strconv"
@@ -19,6 +20,49 @@ type apiResponse struct {
 	Metadata struct {
 		NextCursor string `json:"next_cursor"`
 	} `json:"response_metadata"`
+}
+
+// repairJSONText replaces invalid UTF-8 and unpaired surrogate escapes, such as
+// half an emoji, which would make every other value in the text unreadable.
+// Valid text is returned unchanged.
+func repairJSONText(data []byte) []byte {
+	if jsontext.Value(data).IsValid() {
+		return data
+	}
+	repaired := jsontext.Value(bytes.Clone(data))
+	if err := repaired.Format(jsontext.AllowInvalidUTF8(true)); err != nil {
+		return data // not JSON; the caller reports the decoding error
+	}
+	return repaired
+}
+
+// decodeMembers decodes a JSON object into out. When a member does not have the
+// type out expects, it decodes the other members and returns the error, so the
+// caller can keep a record that still has its identity.
+func decodeMembers[T any](b []byte, out *T) error {
+	var decoded T
+	decodeErr := json.Unmarshal(b, &decoded)
+	if decodeErr == nil {
+		*out = decoded
+		return nil
+	}
+	var members map[string]jsontext.Value
+	if err := json.Unmarshal(b, &members); err != nil {
+		return err
+	}
+	decoded = *new(T)
+	for name, value := range members {
+		member, err := json.Marshal(map[string]jsontext.Value{name: value})
+		if err != nil {
+			return err
+		}
+		next := decoded
+		if json.Unmarshal(member, &next) == nil {
+			decoded = next
+		}
+	}
+	*out = decoded
+	return decodeErr
 }
 
 // AuthTestResult identifies the token's workspace and user.
@@ -73,6 +117,13 @@ type UserProfile struct {
 	BotID       string `json:"bot_id"`
 }
 
+// UnmarshalJSON keeps the name and address of a profile with unexpected fields.
+func (p *UserProfile) UnmarshalJSON(b []byte) error {
+	type alias UserProfile // avoid recursion into this method
+	_ = decodeMembers(b, (*alias)(p))
+	return nil
+}
+
 // UnmarshalJSON flattens the nested profile object into User.
 func (u *User) UnmarshalJSON(b []byte) error {
 	type alias User // avoid recursion into this method
@@ -81,7 +132,7 @@ func (u *User) UnmarshalJSON(b []byte) error {
 
 		Profile UserProfile `json:"profile"`
 	}
-	if err := json.Unmarshal(b, &a); err != nil {
+	if err := decodeMembers(b, &a); err != nil && a.ID == "" {
 		return err
 	}
 	*u = User(a.alias)
@@ -121,6 +172,14 @@ type File struct {
 	IsExternal         bool   `json:"is_external"`
 }
 
+// UnmarshalJSON keeps a file that has unexpected fields. One without a readable
+// ID is skipped later; an error here would drop the message's other files too.
+func (f *File) UnmarshalJSON(b []byte) error {
+	type alias File // avoid recursion into this method
+	_ = decodeMembers(b, (*alias)(f))
+	return nil
+}
+
 // Edited marks a message as edited.
 type Edited struct {
 	User string `json:"user"`
@@ -131,10 +190,11 @@ type Edited struct {
 // attachment"). Bots and integrations often carry their entire content here
 // with an empty message text; user messages get them as link unfurls.
 type LegacyAttachment struct {
-	Fallback string `json:"fallback"` // required plain-text summary
-	Pretext  string `json:"pretext"`
-	Title    string `json:"title"`
-	Text     string `json:"text"`
+	Blocks   []Block `json:"blocks"`
+	Fallback string  `json:"fallback"` // required plain-text summary
+	Pretext  string  `json:"pretext"`
+	Title    string  `json:"title"`
+	Text     string  `json:"text"`
 	Fields   []struct {
 		Title string `json:"title"`
 		Value string `json:"value"`
@@ -144,15 +204,29 @@ type LegacyAttachment struct {
 	MrkdwnIn []string `json:"mrkdwn_in"`
 }
 
-// Block is a Block Kit layout block, modelled only deeply enough to extract
-// searchable text: section/header text, section fields, and context
-// elements. rich_text blocks are deliberately not extracted — they duplicate
-// the message's own text field.
+// UnmarshalJSON keeps the text of an attachment that has unexpected fields.
+func (a *LegacyAttachment) UnmarshalJSON(b []byte) error {
+	type alias LegacyAttachment // avoid recursion into this method
+	_ = decodeMembers(b, (*alias)(a))
+	return nil
+}
+
+// Block holds the searchable parts of a Block Kit layout block.
 type Block struct {
 	Type     string         `json:"type"`
 	Text     *BlockText     `json:"text"`
+	Title    *BlockText     `json:"title"` // image
 	Fields   []BlockText    `json:"fields"`
 	Elements []BlockElement `json:"elements"`
+
+	Rows [][]BlockElement `json:"rows"` // table
+}
+
+// UnmarshalJSON keeps the text of a block that has unexpected fields.
+func (k *Block) UnmarshalJSON(b []byte) error {
+	type alias Block // avoid recursion into this method
+	_ = decodeMembers(b, (*alias)(k))
+	return nil
 }
 
 // BlockText is a Block Kit text object (plain_text or mrkdwn).
@@ -161,36 +235,46 @@ type BlockText struct {
 	Text string `json:"text"`
 }
 
-// BlockElement is one entry of a block's elements array. Its text field is
-// shape-shifting across block kinds (observed live): a plain string on
-// context mrkdwn/plain_text elements, a nested text object on actions-block
-// buttons, and absent on rich_text/image elements. All shapes must decode —
-// a strict model here made conversations.history undecodable.
-type BlockElement struct {
-	Type string
-	Text string
+// UnmarshalJSON also accepts the string used by markdown blocks.
+func (t *BlockText) UnmarshalJSON(b []byte) error {
+	if jsontext.Value(b).Kind() == '"' {
+		t.Type = "plain_text"
+		return json.Unmarshal(b, &t.Text)
+	}
+	type object BlockText
+	return json.Unmarshal(b, (*object)(t))
 }
 
-// UnmarshalJSON decodes a BlockElement tolerantly (see type comment).
+// BlockElement holds inline rich text (text, links, mentions, emoji, dates) or
+// nested elements.
+type BlockElement struct {
+	Type        string         `json:"type"`
+	Text        string         `json:"-"`
+	URL         string         `json:"url"`
+	Elements    []BlockElement `json:"elements"`
+	UserID      string         `json:"user_id"`
+	ChannelID   string         `json:"channel_id"`
+	UsergroupID string         `json:"usergroup_id"`
+	Range       string         `json:"range"`     // broadcast
+	Name        string         `json:"name"`      // emoji
+	Fallback    string         `json:"fallback"`  // date
+	Timestamp   int64          `json:"timestamp"` // date
+}
+
+// UnmarshalJSON accepts strings, button text objects, and elements without text.
 func (e *BlockElement) UnmarshalJSON(b []byte) error {
+	type alias BlockElement // avoid recursion into this method
 	var probe struct {
-		Type string         `json:"type"`
+		alias
+
 		Text jsontext.Value `json:"text"`
 	}
 	if err := json.Unmarshal(b, &probe); err != nil {
 		return err
 	}
-	e.Type = probe.Type
-	if len(probe.Text) == 0 {
-		return nil
-	}
-	var s string
-	if json.Unmarshal(probe.Text, &s) == nil {
-		e.Text = s
-		return nil
-	}
+	*e = BlockElement(probe.alias)
 	var bt BlockText
-	if json.Unmarshal(probe.Text, &bt) == nil {
+	if len(probe.Text) != 0 && json.Unmarshal(probe.Text, &bt) == nil {
 		e.Text = bt.Text
 	}
 	return nil
@@ -225,8 +309,14 @@ type Message struct {
 func (m *Message) UnmarshalJSON(b []byte) error {
 	type alias Message // avoid recursion into this method
 	var a alias
-	if err := json.Unmarshal(b, &a); err != nil {
-		return err
+	// Raw keeps any member the types here cannot hold.
+	if err := decodeMembers(b, &a); err != nil {
+		if a.TS == "" {
+			return err
+		}
+		if a.Type == "" {
+			a.Type = "message" // an unreadable type must not hide the message
+		}
 	}
 	*m = Message(a)
 	m.Raw = jsontext.Value(strings.Clone(string(b)))

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
@@ -117,6 +118,7 @@ INSERT INTO messages (id, conversation_id, source_id, source_message_id, message
 			if err != nil {
 				return err
 			}
+			main.SetCheckpointBusyLimitForTest(10 * time.Millisecond)
 			defer func() { _ = main.Close() }()
 			_, err = main.DB().ExecContext(ctx,
 				`UPDATE messages SET embed_gen = ? WHERE id = ?`, 2, 2)
@@ -169,6 +171,7 @@ INSERT INTO messages (id, conversation_id, source_id, source_message_id, message
 			if err != nil {
 				return err
 			}
+			main.SetCheckpointBusyLimitForTest(10 * time.Millisecond)
 			defer func() { _ = main.Close() }()
 			_, err = main.DB().ExecContext(ctx, `UPDATE messages SET embed_gen = ? WHERE id = ?`, 3, 1)
 			return err

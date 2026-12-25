@@ -47,7 +47,7 @@ type SessionStatus struct {
 	PlainHTTPWarning bool     `json:"plain_http_warning"`
 }
 
-func (s *Server) registerSessionRoutes(api huma.API) {
+func registerSessionRoutes(api huma.API) {
 	login := huma.Operation{
 		OperationID: "loginSession",
 		Method:      http.MethodPost,
@@ -58,7 +58,7 @@ func (s *Server) registerSessionRoutes(api huma.API) {
 		RequestBody: jsonRequestBodyFor[SessionLoginRequest](api),
 		Responses:   jsonResponsesFor[SessionStatus](api),
 	}
-	registerRawHumaRoute(api, login, s.handleSessionLogin)
+	registerRawHumaRoute(api, login, withServer((*Server).handleSessionLogin))
 
 	bootstrap := huma.Operation{
 		OperationID: "getSession",
@@ -68,7 +68,7 @@ func (s *Server) registerSessionRoutes(api huma.API) {
 		Summary:     "Get browser authentication status",
 		Responses:   jsonResponsesFor[SessionStatus](api),
 	}
-	registerRawHumaRoute(api, bootstrap, s.handleSessionBootstrap)
+	registerRawHumaRoute(api, bootstrap, withServer((*Server).handleSessionBootstrap))
 
 	logout := huma.Operation{
 		OperationID: "logoutSession",
@@ -83,7 +83,7 @@ func (s *Server) registerSessionRoutes(api huma.API) {
 			"default": errorResponseFor(api),
 		},
 	}
-	registerRawHumaRoute(api, logout, s.handleSessionLogout)
+	registerRawHumaRoute(api, logout, withServer((*Server).handleSessionLogout))
 }
 
 func (s *Server) handleSessionLogin(w http.ResponseWriter, r *http.Request) {

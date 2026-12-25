@@ -25,10 +25,8 @@ func TestReviewedIdentityMatchRequiresFreshReviewAfterCandidateCollapse(t *testi
 			assert := assert.New(t)
 			require := require.New(t)
 			dbPath := filepath.Join(t.TempDir(), "review-collapse.db")
-			st, err := OpenForTest(t.Context(), dbPath)
-			require.NoError(err)
+			st := sqliteTestStoreAt(t, dbPath)
 			t.Cleanup(func() { require.NoError(st.Close()) })
-			require.NoError(st.InitSchema())
 			absorbed, err := st.EnsureParticipantByIdentifier("beeper", "@absorbed:example.test", "Absorbed Example")
 			require.NoError(err)
 			survivor, err := st.EnsureParticipantByIdentifier("beeper", "@survivor:example.test", "Survivor Example")
@@ -105,10 +103,8 @@ func TestApplyAcceptedIdentityMatchesDoesNotRebuildConnectivityPerSatisfiedCandi
 ) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "accepted-replay.db"))
-	require.NoError(err)
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "accepted-replay.db"))
 	t.Cleanup(func() { require.NoError(st.Close()) })
-	require.NoError(st.InitSchema())
 
 	for i := range 3 {
 		left, err := st.EnsureParticipantByIdentifier(
@@ -149,10 +145,8 @@ func TestApplyAcceptedIdentityMatchesDoesNotRebuildConnectivityPerSatisfiedCandi
 func TestApplyAcceptedIdentityMatchFollowsParticipantMergeCollision(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "accepted-merge-collision.db"))
-	require.NoError(err)
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "accepted-merge-collision.db"))
 	t.Cleanup(func() { require.NoError(st.Close()) })
-	require.NoError(st.InitSchema())
 
 	absorbed, err := st.EnsureParticipantByIdentifier(
 		"beeper", "@collision-absorbed:beeper.local", "Test User")
@@ -210,10 +204,8 @@ func TestApplyAcceptedIdentityMatchFollowsParticipantMergeCollision(t *testing.T
 
 func TestApplyAcceptedIdentityMatchDoesNotAssumeMissingCandidateWasMerged(t *testing.T) {
 	require := require.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "accepted-missing-candidate.db"))
-	require.NoError(err)
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "accepted-missing-candidate.db"))
 	t.Cleanup(func() { require.NoError(st.Close()) })
-	require.NoError(st.InitSchema())
 
 	left, err := st.EnsureParticipantByIdentifier(
 		"beeper", "@missing-left:beeper.local", "Test User")

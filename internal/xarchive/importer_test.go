@@ -288,7 +288,7 @@ func TestImportUnsafeMediaAndFatalDestination(t *testing.T) {
 				testutil.WriteFile(t, root, media, nil)
 				f, err := os.OpenFile(filepath.Join(root, media), os.O_WRONLY, 0600)
 				require.NoError(err)
-				require.NoError(f.Truncate(1 << 30))
+				require.NoError(f.Truncate(1 << 30)) //nolint:kennlint // benchtest: sparse file above the size limit
 				require.NoError(f.Close())
 			case "destination":
 				testutil.WriteFile(t, root, media, []byte("image"))
@@ -325,6 +325,56 @@ func TestImportRedactedMediaReferenceWithSyntheticBytes(t *testing.T) {
 	require.NoError(err)
 	assert.EqualValues(1, summary.MessagesAdded)
 	assert.Equal(1, summary.AttachmentsStored)
+}
+
+func TestImportGroupNameOnReplay(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: t.TempDir()}
+	const start = `[{"dmConversation":{"conversationId":"9","messages":[{"messageCreate":{"id":"3","senderId":"2","text":"Hello"}}`
+	const end = `]}}]`
+	synthetic(t, root, "direct-messages-group.js", start+end)
+	_, err := Import(t.Context(), st, opts)
+	require.NoError(t, err)
+
+	const names = `[{"dmConversation":{"conversationId":"9","messages":[`
+	synthetic(t, root, "direct-messages-group-part1.js", names+`
+		{"conversationNameUpdate":{"initiatingUserId":"1","name":"Books","createdAt":"2020-01-01T03:04:05.000Z"}}`+end)
+	synthetic(t, root, "direct-messages-group-part2.js", names+`
+		{"conversationNameUpdate":{"initiatingUserId":"2","name":"Book Club","createdAt":"2020-01-03T03:04:05.000Z"}}`+end)
+	synthetic(t, root, "direct-messages-group.js", start+`,
+		{"conversationNameUpdate":{"initiatingUserId":"1","name":"Readers","createdAt":"2020-01-02T03:04:05.000Z"}}`+end)
+	summary, err := Import(t.Context(), st, opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.MessagesSkipped)
+	assert.EqualValues(t, 3, summary.EventsSkipped)
+	titles, err := st.ConversationTitlesBatchContext(t.Context(), summary.SourceID, []string{"group:9"})
+	require.NoError(t, err)
+	assert.Equal(t, "Book Club", titles["group:9"])
+}
+
+func TestImportFailedReplayPreservesGroupName(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: t.TempDir()}
+	const start = `[{"dmConversation":{"conversationId":"9","messages":[`
+	synthetic(t, root, "direct-messages-group-part1.js", start+`
+		{"messageCreate":{"id":"3","senderId":"2","text":"Hello"}},
+		{"conversationNameUpdate":{"initiatingUserId":"1","name":"Books","createdAt":"2020-01-01T03:04:05.000Z"}}]}}]`)
+	synthetic(t, root, "direct-messages-group-part2.js", start+`
+		{"conversationNameUpdate":{"initiatingUserId":"2","name":"Book Club","createdAt":"2020-01-03T03:04:05.000Z"}}]}}]`)
+	summary, err := Import(t.Context(), st, opts)
+	require.NoError(t, err)
+	titles, err := st.ConversationTitlesBatchContext(t.Context(), summary.SourceID, []string{"group:9"})
+	require.NoError(t, err)
+	require.Equal(t, "Book Club", titles["group:9"])
+
+	synthetic(t, root, "direct-messages-group-part2.js", start)
+	_, err = Import(t.Context(), st, opts)
+	require.Error(t, err)
+	titles, err = st.ConversationTitlesBatchContext(t.Context(), summary.SourceID, []string{"group:9"})
+	require.NoError(t, err)
+	assert.Equal(t, "Book Club", titles["group:9"])
 }
 
 func TestImportGroupMedia(t *testing.T) {

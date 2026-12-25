@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -10,6 +11,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/render"
 )
 
 var peopleTabLabels = [...]string{
@@ -34,15 +37,15 @@ func (m Model) peopleHeaderView() string {
 		titleText = fmt.Sprintf("msgvault [%s]", m.version)
 	}
 	if m.peopleState.level == peopleLevelDirectory {
-		line1 := m.styles.titleBar.Render(padRight(
+		line1 := m.styles.TitleBar.Render(render.PadRight(
 			titleText+" [People]", max(m.width-2, 0),
 		))
 		position := fmt.Sprintf("%d loaded", len(m.peopleState.rows))
 		if m.peopleState.totalCount > 0 {
 			position = fmt.Sprintf("%d of %d", len(m.peopleState.rows), m.peopleState.totalCount)
 		}
-		line2 := m.styles.stats.Render(padRight(
-			truncateToWidth(" People Directory | "+position+" ", max(m.width-2, 0)),
+		line2 := m.styles.Stats.Render(render.PadRight(
+			render.TruncateToWidth(" People Directory | "+position+" ", max(m.width-2, 0)),
 			max(m.width-2, 0),
 		))
 		return line1 + "\n" + line2
@@ -57,8 +60,8 @@ func (m Model) peopleHeaderView() string {
 			status = "curated profile"
 		}
 	}
-	line1 := m.styles.titleBar.Render(padRight(
-		truncateToWidth(fmt.Sprintf("%s [People] - %s", titleText, label), max(m.width-2, 0)),
+	line1 := m.styles.TitleBar.Render(render.PadRight(
+		render.TruncateToWidth(fmt.Sprintf("%s [People] - %s", titleText, label), max(m.width-2, 0)),
 		max(m.width-2, 0),
 	))
 	detail := " " + status + " "
@@ -69,7 +72,7 @@ func (m Model) peopleHeaderView() string {
 				contact.MeetingCount, contact.FileCount)
 			identifierWidth := max(m.width-2-lipgloss.Width(counts)-4, 1)
 			detail = fmt.Sprintf(" %s | %s ",
-				truncateToWidth(identifiers, identifierWidth), counts)
+				render.TruncateToWidth(identifiers, identifierWidth), counts)
 		} else {
 			detail = fmt.Sprintf(
 				" %s | %s | Activity: %d | Meetings: %d | Files: %d | First %s | Latest %s ",
@@ -78,8 +81,8 @@ func (m Model) peopleHeaderView() string {
 			)
 		}
 	}
-	line2 := m.styles.stats.Render(padRight(
-		truncateToWidth(detail, max(m.width-2, 0)), max(m.width-2, 0),
+	line2 := m.styles.Stats.Render(render.PadRight(
+		render.TruncateToWidth(detail, max(m.width-2, 0)), max(m.width-2, 0),
 	))
 	return line1 + "\n" + line2
 }
@@ -121,7 +124,7 @@ func peopleColumns(width int) peopleDirectoryColumns {
 }
 
 func peopleCell(value string, width int) string {
-	return padRight(truncateRunes(textutil.SanitizeTerminal(value), width), width)
+	return render.PadRight(render.TruncateRunes(textutil.SanitizeTerminal(value), width), width)
 }
 
 func peopleDirectoryHeader(columns peopleDirectoryColumns) string {
@@ -190,11 +193,11 @@ func formatPeopleTime(value time.Time) string {
 func (m Model) peopleDirectoryView() string {
 	columns := peopleColumns(m.width)
 	var sb strings.Builder
-	sb.WriteString(m.styles.tableHeader.Render(padRight(
+	sb.WriteString(m.styles.TableHeader.Render(render.PadRight(
 		peopleDirectoryHeader(columns), max(m.width, 0),
 	)))
 	sb.WriteString("\n")
-	sb.WriteString(m.styles.separator.Render(strings.Repeat("─", max(m.width, 0))))
+	sb.WriteString(m.styles.Separator.Render(strings.Repeat("─", max(m.width, 0))))
 	sb.WriteString("\n")
 
 	visible := m.visibleRows()
@@ -204,45 +207,45 @@ func (m Model) peopleDirectoryView() string {
 	used := 0
 	if len(m.peopleState.rows) == 0 {
 		var message string
-		style := m.styles.normalRow
+		style := m.styles.NormalRow
 		switch {
 		case m.peopleState.err != nil:
 			message = m.peopleState.err.Error() + " [r retry]"
-			style = m.styles.err
+			style = m.styles.Err
 		case m.peopleState.directoryLoading:
 			message = m.spinnerIndicator() + " Loading people..."
 		case m.peopleState.initialized:
 			message = "No people found"
 		}
 		if message != "" {
-			sb.WriteString(style.Render(padRight(listIndicatorBlank+message, max(m.width, 0))))
+			sb.WriteString(style.Render(render.PadRight(listIndicatorBlank+message, max(m.width, 0))))
 			sb.WriteString("\n")
 			used = 1
 		}
 	}
 	for i := m.peopleState.scrollOffset; i < end; i++ {
-		style := m.styles.normalRow
+		style := m.styles.NormalRow
 		if i == m.peopleState.cursor {
-			style = m.styles.cursorRow
+			style = m.styles.CursorRow
 		}
 		row := peopleDirectoryRow(m.peopleState.rows[i], i == m.peopleState.cursor, columns)
-		sb.WriteString(style.Render(padRight(row, max(m.width, 0))))
+		sb.WriteString(style.Render(render.PadRight(row, max(m.width, 0))))
 		sb.WriteString("\n")
 		used++
 	}
 	for ; used < directoryVisible; used++ {
-		sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", max(m.width, 0))))
+		sb.WriteString(m.styles.NormalRow.Render(strings.Repeat(" ", max(m.width, 0))))
 		sb.WriteString("\n")
 	}
 	for _, line := range completionLines {
-		style := m.styles.normalRow
+		style := m.styles.NormalRow
 		if line.selected {
-			style = m.styles.cursorRow
+			style = m.styles.CursorRow
 		} else if line.isError {
-			style = m.styles.err
+			style = m.styles.Err
 		}
-		sb.WriteString(style.Render(padRight(
-			truncateToWidth(line.text, max(m.width, 0)), max(m.width, 0),
+		sb.WriteString(style.Render(render.PadRight(
+			render.TruncateToWidth(line.text, max(m.width, 0)), max(m.width, 0),
 		)))
 		sb.WriteString("\n")
 	}
@@ -325,9 +328,9 @@ func (m Model) peopleContactView() string {
 	}
 	var sb strings.Builder
 	tabs := m.peopleTabBar()
-	sb.WriteString(m.styles.tableHeader.Render(padRight(tabs, max(m.width, 0))))
+	sb.WriteString(m.styles.TableHeader.Render(render.PadRight(tabs, max(m.width, 0))))
 	sb.WriteString("\n")
-	sb.WriteString(m.styles.separator.Render(strings.Repeat("─", max(m.width, 0))))
+	sb.WriteString(m.styles.Separator.Render(strings.Repeat("─", max(m.width, 0))))
 	sb.WriteString("\n")
 
 	lines := m.peopleContactTabLines()
@@ -341,8 +344,8 @@ func (m Model) peopleContactView() string {
 		if start+i < len(lines) {
 			line = lines[start+i]
 		}
-		sb.WriteString(m.styles.normalRow.Render(padRight(
-			truncateToWidth(line, max(m.width, 0)), max(m.width, 0),
+		sb.WriteString(m.styles.NormalRow.Render(render.PadRight(
+			render.TruncateToWidth(line, max(m.width, 0)), max(m.width, 0),
 		)))
 		sb.WriteString("\n")
 	}
@@ -360,7 +363,7 @@ func (m Model) peopleBriefNoticeLine() string {
 	}
 	// The info line pads its content by one cell on each side.
 	room := max(m.width-3-lipgloss.Width(hint), 1)
-	return ansi.Truncate(m.peopleState.briefNotice, room, "…") + " " + m.styles.flash.Render(hint)
+	return ansi.Truncate(m.peopleState.briefNotice, room, "…") + " " + m.styles.Flash.Render(hint)
 }
 
 func (m Model) peopleContactStatus() (string, bool) {
@@ -468,7 +471,7 @@ func (m Model) peopleTabBar() string {
 			labels[i] = label
 		}
 	}
-	return truncateToWidth(" "+strings.Join(labels, "  "), max(m.width, 0))
+	return render.TruncateToWidth(" "+strings.Join(labels, "  "), max(m.width, 0))
 }
 
 func (m Model) peopleContactTabLines() []string {
@@ -532,7 +535,7 @@ func (m Model) peopleContactTabLines() []string {
 
 func (m Model) peopleOverviewRelationshipLines() []string {
 	year := m.peopleState.relationshipYear
-	heading := relationshipAlignedLine("● Relationship", strconv.Itoa(year), max(m.width, 1))
+	heading := render.RelationshipAlignedLine("● Relationship", strconv.Itoa(year), max(m.width, 1))
 	switch {
 	case m.peopleState.contact != nil && m.peopleState.contact.ActivityCount == 0:
 		return []string{"", "No sent or received messages with this contact yet."}
@@ -543,11 +546,11 @@ func (m Model) peopleOverviewRelationshipLines() []string {
 	case m.peopleState.relationshipCalendar == nil:
 		return []string{"", heading, "Relationship activity has not loaded." + m.reloadHint(" Press r to retry.")}
 	default:
-		return append([]string{""}, relationshipHeatmapLines(
+		return append([]string{""}, render.RelationshipHeatmapLines(
 			m.peopleState.relationshipCalendar,
 			max(m.width, 1),
 			m.styles,
-			noColorRequested(),
+			render.NoColorRequested(),
 		)...)
 	}
 }
@@ -628,7 +631,7 @@ func (m Model) peopleFileLines() []string {
 			"%s%s  %s  %s  %s  %s", indicator,
 			file.OccurredAt.Format("2006-01-02 15:04"),
 			textutil.SanitizeTerminal(file.Filename),
-			textutil.SanitizeTerminal(file.MimeType), formatBytes(file.Size),
+			textutil.SanitizeTerminal(file.MimeType), render.FormatBytes(file.Size),
 			peopleContentSource(file.SourceType, file.SourceIdentifier),
 		))
 	}
@@ -664,6 +667,7 @@ func (m Model) peopleActivityLines() []string {
 		location = time.Local
 	}
 	start, end := m.peopleActivityWindow(len(m.peopleState.activity))
+	memberIDs := contactMemberIDs(m.peopleState.contact)
 	lines := []string{" Activity", ""}
 	lastDay := ""
 	for i := start; i < end; i++ {
@@ -693,7 +697,7 @@ func (m Model) peopleActivityLines() []string {
 		} else {
 			lines = append(lines, fmt.Sprintf(
 				" %s● %s  %s  %s  %s  %s", marker, localTime.Format("15:04"),
-				peopleActivitySource(entry), peopleActivityDirection(entry),
+				peopleActivitySource(entry), peopleActivityDirection(entry, memberIDs),
 				peopleActivityKind(entry), textutil.SanitizeTerminal(title),
 			))
 		}
@@ -717,7 +721,7 @@ func peopleActivitySource(entry query.EntryRow) string {
 	if entry.Kind == query.EntryMeeting || entry.MessageType == meetingMessageType {
 		return "Meeting"
 	}
-	if entry.MessageType == emailMessageType || strings.Contains(strings.ToLower(entry.SourceType), "mail") {
+	if entry.MessageType == actions.EmailMessageType || strings.Contains(strings.ToLower(entry.SourceType), "mail") {
 		return "Email"
 	}
 	if strings.TrimSpace(entry.SourceIdentifier) != "" {
@@ -726,11 +730,11 @@ func peopleActivitySource(entry query.EntryRow) string {
 	return peopleContentSource(entry.SourceType, "")
 }
 
-func peopleActivityDirection(entry query.EntryRow) string {
+func peopleActivityDirection(entry query.EntryRow, memberIDs []int64) string {
 	if len(entry.MatchedSenderIdentities) > 0 {
 		return "received"
 	}
-	if len(entry.MatchedRecipientIdentities) > 0 {
+	if entry.SenderParticipantID != nil && slices.Contains(memberIDs, *entry.SenderParticipantID) {
 		return "sent"
 	}
 	return "—"
@@ -965,7 +969,7 @@ func (m Model) peopleFooterView() string {
 			footer += strings.Repeat(" ", gap) + position
 		}
 	}
-	return m.styles.footer.Render(padRight(truncateToWidth(footer, contentWidth), contentWidth))
+	return m.styles.Footer.Render(render.PadRight(render.TruncateToWidth(footer, contentWidth), contentWidth))
 }
 
 func (m Model) peopleContentTabRetryAvailable() bool {

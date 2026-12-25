@@ -44,6 +44,14 @@ type ImportJobSummary struct {
 	Errors    int64 `json:"errors"`
 }
 
+func (s *ImportJobSummary) add(processed, added, updated, failures int64) {
+	s.Processed += processed
+	s.Added += added
+	s.Updated += updated
+	s.Skipped += max(0, processed-added-updated)
+	s.Errors += failures
+}
+
 type ImportJobResponse struct {
 	JobID      string            `json:"job_id"`
 	Account    string            `json:"account"`
@@ -65,7 +73,7 @@ type importJobStore interface {
 	GetSyncOperation(operationID string) (*store.SyncOperation, error)
 }
 
-func (s *Server) registerImportJobRoutes(api huma.API) {
+func registerImportJobRoutes(api huma.API) {
 	createOp := rawAPIV1Operation("createImportJob", http.MethodPost, "/imports", "Start a bounded historical import")
 	createOp.RequestBody = jsonRequestBodyFor[ImportJobRequest](api)
 	createOp.Responses = jsonResponsesFor[ImportJobResponse](api, http.StatusAccepted)
@@ -75,12 +83,12 @@ func (s *Server) registerImportJobRoutes(api huma.API) {
 		http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity,
 		http.StatusInternalServerError, http.StatusServiceUnavailable,
 	)
-	registerRawHumaRoute(api, createOp, s.handleCreateImportJob)
+	registerRawHumaRoute(api, createOp, withServer((*Server).handleCreateImportJob))
 
 	getOp := rawAPIV1Operation("getImportJob", http.MethodGet, "/imports/{job_id}", "Get historical import status")
 	getOp.Responses = jsonResponsesFor[ImportJobResponse](api)
 	addErrorResponses(api, getOp.Responses, http.StatusNotFound, http.StatusUnauthorized)
-	registerRawHumaRoute(api, getOp, s.handleGetImportJob)
+	registerRawHumaRoute(api, getOp, withServer((*Server).handleGetImportJob))
 }
 
 func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
@@ -179,7 +187,19 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer s.importWG.Done()
 		defer finishIdleWork()
-		defer release()
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+		if gate, ok := s.operationGate.(LabeledOperationGate); ok {
+			runReq.YieldGate = func() bool {
+				release()
+				var acquired bool
+				release, acquired = gate.BeginLabeledWorkContext(s.importContext, "msgvault historical import")
+				return acquired
+			}
+		}
 		err := runner.RunCLISync(s.importContext, runReq, func(CLISyncEvent) error { return nil })
 		if err != nil {
 			s.logger.Error("historical import failed", "job_id", jobID, "error", err)
@@ -261,15 +281,27 @@ func importJobResponse(jobStore importJobStore, op *store.SyncOperation) (Import
 		startedAt := op.StartedAt.Time.UTC()
 		response.StartedAt = &startedAt
 	}
-	var summary ImportJobSummary
+	var summary, scan ImportJobSummary
+	var resuming bool
 	for _, run := range op.Runs {
-		processed, added, skipped := importRunCounts(run)
-		summary.Processed += processed
-		summary.Added += added
-		summary.Updated += run.MessagesUpdated
-		summary.Skipped += skipped
-		summary.Errors += run.ErrorsCount
+		switch {
+		case run.SyncType == "incremental" && run.PausedForChange():
+			summary.add(run.MessagesAdded, run.MessagesAdded, 0, 0) // Replay skips saved additions.
+		case run.SyncType == "incremental" || (!resuming && !run.PausedForChange()):
+			summary.add(run.MessagesProcessed, run.MessagesAdded, run.MessagesUpdated, run.ErrorsCount)
+		default:
+			scan.Added = max(scan.Added, run.MessagesAdded)
+			scan.Updated = max(scan.Updated, run.MessagesUpdated)
+			scan.Errors = run.ErrorsCount
+			scan.Processed = max(scan.Processed, run.MessagesProcessed, scan.Added+scan.Updated)
+			resuming = run.PausedForChange()
+			if !resuming {
+				summary.add(scan.Processed, scan.Added, scan.Updated, scan.Errors)
+				scan = ImportJobSummary{}
+			}
+		}
 	}
+	summary.add(scan.Processed, scan.Added, scan.Updated, scan.Errors)
 	response.Processed = summary.Processed
 	response.Added = summary.Added
 	response.Skipped = summary.Skipped
@@ -284,13 +316,6 @@ func importJobResponse(jobStore importJobStore, op *store.SyncOperation) (Import
 		response.Error = "import failed"
 	}
 	return response, nil
-}
-
-func importRunCounts(run *store.SyncRun) (processed, added, skipped int64) {
-	processed = run.MessagesProcessed
-	added = run.MessagesAdded
-	skipped = max(0, processed-added-run.MessagesUpdated)
-	return processed, added, skipped
 }
 
 func newImportJobID() (string, error) {

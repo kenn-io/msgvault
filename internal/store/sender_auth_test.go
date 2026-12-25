@@ -26,3 +26,15 @@ func TestMessageHeaderBlockContext(t *testing.T) {
 		})
 	}
 }
+
+func TestMessageHeaderBlockContextCorruptPayload(t *testing.T) {
+	f := storetest.New(t)
+	id := f.CreateMessage("corrupt-raw")
+	require.NoError(t, f.Store.UpsertMessageRaw(id, []byte("From: sender@example.test")))
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
+		"UPDATE message_raw SET raw_data = ? WHERE message_id = ?"), []byte("bad zlib"), id)
+	require.NoError(t, err)
+	block, err := f.Store.MessageHeaderBlockContext(t.Context(), id)
+	require.ErrorContains(t, err, "zlib")
+	assert.Empty(t, block)
+}
