@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -50,7 +51,19 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 	uk := f.EnsureParticipant("other@example.org.uk", "Other", "example.org.uk")
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[24], "to", []int64{uk}, nil))
 	for i, address := range []string{" chat@example.org ", "chat@example.org.uk"} {
-		requirements.NoError(f.Store.ReplaceMessageRecipientSetContext(t.Context(), ids[25+i], store.RecipientSet{Type: "to", ParticipantIDs: []int64{chat}, EmailAddresses: []string{address}}))
+		requirements.NoError(f.Store.ReplaceMessageRecipientSetContext(t.Context(), ids[31+i], store.RecipientSet{Type: "to", ParticipantIDs: []int64{chat}, EmailAddresses: []string{address}}))
+	}
+	for i, email := range []string{"wei.wu@elsewhere.test", "x.wei.wu@elsewhere.test", "sam@wei.wu", "sam@mail.wei.wu", "hans@MÜLLER.de", "sam@wei.wu.com"} {
+		_, domain, _ := strings.Cut(email, "@")
+		pid := f.EnsureParticipant(email, "", domain)
+		for _, kind := range []string{"from", "to"} {
+			requirements.NoError(f.Store.ReplaceMessageRecipients(ids[25+i], kind, []int64{pid}, nil))
+		}
+	}
+	for i, email := range []string{" wei.wu@stored.test ", "sam@x.wei.wu"} {
+		for _, kind := range []string{"from", "to"} {
+			requirements.NoError(f.Store.ReplaceMessageRecipientSetContext(t.Context(), ids[33+i], store.RecipientSet{Type: kind, ParticipantIDs: []int64{chat}, EmailAddresses: []string{email}}))
+		}
 	}
 	zoe := f.EnsureParticipant("test@bücher.example", "Zoë", "bücher.example")
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[12], "from", []int64{zoe}, nil))
@@ -74,6 +87,10 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 		{"to:phon", []int64{ids[22]}},
 		{"smaller:2K to:phone@stored.test", []int64{ids[22]}},
 		{"-to:phone@stored.test", except(ids[22])},
+		{"from:müller.de", []int64{ids[29]}}, {"-from:müller.de", except(ids[29])}, {"to:müller.de", []int64{ids[29]}},
+		{"to:@wei.wu", []int64{ids[27]}}, {"-to:@wei.wu", except(ids[27])},
+		{"from:wei.wu", []int64{ids[25], ids[27], ids[33]}}, {"to:wei.wu", []int64{ids[25], ids[27], ids[33]}},
+		{"-from:wei.wu", except(ids[25], ids[27], ids[33])}, {"-to:wei.wu", except(ids[25], ids[27], ids[33])},
 		{"subject:か", nil},
 		{"subject:가", nil},
 		{"from:zoe", []int64{ids[12]}},
@@ -86,7 +103,7 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 		{"from:@bucher.example", []int64{}},
 		{"to:@bücher.example", []int64{ids[12]}},
 		{"to:@bucher.example", []int64{}},
-		{"from:alex", []int64{ids[4], ids[11]}},
+		{"from:alex", []int64{ids[4], ids[11], ids[33], ids[34]}},
 		{"from:álvaro", []int64{ids[10]}},
 		{"from:alice", []int64{ids[0]}},
 		{"from:ALICE@EXAMPLE.COM", []int64{ids[0]}},
@@ -104,8 +121,8 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 		{"label:work_", []int64{ids[0]}},
 		{"label:100%", []int64{ids[0]}},
 		{"to:absent", []int64{}},
-		{"to:@example.org", []int64{ids[20], ids[21], ids[25]}},
-		{"-to:@example.org", except(ids[20], ids[21], ids[25])},
+		{"to:@example.org", []int64{ids[20], ids[21], ids[31]}},
+		{"-to:@example.org", except(ids[20], ids[21], ids[31])},
 		{"to:ann@example.org", []int64{ids[20]}},
 		{"to:Ann@Example.org", []int64{ids[20]}},
 		{"to:ann", []int64{ids[20], ids[21]}},

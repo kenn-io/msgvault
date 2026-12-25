@@ -1373,7 +1373,7 @@ func TestDuckDBEngine_SearchFastRecipientOperatorParity(t *testing.T) {
 		       (2, 5, 'cc', 'Phone Recipient'),
 		       (3, 5, 'bcc', 'Phone Recipient'),
 		       (3, 5, 'from', 'Phone Recipient');
-		UPDATE message_recipients SET email_address = ' phone@stored.test '
+		UPDATE message_recipients SET email_address = ' wei.wu@stored.test '
 		WHERE participant_id = 5 AND recipient_type IN ('to', 'cc', 'from');
 	`)
 	requirements.NoError(err)
@@ -1385,22 +1385,24 @@ func TestDuckDBEngine_SearchFastRecipientOperatorParity(t *testing.T) {
 	builder.AddTo(1, recipientID, "Test Recipient")
 	builder.AddCc(2, recipientID, "Test Recipient")
 	builder.AddRecipient(3, recipientID, "bcc", "Test Recipient")
-	builder.AddRecipientWithEnvelope(1, phoneRecipientID, "to", "Phone Recipient", " phone@stored.test ")
-	builder.AddRecipientWithEnvelope(2, phoneRecipientID, "cc", "Phone Recipient", " phone@stored.test ")
+	builder.AddRecipientWithEnvelope(1, phoneRecipientID, "to", "Phone Recipient", " wei.wu@stored.test ")
+	builder.AddRecipientWithEnvelope(2, phoneRecipientID, "cc", "Phone Recipient", " wei.wu@stored.test ")
 	builder.AddRecipient(3, phoneRecipientID, "bcc", "Phone Recipient")
-	builder.AddRecipientWithEnvelope(3, phoneRecipientID, "from", "Phone Recipient", " phone@stored.test ")
+	builder.AddRecipientWithEnvelope(3, phoneRecipientID, "from", "Phone Recipient", " wei.wu@stored.test ")
 	duckDBEngine := BuildEngine(builder)
 
 	for _, testCase := range []struct {
 		query string
 		want  []int64
 	}{
-		{query: "to:phone@stored.test", want: []int64{1}},
+		{query: "to:wei.wu@stored.test", want: []int64{1}},
+		{query: "to:wei.wu", want: []int64{1}},
+		{query: "-from:wei.wu", want: []int64{1, 2, 4, 5}},
 		{query: "to:@stored.test", want: []int64{1}},
 		{query: "from:@stored.test", want: []int64{3}},
-		{query: "cc:phone@stored.test", want: []int64{2}},
-		{query: "from:phone@stored.test", want: []int64{3}},
-		{query: "-to:phone@stored.test", want: []int64{2, 3, 4, 5}},
+		{query: "cc:wei.wu@stored.test", want: []int64{2}},
+		{query: "from:wei.wu@stored.test", want: []int64{3}},
+		{query: "-to:wei.wu@stored.test", want: []int64{2, 3, 4, 5}},
 		{query: "to:recipient@example.net", want: []int64{1}},
 		{query: "cc:recipient@example.net", want: []int64{2}},
 		{query: "bcc:recipient@example.net", want: []int64{3}},

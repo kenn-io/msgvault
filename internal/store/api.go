@@ -79,6 +79,11 @@ var (
 type APIMessage struct {
 	senderclass.Readout
 
+	AttachmentNames []string          `json:"attachment_names,omitzero"`
+	IsDraft         bool              `json:"is_draft,omitzero"`
+	IsEdited        bool              `json:"is_edited,omitzero"`
+	Reactions       []MessageReaction `json:"reactions,omitempty"`
+
 	ImportedRecords  []mailrecords.ImportedRecord
 	LinkedMessageIDs []int64
 	RawVersions      []MessageRawVersion
@@ -948,7 +953,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.ToAddrs}, {"cc", q.CcAddrs}, {"bcc", q.BccAddrs}} {
 		for _, addr := range group.addrs {
-			match, storedMatch, exact, arg := recipientAddressMatch(group.role, addr)
+			match, storedMatch, exact, arg := s.recipientAddressMatch(group.role, addr)
 			args = append(args, arg, arg)
 			postgres := s.IsPostgreSQL()
 			eligible := FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")
@@ -1101,7 +1106,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.Exclude.ToAddrs}, {"cc", q.Exclude.CcAddrs}, {"bcc", q.Exclude.BccAddrs}} {
 		for _, addr := range group.addrs {
-			match, storedMatch, _, arg := recipientAddressMatch(group.role, addr)
+			match, storedMatch, _, arg := s.recipientAddressMatch(group.role, addr)
 			storedRows := "SELECT mr2.message_id FROM message_recipients mr2 WHERE " + storedMatch
 			conditions = append(conditions, "("+fmt.Sprintf(`NOT EXISTS (
 			SELECT 1 FROM message_recipients mr2
@@ -1384,14 +1389,19 @@ func recipientLookup(role, match, eligible, storedMatch string, exact, postgres 
 
 // recipientAddressMatch returns participant and stored-address predicates,
 // whether the lookup is exact, and the argument shared by both predicates.
-func recipientAddressMatch(role, addr string) (string, string, bool, any) {
+func (s *Store) recipientAddressMatch(role, addr string) (string, string, bool, any) {
 	rows := `mr2.recipient_type = '` + role + `' AND `
-	op, pattern, _ := search.AddressMatch(addr)
-	if op == "=" {
-		return "LOWER(p2.email_address) = ?", rows + `mr2.email_address IS NOT NULL AND TRIM(mr2.email_address) <> ''
- AND LOWER(TRIM(mr2.email_address)) = ? AND ` + search.MissingEmail("participants", "mr2.participant_id"), true, pattern
+	addr = strings.ToLower(addr)
+	lower := s.dialect.UnicodeLowerExpression
+	if condition, pattern, ok := search.DottedAddressMatch("p2.email_address", addr, lower); ok {
+		stored, _, _ := search.DottedAddressMatch("TRIM(mr2.email_address)", addr, lower)
+		return condition, rows + stored + " AND " + search.MissingEmailSet("participants", "mr2.participant_id"), false, pattern
 	}
-	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, rows + `LOWER(TRIM(mr2.email_address)) LIKE ? ESCAPE '\' AND ` + search.MissingEmailSet("participants", "mr2.participant_id"), false, pattern
+	if address, err := search.ParseAccountAddress(addr); err == nil {
+		return "LOWER(p2.email_address) = ?", rows + `mr2.email_address IS NOT NULL AND TRIM(mr2.email_address) <> ''
+ AND LOWER(TRIM(mr2.email_address)) = ? AND ` + search.MissingEmail("participants", "mr2.participant_id"), true, address
+	}
+	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, rows + `LOWER(TRIM(mr2.email_address)) LIKE ? ESCAPE '\' AND ` + search.MissingEmailSet("participants", "mr2.participant_id"), false, "%" + escapeLike(addr) + "%"
 }
 
 // escapeLike escapes SQL LIKE special characters (%, _) so they are

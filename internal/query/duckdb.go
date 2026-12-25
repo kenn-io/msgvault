@@ -934,9 +934,9 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 
 	conditions, args = appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
 
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to", "EXISTS")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc", "EXISTS")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc", "EXISTS")
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to", false)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc", false)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc", false)
 
 	// subject: filter
 	for _, subj := range q.SubjectTerms {
@@ -1059,9 +1059,9 @@ func (e *DuckDBEngine) appendDuckDBExclusionConditions(conditions []string, args
 	}
 
 	conditions, args = appendDuckDBExcludeSenderConditions(conditions, args, excl.FromAddrs)
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.ToAddrs, "to", "NOT EXISTS")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.CcAddrs, "cc", "NOT EXISTS")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.BccAddrs, "bcc", "NOT EXISTS")
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.ToAddrs, "to", true)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.CcAddrs, "cc", true)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.BccAddrs, "bcc", true)
 
 	for _, subj := range excl.SubjectTerms {
 		conditions = append(conditions, `NOT (`+parquetviews.FoldExpression("COALESCE(msg.subject, '')")+` LIKE msgvault_fold(?) ESCAPE '\')`)
@@ -3114,9 +3114,9 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 
 	conditions, args = appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
 
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to", "EXISTS")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc", "EXISTS")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc", "EXISTS")
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to", false)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc", false)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc", false)
 
 	// Subject filter
 	if len(q.SubjectTerms) > 0 {
@@ -3218,7 +3218,8 @@ func appendDuckDBRecipientSearchCondition(
 	conditions []string,
 	args []any,
 	addresses []string,
-	recipientType, op string,
+	recipientType string,
+	exclude bool,
 ) ([]string, []any) {
 	if len(addresses) == 0 {
 		return conditions, args
@@ -3228,10 +3229,9 @@ func appendDuckDBRecipientSearchCondition(
 	recipientArgs := []any{recipientType}
 	for _, address := range addresses {
 		address = strings.ToLower(address)
-		if strings.HasPrefix(address, "@") {
-			addressParts = append(addressParts, `(LOWER(p_recipient.email_address) LIKE ? ESCAPE '\'
-				OR (NULLIF(p_recipient.email_address, '') IS NULL AND LOWER(TRIM(mr_recipient.envelope_address)) LIKE ? ESCAPE '\'))`)
-			pattern := "%" + escapeILIKE(address)
+		if condition, pattern, ok := search.DottedAddressMatch("p_recipient.email_address", address, duckLower); ok {
+			stored, _, _ := search.DottedAddressMatch("TRIM(mr_recipient.envelope_address)", address, duckLower)
+			addressParts = append(addressParts, "("+condition+" OR (NULLIF(p_recipient.email_address, '') IS NULL AND "+stored+"))")
 			recipientArgs = append(recipientArgs, pattern, pattern)
 		} else {
 			addressParts = append(addressParts, `(LOWER(p_recipient.email_address) = ? OR p_recipient.phone_number = ?
@@ -3239,13 +3239,17 @@ func appendDuckDBRecipientSearchCondition(
 			recipientArgs = append(recipientArgs, address, address, address)
 		}
 	}
+	membership := "EXISTS"
+	if exclude {
+		membership = "NOT EXISTS"
+	}
 	conditions = append(conditions, fmt.Sprintf(`%s (
 		SELECT 1 FROM mr mr_recipient
 		JOIN p p_recipient ON p_recipient.id = mr_recipient.participant_id
 		WHERE mr_recipient.message_id = msg.id
 		  AND mr_recipient.recipient_type = ?
 		  AND (%s)
-	)`, op, strings.Join(addressParts, " OR ")))
+	)`, membership, strings.Join(addressParts, " OR ")))
 	args = append(args, recipientArgs...)
 	return conditions, args
 }
@@ -3283,7 +3287,7 @@ const duckDBSenderRecipients = `(SELECT message_id, participant_id, recipient_ty
 
 func appendDuckDBSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, parquetviews.FoldExpression, "msg", duckDBSenderRecipients, "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", duckDBSenderRecipients, "p", "msg", nil)
 		conditions = append(conditions, condition)
 		args = append(args, senderArgs...)
 	}
@@ -3292,12 +3296,14 @@ func appendDuckDBSenderConditions(conditions []string, args []any, addresses []s
 
 func appendDuckDBExcludeSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, parquetviews.FoldExpression, "msg", duckDBSenderRecipients, "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", duckDBSenderRecipients, "p", "msg", nil)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}
 	return conditions, args
 }
+
+func duckLower(column string) string { return "LOWER(" + column + ")" }
 
 func (e *DuckDBEngine) RelationshipQuerySetsError() error {
 	e.optColsMu.RLock()

@@ -419,9 +419,11 @@ func apiSchemaCompatibilityError(peerVersion string) error {
 			peerVersion, api.APISchemaVersion,
 		)
 	}
-	// The CLI and its daemon run the same release. A newer daemon of the
-	// same major version only adds to the contract, but an older one may lack
-	// routes and fields this CLI relies on without checking for them.
+	// The CLI and its daemon ship in the same release. A newer daemon of the
+	// same major version only adds to the contract, but one with an older
+	// schema version may widen results or actions. Additive changes need no
+	// version bump, so a daemon with the same version may still lack routes
+	// and fields this CLI has.
 	if !daemonclient.APISchemaVersionAtLeast(peerVersion, api.APISchemaVersion) {
 		return fmt.Errorf(
 			"daemon API schema version %q is older than this CLI's API schema %s; upgrade the daemon",

@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 // ImportMergedIMessageCloudUser imports a synthetic room and moves it to
@@ -19,8 +20,8 @@ func ImportMergedIMessageCloudUser(t *testing.T) (*store.Store, int64) {
 		map[string]any{"id": "@me:beeper.local", "isSelf": true},
 		map[string]any{"id": user, "fullName": "Alex Example"},
 	)
-	f := newFakeBeeper(t)
-	f.addChat(chat)
+	f := beepertest.New(t)
+	f.AddChat(chat)
 	imp, st, closeServer := newTestImporter(t, f)
 	t.Cleanup(closeServer)
 	summary, err := imp.Import(ctx, ImportOptions{AccountID: chat.AccountID, NoMedia: true})

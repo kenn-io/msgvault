@@ -53,6 +53,10 @@ type ICSMetadata struct {
 	// keeping its series, or that a later emailed series update left without
 	// its occurrence. It stays archived but overrides nothing.
 	Superseded bool `json:"superseded,omitzero"`
+	// Organizer replaces the retained event's organizer in its IDs once a later
+	// import added or removed one, so a series and its edited dates stay linked.
+	// It is empty when that import named no organizer.
+	Organizer *string `json:"organizer,omitzero"`
 }
 
 type ICSComponent struct {
@@ -69,6 +73,17 @@ func ICSMessageID(organizer, uid, recurrenceID string) string {
 	b, _ := json.Marshal([]string{organizer, uid, recurrenceID})
 	sum := sha256.Sum256(b)
 	return "calendar-invite:" + hex.EncodeToString(sum[:])
+}
+
+func (e *Event) setICSIdentity(organizer, uid string) {
+	var recurrenceID string
+	if e.Original != nil {
+		recurrenceID = e.Original.Key()
+	}
+	e.ProviderEventID = ICSMessageID(organizer, uid, recurrenceID)
+	if e.SeriesProviderID != "" {
+		e.SeriesProviderID = ICSMessageID(organizer, uid, "")
+	}
 }
 
 // DecodeICS reads a retained event; metadata carries the accepted status.
@@ -90,6 +105,9 @@ func DecodeICS(raw, metadata []byte, calendarZone string) (Event, bool, error) {
 	}
 	e := components[0].Event
 	e.ICalUID = components[0].UID
+	if meta.Organizer != nil {
+		e.setICSIdentity(*meta.Organizer, e.ICalUID)
+	}
 	if meta.Status != "" {
 		e.Status = meta.Status
 		if e.Status == "cancelled" && e.Kind == kindException {
@@ -138,10 +156,14 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 	// without declaring it. Convert it as email text is; the caller still
 	// retains the original bytes.
 	text := raw
-	if !utf8.Valid(raw) {
-		// A fold can split a UTF-8 character (RFC 5545 §3.1). Rejoin
-		// the bytes before EnsureUTF8 decides whether to convert them.
-		text = []byte(textutil.EnsureUTF8(textutil.UnfoldICS(string(raw))))
+	if !utf8.Valid(text) {
+		// A fold can split a UTF-8 character (RFC 5545 §3.1).
+		text = []byte(textutil.UnfoldICS(string(raw)))
+		decoded, name := textutil.DecodeDeclared(text, "", false)
+		if name == "" {
+			decoded = textutil.EnsureUTF8(string(text))
+		}
+		text = []byte(decoded)
 	}
 	decoder := ical.NewDecoder(bytes.NewReader(bytes.TrimPrefix(text, []byte{0xef, 0xbb, 0xbf})))
 	cal, err := decoder.Decode()

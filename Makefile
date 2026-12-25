@@ -122,6 +122,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/attachmentverify \
 	./internal/backupapp \
 	./internal/beeper \
+	./internal/beeper/bridge \
 	./internal/bland \
 	./internal/cachebuild \
 	./internal/calcontrol \
@@ -165,7 +166,13 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/loops \
 	./internal/matrix \
 	./internal/mcp \
+	./internal/mcp/download \
+	./internal/mcp/mcptest \
+	./internal/mcp/messages \
+	./internal/mcp/readermarks \
+	./internal/mcp/searchapi \
 	./internal/mcpevents \
+	./internal/mediasubmit \
 	./internal/meetingarchive \
 	./internal/meetingidentity \
 	./internal/meetingimport \
@@ -206,6 +213,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/icalendartest \
 	./internal/store/packcatalog \
 	./internal/timeline \
 	./internal/sync \
@@ -223,6 +231,9 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/textutil \
 	./internal/tiktokexport \
 	./internal/tui \
+	./internal/tui/actions \
+	./internal/tui/render \
+	./internal/tui/tuitest \
 	./internal/twenty \
 	./internal/twilio \
 	./internal/update \

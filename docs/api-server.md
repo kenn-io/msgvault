@@ -235,11 +235,21 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.152.0**.
+it is separate from the binary release version. The current schema is **5.154.0**.
+
+Schema 5.154.0 adds `sort` to `GET /api/v1/cli/search`. `date`, the default, returns keyword matches newest first, and `relevance` returns the best match first. Other values return 400 `invalid_sort`.
+
+Schema 5.153.0 adds [message marks](#message-marks) to message reads.
 
 Schema 5.152.0 adds `publish_policy` (`manual` or `all`) to CardDAV book
 responses and to `PATCH /api/v1/carddav/books/{id}` requests. See
 [automatic publication](usage/people-carddav.md#publish-everyone-on-sync).
+
+Schema 5.151.0 adds optional chat handles to CardDAV book responses and role updates.
+
+Schema 5.150.0 adds account and email domain rules to delivery policies.
+
+Schema 5.149.0 lets text aggregates and stats use the same filters as their drill-down views.
 
 Schema 5.148.0 adds optional `source_conversation_id` to `GET /api/v1/messages/{id}` and lets you filter `GET /api/v1/search/similar` by `source_id`.
 
@@ -1002,6 +1012,11 @@ ID. The start and progress responses share the same shape:
 and updates. Check `summary.errors` alongside the terminal status when you
 assess coverage. Detailed failure information lives in daemon logs and sync-run
 diagnostics rather than the job's generic `error` field.
+
+A running import pauses when another change is waiting, then resumes under the same `job_id`.
+IMAP and `noresume` imports rescan from the start.
+If a pause interrupts recovery from expired Gmail history, the job's counts are approximate: a retry can count a change twice or omit work an earlier attempt saved.
+If other changes keep arriving faster than a rescan can finish, the import makes no progress until they stop.
 
 ### Disconnects, failures, and restarts
 
@@ -2302,7 +2317,23 @@ always present and empty results setting `verified: false`. Verification covers
 the `From` domain as reported by the pinned receiving server. List and search
 responses omit this field.
 
-For a reply, message details and `GET /api/v1/cli/message` include
+### Message marks
+
+Message reads, including lists, search results, threads, and conversation
+windows, carry these fields when they apply:
+
+| Field | Meaning |
+|---|---|
+| `is_draft` | The message is an unsent draft. |
+| `is_edited` | The sender edited the message. |
+| `reactions` | Current reactions, each with `type` and `value`. |
+| `reply_to_message_id` | The archive ID of the parent message. |
+| `attachment_names` | Attached file names, in message and thread lists. |
+
+Explore rows carry `is_draft` for the message whose text they show. When a
+message is withheld as verification content, its file names are masked.
+
+For a reply, message reads include
 `reply_to_message_id`, the archive ID of its parent message. Some sources,
 including Slack, record the thread's first message as the parent rather than
 the message answered. The field is left out when:
@@ -2850,7 +2881,7 @@ Operator-only queries such as `q=from:alice` have nothing to embed and return
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `q` | string | (required) | Search query |
+| `q` | string | (required) | Search query. Quote a phrase to match its words in order, such as `"annual plan"`. |
 | `mode` | enum | `fts` | `fts`, `vector`, `hybrid`, or `auto` |
 | `page` | int | `1` | One-based page number (`mode=vector|hybrid` reject `page>1`; `mode=auto` derives `offset = (page - 1) * page_size` for hybrid when `offset` is omitted or `0`) |
 | `page_size` | int | `20` | Results per page (max 100 for FTS, max `[vector].search.max_page_size_hybrid` for vector/hybrid) |

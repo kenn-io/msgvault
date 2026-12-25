@@ -21,9 +21,34 @@ func escapeLike(value string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
 }
 
-// AddressMatch classifies domains, complete addresses, and metadata fragments.
-func AddressMatch(value string) (operator, pattern string, metadata bool) {
+// DottedAddressMatch matches a whole local part or domain, never a subdomain.
+// Pass a trusted SQL column expression and a lowercase value.
+func DottedAddressMatch(column, value string, lower func(string) string) (condition, pattern string, ok bool) {
+	if strings.HasPrefix(value, "@") {
+		return lower("COALESCE("+column+", '')") + ` LIKE ? ESCAPE '\'`, "%" + escapeLike(value), true
+	}
+	if !isDottedAddress(value) {
+		return "", "", false
+	}
+	return dottedAddressSQL(column, lower), dottedPattern(value), true
+}
+
+func dottedPattern(value string) string { return "%@" + escapeLike(value) + "@%" }
+
+func isDottedAddress(value string) bool {
+	return !strings.Contains(value, "@") && looksLikeDomain(value)
+}
+
+func dottedAddressSQL(column string, lower func(string) string) string {
+	return `('@' || ` + lower("COALESCE("+column+", '')") + ` || '@') LIKE ? ESCAPE '\'`
+}
+
+// senderMatch classifies domains, complete addresses, and metadata fragments.
+func senderMatch(value string) (operator, pattern string, metadata bool) {
 	value = normalizeAddr(value)
+	if isDottedAddress(value) {
+		return "dotted", dottedPattern(value), false
+	}
 	if strings.HasPrefix(value, "@") {
 		return "LIKE", "%" + escapeLike(value), false
 	}
@@ -50,6 +75,9 @@ func senderCondition(operator, pattern string, metadata bool, lower, fold func(s
 	if operator == "=" {
 		// Match the existing case-insensitive email index for exact mailboxes.
 		return "(" + eligible.wrap("LOWER(p2.email_address) = ?", "p2.email_address", "email") + ")", []any{pattern}
+	}
+	if operator == "dotted" {
+		return eligible.wrap(dottedAddressSQL("p2.email_address", lower), "p2.email_address", "email"), []any{pattern}
 	}
 	columns := []struct{ column, kind string }{{"p2.email_address", "email"}}
 	if metadata {
@@ -80,9 +108,9 @@ type SenderIndex func(fragment string) (recipients, participants string, arg any
 // Both forms bind identical arguments so adaptive search can switch between them.
 // Callers supply trusted table references and the outer message alias.
 func SenderLookup(value string, lower, fold func(string) string, messages, recipients, participants, alias string, eligible SenderEligibility) (condition, matching string, args []any) {
-	operator, pattern, metadata := AddressMatch(value)
+	operator, pattern, metadata := senderMatch(value)
 	participant, _ := senderCondition(operator, pattern, metadata, lower, fold, eligible)
-	envelope := senderEnvelope(participants, operator, lower)
+	envelope := senderEnvelope(participants, operator, value, lower)
 	condition = `(EXISTS (SELECT 1 FROM ` + recipients + ` mr2 WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND ` + envelope + `) OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id
   WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND ` + participant + ` AND NOT mr2.is_relayed)`
 	if metadata {
@@ -99,7 +127,7 @@ func SenderLookup(value string, lower, fold func(string) string, messages, recip
 // header name and every participant; an index that serves the fragment
 // restricts those comparisons to its candidates.
 func SenderMatching(value string, lower, fold func(string) string, messages, recipients, participants string, index SenderIndex, eligible SenderEligibility) (matching string, args []any) {
-	operator, pattern, metadata := AddressMatch(value)
+	operator, pattern, metadata := senderMatch(value)
 	participant, participantArgs := senderCondition(operator, pattern, metadata, lower, fold, eligible)
 	if metadata && index != nil {
 		if recipientIDs, participantIDs, arg, ok := index(normalizeAddr(value)); ok {
@@ -120,7 +148,7 @@ UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type
 			return senderDirect(matching, args, messages, recipients, participants, participant, participantArgs)
 		}
 	}
-	envelope := senderEnvelope(participants, operator, lower)
+	envelope := senderEnvelope(participants, operator, value, lower)
 	matching = `SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from' AND ` + envelope + ` UNION ` + senderParticipantRows(recipients, participants, participant)
 	args = append([]any{pattern}, participantArgs...)
 	if metadata {
@@ -143,12 +171,16 @@ func senderDirect(matching string, args []any, messages, recipients, participant
 }
 
 // senderEnvelope compares the address a From row recorded.
-func senderEnvelope(participants, operator string, lower func(string) string) string {
+func senderEnvelope(participants, operator, value string, lower func(string) string) string {
 	if operator == "=" {
 		return "(mr2.is_relayed OR " + MissingEmail(participants, "mr2.participant_id") +
 			") AND mr2.email_address IS NOT NULL AND TRIM(mr2.email_address) <> '' AND LOWER(TRIM(mr2.email_address)) = ?"
 	}
-	return senderEnvelopeLike(MissingEmailSet(participants, "mr2.participant_id"), lower)
+	missing := MissingEmailSet(participants, "mr2.participant_id")
+	if condition, _, ok := DottedAddressMatch("TRIM(mr2.email_address)", normalizeAddr(value), lower); ok {
+		return "(mr2.is_relayed OR " + missing + ") AND " + condition
+	}
+	return senderEnvelopeLike(missing, lower)
 }
 
 func senderEnvelopeLike(missing string, lower func(string) string) string {

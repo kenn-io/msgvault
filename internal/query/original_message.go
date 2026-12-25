@@ -292,6 +292,12 @@ type ThreadQuery struct {
 
 // ThreadMessage is one archived message in a conversation listing.
 type ThreadMessage struct {
+	IsDraft          bool                    `json:"is_draft,omitzero"`
+	IsEdited         bool                    `json:"is_edited,omitzero"`
+	Reactions        []store.MessageReaction `json:"reactions,omitempty"`
+	ReplyToMessageID *int64                  `json:"reply_to_message_id,omitempty"`
+	AttachmentNames  []string                `json:"attachment_names,omitzero"`
+
 	ID                  int64      `json:"id"`
 	SourceMessageID     string     `json:"source_message_id"`
 	MessageType         string     `json:"-"`

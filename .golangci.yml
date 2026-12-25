@@ -253,11 +253,9 @@ linters:
             ceilings:
               - go.kenn.io/msgvault/cmd/msgvault/cmd=260000
               - go.kenn.io/msgvault/internal/api=144400
-              - go.kenn.io/msgvault/internal/beeper=44000
-              - go.kenn.io/msgvault/internal/mcp=36000
               - go.kenn.io/msgvault/internal/store=222000
               - go.kenn.io/msgvault/internal/store_test=150000
-              - go.kenn.io/msgvault/internal/tui=49000
+              - go.kenn.io/msgvault/internal/tui=45850
           benchtest:
             enabled: true
           disable:
