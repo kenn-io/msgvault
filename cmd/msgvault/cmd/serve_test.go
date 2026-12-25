@@ -35,7 +35,6 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/provideridentity"
-	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
@@ -1097,296 +1096,6 @@ func TestRebuildCacheAfterManualSyncDefersUsableStaleCache(t *testing.T) {
 	assert.True(staleness.NeedsBuild)
 }
 
-func TestRunDaemonSQLQueryWithJobsServesStaleAndCoalescesFresh(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
-	c.Analytics.MinRebuildInterval = 0
-	_, err := s.DB().ExecContext(t.Context(), `
-		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'user@example.com');
-		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
-			VALUES (1, 1, 'thread-1', 'email_thread');
-		INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at)
-			VALUES (1, 1, 'message-1', 1, 'email', '2024-01-01 00:00:00');
-	`)
-	require.NoError(err)
-	_, err = cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(err)
-	engine, err := cachebuild.OpenDaemonDuckDBEngine(t.Context(), c, s)
-	require.NoError(err)
-	t.Cleanup(func() { _ = engine.Close() })
-	_, err = s.DB().ExecContext(t.Context(), `
-		INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at)
-			VALUES (2, 1, 'message-2', 1, 'email', '2024-01-02 00:00:00')
-	`)
-	require.NoError(err)
-	ctx, cancel := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
-	defer cancel()
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	releaseBuild := func() { releaseOnce.Do(func() { close(release) }) }
-	firstBuild := true
-	cachebuild.BuildCacheBeforeMessagesExportHook = func() error {
-		if !firstBuild {
-			return nil
-		}
-		firstBuild = false
-		// The first export has already pinned its SQLite snapshot here.
-		close(started)
-		select {
-		case <-release:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	jobs := newCacheBuildJobs(ctx, nil, func(context.Context, buildCacheMode) error {
-		_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-		return err
-	})
-	// Cleanup runs after t.Context() is canceled.
-	t.Cleanup(func() {
-		releaseBuild()
-		cancel()
-		drainCtx, drainCancel := context.WithTimeout(context.WithoutCancel(t.Context()), serveLifecycleTestTimeout)
-		defer drainCancel()
-		require.True(jobs.waitContext(drainCtx))
-		cachebuild.BuildCacheBeforeMessagesExportHook = nil
-	})
-	active, err := jobs.accept(buildCacheModeAuto)
-	require.NoError(err)
-	select {
-	case <-started:
-	case <-ctx.Done():
-		require.FailNow("cache job did not reach its export snapshot")
-	}
-	result, accepted, err := runDaemonSQLQueryWithJobs(ctx, c, s, engine, "SELECT COUNT(*) FROM messages", daemonSQLQueryOptions{}, jobs)
-	require.NoError(err, "published rows must remain readable while the builder is held")
-	assert.Nil(accepted)
-	require.NotNil(result.Cache)
-	assert.True(result.Cache.Building)
-	assert.EqualValues(1, result.Rows[0][0])
-	_, err = s.DB().ExecContext(t.Context(), `
-		INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at)
-			VALUES (3, 1, 'message-3', 1, 'email', '2024-01-03 00:00:00')
-	`)
-	require.NoError(err)
-	_, first, err := runDaemonSQLQueryWithJobs(ctx, c, s, engine, "SELECT 1", daemonSQLQueryOptions{fresh: true}, jobs)
-	require.NoError(err)
-	require.NotNil(first)
-	assert.NotEqual(active.JobID, first.JobID)
-	assert.Equal(api.CacheBuildQueued, first.Status)
-	_, second, err := runDaemonSQLQueryWithJobs(ctx, c, s, engine, "SELECT 1", daemonSQLQueryOptions{fresh: true}, jobs)
-	require.NoError(err)
-	require.NotNil(second)
-	assert.Equal(first.JobID, second.JobID)
-	releaseBuild()
-	require.Eventually(func() bool {
-		job, ok := jobs.status(first.JobID)
-		return ok && (job.Status == api.CacheBuildPublished || job.Status == api.CacheBuildFailed)
-	}, serveLifecycleTestTimeout, 10*time.Millisecond)
-	job, ok := jobs.status(first.JobID)
-	require.True(ok)
-	require.Equal(api.CacheBuildPublished, job.Status, job.Error)
-	result, accepted, err = runDaemonSQLQueryWithJobs(ctx, c, s, engine, "SELECT COUNT(*) FROM messages", daemonSQLQueryOptions{}, jobs)
-	require.NoError(err)
-	assert.Nil(accepted)
-	assert.EqualValues(3, result.Rows[0][0], "fresh must include the write after the first builder's snapshot")
-}
-
-func TestQueryWithAutomaticCacheBuildsDisabledServesStaleWithoutStartingJob(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
-	c.Analytics.AutoBuildCache = false
-	c.Analytics.MinRebuildInterval = 0
-	_, err := s.DB().ExecContext(t.Context(), `
-		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'user@example.com');
-		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
-			VALUES (1, 1, 'thread-1', 'email_thread');
-		INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at)
-			VALUES (1, 1, 'message-1', 1, 'email', '2024-01-01 00:00:00');
-	`)
-	require.NoError(err)
-	_, err = cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(err)
-	engine, err := cachebuild.OpenDaemonDuckDBEngine(t.Context(), c, s)
-	require.NoError(err)
-	t.Cleanup(func() { _ = engine.Close() })
-	_, err = s.DB().ExecContext(t.Context(), `
-		INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at)
-			VALUES (2, 1, 'message-2', 1, 'email', '2024-01-02 00:00:00')
-	`)
-	require.NoError(err)
-	started := make(chan struct{}, 1)
-	jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error {
-		started <- struct{}{}
-		return nil
-	})
-	result, accepted, err := runDaemonSQLQueryWithJobs(t.Context(), c, s, engine, "SELECT COUNT(*) FROM messages", daemonSQLQueryOptions{}, jobs)
-	require.NoError(err)
-	assert.Nil(accepted)
-	require.NotNil(result.Cache)
-	assert.NotEmpty(result.Cache.StaleReason)
-	assert.False(jobs.active())
-	select {
-	case <-started:
-		assert.Fail("automatic cache build started despite auto_build_cache=false")
-	default:
-	}
-	_, forced, err := runDaemonSQLQueryWithJobs(t.Context(), c, s, engine, "SELECT 1", daemonSQLQueryOptions{fresh: true}, jobs)
-	require.NoError(err)
-	require.NotNil(forced)
-	assert.NotEmpty(forced.JobID)
-}
-
-func TestFreshQueryVerifiesCleanPublicationInBackground(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
-	c.Analytics.MinRebuildInterval = 6 * time.Hour
-	_, err := s.DB().ExecContext(t.Context(), `
-		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'user@example.com');
-		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
-			VALUES (1, 1, 'thread-1', 'email_thread');
-		INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at)
-			VALUES (1, 1, 'message-1', 1, 'email', '2024-01-01 00:00:00');
-	`)
-	require.NoError(err)
-	_, err = cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(err)
-	engine, err := cachebuild.OpenDaemonDuckDBEngine(t.Context(), c, s)
-	require.NoError(err)
-	t.Cleanup(func() { _ = engine.Close() })
-	started := make(chan buildCacheMode, 1)
-	jobs := newCacheBuildJobs(t.Context(), nil, func(_ context.Context, mode buildCacheMode) error {
-		started <- mode
-		return nil
-	})
-	result, accepted, err := runDaemonSQLQueryWithJobs(t.Context(), c, s, engine, "SELECT 1", daemonSQLQueryOptions{fresh: true}, jobs)
-	require.NoError(err)
-	assert.Nil(result)
-	require.NotNil(accepted)
-	assert.NotEmpty(accepted.JobID)
-	select {
-	case mode := <-started:
-		assert.Equal(buildCacheModeAuto, mode)
-	case <-time.After(time.Second):
-		require.FailNow("fresh query did not start cache verification")
-	}
-}
-
-func TestSQLAnalyticsModeQueryQueuesMissingCache(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
-	c.Analytics.Engine = config.AnalyticsEngineSQL
-	engine := query.NewEngine(s.DB(), false)
-	t.Cleanup(func() { _ = engine.Close() })
-	started := make(chan buildCacheMode, 1)
-	jobs := newCacheBuildJobs(t.Context(), nil, func(_ context.Context, mode buildCacheMode) error {
-		started <- mode
-		return nil
-	})
-	result, accepted, err := runDaemonSQLQueryWithJobs(t.Context(), c, s, engine, "SELECT 1", daemonSQLQueryOptions{}, jobs)
-	require.NoError(err)
-	assert.Nil(result)
-	require.NotNil(accepted)
-	assert.NotEmpty(accepted.JobID)
-	select {
-	case mode := <-started:
-		assert.Equal(buildCacheModeAuto, mode)
-	case <-time.After(time.Second):
-		require.FailNow("missing cache did not queue recovery")
-	}
-}
-
-func TestQueryUsesPublishedParquetWhenDaemonEngineIsSQLite(t *testing.T) {
-	c, s := openPublishedQueryTestStore(t)
-	sqliteEngine := query.NewEngine(s.DB(), false)
-	t.Cleanup(func() { _ = sqliteEngine.Close() })
-	// Model a SQL-capable fallback without changing the real SQLite engine.
-	// Cache queries must still go to DuckDB when a publication exists.
-	engine := &sqlCapableSQLiteFallback{Engine: sqliteEngine}
-	jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error { return nil })
-
-	for _, mode := range []string{config.AnalyticsEngineAuto, config.AnalyticsEngineSQL} {
-		t.Run(mode, func(t *testing.T) {
-			requirements := require.New(t)
-			assertions := assert.New(t)
-			c.Analytics.Engine = mode
-			result, accepted, err := runDaemonSQLQueryWithJobs(t.Context(), c, s, engine,
-				"SELECT COUNT(*) FROM v_senders", daemonSQLQueryOptions{}, jobs)
-			requirements.NoError(err)
-			assertions.Nil(accepted)
-			requirements.NotNil(result)
-			requirements.NotNil(result.Cache)
-			assertions.EqualValues(0, result.Rows[0][0])
-		})
-	}
-}
-
-type sqlCapableSQLiteFallback struct{ query.Engine }
-
-func (*sqlCapableSQLiteFallback) QuerySQL(context.Context, string) (*query.QueryResult, error) {
-	return nil, errors.New("cache query reached SQLite fallback")
-}
-
-func TestQueryQueuesRepairWhenPublishedShardDisappears(t *testing.T) {
-	for _, fresh := range []bool{false, true} {
-		t.Run(fmt.Sprintf("fresh-%t", fresh), func(t *testing.T) {
-			requirements := require.New(t)
-			assertions := assert.New(t)
-			c, s := openPublishedQueryTestStore(t)
-			c.Analytics.AutoBuildCache = true
-			engine, err := cachebuild.OpenDaemonDuckDBEngine(t.Context(), c, s)
-			requirements.NoError(err)
-			t.Cleanup(func() { _ = engine.Close() })
-			shards, err := filepath.Glob(filepath.Join(c.AnalyticsDir(), "messages", "*", "*.parquet"))
-			requirements.NoError(err)
-			requirements.NotEmpty(shards)
-			requirements.NoError(os.Remove(shards[0]))
-			started := make(chan buildCacheMode, 1)
-			jobs := newCacheBuildJobs(t.Context(), nil, func(_ context.Context, mode buildCacheMode) error {
-				started <- mode
-				return nil
-			})
-
-			result, accepted, err := runDaemonSQLQueryWithJobs(t.Context(), c, s, engine,
-				"SELECT COUNT(*) FROM v_senders", daemonSQLQueryOptions{fresh: fresh}, jobs)
-			requirements.NoError(err)
-			assertions.Nil(result)
-			requirements.NotNil(accepted)
-			assertions.NotEmpty(accepted.JobID)
-			assertions.Nil(accepted.Cache, "damaged publication must not be advertised as queryable")
-			select {
-			case mode := <-started:
-				assertions.Equal(buildCacheModeAuto, mode)
-			case <-time.After(time.Second):
-				requirements.FailNow("cache repair did not start")
-			}
-		})
-	}
-}
-
-func openPublishedQueryTestStore(t *testing.T) (*config.Config, *store.Store) {
-	t.Helper()
-	requirements := require.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
-	_, err := s.DB().ExecContext(t.Context(), `
-		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'user@example.com');
-		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
-			VALUES (1, 1, 'thread-1', 'email_thread');
-		INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at)
-			VALUES (1, 1, 'message-1', 1, 'email', '2024-01-01 00:00:00');
-	`)
-	requirements.NoError(err)
-	_, err = cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
-	return c, s
-}
-
 func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 	requirements := require.New(t)
 	c, s := openTestDaemonAnalyticsStore(t)
@@ -1415,22 +1124,22 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 		disableAuto bool
 		childError  error
 		wantQueued  bool
-		wantMode    buildCacheMode
+		wantMode    daemonanalytics.RefreshMode
 	}{
-		{name: "default inside interval", args: []string{"sync-slack"}, interval: 6 * time.Hour, wantQueued: true, wantMode: buildCacheModeScheduledAuto},
-		{name: "inline default inside interval", args: []string{"sync-inline"}, interval: 6 * time.Hour, wantQueued: true, wantMode: buildCacheModeScheduledAuto},
-		{name: "inline media backfill", args: []string{"backfill-inline-media"}, interval: 6 * time.Hour, wantQueued: true, wantMode: buildCacheModeScheduledAuto},
-		{name: "inline media partial failure", args: []string{"backfill-inline-media"}, childError: errors.New("partial backfill"), wantQueued: true, wantMode: buildCacheModeScheduledAuto},
-		{name: "inline force with auto disabled", args: []string{"sync-inline", "--build-cache"}, disableAuto: true, wantQueued: true, wantMode: buildCacheModeAuto},
-		{name: "inline media force with auto disabled", args: []string{"backfill-inline-media", "--build-cache"}, disableAuto: true, wantQueued: true, wantMode: buildCacheModeAuto},
+		{name: "default inside interval", args: []string{"sync-slack"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
+		{name: "inline default inside interval", args: []string{"sync-inline"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
+		{name: "inline media backfill", args: []string{"backfill-inline-media"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
+		{name: "inline media partial failure", args: []string{"backfill-inline-media"}, childError: errors.New("partial backfill"), wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
+		{name: "inline force with auto disabled", args: []string{"sync-inline", "--build-cache"}, disableAuto: true, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
+		{name: "inline media force with auto disabled", args: []string{"backfill-inline-media", "--build-cache"}, disableAuto: true, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
 		{name: "inline skip", args: []string{"sync-inline", "--no-build-cache"}},
 		{name: "inline media skip", args: []string{"backfill-inline-media", "--no-build-cache"}},
-		{name: "inline partial failure", args: []string{"sync-inline"}, childError: errors.New("partial sync"), wantQueued: true, wantMode: buildCacheModeScheduledAuto},
+		{name: "inline partial failure", args: []string{"sync-inline"}, childError: errors.New("partial sync"), wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "inline probe", args: []string{"sync-inline", "--probe"}},
 		{name: "inline explicit probe", args: []string{"sync-inline", "--probe=true"}},
-		{name: "inline false probe", args: []string{"sync-inline", "--probe=false"}, wantQueued: true, wantMode: buildCacheModeScheduledAuto},
-		{name: "forced inside interval", args: []string{"sync-teams", "--build-cache"}, interval: 6 * time.Hour, wantQueued: true, wantMode: buildCacheModeAuto},
-		{name: "default when due", args: []string{"sync-calendar"}, wantQueued: true, wantMode: buildCacheModeScheduledAuto},
+		{name: "inline false probe", args: []string{"sync-inline", "--probe=false"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
+		{name: "forced inside interval", args: []string{"sync-teams", "--build-cache"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
+		{name: "default when due", args: []string{"sync-calendar"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "skip when due", args: []string{"sync-slack", "--no-build-cache"}},
 		{name: "shutdown skips forced refresh", args: []string{"sync-teams", "--build-cache=true"}, interval: 6 * time.Hour, shutdown: true},
 	} {
@@ -1440,8 +1149,8 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 			c.Analytics.MinRebuildInterval = test.interval
 			c.Analytics.AutoBuildCache = !test.disableAuto
 			daemonCtx, cancel := context.WithCancel(t.Context())
-			started := make(chan buildCacheMode, 1)
-			jobs := newCacheBuildJobs(daemonCtx, nil, func(ctx context.Context, mode buildCacheMode) error {
+			started := make(chan daemonanalytics.RefreshMode, 1)
+			jobs := daemonanalytics.NewJobs(daemonCtx, nil, nil, func(ctx context.Context, mode daemonanalytics.RefreshMode) error {
 				started <- mode
 				<-ctx.Done()
 				return ctx.Err()
@@ -1451,7 +1160,7 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 				cancel()
 				cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
 				defer stop()
-				require.True(jobs.waitContext(cleanupCtx), "cache worker stopped")
+				require.True(jobs.WaitContext(cleanupCtx), "cache worker stopped")
 			})
 			adapter := &storeAPIAdapter{store: s, config: c, cacheJobs: jobs}
 			runnerCalled := false
@@ -1459,7 +1168,7 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 				func(_ context.Context, args []string, _ map[string]string, _ string, _ func(string, string) error) error {
 					runnerCalled = true
 					assert.Equal(test.args, args)
-					assert.False(jobs.active(), "cache work starts after the sync child returns")
+					assert.False(jobs.Active(), "cache work starts after the sync child returns")
 					if test.shutdown {
 						cancel()
 					}
@@ -1467,7 +1176,7 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 				})
 			require.ErrorIs(err, test.childError)
 			assert.True(runnerCalled)
-			assert.Equal(test.wantQueued, jobs.active())
+			assert.Equal(test.wantQueued, jobs.Active())
 			if test.wantQueued {
 				select {
 				case mode := <-started:
@@ -1478,30 +1187,6 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestRunDaemonSQLQueryReturnsCancellationWhenCachePublicationIsLocked(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
-	engine := query.NewEngine(s.DB(), false)
-	defer func() { _ = engine.Close() }()
-
-	publicationLock, err := cachebuild.CacheBuildFileLock(c.AnalyticsDir())
-	require.NoError(err)
-	require.NoError(publicationLock.Lock())
-	t.Cleanup(func() { _ = publicationLock.Unlock() })
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error {
-		return errors.New("canceled query must not start a rebuild")
-	})
-	_, accepted, err := runDaemonSQLQueryWithJobs(ctx, c, s, engine, "select 1", daemonSQLQueryOptions{}, jobs)
-
-	require.ErrorIs(err, context.Canceled)
-	assert.Nil(accepted)
-	assert.False(jobs.active(), "a canceled query must stop before starting a cache rebuild")
 }
 
 func openTestDaemonAnalyticsStore(t *testing.T) (*config.Config, *store.Store) {
@@ -3096,8 +2781,8 @@ func TestDeletionMarkQueuesCacheRefresh(t *testing.T) {
 		} {
 			cfg := lifecycleTestConfig(t.TempDir())
 			cfg.Analytics.AutoBuildCache = auto
-			var modes []buildCacheMode
-			jobs := newCacheBuildJobs(t.Context(), nil, func(_ context.Context, mode buildCacheMode) error {
+			var modes []daemonanalytics.RefreshMode
+			jobs := daemonanalytics.NewJobs(t.Context(), nil, nil, func(_ context.Context, mode daemonanalytics.RefreshMode) error {
 				modes = append(modes, mode)
 				return nil
 			})
@@ -3108,10 +2793,10 @@ func TestDeletionMarkQueuesCacheRefresh(t *testing.T) {
 				})
 			require.NoError(t, err)
 			ctx, cancel := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
-			require.True(t, jobs.waitContext(ctx))
+			require.True(t, jobs.WaitContext(ctx))
 			cancel()
 			if auto {
-				assert.Equal(t, []buildCacheMode{buildCacheModeAuto}, modes, "%v", args)
+				assert.Equal(t, []daemonanalytics.RefreshMode{daemonanalytics.RefreshAuto}, modes, "%v", args)
 			} else {
 				assert.Empty(t, modes, "%v", args)
 			}

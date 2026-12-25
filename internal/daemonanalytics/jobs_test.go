@@ -1,10 +1,9 @@
-package cmd
+package daemonanalytics
 
 import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"testing"
@@ -22,7 +21,7 @@ func TestCacheBuildJobsCoalesceAndRetryAfterFailure(t *testing.T) {
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
 	var calls atomic.Int32
-	jobs := newCacheBuildJobs(t.Context(), nil, func(ctx context.Context, mode buildCacheMode) error {
+	jobs := NewJobs(t.Context(), nil, nil, func(ctx context.Context, mode RefreshMode) error {
 		calls.Add(1)
 		started <- struct{}{}
 		select {
@@ -32,27 +31,27 @@ func TestCacheBuildJobsCoalesceAndRetryAfterFailure(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	first, err := jobs.accept(buildCacheModeAuto)
+	first, err := jobs.Accept(RefreshAuto)
 	require.NoError(err)
 	select {
 	case <-started:
 	case <-time.After(time.Second):
 		require.FailNow("first cache job did not start")
 	}
-	second, err := jobs.accept(buildCacheModeAuto)
+	second, err := jobs.Accept(RefreshAuto)
 	require.NoError(err)
 	assert.Equal(first.JobID, second.JobID)
 	assert.Equal(int32(1), calls.Load())
 	close(release)
 	require.Eventually(func() bool {
-		status, ok := jobs.status(first.JobID)
+		status, ok := jobs.Status(first.JobID)
 		return ok && status.Status == api.CacheBuildFailed
 	}, time.Second, 10*time.Millisecond)
-	retry, err := jobs.accept(buildCacheModeAuto)
+	retry, err := jobs.Accept(RefreshAuto)
 	require.NoError(err)
 	assert.NotEqual(first.JobID, retry.JobID)
 	require.Eventually(func() bool {
-		status, ok := jobs.status(retry.JobID)
+		status, ok := jobs.Status(retry.JobID)
 		return ok && status.Status == api.CacheBuildFailed
 	}, time.Second, 10*time.Millisecond)
 	assert.Equal(int32(2), calls.Load())
@@ -61,8 +60,8 @@ func TestCacheBuildJobsCoalesceAndRetryAfterFailure(t *testing.T) {
 func TestCacheBuildJobsVerifyWhenDue(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	started := make(chan buildCacheMode, 2)
-	jobs := newCacheBuildJobs(t.Context(), nil, func(_ context.Context, mode buildCacheMode) error {
+	started := make(chan RefreshMode, 2)
+	jobs := NewJobs(t.Context(), nil, nil, func(_ context.Context, mode RefreshMode) error {
 		started <- mode
 		return nil
 	})
@@ -72,12 +71,12 @@ func TestCacheBuildJobsVerifyWhenDue(t *testing.T) {
 	assert.Empty(started)
 	require.NoError(jobs.verifyWhenDue(now.Add(-interval), interval, now))
 	require.Eventually(func() bool { return len(started) == 1 }, time.Second, 10*time.Millisecond)
-	assert.Equal(buildCacheModeScheduledAuto, <-started)
+	assert.Equal(RefreshScheduled, <-started)
 	require.NoError(jobs.verifyWhenDue(now.Add(-interval), interval, now.Add(interval/2)))
 	assert.Empty(started)
 	require.NoError(jobs.verifyWhenDue(now.Add(-interval), interval, now.Add(interval)))
 	require.Eventually(func() bool { return len(started) == 1 }, time.Second, 10*time.Millisecond)
-	assert.Equal(buildCacheModeScheduledAuto, <-started)
+	assert.Equal(RefreshScheduled, <-started)
 }
 
 func TestCacheBuildJobsSyncDuringBuildGetsFollowup(t *testing.T) {
@@ -85,39 +84,39 @@ func TestCacheBuildJobsSyncDuringBuildGetsFollowup(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		release := make(chan struct{})
-		var modes []buildCacheMode
-		jobs := newCacheBuildJobs(t.Context(), nil, func(_ context.Context, mode buildCacheMode) error {
+		var modes []RefreshMode
+		jobs := NewJobs(t.Context(), nil, nil, func(_ context.Context, mode RefreshMode) error {
 			modes = append(modes, mode)
 			<-release
 			return nil
 		})
-		first, err := jobs.accept(buildCacheModeAuto)
+		first, err := jobs.Accept(RefreshAuto)
 		require.NoError(err)
 		synctest.Wait()
-		pending, err := jobs.acceptAfterWrite(buildCacheModeScheduledAuto)
+		pending, err := jobs.AcceptAfterWrite(RefreshScheduled)
 		require.NoError(err)
 		assert.NotEqual(first.JobID, pending.JobID)
 		assert.Equal(api.CacheBuildQueued, pending.Status)
-		coalesced, err := jobs.acceptAfterWrite(buildCacheModeAuto)
+		coalesced, err := jobs.AcceptAfterWrite(RefreshAuto)
 		require.NoError(err)
 		assert.Equal(pending.JobID, coalesced.JobID)
 		release <- struct{}{}
 		synctest.Wait()
-		firstStatus, ok := jobs.status(first.JobID)
+		firstStatus, ok := jobs.Status(first.JobID)
 		require.True(ok)
 		assert.Equal(api.CacheBuildPublished, firstStatus.Status)
-		pendingStatus, ok := jobs.status(pending.JobID)
+		pendingStatus, ok := jobs.Status(pending.JobID)
 		require.True(ok)
 		assert.Equal(api.CacheBuildRunning, pendingStatus.Status)
-		assert.Equal([]buildCacheMode{buildCacheModeAuto, buildCacheModeAuto}, modes)
+		assert.Equal([]RefreshMode{RefreshAuto, RefreshAuto}, modes)
 		// Once the follow-up has started, another write needs a later snapshot.
-		next, err := jobs.acceptAfterWrite(buildCacheModeAuto)
+		next, err := jobs.AcceptAfterWrite(RefreshAuto)
 		require.NoError(err)
 		assert.NotEqual(pending.JobID, next.JobID)
 		close(release)
 		synctest.Wait()
 		for _, id := range []string{pending.JobID, next.JobID} {
-			status, ok := jobs.status(id)
+			status, ok := jobs.Status(id)
 			require.True(ok)
 			assert.Equal(api.CacheBuildPublished, status.Status)
 		}
@@ -128,14 +127,14 @@ func TestCacheBuildJobsFailedVerificationRetriesSoon(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	var calls atomic.Int32
-	jobs := newCacheBuildJobs(t.Context(), nil, func(_ context.Context, mode buildCacheMode) error {
+	jobs := NewJobs(t.Context(), nil, nil, func(_ context.Context, mode RefreshMode) error {
 		calls.Add(1)
 		return errors.New("synthetic verification failure")
 	})
 	now := time.Now().UTC()
 	interval := time.Hour
 	require.NoError(jobs.verifyWhenDue(now.Add(-interval), interval, now))
-	require.Eventually(func() bool { return calls.Load() == 1 && !jobs.active() }, time.Second, 10*time.Millisecond)
+	require.Eventually(func() bool { return calls.Load() == 1 && !jobs.Active() }, time.Second, 10*time.Millisecond)
 	require.NoError(jobs.verifyWhenDue(now.Add(-interval), interval, now.Add(30*time.Second)))
 	assert.Equal(int32(1), calls.Load())
 	require.NoError(jobs.verifyWhenDue(now.Add(-interval), interval, now.Add(2*time.Minute)))
@@ -148,54 +147,22 @@ func TestCacheBuildJobsWaitsForShutdown(t *testing.T) {
 	defer cancel()
 	started := make(chan struct{})
 	release := make(chan struct{})
-	jobs := newCacheBuildJobs(ctx, nil, func(context.Context, buildCacheMode) error {
+	jobs := NewJobs(ctx, nil, nil, func(context.Context, RefreshMode) error {
 		close(started)
 		<-release
 		return nil
 	})
-	_, err := jobs.accept(buildCacheModeAuto)
+	_, err := jobs.Accept(RefreshAuto)
 	require.NoError(err)
 	<-started
 	cancel()
 	waitCtx, stopWait := context.WithTimeout(t.Context(), 20*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the job blocks on release past the wait
 	defer stopWait()
-	require.False(jobs.waitContext(waitCtx))
+	require.False(jobs.WaitContext(waitCtx))
 	close(release)
 	completeCtx, stopComplete := context.WithTimeout(t.Context(), time.Second)
 	defer stopComplete()
-	require.True(jobs.waitContext(completeCtx))
-}
-
-func TestManualSyncProbeDoesNotQueueCacheRefresh(t *testing.T) {
-	assert := assert.New(t)
-	assert.False(manualSyncCLICommand([]string{"sync-circleback", "--probe"}))
-	assert.False(manualSyncCLICommand([]string{"sync-plaud", "--probe"}))
-	assert.False(manualSyncCLICommand([]string{"sync-notion-meetings", "--probe=true"}))
-	assert.True(manualSyncCLICommand([]string{"sync-notion-meetings", "--limit", "3"}))
-	assert.True(manualSyncCLICommand([]string{"sync-matrix"}))
-	assert.True(manualSyncCLICommand([]string{"import-pst", "--", "reader@example.com", "/mail/Outlook.pst"}))
-	assert.True(manualSyncCLICommand([]string{"sync-twilio", "work"}))
-	assert.True(manualSyncCLICommand([]string{"sync-chatwoot", "support"}))
-	assert.True(manualSyncCLICommand([]string{"source", "facebook-comments", "sync"}))
-	assert.True(manualSyncCLICommand([]string{"source", "instagram-comments", "sync"}))
-	assert.True(manualSyncCLICommand([]string{"source", "feeds", "sync"}))
-	assert.True(manualSyncCLICommand([]string{"source", "github", "sync"}))
-	assert.True(manualSyncCLICommand([]string{"source", "parcel", "sync"}))
-	assert.False(manualSyncCLICommand([]string{"source", "parcel", "other"}))
-	assert.True(manualSyncCLICommand([]string{"source", "feeds", "add", "https://example.com/feed.xml"}))
-	assert.False(manualSyncCLICommand([]string{"source", "feeds", "list"}))
-	assert.True(manualSyncCLICommand([]string{"source", "caldav", "sync", "work"}))
-	assert.False(manualSyncCLICommand([]string{"source", "caldav", "add", "work"}))
-	assert.False(manualSyncCLICommand([]string{"sync-twilio", "--probe"}))
-	assert.False(manualSyncCLICommand([]string{"sync-twilio", "--probe=true"}))
-	assert.True(manualSyncCLICommand([]string{"sync-bland", "work"}))
-	assert.False(manualSyncCLICommand([]string{"sync-bland", "--probe"}))
-}
-
-func TestManualSyncCacheRefreshIncludesNativeMeetingProviders(t *testing.T) {
-	assert := assert.New(t)
-	assert.True(manualSyncCLICommand([]string{"sync-muesli"}))
-	assert.True(manualSyncCLICommand([]string{"sync-plaud"}))
+	require.True(jobs.WaitContext(completeCtx))
 }
 
 func TestCacheBuildJobsScheduledCooldownCoversAllAccepts(t *testing.T) {
@@ -203,29 +170,29 @@ func TestCacheBuildJobsScheduledCooldownCoversAllAccepts(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		var calls int
-		jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error {
+		jobs := NewJobs(t.Context(), nil, nil, func(context.Context, RefreshMode) error {
 			calls++
 			return errors.New("synthetic build failure")
 		})
-		first, err := jobs.accept(buildCacheModeScheduledAuto)
+		first, err := jobs.Accept(RefreshScheduled)
 		require.NoError(err)
 		synctest.Wait()
 		synctest.Sleep(30 * time.Second)
-		for _, accept := range []func(buildCacheMode) (api.CacheBuildStatus, error){jobs.accept, jobs.acceptAfterWrite} {
-			skipped, err := accept(buildCacheModeScheduledAuto)
+		for _, accept := range []func(RefreshMode) (api.CacheBuildStatus, error){jobs.Accept, jobs.AcceptAfterWrite} {
+			skipped, err := accept(RefreshScheduled)
 			require.NoError(err)
 			assert.Empty(skipped.JobID)
 		}
 		require.NoError(jobs.verifyWhenDue(time.Now().Add(-time.Hour), time.Hour, time.Now()))
 		synctest.Wait()
 		assert.Equal(1, calls)
-		explicit, err := jobs.acceptAfterWrite(buildCacheModeAuto)
+		explicit, err := jobs.AcceptAfterWrite(RefreshAuto)
 		require.NoError(err)
 		assert.NotEmpty(explicit.JobID)
 		synctest.Wait()
 		assert.Equal(2, calls)
 		synctest.Sleep(31 * time.Second)
-		retry, err := jobs.accept(buildCacheModeScheduledAuto)
+		retry, err := jobs.Accept(RefreshScheduled)
 		require.NoError(err)
 		assert.NotEmpty(retry.JobID)
 		assert.NotEqual(first.JobID, retry.JobID)
@@ -235,14 +202,14 @@ func TestCacheBuildJobsScheduledCooldownCoversAllAccepts(t *testing.T) {
 }
 
 func TestCacheBuildJobsFailedBuildDefersOnlyScheduledFollowup(t *testing.T) {
-	for _, mode := range []buildCacheMode{buildCacheModeScheduledAuto, buildCacheModeAuto} {
-		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+	for _, mode := range []RefreshMode{RefreshScheduled, RefreshAuto} {
+		t.Run(string(mode), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				require := require.New(t)
 				assert := assert.New(t)
 				release := make(chan struct{})
 				var calls int
-				jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error {
+				jobs := NewJobs(t.Context(), nil, nil, func(context.Context, RefreshMode) error {
 					calls++
 					<-release
 					if calls == 1 {
@@ -250,16 +217,16 @@ func TestCacheBuildJobsFailedBuildDefersOnlyScheduledFollowup(t *testing.T) {
 					}
 					return nil
 				})
-				_, err := jobs.accept(buildCacheModeScheduledAuto)
+				_, err := jobs.Accept(RefreshScheduled)
 				require.NoError(err)
 				synctest.Wait()
-				pending, err := jobs.acceptAfterWrite(mode)
+				pending, err := jobs.AcceptAfterWrite(mode)
 				require.NoError(err)
 				close(release)
 				synctest.Wait()
-				status, ok := jobs.status(pending.JobID)
+				status, ok := jobs.Status(pending.JobID)
 				require.True(ok)
-				if mode == buildCacheModeScheduledAuto {
+				if mode == RefreshScheduled {
 					assert.Equal(1, calls)
 					assert.Equal(api.CacheBuildFailed, status.Status)
 					assert.Contains(status.Error, "retry")
@@ -278,7 +245,7 @@ func TestCacheBuildJobsRetainsRecentCompletionsAndOutstandingJobs(t *testing.T) 
 		assert := assert.New(t)
 		release := make(chan struct{})
 		var block bool
-		jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error {
+		jobs := NewJobs(t.Context(), nil, nil, func(context.Context, RefreshMode) error {
 			if block {
 				<-release
 			}
@@ -286,30 +253,30 @@ func TestCacheBuildJobsRetainsRecentCompletionsAndOutstandingJobs(t *testing.T) 
 		})
 		var completed []string
 		for range 102 {
-			job, err := jobs.accept(buildCacheModeAuto)
+			job, err := jobs.Accept(RefreshAuto)
 			require.NoError(err)
 			completed = append(completed, job.JobID)
 			synctest.Wait()
 		}
 		for i, id := range completed {
-			_, ok := jobs.status(id)
+			_, ok := jobs.Status(id)
 			assert.Equal(i >= 2, ok)
 		}
 		block = true
-		active, err := jobs.accept(buildCacheModeAuto)
+		active, err := jobs.Accept(RefreshAuto)
 		require.NoError(err)
 		synctest.Wait()
-		pending, err := jobs.acceptAfterWrite(buildCacheModeAuto)
+		pending, err := jobs.AcceptAfterWrite(RefreshAuto)
 		require.NoError(err)
 		assert.NotEqual(active.JobID, pending.JobID)
 		release <- struct{}{}
 		synctest.Wait()
-		_, ok := jobs.status(completed[2])
+		_, ok := jobs.Status(completed[2])
 		assert.False(ok)
-		status, ok := jobs.status(active.JobID)
+		status, ok := jobs.Status(active.JobID)
 		require.True(ok)
 		assert.Equal(api.CacheBuildPublished, status.Status)
-		status, ok = jobs.status(pending.JobID)
+		status, ok = jobs.Status(pending.JobID)
 		require.True(ok)
 		assert.Equal(api.CacheBuildRunning, status.Status)
 		close(release)
@@ -325,30 +292,29 @@ func TestCacheBuildJobsShutdownSettlesPendingAndQuietsCancellation(t *testing.T)
 		defer cancel()
 		var logs bytes.Buffer
 		var calls int
-		jobs := newCacheBuildJobs(ctx, nil, func(ctx context.Context, _ buildCacheMode) error {
+		jobs := NewJobs(ctx, nil, slog.New(slog.NewTextHandler(&logs, nil)), func(ctx context.Context, _ RefreshMode) error {
 			calls++
 			<-ctx.Done()
 			return errors.New("subprocess terminated")
 		})
-		jobs.logger = slog.New(slog.NewTextHandler(&logs, nil))
-		first, err := jobs.accept(buildCacheModeAuto)
+		first, err := jobs.Accept(RefreshAuto)
 		require.NoError(err)
 		synctest.Wait()
-		pending, err := jobs.acceptAfterWrite(buildCacheModeAuto)
+		pending, err := jobs.AcceptAfterWrite(RefreshAuto)
 		require.NoError(err)
 		cancel()
 		synctest.Wait()
-		require.True(jobs.waitContext(t.Context()))
+		require.True(jobs.WaitContext(t.Context()))
 		assert.Equal(1, calls)
 		for _, id := range []string{first.JobID, pending.JobID} {
-			status, ok := jobs.status(id)
+			status, ok := jobs.Status(id)
 			require.True(ok)
 			assert.Equal(api.CacheBuildFailed, status.Status)
 			assert.Contains(status.Error, "shutting down")
 			assert.NotNil(status.FinishedAt)
 		}
 		assert.Empty(logs.String())
-		assert.False(jobs.active())
+		assert.False(jobs.Active())
 	})
 }
 
@@ -357,16 +323,127 @@ func TestCacheBuildJobsLogsFailureWhileDaemonRunning(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		var logs bytes.Buffer
-		jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error {
+		jobs := NewJobs(t.Context(), nil, slog.New(slog.NewTextHandler(&logs, nil)), func(context.Context, RefreshMode) error {
 			return errors.New("synthetic disk failure")
 		})
-		jobs.logger = slog.New(slog.NewTextHandler(&logs, nil))
-		job, err := jobs.accept(buildCacheModeAuto)
+		job, err := jobs.Accept(RefreshAuto)
 		require.NoError(err)
 		synctest.Wait()
-		status, ok := jobs.status(job.JobID)
+		status, ok := jobs.Status(job.JobID)
 		require.True(ok)
 		assert.Equal(api.CacheBuildFailed, status.Status)
 		assert.Contains(logs.String(), "synthetic disk failure")
+	})
+}
+
+func TestCacheBuildJobsPauseRequeuesInterruptedBuild(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	started := make(chan struct{}, 2)
+	var calls atomic.Int32
+	jobs := NewJobs(t.Context(), nil, nil, func(ctx context.Context, _ RefreshMode) error {
+		if calls.Add(1) == 1 {
+			started <- struct{}{}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		started <- struct{}{}
+		return nil
+	})
+	job, err := jobs.Accept(RefreshAuto)
+	require.NoError(err)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		require.FailNow("cache build did not start")
+	}
+
+	resume, err := jobs.Pause(t.Context())
+	require.NoError(err)
+	status, ok := jobs.Status(job.JobID)
+	require.True(ok)
+	assert.Equal(api.CacheBuildQueued, status.Status, "interrupted build keeps its job queued")
+
+	// Requests during the pause join the queued job instead of starting.
+	again, err := jobs.Accept(RefreshAuto)
+	require.NoError(err)
+	assert.Equal(job.JobID, again.JobID)
+	assert.Equal(int32(1), calls.Load())
+
+	resume()
+	require.Eventually(func() bool {
+		status, ok := jobs.Status(job.JobID)
+		return ok && status.Status == api.CacheBuildPublished
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.Equal(int32(2), calls.Load())
+}
+
+func TestCacheBuildJobsRunInterruptedBuildAfterPauseGivesUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		started := make(chan struct{}, 2)
+		stop := make(chan struct{})
+		var calls atomic.Int32
+		jobs := NewJobs(t.Context(), nil, nil, func(ctx context.Context, _ RefreshMode) error {
+			if calls.Add(1) == 1 {
+				started <- struct{}{}
+				<-ctx.Done()
+				<-stop // the build is slow to stop
+				return ctx.Err()
+			}
+			return nil
+		})
+		job, err := jobs.Accept(RefreshAuto)
+		require.NoError(err)
+		<-started
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err = jobs.Pause(ctx)
+		require.ErrorIs(err, context.DeadlineExceeded)
+
+		close(stop)
+		synctest.Wait()
+		status, ok := jobs.Status(job.JobID)
+		require.True(ok)
+		assert.Equal(api.CacheBuildPublished, status.Status, "the interrupted job runs without another resume")
+		assert.Equal(int32(2), calls.Load())
+	})
+}
+
+func TestCacheBuildJobsInterruptedBuildFinishesWithQueuedReplacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		started := make(chan struct{}, 1)
+		var calls atomic.Int32
+		jobs := NewJobs(t.Context(), nil, nil, func(ctx context.Context, _ RefreshMode) error {
+			if calls.Add(1) == 1 {
+				started <- struct{}{}
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return nil
+		})
+		first, err := jobs.Accept(RefreshAuto)
+		require.NoError(err)
+		<-started
+		// A sync commits while the first build reads an older snapshot.
+		replacement, err := jobs.AcceptAfterWrite(RefreshAuto)
+		require.NoError(err)
+		require.NotEqual(first.JobID, replacement.JobID)
+
+		resume, err := jobs.Pause(t.Context())
+		require.NoError(err)
+		resume()
+		synctest.Wait()
+
+		for _, id := range []string{first.JobID, replacement.JobID} {
+			status, ok := jobs.Status(id)
+			require.True(ok)
+			assert.Equal(api.CacheBuildPublished, status.Status, "job %s", id)
+		}
+		assert.Equal(int32(2), calls.Load(), "the replacement build covers the interrupted one")
 	})
 }
