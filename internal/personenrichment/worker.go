@@ -228,11 +228,11 @@ func (w *Worker) processWithLeaseRenewal(ctx context.Context, lease WorkLease) e
 		}
 	}()
 
-	lease.caller = ctx
-	processErr := w.processLease(leaseContext, lease, tokens)
+	// Losing the lease stops attempts and provider calls, never a write releasing it.
+	lease.held = leaseContext
+	processErr := w.processLease(ctx, lease, tokens)
 	cancel()
 	renewErr := <-renewDone
-	// A renewal during or after a save finds the lease released.
 	if processErr != nil && renewErr != nil {
 		return errors.Join(processErr, renewErr)
 	}
@@ -244,44 +244,44 @@ func (w *Worker) processLease(
 ) error {
 	profile, err := w.work.LoadProviderProfile(ctx, lease.ProfileFingerprint)
 	if err != nil {
-		return w.releaseRetry(lease, nil, safeFailure(FailureTransient, 0, "", "profile unavailable"))
+		return w.releaseRetry(ctx, lease, nil, safeFailure(FailureTransient, 0, "", "profile unavailable"))
 	}
 	if profile.Name != lease.ProviderName || profile.Fingerprint != lease.ProfileFingerprint {
-		return w.releaseRetry(lease, nil, safeFailure(FailurePolicy, 0, "", "profile binding changed"))
+		return w.releaseRetry(ctx, lease, nil, safeFailure(FailurePolicy, 0, "", "profile binding changed"))
 	}
 	input, err := w.work.LoadRequestInput(ctx, lease)
 	if err != nil {
-		return w.releaseRetry(lease, nil, safeFailure(FailureTransient, 0, "", "request state unavailable"))
+		return w.releaseRetry(ctx, lease, nil, safeFailure(FailureTransient, 0, "", "request state unavailable"))
 	}
 	request, hashes, err := BuildRequest(input, profile)
 	if errors.Is(err, errMissingIdentity) && lease.ActiveAttempt == nil {
-		return w.releaseTerminalBeforeAttempt(lease, input, hashes, "missing_identity")
+		return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "missing_identity")
 	}
 	if err != nil {
-		return w.terminalizePolicyDrift(lease, input, RequestHashes{})
+		return w.terminalizePolicyDrift(ctx, lease, input, RequestHashes{})
 	}
 
 	config, ok := w.options.ProviderConfigs[lease.ProviderName]
 	if !ok {
-		return w.terminalizePolicyDrift(lease, input, hashes)
+		return w.terminalizePolicyDrift(ctx, lease, input, hashes)
 	}
 	configuredProfile, err := config.Profile(personfacts.Catalog{Targets: profile.Targets})
 	if err != nil || !reflect.DeepEqual(configuredProfile, profile) {
-		return w.terminalizePolicyDrift(lease, input, hashes)
+		return w.terminalizePolicyDrift(ctx, lease, input, hashes)
 	}
 	if config.Name != lease.ProviderName || !config.Enabled {
-		return w.terminalizePolicyDrift(lease, input, hashes)
+		return w.terminalizePolicyDrift(ctx, lease, input, hashes)
 	}
 	if lease.ActiveAttempt != nil {
 		if err := verifyDurableRequestBinding(lease, input, request, hashes); err != nil {
-			return w.work.MarkTerminal(lease.caller, lease.Token,
+			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureInvalidOutput, 0, "", "durable request binding changed"))
 		}
 	}
 
 	knownIDs, err := w.work.LoadProviderPersonIDs(ctx, lease.PersonID, profile.ProviderNamespace)
 	if err != nil {
-		return w.releaseRetry(lease, &input,
+		return w.releaseRetry(ctx, lease, &input,
 			safeFailure(FailureTransient, 0, "", "provider identity state unavailable"))
 	}
 	authorization, err := w.gate.Authorize(ctx, EgressInput{
@@ -291,21 +291,21 @@ func (w *Worker) processLease(
 		switch {
 		case errors.Is(err, ErrSuppressed):
 			if lease.ActiveAttempt == nil {
-				return w.releaseTerminalBeforeAttempt(lease, input, hashes, "suppressed")
+				return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "suppressed")
 			}
-			return w.work.MarkTerminal(lease.caller, lease.Token,
+			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureSuppressed, 0, "", "egress suppressed"))
 		case errors.Is(err, ErrCredentialUnavailable):
-			return w.releaseRetry(lease, &input,
+			return w.releaseRetry(ctx, lease, &input,
 				safeFailure(FailureTransient, 0, "", "credential unavailable"))
 		case errors.Is(err, ErrConsentRequired), errors.Is(err, ErrSuppressionKeyMismatch):
 			if lease.ActiveAttempt == nil {
-				return w.releaseTerminalBeforeAttempt(lease, input, hashes, "policy")
+				return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "policy")
 			}
-			return w.work.MarkTerminal(lease.caller, lease.Token,
+			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailurePolicy, 0, "", "egress policy rejected"))
 		default:
-			return w.releaseRetry(lease, &input,
+			return w.releaseRetry(ctx, lease, &input,
 				safeFailure(FailureTransient, 0, "", "egress policy state unavailable"))
 		}
 	}
@@ -314,7 +314,7 @@ func (w *Worker) processLease(
 	provider, err := factory(config, authorization.Credential)
 	authorization.Credential = ""
 	if err != nil || provider == nil {
-		return w.releaseRetry(lease, &input,
+		return w.releaseRetry(ctx, lease, &input,
 			safeFailure(FailureTransient, 0, "", "provider construction failed"))
 	}
 	if lease.ActiveAttempt != nil {
@@ -354,10 +354,10 @@ func (w *Worker) beginAndStart(
 ) error {
 	guaranteed, ok := guaranteedCharge(ctx, provider, request, profileHasHardCostCap(profile))
 	if !ok {
-		return w.releaseTerminalBeforeAttempt(lease, input, hashes, "policy")
+		return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "policy")
 	}
 	attempt, _, err := tokens.Begin(func(token LeaseToken) (*DurableAttempt, bool, error) {
-		return w.work.BeginAttempt(ctx, token, AttemptStart{
+		return w.work.BeginAttempt(lease.held, token, AttemptStart{
 			RunID: lease.RunID, PersonID: lease.PersonID, ProfileFingerprint: lease.ProfileFingerprint,
 			PayloadHash: hashes.PayloadHash, RequestHash: hashes.RequestHash,
 			PersonRevision: input.PersonRevision, Trigger: lease.Trigger,
@@ -371,10 +371,10 @@ func (w *Worker) beginAndStart(
 			return nil
 		}
 		if errors.Is(err, ErrSuppressed) {
-			return w.releaseTerminalBeforeAttempt(lease, input, hashes, "suppressed")
+			return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "suppressed")
 		}
 		if errors.Is(err, ErrAccountingDisabled) {
-			return w.releaseTerminalBeforeAttempt(lease, input, hashes, "policy")
+			return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "policy")
 		}
 		return fmt.Errorf("begin person enrichment attempt: %w", err)
 	}
@@ -425,15 +425,15 @@ func (w *Worker) resumeAttempt(
 			return w.pollAttempt(ctx, lease, request, profile, config, provider, knownIDs)
 		}
 		if active.RequestID != "" {
-			return w.work.MarkUncertainStart(lease.caller, lease.Token,
+			return w.work.MarkUncertainStart(ctx, lease.Token,
 				safeFailure(FailureUncertainStart, 0, active.RequestID, "jobless start cannot be replayed"))
 		}
 		if active.AttemptCount > int64(config.MaxRetries)+1 {
-			return w.work.MarkTerminal(lease.caller, lease.Token,
+			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureTerminal, 0, "", "retry limit reached"))
 		}
 		attempt, _, err := tokens.Begin(func(token LeaseToken) (*DurableAttempt, bool, error) {
-			return w.work.BeginAttempt(ctx, token, AttemptStart{
+			return w.work.BeginAttempt(lease.held, token, AttemptStart{
 				RunID: lease.RunID, PersonID: lease.PersonID, ProfileFingerprint: lease.ProfileFingerprint,
 				PayloadHash: hashes.PayloadHash, RequestHash: hashes.RequestHash,
 				PersonRevision: input.PersonRevision, Trigger: lease.Trigger,
@@ -450,15 +450,15 @@ func (w *Worker) resumeAttempt(
 		return w.startAttempt(ctx, lease, request, profile, config, provider, knownIDs)
 	case "pending":
 		if active.JobID == "" {
-			return w.work.MarkUncertainStart(lease.caller, lease.Token,
+			return w.work.MarkUncertainStart(ctx, lease.Token,
 				safeFailure(FailureUncertainStart, 0, active.RequestID, "jobless start cannot be replayed"))
 		}
 		return w.pollAttempt(ctx, lease, request, profile, config, provider, knownIDs)
 	case "uncertain_start", "starting":
-		return w.work.MarkUncertainStart(lease.caller, lease.Token,
+		return w.work.MarkUncertainStart(ctx, lease.Token,
 			safeFailure(FailureUncertainStart, 0, active.RequestID, "start outcome is uncertain"))
 	default:
-		return w.work.MarkTerminal(lease.caller, lease.Token,
+		return w.work.MarkTerminal(ctx, lease.Token,
 			safeFailure(FailureInvalidOutput, 0, active.RequestID, "invalid durable attempt state"))
 	}
 }
@@ -479,28 +479,28 @@ func (w *Worker) startAttempt(
 	provider Provider,
 	knownIDs []string,
 ) error {
-	if err := w.work.AuthorizeAttemptDispatch(ctx, lease.Token); err != nil {
+	if err := w.work.AuthorizeAttemptDispatch(lease.held, lease.Token); err != nil {
 		if errors.Is(err, ErrSuppressed) {
-			return w.work.MarkTerminal(lease.caller, lease.Token,
+			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureSuppressed, 0, "", "enrichment suppressed before dispatch"))
 		}
 		if errors.Is(err, ErrConsentRequired) {
-			return w.work.MarkTerminal(lease.caller, lease.Token,
+			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailurePolicy, 0, "", "enrichment consent revoked before dispatch"))
 		}
 		return fmt.Errorf("authorize person enrichment dispatch: %w", err)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, config.RequestTimeout)
+	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)
 	started, err := provider.Start(callCtx, request)
 	cancel()
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if lease.held.Err() != nil {
+		return lease.held.Err()
 	}
 	if err != nil {
-		return w.persistProviderFailure(lease, config, err, true)
+		return w.persistProviderFailure(ctx, lease, config, err, true)
 	}
 	if err := validateStartedAttempt(started, request); err != nil {
-		return w.work.MarkTerminal(lease.caller, lease.Token,
+		return w.work.MarkTerminal(ctx, lease.Token,
 			safeFailure(FailureInvalidOutput, 0, started.RequestID, "invalid provider start"))
 	}
 	if started.State == AttemptPending {
@@ -508,14 +508,14 @@ func (w *Worker) startAttempt(
 			return err
 		}
 		lease.ActiveAttempt = durableAttemptFromStart(lease, started)
-		return w.work.SchedulePoll(lease.caller, lease.Token, Result{
+		return w.work.SchedulePoll(ctx, lease.Token, Result{
 			State: ResultPending, RequestID: started.RequestID, JobID: started.JobID,
 			PollAfter: started.PollAfter, AdapterVersion: started.AdapterVersion,
 			SchemaVersion: started.SchemaVersion, GeneratedSchema: started.GeneratedSchema,
 			GeneratedSchemaHash: started.GeneratedSchemaHash,
 		})
 	}
-	return w.completeAttempt(lease, request, profile, knownIDs, *started.Result)
+	return w.completeAttempt(ctx, lease, request, profile, knownIDs, *started.Result)
 }
 
 func validateStartedAttempt(started Attempt, request Request) error {
@@ -580,7 +580,7 @@ func (w *Worker) pollAttempt(
 ) error {
 	active := lease.ActiveAttempt
 	if err := validateDurablePollAttempt(active); err != nil {
-		return w.work.MarkTerminal(lease.caller, lease.Token,
+		return w.work.MarkTerminal(ctx, lease.Token,
 			safeFailure(FailureInvalidOutput, 0, active.RequestID, "invalid durable poll binding"))
 	}
 	pollInput := Attempt{
@@ -590,41 +590,41 @@ func (w *Worker) pollAttempt(
 		GeneratedSchemaHash: active.GeneratedSchemaHash,
 		ProgramFingerprint:  active.ProgramFingerprint, Targets: cloneDurableAttemptTargets(active.Targets),
 	}
-	if err := w.work.AuthorizeAttemptPoll(ctx, lease.Token); err != nil {
+	if err := w.work.AuthorizeAttemptPoll(lease.held, lease.Token); err != nil {
 		switch {
 		case errors.Is(err, ErrSuppressed):
-			return w.work.MarkTerminal(lease.caller, lease.Token,
+			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureSuppressed, 0, active.RequestID, "enrichment suppressed before poll"))
 		case errors.Is(err, ErrConsentRequired):
-			return w.work.MarkTerminal(lease.caller, lease.Token,
+			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailurePolicy, 0, active.RequestID, "enrichment consent revoked before poll"))
 		default:
 			return fmt.Errorf("authorize person enrichment poll: %w", err)
 		}
 	}
-	callCtx, cancel := context.WithTimeout(ctx, config.RequestTimeout)
+	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)
 	result, err := provider.Poll(callCtx, pollInput)
 	cancel()
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if lease.held.Err() != nil {
+		return lease.held.Err()
 	}
 	if err != nil {
-		return w.persistProviderFailure(lease, config, err, false)
+		return w.persistProviderFailure(ctx, lease, config, err, false)
 	}
 	if err := validateResultEnvelope(result, active.RequestID, active.JobID,
 		active.AdapterVersion, active.SchemaVersion, active.GeneratedSchema,
 		active.GeneratedSchemaHash, active.ProgramFingerprint); err != nil {
-		return w.work.MarkTerminal(lease.caller, lease.Token,
+		return w.work.MarkTerminal(ctx, lease.Token,
 			safeFailure(FailureInvalidOutput, 0, active.RequestID, "invalid provider poll result"))
 	}
 	if result.State == ResultPending {
 		if result.PollAfter <= 0 {
-			return w.work.MarkTerminal(lease.caller, lease.Token,
+			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureInvalidOutput, 0, active.RequestID, "invalid provider poll delay"))
 		}
-		return w.work.SchedulePoll(lease.caller, lease.Token, result)
+		return w.work.SchedulePoll(ctx, lease.Token, result)
 	}
-	return w.completeAttempt(lease, request, profile, knownIDs, result)
+	return w.completeAttempt(ctx, lease, request, profile, knownIDs, result)
 }
 
 func validateDurablePollAttempt(active *DurableAttempt) error {
@@ -676,6 +676,7 @@ func validateResultEnvelope(
 }
 
 func (w *Worker) completeAttempt(
+	ctx context.Context,
 	lease WorkLease,
 	request Request,
 	profile ProviderProfile,
@@ -694,15 +695,15 @@ func (w *Worker) completeAttempt(
 		IdentityAssessment: assessment,
 	}, result, w.gate.Hasher)
 	if err != nil {
-		return w.work.MarkTerminal(lease.caller, lease.Token,
+		return w.work.MarkTerminal(ctx, lease.Token,
 			safeFailure(FailureInvalidOutput, 0, result.RequestID, "invalid provider output"))
 	}
-	_, err = w.sink.CommitEnrichmentClaims(lease.caller, commit)
+	_, err = w.sink.CommitEnrichmentClaims(ctx, commit)
 	return err
 }
 
 func (w *Worker) persistProviderFailure(
-	lease WorkLease, config ProviderConfig, providerErr error, starting bool,
+	ctx context.Context, lease WorkLease, config ProviderConfig, providerErr error, starting bool,
 ) error {
 	failure, retryAfter := classifyProviderFailure(providerErr)
 	if starting && failure.Class == FailureTransient {
@@ -710,7 +711,7 @@ func (w *Worker) persistProviderFailure(
 		failure.Message = "provider start outcome is uncertain"
 	}
 	if failure.Class == FailureUncertainStart {
-		return w.work.MarkUncertainStart(lease.caller, lease.Token, failure)
+		return w.work.MarkUncertainStart(ctx, lease.Token, failure)
 	}
 	if (failure.Class == FailureRateLimited || failure.Class == FailureTransient) &&
 		activeAttemptCount(lease) <= int64(config.MaxRetries) {
@@ -720,17 +721,17 @@ func (w *Worker) persistProviderFailure(
 			Now: w.options.Clock().UTC(), Jitter: w.options.Jitter,
 		})
 		if err != nil {
-			return w.work.MarkTerminal(lease.caller, lease.Token,
+			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureTerminal, failure.HTTPStatus, failure.ProviderRequestID, "invalid retry policy"))
 		}
 		if delay <= 0 {
 			delay = time.Millisecond
 		}
-		return w.work.ScheduleRetry(lease.caller, lease.Token, RetryUpdate{
+		return w.work.ScheduleRetry(ctx, lease.Token, RetryUpdate{
 			Failure: failure, NextActionAt: w.options.Clock().UTC().Add(delay),
 		})
 	}
-	return w.work.MarkTerminal(lease.caller, lease.Token, failure)
+	return w.work.MarkTerminal(ctx, lease.Token, failure)
 }
 
 func (w *Worker) providerPaused(ctx context.Context, fingerprint string, now time.Time) (bool, error) {
@@ -758,30 +759,33 @@ func classifyProviderFailure(err error) (SafeFailure, string) {
 }
 
 func (w *Worker) releaseTerminalBeforeAttempt(
+	ctx context.Context,
 	lease WorkLease,
 	input RequestInput,
 	hashes RequestHashes,
 	outcome string,
 ) error {
-	return w.work.ReleaseWork(lease.caller, lease.Token, WorkRelease{
+	return w.work.ReleaseWork(ctx, lease.Token, WorkRelease{
 		Outcome: outcome, PersonRevision: input.PersonRevision,
 		PayloadHash: hashes.PayloadHash, RequestHash: hashes.RequestHash,
 	})
 }
 
 func (w *Worker) terminalizePolicyDrift(
+	ctx context.Context,
 	lease WorkLease,
 	input RequestInput,
 	hashes RequestHashes,
 ) error {
 	if lease.ActiveAttempt != nil {
-		return w.work.MarkTerminal(lease.caller, lease.Token,
+		return w.work.MarkTerminal(ctx, lease.Token,
 			safeFailure(FailurePolicy, 0, "", "enrichment policy changed"))
 	}
-	return w.releaseTerminalBeforeAttempt(lease, input, hashes, "policy")
+	return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "policy")
 }
 
 func (w *Worker) releaseRetry(
+	ctx context.Context,
 	lease WorkLease,
 	input *RequestInput,
 	failure SafeFailure,
@@ -791,7 +795,7 @@ func (w *Worker) releaseRetry(
 		attempt = activeAttemptCount(lease)
 		if config, ok := w.options.ProviderConfigs[lease.ProviderName]; ok &&
 			attempt > int64(config.MaxRetries) {
-			return w.work.MarkTerminal(lease.caller, lease.Token, failure)
+			return w.work.MarkTerminal(ctx, lease.Token, failure)
 		}
 	}
 	delay, err := RetryDelay(RetryInput{
@@ -809,7 +813,7 @@ func (w *Worker) releaseRetry(
 	if input != nil {
 		release.PersonRevision = input.PersonRevision
 	}
-	return w.work.ReleaseWork(lease.caller, lease.Token, release)
+	return w.work.ReleaseWork(ctx, lease.Token, release)
 }
 
 func activeAttemptCount(lease WorkLease) int64 {
