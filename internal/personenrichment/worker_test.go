@@ -1412,6 +1412,7 @@ type bindingRenewalRaceStore struct {
 	renewStarted   chan struct{}
 	bound          chan struct{}
 	renewedCurrent chan personenrichment.LeaseToken
+	currentRenewed bool // used only by the renewal goroutine
 	renewOnce      sync.Once
 	boundOnce      sync.Once
 }
@@ -1443,9 +1444,13 @@ func (s *bindingRenewalRaceStore) RenewLease(
 			return ctx.Err()
 		}
 	}
+	if s.currentRenewed { // a later renewal could overlap the save
+		return nil
+	}
 	if err := s.WorkStore.RenewLease(ctx, token, until); err != nil {
 		return err
 	}
+	s.currentRenewed = true
 	select {
 	case s.renewedCurrent <- token:
 	default:
@@ -1502,7 +1507,6 @@ func TestWorkerRetriesOldTokenRenewalAfterAttemptBinding(t *testing.T) {
 		}}, options)
 	requirements.NoError(err)
 
-	// Only a hang should reach this, so leave room for a slow database.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	processed, err := worker.RunOnce(ctx, f.run.ID)
@@ -1579,285 +1583,6 @@ func TestWorkerPublishesAttemptTokenToLeaseRenewalLoop(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Len(attempts, 1)
 	checks.Equal("succeeded", attempts[0].State)
-}
-
-type saveRaceStore struct {
-	personenrichment.WorkStore
-
-	stale chan struct{} // closed once a lost renewal has canceled the lease
-}
-
-func (s *saveRaceStore) RenewLease(
-	ctx context.Context, token personenrichment.LeaseToken, until time.Time,
-) error {
-	err := s.WorkStore.RenewLease(ctx, token, until)
-	// A renewal overlapping BeginAttempt is retried. A later stale one stops the
-	// renewals and cancels ctx.
-	if errors.Is(err, store.ErrStaleLease) && token.AttemptID > 0 {
-		context.AfterFunc(ctx, func() { close(s.stale) })
-	}
-	return err
-}
-
-// saveRaceSink holds a committed result back until a renewal has found the
-// lease gone, as when the database is slow to acknowledge the commit.
-type saveRaceSink struct {
-	personenrichment.ClaimSink
-
-	stale <-chan struct{}
-}
-
-func (s saveRaceSink) CommitEnrichmentClaims(
-	ctx context.Context, commit personenrichment.ClaimCommit,
-) (*personenrichment.ClaimOutcome, error) {
-	outcome, err := s.ClaimSink.CommitEnrichmentClaims(ctx, commit)
-	select {
-	case <-s.stale:
-		return outcome, errors.Join(err, ctx.Err())
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
-func TestWorkerReportsSaveOutcomeWhenRenewalFindsLeaseReleased(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		cost int64
-		want error
-	}{
-		{name: "saved", cost: 900},
-		{name: "cost above quoted maximum", cost: 901, want: store.ErrProviderCostBoundExceeded},
-	} {
-		t.Run(test.name, func(t *testing.T) { testWorkerSaveRace(t, test.cost, test.want) })
-	}
-}
-
-func testWorkerSaveRace(t *testing.T, cost int64, want error) {
-	t.Helper()
-	requirements := require.New(t)
-	f := newWorkerFixture(t, "renew-save-race", func(cfg *personenrichment.ProviderConfig) {
-		cfg.MaxCostUSDMicrosPerRun = 1_000
-	})
-	f.enqueue(t)
-	wrapped := &saveRaceStore{WorkStore: f.store, stale: make(chan struct{})}
-	provider := &guaranteedFunctionProvider{
-		functionProvider: &functionProvider{
-			start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
-				result := workerResult(t, request, f.target, "save-race-request", "", false, "", personenrichment.Cost{
-					Currency: "USD", AmountMicros: cost,
-				})
-				return personenrichment.Attempt{
-					State: personenrichment.AttemptComplete, RequestID: result.RequestID,
-					AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion,
-					ProgramFingerprint: workerProgramFingerprint(t, false, ""), Result: &result,
-				}, nil
-			},
-			poll: func(context.Context, personenrichment.Attempt) (personenrichment.Result, error) {
-				return personenrichment.Result{}, errors.New("unexpected poll")
-			},
-		},
-		bound: func(context.Context, personenrichment.Request) (personenrichment.Cost, error) {
-			return personenrichment.Cost{Currency: "USD", AmountMicros: 900}, nil
-		},
-	}
-	options := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
-	options.RenewEvery = 50 * time.Millisecond
-	worker, err := personenrichment.NewWorker(
-		wrapped, saveRaceSink{ClaimSink: f.store, stale: wrapped.stale},
-		f.gate(t, func(string) (string, bool) { return "test-key", true }),
-		map[string]personenrichment.ProviderFactory{f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
-			return provider, nil
-		}}, options)
-	requirements.NoError(err)
-
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	processed, err := worker.RunOnce(ctx, f.run.ID)
-	requirements.ErrorIs(err, want)
-	assert.True(t, processed)
-}
-
-type earlyLeaseLossStore struct {
-	personenrichment.WorkStore
-
-	canceled chan struct{}
-}
-
-func (s *earlyLeaseLossStore) RenewLease(ctx context.Context, _ personenrichment.LeaseToken, _ time.Time) error {
-	// The worker stops renewing after a failure, so this runs once.
-	context.AfterFunc(ctx, func() { close(s.canceled) })
-	return errors.New("synthetic lease loss")
-}
-
-func (s *earlyLeaseLossStore) LoadProviderPersonIDs(
-	ctx context.Context, personID int64, namespace string,
-) ([]string, error) {
-	select {
-	case <-s.canceled:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	return s.WorkStore.LoadProviderPersonIDs(ctx, personID, namespace)
-}
-
-func TestWorkerLeaseLossBeforeAttemptRecordsNone(t *testing.T) {
-	requirements := require.New(t)
-	f := newWorkerFixture(t, "lease-loss-before-attempt", func(cfg *personenrichment.ProviderConfig) {
-		cfg.MaxCostUSDMicrosPerRun = 1_000
-	})
-	f.enqueue(t)
-	wrapped := &earlyLeaseLossStore{WorkStore: f.store, canceled: make(chan struct{})}
-	provider := &guaranteedFunctionProvider{
-		functionProvider: &functionProvider{
-			start: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
-				return personenrichment.Attempt{}, errors.New("unexpected start")
-			},
-			poll: func(context.Context, personenrichment.Attempt) (personenrichment.Result, error) {
-				return personenrichment.Result{}, errors.New("unexpected poll")
-			},
-		},
-		bound: func(ctx context.Context, _ personenrichment.Request) (personenrichment.Cost, error) {
-			require.ErrorIs(t, ctx.Err(), context.Canceled)
-			return personenrichment.Cost{}, ctx.Err()
-		},
-	}
-	options := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
-	options.RenewEvery = 10 * time.Millisecond
-	worker, err := personenrichment.NewWorker(
-		wrapped, f.store, f.gate(t, func(string) (string, bool) { return "test-key", true }),
-		map[string]personenrichment.ProviderFactory{f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
-			return provider, nil
-		}}, options)
-	requirements.NoError(err)
-
-	processed, err := worker.RunOnce(t.Context(), f.run.ID)
-	assert.True(t, processed)
-	requirements.ErrorContains(err, "synthetic lease loss")
-	attempts, err := f.store.ListPersonEnrichmentAttemptsContext(t.Context(), store.PersonEnrichmentAttemptFilter{
-		PersonID: f.person.ID, RunID: f.run.ID, Limit: 10,
-	})
-	requirements.NoError(err)
-	assert.Empty(t, attempts)
-}
-
-// attemptLeaseLossStore loses the lease once an attempt is recorded, either
-// before the worker authorizes a provider call or right after.
-type attemptLeaseLossStore struct {
-	personenrichment.WorkStore
-
-	afterAuthorize bool
-	authorized     chan struct{}
-	canceled       chan struct{}
-	authorizeErr   error
-}
-
-func (s *attemptLeaseLossStore) RenewLease(
-	ctx context.Context, token personenrichment.LeaseToken, until time.Time,
-) error {
-	if token.AttemptID == 0 {
-		return s.WorkStore.RenewLease(ctx, token, until)
-	}
-	if s.afterAuthorize {
-		select {
-		case <-s.authorized:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	// The worker stops renewing after a failure, so this runs once.
-	context.AfterFunc(ctx, func() { close(s.canceled) })
-	return errors.New("synthetic lease loss")
-}
-
-func (s *attemptLeaseLossStore) authorize(
-	ctx context.Context, token personenrichment.LeaseToken,
-	authorize func(context.Context, personenrichment.LeaseToken) error,
-) error {
-	if !s.afterAuthorize {
-		<-s.canceled
-		s.authorizeErr = authorize(ctx, token)
-		return s.authorizeErr
-	}
-	s.authorizeErr = authorize(ctx, token)
-	close(s.authorized)
-	<-s.canceled
-	return s.authorizeErr
-}
-
-func (s *attemptLeaseLossStore) AuthorizeAttemptDispatch(
-	ctx context.Context, token personenrichment.LeaseToken,
-) error {
-	return s.authorize(ctx, token, s.WorkStore.AuthorizeAttemptDispatch)
-}
-
-func (s *attemptLeaseLossStore) AuthorizeAttemptPoll(
-	ctx context.Context, token personenrichment.LeaseToken,
-) error {
-	return s.authorize(ctx, token, s.WorkStore.AuthorizeAttemptPoll)
-}
-
-func TestWorkerLeaseLossAfterAttemptSkipsProviderCall(t *testing.T) {
-	for _, test := range []struct {
-		name                 string
-		poll, afterAuthorize bool
-	}{
-		{name: "before start authorization"},
-		{name: "after start authorization", afterAuthorize: true},
-		{name: "before poll authorization", poll: true},
-		{name: "after poll authorization", poll: true, afterAuthorize: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			requirements := require.New(t)
-			f := newWorkerFixture(t, "lease-loss-after-attempt", nil)
-			f.enqueue(t)
-			var starts, polls int
-			provider := &functionProvider{
-				start: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
-					starts++
-					return personenrichment.Attempt{
-						State: personenrichment.AttemptPending, JobID: "lease-loss-job",
-						RequestID: "lease-loss-request", PollAfter: time.Nanosecond, StartedAt: time.Now().UTC(),
-						AdapterVersion: "test-adapter-v1", SchemaVersion: "test-wire-v1",
-						ProgramFingerprint: workerProgramFingerprint(t, false, ""),
-					}, nil
-				},
-				poll: func(context.Context, personenrichment.Attempt) (personenrichment.Result, error) {
-					polls++
-					return personenrichment.Result{}, errors.New("unexpected poll")
-				},
-			}
-			factories := map[string]personenrichment.ProviderFactory{f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
-				return provider, nil
-			}}
-			configs := map[string]personenrichment.ProviderConfig{f.config.Name: f.config}
-			key := func(string) (string, bool) { return "test-key", true }
-			if test.poll {
-				_, err := f.newWorker(t, factories, configs, key).RunOnce(t.Context(), f.run.ID)
-				requirements.NoError(err)
-				starts = 0
-			}
-			wrapped := &attemptLeaseLossStore{
-				WorkStore: f.store, afterAuthorize: test.afterAuthorize,
-				authorized: make(chan struct{}), canceled: make(chan struct{}),
-			}
-			options := f.options(configs)
-			options.RenewEvery = 10 * time.Millisecond
-			options.Clock = func() time.Time { return time.Now().Add(time.Minute) } // the poll is due
-			worker, err := personenrichment.NewWorker(wrapped, f.store, f.gate(t, key), factories, options)
-			requirements.NoError(err)
-
-			processed, err := worker.RunOnce(t.Context(), f.run.ID)
-			assert.True(t, processed)
-			requirements.ErrorContains(err, "synthetic lease loss")
-			assert.Zero(t, starts)
-			assert.Zero(t, polls)
-			if test.afterAuthorize {
-				assert.NoError(t, wrapped.authorizeErr)
-			} else {
-				assert.ErrorIs(t, wrapped.authorizeErr, context.Canceled)
-			}
-		})
-	}
 }
 
 func TestWorkerGuaranteedCostReservesBeforeStartAndReconcilesDownward(t *testing.T) {

@@ -1,7 +1,6 @@
 package personenrichment
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -229,13 +228,10 @@ func (w *Worker) processWithLeaseRenewal(ctx context.Context, lease WorkLease) e
 		}
 	}()
 
-	// Losing the lease cancels only attempts and provider work. A renewal can report
-	// it stale because a fenced write released it, so it explains only canceled runs.
-	lease.held = leaseContext
-	processErr := w.processLease(ctx, lease, tokens)
+	processErr := w.processLease(leaseContext, lease, tokens)
 	cancel()
 	renewErr := <-renewDone
-	if renewErr != nil && errors.Is(processErr, context.Canceled) {
+	if renewErr != nil {
 		return renewErr
 	}
 	return processErr
@@ -354,15 +350,12 @@ func (w *Worker) beginAndStart(
 	knownIDs []string,
 	tokens *leaseTokenState,
 ) error {
-	guaranteed, ok := guaranteedCharge(lease.held, provider, request, profileHasHardCostCap(profile))
-	if lease.held.Err() != nil {
-		return lease.held.Err()
-	}
+	guaranteed, ok := guaranteedCharge(ctx, provider, request, profileHasHardCostCap(profile))
 	if !ok {
 		return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "policy")
 	}
 	attempt, _, err := tokens.Begin(func(token LeaseToken) (*DurableAttempt, bool, error) {
-		return w.work.BeginAttempt(lease.held, token, AttemptStart{
+		return w.work.BeginAttempt(ctx, token, AttemptStart{
 			RunID: lease.RunID, PersonID: lease.PersonID, ProfileFingerprint: lease.ProfileFingerprint,
 			PayloadHash: hashes.PayloadHash, RequestHash: hashes.RequestHash,
 			PersonRevision: input.PersonRevision, Trigger: lease.Trigger,
@@ -438,7 +431,7 @@ func (w *Worker) resumeAttempt(
 				safeFailure(FailureTerminal, 0, "", "retry limit reached"))
 		}
 		attempt, _, err := tokens.Begin(func(token LeaseToken) (*DurableAttempt, bool, error) {
-			return w.work.BeginAttempt(lease.held, token, AttemptStart{
+			return w.work.BeginAttempt(ctx, token, AttemptStart{
 				RunID: lease.RunID, PersonID: lease.PersonID, ProfileFingerprint: lease.ProfileFingerprint,
 				PayloadHash: hashes.PayloadHash, RequestHash: hashes.RequestHash,
 				PersonRevision: input.PersonRevision, Trigger: lease.Trigger,
@@ -484,7 +477,7 @@ func (w *Worker) startAttempt(
 	provider Provider,
 	knownIDs []string,
 ) error {
-	if err := cmp.Or(w.work.AuthorizeAttemptDispatch(lease.held, lease.Token), lease.held.Err()); err != nil {
+	if err := w.work.AuthorizeAttemptDispatch(ctx, lease.Token); err != nil {
 		if errors.Is(err, ErrSuppressed) {
 			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureSuppressed, 0, "", "enrichment suppressed before dispatch"))
@@ -495,11 +488,11 @@ func (w *Worker) startAttempt(
 		}
 		return fmt.Errorf("authorize person enrichment dispatch: %w", err)
 	}
-	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, config.RequestTimeout)
 	started, err := provider.Start(callCtx, request)
 	cancel()
-	if lease.held.Err() != nil {
-		return lease.held.Err()
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if err != nil {
 		return w.persistProviderFailure(ctx, lease, config, err, true)
@@ -595,7 +588,7 @@ func (w *Worker) pollAttempt(
 		GeneratedSchemaHash: active.GeneratedSchemaHash,
 		ProgramFingerprint:  active.ProgramFingerprint, Targets: cloneDurableAttemptTargets(active.Targets),
 	}
-	if err := cmp.Or(w.work.AuthorizeAttemptPoll(lease.held, lease.Token), lease.held.Err()); err != nil {
+	if err := w.work.AuthorizeAttemptPoll(ctx, lease.Token); err != nil {
 		switch {
 		case errors.Is(err, ErrSuppressed):
 			return w.work.MarkTerminal(ctx, lease.Token,
@@ -607,11 +600,11 @@ func (w *Worker) pollAttempt(
 			return fmt.Errorf("authorize person enrichment poll: %w", err)
 		}
 	}
-	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, config.RequestTimeout)
 	result, err := provider.Poll(callCtx, pollInput)
 	cancel()
-	if lease.held.Err() != nil {
-		return lease.held.Err()
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if err != nil {
 		return w.persistProviderFailure(ctx, lease, config, err, false)
