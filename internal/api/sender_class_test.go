@@ -22,6 +22,8 @@ import (
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
+	"go.kenn.io/msgvault/internal/vector"
+	"go.kenn.io/msgvault/internal/vector/hybrid"
 )
 
 func TestSenderClassHidesRelationshipFromIncomingRestrictedReads(t *testing.T) {
@@ -72,7 +74,11 @@ func TestSenderClassRows(t *testing.T) {
 	cfg.SenderAuth.Sources = []config.SenderAuthSource{{SourceID: f.Source.ID, TrustedAuthservIDs: []string{"mx.example.test"}}}
 	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
-	srv, addHit := api.NewSenderRowsServerForTest(api.ServerOptions{Config: cfg, Store: f.Store, Engine: engine, Logger: slog.New(slog.DiscardHandler)})
+	vc := vector.Config{Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4}}
+	fp := vc.GenerationFingerprint()
+	backend, embedder, addHit := api.SenderBackendForTest(fp)
+	search := hybrid.NewEngine(backend, nil, embedder, hybrid.Config{ExpectedFingerprint: fp, RRFK: 60, KPerSignal: 10})
+	srv := api.NewServerWithOptions(api.ServerOptions{VectorCfg: vc, Backend: backend, HybridEngine: search, Config: cfg, Store: f.Store, Engine: engine, Logger: slog.New(slog.DiscardHandler)})
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	type row struct {
 		senderclass.Readout
