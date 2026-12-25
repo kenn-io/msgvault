@@ -341,8 +341,8 @@ func serializeBody(ev gcal.Event) string {
 	return calevent.BodyText(ev.Summary, whenLine(ev), ev.Location, descriptionText(ev.Description), names)
 }
 
-// linkAddressRe captures href values and angle-bracketed URLs.
-var linkAddressRe = regexp.MustCompile(`(?i)\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))|<((?:https?|mailto|tel):[^<>\s]*)>`)
+// linkAddressRe captures href values and angle-bracketed URLs or email addresses.
+var linkAddressRe = regexp.MustCompile(`(?i)\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))|<((?:https?|mailto|tel):[^<>\s]*|[^<>\s@]+@[^<>\s@]+)>`)
 
 // descriptionText renders a description, then lists the link addresses its
 // visible text dropped, after the prose so phrases still run across links.

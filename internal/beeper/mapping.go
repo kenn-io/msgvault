@@ -58,7 +58,7 @@ func plainText(s string) string {
 	if mime.HasHTMLTag(s) {
 		text = mime.HTMLBodyText(mime.PreserveTextLines(s))
 	} else {
-		text = mime.VisibleText(s)
+		text = mime.DecodeEntities(s)
 	}
 	return textutil.StripImportControls(text)
 }

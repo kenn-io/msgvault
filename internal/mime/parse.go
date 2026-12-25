@@ -826,7 +826,7 @@ var htmlTagRe = regexp.MustCompile(`<[a-zA-Z/!?]` + tagRest)
 // calendar formatting element. Matching a known element name (rather than
 // any "<...>") keeps ordinary prose containing angle brackets — "a < b", "<3",
 // "see <name> below" — from being mistaken for markup and mangled.
-var htmlElementRe = regexp.MustCompile(`(?i)</?(a|b|i|u|s|p|br|em|strong|del|mark|sub|sup|small|big|strike|ins|code|pre|span|div|img|ul|ol|li|h[1-6]|blockquote|font|table|tr|td|th|mx-reply)(\s[^<>]*)?/?>`)
+var htmlElementRe = regexp.MustCompile(`(?i)</?(a|b|i|u|s|p|br|wbr|em|strong|del|mark|sub|sup|small|big|strike|ins|code|pre|span|div|img|ul|ol|li|h[1-6]|blockquote|font|table|tr|td|th|mx-reply)(\s[^<>]*)?/?>`)
 
 // htmlEntityRe matches the named and numeric entities that show up in
 // otherwise tag-free text (e.g. "at 2:15&amp;k?"). A bare "&" is left alone,
@@ -836,16 +836,20 @@ var htmlEntityRe = regexp.MustCompile(`&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[0-9a-f
 // HasHTMLTag recognizes common formatting tags without treating prose as HTML.
 func HasHTMLTag(s string) bool { return htmlElementRe.MatchString(s) }
 
+// DecodeEntities decodes text already known to have no HTML tags.
+func DecodeEntities(s string) string {
+	if htmlEntityRe.MatchString(s) {
+		return html.UnescapeString(s)
+	}
+	return s
+}
+
 // VisibleText renders fields that may contain either HTML or plain text.
 func VisibleText(s string) string {
-	switch {
-	case HasHTMLTag(s):
+	if HasHTMLTag(s) {
 		return StripHTML(s)
-	case htmlEntityRe.MatchString(s):
-		return html.UnescapeString(s)
-	default:
-		return s
 	}
+	return DecodeEntities(s)
 }
 
 // StripHTML removes HTML tags, decodes entities, and normalizes whitespace.
