@@ -479,7 +479,6 @@ func TestExaRejectsInvalidTypedEntitiesAndStructuredOutput(t *testing.T) {
 		{"no results", "deep", []byte(`{"requestId":"test","results":[],"costDollars":{"total":0.007}}`)},
 		{"duplicate entity ID", "people", duplicateTypedEntity(t, typedFixture)},
 		{"non-person entity", "people", bytes.Replace(typedFixture, []byte(`"type": "person"`), []byte(`"type": "company"`), 1)},
-		{"unknown typed property", "people", bytes.Replace(typedFixture, []byte(`"location": "Test City",`), []byte(`"location": "Test City", "response_sentinel": "private",`), 1)},
 		{"unknown structured target", "deep", bytes.Replace(deepFixture, []byte(`"attribute:summary": "Synthetic profile summary",`), []byte(`"attribute:summary": "Synthetic profile summary", "attribute:unknown": "private",`), 1)},
 		{"missing grounding", "deep", exaEmptyDeepGrounding(t, deepFixture)},
 		{"unknown confidence", "deep", bytes.Replace(deepFixture, []byte(`"confidence": "high"`), []byte(`"confidence": "unknown"`), 1)},
@@ -664,24 +663,26 @@ func TestExaRejectsUnsupportedPeopleTargetsAndResultCounts(t *testing.T) {
 	require.ErrorContains(t, err, "can't fill in")
 }
 
-func TestExaPeopleAcceptsProductionNullResearchField(t *testing.T) {
-	fixture := bytes.Replace(exaFixture(t, "exa_people_success.json"),
-		[]byte(`"location": "Test City",`),
-		[]byte(`"location": "Test City", "research": null,`), 1)
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(fixture)
-	}))
-	defer server.Close()
-	provider, err := personenrichment.NewExaProvider(
-		exaConfig(server.URL+"/search", "people", 1), "test-key", server.Client())
-	require.NoError(t, err)
-	attempt, err := provider.Start(t.Context(), personenrichment.Request{
-		Identity: personenrichment.Identity{Name: "Test User", CurrentCompany: "Example Labs"},
-		Targets:  exaTypedTargets(t),
-	})
-	require.NoError(t, err)
-	require.NoError(t, attempt.Validate())
+func TestExaIgnoresFieldsItDoesNotUse(t *testing.T) {
+	const location, envelope = `"location": "Test City",`, `"resolvedSearchType": "neural",`
+	for _, test := range []struct {
+		name, old, replacement string
+		micros                 int64
+	}{
+		{"null research", location, location + `"research": null,`, 7000},
+		{"research", location, location + `"research": [{"title": "Synthetic"}],`, 7000},
+		{"warnings", envelope, envelope + `"warnings": ["Synthetic"],`, 7000},
+		{"notices", envelope, envelope + `"notices": [{"code": "synthetic"}],`, 7000},
+		{"context", envelope, envelope + `"context": "Synthetic",`, 7000},
+		{"fraction of a micro-dollar", `"total": 0.007,`, `"total": 0.0070000001,`, 7001},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := strings.Replace(string(exaFixture(t, "exa_people_success.json")), test.old, test.replacement, 1)
+			attempt := startExaFixture(t, "people", body, exaTypedTargets(t))
+			assert.Len(t, attempt.Result.Claims, 2)
+			assert.Equal(t, test.micros, attempt.Result.Cost.AmountMicros)
+		})
+	}
 }
 
 func TestExaSavesAnswersWithMissingValues(t *testing.T) {

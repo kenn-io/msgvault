@@ -204,36 +204,24 @@ type exaSearchRequest struct {
 	OutputSchema jsontext.Value `json:"outputSchema,omitzero"`
 }
 
+// The response types name only what the adapter reads; Exa's other fields are
+// ignored.
 type exaSearchResponse struct {
-	RequestID          string            `json:"requestId"`
-	Results            []exaSearchResult `json:"results"`
-	Output             *exaOutput        `json:"output"`
-	ResolvedSearchType string            `json:"resolvedSearchType"`
-	SearchTime         jsontext.Value    `json:"searchTime"`
-	CostDollars        *exaCostDollars   `json:"costDollars"`
+	RequestID   string            `json:"requestId"`
+	Results     []exaSearchResult `json:"results"`
+	Output      *exaOutput        `json:"output"`
+	CostDollars *exaCostDollars   `json:"costDollars"`
 }
 
 type exaCostDollars struct {
-	Total    jsontext.Value            `json:"total"`
-	Search   map[string]jsontext.Value `json:"search"`
-	Contents map[string]jsontext.Value `json:"contents"`
+	Total jsontext.Value `json:"total"`
 }
 
 type exaSearchResult struct {
-	Title           string      `json:"title"`
-	URL             string      `json:"url"`
-	PublishedDate   string      `json:"publishedDate"`
-	Author          any         `json:"author"`
-	ID              any         `json:"id"`
-	Image           any         `json:"image"`
-	Favicon         any         `json:"favicon"`
-	Text            any         `json:"text"`
-	Highlights      any         `json:"highlights"`
-	HighlightScores any         `json:"highlightScores"`
-	Summary         any         `json:"summary"`
-	Subpages        any         `json:"subpages"`
-	Extras          any         `json:"extras"`
-	Entities        []exaEntity `json:"entities"`
+	Title         string      `json:"title"`
+	URL           string      `json:"url"`
+	PublishedDate string      `json:"publishedDate"`
+	Entities      []exaEntity `json:"entities"`
 }
 
 type exaEntity struct {
@@ -248,7 +236,6 @@ type exaPersonProperties struct {
 	FirstName        *string        `json:"firstName"`
 	LastName         *string        `json:"lastName"`
 	Location         *string        `json:"location"`
-	Research         jsontext.Value `json:"research"`
 	WorkHistory      []exaWork      `json:"workHistory"`
 	EducationHistory []exaEducation `json:"educationHistory"`
 }
@@ -262,7 +249,6 @@ type exaWork struct {
 
 type exaEducation struct {
 	Degree      *string         `json:"degree"`
-	Dates       *exaDates       `json:"dates"`
 	Institution *exaNamedEntity `json:"institution"`
 }
 
@@ -272,7 +258,6 @@ type exaDates struct {
 }
 
 type exaNamedEntity struct {
-	ID   *string `json:"id"`
 	Name *string `json:"name"`
 }
 
@@ -382,16 +367,8 @@ func exaPeopleCapabilityForTarget(target personfacts.TargetDescriptor) (exaPeopl
 }
 
 func decodeExaResponse(body []byte) (exaSearchResponse, error) {
-	if err := jsonexact.Validate(body, exaSearchResponse{}); err != nil {
-		return exaSearchResponse{}, errors.New("invalid Exa response")
-	}
-	decoder := jsontext.NewDecoder(bytes.NewReader(body), json.RejectUnknownMembers(true), jsonexact.PreserveNumbers)
-
 	var response exaSearchResponse
-	if err := json.UnmarshalDecode(decoder, &response); err != nil {
-		return exaSearchResponse{}, errors.New("invalid Exa response")
-	}
-	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
+	if err := decodeOneExaValue(body, &response); err != nil {
 		return exaSearchResponse{}, errors.New("invalid Exa response")
 	}
 	return response, nil
@@ -418,10 +395,6 @@ func decodeExaPeopleResult(wire exaSearchResponse, request Request, now time.Tim
 	}
 	if selectedRow == nil || !safeExaOpaqueID(selected.ID) || selected.Version <= 0 {
 		return Result{}, errors.New("missing Exa person identity")
-	}
-	if len(selected.Properties.Research) > 0 &&
-		!bytes.Equal(bytes.TrimSpace(selected.Properties.Research), []byte("null")) {
-		return Result{}, errors.New("unsupported Exa person research payload")
 	}
 	profileURL, err := safeExaPublicURL(selectedRow.URL)
 	if err != nil {
@@ -801,10 +774,15 @@ func exaCost(value *exaCostDollars) (Cost, error) {
 		return Cost{}, errors.New("invalid Exa cost")
 	}
 	rational.Mul(rational, big.NewRat(1_000_000, 1))
-	if !rational.IsInt() || !rational.Num().IsInt64() {
+	// Round a fraction of a millionth of a dollar up.
+	micros, remainder := new(big.Int).QuoRem(rational.Num(), rational.Denom(), new(big.Int))
+	if remainder.Sign() != 0 {
+		micros.Add(micros, big.NewInt(1))
+	}
+	if !micros.IsInt64() {
 		return Cost{}, errors.New("invalid Exa cost")
 	}
-	return Cost{Currency: "USD", AmountMicros: rational.Num().Int64(), Estimated: true}, nil
+	return Cost{Currency: "USD", AmountMicros: micros.Int64(), Estimated: true}, nil
 }
 
 func exaResponseFreshness(results []exaSearchResult) (time.Time, error) {
