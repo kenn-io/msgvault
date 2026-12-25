@@ -476,7 +476,11 @@ still fetched. `--no-attachments` adds neither attachments nor images.
 An inline text or HTML file that has no name is saved as an attachment called
 `attachment`.
 
-An email whose subject, text, or files differ is kept as a separate email.
+An email whose subject or text differs is kept as a separate email. So is one
+that matches otherwise when each copy has a file the other lacks: msgvault can't
+tell whether they are the same email, and combining them could put one email's
+files on another. You may then see the same email twice.
+
 A later export that can't read some attachments lists them under "Not imported",
 even if the saved email already has them. Entries for the first PST stay listed
 until that PST is imported again with `--no-resume`.
