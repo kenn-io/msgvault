@@ -7,6 +7,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -24,8 +25,8 @@ func (h *handlers) getEmbeddingStatus(ctx context.Context, req contract.Request)
 	}
 	status, err := h.embeddingStatus.EmbeddingStatus(ctx, sourceID)
 	if err != nil {
-		if local, ok := errors.AsType[*daemonclient.LocalDaemonUnavailableError](err); ok {
-			return nil, local
+		if result := messages.TranslateDaemonRequestError(err); result != nil {
+			return result, nil
 		}
 		if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok && (apiErr.Code == "invalid_source_id" || apiErr.Code == "embeddings_status_unavailable") {
 			return contract.ErrorResult(apiErr.Code + ": " + apiErr.Message), nil
