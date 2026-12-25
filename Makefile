@@ -216,7 +216,9 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/conversationtest \
 	./internal/store/icalendartest \
+	./internal/store/messagetest \
 	./internal/store/packcatalog \
 	./internal/store/savedcontact \
 	./internal/store/storerecords \

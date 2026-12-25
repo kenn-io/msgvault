@@ -177,5 +177,6 @@ type ImportSummary struct {
 	MMSImported         int
 	CallsImported       int
 	AttachmentsImported int
+	UnpairedSurrogates  int
 	MessageIDs          []int64
 }

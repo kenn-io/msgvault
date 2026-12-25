@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/gcal/gcalmodel"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -1257,4 +1258,73 @@ func TestFull_CancelledAllDayOccurrence(t *testing.T) {
 	dates, err := st.AllDayDates(t.Context(), []int64{row.id})
 	require.NoError(t, err)
 	assert.Equal(t, "2026-10-31", dates[row.id])
+}
+
+func TestFullLinkedDescription(t *testing.T) {
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	m.FullSyncToken["primary"] = "TOKEN"
+	ev := allDayEvent("trip", "2027-01-01", "2027-01-02")
+	s, st := newSyncer(t, m, Options{})
+	ev.Description = `Westbridge <a href="https://example.org/map">station</a>`
+	m.FullEvents["primary"] = [][]gcal.Event{{ev}}
+	_, err := s.Full(t.Context())
+	require.NoError(t, err)
+	_, total, err := st.SearchMessagesQuery(search.Parse("\"Westbridge station\""), 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+	row, ok := getMsg(t, st, primarySource(t, st).ID, ev.ID)
+	require.True(t, ok)
+	raw, err := st.GetMessageRawContext(t.Context(), row.id)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "href")
+}
+
+func TestFullDescriptionKeepsLinkAddresses(t *testing.T) {
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	m.FullSyncToken["primary"] = "TOKEN"
+	ev := allDayEvent("call", "2027-01-01", "2027-01-02")
+	s, st := newSyncer(t, m, Options{})
+	ev.Description = `<a href="https://zoom.us/j/987654321?pwd=a&amp;b=1">Join the meeting</a> <br><https://example.org/agenda>`
+	m.FullEvents["primary"] = [][]gcal.Event{{ev}}
+	_, err := s.Full(t.Context())
+	require.NoError(t, err)
+	row, ok := getMsg(t, st, primarySource(t, st).ID, ev.ID)
+	require.True(t, ok)
+	body := bodyText(t, st, row.id)
+	assert.Contains(t, body, "Join the meeting\nhttps://zoom.us/j/987654321?pwd=a&b=1\nhttps://example.org/agenda")
+	_, total, err := st.SearchMessagesQuery(search.Parse("987654321"), 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+}
+
+func TestFullDescriptionKeepsBracketedEmail(t *testing.T) {
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	m.FullSyncToken["primary"] = "TOKEN"
+	ev := allDayEvent("visit", "2027-01-01", "2027-01-02")
+	s, st := newSyncer(t, m, Options{})
+	ev.Description = `Contact Sam <sam@example.com><br>Bring ID`
+	m.FullEvents["primary"] = [][]gcal.Event{{ev}}
+	_, err := s.Full(t.Context())
+	require.NoError(t, err)
+	row, ok := getMsg(t, st, primarySource(t, st).ID, ev.ID)
+	require.True(t, ok)
+	assert.Contains(t, bodyText(t, st, row.id), "Contact Sam\nBring ID\nsam@example.com")
+}
+
+func TestFullDescriptionJoinsWordBreaks(t *testing.T) {
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	m.FullSyncToken["primary"] = "TOKEN"
+	ev := allDayEvent("trip", "2027-01-01", "2027-01-02")
+	s, st := newSyncer(t, m, Options{})
+	ev.Description = `West<wbr>bridge station`
+	m.FullEvents["primary"] = [][]gcal.Event{{ev}}
+	_, err := s.Full(t.Context())
+	require.NoError(t, err)
+	_, total, err := st.SearchMessagesQuery(search.Parse("\"Westbridge station\""), 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
 }
