@@ -518,6 +518,11 @@ func (p *sixtyfourProvider) do(
 	result := sixtyfourHTTPResponse{
 		status: response.StatusCode, retryAfter: response.Header.Get("Retry-After"),
 	}
+	// The status and Retry-After are the whole rate-limit answer, so an
+	// unreadable body must not replace it.
+	if response.StatusCode == http.StatusTooManyRequests {
+		return result, nil
+	}
 	data, oversized, readErr := readSixtyfourBody(response.Body)
 	if readErr != nil || oversized {
 		return result, errSixtyfourInvalidResponse

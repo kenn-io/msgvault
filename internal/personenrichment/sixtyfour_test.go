@@ -618,6 +618,42 @@ func TestSixtyfourRejectsAdverseHTTPAndCodecResponsesSafely(t *testing.T) {
 	}
 }
 
+func TestSixtyfourHonorsRateLimitWithUnreadableBody(t *testing.T) {
+	bodies := []struct {
+		name          string
+		contentLength string
+		body          string
+	}{
+		{name: "oversized", body: strings.Repeat("x", (1<<20)+1)},
+		{name: "interrupted", contentLength: "100", body: "slow down"},
+	}
+	for _, test := range bodies {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if test.contentLength != "" {
+					w.Header().Set("Content-Length", test.contentLength)
+				}
+				w.Header().Set("Retry-After", "17")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, test.body)
+			}))
+			defer server.Close()
+			provider, err := personenrichment.NewSixtyfourProvider(
+				sixtyfourConfig(server.URL+"/start", server.URL+"/job-status"), "test-key", server.Client())
+			require.NoError(t, err)
+
+			_, startErr := provider.Start(t.Context(), sixtyfourRequest(t))
+			_, pollErr := provider.Poll(t.Context(), sixtyfourPendingAttempt(t))
+			for _, err := range []error{startErr, pollErr} {
+				var providerErr *personenrichment.ProviderError
+				require.ErrorAs(t, err, &providerErr)
+				assert.Equal(t, personenrichment.FailureRateLimited, providerErr.Class)
+				assert.Equal(t, "17", providerErr.RetryAfter)
+			}
+		})
+	}
+}
+
 func TestSixtyfourRejectsRedirectsAndEnforcesTimeout(t *testing.T) {
 	t.Run("redirect", func(t *testing.T) {
 		var destinationCalls atomic.Int32
