@@ -1,4 +1,4 @@
-package cmd
+package meetingarchive_test
 
 import (
 	"path/filepath"

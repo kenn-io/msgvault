@@ -1,9 +1,11 @@
-package store
+package valuetest
 
 import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"go.kenn.io/msgvault/internal/store"
 )
 
 func TestIsEmailMessageType(t *testing.T) {
@@ -18,7 +20,7 @@ func TestIsEmailMessageType(t *testing.T) {
 		{name: "calendar", messageType: "calendar_event", want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, IsEmailMessageType(tc.messageType))
+			assert.Equal(t, tc.want, store.IsEmailMessageType(tc.messageType))
 		})
 	}
 }
@@ -41,7 +43,7 @@ func TestIsWellFormedMessageType(t *testing.T) {
 		{messageType: "flüssig", want: false},
 	} {
 		t.Run(tc.messageType, func(t *testing.T) {
-			assert.Equal(t, tc.want, IsWellFormedMessageType(tc.messageType))
+			assert.Equal(t, tc.want, store.IsWellFormedMessageType(tc.messageType))
 		})
 	}
 }

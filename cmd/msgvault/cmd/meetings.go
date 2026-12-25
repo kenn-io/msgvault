@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"text/tabwriter"
 	"time"
 	"unicode/utf8"
 
@@ -333,7 +332,7 @@ func dayLocation(state *invocation) *time.Location {
 }
 
 func writeMeetingActions(command *cobra.Command, page *meetingcontent.ActionsPage, days *time.Location) error {
-	out := tabwriter.NewWriter(command.OutOrStdout(), 0, 4, 2, ' ', 0)
+	out := newTableWriter(command.OutOrStdout())
 	if _, err := fmt.Fprintf(out, "MEETING\tDATE\tSTATUS\tASSIGNEE\tACTION\n"); err != nil {
 		return fmt.Errorf("write meeting actions: %w", err)
 	}

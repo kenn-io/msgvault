@@ -17,6 +17,7 @@ import (
 )
 
 type WorkerOptions struct {
+	PauseSince           time.Time
 	Owner                string
 	LeaseDuration        time.Duration
 	RenewEvery           time.Duration
@@ -170,8 +171,12 @@ func (w *Worker) RunOnce(ctx context.Context, runID int64) (processed bool, err 
 		if now.IsZero() {
 			return false, errors.New("person enrichment worker clock returned zero time")
 		}
+		paused, err := w.providerPaused(ctx, w.options.ProviderFingerprints[providerName], now)
+		if err != nil {
+			return false, err
+		}
 		lease, claimErr := w.work.ClaimWork(ctx, ClaimOptions{
-			RunID: runID, Owner: w.options.Owner, ProviderName: providerName,
+			RunID: runID, Owner: w.options.Owner, ProviderName: providerName, Paused: paused,
 			ProfileFingerprint: w.options.ProviderFingerprints[providerName],
 			Now:                now, LeaseDuration: w.options.LeaseDuration,
 		})
@@ -246,6 +251,9 @@ func (w *Worker) processLease(
 		return w.releaseRetry(ctx, lease, nil, safeFailure(FailureTransient, 0, "", "request state unavailable"))
 	}
 	request, hashes, err := BuildRequest(input, profile)
+	if errors.Is(err, errMissingIdentity) && lease.ActiveAttempt == nil {
+		return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "missing_identity")
+	}
 	if err != nil {
 		return w.terminalizePolicyDrift(ctx, lease, input, RequestHashes{})
 	}
@@ -721,6 +729,15 @@ func (w *Worker) persistProviderFailure(
 		})
 	}
 	return w.work.MarkTerminal(ctx, lease.Token, failure)
+}
+
+func (w *Worker) providerPaused(ctx context.Context, fingerprint string, now time.Time) (bool, error) {
+	since := w.options.PauseSince
+	if since.IsZero() {
+		since = now.Add(-time.Hour)
+	}
+	class, err := w.work.EnrichmentPauseReason(ctx, fingerprint, since)
+	return class != "", err
 }
 
 func classifyProviderFailure(err error) (SafeFailure, string) {

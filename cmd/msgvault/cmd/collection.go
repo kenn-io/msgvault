@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/collectionops"
@@ -129,7 +128,7 @@ func renderCollectionList(out io.Writer, collections []daemonclient.CLICollectio
 		return
 	}
 
-	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	w := newTableWriter(out)
 	_, _ = fmt.Fprintln(w, "NAME\tSOURCES\tMESSAGES")
 	for _, c := range collections {
 		_, _ = fmt.Fprintf(w, "%s\t%d\t%s\n",

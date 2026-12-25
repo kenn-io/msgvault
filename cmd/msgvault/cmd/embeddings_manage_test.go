@@ -8,11 +8,13 @@ import (
 	"io"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/tui/termtext"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -425,7 +427,7 @@ func TestRunEmbeddingsListDoesNotWriteDuringEmbeddingJob(t *testing.T) {
 	backend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: cfg.Vector.DBPath, MainDB: main.DB(), Dimension: 4})
 	require.NoError(err)
 	defer func() { require.NoError(backend.Close()) }()
-	_, err = backend.CreateGeneration(ctx, "example-model", 4, "example-fingerprint")
+	_, err = backend.CreateGeneration(ctx, "日本語の埋め込みモデル", 4, "example-fingerprint")
 	require.NoError(err)
 	writer, err := backend.DB().Conn(ctx)
 	require.NoError(err)
@@ -450,7 +452,11 @@ func TestRunEmbeddingsListDoesNotWriteDuringEmbeddingJob(t *testing.T) {
 	cmd.SetContext(ctx)
 	cmd.SetOut(&output)
 	require.NoError(runEmbeddingsList(cmd, nil))
-	assert.Contains(output.String(), "example-model")
+	header, row, _ := strings.Cut(output.String(), "\n")
+	beforeDim, _, _ := strings.Cut(header, "DIM")
+	beforeValue, _, found := strings.Cut(row, "4  ")
+	require.True(found, row)
+	assert.Equal(termtext.DisplayWidth(beforeDim), termtext.DisplayWidth(beforeValue))
 }
 
 func TestEmbeddingsListRequiresUpgradeWithoutWritingOldMetadata(t *testing.T) {

@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"sync"
 	"testing"
 	"time"
@@ -15,7 +16,7 @@ func TestCardDAVCrossAccountTargetSwitchRacingPublication(t *testing.T) {
 	assertions := assert.New(t)
 	require := require.New(t)
 
-	st, _, oldBook := newCardDAVResourceStore(t)
+	st, _, oldBook := storetest.NewCardDAVStore(t)
 	if !st.IsPostgreSQL() {
 		t.Skip("PostgreSQL lock interleaving")
 	}
@@ -90,7 +91,7 @@ func TestCardDAVBookRolesRefuseChangedExpectation(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	ctx := t.Context()
-	st, _, current := newCardDAVResourceStore(t)
+	st, _, current := storetest.NewCardDAVStore(t)
 	input := cardDAVConcurrentInput("work@example.com", "work")
 	input.ConnectionName = "work"
 	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, input)
