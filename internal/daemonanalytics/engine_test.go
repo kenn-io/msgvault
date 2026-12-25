@@ -20,32 +20,17 @@ import (
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
 
 func testStartup() Startup {
 	return Startup{Logger: slog.New(slog.DiscardHandler), Now: time.Now}
 }
 
-func analyticsConfig(dir string) *config.Config {
-	return &config.Config{
-		HomeDir:   dir,
-		Data:      config.DataConfig{DataDir: dir},
-		Server:    config.ServerConfig{BindAddr: "127.0.0.1", APIPort: 8080},
-		Analytics: config.AnalyticsConfig{Engine: config.AnalyticsEngineAuto, AutoBuildCache: true},
-	}
-}
-
-func openTestDaemonAnalyticsStore(t *testing.T) (*config.Config, *store.Store) {
-	t.Helper()
-	cfg := analyticsConfig(t.TempDir())
-	return cfg, testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-}
-
 func TestOpenDaemonAnalyticsEngineForceSQLSkipsCacheBuild(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineSQL
 	c.Analytics.AutoBuildCache = true
@@ -68,7 +53,7 @@ func TestOpenDaemonAnalyticsEngineForceSQLSkipsCacheBuild(t *testing.T) {
 func TestOpenDaemonAnalyticsEngineSkipsCacheBuildWhenDisabled(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = false
@@ -90,7 +75,7 @@ func TestOpenDaemonAnalyticsEngineSkipsCacheBuildWhenDisabled(t *testing.T) {
 
 func TestOpenDaemonAnalyticsEngineReturnsCancellationWhenCacheBuilderIsLocked(t *testing.T) {
 	require := require.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = false
@@ -117,7 +102,7 @@ func TestOpenDaemonAnalyticsEngineReturnsCancellationWhenCacheBuilderIsLocked(t 
 func TestOpenDaemonAnalyticsEngineWarnsWhenDuckDBRefreshDisabled(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = false
@@ -160,7 +145,7 @@ func TestDaemonCacheRefreshErrorReportsDaemonCancellation(t *testing.T) {
 func TestOpenDaemonAnalyticsEngineAutoBuildsCacheAtStartup(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
@@ -195,7 +180,7 @@ func TestOpenDaemonAnalyticsEngineAutoBuildsCacheAtStartup(t *testing.T) {
 func TestOpenDaemonAnalyticsEngineAutoFallsBackWhenStartupBuildFails(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
@@ -243,7 +228,7 @@ func publishStaleTestCache(t *testing.T, c *config.Config, s *store.Store) {
 func TestOpenDaemonAnalyticsEngineServesThrottledCacheWhileBuilderLocked(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
@@ -279,7 +264,7 @@ func TestOpenDaemonAnalyticsEngineServesPartialPublication(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%s", mode, interval), func(t *testing.T) {
 				require := require.New(t)
 				assert := assert.New(t)
-				c, s := openTestDaemonAnalyticsStore(t)
+				c, s := cachetest.OpenAnalyticsStore(t)
 				startup := testStartup()
 				c.Analytics.Engine = mode
 				c.Analytics.AutoBuildCache = true
@@ -320,7 +305,7 @@ func TestOpenDaemonAnalyticsEngineServesPartialPublication(t *testing.T) {
 func TestOpenDaemonAnalyticsEngineServesUsablePublicationWhenStartupBuildFails(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
@@ -345,7 +330,7 @@ func TestOpenDaemonAnalyticsEngineServesUsablePublicationWhenStartupBuildFails(t
 func TestOpenDaemonAnalyticsEngineDuckDBServesUsablePublicationWhenStartupBuildFails(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineDuckDB
 	c.Analytics.AutoBuildCache = true
@@ -365,7 +350,7 @@ func TestOpenDaemonAnalyticsEngineDuckDBServesUsablePublicationWhenStartupBuildF
 func TestOpenDaemonAnalyticsEngineDuckDBServesStalePublicationWithoutAutoBuild(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineDuckDB
 	c.Analytics.AutoBuildCache = false
@@ -381,7 +366,7 @@ func TestOpenDaemonAnalyticsEngineDuckDBServesStalePublicationWithoutAutoBuild(t
 
 func TestOpenDaemonAnalyticsEngineDuckDBRequiresCacheBuild(t *testing.T) {
 	require := require.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineDuckDB
 	c.Analytics.AutoBuildCache = true
@@ -405,7 +390,7 @@ func TestOpenDaemonAnalyticsEngineDuckDBRequiresCacheBuild(t *testing.T) {
 func TestOpenDaemonAnalyticsEngineExplicitIntentOverridesDisabledAutoBuild(t *testing.T) {
 	assert := assert.New(t)
 
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = false
@@ -432,7 +417,7 @@ func TestOpenDaemonAnalyticsEngineExplicitFullBuildRunsWhenCacheIsFresh(t *testi
 	assert := assert.New(t)
 	require := require.New(t)
 
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	require.NoError(err)
@@ -458,7 +443,7 @@ func TestOpenDaemonAnalyticsEngineExplicitFullBuildRunsWhenCacheIsFresh(t *testi
 func TestOpenDaemonAnalyticsEngineExplicitFailureKeepsAutoFallback(t *testing.T) {
 	assert := assert.New(t)
 
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	startup.BuildExplicit = func(context.Context, Intent) error {
@@ -479,7 +464,7 @@ func TestOpenDaemonAnalyticsEngineExplicitFailureKeepsAutoFallback(t *testing.T)
 func TestOpenDaemonAnalyticsEngineExplicitSuccessWithoutUsableCacheIsFailed(t *testing.T) {
 	assert := assert.New(t)
 
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	startup.BuildExplicit = func(context.Context, Intent) error {
@@ -502,7 +487,7 @@ func TestOpenDaemonAnalyticsEngineExplicitFullFailureDoesNotReuseOldCache(t *tes
 	assert := assert.New(t)
 	require := require.New(t)
 
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
@@ -526,7 +511,7 @@ func TestOpenDaemonAnalyticsEngineExplicitFullFailureDoesNotReuseOldCache(t *tes
 func TestOpenDaemonAnalyticsEngineExplicitDuckDBOpenFailureMarksIntentFailed(t *testing.T) {
 	assert := assert.New(t)
 
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	startup.BuildExplicit = func(context.Context, Intent) error {
@@ -556,7 +541,7 @@ func TestOpenDaemonAnalyticsEngineSQLLeavesExplicitIntentUnconsumed(t *testing.T
 	require := require.New(t)
 	assert := assert.New(t)
 
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineSQL
 	startup.BuildExplicit = func(context.Context, Intent) error {
@@ -575,7 +560,7 @@ func TestOpenDaemonAnalyticsEngineSQLLeavesExplicitIntentUnconsumed(t *testing.T
 }
 
 func TestOpenDaemonAnalyticsEngineExplicitDuckDBFailureIsFatal(t *testing.T) {
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineDuckDB
 	sentinel := errors.New("explicit build failed")

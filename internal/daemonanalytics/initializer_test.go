@@ -25,12 +25,13 @@ import (
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
 
 func TestPrepareDaemonAnalyticsEngineAutoStartsWithSQLFallback(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 
@@ -48,7 +49,7 @@ func TestPrepareDaemonAnalyticsEngineAutoStartsWithSQLFallback(t *testing.T) {
 }
 
 func TestCacheActivationSkipsUntilUpgradeReady(t *testing.T) {
-	c, st := openTestDaemonAnalyticsStore(t)
+	c, st := cachetest.OpenAnalyticsStore(t)
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	ready := make(chan struct{})
 	close(ready)
@@ -63,7 +64,7 @@ func TestCacheActivationSkipsUntilUpgradeReady(t *testing.T) {
 func TestPrepareDaemonAnalyticsEngineDuckDBKeepsGeneralSQLiteQueries(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineDuckDB
 
@@ -83,7 +84,7 @@ func TestPrepareDaemonAnalyticsEngineDuckDBKeepsGeneralSQLiteQueries(t *testing.
 func TestStartDaemonAnalyticsInitializerAutoInstallsDuckDB(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
@@ -112,7 +113,7 @@ func TestStartDaemonAnalyticsInitializerAutoInstallsDuckDB(t *testing.T) {
 }
 
 func TestPrepareUpgradeSQLReaderInstallsLiveEngine(t *testing.T) {
-	c, st := openTestDaemonAnalyticsStore(t)
+	c, st := cachetest.OpenAnalyticsStore(t)
 	c.Analytics.Engine = config.AnalyticsEngineSQL
 	initial := query.NewEngine(st.DB(), false)
 	engine, mode, err := PrepareUpgradeSQLReader(c, st, initial, api.AnalyticsModeSQL, true)
@@ -125,7 +126,7 @@ func TestPrepareUpgradeSQLReaderInstallsLiveEngine(t *testing.T) {
 func TestStartDaemonAnalyticsInitializerInstallsSwapsAndClosesLiveEngine(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
@@ -183,7 +184,7 @@ func TestStartDaemonAnalyticsInitializerInstallsSwapsAndClosesLiveEngine(t *test
 func TestStartDaemonAnalyticsInitializerDuckDBFailureDoesNotInstallSQLFallback(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineDuckDB
 	c.Analytics.AutoBuildCache = true
@@ -218,7 +219,7 @@ func (e *closeOrderAnalyticsEngine) Close() error {
 func TestCloseDaemonAnalyticsEnginesRequiresInitializerCompletion(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	c := analyticsConfig(t.TempDir())
+	c := cachetest.Config(t.TempDir())
 	var httpShutdown bool
 	var workerDone bool
 	var closed bool
@@ -253,7 +254,7 @@ func TestCloseDaemonAnalyticsEnginesRequiresInitializerCompletion(t *testing.T) 
 
 func TestStartDaemonAnalyticsInitializerValidCacheWaitsForDuckDB(t *testing.T) {
 	require := require.New(t)
-	c, st := openTestDaemonAnalyticsStore(t)
+	c, st := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
@@ -293,7 +294,7 @@ func TestStartDaemonAnalyticsInitializerFullRebuildFailure(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			require := require.New(t)
 			assertions := assert.New(t)
-			c, st := openTestDaemonAnalyticsStore(t)
+			c, st := cachetest.OpenAnalyticsStore(t)
 			startup := testStartup()
 			c.Analytics.Engine = config.AnalyticsEngineAuto
 			c.Analytics.AutoBuildCache = true
@@ -339,7 +340,7 @@ func TestOpenDaemonAnalyticsEngineFullRebuildHook(t *testing.T) {
 			}
 			t.Run(fmt.Sprintf("%s/%s", mode, intent), func(t *testing.T) {
 				require := require.New(t)
-				c, st := openTestDaemonAnalyticsStore(t)
+				c, st := cachetest.OpenAnalyticsStore(t)
 				startup := testStartup()
 				c.Analytics.Engine = mode
 				c.Analytics.AutoBuildCache = true
@@ -412,7 +413,7 @@ func rowTitles(page api.ExploreHTTPResponse) []string {
 func TestStartDaemonAnalyticsInitializerServesOfflineChangesWhileAnotherBuilderRuns(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, st := openTestDaemonAnalyticsStore(t)
+	c, st := cachetest.OpenAnalyticsStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
