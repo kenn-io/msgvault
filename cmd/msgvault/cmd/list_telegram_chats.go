@@ -211,9 +211,7 @@ func runListTelegramChats(cmd *cobra.Command, args []string, listDialogs telegra
 		return err
 	}
 	w := newTableWriter(cmd.OutOrStdout())
-	if _, err := fmt.Fprintln(w, "ACCOUNT\tKEY\tTYPE\tTITLE"); err != nil {
-		return fmt.Errorf("print Telegram chats: %w", err)
-	}
+	_, _ = fmt.Fprintln(w, "ACCOUNT\tKEY\tTYPE\tTITLE")
 	var failures []error
 	for _, src := range sources {
 		userID, err := telegramsync.ParseIdentifier(src.Identifier)
@@ -226,9 +224,7 @@ func runListTelegramChats(cmd *cobra.Command, args []string, listDialogs telegra
 			continue
 		}
 		for _, chat := range chats {
-			if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", src.Identifier, chat.Key, chat.Type, strings.ReplaceAll(textutil.SanitizeTerminal(chat.Title), "\t", " ")); err != nil {
-				return fmt.Errorf("print Telegram chats: %w", err)
-			}
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", src.Identifier, chat.Key, chat.Type, strings.ReplaceAll(textutil.SanitizeTerminal(chat.Title), "\t", " "))
 		}
 	}
 	if err := w.Flush(); err != nil {
