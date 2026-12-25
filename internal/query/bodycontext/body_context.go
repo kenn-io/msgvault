@@ -1051,7 +1051,7 @@ func (e *Reader) validatePostgresBodyContextCandidates(
 }
 
 func bodyContextSpanInSnippet(body string, first []bodyContextSpan, span bodyContextSpan) bool {
-	start, end := bodyContextWindow(len(body), first[0].start, min(first[0].end-first[0].start, SnippetBytes), SnippetBytes)
+	start, end, _ := textutil.MatchWindow(body, first[0].start, first[0].end-first[0].start, SnippetBytes)
 	return span.start >= start && span.end <= end
 }
 
@@ -1142,13 +1142,8 @@ func bodyContextSnippets(body string, spans []bodyContextSpan) ([]string, bool) 
 			matchLen = SnippetBytes
 			truncated = true
 		}
-		start, end := bodyContextWindow(
-			len(body), span.start, matchLen, SnippetBytes,
-		)
-		if whole := textutil.WindowStart(body, start, SnippetBytes); whole != start {
-			start, end = whole, min(len(body), whole+SnippetBytes)
-			truncated = true
-		}
+		start, end, moved := textutil.MatchWindow(body, span.start, matchLen, SnippetBytes)
+		truncated = truncated || moved
 		candidate := bodyContextSpan{start: start, end: end}
 		if len(merged) > 0 {
 			last := &merged[len(merged)-1]
@@ -1173,19 +1168,6 @@ func bodyContextSnippets(body string, spans []bodyContextSpan) ([]string, bool) 
 		snippets = append(snippets, snippet)
 	}
 	return snippets, truncated
-}
-
-func bodyContextWindow(bodyLen, pos, matchLen, contextBytes int) (start, end int) {
-	start = pos - (contextBytes-matchLen)/2
-	end = start + contextBytes
-	if start < 0 {
-		start = 0
-		end = min(bodyLen, contextBytes)
-	} else if end > bodyLen {
-		end = bodyLen
-		start = max(0, end-contextBytes)
-	}
-	return start, end
 }
 
 func bodyContextByteSlice(body string, start, end int) (string, bool) {

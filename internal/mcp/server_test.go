@@ -478,6 +478,31 @@ func TestGetMessage(t *testing.T) {
 		assert.Equal(t, 0, msg.Offset, "starts at body start")
 	})
 
+	t.Run("center_at keeps a wide character", func(t *testing.T) {
+		const family = "👨‍👩‍👧"
+		eng2 := &querytest.MockEngine{
+			Messages: map[int64]*query.MessageDetail{
+				60: mcptest.NewMessageDetail(60).WithBodyText("aaaa" + family + "bbbb").BuildPtr(),
+				61: mcptest.NewMessageDetail(61).WithBodyText("aaaa" + family).BuildPtr(),
+			},
+		}
+		h2 := newTestHandlers(eng2)
+		msg := mcptest.RunTool[getMessageResp](t, "get_message", h2.GetMessage, map[string]any{
+			"id":        float64(60),
+			"center_at": float64(8),
+			"max_chars": float64(18),
+		})
+		assert.Equal(t, family, msg.BodyText)
+
+		// Too small for the character, past the end of the body.
+		msg = mcptest.RunTool[getMessageResp](t, "get_message", h2.GetMessage, map[string]any{
+			"id":        float64(61),
+			"center_at": float64(100),
+			"max_chars": float64(8),
+		})
+		assert.NotEmpty(t, msg.BodyText)
+	})
+
 	t.Run("max_chars above cap clamps to 4000", func(t *testing.T) {
 		assert := assert.New(t)
 		longBody := strings.Repeat("x", 5000)

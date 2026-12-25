@@ -534,6 +534,14 @@ func TestCharStartKeepsCRLFAndAccentsWhole(t *testing.T) {
 	}
 }
 
+func TestCharStartInUnspacedScripts(t *testing.T) {
+	// か with a combining voiced mark, then Han and Hangul.
+	const text = "か\u3099漢한글"
+	for _, tt := range []struct{ i, want int }{{3, 0}, {6, 6}, {8, 6}, {12, 12}} {
+		assert.Equal(t, tt.want, textutil.CharStart(text, tt.i), "offset %d", tt.i)
+	}
+}
+
 func TestWindowStart(t *testing.T) {
 	const text = "ab👨‍👩‍👧"
 	assert.Equal(t, 2, textutil.WindowStart(text, 6, 100))

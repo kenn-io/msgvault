@@ -1661,8 +1661,17 @@ func TestBodyByteSlice(t *testing.T) {
 		page, _, err := findTermMatches(t.Context(), body, "match", 0, 1)
 		require.NoError(t, err)
 		require.Len(t, page, 1)
-		assert.True(strings.HasPrefix(page[0].Snippet, family+"bbb"), "got %q", page[0].Snippet)
+		assert.True(strings.HasPrefix(page[0].Snippet, "bbb"), "got %q", page[0].Snippet)
 		assert.Contains(page[0].Snippet, "match")
+	})
+
+	t.Run("centered excerpt keeps the whole match", func(t *testing.T) {
+		// The window at the end of the body starts inside 界.
+		body := strings.Repeat("a", 299) + "界" + strings.Repeat("b", 293) + " match"
+		page, _, err := findTermMatches(t.Context(), body, "match", 0, 1)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		assert.True(t, strings.HasSuffix(page[0].Snippet, " match"), "got %q", page[0].Snippet)
 	})
 
 	t.Run("centered excerpt stays in its size after a huge character", func(t *testing.T) {

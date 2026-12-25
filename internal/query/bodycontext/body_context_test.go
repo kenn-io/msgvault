@@ -89,6 +89,17 @@ func TestBodyContextSnippetsStayInSizeAfterHugeCharacter(t *testing.T) {
 	assert.LessOrEqual(t, len(snippets[0]), SnippetBytes)
 }
 
+func TestBodyContextSnippetsKeepTheWholeMatch(t *testing.T) {
+	t.Parallel()
+	// The window at the end of the body starts inside 界.
+	body := strings.Repeat("a", 299) + "界" + strings.Repeat("b", 293) + " match"
+	start := strings.Index(body, "match")
+	snippets, truncated := bodyContextSnippets(body, []bodyContextSpan{{start: start, end: start + len("match")}})
+	require.Len(t, snippets, 1)
+	assert.True(t, strings.HasSuffix(snippets[0], " match"), "got %q", snippets[0])
+	assert.True(t, truncated)
+}
+
 func TestBodyContextSnippetsCapsDistantMatches(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

@@ -197,10 +197,19 @@ func CharStart(s string, i int) int {
 }
 
 // surelyBetweenCharacters reports whether byte i follows a line break or sits
-// between two ASCII bytes other than CR LF, where a character always ends.
+// between two code points that stand alone, other than CR LF, where a character
+// always ends. The lead byte test skips code points below U+2000 without
+// decoding them.
 func surelyBetweenCharacters(s string, i int) bool {
-	return s[i-1] == '\n' || i < len(s) && s[i-1] < utf8.RuneSelf && s[i] < utf8.RuneSelf &&
-		(s[i-1] != '\r' || s[i] != '\n')
+	return s[i-1] == '\n' || i < len(s) && (s[i] < utf8.RuneSelf || s[i] >= 0xE2) && standsAlone(utf8.DecodeRuneInString(s[i:])) &&
+		standsAlone(utf8.DecodeLastRuneInString(s[:i])) && !strings.HasPrefix(s[i-1:], "\r\n")
+}
+
+// standsAlone reports whether r is ASCII, Han, kana, or a precomposed Hangul
+// syllable, none of which joins another of them. The marks in those scripts do.
+func standsAlone(r rune, _ int) bool {
+	return r < utf8.RuneSelf || r >= 0xAC00 && r <= 0xD7A3 ||
+		r >= 0x2E80 && unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana) && !unicode.IsMark(r)
 }
 
 // NextCharStart returns i when a character begins there, and otherwise where
@@ -229,6 +238,15 @@ func WindowStart(s string, start, size int) int {
 		start++
 	}
 	return start
+}
+
+// MatchWindow returns the byte offsets of up to size bytes of s centered on the
+// termLen bytes matched at pos. moved reports that the start went forward to
+// the next whole character, which it never does past pos.
+func MatchWindow(s string, pos, termLen, size int) (start, end int, moved bool) {
+	centered := max(0, min(pos-(size-min(termLen, size))/2, len(s)-size))
+	start = min(pos, NextCharStart(s, centered))
+	return start, min(len(s), start+size), start != centered
 }
 
 // FirstLine returns the first line of a string, capped at 200 runes.

@@ -1555,15 +1555,6 @@ func bodyByteSlice(body string, start, end int) string {
 	return text
 }
 
-// contextWindow returns byte offsets [start, end) for a window of up to
-// contextChars bytes centered on a match at pos with byte length termLen.
-func contextWindow(body string, pos, termLen, contextChars int) (start, end int) {
-	termLen = min(termLen, contextChars)
-	start = max(0, min(pos-(contextChars-termLen)/2, len(body)-contextChars))
-	start = textutil.WindowStart(body, start, contextChars)
-	return start, min(len(body), start+contextChars)
-}
-
 type GetMessageResponse struct {
 	senderclass.Readout
 
@@ -1669,9 +1660,9 @@ func (h *Handlers) GetMessage(ctx context.Context, req contract.Request) (*contr
 	if fullBodyRequested {
 		start, end = 0, bodyLen
 	} else if centerAt := contract.IntArg(args, "center_at", -1); centerAt >= 0 {
-		// Center the window on the given byte offset. contextWindow handles
-		// clamping to body boundaries.
-		start, end = contextWindow(fullBody, centerAt, 0, maxChars)
+		// Center on the whole character at center_at, so a wide one is kept.
+		from := textutil.CharStart(fullBody, min(centerAt, bodyLen-1))
+		start, end, _ = textutil.MatchWindow(fullBody, from, textutil.NextCharStart(fullBody, from+1)-from, maxChars)
 	} else {
 		offset := min(contract.IntArg(args, contract.ArgOffset, 0), bodyLen)
 		start = textutil.WindowStart(fullBody, offset, maxChars)
@@ -1932,7 +1923,7 @@ func findTermMatches(ctx context.Context, body, term string, offset, limit int) 
 		}
 		if n := foldPrefixLen(body[pos:], term); n > 0 {
 			if total >= offset && len(page) < limit {
-				start, end := contextWindow(body, pos, n, searchContextChars)
+				start, end, _ := textutil.MatchWindow(body, pos, n, searchContextChars)
 				charOffset, matchLine := pos, line
 				page = append(page, searchapi.MessageMatch{
 					CharOffset: &charOffset,

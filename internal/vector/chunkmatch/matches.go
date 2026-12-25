@@ -66,7 +66,7 @@ func Build(
 		default:
 			continue
 		}
-		chunkText, ok := textutil.RuneSlice(source, hit.ChunkCharStart, hit.ChunkCharEnd)
+		start, end, ok := textutil.RuneByteRange(source, hit.ChunkCharStart, hit.ChunkCharEnd)
 		if !ok {
 			continue
 		}
@@ -76,7 +76,7 @@ func Build(
 		}
 
 		match := Match{
-			Snippet: wholeExcerpt(source, hit.ChunkCharStart, hit.ChunkCharEnd, snippetBytes),
+			Snippet: wholeExcerpt(source, start, end, snippetBytes),
 			Score:   hit.Score,
 		}
 		if hit.ChunkCharStart >= bodyStartRune {
@@ -84,10 +84,10 @@ func Build(
 			var located bool
 			switch hit.SourceBasis {
 			case vector.SourceBasisSubjectBody:
-				offset, located = uniqueBodyOffset(body, chunkText)
+				offset, located = uniqueBodyOffset(body, source[start:end])
 			case vector.SourceBasisBody:
 				if bodySource == body {
-					offset, located = positionalBodyOffset(body, hit.ChunkCharStart, chunkText)
+					offset, located = positionalBodyOffset(body, hit.ChunkCharStart, source[start:end])
 				}
 			}
 			if located {
@@ -103,8 +103,7 @@ func Build(
 
 // wholeExcerpt returns a chunk as whole characters, at most limit bytes.
 // Chunks are cut by code point, so either end can fall inside one.
-func wholeExcerpt(source string, startRune, endRune, limit int) string {
-	start, end, _ := textutil.RuneByteRange(source, startRune, endRune)
+func wholeExcerpt(source string, start, end, limit int) string {
 	start = textutil.NextCharStart(source, start)
 	return textcut.PrefixBytes(source[start:max(start, textutil.CharStart(source, end))], limit)
 }
