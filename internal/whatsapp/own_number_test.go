@@ -41,3 +41,32 @@ func TestImportAttachesSavedOwnNumber(t *testing.T) {
 		})
 	}
 }
+
+func TestImportAcceptsNonNormalizableOwnNumber(t *testing.T) {
+	for _, typed := range []string{"+1 202 555 0143 mobile", "+123"} {
+		for _, database := range []string{"android", "apple"} {
+			t.Run(database+"/"+typed, func(t *testing.T) {
+				require := require.New(t)
+				st := testutil.NewTestStore(t)
+				var path string
+				var opts ImportOptions
+				if database == "android" {
+					path, opts = createStoredMediaFixture(t)
+				} else {
+					path, opts = createAppleChatFixture(t), appleTestOptions()
+					createAppleLIDFixture(t, filepath.Dir(path))
+				}
+				opts.Phone = typed
+				_, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+				require.NoError(err)
+				var id int64
+				require.NoError(st.DB().QueryRowContext(t.Context(),
+					st.Rebind(`SELECT id FROM participants WHERE phone_number = ?`), typed).Scan(&id))
+				var senderID int64
+				require.NoError(st.DB().QueryRowContext(t.Context(),
+					st.Rebind(`SELECT sender_id FROM messages WHERE is_from_me = 1 LIMIT 1`)).Scan(&senderID))
+				assert.Equal(t, id, senderID)
+			})
+		}
+	}
+}

@@ -895,10 +895,11 @@ func ensureAppleSelf(
 	ctx context.Context, s *store.Store, sourceID int64, opts ImportOptions,
 	participantIDs map[string]int64, summary *ImportSummary,
 ) (int64, error) {
-	if _, err := ensureAppleParticipant(ctx, s, sourceID, opts.Phone, opts.DisplayName, participantIDs, summary); err != nil {
+	id, err := ensureAppleParticipant(ctx, s, sourceID, opts.Phone, opts.DisplayName, participantIDs, summary)
+	if err != nil {
 		return 0, err
 	}
-	return s.EnsurePhoneParticipantFromSourceContext(ctx, sourceID, opts.Phone, "")
+	return observeOwnPhone(ctx, s, sourceID, id, opts.Phone)
 }
 
 // mapAppleMessage derives a stored message from an Apple row. Bump
