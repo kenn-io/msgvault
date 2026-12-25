@@ -212,6 +212,27 @@ func TestCommandsRefuseUnusedArgs(t *testing.T) {
 	assert.Contains(stderr.String(), `"alice@example.com"`)
 	assert.Contains(stderr.String(), "--account")
 
+	for _, scope := range []string{"--account", "--collection"} {
+		stderr.Reset()
+		rootCmd.SetArgs([]string{"deduplicate", scope, "alice@example.com", "bob@example.com", "--home", t.TempDir()})
+		err = executeRootContext(t.Context(), rootCmd)
+		require.Error(err)
+		assert.Equal(2, ExitCode(err))
+		assert.Contains(stderr.String(), `"bob@example.com"`)
+		assert.NotContains(stderr.String(), "use --account", scope)
+	}
+
+	// One command declares no Args and the other declares cobra.NoArgs.
+	for _, path := range []string{"tui", "label list"} {
+		stderr.Reset()
+		rootCmd.SetArgs(append(strings.Fields(path), "x", "--home", t.TempDir()))
+		err = executeRootContext(t.Context(), rootCmd)
+		require.Error(err)
+		assert.Equal(2, ExitCode(err))
+		assert.Contains(stderr.String(), `"msgvault `+path+`" takes no arguments, got "x"`)
+		assert.NotContains(stderr.String(), "unknown command")
+	}
+
 	stderr.Reset()
 	rootCmd.SetArgs([]string{"deduplicate", "--undo", "batch1", "batch2", "--home", t.TempDir()})
 	err = executeRootContext(t.Context(), rootCmd)

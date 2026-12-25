@@ -37,9 +37,12 @@ var deduplicateCmd = &cobra.Command{
 		if len(args) == 0 {
 			return nil
 		}
-		err := usageErr(cmd, fmt.Errorf("%q takes no arguments, got %q", cmd.CommandPath(), args[0]))
+		err := usageErr(cmd, unusedArgErr(cmd, args[0]))
 		if cmd.Flags().Changed("undo") {
 			return withHint(err, "to undo several runs, repeat --undo <batch-id>")
+		}
+		if cmd.Flags().Changed("account") || cmd.Flags().Changed("collection") {
+			return err
 		}
 		return withHint(err, "to deduplicate one account, use --account <name>")
 	},
