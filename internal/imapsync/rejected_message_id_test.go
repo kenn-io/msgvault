@@ -1,16 +1,19 @@
-package cmd
+package imapsync
 
 import (
 	"fmt"
+	"log/slog"
 	"testing"
 
 	imapapi "github.com/emersion/go-imap/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	msgsync "go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/imaptest"
 )
 
 func TestIMAPRejectedMessageIDKeepsAllMailMessagesApart(t *testing.T) {
@@ -47,17 +50,17 @@ func TestIMAPRejectedMessageIDKeepsAllMailMessagesApart(t *testing.T) {
 			if tc.inbox {
 				testutil.AppendIMAPRawMessage(t, user, "INBOX", raws[0])
 				initial := newScriptedRFC7162Client(t, addr, imaplib.WithFolderFilter([]string{"INBOX"}, nil))
-				_, err := newMessageSyncer(initial, st, options,
-					testInvocationWithConfig(testConfigValue())).Full(t.Context(), source.Identifier)
+				_, err := newTestSyncer(initial, st, options,
+					config.NewDefaultConfig()).Full(t.Context(), source.Identifier)
 				require.NoError(err)
 				require.NoError(initial.Close())
 				options.NoResume = true
 			}
-			client := newScriptedRFC7162Client(t, addr, imapFolderStateOptions(st, source, true, testConfigValue(), testDiscardLogger())...)
-			summary, err := newMessageSyncer(client, st, options,
-				testInvocationWithConfig(testConfigValue())).
+			client := newScriptedRFC7162Client(t, addr, FolderStateOptions(st, source, true, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
+			summary, err := newTestSyncer(client, st, options,
+				config.NewDefaultConfig()).
 				FullWithFinalizer(t.Context(), source, func(summary *gmail.SyncSummary) error {
-					return saveIMAPFolderStates(t.Context(), st, source, client, summary, 0)
+					return SaveFolderStates(t.Context(), st, source, client, summary, 0)
 				})
 			require.NoError(err)
 			require.Zero(summary.Errors)
@@ -66,7 +69,7 @@ func TestIMAPRejectedMessageIDKeepsAllMailMessagesApart(t *testing.T) {
 			if tc.inbox {
 				want = 3
 			}
-			assert.Equal(want, imapMembershipRowCount(t, st, source.ID))
+			assert.Equal(want, imaptest.MembershipRowCount(t, st, source.ID))
 
 			ids := make([]int64, len(raws))
 			for i, raw := range raws {

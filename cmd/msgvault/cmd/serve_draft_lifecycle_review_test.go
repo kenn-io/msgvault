@@ -32,6 +32,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	imaplib "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/imapsync"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/search"
@@ -1122,7 +1123,7 @@ func TestDraftLifecycleSyncProjection(t *testing.T) {
 		testInvocationWithConfig(testConfigValue())).
 		WithLogger(slog.New(slog.DiscardHandler)).
 		FullWithFinalizer(t.Context(), fixture.source, func(summary *gmail.SyncSummary) error {
-			return saveIMAPFolderStates(t.Context(), fixture.store, fixture.source, syncClient, summary, syncOptions.Limit)
+			return imapsync.SaveFolderStates(t.Context(), fixture.store, fixture.source, syncClient, summary, syncOptions.Limit)
 		})
 	requirements.NoError(err)
 	requirements.Zero(summary.Errors)

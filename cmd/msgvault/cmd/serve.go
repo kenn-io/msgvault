@@ -44,6 +44,7 @@ import (
 	"go.kenn.io/msgvault/internal/hex"
 	"go.kenn.io/msgvault/internal/identityops"
 	imaplib "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/imapsync"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/kataevidence"
 	"go.kenn.io/msgvault/internal/logging"
@@ -5501,7 +5502,7 @@ func runScheduledIMAPSync(ctx context.Context, src *store.Source, s *store.Store
 	ctx = withInvocation(ctx, state)
 	cfg := state.cfg
 	logger := state.logger
-	imapOpts := imapFolderStateOptions(s, src, false, cfg, logger)
+	imapOpts := imapsync.FolderStateOptions(s, src, false, cfg, logger)
 	imapOpts = append(imapOpts, imapSyncFolderFilter(ctx, s, src.Identifier, state, nil, nil))
 	apiClient, err := buildAPIClient(ctx, src, nil, nil, imapOpts...)
 	if err != nil {
@@ -5538,7 +5539,7 @@ func runScheduledIMAPSync(ctx context.Context, src *store.Source, s *store.Store
 		ctx,
 		src,
 		func(summary *gmail.SyncSummary) error {
-			if err := saveIMAPFolderStates(ctx, s, src, apiClient, summary, 0); err != nil {
+			if err := imapsync.SaveFolderStates(ctx, s, src, apiClient, summary, 0); err != nil {
 				return fmt.Errorf("save IMAP incremental state: %w", err)
 			}
 			return nil
