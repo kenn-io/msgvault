@@ -889,9 +889,9 @@ func aggregateSearchKeyCondition(
 ) string {
 	switch groupBy {
 	case ViewSenderNames, ViewRecipientNames:
-		return metadataContainsExpression(d, eligibleRecipientNameExpr(recipientAlias, participantAlias))
+		return foldedContainsExpression(d, eligibleRecipientNameExpr(recipientAlias, participantAlias))
 	case ViewLabels:
-		return metadataContainsExpression(d, labelAlias+".name")
+		return foldedContainsExpression(d, labelAlias+".name")
 	default:
 		return ""
 	}
@@ -2640,7 +2640,9 @@ func foldedContainsExpression(d querydialect.Dialect, column string) string {
 // Search semantics, while free text is deliberately kept off the composite
 // body FTS index.
 func metadataContainsExpression(d querydialect.Dialect, column string) string {
-	return foldedContainsExpression(d, column)
+	value := d.UnicodeLowerExpression("COALESCE(" + column + ", '')")
+	pattern := d.UnicodeLowerExpression("?")
+	return fmt.Sprintf(`%s LIKE %s ESCAPE '\'`, value, pattern)
 }
 
 func (e *SQLiteEngine) buildMetadataSearchQueryParts(ctx context.Context, q *search.Query) (conditions []string, args []any, ftsJoin string) {
@@ -2705,22 +2707,22 @@ func (e *SQLiteEngine) metadataTextMatchCondition(term string) (string, []any) {
 				  )
 			)
 		)`,
-		metadataContainsExpression(e.dialect, "m.subject"),
-		metadataContainsExpression(e.dialect, "m.snippet"),
-		metadataContainsExpression(e.dialect, "p_meta.email_address"),
+		foldedContainsExpression(e.dialect, "m.subject"),
+		foldedContainsExpression(e.dialect, "m.snippet"),
+		foldedContainsExpression(e.dialect, "p_meta.email_address"),
 		store.FullParticipantValueWhere("p_meta.id", "'email'", "p_meta.email_address"),
-		metadataContainsExpression(e.dialect, "p_meta.display_name"),
+		foldedContainsExpression(e.dialect, "p_meta.display_name"),
 		store.FullParticipantNameWhere("p_meta.id", "p_meta.display_name"),
-		metadataContainsExpression(e.dialect, "p_meta.phone_number"),
+		foldedContainsExpression(e.dialect, "p_meta.phone_number"),
 		store.FullParticipantValueWhere("p_meta.id", "'phone'", "p_meta.phone_number"),
-		metadataContainsExpression(e.dialect, "mr_meta.display_name"),
+		foldedContainsExpression(e.dialect, "mr_meta.display_name"),
 		store.FullParticipantNameWhere("p_meta.id", "mr_meta.display_name"),
-		metadataContainsExpression(e.dialect, "mr_meta.email_address"),
-		metadataContainsExpression(e.dialect, "p_direct_meta.email_address"),
+		foldedContainsExpression(e.dialect, "mr_meta.email_address"),
+		foldedContainsExpression(e.dialect, "p_direct_meta.email_address"),
 		store.FullParticipantValueWhere("p_direct_meta.id", "'email'", "p_direct_meta.email_address"),
-		metadataContainsExpression(e.dialect, "p_direct_meta.display_name"),
+		foldedContainsExpression(e.dialect, "p_direct_meta.display_name"),
 		store.FullParticipantNameWhere("p_direct_meta.id", "p_direct_meta.display_name"),
-		metadataContainsExpression(e.dialect, "p_direct_meta.phone_number"),
+		foldedContainsExpression(e.dialect, "p_direct_meta.phone_number"),
 		store.FullParticipantValueWhere("p_direct_meta.id", "'phone'", "p_direct_meta.phone_number"),
 	)
 	args := make([]any, 10)

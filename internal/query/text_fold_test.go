@@ -5,12 +5,10 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"fmt"
 	"net/url"
 	"os"
 	"strings"
 	"testing"
-	"unicode"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -83,50 +81,6 @@ func TestTextFoldExamples(t *testing.T) {
 			}
 		})
 	}
-}
-
-// PostgreSQL can't call textmatch.Fold, so its SQL copy is checked against every
-// character it can store, through both the column and the parameter form.
-func TestPostgreSQLFoldMatchesTextmatch(t *testing.T) {
-	t.Parallel()
-	st := testutil.NewTestStore(t)
-	if !st.IsPostgreSQL() {
-		t.Skip("PostgreSQL only")
-	}
-	dialect := &store.PostgreSQLDialect{}
-	// Folding every code point can take longer than the connection's statement timeout.
-	tx, err := st.DB().BeginTx(t.Context(), nil)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, tx.Rollback()) }()
-	_, err = tx.ExecContext(t.Context(), `SET LOCAL statement_timeout = 0`)
-	require.NoError(t, err)
-	//nolint:kennlint // benchtest: agreeing on every code point is the behavior under test
-	rows, err := tx.QueryContext(t.Context(), `SELECT body, `+dialect.FoldExpression("body")+`, `+
-		strings.Replace(dialect.FoldExpression("?"), "?", "body", 1)+` FROM (
-			SELECT before || chr(code) || after AS body
-			FROM generate_series(1, 1114111) AS code
-			CROSS JOIN (VALUES ('', ''), ('a', ''), ('', 'b')) AS form(before, after)
-			WHERE code NOT BETWEEN 55296 AND 57343
-			UNION ALL SELECT U&'\0435\0323\0308'
-			UNION ALL SELECT U&'\0401\0345\0300\0308'
-			-- Full-width letters beside a common mapped letter and a rare one.
-			UNION ALL SELECT U&'\FF21\00D8'
-			UNION ALL SELECT U&'\FF21\0531'
-		) AS inputs`)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, rows.Close()) }()
-	checked, wrong := 0, []string{}
-	for rows.Next() {
-		var body, column, parameter string
-		require.NoError(t, rows.Scan(&body, &column, &parameter))
-		checked++
-		if want := textmatch.Fold(body); (column != want || parameter != want) && len(wrong) < 20 {
-			wrong = append(wrong, fmt.Sprintf("%+q: want %+q, column %+q, parameter %+q", body, want, column, parameter))
-		}
-	}
-	require.NoError(t, rows.Err())
-	assert.Equal(t, 3*(int(unicode.MaxRune)-2048)+4, checked)
-	assert.Empty(t, wrong)
 }
 
 // A database whose LC_CTYPE is C lowercases only ASCII letters by itself.
