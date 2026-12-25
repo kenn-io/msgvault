@@ -899,10 +899,12 @@ func syncConfigDirectory(path string, open func(string) (syncDirectoryHandle, er
 
 // validateEditableCandidate accepts people-enrichment problems already in
 // previous: they only turn lookups off, so they must not block other edits.
+// An edit that turns lookups on excuses none.
 func validateEditableCandidate(previous ConfigFile, cfg *Config) error {
 	existing := make(map[string]bool)
 	// An unreadable previous file excuses nothing.
-	if loaded, err := LoadClientConfigFile(previous, ""); err == nil {
+	loaded, err := LoadClientConfigFile(previous, "")
+	if err == nil && (loaded.People.Enrichment.Enabled || !cfg.People.Enrichment.Enabled) {
 		for _, problem := range loaded.People.Enrichment.Problems() {
 			existing[problem.Error()] = true
 		}

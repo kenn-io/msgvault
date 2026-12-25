@@ -1007,9 +1007,18 @@ func staleStoredCredentialIDs(committed *config.Config, credentials providercred
 			ids = append(ids, binding.credentialID)
 		}
 	}
+	// Only removal or a move severs a provider's key. A provider can be saved
+	// with other invalid settings, so its whole policy is not checked here.
 	for _, id := range credentials.StoredPersonEnrichmentIDs() {
-		binding, ok := providerCredentialBindingForID(committed, id)
-		if !ok || storedCredentialOriginMismatch(credentials, id, binding.endpoint) {
+		index := slices.IndexFunc(committed.People.Enrichment.Providers, func(p personenrichment.ProviderConfig) bool {
+			return providercredentials.PersonEnrichmentID(p.Name) == id
+		})
+		if index < 0 {
+			ids = append(ids, id)
+			continue
+		}
+		endpoint := committed.People.Enrichment.Providers[index].Endpoint
+		if endpoint != "" && storedCredentialOriginMismatch(credentials, id, endpoint) {
 			ids = append(ids, id)
 		}
 	}

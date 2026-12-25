@@ -133,6 +133,10 @@ max_requests_per_day = 0
 	requirements.ErrorIs(err, ErrInvalidConfigCandidate)
 	requirements.ErrorContains(err, "batch_size")
 
+	_, err = EditConfigFile(path, unrelated.ETag, []Edit{{Key: "people.enrichment.enabled", Value: true}})
+	requirements.ErrorIs(err, ErrInvalidConfigCandidate)
+	requirements.ErrorContains(err, "max_requests_per_day")
+
 	loaded, err := LoadConfigFile(unrelated, "")
 	requirements.NoError(err)
 	repaired := loaded.People.Enrichment.Providers[0]
