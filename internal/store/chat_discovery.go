@@ -220,7 +220,7 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 		aliases = `SELECT b.conversation_id, r.display_name FROM members b JOIN messages m ON m.conversation_id = b.conversation_id JOIN message_recipients r ON r.message_id = m.id AND r.participant_id = b.participant_id WHERE r.recipient_type <> 'mention' AND COALESCE(r.display_name, '') <> '' AND ` + LiveMessagesWhere("m", false)
 	}
 	statement := `WITH eligible AS MATERIALIZED (
-		SELECT c.id, c.source_id, c.source_conversation_id, ` + ChatTitleSQL(ctx, "c") + ` AS title,
+		SELECT c.id, c.source_id, c.source_conversation_id, c.title,
 			c.conversation_type, anchor.id AS message_id, anchor.sent_at AS last_at
 		FROM conversations c
 		JOIN messages anchor ON anchor.id = COALESCE(` + anchor + `, (
@@ -233,12 +233,12 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 		statement += ` AND c.source_id = ?`
 		args = append(args, q.SourceID)
 	}
-	statement += `), raw_members AS (` + members + `), members AS MATERIALIZED (
+	statement += `), titles AS MATERIALIZED (SELECT id, ` + ChatTitleSQL(ctx, "eligible") + ` AS title FROM eligible), raw_members AS (` + members + `), members AS MATERIALIZED (
 		SELECT b.conversation_id, b.participant_id, e.source_id FROM raw_members b
 		JOIN eligible e ON e.id = b.conversation_id
 		WHERE ` + s.nonOwnerChatMemberSQL("b.participant_id", "e.source_id") + `
 	), names AS (
-		SELECT id AS conversation_id, title AS value FROM eligible
+		SELECT id AS conversation_id, title AS value FROM titles
 		UNION ALL
 		SELECT b.conversation_id, p.display_name FROM members b JOIN participants p ON p.id = b.participant_id
 		UNION ALL
@@ -283,10 +283,10 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 		` + aliases + `
 	)
 	SELECT e.id, e.message_id, e.source_id, COALESCE(e.source_conversation_id, ''),
-		COALESCE(e.title, ''), e.conversation_type, e.last_at,
+		COALESCE(t.title, ''), e.conversation_type, e.last_at,
 		s.source_type, s.identifier, COALESCE(s.display_name, ''),
 		COALESCE(n.value, '')
-	FROM eligible e JOIN sources s ON s.id = e.source_id
+	FROM eligible e JOIN sources s ON s.id = e.source_id JOIN titles t ON t.id = e.id
 	JOIN names n ON n.conversation_id = e.id
 	ORDER BY e.id`
 	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(statement), args...)
