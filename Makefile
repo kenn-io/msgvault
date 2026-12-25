@@ -230,8 +230,8 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/testutil \
 	./internal/testutil/brieftest \
 	./internal/testutil/cachetest \
-	./internal/testutil/storetest \
 	./internal/testutil/imaptest \
+	./internal/testutil/storetest \
 	./internal/testutil/msginspect \
 	./internal/textimport \
 	./internal/textutil \
