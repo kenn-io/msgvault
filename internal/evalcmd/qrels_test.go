@@ -1,11 +1,14 @@
 //go:build fts5 && sqlite_vec
 
-package cmd
+package evalcmd
 
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -13,6 +16,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/evalcmd/evaltest"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // evalTestMode is the single search mode these end-to-end runs score. It is
@@ -20,27 +24,39 @@ import (
 // assertions read can never drift apart.
 const evalTestMode = "fts"
 
-// configureEvalRun points the eval command at one scratch directory: its
-// archive as the configured data dir, and the given qrels and topics content
-// written into it, for a message-keyed JSON run over the fts mode alone. The
-// command's package-level config and flag variables are snapshotted and put
-// back when the test ends, so a test that drives runEval directly cannot leak
-// its settings into whatever runs next.
-func configureEvalRun(t *testing.T, dir, qrels, topics string) context.Context {
+func newEvalCommand(t *testing.T, dir, qrels, topics string, flags ...string) (*cobra.Command, *evaltest.Recorder) {
 	t.Helper()
 	cfg := config.NewDefaultConfig()
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	cfg.Data.DataDir = dir
+	cfg.HomeDir, cfg.Data.DataDir = dir, dir
+	recorder := &evaltest.Recorder{}
+	var o Options
+	cmd := o.Command(func(cmd *cobra.Command, _ []string) error {
+		return o.Run(cmd, Runtime{
+			Config:       cfg,
+			MakeReranker: func(shape, _ string) (Reranker, error) { return recorder.ForShape(shape), nil },
+			InitStore: func(ctx context.Context, st *store.Store) error {
+				_, err := st.ConfigureConversationPolicy(ctx, cfg.ConversationPolicySettings(), time.Now())
+				return err
+			},
+			UsageError: func(_ *cobra.Command, err error) error { return err },
+			PrintJSON:  func(w io.Writer, v any) error { return json.NewEncoder(w).Encode(v) },
+		})
+	})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	cmd.SetArgs(append([]string{
+		"--qrels", evaltest.WriteFile(t, dir, "qrels.txt", qrels),
+		"--topics", evaltest.WriteFile(t, dir, "topics.tsv", topics),
+		"--modes", evalTestMode, "-n", "10",
+	}, flags...))
+	return cmd, recorder
+}
 
-	preserveEvalOptions(t)
-
-	evalOptions.Qrels = writeEvalFile(t, dir, "qrels.txt", qrels)
-	evalOptions.Topics = writeEvalFile(t, dir, "topics.tsv", topics)
-	evalOptions.Modes = evalTestMode
-	evalOptions.DocKey = "message"
-	evalOptions.Limit = 10
-	evalOptions.JSON = true
-	return testCtx
+func runFTSCommand(t *testing.T, cmd *cobra.Command) string {
+	t.Helper()
+	var out strings.Builder
+	cmd.SetOut(&out)
+	require.NoError(t, cmd.ExecuteContext(t.Context()), "eval run")
+	return out.String()
 }
 
 // TestRunEval_ScoresATopicJudgedEntirelyNonRelevant is the regression for
@@ -66,19 +82,13 @@ func TestRunEval_ScoresATopicJudgedEntirelyNonRelevant(t *testing.T) {
 
 	dir := t.TempDir()
 	evaltest.RankingArchive(t, dir)
-	testCtx := configureEvalRun(t, dir,
+	cmd, _ := newEvalCommand(t, dir,
 		"q1 0 <m1@example.com> 1\n"+
 			"q2 0 <m1@example.com> 0\n"+
 			"q2 0 <m2@example.com> 0\n",
-		"q1\trenewal\nq2\trenewal\nq3\trenewal\n")
+		"q1\trenewal\nq2\trenewal\nq3\trenewal\n", "--json")
 
-	cmd := &cobra.Command{}
-	cmd.SetContext(testCtx)
-
-	done := captureStdout(t)
-	err := runEval(cmd, nil)
-	out := done()
-	require.NoError(err, "eval run")
+	out := runFTSCommand(t, cmd)
 
 	var report struct {
 		TopicsEvaluated int `json:"topics_evaluated"`
@@ -110,12 +120,9 @@ func TestRunEval_FailsWhenNoTopicIsJudged(t *testing.T) {
 
 	dir := t.TempDir()
 	evaltest.RankingArchive(t, dir)
-	testCtx := configureEvalRun(t, dir, "other-1 0 <m1@example.com> 0\n", "q1\trenewal\n")
+	cmd, _ := newEvalCommand(t, dir, "other-1 0 <m1@example.com> 0\n", "q1\trenewal\n")
 
-	cmd := &cobra.Command{}
-	cmd.SetContext(testCtx)
-
-	err := runEval(cmd, nil)
+	err := cmd.ExecuteContext(t.Context())
 	require.Error(err, "no topic was judged, so there is nothing to report")
 	assert.Contains(err.Error(), "relevance judgments")
 }

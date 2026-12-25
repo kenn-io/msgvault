@@ -17,7 +17,6 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/beeper/desktop"
-	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
@@ -313,7 +312,7 @@ func writeBeeperMediaSkipSummary(out io.Writer, sum *beeper.ImportSummary) {
 			qualifier = "at least "
 		}
 		_, _ = fmt.Fprintf(out, ", %d media over size cap (%s%s total)",
-			sum.AttachmentsOverCap, qualifier, clioutput.FormatSize(sum.AttachmentsOverCapBytes))
+			sum.AttachmentsOverCap, qualifier, formatSize(sum.AttachmentsOverCapBytes))
 	}
 	otherSkipped := max(int64(0), sum.AttachmentsSkipped-sum.AttachmentsOverCap)
 	if otherSkipped > 0 {

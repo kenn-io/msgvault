@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -94,7 +93,7 @@ IDs you choose to "person track", which accepts several.`,
 				}
 				writePersonTiersWarning(command.ErrOrStderr(), preview.Readiness)
 				if jsonOutput {
-					return clioutput.PrintJSON(command.OutOrStdout(), preview)
+					return printJSONTo(command.OutOrStdout(), preview)
 				}
 				return writePersonTiersPreview(command.OutOrStdout(), preview)
 			})
@@ -122,7 +121,7 @@ func newPersonTiersExplainCommand(deps personTiersCommandDeps) *cobra.Command {
 				}
 				writePersonTiersWarning(command.ErrOrStderr(), explanation.Readiness)
 				if jsonOutput {
-					return clioutput.PrintJSON(command.OutOrStdout(), explanation)
+					return printJSONTo(command.OutOrStdout(), explanation)
 				}
 				return writePersonTierExplanation(command.OutOrStdout(), explanation)
 			})

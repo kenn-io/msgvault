@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/collectionops"
 	"go.kenn.io/msgvault/internal/daemonclient"
 )
@@ -117,7 +116,7 @@ func runCollectionList(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if jsonOutput, _ := cmd.Flags().GetBool(flagJSON); jsonOutput {
-		return clioutput.PrintJSON(cmd.OutOrStdout(), collections)
+		return printJSONTo(cmd.OutOrStdout(), collections)
 	}
 	renderCollectionList(cmd.OutOrStdout(), collections)
 	return nil
@@ -151,7 +150,7 @@ func runCollectionShow(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if jsonOutput, _ := cmd.Flags().GetBool(flagJSON); jsonOutput {
-		return clioutput.PrintJSON(cmd.OutOrStdout(), coll)
+		return printJSONTo(cmd.OutOrStdout(), coll)
 	}
 	renderCollectionShow(cmd.OutOrStdout(), *coll)
 	return nil

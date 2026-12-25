@@ -1346,7 +1346,7 @@ jobs:
       - name: Test (pgvector-tagged)
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/pgvector.json --rerun-fails=0 --rerun-fails-report gotestsum/pgvector-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/pgvector.json"
-          --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/... ./internal/evalcmd ./internal/clioutput" --
+          --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/... ./internal/evalcmd" --
           -shuffle=on -timeout 82m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1
 
       - name: Check for test reruns

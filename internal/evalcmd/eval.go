@@ -15,7 +15,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/eval"
 	"go.kenn.io/msgvault/internal/query"
@@ -43,6 +42,8 @@ type Options struct {
 // Runtime connects evaluation to the CLI's archive and embedding configuration.
 type Runtime struct {
 	Config       *config.Config
+	PrintJSON    func(io.Writer, any) error
+	FormatSize   func(int64) string
 	InitStore    func(context.Context, *store.Store) error
 	OpenVector   func(context.Context, *store.Store) (*Vector, error)
 	UsageError   func(*cobra.Command, error) error
@@ -942,11 +943,11 @@ func (o *Options) Run(cmd *cobra.Command, rt Runtime) error {
 		prov: ev.prov, topics: scored, cutoffs: cutoffs, diag: diag, rerank: rerankReport,
 	}
 	if o.JSON {
-		if reportErr := report.json(cmd.OutOrStdout()); reportErr != nil {
+		if reportErr := rt.PrintJSON(cmd.OutOrStdout(), report.json()); reportErr != nil {
 			return reportErr
 		}
 	} else {
-		if reportErr := report.table(cmd.OutOrStdout()); reportErr != nil {
+		if reportErr := report.table(cmd.OutOrStdout(), rt.FormatSize); reportErr != nil {
 			return reportErr
 		}
 	}
@@ -1241,7 +1242,7 @@ func (r evalReport) metricHeaders() (p, ndcg, recall, hit1, hit10, mapAt, mrr st
 		mapAt, mrr
 }
 
-func (r evalReport) table(w io.Writer) error {
+func (r evalReport) table(w io.Writer, formatSize func(int64) string) error {
 	if _, err := fmt.Fprintf(w, "Evaluated %d topics (doc-key=%s, n=%d)\n", r.topics, r.docKey, r.limit); err != nil {
 		return fmt.Errorf("write eval report: %w", err)
 	}
@@ -1276,7 +1277,7 @@ func (r evalReport) table(w io.Writer) error {
 		_, _ = fmt.Fprintf(pw, "  fusion\trrf_k=%d k_per_signal=%d subject_boost=%.2f\n",
 			r.prov.RRFK, r.prov.KPerSignal, r.prov.SubjectBoost)
 		_, _ = fmt.Fprintf(pw, "  vector index\t%d vectors in the active generation, %s on disk (%s)\n",
-			r.prov.IndexedVectors, clioutput.FormatSize(r.prov.IndexSizeBytes), r.prov.IndexPath)
+			r.prov.IndexedVectors, formatSize(r.prov.IndexSizeBytes), r.prov.IndexPath)
 	} else {
 		_, _ = fmt.Fprintf(pw, "  vector index\t(not used; --modes fts only)\n")
 	}
@@ -1353,7 +1354,7 @@ func (r evalReport) table(w io.Writer) error {
 	return nil
 }
 
-func (r evalReport) json(w io.Writer) error {
+func (r evalReport) json() map[string]any {
 	pCol, ndcgCol, rCol, hit1Col, hit10Col, mapCol, mrrCol := r.metricHeaders()
 	metricsOf := func(a *eval.Aggregate) map[string]any {
 		s := a.Mean()
@@ -1403,5 +1404,5 @@ func (r evalReport) json(w io.Writer) error {
 	if r.rerank != nil {
 		out["rerank_results"] = r.rerank.json(r.cutoffs)
 	}
-	return clioutput.PrintJSON(w, out)
+	return out
 }

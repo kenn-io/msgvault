@@ -5,7 +5,6 @@ package cmd
 import (
 	"database/sql"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -18,14 +17,6 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// writeEvalFile writes one of the run's input files and returns its path.
-func writeEvalFile(t *testing.T, dir, name, content string) string {
-	t.Helper()
-	path := filepath.Join(dir, name)
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o600), "write %s", name)
-	return path
-}
-
 // TestRunEval_EndToEnd_RanksByRelevanceAndSkipsAMalformedTopic drives the whole
 // command against a real archive, so the two fixes are pinned where they
 // actually have to hold: at the call sites, not just in the helpers.
@@ -37,22 +28,20 @@ func writeEvalFile(t *testing.T, dir, name, content string) string {
 //     broader query `renewal` behind, which would have scored exactly like q1
 //     under a question nobody asked. It must be skipped and reported instead.
 func TestRunEval_EndToEnd_RanksByRelevanceAndSkipsAMalformedTopic(t *testing.T) {
-	cfg := testConfigValue()
-
+	registered, rest, err := rootCmd.Find([]string{"eval"})
+	require.NoError(t, err)
+	require.Empty(t, rest)
+	require.NotNil(t, registered.RunE)
 	dir := t.TempDir()
 	evaltest.RankingArchive(t, dir)
-
-	savedCfg := cfg
-	t.Cleanup(func() { cfg = savedCfg })
-	cfg = config.NewDefaultConfig()
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir, cfg.Data.DataDir = dir, dir
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	cfg.Data.DataDir = dir
 
 	preserveEvalOptions(t)
-	evalOptions.Qrels = writeEvalFile(t, dir, "qrels.txt",
+	evalOptions.Qrels = evaltest.WriteFile(t, dir, "qrels.txt",
 		"q1 0 <m1@example.com> 1\nq2 0 <m1@example.com> 1\n")
-	evalOptions.Topics = writeEvalFile(t, dir, "topics.tsv",
+	evalOptions.Topics = evaltest.WriteFile(t, dir, "topics.tsv",
 		"q1\trenewal\nq2\tbefore:invalid renewal\n")
 	evalOptions.Modes = "fts"
 	evalOptions.DocKey = "message"
@@ -61,10 +50,9 @@ func TestRunEval_EndToEnd_RanksByRelevanceAndSkipsAMalformedTopic(t *testing.T) 
 
 	cmd := &cobra.Command{}
 	cmd.SetContext(testCtx)
-	cmd.SetContext(testCtx)
 
 	done := captureStdout(t)
-	err := runEval(cmd, nil)
+	err = registered.RunE(cmd, nil)
 	out := done()
 	require.NoError(t, err, "eval run")
 
@@ -116,8 +104,8 @@ func TestRunEvalInitializesConversationPolicyBeforeScoring(t *testing.T) {
 	testCfg.Data.DataDir = dir
 	testCtx := testInvocationContext(t.Context(), testCfg, invocationOptions{})
 	preserveEvalOptions(t)
-	evalOptions.Qrels = writeEvalFile(t, dir, "qrels.txt", "q1 0 synthetic-chat-message 1\n")
-	evalOptions.Topics = writeEvalFile(t, dir, "topics.tsv", "q1\tsynthetic needle\n")
+	evalOptions.Qrels = evaltest.WriteFile(t, dir, "qrels.txt", "q1 0 synthetic-chat-message 1\n")
+	evalOptions.Topics = evaltest.WriteFile(t, dir, "topics.tsv", "q1\tsynthetic needle\n")
 	evalOptions.Modes = "fts"
 	evalOptions.DocKey = "message"
 	evalOptions.Limit = 10

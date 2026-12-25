@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -103,7 +102,7 @@ func runDeletionPurge(cmd *cobra.Command, opts deletionPurgeOptions) error {
 
 	if opts.dryRun {
 		if opts.asJSON {
-			return clioutput.PrintJSON(out, deletionPurgeJSONOutput{DryRun: true, Plan: plan})
+			return printJSONTo(out, deletionPurgeJSONOutput{DryRun: true, Plan: plan})
 		}
 		if err := printDeletionPurgePlan(out, plan, opts.includeSynced); err != nil {
 			return err
@@ -116,7 +115,7 @@ func runDeletionPurge(cmd *cobra.Command, opts deletionPurgeOptions) error {
 
 	if plan.Total == 0 {
 		if opts.asJSON {
-			return clioutput.PrintJSON(out, deletionPurgeJSONOutput{
+			return printJSONTo(out, deletionPurgeJSONOutput{
 				DryRun: false,
 				Plan:   plan,
 				Result: &daemonclient.CLIDeletionPurgeExecute{},
@@ -174,7 +173,7 @@ func runDeletionPurge(cmd *cobra.Command, opts deletionPurgeOptions) error {
 	}
 
 	if opts.asJSON {
-		if err := clioutput.PrintJSON(out, deletionPurgeJSONOutput{
+		if err := printJSONTo(out, deletionPurgeJSONOutput{
 			DryRun: false,
 			Plan:   plan,
 			Result: executed,
@@ -278,7 +277,7 @@ func printDeletionPurgePlan(out io.Writer, plan *daemonclient.CLIDeletionPurgePl
 			return fmt.Errorf("write purge plan: %w", err)
 		}
 	}
-	if _, err := fmt.Fprintf(out, "Messages to purge locally: %d (%s)\n", plan.Total, clioutput.FormatSize(plan.EstimatedBytes)); err != nil {
+	if _, err := fmt.Fprintf(out, "Messages to purge locally: %d (%s)\n", plan.Total, formatSize(plan.EstimatedBytes)); err != nil {
 		return fmt.Errorf("write purge plan: %w", err)
 	}
 	if plan.MissingIDs > 0 {
@@ -313,7 +312,7 @@ func printDeletionPurgePlan(out io.Writer, plan *daemonclient.CLIDeletionPurgePl
 				src.SourceID,
 				syncTag,
 				strings.Join(parts, ", "),
-				clioutput.FormatSize(src.EstimatedBytes),
+				formatSize(src.EstimatedBytes),
 			); err != nil {
 				return fmt.Errorf("write purge plan: %w", err)
 			}

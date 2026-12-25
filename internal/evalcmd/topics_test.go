@@ -1,9 +1,8 @@
 //go:build fts5 && sqlite_vec
 
-package cmd
+package evalcmd
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -30,16 +29,10 @@ type evalTopicReport struct {
 	} `json:"diagnostics"`
 }
 
-// runEvalForReport drives the configured eval run and decodes its JSON report.
-func runEvalForReport(ctx context.Context, t *testing.T, out *evalTopicReport) {
+func runEvalForReport(t *testing.T, cmd *cobra.Command, out *evalTopicReport) {
 	t.Helper()
-	cmd := &cobra.Command{}
-	cmd.SetContext(ctx)
-
-	done := captureStdout(t)
-	err := runEval(cmd, nil)
-	text := done()
-	require.NoError(t, err, "eval run")
+	require.NoError(t, cmd.Flags().Set("json", "true"))
+	text := runFTSCommand(t, cmd)
 	require.NoError(t, json.Unmarshal([]byte(text), out), "parse report: %s", text)
 }
 
@@ -63,13 +56,13 @@ func TestRunEval_SkipsATopicThatParsedToAnEmptyQuery(t *testing.T) {
 
 	dir := t.TempDir()
 	evaltest.RankingArchive(t, dir)
-	testCtx := configureEvalRun(t, dir,
+	cmd, _ := newEvalCommand(t, dir,
 		"q1 0 <m1@example.com> 1\n"+
 			"q2 0 <m1@example.com> 1\n",
 		"q1\trenewal\nq2\tsubject:\"\"\n")
 
 	var report evalTopicReport
-	runEvalForReport(testCtx, t, &report)
+	runEvalForReport(t, cmd, &report)
 	scored := report.Results[evalTestMode]
 
 	assert.Equal(1, report.TopicsEvaluated, "the criteria-less topic is not a measurement")
@@ -94,12 +87,12 @@ func TestRunEval_ReportsTopicsWithNoMatchingJudgments(t *testing.T) {
 
 	dir := t.TempDir()
 	evaltest.RankingArchive(t, dir)
-	testCtx := configureEvalRun(t, dir,
+	cmd, _ := newEvalCommand(t, dir,
 		"q1 0 <m1@example.com> 1\n",
 		"q1\trenewal\nq2\trenewal\nq3\trenewal\nq4\trenewal\n")
 
 	var report evalTopicReport
-	runEvalForReport(testCtx, t, &report)
+	runEvalForReport(t, cmd, &report)
 
 	assert.Equal(1, report.TopicsEvaluated)
 	assert.Equal([]string{"q2", "q3", "q4"}, report.Diagnostics.UnjudgedTopics,
@@ -109,7 +102,7 @@ func TestRunEval_ReportsTopicsWithNoMatchingJudgments(t *testing.T) {
 
 	// The same fact has to reach the table output, which renders notes() and
 	// never sees the JSON block.
-	note := evalCoverageNote(testCtx, t)
+	note := evalCoverageNote(t, cmd)
 	assert.Contains(note, "3 of 4 topics had no matching qrels entry")
 	assert.Contains(note, "q2, q3, q4")
 	assert.Contains(note, "cover 1 of the topics file")
@@ -128,18 +121,18 @@ func TestRunEval_UnjudgedCoverageNoteCountsWhatWasActuallyScored(t *testing.T) {
 
 	dir := t.TempDir()
 	evaltest.RankingArchive(t, dir)
-	testCtx := configureEvalRun(t, dir,
+	cmd, _ := newEvalCommand(t, dir,
 		"q1 0 <m1@example.com> 1\n"+
 			"q2 0 <m1@example.com> 1\n",
 		"q1\trenewal\nq2\tsubject:\"\"\nq3\trenewal\n")
 
 	var report evalTopicReport
-	runEvalForReport(testCtx, t, &report)
+	runEvalForReport(t, cmd, &report)
 
 	assert.Equal(1, report.TopicsEvaluated, "only q1 scores; q2 is judged but criteria-less")
 	assert.Equal([]string{"q3"}, report.Diagnostics.UnjudgedTopics)
 
-	note := evalCoverageNote(testCtx, t)
+	note := evalCoverageNote(t, cmd)
 	assert.Contains(note, "1 of 3 topics had no matching qrels entry")
 	assert.Contains(note, "cover 1 of the topics file",
 		"not 2 (Parsed-unjudged): q2 was judged but never scored")
@@ -158,15 +151,12 @@ func TestRunEval_CountsEachTopicOnceForARepeatedMode(t *testing.T) {
 
 	dir := t.TempDir()
 	evaltest.RankingArchive(t, dir)
-	testCtx := configureEvalRun(t, dir,
+	cmd, _ := newEvalCommand(t, dir,
 		"q1 0 <m1@example.com> 1\nq2 0 <m2@example.com> 1\n",
-		"q1\trenewal\nq2\trenewal\n")
-	// configureEvalRun snapshots and restores every eval flag, so overriding
-	// one after it is safe.
-	evalOptions.Modes = evalTestMode + "," + evalTestMode
+		"q1\trenewal\nq2\trenewal\n", "--modes", evalTestMode+","+evalTestMode)
 
 	var report evalTopicReport
-	runEvalForReport(testCtx, t, &report)
+	runEvalForReport(t, cmd, &report)
 
 	require.Len(report.Results, 1, "a repeated mode is still one mode")
 	assert.Equal(2, report.TopicsEvaluated)
@@ -174,19 +164,15 @@ func TestRunEval_CountsEachTopicOnceForARepeatedMode(t *testing.T) {
 		"two topics scored once each; counting the mode twice reported 4")
 }
 
-func evalCoverageNote(ctx context.Context, t *testing.T) string {
+func evalCoverageNote(t *testing.T, cmd *cobra.Command) string {
 	t.Helper()
-	evalOptions.JSON = false
-	var table strings.Builder
-	cmd := &cobra.Command{}
-	cmd.SetContext(ctx)
-	cmd.SetOut(&table)
-	require.NoError(t, runEval(cmd, nil))
-	for line := range strings.SplitSeq(table.String(), "\n") {
+	require.NoError(t, cmd.Flags().Set("json", "false"))
+	table := runFTSCommand(t, cmd)
+	for line := range strings.SplitSeq(table, "\n") {
 		if strings.Contains(line, "no matching qrels entry") {
 			return line
 		}
 	}
-	require.FailNow(t, "missing coverage note", "%s", table.String())
+	require.FailNow(t, "missing coverage note", "%s", table)
 	return ""
 }

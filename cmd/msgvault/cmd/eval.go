@@ -36,6 +36,8 @@ func runEvalWithRerankerFactory(cmd *cobra.Command, _ []string, makeReranker eva
 	return evalOptions.Run(cmd, evalcmd.Runtime{
 		Config:       cfg,
 		UsageError:   usageErr,
+		PrintJSON:    printJSONTo,
+		FormatSize:   formatSize,
 		MakeReranker: makeReranker,
 		OpenVector:   openEvalVector,
 		InitStore: func(ctx context.Context, s *store.Store) error {

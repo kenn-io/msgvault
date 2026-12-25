@@ -6,7 +6,6 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/clisearch"
 	"go.kenn.io/msgvault/internal/cligrammar"
-	"go.kenn.io/msgvault/internal/clioutput"
 )
 
 func newCLISearchCommand(root *cobra.Command) *cobra.Command {
@@ -23,7 +22,7 @@ func newCLISearchCommand(root *cobra.Command) *cobra.Command {
 	options.Render = func(command *cobra.Command, response clisearch.Response) error {
 		asJSON, _ := command.Flags().GetBool(flagJSON)
 		if asJSON {
-			return clioutput.PrintJSON(command.OutOrStdout(), response)
+			return printJSONTo(command.OutOrStdout(), response)
 		}
 		return clisearch.RenderText(command, response)
 	}

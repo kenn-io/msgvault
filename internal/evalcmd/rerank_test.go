@@ -116,7 +116,7 @@ func TestHitDepthLabel(t *testing.T) {
 	assert := assert.New(t)
 	report := evalReport{cutoffs: eval.CutoffsForDepth(5), diag: &runDiagnostics{}}
 	var output bytes.Buffer
-	require.NoError(t, report.table(&output))
+	require.NoError(t, report.table(&output, nil))
 	assert.Contains(output.String(), "Hit@5")
 }
 
@@ -128,7 +128,7 @@ func TestEvalReportTablesReturnWriterErrors(t *testing.T) {
 	writeErr := errors.New("write failed")
 	writer := evalRerankFailingWriter{err: writeErr}
 
-	require.ErrorIs(t, (evalReport{}).table(writer), writeErr)
+	require.ErrorIs(t, (evalReport{}).table(writer, nil), writeErr)
 	require.ErrorIs(t, newEvalRerankReport(evalRerankOptions{}).table(writer, eval.StandardCutoffs), writeErr)
 }
 
@@ -141,20 +141,19 @@ func TestEvalRerankReport(t *testing.T) {
 	arm := report.arm("hybrid", "batched")
 	arm.addUsage(rerank.Usage{Requests: 1}, inputPrice, outputPrice)
 	arm.addQuality([]string{"relevant", "other"}, map[string]struct{}{"relevant": {}}, eval.CutoffsForDepth(5), time.Millisecond)
-	var output bytes.Buffer
-	err := evalReport{modes: []string{"hybrid"}, aggs: map[string]*eval.Aggregate{"hybrid": {}},
+	output, err := json.MarshalIndent(evalReport{modes: []string{"hybrid"}, aggs: map[string]*eval.Aggregate{"hybrid": {}},
 		lats:    map[string]*eval.LatencyTracker{"hybrid": &eval.LatencyTracker{}},
 		catAggs: map[string]map[string]*eval.Aggregate{}, cutoffs: eval.CutoffsForDepth(5),
-		diag: &runDiagnostics{}, rerank: report}.json(&output)
+		diag: &runDiagnostics{}, rerank: report}.json(), "", "  ")
 	require.NoError(t, err)
-	assert.Contains(output.String(), `"usage_complete": false`)
-	assert.Contains(output.String(), `"input_tokens": 0`)
-	assert.Contains(output.String(), `"output_tokens": 0`)
-	assert.Contains(output.String(), `"cost_usd": null`)
-	assert.Contains(output.String(), `"input_tokens_per_query": 0`)
-	assert.Contains(output.String(), `"output_tokens_per_query": 0`)
-	assert.Contains(output.String(), `"cost_per_query_usd": null`)
-	assert.Contains(output.String(), `"Hit@5"`)
+	assert.Contains(string(output), `"usage_complete": false`)
+	assert.Contains(string(output), `"input_tokens": 0`)
+	assert.Contains(string(output), `"output_tokens": 0`)
+	assert.Contains(string(output), `"cost_usd": null`)
+	assert.Contains(string(output), `"input_tokens_per_query": 0`)
+	assert.Contains(string(output), `"output_tokens_per_query": 0`)
+	assert.Contains(string(output), `"cost_per_query_usd": null`)
+	assert.Contains(string(output), `"Hit@5"`)
 }
 
 func TestEvalRerankFailure(t *testing.T) {
@@ -173,23 +172,22 @@ func TestEvalRerankFailure(t *testing.T) {
 
 	base := &eval.Aggregate{}
 	base.Add(eval.Evaluate([]string{"relevant"}, map[string]struct{}{"relevant": {}}, eval.CutoffsForDepth(5)))
-	var output bytes.Buffer
-	err := (evalReport{
+	output, err := json.MarshalIndent(evalReport{
 		modes: []string{"hybrid"}, aggs: map[string]*eval.Aggregate{"hybrid": base},
 		lats:    map[string]*eval.LatencyTracker{"hybrid": &eval.LatencyTracker{}},
 		catAggs: map[string]map[string]*eval.Aggregate{}, cutoffs: eval.CutoffsForDepth(5),
 		diag: &runDiagnostics{}, rerank: report,
-	}).json(&output)
+	}.json(), "", "  ")
 	require.NoError(t, err)
-	assert.Contains(t, output.String(), `"Hit@5"`)
-	assert.Contains(t, output.String(), `"status": "failed"`)
-	assert.Contains(t, output.String(), `"failure": "provider request failed"`)
-	assert.Contains(t, output.String(), `"usage_complete": false`)
-	assert.Contains(t, output.String(), `"input_tokens": 5`)
-	assert.Contains(t, output.String(), `"output_tokens": 2`)
-	assert.Contains(t, output.String(), `"cost_usd": null`)
+	assert.Contains(t, string(output), `"Hit@5"`)
+	assert.Contains(t, string(output), `"status": "failed"`)
+	assert.Contains(t, string(output), `"failure": "provider request failed"`)
+	assert.Contains(t, string(output), `"usage_complete": false`)
+	assert.Contains(t, string(output), `"input_tokens": 5`)
+	assert.Contains(t, string(output), `"output_tokens": 2`)
+	assert.Contains(t, string(output), `"cost_usd": null`)
 	var document map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(output.Bytes(), &document))
+	require.NoError(t, json.Unmarshal(output, &document))
 	var rerankJSON struct {
 		Results map[string]map[string]map[string]json.RawMessage `json:"results"`
 	}

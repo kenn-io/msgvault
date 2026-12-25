@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/tiktokexport"
 )
 
@@ -65,7 +64,7 @@ func runImportTikTok(cmd *cobra.Command, identifier, archive string, jsonOutput 
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: skipped %d unknown export sections or files.\n", summary.UnknownSections)
 	}
 	if jsonOutput {
-		return clioutput.PrintJSON(cmd.OutOrStdout(), summary)
+		return printJSONTo(cmd.OutOrStdout(), summary)
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Messages: %d added, %d processed\nConversations: %d\nFrom you: %d\n",
 		summary.MessagesAdded, summary.MessagesProcessed, summary.Conversations, summary.FromMe)

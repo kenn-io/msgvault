@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/linkedin"
 )
 
@@ -74,7 +73,7 @@ func runImportLinkedIn(cmd *cobra.Command, archive string, opts linkedin.Options
 		return err
 	}
 	if jsonOutput {
-		return clioutput.PrintJSON(cmd.OutOrStdout(), summary)
+		return printJSONTo(cmd.OutOrStdout(), summary)
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Messages: %d added, %d updated\nDrafts skipped: %d\nConnections: %d\n",
 		summary.MessagesAdded, summary.MessagesUpdated, summary.DraftsSkipped, summary.ConnectionsProcessed)

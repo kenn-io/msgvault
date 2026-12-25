@@ -3,6 +3,7 @@
 package evaltest
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -119,4 +120,12 @@ INSERT INTO messages
 	require.NoError(err, "backfill FTS")
 	require.EqualValues(3, indexed, "every message must be indexed")
 	return s
+}
+
+// WriteFile writes one of the run's input files and returns its path.
+func WriteFile(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600), "write %s", name)
+	return path
 }
