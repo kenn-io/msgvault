@@ -52,6 +52,7 @@ func (m *Model) Abandon() {
 	m.Loading = false
 }
 
+// Zone returns the daemon timezone and the location used for year bounds.
 // Opaque local labels cannot identify a zone in the daemon's analytics engine.
 // An omitted timezone uses the daemon's UTC default, including year bounds.
 func Zone(location *time.Location, localTimezone string) (string, *time.Location) {
