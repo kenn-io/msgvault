@@ -13,6 +13,7 @@ import (
 
 type shellSettingsBackend struct {
 	settings.Backend
+
 	snapshot settings.Snapshot
 }
 

@@ -371,7 +371,6 @@ func TestSettingsEscapeRequiresDiscardConfirmationWhenDirty(t *testing.T) {
 
 	model, _ = model.Update(key('y'))
 	assertions.False(model.settings.active)
-
 }
 
 func TestSettingsEscapeCannotCloseWhileSaveIsInProgress(t *testing.T) {
@@ -752,7 +751,6 @@ func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
 
 	model, _ = model.Update(keyEsc())
 	assert.False(t, model.settings.active)
-
 }
 
 func TestSettingsRestartFailureKeepsManualSteps(t *testing.T) {

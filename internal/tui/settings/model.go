@@ -8,6 +8,8 @@ import (
 
 // Model keeps the request generation across opens, including while an old
 // daemon response is still in flight.
+//
+//nolint:recvcheck // Update returns a copy. Editing and layout helpers mutate that copy.
 type Model struct {
 	settings          settingsState
 	settingsBackend   Backend
