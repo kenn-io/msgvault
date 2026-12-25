@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -98,6 +99,26 @@ func TestLocalDaemonClientSendsNothingPrivateToAnotherProcess(t *testing.T) {
 	_, err = client.GetStats()
 	require.NoError(err)
 	assert.EqualValues(2, served.Load())
+}
+
+// A command can end while a connection to the daemon is still being dialed, so
+// proving one must not re-create a data directory that has since been removed.
+func TestLocalDaemonConnectionLeavesRemovedDataDirAlone(t *testing.T) {
+	require := require.New(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"total_messages":7}`)
+	}))
+	t.Cleanup(server.Close)
+	cfg := lifecycleTestConfig(filepath.Join(t.TempDir(), "data"))
+	client, err := newLocalDaemonClient(t.Context(), cfg, daemonRuntimeForHTTPServer(t, server, daemonAPIKeyFingerprint("")))
+	require.NoError(err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	_, err = client.GetStats()
+
+	require.NoError(err)
+	assert.NoDirExists(t, cfg.Data.DataDir)
 }
 
 func TestOldDaemonTokenDoesNotProveIdentity(t *testing.T) {
