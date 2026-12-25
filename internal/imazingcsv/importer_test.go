@@ -2393,6 +2393,22 @@ func TestImporterStoresAttachmentsBesideCSV(t *testing.T) {
 	assert.Equal(t, attachment, singleImportedAttachment(t, st))
 }
 
+func TestImporterKeepsNameOfAttachmentWithoutExtension(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := newTestExport(t, [][]string{
+		{"Dr. Smith", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "report", "report", "application/pdf"},
+	})
+	writeTestFile(t, filepath.Join(root, "csv", "2024-06-01 12 00 00 - Dr. Smith - report"), "report")
+
+	importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC", AttachmentsDir: t.TempDir()})
+	result, err := importer.ImportPath(t.Context(), root)
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.AttachmentsStored)
+	attachment := singleImportedAttachment(t, st)
+	assert.Equal(t, "report", attachment.filename)
+	assert.Equal(t, "application/pdf", attachment.mimeType)
+}
+
 func TestImporterAttachmentLookupOrder(t *testing.T) {
 	for _, tc := range []struct {
 		name, csvDir, input, want string

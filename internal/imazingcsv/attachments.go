@@ -281,7 +281,10 @@ func importAttachments(
 		}
 		if !found && name != "" {
 			sourcePath, found = filepath.Join(layout.CSVDir, name), true
-			if ext := path.Ext(name); ext != path.Ext(reference) {
+			// Take the extension from the reference. Without one, the last dot in
+			// the file name can belong to the chat label.
+			ext := path.Ext(convertedAttachmentName(reference))
+			if !strings.HasSuffix(name, reference) && ext != path.Ext(reference) {
 				convertedExt = ext
 			}
 		}
