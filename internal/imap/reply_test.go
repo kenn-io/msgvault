@@ -238,6 +238,10 @@ func TestReplyToSentMessage(t *testing.T) {
 		{"me@example.org", "friend@example.org", "Reply-To: Team, Sales <team@example.org>\r\n", "friend@example.org"},
 		{"friend@example.org, Me <me@example.org>", "other@example.org", "Reply-To: team@example.org\r\n", "team@example.org"},
 		{"Smith, Ann <me@example.org>", "friend@example.org", "Reply-To: me@example.org\r\n", "friend@example.org"},
+		{"Me @ Home <me@example.org>", "friend@example.org", "", "friend@example.org"},
+		{"me@example.org", "Smith, Bob <bob@example.org> (work)", "", "bob@example.org"},
+		{"me@example.org", `Smith, "Bob <x>" <bob@example.org>`, "", "bob@example.org"},
+		{"me@example.org", `Smith, "a@b.org" <bob@example.org>`, "", "bob@example.org"},
 	} {
 		raw := "From: " + tc.from + "\r\nTo: " + tc.to + "\r\n" + tc.replyTo + "\r\nbody"
 		for _, all := range []bool{false, true} {
@@ -258,12 +262,25 @@ func TestDamagedFromIsNotAssumedYours(t *testing.T) {
 	for _, from := range []string{
 		"Ann <ann@example.org> (old <me@example.org>",
 		"Smith, Bob <bob@example.org>, Me <me@example.org>",
+		"Me <me@example.org>, bad@", "Me <me@example.org>, Ann Smith", `Me <me@example.org>, "ann@example.org"`,
+		"Me <me@example.org> (old <ann@example.org>", `Me <me@example.org>, "Alice, Bob" <alice@`,
 	} {
 		raw := "From: " + from + "\r\nTo: friend@example.org\r\nReply-To: team@example.org\r\n\r\nbody"
 		d, err := BuildReply([]byte(raw), "me@example.org", "reply", time.Now(), "reply@example.org")
 		require.NoError(t, err, from)
 		require.Len(t, d.Parsed.To, 1)
 		assert.Equal(t, "team@example.org", d.Parsed.To[0].Email, from)
+	}
+}
+
+func TestDamagedFromKeepsQuotedMailbox(t *testing.T) {
+	const me = `"first, last"@example.org`
+	for _, replyTo := range []string{"", "Reply-To: team@example.org\r\n"} {
+		raw := "From: Smith, Me <" + me + ">\r\nTo: friend@example.org\r\n" + replyTo + "\r\nbody"
+		d, err := BuildReply([]byte(raw), me, "reply", time.Now(), "reply@example.org")
+		require.NoError(t, err, replyTo)
+		require.Len(t, d.Parsed.To, 1)
+		assert.Equal(t, "friend@example.org", d.Parsed.To[0].Email, replyTo)
 	}
 }
 

@@ -150,14 +150,15 @@ func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 			if _, balanced := msgmime.StripAddressDecorations(value); !balanced {
 				return nil, invalid
 			}
-			addresses = nil
 			var tokens []string
 			for _, group := range msgmime.SplitAddressTokens(value, ';') {
 				name := ""
 				for _, part := range msgmime.SplitAddressTokens(group, ',') {
-					// Stripping would erase a quoted mailbox such as "a, b"@example.org.
+					clean, _ := msgmime.StripAddressDecorations(part)
 					if _, err := parentAddressParser.Parse(part); err != nil {
-						part, _ = msgmime.StripAddressDecorations(part)
+						part = clean // Stripping a readable entry would erase "a, b"@example.org.
+					} else if strings.Contains(clean, "<") {
+						name = "" // "Smith, Bob <...>" is Bob's entry.
 					}
 					if part = strings.TrimSpace(name + part); part != "" && !strings.ContainsAny(part, `@<",`) {
 						name = part + ", " // An unquoted "Smith, Bob <...>" is one entry.
@@ -165,10 +166,9 @@ func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 					}
 					tokens, name = append(tokens, part), ""
 				}
-				tokens = append(tokens, name) // A bare name left over is unreadable.
+				tokens = append(tokens, strings.TrimSpace(name)) // A bare name left over is unreadable.
 			}
 			for _, token := range tokens {
-				token = strings.TrimSpace(token)
 				if token == "" {
 					continue
 				}
@@ -211,19 +211,14 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		}
 	}
 	// Reply-To says where answers go, not who wrote the message.
-	authors, authorsErr := parentAddressParser.ParseList(header.Get("From"))
-	if authorsErr != nil {
-		// Trust only the archive's reader with a From the strict parser rejects.
-		if archived, err := msgmime.Parse(parentRaw); err == nil {
-			for _, a := range archived.From {
-				authors = append(authors, &mail.Address{Name: a.Name, Address: a.Email})
-			}
-		}
+	authors, _ := HeaderAddresses(header, "From") // None if any entry is unreadable.
+	mine := func(list []*mail.Address) bool {
+		return len(list) > 0 && !slices.ContainsFunc(list, func(a *mail.Address) bool {
+			_, ok := excluded[store.NormalizeIdentifierForCompare(a.Address)]
+			return !ok
+		})
 	}
-	own := len(authors) > 0 && !slices.ContainsFunc(authors, func(a *mail.Address) bool {
-		_, ok := excluded[store.NormalizeIdentifierForCompare(a.Address)]
-		return !ok
-	})
+	own := mine(authors)
 	replyTo, absent := header.Get("Reply-To"), header["Reply-To"] == nil
 	if own {
 		replyTo = authors[0].String() // Your own Reply-To can't block a follow-up.
@@ -234,7 +229,8 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 	if parseErr != nil && absent {
 		// Only recover From, and only to an address the archive reads there.
 		sender := trailingAddress(replyTo)
-		if sender == nil || !slices.ContainsFunc(authors, func(a *mail.Address) bool { return strings.EqualFold(a.Address, sender.Address) }) {
+		archived, archiveErr := msgmime.Parse(parentRaw)
+		if sender == nil || archiveErr != nil || !slices.ContainsFunc(archived.From, func(a msgmime.Address) bool { return strings.EqualFold(a.Email, sender.Address) }) {
 			return nil, nil, errors.New("parent has invalid From or Reply-To")
 		}
 		primary, parseErr = []*mail.Address{sender}, nil
@@ -247,6 +243,7 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 			return nil, nil, fmt.Errorf("parent has invalid reply address: %w", err)
 		}
 	}
+	own = own || absent && mine(primary) // With no Reply-To, primary is the author.
 	if !options.ReplyAll && !own {
 		return primary, nil, nil
 	}
