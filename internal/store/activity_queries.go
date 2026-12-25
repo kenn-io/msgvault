@@ -133,14 +133,18 @@ func activityUnsentInSchemaSQL(dialect Dialect, schema string) string {
 		AND NOT ` + sentConfirmedSQL(dialect, schema, "m", "src") + `))`
 }
 
-// sentConfirmedSQL is true when message m has saved IMAP Sent origin or a Sent
-// label of its own source, which stay after dedup retains draft evidence.
-func sentConfirmedSQL(dialect Dialect, schema, m, src string) string {
-	origin := m + `.metadata ->> 'imap_content_origin'`
+func imapContentOriginSQL(dialect Dialect, m string) string {
+	metadata := m + ".metadata"
 	if dialect.DriverName() != postgresDriverName {
-		origin = `CASE WHEN json_valid(` + m + `.metadata) THEN ` + m + `.metadata ->> 'imap_content_origin' END`
+		metadata = "(CASE WHEN json_valid(" + metadata + ") THEN " + metadata + " END)"
 	}
-	return `(COALESCE(` + origin + `, '') = 'sent'
+	return `COALESCE(` + metadata + ` ->> 'imap_content_origin', '')`
+}
+
+// sentConfirmedSQL recognizes saved sent evidence after a folder change or a
+// current Sent label belonging to the message source.
+func sentConfirmedSQL(dialect Dialect, schema, m, src string) string {
+	return `(` + imapContentOriginSQL(dialect, m) + ` = 'sent'
 		OR EXISTS (SELECT 1 FROM ` + schema + `message_labels ml JOIN ` + schema + `labels l ON l.id = ml.label_id
 		WHERE ml.message_id = ` + m + `.id AND l.source_id = ` + m + `.source_id
 		  AND (` + sentFolderLabelSQL("l") + ` OR ` + sentGmailLabelSQL("l", src) + `)))`
