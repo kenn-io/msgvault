@@ -1,6 +1,6 @@
 //go:build sqlite_vec
 
-package cmd
+package evalcmd
 
 import (
 	"strings"
@@ -92,7 +92,7 @@ func TestRequireFTS5ForModes_RejectsFTSModeWithoutFTS5(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	err := requireFTS5ForModes([]string{evalTestMode}, false)
+	err := requireFTS5ForModes([]string{"fts"}, false)
 	require.Error(err, "fts without FTS5 must stop the run, not silently degrade it")
 	assert.Contains(err.Error(), "FTS5")
 	assert.Contains(err.Error(), "--modes fts")
@@ -105,7 +105,7 @@ func TestRequireFTS5ForModes_RejectsFTSModeWithoutFTS5(t *testing.T) {
 func TestRequireFTS5ForModes_AllowsWhatDoesNotNeedFTS5(t *testing.T) {
 	require := require.New(t)
 
-	require.NoError(requireFTS5ForModes([]string{evalTestMode, string(hybrid.ModeVector)}, true),
+	require.NoError(requireFTS5ForModes([]string{"fts", string(hybrid.ModeVector)}, true),
 		"fts is fine once FTS5 is actually available")
 	require.NoError(requireFTS5ForModes([]string{string(hybrid.ModeVector), string(hybrid.ModeHybrid)}, false),
 		"neither mode here reads through Store's FTS path")

@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/backupapp"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query/cachepub"
@@ -184,7 +185,7 @@ func printBackupSnapshots(w io.Writer, snapshots []*backup.Manifest) error {
 			documentText = "normalized plaintext"
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			m.SnapshotID, m.CreatedAt, formatCount(st.Messages), documentText, formatSize(m.BytesAdded), tag)
+			m.SnapshotID, m.CreatedAt, formatCount(st.Messages), documentText, clioutput.FormatSize(m.BytesAdded), tag)
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("write backup list output: %w", err)
@@ -821,9 +822,9 @@ func printBackupRestoreSummary(w io.Writer, target string, res *backup.RestoreRe
 	}
 	lines := []string{
 		fmt.Sprintf("Restored snapshot %s to %s\n", res.SnapshotID, target),
-		fmt.Sprintf("Database: %s (%s)\n", res.DBPath, formatSize(res.DBBytes)),
+		fmt.Sprintf("Database: %s (%s)\n", res.DBPath, clioutput.FormatSize(res.DBBytes)),
 		fmt.Sprintf("Attachments: %d (%s); %d packed in %d pack(s), %d loose\n",
-			res.AttachmentBlobs, formatSize(res.AttachmentBytes), res.PackedAttachmentBlobs,
+			res.AttachmentBlobs, clioutput.FormatSize(res.AttachmentBytes), res.PackedAttachmentBlobs,
 			res.AttachmentPacks, res.LooseAttachmentBlobs),
 	}
 	if len(res.PackFallbacks) > 0 {
@@ -1177,7 +1178,7 @@ func runBackupCreateLocal(cmd *cobra.Command) error {
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created snapshot %s (parent: %s)\n", m.SnapshotID, parent)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Packs added: %d\n", len(m.NewPacks))
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Bytes added: %s\n", formatSize(m.BytesAdded))
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Bytes added: %s\n", clioutput.FormatSize(m.BytesAdded))
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Duration: %.1fs\n", m.DurationSeconds)
 	return nil
 }

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/msgvault/internal/eval"
+	"go.kenn.io/msgvault/internal/evalcmd/evaltest"
 )
 
 // evalTopicReport is the slice of the JSON report the topic-handling tests
@@ -62,7 +62,7 @@ func TestRunEval_SkipsATopicThatParsedToAnEmptyQuery(t *testing.T) {
 	assert := assert.New(t)
 
 	dir := t.TempDir()
-	seedRankingDivergenceArchiveIn(t, dir)
+	evaltest.RankingArchive(t, dir)
 	testCtx := configureEvalRun(t, dir,
 		"q1 0 <m1@example.com> 1\n"+
 			"q2 0 <m1@example.com> 1\n",
@@ -93,7 +93,7 @@ func TestRunEval_ReportsTopicsWithNoMatchingJudgments(t *testing.T) {
 	assert := assert.New(t)
 
 	dir := t.TempDir()
-	seedRankingDivergenceArchiveIn(t, dir)
+	evaltest.RankingArchive(t, dir)
 	testCtx := configureEvalRun(t, dir,
 		"q1 0 <m1@example.com> 1\n",
 		"q1\trenewal\nq2\trenewal\nq3\trenewal\nq4\trenewal\n")
@@ -109,7 +109,7 @@ func TestRunEval_ReportsTopicsWithNoMatchingJudgments(t *testing.T) {
 
 	// The same fact has to reach the table output, which renders notes() and
 	// never sees the JSON block.
-	note := findEvalNote(t, report.Diagnostics.UnjudgedTopics, report.TopicsEvaluated, 4)
+	note := evalCoverageNote(testCtx, t)
 	assert.Contains(note, "3 of 4 topics had no matching qrels entry")
 	assert.Contains(note, "q2, q3, q4")
 	assert.Contains(note, "cover 1 of the topics file")
@@ -127,7 +127,7 @@ func TestRunEval_UnjudgedCoverageNoteCountsWhatWasActuallyScored(t *testing.T) {
 	assert := assert.New(t)
 
 	dir := t.TempDir()
-	seedRankingDivergenceArchiveIn(t, dir)
+	evaltest.RankingArchive(t, dir)
 	testCtx := configureEvalRun(t, dir,
 		"q1 0 <m1@example.com> 1\n"+
 			"q2 0 <m1@example.com> 1\n",
@@ -139,7 +139,7 @@ func TestRunEval_UnjudgedCoverageNoteCountsWhatWasActuallyScored(t *testing.T) {
 	assert.Equal(1, report.TopicsEvaluated, "only q1 scores; q2 is judged but criteria-less")
 	assert.Equal([]string{"q3"}, report.Diagnostics.UnjudgedTopics)
 
-	note := findEvalNote(t, report.Diagnostics.UnjudgedTopics, report.TopicsEvaluated, 3)
+	note := evalCoverageNote(testCtx, t)
 	assert.Contains(note, "1 of 3 topics had no matching qrels entry")
 	assert.Contains(note, "cover 1 of the topics file",
 		"not 2 (Parsed-unjudged): q2 was judged but never scored")
@@ -157,13 +157,13 @@ func TestRunEval_CountsEachTopicOnceForARepeatedMode(t *testing.T) {
 	assert := assert.New(t)
 
 	dir := t.TempDir()
-	seedRankingDivergenceArchiveIn(t, dir)
+	evaltest.RankingArchive(t, dir)
 	testCtx := configureEvalRun(t, dir,
 		"q1 0 <m1@example.com> 1\nq2 0 <m2@example.com> 1\n",
 		"q1\trenewal\nq2\trenewal\n")
 	// configureEvalRun snapshots and restores every eval flag, so overriding
 	// one after it is safe.
-	evalModes = evalTestMode + "," + evalTestMode
+	evalOptions.Modes = evalTestMode + "," + evalTestMode
 
 	var report evalTopicReport
 	runEvalForReport(testCtx, t, &report)
@@ -174,21 +174,19 @@ func TestRunEval_CountsEachTopicOnceForARepeatedMode(t *testing.T) {
 		"two topics scored once each; counting the mode twice reported 4")
 }
 
-// findEvalNote re-renders the diagnostics the table output would print and
-// returns the line covering the given unjudged topics. scored is the number
-// of topics the run actually scored and parsed is the topics file's total,
-// both matching runEval's own diag.scored assignment and TopicsLoad.Parsed —
-// a caller passing report.TopicsEvaluated and the real topics count keeps
-// the synthetic diagnostics consistent with the run it is standing in for.
-func findEvalNote(t *testing.T, unjudged []string, scored, parsed int) string {
+func evalCoverageNote(ctx context.Context, t *testing.T) string {
 	t.Helper()
-	diag := &runDiagnostics{UnjudgedTopics: unjudged, scored: scored}
-	diag.TopicsLoad = eval.LoadStats{Path: "topics.tsv", Lines: parsed, Parsed: parsed}
-	for _, n := range diag.notes() {
-		if strings.Contains(n, "no matching qrels entry") {
-			return n
+	evalOptions.JSON = false
+	var table strings.Builder
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	cmd.SetOut(&table)
+	require.NoError(t, runEval(cmd, nil))
+	for line := range strings.SplitSeq(table.String(), "\n") {
+		if strings.Contains(line, "no matching qrels entry") {
+			return line
 		}
 	}
-	t.Fatalf("no coverage note in %v", diag.notes())
+	require.FailNow(t, "missing coverage note", "%s", table.String())
 	return ""
 }

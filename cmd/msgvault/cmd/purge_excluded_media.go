@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/bland"
 	"go.kenn.io/msgvault/internal/chatwoot"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/twilio"
@@ -346,7 +347,7 @@ func writeExcludedMediaPlan(out io.Writer, plan excludedMediaPlan, dryRun bool) 
 		verb = "Would exclude"
 	}
 	_, _ = fmt.Fprintf(out, "%s %d stored attachment occurrence(s), %s logical bytes across %d unique blob(s).\n",
-		verb, len(plan.Exclusions), formatSize(plan.LogicalBytes), plan.BlobCount)
+		verb, len(plan.Exclusions), clioutput.FormatSize(plan.LogicalBytes), plan.BlobCount)
 	reasons := make([]string, 0, len(plan.ByReason))
 	for reason := range plan.ByReason {
 		reasons = append(reasons, string(reason))

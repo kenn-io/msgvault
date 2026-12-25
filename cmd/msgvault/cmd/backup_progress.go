@@ -13,6 +13,7 @@ import (
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/backup"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/cliprogress"
 )
 
@@ -175,9 +176,9 @@ func (r *backupProgressRenderer) render(ev backup.ProgressEvent) {
 
 	extra := ""
 	if ev.BytesDone > 0 {
-		extra = " " + formatSize(ev.BytesDone)
+		extra = " " + clioutput.FormatSize(ev.BytesDone)
 		if rate := r.stageRate(ev); rate > 0 {
-			extra += fmt.Sprintf(" @ %s/s", formatSize(int64(rate)))
+			extra += fmt.Sprintf(" @ %s/s", clioutput.FormatSize(int64(rate)))
 		}
 	}
 
@@ -232,7 +233,7 @@ func (r *backupProgressRenderer) renderPlainHeartbeat() {
 		counts = fmt.Sprintf("%d/%d", ev.Done, ev.Total)
 	}
 	if ev.BytesDone > 0 {
-		counts += " " + formatSize(ev.BytesDone)
+		counts += " " + clioutput.FormatSize(ev.BytesDone)
 	}
 	_, _ = fmt.Fprintf(r.writer(), "%s: heartbeat, last reported %s%s\n", backupProgressStageLabel(ev.Stage), counts, r.elapsedSuffix())
 }

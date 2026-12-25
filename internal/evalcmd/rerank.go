@@ -1,6 +1,4 @@
-//go:build sqlite_vec
-
-package cmd
+package evalcmd
 
 import (
 	"context"
@@ -17,21 +15,15 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/textcut"
 
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/eval"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector/embed"
 	"go.kenn.io/msgvault/internal/vector/rerank"
 )
 
 const typesafeRunTimeout = 30 * time.Minute
-
-var (
-	evalRerankJev           string
-	evalRerankTop           int
-	evalRerankMaxRequests   int
-	evalRerankInputUSDPerM  float64
-	evalRerankOutputUSDPerM float64
-)
 
 type evalRerankOptions struct {
 	Shapes        []string
@@ -43,11 +35,13 @@ type evalRerankOptions struct {
 	Preprocess    embed.PreprocessConfig
 }
 
-type evalReranker interface {
+// Reranker scores a shortlist of retrieved messages.
+type Reranker interface {
 	Rerank(ctx context.Context, request rerank.Request) (rerank.Result, error)
 }
 
-type evalRerankerFactory func(string, string) (evalReranker, error)
+// RerankerFactory constructs a scorer for the requested shape.
+type RerankerFactory func(string, string) (Reranker, error)
 
 type evalRerankArm struct {
 	Agg           *eval.Aggregate
@@ -63,7 +57,7 @@ type evalRerankArm struct {
 }
 
 type evalRerankReport struct {
-	scorers       map[string]evalReranker
+	scorers       map[string]Reranker
 	Shapes        []string
 	Top           int
 	MaxRequests   int
@@ -136,7 +130,7 @@ func (r *evalRerankReport) table(w io.Writer, cutoffs eval.Cutoffs) error {
 		return fmt.Errorf("write rerank report: %w", err)
 	}
 	_, hit10 := hitColumns(cutoffs)
-	writer := newTableWriter(w)
+	writer := textutil.NewTableWriter(w)
 	_, _ = fmt.Fprintf(writer, "MODE\tSHAPE\tstatus\tusage complete\ttopics\tHit@1\t%s\tnDCG@%d\tp95 ms\trequests\trequests/q\tinput tokens\tinput/q\toutput tokens\toutput/q\tcost/query\n", hit10, cutoffs.NDCG)
 	for _, mode := range sortedRerankModes(r.Results) {
 		for _, shape := range r.Shapes {
@@ -279,19 +273,19 @@ func nullableString(value string) any {
 	return value
 }
 
-func readEvalRerankOptions(cmd *cobra.Command) (evalRerankOptions, error) {
-	opts := evalRerankOptions{Top: evalRerankTop, MaxRequests: evalRerankMaxRequests}
-	if strings.TrimSpace(evalRerankJev) == "" {
+func (o *Options) readEvalRerankOptions(cmd *cobra.Command, cfg *config.Config) (evalRerankOptions, error) {
+	opts := evalRerankOptions{Top: o.RerankTop, MaxRequests: o.RerankMaxRequests}
+	if strings.TrimSpace(o.RerankJev) == "" {
 		return opts, nil
 	}
-	if evalDocKey != "message" {
+	if o.DocKey != "message" {
 		return opts, errors.New("--rerank-jev requires --doc-key=message")
 	}
 	if opts.Top < 2 || opts.Top > rerank.MaxCandidates {
 		return opts, fmt.Errorf("--rerank-top must be between 2 and %d", rerank.MaxCandidates)
 	}
-	if opts.Top > evalLimit {
-		return opts, fmt.Errorf("--rerank-top (%d) cannot exceed --limit (%d)", opts.Top, evalLimit)
+	if opts.Top > o.Limit {
+		return opts, fmt.Errorf("--rerank-top (%d) cannot exceed --limit (%d)", opts.Top, o.Limit)
 	}
 	if opts.MaxRequests <= 0 {
 		return opts, errors.New("--rerank-max-requests must be positive")
@@ -302,16 +296,16 @@ func readEvalRerankOptions(cmd *cobra.Command) (evalRerankOptions, error) {
 	if cmd != nil && !cmd.Flags().Changed("rerank-output-usd-per-million") {
 		return opts, errors.New("--rerank-output-usd-per-million is required when --rerank-jev is enabled")
 	}
-	if err := validatePrice("--rerank-input-usd-per-million", evalRerankInputUSDPerM); err != nil {
+	if err := validatePrice("--rerank-input-usd-per-million", o.RerankInputUSDPerM); err != nil {
 		return opts, err
 	}
-	if err := validatePrice("--rerank-output-usd-per-million", evalRerankOutputUSDPerM); err != nil {
+	if err := validatePrice("--rerank-output-usd-per-million", o.RerankOutputUSDPerM); err != nil {
 		return opts, err
 	}
-	opts.InputUSDPerM = evalRerankInputUSDPerM
-	opts.OutputUSDPerM = evalRerankOutputUSDPerM
+	opts.InputUSDPerM = o.RerankInputUSDPerM
+	opts.OutputUSDPerM = o.RerankOutputUSDPerM
 	seen := make(map[string]struct{}, 2)
-	for raw := range strings.SplitSeq(evalRerankJev, ",") {
+	for raw := range strings.SplitSeq(o.RerankJev, ",") {
 		shape := strings.TrimSpace(raw)
 		if shape == "" {
 			continue
@@ -333,8 +327,8 @@ func readEvalRerankOptions(cmd *cobra.Command) (evalRerankOptions, error) {
 		return opts, errors.New("TYPESAFE_API_KEY is required when --rerank-jev is enabled")
 	}
 	opts.APIKey = key
-	if state := invocationFromCommand(cmd); state != nil && state.cfg != nil {
-		vectorConfig := state.cfg.Vector
+	if cfg != nil {
+		vectorConfig := cfg.Vector
 		vectorConfig.ApplyDefaults()
 		opts.Preprocess = embed.PreprocessConfigFor(vectorConfig)
 	}
@@ -398,7 +392,7 @@ func prepareEvalCandidates(ctx context.Context, s *store.Store, keys []string, h
 	return texts, nil
 }
 
-func rerankEvalKeys(ctx context.Context, scorer evalReranker, query string, keys, texts []string, admit func(context.Context) error) ([]string, rerank.Result, error) {
+func rerankEvalKeys(ctx context.Context, scorer Reranker, query string, keys, texts []string, admit func(context.Context) error) ([]string, rerank.Result, error) {
 	if len(keys) < 2 || len(texts) < 2 {
 		return slices.Clone(keys), rerank.Result{Usage: rerank.Usage{
 			InputTokens: new(int64(0)), OutputTokens: new(int64(0)), Complete: true,

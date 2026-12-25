@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	msgsync "go.kenn.io/msgvault/internal/sync"
 )
 
@@ -46,7 +47,7 @@ func newDiagnoseAcquisitionCmd() *cobra.Command {
 				})
 			}
 			if jsonOut {
-				return printJSONTo(cmd.OutOrStdout(), items)
+				return clioutput.PrintJSON(cmd.OutOrStdout(), items)
 			}
 			if len(items) == 0 {
 				empty := "No pending acquisition failures."

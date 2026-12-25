@@ -1,6 +1,6 @@
 //go:build sqlite_vec
 
-package cmd
+package evalcmd
 
 import (
 	"testing"

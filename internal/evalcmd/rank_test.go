@@ -1,6 +1,6 @@
 //go:build sqlite_vec
 
-package cmd
+package evalcmd
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/eval"
+	"go.kenn.io/msgvault/internal/evalcmd/evaltest"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
@@ -57,14 +58,6 @@ func (b *saturatingFusingBackend) Search(
 	context.Context, vector.GenerationID, []float32, int, vector.Filter,
 ) ([]vector.Hit, error) {
 	return b.vectorHits, nil
-}
-
-// stubEmbedder returns a fixed query vector; the fake backend never looks at
-// it, but the engine insists on embedding before it will search.
-type stubEmbedder struct{}
-
-func (stubEmbedder) EmbedQuery(context.Context, string) ([]float32, error) {
-	return []float32{1, 0, 0, 0}, nil
 }
 
 // threadedCorpus builds a ranked corpus of threads*perThread messages, ordered
@@ -340,7 +333,7 @@ func TestRankedVector_CarriesPoolSaturationFromTheEngine(t *testing.T) {
 	ev, diag := newTestEvaluator(t, nil, "conversation")
 	ev.captureHits = true
 	ev.qeng = qeng
-	ev.heng = hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{
+	ev.heng = hybrid.NewEngine(backend, nil, evaltest.Embedder{}, hybrid.Config{
 		ExpectedFingerprint: vectorTestGeneration.Fingerprint,
 	})
 
@@ -370,7 +363,7 @@ func TestRankedVector_CapturesMessageIdentityWithKey(t *testing.T) {
 			}}, nil
 		},
 	}
-	ev.heng = hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{
+	ev.heng = hybrid.NewEngine(backend, nil, evaltest.Embedder{}, hybrid.Config{
 		ExpectedFingerprint: vectorTestGeneration.Fingerprint,
 	})
 

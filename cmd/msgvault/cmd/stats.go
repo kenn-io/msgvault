@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -133,7 +134,7 @@ func runStats(cmd *cobra.Command, _ []string) error {
 			result.DatabaseSizeBytes = &dbStats.DatabaseSize
 			result.DatabaseSizeScope = "global"
 		}
-		return printJSONTo(out, result)
+		return clioutput.PrintJSON(out, result)
 	}
 
 	if scoped {

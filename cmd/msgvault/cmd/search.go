@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
@@ -440,7 +441,7 @@ func formatSummarySize(size int64) string {
 	if size <= 0 {
 		return "-"
 	}
-	return formatSize(size)
+	return clioutput.FormatSize(size)
 }
 
 func summaryFromDisplay(msg query.MessageSummary) string {

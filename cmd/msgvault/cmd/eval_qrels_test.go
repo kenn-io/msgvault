@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/evalcmd/evaltest"
 )
 
 // evalTestMode is the single search mode these end-to-end runs score. It is
@@ -31,19 +32,14 @@ func configureEvalRun(t *testing.T, dir, qrels, topics string) context.Context {
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	cfg.Data.DataDir = dir
 
-	savedQrels, savedTopics, savedModes := evalQrels, evalTopics, evalModes
-	savedDocKey, savedLimit, savedJSON := evalDocKey, evalLimit, evalJSON
-	t.Cleanup(func() {
-		evalQrels, evalTopics, evalModes = savedQrels, savedTopics, savedModes
-		evalDocKey, evalLimit, evalJSON = savedDocKey, savedLimit, savedJSON
-	})
+	preserveEvalOptions(t)
 
-	evalQrels = writeEvalFile(t, dir, "qrels.txt", qrels)
-	evalTopics = writeEvalFile(t, dir, "topics.tsv", topics)
-	evalModes = evalTestMode
-	evalDocKey = "message"
-	evalLimit = 10
-	evalJSON = true
+	evalOptions.Qrels = writeEvalFile(t, dir, "qrels.txt", qrels)
+	evalOptions.Topics = writeEvalFile(t, dir, "topics.tsv", topics)
+	evalOptions.Modes = evalTestMode
+	evalOptions.DocKey = "message"
+	evalOptions.Limit = 10
+	evalOptions.JSON = true
 	return testCtx
 }
 
@@ -69,7 +65,7 @@ func TestRunEval_ScoresATopicJudgedEntirelyNonRelevant(t *testing.T) {
 	assert := assert.New(t)
 
 	dir := t.TempDir()
-	seedRankingDivergenceArchiveIn(t, dir)
+	evaltest.RankingArchive(t, dir)
 	testCtx := configureEvalRun(t, dir,
 		"q1 0 <m1@example.com> 1\n"+
 			"q2 0 <m1@example.com> 0\n"+
@@ -113,7 +109,7 @@ func TestRunEval_FailsWhenNoTopicIsJudged(t *testing.T) {
 	assert := assert.New(t)
 
 	dir := t.TempDir()
-	seedRankingDivergenceArchiveIn(t, dir)
+	evaltest.RankingArchive(t, dir)
 	testCtx := configureEvalRun(t, dir, "other-1 0 <m1@example.com> 0\n", "q1\trenewal\n")
 
 	cmd := &cobra.Command{}
