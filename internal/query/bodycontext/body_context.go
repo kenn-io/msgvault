@@ -1188,7 +1188,7 @@ func bodyContextByteSlice(body string, start, end int) (string, bool) {
 	start = max(0, min(start, len(body)))
 	end = max(start, min(end, len(body)))
 	originalStart, originalEnd := start, end
-	start = textutil.CharStart(body, start)
+	start = textutil.NextCharStart(body, start)
 	snippet := textcut.PrefixBytes(body[start:], end-originalStart)
 	return snippet, start != originalStart || start+len(snippet) != originalEnd
 }

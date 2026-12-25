@@ -75,8 +75,21 @@ func TestBodyContextByteSliceStartsOnWholeCharacter(t *testing.T) {
 	t.Parallel()
 	const family = "👨‍👩‍👧"
 	snippet, truncated := bodyContextByteSlice(family+"tail", 4, 4+len(family))
-	assert.Equal(t, family, snippet)
+	assert.Equal(t, "tail", snippet)
 	assert.True(t, truncated)
+}
+
+func TestBodyContextSnippetsKeepMatchAfterLongCharacter(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{
+		"e" + strings.Repeat("\u0301", 80) + strings.Repeat("a", 145) + "match" + strings.Repeat("b", 200),
+		"e" + strings.Repeat("\u0301", 150) + "match",
+	} {
+		start := strings.Index(body, "match")
+		snippets, _ := bodyContextSnippets(body, []bodyContextSpan{{start: start, end: start + len("match")}})
+		require.Len(t, snippets, 1)
+		assert.Contains(t, snippets[0], "match")
+	}
 }
 
 func TestBodyContextSnippetsCapsDistantMatches(t *testing.T) {

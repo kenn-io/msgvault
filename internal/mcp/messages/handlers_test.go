@@ -1668,9 +1668,19 @@ func TestBodyByteSlice(t *testing.T) {
 		page, _, err := findTermMatches(t.Context(), body, "match", 0, 1)
 		require.NoError(t, err)
 		require.Len(t, page, 1)
-		assert.True(strings.HasPrefix(page[0].Snippet, family), "got %q", page[0].Snippet)
+		assert.True(strings.HasPrefix(page[0].Snippet, "bbb"), "got %q", page[0].Snippet)
 		assert.Contains(page[0].Snippet, "match")
 		assert.LessOrEqual(len(page[0].Snippet), searchContextChars)
+	})
+
+	t.Run("centered excerpt keeps a match after a long character", func(t *testing.T) {
+		assert := assert.New(t)
+		// The window starts inside the accented letter, which is 161 bytes long.
+		body := "e" + strings.Repeat("\u0301", 80) + strings.Repeat("a", 145) + "match" + strings.Repeat("b", 200)
+		page, _, err := findTermMatches(t.Context(), body, "match", 0, 1)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		assert.Contains(page[0].Snippet, "match")
 	})
 
 	t.Run("tiny window returns one rune", func(t *testing.T) {

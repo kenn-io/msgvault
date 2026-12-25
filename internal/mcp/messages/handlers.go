@@ -1569,8 +1569,8 @@ func windowStart(body string, start, size int) int {
 // contextChars bytes centered on a match at pos with byte length termLen.
 func contextWindow(body string, pos, termLen, contextChars int) (start, end int) {
 	start = max(0, min(pos-(contextChars-termLen)/2, len(body)-contextChars))
-	start = windowStart(body, start, contextChars)
-	return start, min(len(body), start+contextChars)
+	end = min(len(body), start+contextChars)
+	return textutil.NextCharStart(body, start), end
 }
 
 type GetMessageResponse struct {
