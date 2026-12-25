@@ -238,3 +238,23 @@ func TestHTMLHasHiddenTextStyleWorkLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestHTMLVisibleText(t *testing.T) {
+	for _, tc := range []struct{ name, html, want string }{
+		{"nothing hidden", `<p>Hello <a href="https://example.com/a">there</a></p>`, "Hello there (https://example.com/a)"},
+		{"hidden subtree", `<p>Hello</p><div style="display:none">Secret <b>words</b></div><p>Bye</p>`, "Hello\n\nBye"},
+		{"visible descendant", `<div style="visibility:hidden">Secret<span style="visibility:visible">Shown</span></div>`, "Shown"},
+		{"hidden link and image", `Hello<div hidden><a href="https://example.com/secret"><img alt="Secret"></a></div>`, "Hello"},
+		{"zero font link and image", `Hello<div style="font-size:0"><a href="https://example.com/secret"><img alt="Secret"></a></div>`, "Hello"},
+		{"zero font around sized text", `<div style="font-size:0">Secret<span style="font-size:14px">Shown</span></div>`, "Shown"},
+		{"matching colors", `<div style="background:white">Hello <span style="color:white">Secret</span></div>`, "Hello"},
+		{"comment", `Hello<!-- > Secret --><span hidden>Secret</span>`, "Hello"},
+		{"only comment and hidden text", `<!-- > Secret --><span hidden>Secret</span>`, ""},
+		{"HTML parse failure", `Hello` + strings.Repeat("<div>", 513), ""},
+		{"byte order mark", "\ufeff<div hidden>Secret</div>", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, HTMLVisibleText(tc.html))
+		})
+	}
+}

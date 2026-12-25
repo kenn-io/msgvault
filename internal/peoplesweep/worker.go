@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/persontiers"
 )
 
 const (
@@ -394,14 +395,15 @@ type PersonRunResult struct {
 }
 
 type Worker struct {
-	ExcludeAddressPatterns []string
-	Config                 Config
-	Store                  WorkStore
-	Source                 AssemblySource
-	Context                ContextRetriever
-	Sink                   ClaimSink
-	Runner                 StructuredRunner
-	Catalog                CatalogSource
+	// Tiers supplies the exclusions sweeps share with the tier rules. Nil uses the defaults.
+	Tiers   *persontiers.Config
+	Config  Config
+	Store   WorkStore
+	Source  AssemblySource
+	Context ContextRetriever
+	Sink    ClaimSink
+	Runner  StructuredRunner
+	Catalog CatalogSource
 	// Brief and Archive carry the person brief step. Both nil turns the step
 	// off entirely, which is what a caller that predates the brief gets.
 	Brief          BriefStore
@@ -426,7 +428,7 @@ func canonicalProviderIdentity(value string) bool {
 }
 
 func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error) {
-	ctx = WithSweepAddressPatterns(ctx, w.ExcludeAddressPatterns)
+	ctx = WithSweepTiers(ctx, w.Tiers)
 	profile, catalog, now, err := w.ready(ctx)
 	if err != nil {
 		return RunResult{}, err
@@ -574,7 +576,7 @@ func (w *Worker) RunPerson(
 func (w *Worker) RunPersonBrief(
 	ctx context.Context, runID string, lease Lease, mode RunMode, brief BriefMode,
 ) (PersonRunResult, error) {
-	ctx = WithSweepAddressPatterns(ctx, w.ExcludeAddressPatterns)
+	ctx = WithSweepTiers(ctx, w.Tiers)
 	profile, catalog, resolvedAt, err := w.ready(ctx)
 	if err != nil {
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
@@ -598,7 +600,8 @@ func (w *Worker) runPerson(
 ) (PersonRunResult, error) {
 	ctx, releaseLease := w.holdLease(ctx, lease)
 	defer releaseLease()
-	recheck, err := w.Sink.RecheckPersonSweepEvidence(ctx, lease, statusGeneration(lease.PersonID, profile, catalog, resolvedAt))
+	recheck, err := w.Sink.RecheckPersonSweepEvidence(withBriefEmailPins(ctx, w.briefEmailPins()), lease,
+		statusGeneration(lease.PersonID, profile, catalog, resolvedAt))
 	if err != nil {
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
 	}

@@ -9,11 +9,16 @@ for the people you choose to track. A people sweep reads a limited amount of
 archived text, asks your chosen model for supported facts, and updates eligible
 profile fields. Each update keeps its evidence and decision history.
 
-Sweeps and person briefs leave out drafts, unsent chats, messages flagged for
-hidden text, and mailing list posts. This also applies to background context.
-They skip email from addresses whose local part (before `@`) matches
-`exclude_address_patterns` in `[people.tiers]`. The defaults include
-`noreply`, `no-reply`, `notifications`, and `newsletter`.
+Sweeps and person briefs leave out drafts, unsent chats, and mailing list
+posts. This also applies to background context. To include mailing list posts,
+set `exclude_list_messages = false` in
+[`[people.tiers]`](../configuration.md). Email is skipped when the sender's
+local part (before `@`) contains `noreply`, `no-reply`, `donotreply`, or
+`do-not-reply`, or matches `exclude_address_patterns` in the same section. The
+default patterns include `notifications` and `newsletter`.
+
+When a message is flagged for hidden text, only its visible text is read. The
+message is left out if no visible text remains.
 
 Sweeps recheck messages cited by a person's facts and briefs. One is due after
 new activity, when a brief is due, or every `backstop_interval` (default 24

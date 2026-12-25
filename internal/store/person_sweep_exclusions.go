@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 )
@@ -18,24 +20,27 @@ func (s *Store) personSweepEligibleSQL(ctx context.Context) (string, []any) {
 // The caller joins messages m to sources src. Keep these exclusions separate
 // from deletion and room policy, which have their own support lifecycles.
 func (s *Store) personSweepExcludedSQL(ctx context.Context) (string, []any) {
+	tiers := peoplesweep.SweepTiers(ctx)
 	predicate := s.activityUnsentSQL() + `
-		OR (COALESCE(m.draft_authored,FALSE) AND NOT ` + SentConfirmedSQL(s.dialect, "", "m", "src") + `)
-		OR COALESCE(m.hidden_text_present,FALSE) OR COALESCE(m.list_id,'') <> ''`
-	var matches []string
+		OR (COALESCE(m.draft_authored,FALSE) AND NOT ` + SentConfirmedSQL(s.dialect, "", "m", "src") + `)`
+	if tiers.ExcludeListMessages {
+		predicate += ` OR COALESCE(m.list_id,'') <> ''`
+	}
 	var args []any
-	for _, pattern := range peoplesweep.SweepAddressPatterns(ctx) {
+	for _, marker := range mime.NoReplyMarkers {
+		args = append(args, "%"+marker+"%@%")
+	}
+	for _, pattern := range tiers.ExcludeAddressPatterns {
 		value := escapeLike(strings.TrimSuffix(pattern, "*"))
 		if strings.HasSuffix(pattern, "*") {
 			value += "%"
 		}
-		matches = append(matches, `LOWER(COALESCE(NULLIF(fr.email_address,''),fp.email_address)) LIKE ? ESCAPE '\'`)
 		args = append(args, value+"@%")
 	}
-	if len(matches) > 0 {
-		predicate += ` OR (` + emailMessagePredicate + ` AND EXISTS (
-			SELECT 1 FROM message_recipients fr LEFT JOIN participants fp ON fp.id=fr.participant_id
-			WHERE fr.message_id=m.id AND fr.recipient_type='from' AND (` + strings.Join(matches, " OR ") + `)))`
-	}
+	matches := slices.Repeat([]string{`LOWER(COALESCE(NULLIF(fr.email_address,''),fp.email_address)) LIKE ? ESCAPE '\'`}, len(args))
+	predicate += ` OR (` + emailMessagePredicate + ` AND EXISTS (
+		SELECT 1 FROM message_recipients fr LEFT JOIN participants fp ON fp.id=fr.participant_id
+		WHERE fr.message_id=m.id AND fr.recipient_type='from' AND (` + strings.Join(matches, " OR ") + `)))`
 	return predicate, args
 }
 
@@ -64,14 +69,14 @@ func (s *Store) RecheckPersonSweepEvidence(ctx context.Context, lease peopleswee
 		byMessage[ref.MessageID] = append(byMessage[ref.MessageID], e)
 	}
 	excluded, args := s.personSweepExcludedSQL(ctx)
-	blocked := map[int64]bool{}
-	err = queryInChunksContext(ctx, s.db, ids, args, `SELECT m.id, (`+strings.ReplaceAll(excluded, "%", "%%")+`) FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
+	blocked, hidden := map[int64]bool{}, map[int64]bool{}
+	err = queryInChunksContext(ctx, s.db, ids, args, `SELECT m.id, (`+strings.ReplaceAll(excluded, "%", "%%")+`), COALESCE(m.hidden_text_present,FALSE) FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
 		var id int64
-		var skip bool
-		if err := rows.Scan(&id, &skip); err != nil {
+		var skip, flagged bool
+		if err := rows.Scan(&id, &skip, &flagged); err != nil {
 			return err
 		}
-		blocked[id] = skip
+		blocked[id], hidden[id] = skip, flagged
 		return nil
 	})
 	if err != nil {
@@ -79,11 +84,25 @@ func (s *Store) RecheckPersonSweepEvidence(ctx context.Context, lease peopleswee
 	}
 	var withdrawn []int64
 	for _, id := range ids {
-		skip := blocked[id]
 		for _, e := range byMessage[id] {
-			status := e.LatestStatus
+			skip, status := blocked[id], e.LatestStatus
 			// Room policy can mask support without recording a withdrawal.
 			recorded := status == nil || status.Supported
+			// Evidence from a flagged message can quote its hidden text, so it
+			// counts only while it matches the visible text.
+			if !skip && (hidden[id] || !recorded && status.Reason == personfacts.EvidenceStatusScopeUnlinked) {
+				alignment, err := (PersonSweepEvidenceAligner{Store: s}).Align(ctx, e.Input)
+				if errors.Is(err, peoplesweep.ErrSourceTextUnavailable) {
+					continue
+				}
+				if err != nil {
+					return counts, err
+				}
+				if !alignment.Accepted && !hidden[id] {
+					continue
+				}
+				skip = !alignment.Accepted
+			}
 			if skip {
 				withdrawn = append(withdrawn, e.ID)
 			}
@@ -96,16 +115,6 @@ func (s *Store) RecheckPersonSweepEvidence(ctx context.Context, lease peopleswee
 					continue
 				}
 				reason = personfacts.EvidenceStatusScopeRelinked
-				alignment, err := (PersonSweepEvidenceAligner{Store: s}).Align(ctx, e.Input)
-				if errors.Is(err, peoplesweep.ErrSourceTextUnavailable) {
-					continue
-				}
-				if err != nil {
-					return counts, err
-				}
-				if !alignment.Accepted {
-					continue
-				}
 			}
 			g.EvidenceStatusChanges = append(g.EvidenceStatusChanges, personfacts.EvidenceStatusChange{
 				EvidenceKey: e.Key, SourceVersion: e.Input.SourceVersion, Supported: !skip, Reason: reason,

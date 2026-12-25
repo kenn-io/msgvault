@@ -69,20 +69,19 @@ type BriefWindowLastContact struct {
 	EventTime time.Time
 }
 
-type sweepPatternsKey struct{}
+type sweepTiersKey struct{}
 
-// WithSweepAddressPatterns shares the tier settings across all reads in one sweep.
-func WithSweepAddressPatterns(ctx context.Context, patterns []string) context.Context {
-	return context.WithValue(ctx, sweepPatternsKey{}, patterns)
+// WithSweepTiers shares the tier settings across all reads in one sweep.
+func WithSweepTiers(ctx context.Context, tiers *persontiers.Config) context.Context {
+	return context.WithValue(ctx, sweepTiersKey{}, tiers)
 }
 
-// SweepAddressPatterns preserves an explicitly empty tier exclusion list.
-func SweepAddressPatterns(ctx context.Context) []string {
-	patterns, _ := ctx.Value(sweepPatternsKey{}).([]string)
-	if patterns == nil {
-		return persontiers.DefaultConfig().ExcludeAddressPatterns
+// SweepTiers returns the default tier settings when the sweep set none.
+func SweepTiers(ctx context.Context) persontiers.Config {
+	if tiers, _ := ctx.Value(sweepTiersKey{}).(*persontiers.Config); tiers != nil {
+		return *tiers
 	}
-	return patterns
+	return persontiers.DefaultConfig()
 }
 
 // Receiver pins authorize only the archive reads for one brief. In particular,

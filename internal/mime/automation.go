@@ -1,6 +1,7 @@
 package mime
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/jhillyerd/enmime/v2"
@@ -23,6 +24,10 @@ type AutomationSignals struct {
 	ReplyToNoReply  bool
 }
 
+// NoReplyMarkers are the parts of a lower-case local part that IsNoReplyAddress
+// recognizes. They hold no SQL LIKE wildcards.
+var NoReplyMarkers = []string{"noreply", "no-reply", "donotreply", "do-not-reply"}
+
 // IsNoReplyAddress recognizes explicit no-reply markers. Other service
 // addresses such as support@example.test may accept replies, so they are not
 // enough to disqualify a message by Reply-To.
@@ -33,8 +38,7 @@ func IsNoReplyAddress(address string) bool {
 		return false
 	}
 	local = strings.ToLower(local)
-	return strings.Contains(local, "noreply") || strings.Contains(local, "no-reply") ||
-		strings.Contains(local, "donotreply") || strings.Contains(local, "do-not-reply")
+	return slices.ContainsFunc(NoReplyMarkers, func(marker string) bool { return strings.Contains(local, marker) })
 }
 
 // AutomationSignals returns the header and part facts available to downstream
