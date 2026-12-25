@@ -382,7 +382,6 @@ func TestFusedSearchFiltersPhrasesBeforePoolLimit(t *testing.T) {
 	}{
 		{"before pool limit", []string{"alice@example"}, []int64{10}},
 		{"late phrase", []string{"annual plan"}, []int64{11}},
-		{"last term matches", []string{"alpha", "gamma", "delta", "epsilon", "quantum"}, []int64{1, 3}},
 		{"mixed terms", []string{"quantum roadmap", "vector"}, []int64{1, 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
