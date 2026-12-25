@@ -899,28 +899,31 @@ func syncConfigDirectory(path string, open func(string) (syncDirectoryHandle, er
 	return nil
 }
 
-// validateEditableCandidate checks only changed providers and what running
-// lookups newly lacks once the people-enrichment settings are already wrong:
-// wrong settings only keep lookups off.
+// validateEditableCandidate lets a file with wrong people-enrichment settings
+// take edits that add no problem, since those only keep lookups off. Turning
+// lookups on, or changing a provider, takes valid settings for it.
 func validateEditableCandidate(previous ConfigFile, cfg *Config) error {
 	next := cfg.People.Enrichment
-	if invalid := next.Validate(); invalid != nil {
-		loaded, err := LoadClientConfigFile(previous, "")
-		if err != nil {
-			return invalid
-		}
-		old := loaded.People.Enrichment
-		if old.Validate() == nil || next.Enabled && !old.Enabled {
-			return invalid
-		}
-		if err := next.ValidateEnabled(); err != nil && old.ValidateEnabled() == nil {
-			return err
-		}
-		for _, provider := range next.Providers {
-			same := func(p personenrichment.ProviderConfig) bool { return reflect.DeepEqual(p, provider) }
-			if err := provider.Validate(); err != nil && !slices.ContainsFunc(old.Providers, same) {
-				return fmt.Errorf("provider %q: %w", provider.Name, err)
+	var old personenrichment.Config
+	known := make(map[string]bool)
+	// An unreadable previous file excuses nothing.
+	if loaded, err := LoadClientConfigFile(previous, ""); err == nil {
+		old = loaded.People.Enrichment
+		if old.Enabled || !next.Enabled {
+			for _, problem := range old.Problems() {
+				known[problem.Error()] = true
 			}
+		}
+	}
+	for _, problem := range next.Problems() {
+		if !known[problem.Error()] {
+			return problem
+		}
+	}
+	for _, provider := range next.Providers {
+		same := func(p personenrichment.ProviderConfig) bool { return reflect.DeepEqual(p, provider) }
+		if err := provider.Validate(); err != nil && !slices.ContainsFunc(old.Providers, same) {
+			return fmt.Errorf("provider %q: %w", provider.Name, err)
 		}
 	}
 	if cfg.Vector.AnyLaneEnabled() {

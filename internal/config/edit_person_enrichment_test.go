@@ -135,6 +135,15 @@ max_requests_per_day = 0
 
 	loaded, err := LoadConfigFile(unrelated, "")
 	requirements.NoError(err)
+	for key, value := range map[string]any{"schedule": "bad", "batch_size": -1} {
+		_, err = EditConfigFile(path, unrelated.ETag, []Edit{{Key: "people.enrichment." + key, Value: value}})
+		requirements.ErrorContains(err, key)
+	}
+	reserved := loaded.People.Enrichment.Providers[1]
+	reserved.Name, reserved.Enabled = "suppression", false
+	_, err = EditPersonEnrichmentProvider(path, unrelated.ETag, "suppression", reserved)
+	requirements.ErrorContains(err, "reserved provider name")
+
 	stillBroken := loaded.People.Enrichment.Providers[1]
 	stillBroken.MaxRequestsPerDay = -1
 	_, err = EditPersonEnrichmentProvider(path, unrelated.ETag, "b", stillBroken)
@@ -148,4 +157,28 @@ max_requests_per_day = 0
 	// Rolling the repair back restores the broken settings.
 	_, err = RestoreConfigFile(path, written, unrelated)
 	requirements.NoError(err)
+}
+
+func TestEditPersonEnrichmentProviderKeepsOneEnabledWithoutSuppressionKey(t *testing.T) {
+	requirements := require.New(t)
+	path := filepath.Join(t.TempDir(), "config.toml")
+	requirements.NoError(os.WriteFile(path, []byte(`[people.enrichment]
+enabled = true
+
+[[people.enrichment.providers]]
+name = "a"
+kind = "exa"
+enabled = true
+allowed_identifiers = ["name"]
+target_keys = ["attribute:bio"]
+`), 0o600))
+	before, err := ReadConfigFile(path)
+	requirements.NoError(err)
+
+	loaded, err := LoadConfigFile(before, "")
+	requirements.NoError(err)
+	off := loaded.People.Enrichment.Providers[0]
+	off.Enabled = false
+	_, err = EditPersonEnrichmentProvider(path, before.ETag, "a", off)
+	requirements.ErrorContains(err, "at least one enabled provider")
 }
