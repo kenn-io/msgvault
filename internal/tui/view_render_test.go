@@ -1273,6 +1273,37 @@ func TestDetailViewsShowLinkedMessages(t *testing.T) {
 	}
 }
 
+func TestSearchFooterPosition(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		level       viewLevel
+		query       string
+		total       int64
+		allMessages bool
+		fromThread  bool
+		want        string
+	}{
+		{name: "list", level: levelMessageList, query: "garden", total: 4, want: "1/4 "},
+		{name: "list from All Messages", level: levelMessageList, query: "garden", total: 4, allMessages: true, want: "1/4 "},
+		{name: "list with unknown total", level: levelMessageList, query: "garden", total: -1, want: "1/4+"},
+		{name: "All Messages without a search", level: levelMessageList, allMessages: true, want: "1 of 12 "},
+		{name: "message", level: levelMessageDetail, query: "garden", total: 4, allMessages: true, want: "msg 1/4 "},
+		{name: "message with unknown total", level: levelMessageDetail, query: "garden", total: -1, want: "msg 1/4+"},
+		{name: "message from a thread", level: levelMessageDetail, query: "garden", total: -1, fromThread: true, want: "msg 1/6 "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := NewBuilder().WithMessages(makeMessages(4)...).
+				WithSize(100, 30).WithLevel(tc.level).
+				WithStats(&query.TotalStats{MessageCount: 12}).Build()
+			model.searchQuery, model.searchTotalCount = tc.query, tc.total
+			model.allMessages = tc.allMessages
+			model.threadMessages, model.detailFromThread = makeMessages(6), tc.fromThread
+
+			assert.Contains(t, model.footerView(), tc.want)
+		})
+	}
+}
+
 // TestBreadcrumbNamesEveryFilter verifies the title names each filter that is
 // on, and marks the ones it leaves out on a narrow screen (#3833).
 func TestBreadcrumbNamesEveryFilter(t *testing.T) {
