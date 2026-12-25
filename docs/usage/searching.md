@@ -80,7 +80,9 @@ remove `--group-by conversation` before trying `--mode hybrid`.
 
 ## Search metadata
 
-The TUI's Fast search, MCP `search_metadata`, and HTTP `/api/v1/search/fast` search subjects, snippets, participant addresses, names, phone numbers, and names captured on individual recipient occurrences. They exclude message bodies. Each free-text term is a literal substring, and multiple terms use AND semantics and may match different fields or participants. Matching ignores letter case and accents as described in [Search operators](#search-operators), and treats `%`, `_`, and `\` as literal characters.
+The TUI's Fast search, MCP `search_metadata`, and HTTP `/api/v1/search/fast` search subjects, snippets, participant addresses, names, phone numbers, and names captured on individual recipient occurrences. They exclude message bodies. Each free-text term is a literal substring, and multiple terms use AND semantics and may match different fields or participants. Matching ignores letter case and accents as described in [Search operators](#search-operators), and treats `%`, `_`, and `\` as literal characters. On PostgreSQL, free-text terms ignore case only, so type accents as stored.
+
+Grouped message views, such as Senders and Labels, search snippets when they use the analytics cache. When they read SQLite or PostgreSQL directly, they use the full-text index, which doesn't include snippets.
 
 For broad metadata searches on SQLite, msgvault uses separate FTS5 trigram indexes to find candidates, then checks the original substring predicates. That preserves infix, phrase, punctuation, and participant matches without pulling in body-only results. Date, address, and conversation scopes keep their existing scoped query paths and avoid enumerating a global candidate set for common terms. Source-only scopes can still use the trigram indexes. Very common terms can still take substantial work.
 
