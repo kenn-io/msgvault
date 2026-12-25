@@ -13,7 +13,6 @@ import (
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/backup"
-
 	"go.kenn.io/msgvault/internal/cliprogress"
 )
 
@@ -31,7 +30,7 @@ const backupProgressPlainHeartbeatInterval = 30 * time.Second
 
 // backupProgressBarStyle draws the backup progress bar with solid/light
 // unicode block glyphs, reusing cliprogress.FormatBar's existing bar-drawing
-// logic (the repo's established percent-bar helper;
+// logic from package cliprogress (the repo's established percent-bar helper;
 // only the fill glyphs differ from its ASCII default).
 var backupProgressBarStyle = cliprogress.BarStyle{
 	Width:  cliprogress.BarWidth,

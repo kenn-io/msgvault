@@ -190,6 +190,9 @@ func (c *Controller) StageForDeletionContext(
 		if dctx.AllMatches {
 			return nil, errors.New("no deletable messages match the current filter or search")
 		}
+		if len(dctx.AggregateSelection) > 0 {
+			return nil, errors.New("can only stage mail still in\na Gmail or Microsoft Graph source")
+		}
 		return nil, errors.New("no messages selected")
 	}
 	source, err := deletion.SourceReferenceForTargets(targets)

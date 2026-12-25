@@ -153,8 +153,15 @@ func writeDiscordSyncIssues(out io.Writer, summary *discord.ImportSummary) {
 		_, _ = fmt.Fprintf(out, "  Warning: %s for %s (%s)\n", label, target, discordIssueStatus(issue.StatusCode, issue.DiscordCode, string(issue.Kind)))
 	}
 	for _, issue := range summary.ContainerIssues {
+		target := issue.ContainerID
+		if issue.Name != "" {
+			target = fmt.Sprintf("%s (%s)", issue.Name, issue.ContainerID)
+		}
 		label := "Container unavailable"
 		switch issue.Kind {
+		case discord.ContainerIssueOwnerIDMissing:
+			_, _ = fmt.Fprintf(out, "  Warning: Stub room requires your Discord user ID: %s: msgvault identity add --source-id %d <numeric-discord-user-id>\n", target, summary.SourceID)
+			continue
 		case discord.ContainerIssueAPI:
 			label = "Container sync failed"
 		case discord.ContainerIssueForbidden:
@@ -163,10 +170,6 @@ func writeDiscordSyncIssues(out io.Writer, summary *discord.ImportSummary) {
 			label = "Container missing upstream"
 		case discord.ContainerIssueHistoryHidden:
 			label = "Container lists no messages, but archived ones still exist"
-		}
-		target := issue.ContainerID
-		if issue.Name != "" {
-			target = fmt.Sprintf("%s (%s)", issue.Name, issue.ContainerID)
 		}
 		_, _ = fmt.Fprintf(out, "  Warning: %s: %s (%s)\n", label, target, discordIssueStatus(issue.StatusCode, issue.DiscordCode, string(issue.Kind)))
 	}

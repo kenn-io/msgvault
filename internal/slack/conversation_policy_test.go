@@ -2,6 +2,7 @@ package slack
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"github.com/stretchr/testify/assert"
@@ -382,4 +383,144 @@ func TestImporterColdDMReplySweepAfterFullRoomMerge(t *testing.T) {
 		WHERE m.source_message_id = ? AND mr.recipient_type = 'to'`),
 		sourceMessageID("D01", replyTS)).Scan(&toPID))
 	assertions.Equal(emailPID, toPID)
+}
+
+func TestStubRetention(t *testing.T) {
+	f := testWorkspace(t)
+	f.convs = f.convs[:2]
+	f.convs[1].Msgs = []fakeMsg{{TS: ts(3), User: "UALICE", Text: "unfiltered"}}
+	c := f.convs[0]
+	// History arrives newest first, including the broadcast before its root.
+	reply := fakeMsg{ParentUserID: "UME", TS: ts(1), ThreadTS: ts(0), Subtype: "thread_broadcast", User: "UALICE", Text: "reply"}
+	c.Msgs = []fakeMsg{
+		{TS: ts(0), User: "UME", Text: "mine", Replies: []fakeMsg{
+			reply,
+			{TS: ts(4), ThreadTS: ts(0), ParentUserID: "UME", User: "UALICE", Text: "thread reply"},
+		}},
+		reply,
+		{TS: ts(5), User: "UALIAS", Text: "mine too"},
+		{TS: ts(2), User: "UALICE", Text: "hi <@UME>"},
+		{TS: ts(3), User: "UALICE", Text: "noise", Files: []map[string]any{{
+			"id": "F_NOISE", "name": "noise.png", "mimetype": "image/png", "size": 5,
+			"url_private": "https://files.slack.com/files-pri/T01-F_NOISE/noise.png",
+		}}},
+	}
+	imp, opts := testImporter(t, f)
+	transport := &recordingTransport{body: "noise"}
+	imp.client.mediaTransport = transport
+	opts.NoMedia = false
+	opts.AttachmentsDir = t.TempDir()
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "slack", SourceIdentifier: "T01:UME", ConversationID: c.ID, Tier: conversationpolicy.Stub}}
+	_, err := imp.store.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	src, err := imp.store.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	require.NoError(t, imp.store.AddAccountIdentity(src.ID, "T01:UALIAS", "manual"))
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Empty(t, transport.requests)
+	other, err := msginspect.Message(imp.store, sourceMessageID(f.convs[1].ID, ts(3)))
+	require.NoError(t, err)
+	assert.Equal(t, "unfiltered", other.BodyText)
+	for i := range 6 {
+		var n int
+		require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind("SELECT COUNT(*) FROM messages WHERE source_message_id=?"), sourceMessageID(c.ID, ts(i))).Scan(&n))
+		assert.Equal(t, i != 3, n == 1, i)
+	}
+}
+
+func TestSkipRetentionResumedRepair(t *testing.T) {
+	f := testWorkspace(t)
+	f.scopes = "channels:read,channels:history,users:read,users:read.email"
+	f.convs = f.convs[:1]
+	imp, opts := testImporter(t, f)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "slack", SourceIdentifier: "T01:UME", ConversationID: f.convs[0].ID, Tier: conversationpolicy.Skip}}
+	_, err := imp.store.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	opts.Full = true
+	opts.Progress = func(string) { cancel() }
+	_, err = imp.Import(ctx, opts)
+	require.ErrorIs(t, err, context.Canceled)
+	opts.Progress = nil
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.False(t, requireResumeState(t, imp, sum.SourceID).RepairPending)
+}
+
+func TestSkipRetentionFullRepair(t *testing.T) {
+	f := testWorkspace(t)
+	f.convs = f.convs[:1]
+	c := f.convs[0]
+	c.Msgs = []fakeMsg{
+		{TS: ts(0), User: "UALICE", Text: "history"},
+		{TS: ts(1), User: "UALICE", Text: "removed"},
+	}
+	imp, opts := testImporter(t, f)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "slack", SourceIdentifier: "T01:UME", ConversationID: c.ID, Tier: conversationpolicy.Skip}}
+	_, err := imp.store.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	opts.Full = true
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Zero(t, sum.MessagesProcessed)
+	assert.False(t, requireResumeState(t, imp, sum.SourceID).RepairPending)
+	var n int
+	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM conversation_participants").Scan(&n))
+	assert.Positive(t, n)
+	require.NoError(t, imp.store.SetConversationPolicyOverride(t.Context(), sum.SourceID, c.ID, conversationpolicy.Full))
+	sum, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 2, sum.MessagesProcessed)
+	require.NoError(t, imp.store.SetConversationPolicyOverride(t.Context(), sum.SourceID, c.ID, conversationpolicy.Stub))
+	c.Msgs = c.Msgs[:1]
+	c.Msgs[0].Text = "edited history"
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	msg, err := msginspect.Message(imp.store, sourceMessageID(c.ID, ts(0)))
+	require.NoError(t, err)
+	assert.Equal(t, "edited history", msg.BodyText)
+	checkDeleted := func(offset int, want bool) {
+		t.Helper()
+		var deleted bool
+		require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(
+			"SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE source_message_id = ?"),
+			sourceMessageID(c.ID, ts(offset))).Scan(&deleted))
+		assert.Equal(t, want, deleted, "message %d", offset)
+	}
+	checkDeleted(0, false)
+	checkDeleted(1, true)
+
+	require.NoError(t, imp.store.SetConversationPolicyOverride(t.Context(), sum.SourceID, c.ID, conversationpolicy.Skip))
+	c.Msgs = nil
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	checkDeleted(0, false)
+	checkDeleted(1, true)
+}
+
+func TestSlackdumpStubRetention(t *testing.T) {
+	dir := coldPolicySlackdump(t, 2, []any{
+		map[string]any{"type": "message", "user": "UOTHER", "ts": ts(1), "thread_ts": ts(0), "parent_user_id": "USELF", "text": "reply"},
+		map[string]any{"type": "message", "user": "USELF", "ts": ts(0), "text": "mine"},
+		map[string]any{"type": "message", "user": "UOTHER", "ts": ts(2), "text": "hi <@USELF>"},
+		map[string]any{"type": "message", "user": "UOTHER", "ts": ts(3), "text": "noise", "files": []any{map[string]any{"id": "FILE", "name": "synthetic.txt", "size": 12}}},
+		map[string]any{"type": "message", "user": "UOTHER", "ts": ts(4), "thread_ts": ts(0), "text": "reply without parent author"},
+	})
+	st := testutil.NewTestStore(t)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "slackdump", SourceIdentifier: "TEAM:USELF", ConversationID: "ROOM", Tier: conversationpolicy.Stub}}
+	_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	sum, err := ImportSlackdump(t.Context(), st, dir, SlackdumpImportOptions{Me: "self@example.test"})
+	require.NoError(t, err)
+	assert.Equal(t, 3, sum.MessagesProcessed)
+	_, err = msginspect.Message(st, sourceMessageID("ROOM", ts(4)))
+	require.ErrorIs(t, err, sql.ErrNoRows)
+	assert.Zero(t, sum.AttachmentsSkipped)
+	assert.Zero(t, sum.AttachmentsDownloaded)
 }

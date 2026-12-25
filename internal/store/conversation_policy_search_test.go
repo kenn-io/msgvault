@@ -146,10 +146,10 @@ func TestConversationPolicySearchDefaultAndIncludeCold(t *testing.T) {
 	}{
 		{"subject:needle", []int64{ids["full"], ids["email"]}},
 		{"bodyneedle", []int64{ids["full"], ids["email"]}},
-		{"bodyneedle include:cold", []int64{ids["full"], ids["cold"], ids["email"]}},
-		{"subject:needle include:cold", []int64{ids["full"], ids["cold"], ids["email"]}},
+		{"bodyneedle include:cold", []int64{ids["full"], ids["cold"], ids["stub"], ids["skip"], ids["email"]}},
+		{"subject:needle include:cold", []int64{ids["full"], ids["cold"], ids["stub"], ids["skip"], ids["email"]}},
 		{"subject:needle | subject:absent", []int64{ids["full"], ids["email"]}},
-		{"subject:needle | subject:absent include:cold", []int64{ids["full"], ids["cold"], ids["email"]}},
+		{"subject:needle | subject:absent include:cold", []int64{ids["full"], ids["cold"], ids["stub"], ids["skip"], ids["email"]}},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			requirements := require.New(t)

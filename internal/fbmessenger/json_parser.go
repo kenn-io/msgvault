@@ -383,12 +383,12 @@ func resolveAttachments(absRoot string, m rawJSONMessage) []Attachment {
 }
 
 // resolveAttachmentURI returns the absolute path for a DYI attachment URI
-// relative to absRoot. DYI URIs are typically rooted at the "messages/"
+// relative to one of dirs or to absRoot. DYI URIs are typically rooted at the "messages/"
 // parent, which in the post-2024 layout lives at
 // absRoot/your_activity_across_facebook. We try both candidates and
 // return the first that stays inside absRoot and refers to an existing
 // file. Empty string if the path escapes the root or nothing matches.
-func resolveAttachmentURI(absRoot, uri string) string {
+func resolveAttachmentURI(absRoot, uri string, dirs ...string) string {
 	cleaned := filepath.Clean(uri)
 	if filepath.IsAbs(cleaned) {
 		return ""
@@ -397,11 +397,15 @@ func resolveAttachmentURI(absRoot, uri string) string {
 	if strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) || cleaned == ".." {
 		return ""
 	}
-	candidates := []string{
+	candidates := make([]string, 0, len(dirs)+3)
+	for _, dir := range dirs {
+		candidates = append(candidates, filepath.Join(dir, cleaned))
+	}
+	candidates = append(candidates,
 		filepath.Join(absRoot, "your_activity_across_facebook", cleaned),
 		filepath.Join(absRoot, "your_facebook_activity", cleaned),
 		filepath.Join(absRoot, cleaned),
-	}
+	)
 	var firstInside string
 	for _, full := range candidates {
 		absFull, err := filepath.Abs(full)

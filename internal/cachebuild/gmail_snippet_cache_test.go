@@ -1,4 +1,4 @@
-package cmd
+package cachebuild_test
 
 import (
 	"database/sql"

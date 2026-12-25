@@ -13666,6 +13666,8 @@ components:
           type: string
         name:
           type: string
+        notice:
+          type: string
         num_results:
           format: int64
           type: integer
