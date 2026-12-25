@@ -73,6 +73,28 @@ describe('ReadingPane header', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Open person' }));
     expect(onOpenPerson).toHaveBeenCalledWith(22);
   });
+
+  it('titles an unnamed conversation row by its counterpart and keeps untitled emails as (untitled)', () => {
+    const conv = renderPane(entryRow({
+      kind: 'conversation',
+      title: 'Conversation',
+      message_type: 'whatsapp',
+      conversation_type: 'direct_chat',
+      counterpart_label: 'Lena Fischer',
+      anchor_message_id: undefined
+    }));
+    expect(screen.getByRole('complementary', { name: 'Reading pane: Lena Fischer' })).toBeDefined();
+    conv.unmount();
+
+    renderPane(entryRow({
+      kind: 'message',
+      title: '',
+      message_type: 'email',
+      counterpart_label: 'Lena Fischer',
+      anchor_message_id: undefined
+    }));
+    expect(screen.getByRole('complementary', { name: 'Reading pane: (untitled)' })).toBeDefined();
+  });
 });
 
 describe('ReadingPane identity matches', () => {

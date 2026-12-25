@@ -112,6 +112,26 @@ func participantNameExpr(alias string) string {
 	)
 }
 
+// whatsappChatNamesSQL returns (conversation_id, name) for untitled direct
+// WhatsApp chats, omitting the owner matching the source account identifier.
+// When multiple distinct non-blank names remain (for example, a text export
+// imported without --me), it joins the first and last by sort order.
+func whatsappChatNamesSQL(chats, members, participants, nameExpr string) string {
+	return fmt.Sprintf(`
+		SELECT n.conversation_id,
+			CASE WHEN MIN(n.name) = MAX(n.name) THEN MIN(n.name) ELSE MIN(n.name) || ', ' || MAX(n.name) END AS name
+		FROM (
+			SELECT c.conversation_id, %s AS name
+			FROM (%s) c
+			JOIN %s cp ON cp.conversation_id = c.conversation_id
+			JOIN %s p ON p.id = cp.participant_id
+			WHERE COALESCE(p.phone_number, '') = '' OR p.phone_number <> COALESCE(c.account, '')
+		) n
+		WHERE n.name <> ''
+		GROUP BY n.conversation_id
+	`, nameExpr, chats, members, participants)
+}
+
 // sqliteSenderJoin binds a message's first "from" recipient row (mr_from) and
 // the resolved sender participant (p_sender), falling back to the direct
 // m.sender_id participant only when the message has no "from" recipient row.

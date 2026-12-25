@@ -483,3 +483,55 @@ func TestDuckDBTextContactDrillMatchesItsGroup(t *testing.T) {
 		}
 	}
 }
+
+func TestDuckDBListConversationsNamesUntitledDirectWhatsAppChats(t *testing.T) {
+	t.Parallel()
+	b := parquettest.NewBuilder(t)
+	wa := b.AddSourceWithType("+15551234567", "whatsapp")
+	im := b.AddSourceWithType("+15551234567", "imessage")
+	owner := b.AddPhoneParticipant("+15551234567", "Me")
+	lena := b.AddPhoneParticipant("+15558880001", "Lena Fischer")
+	phoneOnly := b.AddPhoneParticipant("+15558880002", "")
+	mira := b.AddParticipant("", "", "Mira")
+	rod := b.AddParticipant("", "", "Rod")
+
+	add := func(convID, srcID int64, msgType, convType, title string, members ...int64) {
+		b.AddMessage(parquettest.MessageOpt{
+			SourceID: srcID, ConversationID: convID, MessageType: msgType,
+			ConversationType: convType, ConversationTitle: title, SenderID: &members[0],
+		})
+		for _, pid := range members {
+			b.AddConversationParticipant(convID, pid)
+		}
+	}
+	add(101, wa, "whatsapp", "direct_chat", "", owner, lena)
+	add(102, wa, "whatsapp", "direct_chat", "", owner, phoneOnly)
+	add(103, wa, "whatsapp", "direct_chat", "", rod, mira)
+	add(104, wa, "whatsapp", "direct_chat", "", owner)
+	add(105, wa, "whatsapp", "direct_chat", "Stored Title", owner, lena)
+	add(106, wa, "whatsapp", "group_chat", "", owner, lena)
+	add(107, im, "imessage", "direct_chat", "", owner, lena)
+
+	rows, err := BuildEngine(b).ListConversations(t.Context(), TextFilter{
+		SortField: TextSortByName, SortDirection: SortAsc,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 7)
+
+	got := make(map[int64]string, len(rows))
+	titles := make([]string, len(rows))
+	for i, r := range rows {
+		got[r.ConversationID] = r.Title
+		titles[i] = r.Title
+	}
+	assert.Equal(t, map[int64]string{
+		101: "Lena Fischer",
+		102: "+15558880002",
+		103: "Mira, Rod",
+		104: "",
+		105: "Stored Title",
+		106: "",
+		107: "",
+	}, got)
+	assert.Equal(t, []string{"", "", "", "+15558880002", "Lena Fischer", "Mira, Rod", "Stored Title"}, titles)
+}

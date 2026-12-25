@@ -59,6 +59,33 @@ describe('EverythingTable', () => {
     expect(screen.getByText('Draft').closest('td')?.textContent).toContain('Unsent');
   });
 
+  it('titles unnamed conversation rows by counterpart and keeps untitled emails as (untitled)', () => {
+    render(EverythingTable, {
+      selection: new ExploreSelectionState(),
+      rows: [
+        row(1, {
+          key: 'conversation:1',
+          kind: 'conversation',
+          message_type: 'whatsapp',
+          conversation_type: 'direct_chat',
+          title: 'Conversation',
+          counterpart_label: 'Lena Fischer'
+        }),
+        row(2, {
+          key: 'message:2',
+          kind: 'message',
+          message_type: 'email',
+          title: '',
+          counterpart_label: 'Lena Fischer'
+        })
+      ]
+    });
+    expect(screen.getByRole('checkbox', { name: 'Select Lena Fischer' })).toBeDefined();
+    expect(screen.getByRole('row', { name: /Lena Fischer/ }).querySelector('.cell--title')?.textContent?.trim()).toBe('Lena Fischer');
+    expect(screen.getByRole('checkbox', { name: 'Select item' })).toBeDefined();
+    expect(screen.getByRole('row', { name: /\(untitled\)/ }).querySelector('.cell--title')?.textContent?.trim()).toBe('(untitled)');
+  });
+
   it('sorts by the Time header on wide screens and leaves no hidden button on a phone', async () => {
     const onTimeSort = vi.fn();
     const wide = render(EverythingTable, { rows: [row(1)], timeSort: 'asc', onTimeSort });
