@@ -92,6 +92,11 @@ Supported operators:
   received:    Exact confirmed address that received the mail
   account:     Exact confirmed address that received or sent the mail, or owns the calendar event
 
+Tables show mail and chat dates in your display time zone, but plain dates in
+before: and after: mean midnight UTC. To search a local date, use RFC3339 times
+with your UTC offset, for example after:2026-06-30T00:00:00-04:00
+before:2026-07-01T00:00:00-04:00.
+
 Unlike --account, which selects a whole archive source, account: matches only
 messages attributed to that address.
 
