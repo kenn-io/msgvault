@@ -551,39 +551,6 @@ func TestFillsUncheckedMailWithCompleteCoverage(t *testing.T) {
 	}
 }
 
-func TestTimelineListsQuestionWithoutSavingEvidence(t *testing.T) {
-	t.Parallel()
-	f := storetest.New(t)
-	sentAt := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
-	f.PersistEmail(storetest.EmailSpec{
-		From:    "alice@example.test",
-		To:      []string{storetest.OwnerAddress},
-		Subject: "Contract draft",
-		Body:    "Can you send the contract?",
-		SentAt:  sentAt,
-	})
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
-	require.NoError(t, err)
-	_, err = projector.RunOnce(t.Context())
-	require.NoError(t, err)
-
-	srv := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
-	srv.clock = func() time.Time { return sentAt.Add(48 * time.Hour) }
-	shutdownLoopServer(t, srv)
-
-	rec := httptest.NewRecorder()
-	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?date=2026-10-22", nil))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var tl timeline.Timeline
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
-	require.Len(t, tl.OpenLoops, 1)
-	assert.False(t, tl.LoopsIncomplete)
-
-	var saved int
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence`).Scan(&saved))
-	assert.Zero(t, saved)
-}
-
 func TestTimelineFillsUncheckedChatEvidence(t *testing.T) {
 	t.Parallel()
 	f := storetest.New(t)
@@ -615,20 +582,32 @@ func TestTimelineFillsUncheckedChatEvidence(t *testing.T) {
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(t, err)
 
-	srv := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
 	srv.clock = func() time.Time { return sentAt.Add(48 * time.Hour) }
 	t.Cleanup(func() { shutdownLoopServer(t, srv) })
 
-	rec := httptest.NewRecorder()
-	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?date=2026-10-22", nil))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var tl timeline.Timeline
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
-	require.Len(t, tl.OpenLoops, 1)
-	assert.False(t, tl.LoopsIncomplete)
+	requestTimeline := func() {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?date=2026-10-22", nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var tl timeline.Timeline
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
+		require.Len(t, tl.OpenLoops, 1)
+		assert.False(t, tl.LoopsIncomplete)
+	}
 
-	srv.importWG.Wait()
+	srv.importsClosed = true
+	requestTimeline()
 	var saved int
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence`).Scan(&saved))
+	assert.Zero(t, saved)
+
+	srv.importsClosed = false
+	requestTimeline()
+	srv.importWG.Wait()
 	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence WHERE facts IS NOT NULL`).Scan(&saved))
 	assert.Equal(t, 1, saved)
 }
