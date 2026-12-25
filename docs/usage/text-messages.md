@@ -517,6 +517,7 @@ two other senders, and a title alone does not create participants.
 | `--me` | (required) | Your phone number or email address; determines outgoing identity |
 | `--timezone` | local IANA zone (required on Windows) | Timezone used for dates without an explicit offset |
 | `--contacts` | — | vCard file used to fill empty participant names by phone or email |
+| `--no-default-identity` | `false` | Do not auto-confirm the `--me` value as this source's "me" identity |
 
 Pass `--timezone` if the export came from a different timezone or your local
 zone cannot be resolved. When you omit `--timezone`, msgvault resolves the
@@ -667,6 +668,7 @@ pass `--format html`, `--format json`, or `--format both`.
 | `--limit` | `0` | Limit number of messages (for testing) |
 | `--no-resume` | `false` | Start fresh instead of resuming an interrupted import |
 | `--checkpoint-interval` | `200` | Save progress every N messages |
+| `--no-default-identity` | `false` | Do not auto-confirm the `--me` value as this source's "me" identity |
 
 ### Examples
 
@@ -693,6 +695,13 @@ msgvault import-synctech-sms <path> --owner-phone <your-number>
 You must pass `--owner-phone` in E.164 format. The importer can bring in SMS,
 MMS, call logs, and MMS attachments from local XML or ZIP backup files.
 
+An MMS among three or more people, including you, is archived as a group chat.
+If a received MMS does not say who sent it, msgvault shows no sender.
+
+If the backup lists your own number in national form, such as `07700900000` for
+`+447700900000`, msgvault counts it as another person. A one-to-one picture
+message can then show as a group chat.
+
 ### Flags
 
 | Flag | Default | Description |
@@ -702,6 +711,7 @@ MMS, call logs, and MMS attachments from local XML or ZIP backup files.
 | `--mms` | `true` | Import MMS records |
 | `--calls` | `true` | Import call logs |
 | `--attachments` | `true` | Import MMS attachments |
+| `--no-default-identity` | `false` | Do not auto-confirm the phone number as this source's "me" identity |
 
 ### Examples
 

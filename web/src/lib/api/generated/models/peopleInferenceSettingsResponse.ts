@@ -12,5 +12,7 @@ export interface PeopleInferenceSettingsResponse {
   running_enabled: boolean;
   running_fingerprint?: string;
   running_name?: string;
+  shared_label?: string;
+  shared_model?: string;
   [key: string]: unknown;
 }

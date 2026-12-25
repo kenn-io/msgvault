@@ -3469,6 +3469,7 @@ msgvault import-imazing-csv ~/Downloads/messages-export \
 | `--me` | (required) | Your phone number or email address |
 | `--timezone` | local IANA zone (required on Windows) | Timezone used for dates that do not include an offset |
 | `--contacts` | — | vCard file used to fill empty participant names |
+| `--no-default-identity` | `false` | Do not auto-confirm the `--me` value as this source's "me" identity |
 
 The importer accepts comma-, tab-, and semicolon-delimited CSV files with named
 iMazing headers and produces deterministic results across reruns. Available
@@ -3789,6 +3790,7 @@ run the import on that host with `--local`.
 | `--limit` | `0` | Limit number of messages (for testing) |
 | `--no-resume` | `false` | Start fresh, ignoring interrupted progress |
 | `--checkpoint-interval` | `200` | Save progress every N messages |
+| `--no-default-identity` | `false` | Do not auto-confirm the `--me` value as this source's "me" identity |
 
 See [Text Messages](/docs/usage/text-messages/) for usage examples.
 
@@ -3812,6 +3814,7 @@ run the import on that host with `--local`.
 | `--mms` | `true` | Import MMS records |
 | `--calls` | `true` | Import call logs |
 | `--attachments` | `true` | Import MMS attachments |
+| `--no-default-identity` | `false` | Do not auto-confirm the phone number as this source's "me" identity |
 
 See [Text Messages](/docs/usage/text-messages/) for usage examples.
 

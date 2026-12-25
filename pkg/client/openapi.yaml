@@ -12179,6 +12179,7 @@ components:
             - openai
             - openrouter
             - venice
+            - shared
           type: string
         retention_posture:
           minLength: 1
@@ -12241,6 +12242,8 @@ components:
           type: string
         source_until:
           type: string
+        supplier_label:
+          type: string
         training_posture:
           type: string
       required:
@@ -12287,6 +12290,10 @@ components:
         running_fingerprint:
           type: string
         running_name:
+          type: string
+        shared_label:
+          type: string
+        shared_model:
           type: string
       required:
         - profiles

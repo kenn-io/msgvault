@@ -51,6 +51,7 @@ var (
 	waitForBackgroundServeReadyForRun     = waitForBackgroundServeReady
 	stopDaemonRuntimeForUpgrade           = stopDaemonRuntimeForUpgradeImpl
 	requestDaemonShutdownForRun           = requestDaemonShutdown
+	findDaemonProcessForRun               = os.FindProcess
 	newServeBackgroundCommandForRun       = exec.Command
 	configureServeBackgroundCommandForRun = configureServeBackgroundCommand
 )
@@ -612,7 +613,7 @@ func stopDaemonRuntimeRecord(
 ) error {
 	switch runtimeRecordIdentity(rec) {
 	case createTimeMatch:
-		return stopDaemonProcess(out, rec, apiKey, grace, logger)
+		return stopDaemonProcess(out, dataDir, rec, apiKey, grace, logger)
 	case createTimeMismatch:
 		proof, err := probeDaemonRuntimeIdentity(context.Background(), rec)
 		if err != nil {
@@ -666,12 +667,19 @@ func processIdentityConfirmed(rec daemon.RuntimeRecord) bool {
 	return processCreateTimeMatches(rec.PID, rec.Metadata[runtimeCreateTime])
 }
 
-func stopDaemonProcess(out io.Writer, rec daemon.RuntimeRecord, apiKey string, grace time.Duration, logger *slog.Logger) error {
+func stopDaemonProcess(out io.Writer, dataDir string, rec daemon.RuntimeRecord, apiKey string, grace time.Duration, logger *slog.Logger) error {
 	logger = repairLogger(logger)
 	if !processIdentityConfirmed(rec) {
 		return fmt.Errorf("cannot confirm pid %d is the recorded msgvault daemon", rec.PID)
 	}
-	process, err := os.FindProcess(rec.PID)
+	process, err := findDaemonProcessForRun(rec.PID)
+	// Windows refuses to open a daemon started from an administrator window.
+	if errors.Is(err, os.ErrPermission) {
+		if stopErr := stopDaemonByAuthenticatedEndpoint(out, dataDir, rec, apiKey, grace); stopErr != nil {
+			return fmt.Errorf("find process: %w; stop by shutdown endpoint: %w", err, stopErr)
+		}
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("find process: %w", err)
 	}
@@ -710,9 +718,10 @@ func stopDaemonProcess(out io.Writer, rec daemon.RuntimeRecord, apiKey string, g
 }
 
 // stopDaemonByAuthenticatedEndpoint is the only stop path permitted when OS
-// process identity is indeterminate. The caller has already verified endpoint
-// possession of the private runtime secret. This function deliberately never
-// opens or signals rec.PID; completion is established by release of the
+// process identity is indeterminate or the process cannot be opened. The caller
+// has already verified endpoint possession of the private runtime secret or
+// confirmed the process identity. This function deliberately never opens or
+// signals rec.PID; completion is established by release of the
 // daemon's ownership lock instead.
 func stopDaemonByAuthenticatedEndpoint(
 	out io.Writer,
