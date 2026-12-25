@@ -522,7 +522,9 @@ func (s *Store) ReleaseWork(
 					SET state = 'retry_wait', next_action_at = ?, failure_class = ?,
 					    attempt_count = attempt_count + 1,
 					    lease_owner = NULL, lease_until = NULL
-					WHERE id = ? AND run_id = ? AND lease_owner = ? AND lease_fence = ?`,
+					WHERE id = ? AND run_id = ? AND lease_owner = ? AND lease_fence = ?
+					  AND state IN ('queued', 'starting', 'pending', 'retry_wait')
+					  AND NOT (state = 'starting' AND dispatch_authorized_at IS NOT NULL)`,
 					release.NextActionAt.UTC(), release.Failure.Class, token.AttemptID,
 					token.RunID, token.Owner, token.Fence)
 				if err != nil {
@@ -1255,7 +1257,8 @@ func (s *Store) schedulePersonEnrichmentAction(
 			SET state = ?, next_action_at = ?, failure_class = ?,
 			    attempt_count = attempt_count + ?,
 			    dispatch_authorized_at = NULL, lease_owner = NULL, lease_until = NULL
-			WHERE id = ? AND run_id = ? AND lease_owner = ? AND lease_fence = ?`,
+			WHERE id = ? AND run_id = ? AND lease_owner = ? AND lease_fence = ?
+			  AND state <> 'uncertain_start'`,
 			state, next, failureClass, incrementAttempt,
 			token.AttemptID, token.RunID, token.Owner, token.Fence)
 		if err != nil {

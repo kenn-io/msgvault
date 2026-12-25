@@ -2722,3 +2722,116 @@ func TestWorkerManualRetryClearsCredentialPause(t *testing.T) {
 	opts.PauseSince = now
 	assert.Empty(t, lookup(f.person.ID, "first"))
 }
+
+type failOnceRequestInputStore struct {
+	personenrichment.WorkStore
+	failNext atomic.Bool
+}
+
+func (s *failOnceRequestInputStore) LoadRequestInput(
+	ctx context.Context, lease personenrichment.WorkLease,
+) (personenrichment.RequestInput, error) {
+	if s.failNext.CompareAndSwap(true, false) {
+		return personenrichment.RequestInput{}, errors.New("temporary request read error")
+	}
+	return s.WorkStore.LoadRequestInput(ctx, lease)
+}
+
+func TestWorkerReclaimedUncertainStartReadErrorIsNotReplayed(t *testing.T) {
+	checks := assert.New(t)
+	requirements := require.New(t)
+	f := newWorkerFixture(t, "uncertain-read-error", nil)
+	f.enqueue(t)
+
+	now := f.now
+	clock := func() time.Time { return now }
+	store.SetPersonEnrichmentClockForTest(f.store, clock)
+
+	var starts atomic.Int64
+	started := make(chan struct{})
+	release := make(chan struct{})
+	provider := &functionProvider{
+		start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+			n := starts.Add(1)
+			if n == 1 {
+				close(started)
+				<-release
+				return personenrichment.Attempt{}, errors.New("first worker stalled")
+			}
+			result := workerResult(t, request, f.target, fmt.Sprintf("duplicate-%d", n), "", false, "", personenrichment.Cost{})
+			return personenrichment.Attempt{
+				State: personenrichment.AttemptComplete, RequestID: result.RequestID,
+				AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion,
+				ProgramFingerprint: workerProgramFingerprint(t, false, ""), Result: &result,
+			}, nil
+		},
+		poll: func(context.Context, personenrichment.Attempt) (personenrichment.Result, error) {
+			return personenrichment.Result{}, errors.New("unexpected poll")
+		},
+	}
+	factories := map[string]personenrichment.ProviderFactory{
+		f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+			return provider, nil
+		},
+	}
+	configs := map[string]personenrichment.ProviderConfig{f.config.Name: f.config}
+
+	opts1 := f.options(configs)
+	opts1.Owner = "worker-1"
+	opts1.Clock = clock
+	worker1, err := personenrichment.NewWorker(
+		noOpRenewStore{WorkStore: f.store}, f.store,
+		f.gate(t, func(string) (string, bool) { return "test-key", true }),
+		factories, opts1)
+	requirements.NoError(err)
+
+	done1 := make(chan error, 1)
+	go func() {
+		_, runErr := worker1.RunOnce(t.Context(), f.run.ID)
+		done1 <- runErr
+	}()
+	<-started
+
+	// Expire worker-1's lease so worker-2 reclaims the starting attempt as uncertain_start.
+	now = now.Add(opts1.LeaseDuration + time.Second)
+	flakyStore := &failOnceRequestInputStore{WorkStore: f.store}
+	flakyStore.failNext.Store(true)
+	opts2 := f.options(configs)
+	opts2.Owner = "worker-2"
+	opts2.Clock = clock
+	worker2, err := personenrichment.NewWorker(
+		flakyStore, f.store,
+		f.gate(t, func(string) (string, bool) { return "test-key", true }),
+		factories, opts2)
+	requirements.NoError(err)
+
+	processed, err := worker2.RunOnce(t.Context(), f.run.ID)
+	requirements.NoError(err)
+	checks.True(processed)
+
+	close(release)
+	<-done1
+
+	// Advance past any retry backoff and run a healthy worker.
+	now = now.Add(time.Hour)
+	opts3 := f.options(configs)
+	opts3.Owner = "worker-3"
+	opts3.Clock = clock
+	worker3, err := personenrichment.NewWorker(
+		f.store, f.store,
+		f.gate(t, func(string) (string, bool) { return "test-key", true }),
+		factories, opts3)
+	requirements.NoError(err)
+
+	processed, err = worker3.RunOnce(t.Context(), f.run.ID)
+	requirements.NoError(err)
+	checks.False(processed)
+	checks.Equal(int64(1), starts.Load())
+
+	attempts, err := f.store.ListPersonEnrichmentAttemptsContext(t.Context(), store.PersonEnrichmentAttemptFilter{
+		PersonID: f.person.ID, RunID: f.run.ID, Limit: 10,
+	})
+	requirements.NoError(err)
+	requirements.Len(attempts, 1)
+	checks.Equal("uncertain_start", attempts[0].State)
+}

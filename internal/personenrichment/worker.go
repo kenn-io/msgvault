@@ -788,6 +788,11 @@ func (w *Worker) releaseRetry(
 	input *RequestInput,
 	failure SafeFailure,
 ) error {
+	if lease.ActiveAttempt != nil &&
+		(lease.ActiveAttempt.State == "uncertain_start" || lease.ActiveAttempt.State == "starting") {
+		return w.work.MarkUncertainStart(ctx, lease.Token,
+			safeFailure(FailureUncertainStart, 0, lease.ActiveAttempt.RequestID, "start outcome is uncertain"))
+	}
 	attempt := int64(0)
 	if lease.ActiveAttempt != nil {
 		attempt = activeAttemptCount(lease)
