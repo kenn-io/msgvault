@@ -370,8 +370,9 @@ jobs:
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
-      # mold's libexec directory holds an `ld`, so the test programs, which each
-      # link all of DuckDB, use mold in this and the other Linux test jobs.
+      # Most test programs contain all of DuckDB, so linking takes much of the time.
+      # mold's libexec directory holds an `ld`, which gcc finds through the PATH.
+      # The other Linux test jobs do the same.
       - name: Install SQLite development headers and linker
         run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev mold && echo /usr/libexec/mold >> "$GITHUB_PATH"
 
