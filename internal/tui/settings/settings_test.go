@@ -1,4 +1,4 @@
-package tui
+package settings
 
 import (
 	"context"
@@ -11,48 +11,23 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/tui/contactform"
+	"go.kenn.io/msgvault/internal/tui/render"
 	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
-
-func TestSettingsShortcutPreservesAndRestoresContentNavigation(t *testing.T) {
-	assertions := assert.New(t)
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{settingsFixture()}}
-	model := NewBuilder().Build()
-	model.settingsBackend = backend
-	model.mode = modePeople
-	model.peopleState.level = peopleLevelDirectory
-	model.peopleState.cursor = 4
-
-	model, load := sendKey(t, model, key(','))
-	require.NotNil(t, load)
-	assertions.True(model.settings.active)
-	assertions.Equal(modePeople, model.mode)
-	assertions.Equal(peopleLevelDirectory, model.peopleState.level)
-	assertions.Equal(4, model.peopleState.cursor)
-
-	model = sendSettingsMsg(t, model, load())
-	model, _ = sendKey(t, model, keyEsc())
-
-	assertions.False(model.settings.active)
-	assertions.Equal(modePeople, model.mode)
-	assertions.Equal(peopleLevelDirectory, model.peopleState.level)
-	assertions.Equal(4, model.peopleState.cursor)
-}
 
 func TestSettingsLoadGenerationSurvivesCloseAndReopen(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	model := NewBuilder().Build()
+	model := newTestModel(100, 24)
 	model.settingsBackend = &fakeSettingsBackend{}
 
-	model, firstLoad := sendKey(t, model, key(','))
+	model, firstLoad := model.Update(key(','))
 	requirements.NotNil(firstLoad)
 	firstRequestID := model.settings.requestID
-	model, _ = sendKey(t, model, keyEsc())
+	model, _ = model.Update(keyEsc())
 	requirements.False(model.settings.active)
 
-	model, secondLoad := sendKey(t, model, key(','))
+	model, secondLoad := model.Update(key(','))
 	requirements.NotNil(secondLoad)
 	secondRequestID := model.settings.requestID
 	requirements.Greater(secondRequestID, firstRequestID)
@@ -75,128 +50,44 @@ func TestSettingsLoadGenerationSurvivesCloseAndReopen(t *testing.T) {
 	assertions.Equal("Fresh setting", model.settings.fields[0].Label)
 
 	value := "sql"
-	model.settings.drafts["analytics.engine"] = SettingUpdate{
-		Key: "analytics.engine", Value: &SettingValue{String: &value},
+	model.settings.drafts["analytics.engine"] = Update{
+		Key: "analytics.engine", Value: &Value{String: &value},
 	}
-	model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	model, save := model.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	requirements.NotNil(save)
 	saveRequestID := model.settings.requestID
 	requirements.Greater(saveRequestID, secondRequestID)
 	model = sendSettingsMsg(t, model, settingsSavedMsg{
 		snapshot: fresh, requestID: saveRequestID,
 	})
-	model, _ = sendKey(t, model, keyEsc())
-	model, thirdLoad := sendKey(t, model, key(','))
+	model, _ = model.Update(keyEsc())
+	model, thirdLoad := model.Update(key(','))
 	requirements.NotNil(thirdLoad)
 	assertions.Greater(model.settings.requestID, saveRequestID)
 }
 
-func TestSettingsShortcutAppearsInEveryModeHelp(t *testing.T) {
-	for _, mode := range []tuiMode{modeEmail, modeTexts, modeMeetings, modePeople} {
-		model := NewBuilder().WithSize(100, 80).Build()
-		model.mode = mode
-		assert.Contains(t, tuitest.StripANSI(model.renderHelpModal()), ",           Open Settings")
-	}
-}
-
-func TestSettingsShortcutDoesNotStealCommaFromActiveTextInputs(t *testing.T) {
-	t.Run("email search", func(t *testing.T) {
-		model := NewBuilder().Build()
-		model, _ = sendKey(t, model, key('/'))
-		require.True(t, model.inlineSearchActive)
-
-		model, _ = sendKey(t, model, key(','))
-
-		assert.False(t, model.settings.active)
-		assert.Equal(t, ",", model.searchInput.Value())
-	})
-
-	t.Run("meeting search", func(t *testing.T) {
-		model := NewBuilder().Build()
-		model.mode = modeMeetings
-		model, _ = sendKey(t, model, key('/'))
-		require.True(t, model.meetingState.searchActive)
-
-		model, _ = sendKey(t, model, key(','))
-
-		assert.False(t, model.settings.active)
-		assert.Equal(t, ",", model.meetingState.searchInput.Value())
-	})
-
-	t.Run("people search", func(t *testing.T) {
-		model := NewBuilder().Build()
-		model.mode = modePeople
-		model, _ = sendKey(t, model, key('/'))
-		require.True(t, model.peopleState.directory.SearchActive)
-
-		model, _ = sendKey(t, model, key(','))
-
-		assert.False(t, model.settings.active)
-		assert.Equal(t, ",", model.peopleState.directory.SearchInput.Value())
-	})
-
-	t.Run("message detail search", func(t *testing.T) {
-		model := NewBuilder().Build()
-		model.level = levelMessageDetail
-		model, _ = sendKey(t, model, key('/'))
-		require.True(t, model.detailSearchActive)
-
-		model, _ = sendKey(t, model, key(','))
-
-		assert.False(t, model.settings.active)
-		assert.Equal(t, ",", model.detailSearchInput.Value())
-	})
-
-	t.Run("attribute editor", func(t *testing.T) {
-		model := NewBuilder().Build()
-		model.mode = modePeople
-		model.peopleState.form = contactform.Field()
-
-		model, _ = sendKey(t, model, key(','))
-
-		assert.False(t, model.settings.active)
-		assert.Equal(t, ",", model.peopleState.form.NameInput.Value())
-	})
-}
-
-func TestSettingsRendersAboveFrozenContentTransitionAndRestoresIt(t *testing.T) {
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{settingsFixture()}}
-	model := NewBuilder().WithSize(100, 24).Build()
-	model.settingsBackend = backend
-	model.transitionBuffer = "exact frozen content frame"
-
-	model, load := sendKey(t, model, key(','))
-	model = sendSettingsMsg(t, model, load())
-	settingsView := model.View().Content
-	assert.Contains(t, settingsView, "Settings")
-	assert.NotContains(t, settingsView, "exact frozen content frame")
-
-	model, _ = sendKey(t, model, keyEsc())
-	assert.Equal(t, "exact frozen content frame", model.View().Content)
-}
-
 func TestSettingsOmitsBrowserOnlyFields(t *testing.T) {
 	assertions := assert.New(t)
-	snapshot := SettingsSnapshot{
+	snapshot := Snapshot{
 		ETag: "etag-1",
-		Groups: []SettingsGroup{
+		Groups: []Group{
 			{ID: "browser", Label: "Browser"},
 			{ID: "server", Label: "Server"},
 		},
-		Fields: []SettingField{
+		Fields: []Field{
 			{
 				Key: "web.theme", Group: "browser", Label: "Theme",
-				Kind: SettingKindString, Value: stringSettingValue("dark"),
+				Kind: KindString, Value: stringSettingValue("dark"),
 			},
 			{
 				Key: "server.bind_addr", Group: "server", Label: "Bind address",
-				Kind: SettingKindString, Value: stringSettingValue("127.0.0.1"),
+				Kind: KindString, Value: stringSettingValue("127.0.0.1"),
 			},
 		},
 	}
 	model := loadedSettingsModel(t, snapshot)
 
-	view := model.renderView()
+	view := model.View()
 	assertions.Contains(view, "Server")
 	assertions.Contains(view, "Bind address")
 	assertions.NotContains(view, "web.theme")
@@ -206,61 +97,61 @@ func TestSettingsOmitsBrowserOnlyFields(t *testing.T) {
 
 func TestSettingsWideAndNarrowNavigationUseTheSameDraft(t *testing.T) {
 	assertions := assert.New(t)
-	snapshot := SettingsSnapshot{
+	snapshot := Snapshot{
 		ETag: "etag-1",
-		Groups: []SettingsGroup{
+		Groups: []Group{
 			{ID: "archive", Label: "Archive"},
 			{ID: "search", Label: "Search"},
 		},
-		Fields: []SettingField{
+		Fields: []Field{
 			{
 				Key: "analytics.engine", Group: "archive", Label: "Analytics engine",
-				Kind: SettingKindString, Value: stringSettingValue("auto"), Options: []string{"auto", "sql"},
+				Kind: KindString, Value: stringSettingValue("auto"), Options: []string{"auto", "sql"},
 			},
 			{
 				Key: "vector.enabled", Group: "search", Label: "Semantic search",
-				Kind: SettingKindBoolean, Value: boolSettingValue(false),
+				Kind: KindBoolean, Value: boolSettingValue(false),
 			},
 		},
 	}
 	model := loadedSettingsModel(t, snapshot)
-	assertions.Contains(model.renderView(), "Archive")
-	assertions.Contains(model.renderView(), "Analytics engine")
+	assertions.Contains(model.View(), "Archive")
+	assertions.Contains(model.View(), "Analytics engine")
 
-	model, _ = sendKey(t, model, key('l'))
+	model, _ = model.Update(key('l'))
 	assertions.Equal("search", model.settings.currentGroup())
-	model, _ = sendKey(t, model, key(' '))
+	model, _ = model.Update(key(' '))
 	require.True(t, model.settings.dirty())
 
-	model = resizeModel(t, model, 60, 24)
+	model.Resize(60, 24)
 	model.settings.narrowFields = false
-	categories := model.renderView()
+	categories := model.View()
 	assertions.Contains(categories, "Categories")
 	assertions.NotContains(categories, "Semantic search")
-	model, _ = sendKey(t, model, keyEnter())
-	assertions.Contains(model.renderView(), "Semantic search")
-	assertions.Contains(model.renderView(), "enabled")
+	model, _ = model.Update(keyEnter())
+	assertions.Contains(model.View(), "Semantic search")
+	assertions.Contains(model.View(), "enabled")
 }
 
 func TestSettingsRendersFieldMetadata(t *testing.T) {
-	snapshot := SettingsSnapshot{
+	snapshot := Snapshot{
 		ETag:   "etag-1",
-		Groups: []SettingsGroup{{ID: "archive", Label: "Archive"}},
-		Fields: []SettingField{{
+		Groups: []Group{{ID: "archive", Label: "Archive"}},
+		Fields: []Field{{
 			Key: "analytics.builder_threads", Group: "archive", Label: "Builder threads",
-			Description: "Threads used for cache builds.", Kind: SettingKindInteger,
+			Description: "Threads used for cache builds.", Kind: KindInteger,
 			Value: intSettingValue(2), ReadOnly: true, RestartRequired: true,
-			Validation: SettingValidation{Hint: "Between 1 and 16."},
+			Validation: Validation{Hint: "Between 1 and 16."},
 		}},
 	}
 	model := loadedSettingsModel(t, snapshot)
 
-	view := model.renderView()
+	view := model.View()
 	assert.Contains(t, view, "Threads used for cache builds")
 	assert.Contains(t, view, "read-only")
 	assert.Contains(t, view, "restart required")
 	assert.Contains(t, view, "Validation: Between 1 and 16")
-	model, _ = sendKey(t, model, keyEnter())
+	model, _ = model.Update(keyEnter())
 	assert.False(t, model.settings.editing)
 	assert.False(t, model.settings.dirty())
 }
@@ -268,38 +159,38 @@ func TestSettingsRendersFieldMetadata(t *testing.T) {
 func TestSettingsSelectEditorAndSavePublishTypedDraft(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	initial := SettingsSnapshot{
+	initial := Snapshot{
 		ETag:   "etag-old",
-		Groups: []SettingsGroup{{ID: "archive", Label: "Archive"}},
-		Fields: []SettingField{{
+		Groups: []Group{{ID: "archive", Label: "Archive"}},
+		Fields: []Field{{
 			Key: "analytics.engine", Group: "archive", Label: "Analytics engine",
-			Kind: SettingKindString, Value: stringSettingValue("auto"),
+			Kind: KindString, Value: stringSettingValue("auto"),
 			Options: []string{"auto", "sql", "duckdb"}, RestartRequired: true,
 		}},
 	}
 	saved := initial
 	saved.ETag = "etag-new"
 	saved.PendingRestart = true
-	saved.Fields = append([]SettingField(nil), initial.Fields...)
+	saved.Fields = append([]Field(nil), initial.Fields...)
 	saved.Fields[0].Value = stringSettingValue("sql")
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{initial}, save: saved}
+	backend := &fakeSettingsBackend{loads: []Snapshot{initial}, save: saved}
 	model := loadedSettingsModelWithBackend(t, backend)
 
-	model, _ = sendKey(t, model, keyEnter())
+	model, _ = model.Update(keyEnter())
 	assertions.True(model.settings.editing)
-	model, _ = sendKey(t, model, key('l'))
-	model, _ = sendKey(t, model, keyEnter())
+	model, _ = model.Update(key('l'))
+	model, _ = model.Update(keyEnter())
 	assertions.True(model.settings.dirty())
-	assertions.Contains(model.renderView(), "sql")
+	assertions.Contains(model.View(), "sql")
 
-	model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	model, save := model.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	requirements.NotNil(save)
 	model = sendSettingsMsg(t, model, save())
 
 	assertions.False(model.settings.dirty())
 	assertions.Equal("etag-new", model.settings.etag)
 	assertions.True(model.settings.pendingRestart)
-	assertions.Contains(model.renderView(), "Settings saved")
+	assertions.Contains(model.View(), "Settings saved")
 	requirements.Len(backend.saves, 1)
 	requirements.Len(backend.saves[0].Updates, 1)
 	assertions.Equal("analytics.engine", backend.saves[0].Updates[0].Key)
@@ -310,70 +201,70 @@ func TestSettingsSelectEditorAndSavePublishTypedDraft(t *testing.T) {
 
 func TestSettingsInvalidNumberKeepsEditorAndDraftsUnchanged(t *testing.T) {
 	minimum := 1.0
-	snapshot := SettingsSnapshot{
+	snapshot := Snapshot{
 		ETag:   "etag-1",
-		Groups: []SettingsGroup{{ID: "archive", Label: "Archive"}},
-		Fields: []SettingField{{
+		Groups: []Group{{ID: "archive", Label: "Archive"}},
+		Fields: []Field{{
 			Key: "analytics.builder_threads", Group: "archive", Label: "Builder threads",
-			Kind: SettingKindInteger, Validation: SettingValidation{
+			Kind: KindInteger, Validation: Validation{
 				Hint: "At least one thread.", Minimum: &minimum,
 			},
 		}},
 	}
 	model := loadedSettingsModel(t, snapshot)
-	model, _ = sendKey(t, model, keyEnter())
-	model, _ = sendKey(t, model, key('0'))
-	model, _ = sendKey(t, model, keyEnter())
+	model, _ = model.Update(keyEnter())
+	model, _ = model.Update(key('0'))
+	model, _ = model.Update(keyEnter())
 
 	assert.True(t, model.settings.editing)
 	assert.False(t, model.settings.dirty())
-	assert.Contains(t, model.renderView(), "Invalid value: value must be at least 1")
+	assert.Contains(t, model.View(), "Invalid value: value must be at least 1")
 }
 
 func TestSettingsSecretInputAndDraftNeverRenderSecretBytes(t *testing.T) {
 	assertions := assert.New(t)
 	const secret = "credential-must-never-render"
-	snapshot := SettingsSnapshot{
+	snapshot := Snapshot{
 		ETag:   "etag-1",
-		Groups: []SettingsGroup{{ID: "search", Label: "Search"}},
-		Fields: []SettingField{{
+		Groups: []Group{{ID: "search", Label: "Search"}},
+		Fields: []Field{{
 			Key: "vector.embeddings.api_key", Group: "search", Label: "Embedding API key",
-			Kind: SettingKindSecret, CredentialID: "vector.embeddings",
+			Kind: KindSecret, CredentialID: "vector.embeddings",
 			Secret: &SecretSettingState{Configured: true, Source: "environment"},
 		}},
 	}
 	model := loadedSettingsModel(t, snapshot)
 	assertions.Contains(model.settingsFooter(), "[x] Clear")
 
-	model, _ = sendKey(t, model, keyEnter())
+	model, _ = model.Update(keyEnter())
 	for _, r := range secret {
-		model, _ = sendKey(t, model, key(r))
-		assertions.NotContains(model.renderView(), secret)
+		model, _ = model.Update(key(r))
+		assertions.NotContains(model.View(), secret)
 	}
-	editingView := model.renderView()
+	editingView := model.View()
 	assertions.NotContains(editingView, secret)
 	assertions.Contains(editingView, "*")
 
-	model, _ = sendKey(t, model, keyEnter())
-	committedView := model.renderView()
+	model, _ = model.Update(keyEnter())
+	committedView := model.View()
 	assertions.NotContains(committedView, secret)
 	assertions.Contains(committedView, "configured")
 	assertions.Contains(committedView, "environment")
 }
 
 func TestSettingsProviderCredentialClearExplainsEnvironmentFallback(t *testing.T) {
-	model := loadedSettingsModel(t, SettingsSnapshot{
+	model := loadedSettingsModel(t, Snapshot{
 		ETag:           "config-current",
 		CredentialETag: "credentials-current",
-		Groups:         []SettingsGroup{{ID: "search", Label: "Search"}},
-		Fields: []SettingField{{
+		Groups:         []Group{{ID: "search", Label: "Search"}},
+		Fields: []Field{{
 			Key: "vector.embeddings.api_key", Group: "search", Label: "Embedding API key",
-			Kind: SettingKindSecret, CredentialID: "vector.embeddings",
+			Kind: KindSecret, CredentialID: "vector.embeddings",
 			Secret: &SecretSettingState{Configured: true, Source: "environment"},
 		}},
 	})
 
-	model, _ = sendKey(t, model, key('x'))
+	model, _ = model.Update(key('x'))
 	field, ok := model.settings.selectedField()
 	require.True(t, ok)
 	display := model.secretSettingDisplay(field)
@@ -385,33 +276,33 @@ func TestSettingsLegacyConfigSecretUsesConfigLaneAndCtrlSSavesActiveEditor(t *te
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	const secret = "config-secret-must-never-render"
-	initial := SettingsSnapshot{
+	initial := Snapshot{
 		ETag:           "config-old",
 		CredentialETag: "credentials-current",
-		Groups:         []SettingsGroup{{ID: "integrations", Label: "Integrations"}},
-		Fields: []SettingField{{
+		Groups:         []Group{{ID: "integrations", Label: "Integrations"}},
+		Fields: []Field{{
 			Key: "integrations.tasks.api_key", Group: "integrations", Label: "Tasks API key",
-			Kind: SettingKindSecret, Secret: &SecretSettingState{Configured: false, Source: "none"},
+			Kind: KindSecret, Secret: &SecretSettingState{Configured: false, Source: "none"},
 		}},
 	}
 	saved := initial
 	saved.ETag = "config-new"
-	saved.Fields = append([]SettingField(nil), initial.Fields...)
+	saved.Fields = append([]Field(nil), initial.Fields...)
 	saved.Fields[0].Secret = &SecretSettingState{Configured: true, Source: "stored"}
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{initial}, save: saved}
+	backend := &fakeSettingsBackend{loads: []Snapshot{initial}, save: saved}
 	model := loadedSettingsModelWithBackend(t, backend)
 
-	model, _ = sendKey(t, model, keyEnter())
+	model, _ = model.Update(keyEnter())
 	for _, r := range secret {
-		model, _ = sendKey(t, model, key(r))
+		model, _ = model.Update(key(r))
 	}
-	model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	model, save := model.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	requirements.NotNil(save)
 	model = sendSettingsMsg(t, model, save())
 
 	assertions.False(model.settings.editing)
 	assertions.False(model.settings.dirty())
-	assertions.NotContains(model.renderView(), secret)
+	assertions.NotContains(model.View(), secret)
 	requirements.Len(backend.saves, 1)
 	assertions.Equal("config-old", backend.saves[0].ConfigETag)
 	assertions.Empty(backend.saves[0].Updates)
@@ -427,16 +318,16 @@ func TestSettingsErrorRedactionHandlesOverlappingSecretDrafts(t *testing.T) {
 		configSecret   = "shared-secret-prefix"
 		providerSecret = "shared-secret-prefix-provider-tail"
 	)
-	model := loadedSettingsModel(t, SettingsSnapshot{
-		Groups: []SettingsGroup{{ID: "integrations", Label: "Integrations"}},
-		Fields: []SettingField{
+	model := loadedSettingsModel(t, Snapshot{
+		Groups: []Group{{ID: "integrations", Label: "Integrations"}},
+		Fields: []Field{
 			{
 				Key: "integrations.tasks.api_key", Group: "integrations", Label: "Tasks API key",
-				Kind: SettingKindSecret, Secret: &SecretSettingState{},
+				Kind: KindSecret, Secret: &SecretSettingState{},
 			},
 			{
 				Key: "vector.embeddings.api_key", Group: "integrations", Label: "Embedding API key",
-				Kind: SettingKindSecret, CredentialID: "vector.embeddings", Secret: &SecretSettingState{},
+				Kind: KindSecret, CredentialID: "vector.embeddings", Secret: &SecretSettingState{},
 			},
 		},
 	})
@@ -455,65 +346,61 @@ func TestSettingsErrorRedactionHandlesOverlappingSecretDrafts(t *testing.T) {
 
 func TestSettingsEscapeRequiresDiscardConfirmationWhenDirty(t *testing.T) {
 	assertions := assert.New(t)
-	snapshot := SettingsSnapshot{
+	snapshot := Snapshot{
 		ETag:   "etag-1",
-		Groups: []SettingsGroup{{ID: "archive", Label: "Archive"}},
-		Fields: []SettingField{{
+		Groups: []Group{{ID: "archive", Label: "Archive"}},
+		Fields: []Field{{
 			Key: "analytics.auto_build_cache", Group: "archive", Label: "Build cache automatically",
-			Kind: SettingKindBoolean, Value: boolSettingValue(true),
+			Kind: KindBoolean, Value: boolSettingValue(true),
 		}},
 	}
 	model := loadedSettingsModel(t, snapshot)
-	model.mode = modeMeetings
-	model.meetingState.cursor = 3
 
-	model, _ = sendKey(t, model, key(' '))
+	model, _ = model.Update(key(' '))
 	assertions.True(model.settings.dirty())
-	assertions.Contains(model.renderView(), "Settings *")
+	assertions.Contains(model.View(), "Settings *")
 
-	model, _ = sendKey(t, model, keyEsc())
+	model, _ = model.Update(keyEsc())
 	assertions.True(model.settings.active)
 	assertions.True(model.settings.confirmDiscard)
-	assertions.Contains(model.renderView(), "Discard unsaved changes")
+	assertions.Contains(model.View(), "Discard unsaved changes")
 
-	model, _ = sendKey(t, model, keyEnter())
+	model, _ = model.Update(keyEnter())
 	assertions.True(model.settings.active)
 	assertions.True(model.settings.confirmDiscard)
 
-	model, _ = sendKey(t, model, key('y'))
+	model, _ = model.Update(key('y'))
 	assertions.False(model.settings.active)
-	assertions.Equal(modeMeetings, model.mode)
-	assertions.Equal(3, model.meetingState.cursor)
 }
 
 func TestSettingsEscapeCannotCloseWhileSaveIsInProgress(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	model := loadedSettingsModel(t, SettingsSnapshot{
+	model := loadedSettingsModel(t, Snapshot{
 		ETag:   "etag-1",
-		Groups: []SettingsGroup{{ID: "archive", Label: "Archive"}},
-		Fields: []SettingField{{
+		Groups: []Group{{ID: "archive", Label: "Archive"}},
+		Fields: []Field{{
 			Key: "analytics.auto_build_cache", Group: "archive", Label: "Build cache automatically",
-			Kind: SettingKindBoolean, Value: boolSettingValue(true),
+			Kind: KindBoolean, Value: boolSettingValue(true),
 		}},
 	})
-	model, _ = sendKey(t, model, key(' '))
+	model, _ = model.Update(key(' '))
 	requirements.True(model.settings.dirty())
-	model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	model, save := model.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	requirements.NotNil(save)
 	requirements.True(model.settings.saving)
 
-	model, _ = sendKey(t, model, keyEsc())
+	model, _ = model.Update(keyEsc())
 
 	assertions.True(model.settings.active)
 	assertions.True(model.settings.saving)
 	assertions.False(model.settings.confirmDiscard)
-	assertions.Contains(model.renderView(), "Save in progress")
+	assertions.Contains(model.View(), "Save in progress")
 }
 
 func TestSettingsCategoriesScrollToKeepCursorVisible(t *testing.T) {
-	model := NewBuilder().WithSize(60, 10).Build()
-	model.settings.groups = []SettingsGroup{
+	model := newTestModel(60, 10)
+	model.settings.groups = []Group{
 		{ID: "one", Label: "Category one"},
 		{ID: "two", Label: "Category two"},
 		{ID: "three", Label: "Category three"},
@@ -532,31 +419,31 @@ func TestSettingsCategoriesScrollToKeepCursorVisible(t *testing.T) {
 func TestSettingsConflictReloadsLatestETagAndRetainsDrafts(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	initial := SettingsSnapshot{
+	initial := Snapshot{
 		ETag:   "etag-old",
-		Groups: []SettingsGroup{{ID: "archive", Label: "Archive"}},
-		Fields: []SettingField{{
+		Groups: []Group{{ID: "archive", Label: "Archive"}},
+		Fields: []Field{{
 			Key: "analytics.auto_build_cache", Group: "archive", Label: "Build cache automatically",
-			Kind: SettingKindBoolean, Value: boolSettingValue(true),
+			Kind: KindBoolean, Value: boolSettingValue(true),
 		}},
 	}
 	latest := initial
 	latest.ETag = "etag-latest"
 	backend := &fakeSettingsBackend{
-		loads:   []SettingsSnapshot{initial, latest},
-		saveErr: &SettingsConflictError{Scope: SettingsConflictConfig, Err: errors.New("stale settings")},
+		loads:   []Snapshot{initial, latest},
+		saveErr: &ConflictError{Scope: ConflictConfig, Err: errors.New("stale settings")},
 	}
 	model := loadedSettingsModelWithBackend(t, backend)
-	model, _ = sendKey(t, model, key(' '))
+	model, _ = model.Update(key(' '))
 	requirements.True(model.settings.dirty())
 
-	model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	model, save := model.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	requirements.NotNil(save)
 	model = sendSettingsMsg(t, model, save())
 
 	assertions.Equal("etag-latest", model.settings.etag)
 	assertions.True(model.settings.dirty(), "the user's local draft must survive conflict recovery")
-	assertions.Contains(model.renderView(), "Drafts kept")
+	assertions.Contains(model.View(), "Drafts kept")
 	requirements.Len(backend.saves, 1)
 	assertions.Equal("etag-old", backend.saves[0].ConfigETag)
 	assertions.Len(backend.saves[0].Updates, 1)
@@ -564,30 +451,30 @@ func TestSettingsConflictReloadsLatestETagAndRetainsDrafts(t *testing.T) {
 }
 
 func TestSettingsConflictDropsNewlyReadOnlyDrafts(t *testing.T) {
-	initial := SettingsSnapshot{
-		ETag: "old", Groups: []SettingsGroup{{ID: "search", Label: "Search"}},
-		Fields: []SettingField{
-			{Key: "vector.enabled", Group: "search", Kind: SettingKindBoolean, Value: boolSettingValue(false)},
-			{Key: "vector.embeddings.api_key", Group: "search", Kind: SettingKindSecret, CredentialID: "vector.embeddings", Secret: &SecretSettingState{}},
-			{Key: "vector.embeddings.batch_size", Group: "search", Kind: SettingKindInteger, Value: intSettingValue(4)},
+	initial := Snapshot{
+		ETag: "old", Groups: []Group{{ID: "search", Label: "Search"}},
+		Fields: []Field{
+			{Key: "vector.enabled", Group: "search", Kind: KindBoolean, Value: boolSettingValue(false)},
+			{Key: "vector.embeddings.api_key", Group: "search", Kind: KindSecret, CredentialID: "vector.embeddings", Secret: &SecretSettingState{}},
+			{Key: "vector.embeddings.batch_size", Group: "search", Kind: KindInteger, Value: intSettingValue(4)},
 		},
 	}
 	latest := initial
-	latest.Fields = append([]SettingField(nil), initial.Fields...)
+	latest.Fields = append([]Field(nil), initial.Fields...)
 	latest.Fields[0].ReadOnly = true
 	latest.Fields[1].ReadOnly = true
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{initial, latest}, saveErr: &SettingsConflictError{Scope: SettingsConflictConfig}}
+	backend := &fakeSettingsBackend{loads: []Snapshot{initial, latest}, saveErr: &ConflictError{Scope: ConflictConfig}}
 	model := loadedSettingsModelWithBackend(t, backend)
-	model.settings.drafts["vector.enabled"] = SettingUpdate{Key: "vector.enabled", Value: boolSettingValue(true)}
-	model.settings.drafts["vector.embeddings.batch_size"] = SettingUpdate{Key: "vector.embeddings.batch_size", Value: intSettingValue(8)}
+	model.settings.drafts["vector.enabled"] = Update{Key: "vector.enabled", Value: boolSettingValue(true)}
+	model.settings.drafts["vector.embeddings.batch_size"] = Update{Key: "vector.embeddings.batch_size", Value: intSettingValue(8)}
 	model.settings.credentialDrafts["vector.embeddings.api_key"] = CredentialUpdate{Key: "vector.embeddings.api_key", CredentialID: "vector.embeddings", Action: "set", Value: "secret"}
-	model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	model, save := model.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	require.NotNil(t, save)
 	model = sendSettingsMsg(t, model, save())
 	assert.NotContains(t, model.settings.drafts, "vector.enabled")
 	assert.Empty(t, model.settings.credentialDrafts)
 	assert.Contains(t, model.settings.drafts, "vector.embeddings.batch_size")
-	model, _ = sendKey(t, model, key(' '))
+	model, _ = model.Update(key(' '))
 	assert.NotContains(t, model.settings.drafts, "vector.enabled")
 }
 
@@ -595,40 +482,40 @@ func TestSettingsCredentialConflictUsesCredentialETagAndRetainsSecretDraft(t *te
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	const secret = "stale-credential-draft-must-not-render"
-	initial := SettingsSnapshot{
+	initial := Snapshot{
 		ETag:           "config-etag",
 		CredentialETag: "credential-old",
-		Groups:         []SettingsGroup{{ID: "search", Label: "Search"}},
-		Fields: []SettingField{{
+		Groups:         []Group{{ID: "search", Label: "Search"}},
+		Fields: []Field{{
 			Key: "vector.embeddings.api_key", Group: "search", Label: "Embedding API key",
-			Kind: SettingKindSecret, CredentialID: "vector.embeddings",
+			Kind: KindSecret, CredentialID: "vector.embeddings",
 			Secret: &SecretSettingState{Configured: false},
 		}},
 	}
 	latest := initial
 	latest.CredentialETag = "credential-latest"
 	backend := &fakeSettingsBackend{
-		loads: []SettingsSnapshot{initial, latest},
-		saveErr: &SettingsConflictError{
-			Scope: SettingsConflictCredentials,
+		loads: []Snapshot{initial, latest},
+		saveErr: &ConflictError{
+			Scope: ConflictCredentials,
 			Err:   errors.New("credential store changed"),
 		},
 	}
 	model := loadedSettingsModelWithBackend(t, backend)
-	model, _ = sendKey(t, model, keyEnter())
+	model, _ = model.Update(keyEnter())
 	for _, r := range secret {
-		model, _ = sendKey(t, model, key(r))
+		model, _ = model.Update(key(r))
 	}
-	model, _ = sendKey(t, model, keyEnter())
+	model, _ = model.Update(keyEnter())
 
-	model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	model, save := model.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	requirements.NotNil(save)
 	model = sendSettingsMsg(t, model, save())
 
 	assertions.Equal("credential-latest", model.settings.credentialETag)
 	assertions.True(model.settings.dirty())
-	assertions.NotContains(model.renderView(), secret)
-	assertions.Contains(model.renderView(), "Drafts kept")
+	assertions.NotContains(model.View(), secret)
+	assertions.Contains(model.View(), "Drafts kept")
 	requirements.Len(backend.saves, 1)
 	assertions.Equal("config-etag", backend.saves[0].ConfigETag)
 	assertions.Equal("credential-old", backend.saves[0].CredentialETag)
@@ -642,53 +529,53 @@ func TestSettingsPartialSaveDropsSavedDraftsAndKeepsFailedCredentialDraft(t *tes
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	const secret = "partial-save-secret-must-not-render"
-	initial := SettingsSnapshot{
+	initial := Snapshot{
 		ETag:           "config-old",
 		CredentialETag: "credential-old",
-		Groups: []SettingsGroup{
+		Groups: []Group{
 			{ID: "archive", Label: "Archive"},
 			{ID: "search", Label: "Search"},
 		},
-		Fields: []SettingField{
+		Fields: []Field{
 			{
 				Key: "analytics.auto_build_cache", Group: "archive", Label: "Build cache automatically",
-				Kind: SettingKindBoolean, Value: boolSettingValue(true),
+				Kind: KindBoolean, Value: boolSettingValue(true),
 			},
 			{
 				Key: "vector.embeddings.api_key", Group: "search", Label: "Embedding API key",
-				Kind: SettingKindSecret, CredentialID: "vector.embeddings",
+				Kind: KindSecret, CredentialID: "vector.embeddings",
 				Secret: &SecretSettingState{Configured: false},
 			},
 		},
 	}
 	latest := initial
 	latest.ETag = "config-latest"
-	latest.Fields = append([]SettingField(nil), initial.Fields...)
+	latest.Fields = append([]Field(nil), initial.Fields...)
 	latest.Fields[0].Value = boolSettingValue(false)
 	backend := &fakeSettingsBackend{
-		loads: []SettingsSnapshot{initial, latest},
-		saveErr: &SettingsPartialSaveError{
+		loads: []Snapshot{initial, latest},
+		saveErr: &PartialSaveError{
 			SavedKeys: []string{"analytics.auto_build_cache"},
 			Err:       errors.New("credential store unavailable"),
 		},
 	}
 	model := loadedSettingsModelWithBackend(t, backend)
-	model, _ = sendKey(t, model, key(' '))
-	model, _ = sendKey(t, model, key('l'))
-	model, _ = sendKey(t, model, keyEnter())
+	model, _ = model.Update(key(' '))
+	model, _ = model.Update(key('l'))
+	model, _ = model.Update(keyEnter())
 	for _, r := range secret {
-		model, _ = sendKey(t, model, key(r))
+		model, _ = model.Update(key(r))
 	}
-	model, _ = sendKey(t, model, keyEnter())
+	model, _ = model.Update(keyEnter())
 	requirements.True(model.settings.dirty())
 
-	model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	model, save := model.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	requirements.NotNil(save)
 	model = sendSettingsMsg(t, model, save())
 
-	assertions.NotContains(model.renderView(), secret)
-	assertions.Contains(model.renderView(), "Some settings were saved")
-	assertions.Contains(model.renderView(), "Remaining drafts kept")
+	assertions.NotContains(model.View(), secret)
+	assertions.Contains(model.View(), "Some settings were saved")
+	assertions.Contains(model.View(), "Remaining drafts kept")
 	assertions.NotContains(model.settings.drafts, "analytics.auto_build_cache")
 	assertions.Contains(model.settings.credentialDrafts, "vector.embeddings.api_key")
 	requirements.Len(backend.saves, 1)
@@ -697,11 +584,11 @@ func TestSettingsPartialSaveDropsSavedDraftsAndKeepsFailedCredentialDraft(t *tes
 }
 
 type fakeSettingsBackend struct {
-	loads     []SettingsSnapshot
+	loads     []Snapshot
 	loadIndex int
 	loadErr   error
 	saveErr   error
-	save      SettingsSnapshot
+	save      Snapshot
 	saves     []fakeSettingsSave
 
 	restartErr error
@@ -715,19 +602,19 @@ func (b *fakeSettingsBackend) RestartDaemon(context.Context) error {
 }
 
 type fakeSettingsSave struct {
-	SettingsSaveRequest
+	SaveRequest
 }
 
-func (b *fakeSettingsBackend) LoadSettings(ctx context.Context) (SettingsSnapshot, error) {
+func (b *fakeSettingsBackend) LoadSettings(ctx context.Context) (Snapshot, error) {
 	if b.loadStalls {
 		<-ctx.Done()
-		return SettingsSnapshot{}, ctx.Err()
+		return Snapshot{}, ctx.Err()
 	}
 	if b.loadErr != nil {
-		return SettingsSnapshot{}, b.loadErr
+		return Snapshot{}, b.loadErr
 	}
 	if len(b.loads) == 0 {
-		return SettingsSnapshot{}, nil
+		return Snapshot{}, nil
 	}
 	index := min(b.loadIndex, len(b.loads)-1)
 	b.loadIndex++
@@ -736,36 +623,36 @@ func (b *fakeSettingsBackend) LoadSettings(ctx context.Context) (SettingsSnapsho
 
 func (b *fakeSettingsBackend) SaveSettings(
 	_ context.Context,
-	request SettingsSaveRequest,
-) (SettingsSnapshot, error) {
-	b.saves = append(b.saves, fakeSettingsSave{SettingsSaveRequest: request})
+	request SaveRequest,
+) (Snapshot, error) {
+	b.saves = append(b.saves, fakeSettingsSave{SaveRequest: request})
 	if b.saveErr != nil {
-		return SettingsSnapshot{}, b.saveErr
+		return Snapshot{}, b.saveErr
 	}
 	return b.save, nil
 }
 
-func settingsFixture() SettingsSnapshot {
-	return SettingsSnapshot{
+func settingsFixture() Snapshot {
+	return Snapshot{
 		ETag:   "etag-1",
-		Groups: []SettingsGroup{{ID: "archive", Label: "Archive"}},
-		Fields: []SettingField{{
+		Groups: []Group{{ID: "archive", Label: "Archive"}},
+		Fields: []Field{{
 			Key: "analytics.engine", Group: "archive", Label: "Analytics engine",
-			Kind: SettingKindString, Value: stringSettingValue("auto"),
+			Kind: KindString, Value: stringSettingValue("auto"),
 		}},
 	}
 }
 
-func loadedSettingsModel(t *testing.T, snapshot SettingsSnapshot) Model {
+func loadedSettingsModel(t *testing.T, snapshot Snapshot) Model {
 	t.Helper()
-	return loadedSettingsModelWithBackend(t, &fakeSettingsBackend{loads: []SettingsSnapshot{snapshot}})
+	return loadedSettingsModelWithBackend(t, &fakeSettingsBackend{loads: []Snapshot{snapshot}})
 }
 
 func loadedSettingsModelWithBackend(t *testing.T, backend *fakeSettingsBackend) Model {
 	t.Helper()
-	model := NewBuilder().WithSize(120, 30).Build()
+	model := newTestModel(120, 30)
 	model.settingsBackend = backend
-	model, load := sendKey(t, model, key(','))
+	model, load := model.Update(key(','))
 	require.NotNil(t, load)
 	return sendSettingsMsg(t, model, load())
 }
@@ -773,19 +660,19 @@ func loadedSettingsModelWithBackend(t *testing.T, backend *fakeSettingsBackend) 
 func sendSettingsMsg(t *testing.T, model Model, msg tea.Msg) Model {
 	t.Helper()
 	updated, _ := model.Update(msg)
-	return asModel(t, updated)
+	return updated
 }
 
-func stringSettingValue(value string) *SettingValue {
-	return &SettingValue{String: &value}
+func stringSettingValue(value string) *Value {
+	return &Value{String: &value}
 }
 
-func boolSettingValue(value bool) *SettingValue {
-	return &SettingValue{Boolean: &value}
+func boolSettingValue(value bool) *Value {
+	return &Value{Boolean: &value}
 }
 
-func intSettingValue(value int) *SettingValue {
-	return &SettingValue{Integer: &value}
+func intSettingValue(value int) *Value {
+	return &Value{Integer: &value}
 }
 
 func TestSecretSettingDisplayShowsTheDaemonHint(t *testing.T) {
@@ -805,47 +692,47 @@ func TestSecretSettingDisplayShowsTheDaemonHint(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			model := Model{}
-			assert.Equal(t, tc.want, model.secretSettingDisplay(SettingField{Key: "k", Kind: SettingKindSecret, Secret: tc.secret}))
+			assert.Equal(t, tc.want, model.secretSettingDisplay(Field{Key: "k", Kind: KindSecret, Secret: tc.secret}))
 		})
 	}
 }
 
-func restartPendingSnapshot() SettingsSnapshot {
-	return SettingsSnapshot{
+func restartPendingSnapshot() Snapshot {
+	return Snapshot{
 		ETag:           "etag-1",
 		PendingRestart: true,
-		Groups:         []SettingsGroup{{ID: "archive", Label: "Archive"}},
-		Fields: []SettingField{{
+		Groups:         []Group{{ID: "archive", Label: "Archive"}},
+		Fields: []Field{{
 			Key: "analytics.engine", Group: "archive", Label: "Analytics engine",
-			Kind: SettingKindString, Value: stringSettingValue("sql"), RestartRequired: true,
+			Kind: KindString, Value: stringSettingValue("sql"), RestartRequired: true,
 		}},
 	}
 }
 
 func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
 	pending := restartPendingSnapshot()
-	pending.Groups = append(pending.Groups, SettingsGroup{ID: "search", Label: "Search"})
+	pending.Groups = append(pending.Groups, Group{ID: "search", Label: "Search"})
 	pending.Fields = append(pending.Fields,
-		SettingField{Key: "search.a", Group: "search", Label: "Search A", Kind: SettingKindString, Value: stringSettingValue("a")},
-		SettingField{Key: "search.b", Group: "search", Label: "Search B", Kind: SettingKindString, Value: stringSettingValue("b")},
+		Field{Key: "search.a", Group: "search", Label: "Search A", Kind: KindString, Value: stringSettingValue("a")},
+		Field{Key: "search.b", Group: "search", Label: "Search B", Kind: KindString, Value: stringSettingValue("b")},
 	)
 	restarted := pending
 	restarted.PendingRestart = false
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{pending, restarted}}
+	backend := &fakeSettingsBackend{loads: []Snapshot{pending, restarted}}
 	model := loadedSettingsModelWithBackend(t, backend)
-	model.selection.messageIDs[7] = true
+
 	model.settings.groupCursor, model.settings.rowCursor = 1, 1
 
-	assert.Contains(t, model.renderView(), "[R] Restart")
-	model, restart := sendKey(t, model, key('R'))
+	assert.Contains(t, model.View(), "[R] Restart")
+	model, restart := model.Update(key('R'))
 	require.NotNil(t, restart)
-	view := model.renderView()
+	view := model.View()
 	assert.Contains(t, view, "Restarting msgvault: stopping running syncs and waiting for open searches…")
 	assert.Contains(t, view, "Search B")
 	assert.Contains(t, view, "[Ctrl+C] Quit")
 	for _, k := range []tea.KeyPressMsg{key('p'), key('i'), key('R'), keyEsc()} {
 		var cmd tea.Cmd
-		model, cmd = sendKey(t, model, k)
+		model, cmd = model.Update(k)
 		assert.Nil(t, cmd)
 	}
 	assert.True(t, model.settings.active)
@@ -857,70 +744,69 @@ func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
 	assert.False(t, model.settings.statusIsError)
 	assert.Equal(t, 1, model.settings.groupCursor)
 	assert.Equal(t, 1, model.settings.rowCursor)
-	assert.True(t, model.selection.messageIDs[7])
-	view = model.renderView()
+
+	view = model.View()
 	assert.Contains(t, view, "msgvault restarted.")
 	assert.NotContains(t, view, "[R] Restart")
 
-	model, _ = sendKey(t, model, keyEsc())
+	model, _ = model.Update(keyEsc())
 	assert.False(t, model.settings.active)
-	assert.True(t, model.selection.messageIDs[7])
 }
 
 func TestSettingsRestartFailureKeepsManualSteps(t *testing.T) {
 	backend := &fakeSettingsBackend{
-		loads:      []SettingsSnapshot{restartPendingSnapshot()},
+		loads:      []Snapshot{restartPendingSnapshot()},
 		restartErr: errors.New("msgvault couldn't restart: Restart is not available"),
 	}
 	model := loadedSettingsModelWithBackend(t, backend)
 
-	model, restart := sendKey(t, model, key('R'))
+	model, restart := model.Update(key('R'))
 	require.NotNil(t, restart)
 	model = sendSettingsMsg(t, model, restart())
 
 	assert.True(t, model.settings.statusIsError)
-	view := strings.Join(strings.Fields(model.renderView()), " ")
+	view := strings.Join(strings.Fields(model.View()), " ")
 	assert.Contains(t, view, "msgvault couldn't restart: Restart is not available")
 	assert.Contains(t, view, "msgvault daemon restart")
 	assert.Contains(t, view, "Press R to try again once the problem above is fixed.")
 
-	_, retry := sendKey(t, model, key('R'))
+	_, retry := model.Update(key('R'))
 	require.NotNil(t, retry)
 }
 
 func TestSettingsRestartUnconfirmedSaysToReopenSettings(t *testing.T) {
 	backend := &fakeSettingsBackend{
-		loads:      []SettingsSnapshot{restartPendingSnapshot()},
+		loads:      []Snapshot{restartPendingSnapshot()},
 		restartErr: fmt.Errorf("%w after 2 minutes. Run msgvault daemon status to check", ErrRestartUnconfirmed),
 	}
 	model := loadedSettingsModelWithBackend(t, backend)
 
-	model, restart := sendKey(t, model, key('R'))
+	model, restart := model.Update(key('R'))
 	require.NotNil(t, restart)
 	model = sendSettingsMsg(t, model, restart())
 
 	assert.True(t, model.settings.statusIsError)
-	view := strings.Join(strings.Fields(model.renderView()), " ")
+	view := strings.Join(strings.Fields(model.View()), " ")
 	assert.Contains(t, view, "msgvault restart not confirmed after 2 minutes. Run msgvault daemon status to check")
 	assert.NotContains(t, view, "msgvault daemon restart")
 	assert.NotContains(t, view, "Press R to")
 	assert.NotContains(t, view, "[R]")
 	assert.Contains(t, view, "Press Esc, then [,] to reload Settings.")
 
-	_, cmd := sendKey(t, model, key('R'))
+	_, cmd := model.Update(key('R'))
 	assert.Nil(t, cmd)
 	assert.Equal(t, 1, backend.restarts)
 }
 
 func TestSettingsRestartRefusesUnsavedEdits(t *testing.T) {
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
+	backend := &fakeSettingsBackend{loads: []Snapshot{restartPendingSnapshot()}}
 	model := loadedSettingsModelWithBackend(t, backend)
-	model.settings.drafts["analytics.engine"] = SettingUpdate{Key: "analytics.engine", Value: stringSettingValue("duckdb")}
+	model.settings.drafts["analytics.engine"] = Update{Key: "analytics.engine", Value: stringSettingValue("duckdb")}
 
-	model, cmd := sendKey(t, model, key('R'))
+	model, cmd := model.Update(key('R'))
 
 	assert.Nil(t, cmd)
-	view := strings.Join(strings.Fields(model.renderView()), " ")
+	view := strings.Join(strings.Fields(model.View()), " ")
 	assert.Contains(t, view, "Save your changes, then press R to restart msgvault.")
 	assert.NotContains(t, view, "[R] Restart")
 }
@@ -929,48 +815,48 @@ func TestSettingsRestartReloadFailureSaysToReopenSettings(t *testing.T) {
 	reloaded := restartPendingSnapshot()
 	reloaded.PendingRestart = false
 	reloaded.Fields[0].Value = stringSettingValue("duckdb")
-	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), reloaded}}
+	backend := &fakeSettingsBackend{loads: []Snapshot{restartPendingSnapshot(), reloaded}}
 	model := loadedSettingsModelWithBackend(t, backend)
 	backend.loadErr = errors.New("connection refused")
 
-	model, restart := sendKey(t, model, key('R'))
+	model, restart := model.Update(key('R'))
 	require.NotNil(t, restart)
 	model = sendSettingsMsg(t, model, restart())
 
 	assert.True(t, model.settings.statusIsError)
-	view := strings.Join(strings.Fields(model.renderView()), " ")
+	view := strings.Join(strings.Fields(model.View()), " ")
 	assert.Contains(t, view, "msgvault restarted, but settings didn't reload: connection refused")
 	assert.NotContains(t, view, "Restart pending")
 	assert.NotContains(t, view, "[R]")
 	assert.Contains(t, view, "Press Esc, then [,] to reload Settings.")
 
 	backend.loadErr = nil
-	model, _ = sendKey(t, model, keyEsc())
+	model, _ = model.Update(keyEsc())
 	require.False(t, model.settings.active)
-	model, load := sendKey(t, model, key(','))
+	model, load := model.Update(key(','))
 	require.NotNil(t, load)
 	model = sendSettingsMsg(t, model, load())
 
 	assert.Equal(t, 1, backend.restarts)
 	assert.False(t, model.settings.statusIsError)
-	view = model.renderView()
+	view = model.View()
 	assert.Contains(t, view, "duckdb")
 	assert.NotContains(t, view, "didn't reload")
 }
 
 func TestSettingsRestartStopsWaitingOnStalledChecks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
+		backend := &fakeSettingsBackend{loads: []Snapshot{restartPendingSnapshot()}}
 		model := loadedSettingsModelWithBackend(t, backend)
 		backend.loadStalls = true
 
-		model, restart := sendKey(t, model, key('R'))
+		model, restart := model.Update(key('R'))
 		require.NotNil(t, restart)
 		model = sendSettingsMsg(t, model, restart())
 
 		assert.False(t, model.settings.restarting)
 		assert.True(t, model.settings.statusIsError)
-		assert.NotContains(t, model.renderView(), "Restarting msgvault")
+		assert.NotContains(t, model.View(), "Restarting msgvault")
 	})
 }
 
@@ -986,11 +872,11 @@ func TestSettingsRestartSaysToRelaunchTUI(t *testing.T) {
 		{name: "settings reload failed", loadErr: errors.New("connection refused")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}, restartErr: tt.restartErr}
+			backend := &fakeSettingsBackend{loads: []Snapshot{restartPendingSnapshot()}, restartErr: tt.restartErr}
 			model := loadedSettingsModelWithBackend(t, backend)
 			backend.loadErr = tt.loadErr
 
-			model, restart := sendKey(t, model, key('R'))
+			model, restart := model.Update(key('R'))
 			require.NotNil(t, restart)
 			model = sendSettingsMsg(t, model, restart())
 
@@ -998,3 +884,14 @@ func TestSettingsRestartSaysToRelaunchTUI(t *testing.T) {
 		})
 	}
 }
+
+func newTestModel(width, height int) Model {
+	styles := render.NewStyles(false)
+	m := New(nil, &styles)
+	m.Resize(width, height)
+	return m
+}
+
+func key(r rune) tea.KeyPressMsg { return tea.KeyPressMsg{Code: r, Text: string(r)} }
+func keyEnter() tea.KeyPressMsg  { return tea.KeyPressMsg{Code: tea.KeyEnter} }
+func keyEsc() tea.KeyPressMsg    { return tea.KeyPressMsg{Code: tea.KeyEscape} }
