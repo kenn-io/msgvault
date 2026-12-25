@@ -1037,6 +1037,18 @@ func TestStageDeletion(t *testing.T) {
 		assert.Equal(t, 2, resp.MessageCount, "MessageCount")
 	})
 
+	t.Run("long description ends on a whole character", func(t *testing.T) {
+		saver := &captureDeletionManifestSaver{}
+		h := &handlers{Engine: eng, dataDir: t.TempDir(), manifestSaver: saver}
+
+		mcptest.RunTool[stageDeletionResponse](
+			t, "stage_deletion", h.stageDeletion,
+			map[string]any{"label": "a受信トレイの古いお知らせとメールマガジンの整理"},
+		)
+		require.NotNil(t, saver.manifest)
+		assert.Equal(t, "filter: label:a受信トレイの古いお知ら", saver.manifest.Description)
+	})
+
 	t.Run("uses injected manifest saver", func(t *testing.T) {
 		assert := assert.
 			New(t)

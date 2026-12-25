@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cliprogress"
@@ -34,7 +35,6 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 var listDeletionsJSON bool
@@ -1790,7 +1790,7 @@ func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return textutil.PrefixBytes(s, maxLen-3) + "..."
+	return textcut.PrefixBytes(s, maxLen-3) + "..."
 }
 
 func limitManifests(manifests []*deletion.Manifest, maxN int) []*deletion.Manifest {

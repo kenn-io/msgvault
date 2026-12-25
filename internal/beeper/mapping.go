@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -165,7 +166,7 @@ func mapMessage(m *wire.Message, conversationID, sourceID int64) (store.Message,
 		SentAt:          sql.NullTime{Time: m.Timestamp, Valid: !m.Timestamp.IsZero()},
 		ReceivedAt:      sql.NullTime{Time: m.Timestamp, Valid: !m.Timestamp.IsZero()},
 		IsFromMe:        m.IsSender,
-		Snippet:         sql.NullString{String: textutil.PrefixRunes(text, 100), Valid: text != ""},
+		Snippet:         sql.NullString{String: textcut.PrefixRunes(text, 100), Valid: text != ""},
 		SizeEstimate:    messageSizeEstimate(m, text),
 		HasAttachments:  len(m.Attachments) > 0,
 		AttachmentCount: len(m.Attachments),

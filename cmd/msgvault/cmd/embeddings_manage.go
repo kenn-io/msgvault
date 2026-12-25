@@ -15,6 +15,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // pgx driver for PostgreSQL metadata commands.
 	"github.com/mattn/go-sqlite3"      // SQLite driver for vectors.db metadata commands.
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -260,9 +261,8 @@ func runEmbeddingsList(cmd *cobra.Command, _ []string) (resultErr error) {
 
 func formatAcceleratorError(message string) string {
 	message = strings.NewReplacer("\t", " ", "\r", " ", "\n", " ").Replace(message)
-	runes := []rune(message)
-	if len(runes) > 160 {
-		return string(runes[:157]) + "..."
+	if textcut.PrefixRunes(message, 160) != message {
+		return textcut.PrefixRunes(message, 157) + "..."
 	}
 	return message
 }

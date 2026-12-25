@@ -1644,6 +1644,15 @@ func TestBodyByteSlice(t *testing.T) {
 		assert.Equal(8, adjEnd2)
 	})
 
+	t.Run("window ends on a whole character", func(t *testing.T) {
+		assert := assert.New(t)
+		body := "ab👨‍👩‍👧"
+		text, adjStart, adjEnd := bodyByteSliceRange(body, 0, 9)
+		assert.Equal("ab", text)
+		assert.Equal(0, adjStart)
+		assert.Equal(2, adjEnd)
+	})
+
 	t.Run("tiny window returns one rune", func(t *testing.T) {
 		assert := assert.New(t)
 		body := "aaa😀bbb"

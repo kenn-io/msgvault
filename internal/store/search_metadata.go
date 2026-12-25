@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/search"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // SearchMetadata enriches a bounded result page without reading message bodies.
@@ -149,7 +149,7 @@ func boundedMatchSnippet(text string) string {
 		}
 		return r
 	}, string(runes))
-	if short := textutil.PrefixRunes(cleaned, 160); short != cleaned {
+	if short := textcut.PrefixRunes(cleaned, 160); short != cleaned {
 		return short + "…"
 	}
 	return cleaned

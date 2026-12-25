@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/readermarks"
@@ -1515,7 +1516,12 @@ func bodyByteSliceRange(body string, start, end int) (text string, adjStart, adj
 	for adjEnd > adjStart {
 		s := body[adjStart:adjEnd]
 		if utf8.ValidString(s) {
-			return s, adjStart, adjEnd
+			// A window too small for one whole character keeps its runes,
+			// so paging still advances.
+			if whole := textcut.PrefixBytes(body[adjStart:], len(s)); whole != "" {
+				s = whole
+			}
+			return s, adjStart, adjStart + len(s)
 		}
 		adjEnd--
 	}

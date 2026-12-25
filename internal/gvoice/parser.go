@@ -15,8 +15,8 @@ import (
 	"time"
 	"unicode"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/textimport"
-	"go.kenn.io/msgvault/internal/textutil"
 	"golang.org/x/net/html"
 )
 
@@ -423,7 +423,7 @@ const snippetMaxLen = 100
 // snippet returns the first snippetMaxLen characters of s, suitable for
 // message preview.
 func snippet(s string) string {
-	return textutil.PrefixRunes(strings.Join(strings.Fields(s), " "), snippetMaxLen)
+	return textcut.PrefixRunes(strings.Join(strings.Fields(s), " "), snippetMaxLen)
 }
 
 // computeMessageID computes a deterministic 16-char hex ID from the given parts.

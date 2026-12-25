@@ -401,6 +401,8 @@ func TestTruncateRunes(t *testing.T) {
 		{"max negative", "Hello", -1, ""},
 		{"max 1", "Hello", 1, "H"},
 		{"max 2", "Hello", 2, "He"},
+		{"family emoji stays whole", "ab 👨‍👩‍👧 done", 8, "ab ..."},
+		{"accent stays on its letter", "cafe\u0301s", 4, "c..."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -514,52 +516,6 @@ func TestSanitizeTerminalMultiline(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := textutil.SanitizeTerminalMultiline(tt.input)
 			assert.Equalf(t, tt.want, got, "SanitizeTerminalMultiline(%q)", tt.input)
-		})
-	}
-}
-
-func TestPrefixBytes(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-		max   int
-		want  string
-	}{
-		{name: "fits", input: "héllo", max: 6, want: "héllo"},
-		{name: "ascii cut", input: "hello", max: 3, want: "hel"},
-		{name: "cut inside two-byte rune", input: "hé", max: 2, want: "h"},
-		{name: "cut inside four-byte rune", input: "a😀b", max: 4, want: "a"},
-		{name: "cut at rune boundary", input: "a😀b", max: 5, want: "a😀"},
-		{name: "all multi-byte", input: strings.Repeat("界", 4), max: 8, want: "界界"},
-		{name: "keeps text after invalid byte", input: "a\xffbcdef", max: 5, want: "a\xffbcd"},
-		{name: "invalid byte then split rune", input: "a\xffb界", max: 5, want: "a\xffb"},
-		{name: "zero", input: "hello", max: 0, want: ""},
-		{name: "negative", input: "hello", max: -1, want: ""},
-		{name: "empty", input: "", max: 0, want: ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, textutil.PrefixBytes(tt.input, tt.max))
-		})
-	}
-}
-
-func TestPrefixRunes(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-		n     int
-		want  string
-	}{
-		{name: "ascii", input: "hello world", n: 5, want: "hello"},
-		{name: "multi-byte", input: "héllo wörld", n: 7, want: "héllo w"},
-		{name: "exact length", input: "héllo", n: 5, want: "héllo"},
-		{name: "shorter", input: "hi", n: 5, want: "hi"},
-		{name: "zero", input: "hello", n: 0, want: ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, textutil.PrefixRunes(tt.input, tt.n))
 		})
 	}
 }

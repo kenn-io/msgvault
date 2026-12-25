@@ -16,10 +16,10 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/msgvault/internal/eval"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector/embed"
 	"go.kenn.io/msgvault/internal/vector/rerank"
 )
@@ -402,7 +402,7 @@ func prepareEvalCandidates(ctx context.Context, s *store.Store, keys []string, h
 		}
 		body := embed.BodyTextForEmbedding(message.BodyText, message.BodyHTML)
 		text, _ := embed.Preprocess(message.Subject, body, 0, preprocess)
-		texts[i] = textutil.PrefixBytes(text, rerank.MaxCandidateBytes)
+		texts[i] = textcut.PrefixBytes(text, rerank.MaxCandidateBytes)
 	}
 	return texts, nil
 }

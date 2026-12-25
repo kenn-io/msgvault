@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/embed"
@@ -75,7 +76,7 @@ func Build(
 		}
 
 		match := Match{
-			Snippet: textutil.PrefixBytes(chunkText, snippetBytes),
+			Snippet: textcut.PrefixBytes(chunkText, snippetBytes),
 			Score:   hit.Score,
 		}
 		if hit.ChunkCharStart >= bodyStartRune {

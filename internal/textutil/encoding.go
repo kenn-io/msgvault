@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gogs/chardet"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/kit/textdecode"
 	"go.kenn.io/kit/tui/termtext"
 	"golang.org/x/text/encoding"
@@ -174,47 +175,13 @@ func GetEncodingByName(name string) encoding.Encoding {
 }
 
 // TruncateRunes truncates a string to maxRunes runes (not bytes), adding "..." if truncated.
-// This is UTF-8 safe and won't split multi-byte characters.
+// It never splits a letter or emoji.
 func TruncateRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
+	prefix := textcut.PrefixRunes(s, maxRunes)
+	if len(prefix) == len(s) || maxRunes <= 3 {
+		return prefix
 	}
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
-		return s
-	}
-	if maxRunes <= 3 {
-		return string(runes[:maxRunes])
-	}
-	return string(runes[:maxRunes-3]) + "..."
-}
-
-// PrefixRunes returns the first n runes of s, or s when it is shorter, with no suffix.
-func PrefixRunes(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	runes := []rune(s)
-	if len(runes) <= n {
-		return s
-	}
-	return string(runes[:n])
-}
-
-// PrefixBytes returns the longest prefix of s that fits in maxBytes without
-// splitting a UTF-8 sequence, or s when it already fits.
-func PrefixBytes(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	if maxBytes <= 0 {
-		return ""
-	}
-	end := maxBytes
-	for end > 0 && !utf8.RuneStart(s[end]) {
-		end--
-	}
-	return s[:end]
+	return textcut.PrefixRunes(s, maxRunes-3) + "..."
 }
 
 // FirstLine returns the first line of a string, capped at 200 runes.

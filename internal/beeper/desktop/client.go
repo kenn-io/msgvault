@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/httpretry"
 	"golang.org/x/time/rate"
@@ -256,7 +257,7 @@ func errorSnippet(body []byte) string {
 	const limit = 300
 	s := strings.Join(strings.Fields(strings.ToValidUTF8(string(body), "\uFFFD")), " ")
 	if len(s) > limit {
-		s = strings.ToValidUTF8(s[:limit], "") + "..."
+		s = textcut.PrefixBytes(s, limit) + "..."
 	}
 	return s
 }
