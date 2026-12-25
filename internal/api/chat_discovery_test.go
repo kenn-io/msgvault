@@ -140,6 +140,7 @@ func TestChatDiscoveryHTTPReadsLiveMembershipWhileImportHoldsGate(t *testing.T) 
 		{
 			name: "queued updates",
 			check: func(t *testing.T, st *store.Store, gate *noRequestWaitOperationGate, _ store.ChatDiscoveryQuery) {
+				t.Helper()
 				assert.Equal(t, 1, chatMembersDirty(t, st), "a busy gate must leave membership writes queued")
 				assert.Zero(t, gate.requestWaitCalls.Load(), "chat discovery refresh must not use request-priority gate waiting")
 			},
@@ -148,6 +149,7 @@ func TestChatDiscoveryHTTPReadsLiveMembershipWhileImportHoldsGate(t *testing.T) 
 			name:         "no queued updates",
 			refreshFirst: true,
 			check: func(t *testing.T, _ *store.Store, _ *noRequestWaitOperationGate, lastQuery store.ChatDiscoveryQuery) {
+				t.Helper()
 				assert.False(t, lastQuery.LiveMembership, "a clean projection must search the index without live membership")
 			},
 		},
