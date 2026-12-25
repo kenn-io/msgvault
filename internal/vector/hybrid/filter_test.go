@@ -189,6 +189,14 @@ func TestBuildFilter_RecipientAddressesResolveViaSubstring(t *testing.T) {
 	// cc:other.com → one group with one id (carol).
 	require.Len(f.CcGroups, 1, "CcGroups should have one group")
 	assert.Lenf(f.CcGroups[0], 1, "want one group with one id (carol); got %v", f.CcGroups)
+
+	_, err = db.ExecContext(t.Context(), "INSERT INTO participants (email_address) VALUES ('ann@example.com'),('joann@example.com'),('ann@example.com.example')")
+	require.NoError(err)
+	f, err = BuildFilter(t.Context(), db, nil, search.Parse("to:ANN@example.com cc:ann@example.com bcc:ann@example.com -to:ann@example.com"))
+	require.NoError(err)
+	for _, groups := range [][][]int64{f.ToGroups, f.CcGroups, f.BccGroups, f.Exclude.ToGroups} {
+		assert.Equal([][]int64{{10}}, groups)
+	}
 }
 
 // TestBuildFilter_SizeAndSubjectAndDate confirms that larger:/smaller:,

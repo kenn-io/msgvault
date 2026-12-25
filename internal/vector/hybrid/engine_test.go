@@ -7,12 +7,14 @@ import (
 	"database/sql"
 	"math"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
 )
@@ -103,8 +105,8 @@ CREATE TABLE message_recipients (
 		subject string
 		body    string
 	}{
-		{1, "meeting tomorrow", "Quarterly review at 10am."},
-		{2, "lunch plans", "Tacos near Ferry Building."},
+		{1, "meeting tomorrow", "Quarterly review at 10am. The annual plan. Zebra."},
+		{2, "lunch plans", "Tacos near Ferry Building. The plan is annual. Budget."},
 		{3, "travel itinerary", "Flight confirmation attached."},
 	}
 	for _, r := range rows {
@@ -173,8 +175,8 @@ func TestEngine_Hybrid_HappyPath(t *testing.T) {
 
 	results, meta, err := f.Engine.Search(ctx, SearchRequest{
 		Mode:     ModeHybrid,
-		FreeText: "meeting",
-		Limit:    5,
+		FreeText: "meeting", Terms: search.Parse("meeting").TextTerms,
+		Limit: 5,
 	})
 	require.NoError(err, "Search")
 	require.NotEmpty(results, "empty results")
@@ -248,29 +250,27 @@ func TestEngine_ScopedIndexRequiresMatchingMessageTypeFilter(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestFTSTerms covers the FreeText → dialect-neutral term-slice
-// tokenizer directly (no DB needed). FreeText is split on whitespace
-// and terms the FTS5/tsquery tokenizers would drop entirely
-// (punctuation-only) are removed; the raw words are kept verbatim
-// (per-dialect quoting/lexeme-splitting happens later in each backend's
-// BuildFTSTerm). Returns nil when nothing usable remains so the caller
-// skips the BM25 branch instead of dispatching a malformed query.
 func TestFTSTerms(t *testing.T) {
-	cases := []struct {
-		name string
-		in   string
-		want []string
+	for _, tc := range []struct {
+		query       string
+		want, boost []string
 	}{
-		{"plain terms", "budget review", []string{"budget", "review"}},
-		{"trailing question mark", "budget?", []string{"budget?"}},
-		{"comma and question (issue #366)", "what's the budget, roughly?", []string{"what's", "the", "budget,", "roughly?"}},
-		{"punctuation-only dropped", "??? ,,, !!!", nil},
-		{"empty", "", nil},
-		{"mixed tokenless dropped", "--- budget ???", []string{"budget"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, ftsTerms(tc.in))
+		{"Report report REPORT", []string{"report"}, []string{"report"}},
+		{"Quarterly Report", []string{"quarterly", "report"}, []string{"quarterly", "report"}},
+		{"budget?", []string{"budget?"}, []string{"budget?"}},
+		{"what's the budget, roughly?", []string{"what's", "budget,", "roughly?"}, []string{"what's", "budget,", "roughly?"}},
+		{"??? ,,, !!!", nil, nil},
+		{"", nil, nil},
+		{"--- budget ???", []string{"budget"}, []string{"budget"}},
+		{"there x é zebra", []string{"there", "x", "é", "zebra"}, []string{"there", "zebra"}},
+		{"parcel\tzebra\n\"annual plan\"", []string{"parcel", "zebra", "annual plan"}, []string{"parcel", "zebra", "annual plan"}},
+		{"\"annual\tplan\" \"zebra\u00a0budget\"", []string{"annual\tplan", "zebra\u00a0budget"}, []string{"annual\tplan", "zebra\u00a0budget"}},
+		{"is a", []string{"is", "a"}, nil},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			terms, boost := ftsTerms(search.Parse(tc.query).TextTerms)
+			assert.Equal(t, tc.want, terms)
+			assert.Equal(t, tc.boost, boost)
 		})
 	}
 }
@@ -279,7 +279,7 @@ func TestFTSTerms(t *testing.T) {
 // --mode hybrid query containing FTS5 metacharacters (",", "?", "(",
 // ")", ":") used to reach `messages_fts MATCH` unescaped and crash the
 // fused query with "fts5: syntax error near ...". The engine now
-// tokenizes and quote-escapes FreeText into a valid MATCH expression,
+// filters parsed terms before the backend renders a MATCH expression,
 // so these queries succeed — and a metacharacter-laden query still
 // matches on its real terms via the BM25 branch.
 func TestEngine_Hybrid_PunctuationQuery(t *testing.T) {
@@ -295,8 +295,8 @@ func TestEngine_Hybrid_PunctuationQuery(t *testing.T) {
 	} {
 		_, _, err := f.Engine.Search(ctx, SearchRequest{
 			Mode:     ModeHybrid,
-			FreeText: q,
-			Limit:    5,
+			FreeText: q, Terms: search.Parse(q).TextTerms,
+			Limit: 5,
 		})
 		require.NoErrorf(err, "hybrid search must not raise an FTS5 syntax error for %q", q)
 	}
@@ -306,11 +306,12 @@ func TestEngine_Hybrid_PunctuationQuery(t *testing.T) {
 	// the BM25 branch.
 	results, _, err := f.Engine.Search(ctx, SearchRequest{
 		Mode:     ModeHybrid,
-		FreeText: "meeting, tomorrow?",
-		Limit:    5,
+		FreeText: "meeting, tomorrow?", Terms: search.Parse("meeting, tomorrow?").TextTerms,
+		Limit: 5,
 	})
 	require.NoError(err, "Search")
 	require.NotEmpty(results, "expected hits for 'meeting, tomorrow?'")
+	assert.False(math.IsNaN(results[0].BM25Score))
 	assert.Equal(int64(1), results[0].MessageID, "top hit")
 }
 
@@ -414,8 +415,8 @@ func TestEngine_PoolSaturated_WhenLimitBelowK(t *testing.T) {
 
 	results, meta, err := tightEng.Search(ctx, SearchRequest{
 		Mode:     ModeHybrid,
-		FreeText: "meeting",
-		Limit:    1, // intentionally below KPerSignal
+		FreeText: "meeting", Terms: search.Parse("meeting").TextTerms,
+		Limit: 1, // intentionally below KPerSignal
 	})
 	require.NoError(err, "Search")
 	require.Len(results, 1, "Limit=1")
@@ -484,4 +485,35 @@ func TestEngine_BuildingOnly_ReturnsBuilding(t *testing.T) {
 		Mode: ModeHybrid, FreeText: "meeting", Limit: 5,
 	})
 	assert.ErrorIs(t, err, vector.ErrIndexBuilding)
+}
+
+func TestEngineHybridSentences(t *testing.T) {
+	f := newEngineFixture(t)
+	for _, tc := range []struct {
+		query       string
+		wordMatches []int64
+	}{
+		{`"annual plan"`, []int64{1}},
+		{"is there a zebra?", []int64{1}},
+		{"annual\tplan budget", []int64{1, 2}},
+		{"\"annual\tplan\"", []int64{1}},
+		{"\"annual\u00a0plan\"", []int64{1}},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			q := search.Parse(tc.query)
+			hits, _, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: strings.Join(q.TextTerms, " "), Terms: q.TextTerms, Limit: 5})
+			require.NoError(t, err)
+			require.Len(t, hits, 3)
+			if len(tc.wordMatches) == 1 {
+				assert.Equal(t, tc.wordMatches[0], hits[0].MessageID)
+			}
+			var ids []int64
+			for _, hit := range hits {
+				if !math.IsNaN(hit.BM25Score) {
+					ids = append(ids, hit.MessageID)
+				}
+			}
+			assert.ElementsMatch(t, tc.wordMatches, ids)
+		})
+	}
 }

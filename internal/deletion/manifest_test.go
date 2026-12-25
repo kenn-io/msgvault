@@ -392,6 +392,15 @@ func TestManifest_FormatSummary(t *testing.T) {
 			wantContains: []string{"pending", "Messages: 3", "5.00 MB", "2024-01-01", "alice@example.com"},
 		},
 		{
+			name: "terabyte summary",
+			setupManifest: func(t *testing.T) *Manifest {
+				t.Helper()
+				return BuildManifest(t, "terabyte test", "id1").
+					WithSummary(1, 2<<40, [2]string{"", ""}, nil).Build()
+			},
+			wantContains: []string{"Total Size: 2.00 TB"},
+		},
+		{
 			name: "with execution",
 			setupManifest: func(t *testing.T) *Manifest {
 				t.Helper()
