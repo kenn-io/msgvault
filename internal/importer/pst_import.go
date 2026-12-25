@@ -604,9 +604,7 @@ func importPstWithBatchSize(
 			if err != nil {
 				return failCheck(err)
 			}
-			if len(ids) > 0 {
-				earlier[p.SourceMsgID] = ids
-			}
+			earlier[p.SourceMsgID] = ids
 		}
 		before := cp.MessagesProcessed
 		saved := saveNew(existingAny, existingWithRaw, earlier)
@@ -928,10 +926,8 @@ func importPstWithBatchSize(
 				fallbackDate = entry.CreationTime
 			}
 
-			rfcID, _, _ := mime.ParseThreadingHeaders(raw)
-			// Save the last email with this Message-ID first, so this one is compared with the files it added.
-			sameID := slices.ContainsFunc(pending, func(p pendingPstMessage) bool { return rfcID != "" && p.RFC822ID == rfcID })
-			if sameID && flushPending() {
+			rfcID, _, _ := mime.ParseThreadingHeaders(raw) // an email is compared with the files the last one with its ID added
+			if slices.ContainsFunc(pending, func(p pendingPstMessage) bool { return rfcID != "" && p.RFC822ID == rfcID }) && flushPending() {
 				summary.HardErrors = hardErrors
 				return summary, nil
 			}

@@ -15,13 +15,12 @@ import (
 // pstMessageIngester stores a new PST message and then records the threading
 // facts that ReconcilePstEmailThreadsContext reads when the import finishes.
 func pstMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderRule) rawMessageIngestFunc {
-	ingest := strictRawMessageIngester(nil, rules)
+	ingest := strictRawMessageIngester(nil, rules) // files and images are added below, so a retry keeps files saved since
 	return func(
 		ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string,
 		labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time,
 		log *slog.Logger,
 	) error {
-		// Files and images are added below, so a retry keeps files saved since.
 		err := ingest(ctx, st, sourceID, identifier, "", labelIDs, sourceMsgID,
 			rawHash, raw, fallbackDate, log)
 		// A retryable failure or a cancel can come after the message is saved,
@@ -29,10 +28,12 @@ func pstMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderR
 		if err != nil && !isEmlxRetryable(err) && ctx.Err() == nil {
 			return err
 		}
-		id, headersErr := recordPstMessageHeaders(context.WithoutCancel(ctx), st, sourceID, sourceMsgID, raw)
-		if id != 0 {
-			err = errors.Join(err, emlxRetryable(updateEarlierCopy(ctx, st, []int64{id}, 0, raw, attachmentsDir, log, images)))
+		headersErr := recordPstMessageHeaders(context.WithoutCancel(ctx), st, sourceID, sourceMsgID, raw)
+		ids, idErr := st.MessageExistsBatchContext(context.WithoutCancel(ctx), sourceID, []string{sourceMsgID})
+		if id, ok := ids[sourceMsgID]; ok {
+			idErr = emlxRetryable(updateEarlierCopy(ctx, st, []int64{id}, 0, raw, attachmentsDir, log, images))
 		}
+		err = errors.Join(err, idErr)
 		if err != nil && ctx.Err() != nil {
 			// A cancel before the save leaves nothing to record.
 			return err
@@ -41,16 +42,16 @@ func pstMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderR
 	}
 }
 
-func recordPstMessageHeaders(ctx context.Context, st *store.Store, sourceID int64, sourceMsgID string, raw []byte) (int64, error) {
+func recordPstMessageHeaders(ctx context.Context, st *store.Store, sourceID int64, sourceMsgID string, raw []byte) error {
 	ids, err := st.MessageExistsBatchContext(ctx, sourceID, []string{sourceMsgID})
 	if err != nil {
-		return 0, fmt.Errorf("find imported PST message: %w", err)
+		return fmt.Errorf("find imported PST message: %w", err)
 	}
 	id, ok := ids[sourceMsgID]
 	if !ok {
-		return 0, fmt.Errorf("imported PST message %q missing from source %d", sourceMsgID, sourceID)
+		return fmt.Errorf("imported PST message %q missing from source %d", sourceMsgID, sourceID)
 	}
-	return id, recordPstMessageHeadersByID(ctx, st, sourceID, id, raw)
+	return recordPstMessageHeadersByID(ctx, st, sourceID, id, raw)
 }
 
 func recordPstMessageHeadersByID(ctx context.Context, st *store.Store, sourceID, messageID int64, raw []byte) error {
