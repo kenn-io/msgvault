@@ -292,12 +292,6 @@ func (c ProviderConfig) hasHardCostCap() bool {
 		c.MaxCostUSDMicrosPerDay > 0
 }
 
-// ReportsEstimatedCost says whether the costs a provider kind reports are
-// estimates. Stored attempts and day totals keep only the amount.
-func ReportsEstimatedCost(kind string) bool {
-	return kind == ProviderExa
-}
-
 func providerGuaranteesChargeBound(_ string) bool {
 	// Zero hard-cost caps select request-cap-only enforcement. They do not
 	// assert an unlimited monetary budget or manufacture a provider guarantee.

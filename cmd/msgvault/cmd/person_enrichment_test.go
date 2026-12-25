@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -677,7 +679,7 @@ func TestPersonEnrichmentManualRunKeepsRunIDOnLeaseAndAttemptAndReportsFinalCoun
 	requirements.NoError(err)
 	checks.Contains(status, `"requests_today":1`)
 	checks.Contains(status, `"max_requests_per_day":1000`)
-	checks.NotContains(status, `"cost_estimated"`)
+	checks.Contains(status, `"cost_estimated":true`)
 	status, _, err = executePersonEnrichmentCommand(t, deps, "", "status")
 	requirements.NoError(err)
 	checks.Contains(status, "reported cost 0 millionths of a US dollar (leaves out unreported charges; Exa amounts are estimates)")
@@ -814,6 +816,49 @@ func TestPersonEnrichmentHistoryLabelsEstimatedCost(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.estimated, strings.Contains(string(encoded), `"cost_estimated":true`), string(encoded))
 	}
+}
+
+func TestPersonEnrichmentStatusCostLabels(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	provider, profile, _ := scheduleWorkerProfile(t, f, "free", "TEST_FREE_KEY")
+	_, _, err := f.Store.GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
+	require.NoError(t, err)
+	person := scheduleTestPerson(t, f, "free@example.test")
+	_, err = f.Store.SetPersonTrackingContext(ctx, person.ID, true)
+	require.NoError(t, err)
+	t.Setenv(provider.APIKeyEnv, "test-key")
+	other := provider
+	other.Name, other.Kind, other.Mode, other.NumResults, other.Tier = "other", personenrichment.ProviderSixtyfour, "", 0, "standard"
+	other.PollEndpoint = other.Endpoint
+	other.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany}
+	deps := testPersonEnrichmentCommandDeps(t, personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider, other}}, f.Store)
+	client := &http.Client{Transport: testTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(`{"requestId":"free","results":[],"costDollars":{"total":0}}`))}, nil
+	})}
+	deps.newManualWorker = func(st *store.Store, setup manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
+		gate, err := personenrichment.NewProviderBoundEgressGate(st, st, setup.hasher, setup.lookup)
+		require.NoError(t, err)
+		return personenrichment.NewWorker(st, st, *gate, map[string]personenrichment.ProviderFactory{provider.Name: func(config personenrichment.ProviderConfig, credential string) (personenrichment.Provider, error) {
+			return personenrichment.NewExaProvider(config, credential, client)
+		}}, personenrichment.WorkerOptions{
+			PauseSince: setup.since, Owner: "manual-free", LeaseDuration: time.Minute, RenewEvery: 10 * time.Second,
+			Clock: time.Now, Jitter: func(delay time.Duration) time.Duration { return delay },
+			ProviderConfigs:      map[string]personenrichment.ProviderConfig{provider.Name: provider},
+			ProviderFingerprints: map[string]string{provider.Name: profile.Fingerprint},
+		})
+	}
+	run, _, err := executePersonEnrichmentCommand(t, deps, "", "run", "--person", strconv.FormatInt(person.ID, 10), "--provider", provider.Name, "--idempotency-key", "free")
+	require.NoError(t, err)
+	require.Contains(t, run, "cost 0 millionths of a US dollar (estimate)")
+
+	status, _, err := executePersonEnrichmentCommand(t, deps, "", "status", "--json")
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(status, `"cost_estimated":true`), status)
+	status, _, err = executePersonEnrichmentCommand(t, deps, "", "status")
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(status, "Exa amounts are estimates"), status)
 }
 
 func TestPersonEnrichmentManualRunDailyLimit(t *testing.T) {

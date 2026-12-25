@@ -202,7 +202,11 @@ func newPersonEnrichmentStatusCommand(deps personEnrichmentCommandDeps) *cobra.C
 				output.Providers = nil
 			}
 			for _, state := range output.Providers {
-				if _, err := fmt.Fprintf(command.OutOrStdout(), "%s %s: consent %t, paused %t, requests today %d/%d, reported cost %d millionths of a US dollar (leaves out unreported charges; Exa amounts are estimates), people waiting %d. %s\n", state.Name, state.Fingerprint, state.Consent, state.Paused, state.RequestsToday, state.MaxRequestsPerDay, state.CostUSDMicros, state.Waiting, state.Notice); err != nil {
+				var estimated string
+				if state.CostEstimated {
+					estimated = "; Exa amounts are estimates"
+				}
+				if _, err := fmt.Fprintf(command.OutOrStdout(), "%s %s: consent %t, paused %t, requests today %d/%d, reported cost %d millionths of a US dollar (leaves out unreported charges%s), people waiting %d. %s\n", state.Name, state.Fingerprint, state.Consent, state.Paused, state.RequestsToday, state.MaxRequestsPerDay, state.CostUSDMicros, estimated, state.Waiting, state.Notice); err != nil {
 					return fmt.Errorf("write person enrichment status: %w", err)
 				}
 			}
@@ -869,7 +873,7 @@ func enrichmentRow(a store.PersonEnrichmentAttempt, p personenrichment.ProviderP
 		AttemptID: a.ID, RunID: a.RunID, PersonID: a.PersonID, Provider: p.Name,
 		CreatedAt: a.CreatedAt, State: a.State, FailureClass: a.FailureClass,
 		Cost: a.ActualCostUSDMicros, Outcome: enrichmentOutcome(a, p),
-		Estimated: a.ActualCostUSDMicros != nil && personenrichment.ReportsEstimatedCost(p.Kind),
+		Estimated: a.ActualCostUSDMicros != nil && p.Kind == personenrichment.ProviderExa,
 	}
 }
 
