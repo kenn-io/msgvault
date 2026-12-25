@@ -28,7 +28,7 @@ func TestMessageCodeChecksFollowTheMessage(t *testing.T) {
 		// The previous version had all other triggers already.
 		for _, statement := range append(drop, `DROP TABLE message_code_checks`,
 			`UPDATE applied_migrations SET name = 'message_and_attachment_triggers_v12' WHERE name = 'message_and_attachment_triggers_v13'`,
-			`UPDATE archive_metadata SET value = '76' WHERE key = 'schema_version'`) {
+			`UPDATE archive_metadata SET value = '85' WHERE key = 'schema_version'`) {
 			_, err := st.DB().ExecContext(t.Context(), statement)
 			require.NoError(t, err, statement)
 		}
