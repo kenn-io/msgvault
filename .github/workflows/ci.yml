@@ -939,6 +939,7 @@ jobs:
             "go.kenn.io/msgvault/internal/carddav"
             "go.kenn.io/msgvault/internal/chatwoot"
             "go.kenn.io/msgvault/internal/circleback"
+            "go.kenn.io/msgvault/internal/daemonanalytics"
             "go.kenn.io/msgvault/internal/deletion"
             "go.kenn.io/msgvault/internal/discord"
             "go.kenn.io/msgvault/internal/evalcmd"
@@ -1140,7 +1141,7 @@ jobs:
           # two slowest packages each split across 3 runners.
           - { name: cli-1, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 1, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/peoplesweep ./internal/mcp ./internal/matrix ./internal/discord ./internal/omi ./internal/teams ./internal/imazingcsv ./internal/backupapp ./internal/muesli ./internal/rederive ./internal/circleback ./internal/carddav }
           - { name: cli-2, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 2, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/deletion ./internal/beeper ./internal/mediasubmit ./scripts/contextual-retrieval-eval ./internal/chatwoot ./internal/slack }
-          - { name: cli-3, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 3, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/evalcmd }
+          - { name: cli-3, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 3, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/evalcmd ./internal/daemonanalytics }
           - { name: store-1, package: ./internal/store, part: 1, parts: 3, timeout: 30m, job_timeout: 38 }
           - { name: store-2, package: ./internal/store, part: 2, parts: 3, timeout: 30m, job_timeout: 38 }
           - { name: store-3, package: ./internal/store, part: 3, parts: 3, timeout: 30m, job_timeout: 58 }
@@ -1346,7 +1347,7 @@ jobs:
       - name: Test (pgvector-tagged)
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/pgvector.json --rerun-fails=0 --rerun-fails-report gotestsum/pgvector-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/pgvector.json"
-          --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/... ./internal/evalcmd" --
+          --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/... ./internal/evalcmd ./internal/daemonanalytics" --
           -shuffle=on -timeout 82m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1
 
       - name: Check for test reruns

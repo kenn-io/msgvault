@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/syncalert"
 )
 
@@ -378,7 +379,7 @@ type backgroundDaemonStartPreparation struct {
 type backgroundServeStartOptions struct {
 	Persistent       bool
 	ExecutablePath   string
-	CacheBuildIntent startupCacheBuildIntent
+	CacheBuildIntent daemonanalytics.Intent
 	Invocation       *invocationOptions
 }
 

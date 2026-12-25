@@ -135,6 +135,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/circleback \
 	./internal/collectionops \
 	./internal/config \
+	./internal/daemonanalytics \
 	./internal/daemonclient \
 	./internal/dedup \
 	./internal/deletion \
