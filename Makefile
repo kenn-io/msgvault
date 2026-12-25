@@ -207,6 +207,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/reddit \
 	./internal/rederive \
 	./internal/remoteimage \
+	./internal/roomretention \
 	./internal/savedview \
 	./internal/scheduler \
 	./internal/signalandroid \
