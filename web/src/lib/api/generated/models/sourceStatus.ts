@@ -20,6 +20,8 @@ export interface SourceStatus {
   needs_sign_in?: boolean;
   /** @nullable */
   next_sync_at: string | null;
+  /** This source was merged into another source. */
+  retired?: boolean;
   schedule?: string;
   scheduled: boolean;
   scheduler_last_error?: string;

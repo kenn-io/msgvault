@@ -127,12 +127,22 @@ func TestListLoopsAnswersWhileGateBusyWithoutWritingEvidence(t *testing.T) {
 	require.NotEmpty(whileBusy.Items, "a busy gate still answers from messages")
 
 	releaseGate()
+	// The busy requests queued a background fill, which now takes the gate for
+	// each write. A list racing it may find the gate busy and save nothing.
+	srv.importWG.Wait()
+	// Keep the next list from starting a fill that could save rows for it.
+	srv.importsClosed = true
+	// Drop what the fill saved, so only the next list can save evidence.
+	_, err := l.f.Store.DB().ExecContext(t.Context(), `DELETE FROM loop_message_evidence`)
+	require.NoError(err)
 	response := list(http.MethodGet)
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
 	var afterGate LoopListResponse
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &afterGate))
 	assert.Equal(whileBusy.Items, afterGate.Items, "skipping evidence writes does not change the answer")
-	assert.Positive(evidence(), "the list stores evidence after the gate is released")
+	var saved int
+	require.NoError(l.f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence WHERE facts IS NOT NULL`).Scan(&saved))
+	assert.Positive(saved, "the list stores evidence after the gate is released")
 }
 
 func TestListLoopsHeldDuringBackupFreezeWithoutWritingEvidence(t *testing.T) { //nolint:paralleltest // swaps the package-level operationGateWaitLimit
