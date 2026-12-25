@@ -24,6 +24,28 @@ func escapeLike(value string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
 }
 
+// RecipientAddressMatch matches one to:, cc:, or bcc: value against a participant.
+// Only the literal Me token selects owners. Fold address text after that check.
+func RecipientAddressMatch(value string, lower func(string) string, alias string, owners func() string, eligible SenderEligibility) (string, []any) {
+	if value == Me {
+		return alias + ".id IN (" + owners() + ")", nil
+	}
+	column := alias + ".email_address"
+	value = strings.ToLower(value)
+	condition, pattern, ok := DottedAddressMatch(column, value, lower)
+	if !ok {
+		if address, err := ParseAccountAddress(value); err == nil {
+			condition, pattern = "LOWER("+column+") = ?", address
+		} else {
+			condition, pattern = "LOWER("+column+`) LIKE ? ESCAPE '\'`, "%"+escapeLike(value)+"%"
+		}
+	}
+	if eligible != nil {
+		condition += " AND " + eligible(alias, column, "email")
+	}
+	return condition, []any{pattern}
+}
+
 // DottedAddressMatch matches a whole local part or domain, never a subdomain.
 // Pass a trusted SQL column expression and a lowercase value.
 func DottedAddressMatch(column, value string, lower func(string) string) (condition, pattern string, ok bool) {

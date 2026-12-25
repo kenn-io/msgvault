@@ -439,17 +439,8 @@ func resolveLabelGroups(ctx context.Context, db store.SQLReader, rebind func(str
 
 // resolveParticipantIDs matches owner identities, complete mailboxes, or fragments.
 func resolveParticipantIDs(ctx context.Context, db store.SQLReader, rebind func(string) string, a string) ([]int64, error) {
-	if a == search.Me {
-		return queryParticipantIDs(ctx, db, rebind, "p.id IN ("+store.OwnerParticipantIDsSQL()+")")
-	}
-	lower := unicodeLower(rebind)
-	condition, pattern, ok := search.DottedAddressMatch("p.email_address", strings.ToLower(a), lower)
-	if address, err := search.ParseAccountAddress(a); err == nil {
-		condition, pattern = "LOWER(p.email_address) = ?", address
-	} else if !ok {
-		condition, pattern = `LOWER(p.email_address) LIKE ? ESCAPE '\'`, "%"+escapeLike(strings.ToLower(a))+"%"
-	}
-	return queryParticipantIDs(ctx, db, rebind, "("+condition+") AND "+store.FullParticipantValueWhere("p.id", "'email'", "p.email_address"), pattern)
+	condition, args := search.RecipientAddressMatch(a, unicodeLower(rebind), "p", store.OwnerParticipantIDsSQL, store.SenderEligibility)
+	return queryParticipantIDs(ctx, db, rebind, condition, args...)
 }
 
 // resolveLabelIDs returns labels whose name contains any of the

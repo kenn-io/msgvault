@@ -1376,18 +1376,7 @@ func (s *Store) searchMessagesQueryNoFTS(
 
 // recipientAddressMatch matches one to:, cc:, or bcc: value against p2.
 func (s *Store) recipientAddressMatch(addr string) (string, []any) {
-	addr = strings.ToLower(addr)
-	if addr == search.Me {
-		return "p2.id IN (" + OwnerParticipantIDsSQL() + ")", nil
-	}
-	eligible := FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")
-	if condition, pattern, ok := search.DottedAddressMatch("p2.email_address", addr, s.dialect.UnicodeLowerExpression); ok {
-		return condition + " AND " + eligible, []any{pattern}
-	}
-	if address, err := search.ParseAccountAddress(addr); err == nil {
-		return "LOWER(p2.email_address) = ? AND " + eligible, []any{address}
-	}
-	return `LOWER(p2.email_address) LIKE ? ESCAPE '\' AND ` + eligible, []any{"%" + escapeLike(addr) + "%"}
+	return search.RecipientAddressMatch(strings.ToLower(addr), s.dialect.UnicodeLowerExpression, "p2", OwnerParticipantIDsSQL, SenderEligibility)
 }
 
 // escapeLike escapes SQL LIKE special characters (%, _) so they are

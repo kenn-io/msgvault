@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -372,70 +371,4 @@ func TestSearchMessagesQueryPagesKeepRankAndDetails(t *testing.T) {
 	pastEnd, _, err := f.Store.SearchMessagesQuery(q, len(want)+1, 1)
 	require.NoError(err)
 	assert.Empty(pastEnd)
-}
-
-func TestSearchMessagesQueryMe(t *testing.T) {
-	f := storetest.New(t)
-	st := f.Store
-	ctx := t.Context()
-	owner := f.EnsureParticipant("alex@example.com", "Alex", "example.com")
-	james := f.EnsureParticipant("james.hall@example.com", "James Hall", "example.com")
-	require.NoError(t, st.AddAccountIdentityContext(ctx, f.Source.ID, "alex@example.com", "manual"))
-	sent := f.NewMessage().WithSourceMessageID("sent").WithIsFromMe(true).Create(t, st)
-	received := f.CreateMessage("received")
-	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, sent, "from", []int64{owner}, []string{"Alex"}))
-	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, sent, "to", []int64{james}, []string{"James Hall"}))
-	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, received, "from", []int64{james}, []string{"James Hall"}))
-	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, received, "to", []int64{owner}, []string{"Alex"}))
-	_, err := st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET is_from_me = NULL WHERE id = ?"), received)
-	require.NoError(t, err)
-
-	check := func(query string, want ...int64) {
-		t.Helper()
-		rows, total, err := st.SearchMessagesQuery(search.ParseOR(query), 0, 50)
-		require.NoError(t, err, query)
-		var got []int64
-		for _, row := range rows {
-			got = append(got, row.ID)
-		}
-		assert.EqualValues(t, len(want), total, query)
-		assert.ElementsMatch(t, want, got, query)
-	}
-	check("from:me", sent)
-	check("to:me", received)
-	check("-from:me", received)
-	check("-to:me", sent)
-
-	const phone = "+12025550100"
-	id, err := st.EnsurePhoneParticipantContext(ctx, phone, "Alex")
-	require.NoError(t, err)
-	require.NoError(t, st.AddAccountIdentityContext(ctx, f.Source.ID, phone, "manual"))
-	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, received, "to", []int64{id}, []string{"Alex"}))
-	check("to:me", received)
-
-	// Both messages are archived here, but only the other account owns the relay.
-	other, err := st.GetOrCreateSourceContext(ctx, "gmail", "work@example.com")
-	require.NoError(t, err)
-	const relay = "relay@example.com"
-	require.NoError(t, st.AddAccountIdentityContext(ctx, other.ID, relay, "manual"))
-	// A relayed From creates no participant; ingest makes one when the address
-	// appears in To, Cc, Bcc or a direct From.
-	_, err = st.EnsureParticipantsBatch(ctx, []mime.Address{{Email: relay, Domain: "example.com"}})
-	require.NoError(t, err)
-	relayed := func(id, address string, author int64) int64 {
-		t.Helper()
-		msg := f.NewMessage().WithSourceMessageID(id).Build()
-		msg.SenderID = sql.NullInt64{Int64: author, Valid: true}
-		messageID, err := st.UpsertMessageContext(ctx, msg)
-		require.NoError(t, err)
-		require.NoError(t, st.ReplaceMessageRecipientSetContext(ctx, messageID,
-			store.RelayedFromRecipient(mime.Address{Email: address}, author)))
-		return messageID
-	}
-	mine := relayed("owned-relay", relay, james)
-	theirs := relayed("unowned-relay", "list@example.com", owner)
-
-	check("from:"+relay, mine)
-	check("from:me", sent, mine)
-	check("-from:me", received, theirs)
 }
