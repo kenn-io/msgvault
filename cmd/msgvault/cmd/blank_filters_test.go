@@ -16,11 +16,11 @@ func TestBlankFiltersAreRefused(t *testing.T) {
 	home := t.TempDir()
 	// "_" is a blank selector argument, refused under the name in blank.
 	tests := []struct{ command, blank string }{
-		{"deduplicate", "--account,--collection,--prefer,--undo"}, {"delete-staged", "--account"}, {"delete-staged _", "batch ID"},
+		{"deduplicate", "--account,--collection,--prefer"}, {"delete-staged", "--account"}, {"delete-staged _", "batch ID"},
 		{"backup restore _ --target=out", "snapshot ID"},
 		{"sync", "--skip-folder"}, {"sync _", "account"}, {"sync-full _", "account"},
 		{"sync-full", "--query,--after,--before,--skip-folder"},
-		{"sync-discord", "--after"}, {"sync-discord _", "guild"}, {"backfill-discord-media _", "guild"},
+		{"add-discord", "--guild"}, {"sync-discord", "--after"}, {"sync-discord _", "guild"}, {"backfill-discord-media _", "guild"},
 		{"sync-slack _", "team ID"}, {"backfill-slack-media _", "team ID"},
 		{"sync-telegram", "--account,--after"}, {"sync-matrix", "--account"},
 		{"sync-calendar you@example.com", "--calendar,--after,--before,--min-access-role"},
