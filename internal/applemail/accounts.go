@@ -163,10 +163,6 @@ func findV10GUIDs(mailDir string) ([]string, error) {
 	var guids []string
 	for _, vDir := range vDirs {
 		subEntries, err := os.ReadDir(vDir)
-		if errors.Is(err, os.ErrPermission) {
-			// Skipping would report no accounts, or only older ones.
-			return nil, err
-		}
 		if err != nil {
 			continue
 		}

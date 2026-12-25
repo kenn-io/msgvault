@@ -61,25 +61,45 @@ func TestDiscoverV10Accounts_UnreadableMailDirNamesDaemon(t *testing.T) {
 	require.ErrorContains(err, "msgvault daemon restart")
 }
 
-func TestDiscoverV10Accounts_UnreadableVersionDirOrAccountsDB(t *testing.T) {
-	for _, blockedName := range []string{"Mail/V10", "Accounts4.sqlite"} {
-		t.Run(blockedName, func(t *testing.T) {
-			require := require.New(t)
-			tmp := t.TempDir()
-			mailDir := filepath.Join(tmp, "Mail")
-			guid := "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
-			require.NoError(os.MkdirAll(filepath.Join(mailDir, "V10", guid), 0700))
-			dbPath := filepath.Join(tmp, "Accounts4.sqlite")
-			require.NoError(os.WriteFile(dbPath, nil, 0600))
-			blocked := filepath.Join(tmp, blockedName)
-			require.NoError(os.Chmod(blocked, 0))
-			t.Cleanup(func() { require.NoError(os.Chmod(blocked, 0700)) })
-			if f, err := os.Open(blocked); err == nil {
-				require.NoError(f.Close())
-				t.Skip("requires a user subject to filesystem permissions")
-			}
-			_, err := DiscoverV10Accounts(t.Context(), mailDir, dbPath, nil)
-			require.ErrorContains(err, "msgvault daemon restart")
-		})
+func TestDiscoverV10Accounts_UnreadableAccountsDB(t *testing.T) {
+	require := require.New(t)
+	mailDir := t.TempDir()
+	mustMkdirAll(t, filepath.Join(mailDir, "V10", "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"))
+	dbPath := filepath.Join(t.TempDir(), "Accounts4.sqlite")
+	require.NoError(os.WriteFile(dbPath, nil, 0600))
+	require.NoError(os.Chmod(dbPath, 0))
+	t.Cleanup(func() { require.NoError(os.Chmod(dbPath, 0600)) })
+	if f, err := os.Open(dbPath); err == nil {
+		require.NoError(f.Close())
+		t.Skip("requires a user subject to filesystem permissions")
 	}
+	_, err := DiscoverV10Accounts(t.Context(), mailDir, dbPath, nil)
+	require.ErrorContains(err, "msgvault daemon restart")
+}
+
+func TestDiscoverV10Accounts_UnreadableOlderVersionKeepsNewerAccounts(t *testing.T) {
+	require := require.New(t)
+	mailDir := t.TempDir()
+	guid1 := "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+	guid2 := "11111111-2222-3333-4444-555555555555"
+	mustMkdirAll(t, filepath.Join(mailDir, "V10", guid1))
+	mustMkdirAll(t, filepath.Join(mailDir, "V10", guid2))
+	older := filepath.Join(mailDir, "V9")
+	mustMkdirAll(t, older)
+	require.NoError(os.Chmod(older, 0))
+	t.Cleanup(func() { require.NoError(os.Chmod(older, 0700)) })
+	if _, err := os.ReadDir(older); err == nil {
+		t.Skip("requires a user subject to filesystem permissions")
+	}
+	dbPath := createTestAccountsDB(t, []testAccount{
+		{pk: 1, identifier: guid1, username: new("one@example.com")},
+		{pk: 2, identifier: guid2, username: new("two@example.com")},
+	})
+
+	accounts, err := DiscoverV10Accounts(t.Context(), mailDir, dbPath, nil)
+	require.NoError(err)
+	assert.ElementsMatch(t, []AccountInfo{
+		{GUID: guid1, Email: "one@example.com"},
+		{GUID: guid2, Email: "two@example.com"},
+	}, accounts)
 }
