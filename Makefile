@@ -216,6 +216,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/store/icalendartest \
 	./internal/store/packcatalog \
 	./internal/store/savedcontact \
+	./internal/store/storerecords \
 	./internal/store/subsetcopy \
 	./internal/timeline \
 	./internal/sync \
