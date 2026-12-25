@@ -925,6 +925,23 @@ func TestImportDYI_HTMLMediaAddedAtSameTime(t *testing.T) {
 	assert.Contains(t, after[1], ": videos/w.mp4")
 }
 
+// A message restored from an older archive keeps its row when a wider export
+// adds another before it.
+func TestImportDYI_HTMLMediaAddedAfterRestore(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	importChat := htmlMediaChat(t, st)
+	const first, second = `<video src="videos/v.mp4"></video>`, `<video src="videos/w.mp4"></video>`
+	require.Empty(t, importChat(""))
+	restored := importChat(first)
+	require.Len(t, restored, 1)
+
+	after := importChat(second, first)
+	assert.Equal(t, 2, countMessages(t, st, ""))
+	require.Len(t, after, 2)
+	assert.Equal(t, restored[0], after[0])
+	assert.Contains(t, after[1], ": videos/w.mp4")
+}
+
 func TestImportDYI_MixedFormatJSONWins(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

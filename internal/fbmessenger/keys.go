@@ -26,25 +26,14 @@ func messageStamp(sentAt time.Time) int64 {
 // assigns content keys to new messages. A shortened group of identical keys
 // cannot identify its surviving row, so its existing details are left alone.
 func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID int64, prefix, format string, messages []Message) ([]string, []bool, error) {
-	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT source_message_id, sent_at FROM messages WHERE source_id = ? AND conversation_id = ?`), sourceID, convID)
+	stored, err := storedMessageKeys(ctx, st, sourceID, convID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("find message keys: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	stored := make(map[string]sql.NullTime)
-	for rows.Next() {
-		var key string
-		var sent sql.NullTime
-		if err := rows.Scan(&key, &sent); err != nil {
-			return nil, nil, fmt.Errorf("scan message key: %w", err)
-		}
-		stored[key] = sent
-	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("read message keys: %w", err)
+		return nil, nil, err
 	}
 	keys := make([]string, len(messages))
 	bases := make([]string, len(messages))
+	// renames holds the full key for a row found under its keyed one.
+	renames := make([]string, len(messages))
 	counts := make(map[string]int)
 	family := ""
 	if format == "html" {
@@ -72,16 +61,19 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 		counts[base]++
 		if full.Len() != keyed.Len() {
 			fullBase := baseOf(m.SentAt, full.String())
-			if _, ok := stored[keys[i]]; !ok {
-				base = fullBase
-				keys[i] = base + strconv.Itoa(counts[base])
+			next := fullBase + strconv.Itoa(counts[fullBase])
+			_, older := stored[keys[i]]
+			if _, ok := stored[next]; ok || !older {
+				base, keys[i] = fullBase, next
+			} else {
+				renames[i] = next
 			}
 			counts[fullBase]++
 		}
 		bases[i] = base
 		legacy := prefix + strconv.Itoa(m.Index)
 		if sent, ok := stored[legacy]; ok && ((!sent.Valid && m.SentAt.IsZero()) || (sent.Valid && sent.Time.Equal(m.SentAt))) {
-			keys[i] = legacy
+			keys[i], renames[i] = legacy, ""
 		}
 	}
 	storedCounts := make(map[string]int)
@@ -120,5 +112,45 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 			preserve[i] = preserve[i] || legacyCounts[stamp] > incomingCounts[stamp]
 		}
 	}
+	if err := renameMessageKeys(ctx, st, sourceID, convID, keys, renames, preserve); err != nil {
+		return nil, nil, err
+	}
 	return keys, preserve, nil
+}
+
+func storedMessageKeys(ctx context.Context, st *store.Store, sourceID, convID int64) (map[string]sql.NullTime, error) {
+	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT source_message_id, sent_at FROM messages WHERE source_id = ? AND conversation_id = ?`), sourceID, convID)
+	if err != nil {
+		return nil, fmt.Errorf("find message keys: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	stored := make(map[string]sql.NullTime)
+	for rows.Next() {
+		var key string
+		var sent sql.NullTime
+		if err := rows.Scan(&key, &sent); err != nil {
+			return nil, fmt.Errorf("scan message key: %w", err)
+		}
+		stored[key] = sent
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read message keys: %w", err)
+	}
+	return stored, nil
+}
+
+// renameMessageKeys moves a row that gains videos or files to the key naming
+// them, so a message a later export adds at the same time cannot take the row.
+// A preserved row may belong to another message and keeps its key.
+func renameMessageKeys(ctx context.Context, st *store.Store, sourceID, convID int64, keys, renames []string, preserve []bool) error {
+	for i, next := range renames {
+		if next == "" || preserve[i] {
+			continue
+		}
+		if _, err := st.MigrateSourceMessageID(ctx, sourceID, convID, keys[i], next); err != nil {
+			return fmt.Errorf("rename message key: %w", err)
+		}
+		keys[i] = next
+	}
+	return nil
 }
