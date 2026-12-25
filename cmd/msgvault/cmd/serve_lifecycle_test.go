@@ -541,7 +541,9 @@ func TestDaemonStopWhenProcessOpenFails(t *testing.T) {
 	require.NoError(err, "write runtime record")
 	cmd, stdout, _ := lifecycleTestCommand(t)
 
-	require.ErrorContains(runServeStopWithAPIKey(cmd, dataDir, ""), "shutdown endpoint is unavailable")
+	err = runServeStopWithAPIKey(cmd, dataDir, "")
+	require.ErrorContains(err, "shutdown endpoint is unavailable")
+	require.ErrorIs(err, os.ErrPermission)
 	require.True(daemon.ProcessAlive(standIn.Process.Pid), "daemon keeps running")
 
 	openErr = os.ErrInvalid

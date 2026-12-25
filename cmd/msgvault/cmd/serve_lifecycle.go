@@ -613,7 +613,7 @@ func stopDaemonRuntimeRecord(
 ) error {
 	switch runtimeRecordIdentity(rec) {
 	case createTimeMatch:
-		return stopDaemonProcess(out, rec, apiKey, grace, logger)
+		return stopDaemonProcess(out, dataDir, rec, apiKey, grace, logger)
 	case createTimeMismatch:
 		proof, err := probeDaemonRuntimeIdentity(context.Background(), rec)
 		if err != nil {
@@ -667,7 +667,7 @@ func processIdentityConfirmed(rec daemon.RuntimeRecord) bool {
 	return processCreateTimeMatches(rec.PID, rec.Metadata[runtimeCreateTime])
 }
 
-func stopDaemonProcess(out io.Writer, rec daemon.RuntimeRecord, apiKey string, grace time.Duration, logger *slog.Logger) error {
+func stopDaemonProcess(out io.Writer, dataDir string, rec daemon.RuntimeRecord, apiKey string, grace time.Duration, logger *slog.Logger) error {
 	logger = repairLogger(logger)
 	if !processIdentityConfirmed(rec) {
 		return fmt.Errorf("cannot confirm pid %d is the recorded msgvault daemon", rec.PID)
@@ -675,7 +675,10 @@ func stopDaemonProcess(out io.Writer, rec daemon.RuntimeRecord, apiKey string, g
 	process, err := findDaemonProcessForRun(rec.PID)
 	// Windows refuses to open a daemon started from an administrator window.
 	if errors.Is(err, os.ErrPermission) {
-		return stopDaemonByAuthenticatedEndpoint(out, filepath.Dir(rec.SourcePath), rec, apiKey, grace)
+		if stopErr := stopDaemonByAuthenticatedEndpoint(out, dataDir, rec, apiKey, grace); stopErr != nil {
+			return fmt.Errorf("find process: %w; stop by shutdown endpoint: %w", err, stopErr)
+		}
+		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("find process: %w", err)
