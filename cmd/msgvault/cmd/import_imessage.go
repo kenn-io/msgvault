@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/imessage"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
@@ -519,7 +520,7 @@ func printImessageSummary(
 
 // unavailableAttachmentHint names the usual causes of unreadable attachment files.
 func unavailableAttachmentHint() string {
-	return "file missing or unreadable; check Full Disk Access" + messagesRootHint()
+	return "file missing or unreadable" + messagesRootHint() + "; if unreadable " + fileutil.FullDiskAccessHint
 }
 
 // messagesRootHint points at --messages-root when a custom database is read without one.

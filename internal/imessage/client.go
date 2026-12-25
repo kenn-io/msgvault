@@ -130,6 +130,9 @@ func NewClient(ctx context.Context, dbPath string, opts ...ClientOption) (*Clien
 		}
 		if err != nil {
 			_ = db.Close()
+			if errors.Is(err, os.ErrPermission) {
+				return nil, fmt.Errorf("messages root %q: %w; %s", c.messagesRoot, err, fileutil.FullDiskAccessHint)
+			}
 			return nil, fmt.Errorf("messages root %q: %w", c.messagesRoot, err)
 		}
 	}

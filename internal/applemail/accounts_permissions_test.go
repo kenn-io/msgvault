@@ -60,3 +60,26 @@ func TestDiscoverV10Accounts_UnreadableMailDirNamesDaemon(t *testing.T) {
 	require.ErrorIs(err, os.ErrPermission)
 	require.ErrorContains(err, "msgvault daemon restart")
 }
+
+func TestDiscoverV10Accounts_UnreadableVersionDirOrAccountsDB(t *testing.T) {
+	for _, blockedName := range []string{"Mail/V10", "Accounts4.sqlite"} {
+		t.Run(blockedName, func(t *testing.T) {
+			require := require.New(t)
+			tmp := t.TempDir()
+			mailDir := filepath.Join(tmp, "Mail")
+			guid := "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+			require.NoError(os.MkdirAll(filepath.Join(mailDir, "V10", guid), 0700))
+			dbPath := filepath.Join(tmp, "Accounts4.sqlite")
+			require.NoError(os.WriteFile(dbPath, nil, 0600))
+			blocked := filepath.Join(tmp, blockedName)
+			require.NoError(os.Chmod(blocked, 0))
+			t.Cleanup(func() { require.NoError(os.Chmod(blocked, 0700)) })
+			if f, err := os.Open(blocked); err == nil {
+				require.NoError(f.Close())
+				t.Skip("requires a user subject to filesystem permissions")
+			}
+			_, err := DiscoverV10Accounts(t.Context(), mailDir, dbPath, nil)
+			require.ErrorContains(err, "msgvault daemon restart")
+		})
+	}
+}

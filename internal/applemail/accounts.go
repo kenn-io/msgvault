@@ -128,6 +128,9 @@ func DiscoverV10Accounts(ctx context.Context, mailDir, accountsDBPath string, lo
 
 	resolved, err := ResolveAccounts(ctx, accountsDBPath, guids)
 	if err != nil {
+		if errors.Is(err, os.ErrPermission) || sqliteutil.IsSQLitePermissionError(err) {
+			return nil, fmt.Errorf("resolve accounts: %w; %s", err, fileutil.FullDiskAccessHint)
+		}
 		return nil, fmt.Errorf("resolve accounts: %w", err)
 	}
 
@@ -160,6 +163,10 @@ func findV10GUIDs(mailDir string) ([]string, error) {
 	var guids []string
 	for _, vDir := range vDirs {
 		subEntries, err := os.ReadDir(vDir)
+		if errors.Is(err, os.ErrPermission) {
+			// Skipping would report no accounts, or only older ones.
+			return nil, err
+		}
 		if err != nil {
 			continue
 		}
