@@ -664,7 +664,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 				if i > 0 && spans[i-1].boldEnd > 0 && !spans[i-1].linkAddress && (i == len(spans) || spans[i].start >= edit.Start) {
 					word := spans[i-1]
 					since := plain[word.end:edit.Start]
-					if strings.Trim(draftPlainDecorations.ReplaceAllString(since, ""), " ") == "*" && !strings.Contains(since, "[image: ") && !strings.HasPrefix(plain[edit.Start:], " <http") {
+					if strings.Trim(draftPlainDecorations.ReplaceAllString(since, ""), " ") == "*" && !strings.Contains(since, "[image: ") && !strings.HasPrefix(strings.TrimLeft(plain[edit.Start:], " "), "<http") {
 						at, inList = word.boldEnd, word.inList
 					}
 				}
@@ -675,7 +675,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if edit.Start == 0 && firstList >= 0 && len(spans) > 0 && spans[0].inList && strings.HasSuffix(edit.New, "\n") && strings.TrimSpace(draftListMarkers.ReplaceAllString("\n"+strings.ReplaceAll(plain[:spans[0].start], "*", ""), "")) == "" {
 				at, inList = firstList, false
 			}
-			if at >= 0 && (!inList || !strings.Contains(edit.New, "\n")) && strings.Trim(edit.New, " ") != "" {
+			if at >= 0 && (!inList || !strings.Contains(edit.New, "\n")) && strings.Trim(edit.New, " ") != "" && (!strings.HasSuffix(edit.New, " ") || !strings.HasPrefix(plain[edit.Start:], " ")) {
 				spans = slices.Insert(spans, i, draftTextSpan{start: edit.Start, end: edit.Start, htmlStart: at, htmlEnd: at, layout: true, edits: []udiff.Edit{{New: edit.New}}})
 				continue
 			}
