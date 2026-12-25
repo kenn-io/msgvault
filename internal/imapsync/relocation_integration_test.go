@@ -1748,24 +1748,15 @@ func TestIMAPRelocationDeferredTargetInterruptedRunRestart(t *testing.T) {
 	require.NoError(err)
 
 	// Failing snapshot: reused old composite, unfetchable survivor, and
-	// enough INBOX mail to force a second page.
+	// enough INBOX mail to put the reused composite on a second page, where
+	// only a fresh full replan reaches it.
 	failing := overlap.clone()
-	// The IMAP client lists in pages of 100, so the reused composite lands
-	// on the second page and only a fresh full replan reaches it.
-	inbox := []scriptedRFC7162Message{}
-	for n := 1; n <= 105; n++ {
-		message := newScriptedRFC7162Message(imapapi.UID(n),
-			fmt.Sprintf("interrupted-fill-%d@example.test", n), imapapi.FlagSeen)
-		message.Body = fmt.Sprintf("fillerbody%d", n)
-		inbox = append(inbox, message)
-	}
-	failing.Mailboxes[0].UIDNext = 106
+	filler := newScriptedRFC7162Message(1, "interrupted-fill@example.test", imapapi.FlagSeen)
+	filler.Body = "fillerbody"
+	failing.Mailboxes[0].UIDNext = 2
 	failing.Mailboxes[0].HighestModSeq = 2
-	failing.Mailboxes[0].ChangedUIDs = nil
-	for uid := 1; uid <= 105; uid++ {
-		failing.Mailboxes[0].ChangedUIDs = append(failing.Mailboxes[0].ChangedUIDs, imapapi.UID(uid))
-	}
-	failing.Mailboxes[0].Messages = inbox
+	failing.Mailboxes[0].ChangedUIDs = []imapapi.UID{1}
+	failing.Mailboxes[0].Messages = []scriptedRFC7162Message{filler}
 	failing.Mailboxes[1].UIDValidity = 99
 	failing.Mailboxes[1].HighestModSeq = 1
 	failing.Mailboxes[1].VanishedUIDs = nil
@@ -1779,8 +1770,10 @@ func TestIMAPRelocationDeferredTargetInterruptedRunRestart(t *testing.T) {
 	// completes, then the listing is canceled mid-run.
 	source2, err := st.GetSourceByIdentifier(t.Context(), identifier)
 	require.NoError(err)
-	interrupted := &cancelOnSecondListIMAP{Client: newScriptedRFC7162Client(
-		t, addr, FolderStateOptions(st, source2, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)}
+	pagedOptions := append(
+		FolderStateOptions(st, source2, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler)),
+		imap.WithListPageSize(2))
+	interrupted := &cancelOnSecondListIMAP{Client: newScriptedRFC7162Client(t, addr, pagedOptions...)}
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
@@ -1801,7 +1794,9 @@ func TestIMAPRelocationDeferredTargetInterruptedRunRestart(t *testing.T) {
 	// is deferred, and the guarded row is untouched.
 	resumableOptions := msgsync.DefaultOptions()
 	resumableOptions.SourceType = sourceTypeIMAP
-	resumable := newScriptedRFC7162Client(t, addr, FolderStateOptions(st, source2, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
+	resumable := newScriptedRFC7162Client(t, addr, append(
+		FolderStateOptions(st, source2, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler)),
+		imap.WithListPageSize(2))...)
 	summary, err := msgsync.New(resumable, st, resumableOptions).
 		WithLogger(slog.New(slog.DiscardHandler)).
 		Full(t.Context(), identifier)
@@ -2368,7 +2363,7 @@ func TestIMAPRelocationConfiguredDraftsRoleNotSent(t *testing.T) {
 	}}
 	addr, server := startScriptedRFC7162Server(t, baseline)
 	st := testutil.NewTestStore(t)
-	first, source := requireScriptedRFC7162Sync(t, st, identifier, addr)
+	first, source := requireScriptedRFC7162Sync(t, st, identifier, addr, cfg)
 	require.NoError(first.Close())
 	id, err := st.GetMessageIDByRFC822ID(t.Context(), source.ID, "<"+sent.MessageID+">")
 	require.NoError(err)
@@ -2387,7 +2382,7 @@ func TestIMAPRelocationConfiguredDraftsRoleNotSent(t *testing.T) {
 		Messages: []scriptedRFC7162Message{staleDraft},
 	})
 	server.setSnapshot(failing)
-	second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr)
+	second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr, cfg)
 	require.NoError(err)
 	require.NoError(second.Close())
 
@@ -2550,7 +2545,7 @@ func TestIMAPRelocationConfiguredDraftsCanonicalStillYieldsToSent(t *testing.T) 
 	}}
 	addr, server := startScriptedRFC7162Server(t, baseline)
 	st := testutil.NewTestStore(t)
-	first, source := requireScriptedRFC7162Sync(t, st, identifier, addr)
+	first, source := requireScriptedRFC7162Sync(t, st, identifier, addr, cfg)
 	require.NoError(first.Close())
 	id, err := st.GetMessageIDByRFC822ID(t.Context(), source.ID, "<"+draft.MessageID+">")
 	require.NoError(err)
@@ -2562,7 +2557,7 @@ func TestIMAPRelocationConfiguredDraftsCanonicalStillYieldsToSent(t *testing.T) 
 	edited.Mailboxes[1].ChangedUIDs = []imapapi.UID{1}
 	edited.Mailboxes[1].Messages = []scriptedRFC7162Message{sent}
 	server.setSnapshot(edited)
-	second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr)
+	second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr, cfg)
 	require.NoError(err)
 	require.NoError(second.Close())
 
@@ -2620,12 +2615,11 @@ func seedLegacyDraftsCanonicalWithSentMembership(
 // it must neither authorize snapshot replacement nor gain the Sent placement
 // precedence or dedup bypass, including when the account lists it explicitly.
 func TestIMAPRelocationDualSentDraftsRoleDenied(t *testing.T) {
-	cfg := config.NewDefaultConfig()
-
 	for _, mode := range []string{"advertised", "advertised and configured"} {
 		t.Run(mode, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
+			cfg := config.NewDefaultConfig()
 			draft := newScriptedRFC7162Message(1, "dual-role@example.test", imapapi.FlagDraft)
 			draft.Body = "draftoriginalword"
 			sent := newScriptedRFC7162Message(1, draft.MessageID, imapapi.FlagSeen)
@@ -2642,7 +2636,7 @@ func TestIMAPRelocationDualSentDraftsRoleDenied(t *testing.T) {
 			}}
 			addr, server := startScriptedRFC7162Server(t, baseline)
 			st := testutil.NewTestStore(t)
-			first, source := requireScriptedRFC7162Sync(t, st, identifier, addr)
+			first, source := requireScriptedRFC7162Sync(t, st, identifier, addr, cfg)
 			require.NoError(first.Close())
 			id, err := st.GetMessageIDByRFC822ID(t.Context(), source.ID, "<"+draft.MessageID+">")
 			require.NoError(err)
@@ -2657,7 +2651,7 @@ func TestIMAPRelocationDualSentDraftsRoleDenied(t *testing.T) {
 			edited.Mailboxes[1].ChangedUIDs = []imapapi.UID{1}
 			edited.Mailboxes[1].Messages = []scriptedRFC7162Message{sent}
 			server.setSnapshot(edited)
-			second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr)
+			second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr, cfg)
 			require.NoError(err)
 			require.NoError(second.Close())
 
