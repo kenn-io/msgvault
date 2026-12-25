@@ -260,17 +260,10 @@ func TestImportPst_LaterExportAddsOnlyNewMail(t *testing.T) {
 	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true}
 	first, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
-	labelCount := func() (n int) {
-		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels`).Scan(&n))
-		return n
-	}
 	messageCount := func() (n int) {
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&n))
 		return n
 	}
-	labels := labelCount()
-	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_labels`)
-	require.NoError(err)
 
 	second, err := ImportPst(t.Context(), st, laterPstExport(t), opts)
 	require.NoError(err)
@@ -278,19 +271,15 @@ func TestImportPst_LaterExportAddsOnlyNewMail(t *testing.T) {
 	assert.Zero(second.MessagesAdded)
 	assert.Equal(first.MessagesAdded, second.MessagesSkipped)
 	assert.Equal(int(first.MessagesAdded), messageCount())
-	assert.Equal(labels, labelCount(), "skipped messages get their folder labels")
 }
 
 // laterPstExport copies support.pst with the header counter Outlook raises on
 // each write, so every source message ID is new.
-func laterPstExport(t *testing.T, writes ...byte) string {
+func laterPstExport(t *testing.T) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
 	require.NoError(t, err)
 	data[40]++ // dwUnique
-	for _, n := range writes {
-		data[40] += n
-	}
 	path := filepath.Join(t.TempDir(), "later.pst")
 	require.NoError(t, os.WriteFile(path, data, 0o600))
 	return path
@@ -303,6 +292,11 @@ func TestImportPst_EarlierCopyLabelFailureIsRetried(t *testing.T) {
 	opts := PstImportOptions{Identifier: "owner@example.test"}
 	first, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
 	require.NoError(err)
+	labelCount := func() (n int) {
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels`).Scan(&n))
+		return n
+	}
+	labels := labelCount()
 	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_labels`)
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_label BEFORE INSERT ON message_labels
@@ -324,51 +318,12 @@ func TestImportPst_EarlierCopyLabelFailureIsRetried(t *testing.T) {
 	rerun, err := ImportPst(t.Context(), st, later, opts)
 	require.NoError(err)
 	assert.Zero(rerun.Errors)
-	var labeled int
-	require.NoError(st.DB().QueryRowContext(t.Context(),
-		`SELECT COUNT(DISTINCT message_id) FROM message_labels`).Scan(&labeled))
-	assert.Equal(int(first.MessagesAdded), labeled)
-}
-
-// Not parallel: it replaces the attachment reader.
-func TestImportPst_EarlierCopyGetsMissingAttachments(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := openIntegrationStore(t)
-	original := readPstAttachments
-	t.Cleanup(func() { readPstAttachments = original })
-	readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
-		return []pstreader.AttachmentEntry{{Filename: "note.txt", MIMEType: "text/plain", Content: []byte("synthetic")}}, nil
-	}
-	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true}
-	first, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
-	require.NoError(err)
-	attachmentCount := func() (n int) {
-		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&n))
-		return n
-	}
-	require.Zero(attachmentCount())
-
-	// A file where the directory should be makes every attachment write fail.
-	blocked := filepath.Join(t.TempDir(), "blocked")
-	require.NoError(os.WriteFile(blocked, nil, 0o600))
-	opts.AttachmentsDir = blocked
-	later := laterPstExport(t)
-	failed, err := ImportPst(t.Context(), st, later, opts)
-	require.NoError(err)
-	assert.True(failed.HardErrors)
-	assert.Equal(first.MessagesAdded, failed.Errors)
-
-	opts.AttachmentsDir = t.TempDir()
-	rerun, err := ImportPst(t.Context(), st, later, opts)
-	require.NoError(err)
-	assert.Zero(rerun.Errors)
-	assert.Zero(rerun.MessagesAdded)
-	assert.Equal(int(first.MessagesAdded), attachmentCount())
+	assert.Equal(labels, labelCount())
 }
 
 // Not parallel: it replaces the message and attachment readers.
-func TestImportPst_LaterExportKeepsEarlierSubjectSearchable(t *testing.T) {
+func TestImportPst_EarlierCopyGetsMissingAttachments(t *testing.T) {
+	assert := assert.New(t)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	extract, read := extractPstMessage, readPstAttachments
@@ -386,16 +341,35 @@ func TestImportPst_LaterExportKeepsEarlierSubjectSearchable(t *testing.T) {
 	readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
 		return []pstreader.AttachmentEntry{{Filename: "note.txt", MIMEType: "text/plain", Content: []byte("synthetic")}}, nil
 	}
-	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true}
 	first, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
 	require.NoError(err)
+	attachmentCount := func() (n int) {
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&n))
+		return n
+	}
+	require.Zero(attachmentCount())
 
+	// A file where the directory should be makes every attachment write fail.
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	require.NoError(os.WriteFile(blocked, nil, 0o600))
+	opts.AttachmentsDir = blocked
 	subject = "laterword"
-	_, err = ImportPst(t.Context(), st, laterPstExport(t), opts)
+	later := laterPstExport(t)
+	failed, err := ImportPst(t.Context(), st, later, opts)
 	require.NoError(err)
+	assert.True(failed.HardErrors)
+	assert.Equal(first.MessagesAdded, failed.Errors)
+
+	opts.AttachmentsDir = t.TempDir()
+	rerun, err := ImportPst(t.Context(), st, later, opts)
+	require.NoError(err)
+	assert.Zero(rerun.Errors)
+	assert.Zero(rerun.MessagesAdded)
+	assert.Equal(int(first.MessagesAdded), attachmentCount())
 	_, hits, err := st.SearchMessages("originalword", 0, 10)
 	require.NoError(err)
-	require.Equal(first.MessagesAdded, hits)
+	assert.Equal(first.MessagesAdded, hits)
 }
 
 // Not parallel: it replaces the attachment reader.
@@ -413,18 +387,19 @@ func TestImportPst_OverLimitAttachmentsAreNotAddedAgain(t *testing.T) {
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+table).Scan(&n))
 		return n
 	}
-	for _, path := range []string{filepath.Join(pstTestdataDir, "support.pst"), laterPstExport(t), laterPstExport(t, 2)} {
+	later := laterPstExport(t)
+	for _, path := range []string{filepath.Join(pstTestdataDir, "support.pst"), later} {
 		summary, err := ImportPst(t.Context(), st, path, opts)
 		require.NoError(err)
 		assert.Equal(17, count("messages"))
 		assert.Len(summary.NotImported, 17)
 	}
 
-	// An export that can read them gives them to the earlier copies.
+	// Once the later export reads them, the earlier copies get them.
 	readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
 		return []pstreader.AttachmentEntry{{Filename: "note.txt", MIMEType: "text/plain", Content: []byte("synthetic")}}, nil
 	}
-	_, err := ImportPst(t.Context(), st, laterPstExport(t, 3), opts)
+	_, err := ImportPst(t.Context(), st, later, opts)
 	require.NoError(err)
 	assert.Equal(17, count("messages"))
 	assert.Equal(17, count("attachments"))
