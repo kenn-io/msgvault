@@ -62,11 +62,11 @@ func unsavedPstAttachments(items []store.SyncRunItem) map[string]bool {
 // earlierPstCopy returns the message another PST archive already saved in this
 // source with raw's Message-ID, date, and From address, or 0. A changed or newer
 // export has new source message IDs, so only these show it's the same mail. It
-// passes over copies in unsaved unless this one has an attachmentKind, leaving
-// attachments out too.
+// passes over copies in unsaved, or with no files saved when this one has some,
+// unless this one leaves attachments out too.
 func earlierPstCopy(
 	ctx context.Context, st *store.Store, sourceID int64, archivePrefix string,
-	raw []byte, fallbackDate time.Time, attachmentKind string, unsaved map[string]bool,
+	raw []byte, fallbackDate time.Time, leavesOut bool, unsaved map[string]bool,
 ) (int64, error) {
 	rfcID, _, _ := mime.ParseThreadingHeaders(raw)
 	copies, err := st.PstCopiesByMessageIDContext(ctx, sourceID, rfcID, archivePrefix)
@@ -86,7 +86,7 @@ func earlierPstCopy(
 		from = parsed.From[0].Email
 	}
 	for _, c := range copies {
-		if c.SentAt.Valid && c.SentAt.Time.Unix() == sentAt.Unix() && c.From == from && (attachmentKind != "" || !unsaved[c.SourceMessageID]) {
+		if c.SentAt.Valid && c.SentAt.Time.Unix() == sentAt.Unix() && c.From == from && (leavesOut || !unsaved[c.SourceMessageID] && (!c.LacksFiles || len(parsed.Attachments) == 0)) {
 			return c.ID, nil
 		}
 	}

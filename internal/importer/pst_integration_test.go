@@ -353,11 +353,15 @@ func TestImportPst_LaterExportKeepsSavedAttachments(t *testing.T) {
 	}
 }
 
-// Not parallel: it replaces the message reader.
+// Not parallel: it replaces the message and attachment readers.
 func TestImportPst_EarlierCopyGetsMissingImages(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := openIntegrationStore(t)
+	read := readPstAttachments
+	t.Cleanup(func() { readPstAttachments = read })
+	// Files would add their message again, so only images are in play here.
+	readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) { return nil, nil }
 	extract := extractPstMessage
 	t.Cleanup(func() { extractPstMessage = extract })
 	html := `<img src="http://images.example/chart">`
@@ -431,6 +435,38 @@ func TestImportPst_OverLimitAttachmentsAreNotAddedAgain(t *testing.T) {
 		var attachments int
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&attachments))
 		assert.Equal(17, attachments)
+	}
+}
+
+// Not parallel: it replaces the attachment reader.
+func TestImportPst_LaterExportSavesAttachmentsLeftOutByNoAttachments(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	read := readPstAttachments
+	t.Cleanup(func() { readPstAttachments = read })
+	readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
+		return []pstreader.AttachmentEntry{{Filename: "a.txt", MIMEType: "text/plain", Content: []byte("first")}}, nil
+	}
+	// An empty AttachmentsDir is --no-attachments.
+	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true}
+	for i, step := range []struct {
+		dir                string
+		added, attachments int64
+	}{
+		{"", 17, 0},
+		{"", 0, 0},
+		{t.TempDir(), 17, 17},
+		{t.TempDir(), 0, 17},
+		{"", 0, 17},
+	} {
+		opts.AttachmentsDir = step.dir
+		summary, err := ImportPst(t.Context(), st, pstExportAfter(t, byte(i)), opts)
+		require.NoError(err)
+		assert.Equal(step.added, summary.MessagesAdded, "import %d added", i)
+		var attachments int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&attachments))
+		assert.Equal(step.attachments, attachments, "import %d attachments", i)
 	}
 }
 
