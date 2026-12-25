@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"text/tabwriter"
 	"time"
 
 	"github.com/gotd/td/tg"
@@ -211,7 +210,7 @@ func runListTelegramChats(cmd *cobra.Command, args []string, listDialogs telegra
 	if err != nil {
 		return err
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	w := newTableWriter(cmd.OutOrStdout())
 	if _, err := fmt.Fprintln(w, "ACCOUNT\tKEY\tTYPE\tTITLE"); err != nil {
 		return fmt.Errorf("print Telegram chats: %w", err)
 	}

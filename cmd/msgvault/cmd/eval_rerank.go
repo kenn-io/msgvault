@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -137,7 +136,7 @@ func (r *evalRerankReport) table(w io.Writer, cutoffs eval.Cutoffs) error {
 		return fmt.Errorf("write rerank report: %w", err)
 	}
 	_, hit10 := hitColumns(cutoffs)
-	writer := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	writer := newTableWriter(w)
 	if _, err := fmt.Fprintf(writer, "MODE\tSHAPE\tstatus\tusage complete\ttopics\tHit@1\t%s\tnDCG@%d\tp95 ms\trequests\trequests/q\tinput tokens\tinput/q\toutput tokens\toutput/q\tcost/query\n", hit10, cutoffs.NDCG); err != nil {
 		return fmt.Errorf("write rerank report: %w", err)
 	}

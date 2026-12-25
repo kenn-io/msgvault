@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -95,7 +94,7 @@ func newCalendarEventsCommand(open calendarEventsOpen) *cobra.Command {
 				return fmt.Errorf("write calendar events: %w", err)
 			}
 		} else {
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			writer := newTableWriter(cmd.OutOrStdout())
 			if _, err := fmt.Fprintln(writer, "START\tEND (EXCL)\tSTATUS\tID\tREF\tTITLE"); err != nil {
 				return fmt.Errorf("write calendar events: %w", err)
 			}

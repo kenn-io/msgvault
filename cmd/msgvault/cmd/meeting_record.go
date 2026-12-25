@@ -7,7 +7,6 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -69,7 +68,7 @@ func writeMeetingRecord(out io.Writer, record store.MeetingRecord) error {
 			return fmt.Errorf("write meeting links: %w", err)
 		}
 	} else {
-		writer := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+		writer := newTableWriter(out)
 		if _, err := fmt.Fprintln(writer, "EVENT\tSTART\tEND\tSTATUS\tTITLE"); err != nil {
 			return fmt.Errorf("write meeting links: %w", err)
 		}

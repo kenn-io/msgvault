@@ -12,7 +12,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
@@ -167,7 +166,7 @@ func printBackupSnapshots(w io.Writer, snapshots []*backup.Manifest) error {
 		}
 		return nil
 	}
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	tw := newTableWriter(w)
 	_, _ = fmt.Fprintln(tw, "SNAPSHOT\tCREATED\tMESSAGES\tDOCUMENT TEXT\tBYTES ADDED\tTAG")
 	for _, m := range snapshots {
 		tag := m.Options.Tag

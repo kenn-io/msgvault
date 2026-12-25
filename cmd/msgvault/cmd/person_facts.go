@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -65,7 +64,7 @@ func newPersonFactsCommand() *cobra.Command {
 			if options.jsonOutput {
 				return writePersonFactCLIRawJSON(cmd, response.Body)
 			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			writer := newTableWriter(cmd.OutOrStdout())
 			_, _ = fmt.Fprintln(writer, "KIND\tSLUG\tKEY\tREVISION\tTYPE\tCARDINALITY\tSENSITIVE")
 			for _, target := range response.JSON200.Targets {
 				_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\t%t\n",
@@ -111,7 +110,7 @@ func newPersonFactsCommand() *cobra.Command {
 			if options.jsonOutput {
 				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Evidence, json.Deterministic(true))
 			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			writer := newTableWriter(cmd.OutOrStdout())
 			_, _ = fmt.Fprintln(writer, "ID\tEVIDENCE KEY\tSOURCE\tSOURCE VERSION\tSUPPORTED\tRECORDED")
 			for _, item := range response.JSON200.Evidence {
 				_, _ = fmt.Fprintf(writer, "%d\t%s\t%s\t%s\t%t\t%s\n",
@@ -167,7 +166,7 @@ func newPersonFactsCommand() *cobra.Command {
 			if options.jsonOutput {
 				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Events, json.Deterministic(true))
 			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			writer := newTableWriter(cmd.OutOrStdout())
 			_, _ = fmt.Fprintln(writer, "ID\tGENERATION\tEVIDENCE KEY\tSOURCE VERSION\tSUPPORTED\tREASON\tTIMESTAMP")
 			for _, item := range response.JSON200.Events {
 				_, _ = fmt.Fprintf(writer, "%d\t%d\t%s\t%s\t%t\t%s\t%s\n",
@@ -214,7 +213,7 @@ func newPersonFactsCommand() *cobra.Command {
 			if options.jsonOutput {
 				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Claims, json.Deterministic(true))
 			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			writer := newTableWriter(cmd.OutOrStdout())
 			_, _ = fmt.Fprintln(writer, "ID\tGENERATION\tTARGET\tKIND\tSTATUS\tRELATION\tORIGIN\tCLAIM KEY\tCREATED")
 			for _, item := range response.JSON200.Claims {
 				_, _ = fmt.Fprintf(writer, "%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
@@ -258,7 +257,7 @@ func newPersonFactsCommand() *cobra.Command {
 			if options.jsonOutput {
 				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Decisions, json.Deterministic(true))
 			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			writer := newTableWriter(cmd.OutOrStdout())
 			_, _ = fmt.Fprintln(writer, "ID\tRESOLUTION\tCLAIM KEY\tACTION\tREASON\tPROJECTION\tCREATED")
 			for _, item := range response.JSON200.Decisions {
 				_, _ = fmt.Fprintf(writer, "%d\t%d\t%s\t%s\t%s\t%s\t%s\n",
@@ -299,7 +298,7 @@ func newPersonFactsCommand() *cobra.Command {
 			if options.jsonOutput {
 				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Pins, json.Deterministic(true))
 			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			writer := newTableWriter(cmd.OutOrStdout())
 			_, _ = fmt.Fprintln(writer, "TARGET\tPINNED\tACTOR\tEVENT")
 			for _, item := range response.JSON200.Pins {
 				target, err := personFactCLITarget(item.Target)

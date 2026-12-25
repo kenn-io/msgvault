@@ -9,7 +9,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/textdecode"
@@ -192,7 +191,7 @@ func writeIdentityMatchesJSON(w io.Writer, value any) error {
 }
 
 func writeIdentityMatchesTable(w io.Writer, candidates []generated.IdentityMatchCandidate) error {
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	tw := newTableWriter(w)
 	if _, err := fmt.Fprintln(tw, "ID\tSTATE\tENDPOINTS\tBASIS\tEVIDENCE\tREVIEW TOKEN\tBLOCKER"); err != nil {
 		return fmt.Errorf("write identity match header: %w", err)
 	}
