@@ -286,8 +286,8 @@ func (m Model) handleGlobalKeys(msg tea.KeyPressMsg) (Model, tea.Cmd, bool) {
 		case modePeople:
 			m.swapPeopleMeetingState()
 			m.swapPeopleTextState()
-			m.peopleState.directoryLoading = false
-			m.peopleState.loadingMore = false
+			m.peopleState.directory.Loading = false
+			m.peopleState.directory.LoadingMore = false
 			m.peopleState.contactLoading = false
 			if m.peopleState.level != peopleLevelDirectory {
 				if m.peopleState.contact != nil {
@@ -346,14 +346,14 @@ func (m Model) handleGlobalKeys(msg tea.KeyPressMsg) (Model, tea.Cmd, bool) {
 					m.loadPeopleContact(m.peopleState.participantID),
 				), true
 			}
-			if m.peopleState.initialized {
+			if m.peopleState.directory.Initialized {
 				m.loading = false
 				return m, nil, true
 			}
 			m.peopleState.requestID++
-			m.peopleState.paginationRestarted = false
+			m.peopleState.directory.PaginationRestarted = false
 			m.peopleState.err = nil
-			m.peopleState.directoryLoading = true
+			m.peopleState.directory.Loading = true
 			m.loading = true
 			spinCmd := m.startSpinner()
 			return m, tea.Batch(spinCmd, m.loadPeopleDirectory("", false)), true

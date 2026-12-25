@@ -198,7 +198,7 @@ func clonePeopleInboxFilter(filter query.TextFilter) query.TextFilter {
 }
 
 func inboxTestContact() query.PersonSummary {
-	contact := testPerson(7, "Test Contact")
+	contact := tuitest.Person(7, "Test Contact")
 	contact.Cluster = &query.PersonCluster{
 		CanonicalID: 7,
 		MemberIDs:   []int64{7, 9, 11},

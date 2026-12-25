@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/textinput"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/directory"
 )
 
 const peoplePageSize = 100
@@ -55,32 +55,13 @@ const (
 )
 
 type peopleState struct {
-	level       peopleLevel
-	tab         peopleTab
-	initialized bool
-
-	rows          []query.PersonSummary
-	totalCount    int64
-	nextCursor    string
-	cacheRevision string
-	cursor        int
-	scrollOffset  int
+	level        peopleLevel
+	tab          peopleTab
+	directory    directory.Model
+	cursor       int
+	scrollOffset int
 
 	requestID                    uint64
-	directoryLoading             bool
-	loadingMore                  bool
-	paginationRestarted          bool
-	directoryNotice              string
-	searchActive                 bool
-	searchInput                  textinput.Model
-	searchQuery                  string
-	searchRestoreQuery           string
-	searchDebounceID             uint64
-	completions                  []peoplebrowser.CompletionRow
-	completionCursor             int
-	completionLoading            bool
-	completionErr                error
-	completionCacheRevision      string
 	participantID                int64
 	contact                      *query.PersonSummary
 	contactLoading               bool
@@ -187,14 +168,6 @@ func (p *peopleState) bumpRequestID() {
 	p.promoting = false
 }
 
-func (p *peopleState) clearCompletions() {
-	p.completions = nil
-	p.completionCursor = 0
-	p.completionLoading = false
-	p.completionErr = nil
-	p.completionCacheRevision = ""
-}
-
 func (m *Model) swapPeopleMeetingState() {
 	m.meetingState, m.peopleState.parkedMeetingState =
 		m.peopleState.parkedMeetingState, m.meetingState
@@ -268,9 +241,9 @@ func (m *Model) settlePeopleDirectoryLoad() {
 		m.peopleState.conversationsLoading || m.peopleState.conversationLoading ||
 		m.peopleState.messageLoading)
 	m.peopleState.abandonContentPageLoad(m.peopleState.tab)
-	m.peopleState.directoryLoading = false
-	m.peopleState.loadingMore = false
-	m.peopleState.completionLoading = false
+	m.peopleState.directory.Loading = false
+	m.peopleState.directory.LoadingMore = false
+	m.peopleState.directory.CompletionLoading = false
 	m.peopleState.attributesLoading = false
 	m.peopleState.briefLoading = false
 	m.peopleState.briefCommandRunning = false

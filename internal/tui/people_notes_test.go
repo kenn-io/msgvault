@@ -27,7 +27,7 @@ func peopleNotesDefinition() store.AttributeDefinition {
 }
 
 func peopleOverviewNotesModel(backend peoplebrowser.Backend, profile bool) Model {
-	contact := testPerson(7, "Notes Person")
+	contact := tuitest.Person(7, "Notes Person")
 	if profile {
 		contact.Profile = &query.PersonProfile{ID: 51, Revision: 2}
 	}

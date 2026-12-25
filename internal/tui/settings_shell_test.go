@@ -85,12 +85,12 @@ func TestSettingsShortcutDoesNotStealCommaFromActiveTextInputs(t *testing.T) {
 		model := NewBuilder().Build()
 		model.mode = modePeople
 		model, _ = sendKey(t, model, key('/'))
-		require.True(t, model.peopleState.searchActive)
+		require.True(t, model.peopleState.directory.SearchActive)
 
 		model, _ = sendKey(t, model, key(','))
 
 		assert.False(t, model.settings.Active())
-		assert.Equal(t, ",", model.peopleState.searchInput.Value())
+		assert.Equal(t, ",", model.peopleState.directory.SearchInput.Value())
 	})
 
 	t.Run("message detail search", func(t *testing.T) {

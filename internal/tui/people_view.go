@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/directory"
 	"go.kenn.io/msgvault/internal/tui/render"
 )
 
@@ -20,37 +21,33 @@ var peopleTabLabels = [...]string{
 }
 
 func (m Model) renderPeopleView() string {
-	body := m.peopleDirectoryView()
-	if m.peopleState.level != peopleLevelDirectory {
-		body = m.peopleContactView()
+	var content string
+	if m.peopleState.level == peopleLevelDirectory {
+		content = m.peopleState.directory.View(directory.Viewport{
+			Title: m.peopleTitle(), Width: m.width, VisibleRows: m.visibleRows(),
+			Cursor: m.peopleState.cursor, ScrollOffset: m.peopleState.scrollOffset,
+			Styles: &m.styles, Spinner: m.spinnerIndicator(), Err: m.peopleState.err,
+		})
+	} else {
+		content = fmt.Sprintf("%s\n%s\n%s", m.peopleHeaderView(), m.peopleContactView(), m.peopleFooterView())
 	}
-	content := fmt.Sprintf("%s\n%s\n%s", m.peopleHeaderView(), body, m.peopleFooterView())
 	if m.modal != modalNone {
 		content = m.overlayModal(content)
 	}
 	return m.renderPeopleFormOverlay(content)
 }
 
-func (m Model) peopleHeaderView() string {
+func (m Model) peopleTitle() string {
 	titleText := "msgvault"
 	if m.version != "" && m.version != "dev" && m.version != "unknown" {
 		titleText = fmt.Sprintf("msgvault [%s]", m.version)
 	}
-	if m.peopleState.level == peopleLevelDirectory {
-		line1 := m.styles.TitleBar.Render(render.PadRight(
-			titleText+" [People]", max(m.width-2, 0),
-		))
-		position := fmt.Sprintf("%d loaded", len(m.peopleState.rows))
-		if m.peopleState.totalCount > 0 {
-			position = fmt.Sprintf("%d of %d", len(m.peopleState.rows), m.peopleState.totalCount)
-		}
-		line2 := m.styles.Stats.Render(render.PadRight(
-			render.TruncateToWidth(" People Directory | "+position+" ", max(m.width-2, 0)),
-			max(m.width-2, 0),
-		))
-		return line1 + "\n" + line2
-	}
 
+	return titleText
+}
+
+func (m Model) peopleHeaderView() string {
+	titleText := m.peopleTitle()
 	label := "Loading…"
 	status := "observed contact"
 	contact := m.peopleState.contact
@@ -66,7 +63,7 @@ func (m Model) peopleHeaderView() string {
 	))
 	detail := " " + status + " "
 	if contact != nil {
-		identifiers := textutil.SanitizeTerminal(compactPeopleIdentifiers(contact.Identifiers))
+		identifiers := textutil.SanitizeTerminal(render.CompactIdentifiers(contact.Identifiers))
 		if m.width < 90 {
 			counts := fmt.Sprintf("A:%d M:%d F:%d", contact.ActivityCount,
 				contact.MeetingCount, contact.FileCount)
@@ -77,7 +74,7 @@ func (m Model) peopleHeaderView() string {
 			detail = fmt.Sprintf(
 				" %s | %s | Activity: %d | Meetings: %d | Files: %d | First %s | Latest %s ",
 				status, identifiers, contact.ActivityCount, contact.MeetingCount,
-				contact.FileCount, formatPeopleTime(contact.FirstAt), formatPeopleTime(contact.LastAt),
+				contact.FileCount, render.PeopleTime(contact.FirstAt), render.PeopleTime(contact.LastAt),
 			)
 		}
 	}
@@ -85,228 +82,6 @@ func (m Model) peopleHeaderView() string {
 		render.TruncateToWidth(detail, max(m.width-2, 0)), max(m.width-2, 0),
 	))
 	return line1 + "\n" + line2
-}
-
-type peopleDirectoryColumns struct {
-	labelWidth      int
-	identifierWidth int
-	lastWidth       int
-	showIdentifiers bool
-	showLast        bool
-	showCounts      bool
-}
-
-func peopleColumns(width int) peopleDirectoryColumns {
-	columns := peopleDirectoryColumns{labelWidth: max(width-3, 1)}
-	switch {
-	case width >= 80:
-		columns.showIdentifiers = true
-		columns.showLast = true
-		columns.showCounts = true
-		remaining := max(width-40, 2)
-		columns.labelWidth = min(30, max(16, remaining/2))
-		columns.identifierWidth = max(remaining-columns.labelWidth, 1)
-		columns.lastWidth = 16
-	case width >= 60:
-		columns.showIdentifiers = true
-		columns.showLast = true
-		remaining := max(width-23, 2)
-		columns.labelWidth = min(24, max(12, remaining/2))
-		columns.identifierWidth = max(remaining-columns.labelWidth, 1)
-		columns.lastWidth = 16
-	case width >= 45:
-		columns.showIdentifiers = true
-		remaining := max(width-5, 2)
-		columns.labelWidth = min(22, max(12, remaining/2))
-		columns.identifierWidth = max(remaining-columns.labelWidth, 1)
-	}
-	return columns
-}
-
-func peopleCell(value string, width int) string {
-	return render.PadRight(render.TruncateRunes(textutil.SanitizeTerminal(value), width), width)
-}
-
-func peopleDirectoryHeader(columns peopleDirectoryColumns) string {
-	row := listIndicatorBlank + peopleCell("Label", columns.labelWidth)
-	if columns.showIdentifiers {
-		row += "  " + peopleCell("Identifiers", columns.identifierWidth)
-	}
-	if columns.showLast {
-		row += "  " + peopleCell("Last interaction", columns.lastWidth)
-	}
-	if columns.showCounts {
-		row += "  " + peopleCell("Activity", 8) + "  " + peopleCell("Files", 5)
-	}
-	return row
-}
-
-func peopleDirectoryRow(person query.PersonSummary, selected bool, columns peopleDirectoryColumns) string {
-	indicator := listIndicatorBlank
-	if selected {
-		indicator = "▶  "
-	}
-	row := indicator + peopleCell(person.DisplayLabel, columns.labelWidth)
-	if columns.showIdentifiers {
-		row += "  " + peopleCell(compactPeopleIdentifiers(person.Identifiers), columns.identifierWidth)
-	}
-	if columns.showLast {
-		row += "  " + peopleCell(formatPeopleTime(person.LastAt), columns.lastWidth)
-	}
-	if columns.showCounts {
-		row += "  " + peopleCell(strconv.FormatInt(person.ActivityCount, 10), 8)
-		row += "  " + peopleCell(strconv.FormatInt(person.FileCount, 10), 5)
-	}
-	return row
-}
-
-func compactPeopleIdentifiers(identifiers []query.PersonIdentifier) string {
-	values := make([]string, 0, len(identifiers))
-	seen := make(map[string]struct{}, len(identifiers))
-	for _, identifier := range identifiers {
-		value := strings.TrimSpace(identifier.DisplayValue)
-		if value == "" {
-			value = strings.TrimSpace(identifier.Value)
-		}
-		if value == "" {
-			continue
-		}
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
-		values = append(values, value)
-	}
-	if len(values) == 0 {
-		return "—"
-	}
-	return strings.Join(values, ", ")
-}
-
-func formatPeopleTime(value time.Time) string {
-	if value.IsZero() {
-		return "—"
-	}
-	return value.Format("2006-01-02 15:04")
-}
-
-func (m Model) peopleDirectoryView() string {
-	columns := peopleColumns(m.width)
-	var sb strings.Builder
-	sb.WriteString(m.styles.TableHeader.Render(render.PadRight(
-		peopleDirectoryHeader(columns), max(m.width, 0),
-	)))
-	sb.WriteString("\n")
-	sb.WriteString(m.styles.Separator.Render(strings.Repeat("─", max(m.width, 0))))
-	sb.WriteString("\n")
-
-	visible := m.visibleRows()
-	completionLines := m.peopleCompletionPanelLines(min(6, max(visible-1, 0)))
-	directoryVisible := visible - len(completionLines)
-	end := min(m.peopleState.scrollOffset+directoryVisible, len(m.peopleState.rows))
-	used := 0
-	if len(m.peopleState.rows) == 0 {
-		var message string
-		style := m.styles.NormalRow
-		switch {
-		case m.peopleState.err != nil:
-			message = m.peopleState.err.Error() + " [r retry]"
-			style = m.styles.Err
-		case m.peopleState.directoryLoading:
-			message = m.spinnerIndicator() + " Loading people..."
-		case m.peopleState.initialized:
-			message = "No people found"
-		}
-		if message != "" {
-			sb.WriteString(style.Render(render.PadRight(listIndicatorBlank+message, max(m.width, 0))))
-			sb.WriteString("\n")
-			used = 1
-		}
-	}
-	for i := m.peopleState.scrollOffset; i < end; i++ {
-		style := m.styles.NormalRow
-		if i == m.peopleState.cursor {
-			style = m.styles.CursorRow
-		}
-		row := peopleDirectoryRow(m.peopleState.rows[i], i == m.peopleState.cursor, columns)
-		sb.WriteString(style.Render(render.PadRight(row, max(m.width, 0))))
-		sb.WriteString("\n")
-		used++
-	}
-	for ; used < directoryVisible; used++ {
-		sb.WriteString(m.styles.NormalRow.Render(strings.Repeat(" ", max(m.width, 0))))
-		sb.WriteString("\n")
-	}
-	for _, line := range completionLines {
-		style := m.styles.NormalRow
-		if line.selected {
-			style = m.styles.CursorRow
-		} else if line.isError {
-			style = m.styles.Err
-		}
-		sb.WriteString(style.Render(render.PadRight(
-			render.TruncateToWidth(line.text, max(m.width, 0)), max(m.width, 0),
-		)))
-		sb.WriteString("\n")
-	}
-
-	info := ""
-	if m.peopleState.searchActive {
-		info = "Search people: " + m.peopleState.searchInput.View()
-	} else if m.peopleState.directoryNotice != "" {
-		info = m.peopleState.directoryNotice
-	} else if m.peopleState.err != nil && len(m.peopleState.rows) > 0 {
-		info = m.peopleState.err.Error() + " [r retry]"
-	} else if m.peopleState.searchQuery != "" {
-		info = fmt.Sprintf("Search: %q", m.peopleState.searchQuery)
-	} else if m.peopleState.loadingMore {
-		info = "Loading more people..."
-	}
-	sb.WriteString(m.renderInfoLine(info, m.peopleState.directoryLoading))
-	return sb.String()
-}
-
-type peopleCompletionPanelLine struct {
-	text     string
-	selected bool
-	isError  bool
-}
-
-func (m Model) peopleCompletionPanelLines(limit int) []peopleCompletionPanelLine {
-	if !m.peopleState.searchActive || limit <= 0 {
-		return nil
-	}
-	lines := make([]peopleCompletionPanelLine, 0, limit)
-	if len(m.peopleState.completions) > 0 {
-		lines = append(lines, peopleCompletionPanelLine{text: " Suggestions"})
-		rowCapacity := max(limit-1, 0)
-		start := min(
-			max(m.peopleState.completionCursor-rowCapacity+1, 0),
-			max(len(m.peopleState.completions)-rowCapacity, 0),
-		)
-		end := min(start+rowCapacity, len(m.peopleState.completions))
-		for i := start; i < end; i++ {
-			row := m.peopleState.completions[i]
-			indicator := listIndicatorBlank
-			if i == m.peopleState.completionCursor {
-				indicator = "▶  "
-			}
-			lines = append(lines, peopleCompletionPanelLine{
-				selected: i == m.peopleState.completionCursor,
-				text: fmt.Sprintf("%s%s · %s · %s · %s", indicator,
-					textutil.SanitizeTerminal(row.DisplayLabel), row.Kind,
-					textutil.SanitizeTerminal(row.Value), textutil.SanitizeTerminal(row.Source)),
-			})
-		}
-	}
-	if len(lines) < limit && m.peopleState.completionErr != nil {
-		lines = append(lines, peopleCompletionPanelLine{
-			text: listIndicatorBlank + textutil.SanitizeTerminal(m.peopleState.completionErr.Error()), isError: true,
-		})
-	} else if len(lines) == 0 && m.peopleState.completionLoading {
-		lines = append(lines, peopleCompletionPanelLine{text: "   Completing people search..."})
-	}
-	return lines
 }
 
 func (m Model) peopleContactView() string {
@@ -524,8 +299,8 @@ func (m Model) peopleContactTabLines() []string {
 		" Contact overview",
 		" Observed name: " + textutil.SanitizeTerminal(observedName),
 		" Sources: " + strings.Join(sources, ", "),
-		" First interaction: " + formatPeopleTime(contact.FirstAt),
-		" Latest interaction: " + formatPeopleTime(contact.LastAt),
+		" First interaction: " + render.PeopleTime(contact.FirstAt),
+		" Latest interaction: " + render.PeopleTime(contact.LastAt),
 		" Profile: " + profile,
 	}
 	lines = append(lines, m.peopleOverviewBriefLines()...)
@@ -790,7 +565,7 @@ func (m Model) peopleInboxLines() []string {
 			}
 			latestReceived := "—"
 			if source.LatestReceivedAt != nil {
-				latestReceived = formatPeopleTime(*source.LatestReceivedAt)
+				latestReceived = render.PeopleTime(*source.LatestReceivedAt)
 			}
 			lines = append(lines, fmt.Sprintf(
 				"%s%s  latest received %s  sent %d  received %d  conversations %d",
@@ -818,7 +593,7 @@ func (m Model) peopleInboxLines() []string {
 			lines = append(lines, fmt.Sprintf(
 				"%s%s  %d messages  %s", indicator,
 				textutil.SanitizeTerminal(title), conversation.MessageCount,
-				formatPeopleTime(conversation.LastMessageAt),
+				render.PeopleTime(conversation.LastMessageAt),
 			))
 		}
 		return lines
@@ -881,94 +656,74 @@ func pluralSuffix(count int) string {
 }
 
 func (m Model) peopleFooterView() string {
-	keys := []string{helpLabelUp, helpLabelDown, helpLabelEnter, "/ search", helpLabelMode, helpLabelHelp}
-	if m.peopleState.level == peopleLevelDirectory && m.peopleState.searchActive {
-		keys = []string{"↑/↓ suggest", "Tab accept", "Enter open", "Esc cancel", helpLabelHelp}
+	keys := []string{"Tab/Shift-Tab", "p promote", helpLabelBack, helpLabelMode, helpLabelHelp}
+	if m.peopleState.tab == peopleTabOverview {
+		keys = []string{"[ / ] year", "n notes", "p promote", "Tab/Shift-Tab", helpLabelBack, helpLabelMode, helpLabelHelp}
+		if m.peopleState.briefStructured {
+			keys = []string{helpLabelVertical, "b/Esc overview", ": brief commands", helpLabelMode, helpLabelHelp}
+		}
 	}
-	if m.peopleState.level != peopleLevelDirectory {
-		keys = []string{"Tab/Shift-Tab", "p promote", helpLabelBack, helpLabelMode, helpLabelHelp}
+	if m.peopleState.tab == peopleTabAttributes {
+		keys = []string{helpLabelVertical, "Enter add", "e edit", "n field", "p promote", "Tab", helpLabelEsc}
+	}
+	if m.peopleState.level == peopleLevelContact &&
+		(m.peopleState.tab == peopleTabMeetings || m.peopleState.tab == peopleTabFiles ||
+			m.peopleState.tab == peopleTabActivity) {
+		keys = []string{
+			helpLabelVertical, "PgUp/PgDn", helpLabelEnter,
+		}
+		if m.peopleContentTabRetryAvailable() {
+			keys = append(keys, "r retry")
+		}
+		keys = append(keys, "Tab/Shift-Tab", helpLabelBack, helpLabelMode, helpLabelHelp)
+	}
+	if m.peopleState.level >= peopleLevelInboxTypes {
+		keys = []string{helpLabelVertical, helpLabelEnter, helpLabelBack, "r retry", helpLabelMode, helpLabelHelp}
+	}
+	if m.peopleState.level == peopleLevelMessage {
+		keys = []string{"↑/↓ scroll", "/ find", helpLabelBack, "r retry", helpLabelMode, helpLabelHelp}
+	}
+	if m.peopleState.level == peopleLevelMeetingDetail {
+		keys = []string{"↑/↓ scroll", "/ find", "r retry", helpLabelBack, helpLabelMode, helpLabelHelp}
+	}
+	if m.peopleState.level == peopleLevelActivityMessage {
+		keys = []string{"↑/↓ scroll", "/ find", "r retry", helpLabelBack, helpLabelMode, helpLabelHelp}
+	}
+	if m.width < 60 {
+		keys = []string{"Tab", "p", helpLabelEsc, "m", "?"}
 		if m.peopleState.tab == peopleTabOverview {
-			keys = []string{"[ / ] year", "n notes", "p promote", "Tab/Shift-Tab", helpLabelBack, helpLabelMode, helpLabelHelp}
+			keys = []string{"[ / ] year", "n", "p", "Tab", helpLabelEsc, "m", "?"}
 			if m.peopleState.briefStructured {
-				keys = []string{helpLabelVertical, "b/Esc overview", ": brief commands", helpLabelMode, helpLabelHelp}
+				keys = []string{helpLabelVertical, "b", ":", helpLabelEsc, "m", "?"}
 			}
 		}
 		if m.peopleState.tab == peopleTabAttributes {
-			keys = []string{helpLabelVertical, "Enter add", "e edit", "n field", "p promote", "Tab", helpLabelEsc}
+			keys = []string{helpLabelVertical, helpLabelEnter, "e", "n", "p", "Tab", helpLabelEsc}
 		}
 		if m.peopleState.level == peopleLevelContact &&
 			(m.peopleState.tab == peopleTabMeetings || m.peopleState.tab == peopleTabFiles ||
 				m.peopleState.tab == peopleTabActivity) {
-			keys = []string{
-				helpLabelVertical, "PgUp/PgDn", helpLabelEnter,
-			}
+			keys = []string{helpLabelVertical, "Pg", helpLabelEnter}
 			if m.peopleContentTabRetryAvailable() {
-				keys = append(keys, "r retry")
+				keys = append(keys, "r")
 			}
-			keys = append(keys, "Tab/Shift-Tab", helpLabelBack, helpLabelMode, helpLabelHelp)
+			keys = append(keys, "Tab", helpLabelEsc)
 		}
 		if m.peopleState.level >= peopleLevelInboxTypes {
-			keys = []string{helpLabelVertical, helpLabelEnter, helpLabelBack, "r retry", helpLabelMode, helpLabelHelp}
+			keys = []string{helpLabelVertical, helpLabelEnter, helpLabelEsc, "r", "m", "?"}
 		}
 		if m.peopleState.level == peopleLevelMessage {
-			keys = []string{"↑/↓ scroll", "/ find", helpLabelBack, "r retry", helpLabelMode, helpLabelHelp}
+			keys = []string{helpLabelVertical, "/", helpLabelEsc, "r", "m", "?"}
 		}
 		if m.peopleState.level == peopleLevelMeetingDetail {
-			keys = []string{"↑/↓ scroll", "/ find", "r retry", helpLabelBack, helpLabelMode, helpLabelHelp}
+			keys = []string{helpLabelVertical, "/", "r", helpLabelEsc, "m", "?"}
 		}
 		if m.peopleState.level == peopleLevelActivityMessage {
-			keys = []string{"↑/↓ scroll", "/ find", "r retry", helpLabelBack, helpLabelMode, helpLabelHelp}
-		}
-	}
-	if m.width < 60 {
-		if m.peopleState.level == peopleLevelDirectory {
-			keys = []string{helpLabelVertical, helpLabelEnter, "/", "m", "?"}
-			if m.peopleState.searchActive {
-				keys = []string{helpLabelVertical, "Tab", helpLabelEnter, helpLabelEsc, "?"}
-			}
-		} else {
-			keys = []string{"Tab", "p", helpLabelEsc, "m", "?"}
-			if m.peopleState.tab == peopleTabOverview {
-				keys = []string{"[ / ] year", "n", "p", "Tab", helpLabelEsc, "m", "?"}
-				if m.peopleState.briefStructured {
-					keys = []string{helpLabelVertical, "b", ":", helpLabelEsc, "m", "?"}
-				}
-			}
-			if m.peopleState.tab == peopleTabAttributes {
-				keys = []string{helpLabelVertical, helpLabelEnter, "e", "n", "p", "Tab", helpLabelEsc}
-			}
-			if m.peopleState.level == peopleLevelContact &&
-				(m.peopleState.tab == peopleTabMeetings || m.peopleState.tab == peopleTabFiles ||
-					m.peopleState.tab == peopleTabActivity) {
-				keys = []string{helpLabelVertical, "Pg", helpLabelEnter}
-				if m.peopleContentTabRetryAvailable() {
-					keys = append(keys, "r")
-				}
-				keys = append(keys, "Tab", helpLabelEsc)
-			}
-			if m.peopleState.level >= peopleLevelInboxTypes {
-				keys = []string{helpLabelVertical, helpLabelEnter, helpLabelEsc, "r", "m", "?"}
-			}
-			if m.peopleState.level == peopleLevelMessage {
-				keys = []string{helpLabelVertical, "/", helpLabelEsc, "r", "m", "?"}
-			}
-			if m.peopleState.level == peopleLevelMeetingDetail {
-				keys = []string{helpLabelVertical, "/", "r", helpLabelEsc, "m", "?"}
-			}
-			if m.peopleState.level == peopleLevelActivityMessage {
-				keys = []string{helpLabelVertical, "/", "r", helpLabelEsc, "m", "?"}
-			}
+			keys = []string{helpLabelVertical, "/", "r", helpLabelEsc, "m", "?"}
 		}
 	}
 	footer := " " + strings.Join(keys, " │ ")
 	contentWidth := max(m.width-2, 1)
-	if m.peopleState.level == peopleLevelDirectory && len(m.peopleState.rows) > 0 {
-		position := fmt.Sprintf(" %d/%d ", m.peopleState.cursor+1, len(m.peopleState.rows))
-		gap := contentWidth - lipgloss.Width(footer) - lipgloss.Width(position)
-		if gap >= 1 {
-			footer += strings.Repeat(" ", gap) + position
-		}
-	}
 	return m.styles.Footer.Render(render.PadRight(render.TruncateToWidth(footer, contentWidth), contentWidth))
 }
 

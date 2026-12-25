@@ -69,7 +69,7 @@ func relationshipCalendarMessage(t *testing.T, cmd tea.Cmd) peopleRelationshipLo
 
 func TestPeopleOverviewDraftOnlySkipsRelationshipCalendar(t *testing.T) {
 	assert := assert.New(t)
-	contact := testPerson(7, "Draft recipient")
+	contact := tuitest.Person(7, "Draft recipient")
 	contact.ActivityCount = 0
 	backend := &fakePeopleRelationshipBackend{
 		fakePeopleBackend: &fakePeopleBackend{},
@@ -90,7 +90,7 @@ func TestPeopleOverviewLoadsRelationshipForObservedContact(t *testing.T) {
 	location, err := time.LoadLocation("America/New_York")
 	require.NoError(err)
 	year := time.Now().In(location).Year()
-	contact := testPerson(7, "Observed Person")
+	contact := tuitest.Person(7, "Observed Person")
 	contact.Profile = nil
 	contact.FirstAt = time.Date(2018, 4, 2, 12, 0, 0, 0, time.UTC)
 	contact.CacheRevision = "cache-7"
@@ -132,7 +132,7 @@ func TestPeopleOverviewLoadsRelationshipForObservedContact(t *testing.T) {
 func TestPeopleRelationshipYearNavigationUsesBoundsAndCachedYears(t *testing.T) {
 	assert := assert.New(t)
 	currentYear := time.Now().UTC().Year()
-	contact := testPerson(7, "Year Browser")
+	contact := tuitest.Person(7, "Year Browser")
 	contact.FirstAt = time.Date(currentYear-2, 1, 1, 0, 0, 0, 0, time.UTC)
 	contact.CacheRevision = "cache-1"
 	backend := &fakePeopleRelationshipBackend{
@@ -171,7 +171,7 @@ func TestPeopleRelationshipYearNavigationUsesBoundsAndCachedYears(t *testing.T) 
 func TestPeopleRelationshipYearNavigationDoesNotAbandonAttributesLoad(t *testing.T) {
 	assert := assert.New(t)
 	currentYear := time.Now().UTC().Year()
-	contact := testPerson(7, "Concurrent Loader")
+	contact := tuitest.Person(7, "Concurrent Loader")
 	contact.FirstAt = time.Date(currentYear-1, 1, 1, 0, 0, 0, 0, time.UTC)
 	contact.Profile = &query.PersonProfile{ID: 51}
 	backend := &fakePeopleRelationshipAttributesBackend{
@@ -208,7 +208,7 @@ func TestPeopleAttributesReloadDoesNotAbandonRelationshipLoad(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	currentYear := time.Now().UTC().Year()
-	contact := testPerson(7, "Independent Loaders")
+	contact := tuitest.Person(7, "Independent Loaders")
 	contact.Profile = &query.PersonProfile{ID: 51}
 	contact.CacheRevision = "cache-1"
 	backend := &fakePeopleRelationshipAttributesBackend{
@@ -240,7 +240,7 @@ func TestPeopleAttributesReloadDoesNotAbandonRelationshipLoad(t *testing.T) {
 
 func TestLeavingPeopleContactResetsRelationshipState(t *testing.T) {
 	assert := assert.New(t)
-	contact := testPerson(7, "Leaving Contact")
+	contact := tuitest.Person(7, "Leaving Contact")
 	model := peopleContentModel(
 		&fakePeopleRelationshipBackend{fakePeopleBackend: &fakePeopleBackend{}},
 		&contact,
@@ -266,7 +266,7 @@ func TestLeavingPeopleContactResetsRelationshipState(t *testing.T) {
 
 func TestPeopleRelationshipRejectsStaleResponseAndRestartsRevisionOnce(t *testing.T) {
 	assert := assert.New(t)
-	contact := testPerson(7, "Changing Person")
+	contact := tuitest.Person(7, "Changing Person")
 	contact.CacheRevision = "cache-new"
 	backend := &fakePeopleRelationshipBackend{fakePeopleBackend: &fakePeopleBackend{}}
 	model := peopleContentModel(backend, &contact)
@@ -312,7 +312,7 @@ func TestPeopleRelationshipRejectsStaleResponseAndRestartsRevisionOnce(t *testin
 func TestPeopleRelationshipErrorRetriesAndTabLeaveSettlesPendingLoad(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	contact := testPerson(7, "Retry Person")
+	contact := tuitest.Person(7, "Retry Person")
 	contact.Profile = nil
 	contact.CacheRevision = "cache-1"
 	backend := &fakePeopleRelationshipBackend{
@@ -346,7 +346,7 @@ func TestPeopleRelationshipErrorRetriesAndTabLeaveSettlesPendingLoad(t *testing.
 func TestPeopleModeReentryRestartsAbandonedRelationshipLoad(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	contact := testPerson(7, "Mode Switch Person")
+	contact := tuitest.Person(7, "Mode Switch Person")
 	contact.CacheRevision = "cache-1"
 	backend := &fakePeopleRelationshipBackend{
 		fakePeopleBackend: &fakePeopleBackend{},
@@ -401,7 +401,7 @@ func TestPeopleRelationshipTimezoneRequests(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			contact := testPerson(7, "Calendar Person")
+			contact := tuitest.Person(7, "Calendar Person")
 			contact.CacheRevision = "cache-1"
 			backend := &fakePeopleRelationshipBackend{fakePeopleBackend: &fakePeopleBackend{}}
 			if tt.revisit {
