@@ -67,6 +67,9 @@ func isHTML(text string) bool {
 	// structured is set by markup that a lone "<p>" does not have: a closed
 	// element, an attribute value, or a second paragraph.
 	structured := false
+	// inParagraph is set while the text is in a paragraph whose "<p>" cannot be
+	// a word in a sentence.
+	inParagraph := false
 	// lastTag is the tag that the current text follows.
 	lastTag, textFollows := "", false
 	z := xhtml.NewTokenizer(strings.NewReader(text))
@@ -108,12 +111,15 @@ func isHTML(text string) bool {
 			}
 			open[name] = open[name][:last]
 			structured = true
+			inParagraph = inParagraph && name != "p"
 		default:
 			// This includes "<div/>": HTML ignores the slash.
 			parents, optional := optionalEndTags[name]
 			if name == "p" {
 				structured = structured || len(open["p"]) > 0
-				optional = hasAttr == hasValue && !usedAsWord(text[:start], text[end:])
+				optional = hasAttr == hasValue && !usedAsWord(text[:start], text[end:], inParagraph)
+				// "<p>one" starts a paragraph, but "<p> one" can be about the tag.
+				inParagraph = optional && (inParagraph || hasValue || !endsWord(text[end:]))
 			} else if optional {
 				// Lists and tables hold only items, so text right after
 				// "<ul>" means that a person is writing about the tag.
@@ -131,13 +137,22 @@ func isHTML(text string) bool {
 
 // usedAsWord reports whether a tag between before and after stands in a
 // sentence, as in "not a <p> tag", instead of starting the text that follows.
-func usedAsWord(before, after string) bool {
+// Inside a paragraph, spaces around the tag do not count: "<p>one <p> two".
+func usedAsWord(before, after string, inParagraph bool) bool {
 	word := strings.TrimRight(before, " \t")
 	if word == "" || strings.HasSuffix(word, "\n") || strings.HasSuffix(word, ">") {
 		return false
 	}
-	return (len(word) < len(before) || strings.ContainsAny(word[len(word)-1:], "(\"'`")) &&
-		(after == "" || strings.ContainsAny(after[:1], " \t\r\n.,;:!?)\"'`"))
+	spaced := len(word) < len(before)
+	if inParagraph && spaced && after != "" && strings.ContainsAny(after[:1], " \t\r\n") {
+		return false
+	}
+	return (spaced || strings.ContainsAny(word[len(word)-1:], "(\"'`")) && endsWord(after)
+}
+
+// endsWord reports whether a word can end where after begins.
+func endsWord(after string) bool {
+	return after == "" || strings.ContainsAny(after[:1], " \t\r\n.,;:!?)\"'`")
 }
 
 // MessageHTML retains message links and escaped transcripts outside quoted replies.

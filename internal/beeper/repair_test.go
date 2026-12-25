@@ -575,10 +575,10 @@ func TestSyncRunsCurrentRepairAfterV2WasApplied(t *testing.T) {
 	assert.Zero(ftsHits, "the parent fallback must not remain searchable as reply text")
 }
 
-// TestSyncRepairsTypedTagsAfterV7 covers an archive that v7 already repaired:
-// the next sync must restore the words v7 dropped from typed text, and keep
-// what v7 stored for HTML that leaves out optional end tags.
-func TestSyncRepairsTypedTagsAfterV7(t *testing.T) {
+// TestSyncRepairsTypedTagsAfterV8 covers an archive that v8 already repaired:
+// the next sync must restore the words v8 dropped from typed text, and keep
+// what v8 stored for HTML that leaves out optional end tags.
+func TestSyncRepairsTypedTagsAfterV8(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
@@ -621,17 +621,17 @@ func TestSyncRepairsTypedTagsAfterV7(t *testing.T) {
 	}
 	assertShare()
 
-	// Put back the row and the ledger entry that v7 wrote.
-	const v7Body = "put it inside a\n\nand a , not a\n\ntag"
+	// Put back the row and the ledger entry that v8 wrote.
+	const v8Body = "put it inside a\nand a , not a\n\ntag"
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_bodies SET body_text = ?, body_html = ?
-		WHERE message_id = (SELECT id FROM messages WHERE source_message_id = 'html1')`), v7Body, typed)
+		WHERE message_id = (SELECT id FROM messages WHERE source_message_id = 'html1')`), v8Body, typed)
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET snippet = ?
-		WHERE source_message_id = 'html1'`), v7Body)
+		WHERE source_message_id = 'html1'`), v8Body)
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name LIKE 'rederive:beeper:signal:%'`)
 	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO applied_migrations (name) VALUES ('rederive:beeper:signal:v7')`)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO applied_migrations (name) VALUES ('rederive:beeper:signal:v8')`)
 	require.NoError(err)
 
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
