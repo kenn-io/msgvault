@@ -188,7 +188,7 @@ func resolveE2EEAttachments(absDir string, m rawE2EEMessage) []Attachment {
 		out = append(out, Attachment{
 			URI:      media.URI,
 			AbsPath:  absClean,
-			Kind:     guessKind(media.URI),
+			Kind:     guessE2EEKind(media.URI),
 			Filename: filepath.Base(media.URI),
 			MimeType: guessMime(media.URI),
 		})
@@ -196,8 +196,7 @@ func resolveE2EEAttachments(absDir string, m rawE2EEMessage) []Attachment {
 	return out
 }
 
-// guessKind returns the attachment kind a file's extension suggests.
-func guessKind(uri string) string {
+func guessE2EEKind(uri string) string {
 	ext := strings.ToLower(filepath.Ext(uri))
 	switch ext {
 	case ".jpg", ".jpeg", ".png", ".webp":

@@ -856,7 +856,7 @@ func TestImportDYI_NonTextMessageBodies(t *testing.T) {
 func htmlMediaChat(t *testing.T, st *store.Store) func(markup ...string) []string {
 	t.Helper()
 	root, chat := messengerThreadDir(t)
-	for _, name := range []string{"videos/v.mp4", "videos/w.mp4", "files/a.pdf"} {
+	for _, name := range []string{"videos/v.mp4", "files/a.pdf"} {
 		path := filepath.Join(chat, filepath.FromSlash(name))
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
 		require.NoError(t, os.WriteFile(path, []byte(name), 0644))
@@ -909,37 +909,6 @@ func TestImportDYI_HTMLMediaReimport(t *testing.T) {
 		require.NoError(err)
 		assert.EqualValues(1, total, name)
 	}
-}
-
-func TestImportDYI_HTMLMediaAddedAtSameTime(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	importChat := htmlMediaChat(t, st)
-	const first, second = `<video src="videos/v.mp4"></video>`, `<video src="videos/w.mp4"></video>`
-	before := importChat(first)
-	require.Len(t, before, 1)
-
-	after := importChat(second, first)
-	assert.Equal(t, 2, countMessages(t, st, ""))
-	require.Len(t, after, 2)
-	assert.Equal(t, before[0], after[0])
-	assert.Contains(t, after[1], ": videos/w.mp4")
-}
-
-// A message restored from an older archive keeps its row when a wider export
-// adds another before it.
-func TestImportDYI_HTMLMediaAddedAfterRestore(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	importChat := htmlMediaChat(t, st)
-	const first, second = `<video src="videos/v.mp4"></video>`, `<video src="videos/w.mp4"></video>`
-	require.Empty(t, importChat(""))
-	restored := importChat(first)
-	require.Len(t, restored, 1)
-
-	after := importChat(second, first)
-	assert.Equal(t, 2, countMessages(t, st, ""))
-	require.Len(t, after, 2)
-	assert.Equal(t, restored[0], after[0])
-	assert.Contains(t, after[1], ": videos/w.mp4")
 }
 
 func TestImportDYI_MixedFormatJSONWins(t *testing.T) {

@@ -5,12 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"time"
 
-	"go.kenn.io/msgvault/internal/textutil"
 	"golang.org/x/net/html"
 )
 
@@ -137,16 +135,26 @@ type htmlMediaRef struct {
 	LineIdx int // index into the lines slice at point of encounter
 }
 
+// htmlAttr returns the value of n's attribute key, or "".
+func htmlAttr(n *html.Node, key string) string {
+	for _, a := range n.Attr {
+		if a.Key == key {
+			return a.Val
+		}
+	}
+	return ""
+}
+
 // htmlMediaSrc returns the file n shows, plays, or links to, or "".
 func htmlMediaSrc(n *html.Node) string {
 	switch n.Data {
 	case "img":
-		return textutil.HTMLAttr(n, "src")
+		return htmlAttr(n, "src")
 	case "video", "audio":
-		src := textutil.HTMLAttr(n, "src")
+		src := htmlAttr(n, "src")
 		for c := n.FirstChild; c != nil && src == ""; c = c.NextSibling {
 			if c.Type == html.ElementNode && c.Data == "source" {
-				src = textutil.HTMLAttr(c, "src")
+				src = htmlAttr(c, "src")
 			}
 		}
 		if isRelativePath(src) {
@@ -155,7 +163,7 @@ func htmlMediaSrc(n *html.Node) string {
 	case "a":
 		// Exports keep media in subfolders; a link without one is a page
 		// anchor or something the sender typed.
-		if href := textutil.HTMLAttr(n, "href"); isRelativePath(href) && strings.Contains(href, "/") {
+		if href := htmlAttr(n, "href"); isRelativePath(href) && strings.Contains(href, "/") {
 			return href
 		}
 	}
@@ -424,9 +432,8 @@ func parseHTMLLines(lines []string, media []htmlMediaRef, absRoot, htmlDir strin
 		}
 		hasImage := false
 		for _, ref := range blockMedia {
-			// A link beside the media it points at, or a repeated file, adds nothing.
-			repeated := slices.ContainsFunc(msg.Attachments, func(a Attachment) bool { return a.URI == ref.Src })
-			if ref.Tag == "a" && shown[ref.Src] || ref.Tag != "img" && repeated {
+			// A link beside the media it points at adds nothing.
+			if ref.Tag == "a" && shown[ref.Src] {
 				continue
 			}
 			hasImage = hasImage || ref.Tag == "img"
@@ -458,7 +465,7 @@ func makeHTMLAttachment(absRoot, htmlDir string, ref htmlMediaRef) Attachment {
 	case "video", "audio":
 		kind = ref.Tag
 	default:
-		kind = guessKind(ref.Src)
+		kind = guessE2EEKind(ref.Src)
 	}
 	return Attachment{
 		URI:      ref.Src,

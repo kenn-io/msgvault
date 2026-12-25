@@ -105,8 +105,6 @@ func TestParseHTMLThread_MediaElements(t *testing.T) {
 		{"video link", `<a href="videos/v.mp4"></a>`, "[video]", []string{"video videos/v.mp4"}},
 		{"linked photo", `<a href="photos/1.jpg"><img src="photos/1.jpg"></a>`,
 			"[photo]", []string{"photo photos/1.jpg"}},
-		{"same link twice", `<a href="files/a.pdf">one</a> <a href="files/a.pdf">two</a>`,
-			"one two", []string{"file files/a.pdf"}},
 		{"typed links", `<a href="https://example.com/a.pdf">https://example.com/a.pdf</a>` +
 			`<a href="mailto:zoe@example.com"></a><a href="//example.com/a.pdf"></a><a href="#top">top</a>`,
 			"https://example.com/a.pdftop", nil},
