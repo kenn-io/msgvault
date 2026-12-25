@@ -1,4 +1,4 @@
-package tui
+package settings
 
 import (
 	"context"
@@ -141,7 +141,7 @@ func (m Model) peopleInferenceBackend() PeopleInferenceBackend {
 	return backend
 }
 
-func (m Model) openCodexSettings() (tea.Model, tea.Cmd) {
+func (m Model) openCodexSettings() (Model, tea.Cmd) {
 	backend := m.peopleInferenceBackend()
 	if backend == nil {
 		return m, nil
@@ -177,22 +177,22 @@ func (m Model) closeCodexSettings() (Model, tea.Cmd) {
 	}
 }
 
-func (m Model) handleCodexSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleCodexSettingsKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	s := &m.settings.codex
 	if s.stage == "setup" && s.editing != "" {
 		return m.handleCodexPolicyEdit(msg)
 	}
-	if s.stage == "saving" && (msg.String() == keyNameEsc || msg.String() == keyNameCtrlC) {
+	if s.stage == "saving" && (msg.String() == keyNameEsc || msg.String() == "ctrl+c") {
 		s.message = "Profile save in progress; wait for the result."
 		return m, nil
 	}
 	switch msg.String() {
 	case keyNameEsc:
 		return m.closeCodexSettings()
-	case keyNameCtrlC:
+	case "ctrl+c":
 		updated, cancel := m.closeCodexSettings()
 		m = updated
-		m.quitting = true
+		m.Quitting = true
 		if cancel == nil {
 			return m, tea.Quit
 		}
@@ -218,7 +218,7 @@ func (m Model) handleCodexSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 			s.sensitiveSet = true
 			s.policy.AllowSensitive = msg.String() == "y"
 			return m, nil
-		case keyNameEnter:
+		case "enter":
 			if err := s.validatePolicy(); err != nil {
 				s.message = err.Error()
 				m.settings.scrollOffset = 0
@@ -266,7 +266,7 @@ func (m Model) handleCodexSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 			s.effortCursor = (s.effortCursor + 1) % len(s.models[s.modelCursor].ReasoningEfforts)
 			m.revealSettingsFocus()
 		}
-	case keyNameEnter:
+	case "enter":
 		if s.stage == "models" && len(s.models) > 0 {
 			model := s.models[s.modelCursor]
 			if len(model.ReasoningEfforts) == 0 {
@@ -334,7 +334,7 @@ func (s *codexSettingsState) selectDefaultEffort() {
 	}
 }
 
-func (m Model) beginCodexPolicyEdit(field string) (tea.Model, tea.Cmd) {
+func (m Model) beginCodexPolicyEdit(field string) (Model, tea.Cmd) {
 	s := &m.settings.codex
 	input := textinput.New()
 	input.CharLimit = 512
@@ -356,13 +356,13 @@ func (m Model) beginCodexPolicyEdit(field string) (tea.Model, tea.Cmd) {
 	return m, s.editor.Focus()
 }
 
-func (m Model) handleCodexPolicyEdit(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleCodexPolicyEdit(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	s := &m.settings.codex
 	switch msg.String() {
-	case keyNameCtrlC:
+	case "ctrl+c":
 		updated, cmd := m.closeCodexSettings()
 		m = updated
-		m.quitting = true
+		m.Quitting = true
 		if cmd != nil {
 			return m, func() tea.Msg { _ = cmd(); return tea.Quit() }
 		}
@@ -371,7 +371,7 @@ func (m Model) handleCodexPolicyEdit(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		s.editor.Blur()
 		s.editing = ""
 		return m, nil
-	case keyNameEnter:
+	case "enter":
 		value := strings.TrimSpace(s.editor.Value())
 		switch s.editing {
 		case "1":
@@ -421,7 +421,7 @@ func (m Model) pollCodexLogin(id uint64, session string) tea.Cmd {
 	}
 }
 
-func (m Model) handleCodexSettingsMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m Model) handleCodexSettingsMsg(msg tea.Msg) (Model, tea.Cmd) {
 	s := &m.settings.codex
 	requestID := uint64(0)
 	switch v := msg.(type) {
@@ -559,8 +559,8 @@ func (m Model) handleCodexSettingsMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (s *codexSettingsState) recordMutationError(err error) {
-	var conflict *SettingsConflictError
-	if errors.As(err, &conflict) && conflict.Scope == SettingsConflictConfig {
+	var conflict *ConflictError
+	if errors.As(err, &conflict) && conflict.Scope == ConflictConfig {
 		s.disclosure = PeopleInferenceDisclosure{}
 		s.consented = false
 		s.stage = "profile"
@@ -658,12 +658,12 @@ func (m Model) codexSettingsParts() (string, string, string, int) {
 	if actions != "" {
 		actions += "\n"
 	}
-	return m.styles.TitleBar.Render("People inference · Codex"), strings.Join(lines, "\n"), actions + "[r] Refresh  [Esc] Cancel and return" + m.settingsRestartAction(), focus
+	return m.Styles.TitleBar.Render("People inference · Codex"), strings.Join(lines, "\n"), actions + "[r] Refresh  [Esc] Cancel and return" + m.settingsRestartAction(), focus
 }
 
 // restartCheckFunc confirms the restarted daemon answers and reports what it
 // now has.
-type restartCheckFunc func(ctx context.Context, backend SettingsBackend, requestID uint64) settingsRestartedMsg
+type restartCheckFunc func(ctx context.Context, backend Backend, requestID uint64) settingsRestartedMsg
 
 // peopleInferenceStatusLoader is the part of both people inference backends
 // that reads the daemon's status.
@@ -678,7 +678,7 @@ func (m Model) restartCheck() restartCheckFunc {
 	if people == nil || m.settings.peopleInferenceStatus == nil {
 		return checkRestartedDaemon
 	}
-	return func(ctx context.Context, backend SettingsBackend, requestID uint64) settingsRestartedMsg {
+	return func(ctx context.Context, backend Backend, requestID uint64) settingsRestartedMsg {
 		return checkRestartedDaemonAndPeopleStatus(ctx, backend, people, requestID)
 	}
 }
@@ -686,7 +686,7 @@ func (m Model) restartCheck() restartCheckFunc {
 // checkRestartedDaemonAndPeopleStatus runs checkRestartedDaemon, then reloads
 // people inference status, both under one restart check timeout.
 func checkRestartedDaemonAndPeopleStatus(
-	ctx context.Context, backend SettingsBackend, people peopleInferenceStatusLoader, requestID uint64,
+	ctx context.Context, backend Backend, people peopleInferenceStatusLoader, requestID uint64,
 ) settingsRestartedMsg {
 	ctx, cancel := context.WithTimeout(ctx, settingsRestartCheckTimeout)
 	defer cancel()

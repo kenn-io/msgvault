@@ -1,4 +1,4 @@
-package tui
+package settings
 
 import (
 	"go.kenn.io/msgvault/internal/textutil"
@@ -8,17 +8,19 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
+const keyNameEsc = "esc"
+
 const settingsWideWidth = 86
 
 func (m Model) settingsIsNarrow() bool {
 	return m.width > 0 && m.width < settingsWideWidth
 }
 
-func (m Model) handleSettingsKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if msg.String() == keyNamePageUp || msg.String() == keyNamePageDown {
+func (m Model) handleSettingsKeyPress(msg tea.KeyPressMsg) (Model, tea.Cmd) {
+	if msg.String() == "pgup" || msg.String() == "pgdown" {
 		title, body, actions, _ := m.settingsScreen()
 		v, _ := m.settingsViewport(title, body, actions)
-		if msg.String() == keyNamePageUp {
+		if msg.String() == "pgup" {
 			v.PageUp()
 		} else {
 			v.PageDown()
@@ -35,8 +37,8 @@ func (m Model) handleSettingsKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 	if m.settings.codex.active {
 		return m.handleCodexSettingsKey(msg)
 	}
-	if msg.String() == keyNameCtrlC {
-		m.quitting = true
+	if msg.String() == "ctrl+c" {
+		m.Quitting = true
 		return m, tea.Quit
 	}
 	if m.settings.saving {
@@ -91,12 +93,12 @@ func (m Model) handleSettingsKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 	}
 
 	switch msg.String() {
-	case "up", "k", keyNameCtrlP:
+	case "up", "k", "ctrl+p":
 		if m.settings.rowCursor > 0 {
 			m.settings.rowCursor--
 			m.revealSettingsFocus()
 		}
-	case keyNameDown, "j", keyNameCtrlN:
+	case "down", "j", "ctrl+n":
 		if m.settings.rowCursor+1 < len(m.settings.currentFields()) {
 			m.settings.rowCursor++
 			m.revealSettingsFocus()
@@ -112,7 +114,7 @@ func (m Model) handleSettingsKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		if changed {
 			m.revealSettingsFocus()
 		}
-	case keyNameRight, "l":
+	case "right", "l":
 		if !m.settingsIsNarrow() {
 			changed := m.settings.groupCursor+1 < len(m.settings.groups) || m.settings.rowCursor > 0 || m.settings.status != ""
 			m.changeSettingsGroup(1)
@@ -120,7 +122,7 @@ func (m Model) handleSettingsKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 				m.revealSettingsFocus()
 			}
 		}
-	case keyNameEnter:
+	case "enter":
 		return m.beginSettingsEdit()
 	case " ", "space":
 		m.toggleSelectedBooleanSetting()
@@ -130,19 +132,19 @@ func (m Model) handleSettingsKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 	return m, nil
 }
 
-func (m Model) handleNarrowSettingsCategoryKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleNarrowSettingsCategoryKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	switch msg.String() {
-	case "up", "k", keyNameCtrlP:
+	case "up", "k", "ctrl+p":
 		if m.settings.groupCursor > 0 {
 			m.settings.groupCursor--
 			m.revealSettingsFocus()
 		}
-	case keyNameDown, "j", keyNameCtrlN:
+	case "down", "j", "ctrl+n":
 		if m.settings.groupCursor+1 < len(m.settings.groups) {
 			m.settings.groupCursor++
 			m.revealSettingsFocus()
 		}
-	case keyNameEnter, keyNameRight, "l":
+	case "enter", "right", "l":
 		if len(m.settings.groups) > 0 {
 			m.settings.narrowFields = true
 			m.settings.rowCursor = 0
@@ -161,7 +163,7 @@ func (m *Model) changeSettingsGroup(delta int) {
 	m.settings.status = ""
 }
 
-func (m Model) beginSettingsEdit() (tea.Model, tea.Cmd) {
+func (m Model) beginSettingsEdit() (Model, tea.Cmd) {
 	field, ok := m.settings.selectedField()
 	if !ok {
 		return m, nil
@@ -171,7 +173,7 @@ func (m Model) beginSettingsEdit() (tea.Model, tea.Cmd) {
 		m.settings.statusIsError = false
 		return m, nil
 	}
-	if field.Kind == SettingKindBoolean {
+	if field.Kind == KindBoolean {
 		m.toggleSelectedBooleanSetting()
 		return m, nil
 	}
@@ -198,7 +200,7 @@ func (m Model) beginSettingsEdit() (tea.Model, tea.Cmd) {
 	input.CharLimit = 2048
 	input.SetWidth(max(min(m.width-12, 64), 12))
 	input.Placeholder = "enter value"
-	if field.Kind == SettingKindSecret {
+	if field.Kind == KindSecret {
 		input.EchoMode = textinput.EchoPassword
 		input.EchoCharacter = '*'
 		input.Placeholder = "new secret (write-only)"
@@ -210,7 +212,7 @@ func (m Model) beginSettingsEdit() (tea.Model, tea.Cmd) {
 	return m, m.settings.editor.Focus()
 }
 
-func (m Model) handleSettingsEditorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleSettingsEditorKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	field, ok := m.settingFieldByKey(m.settings.editKey)
 	if !ok {
 		m.cancelSettingsEdit()
@@ -228,11 +230,11 @@ func (m Model) handleSettingsEditorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd)
 			if m.settings.editOption > 0 {
 				m.settings.editOption--
 			}
-		case keyNameRight, "l", keyNameDown, "j":
+		case "right", "l", "down", "j":
 			if m.settings.editOption+1 < len(m.settings.editOptions) {
 				m.settings.editOption++
 			}
-		case keyNameEnter:
+		case "enter":
 			m.commitSettingsEdit(field)
 		case keyNameEsc:
 			m.cancelSettingsEdit()
@@ -241,14 +243,14 @@ func (m Model) handleSettingsEditorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd)
 	}
 
 	switch msg.String() {
-	case keyNameEnter:
+	case "enter":
 		m.commitSettingsEdit(field)
 		return m, nil
 	case keyNameEsc:
 		m.cancelSettingsEdit()
 		return m, nil
-	case keyNameCtrlC:
-		m.quitting = true
+	case "ctrl+c":
+		m.Quitting = true
 		return m, tea.Quit
 	}
 
@@ -257,19 +259,19 @@ func (m Model) handleSettingsEditorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd)
 	return m, cmd
 }
 
-func (m *Model) commitSettingsEdit(field SettingField) bool {
+func (m *Model) commitSettingsEdit(field Field) bool {
 	if len(m.settings.editOptions) > 0 {
 		if m.settings.editOption < 0 || m.settings.editOption >= len(m.settings.editOptions) {
 			return false
 		}
 		value := m.settings.editOptions[m.settings.editOption]
-		m.setSettingsDraft(field, SettingUpdate{Key: field.Key, Value: &SettingValue{String: &value}})
+		m.setSettingsDraft(field, Update{Key: field.Key, Value: &Value{String: &value}})
 		m.cancelSettingsEdit()
 		return true
 	}
 
 	raw := m.settings.editor.Value()
-	if field.Kind == SettingKindSecret {
+	if field.Kind == KindSecret {
 		if raw != "" {
 			m.setSecretDraft(field, "set", raw)
 		}
@@ -282,7 +284,7 @@ func (m *Model) commitSettingsEdit(field SettingField) bool {
 		m.settings.statusIsError = true
 		return false
 	}
-	m.setSettingsDraft(field, SettingUpdate{Key: field.Key, Value: value})
+	m.setSettingsDraft(field, Update{Key: field.Key, Value: value})
 	m.cancelSettingsEdit()
 	return true
 }
@@ -299,7 +301,7 @@ func (m *Model) cancelSettingsEdit() {
 
 func (m *Model) toggleSelectedBooleanSetting() {
 	field, ok := m.settings.selectedField()
-	if !ok || field.ReadOnly || field.Kind != SettingKindBoolean {
+	if !ok || field.ReadOnly || field.Kind != KindBoolean {
 		return
 	}
 	current := false
@@ -309,12 +311,12 @@ func (m *Model) toggleSelectedBooleanSetting() {
 		current = *field.Value.Boolean
 	}
 	value := !current
-	m.setSettingsDraft(field, SettingUpdate{Key: field.Key, Value: &SettingValue{Boolean: &value}})
+	m.setSettingsDraft(field, Update{Key: field.Key, Value: &Value{Boolean: &value}})
 }
 
 func (m *Model) clearSelectedSecretSetting() {
 	field, ok := m.settings.selectedField()
-	if !ok || field.ReadOnly || field.Kind != SettingKindSecret {
+	if !ok || field.ReadOnly || field.Kind != KindSecret {
 		return
 	}
 	configured := field.Secret != nil && field.Secret.Configured
@@ -326,7 +328,7 @@ func (m *Model) clearSelectedSecretSetting() {
 	m.setSecretDraft(field, "clear", "")
 }
 
-func (m *Model) setSecretDraft(field SettingField, action, value string) {
+func (m *Model) setSecretDraft(field Field, action, value string) {
 	credentialID := settingCredentialID(field)
 	if credentialID != "" {
 		delete(m.settings.configSecretDrafts, field.Key)
@@ -341,14 +343,14 @@ func (m *Model) setSecretDraft(field SettingField, action, value string) {
 	})
 }
 
-func (m Model) currentSettingText(field SettingField) string {
+func (m Model) currentSettingText(field Field) string {
 	if draft, ok := m.settings.drafts[field.Key]; ok && draft.Value != nil {
 		return settingUpdateText(draft)
 	}
 	return settingValueText(field.Value)
 }
 
-func (m Model) secretSettingDisplay(field SettingField) string {
+func (m Model) secretSettingDisplay(field Field) string {
 	if draft, ok := m.settings.configSecretDrafts[field.Key]; ok {
 		if strings.EqualFold(draft.Action, "clear") {
 			return "not configured after save"

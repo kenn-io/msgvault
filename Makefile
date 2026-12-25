@@ -228,6 +228,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/tui \
 	./internal/tui/actions \
 	./internal/tui/render \
+	./internal/tui/settings \
 	./internal/tui/tuitest \
 	./internal/twenty \
 	./internal/twilio \
