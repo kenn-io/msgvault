@@ -105,6 +105,25 @@ func TestPostgreSQLFoldMatchesTextmatch(t *testing.T) {
 	assert.Empty(t, wrong)
 }
 
+// A Turkish or Azeri database lowercases I to a dotless ı.
+func TestPostgreSQLFoldUnderTurkishCasing(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	if !st.IsPostgreSQL() {
+		t.Skip("PostgreSQL only")
+	}
+	dialect := &store.PostgreSQLDialect{}
+	stmt := `SELECT ` + dialect.FoldExpression("body") + `, ` +
+		strings.Replace(dialect.FoldExpression("?"), "?", "body", 1) +
+		` FROM (SELECT $1::text COLLATE "tr-x-icu" AS body) AS input`
+	for _, text := range []string{"İstanbul", "ISTANBUL", "IŞIK", "ırmak"} {
+		var column, parameter string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), stmt, text).Scan(&column, &parameter))
+		assert.Equal(t, textmatch.Fold(text), column, "column %q", text)
+		assert.Equal(t, textmatch.Fold(text), parameter, "parameter %q", text)
+	}
+}
+
 // TestTextFoldFilters gives each field its own message, so every filter has to
 // find the text where it is.
 func TestTextFoldFilters(t *testing.T) {

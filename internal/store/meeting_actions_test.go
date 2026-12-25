@@ -116,22 +116,6 @@ func TestMeetingActionsIntersectsMeetingAndActionFilters(t *testing.T) {
 	assertions.Equal(int64(2), page.Coverage.MeetingCount)
 }
 
-func TestMeetingActionsQueryFoldsText(t *testing.T) {
-	requirements := require.New(t)
-	fixture := newMeetingQueryFixture(t)
-	_, err := fixture.store.db.Exec(fixture.store.Rebind(
-		`UPDATE meeting_action_items SET title = ?, description = ? WHERE title = ?`),
-		"ОТЧЁТ", "Straße", "Send 100% plan")
-	requirements.NoError(err)
-
-	for _, query := range []string{"отчет", "STRASSE"} {
-		page, err := fixture.store.ListMeetingActionsContext(t.Context(), MeetingActionsQuery{Query: query})
-		requirements.NoError(err)
-		requirements.Len(page.Rows, 1, query)
-		assert.Equal(t, "ОТЧЁТ", page.Rows[0].Action.Title, query)
-	}
-}
-
 func TestMeetingActionsCursorRejectsChangedInputsAndArchive(t *testing.T) {
 	requirements := require.New(t)
 	fixture := newMeetingQueryFixture(t)

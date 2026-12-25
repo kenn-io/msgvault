@@ -20,7 +20,9 @@ import (
 // appears once in the result; a column picks the cheapest form that folds it.
 func FoldPostgreSQL(expr string) string {
 	rules := pgFoldRules()
-	decomposed := "lower(normalize(" + expr + ", NFD))"
+	// Turkish and Azeri databases lowercase I to a dotless ı, so every lower()
+	// gets an i instead.
+	decomposed := "lower(translate(normalize(" + expr + ", NFD), 'I', 'i'))"
 	stripped := rules.stripMarks(decomposed)
 	// mapped translates the letters in from, and expands the longer ones.
 	mapped := func(from, to string) string {
@@ -37,7 +39,7 @@ func FoldPostgreSQL(expr string) string {
 	// translate() scans its whole list for every character, so the rare letters,
 	// which are most of the list, are in it only for values that hold one.
 	return "CASE WHEN octet_length(" + expr + ") = char_length(" + expr + ") OR " +
-		expr + " !~ '" + rules.needsFold + "' THEN LOWER(" + expr + ")" +
+		expr + " !~ '" + rules.needsFold + "' THEN LOWER(translate(" + expr + ", 'I', 'i'))" +
 		" WHEN " + expr + " !~ '" + rules.needsMapping + "' THEN normalize(" + stripped + ", NFC)" +
 		" WHEN " + expr + " !~ '" + rules.needsRare + "' THEN " + mapped(rules.from, rules.to) +
 		" ELSE " + full + " END"
