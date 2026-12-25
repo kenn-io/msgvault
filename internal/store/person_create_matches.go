@@ -103,15 +103,26 @@ const savedPoint = `c.service_id IS NULL AND c.scope_kind IS NULL AND c.scope_va
 
 // Use the same eligible evidence for discovery, ownership, and retention.
 func (s *Store) observedContacts() string {
-	return `SELECT p.id AS participant_id, 'email' AS kind, LOWER(p.email_address) AS value FROM participants p
- WHERE p.email_address IS NOT NULL AND ` + FullParticipantValueWhere("p.id", "'email'", "p.email_address") + `
- UNION ALL SELECT p.id, 'phone', ` + StrippedPhoneSQL("p.phone_number") + ` FROM participants p
- WHERE p.phone_number IS NOT NULL AND ` + FullParticipantValueWhere("p.id", "'phone'", "p.phone_number") + `
- UNION ALL SELECT i.participant_id, CASE WHEN i.identifier_value LIKE '+%' AND i.identifier_value NOT LIKE '%@%' THEN 'phone' ELSE 'email' END,
- CASE WHEN i.identifier_value LIKE '+%' AND i.identifier_value NOT LIKE '%@%' THEN ` + StrippedPhoneSQL("i.identifier_value") + ` ELSE LOWER(i.identifier_value) END
- FROM participant_identifiers i WHERE ` + s.fullParticipantIdentifierWhere("i") + `
- UNION ALL SELECT o.participant_id, o.address_kind, CASE WHEN o.address_kind='phone' THEN ` + StrippedPhoneSQL("o.normalized_value") + ` ELSE LOWER(o.normalized_value) END
- FROM participant_contact_observations o WHERE o.address_kind IN ('email','phone') AND o.active_until IS NULL AND o.superseded_at IS NULL
+	return s.observedContactsOfKind(ContactAddressEmail) + `
+ UNION ALL ` + s.observedContactsOfKind(ContactAddressPhone)
+}
+
+// observedContactsOfKind selects the observed emails or phones. Emails compare
+// with the plain LOWER(...) that the archive indexes, so a lookup by value does
+// not read every contact.
+func (s *Store) observedContactsOfKind(kind ContactAddressKind) string {
+	const phoneIdentifier = `(i.identifier_value LIKE '+%' AND i.identifier_value NOT LIKE '%@%')`
+	column, identifiers, normalize := "p.email_address", "NOT "+phoneIdentifier, func(value string) string { return "LOWER(" + value + ")" }
+	if kind == ContactAddressPhone {
+		column, identifiers, normalize = "p.phone_number", phoneIdentifier, StrippedPhoneSQL
+	}
+	literal := "'" + string(kind) + "'"
+	return `SELECT p.id AS participant_id, ` + literal + ` AS kind, ` + normalize(column) + ` AS value FROM participants p
+ WHERE ` + column + ` IS NOT NULL AND ` + FullParticipantValueWhere("p.id", literal, column) + `
+ UNION ALL SELECT i.participant_id, ` + literal + `, ` + normalize("i.identifier_value") + ` FROM participant_identifiers i
+ WHERE ` + identifiers + ` AND ` + s.fullParticipantIdentifierWhere("i") + `
+ UNION ALL SELECT o.participant_id, ` + literal + `, ` + normalize("o.normalized_value") + ` FROM participant_contact_observations o
+ WHERE o.address_kind=` + literal + ` AND o.active_until IS NULL AND o.superseded_at IS NULL
  AND ` + savedObservationWhere()
 }
 
@@ -150,8 +161,8 @@ func (s *Store) normalizedMemberContacts(ctx context.Context, q *loggedTx, membe
 }
 
 func (s *Store) savedContactObservations(kind ContactAddressKind, value string, extra []contactOwner) (string, []any) {
-	observed := `SELECT participant_id FROM (` + s.observedContacts() + `) eligible WHERE kind = ? AND value = ?`
-	args := []any{kind, value}
+	observed := `SELECT participant_id FROM (` + s.observedContactsOfKind(kind) + `) eligible WHERE value = ?`
+	args := []any{value}
 	if participants := extra; len(participants) > 0 {
 		ids := make([]int64, len(participants))
 		for i, participant := range participants {
