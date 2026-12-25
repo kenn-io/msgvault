@@ -6656,7 +6656,7 @@ first.
 
 When no daemon is running, `status` also shows the path to the background
 daemon's log, `serve.log`, if that file exists. If the daemon didn't come back
-after you started it or restarted it from the web app, check that log for the
+after you started it or restarted it from the Web UI, check that log for the
 error.
 
 These lifecycle commands take no command-specific flags; they read `config.toml`
