@@ -1,0 +1,55 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+
+	"go.kenn.io/msgvault/internal/mime"
+)
+
+// PstCopy is a message a PST import saved.
+type PstCopy struct {
+	ID              int64
+	SourceMessageID string
+	SentAt          sql.NullTime
+	SenderID        sql.NullInt64
+}
+
+// PstCopiesByMessageIDContext returns the emails with this Message-ID that PST
+// imports saved in the source, live ones first. Those whose source message ID
+// starts with excludePrefix are left out.
+func (s *Store) PstCopiesByMessageIDContext(
+	ctx context.Context, sourceID int64, rfcID, excludePrefix string,
+) ([]PstCopy, error) {
+	rfcID = mime.NormalizeMessageID(rfcID)
+	if rfcID == "" {
+		return nil, nil
+	}
+	// The SQLite canonical index compares BLOB bytes; PostgreSQL compares TEXT.
+	var canonical any = rfcID
+	if !s.IsPostgreSQL() {
+		canonical = []byte(rfcID)
+	}
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT id, source_message_id, sent_at, sender_id FROM messages
+		WHERE %s = ? AND source_id = ? AND message_type = 'email'
+		  AND source_message_id LIKE 'pst-%%' AND source_message_id NOT LIKE ?
+		ORDER BY CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END, id`,
+		s.dialect.RFC822CanonicalIDExpr("rfc822_message_id")), canonical, sourceID, excludePrefix+"%")
+	if err != nil {
+		return nil, fmt.Errorf("find PST copies: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var copies []PstCopy
+	for rows.Next() {
+		var c PstCopy
+		if err := rows.Scan(&c.ID, &c.SourceMessageID, &c.SentAt, &c.SenderID); err != nil {
+			return nil, fmt.Errorf("scan PST copy: %w", err)
+		}
+		copies = append(copies, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("find PST copies: %w", err)
+	}
+	return copies, nil
+}

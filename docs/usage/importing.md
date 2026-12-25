@@ -462,6 +462,11 @@ importing multiple PST files into the same source does not collide on Outlook
 EntryIDs that are only unique inside a single archive. Rerunning the same PST
 file is idempotent, and it resumes from checkpoints by default.
 
+Importing a later export of the same mailbox under the same identifier adds only
+new mail. A message whose Message-ID, date, and sender match one already imported
+from a PST is skipped and gets the folder's label. Messages without a Message-ID
+are added again.
+
 ### Repeat Apple Mail imports
 
 A repeat Apple Mail import only reads new and changed `.emlx` files. It still

@@ -301,6 +301,12 @@ func importPstWithBatchSize(
 		}
 	}
 	retryArchive := len(unresolvedHere) > 0
+	// Messages, from any archive, that an import left short of content.
+	incomplete := make(map[string]bool)
+	for _, item := range unresolvedBefore {
+		id, _, _ := strings.Cut(item.SourceMessageID, "#")
+		incomplete[id] = true
+	}
 	earlierOmission := func(msgID string) bool {
 		_, message := unresolvedHere[msgID]
 		_, attachments := unresolvedHere[msgID+"#attachments"]
@@ -470,7 +476,7 @@ func importPstWithBatchSize(
 
 	// A clean batch commits the threading facts with the messages. Repairs,
 	// incomplete reads, and downloads still need per-message saving markers.
-	saveNew := func(existing, withRaw map[string]int64) []bool {
+	saveNew := func(existing, withRaw, earlier map[string]int64) []bool {
 		if retryArchive || opts.IngestFunc != nil || opts.RemoteImages != nil {
 			return nil
 		}
@@ -481,7 +487,7 @@ func importPstWithBatchSize(
 			if ctx.Err() != nil {
 				return nil
 			}
-			if _, archived := existing[p.SourceMsgID]; archived || seen[p.SourceMsgID] {
+			if _, archived := existing[p.SourceMsgID]; archived || seen[p.SourceMsgID] || earlier[p.SourceMsgID] != 0 {
 				continue
 			}
 			seen[p.SourceMsgID] = true
@@ -574,8 +580,29 @@ func importPstWithBatchSize(
 		}
 		before := cp.MessagesProcessed
 		var saved []bool
+		// earlier maps a message new to this archive to the copy another saved.
+		earlier := make(map[string]int64)
 		if errAny == nil && errWithRaw == nil {
-			saved = saveNew(existingAny, existingWithRaw)
+			for _, p := range pending {
+				if _, archived := existingAny[p.SourceMsgID]; archived {
+					continue
+				}
+				id, err := earlierPstCopy(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate, opts.RelayedSenders, incomplete)
+				if ctx.Err() != nil {
+					stopAt(0)
+					return true
+				}
+				if err != nil {
+					cp.ErrorsCount++
+					summary.Errors++
+					log.Warn("earlier copy check failed", "source_msg_id", p.SourceMsgID, "error", err)
+					continue
+				}
+				if id != 0 {
+					earlier[p.SourceMsgID] = id
+				}
+			}
+			saved = saveNew(existingAny, existingWithRaw, earlier)
 		}
 		for i, p := range pending {
 			if saved != nil && saved[i] {
@@ -590,6 +617,21 @@ func importPstWithBatchSize(
 
 			cp.MessagesProcessed++
 			summary.MessagesProcessed++
+
+			if id := earlier[p.SourceMsgID]; id != 0 {
+				if p.AttachmentKind != "" {
+					incompleteRead = true
+				}
+				summary.MessagesSkipped++
+				if p.LabelID != 0 {
+					// A cancel checkpoints past this message, so save its
+					// folder label even after one.
+					if err := st.AddMessageLabels(context.WithoutCancel(ctx), id, []int64{p.LabelID}); err != nil {
+						log.Warn("add labels to existing message", "error", err)
+					}
+				}
+				continue
+			}
 
 			// Re-import repairs header facts while preserving archived content.
 			existingID, exists := existingWithRaw[p.SourceMsgID]

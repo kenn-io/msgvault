@@ -249,6 +249,49 @@ func TestImportPst_SupportPST_Idempotent(t *testing.T) {
 	assert.Equal(int64(0), second.MessagesAdded, "second import: added")
 }
 
+// A later export has a changed header, so every source message ID is new.
+func TestImportPst_LaterExportAddsOnlyNewMail(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true}
+	first, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	labelCount := func() (n int) {
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels`).Scan(&n))
+		return n
+	}
+	messageCount := func() (n int) {
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&n))
+		return n
+	}
+	labels := labelCount()
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_labels`)
+	require.NoError(err)
+
+	data, err := os.ReadFile(pstPath)
+	require.NoError(err)
+	data[40]++ // dwUnique, which Outlook raises when it writes the header
+	later := filepath.Join(t.TempDir(), "later.pst")
+	require.NoError(os.WriteFile(later, data, 0o600))
+	second, err := ImportPst(t.Context(), st, later, opts)
+	require.NoError(err)
+	assert.Zero(second.Errors)
+	assert.Zero(second.MessagesAdded)
+	assert.Equal(first.MessagesAdded, second.MessagesSkipped)
+	assert.Equal(int(first.MessagesAdded), messageCount())
+	assert.Equal(labels, labelCount(), "skipped messages get their folder labels")
+
+	// A copy still missing content doesn't stand in for the later one.
+	pstOmission(t, st, first.SourceID, "#attachments", "pst_attachments_unreadable")
+	data[40]++
+	require.NoError(os.WriteFile(later, data, 0o600))
+	third, err := ImportPst(t.Context(), st, later, opts)
+	require.NoError(err)
+	assert.Equal(int64(1), third.MessagesAdded)
+}
+
 func TestImportPst_DoesNotCheckpointPastHeaderRepairFailure(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
