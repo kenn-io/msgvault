@@ -59,7 +59,8 @@ config doesn't exclude it. These are never named:
   you sync only by hand.
 - One-time imports, such as mbox files, WhatsApp exports, and a single
   `import-imessage` run.
-- Accounts the config leaves out, such as those in `beeper.exclude_accounts`.
+- Accounts the config leaves out, such as those in `beeper.exclude_accounts` or
+  an Inline account removed from `[[inline.accounts]]`.
 - Accounts kept for history only or merged into another account.
 - SMS accounts set to sync only calls.
 - Calendars, meeting sources, and Discord, which don't feed loops.
@@ -69,9 +70,10 @@ config doesn't exclude it. These are never named:
 An account that syncs less often than every 36 hours, such as a weekly one, is
 also named once 36 hours have passed, until its next sync.
 
-Only a successful message sync counts, even a partial one such as
-`sync-full --before` or `--limit`, which can leave an account that is missing
-newer messages unnamed for up to 36 hours. Attachment downloads and Gmail label
+Only a successful message sync counts, even a partial one. After a run such as
+`sync-full --before`, `sync-full --limit`, or a manual `import-synctech-sms`,
+including one that imports only calls, an account that is missing newer messages
+can go unnamed for up to 36 hours. Attachment downloads and Gmail label
 refreshes don't count, so Sources may show a later time.
 
 If msgvault can't read the sync times or schedules, the list says so instead of

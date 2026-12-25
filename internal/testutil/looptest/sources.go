@@ -37,6 +37,7 @@ func BehindSources(t *testing.T, st *store.Store, owner *store.Source, now time.
 	const cron = "0 6 * * *"
 	cfg := config.NewDefaultConfig()
 	cfg.Beeper.ExcludeAccounts = []string{"excluded"}
+	cfg.Inline.Accounts = []config.InlineAccount{{Identifier: "api.inline.chat:user:42"}}
 	cfg.SynctechSMS.Sources = []config.SynctechSMSSource{
 		{Enabled: true, Schedule: cron, OwnerPhone: "+12025550101", IncludeSMS: true},
 		{Enabled: true, Schedule: cron, OwnerPhone: "+12025550102", IncludeCalls: true},
@@ -74,6 +75,8 @@ func BehindSources(t *testing.T, st *store.Store, owner *store.Source, now time.
 		{"beeper", "chat", true, "beeper", old, web},
 		{"beeper", "excluded", true, "beeper", old, ""},
 		{"beeper", "history", true, "beeper", old, ""},
+		{"inline", "api.inline.chat:user:42", true, "", never, web},
+		{"inline", "api.inline.chat:user:43", true, "", never, ""}, // Removed from the config.
 		{"apple_messages", "local", false, "imessage_import", old, ""},
 		{"whatsapp", "+12025550103", true, "whatsapp_apple_import", old, web},
 		{"whatsapp", "+12025550104", false, "whatsapp_import", old, ""},

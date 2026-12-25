@@ -2330,9 +2330,14 @@ func (s *Server) scheduledSources(ctx context.Context, sources []*store.Source) 
 	return scheduled, nil
 }
 
-// sourceScheduling restricts the singleton Messages job to its import target.
+// sourceScheduling restricts the singleton Messages job to its import target
+// and the singleton Inline job to the accounts in the config.
 func (s *Server) sourceScheduling(sourceType, identifier string, sources []*store.Source) sourceScheduleClassification {
 	scheduling := classifySourceScheduling(sourceType, identifier)
+	if sourceType == sourceTypeInline && s.cfg.GetInlineAccount(identifier) == nil {
+		// Inline accounts can be scheduled, but no job syncs this one.
+		return sourceScheduleClassification{kind: sourceScheduleGeneric}
+	}
 	if sourceType != "apple_messages" {
 		return scheduling
 	}
