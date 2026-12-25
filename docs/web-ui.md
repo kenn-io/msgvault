@@ -235,6 +235,8 @@ lists follow the same **Person** filter.
 
 ## Read messages
 
+A **Draft** chip marks an unsent draft in search results and in threads.
+
 Open a `/messages/<id>` link to jump straight to that message in the reader.
 CLI `search --json` and `show-message --json` responses include a `web_url`
 whenever the selected daemon has an HTTP address. That link uses the daemon's
@@ -664,6 +666,10 @@ Sources displays a table with **Source**, **Status**, **Last good sync**, and
 sign-in, Paused, Queued, Cancelled, or Never synced. Contacts accounts appear in their own
 group. Sources stays usable while contacts status loads, and contacts-only runs
 keep polling.
+
+The Sources table hides sources retired by a merge.
+Unmerged history-only sources stay visible. To inspect merge history, run
+[`msgvault account list --include-retired`](cli-reference.md#list-accounts).
 
 Select any source to open its panel and inspect its Schedule, Next sync, and
 attachment rules. Once a source fails three or more syncs in a row, its panel

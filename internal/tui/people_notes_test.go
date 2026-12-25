@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func peopleNotesDefinition() store.AttributeDefinition {
@@ -64,18 +65,18 @@ func TestPeopleOverviewNotesLoadsAndRendersMultilineValue(t *testing.T) {
 	})
 	model = asModel(t, updated)
 	require.NotNil(t, load)
-	loaded := runPeopleCommandMessage[peopleAttributesLoadedMsg](t, load)
+	loaded := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, load)
 	assert.Equal([]int64{51}, backend.attributeRequests)
 	model = sendMsg(t, model, loaded)
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "Notes")
 	assert.Contains(view, "line one")
 	assert.Contains(view, "line two")
 	assert.NotContains(view, "General notes about this person")
 
 	model.width = 70
-	narrow := stripANSI(model.renderView())
+	narrow := tuitest.StripANSI(model.renderView())
 	assert.Contains(narrow, "[Overview]")
 	assert.Contains(narrow, "Notes")
 	assert.Contains(narrow, "line one")
@@ -95,7 +96,7 @@ func TestPeopleOverviewNotesShowsEmptyAndObservedStates(t *testing.T) {
 		}
 		model.peopleState.attributesLoaded = true
 
-		view := stripANSI(model.renderView())
+		view := tuitest.StripANSI(model.renderView())
 		assert.Contains(t, view, "Notes")
 		assert.Contains(t, view, "No notes yet")
 	})
@@ -104,7 +105,7 @@ func TestPeopleOverviewNotesShowsEmptyAndObservedStates(t *testing.T) {
 		backend := &fakePeopleAttributesBackend{}
 		model := peopleOverviewNotesModel(backend, false)
 
-		view := stripANSI(model.renderView())
+		view := tuitest.StripANSI(model.renderView())
 		assert.Contains(t, view, "Promote with p to add notes")
 		assert.Equal(t, peopleOverlayNone, model.peopleState.form.overlay)
 		assert.Empty(t, backend.attributeRequests)
@@ -117,9 +118,9 @@ func TestPeopleOverviewNotesLoadFailureOffersRetry(t *testing.T) {
 	model.peopleState.requestID++
 	model.peopleState.attributesLoading = true
 	load := model.loadPeopleAttributes(51, peopleTabOverview)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributesLoadedMsg](t, load))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributesLoadedMsg](t, load))
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(t, view, "notes unavailable")
 	assert.Contains(t, view, "r retry")
 }
@@ -151,7 +152,7 @@ func TestPeopleNotesShortcutEditsExistingValueWithTextareaCAS(t *testing.T) {
 	assert.Empty(backend.setRequests, "Enter inserts a newline in Notes")
 	assert.Equal("line one\nline two\n", model.peopleState.form.draft)
 	_, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
-	_ = runPeopleCommandMessage[peopleAttributeSetMsg](t, save)
+	_ = tuitest.CommandMessage[peopleAttributeSetMsg](t, save)
 	require.Len(backend.setRequests, 1)
 	request := backend.setRequests[0]
 	assert.Equal(int64(51), request.PersonID)
@@ -185,7 +186,7 @@ func TestPeopleNotesShortcutRoundTripsUnboundedUnicodeValue(t *testing.T) {
 	assert.Equal(longNote, model.peopleState.form.valueTextarea.Value())
 
 	_, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
-	_ = runPeopleCommandMessage[peopleAttributeSetMsg](t, save)
+	_ = tuitest.CommandMessage[peopleAttributeSetMsg](t, save)
 	require.Len(backend.setRequests, 1)
 	request := backend.setRequests[0]
 	require.NotNil(request.ExpectedValueID)
@@ -237,7 +238,7 @@ func TestPeopleNotesShortcutCreatesEmptyStandardValue(t *testing.T) {
 	assert.False(model.peopleState.form.editing)
 	model, _ = sendKey(t, model, key('x'))
 	_, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
-	_ = runPeopleCommandMessage[peopleAttributeSetMsg](t, save)
+	_ = tuitest.CommandMessage[peopleAttributeSetMsg](t, save)
 
 	require.Len(backend.setRequests, 1)
 	assert.Equal("notes_system", backend.setRequests[0].Slug)
@@ -256,7 +257,7 @@ func TestPeopleNotesShortcutRequiresExplicitPromotionForObservedContact(t *testi
 	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay)
 	assert.Empty(backend.setRequests)
 	assert.Empty(backend.promoteRequests)
-	assert.Contains(stripANSI(model.renderView()), "Promote with p to add notes")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Promote with p to add notes")
 }
 
 func TestPeopleNotesShortcutPreservesDraftAcrossStaleCASReview(t *testing.T) {
@@ -285,11 +286,11 @@ func TestPeopleNotesShortcutPreservesDraftAcrossStaleCASReview(t *testing.T) {
 	model, _ = sendKey(t, model, key('x'))
 
 	model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
-	updated, reload := model.Update(runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
+	updated, reload := model.Update(tuitest.CommandMessage[peopleAttributeSetMsg](t, save))
 	model = asModel(t, updated)
 	assert.Equal("old note\nx", model.peopleState.form.draft)
 	assert.True(model.peopleState.form.staleReloadPending)
-	loaded := runPeopleCommandMessage[peopleAttributesLoadedMsg](t, reload)
+	loaded := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, reload)
 	assert.Equal(peopleTabOverview, loaded.tab)
 	model = sendMsg(t, model, loaded)
 
@@ -298,7 +299,7 @@ func TestPeopleNotesShortcutPreservesDraftAcrossStaleCASReview(t *testing.T) {
 	assert.False(model.peopleState.form.staleReloadPending)
 	assert.Contains(model.peopleState.form.notice, "Review")
 	_, resubmit := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
-	_ = runPeopleCommandMessage[peopleAttributeSetMsg](t, resubmit)
+	_ = tuitest.CommandMessage[peopleAttributeSetMsg](t, resubmit)
 	require.Len(backend.setRequests, 2)
 	require.NotNil(backend.setRequests[1].ExpectedValueID)
 	assert.Equal(int64(43), *backend.setRequests[1].ExpectedValueID)
@@ -317,7 +318,7 @@ func TestPeopleNotesShortcutAbandonsStaleLoadAndSaveOwners(t *testing.T) {
 		model.peopleState.requestID++
 		model.peopleState.attributesLoading = true
 		pending := model.loadPeopleAttributes(51, peopleTabOverview)
-		stale := runPeopleCommandMessage[peopleAttributesLoadedMsg](t, pending)
+		stale := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, pending)
 
 		model, _ = sendKey(t, model, keyTab())
 		assert.Equal(t, peopleTabAttributes, model.peopleState.tab)
@@ -334,7 +335,7 @@ func TestPeopleNotesShortcutAbandonsStaleLoadAndSaveOwners(t *testing.T) {
 		model.peopleState.requestID++
 		model.peopleState.attributesLoading = true
 		pending := model.loadPeopleAttributes(51, peopleTabOverview)
-		stale := runPeopleCommandMessage[peopleAttributesLoadedMsg](t, pending)
+		stale := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, pending)
 
 		model, _ = sendKey(t, model, keyEsc())
 		assert.Equal(t, peopleLevelDirectory, model.peopleState.level)
@@ -349,7 +350,7 @@ func TestPeopleNotesShortcutAbandonsStaleLoadAndSaveOwners(t *testing.T) {
 		model.peopleState.requestID++
 		model.peopleState.attributesLoading = true
 		pending := model.loadPeopleAttributes(51, peopleTabOverview)
-		stale := runPeopleCommandMessage[peopleAttributesLoadedMsg](t, pending)
+		stale := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, pending)
 
 		model, _ = sendKey(t, model, key('m'))
 		assert.NotEqual(t, modePeople, model.mode)
@@ -366,7 +367,7 @@ func TestPeopleNotesShortcutAbandonsStaleLoadAndSaveOwners(t *testing.T) {
 		model, _ = sendKey(t, model, key('n'))
 		model, _ = sendKey(t, model, key('x'))
 		model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
-		stale := runPeopleCommandMessage[peopleAttributeSetMsg](t, save)
+		stale := tuitest.CommandMessage[peopleAttributeSetMsg](t, save)
 
 		model, _ = sendKey(t, model, keyEsc())
 		model, _ = sendKey(t, model, keyTab())
@@ -410,12 +411,12 @@ func TestPeopleNotesReviewFailedPostSaveRefreshSurvivesTabRoundTrip(t *testing.T
 	model.peopleState.form.valueTextarea.SetValue("new note")
 
 	model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
-	updated, reload := model.Update(runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
+	updated, reload := model.Update(tuitest.CommandMessage[peopleAttributeSetMsg](t, save))
 	model = asModel(t, updated)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributesLoadedMsg](t, reload))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributesLoadedMsg](t, reload))
 
 	assert.True(model.peopleState.attributesLoaded, "failed refresh retains the prior cache")
-	failedView := stripANSI(model.renderView())
+	failedView := tuitest.StripANSI(model.renderView())
 	assert.Contains(failedView, "refresh unavailable")
 	assert.Contains(failedView, "r retry")
 	assert.NotContains(failedView, "old note",
@@ -424,22 +425,22 @@ func TestPeopleNotesReviewFailedPostSaveRefreshSurvivesTabRoundTrip(t *testing.T
 	model, cmd := sendKey(t, model, keyTab())
 	assert.Nil(cmd)
 	assert.Equal(peopleTabAttributes, model.peopleState.tab)
-	assert.NotContains(stripANSI(model.renderView()), "refresh unavailable",
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "refresh unavailable",
 		"the failed Overview refresh must not mask Attributes")
 	model, cmd = sendKey(t, model, keyShiftTab())
 	require.NotNil(cmd, "Overview starts its independent relationship calendar load")
 	assert.Equal(peopleTabOverview, model.peopleState.tab)
-	roundTripView := stripANSI(model.renderView())
+	roundTripView := tuitest.StripANSI(model.renderView())
 	assert.Contains(roundTripView, "refresh unavailable")
 	assert.Contains(roundTripView, "r retry")
 	assert.NotContains(roundTripView, "old note")
 
 	model, retry := sendKey(t, model, key('r'))
 	require.NotNil(retry)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributesLoadedMsg](t, retry))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributesLoadedMsg](t, retry))
 	assert.Equal([]int64{51, 51}, backend.attributeRequests)
 	assert.Equal(peopleTabOverview, model.peopleState.tab)
-	refreshedView := stripANSI(model.renderView())
+	refreshedView := tuitest.StripANSI(model.renderView())
 	assert.Contains(refreshedView, "new note")
 	assert.NotContains(refreshedView, "refresh unavailable")
 }
@@ -451,17 +452,17 @@ func TestPeopleNotesReviewMissingDefinitionIsUnavailableToViewAndAction(t *testi
 	model.peopleState.attributes = &peoplebrowser.Attributes{PersonID: 51}
 	model.peopleState.attributesLoaded = true
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "Notes are unavailable")
 	assert.NotContains(view, "No notes yet")
 
 	model, cmd := sendKey(t, model, key('n'))
 	assert.Nil(cmd)
 	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay)
-	assert.Contains(stripANSI(model.renderView()), "Notes are unavailable")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Notes are unavailable")
 
 	_, retry := sendKey(t, model, key('r'))
 	require.NotNil(t, retry)
-	_ = runPeopleCommandMessage[peopleAttributesLoadedMsg](t, retry)
+	_ = tuitest.CommandMessage[peopleAttributesLoadedMsg](t, retry)
 	assert.Equal([]int64{51}, backend.attributeRequests)
 }

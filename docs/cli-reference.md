@@ -328,8 +328,11 @@ default, a newer compatible CLI restarts an older local daemon before sending a
 request. A source-build CLI also replaces the release daemon it was built from,
 or one from an earlier release. If a running daemon comes from another source
 build of the same release, the CLI leaves it running and prints the restart
-command. A daemon whose API schema is older than the CLI's is still replaced,
-unless `daemon_auto_restart = "never"` or `daemon_auto_start = false`. Set
+command, unless the daemon reports an older API schema version than the CLI's.
+The CLI replaces that daemon, except with `daemon_auto_restart = "never"` or
+`daemon_auto_start = false`. Most API additions do not raise the schema version,
+so a daemon left running can lack a route or option your CLI has; run
+`msgvault daemon restart` to replace it. Set
 `[server].daemon_auto_restart` to `newer`, `never`, or `always` to control this
 lifecycle behavior; see the [restart policy](configuration.md#server).
 
@@ -636,21 +639,21 @@ these checks, in order, and the first failure stops it:
 3. The text passes [draft lint](#draft-lint-and-validation) with no errors;
    otherwise `draft_lint_failed`. Warnings appear in the result.
 4. No sync or draft write holds the source; otherwise `sync_active`.
-5. The contact delivery policy admits the chat. The chat must be
-   an archive-verified direct route to exactly one person, and that person's
-   person-wide policy must be `send_allowed`. Group chats, chats with unbound
-   members, stale route evidence, and `draft_only` people return
-   `draft_required` before Beeper is contacted. So does a chat that was archived
-   after you approved the person, with reason `approval_predates_chat`: check
-   the chat, then approve the person again.
+5. The archive verifies a direct route to exactly one person. The
+   [delivery policy](#person-delivery-policies) must allow that person or,
+   if they have no rule, the account. Account `off` always blocks sending.
+   A failed route or policy check returns `draft_required` before contacting Beeper.
+   If the chat was archived after you approved the person, the reason is
+   `approval_predates_chat`. Review the chat and approve the person again.
 6. Beeper still reports a direct chat for the same account, and the archived
    `--reply-to` message is unchanged. A chat that has become a group since the
    last sync returns `draft_required` with reason `chat_not_direct`.
 
-Chats have no per-address policy. Approve a person for every route with
-`msgvault person set-delivery-policy <person-uid> send_allowed
---person-all-routes --expected-revision <n> --reason '...'`. A refusal reports
-the `reason` and, when one person matched, the `person_uid`.
+When the archive verifies a recipient, both acceptance and refusal report
+`person_uid` and the deciding `policy_scope` (`person_default`, `source` or
+`system_default`). A refusal also reports the `reason`. If account sending is
+`off`, even an unverified or group chat reports `source_off` and scope
+`source`, with no person UID.
 
 | Flag | Contract |
 |---|---|
@@ -682,12 +685,40 @@ msgvault draft-reply <message-id> --all --account <account> --from <address> --b
 msgvault draft-reply <message-id> --source-id 42 --body= --json
 ```
 
+A direct reply goes to the parent's Reply-To or From address. If you sent the
+parent and its replies come to you, the draft goes to its To recipients instead,
+without your own addresses. If the To line names nobody else, the reply goes to
+you.
+
 Pass `--all` to include the parent sender along with the To and Cc recipients.
-msgvault deduplicates them in order, strips the destination account's confirmed
-identities, and never copies the parent's Bcc recipients. If that leaves no
+msgvault deduplicates them in order, strips your own addresses
+(the confirmed identities of the destination account and of the account holding
+the original email), and never copies the parent's Bcc recipients. If that leaves no
 recipients, msgvault uses the same recipients as a direct reply. Pass `--account` or
 `--source-id` to choose a destination. An offline parent requires one of those selectors, and msgvault never treats
 imported provenance as provider credentials.
+
+When a reply uses the parent's To or Cc line, msgvault accepts some malformed
+lines, such as one with semicolons between addresses. If any entry on such a line
+isn't a readable address, the command returns `invalid_reply_metadata` and
+creates no draft. To write to those people anyway, start a new message with
+[`draft-compose`](#draft-compose).
+
+### Sender name
+
+`draft-reply`, `draft-compose`, and `draft-forward` put a name on an email
+draft's From line. To choose it, include it in `--from`:
+
+```bash
+msgvault draft-reply <message-id> --from 'Ann Lee <ann@example.com>' --body <text>
+```
+
+Without a name in `--from`, a Gmail draft uses the display name of the matching
+Gmail send-as address. An IMAP draft, or a Gmail address with no display name,
+uses the name that appears most often on archived mail sent from that address in
+the same account. If there is none, the From line shows only the address.
+
+### Draft access and delivery
 
 The daemon appends the composed message to the configured literal mailbox with
 the `\Draft` flag, then saves the local message and its `(mailbox, uidvalidity,
@@ -934,8 +965,29 @@ In a draft created with `draft-forward`, `draft-edit --body` replaces your note
 and keeps the quoted text and attachments. A draft saved by a mail client with
 plain-text and HTML alternatives can also be edited; the edit updates
 both alternatives and preserves unrelated formatting, inline images, and
-attachments. Plain-only decorations such as link URLs and quote prefixes can be
-retained when the edit can be located safely in the HTML. Supported structures
+attachments.
+
+The plain text of these drafts can show formatting as markers: link URLs, `>`
+before quotes, `*` around bold text, and `- ` or `1. ` before list items. Keep
+the markers as they are and change the words around them. New markers don't
+create formatting: `*word*` stays literal text.
+
+To delete a paragraph, list item, or other whole line, leave it out of `--body`.
+Its links go with it, and the blank line after it stays unless you leave that
+out too. If the draft has formatting, delete lines in one edit and
+change words in another, and don't renumber a list you delete from.
+
+These edits are refused when the draft has formatting:
+
+- Removing a bold word and its markers, such as changing `see you *Monday*` to `see you`.
+- Adding text directly after a bold word that ends a line, including a new
+  paragraph there. You can change the bold word itself.
+- Adding lines in or directly after a list item, including a new list item.
+- Deleting a line whose plain text shows an `[image: ...]` marker.
+
+Make those changes in your mail client.
+
+Supported structures
 include a two-part `multipart/alternative` with plain text and HTML (including a `multipart/related` HTML part), optionally as the primary
 part of `multipart/mixed` or `multipart/related`. An alternative containing a
 `multipart/mixed` part is unsupported. HTML-only drafts, edits that cannot be
@@ -945,6 +997,13 @@ insertions immediately at its boundaries, including separate words; update those
 in the mail client instead. An edit is also rejected if a nonempty
 attachment lacks a retained archive reference or was not stored, for example
 because it exceeded an attachment limit. The provider draft remains unchanged.
+
+For an email draft, `draft-get` shows the sender, recipients, subject, and
+attachment names above the content. Text output has `from:`, `to:`, `cc:`,
+`bcc:`, `subject:`, and `attachments:` lines and omits empty ones. `--json`
+returns `from`, `subject`, `attachments`, and `recipients`, which holds `to`,
+`cc`, and `bcc` arrays. These fields are omitted whenever the content is
+withheld from a delegated token.
 
 `draft-get` reads retained archive content, including discarded drafts, without
 connecting to a provider or needing the source's draft mutation grant. For IMAP
@@ -987,7 +1046,8 @@ checks the adopted draft's sender again before returning it.
 
 A grant with only `draft.delete` receives lifecycle metadata, including the
 revision, from get and delete responses. Those responses omit `content`,
-`raw_mime`, and `candidate_content` in both JSON and human-readable output,
+`raw_mime`, `candidate_content`, and the sender, recipient, subject, and
+attachment fields in both JSON and human-readable output,
 including for pending and refused deletes. A matching `draft.create` or
 `draft.edit` grant permits content reads, except that a draft with verification
 content returns only metadata without `verification.read` and cannot be edited.
@@ -2230,8 +2290,10 @@ Choose exactly one of `--hide`, `--unhide`, or `--delete`. See
 
 Post a public reply to an archived Facebook Page or Instagram comment, then
 archive the reply. The comment's profile must list `"reply"` in
-[`actions`](configuration.md#facebook-comments). msgvault refuses to send the
-same text to the same comment twice.
+[`actions`](configuration.md#facebook-comments). If you set the account's
+[delivery policy](#person-delivery-policies) to `off` or `draft_only`, msgvault
+blocks replies even with that permission. msgvault refuses to send the same text to the same
+comment twice.
 
 ```bash
 msgvault comment reply <message-id> --body <text> [--dry-run | --clear-unknown]
@@ -4055,7 +4117,11 @@ msgvault search <query> [flags]
 | `--mode` | Search mode: `fts` (default), `vector`, or `hybrid`. `vector` and `hybrid` require vector search to be configured. |
 | `--explain` | Include per-signal scores (RRF, BM25, vector) in the output. Only applies to `--mode vector` and `--mode hybrid`. |
 | `--snippet` | Add a bounded match-context column. |
-| `--sort date` | Display the retrieved vector/hybrid page newest first; requires `--mode vector` or `--mode hybrid`. |
+| `--sort` | Result order: `date` (newest first) or `relevance` (best match first). Defaults to `date` for `--mode fts` and `relevance` for `--mode vector` and `--mode hybrid`. |
+
+The table adds a `STATE` column with `DRAFT` for an unsent draft, and `SENT`,
+`SPAM`, or `TRASH` from the message's labels. Every JSON result carries
+`is_draft`.
 
 On newer `main` builds, `--group-by conversation` makes `--limit` and
 `--offset` count conversations. JSON adds `newest_at`, `message_count`,
@@ -4104,12 +4170,16 @@ is visible. See `show-message` below for the detector and one-time backfill.
 
 Use `--mode hybrid` for natural-language intent paired with lexical clues, and
 `--mode vector` for meaning alone. Date operators filter before ranking, while
-`--sort date` sorts only the retrieved page. For example:
+`--sort date` sorts only the retrieved page in these modes. For example:
 
 ```bash
 msgvault search 'how did we approve the budget from:sender@example.com after:2026-01-01' --mode hybrid --explain
 msgvault search 'release planning newer_than:90d' --mode vector --sort date --snippet
 ```
+
+With `--mode fts`, `--sort relevance` ranks every match before choosing the page. It requires daemon API schema 5.154.0 or newer.
+Searches with ` | `, searches with only filters, and archives without a full-text
+index stay newest first.
 
 When a first-page FTS search with free text returns zero results and a usable
 embedding generation exists, `search` suggests hybrid mode on stderr. Non-active
@@ -5064,12 +5134,17 @@ book; see the [CardDAV guide](/docs/usage/people-carddav/).
 | `person publish <person-id>` / `person unpublish <person-id>` | Publish a saved profile or remove its remote card |
 | `person publish <person-id> --preview` | Print the exact vCard and approval token as JSON without publishing |
 | `person publish <person-id> --approve <token>` | Approve reviewed changes; conflict previews also need explicit `keep_local` resolution |
-| `carddav books [--connection <name>]` | List discovered books, owning connection names and roles |
-| `carddav books set-role <book-id> [--write-target] [--subscribed] [--lookup-source]` | Replace all three roles; omitted flags become false |
+| `carddav books [--connection <name>]` | List discovered books, owning connection names, roles, and publish policies |
+| `carddav books set-role <book-id> [--write-target] [--subscribed] [--lookup-source] [--publish-policy manual\|all] [--chat-handles]` | Repeat all current roles because omitted roles become false. Without `--publish-policy`, the current write target keeps its policy; a new one starts as `manual`. [Chat handles](usage/people-carddav.md#include-public-chat-handles-on-published-cards) default to off. Omit the flag to keep the setting on the current write target. Removing the write-target role or passing `--chat-handles=false` clears it. |
 | `carddav bind-participants [--dry-run] [--undo] [--json]` | Reconcile exact archived email/phone matches from retained subscribed cards; preview counts without writes, or undo only automatic memberships |
 | `carddav conflicts list` | List unresolved conflicts |
 | `carddav conflicts show <conflict-id>` | Compare bounded base, local, and remote summaries |
 | `carddav conflicts resolve <conflict-id> <keep_local\|keep_remote>` | Choose the local or remote side explicitly |
+
+The default policy is `manual`. `all` publishes every eligible saved person on
+each sync, including their Private Notes; read
+[Publish everyone on sync](usage/people-carddav.md#publish-everyone-on-sync)
+before choosing it.
 
 Running `add-carddav` without `--connection` saves the connection as `default`.
 Passing `--connection` to `sync-carddav` syncs that single connection, including
@@ -5221,7 +5296,8 @@ observed identities and reports the matched person or participant.
 new person each time. Unmatched contacts are reported without being added.
 Ambiguous matches and unbound clusters return coded errors with resolution details (`--json`
 prints the error envelope). `--publish` publishes only a new person. Without
-`--publish`, everything stays local. Publication uses the existing CardDAV
+`--publish`, the person stays local until you publish them or a sync does under
+the `all` policy. Publication uses the existing CardDAV
 path; if it fails, the new person stays saved and the output prints its ID so
 you can retry or review. See [Create a person](usage/people.md#create-a-person).
 
@@ -5326,6 +5402,56 @@ for the workflow and lifecycle boundaries.
 Setting or clearing a value closes the current history row instead of deleting
 it. See [People, Profiles, and Source Identities](/docs/usage/people/) for the
 shipped definitions and full workflow.
+
+---
+
+## person delivery policies
+
+Only the owner can manage delivery policies. Choose one target for
+`read-delivery-policy`, `set-delivery-policy` or `clear-delivery-policy`.
+Read the target first and use the returned revision in place of the example
+number. A stale revision fails with `revision_conflict`. Saved address reads and
+receipts include the exact domain rule when no address or person rule applies.
+Read the account separately to check its fallback or veto.
+
+```bash
+msgvault person read-delivery-policy --source-id 42
+msgvault person set-delivery-policy --source-id 42 off --expected-revision 1 --reason 'Drafts only on this account'
+msgvault person read-delivery-policy --domain example.com
+msgvault person set-delivery-policy --domain example.com send_allowed --expected-revision 1 --reason 'Company contacts'
+msgvault person clear-delivery-policy --domain example.com --expected-revision 2 --reason 'Review individually'
+```
+
+Each target accepts `send_allowed` or `draft_only`. Only an account accepts
+`off`, which blocks every send through that account, including
+[comment replies](#comment-reply) and [calendar guest notifications](usage/calendar.md#control-events).
+Drafting stays available.
+
+Public comment replies and calendar guest notifications still work with no
+account rule. The default `draft_only` blocks neither. Set `draft_only` or
+`off` explicitly to block both, including dry runs. For Google Calendar, set the rule
+on the Gmail or calendar source. An IMAP rule for the same address doesn't
+block invitations.
+
+When the account is not `off`, msgvault checks these rules in order and
+uses the first one that applies to the recipient.
+
+1. A saved email address, selected by `<person-uid> --endpoint <email>`.
+2. A person, selected by `<person-uid>`. Approving all routes requires
+   `--person-all-routes`. Addresses added later need fresh approval.
+3. An exact lowercase ASCII email domain, selected by `--domain`. Use the
+   IDNA ASCII spelling (`xn--`) for international names. List subdomains separately,
+   including `www`.
+4. One source account, selected by `--source-id`. The default is `draft_only`.
+
+When checking a send, msgvault can allow an email address through a domain
+or account rule only if it is saved and declared for exactly one person.
+Addresses with a non-ASCII domain or an `xn--` label need address or person
+approval. An address rule covers only its own spelling. Stale approvals still
+block sending. msgvault has no email sender.
+
+[Direct Beeper chats](#message-send) use only the person and account rules
+and still require the provider grant. Clearing a rule restores inheritance.
 
 ---
 
@@ -6266,7 +6392,7 @@ msgvault multimodal search --image ./reference.png
 | `--source <id>` | — | Restrict to one source |
 | `--message <id>` | — | Restrict to one owning message |
 | `--filename <text>` | — | Case-insensitive filename substring |
-| `--mime-prefix <text>` | — | Case-insensitive MIME prefix |
+| `--mime-prefix <text>` | — | Case-insensitive MIME prefix; `image/` and `video/` also match by filename when the type is missing or generic |
 | `--after`, `--before` | — | `YYYY-MM-DD` sent-date bounds |
 | `--json` | `false` | Emit JSON |
 
@@ -6894,6 +7020,10 @@ ID, and JSON output includes it as `reply_to_message_id`. Both are left out when
 no parent is linked or the parent is not visible; see
 [message details](api-server.md#get-apiv1messagesid).
 
+Text output adds a `Status` line for an unsent draft (`DRAFT`) or an edited
+message (`edited`), and lists current reactions. JSON output carries `is_draft`,
+`is_edited`, and `reactions`.
+
 JSON output includes `web_url` when the selected daemon can provide a browser
 link. JSON output also includes the best-effort `hidden_text_present` flag. A
 `true` value means stored HTML likely hides readable text. The check uses
@@ -6940,6 +7070,11 @@ text, it shows `[attachment]` once. JSON keeps the stored body.
 Each message in `show-thread --json` carries `hidden_text_present` using the
 same check as `show-message`, and text output prints the stderr warning once if
 any message on the page is flagged.
+
+A message's header line adds `DRAFT`, `edited`, or `deleted from source` when it
+applies. A reply shows `↳ replying to message <id>`, and `Reactions:` and
+`Files:` lines follow the body. JSON messages carry `is_draft`, `is_edited`,
+`reactions`, and `reply_to_message_id`.
 
 ## family show
 
@@ -6991,14 +7126,20 @@ This command uses your selected daemon and requires API schema
 
 ## list-accounts
 
-List every archived email, chat, meeting, and file-import source. JSON rows
-include `id`, `email`, `type`, `display_name`, and `last_sync`; pass `email` to
+List archived email, chat, meeting, and file-import sources. By default,
+`msgvault account list` hides sources merged into another account. Unmerged
+history-only sources stay visible. With `--include-retired`, the table marks
+retired sources and shows the successor's name and ID. JSON keeps the
+successor ID in `merged_into_source_id`.
+
+JSON rows include `id`, `email`, `type`, `display_name`, and `last_sync`. Pass `email` to
 `--account` or `id` to `--source-id` on other commands, or `--source <type>:<email>`
 to `export-messages`.
 
 Table and JSON output also show the archive alias, history-only state,
-retirement destination, and Beeper re-anchor marker. JSON rows also include
-`message_count` and `source_deleted_count`; both are always current.
+and Beeper re-anchor marker. JSON rows also include `retired`, which is true for
+sources merged into another account, plus `message_count` and
+`source_deleted_count`; both counts are always current.
 
 ```bash
 msgvault list-accounts [flags]
@@ -7006,6 +7147,7 @@ msgvault list-accounts [flags]
 
 | Flag | Description |
 |---|---|
+| `--include-retired` | Include sources retired by a merge |
 | `--json` | Output as JSON |
 
 ---

@@ -330,7 +330,7 @@ func (s *Server) enterBackupReadHuma(ctx huma.Context, r *http.Request, auth req
 	if kind != requestGateAPIRead {
 		return func() {}, true
 	}
-	readCtx, finish, busy, ctxErr := s.backupReads.enter(r.Context(), r.Method, r.URL.Path, operationGateWaitLimit, s.clockNow)
+	readCtx, finish, busy, ctxErr := s.backupReads.Enter(r.Context(), r.Method, r.URL.Path, operationGateWaitLimit, s.clockNow)
 	if ctxErr != nil {
 		if apiErr := contextAPIHTTPError(ctxErr); apiErr != nil {
 			writeHumaError(ctx, apiErr.GetStatus(), apiErr.ErrorResponse.Error, apiErr.Message)
@@ -980,6 +980,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			queryIntegerParam(limitParam, "Maximum number of rows to return"),
 			queryIntegerParam("offset", "Zero-based row offset"),
 			queryStringParam("message_type", "Message type filter; repeat or comma-separate for multiple values", false),
+			queryStringParam("sort", "Order matches by date (default) or relevance", false),
 			queryStringParam("deletion_scope", "Source deletion scope: active (default), deleted, or any", false),
 		}, cliScopeParams()...)
 	case "searchMedia":
