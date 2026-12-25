@@ -577,7 +577,7 @@ func TestDaemonUpgradeSearchesDirectoryBeforeDeferredWork(t *testing.T) {
 	require.NoError(t, st.RefreshDirectoryProjectionContext(ctx))
 	_, err = st.DB().ExecContext(ctx, "UPDATE directory_person_tokens SET token_key = ?", directoryKey("zoë"))
 	require.NoError(t, err)
-	_, err = st.DB().ExecContext(ctx, "UPDATE applied_migrations SET version = 1 WHERE name = ?", migrationDirectoryProjectionV1)
+	_, err = st.DB().ExecContext(ctx, "UPDATE applied_migrations SET version = 2 WHERE name = ?", migrationDirectoryProjectionV1)
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, "UPDATE archive_metadata SET value = ? WHERE key = 'schema_version'", SchemaVersion-1)
 	require.NoError(t, err)

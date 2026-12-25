@@ -344,7 +344,9 @@ func TestDirectoryPeoplePageContextRejectsMalformedOrderingCursor(t *testing.T) 
 
 // This catches a cursor whose relevance tier is changed while its person and
 // display-name ordering anchor remain valid. The complete ordering tuple must
-// still describe the current search projection before pagination resumes.
+// still describe the current search projection before pagination resumes. A
+// cursor issued before match quality gained its mid-word tier numbers the tiers
+// differently, so it can't continue a page either.
 func TestDirectoryPeoplePageContextRejectsChangedMatchQualityCursor(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -354,41 +356,19 @@ func TestDirectoryPeoplePageContextRejectsChangedMatchQualityCursor(t *testing.T
 	require.NoError(err)
 	require.NotEmpty(page.NextCursor)
 
-	encoded, err := base64.RawURLEncoding.DecodeString(page.NextCursor)
-	require.NoError(err)
-	var cursor map[string]any
-	require.NoError(json.Unmarshal(encoded, &cursor))
-	cursor["quality"] = float64(2)
-	encoded, err = json.Marshal(cursor)
-	require.NoError(err)
-	_, err = st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{
-		Query: "alice", Limit: 1, Cursor: base64.RawURLEncoding.EncodeToString(encoded),
-	})
-	require.ErrorIs(err, store.ErrInvalidDirectoryCursor)
-}
-
-// A cursor issued before match quality gained its mid-word tier numbers the
-// tiers differently, so it can't continue a page.
-func TestDirectoryPeoplePageContextRejectsOldVersionCursor(t *testing.T) {
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	createDirectoryPerson(t, st, "Alice", "alice-exact@example.test", "friend", "active", "Acme")
-	createDirectoryPerson(t, st, "Alicef", "alice-prefix@example.test", "friend", "active", "Acme")
-	page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Query: "alice", Limit: 1})
-	require.NoError(err)
-	require.NotEmpty(page.NextCursor)
-
-	encoded, err := base64.RawURLEncoding.DecodeString(page.NextCursor)
-	require.NoError(err)
-	var cursor map[string]any
-	require.NoError(json.Unmarshal(encoded, &cursor))
-	cursor["version"] = float64(6)
-	encoded, err = json.Marshal(cursor)
-	require.NoError(err)
-	_, err = st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{
-		Query: "alice", Limit: 1, Cursor: base64.RawURLEncoding.EncodeToString(encoded),
-	})
-	require.ErrorIs(err, store.ErrInvalidDirectoryCursor)
+	for field, value := range map[string]float64{"quality": 2, "version": 6} {
+		encoded, err := base64.RawURLEncoding.DecodeString(page.NextCursor)
+		require.NoError(err)
+		var cursor map[string]any
+		require.NoError(json.Unmarshal(encoded, &cursor))
+		cursor[field] = value
+		encoded, err = json.Marshal(cursor)
+		require.NoError(err)
+		_, err = st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{
+			Query: "alice", Limit: 1, Cursor: base64.RawURLEncoding.EncodeToString(encoded),
+		})
+		require.ErrorIs(err, store.ErrInvalidDirectoryCursor, field)
+	}
 }
 
 func directoryPersonIDs(people []store.DirectoryPersonSummary) []int64 {

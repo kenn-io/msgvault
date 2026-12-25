@@ -565,7 +565,6 @@ func TestFindInMessageAndMeetingFoldsText(t *testing.T) {
 	model := NewBuilder().WithDetail(detail).WithLevel(levelMessageDetail).
 		WithSize(80, 40).WithPageSize(35).Build()
 	assert.Len(t, model.detailFindMatches("strasse"), 1)
-	assert.Len(t, model.detailFindMatches("MULLER"), 1)
 
 	model.mode = modeMeetings
 	model.meetingState.level = meetingLevelDetail

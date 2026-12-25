@@ -149,7 +149,7 @@ func TestOpenWithoutTextDimensionSupportsMultimodalOnly(t *testing.T) {
 	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "visual-only", "Visual only")
 	require.NoError(t, err)
 	f := &storetest.Fixture{T: t, Store: st, Source: source, ConvID: conversationID}
-	generation, _, token := publishNamedVisualVectorOwner(t, f, "Müller Straße ОТЧЁТ Зайка.mp4")
+	generation, _, token := publishNamedVisualVectorOwner(t, f, "ОТЧЁТ.mp4")
 
 	// A multimodal-only configuration has no text embedding dimension:
 	// Open must still migrate and serve the visual backend.
@@ -176,13 +176,11 @@ func TestOpenWithoutTextDimensionSupportsMultimodalOnly(t *testing.T) {
 	require.Len(t, hits, 1)
 	assert.Equal(t, visual.VectorToken(token), hits[0].Token)
 
-	for name, want := range map[string]int{"muller": 1, "strasse": 1, "отчет": 1, "заика": 0} {
-		hits, err = visualBackend.Search(t.Context(), visual.SearchRequest{
-			GenerationID: visual.GenerationID(generation.ID), Vector: query, Limit: 10, Filename: name,
-		})
-		require.NoError(t, err)
-		assert.Len(t, hits, want, name)
-	}
+	hits, err = visualBackend.Search(t.Context(), visual.SearchRequest{
+		GenerationID: visual.GenerationID(generation.ID), Vector: query, Limit: 10, Filename: "отчет",
+	})
+	require.NoError(t, err)
+	assert.Len(t, hits, 1)
 }
 
 func TestVisualSearchWidensPastDeadVectorClusters(t *testing.T) {

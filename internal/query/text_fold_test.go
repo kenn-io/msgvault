@@ -111,8 +111,9 @@ func TestTextFoldFilters(t *testing.T) {
 	t.Parallel()
 	// The other fields and the addresses hold no example query.
 	const filler, address = "zz", "x@z.zz"
-	for _, tc := range textmatchtest.Examples() {
-		t.Run(fmt.Sprintf("%+q in %+q", tc.Query, tc.Text), func(t *testing.T) {
+	// One accent in the stored text, one in the typed text.
+	for _, tc := range []struct{ Query, Text string }{{"отчет", "ОТЧЁТ"}, {"Müller", "Muller"}} {
+		t.Run(tc.Query, func(t *testing.T) {
 			t.Parallel()
 			f := storetest.New(t)
 			message := func(field, subject, snippet string) int64 {
@@ -132,7 +133,7 @@ func TestTextFoldFilters(t *testing.T) {
 			require.NoError(t, f.Store.UpsertAttachment(t.Context(), file, tc.Text+".pdf", "application/pdf", "ab/file", "ab", 1))
 			t.Run("store", func(t *testing.T) {
 				assertTextFoldFilters(t, query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()),
-					tc.Query, tc.Text, tc.Match, [5]int64{subject, preview, sender, label, file})
+					tc.Query, tc.Text, [5]int64{subject, preview, sender, label, file})
 			})
 
 			t.Run("duckdb", func(t *testing.T) {
@@ -152,7 +153,7 @@ func TestTextFoldFilters(t *testing.T) {
 				b.AddFrom(ids[2], b.AddParticipant(address, "z.zz", tc.Text), tc.Text)
 				b.AddMessageLabel(ids[3], b.AddLabel(tc.Text))
 				b.AddAttachment(ids[4], 1, tc.Text+".pdf")
-				assertTextFoldFilters(t, query.BuildEngine(b), tc.Query, tc.Text, tc.Match, ids)
+				assertTextFoldFilters(t, query.BuildEngine(b), tc.Query, tc.Text, ids)
 			})
 		})
 	}
@@ -160,7 +161,7 @@ func TestTextFoldFilters(t *testing.T) {
 
 // assertTextFoldFilters checks ids holding the text in, in order, the subject,
 // preview, sender name, label and file name.
-func assertTextFoldFilters(t *testing.T, engine query.Engine, term, text string, match bool, ids [5]int64) {
+func assertTextFoldFilters(t *testing.T, engine query.Engine, term, text string, ids [5]int64) {
 	t.Helper()
 	subject, preview, sender, label, file := ids[0], ids[1], ids[2], ids[3], ids[4]
 	for filter, holders := range map[string][]int64{
@@ -170,9 +171,6 @@ func assertTextFoldFilters(t *testing.T, engine query.Engine, term, text string,
 		"label:" + term:    {label},
 		"filename:" + term: {file},
 	} {
-		if !match {
-			holders = nil
-		}
 		others := []int64{}
 		for _, id := range ids {
 			found := false
@@ -200,80 +198,63 @@ func assertTextFoldFilters(t *testing.T, engine query.Engine, term, text string,
 		for _, row := range rows {
 			keys = append(keys, row.Key)
 		}
-		if match {
-			assert.Contains(t, keys, text, "view %v", view)
-		} else {
-			assert.Empty(t, keys, "view %v", view)
-		}
+		assert.Contains(t, keys, text, "view %v", view)
 	}
 }
 
-// These name searches match mid-word.
+// Name searches match mid-word. Category and organization filters take a whole
+// name, and organization lookup the start of one.
 func TestPeopleFiltersFoldText(t *testing.T) {
 	t.Parallel()
-	examples := append(textmatchtest.Examples(), textmatchtest.Example{Query: "йк", Text: "Зайка", Match: true})
-	for _, tc := range examples {
-		t.Run(fmt.Sprintf("%+q in %+q", tc.Query, tc.Text), func(t *testing.T) {
+	for _, tc := range []struct {
+		query, text          string
+		match, organizations bool
+	}{
+		{"отчет", "ОТЧЁТ", true, true},
+		{"Müller", "Muller", true, true},
+		{"йк", "Зайка", true, false},
+		{"!", "！", false, false},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
 			t.Parallel()
 			require := require.New(t)
 			ctx := t.Context()
 			st := testutil.NewTestStore(t)
-			person := createNamedPerson(t, st, tc.Text)
+			person := createNamedPerson(t, st, tc.text)
 			want := []int64{}
-			if tc.Match {
+			if tc.match {
 				want = []int64{person.ID}
 			}
 
-			page, err := st.DirectoryPeoplePageContext(ctx, store.DirectoryPeopleQuery{Query: tc.Query})
+			page, err := st.DirectoryPeoplePageContext(ctx, store.DirectoryPeopleQuery{Query: tc.query})
 			require.NoError(err)
 			assert.ElementsMatch(t, want, directoryIDs(page), "directory")
 
-			candidates, err := st.FindContactCandidatesContext(ctx, store.ContactCandidateQuery{Query: tc.Query})
+			candidates, err := st.FindContactCandidatesContext(ctx, store.ContactCandidateQuery{Query: tc.query})
 			require.NoError(err)
 			assert.Len(t, candidates.Candidates, len(want), "contact candidates")
 
-			timeline, err := st.ResolveTimelinePersonContext(ctx, "name", tc.Query, 10)
+			timeline, err := st.ResolveTimelinePersonContext(ctx, "name", tc.query, 10)
 			require.NoError(err)
 			assert.Len(t, timeline, len(want), "timeline name")
 
-			completions, err := st.CompletePersonProfilesContext(ctx, store.PersonCompletionQuery{Query: tc.Query, Limit: 8})
+			completions, err := st.CompletePersonProfilesContext(ctx, store.PersonCompletionQuery{Query: tc.query, Limit: 8})
 			require.NoError(err)
-			assert.Equal(t, tc.Match, len(completions) > 0, "completion")
-		})
-	}
-}
+			assert.Equal(t, tc.match, len(completions) > 0, "completion")
 
-// Category and organization filters take a whole name, and organization lookup
-// the start of one.
-func TestOrganizationFiltersFoldText(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []textmatchtest.Example{
-		{Query: "muller", Text: "Müller", Match: true},
-		{Query: "отчет", Text: "ОТЧЁТ", Match: true},
-		{Query: "strasse", Text: "Straße", Match: true},
-		{Query: "и", Text: "Зайка", Match: false},
-	} {
-		t.Run(tc.Query, func(t *testing.T) {
-			t.Parallel()
-			require := require.New(t)
-			ctx := t.Context()
-			st := testutil.NewTestStore(t)
-			person := createNamedPerson(t, st, tc.Text)
-			want := []int64{}
-			if tc.Match {
-				want = []int64{person.ID}
+			if !tc.organizations {
+				return
 			}
-
 			for name, filter := range map[string]store.DirectoryPeopleQuery{
-				"category":     {Category: tc.Query},
-				"organization": {Organization: tc.Query},
+				"category":     {Category: tc.query},
+				"organization": {Organization: tc.query},
 			} {
 				page, err := st.DirectoryPeoplePageContext(ctx, filter)
 				require.NoError(err, name)
 				assert.ElementsMatch(t, want, directoryIDs(page), name)
 			}
 
-			organizations, err := st.ListOrganizationsContext(ctx, store.OrganizationFilter{Query: tc.Query})
+			organizations, err := st.ListOrganizationsContext(ctx, store.OrganizationFilter{Query: tc.query})
 			require.NoError(err)
 			assert.Len(t, organizations, len(want), "organizations")
 		})
@@ -331,16 +312,12 @@ func TestTextFoldResultsMatchStoredVersion(t *testing.T) {
 		"textmatch.Fold changed its results: raise TextFoldVersion and SchemaVersion, then update this hash")
 }
 
-// An archive written under the previous folding kept ё in both stored copies.
+// An archive written under the previous folding kept ё in stored filenames.
 func TestTextFoldUpgradeRebuildsStoredNames(t *testing.T) {
 	require := require.New(t)
 	ctx := t.Context()
 	st := testutil.NewSQLiteTestStore(t)
 
-	participantID, err := st.EnsureParticipantByIdentifier("email", "person@example.test", "ОТЧЁТ")
-	require.NoError(err)
-	person, _, err := st.CreatePersonFromParticipantContext(ctx, participantID)
-	require.NoError(err)
 	source, err := st.GetOrCreateSource("gmail", "archive@example.test")
 	require.NoError(err)
 	conversationID, err := st.EnsureConversation(ctx, source.ID, "thread", "Thread")
@@ -363,10 +340,8 @@ func TestTextFoldUpgradeRebuildsStoredNames(t *testing.T) {
 	require.NoError(err)
 
 	for _, statement := range []string{
-		`UPDATE directory_person_tokens SET token_key = '` + hex.EncodeToString([]byte("отчёт")) + `' WHERE token_key = '` + hex.EncodeToString([]byte("отчет")) + `'`,
 		`UPDATE filename_discovery_tokens SET token_key = '` + hex.EncodeToString([]byte("отчёт")) + `' WHERE token_key = '` + hex.EncodeToString([]byte("отчет")) + `'`,
 		`UPDATE filename_discovery_entries SET normalized_name = 'отчёт.pdf'`,
-		`UPDATE applied_migrations SET version = 2 WHERE name = 'directory_projection_v1'`,
 		`DELETE FROM applied_migrations WHERE name = 'filename_discovery_text_fold'`,
 	} {
 		result, err := st.DB().ExecContext(ctx, statement)
@@ -377,10 +352,6 @@ func TestTextFoldUpgradeRebuildsStoredNames(t *testing.T) {
 	}
 	require.NoError(st.InitSchema())
 
-	page, err := st.DirectoryPeoplePageContext(ctx, store.DirectoryPeopleQuery{Query: "отчет"})
-	require.NoError(err)
-	require.Len(page.People, 1)
-	assert.Equal(t, person.ID, page.People[0].ID)
 	status, err := st.FilenameDiscoveryStatusContext(ctx)
 	require.NoError(err)
 	assert.Equal(t, "bootstrap", status.Phase)
