@@ -243,6 +243,9 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if store.IsPostgresURL(c.dbPath) {
 		return nil
 	}
+	if loaded.Vector.TextProviderConfigured() || loaded.Vector.ExplicitlyDisabled() {
+		return nil
+	}
 	// msgvault's own provider wins, then the named server, then the built-in choice.
 	named := c.namedServer(ctx)
 	if named == nil {
@@ -255,7 +258,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if err != nil {
 		return err
 	}
-	if loaded.Vector.TextProviderConfigured() {
+	if loaded.Vector.TextProviderConfigured() || loaded.Vector.ExplicitlyDisabled() {
 		return nil
 	}
 	if named != nil {
@@ -345,6 +348,9 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		}
 		if err != nil {
 			return err
+		}
+		if startup && (loaded.Vector.TextProviderConfigured() || loaded.Vector.ExplicitlyDisabled()) {
+			return nil
 		}
 	}
 	var lane setupLanePlan

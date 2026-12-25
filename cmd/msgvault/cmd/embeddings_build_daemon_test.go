@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -496,7 +497,7 @@ func TestManagedEmbeddingsStreamsWorkerWarnings(t *testing.T) {
 }
 
 func TestManagedEmbeddingsBuildUsesSavedRecipeAndRunningArchive(t *testing.T) {
-	for _, scenario := range []string{"saved provider", "published builtin"} {
+	for _, scenario := range []string{"saved provider", "published builtin", "explicitly disabled"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			cfg := config.NewDefaultConfig()
@@ -527,17 +528,22 @@ func TestManagedEmbeddingsBuildUsesSavedRecipeAndRunningArchive(t *testing.T) {
 			stripQuotes := false
 			saved.Vector.Preprocess.StripQuotes = &stripQuotes
 			saved.Vector.DBPath = filepath.Join(dir, "other-vectors.db")
-			if scenario == "published builtin" {
+			switch scenario {
+			case "published builtin":
 				endpoint := localEmbeddingEndpoint
 				oldDir := localEmbeddingsDir
 				localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return provider.URL, nil }
 				localEmbeddingsDir = func() (string, error) { return filepath.Join(dir, "embeddings"), nil }
 				t.Cleanup(func() { localEmbeddingEndpoint, localEmbeddingsDir = endpoint, oldDir })
-				saved.Vector.Enabled = false
-				saved.Vector.Embeddings.Model = ""
-				saved.Vector.Embeddings.Endpoint = ""
+				// Omit [vector] enabled so the saved file leaves text search unset.
+				content := fmt.Sprintf("[data]\ndata_dir = %q\n[vector.preprocess]\nstrip_quotes = false\n", dir)
+				require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte(content), 0o600))
+			case "explicitly disabled":
+				content := fmt.Sprintf("[data]\ndata_dir = %q\n[vector]\nenabled = false\n", dir)
+				require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte(content), 0o600))
+			default:
+				require.NoError(t, saved.Save())
 			}
-			require.NoError(t, saved.Save())
 			st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = st.Close() })
@@ -552,6 +558,11 @@ func TestManagedEmbeddingsBuildUsesSavedRecipeAndRunningArchive(t *testing.T) {
 			t.Cleanup(func() { _ = server.Shutdown(context.WithoutCancel(t.Context())) })
 			ctx := server.WithPublishedVectorConfig(t.Context())
 			err = adapter.RunCLICommand(ctx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--full-rebuild", "--yes"}, Env: map[string]string{"TEST_EMBEDDING_KEY": "synthetic-key"}}, nil)
+			if scenario == "explicitly disabled" {
+				require.ErrorContains(t, err, "vector search not enabled")
+				assert.Empty(t, inputs)
+				return
+			}
 			require.NoError(t, err)
 			if scenario == "saved provider" {
 				assert.Equal(t, "saved-model", model)

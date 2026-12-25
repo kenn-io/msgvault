@@ -2251,6 +2251,39 @@ func TestLoadMultimodalSectionPresence(t *testing.T) {
 	}
 }
 
+func TestLoadVectorEnabledPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name, content                        string
+		missingFile                          bool
+		wantEnabled, wantSet, wantExplicitly bool
+	}{
+		{name: "missing file", missingFile: true},
+		{name: "empty file"},
+		{name: "vector table without enabled", content: "[vector]\nbackend = \"sqlite-vec\"\n"},
+		{name: "multimodal disabled leaves vector enabled unset", content: "[vector.multimodal]\nenabled = false\n"},
+		{name: "explicit false", content: "[vector]\nenabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "dotted explicit false", content: "vector.enabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "explicit true", content: "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = \"test-model\"\ndimension = 384\n", wantEnabled: true, wantSet: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var cfg *Config
+			var err error
+			if tc.missingFile {
+				cfg, err = Load("", dir)
+			} else {
+				path := filepath.Join(dir, "config.toml")
+				require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+				cfg, err = Load(path, "")
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantEnabled, cfg.Vector.Enabled)
+			assert.Equal(t, tc.wantSet, cfg.Vector.EnabledSet)
+			assert.Equal(t, tc.wantExplicitly, cfg.Vector.ExplicitlyDisabled())
+		})
+	}
+}
+
 func TestLoadRejectsInvalidEnabledMultimodalConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.toml")

@@ -59,15 +59,17 @@ indexing progress in that row, or close the page and keep using keyword
 search while it runs.
 
 If you turned on built-in search in another app, the shared model files are
-installed, and no provider is configured, MsgVault starts indexing a SQLite
-archive at launch. It does not download missing files at startup, and a
-configured provider takes precedence. PostgreSQL archives require an explicit
-setup.
+installed, `[vector] enabled` is unset, and no provider is configured, MsgVault
+starts indexing a SQLite archive at launch. It does not download missing files
+at startup, and a configured provider or explicit `[vector] enabled = false`
+takes precedence. PostgreSQL archives require an explicit setup.
 
 If another app recorded an embedding server for MsgVault to use, MsgVault uses
 that server in place of the built-in one under the same conditions, and
 **Settings** shows the server's address. When the server or its model changes,
-MsgVault rebuilds the message index at its next start.
+MsgVault rebuilds the message index at its next start. Setting
+`[vector] enabled = false` in `config.toml` keeps search by meaning off even
+when a shared embedding server lists MsgVault.
 
 The built-in server uses Granite 30M. Existing setups using the standard built-in Nomic recipe migrate automatically at startup. Meaning search continues using Nomic while the Granite index builds. If the build fails, it retries at the next start. Custom built-in recipes and Ollama, OpenAI, Voyage, and named-server setups keep their models.
 
