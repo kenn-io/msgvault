@@ -123,12 +123,14 @@ func ensureCommandGrammar(root *cobra.Command) {
 }
 
 // RefuseExtra leaves Cobra's help command alone, and Cobra's help drops the
-// words after a topic. Refuse a command group's leftovers only when they start
-// with a word, which could be a mistyped subcommand.
+// words after a topic. Refuse a command group's leftovers only when none starts
+// with '-', which could be a mistyped subcommand.
 func refuseExtraHelpWords(root *cobra.Command) {
 	root.InitDefaultHelpCmd()
 	directCommand(root, "help").Args = func(cmd *cobra.Command, args []string) error {
-		if target, rest, err := cmd.Root().Find(args); err != nil || (len(rest) > 0 && !strings.HasPrefix(rest[0], "-") && target.HasSubCommands()) {
+		target, rest, err := cmd.Root().Find(args)
+		hasFlag := slices.ContainsFunc(rest, func(arg string) bool { return strings.HasPrefix(arg, "-") })
+		if err != nil || (len(rest) > 0 && !hasFlag && target.HasSubCommands()) {
 			err := usageErr(cmd, fmt.Errorf("unknown help topic %q", strings.Join(args, " ")))
 			return withHint(err, "run 'msgvault --help' to list commands")
 		}

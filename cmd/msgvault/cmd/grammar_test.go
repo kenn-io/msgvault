@@ -234,22 +234,18 @@ func TestHelpShowsCommandWithArgs(t *testing.T) {
 	if helpTestSubprocess(t) {
 		return
 	}
-	ensureHelpLayout(rootCmd)
-	ensureSilenceUsageWrapped(rootCmd)
 	for _, tc := range []struct{ args, want string }{
 		{"help completion bash", "msgvault completion [bash|zsh|fish|powershell]"},
 		{"help search extra", "msgvault search <query>"},
 		{"help deduplicate alice@example.com", "msgvault deduplicate"},
 		{"help -- account --json", "msgvault account [command]"},
 		{"help -- import --type whatsapp ./msgstore.db", "msgvault import [command]"},
+		{"help -- import ./msgstore.db --type whatsapp", "msgvault import [command]"},
 	} {
-		var stdout, stderr bytes.Buffer
-		rootCmd.SetOut(&stdout)
-		rootCmd.SetErr(&stderr)
-		rootCmd.SetArgs(strings.Fields(tc.args))
-		require.NoError(t, executeRootContext(t.Context(), rootCmd), tc.args)
-		assert.Empty(t, stderr.String(), tc.args)
-		assert.Contains(t, stdout.String(), tc.want, tc.args)
+		stdout, stderr, err := runRoot(t, rootCmd, strings.Fields(tc.args)...)
+		require.NoError(t, err, tc.args)
+		assert.Empty(t, stderr, tc.args)
+		assert.Contains(t, stdout, tc.want, tc.args)
 	}
 }
 
