@@ -27,6 +27,7 @@ func TestTextParserHeaders(t *testing.T) {
 		{"android", "13/06/26, 21:25 - Mira: hello\nsecond\n\nlast\n", "dmy", "2026-06-13 21:25:00", "minute"},
 		{"ios", "\ufeff\u200e[6/13/2026, 9:25:15\u202fPM] Mira: hello\r\nsecond\r\n\r\nlast\r\n", "mdy", "2026-06-13 21:25:15", "second"},
 		{"ymd", "[2026/06/13, 21:25] Mira: hello\nsecond\n\nlast", "ymd", "2026-06-13 21:25:00", "minute"},
+		{"android-no-comma", "13/06/2026 21:25 - Mira: hello\nsecond\n\nlast\n", "dmy", "2026-06-13 21:25:00", "minute"},
 		{"dots", "13.06.2026, 9:25 p.m. - Mira: hello\nsecond\n\nlast", "dmy", "2026-06-13 21:25:00", "minute"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,6 +84,7 @@ func TestTextParserRejects(t *testing.T) {
 	}{
 		{"colon-separator", "13/6/26, 10:00 - Mira: one\n13/6/26, 10:01: Ivo: two", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
 		{"senderless-no-comma", "13/6/26, 10:00 - Mira: yes\n13/6/26 10:01 - Messages are encrypted", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
+		{"comma-in-no-comma-export", "13/6/26 10:00 - Mira: yes\n13/6/26, 10:01 - Ivo: no", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
 		{"day-month", "13/6/26, 10:00 - Mira: yes\n13 Jun 2026, 10:01 - Ivo: no", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
 		{"unicode-digits", "13/6/26, 10:00 - Mira: yes\n١٣/٦/٢٦، ١٠:٠١\u00a0–\u00a0Ivo: two", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
 		{"dot-clock", "13/6/26, 10:00 - Mira: yes\n13/6/26 10.01 - Ivo: two", "dmy", "UTC", "line 2: unsupported or malformed TXT header; edit the line if it is message text", textLimitsDefault},

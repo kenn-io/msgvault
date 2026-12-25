@@ -140,11 +140,11 @@ date order or timezone.
   messages can also re-add messages first imported after the rename. Search by
   the original name or number to find a matched sender.
 - **Supported headers and bounds.** Supports numeric Android
-  `date, time - payload` and iOS `[date, time] payload` headers with multiline
-  bodies. Unrecognized lines that start with a date, numeric clock, and header
-  separator fail preflight before opening the archive; dated prose and clocks
-  stay in the preceding message body. Inputs are bounded to 128 MiB, 250,000
-  records, and 1 MiB per record.
+  `date, time - payload` and iOS `[date, time] payload` headers, with or without
+  the comma, and multiline bodies. Unrecognized lines that start with a date,
+  numeric clock, and header separator fail preflight before opening the archive;
+  dated prose and clocks stay in the preceding message body. Inputs are bounded
+  to 128 MiB, 250,000 records, and 1 MiB per record.
 - **Media.** WhatsApp's `<attached: NAME>` and whole-line
   `NAME (file attached)` markers resolve inside `--media-dir` (regular files up
   to 100 MiB, rejecting path traversal and symlinks outside the directory).
