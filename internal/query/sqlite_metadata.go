@@ -65,13 +65,13 @@ func metadataSearchScoped(q *search.Query, f MessageFilter) bool {
 
 // savedNameCandidateSQL lists the participants whose saved person name matches.
 // The metadata indexes hold no saved names.
-func savedNameCandidateSQL(ctx context.Context) string {
+func savedNameCandidateSQL(ctx context.Context, d querydialect.Dialect) string {
 	return `SELECT saved_name.participant_id FROM ` + store.SavedSenderNamesSQL(ctx) + ` saved_name
-  WHERE ` + metadataContainsExpression(querydialect.SQLite{}, "saved_name.display_name")
+  WHERE ` + metadataContainsExpression(d, "saved_name.display_name")
 }
 
 func metadataCandidateSQL(ctx context.Context) string {
-	savedNames := savedNameCandidateSQL(ctx)
+	savedNames := savedNameCandidateSQL(ctx, querydialect.SQLite{})
 	return `m.id IN (
  SELECT rowid FROM messages_metadata_fts WHERE messages_metadata_fts MATCH ?
  UNION

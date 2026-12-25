@@ -113,16 +113,19 @@ type SenderIndex func(fragment string) (recipients, participants string, arg any
 // own. Pass "" when the participants relation already carries saved names.
 func SenderLookup(value string, lower, fold func(string) string, messages, recipients, participants, alias, saved string, eligible SenderEligibility) (condition, matching string, args []any) {
 	operator, pattern, metadata := senderMatch(value)
-	participant, participantArgs := senderCondition(operator, pattern, metadata, lower, fold, eligible)
-	savedName := senderSaved(metadata, saved, fold, eligible)
-	participant, _ = orSaved(participant, participantArgs, savedName, pattern)
+	participant, _ := senderCondition(operator, pattern, metadata, lower, fold, eligible)
 	envelope := senderEnvelope(operator, lower)
 	condition = `(EXISTS (SELECT 1 FROM ` + recipients + ` mr2 WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND mr2.is_relayed AND ` + envelope + `) OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id
   WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND ` + participant + ` AND NOT mr2.is_relayed)`
 	if metadata {
-		condition += ` OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND ` + senderHeader(fold, savedName, eligible) + `)`
+		condition += ` OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND ` + senderHeader(fold, eligible) + `)`
 	}
-	condition += ` OR EXISTS (SELECT 1 FROM ` + participants + ` p2 WHERE p2.id = ` + alias + `.sender_id AND ` + participant + `)` + ` AND ` + identityindex.RelayAbsentExpr(alias+".id", recipients) + `)`
+	condition += ` OR EXISTS (SELECT 1 FROM ` + participants + ` p2 WHERE p2.id = ` + alias + `.sender_id AND ` + participant + `)` + ` AND ` + identityindex.RelayAbsentExpr(alias+".id", recipients)
+	if savedName := senderSaved(metadata, saved, fold, eligible); savedName != "" {
+		condition += ` OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND ` + savedName + `)` +
+			` OR EXISTS (SELECT 1 FROM ` + participants + ` p2 WHERE p2.id = ` + alias + `.sender_id AND ` + savedName + `) AND ` + identityindex.RelayAbsentExpr(alias+".id", recipients)
+	}
+	condition += `)`
 	matching, args = SenderMatching(value, lower, fold, messages, recipients, participants, nil, saved, eligible)
 	return condition, matching, args
 }
@@ -136,13 +139,10 @@ func SenderMatching(value string, lower, fold func(string) string, messages, rec
 	operator, pattern, metadata := senderMatch(value)
 	participant, participantArgs := senderCondition(operator, pattern, metadata, lower, fold, eligible)
 	envelope := senderEnvelope(operator, lower)
-	// Indexes hold no saved names, so they are matched outside the candidates.
-	savedName := senderSaved(metadata, saved, fold, eligible)
 	if metadata && index != nil {
 		if recipientIDs, participantIDs, arg, ok := index(normalizeAddr(value)); ok {
 			participant = `p2.id IN (` + participantIDs + `) AND ` + participant
 			participantArgs = append([]any{arg}, participantArgs...)
-			participant, participantArgs = orSaved(participant, participantArgs, savedName, pattern)
 			// Participant names cover relayed rows in the last arm; the second covers the rest.
 			name := fold("COALESCE(mr2.display_name, '')") + ` LIKE ` + fold("?") + ` ESCAPE '\'`
 			participantName := eligible.wrap(fold("COALESCE(p2.display_name, '')")+` LIKE `+fold("?")+` ESCAPE '\'`, "p2.display_name", "name")
@@ -152,27 +152,24 @@ func SenderMatching(value string, lower, fold func(string) string, messages, rec
 			if eligible != nil {
 				rows = `SELECT mr2.message_id FROM ` + recipients + ` mr2 LEFT JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.id IN (` + recipientIDs + `) AND mr2.recipient_type = 'from' AND ((mr2.is_relayed AND ` + envelope + `) OR ` + eligible.wrap(name, "mr2.display_name", "name") + `)`
 			}
-			relayedName, relayedArgs := orSaved(`p2.id IN (`+participantIDs+`) AND `+participantName, []any{arg, pattern}, savedName, pattern)
 			matching = rows + `
 UNION ` + senderParticipantRows(recipients, participants, participant) + `
 UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from' AND mr2.is_relayed
-  AND mr2.participant_id IN (SELECT p2.id FROM ` + participants + ` p2 WHERE ` + relayedName + `)`
+  AND mr2.participant_id IN (SELECT p2.id FROM ` + participants + ` p2 WHERE p2.id IN (` + participantIDs + `) AND ` + participantName + `)`
 			args = append([]any{arg, pattern, pattern}, participantArgs...)
-			args = append(args, relayedArgs...)
-			return senderDirect(matching, args, messages, recipients, participants, participant, participantArgs)
+			args = append(args, arg, pattern)
+			matching, args = senderDirect(matching, args, messages, recipients, participants, participant, participantArgs)
+			return senderSavedArms(matching, args, messages, recipients, participants, senderSaved(metadata, saved, fold, eligible), pattern)
 		}
 	}
-	participant, participantArgs = orSaved(participant, participantArgs, savedName, pattern)
 	matching = `SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from' AND mr2.is_relayed AND ` + envelope + ` UNION ` + senderParticipantRows(recipients, participants, participant)
 	args = append([]any{pattern}, participantArgs...)
 	if metadata {
-		matching += ` UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.recipient_type = 'from' AND ` + senderHeader(fold, savedName, eligible)
+		matching += ` UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.recipient_type = 'from' AND ` + senderHeader(fold, eligible)
 		args = append(args, pattern, pattern)
-		if savedName != "" {
-			args = append(args, pattern)
-		}
 	}
-	return senderDirect(matching, args, messages, recipients, participants, participant, participantArgs)
+	matching, args = senderDirect(matching, args, messages, recipients, participants, participant, participantArgs)
+	return senderSavedArms(matching, args, messages, recipients, participants, senderSaved(metadata, saved, fold, eligible), pattern)
 }
 
 // senderParticipantRows selects the non-relayed From rows of matching participants.
@@ -187,6 +184,19 @@ func senderDirect(matching string, args []any, messages, recipients, participant
 	return matching, append(args, participantArgs...)
 }
 
+// senderSavedArms adds the messages whose sender matches by saved name. These
+// stay apart from the participant condition: joined to it by OR, PostgreSQL
+// checks every sender instead of starting from the matching participants. It
+// binds the name pattern twice.
+func senderSavedArms(matching string, args []any, messages, recipients, participants, savedName, pattern string) (string, []any) {
+	if savedName == "" {
+		return matching, args
+	}
+	matching += ` UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from'
+  AND mr2.participant_id IN (SELECT p2.id FROM ` + participants + ` p2 WHERE ` + savedName + `)`
+	return senderDirect(matching, append(args, pattern), messages, recipients, participants, savedName, []any{pattern})
+}
+
 // senderEnvelope compares the address a relayed From row recorded.
 func senderEnvelope(operator string, lower func(string) string) string {
 	if operator == "=" {
@@ -199,8 +209,8 @@ func senderEnvelope(operator string, lower func(string) string) string {
 }
 
 // senderSaved matches the saved person name of a participant p2 unless p2 has
-// a name of its own that may be shown. It binds the name pattern, and is "" when value is not a name fragment or
-// saved is unset.
+// a name of its own that may be shown. It binds the name pattern, and is ""
+// when value is not a name fragment or saved is unset.
 func senderSaved(metadata bool, saved string, fold func(string) string, eligible SenderEligibility) string {
 	if !metadata || saved == "" {
 		return ""
@@ -209,19 +219,8 @@ func senderSaved(metadata bool, saved string, fold func(string) string, eligible
 		fold("COALESCE(saved_name.display_name, '')") + ` LIKE ` + fold("?") + ` ESCAPE '\') AND NOT ` + eligible.wrap(`COALESCE(TRIM(p2.display_name), '') <> ''`, "p2.display_name", "name") + `)`
 }
 
-// orSaved widens a participant condition by senderSaved's, if any.
-func orSaved(condition string, args []any, savedName, pattern string) (string, []any) {
-	if savedName == "" {
-		return condition, args
-	}
-	return "(" + condition + " OR " + savedName + ")", append(args, pattern)
-}
-
 // senderHeader matches the From name a message recorded or its participant's name.
-func senderHeader(fold func(string) string, savedName string, eligible SenderEligibility) string {
-	if savedName != "" {
-		savedName = " OR " + savedName
-	}
+func senderHeader(fold func(string) string, eligible SenderEligibility) string {
 	return `(` + eligible.wrap(fold("COALESCE(mr2.display_name, '')")+` LIKE `+fold("?")+` ESCAPE '\'`, "mr2.display_name", "name") + ` OR ` +
-		eligible.wrap(fold("COALESCE(p2.display_name, '')")+` LIKE `+fold("?")+` ESCAPE '\'`, "p2.display_name", "name") + savedName + `)`
+		eligible.wrap(fold("COALESCE(p2.display_name, '')")+` LIKE `+fold("?")+` ESCAPE '\'`, "p2.display_name", "name") + `)`
 }
