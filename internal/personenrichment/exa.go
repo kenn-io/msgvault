@@ -439,8 +439,11 @@ func decodeExaPeopleResult(wire exaSearchResponse, request Request, now time.Tim
 			return Result{}, err
 		}
 		values, err := exaTypedValues(target, capability, selected.Properties)
-		if err != nil || len(values) == 0 {
-			return Result{}, errors.New("exa typed target value is missing or malformed")
+		if err != nil {
+			return Result{}, errors.New("exa typed target value is malformed")
+		}
+		if len(values) == 0 {
+			continue
 		}
 		targetClaims, err := exaClaims(target, values, ExaTypedUngroundedScore, []Citation{citation})
 		if err != nil {
@@ -472,21 +475,20 @@ func decodeExaDeepResult(wire exaSearchResponse, request Request, now time.Time)
 	if err != nil {
 		return Result{}, err
 	}
-	if wire.Output == nil || len(wire.Output.Content) == 0 {
+	if wire.Output == nil || wire.Output.Content == nil {
 		return Result{}, errors.New("missing Exa synthesized output")
 	}
 	content := wire.Output.Content
-	if len(content) != len(request.Targets) {
-		return Result{}, errors.New("exa synthesized output target coverage mismatch")
-	}
 	byTarget := make(map[string]personfacts.TargetDescriptor, len(request.Targets))
 	for _, target := range request.Targets {
 		if _, duplicate := byTarget[target.Key]; duplicate {
 			return Result{}, errors.New("duplicate requested Exa target")
 		}
 		byTarget[target.Key] = target
-		if _, ok := content[target.Key]; !ok {
-			return Result{}, errors.New("exa synthesized output omitted a requested target")
+	}
+	for key := range content {
+		if _, ok := byTarget[key]; !ok {
+			return Result{}, errors.New("exa synthesized output contains unrequested content")
 		}
 	}
 	grounding := make(map[string]exaGrounding, len(wire.Output.Grounding))
@@ -497,13 +499,7 @@ func decodeExaDeepResult(wire exaSearchResponse, request Request, now time.Time)
 		if _, duplicate := grounding[item.Field]; duplicate {
 			return Result{}, errors.New("exa synthesized output contains duplicate grounding")
 		}
-		if len(item.Citations) == 0 {
-			return Result{}, errors.New("exa synthesized output grounding has no citations")
-		}
 		grounding[item.Field] = item
-	}
-	if len(grounding) != len(request.Targets) {
-		return Result{}, errors.New("exa synthesized output grounding coverage mismatch")
 	}
 
 	claims := make([]personfacts.ProposedClaim, 0, len(request.Targets))
@@ -511,7 +507,17 @@ func decodeExaDeepResult(wire exaSearchResponse, request Request, now time.Time)
 	citationOrder := make([]string, 0)
 	sourceByURL := make(map[string]SourceAttempt)
 	for _, target := range request.Targets {
+		values, err := exaSubmittedValues(target, content[target.Key])
+		if err != nil {
+			return Result{}, errors.New("unsupported Exa synthesized value")
+		}
+		if len(values) == 0 {
+			continue
+		}
 		item := grounding[target.Key]
+		if len(item.Citations) == 0 {
+			return Result{}, errors.New("exa synthesized output grounding has no citations")
+		}
 		score, err := ExaFactConfidence(item.Confidence, true)
 		if err != nil {
 			return Result{}, err
@@ -532,10 +538,6 @@ func decodeExaDeepResult(wire exaSearchResponse, request Request, now time.Time)
 			}
 			citations = append(citations, citation)
 			sourceByURL[canonicalURL] = SourceAttempt{URL: canonicalURL, Outcome: "cited", ObservedAt: now}
-		}
-		values, err := exaSubmittedValues(target, content[target.Key])
-		if err != nil || len(values) == 0 {
-			return Result{}, errors.New("unsupported Exa synthesized value")
 		}
 		targetClaims, err := exaClaims(target, values, score, citations)
 		if err != nil {
@@ -577,7 +579,7 @@ func exaTypedValues(
 ) ([]jsontext.Value, error) {
 	stringValue := func(value *string) ([]jsontext.Value, error) {
 		if value == nil || strings.TrimSpace(*value) == "" {
-			return nil, errors.New("typed string is absent")
+			return nil, nil
 		}
 		encoded, err := json.Marshal(*value, json.Deterministic(true))
 		return []jsontext.Value{encoded}, err
@@ -595,7 +597,7 @@ func exaTypedValues(
 		values := make([]jsontext.Value, 0, len(properties.WorkHistory))
 		for _, work := range properties.WorkHistory {
 			if work.Company == nil || work.Company.Name == nil || strings.TrimSpace(*work.Company.Name) == "" {
-				return nil, errors.New("typed employment has no organization")
+				continue // a role without a company, such as volunteering
 			}
 			value := personfacts.EmploymentValue{
 				Organization: personfacts.OrganizationReference{Name: *work.Company.Name},
@@ -639,7 +641,7 @@ func exaTypedValues(
 				parts = append(parts, strings.TrimSpace(*education.Institution.Name))
 			}
 			if len(parts) == 0 {
-				return nil, errors.New("typed education is empty")
+				continue
 			}
 			encoded, err := json.Marshal(strings.Join(parts, " — "), json.Deterministic(true))
 			if err != nil {
@@ -759,7 +761,7 @@ func exactExaIdentityMatch(class IdentifierClass, left, right string) bool {
 }
 
 func exaPartialDate(raw *string) (personfacts.PartialDateValue, bool, error) {
-	if raw == nil {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
 		return personfacts.PartialDateValue{}, false, nil
 	}
 	value := strings.TrimSpace(*raw)

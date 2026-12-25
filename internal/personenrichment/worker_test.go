@@ -1824,7 +1824,7 @@ func TestWorkerExaPeopleResults(t *testing.T) {
 	}{
 		{"duplicate employment", "succeeded", "", 2},
 		{"identity mismatch", "identity_rejected", "identity_rejected", 0},
-		{"invalid output", "terminal", "invalid_output", 0},
+		{"empty work history", "succeeded", "", 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assert := assert.New(t)
@@ -1860,7 +1860,7 @@ func TestWorkerExaPeopleResults(t *testing.T) {
 				}}
 			case "identity mismatch":
 				row["url"] = "https://profiles.example.test/different-person"
-			case "invalid output":
+			case "empty work history":
 				properties["workHistory"] = nil
 			}
 			body, err := json.Marshal(wire)
