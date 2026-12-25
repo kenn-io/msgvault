@@ -104,7 +104,9 @@ var backupRestoreCmd = &cobra.Command{
 	Use:   "restore [SNAPSHOT]",
 	Short: "Restore a snapshot into a target directory",
 	Args:  cobra.MaximumNArgs(1),
-	RunE:  runBackupRestore,
+	// A blank SNAPSHOT from an unset variable would restore the latest.
+	PreRunE: refuseBlankSelector("snapshot ID"),
+	RunE:    runBackupRestore,
 }
 
 // resolveBackupRepo applies the standard --repo precedence for every backup

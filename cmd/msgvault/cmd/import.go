@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -356,7 +357,7 @@ func (p *ImportCLIProgress) OnProgress(processed, added, skipped int64) {
 		rate = float64(added) / elapsed.Seconds()
 	}
 
-	elapsedStr := formatCLIProgressDuration(elapsed, cliProgressDurationSpaced)
+	elapsedStr := cliprogress.FormatDuration(elapsed, cliprogress.DurationSpaced)
 
 	chatStr := ""
 	if p.currentChat != "" {
