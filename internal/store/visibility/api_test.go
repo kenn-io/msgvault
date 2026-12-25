@@ -135,6 +135,46 @@ func TestSharedBlobRetainsVisibleReference(t *testing.T) {
 	assertions.Equal("shared content", shared.Body.String())
 }
 
+func TestCLIAttachmentDistinguishesUnlinkedAndHidden(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
+	hash := strings.Repeat("ab", 32)
+	seedAttachmentFile(t, cfg, hash, []byte("loose"))
+	srv := api.NewServerWithOptions(api.ServerOptions{
+		Config: cfg, Store: f.Store,
+		Engine: query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()), Logger: slog.New(slog.DiscardHandler),
+	})
+	t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	download := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/attachment?content_hash="+hash, nil)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		return w
+	}
+	unlinked := download()
+	require.Equal(t, http.StatusOK, unlinked.Code)
+	assert.Equal(t, "loose", unlinked.Body.String())
+
+	keep, drop := f.CreateMessage("keep"), f.CreateMessage("drop")
+	require.NoError(t, f.Store.UpsertAttachment(t.Context(), drop, "file.txt", "text/plain", hash[:2]+"/"+hash, hash, 5))
+	_, err := f.Store.MergeDuplicates(t.Context(), keep, []int64{drop}, "batch")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusNotFound, download().Code)
+
+	// The store fallback can read hidden rows for undo, so the API must gate it.
+	fallback := api.NewServerWithOptions(api.ServerOptions{
+		Config: cfg, Store: f.Store, Logger: slog.New(slog.DiscardHandler),
+	})
+	t.Cleanup(func() { assert.NoError(t, fallback.Shutdown(context.WithoutCancel(t.Context()))) })
+	for id, want := range map[int64]int{keep: http.StatusOK, drop: http.StatusNotFound} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", id), nil)
+		fallback.Router().ServeHTTP(w, req)
+		assert.Equal(t, want, w.Code, w.Body.String())
+	}
+}
+
 func TestCLIMessageReadsReportHiddenNumericID(t *testing.T) {
 	t.Parallel()
 	f := storetest.New(t)
