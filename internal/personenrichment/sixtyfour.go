@@ -37,12 +37,9 @@ type sixtyfourProvider struct {
 	client     *http.Client
 }
 
-var errSixtyfourInvalidResponse = errors.New("invalid Sixtyfour response")
-
 type sixtyfourHTTPResponse struct {
-	body       []byte
-	status     int
-	retryAfter string
+	body   []byte
+	status int
 }
 
 // NewSixtyfourProvider constructs the asynchronous People Intelligence
@@ -147,13 +144,7 @@ func (p *sixtyfourProvider) Start(ctx context.Context, request Request) (Attempt
 	}
 	response, err := p.do(ctx, http.MethodPost, p.config.Endpoint, payload)
 	if err != nil {
-		if errors.Is(err, errSixtyfourInvalidResponse) {
-			return Attempt{}, sixtyfourFailure(response.status, FailureInvalidOutput, "")
-		}
-		return Attempt{}, sixtyfourFailure(0, FailureUncertainStart, "")
-	}
-	if response.status < http.StatusOK || response.status >= http.StatusMultipleChoices {
-		return Attempt{}, p.httpFailure(response, true)
+		return Attempt{}, err
 	}
 	var wire sixtyfourStartResponse
 	if err := decodeSixtyfour(response.body, &wire); err != nil || wire.Status != "RUNNING" ||
@@ -186,13 +177,7 @@ func (p *sixtyfourProvider) Poll(ctx context.Context, attempt Attempt) (Result, 
 	pollURL := strings.TrimRight(p.config.PollEndpoint, "/") + "/" + url.PathEscape(attempt.JobID)
 	response, err := p.do(ctx, http.MethodGet, pollURL, nil)
 	if err != nil {
-		if errors.Is(err, errSixtyfourInvalidResponse) {
-			return Result{}, sixtyfourFailure(response.status, FailureInvalidOutput, "")
-		}
-		return Result{}, sixtyfourFailure(0, FailureTransient, "")
-	}
-	if response.status < http.StatusOK || response.status >= http.StatusMultipleChoices {
-		return Result{}, p.httpFailure(response, false)
+		return Result{}, err
 	}
 	var wire sixtyfourPollResponse
 	if err := decodeSixtyfour(response.body, &wire); err != nil ||
@@ -498,12 +483,19 @@ func sixtyfourCost(value jsontext.Value) (Cost, error) {
 	return Cost{Currency: "USD", AmountMicros: cents * 10_000}, nil
 }
 
+// do returns the response of a successful exchange. Every error it returns is a
+// classified ProviderError.
 func (p *sixtyfourProvider) do(
 	ctx context.Context, method, endpoint string, body []byte,
 ) (sixtyfourHTTPResponse, error) {
+	// A start that may have reached Sixtyfour is not safe to repeat; a poll is.
+	unavailable := FailureTransient
+	if method == http.MethodPost {
+		unavailable = FailureUncertainStart
+	}
 	request, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body)) // #nosec G107 -- endpoint is exact validated consent.
 	if err != nil {
-		return sixtyfourHTTPResponse{}, err
+		return sixtyfourHTTPResponse{}, sixtyfourFailure(0, unavailable, "")
 	}
 	request.Header.Set("X-Api-Key", p.credential)
 	request.Header.Set("Accept", "application/json")
@@ -512,42 +504,26 @@ func (p *sixtyfourProvider) do(
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
-		return sixtyfourHTTPResponse{}, err
+		return sixtyfourHTTPResponse{}, sixtyfourFailure(0, unavailable, "")
 	}
 	defer func() { _ = response.Body.Close() }()
-	result := sixtyfourHTTPResponse{
-		status: response.StatusCode, retryAfter: response.Header.Get("Retry-After"),
-	}
-	// The status and Retry-After are the whole error answer, so an unreadable
-	// body must not replace them.
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return result, nil
+	status := response.StatusCode
+	// The status and Retry-After are the whole error answer, so the body is not
+	// read: an unreadable one must not replace them.
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		class := providerFailureClass(status, FailureTerminal)
+		if status == http.StatusTooManyRequests {
+			class = FailureRateLimited
+		} else if status >= http.StatusInternalServerError {
+			class = unavailable
+		}
+		return sixtyfourHTTPResponse{}, sixtyfourFailure(status, class, response.Header.Get("Retry-After"))
 	}
 	data, oversized, readErr := readSixtyfourBody(response.Body)
-	if readErr != nil || oversized {
-		return result, errSixtyfourInvalidResponse
+	if readErr != nil || oversized || !sixtyfourJSONContentType(response.Header.Get("Content-Type")) {
+		return sixtyfourHTTPResponse{}, sixtyfourFailure(status, FailureInvalidOutput, "")
 	}
-	result.body = data
-	if !sixtyfourJSONContentType(response.Header.Get("Content-Type")) {
-		return result, errSixtyfourInvalidResponse
-	}
-	return result, nil
-}
-
-func (p *sixtyfourProvider) httpFailure(
-	response sixtyfourHTTPResponse, start bool,
-) error {
-	class := providerFailureClass(response.status, FailureTerminal)
-	if response.status == http.StatusTooManyRequests {
-		class = FailureRateLimited
-	} else if response.status >= http.StatusInternalServerError {
-		if start {
-			class = FailureUncertainStart
-		} else {
-			class = FailureTransient
-		}
-	}
-	return sixtyfourFailure(response.status, class, response.retryAfter)
+	return sixtyfourHTTPResponse{status: status, body: data}, nil
 }
 
 func decodeSixtyfour(data []byte, destination any) error {
