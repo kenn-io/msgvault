@@ -21,6 +21,14 @@ const (
 	DefaultActivityWindowDays  = 180
 )
 
+// exclusionRank orders tiers by how little of a room they archive.
+var exclusionRank = map[Tier]int{Cold: 1, Stub: 2, Skip: 3}
+
+// ExcludesMoreThan reports whether t archives less of a room than other.
+func (t Tier) ExcludesMoreThan(other Tier) bool {
+	return exclusionRank[t] > exclusionRank[other]
+}
+
 // ParseTier accepts the exact configuration spelling of a tier.
 func ParseTier(value string) (Tier, error) {
 	switch tier := Tier(value); tier {

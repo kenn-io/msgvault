@@ -1045,7 +1045,7 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *w
 		Type:             conversationType(ch.Type),
 		ParticipantCount: membership.policyCount(opts.MediaPolicy),
 	}
-	cc.retention, err = imp.store.ConversationTier(ctx, convID)
+	cc.retention, err = roomretention.Tier(ctx, imp.store, convID)
 	if err != nil || cc.retention == conversationpolicy.Skip {
 		return 0, err == nil, err
 	}

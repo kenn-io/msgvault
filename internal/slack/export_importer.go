@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	attachmentexport "go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -191,7 +192,7 @@ func ImportSlackdump(
 			Type:             conversationType(conversation),
 			ParticipantCount: participantCount,
 		}
-		cc.retention, err = scopedStore.ConversationTier(ctx, conversationID)
+		cc.retention, err = roomretention.Tier(ctx, scopedStore, conversationID)
 		if err != nil {
 			return summary, err
 		}

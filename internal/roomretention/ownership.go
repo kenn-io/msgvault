@@ -1,14 +1,27 @@
-// Package roomretention answers which archived messages of a chat room are the
-// user's own, so importers can apply the stub tier.
+// Package roomretention reads what importers need to apply the stub and skip
+// tiers: a room's tier and which of its archived messages are the user's own.
 package roomretention
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"slices"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 )
+
+// Tier returns the tier saved for a room. A room without one is included.
+func Tier(ctx context.Context, st *store.Store, conversationID int64) (conversationpolicy.Tier, error) {
+	var tier conversationpolicy.Tier
+	err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT effective_tier FROM conversation_policy WHERE conversation_id=?`), conversationID).Scan(&tier)
+	if errors.Is(err, sql.ErrNoRows) {
+		return conversationpolicy.Full, nil
+	}
+	return tier, err
+}
 
 // OwnerIDs includes confirmed source identities and the provider identifiers
 // attached to participants those identities resolve to.
@@ -68,20 +81,23 @@ func queryInChunks[T any](ctx context.Context, st *store.Store, ids []T, prefix 
 			args = append(args, id)
 		}
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
-		rows, err := st.DB().QueryContext(ctx, st.Rebind(strings.Replace(query, "%s", placeholders, 1)), args...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			if err := fn(rows.Scan); err != nil {
-				_ = rows.Close()
-				return err
-			}
-		}
-		_ = rows.Close()
-		if err := rows.Err(); err != nil {
+		if err := eachRow(ctx, st, st.Rebind(strings.Replace(query, "%s", placeholders, 1)), args, fn); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func eachRow(ctx context.Context, st *store.Store, query string, args []any, fn func(scan func(...any) error) error) error {
+	rows, err := st.DB().QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		if err := fn(rows.Scan); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }

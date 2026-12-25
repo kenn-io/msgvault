@@ -1,4 +1,4 @@
-package mcp
+package mcptest
 
 import (
 	"time"

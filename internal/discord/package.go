@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -133,7 +134,7 @@ func ImportPackage(ctx context.Context, st *store.Store, directory string) (summ
 			return summary, err
 		}
 		summary.Channels++
-		retention, err := st.ConversationTier(ctx, conversationID)
+		retention, err := roomretention.Tier(ctx, st, conversationID)
 		if err != nil {
 			return summary, err
 		}

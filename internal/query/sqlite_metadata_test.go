@@ -44,7 +44,7 @@ func metadataSearchDB(tb testing.TB) *sql.DB {
 func searchResultsSQL(pageSource, whereClause string) string {
 	engine := &SQLiteEngine{dialect: querydialect.SQLite{}}
 	page, _ := engine.pageIDs(pageSource, whereClause, newestFirstOrder, nil, 0, 0)
-	return searchPageSQL(page)
+	return searchPageSQL(page, newestFirstOrder)
 }
 
 func metadataPlan(t *testing.T, e *SQLiteEngine, q *search.Query) string {

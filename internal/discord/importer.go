@@ -805,7 +805,7 @@ func (imp *Importer) importContainer(
 	}
 
 	var err error
-	imp.retention, err = imp.store.ConversationTier(ctx, conversationID)
+	imp.retention, err = roomretention.Tier(ctx, imp.store, conversationID)
 	if err != nil {
 		return err
 	}

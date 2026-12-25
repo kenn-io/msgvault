@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -20,6 +21,10 @@ func TestOwnership(t *testing.T) {
 	require.NoError(t, err)
 	other, err := st.EnsureConversation(ctx, src.ID, "other", "other")
 	require.NoError(t, err)
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, src.ID, "room", conversationpolicy.Stub))
+	tier, err := roomretention.Tier(ctx, st, room)
+	require.NoError(t, err)
+	assert.Equal(t, conversationpolicy.Stub, tier)
 	pid, err := st.EnsureParticipantByIdentifier("teams", "self", "Self")
 	require.NoError(t, err)
 	for _, m := range []store.Message{

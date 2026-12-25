@@ -259,16 +259,3 @@ func TestConversationPolicySearchDeletionScopeIndependent(t *testing.T) {
 	requirements.NoError(err)
 	assertions.Equal([]int64{id}, got)
 }
-
-func TestConversationTier(t *testing.T) {
-	ctx := t.Context()
-	st := testutil.NewTestStore(t)
-	src, err := st.GetOrCreateSource("teams", "self@example.test")
-	require.NoError(t, err)
-	room, err := st.EnsureConversation(ctx, src.ID, "room", "room")
-	require.NoError(t, err)
-	require.NoError(t, st.SetConversationPolicyOverride(ctx, src.ID, "room", conversationpolicy.Stub))
-	tier, err := st.ConversationTier(ctx, room)
-	require.NoError(t, err)
-	assert.Equal(t, conversationpolicy.Stub, tier)
-}

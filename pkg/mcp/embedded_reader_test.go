@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	internalmcp "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -23,7 +24,7 @@ func TestGetMessageReportsSenderOwnershipAfterAliasConfirmation(t *testing.T) {
 	t.Cleanup(reader.Close)
 	readOwnership := func(t *testing.T) any {
 		t.Helper()
-		result, structured, err := reader.Call(t.Context(), []int64{f.Source.ID}, &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Name: internalmcp.ToolGetMessage}}, map[string]any{"id": float64(id)})
+		result, structured, err := reader.Call(t.Context(), []int64{f.Source.ID}, &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Name: messages.ToolGetMessage}}, map[string]any{"id": float64(id)})
 		require.NoError(t, err)
 		require.False(t, result.IsError, result.Content)
 		fields := embeddedPayload[map[string]any](t, structured)
@@ -66,13 +67,13 @@ func TestEmbeddedMessageMarks(t *testing.T) {
 	reader := internalmcp.NewEmbeddedReader(st, "")
 	t.Cleanup(reader.Close)
 	for tool, args := range map[string]map[string]any{
-		internalmcp.ToolGetMessage: {"id": float64(yes)}, internalmcp.ToolListThread: {"id": float64(yes)}, internalmcp.ToolListMessages: {}, internalmcp.ToolSearchMetadata: {"query": "meeting"}, internalmcp.ToolSearchMessageBodies: {"query": "meeting"},
+		messages.ToolGetMessage: {"id": float64(yes)}, internalmcp.ToolListThread: {"id": float64(yes)}, messages.ToolListMessages: {}, messages.ToolSearchMetadata: {"query": "meeting"}, messages.ToolSearchMessageBodies: {"query": "meeting"},
 	} {
 		t.Run(tool, func(t *testing.T) {
 			result, structured, err := reader.Call(t.Context(), []int64{source.ID}, &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Name: tool}}, args)
 			require.NoError(t, err)
 			require.False(t, result.IsError, result.Content)
-			if tool == internalmcp.ToolGetMessage {
+			if tool == messages.ToolGetMessage {
 				msg := embeddedPayload[query.MessageSummary](t, structured)
 				assert.Equal(t, &second, msg.ReplyToMessageID)
 				assert.True(t, msg.IsEdited)

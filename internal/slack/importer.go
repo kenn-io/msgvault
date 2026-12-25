@@ -569,7 +569,7 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	cc.opts.MediaConversation = attachmentpolicy.Conversation{
 		Type: conversationType(c), ParticipantCount: participantCount,
 	}
-	cc.retention, err = imp.store.ConversationTier(ctx, convID)
+	cc.retention, err = roomretention.Tier(ctx, imp.store, convID)
 	if err != nil || cc.retention == conversationpolicy.Skip {
 		return cc, err
 	}

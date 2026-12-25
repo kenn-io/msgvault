@@ -283,7 +283,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 			return err
 		}
-		retention, err := imp.store.ConversationTier(ctx, convID)
+		retention, err := roomretention.Tier(ctx, imp.store, convID)
 		if err != nil {
 			return err
 		}
@@ -595,7 +595,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 				return err
 			}
-			retention, err := imp.store.ConversationTier(ctx, convID)
+			retention, err := roomretention.Tier(ctx, imp.store, convID)
 			if err != nil {
 				return err
 			}

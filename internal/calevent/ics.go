@@ -156,10 +156,14 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 	// without declaring it. Convert it as email text is; the caller still
 	// retains the original bytes.
 	text := raw
-	if !utf8.Valid(raw) {
-		// A fold can split a UTF-8 character (RFC 5545 §3.1). Rejoin
-		// the bytes before EnsureUTF8 decides whether to convert them.
-		text = []byte(textutil.EnsureUTF8(textutil.UnfoldICS(string(raw))))
+	if !utf8.Valid(text) {
+		// A fold can split a UTF-8 character (RFC 5545 §3.1).
+		text = []byte(textutil.UnfoldICS(string(raw)))
+		decoded, name := textutil.DecodeDeclared(text, "", false)
+		if name == "" {
+			decoded = textutil.EnsureUTF8(string(text))
+		}
+		text = []byte(decoded)
 	}
 	decoder := ical.NewDecoder(bytes.NewReader(bytes.TrimPrefix(text, []byte{0xef, 0xbb, 0xbf})))
 	cal, err := decoder.Decode()
