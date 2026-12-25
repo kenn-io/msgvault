@@ -111,14 +111,11 @@ func earlierPstCopy(
 			return nil, fmt.Errorf("read earlier copy: %w", err)
 		}
 		saved, err := mime.ParseWithRecovery(originals[c.ID], "(MIME parse error)")
-		for _, r := range rows {
-			saved.Attachments = append(saved.Attachments, mime.Attachment{ContentHash: r.ContentHash})
-		}
 		n, headers := len(saved.TextParts), strings.ToLower(strings.SplitN("\n"+string(originals[c.ID]), "\r\n\r\n", 2)[0]) // older versions could leave out the subject
 		for n > 0 && saved.TextParts[n-1].IsInline {                                                                        // older versions left inline text files unnamed, after the body
 			n--
 		}
-		have := slices.Concat(saved.Attachments, saved.TextParts[n:])
+		have := pstFilesHeld(slices.Concat(saved.Attachments, saved.TextParts[n:]), rows)
 		hasAll, hasOnly := pstFilesWithin(parsed.Attachments, have), pstFilesWithin(have, parsed.Attachments)
 		if (saved.Subject == parsed.Subject || !strings.Contains(headers, "\nsubject:")) && err == nil && originals[c.ID] != nil && slices.EqualFunc(saved.TextParts[:n], parsed.TextParts, func(a, b mime.Attachment) bool { return a.ContentType+a.ContentHash == b.ContentType+b.ContentHash }) && (hasAll || hasOnly) {
 			if hasAll && hasOnly {
@@ -134,8 +131,29 @@ func earlierPstCopy(
 	return ids, nil
 }
 
+// pstFilesHeld adds to the original's files each row it has no copy left for.
+func pstFilesHeld(original []mime.Attachment, rows []store.AttachmentRef) []mime.Attachment {
+	left, held := pstFileCounts(original), original
+	for _, r := range rows {
+		if left[r.ContentHash]--; left[r.ContentHash] < 0 {
+			held = append(held, mime.Attachment{ContentHash: r.ContentHash})
+		}
+	}
+	return held
+}
+
 func pstFilesWithin(some, all []mime.Attachment) bool {
+	left := pstFileCounts(all)
 	return !slices.ContainsFunc(some, func(a mime.Attachment) bool {
-		return !slices.ContainsFunc(all, func(b mime.Attachment) bool { return a.ContentHash == b.ContentHash })
+		left[a.ContentHash]--
+		return left[a.ContentHash] < 0
 	})
+}
+
+func pstFileCounts(files []mime.Attachment) map[string]int {
+	counts := map[string]int{}
+	for _, f := range files {
+		counts[f.ContentHash]++
+	}
+	return counts
 }

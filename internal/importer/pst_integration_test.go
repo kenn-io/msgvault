@@ -607,6 +607,11 @@ func TestImportPst_LaterImportsKeepEverySavedFile(t *testing.T) {
 			steps:    []step{{0, nil, []string{"v1.bin"}}, {1, partial, []string{"v2.bin"}}},
 			messages: 34, files: map[string]int{"v1.bin": 17, "v2.bin": 17},
 		},
+		{
+			name:     "each export has an extra copy of a different file",
+			steps:    []step{{0, nil, []string{"a.bin", "a.bin", "b.bin"}}, {1, nil, []string{"a.bin", "b.bin", "b.bin"}}},
+			messages: 34, files: map[string]int{"a.bin": 51, "b.bin": 51},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
