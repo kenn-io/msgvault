@@ -696,13 +696,14 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		last = span.htmlEnd
 	}
 	result.WriteString(original[last:])
-	if result.Len() == 0 {
+	cleaned := result.String()
+	if len(marks) > 0 {
+		cleaned = cleanDeletedBlocks(cleaned, marks)
+	}
+	if strings.TrimSpace(cleaned) == "" {
 		return "<div></div>", nil
 	}
-	if len(marks) > 0 {
-		return cleanDeletedBlocks(result.String(), marks), nil
-	}
-	return result.String(), nil
+	return cleaned, nil
 }
 
 // Match complete lines before a character diff can borrow the next line's prefix.

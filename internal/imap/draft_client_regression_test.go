@@ -448,6 +448,7 @@ func TestRichDraftDeleteParagraph(t *testing.T) {
 		{"<div>A</div><div>B</div><div><br></div><div>C</div>", "A\nB\n\nC", "A\n\nC", "<div>A</div><div><br></div><div>C</div>"},
 		{"Hi<br><b>drop me</b><br>Bye", "Hi\n*drop me*\nBye", "Hi\nBye", "Hi<br><b></b>Bye"},
 		{"A<br><br>B", "A\n\nB", "A\nB", "A<br>B"},
+		{"<p>A</p><p>B</p>", "A\n\nB", "", "<div></div>"},
 	} {
 		got, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
 		require.NoError(t, err, tc.markup)
