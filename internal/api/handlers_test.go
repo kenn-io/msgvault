@@ -66,6 +66,7 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/visual"
+	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 const ordinaryQueryCeiling = 20 * time.Millisecond
@@ -10071,7 +10072,7 @@ func TestAppleSourceSchedulingAndTrigger(t *testing.T) {
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
 			require.Equal(http.StatusOK, w.Code, w.Body.String())
-			var resp SourceStatusResponse
+			var resp generated.SourceStatusResponse
 			require.NoError(json.NewDecoder(w.Body).Decode(&resp))
 			require.Len(resp.Sources, len(sources))
 			var wantIDs, gotIDs []int64
@@ -10080,14 +10081,19 @@ func TestAppleSourceSchedulingAndTrigger(t *testing.T) {
 			}
 			for _, status := range resp.Sources {
 				gotIDs = append(gotIDs, status.ID)
+				if status.Identifier == "retired" {
+					assert.Equal(new(true), status.Retired)
+				} else {
+					assert.Nil(status.Retired, status.Identifier)
+				}
 				assert.Equal(status.Identifier == tc.wantSelected, status.CanSync, status.Identifier)
 				if status.Identifier != tc.wantSelected {
-					assert.Equal("source_not_schedulable", status.SyncUnavailableReason)
+					assert.Equal(new("source_not_schedulable"), status.SyncUnavailableReason)
 				}
 				if tc.name == "local source" {
 					assert.Equal(sources[0].ID, status.ID)
 					assert.True(status.Scheduled)
-					assert.Equal("0 */6 * * *", status.Schedule)
+					assert.Equal(new("0 */6 * * *"), status.Schedule)
 					require.NotNil(status.NextSyncAt)
 					assert.Equal("2026-07-20T00:00:00Z", *status.NextSyncAt)
 					assert.Empty(status.SyncUnavailableReason)

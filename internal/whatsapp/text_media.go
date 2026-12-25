@@ -25,6 +25,12 @@ func importTextMedia(ctx context.Context, st *store.Store, root *os.Root, messag
 			summary.MediaOmitted++
 			continue
 		}
+		// iPhone document lines put the file name and page count before the marker,
+		// which U+200E sets apart from typed text.
+		if i := strings.Index(marker, "\u200e<attached"); i >= 0 {
+			marker = marker[i+len("\u200e"):]
+		}
+		marker = strings.TrimSuffix(marker, " \u200e<This message was edited>")
 		ref := ""
 		if match := textAttached.FindStringSubmatch(marker); match != nil {
 			ref = strings.TrimSpace(match[1])
