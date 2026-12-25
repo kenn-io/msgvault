@@ -37,6 +37,11 @@ func TestMigrateSourceIDs(t *testing.T) {
 				_, err := st.DB().ExecContext(ctx, query, args...)
 				require.NoError(t, err)
 			}
+			// These triggers read sources; schema 73 did not have them.
+			exec("DELETE FROM applied_migrations WHERE name LIKE 'chat_message_participants_v1:%'")
+			for _, trigger := range []string{"sender_insert", "sender_update", "recipient_insert", "recipient_update"} {
+				exec("DROP TRIGGER trg_chat_message_participants_" + trigger)
+			}
 			exec("DROP TABLE sources")
 			exec(strings.Replace(ddl, " AUTOINCREMENT", "", 1))
 			exec("CREATE INDEX sources_display_test ON sources(display_name)")

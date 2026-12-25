@@ -97,6 +97,9 @@ func (s *Store) ensureRecipientEnvelopeUniqueIndex(ctx context.Context) error {
 							return fmt.Errorf("restore chat member triggers after rebuilding message_recipients: %w", err)
 						}
 					}
+					if err := s.installChatMessageParticipantTriggers(ctx, tx); err != nil {
+						return fmt.Errorf("restore chat message participant triggers after rebuilding message_recipients: %w", err)
+					}
 				}
 				return nil
 			}); err != nil {

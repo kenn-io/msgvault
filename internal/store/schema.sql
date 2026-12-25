@@ -4127,6 +4127,13 @@ CREATE INDEX IF NOT EXISTS idx_activity_projection_queue_pending
     ON activity_projection_queue(message_id)
     WHERE revision > processed_revision;
 
+-- Participants who sent or received a message in a chat source, kept complete
+-- by triggers. Rows can outlive the messages behind them; see
+-- chat_message_participants.go.
+CREATE TABLE IF NOT EXISTS chat_message_participants (
+    participant_id INTEGER PRIMARY KEY REFERENCES participants(id) ON DELETE CASCADE
+);
+
 -- trg_activity_queue_messages_update is NOT defined here. It is scoped to the
 -- columns the projector reads (MessagesActivityColumns, dbschema/activity_columns.go)
 -- and built by dbschema.SQLiteTriggers.EnsureActivityProjectionTriggers, where the shared
