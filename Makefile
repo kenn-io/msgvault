@@ -215,6 +215,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/store \
 	./internal/store/icalendartest \
 	./internal/store/packcatalog \
+	./internal/store/visibility \
 	./internal/timeline \
 	./internal/sync \
 	./internal/synctechsms \
