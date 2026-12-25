@@ -20,7 +20,7 @@ events if you opt in to write consent and source permissions.
 
 You can list archived events across Google Calendar, Microsoft 365/Outlook.com,
 and CalDAV calendar syncs, imported iCalendar files, and invitations extracted from archived
-email. To import an iCalendar
+email. Those in Gmail, Outlook, or server-marked Drafts folders appear only when sent. To import an iCalendar
 file, run `msgvault import-ics calendar.ics --identifier personal-calendar`;
 see the [import reference](../cli-reference.md#import-ics) for details.
 
@@ -28,6 +28,9 @@ see the [import reference](../cli-reference.md#import-ics) for details.
 msgvault calendar events --from 2027-03-01 --to 2027-04-01
 msgvault calendar events --from 2027-03-01 --to 2027-04-01 --json
 ```
+
+JSON output includes the type Google Calendar gives an event as `event_type`,
+such as `workingLocation` or `focusTime`.
 
 Repeating events expand into individual occurrences. Edited occurrences appear
 at their new times, cancelled occurrences show `cancelled`, and a deleted

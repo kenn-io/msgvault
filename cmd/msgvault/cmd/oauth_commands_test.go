@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	imaplib "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/store"
@@ -370,6 +371,15 @@ func TestCommandForcePreflightFinalReadHonorsCancellation(t *testing.T) {
 }
 
 func TestSyncFullCredentialDiscoveryHonorsCancellation(t *testing.T) {
+	checkCredentialCancellation(t, nil)
+}
+
+func TestSyncFullSelectedAccountCredentialCancellation(t *testing.T) {
+	checkCredentialCancellation(t, []string{"reader@example.test"})
+}
+
+func checkCredentialCancellation(t *testing.T, args []string) {
+	t.Helper()
 	resetSyncFullFlagsForTest(t)
 	_, state := setupCommandOAuth(t)
 	state.cfg.OAuth.ClientSecretsCommand = testutil.SecretCommand(t, "client-after-wait")
@@ -380,10 +390,10 @@ func TestSyncFullCredentialDiscoveryHonorsCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(withInvocation(t.Context(), state))
 	defer cancel()
 	command := &cobra.Command{Use: "sync-full", RunE: runSyncFullLocalForTest}
-	command.SetContext(ctx)
+	command.SetArgs(args)
 	result := make(chan error, 1)
 	done := make(chan struct{})
-	go func() { defer close(done); result <- command.Execute() }()
+	go func() { defer close(done); result <- command.ExecuteContext(ctx) }()
 	defer func() {
 		cancel()
 		select {
@@ -400,7 +410,11 @@ func TestSyncFullCredentialDiscoveryHonorsCancellation(t *testing.T) {
 	select {
 	case err := <-result:
 		require.ErrorIs(t, err, context.Canceled)
-		require.ErrorContains(t, err, "reader@example.test")
+		if len(args) == 0 {
+			require.ErrorContains(t, err, "reader@example.test")
+		} else {
+			require.True(t, importer.OnlyErrorsOf(err, context.Canceled), "%v", err)
+		}
 	case <-time.After(15 * time.Second):
 		require.FailNow(t, "credential discovery did not stop")
 	}

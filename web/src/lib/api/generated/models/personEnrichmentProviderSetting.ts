@@ -18,6 +18,7 @@ export interface PersonEnrichmentProviderSetting {
   max_retries: number;
   mode?: string;
   name: string;
+  notice?: string;
   num_results?: number;
   poll_endpoint?: string;
   poll_interval: string;

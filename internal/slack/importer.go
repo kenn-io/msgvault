@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -34,6 +37,8 @@ const (
 // convScope carries per-conversation state through the persist call chain.
 type convScope struct {
 	present         map[string]struct{} // nil unless this walk can cover the entire channel
+	retention       conversationpolicy.Tier
+	owners          map[string]bool
 	channelID       string
 	title           string
 	convID          int64
@@ -354,11 +359,14 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		return schedulingTime(a).Compare(schedulingTime(b))
 	})
 
-	total := len(convs)
+	pass := cmp.Or(state.HistoryPass, &HistoryPass{})
+	if pass.Skipped == nil {
+		pass.Skipped = map[string]bool{}
+	}
 	targets := map[string]sweepTarget{}
 	for idx := range convs {
 		c := &convs[idx]
-		if state.HistoryPass != nil && state.HistoryPass.Visited[c.ID] {
+		if pass.Visited[c.ID] {
 			continue
 		}
 		if err = ctx.Err(); err != nil {
@@ -380,14 +388,15 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		}
 		var cc *convScope
 		cc, err = imp.syncConversation(ctx, syncID, src.ID, c, opts, state, sum)
-		if state.HistoryPass != nil {
-			state.HistoryPass.FetchErrors += sum.FetchErrors - sum.refusedFetches - fetchErrors
-		}
+		pass.FetchErrors += sum.FetchErrors - sum.refusedFetches - fetchErrors
 		if err != nil {
 			return sum, err
 		}
-		if cc.membershipReady && state.EnsureConv(c.ID).Done {
-			targets[c.ID] = sweepTarget{convID: cc.convID, title: cc.title, toRecipients: cc.toRecipients}
+		delete(pass.Skipped, c.ID)
+		if cc.retention == conversationpolicy.Skip {
+			pass.Skipped[c.ID] = true
+		} else if cc.membershipReady && state.EnsureConv(c.ID).Done {
+			targets[c.ID] = sweepTarget{retention: cc.retention, convID: cc.convID, title: cc.title, toRecipients: cc.toRecipients}
 		}
 		if state.HistoryPass != nil {
 			if cc.refusedRecorded {
@@ -402,7 +411,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		sum.ConversationsProcessed++
 		if opts.Progress != nil {
 			opts.Progress(fmt.Sprintf("conversation %d/%d (%s): %d messages",
-				idx+1, total, conversationTitle(c, imp.res.displayName), sum.MessagesProcessed-before))
+				idx+1, len(convs), conversationTitle(c, imp.res.displayName), sum.MessagesProcessed-before))
 		}
 		// Flush checkpoint so an interrupted run resumes from this point.
 		if err = imp.checkpoint(ctx, syncID, state, sum); err != nil {
@@ -435,12 +444,12 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	}
 	if state.RepairPending && fetchErrors == 0 {
 		eligible := make(map[string]bool, len(convs))
-		for i := range convs {
-			eligible[convs[i].ID] = true
+		for _, c := range convs {
+			if !pass.Skipped[c.ID] {
+				eligible[c.ID] = true
+			}
 		}
-		if state.RepairComplete(eligible) {
-			state.RepairPending = false
-		}
+		state.RepairPending = !state.RepairComplete(eligible)
 	}
 	var fetchErr error
 	if fetchErrors > 0 {
@@ -559,6 +568,10 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	}
 	cc.opts.MediaConversation = attachmentpolicy.Conversation{
 		Type: conversationType(c), ParticipantCount: participantCount,
+	}
+	cc.retention, err = roomretention.Tier(ctx, imp.store, convID)
+	if err != nil || cc.retention == conversationpolicy.Skip {
+		return cc, err
 	}
 	// MPIM membership defines every message's "to" snapshot. A failed
 	// members call must hold both history and reply debt so the retry can
@@ -1402,6 +1415,26 @@ func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Messa
 func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convScope, m *Message, existing map[string]int64, sum *ImportSummary) error {
 	if m.Type != "message" || m.TS == "" {
 		return nil
+	}
+	if cc.retention == conversationpolicy.Stub {
+		if cc.owners == nil {
+			owners, err := roomretention.OwnerIDs(ctx, imp.store, cc.sourceID, participantIdentifierType)
+			if err != nil {
+				return err
+			}
+			cc.owners = owners
+		}
+		mine := func(id string) bool {
+			return id != "" && (id == imp.ownerID || cc.owners[id] || cc.owners[imp.res.identifierValue(id)])
+		}
+		id := sourceMessageID(cc.channelID, m.TS)
+		parent := m.ParentUserID
+		if m.Subtype == "thread_broadcast" && m.Root != nil && m.Root.User != "" {
+			parent = m.Root.User
+		}
+		if existing[id] == 0 && !mine(m.User) && !mine(parent) && !slices.ContainsFunc(m.MentionedUserIDs(), mine) {
+			return nil
+		}
 	}
 	if m.Subtype == "tombstone" {
 		// A deleted thread root persists in history and replies as a

@@ -20,6 +20,7 @@ import (
 
 	"github.com/gofrs/flock"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -331,7 +332,7 @@ func (m *Manifest) FormatSummary() string {
 	fmt.Fprintf(&sb, "Messages: %d\n", len(m.GmailIDs))
 
 	if m.Summary != nil {
-		fmt.Fprintf(&sb, "Total Size: %.2f MB\n", float64(m.Summary.TotalSizeBytes)/(1024*1024))
+		fmt.Fprintf(&sb, "Total Size: %s\n", export.FormatBytesLong(m.Summary.TotalSizeBytes))
 		if len(m.Summary.DateRange) == 2 && m.Summary.DateRange[0] != "" {
 			fmt.Fprintf(&sb, "Date Range: %s to %s\n", m.Summary.DateRange[0], m.Summary.DateRange[1])
 		}

@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -30,7 +30,7 @@ func TestAllDayDatesThroughProductionAdapter(t *testing.T) {
 		(2,1,'cancelled',1,'calendar_event','{"status":"cancelled","all_day":true}','2026-11-03T00:00:00Z',0);
 		INSERT INTO calendar_events(message_id,projection_version,content_hash,original_start_date) VALUES(2,4,'','2026-11-03')`)
 	require.NoError(t, err)
-	engine := query.NewLiveExploreEngine(st.DB(), path)
+	engine := analytics.NewLiveExploreEngine(st.DB(), path)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	srv := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Engine: engine, Logger: slog.New(slog.DiscardHandler)})
 	srv.SetAnalyticsEngine(engine, api.AnalyticsModeSQLFallback)

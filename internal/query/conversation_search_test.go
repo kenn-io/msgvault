@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/bodycontext"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -238,7 +240,7 @@ func TestConversationSearchSenderOccurrence(t *testing.T) {
 }
 
 type bodyUpdateDialect struct {
-	query.Dialect
+	querydialect.Dialect
 
 	afterReadiness func()
 }
@@ -254,9 +256,9 @@ func TestConversationSearchBodyReadinessSnapshot(t *testing.T) {
 	id := f.PersistEmail(storetest.EmailSpec{From: "writer@example.org", Body: "needle"})
 	_, err := f.Store.BackfillFTS(nil)
 	require.NoError(t, err)
-	var dialect query.Dialect = query.SQLiteQueryDialect{}
+	var dialect querydialect.Dialect = querydialect.SQLite{}
 	if f.Store.IsPostgreSQL() {
-		dialect = query.PostgreSQLQueryDialect{}
+		dialect = querydialect.PostgreSQL{}
 	}
 	// A concurrent edit invalidates the index after the readiness probe.
 	engine := query.NewEngineWithDialect(f.Store.DB(), bodyUpdateDialect{dialect, func() {
@@ -287,7 +289,7 @@ func TestConversationSearchBodyProbeBudget(t *testing.T) {
 
 	// The probe must fail excerpt extraction once it becomes a displayed hit.
 	_, err = grouped.SearchBodyConversations(t.Context(), search.Parse("needle"), 1, 1)
-	require.ErrorIs(t, err, query.ErrMessageBodySearchIndexStale)
+	require.ErrorIs(t, err, bodycontext.ErrIndexStale)
 }
 
 func TestConversationSearchHonorsReadSnapshotDuringRethread(t *testing.T) {
@@ -317,4 +319,28 @@ func TestConversationSearchHonorsReadSnapshotDuringRethread(t *testing.T) {
 	check(snapshot, f.ConvID)
 	release()
 	check(t.Context(), other)
+}
+
+func TestConversationSearchRelevancePages(t *testing.T) {
+	f := storetest.New(t)
+	best := f.PersistEmail(storetest.EmailSpec{Thread: "first", Subject: "Annual plan", Body: "details", SentAt: time.Unix(1000, 0).UTC()})
+	f.PersistEmail(storetest.EmailSpec{Thread: "first", Subject: "Reply", Body: "see the plan", SentAt: time.Unix(2000, 0).UTC()})
+	newest := f.PersistEmail(storetest.EmailSpec{Thread: "second", Subject: "Update", Body: "see the plan", SentAt: time.Unix(3000, 0).UTC()})
+	_, err := f.Store.BackfillFTS(nil)
+	require.NoError(t, err)
+	engine, ok := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()).(conversationEngine)
+	require.True(t, ok)
+	q := search.Parse("plan")
+	q.SortRelevance = true
+	for _, limit := range []int{1, 2} {
+		page, err := engine.SearchConversations(t.Context(), q, limit, 0)
+		require.NoError(t, err)
+		require.Len(t, page.Conversations, limit)
+		assert.Equal(t, best, page.Conversations[0].ID)
+		assert.Equal(t, limit == 1, page.HasMore)
+	}
+	page, err := engine.SearchConversations(t.Context(), q, 1, 1)
+	require.NoError(t, err)
+	require.Len(t, page.Conversations, 1)
+	assert.Equal(t, newest, page.Conversations[0].ID)
 }

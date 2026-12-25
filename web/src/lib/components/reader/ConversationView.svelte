@@ -426,6 +426,7 @@
       messageType: message.message_type,
       relatedMessageId: message.related_message_id,
       fromMe: message.is_from_me,
+      isDraft: message.is_draft,
       bodyOmitted: message.body_omitted,
       linkedMessageIds: message.linked_message_ids,
       body: message.body,

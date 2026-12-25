@@ -10,14 +10,15 @@ import (
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
 )
 
 var (
-	newBeeperClient            = beeper.NewClient
+	newBeeperClient            = desktop.NewClient
 	addBeeperTokenFile         string
 	noDefaultIdentityAddBeeper bool
 )
@@ -90,7 +91,7 @@ Examples:
 			if err != nil {
 				return err
 			}
-			if err := beeper.SaveToken(cfg.TokensDir(), token); err != nil {
+			if err := desktop.SaveToken(cfg.TokensDir(), token); err != nil {
 				return fmt.Errorf("save beeper token: %w", err)
 			}
 
@@ -145,7 +146,7 @@ Examples:
 
 // beeperClient builds a Beeper Desktop API client from the configured URL and
 // rate limit with a static token.
-func beeperClient(cfg *config.Config, token string) *beeper.Client {
+func beeperClient(cfg *config.Config, token string) *desktop.Client {
 	// An empty URL selects the client's loopback default.
 	return newBeeperClient(cfg.Beeper.URL,
 		func(context.Context) (string, error) { return token, nil },
@@ -154,7 +155,7 @@ func beeperClient(cfg *config.Config, token string) *beeper.Client {
 
 // beeperSourceDisplayName renders a human-readable source name, preferring
 // the network name ("Beeper WhatsApp") over the raw accountID.
-func beeperSourceDisplayName(acct beeper.Account) string {
+func beeperSourceDisplayName(acct wire.Account) string {
 	if acct.Network != "" {
 		return "Beeper " + acct.Network
 	}
@@ -166,7 +167,7 @@ func beeperSourceDisplayName(acct beeper.Account) string {
 // add-beeper to install a new token must not undo names set with
 // update-account, so only an empty name or one add-beeper itself would have
 // set gets the account's current default.
-func beeperRegistrationDisplayName(current sql.NullString, acct beeper.Account) (string, bool) {
+func beeperRegistrationDisplayName(current sql.NullString, acct wire.Account) (string, bool) {
 	name := strings.TrimSpace(current.String)
 	if name == "" || name == "Beeper "+acct.Network || name == "Beeper "+acct.AccountID {
 		return beeperSourceDisplayName(acct), false
@@ -176,7 +177,7 @@ func beeperRegistrationDisplayName(current sql.NullString, acct beeper.Account) 
 
 // beeperAccountOrigin annotates accounts that only chat data revealed, so it
 // is obvious why a source exists that Beeper's own account list never named.
-func beeperAccountOrigin(acct beeper.Account) string {
+func beeperAccountOrigin(acct wire.Account) string {
 	if acct.Discovered {
 		return " [found via chats; not listed by Beeper's accounts API]"
 	}
@@ -185,7 +186,7 @@ func beeperAccountOrigin(acct beeper.Account) string {
 
 // beeperSelfIdentity picks the best own-identity value for a Beeper account:
 // phone, then email, then the Beeper user ID.
-func beeperSelfIdentity(acct beeper.Account) string {
+func beeperSelfIdentity(acct wire.Account) string {
 	switch {
 	case acct.User.PhoneNumber != "":
 		return acct.User.PhoneNumber

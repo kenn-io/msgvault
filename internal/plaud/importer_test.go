@@ -358,3 +358,19 @@ func TestRepeatedListPageAndCancellationFailRun(t *testing.T) {
 	_, err = NewImporter(st, f).Import(ctx, opts)
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+func TestImporterNamesUntitledRecordingByLocalDate(t *testing.T) {
+	require := require.New(t)
+	st, src := registered(t)
+	f := sourceFixture("f")
+	r := f.recordings["f"]
+	r.File.Name = ""
+	f.recordings["f"], f.pages = r, [][]File{{r.File}}
+	_, err := NewImporter(st, f).WithLocation(time.FixedZone("east", 14*3600)).Import(t.Context(), ImportOptions{Identifier: "personal", AccountEmail: "user@example.com"})
+	require.NoError(err)
+	ids, err := st.MessageExistsBatch(src.ID, []string{"f"})
+	require.NoError(err)
+	message, err := st.GetMessageContext(t.Context(), ids["f"])
+	require.NoError(err)
+	assert.Equal(t, "Meeting on "+r.File.StartedAt.In(time.FixedZone("east", 14*3600)).Format(time.DateOnly), message.Subject)
+}

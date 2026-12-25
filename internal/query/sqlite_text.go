@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -483,7 +484,7 @@ func sqliteTextParticipantCondition(conversation string, participantIDs []int64)
 
 // buildSQLiteTextFilterConditions builds WHERE conditions from a TextFilter.
 // All conditions use the m. prefix for the messages table.
-func buildSQLiteTextFilterConditions(d Dialect, filter TextFilter) (string, []any) {
+func buildSQLiteTextFilterConditions(d querydialect.Dialect, filter TextFilter) (string, []any) {
 	conditions := []string{textMsgTypeFilter(), store.LiveMessagesWhere("m", false)}
 	var args []any
 
@@ -640,7 +641,7 @@ func eligibleTextContactExpr(alias string) string {
 
 // textAggSQLiteDimension returns the dimension definition for a text aggregate view.
 func textAggSQLiteDimension(
-	d Dialect, view TextViewType, granularity TimeGranularity,
+	d querydialect.Dialect, view TextViewType, granularity TimeGranularity,
 ) (aggDimension, error) {
 	switch view {
 	case TextViewContacts:

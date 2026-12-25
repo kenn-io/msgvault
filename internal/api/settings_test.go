@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -612,7 +613,7 @@ suppression_key_env = "SUPPRESSION_KEY"
 name = "exa-primary"
 kind = "exa"
 enabled = false
-api_key_env = "EXA_KEY"
+api_key_env = "EXA_API_KEY"
 allowed_identifiers = ["name", "email"]
 target_keys = ["attribute:bio"]
 retention_posture = "zero_retention"
@@ -636,16 +637,16 @@ max_requests_per_run = 5
 max_requests_per_day = 50
 `)
 
+	srv.store = storetest.New(t).Store
 	get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
 	requirements.Equal(http.StatusOK, get.Code, get.Body.String())
-	resp := performSettingsRequest(t, srv, http.MethodPut,
-		"/api/v1/settings/person-enrichment/providers/exa-primary", []byte(`{
+	body := []byte(`{
 "kind":"exa",
 "enabled":true,
 "endpoint":"https://api.exa.ai/search",
 "mode":"people",
 "allowed_identifiers":["name","email"],
-"target_keys":["attribute:bio"],
+"target_keys":["attribute:location"],
 "allow_sensitive_targets":false,
 "retention_posture":"zero_retention",
 "training_posture":"no_training",
@@ -654,7 +655,21 @@ max_requests_per_day = 50
 "max_retries":5,
 "max_requests_per_run":20,
 "max_requests_per_day":100
-}`), get.Header().Get("ETag"), "")
+}`)
+	put := func(body []byte) *httptest.ResponseRecorder {
+		return performSettingsRequest(t, srv, http.MethodPut, "/api/v1/settings/person-enrichment/providers/exa-primary", body, get.Header().Get("ETag"), "")
+	}
+	before, err := os.ReadFile(path)
+	requirements.NoError(err)
+	empty := put(bytes.ReplaceAll(body, []byte(`"attribute:location"`), nil))
+	requirements.Equal(http.StatusUnprocessableEntity, empty.Code)
+	assertions.Contains(empty.Body.String(), "fields for the provider to fill in")
+	invalid := put(body)
+	requirements.Equal(http.StatusUnprocessableEntity, invalid.Code, invalid.Body.String())
+	after, err := os.ReadFile(path)
+	requirements.NoError(err)
+	assertions.Equal(before, after)
+	resp := put(bytes.ReplaceAll(body, []byte("attribute:location"), []byte(store.AttributeUniversalIDLocation)))
 	requirements.Equal(http.StatusOK, resp.Code, resp.Body.String())
 	loaded, err := config.Load(path, "")
 	requirements.NoError(err)
@@ -664,6 +679,10 @@ max_requests_per_day = 50
 	assertions.Equal(int64(20), loaded.People.Enrichment.Providers[0].MaxRequestsPerRun)
 	assertions.Equal("sixtyfour-primary", loaded.People.Enrichment.Providers[1].Name)
 	assertions.Equal(int64(50), loaded.People.Enrichment.Providers[1].MaxRequestsPerDay)
+	get = performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+	duplicate := performSettingsRequest(t, srv, http.MethodPut, "/api/v1/settings/person-enrichment/providers/exa-copy", bytes.ReplaceAll(body, []byte("attribute:location"), []byte(store.AttributeUniversalIDLocation)), get.Header().Get("ETag"), "")
+	requirements.Equal(http.StatusUnprocessableEntity, duplicate.Code)
+	assertions.Contains(duplicate.Body.String(), "exa-primary")
 }
 
 func TestPatchSettingsFirstEnrichmentEnableGeneratesPrivateSuppressionKey(t *testing.T) {
@@ -2533,4 +2552,37 @@ func TestPatchSettingsLocalKata(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSettingsInvalidProviderName(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, `[[people.enrichment.providers]]
+name = "suppression"
+kind = "exa"
+enabled = true
+endpoint = "https://api.exa.ai/search"
+`)
+	resp := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, resp.Code)
+	assert.Contains(t, resp.Body.String(), `"notice":`)
+}
+
+func TestSettingsReadsInvalidEnabledProvider(t *testing.T) {
+	t.Parallel()
+	srv, _ := newSettingsTestServer(t, `[people.enrichment]
+enabled = true
+[[people.enrichment.providers]]
+name = "exa-primary"
+kind = "exa"
+enabled = true
+endpoint = "https://provider.example/search?token=example-credential"
+`)
+	get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	assert.NotContains(t, get.Body.String(), "example-credential")
+	var settings SettingsResponse
+	require.NoError(t, json.Unmarshal(get.Body.Bytes(), &settings))
+	require.Len(t, settings.PersonEnrichmentProviders, 1)
+	provider := settings.PersonEnrichmentProviders[0]
+	assert.Empty(t, provider.Endpoint)
+	assert.Nil(t, provider.Credential)
 }

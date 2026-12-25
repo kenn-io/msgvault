@@ -74,6 +74,9 @@ type Attachment struct {
 	MimeType string
 	// Filename is the base file name from the URI.
 	Filename string
+	// Unkeyed marks an attachment earlier parsers did not read, so a message
+	// archived without it updates in place.
+	Unkeyed bool
 }
 
 // Reaction is a reaction attached to a message.

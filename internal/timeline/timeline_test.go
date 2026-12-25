@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 	_ "time/tzdata"
@@ -1385,8 +1386,10 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		assert.Equal("burst", relTL.History[1].Kind)
 	})
 
-	t.Run("undated relationship view includes older completed recurring series", func(t *testing.T) {
-		require, assert := require.New(t), assert.New(t)
+	const cancelled = `"status":"cancelled"`
+	testSeries := func(t *testing.T, rule string, dated bool, editsByYear map[int]string) *timeline.Timeline {
+		t.Helper()
+		require := require.New(t)
 		fresh := storetest.New(t)
 		colleaguePart := fresh.EnsureParticipant("former-colleague@example.test", "Former Colleague", "example.test")
 		_, _, err := fresh.Store.CreatePersonFromParticipant(colleaguePart)
@@ -1396,20 +1399,39 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.NoError(err)
 		require.NoError(fresh.Store.UpdateSourceSyncConfig(t.Context(), calSrc.ID, `{"calendar_id":"owner@example.test","time_zone":"UTC"}`))
 
-		// Completed 3-occurrence weekly series from March 2023 (over 3 years before clock in Oct 2026).
+		const key = "Lunch"
 		seriesStart := time.Date(2023, 3, 1, 15, 0, 0, 0, time.UTC)
+		if rule == "FREQ=MONTHLY" && !dated {
+			seriesStart = time.Date(2026, 10, 1, 15, 0, 0, 0, time.UTC)
+		}
+		recurrence, err := json.Marshal(strings.Split("RRULE:"+rule, "\n"))
+		require.NoError(err)
 		seriesEnd := seriesStart.Add(30 * time.Minute)
-		rawSeries := fmt.Sprintf(`{"id":"evt-old-series","status":"confirmed","start":{"dateTime":%q,"timeZone":"UTC"},"end":{"dateTime":%q,"timeZone":"UTC"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=3"],"attendees":[{"email":"former-colleague@example.test","displayName":"Former Colleague"}]}`,
-			seriesStart.Format(time.RFC3339), seriesEnd.Format(time.RFC3339))
+		rawSeries := fmt.Sprintf(`{"id":%q,"status":"confirmed","start":{"dateTime":%q,"timeZone":"UTC"},"end":{"dateTime":%q,"timeZone":"UTC"},"recurrence":%s,"attendees":[{"email":"former-colleague@example.test","displayName":"Former Colleague"}]}`,
+			key, seriesStart.Format(time.RFC3339), seriesEnd.Format(time.RFC3339), recurrence)
 		seriesID, err := fresh.Store.PersistMessage(&store.MessagePersistData{
-			Message:      &store.Message{SourceID: calSrc.ID, SourceMessageID: "cal-old-series", MessageType: "calendar_event", SentAt: sql.NullTime{Time: seriesStart, Valid: true}, Subject: sql.NullString{String: "2023 Weekly Sync", Valid: true}},
-			Conversation: &store.ConversationPersistData{SourceConversationID: "cal-old-series", ConversationType: "calendar", Title: "2023 Weekly Sync"},
+			Message:      &store.Message{SourceID: calSrc.ID, SourceMessageID: key, MessageType: "calendar_event", SentAt: sql.NullTime{Time: seriesStart, Valid: true}, Subject: sql.NullString{String: key, Valid: true}},
+			Conversation: &store.ConversationPersistData{SourceConversationID: key, ConversationType: "calendar", Title: key},
 			RawMIME:      []byte(rawSeries), RawFormat: "gcal_json",
 			Metadata: &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
 		})
 		require.NoError(err)
 		require.NoError(fresh.Store.ReplaceMessageRecipients(seriesID, "to", []int64{colleaguePart}, []string{"Former Colleague"}))
-
+		for year, fields := range editsByYear {
+			at := seriesStart.AddDate(year-seriesStart.Year(), 0, 0)
+			id := fmt.Sprintf("%s_%s", key, at.Format("20060102T150405Z"))
+			raw := fmt.Sprintf(`{"id":%q,%s,"recurringEventId":%q,"originalStartTime":{"dateTime":%q,"timeZone":"UTC"}}`, id, fields, key, at.Format(time.RFC3339))
+			editID, err := fresh.Store.PersistMessage(&store.MessagePersistData{
+				Message:      &store.Message{SourceID: calSrc.ID, SourceMessageID: id, MessageType: "calendar_event", SentAt: sql.NullTime{Time: at, Valid: true}},
+				Conversation: &store.ConversationPersistData{SourceConversationID: key, ConversationType: "calendar", Title: key},
+				RawMIME:      []byte(raw), RawFormat: "gcal_json",
+				Metadata: &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
+			})
+			require.NoError(err)
+			if fields != cancelled {
+				require.NoError(fresh.Store.ReplaceMessageRecipients(editID, "to", []int64{colleaguePart}, []string{"Former Colleague"}))
+			}
+		}
 		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = proj.RunOnce(t.Context())
@@ -1420,11 +1442,56 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Location: time.UTC,
 			Clock:    func() time.Time { return time.Date(2026, 10, 22, 18, 0, 0, 0, time.UTC) },
 		}
-		tl, err := timeline.Build(t.Context(), freshSrc, timeline.Request{
+		req := timeline.Request{
 			With:  "former-colleague@example.test",
 			Scope: timeline.Scope{Owner: true, AllowCalendar: true},
-		})
+		}
+		if dated {
+			req.From, req.To = "2023-03-01", "2023-03-31"
+		}
+		tl, err := timeline.Build(t.Context(), freshSrc, req)
 		require.NoError(err)
+		return tl
+	}
+	t.Run("undated relationship view warns about partial series", func(t *testing.T) {
+		assert.True(t, testSeries(t, "FREQ=MONTHLY", false, nil).Truncated)
+		assert.True(t, testSeries(t, "FREQ=MONTHLY;COUNT=24", false, nil).Truncated)
+		assert.False(t, testSeries(t, "FREQ=MONTHLY", true, nil).Truncated)
+	})
+	t.Run("excluded dates do not count as omitted history", func(t *testing.T) {
+		tl := testSeries(t, "FREQ=YEARLY;COUNT=4\nEXDATE:20230301T150000Z,20240301T150000Z,20250301T150000Z", false, nil)
+		require.Len(t, tl.History, 1)
+		assert.False(t, tl.Truncated)
+	})
+	t.Run("a meeting underway when history begins is not omitted", func(t *testing.T) {
+		tl := testSeries(t, "FREQ=YEARLY;COUNT=4\nEXDATE:20230301T150000Z,20240301T150000Z,20250301T150000Z\nRDATE:20251022T174500Z", false, nil)
+		require.Len(t, tl.History, 2)
+		assert.False(t, tl.Truncated)
+	})
+	t.Run("a meeting moved into the window is not omitted", func(t *testing.T) {
+		tl := testSeries(t, "FREQ=YEARLY;COUNT=5", false, map[int]string{
+			2023: cancelled, 2024: cancelled, 2025: cancelled,
+			2027: `"status":"confirmed","start":{"dateTime":"2026-11-01T15:00:00Z","timeZone":"UTC"},"end":{"dateTime":"2026-11-01T15:30:00Z","timeZone":"UTC"}`,
+		})
+		require.Len(t, tl.History, 2)
+		assert.Equal(t, "2026-11-01", tl.History[0].Time.UTC().Format(time.DateOnly))
+		assert.False(t, tl.Truncated)
+	})
+	t.Run("cancelled dates outside the window do not count as omitted meetings", func(t *testing.T) {
+		tl := testSeries(t, "FREQ=YEARLY;COUNT=5", false, map[int]string{2023: cancelled, 2024: cancelled, 2025: cancelled, 2027: cancelled})
+		require.Len(t, tl.History, 1)
+		assert.False(t, tl.Truncated)
+	})
+	t.Run("a remaining future date counts as omitted", func(t *testing.T) {
+		assert.True(t, testSeries(t, "FREQ=YEARLY;COUNT=5", false, map[int]string{2023: cancelled, 2024: cancelled, 2025: cancelled}).Truncated)
+	})
+	t.Run("extra date before the history window", func(t *testing.T) {
+		assert.True(t, testSeries(t, "FREQ=WEEKLY;COUNT=3\nRDATE:20210101T150000Z", false, nil).Truncated)
+	})
+	t.Run("undated relationship view includes older completed recurring series", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		tl := testSeries(t, "FREQ=WEEKLY;COUNT=3", false, nil)
+		assert.False(tl.Truncated)
 		require.Len(tl.History, 3, "undated relationship view must include completed recurring series older than 1 year")
 		assert.Equal("2023-03-15", tl.History[0].Time.UTC().Format(time.DateOnly))
 		assert.Equal("2023-03-08", tl.History[1].Time.UTC().Format(time.DateOnly))

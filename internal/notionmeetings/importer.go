@@ -40,10 +40,19 @@ type Importer struct {
 	store  *store.Store
 	client Source
 	now    func() time.Time
+	// location is the time zone for the date in an untitled meeting's name.
+	location *time.Location
 }
 
 func NewImporter(st *store.Store, client Source) *Importer {
-	return &Importer{store: st, client: client, now: time.Now}
+	return &Importer{store: st, client: client, now: time.Now, location: time.Local}
+}
+
+// WithLocation sets the time zone for the date in an untitled meeting's name.
+// The default is the computer's.
+func (imp *Importer) WithLocation(loc *time.Location) *Importer {
+	imp.location = loc
+	return imp
 }
 
 // WithUserSource resolves attendees with a separate workspace users token.
@@ -502,7 +511,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			}
 		}
 
-		snapshot, snapshotErr := hydrated.ArchiveSnapshot(source.ID, opts.Identifier, opts.AccountEmail)
+		snapshot, snapshotErr := hydrated.ArchiveSnapshot(source.ID, opts.Identifier, opts.AccountEmail, imp.location)
 		if snapshotErr != nil {
 			sum.Errors++
 			hardErrors = append(hardErrors, fmt.Errorf("meeting %s: build archive snapshot: %w", id, snapshotErr))

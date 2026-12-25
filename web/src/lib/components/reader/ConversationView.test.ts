@@ -257,6 +257,15 @@ describe('ConversationView', () => {
     expect(scroller.scrollTop).toBe(70);
   });
 
+  it('passes the draft mark from the window to the card', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 1, messages: [{ ...message(1), is_draft: true }],
+      has_before: false, has_after: false, total: 1
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 1, titleAnchorId: 1 });
+    expect(await screen.findByText('Draft')).toBeTruthy();
+  });
+
   it('passes linked message IDs from the window to the card', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
       id: 7, anchor_id: 1, messages: [{ ...message(1), linked_message_ids: [8] }],

@@ -195,7 +195,7 @@ incomplete scans. --probe validates access without archive writes.`,
 			}
 			email := emails[i]
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Twenty meetings for %s\n", source.Identifier)
-			summary, importErr := twenty.NewImporter(st, clients[i]).Import(cmd.Context(), twenty.ImportOptions{Identifier: source.Identifier, AccountEmail: email, Full: syncTwentyFull, Limit: syncTwentyLimit, StartedAfter: after, Progress: func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) }})
+			summary, importErr := twenty.NewImporter(st, clients[i]).WithLocation(dayLocation(state)).Import(cmd.Context(), twenty.ImportOptions{Identifier: source.Identifier, AccountEmail: email, Full: syncTwentyFull, Limit: syncTwentyLimit, StartedAfter: after, Progress: func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) }})
 			if summary != nil {
 				pendingWrites += summary.MeetingsAdded + summary.MeetingsUpdated
 			}
@@ -250,7 +250,7 @@ func runConfiguredTwentySync(ctx context.Context, st *store.Store, source config
 	if err != nil {
 		return recordSyncAttempt(ctx, twenty.SourceType, source.Identifier, err)
 	}
-	summary, importErr := twenty.NewImporter(st, client).Import(ctx, twenty.ImportOptions{Identifier: source.Identifier, AccountEmail: email})
+	summary, importErr := twenty.NewImporter(st, client).WithLocation(dayLocation(invocationFromContext(ctx))).Import(ctx, twenty.ImportOptions{Identifier: source.Identifier, AccountEmail: email})
 	run := meetingSyncRun{provider: "twenty", identifier: source.Identifier, err: importErr}
 	if summary != nil {
 		run.writes = summary.MeetingsAdded + summary.MeetingsUpdated

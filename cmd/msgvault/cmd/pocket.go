@@ -177,7 +177,7 @@ The daemon reads API keys from the configured environment variables.`, Args: cob
 			sourceOpts := opts
 			sourceOpts.AccountEmail = email
 			sourceOpts.Identifier = src.Identifier
-			return pocket.NewImporter(st, client).Import(ctx, sourceOpts)
+			return pocket.NewImporter(st, client).WithLocation(dayLocation(state)).Import(ctx, sourceOpts)
 		}, func(src config.PocketSource, sum *pocket.ImportSummary) {
 			if sum != nil {
 				total.MeetingsAdded += sum.MeetingsAdded
@@ -238,7 +238,7 @@ func runConfiguredPocketSync(ctx context.Context, st *store.Store, src config.Po
 	if err != nil {
 		return recordSyncAttempt(ctx, pocket.SourceType, src.Identifier, err)
 	}
-	sum, err := pocket.NewImporter(st, client).Import(ctx, pocket.ImportOptions{Identifier: src.Identifier, AccountEmail: email})
+	sum, err := pocket.NewImporter(st, client).WithLocation(dayLocation(invocationFromContext(ctx))).Import(ctx, pocket.ImportOptions{Identifier: src.Identifier, AccountEmail: email})
 	_ = recordSyncAttempt(ctx, pocket.SourceType, src.Identifier, err)
 	return finishPocketImport(ctx, sum, err, func(refreshCtx context.Context) error {
 		return rebuildCacheAfterScheduledSync(refreshCtx, "pocket:"+src.Identifier)

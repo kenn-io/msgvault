@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -63,7 +64,7 @@ func printInitDBStats(w io.Writer, info HTTPStoreInfo, dbLabel string, stats *st
 	_, _ = fmt.Fprintf(w, "  Attachments: %d\n", stats.AttachmentCount)
 	_, _ = fmt.Fprintf(w, "  Labels:      %d\n", stats.LabelCount)
 	_, _ = fmt.Fprintf(w, "  Sources:     %d\n", stats.SourceCount)
-	_, _ = fmt.Fprintf(w, "  Size:        %.2f MB\n", float64(stats.DatabaseSize)/(1024*1024))
+	_, _ = fmt.Fprintf(w, "  Size:        %s\n", export.FormatBytesLong(stats.DatabaseSize))
 }
 
 func init() {

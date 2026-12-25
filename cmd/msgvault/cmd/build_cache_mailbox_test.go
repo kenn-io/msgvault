@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/query"
+	queryanalytics "go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
@@ -59,7 +60,7 @@ func TestBuildCacheProviderMailboxRepair(t *testing.T) {
 			analytics := filepath.Join(root, "analytics")
 			_, err = cachebuild.Build(t.Context(), path, analytics, true)
 			requirements.NoError(err)
-			engine, err := query.NewDuckDBEngine(t.Context(), analytics, path, st.DB())
+			engine, err := queryanalytics.Open(t.Context(), analytics, path, st.DB())
 			requirements.NoError(err)
 			t.Cleanup(func() { assertions.NoError(engine.Close()) })
 			check := func(want int64) {

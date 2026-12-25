@@ -86,7 +86,7 @@ func TestArchiveSnapshot(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	snapshot, err := sampleMeeting().ArchiveSnapshot(7, "mac", "you@example.com")
+	snapshot, err := sampleMeeting().ArchiveSnapshot(7, "mac", "you@example.com", time.UTC)
 	require.NoError(err)
 
 	assert.Equal(int64(7), snapshot.SourceID)
@@ -137,7 +137,7 @@ func TestArchiveSnapshot(t *testing.T) {
 	assert.Equal(true, metadata["has_summary"])
 	assert.InDelta(float64(1), metadata["name_only_participants"], 0)
 
-	again, err := sampleMeeting().ArchiveSnapshot(7, "mac", "you@example.com")
+	again, err := sampleMeeting().ArchiveSnapshot(7, "mac", "you@example.com", time.UTC)
 	require.NoError(err)
 	assert.Equal(snapshot.Raw, again.Raw, "raw evidence is deterministic")
 	assert.Equal(snapshot.Metadata, again.Metadata)
@@ -151,7 +151,7 @@ func TestArchiveSnapshotOmitsFallbackNotesFromSummary(t *testing.T) {
 	meeting.ManualNotes = ""
 	meeting.Participants = nil
 
-	snapshot, err := meeting.ArchiveSnapshot(7, "mac", "you@example.com")
+	snapshot, err := meeting.ArchiveSnapshot(7, "mac", "you@example.com", time.UTC)
 	require.NoError(err)
 
 	assert.Equal("Weekly sync\nWhen: 2026-09-01 14:00 - 14:45\n\nTranscript:\n[10:00:01] You: hello", snapshot.Body)
@@ -168,31 +168,31 @@ func TestArchiveSnapshotTimes(t *testing.T) {
 	byDuration := sampleMeeting()
 	byDuration.EndTime = ""
 	byDuration.DurationSeconds = 600
-	snapshot, err := byDuration.ArchiveSnapshot(7, "mac", "you@example.com")
+	snapshot, err := byDuration.ArchiveSnapshot(7, "mac", "you@example.com", time.UTC)
 	require.NoError(err)
 	assert.Contains(snapshot.Body, "When: 2026-09-01 14:00 - 14:10\n")
 
 	backwards := sampleMeeting()
 	backwards.EndTime = "2026-09-01T13:00:00Z"
 	backwards.DurationSeconds = 0
-	snapshot, err = backwards.ArchiveSnapshot(7, "mac", "you@example.com")
+	snapshot, err = backwards.ArchiveSnapshot(7, "mac", "you@example.com", time.UTC)
 	require.NoError(err)
 	assert.Contains(snapshot.Body, "When: 2026-09-01 14:00\n")
 
 	untitled := sampleMeeting()
 	untitled.Title = "  "
-	snapshot, err = untitled.ArchiveSnapshot(7, "mac", "you@example.com")
+	snapshot, err = untitled.ArchiveSnapshot(7, "mac", "you@example.com", time.FixedZone("east", 14*3600))
 	require.NoError(err)
-	assert.Equal("Meeting on 2026-09-01", snapshot.Title)
+	assert.Equal("Meeting on 2026-09-02", snapshot.Title)
 
 	unparseable := sampleMeeting()
 	unparseable.StartTime = "soon"
-	_, err = unparseable.ArchiveSnapshot(7, "mac", "you@example.com")
+	_, err = unparseable.ArchiveSnapshot(7, "mac", "you@example.com", time.UTC)
 	require.ErrorContains(err, "start_time")
 
 	noCreatedAt := sampleMeeting()
 	noCreatedAt.CreatedAt = ""
-	_, err = noCreatedAt.ArchiveSnapshot(7, "mac", "you@example.com")
+	_, err = noCreatedAt.ArchiveSnapshot(7, "mac", "you@example.com", time.UTC)
 	assert.ErrorContains(err, "created_at")
 }
 
@@ -205,7 +205,7 @@ func TestArchiveSnapshotFillsBlankNameFromDuplicateParticipant(t *testing.T) {
 		{Name: "Alice Example", Email: "ALICE@example.com", Source: "manual"},
 	}
 
-	snapshot, err := meeting.ArchiveSnapshot(7, "mac", "you@example.com")
+	snapshot, err := meeting.ArchiveSnapshot(7, "mac", "you@example.com", time.UTC)
 	require.NoError(err)
 
 	assert.Equal([]meetingarchive.Person{{Name: "Alice Example", Email: "alice@example.com"}}, snapshot.Attendees)

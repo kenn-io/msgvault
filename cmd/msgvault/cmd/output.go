@@ -8,13 +8,15 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/textutil"
 )
+
+// newTableWriter and padRight align command-line columns by terminal cells.
+var newTableWriter, padRight = textutil.NewTableWriter, textutil.PadRight
 
 // Common flag variables used across aggregate commands.
 var (
@@ -74,7 +76,7 @@ func addCommonAggregateFlags(cmd *cobra.Command) {
 func outputAggregateTable(
 	rows []query.AggregateRow, keyHeader string,
 ) {
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	w := newTableWriter(os.Stdout)
 	_, _ = fmt.Fprintf(
 		w, "%s\tCOUNT\tSIZE\tATT SIZE\n",
 		strings.ToUpper(keyHeader),
@@ -125,12 +127,15 @@ func formatSize(bytes int64) string {
 		KB = 1024
 		MB = 1024 * KB
 		GB = 1024 * MB
+		TB = 1024 * GB
 	)
 
 	switch {
-	case bytes >= GB:
+	case float64(bytes) >= 1023.95*GB:
+		return fmt.Sprintf("%.1fT", float64(bytes)/float64(TB))
+	case float64(bytes) >= 1023.95*MB:
 		return fmt.Sprintf("%.1fG", float64(bytes)/float64(GB))
-	case bytes >= MB:
+	case float64(bytes) >= 1023.95*KB:
 		return fmt.Sprintf("%.1fM", float64(bytes)/float64(MB))
 	case bytes >= KB:
 		return fmt.Sprintf("%.1fK", float64(bytes)/float64(KB))

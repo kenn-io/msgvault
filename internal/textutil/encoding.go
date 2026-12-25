@@ -3,13 +3,17 @@ package textutil
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/gogs/chardet"
+	"go.kenn.io/kit/textdecode"
 	"go.kenn.io/kit/tui/termtext"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
@@ -18,6 +22,33 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/traditionalchinese"
 )
+
+// IsNonASCIIUTF8 distinguishes UTF-8 text from ASCII escape encodings and NUL-padded text.
+func IsNonASCIIUTF8(data []byte) bool {
+	return bytes.IndexByte(data, 0) < 0 && utf8.Valid(data) && utf8.RuneCount(data) < len(data)
+}
+
+// DecodeDeclared returns UTF-8 text and its declared encoding, or two empty
+// strings when the caller should fall back to charset detection.
+func DecodeDeclared(data []byte, label string, isHTML bool) (string, string) {
+	if IsNonASCIIUTF8(data) {
+		return string(data), "utf-8"
+	}
+	if suffix, ok := strings.CutPrefix(strings.ToLower(label), "cp-"); ok {
+		if n, err := strconv.Atoi(suffix); err == nil && n >= 28591 && n <= 28606 {
+			label = "iso-8859-" + strconv.Itoa(n-28590)
+		}
+	}
+	reader, name, err := textdecode.NewReader(context.Background(), bytes.NewReader(data), label, isHTML)
+	if err != nil || name == "" {
+		return "", ""
+	}
+	decoded, err := io.ReadAll(reader)
+	if err != nil {
+		return "", ""
+	}
+	return string(decoded), name
+}
 
 // WithoutUTF8BOM removes a leading UTF-8 BOM before parsing bytes.
 func WithoutUTF8BOM(reader io.Reader) io.Reader {

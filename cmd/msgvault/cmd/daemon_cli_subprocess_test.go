@@ -36,6 +36,15 @@ func TestHelperProcess(t *testing.T) {
 		os.Exit(130)
 	case "exit3":
 		os.Exit(3)
+	case "startup-error":
+		_, _ = fmt.Fprintln(os.Stderr, "Error: start API server: listen tcp 127.0.0.1:8080: bind: address already in use")
+		_, _ = fmt.Fprintln(os.Stderr, "hint: check 'msgvault daemon status'")
+		os.Exit(7)
+	case "startup-silent":
+		os.Exit(7)
+	case "startup-no-error-line":
+		_, _ = fmt.Fprintln(os.Stderr, "applying database upgrade")
+		os.Exit(7)
 	case "stdout-stderr-ok":
 		_, _ = fmt.Fprintln(os.Stdout, "cache build detail")
 		_, _ = fmt.Fprintln(os.Stderr, "cache build warning")
@@ -80,7 +89,7 @@ func TestDaemonCLICompletedImportAfterCancel(t *testing.T) {
 }
 
 func TestDaemonCLIImportCancellation(t *testing.T) {
-	for _, command := range []string{"import-mbox", "import-whatsapp"} {
+	for _, command := range []string{"import-mbox", "import-whatsapp", "sync-full"} {
 		t.Run(command, func(t *testing.T) {
 			stdout, err := cancelImport(t, command)
 			require.EqualError(t, err, cliSubprocessExitSentinel)

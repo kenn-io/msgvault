@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/tui/render"
 )
 
 const peoplePromotionInstruction = "Press p to promote this contact before editing attributes."
@@ -677,7 +678,7 @@ func (m Model) renderPeopleFormOverlay(background string) string {
 	if content == "" {
 		return background
 	}
-	modal := m.styles.modal.Render(content)
+	modal := m.styles.Modal.Render(content)
 	bgLines := strings.Split(background, "\n")
 	modalLines := strings.Split(modal, "\n")
 	startLine := max((len(bgLines)-len(modalLines))/2, 0)
@@ -690,7 +691,7 @@ func (m Model) renderPeopleFormOverlay(background string) string {
 		}
 		backgroundLine := bgLines[lineIndex]
 		var composite strings.Builder
-		left := truncateToWidth(backgroundLine, leftPadding)
+		left := render.TruncateToWidth(backgroundLine, leftPadding)
 		composite.WriteString(left)
 		if width := lipgloss.Width(left); width < leftPadding {
 			composite.WriteString(strings.Repeat(" ", leftPadding-width))
@@ -698,7 +699,7 @@ func (m Model) renderPeopleFormOverlay(background string) string {
 		composite.WriteString(modalLine)
 		rightStart := leftPadding + modalWidth
 		if rightStart < lipgloss.Width(backgroundLine) {
-			composite.WriteString(skipToWidth(backgroundLine, rightStart))
+			composite.WriteString(render.SkipToWidth(backgroundLine, rightStart))
 		}
 		bgLines[lineIndex] = composite.String()
 	}
@@ -734,7 +735,7 @@ func (m Model) peopleNewFieldFormView() string {
 		cardinality = "Multiple"
 	}
 	lines := []string{
-		m.styles.modalTitle.Render("New custom field"), "",
+		m.styles.ModalTitle.Render("New custom field"), "",
 		line(peopleFieldFocusName, "Name", form.nameInput.View()),
 		line(peopleFieldFocusType, "Type", "‹ "+kind+" ›"),
 		line(peopleFieldFocusCardinality, "Cardinality", "‹ "+cardinality+" ›"),
@@ -743,7 +744,7 @@ func (m Model) peopleNewFieldFormView() string {
 	if form.submitting {
 		lines = append(lines, "", "Saving field...")
 	} else if form.notice != "" {
-		lines = append(lines, "", m.styles.err.Render(strings.Join(wrapText(form.notice, 60), "\n")))
+		lines = append(lines, "", m.styles.Err.Render(strings.Join(render.WrapText(form.notice, 60), "\n")))
 	}
 	lines = append(lines, "", "Tab moves · Esc cancels")
 	return strings.Join(lines, "\n")
@@ -789,7 +790,7 @@ func (m Model) peopleAttributeValueFormView() string {
 	if form.longText {
 		valueView = "\n" + form.valueTextarea.View()
 	}
-	lines := []string{m.styles.modalTitle.Render(title), "", "Value: " + valueView}
+	lines := []string{m.styles.ModalTitle.Render(title), "", "Value: " + valueView}
 	if form.staleConflict {
 		lines = append(lines, "")
 		if !form.staleReloadPending && form.serverValuePresent {
@@ -800,7 +801,7 @@ func (m Model) peopleAttributeValueFormView() string {
 	if form.submitting {
 		lines = append(lines, "", "Saving value...")
 	} else if form.notice != "" {
-		lines = append(lines, "", m.styles.err.Render(strings.Join(wrapText(form.notice, 60), "\n")))
+		lines = append(lines, "", m.styles.Err.Render(strings.Join(render.WrapText(form.notice, 60), "\n")))
 	}
 	if form.longText {
 		lines = append(lines, "", "Ctrl+S saves · Enter inserts newline · Esc cancels")

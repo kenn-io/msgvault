@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/tui/render"
 )
 
 // PeopleInferenceControlBackend provides status and reversible safety controls
@@ -242,7 +243,7 @@ func (m Model) peopleControlsParts() (string, string, string, int) {
 		if configured == "" {
 			configured = "none"
 		}
-		lines = append(lines, "Configured: "+configured, strings.Join(wrapText("Fingerprint: "+textutil.SanitizeTerminal(status.ConfiguredFingerprint), max(m.width, 20)), "\n"))
+		lines = append(lines, "Configured: "+configured, strings.Join(render.WrapText("Fingerprint: "+textutil.SanitizeTerminal(status.ConfiguredFingerprint), max(m.width, 20)), "\n"))
 		if status.ConfiguredEnabled {
 			lines = append(lines, "People inference: enabled")
 		} else {
@@ -262,7 +263,7 @@ func (m Model) peopleControlsParts() (string, string, string, int) {
 		default:
 			lines = append(lines, "Revoke consent for "+textutil.SanitizeTerminal(s.confirmProfile)+"?")
 		}
-		lines = append(lines, strings.Join(wrapText("Fingerprint: "+textutil.SanitizeTerminal(s.confirmFingerprint), max(m.width, 20)), "\n"))
+		lines = append(lines, strings.Join(render.WrapText("Fingerprint: "+textutil.SanitizeTerminal(s.confirmFingerprint), max(m.width, 20)), "\n"))
 		actions = "[y] Confirm  [n/Esc] Cancel"
 	} else if s.pending {
 		actions = "Applying people inference change…"
@@ -277,5 +278,5 @@ func (m Model) peopleControlsParts() (string, string, string, int) {
 		}
 		actions += "\n[r] Refresh  [Esc] Back" + m.settingsRestartAction()
 	}
-	return m.styles.titleBar.Render("People inference controls"), strings.Join(lines, "\n"), actions, focus
+	return m.styles.TitleBar.Render("People inference controls"), strings.Join(lines, "\n"), actions, focus
 }

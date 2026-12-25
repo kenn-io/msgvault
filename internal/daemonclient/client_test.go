@@ -1109,7 +1109,13 @@ func TestGeneratedNonStreamingBusyRetryDisabledWithNegativeLimit(t *testing.T) {
 	require.True(ok, "expected OperationInProgressError, got %T: %v", err, err)
 	assert.Equal("msgvault activity has been running for 9m26s", busy.Message)
 	assert.Equal(int64(1), hits.Load(), "fails immediately without retrying")
-	assert.Equal("daemon request failed (503, operation_in_progress)", SafeMCPError(err).Error())
+	assert.Equal("daemon busy: msgvault activity has been running for 9m26s; retry later", SafeMCPError(err).Error())
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err = c.RunCLICommand(ctx, CLIRunRequest{Args: []string{"embeddings", "list"}}, nil)
+	require.ErrorAs(err, &busy)
+	assert.Equal(int64(2), hits.Load())
 }
 
 type boundaryErrorReader struct {

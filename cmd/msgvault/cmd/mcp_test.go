@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 )
 
 func TestMCPToolSummaryFlagsExist(t *testing.T) {
@@ -229,13 +230,13 @@ func TestDaemonMCPHybridSearcherForwardsCollectionAndPhaseTimings(t *testing.T) 
 		}`))
 	})
 
-	result, err := (daemonMCPHybridSearcher{client: client}).SearchHybrid(t.Context(), mcpserver.HybridSearchRequest{
+	result, err := (daemonMCPHybridSearcher{client: client}).SearchHybrid(t.Context(), searchapi.HybridSearchRequest{
 		Query: "semantic terms", Mode: "hybrid", Limit: 10, Collection: "work",
 	})
 	require.NoError(t, err)
 	assert.Equal(int64(12), result.TookMS)
 	assert.Equal("vec1_ivf_opq", result.Accelerator)
-	assert.Equal(mcpserver.HybridSearchTimings{
+	assert.Equal(searchapi.HybridSearchTimings{
 		QueryEmbeddingMS: 2,
 		RetrievalMS:      7,
 		HydrationMS:      3,
@@ -330,7 +331,7 @@ func TestDaemonMCPVectorReadinessIsCheckedAtRequestTime(t *testing.T) {
 	})
 
 	opts := daemonMCPServeOptions(testCtx, client, invocationFromContext(testCtx))
-	_, err := opts.HybridSearcher.SearchHybrid(testCtx, mcpserver.HybridSearchRequest{
+	_, err := opts.HybridSearcher.SearchHybrid(testCtx, searchapi.HybridSearchRequest{
 		Query: "term",
 		Mode:  "hybrid",
 	})

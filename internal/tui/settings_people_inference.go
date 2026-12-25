@@ -658,7 +658,7 @@ func (m Model) codexSettingsParts() (string, string, string, int) {
 	if actions != "" {
 		actions += "\n"
 	}
-	return m.styles.titleBar.Render("People inference · Codex"), strings.Join(lines, "\n"), actions + "[r] Refresh  [Esc] Cancel and return" + m.settingsRestartAction(), focus
+	return m.styles.TitleBar.Render("People inference · Codex"), strings.Join(lines, "\n"), actions + "[r] Refresh  [Esc] Cancel and return" + m.settingsRestartAction(), focus
 }
 
 // restartCheckFunc confirms the restarted daemon answers and reports what it

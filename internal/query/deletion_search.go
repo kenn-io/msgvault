@@ -95,7 +95,7 @@ func (e *SQLiteEngine) executableDeletionScope(
 }
 
 func (e *SQLiteEngine) executableDeletionSourceIDs(ctx context.Context) ([]int64, error) {
-	rows, err := e.queryContext(ctx, `SELECT id FROM sources WHERE source_type IN `+executableDeletionSourceTypesSQL)
+	rows, err := e.QueryContext(ctx, `SELECT id FROM sources WHERE source_type IN `+executableDeletionSourceTypesSQL)
 	if err != nil {
 		return nil, fmt.Errorf("list executable deletion sources: %w", err)
 	}
