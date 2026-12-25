@@ -2722,3 +2722,44 @@ func TestWorkerManualRetryClearsCredentialPause(t *testing.T) {
 	opts.PauseSince = now
 	assert.Empty(t, lookup(f.person.ID, "first"))
 }
+
+func TestWorkerReclaimedUncertainStartReadErrorIsNotReplayed(t *testing.T) {
+	checks := assert.New(t)
+	requirements := require.New(t)
+	f := newWorkerFixture(t, "uncertain-read-error", nil)
+	f.enqueue(t)
+	f.dispatch(t, f.person, f.now)
+
+	reclaimAt := f.now.Add(time.Hour + time.Second)
+	work := requestInputOverrideStore{WorkStore: f.store, loadErr: errors.New("temporary request read error")}
+	opts := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
+	opts.Owner = "reclaim-worker"
+	opts.Clock = func() time.Time { return reclaimAt }
+	worker, err := personenrichment.NewWorker(
+		work, f.store,
+		f.gate(t, func(string) (string, bool) { return "test-key", true }),
+		map[string]personenrichment.ProviderFactory{
+			f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+				checks.Fail("provider must not be constructed for reclaimed uncertain start")
+				return nil, errors.New("provider must not be constructed")
+			},
+		}, opts)
+	requirements.NoError(err)
+
+	processed, err := worker.RunOnce(t.Context(), f.run.ID)
+	requirements.NoError(err)
+	checks.True(processed)
+
+	attempts, err := f.store.ListPersonEnrichmentAttemptsContext(t.Context(), store.PersonEnrichmentAttemptFilter{
+		PersonID: f.person.ID, RunID: f.run.ID, Limit: 10,
+	})
+	requirements.NoError(err)
+	requirements.Len(attempts, 1)
+	checks.Equal("uncertain_start", attempts[0].State)
+
+	queued, err := f.store.ListPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkFilter{
+		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint, Limit: 10,
+	})
+	requirements.NoError(err)
+	checks.Empty(queued)
+}
