@@ -204,7 +204,7 @@ func timelineConversationsSQL(parquetPath func(string) string) string {
 		id("id"), text("display_name"), text("phone_number"), text("email_address")), personNames) + ")"
 	conversations := "(SELECT * FROM " + read(parquetviews.DatasetConversations,
 		id("id"), text("title"), text("conversation_type")) + " WHERE id IN (SELECT conversation_id FROM page))"
-	return parquetviews.ChatTitleSQL(conversations, participants, personNames,
+	return parquetviews.ChatTitleSQL(conversations, participants,
 		read(parquetviews.DatasetConversationParticipants, id("conversation_id"), id("participant_id")))
 }
 

@@ -69,17 +69,16 @@ func SavedNameParticipantsSQL(participants, personNames string) string {
 // and titles only the chats on its page with ChatTitleSQL.
 const StoredConversationsView = "stored_conversations"
 
-// ChatTitleSQL is identityindex.DirectChatTitleExpr for a cache conversations
-// relation. participants must come from SavedNameParticipantsSQL over
-// personNames. It joins from the participants with saved names, because a
-// lookup per conversation scans every participant.
-func ChatTitleSQL(conversations, participants, personNames, conversationParticipants string) string {
+// ChatTitleSQL is store.ChatTitleSQL for a cache conversations relation.
+// participants must come from SavedNameParticipantsSQL. It joins from the
+// participants with saved names, because a lookup per conversation scans every
+// participant.
+func ChatTitleSQL(conversations, participants, conversationParticipants string) string {
 	return `SELECT c.* REPLACE (COALESCE(saved_title.name, c.title) AS title)
 	FROM ` + conversations + ` c LEFT JOIN (
 		SELECT titled.id, arg_min(member.display_name, member.id) AS name
 		FROM (SELECT id, display_name, phone_number, email_address FROM ` + participants + `
-			WHERE id IN (SELECT participant_id FROM ` + personNames + `)
-			  AND COALESCE(TRIM(own_display_name), '') = '' AND COALESCE(TRIM(display_name), '') <> '') member
+			WHERE COALESCE(TRIM(own_display_name), '') = '' AND COALESCE(TRIM(display_name), '') <> '') member
 		JOIN ` + conversationParticipants + ` cp_title ON cp_title.participant_id = member.id
 		JOIN ` + conversations + ` titled ON titled.id = cp_title.conversation_id
 		WHERE titled.conversation_type = 'direct_chat' AND ` + identityindex.HandleTitleExpr("titled", "member") + `

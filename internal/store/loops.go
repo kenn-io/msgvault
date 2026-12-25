@@ -674,7 +674,8 @@ func (s *Store) loopParticipants(ctx context.Context, candidates []ActivityCandi
 	}
 	out := make(map[int64]LoopParticipant, len(ids))
 	err := queryInChunksContext(ctx, s.db, ids, nil,
-		`SELECT id, COALESCE(display_name, ''), COALESCE(NULLIF(email_address, ''), phone_number, '')
+		`SELECT id, COALESCE(NULLIF(TRIM(display_name), ''), `+PersonNameSQL("participants.id")+`, ''),
+			COALESCE(NULLIF(email_address, ''), phone_number, '')
 		FROM participants WHERE id IN (%s)`,
 		func(rows *loggedRows) error {
 			var p LoopParticipant

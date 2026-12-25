@@ -848,7 +848,7 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 // senderTermMessageIDs returns the ids of messages that match one from: value.
 func (b *Backend) senderTermMessageIDs(ctx context.Context, conn *sql.DB, term string) (map[int64]struct{}, error) {
 	matching, args := search.SenderMatching(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression,
-		"messages", "message_recipients", "participants", nil, b.savedSenderNames(), b.senderEligibility())
+		"messages", "message_recipients", "participants", nil, store.SavedSenderNamesSQL, b.senderEligibility())
 	rows, err := conn.QueryContext(ctx, matching, args...)
 	if err != nil {
 		return nil, fmt.Errorf("resolve sender filter: %w", err)

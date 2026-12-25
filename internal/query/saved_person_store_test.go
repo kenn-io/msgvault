@@ -1,14 +1,15 @@
 package query_test
 
 import (
-	"database/sql"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 // A handle imported without a name reads as its saved person, while the
@@ -17,21 +18,9 @@ func TestSavedPersonNameOnUnnamedHandle(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	const number = "+15550100001"
-	source, err := st.GetOrCreateSource("apple_messages", "local")
-	require.NoError(err)
-	member, err := st.EnsureParticipantByPhone(t.Context(), number, "", "imessage")
-	require.NoError(err)
-	chat, err := st.EnsureConversationWithType(source.ID, "chat", "direct_chat", number)
-	require.NoError(err)
-	require.NoError(st.EnsureConversationParticipant(chat, member, "member"))
-	id, err := st.UpsertMessage(&store.Message{
-		SourceID: source.ID, SourceMessageID: "g1", ConversationID: chat, MessageType: "imessage",
-		SenderID: sql.NullInt64{Int64: member, Valid: true},
-	})
-	require.NoError(err)
-	_, _, err = st.CreatePersonFromParticipantWithDisplayNameContext(t.Context(), member, new("Ann Lee"))
-	require.NoError(err)
+	const number = storetest.UnnamedHandle
+	seeded := storetest.SeedSavedPersonChat(t, st)
+	member, chat, id := seeded.Participant, seeded.Conversation, seeded.Message
 
 	message, err := st.GetMessageContext(t.Context(), id)
 	require.NoError(err)
@@ -64,6 +53,24 @@ func TestSavedPersonNameOnUnnamedHandle(t *testing.T) {
 	require.NoError(err)
 	require.Len(chats.Results, 1)
 	assert.Equal("Ann Lee", chats.Results[0].Title)
+
+	// Metadata search finds the sender, and a recipient of another message,
+	// with and without the trigram index.
+	sent, err := st.UpsertMessage(&store.Message{
+		SourceID: seeded.Source, SourceMessageID: "g2", ConversationID: chat, MessageType: "imessage",
+	})
+	require.NoError(err)
+	require.NoError(st.ReplaceMessageRecipients(sent, "to", []int64{member}, []string{""}))
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	for _, term := range []string{"Ann", "An"} {
+		hits, err := engine.SearchFast(t.Context(), &search.Query{TextTerms: []string{term}}, query.MessageFilter{}, 10, 0)
+		require.NoError(err)
+		var ids []int64
+		for _, hit := range hits {
+			ids = append(ids, hit.ID)
+		}
+		assert.ElementsMatch([]int64{id, sent}, ids, term)
+	}
 
 	var observed string
 	require.NoError(st.DB().QueryRowContext(t.Context(),

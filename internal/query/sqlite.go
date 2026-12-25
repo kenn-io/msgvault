@@ -2681,6 +2681,11 @@ func (e *SQLiteEngine) buildMetadataSearchCriteria(ctx context.Context, q *searc
 
 func (e *SQLiteEngine) metadataTextMatchCondition(term string) (string, []any) {
 	pattern := "%" + escapeSQLiteLike(term) + "%"
+	// A participant without a name of its own matches its saved person's.
+	savedName := func(p string) string {
+		return `(COALESCE(TRIM(` + p + `.display_name), '') = '' AND ` +
+			metadataContainsExpression(e.dialect, store.PersonNameSQL(p+".id")) + `)`
+	}
 	cond := fmt.Sprintf(`(
 			%s OR
 			%s OR
@@ -2694,7 +2699,8 @@ func (e *SQLiteEngine) metadataTextMatchCondition(term string) (string, []any) {
 					(%s AND %s) OR
 					(%s AND %s) OR
 					(%s AND %s) OR
-					(mr_meta.is_relayed AND %s)
+					(mr_meta.is_relayed AND %s) OR
+					%s
 				  )
 			) OR
 			EXISTS (
@@ -2704,7 +2710,8 @@ func (e *SQLiteEngine) metadataTextMatchCondition(term string) (string, []any) {
 				  AND (
 					(%s AND %s) OR
 					(%s AND %s) OR
-					(%s AND %s)
+					(%s AND %s) OR
+					%s
 				  )
 			)
 		)`,
@@ -2719,14 +2726,16 @@ func (e *SQLiteEngine) metadataTextMatchCondition(term string) (string, []any) {
 		metadataContainsExpression(e.dialect, "mr_meta.display_name"),
 		store.FullParticipantNameWhere("p_meta.id", "mr_meta.display_name"),
 		metadataContainsExpression(e.dialect, "mr_meta.email_address"),
+		savedName("p_meta"),
 		metadataContainsExpression(e.dialect, "p_direct_meta.email_address"),
 		store.FullParticipantValueWhere("p_direct_meta.id", "'email'", "p_direct_meta.email_address"),
 		metadataContainsExpression(e.dialect, "p_direct_meta.display_name"),
 		store.FullParticipantNameWhere("p_direct_meta.id", "p_direct_meta.display_name"),
 		metadataContainsExpression(e.dialect, "p_direct_meta.phone_number"),
 		store.FullParticipantValueWhere("p_direct_meta.id", "'phone'", "p_direct_meta.phone_number"),
+		savedName("p_direct_meta"),
 	)
-	args := make([]any, 10)
+	args := make([]any, 12)
 	for i := range args {
 		args[i] = pattern
 	}
@@ -2748,8 +2757,9 @@ func (e *SQLiteEngine) buildFilteredMetadataSearchQueryParts(
 				if !ok {
 					continue
 				}
+				pattern := "%" + escapeSQLiteLike(term) + "%"
 				conditions = append(conditions, metadataCandidateSQL)
-				args = append(args, candidate, folded, folded, folded)
+				args = append(args, candidate, folded, pattern, folded, pattern, folded)
 			}
 		}
 	}

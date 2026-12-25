@@ -384,6 +384,12 @@ func TestVectorSenderTermsBeforeRanking(t *testing.T) {
  ALTER TABLE message_recipients ADD COLUMN display_name TEXT;
  ALTER TABLE message_recipients ADD COLUMN email_address TEXT;
  INSERT INTO participants(id,email_address,phone_number,display_name) VALUES(1000,'alex@example.com',NULL,'Élodie Kim');
+ CREATE TABLE persons(id BIGINT PRIMARY KEY,display_name TEXT);
+ CREATE TABLE person_participants(participant_id BIGINT PRIMARY KEY,person_id BIGINT);
+ INSERT INTO participants(id) VALUES(1001);
+ INSERT INTO persons VALUES(1,'Ann Lee');
+ INSERT INTO person_participants VALUES(1001,1);
+ INSERT INTO message_recipients(message_id,participant_id,recipient_type) VALUES(3,1001,'from');
  INSERT INTO message_recipients(message_id,participant_id,recipient_type,display_name) VALUES(1,1000,'from','Álvaro Header'),(2,1000,'from','Other');`)
 	require.NoError(err)
 	filter := vector.Filter{SenderTerms: []string{"elodie", "alvaro"}}
@@ -401,6 +407,12 @@ func TestVectorSenderTermsBeforeRanking(t *testing.T) {
 		ids = append(ids, hit.MessageID)
 	}
 	assert.ElementsMatch([]int64{1}, ids)
+
+	// Saved names match without a policy store.
+	saved, err := f.b.Search(f.ctx, f.gen, unitVec(4, 0), 10, vector.Filter{SenderTerms: []string{"ann"}})
+	require.NoError(err)
+	require.Len(saved, 1)
+	assert.Equal(int64(3), saved[0].MessageID)
 }
 
 func TestVectorRelayedSenderDomain(t *testing.T) {

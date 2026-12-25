@@ -1973,7 +1973,7 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 
 	pageChatTitles := parquetviews.ChatTitleSQL(
 		"(SELECT * FROM stored_conv WHERE id IN (SELECT conversation_id FROM filtered_msgs))",
-		"p", "read_parquet('"+parquetviews.QuotePath(e.ParquetPath(parquetviews.DatasetPersonDisplayNames))+"')", "cp")
+		"p", "cp")
 
 	// Optimized query structure:
 	// 1. filtered_msgs: filter and paginate message IDs first (EXISTS becomes semi-join)

@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/emailattribution"
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -7366,16 +7367,11 @@ func (s *Store) retitleImessageDirectChats(ctx context.Context) (int64, error) {
 		      AND p.display_name IS NOT NULL AND p.display_name != ''
 		      AND p.display_name != COALESCE(p.phone_number, '')
 		      AND LOWER(p.display_name) != LOWER(COALESCE(p.email_address, ''))
-		      AND (
-		          (p.phone_number IS NOT NULL AND p.phone_number != ''
-		              AND conversations.title = p.phone_number)
-		          OR (p.email_address IS NOT NULL AND p.email_address != ''
-		              AND LOWER(conversations.title) = LOWER(p.email_address))
-		      )
+		      AND %[2]s
 		    ORDER BY p.id
 		    LIMIT 1
 		),
-		updated_at = %s
+		updated_at = %[1]s
 		WHERE conversation_type = 'direct_chat'
 		  AND source_id IN (SELECT id FROM sources WHERE source_type = 'apple_messages')
 		  AND EXISTS (
@@ -7386,14 +7382,9 @@ func (s *Store) retitleImessageDirectChats(ctx context.Context) (int64, error) {
 		        AND p.display_name IS NOT NULL AND p.display_name != ''
 		        AND p.display_name != COALESCE(p.phone_number, '')
 		        AND LOWER(p.display_name) != LOWER(COALESCE(p.email_address, ''))
-		        AND (
-		            (p.phone_number IS NOT NULL AND p.phone_number != ''
-		                AND conversations.title = p.phone_number)
-		            OR (p.email_address IS NOT NULL AND p.email_address != ''
-		                AND LOWER(conversations.title) = LOWER(p.email_address))
-		        )
+		        AND %[2]s
 		  )
-	`, s.dialect.Now()))
+	`, s.dialect.Now(), identityindex.HandleTitleExpr("conversations", "p")))
 	if err != nil {
 		return 0, err
 	}

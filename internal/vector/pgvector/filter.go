@@ -69,7 +69,7 @@ func buildPGFilterClauses(f vector.Filter, bind func(any) string, eligible searc
 		clauses = append(clauses, "("+strings.Join(parts, " OR ")+")")
 	}
 	for _, term := range f.SenderTerms {
-		predicate, _, senderArgs := search.SenderLookup(term, (&store.PostgreSQLDialect{}).UnicodeLowerExpression, (&store.PostgreSQLDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", savedSenderNames(eligible), eligible)
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.PostgreSQLDialect{}).UnicodeLowerExpression, (&store.PostgreSQLDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", store.SavedSenderNamesSQL, eligible)
 		for _, arg := range senderArgs {
 			predicate = strings.Replace(predicate, "?", bind(arg), 1)
 		}
@@ -218,7 +218,7 @@ func buildPGExclusionClauses(excl vector.FilterExclusions, bind func(any) string
 		clauses = append(clauses, "NOT ("+strings.Join(parts, " OR ")+")")
 	}
 	for _, term := range excl.SenderTerms {
-		predicate, _, senderArgs := search.SenderLookup(term, (&store.PostgreSQLDialect{}).UnicodeLowerExpression, (&store.PostgreSQLDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", savedSenderNames(eligible), eligible)
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.PostgreSQLDialect{}).UnicodeLowerExpression, (&store.PostgreSQLDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", store.SavedSenderNamesSQL, eligible)
 		for _, arg := range senderArgs {
 			predicate = strings.Replace(predicate, "?", bind(arg), 1)
 		}
@@ -299,13 +299,4 @@ func buildPGFilterFragment(f vector.Filter, bind func(any) string, eligible sear
 		return ""
 	}
 	return " AND " + strings.Join(clauses, " AND ")
-}
-
-// savedSenderNames lets sender names match saved persons when eligibility
-// marks a policy-aware archive, which has them.
-func savedSenderNames(eligible search.SenderEligibility) string {
-	if eligible == nil {
-		return ""
-	}
-	return store.SavedSenderNamesSQL
 }

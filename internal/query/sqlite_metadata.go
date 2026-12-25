@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -62,17 +63,24 @@ func metadataSearchScoped(q *search.Query, f MessageFilter) bool {
 		f.After != nil || f.Before != nil || f.TimeRange.Period != "" || f.ConversationID != nil || f.Sender != "" || f.SenderName != "" || f.Recipient != "" || f.RecipientName != "" || f.Domain != ""
 }
 
-const metadataCandidateSQL = `m.id IN (
+// savedNameCandidateSQL lists the participants whose saved person name matches.
+// The metadata indexes hold no saved names.
+var savedNameCandidateSQL = `SELECT saved_name.participant_id FROM ` + store.SavedSenderNamesSQL + ` saved_name
+  WHERE ` + metadataContainsExpression(querydialect.SQLite{}, "saved_name.display_name")
+
+var metadataCandidateSQL = `m.id IN (
  SELECT rowid FROM messages_metadata_fts WHERE messages_metadata_fts MATCH ?
  UNION
  SELECT mr_candidate.message_id FROM message_recipients mr_candidate
  WHERE mr_candidate.participant_id IN (
   SELECT rowid FROM participants_metadata_fts WHERE participants_metadata_fts MATCH ?
+  UNION ` + savedNameCandidateSQL + `
  )
  UNION
  SELECT direct_candidate.id FROM messages direct_candidate
  WHERE direct_candidate.sender_id IN (
   SELECT rowid FROM participants_metadata_fts WHERE participants_metadata_fts MATCH ?
+  UNION ` + savedNameCandidateSQL + `
  )
  UNION
  SELECT alias_candidate.message_id FROM message_recipients alias_candidate

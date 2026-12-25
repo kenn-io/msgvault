@@ -15,12 +15,18 @@ func PersonNameSQL(participantID string) string {
 		WHERE person_binding.participant_id = ` + participantID + `)`
 }
 
-// ChatTitleSQL returns the title to show for the conversations row conv.
+// ChatTitleSQL returns the title to show for the conversations row conv. A direct
+// chat titled with the phone number or email of a member who has no name of
+// their own takes that member's saved person name.
 func ChatTitleSQL(conv string) string {
-	return identityindex.DirectChatTitleExpr(conv, identityindex.ChatTitleSources{
-		ConversationParticipants: "conversation_participants",
-		Participants:             "participants",
-		OwnName:                  "p_title.display_name",
-		SavedName:                PersonNameSQL("p_title.id"),
-	})
+	title := conv + `.title`
+	saved := PersonNameSQL("p_title.id")
+	return `CASE WHEN ` + conv + `.conversation_type = 'direct_chat' THEN COALESCE((
+		SELECT ` + saved + ` FROM conversation_participants cp_title
+		JOIN participants p_title ON p_title.id = cp_title.participant_id
+		WHERE cp_title.conversation_id = ` + conv + `.id
+		  AND COALESCE(TRIM(p_title.display_name), '') = ''
+		  AND ` + identityindex.HandleTitleExpr(conv, "p_title") + `
+		  AND ` + saved + ` IS NOT NULL
+		ORDER BY p_title.id LIMIT 1), ` + title + `) ELSE ` + title + ` END`
 }

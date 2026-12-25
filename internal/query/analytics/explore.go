@@ -79,8 +79,7 @@ func (e *Engine) Explore(ctx context.Context, request query.ExploreRequest) (*qu
 			}
 		}
 		queryText = buildExploreFastListingSQL(conditions, candidateRankExpression,
-			e.ParquetPath(parquetviews.DatasetParticipantClusters), e.ParquetPath(parquetviews.DatasetOwnerParticipants),
-			e.ParquetPath(parquetviews.DatasetPersonDisplayNames), shareFilteredPopulation,
+			e.ParquetPath(parquetviews.DatasetParticipantClusters), e.ParquetPath(parquetviews.DatasetOwnerParticipants), shareFilteredPopulation,
 			exploreEntryOrder(request, "", "occurred_at"))
 		if !shareFilteredPopulation {
 			args = append(args, conditionArgs...) // membership rescan
@@ -757,7 +756,7 @@ SELECT COUNT(*) FROM logical_entries`
 //
 // Output columns, ordering, and pagination are identical to buildExploreSQL;
 // TestExploreListingFastPathMatchesLegacy pins the equivalence.
-func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlob, ownersGlob, personNamesGlob string, shareFilteredPopulation bool, pageOrder string) string {
+func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlob, ownersGlob string, shareFilteredPopulation bool, pageOrder string) string {
 	population := "entry_core AS analytical_entries"
 	populationConditions := conditions
 	if shareFilteredPopulation {
@@ -905,7 +904,7 @@ LEFT JOIN mailbox_state mailbox ON mailbox.message_id = p.anchor_message_id
 LEFT JOIN page_participant_facts f ON f.entry_key = p.entry_key
 `,
 		parquetviews.ChatTitleSQL("(SELECT * FROM "+parquetviews.StoredConversationsView+" WHERE id IN (SELECT conversation_id FROM page_keys))",
-			"participants", "read_parquet('"+parquetviews.QuotePath(personNamesGlob)+"')", "conversation_participants"),
+			"participants", "conversation_participants"),
 		population, populationConditions, identityindex.IsChatSQL("message_type", "conversation_type"),
 		parquetviews.SQLPageSenderLabels("SELECT anchor_message_id FROM page"),
 		parquetviews.SQLAnalyticalEntriesParticipantLabel("pt"),

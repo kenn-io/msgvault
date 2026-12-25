@@ -426,8 +426,7 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 		}
 	}
 	titled := "CREATE OR REPLACE VIEW " + DatasetConversations + " AS " + ChatTitleSQL(StoredConversationsView,
-		DatasetParticipants, "read_parquet('"+QuotePath(tablePath(DatasetPersonDisplayNames))+"')",
-		DatasetConversationParticipants)
+		DatasetParticipants, DatasetConversationParticipants)
 	if _, err := db.ExecContext(ctx, titled); err != nil {
 		return fmt.Errorf("create view %s: %w", DatasetConversations, err)
 	}
@@ -1110,6 +1109,5 @@ func BuildCTEs(
 		srcCTE,
 		convCTE,
 		parquetPath(DatasetConversationParticipants),
-		ChatTitleSQL("stored_conv", "p",
-			fmt.Sprintf("read_parquet('%s')", parquetPath(DatasetPersonDisplayNames)), "cp"))
+		ChatTitleSQL("stored_conv", "p", "cp"))
 }

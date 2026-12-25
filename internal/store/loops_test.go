@@ -247,6 +247,23 @@ func TestLoopWalkExcludesUnsentReplies(t *testing.T) {
 	assert.Equal([]int64{question}, ids, "the store walk excludes unsent drafts")
 }
 
+func TestLoopWalkNamesUnnamedHandleFromSavedPerson(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	seeded := storetest.SeedSavedPersonChat(t, f.Store)
+
+	var names []string
+	for conv, err := range f.Store.LoopConversationsContext(t.Context(), store.LoopQuery{ConversationID: seeded.Conversation}) {
+		require.NoError(err)
+		for message, err := range conv.Walk() {
+			require.NoError(err)
+			names = append(names, message.Sender.DisplayName)
+		}
+	}
+	assert.Equal([]string{"Ann Lee"}, names)
+}
+
 func TestLoopWalkKeepsSentCopiesThatRetainDraftEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name string

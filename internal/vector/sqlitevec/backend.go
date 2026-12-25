@@ -1609,15 +1609,6 @@ func (b *Backend) filteredMessageIDs(ctx context.Context, f vector.Filter) ([]in
 	return b.filteredMessageIDsLimit(ctx, f, 0)
 }
 
-// savedSenderNames lets sender names match saved persons in a policy-aware
-// archive, which has them.
-func (b *Backend) savedSenderNames() string {
-	if b.policyStore == nil {
-		return ""
-	}
-	return store.SavedSenderNamesSQL
-}
-
 // filteredMessageIDsLimit runs the authoritative filter query and optionally
 // stops after limit rows. A positive limit supports bounded cardinality probes
 // without materializing a large filtered population.
@@ -1691,7 +1682,7 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 		clauses = append(clauses, "("+strings.Join(messageTypeClauses, " OR ")+")")
 	}
 	for _, term := range f.SenderTerms {
-		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", b.savedSenderNames(), b.senderEligibility())
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", store.SavedSenderNamesSQL, b.senderEligibility())
 		clauses = append(clauses, predicate)
 		args = append(args, senderArgs...)
 	}
@@ -1906,7 +1897,7 @@ func (b *Backend) buildSQLiteExclusionClauses(excl vector.FilterExclusions, bind
 		clauses = append(clauses, "NOT ("+strings.Join(parts, " OR ")+")")
 	}
 	for _, term := range excl.SenderTerms {
-		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", b.savedSenderNames(), b.senderEligibility())
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", store.SavedSenderNamesSQL, b.senderEligibility())
 		for _, arg := range senderArgs {
 			predicate = strings.Replace(predicate, "?", bind(arg), 1)
 		}

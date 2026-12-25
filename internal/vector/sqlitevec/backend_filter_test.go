@@ -97,6 +97,8 @@ func TestVectorRelayedSenderDrilldowns(t *testing.T) {
 	_, err := b.mainDB.ExecContext(ctx, `CREATE TABLE participants(id INTEGER PRIMARY KEY,email_address TEXT,phone_number TEXT,display_name TEXT,domain TEXT);
  ALTER TABLE message_recipients ADD COLUMN display_name TEXT;
  ALTER TABLE message_recipients ADD COLUMN email_address TEXT;
+ CREATE TABLE persons(id INTEGER PRIMARY KEY,display_name TEXT);
+ CREATE TABLE person_participants(participant_id INTEGER PRIMARY KEY,person_id INTEGER);
  INSERT INTO participants VALUES(10,NULL,NULL,'Alice',NULL),(11,'other@github.com',NULL,'Other','github.com');
  INSERT INTO message_recipients(message_id,participant_id,recipient_type,email_address,is_relayed) VALUES(1,10,'from','notifications@github.com',TRUE),(2,11,'from','old@old.test',FALSE);
  UPDATE messages SET sender_id=11 WHERE id=3;`)
@@ -309,6 +311,12 @@ func TestVectorSenderTermsBeforeRanking(t *testing.T) {
  ALTER TABLE message_recipients ADD COLUMN display_name TEXT;
  ALTER TABLE message_recipients ADD COLUMN email_address TEXT;
  INSERT INTO participants VALUES(10,'alex@example.com',NULL,'Élodie Kim');
+ CREATE TABLE persons(id INTEGER PRIMARY KEY,display_name TEXT);
+ CREATE TABLE person_participants(participant_id INTEGER PRIMARY KEY,person_id INTEGER);
+ INSERT INTO participants(id) VALUES(11);
+ INSERT INTO persons VALUES(1,'Ann Lee');
+ INSERT INTO person_participants VALUES(11,1);
+ INSERT INTO message_recipients(message_id,participant_id,recipient_type) VALUES(3,11,'from');
  INSERT INTO message_recipients(message_id,participant_id,recipient_type,display_name) VALUES(1,10,'from','Álvaro Header'),(2,10,'from','Other');`)
 	require.NoError(err)
 	filter := vector.Filter{SenderTerms: []string{"elodie", "alvaro"}}
@@ -326,6 +334,12 @@ func TestVectorSenderTermsBeforeRanking(t *testing.T) {
 		ids = append(ids, hit.MessageID)
 	}
 	assert.ElementsMatch([]int64{1}, ids)
+
+	// Saved names match without a policy store.
+	saved, err := b.Search(ctx, gen, unitVec(768, 0), 10, vector.Filter{SenderTerms: []string{"ann"}})
+	require.NoError(err)
+	require.Len(saved, 1)
+	assert.Equal(int64(3), saved[0].MessageID)
 }
 
 func TestExactSenderExcludesRelayedEmail(t *testing.T) {
