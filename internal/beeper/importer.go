@@ -1042,6 +1042,11 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *w
 	if err != nil {
 		return 0, false, err
 	}
+	cc := &chatScope{
+		chatID: ch.ID, convID: convID, sourceID: sourceID, syncID: syncID,
+		opts: opts, state: state, cs: cs, membershipComplete: membershipComplete,
+		tailScan: tailScan, merged: isMergeContainer(ch),
+	}
 	// Keep routing evidence for the member, but only the merge container
 	// may assign its messages to a conversation.
 	if ch.MergedIntoChatID != "" {
@@ -1052,16 +1057,12 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *w
 			merged.Oldest = ""
 			merged.UnverifiedBackfillCursor = ""
 		}
+		imp.flushReplies(ctx, cc, sum)
 		cs.Done = true
 		return 0, true, nil
 	}
 	if membership.known {
 		cs.RosterRetryAfter = ""
-	}
-	cc := &chatScope{
-		chatID: ch.ID, convID: convID, sourceID: sourceID, syncID: syncID,
-		opts: opts, state: state, cs: cs, membershipComplete: membershipComplete,
-		tailScan: tailScan, merged: isMergeContainer(ch),
 	}
 	cc.opts.MediaConversation = attachmentpolicy.Conversation{
 		Type:             conversationType(ch.Type),
@@ -1110,13 +1111,7 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *w
 	if sum.Stopped {
 		return sum.MessagesProcessed - before, false, nil
 	}
-
-	// Reply pairs link parents by lookup, so flushing waits until the
-	// backfill has actually archived the parents; until then the pairs ride
-	// along in the checkpointed chat state.
-	if cs.Done {
-		imp.flushReplies(ctx, cc, sum)
-	}
+	imp.flushReplies(ctx, cc, sum)
 	return sum.MessagesProcessed - before, tailProbeComplete, nil
 }
 
@@ -2921,12 +2916,14 @@ func (imp *Importer) persistReactions(ctx context.Context, convID, messageID int
 	return nil
 }
 
-// flushReplies links the chat's buffered reply pairs now that both sides of
-// each pair have been archived. SetReplyTo is idempotent; pairs whose parents
-// are beyond locally-available history resolve to NULL. A canceled write
-// keeps every pair buffered; other failed writes stay buffered for retry.
+// flushReplies links the chat's buffered reply pairs once the chat is Done.
+// Pairs link parents by lookup, so until the backfill has archived the parents
+// they ride along in the checkpointed chat state. SetReplyTo is idempotent;
+// pairs whose parents are beyond locally-available history resolve to NULL. A
+// canceled write keeps every pair buffered; other failed writes stay buffered
+// for retry.
 func (imp *Importer) flushReplies(ctx context.Context, cc *chatScope, sum *ImportSummary) {
-	if len(cc.cs.PendingReplies) == 0 {
+	if !cc.cs.Done || len(cc.cs.PendingReplies) == 0 {
 		return
 	}
 	deduped := make([][2]string, 0, len(cc.cs.PendingReplies))

@@ -835,3 +835,65 @@ func TestMergedChatBackfillsUnfinishedMember(t *testing.T) {
 		})
 	}
 }
+
+// serial: changes tailScanInterval.
+func TestMergedMemberLinksPendingReply(t *testing.T) {
+	oldInterval := tailScanInterval
+	tailScanInterval = 0
+	t.Cleanup(func() { tailScanInterval = oldInterval })
+
+	require := require.New(t)
+	base := time.Now().Add(-96 * time.Hour).UTC().Truncate(time.Second)
+	msg := func(id string, sortKey int) beepertest.Message {
+		return beepertest.Message{
+			ID: id, SortKey: sortKey, Timestamp: base.Add(time.Duration(sortKey) * time.Hour),
+			Text: id, SenderID: "@15550100010:beeper.local", SenderName: "Alice",
+		}
+	}
+	f := beepertest.New(t)
+	f.PageSize = 1
+	member := e2eChat()
+	member.Msgs = []beepertest.Message{msg("parent", 1)}
+	member.LastActivity = member.Msgs[0].Timestamp
+	merged := *member
+	merged.ID = "!merged:example.test"
+	merged.Merge = &wire.ChatMerge{ChatIDs: []string{"!other:example.test"}}
+	merged.Msgs = []beepertest.Message{msg("first", 0), msg("last", 10)}
+	// The combined chat's daily reads stop well short of the reply.
+	merged.Msgs[1].Timestamp = time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	merged.LastActivity = merged.Msgs[1].Timestamp
+	f.AddChat(member)
+	f.AddChat(&merged)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(err)
+
+	reply := msg("reply", 2)
+	reply.LinkedMessageID = "parent"
+	f.Mu.Lock()
+	member.Msgs = append(member.Msgs, reply)
+	member.LastActivity = time.Now().UTC()
+	f.Mu.Unlock()
+	release := failWritesWhen(t, st, "messages", "UPDATE", "NEW.reply_to_message_id IS NOT NULL")
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(err)
+	require.Equal([][2]string{{"reply", "parent"}}, latestBeeperState(t, imp).Chats[member.ID].PendingReplies)
+	release()
+
+	f.Mu.Lock()
+	member.MergedIntoChatID = merged.ID
+	merged.Merge.ChatIDs = append(merged.Merge.ChatIDs, member.ID)
+	merged.Msgs = []beepertest.Message{merged.Msgs[0], member.Msgs[0], reply, merged.Msgs[1]}
+	f.Mu.Unlock()
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(err)
+
+	var parent sql.NullString
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT p.source_message_id FROM messages m LEFT JOIN messages p ON p.id = m.reply_to_message_id WHERE m.source_message_id = ?`),
+		"reply").Scan(&parent))
+	assert.Equal(t, sql.NullString{String: "parent", Valid: true}, parent)
+	assert.Empty(t, latestBeeperState(t, imp).Chats[member.ID].PendingReplies)
+}
