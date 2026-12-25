@@ -586,10 +586,17 @@ func (m Model) textTimelineView() string {
 		if body == "" {
 			body = textutil.SanitizeTerminal(msg.Snippet)
 		}
-		if body == "" {
-			body = "(no text)"
+		var bodyLines []string
+		if body != "" {
+			bodyLines = render.WrapText(body, bodyWidth)
 		}
-		for _, wline := range render.WrapText(body, bodyWidth) {
+		if msg.HasAttachments {
+			bodyLines = append(bodyLines, "📎 attachment")
+		}
+		if len(bodyLines) == 0 {
+			bodyLines = []string{"(no text)"}
+		}
+		for _, wline := range bodyLines {
 			allLines = append(allLines, chatLine{
 				text: wline, msgIdx: i,
 			})

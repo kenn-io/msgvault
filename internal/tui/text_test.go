@@ -384,6 +384,33 @@ func TestConversationTimelineSenderLineOmitsConversationTitle(t *testing.T) {
 	assert.Equal(1, strings.Count(view, "Garden club"), "only the conversation heading names the group")
 }
 
+func TestConversationTimelineMarksAttachments(t *testing.T) {
+	assert := assert.New(t)
+	model, _ := newTextTimelineDetailModel(t)
+	sentAt := time.Date(2026, 8, 20, 12, 30, 0, 0, time.UTC)
+	model.textState.messages = []query.MessageSummary{
+		{ID: 42, ConversationID: 701, FromName: "Ana", HasAttachments: true, SentAt: sentAt},
+		{ID: 43, ConversationID: 701, FromName: "Ben", HasAttachments: true, Snippet: "Look at this", SentAt: sentAt},
+		{ID: 44, ConversationID: 701, FromName: "Cam", SentAt: sentAt},
+	}
+	model.textState.cursor = 0
+	model.textState.scrollOffset = 0
+
+	view := tuitest.StripANSI(model.renderTextView())
+	_, rows, found := strings.Cut(view, "Ana")
+	require.True(t, found)
+	ana, rows, found := strings.Cut(rows, "Ben")
+	require.True(t, found)
+	ben, cam, found := strings.Cut(rows, "Cam")
+	require.True(t, found)
+	assert.Contains(ana, "📎 attachment")
+	assert.NotContains(ana, "(no text)")
+	assert.Contains(ben, "Look at this")
+	assert.Contains(ben, "📎 attachment")
+	assert.Contains(cam, "(no text)")
+	assert.NotContains(cam, "📎")
+}
+
 type pagedConversationTextEngine struct {
 	meetingModeTextEngine
 

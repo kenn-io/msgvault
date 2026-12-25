@@ -236,6 +236,8 @@ Press `Esc` to return to the message list.
 
 `[DRAFT]` marks an unsent draft in message lists, email threads, and chats.
 
+In chats, `📎 attachment` marks a message with a photo, voice note, or other file.
+
 ## Save an email
 
 Open an email with `Enter`, then press `s` to save its original MIME content, including attachments, as `message-<id>.eml` in the directory where you launched the TUI. Saving does not overwrite existing files; repeated saves append `_1`, `_2`, and so on. A result dialog shows the saved path or reports an error if the email could not be saved. Saving requires raw email content in the archive.
