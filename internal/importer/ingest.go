@@ -88,25 +88,6 @@ func OnlyErrorsOf(err, target error) bool {
 	return errors.Is(err, target)
 }
 
-// messageSenderID returns the participant saved as a message's sender.
-func messageSenderID(ctx context.Context, st *store.Store, parsed *mime.Message,
-	participants map[string]int64, relayType, relayValue string,
-) (sql.NullInt64, error) {
-	if relayType != "" {
-		id, err := st.EnsureParticipantByIdentifierContext(ctx, relayType, relayValue, strings.TrimSpace(parsed.From[0].Name))
-		if err != nil {
-			return sql.NullInt64{}, fmt.Errorf("ensure relay author: %w", err)
-		}
-		return sql.NullInt64{Int64: id, Valid: true}, nil
-	}
-	if len(parsed.From) > 0 && parsed.From[0].Email != "" {
-		if id, ok := participants[parsed.From[0].Email]; ok {
-			return sql.NullInt64{Int64: id, Valid: true}, nil
-		}
-	}
-	return sql.NullInt64{}, nil
-}
-
 // failureKind returns kind, extended with the content an earlier failure
 // of the same item left missing, so the item keeps needing that content
 // through later failures of other kinds. For example, an image failure
@@ -219,9 +200,19 @@ func prepareRawMessage(ctx context.Context, st *store.Store,
 		return nil, nil, fmt.Errorf("ensure participants: %w", err)
 	}
 
-	senderID, err := messageSenderID(ctx, st, parsed, participantMap, relayType, relayValue)
-	if err != nil {
-		return nil, nil, err
+	var senderID sql.NullInt64
+	if relayType != "" {
+		id, err := st.EnsureParticipantByIdentifierContext(ctx, relayType, relayValue, strings.TrimSpace(parsed.From[0].Name))
+		if err != nil {
+			return nil, nil, fmt.Errorf("ensure relay author: %w", err)
+		}
+		senderID = sql.NullInt64{Int64: id, Valid: true}
+	}
+
+	if relayType == "" && len(parsed.From) > 0 && parsed.From[0].Email != "" {
+		if id, ok := participantMap[parsed.From[0].Email]; ok {
+			senderID = sql.NullInt64{Int64: id, Valid: true}
+		}
 	}
 
 	isFromMe := isOwnerAuthored(parsed, identifier)

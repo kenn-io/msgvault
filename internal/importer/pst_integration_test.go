@@ -276,9 +276,15 @@ func TestImportPst_LaterExportAddsOnlyNewMail(t *testing.T) {
 // each write, so every source message ID is new.
 func laterPstExport(t *testing.T) string {
 	t.Helper()
+	return pstExportAfter(t, 1)
+}
+
+// pstExportAfter is laterPstExport after this many writes.
+func pstExportAfter(t *testing.T, writes byte) string {
+	t.Helper()
 	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
 	require.NoError(t, err)
-	data[40]++ // dwUnique
+	data[40] += writes // dwUnique
 	path := filepath.Join(t.TempDir(), "later.pst")
 	require.NoError(t, os.WriteFile(path, data, 0o600))
 	return path
@@ -452,6 +458,55 @@ func TestImportPst_LaterExportAddsNoRelayAddressParticipant(t *testing.T) {
 	assert.Zero(participants)
 }
 
+// Not parallel: it replaces the message reader.
+func TestImportPst_LaterExportKeepsMailWhoseMessageIDIsNotSaved(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	mark := "\uFFFD"
+	setPstHeaders(t, func(id string) string {
+		return "Message-ID: <" + mark + id + "@example.test>\r\nFrom: sender@example.test"
+	})
+	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true}
+	first, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
+	require.NoError(err)
+
+	// Import saves no ID containing a null byte, so it names no archived mail.
+	mark = "\x00"
+	second, err := ImportPst(t.Context(), st, laterPstExport(t), opts)
+	require.NoError(err)
+	assert.Zero(second.Errors)
+	assert.Equal(first.MessagesAdded, second.MessagesAdded)
+}
+
+// Not parallel: it replaces the message reader.
+func TestImportPst_LaterExportMatchesSenderAddress(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	sender := "old@example.test"
+	setPstHeaders(t, func(id string) string {
+		return "Message-ID: <" + id + "@example.test>\r\nFrom: " + sender
+	})
+	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true}
+	first, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
+	require.NoError(err)
+
+	// Chat syncs merge a sender's record into another with its own address.
+	ids, err := st.EnsureParticipantsBatch(t.Context(), []mime.Address{{Email: sender}, {Email: "new@example.test"}})
+	require.NoError(err)
+	require.NoError(st.MergeParticipants(ids[sender], ids["new@example.test"]))
+	merged, err := ImportPst(t.Context(), st, laterPstExport(t), opts)
+	require.NoError(err)
+	assert.Zero(merged.MessagesAdded)
+	assert.Equal(first.MessagesAdded, merged.MessagesSkipped)
+
+	sender = "other@example.test"
+	other, err := ImportPst(t.Context(), st, pstExportAfter(t, 2), opts)
+	require.NoError(err)
+	assert.Equal(first.MessagesAdded, other.MessagesAdded)
+}
+
 func TestImportPst_FailedExistenceCheckSavesNothing(t *testing.T) {
 	for _, tc := range []struct{ name, damage, mend string }{
 		{
@@ -461,8 +516,8 @@ func TestImportPst_FailedExistenceCheckSavesNothing(t *testing.T) {
 		},
 		{
 			name:   "earlier copy lookup",
-			damage: `ALTER TABLE messages RENAME COLUMN sender_id TO sender_id_away`,
-			mend:   `ALTER TABLE messages RENAME COLUMN sender_id_away TO sender_id`,
+			damage: `ALTER TABLE message_recipients RENAME COLUMN email_address TO email_address_away`,
+			mend:   `ALTER TABLE message_recipients RENAME COLUMN email_address_away TO email_address`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -2,7 +2,6 @@ package importer
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -48,49 +47,33 @@ func archiveEarlierImages(
 }
 
 // earlierPstCopy returns the message another PST archive already saved in this
-// source with raw's Message-ID, date, and sender, or 0. A changed or newer
+// source with raw's Message-ID, date, and From address, or 0. A changed or newer
 // export has new source message IDs, so only these show it's the same mail.
 func earlierPstCopy(
 	ctx context.Context, st *store.Store, sourceID int64, archivePrefix string,
-	raw []byte, fallbackDate time.Time, rules []mime.RelayedSenderRule,
+	raw []byte, fallbackDate time.Time,
 ) (int64, error) {
 	rfcID, _, _ := mime.ParseThreadingHeaders(raw)
 	copies, err := st.PstCopiesByMessageIDContext(ctx, sourceID, rfcID, archivePrefix)
 	if err != nil || len(copies) == 0 {
 		return 0, err
 	}
-	// Read the date and sender the way ingestion saves them.
+	// Read the ID, date, and sender the way ingestion saves them.
 	parsed, _ := mime.ParseWithRecovery(raw, "(MIME parse error)")
 	parsed.OmitNULIdentities()
 	sanitizeMessageAddresses(parsed)
 	sentAt, _ := mime.ResolveMessageDate(parsed.Date, parsed.ReceivedDates, fallbackDate, time.Now().UTC())
-	if sentAt.IsZero() {
+	if sentAt.IsZero() || mime.NormalizeMessageID(parsed.MessageID) != rfcID {
 		return 0, nil
 	}
-	sender, err := pstSenderID(ctx, st, raw, parsed, rules)
-	if err != nil {
-		return 0, err
+	var from string
+	if len(parsed.From) > 0 {
+		from = parsed.From[0].Email
 	}
 	for _, c := range copies {
-		if c.SentAt.Valid && c.SentAt.Time.Unix() == sentAt.Unix() && c.SenderID == sender {
+		if c.SentAt.Valid && c.SentAt.Time.Unix() == sentAt.Unix() && c.From == from {
 			return c.ID, nil
 		}
 	}
 	return 0, nil
-}
-
-// pstSenderID returns the sender ingestion saves for parsed. It creates only the
-// participant ingestion would, so a relayed message's From address gets none.
-func pstSenderID(
-	ctx context.Context, st *store.Store, raw []byte, parsed *mime.Message, rules []mime.RelayedSenderRule,
-) (sql.NullInt64, error) {
-	relayType, relayValue := mime.RelayedSender(raw, parsed.From, mime.RelayedSenderRules(rules))
-	var participants map[string]int64
-	if relayType == "" {
-		var err error
-		if participants, err = st.EnsureParticipantsBatch(ctx, parsed.From); err != nil {
-			return sql.NullInt64{}, fmt.Errorf("ensure participants: %w", err)
-		}
-	}
-	return messageSenderID(ctx, st, parsed, participants, relayType, relayValue)
 }

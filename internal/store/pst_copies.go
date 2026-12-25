@@ -8,11 +8,17 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 )
 
+// pstCopyFrom is a message's From address as saved. Merging participants
+// changes sender_id but leaves this.
+const pstCopyFrom = `COALESCE((SELECT COALESCE(NULLIF(r.email_address, ''), p.email_address)
+	FROM message_recipients r JOIN participants p ON p.id = r.participant_id
+	WHERE r.message_id = messages.id AND r.recipient_type = 'from' ORDER BY r.id LIMIT 1), '')`
+
 // PstCopy is a message a PST import saved.
 type PstCopy struct {
-	ID       int64
-	SentAt   sql.NullTime
-	SenderID sql.NullInt64
+	ID     int64
+	SentAt sql.NullTime
+	From   string
 }
 
 // PstCopiesByMessageIDContext returns the emails with this Message-ID that PST
@@ -30,11 +36,11 @@ func (s *Store) PstCopiesByMessageIDContext(
 	if !s.IsPostgreSQL() {
 		canonical = []byte(rfcID)
 	}
-	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT id, sent_at, sender_id FROM messages
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT id, sent_at, %s FROM messages
 		WHERE %s = ? AND source_id = ? AND message_type = 'email'
 		  AND source_message_id LIKE 'pst-%%' AND source_message_id NOT LIKE ?
 		ORDER BY CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END, id`,
-		s.dialect.RFC822CanonicalIDExpr("rfc822_message_id")), canonical, sourceID, excludePrefix+"%")
+		pstCopyFrom, s.dialect.RFC822CanonicalIDExpr("rfc822_message_id")), canonical, sourceID, excludePrefix+"%")
 	if err != nil {
 		return nil, fmt.Errorf("find PST copies: %w", err)
 	}
@@ -42,7 +48,7 @@ func (s *Store) PstCopiesByMessageIDContext(
 	var copies []PstCopy
 	for rows.Next() {
 		var c PstCopy
-		if err := rows.Scan(&c.ID, &c.SentAt, &c.SenderID); err != nil {
+		if err := rows.Scan(&c.ID, &c.SentAt, &c.From); err != nil {
 			return nil, fmt.Errorf("scan PST copy: %w", err)
 		}
 		copies = append(copies, c)
