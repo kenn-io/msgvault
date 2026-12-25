@@ -403,6 +403,8 @@ func TestConversationTimelineMarksAttachments(t *testing.T) {
 	require.Positive(t, i, "missing caption in:\n%s", view)
 	assert.Contains(lines[i-1], "📎 aaa", "one attachment row above the caption")
 	assert.Contains(lines[i-1], "...")
+	right := func(line string) int { return lipgloss.Width(strings.TrimRight(line, " ")) }
+	assert.Equal(right(lines[i-2]), right(lines[i-1]), "a cut line ends under the timestamp")
 	assert.Contains(view, "📎 voice.amr")
 	assert.Equal(2, strings.Count(view, "📎"))
 	assert.NotContains(view, "(no text)")

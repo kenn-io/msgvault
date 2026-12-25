@@ -589,7 +589,8 @@ func (m Model) textTimelineView() string {
 		// Files go first so a long caption can't push them off screen.
 		var bodyLines []string
 		if msg.HasAttachments {
-			bodyLines = []string{render.TruncateRunes(render.AttachmentLabel(msg), bodyWidth)}
+			// The 2-cell indent is outside bodyWidth; end under the timestamp.
+			bodyLines = []string{render.TruncateRunes(render.AttachmentLabel(msg), bodyWidth-2)}
 		}
 		if body != "" {
 			bodyLines = append(bodyLines, render.WrapText(body, bodyWidth)...)
