@@ -382,6 +382,7 @@ type PersonEnrichmentProviderState struct {
 	RequestsToday     int64 `json:"requests_today"`
 	MaxRequestsPerDay int64 `json:"max_requests_per_day"`
 	CostUSDMicros     int64 `json:"cost_usd_micros"`
+	CostEstimated     bool  `json:"cost_estimated,omitzero"`
 	Waiting           int64 `json:"waiting"`
 	Paused            bool  `json:"paused"`
 
@@ -400,6 +401,7 @@ func (s *Store) PersonEnrichmentProviderStateContext(ctx context.Context, profil
 	}
 	state.Consent = status.Active
 	state.MaxRequestsPerDay = profile.MaxRequestsPerDay
+	state.CostEstimated = personenrichment.ReportsEstimatedCost(profile.Kind)
 	if err := s.enrichmentUsage(ctx, &state); err != nil {
 		return state, err
 	}

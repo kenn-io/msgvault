@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
 	"log/slog"
 	"strconv"
@@ -676,6 +677,7 @@ func TestPersonEnrichmentManualRunKeepsRunIDOnLeaseAndAttemptAndReportsFinalCoun
 	requirements.NoError(err)
 	checks.Contains(status, `"requests_today":1`)
 	checks.Contains(status, `"max_requests_per_day":1000`)
+	checks.Contains(status, `"cost_estimated":true`)
 	status, _, err = executePersonEnrichmentCommand(t, deps, "", "status")
 	requirements.NoError(err)
 	checks.Contains(status, "reported cost 0 millionths of a US dollar (leaves out unreported charges; Exa amounts are estimates)")
@@ -790,6 +792,28 @@ func TestPersonEnrichmentLookupOutcome(t *testing.T) {
 	assert.NotContains(t, enrichmentOutcome(a, profile), "company")
 	profile.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany}
 	assert.NotContains(t, enrichmentOutcome(a, profile), "link")
+}
+
+func TestPersonEnrichmentHistoryLabelsEstimatedCost(t *testing.T) {
+	amount := int64(1000)
+	for _, tc := range []struct {
+		kind      string
+		cost      *int64
+		text      string
+		estimated bool
+	}{
+		{personenrichment.ProviderExa, &amount, "cost 1000 millionths of a US dollar (estimate).", true},
+		{personenrichment.ProviderExa, nil, "cost unknown.", false},
+		{personenrichment.ProviderSixtyfour, &amount, "cost 1000 millionths of a US dollar.", false},
+	} {
+		row := enrichmentRow(store.PersonEnrichmentAttempt{State: "succeeded", ActualCostUSDMicros: tc.cost}, personenrichment.ProviderProfile{Kind: tc.kind})
+		var out bytes.Buffer
+		require.NoError(t, row.write(&out))
+		assert.Contains(t, out.String(), tc.text)
+		encoded, err := json.Marshal(row)
+		require.NoError(t, err)
+		assert.Equal(t, tc.estimated, strings.Contains(string(encoded), `"cost_estimated":true`), string(encoded))
+	}
 }
 
 func TestPersonEnrichmentManualRunDailyLimit(t *testing.T) {

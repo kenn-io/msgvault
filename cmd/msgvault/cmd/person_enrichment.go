@@ -860,6 +860,7 @@ type enrichmentHistoryRow struct {
 	State        string    `json:"state"`
 	FailureClass *string   `json:"failure_class,omitempty"`
 	Cost         *int64    `json:"actual_cost_usd_micros,omitempty"`
+	Estimated    bool      `json:"cost_estimated,omitzero"`
 	Outcome      string    `json:"outcome"`
 }
 
@@ -868,6 +869,7 @@ func enrichmentRow(a store.PersonEnrichmentAttempt, p personenrichment.ProviderP
 		AttemptID: a.ID, RunID: a.RunID, PersonID: a.PersonID, Provider: p.Name,
 		CreatedAt: a.CreatedAt, State: a.State, FailureClass: a.FailureClass,
 		Cost: a.ActualCostUSDMicros, Outcome: enrichmentOutcome(a, p),
+		Estimated: a.ActualCostUSDMicros != nil && personenrichment.ReportsEstimatedCost(p.Kind),
 	}
 }
 
@@ -875,6 +877,9 @@ func (row enrichmentHistoryRow) write(w io.Writer) error {
 	cost := "unknown"
 	if row.Cost != nil {
 		cost = fmt.Sprintf("%d millionths of a US dollar", *row.Cost)
+	}
+	if row.Estimated {
+		cost += " (estimate)"
 	}
 	_, err := fmt.Fprintf(w, "Run %d: %s, person %d, provider %s, cost %s. %s\n", row.RunID, row.CreatedAt.Format(time.RFC3339), row.PersonID, row.Provider, cost, row.Outcome)
 	if err != nil {
