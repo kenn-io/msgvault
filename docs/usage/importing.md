@@ -474,8 +474,9 @@ added to it without replacing the saved ones. With
 `--no-attachments` adds neither attachments nor images.
 
 An email whose subject, text, or files differ is kept as a separate email.
-Attachments listed under "Not imported" for the first PST stay listed until that
-PST is imported again with `--no-resume`.
+A later export that can't read some attachments lists them under "Not imported",
+even if the saved email already has them. Entries for the first PST stay listed
+until that PST is imported again with `--no-resume`.
 
 A message is also added again if it has no date, or no Message-ID that msgvault
 can save (missing, malformed, or over 2,600 bytes). If an earlier import stored

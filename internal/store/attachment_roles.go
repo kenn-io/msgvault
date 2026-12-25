@@ -220,20 +220,6 @@ func (s *Store) UpsertAttachmentRecordPreservingStored(
 func (s *Store) UpsertAttachmentRecordWithStats(
 	ctx context.Context, messageID int64, write AttachmentWrite, invalidateCache bool,
 ) error {
-	return s.writeAttachmentRecordWithStats(ctx, messageID, write, invalidateCache, updateAttachmentConflicts)
-}
-
-// AddAttachmentRecordWithStats is the same, but never takes over a row with no part key.
-func (s *Store) AddAttachmentRecordWithStats(
-	ctx context.Context, messageID int64, write AttachmentWrite, invalidateCache bool,
-) error {
-	return s.writeAttachmentRecordWithStats(ctx, messageID, write, invalidateCache, preserveLegacyAttachmentRows)
-}
-
-func (s *Store) writeAttachmentRecordWithStats(
-	ctx context.Context, messageID int64, write AttachmentWrite, invalidateCache bool,
-	conflictPolicy attachmentConflictPolicy,
-) error {
 	write = write.Normalized()
 	if err := write.validate(); err != nil {
 		return err
@@ -243,7 +229,7 @@ func (s *Store) writeAttachmentRecordWithStats(
 		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
 			return err
 		}
-		if err := s.upsertAttachmentRecordWithPolicy(q, messageID, write, conflictPolicy); err != nil {
+		if err := s.upsertAttachmentRecord(q, messageID, write); err != nil {
 			return err
 		}
 		if err := recomputeMessageAttachmentStatsWith(q, messageID); err != nil {

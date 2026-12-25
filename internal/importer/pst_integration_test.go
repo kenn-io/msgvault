@@ -608,6 +608,11 @@ func TestImportPst_LaterExportKeepsTheFileSavedAtTheSamePosition(t *testing.T) {
 		assert.Equal(17, messages)
 		assert.Equal(map[string]int{"a.bin": 17, "b.bin": 17}, files)
 	}
+	// The added file counts as saved, though the first original lacks it.
+	setPstFiles(t, nil, "a.bin")
+	added, err := ImportPst(t.Context(), st, pstExportAfter(t, 3), opts)
+	require.NoError(err)
+	assert.Zero(added.MessagesAdded)
 }
 
 // Not parallel: it replaces the message and attachment readers.
@@ -691,7 +696,7 @@ func TestImportPst_LaterExportAddsFilesToEverySavedCopy(t *testing.T) {
 }
 
 // Not parallel: it replaces the attachment reader.
-func TestImportPst_LaterExportKeepsOlderSavedRowName(t *testing.T) {
+func TestImportPst_LaterExportMatchesSavedFilesByContent(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -699,20 +704,19 @@ func TestImportPst_LaterExportKeepsOlderSavedRowName(t *testing.T) {
 	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
 	_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
 	require.NoError(err)
-	// Rows saved by v0.15.0 to v0.20.0 have no part key.
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE attachments SET source_part_key = NULL, attachment_role = 'unknown'`)
-	require.NoError(err)
 
 	renamed := pstFile("image.png")
 	renamed.Filename = "logo.png"
-	readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
-		return []pstreader.AttachmentEntry{renamed}, nil
+	// Each saved row stands for one file, under its own name first, so only the
+	// second copy of the content is added, and a new name alone adds nothing.
+	for i, files := range [][]pstreader.AttachmentEntry{{renamed, pstFile("image.png")}, {renamed}} {
+		readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) { return files, nil }
+		later, err := ImportPst(t.Context(), st, pstExportAfter(t, byte(i+1)), opts)
+		require.NoError(err)
+		assert.Zero(later.MessagesAdded)
+		_, rows := pstCounts(t, st)
+		assert.Equal(map[string]int{"image.png": 17, "logo.png": 17}, rows, "import %d", i)
 	}
-	later, err := ImportPst(t.Context(), st, pstExportAfter(t, 1), opts)
-	require.NoError(err)
-	assert.Zero(later.MessagesAdded)
-	_, files := pstCounts(t, st)
-	assert.Equal(map[string]int{"image.png": 17, "logo.png": 17}, files)
 }
 
 // setPstHeaders replaces each message's transport headers for the test.
