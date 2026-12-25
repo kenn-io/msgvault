@@ -10,10 +10,9 @@ import (
 
 // PstCopy is a message a PST import saved.
 type PstCopy struct {
-	ID              int64
-	SourceMessageID string
-	SentAt          sql.NullTime
-	SenderID        sql.NullInt64
+	ID       int64
+	SentAt   sql.NullTime
+	SenderID sql.NullInt64
 }
 
 // PstCopiesByMessageIDContext returns the emails with this Message-ID that PST
@@ -31,7 +30,7 @@ func (s *Store) PstCopiesByMessageIDContext(
 	if !s.IsPostgreSQL() {
 		canonical = []byte(rfcID)
 	}
-	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT id, source_message_id, sent_at, sender_id FROM messages
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT id, sent_at, sender_id FROM messages
 		WHERE %s = ? AND source_id = ? AND message_type = 'email'
 		  AND source_message_id LIKE 'pst-%%' AND source_message_id NOT LIKE ?
 		ORDER BY CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END, id`,
@@ -43,7 +42,7 @@ func (s *Store) PstCopiesByMessageIDContext(
 	var copies []PstCopy
 	for rows.Next() {
 		var c PstCopy
-		if err := rows.Scan(&c.ID, &c.SourceMessageID, &c.SentAt, &c.SenderID); err != nil {
+		if err := rows.Scan(&c.ID, &c.SentAt, &c.SenderID); err != nil {
 			return nil, fmt.Errorf("scan PST copy: %w", err)
 		}
 		copies = append(copies, c)

@@ -466,8 +466,8 @@ Importing a later export of the same mailbox under the same identifier adds only
 new mail. A message whose Message-ID, date, and sender match one already imported
 from a PST is skipped and gets the folder's label. A message is added again if it
 has no date, or no Message-ID that msgvault can save (missing, malformed, or over
-2,600 bytes). Without a Date header, Outlook's own timestamp is compared. If an
-earlier import stored wrong dates, run `msgvault repair-dates --apply` first.
+2,600 bytes). If an earlier import stored wrong dates, run
+`msgvault repair-dates --apply` first.
 
 ### Repeat Apple Mail imports
 

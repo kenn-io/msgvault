@@ -466,44 +466,27 @@ func TestImportPst_LaterExportAddsNoRelayAddressParticipant(t *testing.T) {
 	assert.Zero(participants)
 }
 
-// Not parallel: it replaces the earlier copy lookup.
 func TestImportPst_FailedExistenceCheckSavesNothing(t *testing.T) {
-	for _, tc := range []struct {
-		name         string
-		damage, mend func(t *testing.T, st *store.Store)
-	}{
+	for _, tc := range []struct{ name, damage, mend string }{
 		{
-			name: "archived check",
-			damage: func(t *testing.T, st *store.Store) {
-				t.Helper()
-				_, err := st.DB().ExecContext(t.Context(), `ALTER TABLE message_raw RENAME TO message_raw_away`)
-				require.NoError(t, err)
-			},
-			mend: func(t *testing.T, st *store.Store) {
-				t.Helper()
-				_, err := st.DB().ExecContext(t.Context(), `ALTER TABLE message_raw_away RENAME TO message_raw`)
-				require.NoError(t, err)
-			},
+			name:   "archived check",
+			damage: `ALTER TABLE message_raw RENAME TO message_raw_away`,
+			mend:   `ALTER TABLE message_raw_away RENAME TO message_raw`,
 		},
 		{
-			name: "earlier copy lookup",
-			damage: func(t *testing.T, _ *store.Store) {
-				t.Helper()
-				findEarlierPstCopy = func(context.Context, *store.Store, int64, string, []byte, time.Time, []mime.RelayedSenderRule) (int64, error) {
-					return 0, errors.New("lookup failed")
-				}
-			},
-			mend: func(*testing.T, *store.Store) { findEarlierPstCopy = earlierPstCopy },
+			name:   "earlier copy lookup",
+			damage: `ALTER TABLE messages RENAME COLUMN sender_id TO sender_id_away`,
+			mend:   `ALTER TABLE messages RENAME COLUMN sender_id_away TO sender_id`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			st := openIntegrationStore(t)
-			t.Cleanup(func() { findEarlierPstCopy = earlierPstCopy })
 			path := filepath.Join(pstTestdataDir, "support.pst")
 			opts := PstImportOptions{Identifier: "owner@example.test"}
-			tc.damage(t, st)
+			_, err := st.DB().ExecContext(t.Context(), tc.damage)
+			require.NoError(err)
 			failed, err := ImportPst(t.Context(), st, path, opts)
 			require.NoError(err)
 			assert.True(failed.HardErrors)
@@ -518,7 +501,8 @@ func TestImportPst_FailedExistenceCheckSavesNothing(t *testing.T) {
 				`SELECT status FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&status))
 			assert.Equal(store.SyncStatusFailed, status)
 
-			tc.mend(t, st)
+			_, err = st.DB().ExecContext(t.Context(), tc.mend)
+			require.NoError(err)
 			rerun, err := ImportPst(t.Context(), st, path, opts)
 			require.NoError(err)
 			assert.Zero(rerun.Errors)

@@ -565,12 +565,6 @@ func importPstWithBatchSize(
 			hardErrors = true
 			summary.Duration = time.Since(start)
 			log.Warn("existence check failed", "error", err)
-			// A retry may have moved messages out of their joined conversations.
-			if retryArchive {
-				if err := threadPstMessages(context.WithoutCancel(ctx), st, src.ID); err != nil {
-					log.Warn("failed to thread pst messages", "error", err)
-				}
-			}
 			if err := st.UpdateSyncCheckpoint(syncID, &cp); err != nil {
 				log.Warn("failed to save final counts", "error", err)
 			}
@@ -602,7 +596,7 @@ func importPstWithBatchSize(
 			if _, archived := existingAny[p.SourceMsgID]; archived {
 				continue
 			}
-			id, err := findEarlierPstCopy(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate, opts.RelayedSenders)
+			id, err := earlierPstCopy(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate, opts.RelayedSenders)
 			if ctx.Err() != nil {
 				stopAt(0)
 				return true
@@ -1050,9 +1044,6 @@ var walkPstFolders = (*pstreader.File).WalkFoldersReportingSkips
 
 // threadPstMessages lets tests cancel an import while a failed run threads its messages.
 var threadPstMessages = finishPstThreads
-
-// findEarlierPstCopy lets tests fail the earlier copy lookup.
-var findEarlierPstCopy = earlierPstCopy
 
 // readPstAttachments lets tests fail attachment reads, which a sound PST fixture can't.
 var readPstAttachments = pstreader.ReadAttachments
