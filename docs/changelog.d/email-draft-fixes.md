@@ -6,5 +6,5 @@
 - New email drafts now show your name on the From line when msgvault can find it, not only your address. Gmail drafts use your send-as name; IMAP drafts use the name most often on mail you sent from that address. To choose another, pass `--from 'Ann Lee <ann@example.com>'`.
 - `draft get` now shows an email draft's sender, recipients, subject, and attachment names.
 - `draft edit` can now change words in formatted drafts that contain bold text or lists, and delete whole paragraphs or list items. It still refuses some edits, such as adding a list item; see [draft editing](cli-reference.md#draft-get-draft-edit-draft-delete-and-draft-recover).
-- `draft edit` can now add words right before or after bold text, and edit drafts whose list items start with typed numbers, such as "1. Plan".
+- `draft edit` can now add words right before or after a bold word with no other formatting, and edit drafts whose list items start with typed numbers, such as "1. Plan".
 - Creating or editing a large Gmail draft now has five minutes to upload instead of 30 seconds.

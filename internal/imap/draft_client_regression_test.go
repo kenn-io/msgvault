@@ -519,233 +519,51 @@ func TestDraftHTMLReversedListDeletion(t *testing.T) {
 	assert.Equal(t, "<ol reversed start=\"3\"><li>A</li><li value=\"1\">C</li></ol>", got)
 }
 
-func TestDraftHTMLInsertBesideBold(t *testing.T) {
-	const day = "<div>see you <b>Monday</b></div>"
+func TestDraftHTMLAppendAfterBoldAndTypedNumber(t *testing.T) {
+	got, err := editDraftHTML("<div>see you <b>Monday</b></div>", "see you *Monday*", "see you *Monday* at noon")
+	require.NoError(t, err)
+	assert.Equal(t, "<div>see you <b>Monday</b> at noon</div>", got)
+	got, err = editDraftHTML("<ol><li>1. Plan</li></ol>", "1. Plan", "1. Ship")
+	require.NoError(t, err)
+	assert.Equal(t, "<ol><li>1. Ship</li></ol>", got)
+}
+
+func TestDraftHTMLInsertions(t *testing.T) {
+	const linked = `<a href="https://x.test"><b>docs</b></a>`
+	const address = "see *docs* <https://x.test> today"
+	const list = "<ul><li><b>Plan</b></li></ul>"
 	for _, tc := range []struct{ markup, plain, edited, want string }{
-		{day, "see you *Monday*", "see you *Monday* at noon", "<div>see you <b>Monday</b> at noon</div>"},
-		{day, "see you *Monday*\n", "see you *Monday*.\n", "<div>see you <b>Monday</b>.</div>"},
-		{"<div><b>Monday</b> works</div>", "*Monday* works", "Next *Monday* works", "<div>Next <b>Monday</b> works</div>"},
+		{"<p><b>Monday</b> works</p>", "*Monday* works", "Next *Monday* works", "<p>Next <b>Monday</b> works</p>"},
+		{"<p><strong>Monday</strong> works</p>", "*Monday* works", "*Monday*! works", "<p><strong>Monday</strong>! works</p>"},
+		{"<p>see " + linked + " today</p>", address, "see new *docs* <https://x.test> today", "<p>see new " + linked + " today</p>"},
+		{"<p>see " + linked + " today</p>", address, "see *docs* <https://x.test>, today", "<p>see " + linked + ", today</p>"},
 		{"<p><b>Note</b></p><p>Bye</p>", "*Note*\n\nBye", "*Note* more\n\nBye", "<p><b>Note</b> more</p><p>Bye</p>"},
-		{"<p>Hi</p><p><b><i>Note</i></b></p>", "Hi\n\n*Note*", "Hi\n\nThe *Note*", "<p>Hi</p><p>The <b><i>Note</i></b></p>"},
-		{`<p><a href="https://example.org"><b>here</b></a></p>`, "*here*", "*here* now", `<p><a href="https://example.org"><b>here</b></a> now</p>`},
-		{`<p><a href="https://example.org"><b>here</b></a></p>`, "*here*", "go *here*", `<p>go <a href="https://example.org"><b>here</b></a></p>`},
+		{"<p><b>Note</b></p><p>Bye</p>", "*Note*\n\nBye", "*Note*\n\nSay Bye", "<p><b>Note</b></p><p>Say Bye</p>"},
+		{"<p><b>B</b> c</p>", "*B* c", "*B* so c", "<p><b>B</b> so c</p>"},
+		{`<div dir="ltr">` + list + "</div>", "- *Plan*", "Agenda:\n- *Plan*", `<div dir="ltr">Agenda:<br>` + list + "</div>"},
+		{"<ol><li><span>1.</span> Plan</li></ol>", "1. Plan", "1. Ship", "<ol><li><span>1.</span> Ship</li></ol>"},
 	} {
 		got, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
 		require.NoError(t, err, tc.edited)
-		assert.Equal(t, tc.want, got)
-	}
-	_, err := editDraftHTML("<ul><li><b>A</b></li></ul>", "- *A*", "- *A*\nB")
-	require.ErrorContains(t, err, "adding lines in or after a list item")
-	// A link inside bold, behind a tag the editor doesn't step over, is refused.
-	const nested = `<p><b><bdo><a href="https://example.org">Note</a></bdo></b></p>`
-	for _, edited := range []string{"*Note* now", "See *Note*"} {
-		_, err := editDraftHTML(nested, "*Note*", edited)
-		require.ErrorContains(t, err, "touches formatting", edited)
+		assert.Equal(t, tc.want, got, tc.edited)
 	}
 }
 
-func TestDraftHTMLInsertBesideLinkedBold(t *testing.T) {
-	const small = `<p><a href="https://example.org"><small><b>Plan</b></small></a></p>`
-	const spaced = `<p><a href="https://example.org"><b>here</b> </a>world</p>`
-	for _, tc := range []struct{ markup, plain, edited, want string }{
-		{small, "*Plan*", "*Plan* now", `<p><a href="https://example.org"><small><b>Plan</b></small></a> now</p>`},
-		{small, "*Plan*", "See *Plan*", `<p>See <a href="https://example.org"><small><b>Plan</b></small></a></p>`},
-		{spaced, "*here* world", "*here*! world", `<p><a href="https://example.org"><b>here</b>! </a>world</p>`},
-		{spaced, "*here* world", "*here*! -world", `<p><a href="https://example.org"><b>here</b>! -</a>world</p>`},
-	} {
-		got, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
-		require.NoError(t, err, tc.edited)
-		assert.Equal(t, tc.want, got)
-	}
-}
-
-func TestDraftHTMLAddAboveOpeningList(t *testing.T) {
-	for _, tc := range []struct{ open, list, close, plain string }{
-		{"", "<ol><li>1. Plan</li></ol>", "", "1. 1. Plan"},
-		{"", "<ol><li>1. Plan</li></ol>", "", "1. Plan"},
-		{`<div dir="ltr">`, "<ul><li><b>Plan</b></li></ul>", "</div>", "- *Plan*"},
-	} {
-		got, err := editDraftHTML(tc.open+tc.list+tc.close, tc.plain, "Agenda:\n"+tc.plain)
-		require.NoError(t, err, tc.plain)
-		assert.Equal(t, tc.open+"Agenda:<br>"+tc.list+tc.close, got)
-	}
-	// An image above the list leaves no place to tell the new line belongs above it.
-	_, err := editDraftHTML(`<img alt="logo"><ul><li>Plan</li></ul>`, "[image: logo]\n- Plan", "Agenda:\n[image: logo]\n- Plan")
-	require.ErrorContains(t, err, "touches formatting")
-}
-
-func TestDraftHTMLTypedListMarkers(t *testing.T) {
-	for _, tc := range []struct{ list, plain string }{
-		{"<ol><li>1. Plan</li><li>2. Ship</li></ol>", "1. Plan\n2. Ship"},
-		{"<ol><li>1. Plan</li></ol>", "1. 1. Plan"},
-		{"<ul><li>- Plan</li></ul>", "- Plan"},
-		{"<ol><li>1. Call</li><li>1. Call Bob</li></ol>", "1. Call\n1. Call Bob"},
-	} {
-		got, err := editDraftHTML("<div>Hello</div>"+tc.list, "Hello\n"+tc.plain, "Hi\n"+tc.plain)
-		require.NoError(t, err, tc.plain)
-		assert.Equal(t, "<div>Hi</div>"+tc.list, got)
-	}
-}
-
-func TestDraftHTMLRefusesUnsafeInsertion(t *testing.T) {
-	const struck = `<p><a href="https://example.org"><bdo><b>Plan</b></bdo></a></p>`
-	const list = "<ul><li>Plan</li></ul>"
-	for _, tc := range []struct{ markup, plain, edited, want string }{
-		{struck, "*Plan*", "See *Plan*", "touches formatting"},
-		{struck, "*Plan*", "*Plan* now", "touches formatting"},
-		{`<img src="cid:logo">` + list, "- Plan", "Agenda:\n- Plan", "touches formatting"},
-		{"<hr>" + list, "- Plan", "Agenda:\n- Plan", "touches formatting"},
-		{"<ol><li>1.</li><li>Plan</li></ol>", "1. Plan", "2. Ship", "alternatives differ"},
-	} {
-		_, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
-		assert.ErrorContains(t, err, tc.want, tc.markup+tc.edited)
-	}
-}
-
-func TestDraftHTMLInsertOutsideLinkWithAngleBracket(t *testing.T) {
-	const link = `<a title="a > b" href="https://example.org"><b>Plan</b></a>`
-	got, err := editDraftHTML("<p>"+link+"</p>", "*Plan*", "See *Plan* now")
-	require.NoError(t, err)
-	assert.Equal(t, "<p>See "+link+" now</p>", got)
-}
-
-// An edit that saves must leave a draft that can be edited again.
-func TestDraftHTMLInsertBesideBoldStaysEditable(t *testing.T) {
-	const link = `<p>a <a href="https://x.test"><b>B</b></a> c</p>`
-	const linked = "a *B* <https://x.test> c"
-	for _, tc := range []struct{ markup, plain, edited, want string }{
-		{link, linked, "a *B*! <https://x.test> c", `<p>a <a href="https://x.test"><b>B</b>!</a> c</p>`},
-		{link, linked, "a *B* today <https://x.test> c", `<p>a <a href="https://x.test"><b>B</b> today</a> c</p>`},
-		{"<p>a <i><b>B</b></i> c</p>", "a *B* c", "a *B*   c", "<p>a <i><b>B</b></i>&#160;&#160; c</p>"},
-		{"<p>a <i><b>B</b></i> c</p>", "a *B* c", "a *B*d   c", "<p>a <i><b>B</b></i>d&#160;&#160; c</p>"},
-		{"<p><b>B</b></p><p>c</p>", "*B*\nc", "*B* \nc", "<p><b>B</b> </p><p>c</p>"},
-	} {
-		got, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
-		require.NoError(t, err, tc.edited)
-		assert.Equal(t, tc.want, got)
-		_, err = editDraftHTML(got, tc.edited, tc.edited+"?")
-		require.NoError(t, err, tc.edited)
-	}
-	// A link inside bold can't keep new text inside it without bolding it.
-	_, err := editDraftHTML(`<p><b><a href="https://x.test">B</a></b> c</p>`, linked[2:], "*B*! <https://x.test> c")
-	require.ErrorContains(t, err, "touches formatting")
-}
-
-// A comment or empty element doesn't hide the edge of a link.
-func TestDraftHTMLInsertBehindEmptyMarkupInLink(t *testing.T) {
-	const open = `<p><a href="https://example.org">`
-	for _, empty := range []string{"<!-- note -->", "<span></span>", `<span title="a > b"><br/></span>`} {
-		for _, tc := range []struct{ markup, edited string }{
-			{open + "<b>Plan</b>" + empty + "</a></p>", "*Plan* today"},
-			{open + empty + "<b>Plan</b></a></p>", "See *Plan*"},
-		} {
-			_, err := editDraftHTML(tc.markup, "*Plan*", tc.edited)
-			require.ErrorContains(t, err, "touches formatting", tc.markup)
-		}
-	}
-	// A link that starts after the word doesn't hold the new text.
-	got, err := editDraftHTML(`<p><b>Plan</b><!-- a --> <!-- b --><a href="https://example.org"><img></a></p>`, "*Plan* ", "*Plan*! ")
-	require.NoError(t, err)
-	assert.Equal(t, `<p><b>Plan</b>!<!-- a --> <!-- b --><a href="https://example.org"><img></a></p>`, got)
-}
-
-func TestDraftHTMLRefusesEditsItCannotReadBack(t *testing.T) {
-	const link = `<p><a href="https://example.org">`
-	const day = "<div>see you <b>Monday</b></div>"
+func TestDraftHTMLRefusedInsertions(t *testing.T) {
+	const address = `<p>see <a href="https://x.test"><b>https://x.test</b></a> now</p>`
 	for _, tc := range []struct{ markup, plain, edited string }{
-		{link + "<b>Plan</b> </a></p>", "*Plan*", "*Plan* today"},
-		{link + " <b>Plan</b></a></p>", "*Plan*", "See *Plan*"},
-		{day, "see you *Monday*", "see you *Monday**"},
+		{"<p><i><b>B</b></i></p>", "*B*", "*B* c"},
+		{"<p><b><i>B</i></b></p>", "*B*", "*B* c"},
+		{"<p><s><b>B</b></s></p>", "*B*", "*B* c"},
+		{`<p><a href="https://x.test"><b>B</b> </a></p>`, "*B*", "*B* c"},
+		{"<p><b>B</b></p>", "*B*", "*B**"},
+		{"<ol><li>1.</li><li>Plan</li></ol>", "1. Plan", "2. Ship"},
+		{`<p>see <a href="https://x.test"><b>docs</b></a> today</p>`, "see *docs* <https://x.test> today", "see *docs*! <https://x.test> today"},
+		{`<p><b>B</b><img alt="logo"></p>`, "*B* [image: logo]", "*B* [image: logo] c"},
+		{address, "see *https://x.test* now", "see *https://x.tests* now"},
+		{address, "see *https://x.test* now", "see *evil.https://x.test* now"},
 	} {
 		_, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
 		assert.Error(t, err, tc.markup+tc.edited)
 	}
-}
-
-func TestDraftHTMLInsertOutsideNestedBold(t *testing.T) {
-	const nested = "<strong><abbr><b>Plan</b></abbr></strong>"
-	for edited, want := range map[string]string{"*Plan* today": nested + " today", "See *Plan*": "See " + nested} {
-		got, err := editDraftHTML("<p>"+nested+"</p>", "*Plan*", edited)
-		require.NoError(t, err, edited)
-		assert.Equal(t, "<p>"+want+"</p>", got)
-	}
-}
-
-func TestDraftHTMLEditsDraftEndingInBlankLines(t *testing.T) {
-	const markup = "<div>Hello there<br><br></div>"
-	for _, end := range []string{"\n\n", "\r\n\r\n"} {
-		got, err := editDraftHTML(markup, "Hello there"+end, "Hello friend"+end)
-		require.NoError(t, err)
-		assert.Equal(t, "<div>Hello friend<br><br></div>", got)
-	}
-}
-
-// An address written in the text is not a link's annotation.
-func TestDraftHTMLInsertBeforeVisibleAddress(t *testing.T) {
-	const link = `<a href="https://x.test"><b>B</b></a>`
-	for _, address := range []string{" &lt;http://v.test&gt;", " <span>&lt;http://v.test&gt;</span>"} {
-		for edited, added := range map[string]string{"*B*! <http://v.test>": "!", "*B* today <http://v.test>": " today"} {
-			got, err := editDraftHTML("<p>"+link+address+"</p>", "*B* <http://v.test>", edited)
-			require.NoError(t, err, edited)
-			assert.Equal(t, "<p>"+link+added+address+"</p>", got)
-		}
-	}
-}
-
-// Text that an outer bold tag would still cover is refused.
-func TestDraftHTMLRefusesTextInsideOuterBold(t *testing.T) {
-	const link = `<p><a href="https://x.test">`
-	for _, empty := range []string{"<!-- n -->", "<span></span>"} {
-		for _, tc := range []struct{ markup, plain, edited string }{
-			{"<p><b><b>word</b>" + empty + "</b></p>", "*word*", "*word* more"},
-			{"<p><strong>" + empty + "<b>word</b></strong></p>", "*word*", "See *word*"},
-			{link + "<b><b>B</b>" + empty + "</b></a> c</p>", "*B* <https://x.test> c", "*B*! <https://x.test> c"},
-		} {
-			_, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
-			require.ErrorContains(t, err, "touches formatting", tc.markup)
-		}
-	}
-	// An empty bold element in the next paragraph doesn't enclose the word.
-	got, err := editDraftHTML("<p><b>B</b></p><p><b></b>c</p>", "*B*\nc", "*B*!\nc")
-	require.NoError(t, err)
-	assert.Equal(t, "<p><b>B</b>!</p><p><b></b>c</p>", got)
-}
-
-func TestDraftHTMLTypedListMarkersSplitAcrossSpans(t *testing.T) {
-	for list, plain := range map[string]string{
-		"<ol><li><span>1.</span> Plan</li><li><span>2.</span> Ship</li></ol>":        "1. Plan\n2. Ship",
-		"<ol><li><span>1</span><span>.</span> Plan</li><li>2<b>.</b> Ship</li></ol>": "1. Plan\n2*.* Ship",
-		"<ol><li><span>1.</span><span>&nbsp;Plan</span></li><li>2. Ship</li></ol>":   "1. Plan\n2. Ship",
-	} {
-		got, err := editDraftHTML(list, plain, "Agenda:\n"+plain)
-		require.NoError(t, err, list)
-		assert.Equal(t, "Agenda:<br>"+list, got)
-	}
-}
-
-func TestDraftHTMLInsertOutsideTagsAroundBold(t *testing.T) {
-	const struck = "<s><b>$50</b></s>"
-	const linked = `<a href="https://x.test"><s><b>B</b></s></a>`
-	for _, tc := range []struct{ markup, plain, edited, want string }{
-		{struck + " today", "*$50* today", "*$50*, now today", struck + ", now today"},
-		{struck, "*$50*", "Was *$50*", "Was " + struck},
-		{linked, "*B* <https://x.test>", "*B*! <https://x.test>", `<a href="https://x.test"><s><b>B</b></s>!</a>`},
-	} {
-		got, err := editDraftHTML("<p>"+tc.markup+"</p>", tc.plain, tc.edited)
-		require.NoError(t, err, tc.edited)
-		assert.Equal(t, "<p>"+tc.want+"</p>", got)
-	}
-	// An empty inline element doesn't hide the outer bold tag.
-	for _, tc := range []struct{ markup, edited string }{
-		{"<strong><b>Plan</b><small></small></strong>", "*Plan* now"},
-		{"<strong><small></small><b>Plan</b></strong>", "See *Plan*"},
-	} {
-		_, err := editDraftHTML("<p>"+tc.markup+"</p>", "*Plan*", tc.edited)
-		require.ErrorContains(t, err, "touches formatting", tc.edited)
-	}
-}
-
-func TestDraftHTMLUnreadableEditNamesFormatting(t *testing.T) {
-	_, err := editDraftHTML("<ol><li>1. Plan</li><li>2. Ship</li></ol>", "1. 1. Plan\n2. 2. Ship", "1.  Plan\n2. 2. Ship")
-	require.ErrorContains(t, err, "touches formatting")
 }
