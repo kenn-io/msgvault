@@ -374,7 +374,7 @@ func runSyncPlaud(cmd *cobra.Command, args []string) error {
 		runOpts.Progress = func(current, count int, title string) {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %d/%d %s\n", current, count, title)
 		}
-		sum, importErr := plaud.NewImporter(st, session).Import(ctx, runOpts)
+		sum, importErr := plaud.NewImporter(st, session).WithLocation(dayLocation(state)).Import(ctx, runOpts)
 		_ = session.Close()
 		if sum != nil {
 			total.MeetingsAdded += sum.MeetingsAdded
@@ -460,7 +460,7 @@ func runConfiguredPlaudSync(ctx context.Context, st *store.Store, src config.Pla
 		return recordSyncAttempt(ctx, sourceTypePlaud, src.Identifier, err)
 	}
 	defer func() { _ = session.Close() }()
-	sum, err := plaud.NewImporter(st, session).Import(ctx, plaud.ImportOptions{Identifier: src.Identifier, AccountEmail: email, Limit: src.Limit})
+	sum, err := plaud.NewImporter(st, session).WithLocation(dayLocation(state)).Import(ctx, plaud.ImportOptions{Identifier: src.Identifier, AccountEmail: email, Limit: src.Limit})
 	return finishScheduledPlaudImport(ctx, src.Identifier, sum, err, rebuildCacheAfterScheduledSync)
 }
 func finishScheduledPlaudImport(ctx context.Context, identifier string, sum *plaud.ImportSummary, importErr error, refresh func(context.Context, string) error) error {
