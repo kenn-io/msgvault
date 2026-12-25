@@ -873,7 +873,8 @@ func enrichmentRow(a store.PersonEnrichmentAttempt, p personenrichment.ProviderP
 		AttemptID: a.ID, RunID: a.RunID, PersonID: a.PersonID, Provider: p.Name,
 		CreatedAt: a.CreatedAt, State: a.State, FailureClass: a.FailureClass,
 		Cost: a.ActualCostUSDMicros, Outcome: enrichmentOutcome(a, p),
-		Estimated: a.ActualCostUSDMicros != nil && p.Kind == personenrichment.ProviderExa,
+		// Without an adapter version no response arrived, so a zero is ours.
+		Estimated: a.ActualCostUSDMicros != nil && a.AdapterVersion != nil && p.Kind == personenrichment.ProviderExa,
 	}
 }
 

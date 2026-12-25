@@ -679,10 +679,10 @@ func TestPersonEnrichmentManualRunKeepsRunIDOnLeaseAndAttemptAndReportsFinalCoun
 	requirements.NoError(err)
 	checks.Contains(status, `"requests_today":1`)
 	checks.Contains(status, `"max_requests_per_day":1000`)
-	checks.Contains(status, `"cost_estimated":true`)
+	checks.NotContains(status, `"cost_estimated"`)
 	status, _, err = executePersonEnrichmentCommand(t, deps, "", "status")
 	requirements.NoError(err)
-	checks.Contains(status, "reported cost 0 millionths of a US dollar (leaves out unreported charges; Exa amounts are estimates)")
+	checks.Contains(status, "reported cost 0 millionths of a US dollar (leaves out unreported charges)")
 	attempt, err := f.Store.GetPersonEnrichmentAttemptContext(t.Context(), attemptID)
 	requirements.NoError(err)
 	checks.Equal(durableRunID, attempt.RunID)
@@ -797,7 +797,7 @@ func TestPersonEnrichmentLookupOutcome(t *testing.T) {
 }
 
 func TestPersonEnrichmentHistoryLabelsEstimatedCost(t *testing.T) {
-	amount := int64(1000)
+	amount, adapter := int64(1000), "v1"
 	for _, tc := range []struct {
 		kind      string
 		cost      *int64
@@ -808,7 +808,7 @@ func TestPersonEnrichmentHistoryLabelsEstimatedCost(t *testing.T) {
 		{personenrichment.ProviderExa, nil, "cost unknown.", false},
 		{personenrichment.ProviderSixtyfour, &amount, "cost 1000 millionths of a US dollar.", false},
 	} {
-		row := enrichmentRow(store.PersonEnrichmentAttempt{State: "succeeded", ActualCostUSDMicros: tc.cost}, personenrichment.ProviderProfile{Kind: tc.kind})
+		row := enrichmentRow(store.PersonEnrichmentAttempt{State: "succeeded", ActualCostUSDMicros: tc.cost, AdapterVersion: &adapter}, personenrichment.ProviderProfile{Kind: tc.kind})
 		var out bytes.Buffer
 		require.NoError(t, row.write(&out))
 		assert.Contains(t, out.String(), tc.text)
@@ -816,6 +816,53 @@ func TestPersonEnrichmentHistoryLabelsEstimatedCost(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.estimated, strings.Contains(string(encoded), `"cost_estimated":true`), string(encoded))
 	}
+}
+
+func TestPersonEnrichmentUnsentLookupCostIsNotAnEstimate(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	provider, profile, _ := scheduleWorkerProfile(t, f, "unsent", "TEST_UNSENT_KEY")
+	_, _, err := f.Store.GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
+	require.NoError(t, err)
+	person := scheduleTestPerson(t, f, "unsent@example.test")
+	_, err = f.Store.SetPersonTrackingContext(ctx, person.ID, true)
+	require.NoError(t, err)
+	person, err = f.Store.GetPersonContext(ctx, person.ID)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	run, _, err := f.Store.StartRun(ctx, personenrichment.RunStart{Kind: "scheduled", RequestedBy: "unsent", RequestedAt: now})
+	require.NoError(t, err)
+	require.NoError(t, f.Store.PutPersonEnrichmentWorkContext(ctx, store.PersonEnrichmentWorkInput{
+		PersonID: person.ID, ProfileFingerprint: profile.Fingerprint,
+		Trigger: personenrichment.Trigger{Kind: personenrichment.TriggerManual, Generation: "unsent"}, DueAt: now,
+	}))
+	lease, err := f.Store.ClaimWork(ctx, personenrichment.ClaimOptions{
+		RunID: run.ID, Owner: "unsent", ProviderName: profile.Name, ProfileFingerprint: profile.Fingerprint,
+		Now: now, LeaseDuration: time.Minute,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, lease)
+	attempt, _, err := f.Store.BeginAttempt(ctx, lease.Token, personenrichment.AttemptStart{
+		RunID: run.ID, PersonID: person.ID, ProfileFingerprint: profile.Fingerprint,
+		PayloadHash: strings.Repeat("a", 64), RequestHash: strings.Repeat("b", 64),
+		PersonRevision: person.Revision, Trigger: lease.Trigger,
+	})
+	require.NoError(t, err)
+	// The profile changes before the request goes out, so it is never sent.
+	_, err = f.Store.AddPersonCategoryContext(ctx, person.ID, store.PersonCategoryInput{
+		OriginalValue: "friend", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	require.ErrorIs(t, f.Store.AuthorizeAttemptDispatch(ctx, attempt.Token), store.ErrStaleLease)
+
+	deps := testPersonEnrichmentCommandDeps(t, personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}, f.Store)
+	history, _, err := executePersonEnrichmentCommand(t, deps, "", "history", "--json")
+	require.NoError(t, err)
+	require.Contains(t, history, `"actual_cost_usd_micros":0`)
+	assert.NotContains(t, history, `"cost_estimated"`)
+	status, _, err := executePersonEnrichmentCommand(t, deps, "", "status", "--json")
+	require.NoError(t, err)
+	assert.NotContains(t, status, `"cost_estimated"`)
 }
 
 func TestPersonEnrichmentStatusCostLabels(t *testing.T) {
