@@ -292,9 +292,6 @@ func draftHTMLText(value string, before, after byte) string {
 // Inline tags that enclose nothing, so never nest text.
 var draftVoidTags = []string{"area", "base", "col", "embed", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 
-// Elements that show something the plain text may leave out.
-var draftUnwrittenTags = []string{"hr", "img", "svg", "video", "audio", "iframe", "object", "embed", "canvas", "input"}
-
 var draftListMarkers = regexp.MustCompile(`\n[ \t]*(?:-|[0-9]+\.) `)
 var draftPlainDecorations = regexp.MustCompile(`(?m)<https?://[^>\s]+>|\[image: [^\]\r\n]*\]|^\s*>+ ?|^-- ?$`)
 
@@ -391,7 +388,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	matcher := newDraftTextMatcher(plain)
 	hidden := ""
 	listDepth := 0
-	var boldGap, listGap, unwritten bool    // unwritten: something plain text may omit came before any text
+	var boldGap, listGap bool
 	emptyAt, firstList := len(original), -1 // firstList: the outermost list opened before any text
 	run, runDepth, runStart := "", 0, 0     // the open inline tags; # in run marks text
 	prevTag := ""
@@ -436,12 +433,11 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			}
 			listGap = listGap || (hidden == "" && tag == "li" && kind == xhtml.StartTagToken)
 			if hidden == "" && (tag == "ul" || tag == "ol") && kind == xhtml.StartTagToken {
-				if listDepth == 0 && len(spans) == 0 && !unwritten {
+				if listDepth == 0 && len(spans) == 0 {
 					firstList = start
 				}
 				listDepth++
 			}
-			unwritten = unwritten || (hidden == "" && len(spans) == 0 && slices.Contains(draftUnwrittenTags, tag))
 			if tag == "body" {
 				afterBodyClose = false
 			}
@@ -678,7 +674,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if edit.Start == 0 && firstList >= 0 && len(spans) > 0 && spans[0].inList && strings.HasSuffix(edit.New, "\n") && strings.TrimSpace(draftListMarkers.ReplaceAllString("\n"+strings.ReplaceAll(plain[:spans[0].start], "*", ""), "")) == "" {
 				at, inList = firstList, false
 			}
-			if at >= 0 && (!inList || !strings.Contains(edit.New, "\n")) && strings.Trim(edit.New, " ") != "" && (!strings.HasSuffix(edit.New, " ") || i == len(spans) || spans[i].start != edit.Start || spans[i].layout) {
+			if at >= 0 && (!inList || !strings.Contains(edit.New, "\n")) && strings.Trim(edit.New, " ") != "" {
 				spans = slices.Insert(spans, i, draftTextSpan{start: edit.Start, end: edit.Start, htmlStart: at, htmlEnd: at, layout: true, edits: []udiff.Edit{{New: edit.New}}})
 				continue
 			}
