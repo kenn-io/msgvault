@@ -2,7 +2,6 @@ package render
 
 import (
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -142,17 +141,7 @@ func ApplyIntervals(text string, intervals []HighlightInterval, current int) str
 func findHighlightIntervals(text string, terms []string) []HighlightInterval {
 	var intervals []HighlightInterval
 	for _, term := range terms {
-		rest, runes := text, 0
-		for {
-			start, end, _ := textmatch.Find(rest, term, true)
-			if start < 0 {
-				break
-			}
-			first := runes + utf8.RuneCountInString(rest[:start])
-			runes = first + utf8.RuneCountInString(rest[start:end])
-			intervals = append(intervals, HighlightInterval{first, runes})
-			rest = rest[end:]
-		}
+		intervals = append(intervals, TermIntervals(text, term)...)
 	}
 	if len(intervals) == 0 {
 		return nil
@@ -178,21 +167,21 @@ func findHighlightIntervals(text string, terms []string) []HighlightInterval {
 	return merged
 }
 
-// TermIntervals returns each non-overlapping occurrence of term in text. Both
-// must already be lower case.
-func TermIntervals(text, term []rune) []HighlightInterval {
-	tLen := len(term)
-	if tLen == 0 {
-		return nil
-	}
+// TermIntervals returns the rune offsets of each non-overlapping match of term
+// in plain text, matched as searches match and covering whole letters.
+func TermIntervals(text, term string) []HighlightInterval {
 	var intervals []HighlightInterval
-	for i := 0; i <= len(text)-tLen; i++ {
-		if slices.Equal(text[i:i+tLen], term) {
-			intervals = append(intervals, HighlightInterval{i, i + tLen})
-			i += tLen - 1 // skip past this match
+	runes := 0
+	for {
+		start, end, _ := textmatch.Find(text, term, true)
+		if start < 0 {
+			return intervals
 		}
+		first := runes + utf8.RuneCountInString(text[:start])
+		runes = first + utf8.RuneCountInString(text[start:end])
+		intervals = append(intervals, HighlightInterval{first, runes})
+		text = text[end:]
 	}
-	return intervals
 }
 
 // FormatBytes formats a byte count as a human-readable string (e.g., "1.5 KB").

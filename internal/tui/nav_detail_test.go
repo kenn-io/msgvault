@@ -559,3 +559,18 @@ func TestDetailFindLeadingSpaceAtWrap(t *testing.T) {
 	}
 	assert.Equal([]string{"budget"}, marked)
 }
+
+func TestFindInMessageAndMeetingFoldsText(t *testing.T) {
+	detail := &query.MessageDetail{ID: 1, Subject: "Plan", BodyText: "Straße to Mu\u0308ller"}
+	model := NewBuilder().WithDetail(detail).WithLevel(levelMessageDetail).
+		WithSize(80, 40).WithPageSize(35).Build()
+	assert.Len(t, model.detailFindMatches("strasse"), 1)
+	assert.Len(t, model.detailFindMatches("MULLER"), 1)
+
+	model.mode = modeMeetings
+	model.meetingState.level = meetingLevelDetail
+	model.meetingState.detail = detail
+	model.meetingState.detailSearchQuery = "muller"
+	model.findMeetingDetailMatches()
+	assert.Len(t, model.meetingState.detailSearchMatches, 1)
+}

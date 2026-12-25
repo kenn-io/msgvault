@@ -90,6 +90,10 @@ func TestFindHighlightIntervalsFoldsText(t *testing.T) {
 	}
 }
 
+func TestTermIntervalsKeepsAdjacentMatchesApart(t *testing.T) {
+	assert.Equal(t, []HighlightInterval{{0, 6}, {6, 12}}, TermIntervals("MüllerMuller", "muller"))
+}
+
 func TestExtractSearchTermsPipeOR(t *testing.T) {
 	assert.Equal(t, []string{"alpha", "gamma"}, extractSearchTerms("alpha | gamma"))
 }

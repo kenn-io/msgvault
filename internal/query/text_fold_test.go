@@ -27,6 +27,13 @@ import (
 func TestTextFoldExamples(t *testing.T) {
 	t.Parallel()
 	examples := textmatchtest.Examples()
+	// Letters PostgreSQL has to fold by name.
+	for _, pair := range [][2]string{
+		{"ff", "ﬀ"}, {"fi", "ﬁ"}, {"fl", "ﬂ"}, {"ffi", "ﬃ"}, {"ffl", "ﬄ"}, {"st", "ﬅ"}, {"st", "ﬆ"},
+		{"μ", "µ"}, {"s", "ſ"}, {"β", "ϐ"}, {"θ", "ϑ"}, {"π", "ϖ"}, {"ρ", "ϱ"}, {"ε", "ϵ"},
+	} {
+		examples = append(examples, textmatchtest.Example{Query: pair[0], Text: pair[1], Match: true})
+	}
 
 	st := testutil.NewTestStore(t)
 	var dialect store.Dialect = &store.SQLiteDialect{}

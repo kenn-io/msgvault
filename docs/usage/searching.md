@@ -95,7 +95,7 @@ msgvault supports a local subset of Gmail-like search syntax.
 Sender names, subjects, attachment filenames, and labels match in any letter case, with or without Latin and Greek accents, including in exclusions.
 For example, `from:zoe` finds Zoë, and `subject:cafe` finds Café.
 
-`ё` also matches `е`, `ø` matches `o`, `đ` matches `d`, `ł` matches `l`, `ß` matches `ss`, and full-width letters and digits match ordinary ones. Accents in other scripts still count: `и` doesn't find `й`, and `か` doesn't find `が`. On PostgreSQL, type ligatures such as `ﬁ` as they were written.
+`ё` also matches `е`, `ø` matches `o`, `đ` matches `d`, `ł` matches `l`, `ß` matches `ss`, and full-width letters and digits match ordinary ones. Accents in other scripts still count: `и` doesn't find `й`, and `か` doesn't find `が`.
 
 | Operator | Description | Example |
 |---|---|---|

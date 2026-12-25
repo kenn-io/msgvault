@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, EmptyState, formatShortcutKeys, KbdBadge, Modal, overlayScrollbars, SearchInput } from '@kenn-io/kit-ui';
+  import { Button, EmptyState, foldText, formatShortcutKeys, KbdBadge, Modal, overlayScrollbars, SearchInput } from '@kenn-io/kit-ui';
 
   import type { AppCommand } from '../../commands/registry';
 
@@ -8,9 +8,9 @@
   const shortcuts = $derived(commands.filter((command) => command.keys.length > 0 && command.id !== 'open-command-palette'));
   const palette = $derived(commands.find(({ id }) => id === 'open-command-palette'));
   const filtered = $derived.by(() => {
-    const needle = query.trim().toLowerCase();
+    const needle = foldText(query.trim());
     return needle
-      ? shortcuts.filter((command) => `${command.label} ${command.keywords}`.toLowerCase().includes(needle))
+      ? shortcuts.filter((command) => foldText(`${command.label} ${command.keywords}`).includes(needle))
       : shortcuts;
   });
   const sections = $derived([...new Set(filtered.map(({ section }) => section))]);

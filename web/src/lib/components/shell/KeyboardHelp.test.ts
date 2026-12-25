@@ -76,7 +76,8 @@ describe('keyboard command registry', () => {
   });
 
   it.each([
-    ['shift', 'Extend selection to focused row']
+    ['shift', 'Extend selection to focused row'],
+    ['SÉLECTION', 'Clear selection']
   ])('finds shortcuts by the readable key name %s', async (query, label) => {
     render(KeyboardHelp, {
       commands: createCommandRegistry(handlersFor(COMMAND_DEFINITIONS.map(({ id }) => id))),
