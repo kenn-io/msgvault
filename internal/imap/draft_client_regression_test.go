@@ -555,6 +555,7 @@ func TestDraftHTMLInsertions(t *testing.T) {
 		{"<p><span/><b>B</b></span></p>", "*B*", "*B* c", "", touches},
 		{`<p>see <a href="https://x.test"><b>docs</b></a> today</p>`, "see *docs* <https://x.test> today", "see *docs*! <https://x.test> today", "", touches},
 		{`<p><b>B</b><img alt="logo"></p>`, "*B* [image: logo]", "*B* [image: logo] c", "", touches},
+		{"<p><b>B</b></p>", "*B* ", "*B* new", "", touches},
 	} {
 		got, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
 		if tc.refused != "" {

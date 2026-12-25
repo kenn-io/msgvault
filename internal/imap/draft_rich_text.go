@@ -664,7 +664,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 				if i > 0 && spans[i-1].boldEnd > 0 && !spans[i-1].linkAddress && (i == len(spans) || spans[i].start >= edit.Start) {
 					word := spans[i-1]
 					since := plain[word.end:edit.Start]
-					if strings.Trim(draftPlainDecorations.ReplaceAllString(since, ""), " ") == "*" && !strings.Contains(since, "[image: ") && !strings.HasPrefix(strings.TrimLeft(plain[edit.Start:], " "), "<http") {
+					if strings.Trim(draftPlainDecorations.ReplaceAllString(since, ""), " ") == "*" && !strings.Contains(since, "[image: ") && !strings.HasSuffix(plain[:edit.Start], " ") && !strings.HasPrefix(strings.TrimLeft(plain[edit.Start:], " "), "<http") {
 						at, inList = word.boldEnd, word.inList
 					}
 				}
