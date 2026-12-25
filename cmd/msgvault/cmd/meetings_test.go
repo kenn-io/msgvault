@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -78,6 +79,12 @@ func executeMeetingsCommand(
 	t *testing.T, client meetingCommandClient, args ...string,
 ) (string, string, error) {
 	t.Helper()
+	return executeMeetingsCommandContext(t.Context(), client, args...)
+}
+
+func executeMeetingsCommandContext(
+	ctx context.Context, client meetingCommandClient, args ...string,
+) (string, string, error) {
 	command := newMeetingsCommand(meetingCommandDeps{open: func(context.Context) (meetingCommandClient, func(), error) {
 		return client, func() {}, nil
 	}})
@@ -86,7 +93,7 @@ func executeMeetingsCommand(
 	command.SetOut(&stdout)
 	command.SetErr(&stderr)
 	command.SetArgs(args)
-	err := command.ExecuteContext(t.Context())
+	err := command.ExecuteContext(ctx)
 	return stdout.String(), stderr.String(), err
 }
 
@@ -146,6 +153,55 @@ func TestMeetingsCommandsUseDaemonResultsAndFilters(t *testing.T) {
 	assertions.Contains(stdout, "provider")
 	assertions.Contains(stdout, "2026-03")
 	assertions.NotContains(stdout, "2026-04")
+}
+
+func TestMeetingActionsShowTheDayTheMeetingHappened(t *testing.T) {
+	computer, err := time.LoadLocation("Asia/Tokyo")
+	require.NoError(t, err)
+	previous := time.Local
+	time.Local = computer
+	t.Cleanup(func() { time.Local = previous })
+
+	st := testutil.NewTestStore(t)
+	actions := []meetingimport.MeetingActionItem{{SourceID: "send", Title: "Send the report", Status: "open"}}
+	// 08:00 on 23 December in Tokyo is still 22 December in UTC.
+	_, err = meetingimport.NewImporter(st, meetingimport.Hooks{}).Import(t.Context(), meetingimport.Request{
+		Source: meetingimport.Source{Identifier: "team", AccountEmail: "owner@example.com"},
+		Meeting: meetingimport.Meeting{
+			ExternalID: "one", Title: "Weekly sync", StartedAt: "2026-12-23T08:00:00+09:00",
+			SummaryText: "Agreed the report.", ActionItems: &actions,
+		},
+	})
+	require.NoError(t, err)
+	server := httptest.NewServer(api.NewServer(
+		&config.Config{}, st, nil, slog.New(slog.DiscardHandler),
+	).Router())
+	t.Cleanup(server.Close)
+	client, err := daemonclient.New(daemonclient.Config{
+		URL: server.URL, AllowInsecure: true, HTTPClient: server.Client(),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+
+	for _, tc := range []struct{ name, config, want string }{
+		{"no configured zone uses the computer's", "", "2026-12-23"},
+		{"empty zone uses the computer's", "[activity]\ntimezone = \"\"\n", "2026-12-23"},
+		{"configured zone", "[activity]\ntimezone = \"America/New_York\"\n", "2026-12-22"},
+		{"configured UTC", "[activity]\ntimezone = \"UTC\"\n", "2026-12-22"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.config), 0o600))
+			cfg, err := config.Load(path, home)
+			require.NoError(t, err)
+
+			stdout, _, err := executeMeetingsCommandContext(
+				withInvocation(t.Context(), testInvocationWithConfig(cfg)), client, "actions")
+			require.NoError(t, err)
+			assert.Regexp(t, `Weekly sync\s+`+tc.want, stdout)
+		})
+	}
 }
 
 func TestMeetingContextWritesExactContentAtomically(t *testing.T) {

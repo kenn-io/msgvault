@@ -141,6 +141,7 @@ func TestImport_RoundTrip(t *testing.T) {
 	sum, err := imp.Import(t.Context(), ImportOptions{
 		Identifier:   "alice@example.com",
 		AccountEmail: "alice@example.com",
+		Location:     time.UTC,
 	})
 	require.NoError(err)
 	assert.EqualValues(2, sum.NotesProcessed)

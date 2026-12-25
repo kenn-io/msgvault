@@ -166,6 +166,11 @@ Examples:
 			})
 		}
 
+		days, err := dayLocation(state)
+		if err != nil {
+			return err
+		}
+
 		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 		if err != nil {
 			return err
@@ -194,6 +199,7 @@ Examples:
 				Full:         syncGranolaFull || !after.IsZero(),
 				Limit:        syncGranolaLimit,
 				CreatedAfter: after,
+				Location:     days,
 				Progress:     func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) },
 			})
 			if sum != nil {
@@ -243,10 +249,15 @@ func runConfiguredGranolaSync(ctx context.Context, st *store.Store, src config.G
 	if err != nil {
 		return recordSyncAttempt(ctx, granola.SourceType, src.Identifier, err)
 	}
+	days, err := dayLocation(invocationFromContext(ctx))
+	if err != nil {
+		return recordSyncAttempt(ctx, granola.SourceType, src.Identifier, err)
+	}
 	imp := granola.NewImporter(st, newGranolaClient(granola.DefaultBaseURL, src.APIKey))
 	sum, err := imp.Import(ctx, granola.ImportOptions{
 		Identifier:   src.Identifier,
 		AccountEmail: accountEmail,
+		Location:     days,
 	})
 	var writes int64
 	if sum != nil {

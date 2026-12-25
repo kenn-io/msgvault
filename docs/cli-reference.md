@@ -269,6 +269,10 @@ You can also pass these flags to `meetings actions`:
 | `--limit` | Action rows per page, default 50; range 1–200 |
 | `--cursor` | Opaque continuation cursor from the previous page |
 
+`meetings actions` shows each meeting's date in your
+[`[activity] timezone`](configuration.md), or your computer's time zone when you
+haven't set one. `--after` and `--before` still use UTC days.
+
 Actions reflect the current archived source snapshot. Keep your filters
 unchanged when continuing to the next page, and refresh from page one to see
 newer evidence.

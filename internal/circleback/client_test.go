@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -197,7 +198,7 @@ func TestReadMeetings_OfficialArgumentsAndSchemas(t *testing.T) {
 	assert.NotEmpty(calls[0].args["intent"])
 	assert.Equal([]any{"meeting-7"}, calls[0].args["meetingIds"])
 	require.Len(meetings, 1)
-	assert.Contains(buildBody(&meetings[0], nil), "- Send recap (Bob Example) [open]")
+	assert.Contains(buildBody(&meetings[0], nil, time.UTC), "- Send recap (Bob Example) [open]")
 }
 
 func TestBuildBodyIncludesSearchableMeetingMetadata(t *testing.T) {
@@ -210,7 +211,7 @@ func TestBuildBodyIncludesSearchableMeetingMetadata(t *testing.T) {
 			Title: "Customer signal", Content: "Expansion interest is rising",
 		}},
 		Tags: []string{"forecast", "customer-health"},
-	}, nil)
+	}, nil, time.UTC)
 
 	assert.Contains(t, body, "- Review budget delta")
 	assert.Contains(t, body, "Insights:\n- Customer signal: Expansion interest is rising")
@@ -243,7 +244,7 @@ func TestReadMeetings_KeyedInsightsObjectDoesNotRejectMeeting(t *testing.T) {
 	assert.Empty(meetings[0].Insights)
 
 	// An empty insight set must not emit an empty "Insights:" heading.
-	body := buildBody(&meetings[0], nil)
+	body := buildBody(&meetings[0], nil, time.UTC)
 	assert.Contains(body, "- Send recap")
 	assert.NotContains(body, "Insights:")
 }
@@ -498,7 +499,7 @@ func TestGetTranscripts_OfficialArgumentsAndSchemas(t *testing.T) {
 	tr := transcripts["meeting-7"]
 	require.NotNil(tr, "official transcript id must key the result")
 	requireTranscriptClassification(t, tr, TranscriptPresent)
-	assert.Contains(buildBody(&Meeting{Name: "Planning"}, tr), "[01:05] Bob Example: Ready.")
+	assert.Contains(buildBody(&Meeting{Name: "Planning"}, tr, time.UTC), "[01:05] Bob Example: Ready.")
 	assert.NotEmpty(tr.Raw)
 }
 
@@ -524,7 +525,7 @@ func TestTranscript_AliasesAndBlankEntries(t *testing.T) {
 	tr := transcripts["alias-1"]
 	require.NotNil(tr)
 	requireTranscriptClassification(t, tr, TranscriptPresent)
-	body := buildBody(&Meeting{Name: "Aliases"}, tr)
+	body := buildBody(&Meeting{Name: "Aliases"}, tr, time.UTC)
 	assert.Contains(body, "[00:00] Alice Example: Content alias")
 	assert.Contains(body, "[01:05] Bob Example: Words alias")
 	assert.Contains(body, "[01:06] Unknown: Unnamed speaker")
@@ -566,7 +567,7 @@ func TestTranscript_PresentContentWinsOverUnsupportedEntries(t *testing.T) {
 	require.NoError(err)
 	tr := transcripts["mixed-content"]
 	requireTranscriptClassification(t, tr, TranscriptPresent)
-	body := buildBody(&Meeting{Name: "Mixed content"}, tr)
+	body := buildBody(&Meeting{Name: "Mixed content"}, tr, time.UTC)
 	assert.Contains(body, "Supported text")
 	assert.NotContains(body, "raw timing data")
 	assert.NotEmpty(tr.Raw, "unsupported entries must remain in the raw archive")
@@ -588,7 +589,7 @@ func TestTranscript_MixedAbsoluteAndNumericOffsets(t *testing.T) {
 
 	transcripts, err := s.GetTranscripts(t.Context(), []string{"mixed-offsets"})
 	require.NoError(err)
-	body := buildBody(&Meeting{Name: "Mixed offsets"}, transcripts["mixed-offsets"])
+	body := buildBody(&Meeting{Name: "Mixed offsets"}, transcripts["mixed-offsets"], time.UTC)
 	assert.Contains(body, "[00:00] Alice Example: Absolute time")
 	assert.Contains(body, "[01:05] Bob Example: Numeric offset")
 }
@@ -750,4 +751,9 @@ func TestUnreadableItemsDoNotHideTheOthers(t *testing.T) {
 	_, err = broken.SearchMeetings(t.Context(), "", "", 0)
 	_, callErr = splitUnreadable(err)
 	require.Error(callErr)
+}
+
+func TestMeetingTitleDatesTheLocalDay(t *testing.T) {
+	meeting := &Meeting{StartTime: "2026-12-22T23:00:00Z"}
+	assert.Equal(t, "Meeting on 2026-12-23", meetingTitle(meeting, time.FixedZone("JST", 9*3600)))
 }

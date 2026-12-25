@@ -41,6 +41,8 @@ type ImportOptions struct {
 	CreatedAfter time.Time
 	// Progress, when set, receives one-line status updates.
 	Progress func(string)
+	// Location is the zone that dates an untitled note; nil means the computer's.
+	Location *time.Location
 }
 
 // ImportSummary reports what a run did.
@@ -269,7 +271,7 @@ func (imp *Importer) forEachNote(
 				continue
 			}
 			onIngested(note)
-			progress(fmt.Sprintf("imported %q (%s)", noteTitle(note), ns.ID))
+			progress(fmt.Sprintf("imported %q (%s)", noteTitle(note, opts.Location), ns.ID))
 		}
 		if !page.HasMore {
 			return nil
@@ -327,13 +329,13 @@ func (imp *Importer) ingestNote(
 	for _, a := range attendees(n) {
 		people = append(people, meetingarchive.Person{Name: a.Name, Email: a.Email})
 	}
-	body := buildBody(n)
+	body := buildBody(n, opts.Location)
 	return archiver.Upsert(ctx, meetingarchive.Snapshot{
 		SourceID:             sourceID,
 		AccountEmail:         opts.AccountEmail,
 		SourceMessageID:      n.ID,
 		SourceConversationID: "meeting:" + n.ID,
-		Title:                noteTitle(n),
+		Title:                noteTitle(n, opts.Location),
 		StartedAt:            noteStartTime(n).UTC(),
 		Body:                 body,
 		Snippet:              meetingarchive.Snippet(body),

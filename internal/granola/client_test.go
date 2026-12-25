@@ -195,3 +195,8 @@ func TestListNotesOutput_FixtureRoundTrip(t *testing.T) {
 	require.Equal("Planning", n.FolderMembership[0].Name)
 	require.Nil(n.FolderMembership[0].ParentFolderID)
 }
+
+func TestNoteTitleDatesTheLocalDay(t *testing.T) {
+	note := &Note{CreatedAt: time.Date(2026, 12, 22, 23, 0, 0, 0, time.UTC)}
+	assert.Equal(t, "Meeting on 2026-12-23", noteTitle(note, time.FixedZone("JST", 9*3600)))
+}

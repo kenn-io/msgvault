@@ -765,6 +765,9 @@ type Config struct {
 
 	// MultimodalConfigured records whether the config file defines the visual section.
 	MultimodalConfigured bool `toml:"-"`
+	// activityTimezoneSet records whether the config file names an [activity]
+	// timezone, which the UTC default otherwise hides.
+	activityTimezoneSet bool
 
 	// Computed paths (not from config file)
 	HomeDir            string `toml:"-"`
@@ -845,6 +848,19 @@ type PeopleConfig struct {
 	Enrichment      personenrichment.Config `toml:"enrichment"`
 	IdentityScoring personmatch.Config      `toml:"identity_scoring"`
 	Tiers           persontiers.Config      `toml:"tiers"`
+}
+
+// DayLocation is the time zone that decides which day a timestamp is shown
+// under: the configured [activity] timezone, else the computer's.
+func (c *Config) DayLocation() (*time.Location, error) {
+	if !c.activityTimezoneSet {
+		return time.Local, nil
+	}
+	loc, err := time.LoadLocation(c.Activity.Timezone)
+	if err != nil {
+		return nil, fmt.Errorf("load [activity] timezone %q: %w", c.Activity.Timezone, err)
+	}
+	return loc, nil
 }
 
 // ActivityConfig controls dated activity projection and contact-state
@@ -1301,6 +1317,8 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
 	cfg.MultimodalConfigured = metadata.IsDefined("vector", "multimodal")
+	// Read before ApplyDefaults turns an empty value into UTC.
+	cfg.activityTimezoneSet = metadata.IsDefined("activity", "timezone") && cfg.Activity.Timezone != ""
 	if cfg.Vector.Enabled && !metadata.IsDefined("vector", "multimodal", "provider") &&
 		!metadata.IsDefined("vector", "multimodal", "capabilities_file") &&
 		!metadata.IsDefined("vector", "multimodal", "endpoint") &&

@@ -11,7 +11,7 @@ import (
 // title, time range, attendee DISPLAY NAMES, the AI summary, and the
 // transcript. Raw attendee email addresses are deliberately excluded — they
 // reach FTS via the toAddrs column only (calsync precedent).
-func buildBody(n *Note) string {
+func buildBody(n *Note, loc *time.Location) string {
 	var b strings.Builder
 	writeLine := func(s string) {
 		if s != "" {
@@ -19,7 +19,7 @@ func buildBody(n *Note) string {
 			b.WriteString("\n")
 		}
 	}
-	writeLine(noteTitle(n))
+	writeLine(noteTitle(n, loc))
 	writeLine(whenLine(n))
 
 	var names []string
@@ -54,7 +54,7 @@ func buildBody(n *Note) string {
 
 // noteTitle picks the display/subject title: the note's own title, then the
 // calendar event's, then a date-derived fallback so the row is never blank.
-func noteTitle(n *Note) string {
+func noteTitle(n *Note, loc *time.Location) string {
 	if n.Title != "" {
 		return n.Title
 	}
@@ -62,7 +62,10 @@ func noteTitle(n *Note) string {
 		return n.CalendarEvent.EventTitle
 	}
 	if t := noteStartTime(n); !t.IsZero() {
-		return "Meeting on " + t.UTC().Format("2006-01-02")
+		if loc == nil {
+			loc = time.Local
+		}
+		return "Meeting on " + t.In(loc).Format("2006-01-02")
 	}
 	return "Meeting"
 }

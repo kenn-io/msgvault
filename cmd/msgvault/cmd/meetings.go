@@ -309,7 +309,11 @@ func newMeetingActionsCommand(deps meetingCommandDeps) *cobra.Command {
 			if jsonOutput {
 				return writeMeetingJSON(command, result)
 			}
-			return writeMeetingActions(command, result)
+			days, err := dayLocation(invocationFromCommand(command))
+			if err != nil {
+				return err
+			}
+			return writeMeetingActions(command, result, days)
 		},
 	}
 	addMeetingScopeFlags(command, &scopeFlags)
@@ -322,7 +326,15 @@ func newMeetingActionsCommand(deps meetingCommandDeps) *cobra.Command {
 	return command
 }
 
-func writeMeetingActions(command *cobra.Command, page *meetingcontent.ActionsPage) error {
+// dayLocation is the zone meeting dates are written in.
+func dayLocation(state *invocation) (*time.Location, error) {
+	if state == nil || state.cfg == nil {
+		return time.Local, nil
+	}
+	return state.cfg.DayLocation()
+}
+
+func writeMeetingActions(command *cobra.Command, page *meetingcontent.ActionsPage, days *time.Location) error {
 	out := tabwriter.NewWriter(command.OutOrStdout(), 0, 4, 2, ' ', 0)
 	if _, err := fmt.Fprintf(out, "MEETING\tDATE\tSTATUS\tASSIGNEE\tACTION\n"); err != nil {
 		return fmt.Errorf("write meeting actions: %w", err)
@@ -330,7 +342,7 @@ func writeMeetingActions(command *cobra.Command, page *meetingcontent.ActionsPag
 	for _, row := range page.Rows {
 		date := "-"
 		if row.Meeting.OccurredAt != nil {
-			date = row.Meeting.OccurredAt.UTC().Format("2006-01-02")
+			date = row.Meeting.OccurredAt.In(days).Format("2006-01-02")
 		}
 		assignee := row.Action.AssigneeEmail
 		if assignee == "" {

@@ -77,6 +77,8 @@ type ImportOptions struct {
 	CreatedAfter time.Time
 	// Progress, when set, receives one-line status updates.
 	Progress func(string)
+	// Location is the zone that dates an untitled meeting; nil means the computer's.
+	Location *time.Location
 }
 
 // ImportSummary reports what a run did.
@@ -539,7 +541,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 						}
 						progress(fmt.Sprintf(
 							"refreshed %q (%s); transcript retry expired, use --full to check again",
-							meetingTitle(m), m.ID,
+							meetingTitle(m, opts.Location), m.ID,
 						))
 						continue
 					}
@@ -623,7 +625,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 					if ct := m.CreatedTime(); ct.After(maxCreated) {
 						maxCreated = ct
 					}
-					progress(fmt.Sprintf("imported %q (%s)", meetingTitle(m), m.ID))
+					progress(fmt.Sprintf("imported %q (%s)", meetingTitle(m, opts.Location), m.ID))
 				}
 			}
 
@@ -1021,13 +1023,13 @@ func (imp *Importer) ingestMeeting(
 	for _, a := range m.Attendees {
 		attendees = append(attendees, meetingarchive.Person{Name: a.Name, Email: a.Email})
 	}
-	body := buildBody(m, tr)
+	body := buildBody(m, tr, opts.Location)
 	return meetingarchive.New(imp.store).Upsert(ctx, meetingarchive.Snapshot{
 		SourceID:             sourceID,
 		AccountEmail:         opts.AccountEmail,
 		SourceMessageID:      smid,
 		SourceConversationID: smid,
-		Title:                meetingTitle(m),
+		Title:                meetingTitle(m, opts.Location),
 		StartedAt:            m.StartedAt().UTC(),
 		Body:                 body,
 		Snippet:              meetingarchive.Snippet(body),

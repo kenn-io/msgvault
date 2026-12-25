@@ -222,6 +222,11 @@ Examples:
 			return probeCircleback(cmd, &src)
 		}
 
+		days, err := dayLocation(state)
+		if err != nil {
+			return err
+		}
+
 		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 		if err != nil {
 			return err
@@ -262,6 +267,7 @@ Examples:
 				Full:         syncCirclebackFull || !after.IsZero(),
 				Limit:        syncCirclebackLimit,
 				CreatedAfter: after,
+				Location:     days,
 				Progress:     func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) },
 			})
 			if sum != nil {
@@ -380,6 +386,10 @@ func runConfiguredCirclebackSync(ctx context.Context, st *store.Store, src confi
 	if err != nil {
 		return recordSyncAttempt(ctx, circleback.SourceType, src.Identifier, err)
 	}
+	days, err := dayLocation(state)
+	if err != nil {
+		return recordSyncAttempt(ctx, circleback.SourceType, src.Identifier, err)
+	}
 	mgr := circleback.NewManager(src.Endpoint, state.cfg.TokensDir(), state.logger)
 	session, err := circleback.Connect(ctx, mgr.Endpoint(), mgr.Handler(src.Identifier))
 	if err != nil {
@@ -390,6 +400,7 @@ func runConfiguredCirclebackSync(ctx context.Context, st *store.Store, src confi
 	sum, err := imp.Import(ctx, circleback.ImportOptions{
 		Identifier:   src.Identifier,
 		AccountEmail: accountEmail,
+		Location:     days,
 	})
 	var writes int64
 	if sum != nil {
