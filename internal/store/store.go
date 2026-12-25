@@ -1987,14 +1987,7 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	// archive that predates it gets every person marked dirty and refreshed
 	// once. Later opens find the ledger entry and skip the backfill; triggers
 	// keep the projection current from then on.
-	if err := runOrDefer(func(ctx context.Context) error {
-		return s.runOnceMigration(
-			ctx, migrationDirectoryProjectionV1, 1, false,
-			func(ctx context.Context) error {
-				return s.backfillDirectoryProjectionContext(ctx)
-			},
-		)
-	}); err != nil {
+	if err := s.runOnceMigration(ctx, migrationDirectoryProjectionV1, 2, false, s.backfillDirectoryProjectionContext); err != nil {
 		return err
 	}
 	// Legacy databases may hold duplicate (message_id, content_hash)
@@ -2142,6 +2135,11 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 			return nil
 		}); err != nil {
 			return err
+		}
+	}
+	if !s.IsPostgreSQL() {
+		if err := s.runOnceMigration(ctx, "source_ids", 1, false, s.migrateSourceIDs); err != nil {
+			return fmt.Errorf("migrate source IDs: %w", err)
 		}
 	}
 	if err := s.runOnceMigration(ctx, "attribute_value_json", 1, false, s.migrateAttributeValueJSON); err != nil {
@@ -2444,6 +2442,25 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return nil
 	}); err != nil {
 		return err
+	}
+
+	// A repeat import can skip unchanged messages, so repair previously
+	// observed direct messages even when the owner hasn't supplied a handle.
+	if err := runOrDefer(func(ctx context.Context) error {
+		return s.runOnceMigration(ctx, migrationAppleDirectActivity, 1, false, func(ctx context.Context) error {
+			return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+				_, err := tx.ExecContext(ctx, requeueActivityProjectionSQL(`
+					SELECT ae.message_id, 1, CURRENT_TIMESTAMP
+					FROM activity_events ae
+					JOIN sources src ON src.id = ae.source_id
+					JOIN conversations c ON c.id = ae.conversation_id
+					WHERE src.source_type = 'apple_messages' AND c.conversation_type = 'direct_chat'
+					  AND ae.direction = 'observed'`))
+				return err
+			})
+		})
+	}); err != nil {
+		return fmt.Errorf("requeue received Apple Messages: %w", err)
 	}
 
 	if err := runOrDefer(func(ctx context.Context) error {

@@ -450,6 +450,7 @@ func TestManagedEmbeddingsRejectsReplacedScopedSourceAfterYield(t *testing.T) {
 		require.FailNow(t, "replacement did not enter")
 	}
 	require.NoError(t, st.RemoveSource(source.ID))
+	testutil.InsertSourceWithID(t, st, source.ID, source.SourceType, "replacement@example.test")
 	replacement, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "replacement@example.test", "replacement", "Replacement", "Private replacement message")
 	require.NoError(t, err)
 	require.Equal(t, source.ID, replacement.ID)

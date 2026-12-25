@@ -757,15 +757,19 @@ type CardDAVBookResponse struct {
 	WriteTarget        bool   `json:"write_target"`
 	Subscribed         bool   `json:"subscribed"`
 	LookupSource       bool   `json:"lookup_source"`
+	ChatHandles        bool   `json:"chat_handles,omitzero"`
 	NeedsFullReconcile bool   `json:"needs_full_reconcile"`
+	PublishPolicy      string `json:"publish_policy" enum:"manual,all"`
 }
 type CardDAVBooksResponse struct {
 	Books []CardDAVBookResponse `json:"books"`
 }
 type CardDAVBookRolesRequest struct {
-	WriteTarget  *bool `json:"write_target" nullable:"false"`
-	Subscribed   *bool `json:"subscribed" nullable:"false"`
-	LookupSource *bool `json:"lookup_source" nullable:"false"`
+	PublishPolicy *string `json:"publish_policy,omitempty" nullable:"false" enum:"manual,all" doc:"all publishes every eligible saved person on each sync and requires write_target; manual publishes only people you choose. Omit to keep the current write target’s policy. A book that stops being the write target returns to manual."`
+	ChatHandles   *bool   `json:"chat_handles,omitzero" nullable:"false" doc:"Include linked public chat handles on the write target. Omit to keep the setting while this book remains the target. Other books always store false."`
+	WriteTarget   *bool   `json:"write_target" nullable:"false"`
+	Subscribed    *bool   `json:"subscribed" nullable:"false"`
+	LookupSource  *bool   `json:"lookup_source" nullable:"false"`
 	// Expected refuses the change with carddav_roles_changed unless the
 	// book's roles and the write target still match what the caller read.
 	Expected *CardDAVBookRolesExpectation `json:"expected,omitempty" nullable:"false"`
@@ -1268,7 +1272,7 @@ func registerCardDAVIDJSONRoute[Resp any](api huma.API, operationID, method, pat
 	if operationID == "unpublishCardDAVPerson" {
 		minimum := float64(1)
 		op.Parameters = append(op.Parameters, &huma.Param{Name: "expected_address_book_id", In: queryParamLocation,
-			Description: "Refuse with carddav_publication_changed unless the person is published in this book and it is the write target",
+			Description: "Require the current write target and any existing publication to match this book or return carddav_publication_changed. For an unpublished person, record an exclusion from automatic publication.",
 			Schema:      &huma.Schema{Type: huma.TypeInteger, Format: formatInt64, Minimum: &minimum}})
 	}
 	op.Responses = jsonResponsesFor[Resp](api)
@@ -1440,10 +1444,14 @@ func (s *Server) writeCardDAVOperationError(
 		writeError(w, http.StatusConflict, "carddav_inference_review_required", "Inferred profile changes need review; preview the publication and approve it with the returned token")
 	case errors.Is(err, store.ErrCardDAVPublicationChanged):
 		writeError(w, http.StatusConflict, "carddav_publication_changed", "CardDAV publication changed; read it again before retrying")
+	case errors.Is(err, store.ErrCardDAVPublishPolicyNeedsWriteTarget), errors.Is(err, store.ErrCardDAVInvalidPublishPolicy):
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 	case errors.Is(err, store.ErrCardDAVRolesChanged):
 		writeError(w, http.StatusConflict, "carddav_roles_changed", "CardDAV address book roles changed; read the books again before retrying")
 	case errors.Is(err, store.ErrCardDAVReviewStale):
 		writeError(w, http.StatusConflict, "carddav_review_stale", "CardDAV publication review is stale; preview again before approving")
+	case errors.Is(err, store.ErrCardDAVChatHandlesTarget):
+		writeError(w, http.StatusBadRequest, "bad_request", "chat_handles requires write_target and subscribed")
 	case errors.Is(err, store.ErrCardDAVStalePlan),
 		errors.Is(err, store.ErrCardDAVSyncActive),
 		errors.Is(err, store.ErrCardDAVWriteTargetSubscribed),
@@ -1480,7 +1488,7 @@ func setCardDAVRetryAfterHeader(w http.ResponseWriter, delay time.Duration) {
 }
 
 func bookResponse(b store.CardDAVAddressBook) CardDAVBookResponse {
-	return CardDAVBookResponse{ID: b.ID, AccountID: b.AccountID, Name: b.DisplayName, URL: b.CanonicalURL, WriteTarget: b.IsWriteTarget, Subscribed: b.IsSubscribed, LookupSource: b.IsLookupSource, NeedsFullReconcile: b.NeedsFullReconcile}
+	return CardDAVBookResponse{ID: b.ID, AccountID: b.AccountID, Name: b.DisplayName, URL: b.CanonicalURL, WriteTarget: b.IsWriteTarget, Subscribed: b.IsSubscribed, LookupSource: b.IsLookupSource, NeedsFullReconcile: b.NeedsFullReconcile, ChatHandles: b.IsChatHandles, PublishPolicy: b.PublishPolicy}
 }
 func (s *Server) handleCardDAVBooks(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil {
@@ -1620,14 +1628,19 @@ func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req CardDAVBookRolesRequest
-	if !decodeCardDAV(w, r, &req) {
+	fields, ok := decodeEntityRequestFields(w, r, &req, "CardDAV book roles")
+	if !ok {
+		return
+	}
+	if isJSONNull(fields["chat_handles"]) {
+		writeError(w, http.StatusBadRequest, "bad_request", "chat_handles must be a boolean")
 		return
 	}
 	if req.WriteTarget == nil || req.Subscribed == nil || req.LookupSource == nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "write_target, subscribed, and lookup_source are required")
 		return
 	}
-	roles := carddav.BookRoles{WriteTarget: *req.WriteTarget, Subscribed: *req.Subscribed, LookupSource: *req.LookupSource}
+	roles := carddav.BookRoles{WriteTarget: *req.WriteTarget, Subscribed: *req.Subscribed, LookupSource: *req.LookupSource, PublishPolicy: req.PublishPolicy, ChatHandles: req.ChatHandles}
 	if e := req.Expected; e != nil {
 		if e.Subscribed == nil || e.LookupSource == nil || e.WriteTargetBookID == nil || *e.WriteTargetBookID < 0 {
 			writeError(w, http.StatusBadRequest, "bad_request", "expected needs subscribed, lookup_source, and a write_target_book_id of 0 or more")

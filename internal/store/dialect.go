@@ -119,6 +119,7 @@ type Dialect interface {
 	// SQLite uses the deterministic scalar registered on every connection;
 	// PostgreSQL uses its collation-aware LOWER implementation.
 	UnicodeLowerExpression(expr string) string
+	FoldExpression(expr string) string
 
 	// BlobPrefixSQL returns an expression that reads at most the bytes bound by
 	// its one placeholder from a BLOB/bytea column expression. The repair

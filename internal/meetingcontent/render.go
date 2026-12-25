@@ -324,7 +324,7 @@ func largestTextPrefix(
 	apply func(*Packet, string),
 ) (Packet, error) {
 	runes := []rune(text)
-	low, high := 1, len(runes)-1
+	low, high := 1, len(runes)
 	best := packet
 	for low <= high {
 		middle := low + (high-low)/2

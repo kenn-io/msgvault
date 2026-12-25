@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -205,7 +206,7 @@ var ErrSourceMergeParticipant = errors.New("source has preserved merge history")
 func (s *Store) CheckSourceRemovalAllowedContext(ctx context.Context, sourceID int64) error {
 	// Hashing a large account's mail can outlast PostgreSQL's 30s statement limit.
 	return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-		return s.requireSourceRemovalAllowed(ctx, tx, sourceID)
+		return cmp.Or(s.requireSourceRemovalAllowed(ctx, tx, sourceID), s.rejectConflictingSyncOperation(ctx, tx, sourceID, ""))
 	})
 }
 
@@ -454,6 +455,9 @@ func (s *Store) removeSourceSerialized(
 	if err := s.preservePurgedMeetingDecisionsWith(ctx, conn, `source_id = ?`, sourceID); err != nil {
 		return hadActiveSync, 0, fmt.Errorf("preserve meeting decisions: %w", err)
 	}
+	if err := endSourceDeliveryPolicyTx(ctx, tx, sourceID); err != nil {
+		return hadActiveSync, 0, err
+	}
 	res, err := conn.ExecContext(
 		ctx, s.dialect.Rebind(`DELETE FROM sources WHERE id = ?`), sourceID,
 	)
@@ -579,6 +583,9 @@ func (s *Store) removeSourceExec(
 	if err := s.preservePurgedMeetingDecisions(ctx, tx, `source_id = ?`, sourceID); err != nil {
 		return fmt.Errorf("preserve meeting decisions: %w", err)
 	}
+	if err := endSourceDeliveryPolicyTx(ctx, tx, sourceID); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, sourceID)
 	if err != nil {
 		return fmt.Errorf("delete source: %w", err)
@@ -612,7 +619,7 @@ func (s *Store) removeSourceExec(
 type sourceIdentityQuery func(context.Context, string, ...any) (rowsScanner, error)
 type sourceIdentityExec func(context.Context, string, ...any) (sql.Result, error)
 
-// Source IDs can be reused after removal. Clear repair completion and progress
+// Clear repair completion and progress
 // in the removal transaction so a recreated source cannot inherit either.
 func (s *Store) deleteSourceRepairMigrationsContext(ctx context.Context, exec sourceIdentityExec, sourceID int64) error {
 	_, err := exec(ctx, s.Rebind(`DELETE FROM applied_migrations WHERE EXISTS (

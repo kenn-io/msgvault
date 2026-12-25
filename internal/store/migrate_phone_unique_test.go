@@ -438,6 +438,38 @@ func TestEnsureParticipantsPhoneUniqueIndex_PreservesObservationsAndReconcilesMa
 	assert.Zero(linkCount, "unsupported automated link must be withdrawn")
 }
 
+func TestInitSchema_LegacyPhoneDedupeAddsCardDAVChatHandles(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	book := inferenceMigrationBook(t, st)
+
+	// Resume the phone migration with books and people that predate the
+	// columns chat handle sharing reads and writes.
+	_, err := st.db.ExecContext(ctx, `DELETE FROM applied_migrations WHERE name = ?`, migrationPhoneUniqueIndex)
+	require.NoError(t, err)
+	for _, stmt := range []string{
+		`ALTER TABLE carddav_address_books DROP COLUMN chat_handles`,
+		`ALTER TABLE persons DROP COLUMN vcard_projection_revision`,
+		`DROP INDEX idx_participants_phone`,
+		`CREATE INDEX idx_participants_phone ON participants(phone_number) WHERE phone_number IS NOT NULL`,
+		`INSERT INTO participants (phone_number) VALUES ('+15555550123'), ('+15555550123')`,
+	} {
+		_, err := st.db.ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, st.InitSchemaContext(ctx))
+
+	var count int
+	require.NoError(t, st.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM participants WHERE phone_number = '+15555550123'`).Scan(&count))
+	assert.Equal(t, 1, count)
+	var enabled bool
+	require.NoError(t, st.db.QueryRowContext(ctx,
+		`SELECT chat_handles FROM carddav_address_books WHERE id = ?`, book.ID).Scan(&enabled))
+	assert.False(t, enabled)
+}
+
 // TestInitSchema_LegacyPhoneDedupeAddsParticipantLinkOwnershipColumn covers
 // an archive whose participant_links table predates identity-match ownership.
 // The phone-index migration runs before the general legacy-column loop, but
