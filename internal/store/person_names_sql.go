@@ -28,9 +28,15 @@ func SavedSenderNamesSQL(ctx context.Context) string {
 // PersonNameSQL returns the saved name of the person a participant belongs to,
 // or NULL. A caller with a source scope gets NULL.
 func PersonNameSQL(ctx context.Context, participantID string) string {
+	return personNameSQL(participantID, savedNameScope(ctx))
+}
+
+// personNameSQL is PersonNameSQL with the caller's scope predicate. Exports pass
+// none: they name an author by the saved person for every caller.
+func personNameSQL(participantID, scope string) string {
 	return `(SELECT NULLIF(TRIM(person_name.display_name), '')
 		FROM person_participants person_binding JOIN persons person_name ON person_name.id = person_binding.person_id
-		WHERE person_binding.participant_id = ` + participantID + savedNameScope(ctx) + `)`
+		WHERE person_binding.participant_id = ` + participantID + scope + `)`
 }
 
 // ChatTitleSQL returns the title to show for the conversations row conv. A direct

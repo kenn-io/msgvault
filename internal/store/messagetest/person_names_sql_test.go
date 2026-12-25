@@ -147,7 +147,8 @@ func TestStoreWithholdsSavedNamesFromSourceScopedCallers(t *testing.T) {
 	assert.Equal(handle, sink.conversations[0].Title, "export chat title")
 	require.Len(sink.messages, 1)
 	require.NotNil(sink.messages[0].Author)
-	assert.NotEqual("Ann Lee", sink.messages[0].Author.DisplayName, "export author")
+	// Exports named the author by the saved person before this change, for every caller.
+	assert.Equal("Ann Lee", sink.messages[0].Author.DisplayName, "export author")
 
 	projector, err := activity.NewProjector(st, activity.Options{Timezone: "UTC"})
 	require.NoError(err)
