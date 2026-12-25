@@ -62,97 +62,6 @@ type PersonEnrichmentSuppression struct {
 
 const personEnrichmentDigestPrefixBytes = 6
 
-// InsertPersonEnrichmentSuppressionsContext atomically inserts exact tuples.
-// Repeating a tuple is idempotent only when its non-key audit metadata agrees.
-func (s *Store) InsertPersonEnrichmentSuppressionsContext(
-	ctx context.Context,
-	inputs []PersonEnrichmentSuppressionInput,
-) error {
-	validated := make([]PersonEnrichmentSuppressionInput, len(inputs))
-	for i := range inputs {
-		input, err := validatePersonEnrichmentSuppressionInput(inputs[i])
-		if err != nil {
-			return fmt.Errorf("validate person enrichment suppression %d: %w", i, err)
-		}
-		validated[i] = input
-	}
-	sort.Slice(validated, func(i, j int) bool {
-		return personEnrichmentSuppressionLockKey(
-			validated[i].ProviderNamespace, validated[i].IdentifierClass,
-			validated[i].NormalizationVersion, validated[i].KeyID, validated[i].Digest,
-		) < personEnrichmentSuppressionLockKey(
-			validated[j].ProviderNamespace, validated[j].IdentifierClass,
-			validated[j].NormalizationVersion, validated[j].KeyID, validated[j].Digest,
-		)
-	})
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		personIDs, err := s.lockPersonEnrichmentSuppressionAffectedPeopleTx(
-			ctx, tx, validated)
-		if err != nil {
-			return err
-		}
-		if s.personEnrichmentTxBarrier != nil {
-			s.personEnrichmentTxBarrier("suppression_affected_people_snapshotted")
-		}
-		if err := s.lockPersonEnrichmentSuppressionKeyStateTx(ctx, tx); err != nil {
-			return err
-		}
-		for i := range validated {
-			input := validated[i]
-			if err := s.lockProfileIdentityKeyTxContext(
-				ctx, tx, "person-enrichment-suppression",
-				personEnrichmentSuppressionLockKey(
-					input.ProviderNamespace, input.IdentifierClass,
-					input.NormalizationVersion, input.KeyID, input.Digest,
-				)); err != nil {
-				return fmt.Errorf("lock person enrichment suppression %d: %w", i, err)
-			}
-			result, err := tx.ExecContext(ctx, `
-				INSERT INTO person_enrichment_suppressions
-					(provider_namespace, identifier_class, normalization_version,
-					 key_id, digest, reason, actor)
-				VALUES (?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT (provider_namespace, identifier_class, normalization_version,
-				             key_id, digest) DO NOTHING`,
-				input.ProviderNamespace, input.IdentifierClass, input.NormalizationVersion,
-				input.KeyID, input.Digest, input.Reason, input.Actor,
-			)
-			if err != nil {
-				return fmt.Errorf("insert person enrichment suppression %d: %w", i, err)
-			}
-			rows, err := result.RowsAffected()
-			if err != nil {
-				return fmt.Errorf("read person enrichment suppression %d insert result: %w", i, err)
-			}
-			if rows == 1 {
-				continue
-			}
-			var reason PersonEnrichmentSuppressionReason
-			var actor string
-			err = tx.QueryRowContext(ctx, `
-				SELECT reason, actor FROM person_enrichment_suppressions
-				WHERE provider_namespace = ? AND identifier_class = ?
-				  AND normalization_version = ? AND key_id = ? AND digest = ?`,
-				input.ProviderNamespace, input.IdentifierClass, input.NormalizationVersion,
-				input.KeyID, input.Digest,
-			).Scan(&reason, &actor)
-			if err != nil {
-				return fmt.Errorf("verify person enrichment suppression %d: %w", i, err)
-			}
-			if reason != input.Reason || actor != input.Actor {
-				return fmt.Errorf("person enrichment suppression %d already exists with different metadata", i)
-			}
-		}
-		concurrentPersonIDs, err := s.lockCurrentPersonEnrichmentSuppressionAffectedPeopleTx(
-			ctx, tx, validated)
-		if err != nil {
-			return err
-		}
-		personIDs = sortedUniqueInt64s(append(personIDs, concurrentPersonIDs...)...)
-		return s.forceInvalidatePersonEnrichmentPeopleTx(ctx, tx, personIDs)
-	})
-}
-
 // InsertPersonEnrichmentSuppressionsForConfiguredKeyContext verifies the
 // caller's exact configured key against every durable suppression key and
 // inserts in the same serialized transaction. This closes the empty-ledger and
@@ -246,17 +155,6 @@ func (s *Store) insertPersonEnrichmentSuppressionsForConfiguredKeyContext(
 		personIDs = sortedUniqueInt64s(append(personIDs, concurrentPersonIDs...)...)
 		return s.forceInvalidatePersonEnrichmentPeopleTx(ctx, tx, personIDs)
 	})
-}
-
-func (s *Store) lockPersonEnrichmentSuppressionAffectedPeopleTx(
-	ctx context.Context,
-	tx *loggedTx,
-	inputs []PersonEnrichmentSuppressionInput,
-) ([]int64, error) {
-	if err := s.lockPersonEnrichmentAuthorityMutationTx(ctx, tx); err != nil {
-		return nil, err
-	}
-	return s.lockCurrentPersonEnrichmentSuppressionAffectedPeopleTx(ctx, tx, inputs)
 }
 
 func (s *Store) lockCurrentPersonEnrichmentSuppressionAffectedPeopleTx(
