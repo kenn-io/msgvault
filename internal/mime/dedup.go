@@ -135,7 +135,7 @@ func attachmentMayEndMessage(raw []byte) bool {
 		return true
 	}
 	if strings.HasPrefix(mediaType, "multipart/") {
-		return params["boundary"] == "" || !bytes.Contains(raw, []byte("\n--"+params["boundary"]+"--"))
+		return params["boundary"] == "" || !hasClosingBoundary(raw, params["boundary"])
 	}
 	if strings.EqualFold(firstHeader(headers, "content-transfer-encoding"), "base64") {
 		return false
@@ -143,6 +143,19 @@ func attachmentMayEndMessage(raw []byte) bool {
 	disposition := firstHeader(headers, "content-disposition")
 	return mediaType != "text/plain" && mediaType != "text/html" ||
 		disposition != "" && !strings.EqualFold(disposition, "inline")
+}
+
+// hasClosingBoundary reports whether a line of raw closes the multipart body.
+// Only white space may follow the boundary there (RFC 2046, section 5.1.1). A
+// line with other text after it can be part of an attachment.
+func hasClosingBoundary(raw []byte, boundary string) bool {
+	closing := "--" + boundary + "--"
+	for line := range bytes.Lines(raw) {
+		if string(bytes.TrimRight(line, " \t\r\n")) == closing {
+			return true
+		}
+	}
+	return false
 }
 
 // DecodeRawMIME decompresses a stored MIME record.

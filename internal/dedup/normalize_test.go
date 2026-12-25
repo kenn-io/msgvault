@@ -137,6 +137,8 @@ func TestContentHashGroup_KeepsLineBreaksOfAttachments(t *testing.T) {
 		{"attached message", "Content-Type: message/rfc822\n\nSubject: Record\n\nRecord\n", false},
 		{"base64", "Content-Type: application/pdf\nContent-Transfer-Encoding: BASE64\n\nUmVjb3Jk\n", true},
 		{"closed multipart", "Content-Type: multipart/mixed;\n boundary=\"b\"\n\n--b\n" + record + "--b--\n", true},
+		{"closed multipart with white space", "Content-Type: multipart/mixed; boundary=b\n\n--b\n" + record + "--b-- \t\n", true},
+		{"closed multipart after a similar line", "Content-Type: multipart/mixed; boundary=b\n\n--b\n" + record + "--b--suffix\n--b--\n", true},
 		{"multipart cut short", "Content-Type: multipart/mixed; boundary=b\n\n--b\n" + record, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -154,6 +156,19 @@ func TestContentHashGroup_KeepsLineBreaksOfAttachments(t *testing.T) {
 				otherExact, otherGroup := contentHashes(t, message+eol)
 				assert.NotEqual(t, exact, otherExact)
 				assert.Equal(t, tc.sameGroup, group == otherGroup, "same group")
+			}
+		})
+	}
+
+	// Our parser ends the attachment at these lines, but strict mail readers
+	// keep them in it, together with the line breaks at the end.
+	for _, line := range []string{"--b--suffix", "--b-- suffix"} {
+		t.Run("multipart cut short after "+line, func(t *testing.T) {
+			for _, eol := range []string{"\n", "\r\n"} {
+				message := strings.ReplaceAll("Content-Type: multipart/mixed; boundary=b\n\n--b\n"+record+line+"\n", "\n", eol)
+				_, group := contentHashes(t, message)
+				_, otherGroup := contentHashes(t, message+eol)
+				assert.NotEqual(t, group, otherGroup)
 			}
 		})
 	}
