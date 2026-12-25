@@ -3,12 +3,14 @@
 package cmd
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -39,22 +41,30 @@ func TestRunEval_EndToEnd_RanksByRelevanceAndSkipsAMalformedTopic(t *testing.T) 
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 
 	preserveEvalOptions(t)
-	evalOptions.Qrels = evaltest.WriteFile(t, dir, "qrels.txt",
+	qrels := evaltest.WriteFile(t, dir, "qrels.txt",
 		"q1 0 <m1@example.com> 1\nq2 0 <m1@example.com> 1\n")
-	evalOptions.Topics = evaltest.WriteFile(t, dir, "topics.tsv",
+	topics := evaltest.WriteFile(t, dir, "topics.tsv",
 		"q1\trenewal\nq2\tbefore:invalid renewal\n")
-	evalOptions.Modes = "fts"
-	evalOptions.DocKey = "message"
-	evalOptions.Limit = 10
-	evalOptions.JSON = true
+	// Keep the registered value bindings but isolate the parser's Changed state.
+	flags := pflag.NewFlagSet("eval", pflag.ContinueOnError)
+	registered.Flags().VisitAll(func(f *pflag.Flag) {
+		flag := *f
+		flags.AddFlag(&flag)
+	})
+	require.NoError(t, flags.Parse([]string{
+		"--qrels", qrels, "--topics", topics, "--modes", "fts",
+		"--doc-key", "message", "-n", "10", "--json",
+	}))
 
-	cmd := &cobra.Command{}
-	cmd.SetContext(testCtx)
-
-	done := captureStdout(t)
-	err = registered.RunE(cmd, nil)
-	out := done()
-	require.NoError(t, err, "eval run")
+	var out bytes.Buffer
+	oldCtx := registered.Context()
+	t.Cleanup(func() {
+		registered.SetContext(oldCtx)
+		registered.SetOut(nil)
+	})
+	registered.SetContext(testCtx)
+	registered.SetOut(&out)
+	require.NoError(t, registered.RunE(registered, flags.Args()), "eval run")
 
 	var report struct {
 		TopicsEvaluated int `json:"topics_evaluated"`
@@ -66,7 +76,7 @@ func TestRunEval_EndToEnd_RanksByRelevanceAndSkipsAMalformedTopic(t *testing.T) 
 			SkippedCells []string `json:"skipped_cells"`
 		} `json:"diagnostics"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(out), &report), "parse report: %s", out)
+	require.NoError(t, json.Unmarshal(out.Bytes(), &report), "parse report: %s", out.String())
 
 	assert.Equal(t, 1, report.TopicsEvaluated, "only the well-formed topic is scored")
 	assert.Equal(t, 1, report.Results["fts"].Topics)
