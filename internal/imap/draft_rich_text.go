@@ -259,7 +259,7 @@ func (m *draftTextMatcher) matchItem(from int, value string, bold, item, inList 
 	offset, positions := m.match(from+skip, value)
 	if skip > 0 && inList && (offset < 0 || !draftDecorationOnly(m.plain[from:from+skip+offset], bold, true)) {
 		line, _, _ := strings.Cut(msgmime.StripHTML(strings.ReplaceAll(draftListTag.Split(after, 2)[0], "\n", " ")), "\n") // a list tag also ends the line
-		if len(strings.Fields(line)) > 1 || line == strings.TrimSpace(strings.SplitN(strings.TrimSpace(m.plain[from:]), "\n", 2)[0]) {
+		if len(strings.Fields(line)) > 1 {
 			return m.match(from, value)
 		}
 	}
@@ -468,7 +468,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if hidden == "" && (tag == "head" || tag == "script" || tag == "style") {
 				hidden = tag
 			}
-			if hidden == "" && kind == xhtml.StartTagToken && !isBlockOrStructuralTag(tag) && !slices.Contains(draftVoidTags, tag) {
+			if hidden == "" && !isBlockOrStructuralTag(tag) && !slices.Contains(draftVoidTags, tag) {
 				if runDepth == 0 {
 					runStart, run = start, ""
 				}

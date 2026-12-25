@@ -533,7 +533,6 @@ func TestDraftHTMLInsertions(t *testing.T) {
 		{"<p><b>B</b> c</p>", "*B* c", "*B* so c", "<p><b>B</b> so c</p>", ""},
 		{"<ul><li><b>B</b></li></ul>", "- *B*", "-  *B*", "", touches},
 		{"<ul><li><b>B</b></li></ul>", "- *B*", "-  new*B*", "", touches},
-		{"<ol><li>1. </li></ol>", "1. ", "1. Ship", "<ol><li>1. Ship</li></ol>", ""},
 		{`<div dir="ltr">` + list + "</div>", "- *Plan*", "Agenda:\n- *Plan*", `<div dir="ltr">Agenda:<br>` + list + "</div>", ""},
 		{"<ol><li><span>1.</span> Plan</li></ol>", "1. Plan", "1. Ship", "<ol><li><span>1.</span> Ship</li></ol>", ""},
 		{"<p><b><i>B</i></b></p>", "*B*", "*B* c", "", touches},
@@ -544,8 +543,10 @@ func TestDraftHTMLInsertions(t *testing.T) {
 		{"<p><b>B</b></p>", "*B*", "*B**", "", touches},
 		{"<p><b>B</b></p>", "*B*", "*B*\n*", "", touches},
 		{"<ol><li>1.</li><li>Plan</li></ol>", "1. Plan", "2. Ship", "", differ},
+		{"<ol><li>1. </li><li>Plan</li></ol>", "1. \nPlan", "2. \nPlan", "", differ},
 		{"<ol><li></li></ol><p>1. Plan</p>", "1. Plan", "2. Ship", "", differ},
 		{"<p><s><wbr></wbr><b>B</b></s></p>", "*B*", "*B* c", "", touches},
+		{"<p><span/><b>B</b></span></p>", "*B*", "*B* c", "", touches},
 		{`<p>see <a href="https://x.test"><b>docs</b></a> today</p>`, "see *docs* <https://x.test> today", "see *docs*! <https://x.test> today", "", touches},
 		{`<p><b>B</b><img alt="logo"></p>`, "*B* [image: logo]", "*B* [image: logo] c", "", touches},
 	} {
