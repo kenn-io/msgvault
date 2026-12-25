@@ -135,9 +135,10 @@ func (deps personProviderSetupDeps) resolveCredentialStore() (peoplesweep.Creden
 func newPersonProviderAddCommand(deps personProviderCommandDeps) *cobra.Command {
 	var options personProviderAddOptions
 	command := &cobra.Command{
-		Use:   "add <name>",
-		Short: "Add and check a named people inference provider profile",
-		Args:  exactPersonProviderNameArgs,
+		Use:     "add <name>",
+		PreRunE: refuseBlankFlags("source-until"),
+		Short:   "Add and check a named people inference provider profile",
+		Args:    exactPersonProviderNameArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			deps := personProviderDepsForContext(command.Context(), deps)
 			return runPersonProviderAdd(command, deps, args[0], options)

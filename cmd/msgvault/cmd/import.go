@@ -39,8 +39,9 @@ func newImportWhatsAppCmd() *cobra.Command {
 	var format string
 	var textOpts whatsapp.TextOptions
 	command := &cobra.Command{
-		Use:   "import-whatsapp <file>",
-		Short: "Import WhatsApp messages from a database or per-chat text export",
+		Use:     "import-whatsapp <file>",
+		PreRunE: refuseBlankFlags("after", "before"),
+		Short:   "Import WhatsApp messages from a database or per-chat text export",
 		Long: `Import messages from an Android msgstore.db or an Apple
 ChatStorage.sqlite database. Apple imports include text and URL messages
 from direct and group chats and link replies to quoted messages in the archive.

@@ -999,8 +999,9 @@ func newDeleteStagedScopeEscalation(
 }
 
 var deleteStagedCmd = &cobra.Command{
-	Use:   "delete-staged [batch-id]",
-	Short: "Execute staged deletions",
+	Use:     "delete-staged [batch-id]",
+	PreRunE: refuseBlankSelector("batch ID", "account"),
+	Short:   "Execute staged deletions",
 	Long: `Execute staged deletion batches.
 
 Without a batch ID, runs pending and in-progress batches. If there are none,

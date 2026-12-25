@@ -1184,9 +1184,10 @@ func newPersonProviderRevokeCommand(deps personProviderCommandDeps) *cobra.Comma
 	var ifFingerprint string
 	var fingerprint string
 	command := &cobra.Command{
-		Use:   "revoke [name]",
-		Short: "Revoke consent for the exact people inference policy",
-		Args:  optionalPersonProviderNameArgs,
+		Use:     "revoke [name]",
+		Short:   "Revoke consent for the exact people inference policy",
+		Args:    optionalPersonProviderNameArgs,
+		PreRunE: refuseBlankFlags("fingerprint", personProviderIfFingerprintFlag),
 		RunE: func(command *cobra.Command, args []string) error {
 			deps := personProviderDepsForContext(command.Context(), deps)
 			if fingerprint != "" {
