@@ -101,10 +101,7 @@ func earlierPstCopy(
 	if sentAt.IsZero() || mime.NormalizeMessageID(parsed.MessageID) != rfcID {
 		return nil, nil
 	}
-	var from string
-	if len(parsed.From) > 0 {
-		from = parsed.From[0].Email
-	}
+	from := parsed.GetFirstFrom().Email
 	ids, exact, files, mixed := []int64{}, []int64{}, [][]mime.Attachment{}, false
 	copies = slices.DeleteFunc(copies, func(c store.PstCopy) bool { return c.SentAt.Time.Unix() != sentAt.Unix() || c.From != from })
 	for _, c := range copies {
@@ -117,8 +114,11 @@ func earlierPstCopy(
 		for _, r := range rows {
 			saved.Attachments = append(saved.Attachments, mime.Attachment{ContentHash: r.ContentHash})
 		}
-		n, headers := min(len(parsed.TextParts), len(saved.TextParts)), strings.ToLower(strings.SplitN("\n"+string(originals[c.ID]), "\r\n\r\n", 2)[0]) // older versions could leave out the subject
-		have := slices.Concat(saved.Attachments, saved.TextParts[n:])                                                                                   // older versions left inline text files unnamed, after the body
+		n, headers := len(saved.TextParts), strings.ToLower(strings.SplitN("\n"+string(originals[c.ID]), "\r\n\r\n", 2)[0]) // older versions could leave out the subject
+		for n > 0 && saved.TextParts[n-1].IsInline {                                                                        // older versions left inline text files unnamed, after the body
+			n--
+		}
+		have := slices.Concat(saved.Attachments, saved.TextParts[n:])
 		hasAll, hasOnly := pstFilesWithin(parsed.Attachments, have), pstFilesWithin(have, parsed.Attachments)
 		if (saved.Subject == parsed.Subject || !strings.Contains(headers, "\nsubject:")) && err == nil && originals[c.ID] != nil && slices.EqualFunc(saved.TextParts[:n], parsed.TextParts, func(a, b mime.Attachment) bool { return a.ContentType+a.ContentHash == b.ContentType+b.ContentHash }) && (hasAll || hasOnly) {
 			if hasAll && hasOnly {

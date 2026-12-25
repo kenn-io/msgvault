@@ -965,6 +965,28 @@ func TestImportPst_LaterExportMatchesMailWithAnUnnamedInlineNote(t *testing.T) {
 }
 
 // Not parallel: it replaces the message and attachment readers.
+func TestImportPst_LaterExportWithoutHTMLKeepsBothMessages(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	setPstFiles(t, nil)
+	extract := extractPstMessage
+	t.Cleanup(func() { extractPstMessage = extract })
+	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+	for i, html := range []string{"<p>hello</p>", ""} {
+		extractPstMessage = func(msg *pstlib.Message, folder string, limit int64) (*pstreader.MessageEntry, error) {
+			entry, err := extract(msg, folder, limit)
+			if err == nil {
+				entry.BodyText, entry.BodyHTML = "hello", html
+			}
+			return entry, err
+		}
+		_, err := ImportPst(t.Context(), st, pstExportAfter(t, byte(i)), opts)
+		require.NoError(t, err)
+	}
+	messages, _ := pstCounts(t, st)
+	assert.Equal(t, 34, messages)
+}
+
+// Not parallel: it replaces the message and attachment readers.
 func TestImportPst_LaterExportKeepsMailWithDifferentContent(t *testing.T) {
 	type email struct {
 		subject, body string // an empty body keeps the PST's own
