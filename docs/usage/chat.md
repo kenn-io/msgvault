@@ -418,7 +418,7 @@ requests it.
 
 With optional write flags off, the default stdio `tools/list` response budget
 (including output schemas) is capped in tests at 334,488 bytes for an mbox-only
-archive and 399,661 bytes with every family available.
+archive and 399,660 bytes with every family available.
 
 ### Claude Desktop configuration
 
