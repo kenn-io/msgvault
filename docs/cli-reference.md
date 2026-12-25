@@ -696,7 +696,10 @@ msgvault draft-reply <message-id> --source-id 42 --body= --json
 A direct reply goes to the parent's Reply-To or From address. If you sent the
 parent, the draft goes to its To recipients instead, without your own
 addresses. If the To line names nobody else, the reply goes to you. msgvault
-ignores the Reply-To on mail you sent, with or without `--all`.
+ignores the Reply-To on mail you sent, with or without `--all`. A message from
+your address with someone else's Reply-To counts as sent only if it is in your
+Sent mail, so a website form that emails you as yourself is answered to its
+Reply-To.
 
 Pass `--all` to include the parent sender along with the To and Cc recipients.
 msgvault deduplicates them in order, strips your own addresses

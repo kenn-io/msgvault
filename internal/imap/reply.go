@@ -9,6 +9,7 @@ import (
 	"fmt"
 	stdmime "mime"
 	"net/mail"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -38,6 +39,7 @@ type ReplyDraft struct {
 type ReplyOptions struct {
 	ReplyAll      bool
 	SelfAddresses []string
+	Sent          bool // The archive shows the account sent the parent.
 }
 
 // ComposeOptions describes a new plain-text message.
@@ -137,6 +139,9 @@ func messageIDList(id string) []string {
 	return []string{id}
 }
 
+// surname matches the "Smith," of an unquoted "Smith, Bob <...>".
+var surname = regexp.MustCompile(`(^|[,;])[^,;<>"@()]+,((?:"[^"]*"|[^,;<>"@()])*<)`)
+
 // HeaderAddresses reads repeated address headers, refusing partial recovery of a damaged list.
 func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 	var result []*mail.Address
@@ -147,34 +152,23 @@ func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 		}
 		addresses, err := parentAddressParser.ParseList(value)
 		if err != nil {
-			if _, balanced := msgmime.StripAddressDecorations(value); !balanced {
+			value = surname.ReplaceAllString(value, "$1$2")
+			addresses, err = parentAddressParser.ParseList(value)
+		}
+		if err != nil {
+			clean, balanced := msgmime.StripAddressDecorations(value)
+			if !balanced {
 				return nil, invalid
 			}
-			var tokens []string
-			for _, group := range msgmime.SplitAddressTokens(value, ';') {
-				name := ""
-				for _, part := range msgmime.SplitAddressTokens(group, ',') {
-					clean, _ := msgmime.StripAddressDecorations(part)
-					if _, err := parentAddressParser.Parse(part); err != nil {
-						part = clean // Stripping a readable entry would erase "a, b"@example.org.
-					} else if strings.Contains(clean, "<") {
-						name = "" // "Smith, Bob <...>" is Bob's entry.
-					}
-					if part = strings.TrimSpace(name + part); part != "" && !strings.ContainsAny(part, `@<",`) {
-						name = part + ", " // An unquoted "Smith, Bob <...>" is one entry.
-						continue
-					}
-					tokens, name = append(tokens, part), ""
-				}
-				tokens = append(tokens, strings.TrimSpace(name)) // A bare name left over is unreadable.
-			}
-			for _, token := range tokens {
+			addresses = nil
+			for _, token := range strings.FieldsFunc(clean, func(r rune) bool { return r == ',' || r == ';' }) {
+				token = strings.TrimSpace(token)
 				if token == "" {
 					continue
 				}
 				address, err := parentAddressParser.Parse(token)
 				if prefix, rest, ok := strings.Cut(token, "<"); err != nil && ok {
-					inner, closed := strings.CutSuffix(rest, ">") // A lone "@" before it is part of a name.
+					inner, closed := strings.CutSuffix(rest, ">")
 					if words := strings.Fields(prefix); !closed || len(words) > 1 && slices.ContainsFunc(words, func(w string) bool { return strings.Index(w, "@") > 0 }) {
 						return nil, invalid
 					}
@@ -218,7 +212,8 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 			return !ok
 		})
 	}
-	own := mine(authors)
+	answers, _ := parentAddressParser.ParseList(header.Get("Reply-To"))
+	own := mine(authors) && (options.Sent || len(answers) == 0 || mine(answers)) // Unsent with another's: form mail.
 	replyTo, absent := header.Get("Reply-To"), header["Reply-To"] == nil
 	if own {
 		replyTo = authors[0].String() // Your own Reply-To can't block a follow-up.
@@ -233,7 +228,7 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		if sender == nil || archiveErr != nil || !slices.ContainsFunc(archived.From, func(a msgmime.Address) bool { return strings.EqualFold(a.Email, sender.Address) }) {
 			return nil, nil, errors.New("parent has invalid From or Reply-To")
 		}
-		primary, parseErr = []*mail.Address{sender}, nil
+		primary, parseErr = append(authors, sender)[:max(len(authors), 1)], nil // Every readable author.
 	}
 	if parseErr != nil || len(primary) == 0 {
 		return nil, nil, errors.New("parent has invalid From or Reply-To")
@@ -243,8 +238,7 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 			return nil, nil, fmt.Errorf("parent has invalid reply address: %w", err)
 		}
 	}
-	own = own || absent && mine(primary) // With no Reply-To, primary is the author.
-	if !options.ReplyAll && !own {
+	if own = own || absent && mine(primary); !options.ReplyAll && !own { // With no Reply-To, primary is the author.
 		return primary, nil, nil
 	}
 	parentTo, err := HeaderAddresses(header, "To")

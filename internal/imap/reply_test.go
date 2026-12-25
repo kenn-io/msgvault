@@ -249,7 +249,7 @@ func TestReplyToSentMessage(t *testing.T) {
 			if all && strings.HasPrefix(tc.from, "friend@") {
 				continue
 			}
-			d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{ReplyAll: all}, time.Now(), "reply@example.org")
+			d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{ReplyAll: all, Sent: true}, time.Now(), "reply@example.org")
 			require.NoError(t, err)
 			require.Len(t, d.Parsed.To, 1)
 			assert.Equal(t, tc.want, d.Parsed.To[0].Email)
@@ -267,7 +267,7 @@ func TestDamagedFromIsNotAssumedYours(t *testing.T) {
 		"Me <me@example.org> (old <ann@example.org>", `Me <me@example.org>, "Alice, Bob" <alice@`,
 	} {
 		raw := "From: " + from + "\r\nTo: friend@example.org\r\nReply-To: team@example.org\r\n\r\nbody"
-		d, err := BuildReply([]byte(raw), "me@example.org", "reply", time.Now(), "reply@example.org")
+		d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{Sent: true}, time.Now(), "reply@example.org")
 		require.NoError(t, err, from)
 		require.Len(t, d.Parsed.To, 1)
 		assert.Equal(t, "team@example.org", d.Parsed.To[0].Email, from)
@@ -278,11 +278,30 @@ func TestDamagedFromKeepsQuotedMailbox(t *testing.T) {
 	const me = `"first, last"@example.org`
 	for _, replyTo := range []string{"", "Reply-To: team@example.org\r\n"} {
 		raw := "From: Smith, Me <" + me + ">\r\nTo: friend@example.org\r\n" + replyTo + "\r\nbody"
-		d, err := BuildReply([]byte(raw), me, "reply", time.Now(), "reply@example.org")
+		d, err := BuildReplyWithOptions([]byte(raw), me, "reply", ReplyOptions{Sent: true}, time.Now(), "reply@example.org")
 		require.NoError(t, err, replyTo)
 		require.Len(t, d.Parsed.To, 1)
 		assert.Equal(t, "friend@example.org", d.Parsed.To[0].Email, replyTo)
 	}
+}
+
+// A website form mails you from your own address; its Reply-To is the visitor.
+func TestFormMailKeepsReplyTo(t *testing.T) {
+	raw := "From: me@example.org\r\nTo: me@example.org\r\nReply-To: visitor@example.org\r\n\r\nbody"
+	for _, all := range []bool{false, true} {
+		d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{ReplyAll: all}, time.Now(), "reply@example.org")
+		require.NoError(t, err)
+		require.Len(t, d.Parsed.To, 1)
+		assert.Equal(t, "visitor@example.org", d.Parsed.To[0].Email)
+	}
+}
+
+func TestCoAuthoredDamagedFromKeepsEveryAuthor(t *testing.T) {
+	raw := "From: Smith, Bob <bob@example.org>, Me <me@example.org>\r\nTo: friend@example.org\r\n\r\nbody"
+	d, err := BuildReply([]byte(raw), "me@example.org", "reply", time.Now(), "reply@example.org")
+	require.NoError(t, err)
+	require.Len(t, d.Parsed.To, 2)
+	assert.Equal(t, "bob@example.org", d.Parsed.To[0].Email)
 }
 
 func TestSetSenderNameKeepsAddressCase(t *testing.T) {
