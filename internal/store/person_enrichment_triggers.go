@@ -282,37 +282,47 @@ func (s *Store) EnqueueDuePersonEnrichmentContext(
 			return nil
 		}
 		missingArgs := append([]any(nil), profileArgs...)
+		var due []string
+		for fingerprint := range seen {
+			policy, err := loadPersonEnrichmentBudgetPolicyTx(ctx, tx, fingerprint)
+			if err != nil {
+				return err
+			}
+			due = append(due, "(a.profile_fingerprint = ? AND a.completed_at <= ?)")
+			missingArgs = append(missingArgs, fingerprint, now.Add(-time.Duration(policy.RefreshInterval)))
+		}
 		missingArgs = append(missingArgs, limit-count)
 		rows, err := tx.QueryContext(ctx, `
-			SELECT pt.person_id, c.fingerprint, p.revision
+			SELECT pt.person_id, c.fingerprint, p.revision, COALESCE(a.id,0)
 			FROM person_tracking pt
 			JOIN persons p ON p.id = pt.person_id
 			CROSS JOIN `+activeConsentsSQL(ConsentPersonEnrichment)+` c
 			LEFT JOIN person_enrichment_work w
 			  ON w.person_id = pt.person_id
 			 AND w.profile_fingerprint = c.fingerprint
-			WHERE c.fingerprint IN (`+profilePlaceholders+`)
-			  AND w.person_id IS NULL
-			  AND NOT EXISTS (
-				SELECT 1 FROM person_enrichment_attempts attempted
-				WHERE attempted.person_id = pt.person_id
-				  AND attempted.profile_fingerprint = c.fingerprint
-				  AND attempted.person_revision = p.revision
-			  )
-			ORDER BY pt.person_id, c.fingerprint
+			LEFT JOIN person_enrichment_attempts a ON a.id=(
+ SELECT MAX(attempted.id) FROM person_enrichment_attempts attempted
+ WHERE attempted.person_id=pt.person_id AND attempted.profile_fingerprint=c.fingerprint AND attempted.person_revision=p.revision)
+ WHERE c.fingerprint IN (`+profilePlaceholders+`)
+ AND w.person_id IS NULL
+ AND (a.id IS NULL OR a.failure_class IN ('credential_rejected','payment_required')
+ OR (a.state IN ('terminal','uncertain_start','identity_rejected')
+ AND a.failure_class NOT IN ('policy','suppressed','missing_identity')
+ AND (`+strings.Join(due, " OR ")+`)))
+ ORDER BY pt.person_id, c.fingerprint
 			LIMIT ?`, missingArgs...)
 		if err != nil {
 			return fmt.Errorf("list missing person enrichment work: %w", err)
 		}
 		type missingWork struct {
-			personID    int64
-			fingerprint string
-			revision    int64
+			personID            int64
+			fingerprint         string
+			revision, attemptID int64
 		}
 		missing := make([]missingWork, 0, limit-count)
 		for rows.Next() {
 			var item missingWork
-			if err := rows.Scan(&item.personID, &item.fingerprint, &item.revision); err != nil {
+			if err := rows.Scan(&item.personID, &item.fingerprint, &item.revision, &item.attemptID); err != nil {
 				_ = rows.Close()
 				return fmt.Errorf("scan missing person enrichment work: %w", err)
 			}
@@ -329,10 +339,13 @@ func (s *Store) EnqueueDuePersonEnrichmentContext(
 			s.personEnrichmentTxBarrier("catch_up_missing_snapshotted")
 		}
 		for _, item := range missing {
+			kind, generation := personenrichment.TriggerTracked, "revision:"+strconv.FormatInt(item.revision, 10)
+			if item.attemptID != 0 {
+				kind, generation = personenrichment.TriggerRefresh, "retry:"+strconv.FormatInt(item.attemptID, 10)
+			}
 			if err := s.putPersonEnrichmentWorkTx(ctx, tx, EnrichmentTriggerInput{
 				PersonID: item.personID, ProfileFingerprint: item.fingerprint,
-				Kind:       personenrichment.TriggerTracked,
-				Generation: "revision:" + strconv.FormatInt(item.revision, 10), DueAt: now,
+				Kind: kind, Generation: generation, DueAt: now,
 			}); err != nil {
 				return err
 			}

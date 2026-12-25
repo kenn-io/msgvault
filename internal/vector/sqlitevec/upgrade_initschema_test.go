@@ -1,6 +1,6 @@
 //go:build sqlite_vec
 
-package cmd
+package sqlitevec_test
 
 import (
 	"database/sql"

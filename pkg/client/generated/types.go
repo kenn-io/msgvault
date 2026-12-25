@@ -13499,6 +13499,7 @@ type PersonEnrichmentProviderSetting struct {
 	MaxRetries            int64                               `json:"max_retries"`
 	Mode                  *string                             `json:"mode,omitzero"`
 	Name                  string                              `json:"name" validate:"required"`
+	Notice                *string                             `json:"notice,omitzero"`
 	NumResults            *int64                              `json:"num_results,omitempty"`
 	PollEndpoint          *string                             `json:"poll_endpoint,omitzero"`
 	PollInterval          string                              `json:"poll_interval" validate:"required"`
