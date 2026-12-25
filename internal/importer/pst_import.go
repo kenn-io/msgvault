@@ -626,7 +626,7 @@ func importPstWithBatchSize(
 
 			if id := earlier[p.SourceMsgID]; id != 0 {
 				if p.AttachmentKind != "" {
-					incompleteRead = true
+					omit(p.SourceMsgID+"#attachments", p.AttachmentKind, p.Where)
 				}
 				dir := ""
 				if p.HasAttachments {
@@ -637,8 +637,7 @@ func importPstWithBatchSize(
 						stopAt(i)
 						return true
 					}
-					cp.ErrorsCount++
-					summary.Errors++
+					omit(p.SourceMsgID, failureKind(importErrorKind("pst", err), p.AttachmentKind), p.Where)
 					checkpointBlocked = true
 					hardErrors = true
 					log.Warn("update earlier copy", "source_msg_id", p.SourceMsgID, "error", err)

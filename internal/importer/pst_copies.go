@@ -2,6 +2,7 @@ package importer
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -53,12 +54,7 @@ func earlierPstCopy(
 	if sentAt.IsZero() {
 		return 0, nil
 	}
-	relayType, relayValue := mime.RelayedSender(raw, parsed.From, mime.RelayedSenderRules(rules))
-	participants, err := st.EnsureParticipantsBatch(ctx, parsed.From)
-	if err != nil {
-		return 0, fmt.Errorf("ensure participants: %w", err)
-	}
-	sender, err := messageSenderID(ctx, st, parsed, participants, relayType, relayValue)
+	sender, err := pstSenderID(ctx, st, raw, parsed, rules)
 	if err != nil {
 		return 0, err
 	}
@@ -68,4 +64,20 @@ func earlierPstCopy(
 		}
 	}
 	return 0, nil
+}
+
+// pstSenderID returns the sender ingestion saves for parsed. It creates only the
+// participant ingestion would, so a relayed message's From address gets none.
+func pstSenderID(
+	ctx context.Context, st *store.Store, raw []byte, parsed *mime.Message, rules []mime.RelayedSenderRule,
+) (sql.NullInt64, error) {
+	relayType, relayValue := mime.RelayedSender(raw, parsed.From, mime.RelayedSenderRules(rules))
+	var participants map[string]int64
+	if relayType == "" {
+		var err error
+		if participants, err = st.EnsureParticipantsBatch(ctx, parsed.From); err != nil {
+			return sql.NullInt64{}, fmt.Errorf("ensure participants: %w", err)
+		}
+	}
+	return messageSenderID(ctx, st, parsed, participants, relayType, relayValue)
 }

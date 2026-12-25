@@ -314,6 +314,10 @@ func TestImportPst_EarlierCopyLabelFailureIsRetried(t *testing.T) {
 	assert.True(failed.HardErrors)
 	assert.Equal(first.MessagesAdded, failed.Errors)
 	assert.Zero(failed.MessagesAdded)
+	assert.Len(failed.NotImported, int(first.MessagesAdded))
+	unresolved, err := st.SummarizeUnresolved(t.Context(), first.SourceID)
+	require.NoError(err)
+	assert.NotEmpty(unresolved.Groups)
 
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_label`)
 	require.NoError(err)
@@ -410,9 +414,10 @@ func TestImportPst_OverLimitAttachmentsAreNotAddedAgain(t *testing.T) {
 		return n
 	}
 	for _, path := range []string{filepath.Join(pstTestdataDir, "support.pst"), laterPstExport(t), laterPstExport(t, 2)} {
-		_, err := ImportPst(t.Context(), st, path, opts)
+		summary, err := ImportPst(t.Context(), st, path, opts)
 		require.NoError(err)
 		assert.Equal(17, count("messages"))
+		assert.Len(summary.NotImported, 17)
 	}
 
 	// An export that can read them gives them to the earlier copies.
@@ -423,6 +428,42 @@ func TestImportPst_OverLimitAttachmentsAreNotAddedAgain(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(17, count("messages"))
 	assert.Equal(17, count("attachments"))
+}
+
+// setPstHeaders replaces each message's transport headers for the test.
+func setPstHeaders(t *testing.T, headers func(entryID string) string) {
+	t.Helper()
+	extract := extractPstMessage
+	t.Cleanup(func() { extractPstMessage = extract })
+	extractPstMessage = func(msg *pstlib.Message, folder string, limit int64) (*pstreader.MessageEntry, error) {
+		entry, err := extract(msg, folder, limit)
+		if err == nil {
+			entry.TransportHeaders = headers(entry.EntryID)
+		}
+		return entry, err
+	}
+}
+
+// Not parallel: it replaces the message reader.
+func TestImportPst_LaterExportAddsNoRelayAddressParticipant(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	setPstHeaders(t, func(id string) string {
+		return "Message-ID: <" + id + "@example.test>\r\nFrom: relay@example.test\r\nX-Relay-User: alice"
+	})
+	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, RelayedSenders: []mime.RelayedSenderRule{
+		{Address: "relay@example.test", Header: "X-Relay-User", IdentifierType: "github"},
+	}}
+	_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
+	require.NoError(err)
+	second, err := ImportPst(t.Context(), st, laterPstExport(t), opts)
+	require.NoError(err)
+	assert.Equal(int64(17), second.MessagesSkipped)
+	var participants int
+	require.NoError(st.DB().QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM participants WHERE email_address = 'relay@example.test'`).Scan(&participants))
+	assert.Zero(participants)
 }
 
 // Not parallel: it replaces the earlier copy lookup.
