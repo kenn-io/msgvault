@@ -1414,7 +1414,11 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	}
 	cfg.Backup.Repo = expandPath(cfg.Backup.Repo)
 	for i := range cfg.Hex {
-		cfg.Hex[i].MeetingsDir = expandPath(cfg.Hex[i].MeetingsDir)
+		dir, err := absoluteHexDir(cfg.Hex[i].MeetingsDir, cfg.HomeDir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve Hex meetings_dir: %w", err)
+		}
+		cfg.Hex[i].resolvedMeetingsDir = dir
 	}
 	for i := range cfg.Muesli {
 		cfg.Muesli[i].DBPath = expandPath(cfg.Muesli[i].DBPath)
@@ -1442,9 +1446,6 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 			cfg.WhatsAppApple[i].Path = resolveRelative(cfg.WhatsAppApple[i].Path, cfg.HomeDir)
 		}
 		cfg.Backup.Repo = resolveRelative(cfg.Backup.Repo, cfg.HomeDir)
-		for i := range cfg.Hex {
-			cfg.Hex[i].MeetingsDir = resolveRelative(cfg.Hex[i].MeetingsDir, cfg.HomeDir)
-		}
 		for i := range cfg.Muesli {
 			cfg.Muesli[i].DBPath = resolveRelative(cfg.Muesli[i].DBPath, cfg.HomeDir)
 			cfg.Muesli[i].ContactsPath = resolveRelative(cfg.Muesli[i].ContactsPath, cfg.HomeDir)

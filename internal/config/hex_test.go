@@ -20,18 +20,20 @@ meetings_dir = "fixtures/meetings"
 schedule = "*/30 * * * *"
 enabled = true
 `)
-	cfg, err := Load(path, "")
-	must.NoError(err)
-	must.Len(cfg.Hex, 1)
-	source := cfg.Hex[0]
-	check.Equal("default", source.Identifier)
-	check.Equal("you@example.com", source.AccountEmail)
-	check.Equal(filepath.Join(filepath.Dir(path), "fixtures", "meetings"), source.EffectiveMeetingsDir())
-	check.Nil(source.Recordings)
-	check.Equal(int64(4)<<30, source.EffectiveRecordingMaxBytes())
-	check.Len(cfg.ScheduledHexSources(), 1)
-	must.NotNil(cfg.GetHexSource("DEFAULT"))
-	check.Nil(cfg.GetHexSource("absent"))
+	for _, configPath := range []string{path, ""} {
+		cfg, err := Load(configPath, "")
+		must.NoError(err)
+		must.Len(cfg.Hex, 1)
+		source := cfg.Hex[0]
+		check.Equal("default", source.Identifier)
+		check.Equal("you@example.com", source.AccountEmail)
+		check.Equal(filepath.Join(filepath.Dir(path), "fixtures", "meetings"), source.EffectiveMeetingsDir())
+		check.Nil(source.Recordings)
+		check.Equal(int64(4)<<30, source.EffectiveRecordingMaxBytes())
+		check.Len(cfg.ScheduledHexSources(), 1)
+		must.NotNil(cfg.GetHexSource("DEFAULT"))
+		check.Nil(cfg.GetHexSource("absent"))
+	}
 	support := t.TempDir()
 	t.Setenv("HEX_APPLICATION_SUPPORT_DIR", support)
 	check.Equal(filepath.Join(support, "meetings"), HexSource{}.EffectiveMeetingsDir())
@@ -117,13 +119,12 @@ func TestHexKeepAudioStoreIdentity(t *testing.T) {
 	require.NoError(t, os.Symlink("../settings.json", "hex/settings.json"))
 	assert.True(t, HexSource{MeetingsDir: "actual/."}.RecordingsEnabled())
 	if runtime.GOOS != "windows" {
-		// The meeting reader follows the link before .., reaching meetings.
-		// The WAV reader cleans first, reaching actual. Neither store may opt in.
-		ambiguous := HexSource{MeetingsDir: "hex/meetings/../meetings"}
-		assert.False(t, ambiguous.RecordingsEnabled())
+		// The link is followed before "..", so this names meetings, not actual.
+		linked := HexSource{MeetingsDir: "hex/meetings/../meetings"}
+		assert.False(t, linked.RecordingsEnabled())
 		t.Setenv("HEX_APPLICATION_SUPPORT_DIR", ".")
 		assert.True(t, HexSource{MeetingsDir: "meetings"}.RecordingsEnabled())
-		assert.False(t, ambiguous.RecordingsEnabled())
+		assert.True(t, linked.RecordingsEnabled())
 		t.Setenv("HEX_APPLICATION_SUPPORT_DIR", "hex/meetings/..")
 		assert.False(t, HexSource{}.RecordingsEnabled())
 	}
@@ -149,4 +150,101 @@ func TestWindowsHexDataDirectoryFallback(t *testing.T) {
 	assert.Equal(t, filepath.Join(home, "AppData", "Roaming", "hex", "meetings"), windowsHexMeetingsDir(home, ""))
 	appData := t.TempDir()
 	assert.Equal(t, filepath.Join(appData, "hex", "meetings"), windowsHexMeetingsDir(home, appData))
+}
+
+func TestHexMeetingsDirRoundTrip(t *testing.T) {
+	for _, mode := range []string{"default", "explicit"} {
+		t.Run(mode, func(t *testing.T) {
+			path := writeMeetingConfig(t, `[[hex]]
+account_email = "you@example.com"
+meetings_dir = "other/../meetings"
+`)
+			home := filepath.Dir(path)
+			t.Setenv("HEX_APPLICATION_SUPPORT_DIR", home)
+			require.NoError(t, os.WriteFile(filepath.Join(home, "settings.json"), []byte(hexKeepDay), 0600))
+			require.NoError(t, os.Mkdir(filepath.Join(home, "other"), 0700))
+			require.NoError(t, os.Mkdir(filepath.Join(home, "meetings"), 0700))
+			if mode == "default" {
+				path = ""
+			}
+			cfg, err := Load(path, "")
+			require.NoError(t, err)
+			require.Len(t, cfg.Hex, 1)
+			assertSameDirectory(t, filepath.Join(home, "meetings"), cfg.Hex[0].EffectiveMeetingsDir())
+			assert.True(t, cfg.Hex[0].RecordingsEnabled())
+			require.NoError(t, cfg.Save())
+			saved, err := Load(path, "")
+			require.NoError(t, err)
+			require.Len(t, saved.Hex, 1)
+			assert.Equal(t, "other/../meetings", saved.Hex[0].MeetingsDir)
+		})
+	}
+}
+
+func TestHexMeetingsDirFollowsLinkBeforeParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows resolves .. before following links")
+	}
+	path := writeMeetingConfig(t, `[[hex]]
+identifier = "relative"
+account_email = "you@example.com"
+meetings_dir = "link/../meetings"
+
+[[hex]]
+identifier = "user home"
+account_email = "other@example.com"
+meetings_dir = "~/link/../meetings"
+`)
+	home, linked := filepath.Dir(path), t.TempDir()
+	t.Setenv("HOME", home)
+	for _, dir := range []string{
+		filepath.Join(home, "meetings"), filepath.Join(linked, "sub"), filepath.Join(linked, "meetings"),
+	} {
+		require.NoError(t, os.Mkdir(dir, 0700))
+	}
+	require.NoError(t, os.Symlink(filepath.Join(linked, "sub"), filepath.Join(home, "link")))
+	for _, configPath := range []string{path, ""} {
+		cfg, err := Load(configPath, "")
+		require.NoError(t, err)
+		require.Len(t, cfg.Hex, 2)
+		for _, source := range cfg.Hex {
+			assertSameDirectory(t, filepath.Join(linked, "meetings"), source.EffectiveMeetingsDir())
+		}
+	}
+}
+
+func assertSameDirectory(t *testing.T, want, got string) {
+	t.Helper()
+	assert.True(t, filepath.IsAbs(got), "%s must be absolute", got)
+	wantInfo, err := os.Stat(want)
+	require.NoError(t, err)
+	gotInfo, err := os.Stat(got)
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(wantInfo, gotInfo), "want %s, got %s", want, got)
+}
+
+func TestHexMeetingsDirConfigHome(t *testing.T) {
+	absolute := t.TempDir() + filepath.FromSlash("/link/../meetings")
+	path := writeMeetingConfig(t, `[[hex]]
+account_email = "you@example.com"
+identifier = "relative"
+meetings_dir = "meet"
+
+[[hex]]
+identifier = "absolute"
+account_email = "other@example.com"
+meetings_dir = '`+absolute+`'
+`)
+	t.Chdir(filepath.Dir(path))
+	t.Setenv("MSGVAULT_HOME", "")
+	root := filepath.VolumeName(absolute) + string(filepath.Separator)
+	for _, home := range []string{"", t.TempDir(), root} {
+		cfg, err := Load("./config.toml", home)
+		require.NoError(t, err)
+		require.Len(t, cfg.Hex, 2)
+		assert.Equal(t, absolute, cfg.Hex[1].EffectiveMeetingsDir())
+		want, err := filepath.Abs(filepath.Join(home, "meet"))
+		require.NoError(t, err)
+		assert.Equal(t, want, cfg.Hex[0].EffectiveMeetingsDir())
+	}
 }

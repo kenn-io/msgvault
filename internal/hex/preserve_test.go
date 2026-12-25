@@ -177,7 +177,7 @@ func TestHexTitlesResolvedOnRecorder(t *testing.T) {
 		data, err := json.Marshal(v)
 		must.NoError(err)
 		must.NoError(os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0600))
-		reader, err := Open(t.Context(), opts.MeetingsDir)
+		reader, err := Open(t.Context(), opts.MeetingsDir, true)
 		must.NoError(err)
 		scan, err := reader.ListMeetings(t.Context())
 		must.NoError(err)

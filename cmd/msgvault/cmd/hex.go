@@ -49,8 +49,8 @@ func hexSources(cfg *config.Config) meetingSources[config.HexSource] {
 }
 
 // probeHexMeetings checks existing storage read-only; Hex may not have created it yet.
-func probeHexMeetings(ctx context.Context, path string) error {
-	reader, err := hex.Open(ctx, path)
+func probeHexMeetings(ctx context.Context, source config.HexSource) error {
+	reader, err := hex.Open(ctx, source.EffectiveMeetingsDir(), source.MeetingsDir != "")
 	if err != nil {
 		return fmt.Errorf("%w\n\nCheck meetings_dir in the [[hex]] entry. msgvault reads the folder on the "+
 			"recorder's host in remote mode, or daemon's host in same-host mode; check that the reader can access the folder", err)
@@ -64,7 +64,9 @@ var addHexCmd = &cobra.Command{
 	Long: `Register a configured Hex meeting folder as a msgvault meeting source.
 
 Reads meetings_dir from the matching [[hex]] entry in config.toml, or Hex's
-platform default when omitted. Existing folders are checked read-only; a missing folder is empty until the first recording. In remote mode the client reads local files
+platform default when omitted. A configured folder must exist. Relative paths
+resolve against the config directory. A missing default folder counts as empty
+until the first recording. In remote mode the client reads local files
 and securely registers the source with the configured daemon. In same-host
 mode the daemon reads the files.
 
@@ -92,7 +94,7 @@ Examples:
 		if err != nil {
 			return err
 		}
-		if err := probeHexMeetings(cmd.Context(), source.EffectiveMeetingsDir()); err != nil {
+		if err := probeHexMeetings(cmd.Context(), *source); err != nil {
 			return err
 		}
 		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
@@ -119,7 +121,8 @@ var syncHexCmd = &cobra.Command{
 	Short:   "Sync meetings from a local Hex folder",
 	Long: `Archive stopped Hex meetings: stored notes, transcript, calendar evidence and
 explicit participant emails. With no identifier, every configured [[hex]] source is
-synced.
+synced. An explicit meetings_dir must exist. If omitted, a missing default
+folder counts as empty.
 
 Every run reads the whole folder read-only and updates meetings that
 changed in place. Meetings still recording or processing wait for a later run.
@@ -228,7 +231,7 @@ func hexImportOptions(source config.HexSource) hex.ImportOptions {
 	return hex.ImportOptions{
 		Recordings: source.RecordingsEnabled(), RecordingMaxBytes: source.EffectiveRecordingMaxBytes(),
 		Identifier: source.Identifier, AccountEmail: source.AccountEmail,
-		MeetingsDir: source.EffectiveMeetingsDir(),
+		MeetingsDir: source.EffectiveMeetingsDir(), RequireMeetingsDir: source.MeetingsDir != "",
 	}
 }
 

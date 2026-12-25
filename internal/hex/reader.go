@@ -22,12 +22,29 @@ const maxEvidenceBytes = 16 << 20
 
 type Reader struct{ root *os.Root }
 
-func Open(ctx context.Context, path string) (*Reader, error) {
+// MissingMeetingsDirError identifies a configured folder that the recorder
+// can name in watch diagnostics without exposing unrelated scan errors.
+type MissingMeetingsDirError struct{ path string }
+
+func (e *MissingMeetingsDirError) Error() string {
+	return "Hex meetings_dir does not exist: " + e.path
+}
+
+func (e *MissingMeetingsDirError) Unwrap() error { return os.ErrNotExist }
+
+// Open tolerates a missing default folder until Hex creates it on first use.
+func Open(ctx context.Context, path string, required bool) (*Reader, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	root, err := os.OpenRoot(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) {
+		if required {
+			return nil, &MissingMeetingsDirError{path: path}
+		}
+		return &Reader{}, nil
+	}
+	if err != nil {
 		return nil, fmt.Errorf("open Hex meetings: %w", err)
 	}
 	return &Reader{root: root}, nil

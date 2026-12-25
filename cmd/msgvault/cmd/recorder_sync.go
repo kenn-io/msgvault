@@ -2,11 +2,13 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/hex"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -42,6 +44,7 @@ func syncRecorderSources[S recorderCommandSource, R any](cmd *cobra.Command, arg
 	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Finishing current meeting...")
 	defer stop()
 
+	var failures []error
 	var pendingWrites int64
 	for _, source := range sources {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing %s for %s\n\n", name, identifier(source))
@@ -51,18 +54,26 @@ func syncRecorderSources[S recorderCommandSource, R any](cmd *cobra.Command, arg
 		}
 		run := meetingSyncRun{
 			provider: kind, identifier: identifier(source),
-			writes: pendingWrites, err: importErr,
+			err: importErr,
 		}
-		refreshOnFailure := func() error { return refresh(dbPath, state) }
-		if err := run.finish(refreshOnFailure); err != nil {
-			return err
+		// Refresh once after all sources that can still make progress.
+		if err := run.finish(nil); err != nil {
+			failures = append(failures, err)
+			if _, missing := errors.AsType[*hex.MissingMeetingsDirError](importErr); missing {
+				continue
+			}
+			break
 		}
 		summarize(cmd.OutOrStdout(), summary)
 	}
 	if pendingWrites > 0 {
-		return refresh(dbPath, state)
+		refreshErr := refresh(dbPath, state)
+		if len(failures) == 0 {
+			return refreshErr
+		}
+		failures = append(failures, refreshErr)
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 // syncConfiguredRecorder keeps registration, attempt reporting and scheduled cache retries together.

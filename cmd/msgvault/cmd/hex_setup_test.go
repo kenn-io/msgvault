@@ -2,19 +2,33 @@ package cmd
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/hex"
 )
 
 func TestHexSetupBeforeFirstMeeting(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "hex", "meetings")
-	require.NoError(t, probeHexMeetings(t.Context(), path))
-	_, err := os.Stat(path)
+	t.Setenv("HEX_APPLICATION_SUPPORT_DIR", t.TempDir())
+	source := config.HexSource{}
+	path := source.EffectiveMeetingsDir()
+	require.NoError(t, probeHexMeetings(t.Context(), source))
+	assert.False(t, hexImportOptions(source).RequireMeetingsDir)
+
+	// Naming even the platform default explicitly makes it required.
+	source.MeetingsDir = path
+	err := probeHexMeetings(t.Context(), source)
 	require.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorContains(t, err, path)
+	_, err = hex.ScanRemote(t.Context(), hexImportOptions(source), nil)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.Contains(t, recorderWatchFailureReason("hex", err, hexRecordErrors, hex.ErrRemoteTooLarge), path)
+	_, err = os.Stat(path)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoError(t, os.Mkdir(path, 0700))
+	require.NoError(t, probeHexMeetings(t.Context(), source))
 }
 
 func TestHexCaptureNextStepNamesMissingScheduleSettings(t *testing.T) {
