@@ -470,13 +470,13 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
 	return participants, nil
 }
 
-// liveNamedParticipantsCTE labels participants with the names the cache's
-// participants view shows, so live labels match it during a rebuild.
+// liveNamedParticipantsCTE labels participants by their own name when it may be
+// shown, then the saved person name, then the stored name.
 func liveNamedParticipantsCTE(ctx context.Context) string {
 	return `named_participants AS (
  SELECT id, email_address, phone_number, domain,
   COALESCE(CASE WHEN ` + store.FullParticipantNameWhere("own.id", "own.display_name") + ` THEN NULLIF(TRIM(display_name), '') END,
-   ` + store.PersonNameSQL(ctx, "own.id") + `, '') AS display_name
+   ` + store.PersonNameSQL(ctx, "own.id") + `, display_name, '') AS display_name
  FROM participants own)`
 }
 
