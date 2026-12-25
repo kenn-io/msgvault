@@ -525,6 +525,7 @@ func TestDraftHTMLInsertions(t *testing.T) {
 	const touches, differ = "touches formatting", "alternatives differ"
 	for _, tc := range []struct{ markup, plain, edited, want, refused string }{
 		{"<p><b>Monday</b> works</p>", "*Monday* works", "Next *Monday* works", "<p>Next <b>Monday</b> works</p>", ""},
+		{list, "- *Plan*", "- New *Plan*", "<ul><li>New <b>Plan</b></li></ul>", ""},
 		{"<p><strong>Monday</strong></p>", "*Monday*", "*Monday*!", "<p><strong>Monday</strong>!</p>", ""},
 		{linked, "see *docs* <https://x.test>", "see *docs* <https://x.test>, today", `<p>see <a href="https://x.test"><b>docs</b></a>, today</p>`, ""},
 		{"<p><b>Note</b></p><p>Bye</p>", "*Note*\n\nBye", "*Note* more\n\nBye", "<p><b>Note</b> more</p><p>Bye</p>", ""},

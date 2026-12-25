@@ -104,6 +104,14 @@ func appendDraftBreak(spans []draftTextSpan, before, plain string, from int, blo
 	return append(spans, draftTextSpan{start: from, end: from + len(gap), htmlStart: prev.htmlEnd + start, htmlEnd: prev.htmlEnd + end, value: gap, layout: true})
 }
 
+// draftAtMarker reads " new" added ahead of a " *" that no text holds as "new " at the marker.
+func draftAtMarker(plain string, next []draftTextSpan, e udiff.Edit) udiff.Edit {
+	if e.Start == e.End && len(next) > 0 && next[0].start == e.Start+2 && plain[e.Start:next[0].start] == " *" && strings.HasPrefix(e.New, " ") {
+		return udiff.Edit{Start: e.Start + 1, End: e.Start + 1, New: e.New[1:] + " "}
+	}
+	return e
+}
+
 // draftDeletesBlankAfter reports whether the deletion covering the text that
 // ends at offset at also removes a blank line after it.
 func draftDeletesBlankAfter(plain string, at int, edits []udiff.Edit) bool {
@@ -660,7 +668,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		}
 		delta += len(edit.New) - (edit.End - edit.Start)
 		// Words beside a bold word, and lines above an opening list, go outside their tags.
-		if edit.Start == edit.End {
+		if edit = draftAtMarker(plain, spans[i:], edit); edit.Start == edit.End {
 			at, inList := -1, false
 			if !strings.Contains(edit.New, "*") {
 				if i > 0 && spans[i-1].boldEnd > 0 && !spans[i-1].linkAddress && (i == len(spans) || spans[i].start >= edit.Start) {
