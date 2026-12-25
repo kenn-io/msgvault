@@ -50,15 +50,13 @@ func TestIMAPRejectedMessageIDKeepsAllMailMessagesApart(t *testing.T) {
 			if tc.inbox {
 				testutil.AppendIMAPRawMessage(t, user, "INBOX", raws[0])
 				initial := newScriptedRFC7162Client(t, addr, imaplib.WithFolderFilter([]string{"INBOX"}, nil))
-				_, err := newTestSyncer(initial, st, options,
-					config.NewDefaultConfig()).Full(t.Context(), source.Identifier)
+				_, err := msgsync.New(initial, st, options).Full(t.Context(), source.Identifier)
 				require.NoError(err)
 				require.NoError(initial.Close())
 				options.NoResume = true
 			}
 			client := newScriptedRFC7162Client(t, addr, FolderStateOptions(st, source, true, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
-			summary, err := newTestSyncer(client, st, options,
-				config.NewDefaultConfig()).
+			summary, err := msgsync.New(client, st, options).
 				FullWithFinalizer(t.Context(), source, func(summary *gmail.SyncSummary) error {
 					return SaveFolderStates(t.Context(), st, source, client, summary, 0)
 				})

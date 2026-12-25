@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	msgsync "go.kenn.io/msgvault/internal/sync"
@@ -80,16 +81,14 @@ func newRelocationFixture(t *testing.T) relocationFixture {
 
 func (f relocationFixture) sync(t *testing.T, extra ...imap.Option) (*imap.Client, error) {
 	t.Helper()
-	testCtx := scriptedSyncTestContext(t)
-	cfg := testConfigFrom(testCtx)
-	opts := append(FolderStateOptions(f.st, f.source, false, cfg, slog.New(slog.DiscardHandler)), extra...)
+	opts := append(FolderStateOptions(f.st, f.source, false, nil, slog.New(slog.DiscardHandler)), extra...)
 	client := newScriptedRFC7162Client(t, f.addr, opts...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
-	summary, err := newTestSyncer(client, f.st, options, testConfigFrom(testCtx)).WithLogger(slog.New(slog.DiscardHandler)).FullWithFinalizer(
-		testCtx, f.source, func(summary *gmail.SyncSummary) error {
-			return SaveFolderStates(testCtx, f.st, f.source, client, summary, options.Limit)
+	summary, err := msgsync.New(client, f.st, options).WithLogger(slog.New(slog.DiscardHandler)).FullWithFinalizer(
+		t.Context(), f.source, func(summary *gmail.SyncSummary) error {
+			return SaveFolderStates(t.Context(), f.st, f.source, client, summary, options.Limit)
 		})
 	if err == nil && summary.Errors != 0 {
 		err = fmt.Errorf("relocation sync completed with %d errors", summary.Errors)
@@ -152,7 +151,7 @@ func TestIMAPFlagRefreshSurvivesCanonicalRelocation(t *testing.T) {
 		options := msgsync.DefaultOptions()
 		options.SourceType = sourceTypeIMAP
 		options.NoResume = true
-		summary, err := newTestSyncer(client, st, options, cfg).
+		summary, err := msgsync.New(client, st, options).
 			FullWithFinalizer(t.Context(), src, func(summary *gmail.SyncSummary) error {
 				return SaveFolderStates(t.Context(), st, src, client, summary, 0)
 			})
@@ -644,11 +643,6 @@ func TestIMAPRelocationForgedSurvivorPreservesSnapshot(t *testing.T) {
 
 	assert := assert.New(t)
 	require := require.New(t)
-	savedCfg := cfg
-	t.Cleanup(func() { cfg = savedCfg })
-	cfg = config.NewDefaultConfig()
-	testCtx := withTestConfig(t.Context(), cfg)
-	_ = testCtx
 	cfg.Sync.ArchiveRemoteImages = true
 	victim := newScriptedRFC7162Message(1, "forged-survivor@example.test", imapapi.FlagSeen)
 	victim.Body = "victimoriginalword"
@@ -973,22 +967,21 @@ func forgerWithUID(message scriptedRFC7162Message, uid imapapi.UID) scriptedRFC7
 func runScriptedRelocationSync(
 	t *testing.T, st *store.Store, identifier, addr string,
 	mod func(*msgsync.Options),
-	contexts ...context.Context,
+	cfgs ...*config.Config,
 ) (*imap.Client, *store.Source, error) {
 	t.Helper()
-	testCtx := scriptedSyncTestContext(t, contexts...)
 	source, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
-	client := newScriptedRFC7162Client(t, addr, folderStateOptionsForTest(testCtx, st, source, false)...)
+	client := newScriptedRFC7162Client(t, addr, FolderStateOptions(st, source, false, firstConfig(cfgs), slog.New(slog.DiscardHandler))...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
 	if mod != nil {
 		mod(options)
 	}
-	summary, err := newTestSyncer(client, st, options, testConfigFrom(testCtx)).
+	summary, err := msgsync.New(client, st, options).
 		WithLogger(slog.New(slog.DiscardHandler)).
-		Full(testCtx, identifier)
+		Full(t.Context(), identifier)
 	if err != nil {
 		return client, source, err
 	}
@@ -997,7 +990,7 @@ func runScriptedRelocationSync(
 			"scripted IMAP sync completed with %d errors", summary.Errors)
 	}
 	return client, source, SaveFolderStates(
-		testCtx, st, source, client, summary, options.Limit)
+		t.Context(), st, source, client, summary, options.Limit)
 }
 
 func scriptedOutgoingRaw(
@@ -1133,12 +1126,7 @@ func TestIMAPRelocationConfiguredTrustedOutgoingMailbox(t *testing.T) {
 
 	assert := assert.New(t)
 	require := require.New(t)
-	savedCfg := cfg
-	t.Cleanup(func() { cfg = savedCfg })
 	const identifier = "imap://configured-trust@example.test"
-	cfg = config.NewDefaultConfig()
-	testCtx := withTestConfig(t.Context(), cfg)
-	_ = testCtx
 	cfg.Sync.TrustedIMAPSentMailboxes = map[string][]string{
 		identifier: {"Gesendete Elemente"},
 	}
@@ -1154,7 +1142,7 @@ func TestIMAPRelocationConfiguredTrustedOutgoingMailbox(t *testing.T) {
 	}}
 	addr, server := startScriptedRFC7162Server(t, baseline)
 	st := testutil.NewTestStore(t)
-	first, source := requireScriptedRFC7162Sync(t, st, identifier, addr, testCtx)
+	first, source := requireScriptedRFC7162Sync(t, st, identifier, addr, cfg)
 	require.NoError(first.Close())
 	id, err := st.GetMessageIDByRFC822ID(t.Context(), source.ID, "<"+draft.MessageID+">")
 	require.NoError(err)
@@ -1169,7 +1157,7 @@ func TestIMAPRelocationConfiguredTrustedOutgoingMailbox(t *testing.T) {
 	edited.Mailboxes[1].ChangedUIDs = []imapapi.UID{1}
 	edited.Mailboxes[1].Messages = []scriptedRFC7162Message{sent}
 	server.setSnapshot(edited)
-	second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr, testCtx)
+	second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr, cfg)
 	require.NoError(err)
 	require.NoError(second.Close())
 	message, err := st.GetMessage(id)
@@ -1253,16 +1241,15 @@ func runScriptedRelocationResync(
 	t *testing.T, st *store.Store, identifier, addr string,
 ) (*imap.Client, error) {
 	t.Helper()
-	testCtx := scriptedSyncTestContext(t)
 	source, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
-	client := newScriptedRFC7162Client(t, addr, folderStateOptionsForTest(testCtx, st, source, true)...)
+	client := newScriptedRFC7162Client(t, addr, FolderStateOptions(st, source, true, nil, slog.New(slog.DiscardHandler))...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
-	summary, err := newTestSyncer(client, st, options, testConfigFrom(testCtx)).
+	summary, err := msgsync.New(client, st, options).
 		WithLogger(slog.New(slog.DiscardHandler)).
-		Full(testCtx, identifier)
+		Full(t.Context(), identifier)
 	if err != nil {
 		return client, err
 	}
@@ -1271,7 +1258,7 @@ func runScriptedRelocationResync(
 			"scripted IMAP resync completed with %d errors", summary.Errors)
 	}
 	return client, SaveFolderStates(
-		testCtx, st, source, client, summary, options.Limit)
+		t.Context(), st, source, client, summary, options.Limit)
 }
 
 // Force-full rescans and realistic mailbox rebuilds — including an All Mail
@@ -1428,10 +1415,6 @@ func TestIMAPRelocationConfiguredConflictDenied(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			savedCfg := cfg
-			t.Cleanup(func() { cfg = savedCfg })
-			cfg = config.NewDefaultConfig()
-			testCtx := withTestConfig(t.Context(), cfg)
 
 			draft := newScriptedRFC7162Message(1, "configured-conflict@example.test", imapapi.FlagDraft)
 			draft.Body = "draftoriginalword"
@@ -1457,7 +1440,7 @@ func TestIMAPRelocationConfiguredConflictDenied(t *testing.T) {
 			}}
 			addr, server := startScriptedRFC7162Server(t, baseline)
 			st := testutil.NewTestStore(t)
-			first, source := requireScriptedRFC7162Sync(t, st, identifier, addr, testCtx)
+			first, source := requireScriptedRFC7162Sync(t, st, identifier, addr, cfg)
 			require.NoError(first.Close())
 			id, err := st.GetMessageIDByRFC822ID(t.Context(), source.ID, "<"+draft.MessageID+">")
 			require.NoError(err)
@@ -1472,7 +1455,7 @@ func TestIMAPRelocationConfiguredConflictDenied(t *testing.T) {
 			edited.Mailboxes[1].ChangedUIDs = []imapapi.UID{1}
 			edited.Mailboxes[1].Messages = []scriptedRFC7162Message{sent}
 			server.setSnapshot(edited)
-			second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr, testCtx)
+			second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr, cfg)
 			require.NoError(err)
 			require.NoError(second.Close())
 
@@ -1496,22 +1479,21 @@ func runScriptedRelocationSyncSummary(
 	t *testing.T, st *store.Store, identifier, addr string, extra ...imap.Option,
 ) (*gmail.SyncSummary, error) {
 	t.Helper()
-	testCtx := scriptedSyncTestContext(t)
 	source, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
-	opts := folderStateOptionsForTest(testCtx, st, source, false)
+	opts := FolderStateOptions(st, source, false, nil, slog.New(slog.DiscardHandler))
 	client := newScriptedRFC7162Client(t, addr, append(opts, extra...)...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
-	summary, err := newTestSyncer(client, st, options, testConfigFrom(testCtx)).
+	summary, err := msgsync.New(client, st, options).
 		WithLogger(slog.New(slog.DiscardHandler)).
-		Full(testCtx, identifier)
+		Full(t.Context(), identifier)
 	if err != nil {
 		return summary, err
 	}
 	return summary, SaveFolderStates(
-		testCtx, st, source, client, summary, options.Limit)
+		t.Context(), st, source, client, summary, options.Limit)
 }
 
 // A persistently failing relocation target must not starve unrelated mail:
@@ -1785,8 +1767,7 @@ func TestIMAPRelocationDeferredTargetInterruptedRunRestart(t *testing.T) {
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
-	_, err = newTestSyncer(interrupted, st, options,
-		config.NewDefaultConfig()).
+	_, err = msgsync.New(interrupted, st, options).
 		WithLogger(slog.New(slog.DiscardHandler)).
 		Full(t.Context(), identifier)
 	require.ErrorIs(err, context.Canceled)
@@ -1804,8 +1785,7 @@ func TestIMAPRelocationDeferredTargetInterruptedRunRestart(t *testing.T) {
 	resumableOptions := msgsync.DefaultOptions()
 	resumableOptions.SourceType = sourceTypeIMAP
 	resumable := newScriptedRFC7162Client(t, addr, FolderStateOptions(st, source2, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
-	summary, err := newTestSyncer(resumable, st, resumableOptions,
-		config.NewDefaultConfig()).
+	summary, err := msgsync.New(resumable, st, resumableOptions).
 		WithLogger(slog.New(slog.DiscardHandler)).
 		Full(t.Context(), identifier)
 	require.NoError(err, "the retry attempt completes with per-item errors")
@@ -2060,8 +2040,7 @@ func TestIMAPRelocationUntrustedAdoptionKeepsOldKeyOnLabelFailure(t *testing.T) 
 		options := msgsync.DefaultOptions()
 		options.SourceType = sourceTypeIMAP
 		options.NoResume = true
-		summary, err := newTestSyncer(client, st, options,
-			config.NewDefaultConfig()).
+		summary, err := msgsync.New(client, st, options).
 			WithLogger(slog.New(slog.DiscardHandler)).
 			Full(t.Context(), identifier)
 		if closeErr := client.Close(); err == nil {
@@ -2189,22 +2168,21 @@ func TestIMAPRelocationFullEnumerationRefreshesEditedSent(t *testing.T) {
 func runScriptedSourceSync(
 	t *testing.T, st *store.Store, identifier, addr string,
 	mod func(*msgsync.Options),
-	contexts ...context.Context,
+	cfgs ...*config.Config,
 ) (*imap.Client, *store.Source, error) {
 	t.Helper()
-	testCtx := scriptedSyncTestContext(t, contexts...)
 	source, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
-	client := newScriptedRFC7162Client(t, addr, folderStateOptionsForTest(testCtx, st, source, false)...)
+	client := newScriptedRFC7162Client(t, addr, FolderStateOptions(st, source, false, firstConfig(cfgs), slog.New(slog.DiscardHandler))...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
 	if mod != nil {
 		mod(options)
 	}
-	summary, err := newTestSyncer(client, st, options, testConfigFrom(testCtx)).
+	summary, err := msgsync.New(client, st, options).
 		WithLogger(slog.New(slog.DiscardHandler)).
-		Full(testCtx, identifier)
+		Full(t.Context(), identifier)
 	if err != nil {
 		return client, source, err
 	}
@@ -2213,7 +2191,7 @@ func runScriptedSourceSync(
 			"scripted IMAP sync completed with %d errors", summary.Errors)
 	}
 	return client, source, SaveFolderStates(
-		testCtx, st, source, client, summary, options.Limit)
+		t.Context(), st, source, client, summary, options.Limit)
 }
 
 // Sent-folder trust is scoped to the exact IMAP source identifier: two
@@ -2228,12 +2206,6 @@ func TestIMAPRelocationSentTrustIsSourceScoped(t *testing.T) {
 
 	assert := assert.New(t)
 	require := require.New(t)
-	savedCfg := cfg
-	t.Cleanup(func() { cfg = savedCfg })
-	cfg = config.NewDefaultConfig()
-	testCtx := withTestConfig(t.Context(), cfg)
-	_ = testCtx
-	cfg.Sync.ArchiveRemoteImages = true
 	const identifierA = "imap://scoped-a@example.test"
 	const identifierB = "imap://scoped-b@example.test"
 	cfg.Sync.TrustedIMAPSentMailboxes = map[string][]string{
@@ -2254,8 +2226,11 @@ func TestIMAPRelocationSentTrustIsSourceScoped(t *testing.T) {
 	}}
 	addrA, serverA := startScriptedRFC7162Server(t, baselineA)
 	stA := testutil.NewTestStore(t)
-	withAttachments := func(o *msgsync.Options) { o.AttachmentsDir = t.TempDir() }
-	firstA, sourceA, err := runScriptedSourceSync(t, stA, identifierA, addrA, withAttachments, testCtx)
+	withAttachments := func(o *msgsync.Options) {
+		o.AttachmentsDir = t.TempDir()
+		o.RemoteImages = remoteimage.NewFetcher()
+	}
+	firstA, sourceA, err := runScriptedSourceSync(t, stA, identifierA, addrA, withAttachments, cfg)
 	require.NoError(err)
 	require.NoError(firstA.Close())
 	idA, err := stA.GetMessageIDByRFC822ID(t.Context(), sourceA.ID, "<"+draftA.MessageID+">")
@@ -2273,7 +2248,7 @@ func TestIMAPRelocationSentTrustIsSourceScoped(t *testing.T) {
 	editedA.Mailboxes[2].UIDNext = 2
 	editedA.Mailboxes[2].Messages = []scriptedRFC7162Message{sentA}
 	serverA.setSnapshot(editedA)
-	secondA, _, err := runScriptedSourceSync(t, stA, identifierA, addrA, withAttachments, testCtx)
+	secondA, _, err := runScriptedSourceSync(t, stA, identifierA, addrA, withAttachments, cfg)
 	require.NoError(err)
 	require.NoError(secondA.Close())
 	messageA, err := stA.GetMessage(idA)
@@ -2304,7 +2279,7 @@ func TestIMAPRelocationSentTrustIsSourceScoped(t *testing.T) {
 	}}
 	addrB, serverB := startScriptedRFC7162Server(t, baselineB)
 	stB := testutil.NewTestStore(t)
-	firstB, sourceB, err := runScriptedSourceSync(t, stB, identifierB, addrB, withAttachments, testCtx)
+	firstB, sourceB, err := runScriptedSourceSync(t, stB, identifierB, addrB, withAttachments, cfg)
 	require.NoError(err)
 	require.NoError(firstB.Close())
 	idB, err := stB.GetMessageIDByRFC822ID(t.Context(), sourceB.ID, "<"+victimB.MessageID+">")
@@ -2324,7 +2299,7 @@ func TestIMAPRelocationSentTrustIsSourceScoped(t *testing.T) {
 	replacedB.Mailboxes[1].ChangedUIDs = []imapapi.UID{2}
 	replacedB.Mailboxes[1].Messages = []scriptedRFC7162Message{forgerB}
 	serverB.setSnapshot(replacedB)
-	secondB, _, err := runScriptedSourceSync(t, stB, identifierB, addrB, withAttachments, testCtx)
+	secondB, _, err := runScriptedSourceSync(t, stB, identifierB, addrB, withAttachments, cfg)
 	require.NoError(err)
 	require.NoError(secondB.Close())
 
@@ -2360,11 +2335,6 @@ func TestIMAPRelocationConfiguredDraftsRoleNotSent(t *testing.T) {
 
 	assert := assert.New(t)
 	require := require.New(t)
-	savedCfg := cfg
-	t.Cleanup(func() { cfg = savedCfg })
-	cfg = config.NewDefaultConfig()
-	testCtx := withTestConfig(t.Context(), cfg)
-	_ = testCtx
 	const identifier = "imap://configured-drafts@example.test"
 	cfg.Sync.TrustedIMAPSentMailboxes = map[string][]string{
 		identifier: {"My Drafts"},
@@ -2423,10 +2393,6 @@ func TestIMAPRelocationSentOutranksStaleDraftsCanonical(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			savedCfg := cfg
-			t.Cleanup(func() { cfg = savedCfg })
-			cfg = config.NewDefaultConfig()
-			testCtx := withTestConfig(t.Context(), cfg)
 			draft := newScriptedRFC7162Message(1, "sent-precedence@example.test", imapapi.FlagDraft)
 			draft.Body = "draftoriginalword"
 			sent := newScriptedRFC7162Message(1, draft.MessageID, imapapi.FlagSeen)
@@ -2452,7 +2418,7 @@ func TestIMAPRelocationSentOutranksStaleDraftsCanonical(t *testing.T) {
 			addr, server := startScriptedRFC7162Server(t, baseline)
 			st := testutil.NewTestStore(t)
 			const identifier = "imap://sent-precedence@example.test"
-			first, source := requireScriptedRFC7162Sync(t, st, identifier, addr, testCtx)
+			first, source := requireScriptedRFC7162Sync(t, st, identifier, addr, cfg)
 			require.NoError(first.Close())
 			id, err := st.GetMessageIDByRFC822ID(t.Context(), source.ID, "<"+draft.MessageID+">")
 			require.NoError(err)
@@ -2470,7 +2436,7 @@ func TestIMAPRelocationSentOutranksStaleDraftsCanonical(t *testing.T) {
 			edited.Mailboxes[1].ChangedUIDs = []imapapi.UID{1}
 			edited.Mailboxes[1].Messages = []scriptedRFC7162Message{sent}
 			server.setSnapshot(edited)
-			second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr, testCtx)
+			second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr, cfg)
 			require.NoError(err)
 			require.NoError(second.Close())
 
@@ -2498,7 +2464,7 @@ func TestIMAPRelocationSentOutranksStaleDraftsCanonical(t *testing.T) {
 			// A repeated run must not let the surviving stale Drafts copy
 			// downgrade the refreshed snapshot.
 			server.setSnapshot(edited)
-			third, _, err := runScriptedRFC7162Sync(t, st, identifier, addr, testCtx)
+			third, _, err := runScriptedRFC7162Sync(t, st, identifier, addr, cfg)
 			require.NoError(err)
 			require.NoError(third.Close())
 			message, err = st.GetMessage(id)
@@ -2522,7 +2488,7 @@ func TestIMAPRelocationSentOutranksStaleDraftsCanonical(t *testing.T) {
 			}
 			for range 2 {
 				server.setSnapshot(edited)
-				client, _, err := runScriptedRFC7162Sync(t, st, identifier, addr, testCtx)
+				client, _, err := runScriptedRFC7162Sync(t, st, identifier, addr, cfg)
 				require.NoError(err)
 				require.NoError(client.Close())
 				message, err = st.GetMessage(id)
@@ -2550,11 +2516,6 @@ func TestIMAPRelocationConfiguredDraftsCanonicalStillYieldsToSent(t *testing.T) 
 
 	assert := assert.New(t)
 	require := require.New(t)
-	savedCfg := cfg
-	t.Cleanup(func() { cfg = savedCfg })
-	cfg = config.NewDefaultConfig()
-	testCtx := withTestConfig(t.Context(), cfg)
-	_ = testCtx
 	const identifier = "imap://configured-drafts-canonical@example.test"
 	cfg.Sync.TrustedIMAPSentMailboxes = map[string][]string{
 		identifier: {"My Drafts"},
@@ -2648,9 +2609,6 @@ func TestIMAPRelocationDualSentDraftsRoleDenied(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			savedCfg := cfg
-			t.Cleanup(func() { cfg = savedCfg })
-			cfg = config.NewDefaultConfig()
 			draft := newScriptedRFC7162Message(1, "dual-role@example.test", imapapi.FlagDraft)
 			draft.Body = "draftoriginalword"
 			sent := newScriptedRFC7162Message(1, draft.MessageID, imapapi.FlagSeen)

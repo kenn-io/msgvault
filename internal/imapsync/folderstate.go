@@ -67,9 +67,6 @@ func FolderStateOptions(
 	var opts []imaplib.Option
 	states, err := loadFolderStates(s, src.ID)
 	if err != nil {
-		if logger == nil {
-			logger = slog.New(slog.DiscardHandler)
-		}
 		logger.Warn("failed to load IMAP folder states", "source", src.Identifier, "error", err)
 	} else if len(states) > 0 {
 		opts = append(opts, imaplib.WithFolderStates(states))

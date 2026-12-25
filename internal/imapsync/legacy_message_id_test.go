@@ -49,8 +49,7 @@ func TestIMAPLegacyMessageIDFullSyncPersistsMemberships(t *testing.T) {
 				initial := newScriptedRFC7162Client(t, addr, imaplib.WithFolderFilter([]string{"INBOX"}, nil))
 				initialOptions := msgsync.DefaultOptions()
 				initialOptions.SourceType = sourceTypeIMAP
-				initialSummary, err := newTestSyncer(initial, st, initialOptions,
-					config.NewDefaultConfig()).Full(t.Context(), source.Identifier)
+				initialSummary, err := msgsync.New(initial, st, initialOptions).Full(t.Context(), source.Identifier)
 				require.NoError(err)
 				require.Zero(initialSummary.Errors)
 				require.NoError(initial.Close())
@@ -62,8 +61,7 @@ func TestIMAPLegacyMessageIDFullSyncPersistsMemberships(t *testing.T) {
 					options := msgsync.DefaultOptions()
 					options.SourceType = sourceTypeIMAP
 					options.NoResume = true
-					summary, err := newTestSyncer(client, st, options,
-						config.NewDefaultConfig()).
+					summary, err := msgsync.New(client, st, options).
 						FullWithFinalizer(t.Context(), source, func(summary *gmail.SyncSummary) error {
 							return SaveFolderStates(t.Context(), st, source, client, summary, 0)
 						})
