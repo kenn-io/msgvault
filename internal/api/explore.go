@@ -433,6 +433,18 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		s.writeExploreError(r.Context(), w, err)
 		return
 	}
+	if !fillMessageMarks(s, w, r, result.Rows, func(row *query.EntryRow) int64 {
+		// The mark describes the shown text: the excerpt's message, else the anchor.
+		if row.Match.StrongestExcerpt != "" && row.StrongestMatchedMessageID != nil {
+			return *row.StrongestMatchedMessageID
+		}
+		if row.AnchorMessageID == nil {
+			return 0
+		}
+		return *row.AnchorMessageID
+	}, func(row *query.EntryRow, m store.MessageMarks) { row.IsDraft = m.IsDraft }) {
+		return
+	}
 	identitiesStarted := time.Now()
 	err = s.hydrateExploreIdentityMatches(r.Context(), result.Rows)
 	addExploreTiming(w, "identities", time.Since(identitiesStarted))
@@ -1604,7 +1616,7 @@ func (s *Server) resolveExploreSearchWith(
 	// empty and unrestricted searches silently omitted source-deleted
 	// messages the FTS index does contain.
 	parsed.DeletionScope = lexicalDeletionScope(filters.Deletion)
-	matchable := applyLexicalFilterPushdown(parsed, filters)
+	matchable := query.ApplyLexicalFilterPushdown(parsed, filters)
 	candidateCap := s.lexicalCandidateCap
 	if candidateCap <= 0 {
 		candidateCap = query.MaxExploreCandidateMessageIDs
@@ -1639,87 +1651,6 @@ func (s *Server) resolveExploreSearchWith(
 		Mode: query.SearchFullText, Query: request.Query, CandidateMessageIDs: ids,
 		LexicalIndexRevision: revision, CandidatePoolSaturated: saturated,
 	}, "", true
-}
-
-// applyLexicalFilterPushdown intersects supported filters with query operators
-// before the lexical and vector candidate caps. All filters still apply in
-// the analytical query. An empty intersection lets us skip the index.
-func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) bool {
-	parsed.AccountScopes = append(parsed.AccountScopes, search.CloneAccountScopes(filters.AccountScopes)...)
-	if len(filters.SourceIDs) > 0 {
-		if len(parsed.AccountIDs) == 0 {
-			parsed.AccountIDs = slices.Clone(filters.SourceIDs)
-		} else {
-			parsed.AccountIDs = slices.DeleteFunc(slices.Clone(parsed.AccountIDs), func(id int64) bool {
-				return !slices.Contains(filters.SourceIDs, id)
-			})
-			if len(parsed.AccountIDs) == 0 {
-				return false
-			}
-		}
-	}
-	parsed.ConversationScope = filters.ConversationScope
-	if len(filters.MessageTypes) > 0 {
-		// The parser lowercases message_type: values and stored types are
-		// lowercase, so lowercased filter values intersect exactly.
-		types := make([]string, 0, len(filters.MessageTypes))
-		for _, messageType := range filters.MessageTypes {
-			types = append(types, strings.ToLower(messageType))
-		}
-		types, noMatches := search.IntersectValues(parsed.MessageTypes, types)
-		if noMatches {
-			return false
-		}
-		parsed.MessageTypes = types
-	}
-	appendListGroup := func(values []string) {
-		if len(values) > 0 {
-			parsed.ListIDExactGroups = append(parsed.ListIDExactGroups, slices.Clone(values))
-		}
-	}
-	appendListGroup(filters.MailingLists)
-	for _, group := range filters.AdditionalMailingListGroups {
-		appendListGroup(group)
-	}
-	applyLexicalDateBounds(parsed, filters)
-	return true
-}
-
-func applyLexicalDateBounds(parsed *search.Query, filters query.Context) {
-	if filters.Timezone != "" && filters.Timezone != "UTC" {
-		parsed.TimedAfterDate, parsed.TimedBeforeDate = intersectSearchDates(parsed, filters)
-		allDaySearchDates(&filters)
-	}
-	parsed.AfterDate, parsed.BeforeDate = intersectSearchDates(parsed, filters)
-}
-
-func intersectSearchDates(parsed *search.Query, filters query.Context) (*time.Time, *time.Time) {
-	after, before := parsed.AfterDate, parsed.BeforeDate
-	if filters.After != nil && (after == nil || filters.After.After(*after)) {
-		after = filters.After
-	}
-	if filters.Before != nil && (before == nil || filters.Before.Before(*before)) {
-		before = filters.Before
-	}
-	return after, before
-}
-
-// All-day events are stored at UTC midnight on their calendar date.
-func allDaySearchDates(filters *query.Context) {
-	loc, err := time.LoadLocation(filters.Timezone)
-	if err != nil {
-		return
-	}
-	midnight := func(t time.Time) time.Time {
-		y, m, d := t.In(loc).Date()
-		return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-	}
-	if filters.After != nil {
-		filters.After = new(midnight(filters.After.Add(-time.Nanosecond)).AddDate(0, 0, 1))
-	}
-	if filters.Before != nil {
-		filters.Before = new(midnight(filters.Before.Add(-time.Nanosecond)).AddDate(0, 0, 1))
-	}
 }
 
 func requireCompleteCandidatePool(w http.ResponseWriter, spec query.SearchSpec) bool {
@@ -1848,7 +1779,7 @@ func (s *Server) resolveExploreVectorSearch(
 	// candidate predicate beyond what the query text alone matches. An
 	// empty intersection can match nothing, so it skips the vector index
 	// entirely instead of running a broadened query.
-	if !applyLexicalFilterPushdown(parsed, exploreCtx) {
+	if !query.ApplyLexicalFilterPushdown(parsed, exploreCtx) {
 		return s.resolveEmptyVectorCandidates(ctx, w, request, state, requestHash, lexicalSpec)
 	}
 	filter, err := hybridEngine.BuildFilter(ctx, parsed)

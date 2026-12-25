@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
-	"go.kenn.io/msgvault/internal/tui"
+	"go.kenn.io/msgvault/internal/tui/render"
 )
 
 var (
@@ -132,22 +132,22 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 
 	// From
 	if len(msg.From) > 0 {
-		_, _ = fmt.Fprintf(output, "From:    %s\n", tui.FormatAddresses(msg.From))
+		_, _ = fmt.Fprintf(output, "From:    %s\n", render.FormatAddresses(msg.From))
 	}
 
 	// To
 	if len(msg.To) > 0 {
-		_, _ = fmt.Fprintf(output, "To:      %s\n", tui.FormatAddresses(msg.To))
+		_, _ = fmt.Fprintf(output, "To:      %s\n", render.FormatAddresses(msg.To))
 	}
 
 	// CC
 	if len(msg.Cc) > 0 {
-		_, _ = fmt.Fprintf(output, "Cc:      %s\n", tui.FormatAddresses(msg.Cc))
+		_, _ = fmt.Fprintf(output, "Cc:      %s\n", render.FormatAddresses(msg.Cc))
 	}
 
 	// BCC
 	if len(msg.Bcc) > 0 {
-		_, _ = fmt.Fprintf(output, "Bcc:     %s\n", tui.FormatAddresses(msg.Bcc))
+		_, _ = fmt.Fprintf(output, "Bcc:     %s\n", render.FormatAddresses(msg.Bcc))
 	}
 
 	// Subject
@@ -165,8 +165,16 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	if len(msg.Labels) > 0 {
 		_, _ = fmt.Fprintf(output, "Labels:  %s\n", textutil.SanitizeTerminal(strings.Join(msg.Labels, ", ")))
 	}
+	if marks := messageStateMarks(msg); len(marks) > 0 {
+		_, _ = fmt.Fprintf(output, "Status:  %s\n", strings.Join(marks, ", "))
+	}
 	if msg.DeletedAt != nil {
 		_, _ = fmt.Fprintf(output, "Deleted from source: %s\n", msg.DeletedAt.UTC().Format(time.RFC3339))
+	}
+
+	// Reactions
+	if len(msg.Reactions) > 0 {
+		_, _ = fmt.Fprintf(output, "\nReactions:\n  %s\n", formatReactions(msg.Reactions))
 	}
 
 	// Attachments
@@ -241,6 +249,26 @@ func writeCalendarLines(w io.Writer, calendar *store.CalendarProjection) {
 	line("Zone:", calendar.TimeZone)
 }
 
+// messageStateMarks lists the states that show and show-thread both name.
+func messageStateMarks(msg *query.MessageDetail) []string {
+	var marks []string
+	if msg.IsDraft {
+		marks = append(marks, "DRAFT")
+	}
+	if msg.IsEdited {
+		marks = append(marks, "edited")
+	}
+	return marks
+}
+
+func formatReactions(reactions []store.MessageReaction) string {
+	values := make([]string, len(reactions))
+	for i, reaction := range reactions {
+		values[i] = textutil.SanitizeTerminal(reaction.Value)
+	}
+	return strings.Join(values, " ")
+}
+
 func messageJSONValue(msg *query.MessageDetail) map[string]any {
 	// Build address arrays
 	fromAddrs := make([]map[string]string, len(msg.From))
@@ -279,6 +307,9 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 	}
 
 	output := map[string]any{
+		"is_draft":               msg.IsDraft,
+		"is_edited":              msg.IsEdited,
+		"reactions":              msg.Reactions,
 		"id":                     msg.ID,
 		"source_message_id":      msg.SourceMessageID,
 		"rfc822_message_id":      msg.RFC822MessageID,

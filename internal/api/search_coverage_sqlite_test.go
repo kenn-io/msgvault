@@ -186,7 +186,7 @@ func TestExploreCalendarKeywordLimit(t *testing.T) {
 	start := time.Date(2024, 4, 1, 4, 0, 0, 0, time.UTC)
 	for term, want := range map[string]int64{"retreat": 0, "lesson": 1} {
 		q := &search.Query{TextTerms: []string{term}}
-		applyLexicalFilterPushdown(q, query.Context{Timezone: "America/New_York", After: &start, Before: new(start.Add(24 * time.Hour))})
+		query.ApplyLexicalFilterPushdown(q, query.Context{Timezone: "America/New_York", After: &start, Before: new(start.Add(24 * time.Hour))})
 		_, total, err := st.SearchMessageIDsQueryContext(ctx, q, 1)
 		require.NoError(t, err)
 		assert.Equal(t, want, total, term)
@@ -211,7 +211,7 @@ func TestExploreMeaningLocalDayLimit(t *testing.T) {
 	require.NoError(t, backend.ActivateGeneration(ctx, gen, true))
 	q := &search.Query{}
 	start := time.Date(2026, 7, 18, 10, 30, 0, 0, time.UTC)
-	applyLexicalFilterPushdown(q, query.Context{Timezone: "Pacific/Honolulu", After: &start})
+	query.ApplyLexicalFilterPushdown(q, query.Context{Timezone: "Pacific/Honolulu", After: &start})
 	filter, err := hybrid.BuildFilter(ctx, st.DB(), st.Rebind, q)
 	require.NoError(t, err)
 	hits, err := backend.Search(ctx, gen, []float32{1, 0}, 1, filter)
