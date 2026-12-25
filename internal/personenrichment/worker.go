@@ -228,10 +228,11 @@ func (w *Worker) processWithLeaseRenewal(ctx context.Context, lease WorkLease) e
 		}
 	}()
 
+	lease.caller = ctx
 	processErr := w.processLease(leaseContext, lease, tokens)
 	cancel()
 	renewErr := <-renewDone
-	// A renewal right after a save finds the lease released.
+	// A renewal during or after a save finds the lease released.
 	if processErr != nil && renewErr != nil {
 		return errors.Join(processErr, renewErr)
 	}
@@ -697,7 +698,7 @@ func (w *Worker) completeAttempt(
 		return w.work.MarkTerminal(ctx, lease.Token,
 			safeFailure(FailureInvalidOutput, 0, result.RequestID, "invalid provider output"))
 	}
-	_, err = w.sink.CommitEnrichmentClaims(ctx, commit)
+	_, err = w.sink.CommitEnrichmentClaims(lease.caller, commit)
 	return err
 }
 

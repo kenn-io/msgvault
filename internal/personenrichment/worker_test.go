@@ -1581,7 +1581,8 @@ func TestWorkerPublishesAttemptTokenToLeaseRenewalLoop(t *testing.T) {
 }
 
 // renewAfterSave holds the save's outcome back until a renewal has found the
-// lease released, as when a renewal tick lands just after the save.
+// lease released and canceled, as when a slow database has yet to acknowledge
+// the save.
 type renewAfterSave struct {
 	personenrichment.WorkStore
 	personenrichment.ClaimSink
@@ -1606,7 +1607,7 @@ func (s *renewAfterSave) CommitEnrichmentClaims(
 	outcome, err := s.ClaimSink.CommitEnrichmentClaims(ctx, commit)
 	select {
 	case <-s.stale:
-		return outcome, err
+		return outcome, errors.Join(err, ctx.Err())
 	case <-time.After(30 * time.Second):
 		return nil, errors.New("no renewal found the lease released")
 	}
