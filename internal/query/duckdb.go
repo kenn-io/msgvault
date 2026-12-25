@@ -776,11 +776,11 @@ func (e *DuckDBEngine) parquetCTEs() string {
 	return e.parquetCTEsWithCold(false)
 }
 
-// Lexical discovery admits only Full, or persisted Full and Cold when requested.
+// Even with retained history, exclude chats exported without policy state (NULL).
 func (e *DuckDBEngine) parquetCTEsWithCold(includeCold bool) string {
 	tierFilter := "conversation_tier='full'"
 	if includeCold {
-		tierFilter = "conversation_tier IN ('full','cold')"
+		tierFilter = "conversation_tier IS NOT NULL"
 	}
 	return parquetviews.BuildCTEs(e.ParquetGlob(), e.ParquetPath, e.HasCol, tierFilter)
 }
@@ -934,9 +934,9 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 
 	conditions, args = appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
 
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc")
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to", false)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc", false)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc", false)
 
 	// subject: filter
 	for _, subj := range q.SubjectTerms {
@@ -1059,9 +1059,9 @@ func (e *DuckDBEngine) appendDuckDBExclusionConditions(conditions []string, args
 	}
 
 	conditions, args = appendDuckDBExcludeSenderConditions(conditions, args, excl.FromAddrs)
-	conditions, args = appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.ToAddrs, "to")
-	conditions, args = appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.CcAddrs, "cc")
-	conditions, args = appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.BccAddrs, "bcc")
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.ToAddrs, "to", true)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.CcAddrs, "cc", true)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.BccAddrs, "bcc", true)
 
 	for _, subj := range excl.SubjectTerms {
 		conditions = append(conditions, `NOT (`+parquetviews.FoldExpression("COALESCE(msg.subject, '')")+` LIKE msgvault_fold(?) ESCAPE '\')`)
@@ -1964,29 +1964,7 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 
 	where, args := e.buildFilterConditions(filter)
 
-	// Build ORDER BY
-	var orderBy string
-	switch filter.Sorting.Field {
-	case MessageSortByDate:
-		orderBy = "msg.sent_at"
-	case MessageSortBySize:
-		orderBy = "msg.size_estimate"
-	case MessageSortBySubject:
-		orderBy = "msg.subject"
-	default:
-		orderBy = "msg.sent_at"
-	}
-	if filter.Sorting.Direction == SortDesc {
-		orderBy += " DESC"
-	} else {
-		orderBy += " ASC"
-	}
-	// Append the unique PK as a tiebreaker so messages sharing the primary
-	// sort key (e.g. identical sent_at) get a total, stable order — otherwise
-	// LIMIT/OFFSET pagination can drop or duplicate rows across pages. Applied
-	// to both the pagination-determining CTE order and the outer in-page order
-	// below (both consume this orderBy). [C3]
-	orderBy += ", msg.id DESC"
+	orderBy := duckDBMessageOrderBy("msg", filter.Sorting)
 
 	limit := filter.Pagination.Limit
 	if limit == 0 {
@@ -2730,9 +2708,36 @@ func (e *DuckDBEngine) dropSearchCache() {
 	e.searchCacheStats = nil
 }
 
+func duckDBMessageOrderBy(alias string, sorting MessageSorting) string {
+	// Build ORDER BY
+	var orderBy string
+	switch sorting.Field {
+	case MessageSortByDate:
+		orderBy = alias + ".sent_at"
+	case MessageSortBySize:
+		orderBy = alias + ".size_estimate"
+	case MessageSortBySubject:
+		orderBy = alias + ".subject"
+	default:
+		orderBy = alias + ".sent_at"
+	}
+	if sorting.Direction == SortDesc {
+		orderBy += " DESC"
+	} else {
+		orderBy += " ASC"
+	}
+	// Append the unique PK as a tiebreaker so messages sharing the primary
+	// sort key (e.g. identical sent_at) get a total, stable order — otherwise
+	// LIMIT/OFFSET pagination can drop or duplicate rows across pages. Applied
+	// to both the pagination-determining CTE order and the outer in-page order
+	// below (both consume this orderBy). [C3]
+	orderBy += ", " + alias + ".id DESC"
+	return orderBy
+}
+
 // searchPageFromCache executes Phase 3 (paginated results) from the cached temp table.
 // Returns a SearchFastResult with cached count and stats.
-func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset int, includeStats, includeCold bool) (*SearchFastResult, error) {
+func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset int, includeStats, includeCold bool, sorting MessageSorting) (*SearchFastResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -2744,11 +2749,12 @@ func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset in
 		}
 		return result, nil
 	}
+	orderBy := duckDBMessageOrderBy("sm", sorting)
 	pageQuery := fmt.Sprintf(`
 		WITH %s,
 		page AS (
 			SELECT sm.id FROM %s sm
-			ORDER BY sm.sent_at DESC, sm.id DESC
+			ORDER BY %s
 			LIMIT ? OFFSET ?
 		),
 		msg_labels AS (
@@ -2785,8 +2791,8 @@ func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset in
 		LEFT JOIN direct_sender ds ON ds.message_id = sm.id
 		LEFT JOIN msg_labels mlbl ON mlbl.message_id = sm.id
 		LEFT JOIN conv c ON c.id = sm.conversation_id
-		ORDER BY sm.sent_at DESC, sm.id DESC
-	`, e.parquetCTEsWithCold(includeCold), e.searchCacheTable, duckDBSenderCTEs("page"), e.searchCacheTable)
+		ORDER BY %s
+	`, e.parquetCTEsWithCold(includeCold), e.searchCacheTable, orderBy, duckDBSenderCTEs("page"), e.searchCacheTable, orderBy)
 
 	rows, err := e.db.QueryContext(ctx, pageQuery, limit, offset)
 	if err != nil {
@@ -2968,7 +2974,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold)
+		return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold, filter.Sorting)
 	}
 
 	// Cache miss — drop old cache and materialize fresh.
@@ -3043,7 +3049,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	e.searchCacheKey = cacheKey
 
 	// Phase 3: Paginated results from cached temp table.
-	return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold)
+	return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold, filter.Sorting)
 }
 
 // buildSearchConditions builds WHERE conditions for search queries.
@@ -3052,12 +3058,9 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 func (e *DuckDBEngine) buildSearchConditions(q *search.Query, filter MessageFilter) ([]string, []any) {
 	filterWhere, filterArgs := e.buildFilterConditions(filter)
 	conditions, args := e.buildSearchCriteria(q)
-	if e.HasCol(parquetviews.DatasetMessages, "conversation_tier") {
-		if q.IncludeCold {
-			conditions = append(conditions, "msg.conversation_tier IN ('full','cold')")
-		} else {
-			conditions = append(conditions, "msg.conversation_tier='full'")
-		}
+	// Keep default and include:cold searches distinct in the conditions-based cache key.
+	if !q.IncludeCold && e.HasCol(parquetviews.DatasetMessages, "conversation_tier") {
+		conditions = append(conditions, "msg.conversation_tier='full'")
 	}
 	return append([]string{filterWhere}, conditions...), append(filterArgs, args...)
 }
@@ -3114,9 +3117,9 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 
 	conditions, args = appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
 
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc")
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to", false)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc", false)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc", false)
 
 	// Subject filter
 	if len(q.SubjectTerms) > 0 {
@@ -3219,6 +3222,7 @@ func appendDuckDBRecipientSearchCondition(
 	args []any,
 	addresses []string,
 	recipientType string,
+	exclude bool,
 ) ([]string, []any) {
 	if len(addresses) == 0 {
 		return conditions, args
@@ -3228,22 +3232,26 @@ func appendDuckDBRecipientSearchCondition(
 	recipientArgs := []any{recipientType}
 	for _, address := range addresses {
 		address = strings.ToLower(address)
-		if strings.HasPrefix(address, "@") {
-			addressParts = append(addressParts, `LOWER(p_recipient.email_address) LIKE ? ESCAPE '\'`)
-			recipientArgs = append(recipientArgs, "%"+escapeILIKE(address))
+		if condition, pattern, ok := search.DottedAddressMatch("p_recipient.email_address", address, duckLower); ok {
+			addressParts = append(addressParts, condition)
+			recipientArgs = append(recipientArgs, pattern)
 		} else {
 			addressParts = append(addressParts,
 				"(LOWER(p_recipient.email_address) = ? OR p_recipient.phone_number = ?)")
 			recipientArgs = append(recipientArgs, address, address)
 		}
 	}
-	conditions = append(conditions, fmt.Sprintf(`EXISTS (
+	membership := "EXISTS"
+	if exclude {
+		membership = "NOT EXISTS"
+	}
+	conditions = append(conditions, fmt.Sprintf(`%s (
 		SELECT 1 FROM mr mr_recipient
 		JOIN p p_recipient ON p_recipient.id = mr_recipient.participant_id
 		WHERE mr_recipient.message_id = msg.id
 		  AND mr_recipient.recipient_type = ?
 		  AND (%s)
-	)`, strings.Join(addressParts, " OR ")))
+	)`, membership, strings.Join(addressParts, " OR ")))
 	args = append(args, recipientArgs...)
 	return conditions, args
 }
@@ -3274,43 +3282,9 @@ func (e *DuckDBEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 	return e.sqliteEngine.ListThread(ctx, q)
 }
 
-func appendDuckDBExcludeRecipientSearchCondition(
-	conditions []string,
-	args []any,
-	addresses []string,
-	recipientType string,
-) ([]string, []any) {
-	if len(addresses) == 0 {
-		return conditions, args
-	}
-
-	addressParts := make([]string, 0, len(addresses))
-	recipientArgs := []any{recipientType}
-	for _, address := range addresses {
-		address = strings.ToLower(address)
-		if strings.HasPrefix(address, "@") {
-			addressParts = append(addressParts, `LOWER(p_recipient.email_address) LIKE ? ESCAPE '\'`)
-			recipientArgs = append(recipientArgs, "%"+escapeILIKE(address))
-		} else {
-			addressParts = append(addressParts,
-				"(LOWER(p_recipient.email_address) = ? OR p_recipient.phone_number = ?)")
-			recipientArgs = append(recipientArgs, address, address)
-		}
-	}
-	conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
-		SELECT 1 FROM mr mr_recipient
-		JOIN p p_recipient ON p_recipient.id = mr_recipient.participant_id
-		WHERE mr_recipient.message_id = msg.id
-		  AND mr_recipient.recipient_type = ?
-		  AND (%s)
-	)`, strings.Join(addressParts, " OR ")))
-	args = append(args, recipientArgs...)
-	return conditions, args
-}
-
 func appendDuckDBSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, parquetviews.FoldExpression, "msg", "mr", "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", "mr", "p", "msg", nil)
 		conditions = append(conditions, condition)
 		args = append(args, senderArgs...)
 	}
@@ -3319,12 +3293,14 @@ func appendDuckDBSenderConditions(conditions []string, args []any, addresses []s
 
 func appendDuckDBExcludeSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, parquetviews.FoldExpression, "msg", "mr", "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", "mr", "p", "msg", nil)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}
 	return conditions, args
 }
+
+func duckLower(column string) string { return "LOWER(" + column + ")" }
 
 func (e *DuckDBEngine) RelationshipQuerySetsError() error {
 	e.optColsMu.RLock()

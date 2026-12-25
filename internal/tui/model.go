@@ -1059,6 +1059,7 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 			q := search.ParseOR(queryStr)
 			searchFilter := actions.EmailScopedMessageFilter(m.searchFilter)
 			m.sourceScope.apply(&searchFilter)
+			searchFilter.Sorting = query.MessageSorting{Field: m.msgSortField, Direction: m.msgSortDirection}
 
 			start := time.Now()
 			var results []query.MessageSummary
@@ -2212,6 +2213,7 @@ func (m *Model) appendSearchResults(msg searchResultsMsg) {
 // replaceSearchResults replaces the current results with new search results.
 func (m *Model) replaceSearchResults(msg searchResultsMsg) {
 	m.messages = msg.messages
+	m.searchFailed = false
 	m.searchOffset = len(msg.messages)
 	m.searchTotalCount = msg.totalCount
 	m.cursor = 0

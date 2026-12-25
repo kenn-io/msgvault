@@ -92,6 +92,7 @@ type relocationRecorder struct {
 
 	targets map[string]gmail.MessageRelocationTarget
 	sizes   []int
+	cancel  context.CancelFunc
 }
 
 func (r *relocationRecorder) MessageRelocationTarget(sourceMessageID string) (gmail.MessageRelocationTarget, bool) {
@@ -101,6 +102,9 @@ func (r *relocationRecorder) MessageRelocationTarget(sourceMessageID string) (gm
 
 func (r *relocationRecorder) GetMessagesRawBatchWithErrors(ctx context.Context, ids []string) ([]gmail.RawMessageBatchResult, error) {
 	r.sizes = append(r.sizes, len(ids))
+	if r.cancel != nil && len(r.sizes) == 2 {
+		defer r.cancel() // The first group of moves is saved.
+	}
 	return r.immediateLabelIMAPClient.GetMessagesRawBatchWithErrors(ctx, ids)
 }
 
@@ -146,8 +150,36 @@ func TestIMAPRelocationFetchesMessagesInGroups(t *testing.T) {
 		client.targets[target.NewSourceMessageID] = target
 	}
 	require.NoError(t, rows.Err())
+	opts.NoResume = true
+	opts.OperationID = "paused-moves"
+	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+	require.NoError(t, err)
+	_, err = env.Store.CreateSyncOperation(source.ID, opts.OperationID)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client.cancel = cancel
 	env.Syncer = New(client, env.Store, opts)
-	runFullSync(t, env)
-	assert.Equal(t, total, inFolder(to))
+	_, err = env.Syncer.Full(ctx, testEmail)
+	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, []int{maxHeldMessages, 5}, client.sizes)
+	require.Equal(t, maxHeldMessages, inFolder(to))
+	run, err := env.Store.GetLatestSync(source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, maxHeldMessages, run.MessagesUpdated)
+
+	require.NoError(t, env.Store.PauseSyncOperationRuns(t.Context(), opts.OperationID))
+	for id := range client.targets {
+		var moved bool
+		require.NoError(t, env.Store.DB().QueryRowContext(t.Context(),
+			`SELECT EXISTS(SELECT 1 FROM messages WHERE source_message_id = ?)`, id).Scan(&moved))
+		if moved {
+			delete(client.targets, id)
+		}
+	}
+	resumed := &relocationRecorder{immediateLabelIMAPClient: newSyncTestIMAPClient(t, addr), targets: client.targets}
+	summary, err := New(resumed, env.Store, opts).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	assert.Equal(t, total, inFolder(to))
+	assert.EqualValues(t, total, summary.MessagesUpdated)
 }

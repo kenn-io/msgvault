@@ -166,7 +166,11 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/loops \
 	./internal/matrix \
 	./internal/mcp \
+	./internal/mcp/download \
+	./internal/mcp/mcptest \
+	./internal/mcp/messages \
 	./internal/mcp/readermarks \
+	./internal/mcp/searchapi \
 	./internal/mcpevents \
 	./internal/mediasubmit \
 	./internal/meetingarchive \
@@ -188,6 +192,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/personenrichment \
 	./internal/personenrollment \
 	./internal/personmatchworker \
+	./internal/personscope \
 	./internal/personscope/resolver \
 	./internal/plaud \
 	./internal/pocket \
@@ -202,6 +207,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/reddit \
 	./internal/rederive \
 	./internal/remoteimage \
+	./internal/roomretention \
 	./internal/savedview \
 	./internal/scheduler \
 	./internal/signalandroid \
@@ -209,7 +215,11 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/icalendartest \
 	./internal/store/packcatalog \
+	./internal/store/savedcontact \
+	./internal/store/storerecords \
+	./internal/store/subsetcopy \
 	./internal/timeline \
 	./internal/sync \
 	./internal/synctechsms \
@@ -236,6 +246,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/vector/chunkmatch \
 	./internal/vector/embed \
 	./internal/vector/hybrid \
+	./internal/vector/internal/vectortest \
 	./internal/vector/personsearch \
 	./internal/vector/pgvector \
 	./internal/vector/sqlitevec \
@@ -362,6 +373,10 @@ test:
 		echo "Tests: standard package schedule, $(TEST_SHARDS) shards"; \
 		$(MAKE) test-standard; \
 	fi
+
+.PHONY: install-scripts-check
+install-scripts-check:
+	GOOS= GOARCH= go tool kennlint install-scripts -check
 
 .PHONY: test-install
 test-install:
@@ -637,7 +652,7 @@ huma-check:
 # tests also build without CGO; the others' tests need the SQLite driver.
 lint-ci: lint-ci-golangci
 
-lint-ci-golangci: custom-gcl lint-workflow-retries
+lint-ci-golangci: custom-gcl lint-workflow-retries install-scripts-check
 	@mkdir -p "$(GOLANGCI_LINT_TMP)"
 	TMPDIR="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL_BIN)" run ./...
 	CGO_ENABLED=0 TMPDIR="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL_BIN)" run $(NOCGO_LINT_PKGS)

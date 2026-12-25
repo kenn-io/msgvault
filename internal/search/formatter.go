@@ -149,7 +149,7 @@ func formatSearchValue(value string, standalone bool) string {
 }
 
 func searchValueNeedsQuotes(value string, standalone bool) bool {
-	if value == "" || strings.ContainsAny(value, `"\'|`) {
+	if value == "" || strings.ContainsAny(value, `"\'|“„«‘`) {
 		return true
 	}
 	for _, char := range value {

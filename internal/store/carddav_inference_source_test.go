@@ -199,15 +199,6 @@ func TestCardDAVInitialContactsFilterBoundAddresses(t *testing.T) {
 	ctx := t.Context()
 	st, _, _ := newCardDAVResourceStore(t)
 	owner := inferenceReviewPerson(t, st)
-	for _, input := range []store.PersonContactPointInput{
-		{AddressKind: store.ContactAddressEmail, OriginalValue: "held@example.test"},
-		{AddressKind: store.ContactAddressPhone, OriginalValue: "+1 (202) 555-0100", ServiceSlug: new("telegram")},
-	} {
-		input.Envelope.Source = store.ProvenanceUser
-		_, err := st.AddPersonContactPointContext(ctx, owner, input)
-		require.NoError(t, err)
-	}
-
 	// A different person's automatic binding also holds a service identifier.
 	work, err := st.EnsureParticipant("work@example.test", "Ana Example", "example.test")
 	require.NoError(t, err)
@@ -236,6 +227,14 @@ func TestCardDAVInitialContactsFilterBoundAddresses(t *testing.T) {
 	}
 	person, _, err := st.CreatePersonFromParticipantContext(ctx, primary)
 	require.NoError(t, err)
+	for _, input := range []store.PersonContactPointInput{
+		{AddressKind: store.ContactAddressEmail, OriginalValue: "held@example.test"},
+		{AddressKind: store.ContactAddressPhone, OriginalValue: "+1 (202) 555-0100", ServiceSlug: new("telegram")},
+	} {
+		input.Envelope.Source = store.ProvenanceUser
+		_, err := st.AddPersonContactPointContext(ctx, owner, input)
+		require.NoError(t, err)
+	}
 	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressEmail, OriginalValue: "saved@example.test",
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},

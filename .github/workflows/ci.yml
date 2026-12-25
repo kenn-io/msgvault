@@ -1541,6 +1541,10 @@ jobs:
         run: scripts/test-package-shards.sh "$SHARD_PACKAGE" 4 "fts5 sqlite_vec" "$SHARD_TIMEOUT" "postgres-sharded-${{ matrix.name }}"
 
       # Merge groups skip the unsharded PostgreSQL job that normally runs these tests.
+      - name: Test saved contacts and store records (PostgreSQL)
+        if: github.event_name == 'merge_group' && matrix.name == 'store'
+        run: make test-pg-packages PKGS="./internal/store/savedcontact ./internal/store/storerecords" TEST_TIMEOUT=24m
+
       - name: Test store integration with providers and API (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store'
         run: |

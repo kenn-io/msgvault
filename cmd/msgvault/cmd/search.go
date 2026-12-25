@@ -54,10 +54,14 @@ Choose a search mode with --mode fts|vector|hybrid:
 Vector and hybrid require a usable embedding generation and free text.
 
 Search covers full conversations by default. include:cold is equivalent to
---include-cold.
+--include-cold and adds retained history from cold, stub and skip rooms.
 Combine intent queries with after:, newer_than:, from:, or filename: filters.
-Use --explain to see per-signal scores. --sort date orders the retrieved
-semantic page newest first; date filters restrict candidates before ranking.
+Use --explain to see per-signal scores. Date filters restrict candidates before
+ranking.
+
+Keyword results are newest first; --sort relevance puts the best match first.
+Vector and hybrid results are best match first; --sort date reorders only the
+retrieved page, newest first.
 
 Add --snippet for bounded match context in tables. SQLite FTS uses index
 excerpts when available; other paths use stored previews. JSON includes the
@@ -132,8 +136,8 @@ Examples:
 			return usageErr(cmd, errors.New("provide a search query, --account, --collection, --source-id, or --message-type"))
 		}
 
-		if searchSort != "" && searchSort != "date" {
-			return usageErr(cmd, fmt.Errorf("invalid --sort: %q (want date)", searchSort))
+		if searchSort != "" && searchSort != "date" && searchSort != "relevance" {
+			return usageErr(cmd, fmt.Errorf("invalid --sort: %q (want date or relevance)", searchSort))
 		}
 		// Validate mode before any scope work so we fail fast on a typo.
 		if searchMode != searchModeFTS && searchMode != "vector" && searchMode != "hybrid" {
@@ -147,9 +151,6 @@ Examples:
 		}
 		if searchMode != searchModeFTS && search.Parse(queryStr).IncludeCold {
 			return usageErr(cmd, errors.New("include:cold requires --mode=fts"))
-		}
-		if searchSort == "date" && searchMode == searchModeFTS {
-			return usageErr(cmd, errors.New("--sort date requires --mode vector or hybrid"))
 		}
 		if searchDeletionScope != "active" && searchDeletionScope != "deleted" && searchDeletionScope != "any" {
 			return usageErr(cmd, fmt.Errorf(
@@ -267,6 +268,7 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 		Collection:     searchCollection,
 		MessageTypes:   searchMessageTypes,
 		DeletionScope:  searchRequestDeletionScope(cmd, state.cfg),
+		Sort:           searchSort,
 		Limit:          searchLimit,
 		Offset:         searchOffset,
 	})
@@ -522,7 +524,7 @@ func init() {
 	searchCmd.Flags().IntVar(&searchOffset, "offset", 0, "Skip first N results")
 	searchCmd.Flags().BoolVar(&searchJSON, flagJSON, false, "Output as JSON")
 	searchCmd.Flags().StringVar(&searchGroupBy, "group-by", "", "Group matches by conversation (--mode fts only)")
-	searchCmd.Flags().StringVar(&searchSort, "sort", "", "Sort the vector/hybrid result page by date (newest first); default keeps relevance")
+	searchCmd.Flags().StringVar(&searchSort, "sort", "", "Sort by date or relevance (default: date for keywords, relevance for vector and hybrid)")
 	searchCmd.Flags().BoolVar(&searchShowSnippet, "snippet", false, "Include bounded match context (stored previews for semantic search)")
 	searchCmd.Flags().StringVar(&searchAccount, "account", "", "Limit results to a specific account (email address)")
 	searchCmd.Flags().StringVar(&searchCollection, "collection", "",
@@ -530,7 +532,7 @@ func init() {
 	searchCmd.Flags().Int64Var(&searchSourceID, "source-id", 0, "Limit results to one source ID (see msgvault account list)")
 	searchCmd.MarkFlagsMutuallyExclusive("account", "collection", "source-id")
 	searchCmd.Flags().StringVar(&searchMode, "mode", searchModeFTS, "Search mode: fts|vector|hybrid")
-	searchCmd.Flags().BoolVar(&searchIncludeCold, "include-cold", false, "Include retained cold conversations (--mode fts only)")
+	searchCmd.Flags().BoolVar(&searchIncludeCold, "include-cold", false, "Include retained history from cold, stub and skip rooms (--mode fts only)")
 	searchCmd.Flags().BoolVar(&searchExplain, "explain", false, "Include per-signal scores in output (hybrid/vector modes)")
 	searchCmd.Flags().StringVar(&searchDeletionScope, "deletion-scope", "active",
 		"Source deletion scope: active|deleted|any (FTS mode only; [search] default_deletion_scope sets the FTS default)")

@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/cacheops"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -357,10 +358,10 @@ func printCacheStats(out io.Writer, errOut io.Writer, stats *cacheops.CacheStats
 				return err
 			}
 		}
-		if err := writeCacheStatsLine(out, "  Total size:        %.1f MB\n", float64(stats.TotalSizeBytes)/1024/1024); err != nil {
+		if err := writeCacheStatsLine(out, "  Total size:        %s\n", export.FormatBytesLong(stats.TotalSizeBytes)); err != nil {
 			return err
 		}
-		if err := writeCacheStatsLine(out, "  Attachment size:   %.1f MB\n", float64(stats.AttachmentSizeBytes)/1024/1024); err != nil {
+		if err := writeCacheStatsLine(out, "  Attachment size:   %s\n", export.FormatBytesLong(stats.AttachmentSizeBytes)); err != nil {
 			return err
 		}
 		if stats.LastSyncAt != nil {

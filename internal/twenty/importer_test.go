@@ -586,12 +586,12 @@ func TestTwentyArchiveRecordsWritingApplication(t *testing.T) {
 	require := require.New(t)
 	recording := recordingFixture(t, "r1", `[]`)
 	recording.ApplicationID = "app-1"
-	snapshot, eligible, err := archiveSnapshot(1, "recorder@example.com", recording, recording.Calendar)
+	snapshot, eligible, err := archiveSnapshot(1, "recorder@example.com", recording, recording.Calendar, time.UTC)
 	require.NoError(err)
 	require.True(eligible)
 	assert.JSONEq(`{"application_id":"app-1","provider":"twenty","recording_id":"r1","scheduled_start":"2026-09-01T09:30:00Z"}`, string(snapshot.Metadata))
 	recording.ApplicationID = ""
-	snapshot, _, err = archiveSnapshot(1, "recorder@example.com", recording, recording.Calendar)
+	snapshot, _, err = archiveSnapshot(1, "recorder@example.com", recording, recording.Calendar, time.UTC)
 	require.NoError(err)
 	assert.JSONEq(`{"provider":"twenty","recording_id":"r1","scheduled_start":"2026-09-01T09:30:00Z"}`, string(snapshot.Metadata))
 }
@@ -612,11 +612,24 @@ func TestTwentyArchiveBoundsUnicodeSnippet(t *testing.T) {
 			raw, err := json.Marshal(fields)
 			require.NoError(err)
 			recording.Raw = raw
-			snapshot, eligible, err := archiveSnapshot(1, "recorder@example.com", recording, nil)
+			snapshot, eligible, err := archiveSnapshot(1, "recorder@example.com", recording, nil, time.UTC)
 			require.NoError(err)
 			require.True(eligible)
 			assert.Equal(strings.Repeat("🙂", 200), snapshot.Snippet)
 			assert.Contains(snapshot.Body, text)
 		})
 	}
+}
+
+func TestImportTwentyNamesUntitledMeetingByLocalDate(t *testing.T) {
+	require := require.New(t)
+	st, f, opts := newImportFixture(t)
+	r := recordingFixture(t, "r1", `[]`)
+	r.Title = ""
+	f.pages[""].Records = []Recording{r}
+	_, err := NewImporter(st, f).WithLocation(time.FixedZone("east", 14*3600)).Import(t.Context(), opts)
+	require.NoError(err)
+	message, err := st.GetMessageContext(t.Context(), archivedID(t, st, "r1"))
+	require.NoError(err)
+	assert.Equal(t, "Meeting on "+message.SentAt.In(time.FixedZone("east", 14*3600)).Format(time.DateOnly), message.Subject)
 }

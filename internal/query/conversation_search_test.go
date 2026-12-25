@@ -320,3 +320,27 @@ func TestConversationSearchHonorsReadSnapshotDuringRethread(t *testing.T) {
 	release()
 	check(t.Context(), other)
 }
+
+func TestConversationSearchRelevancePages(t *testing.T) {
+	f := storetest.New(t)
+	best := f.PersistEmail(storetest.EmailSpec{Thread: "first", Subject: "Annual plan", Body: "details", SentAt: time.Unix(1000, 0).UTC()})
+	f.PersistEmail(storetest.EmailSpec{Thread: "first", Subject: "Reply", Body: "see the plan", SentAt: time.Unix(2000, 0).UTC()})
+	newest := f.PersistEmail(storetest.EmailSpec{Thread: "second", Subject: "Update", Body: "see the plan", SentAt: time.Unix(3000, 0).UTC()})
+	_, err := f.Store.BackfillFTS(nil)
+	require.NoError(t, err)
+	engine, ok := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()).(conversationEngine)
+	require.True(t, ok)
+	q := search.Parse("plan")
+	q.SortRelevance = true
+	for _, limit := range []int{1, 2} {
+		page, err := engine.SearchConversations(t.Context(), q, limit, 0)
+		require.NoError(t, err)
+		require.Len(t, page.Conversations, limit)
+		assert.Equal(t, best, page.Conversations[0].ID)
+		assert.Equal(t, limit == 1, page.HasMore)
+	}
+	page, err := engine.SearchConversations(t.Context(), q, 1, 1)
+	require.NoError(t, err)
+	require.Len(t, page.Conversations, 1)
+	assert.Equal(t, newest, page.Conversations[0].ID)
+}
