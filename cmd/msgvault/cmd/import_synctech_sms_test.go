@@ -85,6 +85,24 @@ func TestSynctechSMSRejectsInvalidOwnerPhone(t *testing.T) {
 	}
 }
 
+func TestAddSynctechSMSDriveLeavesInvalidOwnerPhoneToDaemon(t *testing.T) {
+	// With no OAuth client configured, any sign-in attempt in this process
+	// fails before the daemon can check the number.
+	server, requests := newDaemonCLIRunnerTestServer(t, nil)
+	dir := t.TempDir()
+	writeStatsHTTPDaemonRuntime(t, dir, server)
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = dir
+	cfg.Data.DataDir = dir
+
+	cmd := newTestRootCmd()
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.AddCommand(newAddSynctechSMSDriveCmd())
+	cmd.SetArgs([]string{"add-synctech-sms-drive", "pixel", "--owner-phone", "4155551234", "--folder-id", "folder", "--google-account", "user@example.com"})
+	require.NoError(t, cmd.Execute())
+	require.Equal(t, int32(1), requests.Load(), "daemon run requests")
+}
+
 func TestSynctechSMSExistingOwnerPhone(t *testing.T) {
 	markDaemonCLISubprocessForTest(t)
 	cfg, st := openTestDaemonAnalyticsStore(t)

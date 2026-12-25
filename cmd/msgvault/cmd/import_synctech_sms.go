@@ -4,11 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/synctechsms"
+	"go.kenn.io/msgvault/internal/textimport"
 )
 
 func newImportSynctechSMSCmd() *cobra.Command {
@@ -74,13 +74,11 @@ func init() {
 	rootCmd.AddCommand(newImportSynctechSMSCmd())
 }
 
-var synctechOwnerPhone = regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`)
-
 func validateSynctechOwnerPhone(cmd *cobra.Command, phone string) error {
 	if phone == "" {
 		return errors.New("--owner-phone is required")
 	}
-	if synctechOwnerPhone.MatchString(phone) || !isDaemonCLISubprocess() {
+	if textimport.IsE164(phone) || !isDaemonCLISubprocess() {
 		return nil
 	}
 

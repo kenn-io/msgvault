@@ -637,7 +637,8 @@ func (i *Importer) participantID(ctx context.Context, address, displayName strin
 }
 
 func contactName(address, value string) string {
-	if value == "(Unknown)" && !strings.HasPrefix(address, "unknown-call:") {
+	// A group of unsaved contacts is named "(Unknown), (Unknown)".
+	if strings.ReplaceAll(value, "(Unknown), ", "") == "(Unknown)" && !strings.HasPrefix(address, "unknown-call:") {
 		return ""
 	}
 	return value
@@ -681,7 +682,7 @@ func fallbackTitles(members []store.SynctechMember, owner string) map[int64]stri
 		if strings.HasPrefix(m.Address, "unknown-call:") || (m.Address == owner && m.MemberCount > 1) {
 			continue
 		}
-		if m.Title == "" || m.Title == "(Unknown)" {
+		if contactName("", m.Title) == "" {
 			numbers[m.ConversationID] = append(numbers[m.ConversationID], m.Address)
 		}
 	}

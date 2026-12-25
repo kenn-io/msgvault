@@ -982,6 +982,10 @@ func TestUnknownConversationTitle(t *testing.T) {
 			<parts><part seq="0" ct="text/plain" text="hello" /></parts>
 			<addrs><addr address="+15550000001" type="137" /><addr address="+15551234567" type="151" /></addrs>
 		</mms></smses>`, "+15551234567"},
+		{"unsaved group", `<smses count="1"><mms date="1717214460000" msg_box="1" m_id="mms-1" contact_name="(Unknown), (Unknown)">
+			<parts><part seq="0" ct="text/plain" text="hello" /></parts>
+			<addrs><addr address="+15551234567" type="137" /><addr address="+15550000001" type="151" /><addr address="+15551234568" type="151" /></addrs>
+		</mms></smses>`, "+15551234567, +15551234568"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			f := storetest.New(t)
@@ -1068,9 +1072,9 @@ func TestUnknownPaddedName(t *testing.T) {
 
 func TestUnknownReplay(t *testing.T) {
 	const mms = `<mms date="1717214460000" msg_box="1" m_id="mms-1" contact_name="Ann Lee"><parts><part seq="0" ct="text/plain" text="hello" /></parts><addrs><addr address="+15551234567" type="137" /><addr address="+15550000001" type="151" /></addrs></mms>`
-	for _, tc := range []struct{ label, records, name, replayTitle string }{
-		{"direct MMS", mms, "Ann Lee", "+15551234567"},
-		{"group MMS", strings.Replace(mms, "</addrs>", `<addr address="+15551234568" type="151" /></addrs>`, 1), "", "+15551234567, +15551234568"},
+	for _, tc := range []struct{ label, records, name, storedTitle, replayTitle string }{
+		{"direct MMS", mms, "Ann Lee", "(Unknown)", "+15551234567"},
+		{"group MMS", strings.Replace(mms, "</addrs>", `<addr address="+15551234568" type="151" /></addrs>`, 1), "", "(Unknown), (Unknown)", "+15551234567, +15551234568"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			f := storetest.New(t)
@@ -1080,7 +1084,7 @@ func TestUnknownReplay(t *testing.T) {
 			imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true})
 			for replay := range 2 {
 				if replay == 1 {
-					_, err := f.Store.DB().ExecContext(ctx, "UPDATE conversations SET title='(Unknown)' WHERE id IN (SELECT conversation_id FROM messages)")
+					_, err := f.Store.DB().ExecContext(ctx, f.Store.Rebind("UPDATE conversations SET title=? WHERE id IN (SELECT conversation_id FROM messages)"), tc.storedTitle)
 					require.NoError(t, err)
 					_, err = f.Store.DB().ExecContext(ctx, "UPDATE participants SET display_name='(Unknown)' WHERE phone_number <> '+15550000001'")
 					require.NoError(t, err)
