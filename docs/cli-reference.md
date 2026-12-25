@@ -7237,9 +7237,26 @@ as equivalent. The same applies to `line` and `sh-line`, and `x` and `sh-twitter
 Each source must have exactly one recognized service name for an alias to
 apply. Its conversation metadata must omit `network` and `service` or record
 only that exact observed name. If both sources contain the same room ID,
-conflicting `network` or `service` values still block the merge. Network errors
-list recognized names on each side and group other names under `unknown` to
-avoid exposing account identifiers.
+conflicting `network` or `service` values still block the merge.
+
+A self-hosted Meta bridge can carry Messenger or Instagram. When either source
+has Messenger history, each `sh-meta` source must have at least one chat whose
+recorded bridge type is `facebookgo`. This also applies when both sources use
+`sh-meta` or one already contains a previous merge. A chat with no bridge type
+or the type `meta` doesn't prove the source is Messenger. If a chat records
+`meta`, its source needs a `facebookgo` service name or bridge type to join
+Messenger history. A source with no network information can still merge.
+Any other recorded bridge type, such as `instagramgo`, blocks the merge.
+
+If the only missing evidence is the bridge type and Beeper now reports
+`facebookgo`, run `msgvault sync-beeper --full --account <accountID>` for that
+source and preview the merge again.
+
+Network errors list recognized names on each side and group other names under
+`unknown` to avoid exposing account identifiers. For Messenger, they also say
+whether Messenger evidence is missing or a conflicting type is recorded.
+Sharing an unrecognized name does not let Messenger history merge with another
+recognized network.
 
 The merge namespaces incoming provider message and conversation IDs and hides
 only unambiguous duplicate pairs matched by an email `Message-ID` or a full
