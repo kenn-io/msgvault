@@ -14,7 +14,9 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-var textAttached = regexp.MustCompile(`^<\s*attached:\s*(.+?)\s*>$`)
+// iPhone document lines put the file name and page count before the marker,
+// which U+200E sets apart from typed text.
+var textAttached = regexp.MustCompile(`(?:^|\x{200e})<\s*attached:\s*(.+?)\s*>$`)
 var textOmitted = regexp.MustCompile(`\x{200e}[\p{L} ]{2,40} omitted(?: \x{200e}<This message was edited>)?$`)
 
 func importTextMedia(ctx context.Context, st *store.Store, root *os.Root, messageID int64, body string, opts TextOptions, summary *TextSummary) error {
@@ -32,7 +34,8 @@ func importTextMedia(ctx context.Context, st *store.Store, root *os.Root, messag
 			ref = name
 		}
 		if ref == "" {
-			if strings.HasPrefix(marker, "<") && (strings.Contains(marker, "attached") || strings.Contains(marker, "omitted")) {
+			if strings.Contains(marker, "\u200e<attached:") ||
+				strings.HasPrefix(marker, "<") && (strings.Contains(marker, "attached") || strings.Contains(marker, "omitted")) {
 				summary.MediaSkipped++
 			}
 			continue
