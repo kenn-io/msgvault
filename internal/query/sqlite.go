@@ -2247,7 +2247,7 @@ func (e *SQLiteEngine) buildSearchCriteriaWithFTS(ctx context.Context, q *search
 		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", "<"))
 		args = append(args, e.dialect.DateParam(*q.BeforeDate))
 	}
-	if len(q.FromAddrs) > 0 &&
+	if len(q.FromAddrs) > 0 && len(conditions) > 0 && e.frequentSenders(ctx, q.FromAddrs) &&
 		(e.narrowSenderCandidates(ctx, "", conditions[dateStart:], args[dateArgStart:]) ||
 			expr != "" && e.narrowSenderCandidates(ctx, ftsJoin, conditions, args)) {
 		for _, address := range q.FromAddrs {
@@ -2468,22 +2468,50 @@ func (e *SQLiteEngine) appendSQLiteExclusionConditions(
 
 const senderCandidateLimit = 2048
 
+// frequentSenders reports whether no from: value is known to match few messages.
+// Starting from a rare sender's messages is fast, while counting a common word's
+// matches is not. A fragment that no index serves is not counted, because its
+// lookup reads every sender row whether the sender is rare or not.
+func (e *SQLiteEngine) frequentSenders(ctx context.Context, addresses []string) bool {
+	if _, ok := e.dialect.(querydialect.SQLite); !ok {
+		return false
+	}
+	for _, address := range addresses {
+		indexed := true
+		matching, args := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", func(fragment string) (recipients, participants string, arg any, ok bool) {
+			recipients, participants, arg, indexed = e.senderIndex(ctx)(fragment)
+			return recipients, participants, arg, indexed
+		}, store.SenderEligibility)
+		if !indexed {
+			continue
+		}
+		// UNION collects every match before it returns a row, so LIMIT could not stop it.
+		matching = strings.ReplaceAll(matching, "UNION", "UNION ALL")
+		if hits, limit, err := e.countSenderCandidates(ctx, "SELECT DISTINCT message_id FROM ("+matching+")", args); err != nil || hits < limit {
+			return false
+		}
+	}
+	return true
+}
+
 // A word and a date range can each be broad but leave few messages in common.
 // Keep the sender index when the overlap is large or unknown.
 func (e *SQLiteEngine) narrowSenderCandidates(ctx context.Context, ftsJoin string, conditions []string, args []any) bool {
-	if _, ok := e.dialect.(querydialect.SQLite); !ok || len(conditions) == 0 {
+	if len(conditions) == 0 {
 		return false
 	}
-	limit := senderCandidateLimit
+	hits, limit, err := e.countSenderCandidates(ctx, "SELECT 1 FROM messages m "+ftsJoin+" WHERE "+strings.Join(conditions, " AND "), args)
+	return err == nil && hits < limit
+}
+
+// countSenderCandidates counts a query's rows and stops at the returned limit.
+func (e *SQLiteEngine) countSenderCandidates(ctx context.Context, query string, args []any) (hits, limit int, err error) {
+	limit = senderCandidateLimit
 	if e.senderCandidateLimitOverride > 0 {
 		limit = e.senderCandidateLimitOverride
 	}
-	var hits int
-	err := e.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
-		SELECT 1 FROM messages m `+ftsJoin+`
-		WHERE `+strings.Join(conditions, " AND ")+` LIMIT ?
-	)`, append(args, limit)...).Scan(&hits)
-	return err == nil && hits < limit
+	err = e.QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+query+" LIMIT ?)", append(args, limit)...).Scan(&hits)
+	return hits, limit, err
 }
 
 // appendSQLiteAddressCondition resolves matching participants first and looks
