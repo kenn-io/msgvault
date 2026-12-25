@@ -1,4 +1,4 @@
-package cmd
+package hex_test
 
 import (
 	"fmt"

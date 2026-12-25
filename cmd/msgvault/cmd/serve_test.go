@@ -76,15 +76,9 @@ func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 	person, err = f.Store.GetPersonContext(t.Context(), person.ID)
 	require.NoError(err)
 	now := time.Date(2026, 8, 27, 12, 0, 0, 0, time.UTC)
-	run, _, err := f.Store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "disabled-deletion-history", RequestedAt: now,
-	})
+	run, _, err := f.Store.StartManualPersonEnrichmentRunContext(
+		t.Context(), person.ID, profile.Fingerprint, "disabled-deletion-history", now)
 	require.NoError(err)
-	require.NoError(f.Store.PutPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkInput{
-		PersonID: person.ID, ProfileFingerprint: profile.Fingerprint,
-		Trigger: personenrichment.Trigger{Kind: personenrichment.TriggerManual, Generation: "manual:disabled-delete"},
-		DueAt:   now,
-	}))
 	lease, err := f.Store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
 		RunID: run.ID, Owner: "disabled-deletion-worker", ProviderName: profile.Name, ProfileFingerprint: profile.Fingerprint,
 		Now: now, LeaseDuration: time.Minute,
@@ -215,15 +209,9 @@ func TestStoreAPIAdapterDeletePersonRejectsRecordedAttemptKeyMismatch(t *testing
 	now := time.Date(2026, 8, 23, 22, 0, 0, 0, time.UTC)
 	_, _, err = f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	require.NoError(err)
-	run, _, err := f.Store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "attempt-key-run", RequestedAt: now,
-	})
+	run, _, err := f.Store.StartManualPersonEnrichmentRunContext(
+		t.Context(), person.ID, profile.Fingerprint, "attempt-key-run", now)
 	require.NoError(err)
-	require.NoError(f.Store.PutPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkInput{
-		PersonID: person.ID, ProfileFingerprint: profile.Fingerprint,
-		Trigger: personenrichment.Trigger{Kind: personenrichment.TriggerManual, Generation: "manual:attempt-key"},
-		DueAt:   now,
-	}))
 	lease, err := f.Store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
 		RunID: run.ID, Owner: "attempt-key-worker", ProviderName: profile.Name, ProfileFingerprint: profile.Fingerprint,
 		Now: now, LeaseDuration: time.Minute,

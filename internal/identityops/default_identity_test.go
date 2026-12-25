@@ -1,4 +1,4 @@
-package cmd
+package identityops_test
 
 import (
 	"io"

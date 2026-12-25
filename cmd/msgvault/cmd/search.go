@@ -54,7 +54,7 @@ Choose a search mode with --mode fts|vector|hybrid:
 Vector and hybrid require a usable embedding generation and free text.
 
 Search covers full conversations by default. include:cold is equivalent to
---include-cold.
+--include-cold and adds retained history from cold, stub and skip rooms.
 Combine intent queries with after:, newer_than:, from:, or filename: filters.
 Use --explain to see per-signal scores. Date filters restrict candidates before
 ranking.
@@ -532,7 +532,7 @@ func init() {
 	searchCmd.Flags().Int64Var(&searchSourceID, "source-id", 0, "Limit results to one source ID (see msgvault account list)")
 	searchCmd.MarkFlagsMutuallyExclusive("account", "collection", "source-id")
 	searchCmd.Flags().StringVar(&searchMode, "mode", searchModeFTS, "Search mode: fts|vector|hybrid")
-	searchCmd.Flags().BoolVar(&searchIncludeCold, "include-cold", false, "Include retained cold conversations (--mode fts only)")
+	searchCmd.Flags().BoolVar(&searchIncludeCold, "include-cold", false, "Include retained history from cold, stub and skip rooms (--mode fts only)")
 	searchCmd.Flags().BoolVar(&searchExplain, "explain", false, "Include per-signal scores in output (hybrid/vector modes)")
 	searchCmd.Flags().StringVar(&searchDeletionScope, "deletion-scope", "active",
 		"Source deletion scope: active|deleted|any (FTS mode only; [search] default_deletion_scope sets the FTS default)")

@@ -90,7 +90,8 @@ func TestDuckDBSearchColdPageDirectSender(t *testing.T) {
 	t.Cleanup(cleanup)
 	parquettest.RewriteParquet(t, parquettest.FirstRequiredParquet(t, dir, parquetviews.DatasetMessages), parquettest.MessagesCols+", conversation_tier", `
 		(1::BIGINT, 1::BIGINT, 'msg1', 200::BIGINT, 'needle', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'full'),
-		(2::BIGINT, 1::BIGINT, 'msg2', 201::BIGINT, 'needle', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'cold')`)
+		(2::BIGINT, 1::BIGINT, 'msg2', 201::BIGINT, 'needle', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'cold'),
+		(3::BIGINT, 1::BIGINT, 'msg3', 202::BIGINT, 'needle', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, NULL)`)
 	parquettest.RepublishCacheState(t, dir)
 	e, err := NewDuckDBEngine(t.Context(), dir, "", nil)
 	require.NoError(t, err)

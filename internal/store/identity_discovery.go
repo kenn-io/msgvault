@@ -437,6 +437,11 @@ func (s *Store) addAccountIdentityConfirmationChunkOnce(
 	return outcomes, nil
 }
 
+// ParticipantIDsForAddressesContext returns the participants that have one of the addresses.
+func (s *Store) ParticipantIDsForAddressesContext(ctx context.Context, addresses []string) ([]int64, error) {
+	return participantIDsForAddressesContext(ctx, s.db, addresses)
+}
+
 // participantIDsForAddressesContext resolves only senders the ownership fallback can match.
 func participantIDsForAddressesContext(
 	ctx context.Context,
