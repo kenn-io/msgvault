@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -99,7 +100,6 @@ func (c Config) Validate() error {
 	}
 
 	seen := make(map[string]struct{}, len(c.Providers))
-	enabled := 0
 	for i := range c.Providers {
 		provider := c.Providers[i]
 		name := strings.TrimSpace(provider.Name)
@@ -113,20 +113,22 @@ func (c Config) Validate() error {
 			return fmt.Errorf("duplicate provider name %q", name)
 		}
 		seen[name] = struct{}{}
-		if provider.Enabled {
-			enabled++
-		}
 		if err := provider.Validate(); err != nil {
 			return fmt.Errorf("provider %q: %w", provider.Name, err)
 		}
 	}
+	return c.ValidateEnabled()
+}
+
+// ValidateEnabled checks what running lookups needs from the settings as a whole.
+func (c Config) ValidateEnabled() error {
 	if !c.Enabled {
 		return nil
 	}
 	if c.SuppressionKeyEnv == "" {
 		return errors.New("[people.enrichment] suppression_key_env is required when enrichment is enabled")
 	}
-	if enabled == 0 {
+	if !slices.ContainsFunc(c.Providers, func(p ProviderConfig) bool { return p.Enabled }) {
 		return errors.New("[people.enrichment] requires at least one enabled provider")
 	}
 	return nil

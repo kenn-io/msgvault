@@ -899,9 +899,9 @@ func syncConfigDirectory(path string, open func(string) (syncDirectoryHandle, er
 	return nil
 }
 
-// validateEditableCandidate checks only changed providers, and turning lookups
-// on, once the people-enrichment settings are already wrong: wrong settings only
-// keep lookups off.
+// validateEditableCandidate checks only changed providers and what running
+// lookups newly lacks once the people-enrichment settings are already wrong:
+// wrong settings only keep lookups off.
 func validateEditableCandidate(previous ConfigFile, cfg *Config) error {
 	next := cfg.People.Enrichment
 	if invalid := next.Validate(); invalid != nil {
@@ -912,6 +912,9 @@ func validateEditableCandidate(previous ConfigFile, cfg *Config) error {
 		old := loaded.People.Enrichment
 		if old.Validate() == nil || next.Enabled && !old.Enabled {
 			return invalid
+		}
+		if err := next.ValidateEnabled(); err != nil && old.ValidateEnabled() == nil {
+			return err
 		}
 		for _, provider := range next.Providers {
 			same := func(p personenrichment.ProviderConfig) bool { return reflect.DeepEqual(p, provider) }

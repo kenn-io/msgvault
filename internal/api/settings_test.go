@@ -2084,6 +2084,30 @@ func TestPatchSettingsCredentialConflictCanFollowCommittedSlackPolicy(t *testing
 	assertions.Equal("rotated-secret", value)
 }
 
+func TestPutPersonEnrichmentProviderKeepsOneEnabledWhileLookupsAreOn(t *testing.T) {
+	t.Parallel()
+	srv, _ := newSettingsTestServer(t, `[people.enrichment]
+enabled = true
+suppression_key_env = "SUPPRESSION_KEY"
+
+[[people.enrichment.providers]]
+name = "exa-primary"
+kind = "exa"
+enabled = true
+max_requests_per_day = 0
+`)
+	get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	off := performSettingsRequest(t, srv, http.MethodPut,
+		"/api/v1/settings/person-enrichment/providers/exa-primary",
+		[]byte(`{"kind":"exa","enabled":false,"endpoint":"https://api.exa.example/search","mode":"people","allowed_identifiers":["name"],`+
+			`"target_keys":["attribute:bio"],"retention_posture":"zero_retention",`+
+			`"training_posture":"no_training","refresh_interval":"24h","request_timeout":"1m",`+
+			`"max_retries":5,"max_requests_per_run":10,"max_requests_per_day":100}`),
+		get.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusUnprocessableEntity, off.Code, off.Body.String())
+}
+
 func TestPatchSettingsKeepsBrokenProviderCredential(t *testing.T) {
 	t.Parallel()
 	const initial = `[people.enrichment]
