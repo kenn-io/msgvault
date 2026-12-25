@@ -93,7 +93,9 @@ func (r pgRules) stripMarks(expr string) string {
 	expr = "regexp_replace(" + expr + ", '(" + r.letters + ")" + r.marks + "+', '\\1', 'g')"
 	// Reversed, a lookahead finds every diaeresis of an е, however many marks
 	// sit between them.
-	return "reverse(regexp_replace(reverse(" + expr + "), '\\u0308(?=" + r.marks + "*е)', '', 'g'))"
+	// \x3F is the lookahead's question mark, which would otherwise read as a
+	// placeholder.
+	return "reverse(regexp_replace(reverse(" + expr + "), E'\\\\u0308(\\x3F=" + r.marks + "*е)', '', 'g'))"
 }
 
 // pgFoldRules derives the SQL's letter lists by asking textmatch.Fold about

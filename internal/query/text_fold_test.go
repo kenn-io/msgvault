@@ -82,8 +82,14 @@ func TestPostgreSQLFoldMatchesTextmatch(t *testing.T) {
 		t.Skip("PostgreSQL only")
 	}
 	dialect := &store.PostgreSQLDialect{}
+	// Folding every code point can take longer than the connection's statement timeout.
+	tx, err := st.DB().BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, tx.Rollback()) }()
+	_, err = tx.ExecContext(t.Context(), `SET LOCAL statement_timeout = 0`)
+	require.NoError(t, err)
 	//nolint:kennlint // benchtest: agreeing on every code point is the behavior under test
-	rows, err := st.DB().QueryContext(t.Context(), `SELECT body, `+dialect.FoldExpression("body")+`, `+
+	rows, err := tx.QueryContext(t.Context(), `SELECT body, `+dialect.FoldExpression("body")+`, `+
 		strings.Replace(dialect.FoldExpression("?"), "?", "body", 1)+` FROM (
 			SELECT before || chr(code) || after AS body
 			FROM generate_series(1, 1114111) AS code
@@ -144,6 +150,31 @@ func TestPostgreSQLFoldInCLocaleDatabase(t *testing.T) {
 		assert.Equal(t, textmatch.Fold(text), column, "column %q", text)
 		assert.Equal(t, textmatch.Fold(text), parameter, "parameter %q", text)
 	}
+}
+
+// A Turkish name column must not hide "Iris" from a suggestion for "iris".
+func TestPersonCompletionUnderTurkishCasing(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	if !st.IsPostgreSQL() {
+		t.Skip("PostgreSQL only")
+	}
+	require := require.New(t)
+	createNamedPerson(t, st, "Iris")
+	_, err := st.DB().ExecContext(t.Context(), `ALTER TABLE person_names
+		ALTER COLUMN formatted TYPE text COLLATE "tr-x-icu",
+		ALTER COLUMN original_value TYPE text COLLATE "tr-x-icu"`)
+	require.NoError(err)
+	rows, err := st.CompletePersonProfilesContext(t.Context(), store.PersonCompletionQuery{Query: "iris", Limit: 8})
+	require.NoError(err)
+	// The person's organization is named Iris too, so look for the name itself.
+	names := []string{}
+	for _, row := range rows {
+		if row.Kind == "name" {
+			names = append(names, row.MatchValue)
+		}
+	}
+	assert.Equal(t, []string{"iris"}, names)
 }
 
 // TestTextFoldFilters gives each field its own message, so every filter has to
