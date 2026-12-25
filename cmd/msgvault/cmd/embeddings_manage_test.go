@@ -8,11 +8,13 @@ import (
 	"io"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/tui/termtext"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -451,6 +453,37 @@ func TestRunEmbeddingsListDoesNotWriteDuringEmbeddingJob(t *testing.T) {
 	cmd.SetOut(&output)
 	require.NoError(runEmbeddingsList(cmd, nil))
 	assert.Contains(output.String(), "example-model")
+}
+
+func TestRunEmbeddingsListAlignsColumnsAfterWideModelName(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	dir := t.TempDir()
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = dir
+	cfg.Data.DataDir = dir
+	cfg.Vector.DBPath = filepath.Join(dir, "vectors.db")
+	cfg.Vector.Embeddings.Dimension = 4
+	ctx := withTestConfig(t, cfg)
+	main := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	backend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: cfg.Vector.DBPath, MainDB: main.DB(), Dimension: 4})
+	require.NoError(err)
+	defer func() { require.NoError(backend.Close()) }()
+	_, err = backend.CreateGeneration(ctx, "日本語の埋め込みモデル", 4, "example-fingerprint")
+	require.NoError(err)
+
+	var output bytes.Buffer
+	cmd := &cobra.Command{Use: "list"}
+	cmd.SetContext(ctx)
+	cmd.SetOut(&output)
+	require.NoError(runEmbeddingsList(cmd, nil))
+
+	header, row, _ := strings.Cut(output.String(), "\n")
+	beforeDim, _, found := strings.Cut(header, "DIM")
+	require.True(found, header)
+	beforeValue, _, found := strings.Cut(row, "4  ")
+	require.True(found, row)
+	assert.Equal(termtext.DisplayWidth(beforeDim), termtext.DisplayWidth(beforeValue))
 }
 
 func TestEmbeddingsListRequiresUpgradeWithoutWritingOldMetadata(t *testing.T) {
