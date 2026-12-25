@@ -317,7 +317,7 @@ func (m Model) handleGlobalKeys(msg tea.KeyPressMsg) (Model, tea.Cmd, bool) {
 					}
 					if m.peopleState.level == peopleLevelContact &&
 						m.peopleState.tab == peopleTabOverview &&
-						m.peopleState.relationshipCalendar == nil {
+						m.peopleState.relationship.Calendar == nil {
 						m.peopleState.requestID++
 						if cmd := m.beginPeopleRelationshipLoad(); cmd != nil {
 							m.loading = true

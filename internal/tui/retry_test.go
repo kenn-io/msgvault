@@ -307,10 +307,10 @@ func TestRetryKeyOnTheOverviewStaysOffWhileItWouldRunTheBriefCommand(t *testing.
 				}
 				model := runPeopleBriefCommandForTest(t, peopleBriefModel(backend, testPersonBrief()), "brief generate")
 				require.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
-				model.peopleState.relationshipErr = errors.New("calendar unavailable")
+				model.peopleState.relationship.Err = errors.New("calendar unavailable")
 				return model
 			},
-			lines:  Model.peopleOverviewRelationshipLines,
+			lines:  Model.peopleContactTabLines,
 			shown:  "calendar unavailable",
 			hidden: "[r retry]",
 			why:    "r would run the brief command, not reload the calendar",

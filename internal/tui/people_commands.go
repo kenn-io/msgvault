@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/tui/actions"
 	"go.kenn.io/msgvault/internal/tui/contactform"
+	"go.kenn.io/msgvault/internal/tui/relationship"
 )
 
 type peopleDirectoryLoadedMsg struct {
@@ -383,7 +384,7 @@ func (m Model) handlePeopleContactLoaded(msg peopleContactLoadedMsg) (tea.Model,
 			m.peopleState.breadcrumbs = nil
 			m.peopleState.resetAttributes()
 			m.peopleState.resetBrief()
-			m.peopleState.resetRelationshipContact()
+			m.peopleState.relationship.Reset()
 			m.peopleState.resetInboxes()
 			m.peopleState.resetContent()
 			m.messageDetail = nil
@@ -400,7 +401,8 @@ func (m Model) handlePeopleContactLoaded(msg peopleContactLoadedMsg) (tea.Model,
 		contact := *msg.contact
 		m.peopleState.contact = &contact
 		m.peopleState.err = nil
-		m.initializePeopleRelationshipYears(&contact, time.Now())
+		_, location := relationship.Zone(m.peopleState.location, m.localTimezone)
+		m.peopleState.relationship.InitializeYears(&contact, time.Now(), location)
 		if m.peopleState.tab == peopleTabOverview || m.peopleState.tab == peopleTabAttributes {
 			var commands []tea.Cmd
 			m.peopleState.bumpRequestID()
@@ -1600,7 +1602,7 @@ func (m *Model) updatePeopleLoading() {
 		return
 	}
 	m.loading = m.peopleState.directory.Loading || m.peopleState.contactLoading ||
-		m.peopleState.attributesLoading || m.peopleState.relationshipLoading ||
+		m.peopleState.attributesLoading || m.peopleState.relationship.Loading ||
 		m.peopleState.briefLoading || m.peopleState.briefCommandRunning ||
 		m.peopleState.promoting ||
 		m.peopleState.inboxesLoading || m.peopleState.conversationsLoading ||

@@ -85,7 +85,7 @@ func (m Model) handlePeopleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.peopleState.err = nil
 				m.peopleState.resetAttributes()
 				m.peopleState.resetBrief()
-				m.peopleState.resetRelationshipContact()
+				m.peopleState.relationship.Reset()
 				m.peopleState.resetInboxes()
 				m.peopleState.resetContent()
 			}
@@ -152,7 +152,7 @@ func (m Model) startPeoplePromotion() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.peopleState.settleFileAction()
-	m.peopleState.abandonRelationshipLoad()
+	m.peopleState.relationship.Abandon()
 	m.peopleState.attributesNotice = "Promoting contact..."
 	// The bump settles promoting along with the other request-ID-keyed flags,
 	// so this promotion has to claim the flag after it, not before.
@@ -177,7 +177,7 @@ func (m Model) activatePeopleTab(tab peopleTab) (Model, tea.Cmd) {
 	// settles them here as settlePeopleDirectoryLoad does; otherwise the
 	// spinner never stops.
 	m.peopleState.bumpRequestID()
-	m.peopleState.abandonRelationshipLoad()
+	m.peopleState.relationship.Abandon()
 	m.peopleState.inboxesLoading = false
 	m.peopleState.conversationsLoading = false
 	m.peopleState.conversationLoading = false
@@ -359,7 +359,7 @@ func (m Model) retryPeopleOverviewLoads(
 	// rather than restarting it on its own.
 	attributesInFlight := m.peopleState.attributesLoading
 	briefDue := m.peopleBriefRetryDue() && !attributesInFlight
-	relationshipDue := m.peopleState.relationshipErr != nil
+	relationshipDue := m.peopleState.relationship.Err != nil
 	attributesDue := !relationshipDue && contact.Profile != nil && !attributesInFlight
 	if !briefDue && !relationshipDue && !attributesDue {
 		m.updatePeopleLoading()
@@ -378,8 +378,8 @@ func (m Model) retryPeopleOverviewLoads(
 		}
 	}
 	if relationshipDue {
-		m.peopleState.relationshipErr = nil
-		m.peopleState.relationshipRestarted = false
+		m.peopleState.relationship.Err = nil
+		m.peopleState.relationship.Restarted = false
 		if cmd := m.beginPeopleRelationshipLoad(); cmd != nil {
 			commands = append(commands, cmd)
 		}
@@ -733,7 +733,7 @@ func (m Model) handlePeopleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.peopleState.err = nil
 				m.peopleState.resetAttributes()
 				m.peopleState.resetBrief()
-				m.peopleState.resetRelationshipContact()
+				m.peopleState.relationship.Reset()
 				m.peopleState.resetInboxes()
 			}
 		}
@@ -1168,7 +1168,7 @@ func (m Model) openPeopleContact(participantID int64) (tea.Model, tea.Cmd) {
 	m.peopleState.err = nil
 	m.peopleState.resetAttributes()
 	m.peopleState.resetBrief()
-	m.peopleState.resetRelationshipContact()
+	m.peopleState.relationship.Reset()
 	m.peopleState.resetInboxes()
 	m.peopleState.resetContent()
 	m.peopleState.requestID++

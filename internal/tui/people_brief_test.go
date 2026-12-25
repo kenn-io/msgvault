@@ -775,7 +775,7 @@ func TestPeopleOverviewRetrySettlesTheLoadsItsRequestIDSupersedes(t *testing.T) 
 		model := briefOverviewModel(backend, testPersonBrief())
 		model.peopleState.attributesLoading = true
 		superseded := model.loadPeopleAttributes(51, peopleTabOverview)
-		model.peopleState.relationshipErr = errors.New("load relationship: calendar unavailable")
+		model.peopleState.relationship.Err = errors.New("load relationship: calendar unavailable")
 		model.loading = true
 
 		model, retry := sendKey(t, model, key('r'))
@@ -790,7 +790,7 @@ func TestPeopleOverviewRetrySettlesTheLoadsItsRequestIDSupersedes(t *testing.T) 
 		assert.Equal([]int64{51, 51}, backend.attributeRequests,
 			"the retry restarts the notes load its own bump superseded")
 		assert.True(model.peopleState.attributesLoaded)
-		assert.NoError(model.peopleState.relationshipErr)
+		assert.NoError(model.peopleState.relationship.Err)
 	})
 
 	t.Run("notes retry settles an in-flight brief read", func(t *testing.T) {
