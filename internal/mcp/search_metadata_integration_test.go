@@ -235,13 +235,6 @@ func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchReq
 	indexed, err := st.BackfillFTS(nil)
 	req.NoError(err)
 	req.Equal(int64(len(metadataIDs)+len(bodyIDs)), indexed)
-	if st.IsPostgreSQL() {
-		// Autovacuum analyzes one table at a time. With statistics on messages
-		// alone, the planner's estimate for the search is high enough for
-		// PostgreSQL to compile it, which outlasts the request timeout.
-		_, err = st.DB().ExecContext(t.Context(), `ANALYZE messages`)
-		req.NoError(err)
-	}
 	var requests atomic.Int32
 	var boundedRequests atomic.Int32
 	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())

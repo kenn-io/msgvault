@@ -22,6 +22,16 @@ func TestPostgresConnConfigRuntimeParams(t *testing.T) {
 	assert.Equal(strconv.Itoa(HNSWEfSearch), cfg.RuntimeParams["hnsw.ef_search"])
 }
 
+func TestPostgresStoreConnectionsDoNotCompileQueries(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	if !st.IsPostgreSQL() {
+		t.Skip("requires PostgreSQL")
+	}
+	var jit string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SHOW jit").Scan(&jit))
+	assert.Equal(t, "off", jit)
+}
+
 func TestStoreCloseRunsRegisteredCleanup(t *testing.T) {
 	db, err := sql.Open("sqlite3", ":memory:")
 	require.NoError(t, err, "open sqlite")
