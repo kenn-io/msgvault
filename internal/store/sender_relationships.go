@@ -137,32 +137,29 @@ func senderSourceScope(sources []int64, excluded int64) (string, []any) {
 // not inherit the current address of a renamed or merged participant.
 const senderRecipientAddress = `LOWER(TRIM(mr.email_address))`
 const senderRecipientAddressPresent = `mr.email_address IS NOT NULL AND TRIM(mr.email_address) <> ''`
+const senderRequestedEnvelope = senderRecipientAddress + `=requested.address AND ` + senderRecipientAddressPresent
 
-func (s *Store) senderContactRelationships(ctx context.Context, tx *loggedTx, keys []string, sources []int64, scoped bool, excluded int64, result map[string]SenderRelationshipEvidence) error {
+func (s *Store) senderContactQuery(keys []string, sources []int64, scoped bool, excluded int64) (string, []any) {
 	values := strings.TrimSuffix(strings.Repeat("(?),", len(keys)), ",")
 	args := make([]any, 0, len(keys)+len(sources)*5)
 	for _, key := range keys {
 		args = append(args, key)
 	}
 	scope, sourceArgs := senderSourceScope(sources, excluded)
-	// Resolve all requested addresses from the immutable envelope snapshots in
-	// one indexed pass. The same bounded address set drives contact reachability
-	// and archive presence, instead of scanning messages once per address.
+	// Materialize at most one match per requested address. Each probe can
+	// stop at the first qualifying envelope, even for a frequent recipient.
 	query := `WITH requested(address) AS (VALUES ` + values + `),
-		envelope_matches(address, message_id) AS MATERIALIZED (
-			SELECT requested.address, mr.message_id
-			FROM requested JOIN message_recipients mr
-			ON ` + senderRecipientAddress + `=requested.address
-			AND ` + senderRecipientAddressPresent + `
-		),
 		real_matches(address) AS MATERIALIZED (
-			SELECT em.address
-			FROM envelope_matches em
-			JOIN messages m ON m.id=em.message_id
-			JOIN sources src ON src.id=m.source_id
-			WHERE m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
-			AND NOT ` + s.activityUnsentSQL() + scope + `
-			GROUP BY em.address
+			SELECT requested.address FROM requested
+			WHERE (
+				SELECT 1 FROM message_recipients mr
+				JOIN messages m ON m.id=mr.message_id
+				JOIN sources src ON src.id=m.source_id
+				WHERE ` + senderRequestedEnvelope + `
+				AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+				AND NOT ` + s.activityUnsentSQL() + scope + `
+				LIMIT 1
+			)=1
 		),
 		contacts(address) AS MATERIALIZED (
 			SELECT requested.address
@@ -187,24 +184,30 @@ func (s *Store) senderContactRelationships(ctx context.Context, tx *loggedTx, ke
 		// the address has none at all, drafts included. Mutable participant
 		// pointers are negative evidence for that fallback, never positive
 		// evidence of an envelope address after a participant merge.
+		// Use a scalar probe so PostgreSQL cannot turn EXISTS into a hash
+		// join that groups every envelope in the archive for a batch.
 		query += `,
 			envelope_uses(address) AS MATERIALIZED (
-				SELECT em.address
-				FROM envelope_matches em
-				JOIN messages m ON m.id=em.message_id
-				WHERE 1=1` + scope + `
-				GROUP BY em.address
+				SELECT requested.address FROM requested
+				WHERE (
+					SELECT 1 FROM message_recipients mr
+					JOIN messages m ON m.id=mr.message_id
+					WHERE ` + senderRequestedEnvelope + scope + `
+					LIMIT 1
+				)=1
+			),
+			requested_participants(address, id) AS MATERIALIZED (
+				SELECT requested.address, p.id FROM requested
+				JOIN participants p ON LOWER(TRIM(p.email_address))=requested.address
 			),
 			participant_uses(address) AS MATERIALIZED (
-				SELECT requested.address
-				FROM requested
-				JOIN participants p ON LOWER(TRIM(p.email_address))=requested.address
-				WHERE EXISTS (SELECT 1 FROM messages m WHERE m.sender_id=p.id` + scope + `)
-				OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.participant_id=p.id
-					AND EXISTS (SELECT 1 FROM messages m WHERE m.id=mr.message_id` + scope + `))
-				OR EXISTS (SELECT 1 FROM conversation_participants cp WHERE cp.participant_id=p.id
-					AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=cp.conversation_id` + scope + `))
-				GROUP BY requested.address
+				SELECT p.address FROM requested_participants p
+				WHERE (SELECT 1 FROM messages m WHERE m.sender_id=p.id` + scope + ` LIMIT 1)=1
+					OR (SELECT 1 FROM message_recipients mr JOIN messages m ON m.id=mr.message_id
+						WHERE mr.participant_id=p.id` + scope + ` LIMIT 1)=1
+					OR (SELECT 1 FROM conversation_participants cp JOIN messages m ON m.conversation_id=cp.conversation_id
+						WHERE cp.participant_id=p.id` + scope + ` LIMIT 1)=1
+				GROUP BY p.address
 			)`
 		args = append(args, sourceArgs...)
 		args = append(args, sourceArgs...)
@@ -229,6 +232,11 @@ func (s *Store) senderContactRelationships(ctx context.Context, tx *loggedTx, ke
 		LEFT JOIN envelope_uses ON envelope_uses.address=requested.address
 		LEFT JOIN participant_uses ON participant_uses.address=requested.address`
 	}
+	return query, args
+}
+
+func (s *Store) senderContactRelationships(ctx context.Context, tx *loggedTx, keys []string, sources []int64, scoped bool, excluded int64, result map[string]SenderRelationshipEvidence) error {
+	query, args := s.senderContactQuery(keys, sources, scoped, excluded)
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("read sender contacts: %w", err)
@@ -329,8 +337,7 @@ func (s *Store) senderOutboundCandidateIDs(ctx context.Context, tx *loggedTx, ke
 	chat := senderOneToOneChat
 	query := `WITH requested(address) AS (VALUES ` + strings.TrimSuffix(strings.Repeat("(?),", len(keys)), ",") + `)
 		SELECT m.id FROM requested
-		JOIN message_recipients mr ON ` + senderRecipientAddress + `=requested.address
-			AND ` + senderRecipientAddressPresent + `
+		JOIN message_recipients mr ON ` + senderRequestedEnvelope + `
 		JOIN messages m ON m.id=mr.message_id
 		JOIN sources src ON src.id=m.source_id
 		JOIN conversations c ON c.id=m.conversation_id

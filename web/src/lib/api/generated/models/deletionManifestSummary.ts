@@ -10,5 +10,6 @@ export interface DeletionManifestSummary {
   id: string;
   message_count: number;
   status: string;
+  succeeded?: number;
   [key: string]: unknown;
 }

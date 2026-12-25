@@ -22,6 +22,8 @@ import (
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/explorecatalog"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -40,7 +42,7 @@ const (
 )
 
 type ExploreFilter struct {
-	Dimension string   `json:"dimension" enum:"source,participant,domain,message_type,kind,mailing_list,after,before,deletion,identity,account,inbox_state,read_state"`
+	Dimension string   `json:"dimension" enum:"source,participant,domain,message_type,kind,mailing_list,after,before,deletion,identity,account,inbox_state,read_state,conversation_scope"`
 	Values    []string `json:"values" minItems:"1"`
 }
 
@@ -334,10 +336,10 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	engine := s.queryEngineForContext(r.Context())
 	explorer, _ := engine.(query.Explorer)
 	var entries query.EntryExplorer = explorer
-	reader, live := engine.(*query.LiveExploreEngine)
+	reader, live := engine.(*analytics.LiveExploreEngine)
 	upgradeRevision := s.archiveUpgradeExploreRevision(r.Context())
 	if live && (request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid) {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	var releaseSnapshot func()
@@ -380,6 +382,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	prepared.query.Search = searchSpec
+	prepared.query.CollectScopeCounts = savedViewScopeCollector(w, request.Cursor, searchSpec)
 	if scope != nil {
 		prepared.query.SentOnly = true
 		prepared.query.PersonInteractionsOnly = scope.Dimension == exploreFilterParticipant
@@ -396,7 +399,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		prepared.query.Page.Limit = min(prepared.query.Page.Limit, 50)
 	}
 	if entries == nil {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	projectionStarted := time.Now()
@@ -427,6 +430,18 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	}
 	if err := s.hydrateExploreAllDayDates(r.Context(), result.Rows); err != nil {
 		s.writeExploreError(r.Context(), w, err)
+		return
+	}
+	if !fillMessageMarks(s, w, r, result.Rows, func(row *query.EntryRow) int64 {
+		// The mark describes the shown text: the excerpt's message, else the anchor.
+		if row.Match.StrongestExcerpt != "" && row.StrongestMatchedMessageID != nil {
+			return *row.StrongestMatchedMessageID
+		}
+		if row.AnchorMessageID == nil {
+			return 0
+		}
+		return *row.AnchorMessageID
+	}, func(row *query.EntryRow, m store.MessageMarks) { row.IsDraft = m.IsDraft }) {
 		return
 	}
 	identitiesStarted := time.Now()
@@ -647,13 +662,16 @@ func (s *Server) handleExploreGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	groupingStarted := time.Now()
 	result, err := analyzer.ExploreGroups(r.Context(), query.ExploreGroupRequest{
-		Explore: query.ExploreRequest{Context: ctx, Search: searchSpec, SentOnly: request.SentOnly}, Dimension: string(dimension),
-		GroupKey: request.GroupKey, Timezone: request.Timezone, Sort: sortSpec,
+		Explore: query.ExploreRequest{
+			Context: ctx, Search: searchSpec, SentOnly: request.SentOnly,
+			CollectScopeCounts: savedViewScopeCollector(w, request.Cursor, searchSpec),
+		},
+		Dimension: string(dimension), GroupKey: request.GroupKey, Timezone: request.Timezone, Sort: sortSpec,
 		Page: query.PageSpec{Limit: request.Limit, Offset: offset},
 	})
 	addExploreTiming(w, "grouping", time.Since(groupingStarted))
@@ -723,7 +741,7 @@ func (s *Server) handleExplorePreflight(w http.ResponseWriter, r *http.Request) 
 	engine := s.queryEngineForContext(r.Context())
 	analyzer, ok := engine.(query.Explorer)
 	if !ok || s.analyticsProvisionalForContext(r.Context()) {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	stats, err := analyzer.ExploreSelectionStats(r.Context(), selectionRequest)
@@ -840,7 +858,7 @@ func (s *Server) handleExploreMatchCounts(w http.ResponseWriter, r *http.Request
 	request.RowKeys = slices.Compact(request.RowKeys)
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	state := s.exploreState
@@ -1172,12 +1190,17 @@ func exploreContext(filters []ExploreFilter) (query.Context, error) {
 				return result, err
 			}
 			result.AccountScopes = append(result.AccountScopes, scope)
+		case explorecatalog.FilterConversationScope:
+			result.ConversationScope, err = explorecatalog.ParseConversationScope(filter.Values)
+			if err != nil {
+				return result, err
+			}
 		case exploreFilterSource:
 			ids := make([]int64, len(filter.Values))
 			for i, value := range filter.Values {
-				id, err := strconv.ParseInt(value, 10, 64)
-				if err != nil || id < 1 {
-					return result, fmt.Errorf("filter dimension %q requires positive integer IDs", filter.Dimension)
+				id, _, _, err := store.ParseAccountFilterValue(exploreFilterSource, value)
+				if err != nil {
+					return result, err
 				}
 				ids[i] = id
 			}
@@ -1623,26 +1646,9 @@ func (s *Server) resolveExploreSearchWith(
 	}, "", true
 }
 
-// applyLexicalFilterPushdown narrows the parsed search query with the
-// request filters the candidate resolvers evaluate natively — source,
-// message_type, mailing_list, after, and before — so the bounded candidate
-// cap applies
-// to the filtered population instead of truncating it before the filters
-// run. Both resolvers share it: the lexical resolver pushes the narrowed
-// query into SQLite FTS5, and the vector resolver builds its backend
-// filter from the narrowed query so semantic and hybrid candidates obey
-// identical intersection semantics. Participant, domain, and deletion
-// filters stay DuckDB-side: they need junction or derived data the
-// resolvers do not model, and re-applying every filter analytically keeps
-// deferred dimensions correct (pushdown only shrinks the candidate set,
-// never widens results).
-//
-// Pushed dimensions intersect with any equivalent operator already present
-// in the query text (in:, message_type:, list:, after:, before:). The candidate
-// set therefore never grows beyond what the parsed query alone would match. The
-// returned bool is false when such an intersection is empty, meaning the
-// combined predicate can match no messages and the resolver should skip
-// the index entirely.
+// applyLexicalFilterPushdown intersects supported filters with query operators
+// before the lexical and vector candidate caps. All filters still apply in
+// the analytical query. An empty intersection lets us skip the index.
 func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) bool {
 	parsed.AccountScopes = append(parsed.AccountScopes, search.CloneAccountScopes(filters.AccountScopes)...)
 	if len(filters.SourceIDs) > 0 {
@@ -1657,6 +1663,7 @@ func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) boo
 			}
 		}
 	}
+	parsed.ConversationScope = filters.ConversationScope
 	if len(filters.MessageTypes) > 0 {
 		// The parser lowercases message_type: values and stored types are
 		// lowercase, so lowercased filter values intersect exactly.
@@ -2182,9 +2189,9 @@ func decodeExploreJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 }
 
 func (s *Server) writeExploreError(ctx context.Context, w http.ResponseWriter, err error) {
-	var unavailable *query.CacheUnavailableError
-	if errors.As(err, &unavailable) || errors.Is(err, query.ErrCacheUnavailable) {
-		readiness := query.CacheInterrupted
+	var unavailable *cachepub.CacheUnavailableError
+	if errors.As(err, &unavailable) || errors.Is(err, cachepub.ErrCacheUnavailable) {
+		readiness := cachepub.CacheInterrupted
 		if unavailable != nil {
 			readiness = unavailable.Readiness
 		}
@@ -2211,21 +2218,21 @@ func (s *Server) writeExploreError(ctx context.Context, w http.ResponseWriter, e
 }
 
 type ExploreCacheUnavailableResponse struct {
-	Error          string               `json:"error"`
-	Message        string               `json:"message"`
-	Readiness      query.CacheReadiness `json:"readiness" enum:"absent,building,interrupted,stale_schema,drifted"`
-	RecoveryAction string               `json:"recovery_action"`
+	Error          string                  `json:"error"`
+	Message        string                  `json:"message"`
+	Readiness      cachepub.CacheReadiness `json:"readiness" enum:"absent,building,interrupted,stale_schema,drifted"`
+	RecoveryAction string                  `json:"recovery_action"`
 }
 
 func (s *Server) writeExploreUnavailable(
 	ctx context.Context,
 	w http.ResponseWriter,
-	readiness query.CacheReadiness,
+	readiness cachepub.CacheReadiness,
 ) {
 	if s.analyticsCacheInitializingForContext(ctx) {
 		writeJSON(w, http.StatusServiceUnavailable, ExploreCacheUnavailableResponse{
 			Error: "analytical_cache_unavailable", Message: "The analytical cache is being prepared",
-			Readiness: query.CacheReadiness("building"),
+			Readiness: cachepub.CacheReadiness("building"),
 		})
 		return
 	}
@@ -2238,11 +2245,11 @@ func (s *Server) writeExploreUnavailable(
 // exploreAccountScope reads one account filter value: a virtual account key
 // from the account catalog, or an exact address matched on every source.
 func exploreAccountScope(value string) (search.AccountScope, error) {
-	if store.IsVirtualAccountKey(value) {
-		sourceID, address, unattributed, err := store.ParseVirtualAccountKey(value)
-		if err != nil {
-			return search.AccountScope{}, err
-		}
+	sourceID, address, unattributed, err := store.ParseAccountFilterValue(exploreFilterAccount, value)
+	if err != nil {
+		return search.AccountScope{}, err
+	}
+	if sourceID != 0 {
 		scope := search.AccountScope{SourceID: &sourceID, Unattributed: unattributed}
 		if !unattributed {
 			if address, err = search.ParseAccountAddress(address); err != nil {
@@ -2252,7 +2259,7 @@ func exploreAccountScope(value string) (search.AccountScope, error) {
 		}
 		return scope, nil
 	}
-	address, err := search.ParseAccountAddress(value)
+	address, err = search.ParseAccountAddress(address)
 	if err != nil {
 		return search.AccountScope{}, fmt.Errorf("account filter: %w", err)
 	}

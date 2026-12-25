@@ -28,7 +28,7 @@ func (s *Store) deriveEmailCalendarAfterCommit(ctx context.Context, id int64, ra
 	if err == nil {
 		err = s.refreshCommittedEmailCalendar(ctx, id, raw, parsed)
 	}
-	if err != nil {
+	if err != nil && (ctx.Err() != context.Canceled || !errors.Is(err, context.Canceled)) {
 		slog.Warn("derive email calendar after commit failed", "message_id", id, "error", err)
 	}
 }
@@ -178,6 +178,7 @@ func (s *Store) persistEmailCalendarPartsWith(ctx context.Context, tx *loggedTx,
 		return summary, err
 	}
 	for i := range prepared {
+		prepared[i].emailID = id
 		prepared[i].sender = parsed.GetFirstFrom().Email
 		prepared[i].forged = senderauth.Failed(parsed.AuthenticationResults)
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -33,7 +34,7 @@ const savedViewRunFixtureJSON = `{
 		"key":"message:42","kind":"email","anchor_message_id":42,
 		"occurred_at":"2026-08-18T07:00:00Z","match":{"semantic_score":0.91},
 		"source_id":3,"source_type":"gmail","source_identifier":"archive@example.com",
-		"message_type":"email","conversation_type":"thread","title":"Quarterly invoice",
+		"message_type":"email","conversation_type":"thread","is_draft": true, "title":"Quarterly invoice",
 		"preview":"Invoice details","sender_label":"Invoice Sender","matched_sender_identities":["archive@example.com"],
 		"matched_recipient_identities":["billing@example.com"],"message_count":1,
 		"has_attachments":true,"attachment_count":1,"attachment_size":2048,
@@ -84,6 +85,7 @@ func TestRunSavedViewDelegatesExecutionToTheDaemon(t *testing.T) {
 	assertions.Equal(savedview.ResultEntries, page.ResultKind)
 	requirements.Len(page.Rows, 1)
 	assertions.Equal("Quarterly invoice", page.Rows[0].Title)
+	assertions.True(page.Rows[0].IsDraft)
 	assertions.Equal("Invoice Sender", page.Rows[0].SenderLabel)
 	assertions.Equal(1, page.Returned())
 	requirements.NotNil(page.TotalCount)
@@ -106,11 +108,15 @@ func TestRunSavedViewDecodesGroupAndFilePages(t *testing.T) {
 		{
 			name: "groups",
 			body: `{"saved_view":` + savedViewFixtureJSON + `,"result_kind":"groups",
+				"scope_counts":[{"value":"conversation:812","count":0},{"value":"source:3","count":4}],
 				"groups":[{"key":"example.com","label":"example.com","count":4,"total_items":40,"estimated_bytes":512,"latest_at":"2026-08-18T07:00:00Z"}],
 				"total_count":1,"cache_revision":"cache-9","search_provenance":{}}`,
 			kind: savedview.ResultGroups,
 			want: func(t *testing.T, page *savedview.RunPage) {
 				t.Helper()
+				assert.Equal(t, []query.SavedViewScopeCount{
+					{Value: "conversation:812"}, {Value: "source:3", Count: 4},
+				}, page.ScopeCounts)
 				require.Len(t, page.Groups, 1)
 				assert.Equal(t, "example.com", page.Groups[0].Key)
 				assert.Equal(t, int64(4), page.Groups[0].Count)

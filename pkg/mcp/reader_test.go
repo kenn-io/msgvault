@@ -145,7 +145,7 @@ func TestReaderScopedMCP(t *testing.T) {
 	setScope([]int64{fixtures[1].source})
 	denied := call("get_attachment", map[string]any{"attachment_id": fixtures[0].attachment, "offset": 4, "length": 4, "sha256": chunk["sha256"]})
 	assertions.True(denied.IsError, "cached bytes require fresh scope")
-	// The complete permitted archive has the same native wire result.
+	// Compare the full archive except for marks loaded only by the embedded reader.
 	setScope([]int64{fixtures[0].source, fixtures[1].source, emptySource.ID})
 	nativeClientTransport, nativeServerTransport := sdkmcp.NewInMemoryTransports()
 	nativeCtx, nativeCancel := context.WithCancel(ctx)
@@ -173,12 +173,45 @@ func TestReaderScopedMCP(t *testing.T) {
 		requirements.False(expected.IsError)
 		actual := call(tc.name, tc.args)
 		requirements.False(actual.IsError)
-		want, err := json.Marshal(expected.StructuredContent)
-		requirements.NoError(err)
-		got, err := json.Marshal(actual.StructuredContent)
-		requirements.NoError(err)
-		assertions.JSONEq(string(want), string(got), tc.name)
-		assertions.Equal(expected.Content, actual.Content, tc.name)
+		withoutMarks := func(result *sdkmcp.CallToolResult) map[string]any {
+			out := payload(result)
+			if tc.name == "get_stats" || tc.name == "get_attachment" {
+				return out
+			}
+			requirements.Len(result.Content, 1)
+			content, ok := result.Content[0].(*sdkmcp.TextContent)
+			requirements.True(ok)
+			data, err := json.Marshal(result.StructuredContent)
+			requirements.NoError(err)
+			assertions.JSONEq(string(data), content.Text, tc.name)
+
+			rows := []any{out}
+			switch tc.name {
+			case "get_message":
+			case "list_thread":
+				rows, ok = out["messages"].([]any)
+				requirements.True(ok)
+			default:
+				rows, ok = out["data"].([]any)
+				requirements.True(ok)
+			}
+			for _, item := range rows {
+				row, ok := item.(map[string]any)
+				requirements.True(ok)
+				delete(row, "is_draft")
+				delete(row, "is_edited")
+				delete(row, "reactions")
+				if tc.name != "get_message" {
+					delete(row, "reply_to_message_id")
+					delete(row, "attachment_names")
+				}
+			}
+			return out
+		}
+		assertions.Equal(withoutMarks(expected), withoutMarks(actual), tc.name)
+		if tc.name == "get_stats" || tc.name == "get_attachment" {
+			assertions.Equal(expected.Content, actual.Content, tc.name)
+		}
 	}
 	for _, ids := range [][]int64{nil, {}} {
 		setScope(ids)

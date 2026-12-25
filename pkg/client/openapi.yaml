@@ -1207,6 +1207,10 @@ components:
         id:
           format: int64
           type: integer
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
         labels:
           items:
             type: string
@@ -1215,6 +1219,13 @@ components:
           type: string
         message_type:
           type: string
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
+          type: array
+        reply_to_message_id:
+          format: int64
+          type: integer
         sent_at:
           format: date-time
           type: string
@@ -1922,6 +1933,8 @@ components:
         account_id:
           format: int64
           type: integer
+        chat_handles:
+          type: boolean
         connection:
           type: string
         id:
@@ -1933,6 +1946,14 @@ components:
           type: string
         needs_full_reconcile:
           type: boolean
+        publish_policy:
+          enum:
+            - manual
+            - all
+          type: string
+          x-enum-names:
+            - CardDAVBookResponsePublishPolicyManual
+            - CardDAVBookResponsePublishPolicyAll
         subscribed:
           type: boolean
         url:
@@ -1947,6 +1968,7 @@ components:
         - subscribed
         - lookup_source
         - needs_full_reconcile
+        - publish_policy
       type: object
     CardDAVBookRolesExpectation:
       additionalProperties: false
@@ -1968,10 +1990,22 @@ components:
     CardDAVBookRolesRequest:
       additionalProperties: false
       properties:
+        chat_handles:
+          description: Include linked public chat handles on the write target. Omit to keep the setting while this book remains the target. Other books always store false.
+          type: boolean
         expected:
           $ref: "#/components/schemas/CardDAVBookRolesExpectation"
         lookup_source:
           type: boolean
+        publish_policy:
+          description: all publishes every eligible saved person on each sync and requires write_target; manual publishes only people you choose. Omit to keep the current write target’s policy. A book that stops being the write target returns to manual.
+          enum:
+            - manual
+            - all
+          type: string
+          x-enum-names:
+            - CardDAVBookRolesRequestPublishPolicyManual
+            - CardDAVBookRolesRequestPublishPolicyAll
         subscribed:
           type: boolean
         write_target:
@@ -3256,6 +3290,10 @@ components:
           items:
             $ref: "#/components/schemas/ImportedRecord"
           type: array
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
         labels:
           items:
             type: string
@@ -3267,6 +3305,15 @@ components:
           type: array
         message_type:
           type: string
+        raw_versions:
+          description: Earlier raw payloads replaced by later writes, oldest first
+          items:
+            $ref: "#/components/schemas/MessageRawVersion"
+          type: array
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
+          type: array
         received_at:
           format: date-time
           nullable: true
@@ -3408,6 +3455,10 @@ components:
       type: object
     CliSearchResponse:
       properties:
+        conversations:
+          items:
+            $ref: "#/components/schemas/ConversationHit"
+          type: array
         has_more:
           type: boolean
         hints:
@@ -3734,6 +3785,26 @@ components:
       required:
         - state
         - evidence
+      type: object
+    ConversationHit:
+      properties:
+        message:
+          $ref: "#/components/schemas/CLIQueryMessageSummary"
+        message_count:
+          format: int64
+          type: integer
+        newest_at:
+          format: date-time
+          type: string
+        participants:
+          items:
+            type: string
+          type: array
+      required:
+        - message
+        - newest_at
+        - message_count
+        - participants
       type: object
     ConversationParticipant:
       properties:
@@ -4121,6 +4192,10 @@ components:
           items:
             $ref: "#/components/schemas/BodySearchContext"
           type: array
+        conversations:
+          items:
+            $ref: "#/components/schemas/ConversationHit"
+          type: array
         count:
           format: int64
           type: integer
@@ -4210,6 +4285,9 @@ components:
           type: integer
         status:
           type: string
+        succeeded:
+          format: int64
+          type: integer
       required:
         - id
         - status
@@ -4266,12 +4344,15 @@ components:
     DeliveryPolicyQuery:
       additionalProperties: false
       properties:
+        domain:
+          type: string
         endpoint:
           type: string
         person_uid:
           type: string
-      required:
-        - person_uid
+        source_id:
+          format: int64
+          type: integer
       type: object
     DeliveryPolicyReceipt:
       properties:
@@ -4287,6 +4368,8 @@ components:
       type: object
     DeliveryPolicyState:
       properties:
+        domain:
+          type: string
         effective_policy:
           type: string
         endpoint:
@@ -4300,10 +4383,12 @@ components:
         revision:
           format: int64
           type: integer
+        source_id:
+          format: int64
+          type: integer
         stored_policy:
           type: string
       required:
-        - person_uid
         - revision
         - effective_policy
         - inheritance_source
@@ -4314,6 +4399,8 @@ components:
       properties:
         clear:
           type: boolean
+        domain:
+          type: string
         endpoint:
           type: string
         expected_revision:
@@ -4327,8 +4414,10 @@ components:
           type: string
         scope_acknowledgement:
           type: string
+        source_id:
+          format: int64
+          type: integer
       required:
-        - person_uid
         - expected_revision
         - reason
       type: object
@@ -5412,6 +5501,8 @@ components:
             - outside
             - unknown
           type: string
+        is_draft:
+          type: boolean
         key:
           type: string
         kind:
@@ -5706,6 +5797,7 @@ components:
             - account
             - inbox_state
             - read_state
+            - conversation_scope
           type: string
           x-enum-names:
             - ExploreFilterDimensionSource
@@ -5721,6 +5813,7 @@ components:
             - ExploreFilterDimensionAccount
             - ExploreFilterDimensionInboxState
             - ExploreFilterDimensionReadState
+            - ExploreFilterDimensionConversationScope
         values:
           items:
             type: string
@@ -7338,6 +7431,10 @@ components:
         id:
           format: int64
           type: integer
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
         labels:
           items:
             type: string
@@ -7350,9 +7447,16 @@ components:
           type: boolean
         message_type:
           type: string
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
+          type: array
         recipients:
           $ref: "#/components/schemas/MessageRecipients"
           description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
+        reply_to_message_id:
+          format: int64
+          type: integer
         score:
           $ref: "#/components/schemas/ScoreBreakdown"
         sent_at:
@@ -9323,6 +9427,10 @@ components:
         attachment_count:
           format: int64
           type: integer
+        attachment_names:
+          items:
+            type: string
+          type: array
         attachments:
           items:
             $ref: "#/components/schemas/AttachmentInfo"
@@ -9379,6 +9487,10 @@ components:
           items:
             $ref: "#/components/schemas/ImportedRecord"
           type: array
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
         is_from_me:
           type: boolean
         labels:
@@ -9393,6 +9505,15 @@ components:
           type: array
         message_type:
           type: string
+        raw_versions:
+          description: Earlier raw payloads replaced by later writes, oldest first
+          items:
+            $ref: "#/components/schemas/MessageRawVersion"
+          type: array
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
+          type: array
         recipients:
           $ref: "#/components/schemas/MessageRecipients"
           description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
@@ -9459,6 +9580,8 @@ components:
           format: int64
           type: integer
         snippet:
+          type: string
+        source_conversation_id:
           type: string
         source_id:
           format: int64
@@ -9618,6 +9741,27 @@ components:
         - page_size
         - messages
       type: object
+    MessageRawVersion:
+      properties:
+        raw_format:
+          type: string
+        replaced_at:
+          format: date-time
+          type: string
+      required:
+        - replaced_at
+        - raw_format
+      type: object
+    MessageReaction:
+      properties:
+        type:
+          type: string
+        value:
+          type: string
+      required:
+        - type
+        - value
+      type: object
     MessageRecipients:
       properties:
         bcc:
@@ -9734,6 +9878,10 @@ components:
         attachment_count:
           format: int64
           type: integer
+        attachment_names:
+          items:
+            type: string
+          type: array
         bcc:
           items:
             type: string
@@ -9762,15 +9910,26 @@ components:
         id:
           format: int64
           type: integer
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
         labels:
           items:
             type: string
           type: array
         message_type:
           type: string
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
+          type: array
         recipients:
           $ref: "#/components/schemas/MessageRecipients"
           description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
+        reply_to_message_id:
+          format: int64
+          type: integer
         sent_at:
           type: string
         size_bytes:
@@ -16559,6 +16718,17 @@ components:
         - identifier
         - removed
       type: object
+    RenameRequest:
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        new_name:
+          type: string
+      required:
+        - name
+        - new_name
+      type: object
     Result:
       properties:
         blockers:
@@ -16646,6 +16816,10 @@ components:
           type: array
         saved_view:
           $ref: "#/components/schemas/SavedView"
+        scope_counts:
+          items:
+            $ref: "#/components/schemas/SavedViewScopeCount"
+          type: array
         search_deletion_scope:
           type: string
         search_provenance:
@@ -16705,6 +16879,7 @@ components:
             - inbox_state
             - read_state
             - source
+            - conversation_scope
             - identity
             - participant
             - domain
@@ -16722,6 +16897,7 @@ components:
             - SavedViewFilterFieldInboxState
             - SavedViewFilterFieldReadState
             - SavedViewFilterFieldSource
+            - SavedViewFilterFieldConversationScope
             - SavedViewFilterFieldIdentity
             - SavedViewFilterFieldParticipant
             - SavedViewFilterFieldDomain
@@ -16751,6 +16927,17 @@ components:
         - field
         - operator
         - values
+      type: object
+    SavedViewScopeCount:
+      properties:
+        count:
+          format: int64
+          type: integer
+        value:
+          type: string
+      required:
+        - value
+        - count
       type: object
     SavedViewSort:
       additionalProperties: false
@@ -16984,6 +17171,12 @@ components:
             format: int64
             type: integer
           type: array
+        conversations:
+          items:
+            $ref: "#/components/schemas/ConversationHit"
+          type: array
+        has_more:
+          type: boolean
         hints:
           items:
             $ref: "#/components/schemas/SearchHint"
@@ -18662,6 +18855,10 @@ components:
         attachment_count:
           format: int64
           type: integer
+        attachment_names:
+          items:
+            type: string
+          type: array
         cc:
           items:
             $ref: "#/components/schemas/Address"
@@ -18677,6 +18874,17 @@ components:
         has_raw:
           type: boolean
         id:
+          format: int64
+          type: integer
+        is_draft:
+          type: boolean
+        is_edited:
+          type: boolean
+        reactions:
+          items:
+            $ref: "#/components/schemas/MessageReaction"
+          type: array
+        reply_to_message_id:
           format: int64
           type: integer
         sent_at:
@@ -19614,7 +19822,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.141.0
+  version: 5.154.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -21518,7 +21726,7 @@ paths:
             format: int64
             minimum: 1
             type: integer
-        - description: Refuse with carddav_publication_changed unless the person is published in this book and it is the write target
+        - description: Require the current write target and any existing publication to match this book or return carddav_publication_changed. For an unpublished person, record an exclusion from automatic publication.
           in: query
           name: expected_address_book_id
           schema:
@@ -22415,6 +22623,56 @@ paths:
       summary: List collections for CLI output
       tags:
         - API
+    patch:
+      operationId: renameCLICollection
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RenameRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MutationResult"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiHTTPError"
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiHTTPError"
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiHTTPError"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiHTTPError"
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiHTTPError"
+          description: Service Unavailable
+      security:
+        - apiKey: []
+      summary: Rename a collection for CLI use
+      tags:
+        - CLI
     post:
       operationId: createCLICollection
       requestBody:
@@ -23704,6 +23962,11 @@ paths:
           name: include_snippet
           schema:
             type: boolean
+        - description: Group results by conversation
+          in: query
+          name: group_by
+          schema:
+            type: string
         - description: Search query; full text accepts standalone pipe-separated OR alternatives
           in: query
           name: q
@@ -23725,6 +23988,11 @@ paths:
         - description: Message type filter; repeat or comma-separate for multiple values
           in: query
           name: message_type
+          schema:
+            type: string
+        - description: Order matches by date (default) or relevance
+          in: query
+          name: sort
           schema:
             type: string
         - description: "Source deletion scope: active (default), deleted, or any"
@@ -31262,7 +31530,7 @@ paths:
         - API
   /api/v1/people/delivery-policy/read:
     post:
-      description: Returns stored and effective policy, inheritance source, canonical UID, saved address, and delivery policy revision. Pass that revision as expected_revision on a write. Omit endpoint to inspect the person-wide default.
+      description: Choose exactly one of person_uid (optionally with a saved email endpoint), source_id or an exact lowercase ASCII domain. Returns stored and effective policy, inheritance source, reason and revision. Person and address reads exclude account rules. Pass that revision as expected_revision on a write.
       operationId: getDeliveryPolicy
       requestBody:
         content:
@@ -31315,12 +31583,12 @@ paths:
           description: Error
       security:
         - apiKey: []
-      summary: Inspect an exact contact delivery policy
+      summary: Inspect a delivery policy
       tags:
         - API
   /api/v1/people/delivery-policy/write:
     post:
-      description: Owner only. Sets draft_only or send_allowed, or clears an override when clear is true. Requires expected_revision from getDeliveryPolicy and a reason. Approving the person-wide default requires scope_acknowledgement person_all_routes.
+      description: Owner only. Use the same single target as getDeliveryPolicy. Set draft_only or send_allowed, or clear an override with clear=true. Only source_id accepts off, which blocks all sending on that account. Requires expected_revision from getDeliveryPolicy and a reason. Person and address receipts exclude account rules. Approving the person-wide default requires scope_acknowledgement person_all_routes.
       operationId: writeDeliveryPolicy
       requestBody:
         content:
@@ -31379,7 +31647,7 @@ paths:
           description: Error
       security:
         - apiKey: []
-      summary: Set or clear a contact delivery policy
+      summary: Set or clear a delivery policy
       tags:
         - API
   /api/v1/people/directory:
@@ -36261,6 +36529,11 @@ paths:
     get:
       operationId: deepSearch
       parameters:
+        - description: Group results by conversation (requires scope=body)
+          in: query
+          name: group_by
+          schema:
+            type: string
         - description: Search query; full text accepts standalone pipe-separated OR alternatives
           in: query
           name: q
@@ -36480,6 +36753,11 @@ paths:
     get:
       operationId: fastSearch
       parameters:
+        - description: Group results by conversation
+          in: query
+          name: group_by
+          schema:
+            type: string
         - description: Search query; full text accepts standalone pipe-separated OR alternatives
           in: query
           name: q
@@ -36645,6 +36923,12 @@ paths:
         - description: Maximum number of rows to return
           in: query
           name: limit
+          schema:
+            format: int64
+            type: integer
+        - description: Restrict to one archived source
+          in: query
+          name: source_id
           schema:
             format: int64
             type: integer
@@ -38639,6 +38923,31 @@ paths:
           name: before
           schema:
             type: string
+        - description: Sender phone/address filter
+          in: query
+          name: contact_phone
+          schema:
+            type: string
+        - description: Sender display-name filter
+          in: query
+          name: contact_name
+          schema:
+            type: string
+        - description: Source type filter
+          in: query
+          name: source_type
+          schema:
+            type: string
+        - description: Label filter
+          in: query
+          name: label
+          schema:
+            type: string
+        - description: Named time period
+          in: query
+          name: time_period
+          schema:
+            type: string
       responses:
         "200":
           content:
@@ -38924,6 +39233,31 @@ paths:
         - description: Search query
           in: query
           name: search_query
+          schema:
+            type: string
+        - description: Sender phone/address filter
+          in: query
+          name: contact_phone
+          schema:
+            type: string
+        - description: Sender display-name filter
+          in: query
+          name: contact_name
+          schema:
+            type: string
+        - description: Source type filter
+          in: query
+          name: source_type
+          schema:
+            type: string
+        - description: Label filter
+          in: query
+          name: label
+          schema:
+            type: string
+        - description: Named time period
+          in: query
+          name: time_period
           schema:
             type: string
       responses:
