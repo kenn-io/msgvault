@@ -1,4 +1,4 @@
-package tui
+package settings
 
 import (
 	"context"
@@ -14,25 +14,25 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// SettingsBackend is the daemon settings boundary used by the TUI. The TUI
+// Backend is the daemon settings boundary used by the TUI. The TUI
 // intentionally owns these provider-neutral types instead of depending on a
 // generated HTTP client contract.
-type SettingsBackend interface {
-	LoadSettings(ctx context.Context) (SettingsSnapshot, error)
-	SaveSettings(ctx context.Context, request SettingsSaveRequest) (SettingsSnapshot, error)
+type Backend interface {
+	LoadSettings(ctx context.Context) (Snapshot, error)
+	SaveSettings(ctx context.Context, request SaveRequest) (Snapshot, error)
 	// RestartDaemon restarts the daemon and returns once the new process
 	// answers.
 	RestartDaemon(ctx context.Context) error
 }
 
-// SettingsConflictScope identifies which optimistic-concurrency token became
+// ConflictScope identifies which optimistic-concurrency token became
 // stale. Config and provider credentials are separate persistence domains.
-type SettingsConflictScope string
+type ConflictScope string
 
 const (
-	SettingsConflictConfig            SettingsConflictScope = "config"
-	SettingsConflictCredentials       SettingsConflictScope = "credentials"
-	SettingsConflictPeopleCredentials SettingsConflictScope = "people_credentials"
+	ConflictConfig            ConflictScope = "config"
+	ConflictCredentials       ConflictScope = "credentials"
+	ConflictPeopleCredentials ConflictScope = "people_credentials"
 )
 
 // ErrRestartUnconfirmed reports that a restart request got no confirmation in
@@ -40,69 +40,69 @@ const (
 // have received the request.
 var ErrRestartUnconfirmed = errors.New("msgvault restart not confirmed")
 
-// SettingsConflictError reports an optimistic-concurrency conflict. The TUI
+// ConflictError reports an optimistic-concurrency conflict. The TUI
 // reloads the latest snapshot and reapplies the user's unsaved drafts.
-type SettingsConflictError struct {
-	Scope SettingsConflictScope
+type ConflictError struct {
+	Scope ConflictScope
 	Err   error
 }
 
-func (e *SettingsConflictError) Error() string {
+func (e *ConflictError) Error() string {
 	if e == nil || e.Err == nil {
 		return "settings changed concurrently"
 	}
 	return e.Err.Error()
 }
 
-func (e *SettingsConflictError) Unwrap() error {
+func (e *ConflictError) Unwrap() error {
 	if e == nil {
 		return nil
 	}
 	return e.Err
 }
 
-// SettingsPartialSaveError reports that the backend committed only a subset
+// PartialSaveError reports that the backend committed only a subset
 // of the requested keys. SavedKeys lets the TUI clear those drafts while
 // retaining every mutation that still needs attention.
-type SettingsPartialSaveError struct {
+type PartialSaveError struct {
 	SavedKeys []string
 	Err       error
 }
 
-func (e *SettingsPartialSaveError) Error() string {
+func (e *PartialSaveError) Error() string {
 	if e == nil || e.Err == nil {
 		return "settings were only partially saved"
 	}
 	return e.Err.Error()
 }
 
-func (e *SettingsPartialSaveError) Unwrap() error {
+func (e *PartialSaveError) Unwrap() error {
 	if e == nil {
 		return nil
 	}
 	return e.Err
 }
 
-// SettingKind identifies the editor and renderer for one setting.
-type SettingKind string
+// Kind identifies the editor and renderer for one setting.
+type Kind string
 
 const (
-	SettingKindString      SettingKind = "string"
-	SettingKindInteger     SettingKind = "integer"
-	SettingKindNumber      SettingKind = "number"
-	SettingKindBoolean     SettingKind = "boolean"
-	SettingKindStringArray SettingKind = "string_array"
-	SettingKindSecret      SettingKind = "secret"
+	KindString      Kind = "string"
+	KindInteger     Kind = "integer"
+	KindNumber      Kind = "number"
+	KindBoolean     Kind = "boolean"
+	KindStringArray Kind = "string_array"
+	KindSecret      Kind = "secret"
 )
 
-// SettingsGroup is a daemon-described settings category.
-type SettingsGroup struct {
+// Group is a daemon-described settings category.
+type Group struct {
 	ID    string
 	Label string
 }
 
-// SettingValidation describes safe, non-secret input constraints.
-type SettingValidation struct {
+// Validation describes safe, non-secret input constraints.
+type Validation struct {
 	Hint     string
 	Required bool
 	Minimum  *float64
@@ -118,9 +118,9 @@ type SecretSettingState struct {
 	Hint       string
 }
 
-// SettingValue mirrors the daemon's explicit scalar union without importing a
+// Value mirrors the daemon's explicit scalar union without importing a
 // generated API package into the TUI.
-type SettingValue struct {
+type Value struct {
 	String  *string
 	Integer *int
 	Number  *float64
@@ -128,33 +128,33 @@ type SettingValue struct {
 	Strings *[]string
 }
 
-// SettingField describes one daemon-managed setting.
-type SettingField struct {
+// Field describes one daemon-managed setting.
+type Field struct {
 	Key             string
 	CredentialID    string
 	Group           string
 	Label           string
 	Description     string
-	Kind            SettingKind
-	Value           *SettingValue
+	Kind            Kind
+	Value           *Value
 	Secret          *SecretSettingState
 	Options         []string
 	ReadOnly        bool
 	RestartRequired bool
-	Validation      SettingValidation
+	Validation      Validation
 }
 
-// SettingsSnapshot is one ETag-addressed settings read.
-type SettingsSnapshot struct {
+// Snapshot is one ETag-addressed settings read.
+type Snapshot struct {
 	ETag           string
 	CredentialETag string
-	Groups         []SettingsGroup
-	Fields         []SettingField
+	Groups         []Group
+	Fields         []Field
 	PendingRestart bool
 }
 
 // CredentialUpdate is a write-only provider-credential mutation. It is kept
-// separate from SettingUpdate so callers cannot accidentally send secrets to
+// separate from Update so callers cannot accidentally send secrets to
 // PATCH /settings.
 type CredentialUpdate struct {
 	Key          string
@@ -171,18 +171,18 @@ type ConfigSecretUpdate struct {
 	Value  string
 }
 
-// SettingUpdate is one non-secret PATCH /settings mutation.
-type SettingUpdate struct {
+// Update is one non-secret PATCH /settings mutation.
+type Update struct {
 	Key   string
-	Value *SettingValue
+	Value *Value
 }
 
-// SettingsSaveRequest carries both concurrency tokens while keeping config
+// SaveRequest carries both concurrency tokens while keeping config
 // and credential mutations on distinct lanes for the daemon adapter.
-type SettingsSaveRequest struct {
+type SaveRequest struct {
 	ConfigETag     string
 	CredentialETag string
-	Updates        []SettingUpdate
+	Updates        []Update
 	ConfigSecrets  []ConfigSecretUpdate
 	Credentials    []CredentialUpdate
 }
@@ -200,14 +200,14 @@ type settingsState struct {
 	narrowFields          bool
 	scrollOffset          int
 
-	groups             []SettingsGroup
-	fields             []SettingField
+	groups             []Group
+	fields             []Field
 	etag               string
 	credentialETag     string
 	pendingRestart     bool
 	groupCursor        int
 	rowCursor          int
-	drafts             map[string]SettingUpdate
+	drafts             map[string]Update
 	configSecretDrafts map[string]ConfigSecretUpdate
 	credentialDrafts   map[string]CredentialUpdate
 	status             string
@@ -226,7 +226,7 @@ func newSettingsState() settingsState {
 	input.CharLimit = 2048
 	input.SetWidth(48)
 	return settingsState{
-		drafts:             make(map[string]SettingUpdate),
+		drafts:             make(map[string]Update),
 		configSecretDrafts: make(map[string]ConfigSecretUpdate),
 		credentialDrafts:   make(map[string]CredentialUpdate),
 		editor:             input,
@@ -237,34 +237,6 @@ func (s settingsState) dirty() bool {
 	return len(s.drafts) > 0 || len(s.configSecretDrafts) > 0 || len(s.credentialDrafts) > 0
 }
 
-// settingsShortcutAvailable reports whether comma is a shell command in the
-// current interaction state. Active text inputs own printable characters.
-func (m Model) settingsShortcutAvailable() bool {
-	if m.modal != modalNone {
-		return false
-	}
-	switch m.mode {
-	case modePeople:
-		if m.peopleState.form.overlay != peopleOverlayNone || m.peopleState.directory.SearchActive {
-			return false
-		}
-		if (m.peopleState.level == peopleLevelMessage ||
-			m.peopleState.level == peopleLevelActivityMessage) && m.detailSearchActive {
-			return false
-		}
-		return m.peopleState.level != peopleLevelMeetingDetail || !m.meetingState.detailSearchActive
-	case modeMeetings:
-		return !m.meetingState.searchActive &&
-			(m.meetingState.level != meetingLevelDetail || !m.meetingState.detailSearchActive)
-	case modeTexts:
-		return !m.inlineSearchActive &&
-			(m.textState.level != textLevelDetail || !m.detailSearchActive)
-	default:
-		return !m.inlineSearchActive &&
-			(m.level != levelMessageDetail || !m.detailSearchActive)
-	}
-}
-
 func (s settingsState) currentGroup() string {
 	if s.groupCursor < 0 || s.groupCursor >= len(s.groups) {
 		return ""
@@ -272,9 +244,9 @@ func (s settingsState) currentGroup() string {
 	return s.groups[s.groupCursor].ID
 }
 
-func (s settingsState) currentFields() []SettingField {
+func (s settingsState) currentFields() []Field {
 	group := s.currentGroup()
-	result := make([]SettingField, 0)
+	result := make([]Field, 0)
 	for _, field := range s.fields {
 		if field.Group == group {
 			result = append(result, field)
@@ -283,22 +255,22 @@ func (s settingsState) currentFields() []SettingField {
 	return result
 }
 
-func (s settingsState) selectedField() (SettingField, bool) {
+func (s settingsState) selectedField() (Field, bool) {
 	fields := s.currentFields()
 	if s.rowCursor < 0 || s.rowCursor >= len(fields) {
-		return SettingField{}, false
+		return Field{}, false
 	}
 	return fields[s.rowCursor], true
 }
 
 type settingsLoadedMsg struct {
-	snapshot  SettingsSnapshot
+	snapshot  Snapshot
 	err       error
 	requestID uint64
 }
 
 type settingsSavedMsg struct {
-	snapshot  SettingsSnapshot
+	snapshot  Snapshot
 	err       error
 	requestID uint64
 	conflict  bool
@@ -310,7 +282,7 @@ type settingsSavedMsg struct {
 type settingsRestartedMsg struct {
 	err       error
 	requestID uint64
-	snapshot  SettingsSnapshot
+	snapshot  Snapshot
 	reloadErr error
 	// peopleStatus and peopleStatusErr carry the people inference status
 	// reloaded from the restarted daemon; both stay nil when it wasn't shown.
@@ -322,7 +294,7 @@ type settingsRestartedMsg struct {
 // stalled daemon can't leave Settings waiting.
 const settingsRestartCheckTimeout = 15 * time.Second
 
-func (m Model) openSettings() (tea.Model, tea.Cmd) {
+func (m Model) openSettings() (Model, tea.Cmd) {
 	m.settings = newSettingsState()
 	m.settings.active = true
 	m.settings.loading = true
@@ -341,7 +313,7 @@ func (m Model) openSettings() (tea.Model, tea.Cmd) {
 	}
 }
 
-func (m Model) handleSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleSettingsLoaded(msg settingsLoadedMsg) (Model, tea.Cmd) {
 	if !m.settings.active || msg.requestID != m.settings.requestID {
 		return m, nil
 	}
@@ -386,7 +358,7 @@ func (m Model) settingsRestartOffered() bool {
 	}
 }
 
-func (m Model) restartSettingsDaemon() (tea.Model, tea.Cmd) {
+func (m Model) restartSettingsDaemon() (Model, tea.Cmd) {
 	var closeCmd tea.Cmd
 	if m.settings.peopleControls.active {
 		m = m.closePeopleInferenceControls()
@@ -413,7 +385,7 @@ func (m Model) restartSettingsDaemon() (tea.Model, tea.Cmd) {
 
 // handleSettingsRestarted keeps the user in Settings and shows settings as the
 // new daemon reports them.
-func (m Model) handleSettingsRestarted(msg settingsRestartedMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleSettingsRestarted(msg settingsRestartedMsg) (Model, tea.Cmd) {
 	if !m.settings.active || msg.requestID != m.settings.requestID {
 		return m, nil
 	}
@@ -442,11 +414,11 @@ func (m *Model) failSettingsRestart(err error) {
 	}
 }
 
-func (m *Model) applySettingsSnapshot(snapshot SettingsSnapshot, preserveDrafts bool) {
+func (m *Model) applySettingsSnapshot(snapshot Snapshot, preserveDrafts bool) {
 	previousDrafts := m.settings.drafts
 	previousConfigSecretDrafts := m.settings.configSecretDrafts
 	previousCredentialDrafts := m.settings.credentialDrafts
-	fields := make([]SettingField, 0, len(snapshot.Fields))
+	fields := make([]Field, 0, len(snapshot.Fields))
 	availableGroups := make(map[string]bool)
 	for _, field := range snapshot.Fields {
 		if strings.HasPrefix(field.Key, "web.") {
@@ -456,7 +428,7 @@ func (m *Model) applySettingsSnapshot(snapshot SettingsSnapshot, preserveDrafts 
 		availableGroups[field.Group] = true
 	}
 
-	groups := make([]SettingsGroup, 0, len(snapshot.Groups))
+	groups := make([]Group, 0, len(snapshot.Groups))
 	seenGroups := make(map[string]bool)
 	for _, group := range snapshot.Groups {
 		if !availableGroups[group.ID] || seenGroups[group.ID] {
@@ -469,7 +441,7 @@ func (m *Model) applySettingsSnapshot(snapshot SettingsSnapshot, preserveDrafts 
 		if seenGroups[field.Group] {
 			continue
 		}
-		groups = append(groups, SettingsGroup{ID: field.Group, Label: settingsGroupLabel(field.Group)})
+		groups = append(groups, Group{ID: field.Group, Label: settingsGroupLabel(field.Group)})
 		seenGroups[field.Group] = true
 	}
 
@@ -488,7 +460,7 @@ func (m *Model) applySettingsSnapshot(snapshot SettingsSnapshot, preserveDrafts 
 	m.clampSettingsRow()
 
 	if !preserveDrafts {
-		m.settings.drafts = make(map[string]SettingUpdate)
+		m.settings.drafts = make(map[string]Update)
 		m.settings.configSecretDrafts = make(map[string]ConfigSecretUpdate)
 		m.settings.credentialDrafts = make(map[string]CredentialUpdate)
 		m.settings.status = ""
@@ -496,13 +468,13 @@ func (m *Model) applySettingsSnapshot(snapshot SettingsSnapshot, preserveDrafts 
 		return
 	}
 
-	editable := make(map[string]SettingField, len(fields))
+	editable := make(map[string]Field, len(fields))
 	for _, field := range fields {
 		if !field.ReadOnly {
 			editable[field.Key] = field
 		}
 	}
-	m.settings.drafts = make(map[string]SettingUpdate, len(previousDrafts))
+	m.settings.drafts = make(map[string]Update, len(previousDrafts))
 	m.settings.configSecretDrafts = make(map[string]ConfigSecretUpdate, len(previousConfigSecretDrafts))
 	m.settings.credentialDrafts = make(map[string]CredentialUpdate, len(previousCredentialDrafts))
 	for key, draft := range previousDrafts {
@@ -512,13 +484,13 @@ func (m *Model) applySettingsSnapshot(snapshot SettingsSnapshot, preserveDrafts 
 	}
 	for key, draft := range previousConfigSecretDrafts {
 		field, ok := editable[key]
-		if ok && field.Kind == SettingKindSecret && settingCredentialID(field) == "" {
+		if ok && field.Kind == KindSecret && settingCredentialID(field) == "" {
 			m.settings.configSecretDrafts[key] = draft
 		}
 	}
 	for key, draft := range previousCredentialDrafts {
 		field, ok := editable[key]
-		if ok && field.Kind == SettingKindSecret && settingCredentialID(field) == draft.CredentialID {
+		if ok && field.Kind == KindSecret && settingCredentialID(field) == draft.CredentialID {
 			m.settings.credentialDrafts[key] = draft
 		}
 	}
@@ -546,7 +518,7 @@ func (m *Model) clampSettingsRow() {
 	m.settings.rowCursor = min(max(m.settings.rowCursor, 0), len(fields)-1)
 }
 
-func (m Model) saveSettings() (tea.Model, tea.Cmd) {
+func (m Model) saveSettings() (Model, tea.Cmd) {
 	if m.settings.saving || !m.settings.dirty() {
 		if !m.settings.dirty() {
 			m.settings.status, m.settings.scrollOffset = "No unsaved changes.", 0
@@ -568,7 +540,7 @@ func (m Model) saveSettings() (tea.Model, tea.Cmd) {
 	m.settingsRequestID++
 	m.settings.requestID = m.settingsRequestID
 	requestID := m.settingsRequestID
-	request := SettingsSaveRequest{
+	request := SaveRequest{
 		ConfigETag:     m.settings.etag,
 		CredentialETag: m.settings.credentialETag,
 		Updates:        updates,
@@ -577,8 +549,8 @@ func (m Model) saveSettings() (tea.Model, tea.Cmd) {
 	}
 	return m, func() tea.Msg {
 		snapshot, err := backend.SaveSettings(context.Background(), request)
-		var conflict *SettingsConflictError
-		var partial *SettingsPartialSaveError
+		var conflict *ConflictError
+		var partial *PartialSaveError
 		if !errors.As(err, &conflict) && !errors.As(err, &partial) {
 			return settingsSavedMsg{snapshot: snapshot, err: err, requestID: requestID}
 		}
@@ -596,8 +568,8 @@ func (m Model) saveSettings() (tea.Model, tea.Cmd) {
 	}
 }
 
-func (m Model) orderedSettingsUpdates() []SettingUpdate {
-	updates := make([]SettingUpdate, 0, len(m.settings.drafts))
+func (m Model) orderedSettingsUpdates() []Update {
+	updates := make([]Update, 0, len(m.settings.drafts))
 	seen := make(map[string]bool, len(m.settings.drafts))
 	for _, field := range m.settings.fields {
 		if update, ok := m.settings.drafts[field.Key]; ok {
@@ -662,7 +634,7 @@ func (m Model) orderedConfigSecretUpdates() []ConfigSecretUpdate {
 	return updates
 }
 
-func (m Model) handleSettingsSaved(msg settingsSavedMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleSettingsSaved(msg settingsSavedMsg) (Model, tea.Cmd) {
 	if !m.settings.active || msg.requestID != m.settings.requestID {
 		return m, nil
 	}
@@ -704,14 +676,14 @@ func (m Model) redactSettingsSecrets(message string) string {
 	secrets := make([]string, 0, len(m.settings.configSecretDrafts)+len(m.settings.credentialDrafts))
 	for key, draft := range m.settings.configSecretDrafts {
 		field, ok := m.settingFieldByKey(key)
-		if !ok || field.Kind != SettingKindSecret || draft.Value == "" {
+		if !ok || field.Kind != KindSecret || draft.Value == "" {
 			continue
 		}
 		secrets = append(secrets, draft.Value)
 	}
 	for key, draft := range m.settings.credentialDrafts {
 		field, ok := m.settingFieldByKey(key)
-		if !ok || field.Kind != SettingKindSecret || draft.Value == "" {
+		if !ok || field.Kind != KindSecret || draft.Value == "" {
 			continue
 		}
 		secrets = append(secrets, draft.Value)
@@ -725,18 +697,18 @@ func (m Model) redactSettingsSecrets(message string) string {
 	return message
 }
 
-func (m Model) settingFieldByKey(key string) (SettingField, bool) {
+func (m Model) settingFieldByKey(key string) (Field, bool) {
 	for _, field := range m.settings.fields {
 		if field.Key == key {
 			return field, true
 		}
 	}
-	return SettingField{}, false
+	return Field{}, false
 }
 
-func (m *Model) setSettingsDraft(field SettingField, update SettingUpdate) {
+func (m *Model) setSettingsDraft(field Field, update Update) {
 	if m.settings.drafts == nil {
-		m.settings.drafts = make(map[string]SettingUpdate)
+		m.settings.drafts = make(map[string]Update)
 	}
 	if reflect.DeepEqual(field.Value, update.Value) {
 		delete(m.settings.drafts, field.Key)
@@ -745,21 +717,21 @@ func (m *Model) setSettingsDraft(field SettingField, update SettingUpdate) {
 	}
 }
 
-func (m *Model) setCredentialDraft(field SettingField, update CredentialUpdate) {
+func (m *Model) setCredentialDraft(field Field, update CredentialUpdate) {
 	if m.settings.credentialDrafts == nil {
 		m.settings.credentialDrafts = make(map[string]CredentialUpdate)
 	}
 	m.settings.credentialDrafts[field.Key] = update
 }
 
-func (m *Model) setConfigSecretDraft(field SettingField, update ConfigSecretUpdate) {
+func (m *Model) setConfigSecretDraft(field Field, update ConfigSecretUpdate) {
 	if m.settings.configSecretDrafts == nil {
 		m.settings.configSecretDrafts = make(map[string]ConfigSecretUpdate)
 	}
 	m.settings.configSecretDrafts[field.Key] = update
 }
 
-func settingCredentialID(field SettingField) string {
+func settingCredentialID(field Field) string {
 	return strings.TrimSpace(field.CredentialID)
 }
 
@@ -771,7 +743,7 @@ func (m *Model) dropSavedSettingsDrafts(keys []string) {
 	}
 }
 
-func settingValueText(value *SettingValue) string {
+func settingValueText(value *Value) string {
 	if value == nil {
 		return ""
 	}
@@ -791,20 +763,20 @@ func settingValueText(value *SettingValue) string {
 	}
 }
 
-func settingUpdateText(update SettingUpdate) string {
+func settingUpdateText(update Update) string {
 	return settingValueText(update.Value)
 }
 
-func parseSettingInput(field SettingField, raw string) (*SettingValue, error) {
+func parseSettingInput(field Field, raw string) (*Value, error) {
 	trimmed := strings.TrimSpace(raw)
 	if field.Validation.Required && trimmed == "" {
 		return nil, errors.New("a value is required")
 	}
-	var value SettingValue
+	var value Value
 	switch field.Kind {
-	case SettingKindString:
+	case KindString:
 		value.String = &raw
-	case SettingKindInteger:
+	case KindInteger:
 		parsed, err := strconv.Atoi(trimmed)
 		if err != nil {
 			return nil, errors.New("enter a whole number")
@@ -813,7 +785,7 @@ func parseSettingInput(field SettingField, raw string) (*SettingValue, error) {
 		if err := validateSettingNumber(field.Validation, float64(parsed)); err != nil {
 			return nil, err
 		}
-	case SettingKindNumber:
+	case KindNumber:
 		parsed, err := strconv.ParseFloat(trimmed, 64)
 		if err != nil {
 			return nil, errors.New("enter a number")
@@ -822,7 +794,7 @@ func parseSettingInput(field SettingField, raw string) (*SettingValue, error) {
 		if err := validateSettingNumber(field.Validation, parsed); err != nil {
 			return nil, err
 		}
-	case SettingKindStringArray:
+	case KindStringArray:
 		items := make([]string, 0)
 		for item := range strings.SplitSeq(raw, ",") {
 			if item = strings.TrimSpace(item); item != "" {
@@ -836,7 +808,7 @@ func parseSettingInput(field SettingField, raw string) (*SettingValue, error) {
 	return &value, nil
 }
 
-func validateSettingNumber(validation SettingValidation, value float64) error {
+func validateSettingNumber(validation Validation, value float64) error {
 	if validation.Minimum != nil && value < *validation.Minimum {
 		return fmt.Errorf("value must be at least %s", strconv.FormatFloat(*validation.Minimum, 'g', -1, 64))
 	}
@@ -848,7 +820,7 @@ func validateSettingNumber(validation SettingValidation, value float64) error {
 
 // checkRestartedDaemon reloads settings from the restarted daemon, giving up
 // when it takes too long to answer.
-func checkRestartedDaemon(ctx context.Context, backend SettingsBackend, requestID uint64) settingsRestartedMsg {
+func checkRestartedDaemon(ctx context.Context, backend Backend, requestID uint64) settingsRestartedMsg {
 	ctx, cancel := context.WithTimeout(ctx, settingsRestartCheckTimeout)
 	defer cancel()
 	msg := settingsRestartedMsg{requestID: requestID}
@@ -885,7 +857,7 @@ func (m Model) settingsRestartedStatus(msg settingsRestartedMsg) (string, bool) 
 
 // settingsRestartKey handles R when the current Settings screen offers a
 // restart.
-func (m Model) settingsRestartKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
+func (m Model) settingsRestartKey(msg tea.KeyPressMsg) (Model, tea.Cmd, bool) {
 	if msg.String() != "R" || !m.settingsRestartOffered() {
 		return m, nil, false
 	}
