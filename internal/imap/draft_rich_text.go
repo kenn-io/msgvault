@@ -78,14 +78,22 @@ func paragraphBreak(gap, leftBlock, rightBlock string) bool {
 	return true
 }
 
-const draftInline = `b|strong|i|em|u|s|span|font|small|big|sub|sup|code|mark`
+const (
+	draftInline   = `b|strong|i|em|u|s|span|font|small|big|sub|sup|code|mark`
+	draftTagAttrs = `(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?` // a quoted value may hold ">"
+)
 
 var (
 	draftLeadingInlineEnds    = regexp.MustCompile(`(?i)^(?:\s*</(?:b|strong|i|em|u|s|span|font|a)\s*>)*`)
 	draftTrailingInlineStarts = regexp.MustCompile(`(?i)(?:<(?:b|strong|i|em|u|s|span|font|a)(?:\s[^<>]*)?>\s*)*$`)
 	// A bold tag's inline run, widened to its link; whitespace is text, never passed.
 	draftBoldEnd   = regexp.MustCompile(`(?i)^(?:</(?:` + draftInline + `|a)\s*>)*</(?:b|strong)\s*>(?:(?:</(?:` + draftInline + `)\s*>)*</a\s*>)?`)
-	draftBoldStart = regexp.MustCompile(`(?i)(?:<a(?:\s[^<>]*)?>(?:<(?:` + draftInline + `)(?:\s[^<>]*)?>)*)?<(?:b|strong)(?:\s[^<>]*)?>(?:<(?:` + draftInline + `|a)(?:\s[^<>]*)?>)*$`)
+	draftBoldStart = regexp.MustCompile(`(?i)(?:<a` + draftTagAttrs + `>(?:<(?:` + draftInline + `)` + draftTagAttrs + `>)*)?<(?:b|strong)` + draftTagAttrs + `>(?:<(?:` + draftInline + `|a)` + draftTagAttrs + `>)*$`)
+	// A position still inside a link, behind tags the runs above don't step over.
+	draftLinkOpen  = regexp.MustCompile(`(?i)<a` + draftTagAttrs + `>(?:<[a-z][\w:-]*` + draftTagAttrs + `>)*$`)
+	draftLinkClose = regexp.MustCompile(`(?i)^(?:</[^>]*>)*</a\s*>`)
+	// Elements that show something the plain text may leave out.
+	draftUnwritten = regexp.MustCompile(`(?i)<(?:br|hr|img|svg|video|audio|iframe|object|embed|canvas|input)\b`)
 )
 
 // appendDraftBreak adds a layout span for the newlines between the last text
@@ -116,14 +124,14 @@ func draftOutsideBold(original, plain string, spans []draftTextSpan, i, pos int)
 	at, next := -1, draftTextSpan{}
 	if i > 0 && marker(spans[i-1].end, pos) {
 		next = spans[i-1]
-		if tags := draftBoldEnd.FindString(original[next.htmlEnd:]); tags != "" {
+		if tags := draftBoldEnd.FindString(original[next.htmlEnd:]); tags != "" && !draftLinkClose.MatchString(original[next.htmlEnd+len(tags):]) {
 			at = next.htmlEnd + len(tags)
 		}
 	}
 	// Text touching the preceding span keeps that span's style.
 	if at < 0 && i < len(spans) && marker(pos, spans[i].start) && (i == 0 || spans[i-1].layout || spans[i-1].end != pos) {
 		next = spans[i]
-		if loc := draftBoldStart.FindStringIndex(original[:next.htmlStart]); loc != nil {
+		if loc := draftBoldStart.FindStringIndex(original[:next.htmlStart]); loc != nil && !draftLinkOpen.MatchString(original[:loc[0]]) {
 			at = loc[0]
 		}
 	}
@@ -284,7 +292,7 @@ func (m *draftTextMatcher) matchItem(from int, value string, bold, item bool) (i
 		}
 	}
 	offset, positions := m.match(from+skip, value)
-	if skip > 0 && (offset < 0 || !draftDecorationOnly(m.plain[from:from+skip+offset], bold, true)) {
+	if skip > 0 && draftTypedMarker.MatchString(value) && (offset < 0 || !draftDecorationOnly(m.plain[from:from+skip+offset], bold, true)) {
 		return m.match(from, value)
 	}
 	if offset < 0 {
@@ -314,6 +322,7 @@ func draftHTMLText(value string, before, after byte) string {
 }
 
 var draftListMarkers = regexp.MustCompile(`\n[ \t]*(?:-|[0-9]+\.) `)
+var draftTypedMarker = regexp.MustCompile(`^[ \t]*(?:-|[0-9]+\.) `)
 var draftPlainDecorations = regexp.MustCompile(`(?m)<https?://[^>\s]+>|\[image: [^\]\r\n]*\]|^\s*>+ ?|^-- ?$`)
 
 func draftDecorationOnly(gap string, bold, list bool) bool {
@@ -454,7 +463,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			}
 			listGap = listGap || (hidden == "" && tag == "li" && kind == xhtml.StartTagToken)
 			if hidden == "" && (tag == "ul" || tag == "ol") && kind == xhtml.StartTagToken {
-				if listDepth == 0 && len(spans) == 0 {
+				if listDepth == 0 && len(spans) == 0 && !draftUnwritten.MatchString(original[:start]) {
 					firstList = start
 				}
 				listDepth++

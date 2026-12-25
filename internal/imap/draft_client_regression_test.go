@@ -586,3 +586,25 @@ func TestDraftHTMLTypedListMarkers(t *testing.T) {
 		assert.Equal(t, "<div>Hi</div>"+tc.list, got)
 	}
 }
+
+func TestDraftHTMLRefusesUnsafeInsertion(t *testing.T) {
+	const struck = `<p><a href="https://example.org"><strike><b>Plan</b></strike></a></p>`
+	const list = "<ul><li>Plan</li></ul>"
+	for _, tc := range []struct{ markup, plain, edited, want string }{
+		{struck, "*Plan*", "See *Plan*", "touches formatting"},
+		{struck, "*Plan*", "*Plan* now", "touches formatting"},
+		{`<img src="cid:logo">` + list, "- Plan", "Agenda:\n- Plan", "touches formatting"},
+		{"<hr>" + list, "- Plan", "Agenda:\n- Plan", "touches formatting"},
+		{"<ol><li>1.</li><li>Plan</li></ol>", "1. Plan", "2. Ship", "alternatives differ"},
+	} {
+		_, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
+		assert.ErrorContains(t, err, tc.want, tc.markup+tc.edited)
+	}
+}
+
+func TestDraftHTMLInsertOutsideLinkWithAngleBracket(t *testing.T) {
+	const link = `<a title="a > b" href="https://example.org"><b>Plan</b></a>`
+	got, err := editDraftHTML("<p>"+link+"</p>", "*Plan*", "See *Plan* now")
+	require.NoError(t, err)
+	assert.Equal(t, "<p>See "+link+" now</p>", got)
+}
