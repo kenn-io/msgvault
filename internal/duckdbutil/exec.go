@@ -21,13 +21,25 @@ func (db DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Re
 		return nil, err
 	}
 	defer func() { _ = conn.Close() }()
-	return execOnce(ctx, conn, query)
+	return execOnce(ctx, conn, query, nil)
 }
 
-// Tx is a transaction that runs statements as DB does.
-type Tx struct {
-	*sql.Tx
+// txRunner is what Tx offers of its transaction. It leaves out Commit, which
+// would keep the connection of Tx reserved.
+type txRunner interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
 
+// Tx is a transaction that runs statements as DB does. It can only be rolled
+// back.
+type Tx struct {
+	txRunner
+
+	tx   *sql.Tx
 	conn *sql.Conn
 	// canceled closes when the context of BeginTx ends. database/sql then rolls
 	// the transaction back, and the connection must run nothing more for it.
@@ -44,23 +56,18 @@ func BeginTx(ctx context.Context, db *sql.DB) (*Tx, error) {
 	if err != nil {
 		return nil, errors.Join(err, conn.Close())
 	}
-	return &Tx{tx, conn, ctx.Done()}, nil
+	return &Tx{tx, tx, conn, ctx.Done()}, nil
 }
 
 // ExecContext runs query, which can hold several statements.
 func (tx *Tx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	if len(args) > 0 {
-		return tx.Tx.ExecContext(ctx, query, args...)
+		return tx.tx.ExecContext(ctx, query, args...)
 	}
-	select {
-	case <-tx.canceled:
-		return nil, sql.ErrTxDone
-	default:
-		return execOnce(ctx, tx.conn, query)
-	}
+	return execOnce(ctx, tx.conn, query, tx.canceled)
 }
 
 // Rollback ends the transaction and returns its connection to the pool.
 func (tx *Tx) Rollback() error {
-	return errors.Join(tx.Tx.Rollback(), tx.conn.Close())
+	return errors.Join(tx.tx.Rollback(), tx.conn.Close())
 }

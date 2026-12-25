@@ -28,11 +28,11 @@ func openExecTestDB(t *testing.T, memoryLimit string) *sql.DB {
 }
 
 // forEachRunner runs test with a DB and with a Tx.
-func forEachRunner(t *testing.T, memoryLimit string, test func(*testing.T, *sql.DB, execer)) {
+func forEachRunner(t *testing.T, memoryLimit string, test func(*testing.T, execer)) {
 	t.Helper()
 	t.Run("database", func(t *testing.T) {
 		db := openExecTestDB(t, memoryLimit)
-		test(t, db, DB{db})
+		test(t, DB{db})
 	})
 	t.Run("transaction", func(t *testing.T) {
 		db := openExecTestDB(t, memoryLimit)
@@ -40,12 +40,13 @@ func forEachRunner(t *testing.T, memoryLimit string, test func(*testing.T, *sql.
 		tx, err := BeginTx(context.WithoutCancel(t.Context()), db)
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, tx.Rollback()) })
-		test(t, db, tx)
+		test(t, tx)
 	})
 }
 
 func TestExecReportsChangedRowsAndRunsEveryStatement(t *testing.T) {
-	forEachRunner(t, "", func(t *testing.T, _ *sql.DB, runner execer) {
+	forEachRunner(t, "", func(t *testing.T, runner execer) {
+		t.Helper()
 		_, err := runner.ExecContext(t.Context(), "CREATE TABLE a (n INTEGER); INSERT INTO a VALUES (1), (2)")
 		require.NoError(t, err)
 		for _, insert := range []struct {
@@ -65,7 +66,8 @@ func TestExecReportsChangedRowsAndRunsEveryStatement(t *testing.T) {
 }
 
 func TestExecKeepsDuckDBErrorType(t *testing.T) {
-	forEachRunner(t, "4MB", func(t *testing.T, _ *sql.DB, runner execer) {
+	forEachRunner(t, "4MB", func(t *testing.T, runner execer) {
+		t.Helper()
 		_, err := runner.ExecContext(t.Context(), "CREATE TEMP TABLE big AS SELECT random() AS n FROM range(20000000)")
 		require.Error(t, err)
 		assert.True(t, IsOutOfMemory(err), "%v", err)
@@ -119,14 +121,38 @@ func TestCanceledTxRunsNothingMore(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	tx, err := BeginTx(ctx, db)
 	require.NoError(t, err)
-	cancel()
-	_, err = tx.ExecContext(t.Context(), "CREATE TABLE outside (n INTEGER)")
-	require.ErrorIs(t, err, sql.ErrTxDone)
+	// Cancel while a statement waits for the connection.
+	outcome := make(chan error, 1)
+	require.NoError(t, tx.conn.Raw(func(any) error {
+		go func() {
+			_, err := tx.ExecContext(t.Context(), "CREATE TABLE outside (n INTEGER)")
+			outcome <- err
+		}()
+		cancel()
+		return nil
+	}))
+	require.ErrorIs(t, <-outcome, sql.ErrTxDone)
 	// database/sql may have rolled the transaction back already.
 	if err := tx.Rollback(); err != nil {
 		require.ErrorIs(t, err, sql.ErrTxDone)
 	}
 
+	var tables int
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM duckdb_tables()").Scan(&tables))
+	assert.Zero(t, tables)
+}
+
+func TestRolledBackTxFreesTheConnectionAndRunsNothingMore(t *testing.T) {
+	db := openExecTestDB(t, "")
+	tx, err := BeginTx(t.Context(), db)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(), "CREATE TABLE undone (n INTEGER)")
+	require.NoError(t, err)
+	require.NoError(t, tx.Rollback())
+	_, err = tx.ExecContext(t.Context(), "CREATE TABLE outside (n INTEGER)")
+	require.ErrorIs(t, err, sql.ErrConnDone)
+
+	// The pool has one connection, so this waits unless Rollback returned it.
 	var tables int
 	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM duckdb_tables()").Scan(&tables))
 	assert.Zero(t, tables)

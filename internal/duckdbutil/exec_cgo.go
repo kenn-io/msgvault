@@ -21,7 +21,9 @@ const interruptInterval = 10 * time.Millisecond
 // execOnce runs query on conn in one step. The driver prepares a statement and
 // then executes it, and DuckDB plans it both times. Planning takes most of the
 // time of the long statements that build a small analytics cache.
-func execOnce(ctx context.Context, conn *sql.Conn, query string) (sql.Result, error) {
+//
+// It returns sql.ErrTxDone once ended is closed. A nil channel never ends.
+func execOnce(ctx context.Context, conn *sql.Conn, query string, ended <-chan struct{}) (sql.Result, error) {
 	var changed int64
 	err := conn.Raw(func(driverConn any) error {
 		duckConn, ok := driverConn.(*duckdb.Conn)
@@ -29,6 +31,13 @@ func execOnce(ctx context.Context, conn *sql.Conn, query string) (sql.Result, er
 			return fmt.Errorf("run statement: unexpected connection type %T", driverConn)
 		}
 		return duckdb.WithNativeConnection(duckConn, func(native mapping.Connection) error {
+			// The rollback of an ended transaction needs the connection lock that
+			// Raw holds, so it cannot come between this check and the statement.
+			select {
+			case <-ended:
+				return sql.ErrTxDone
+			default:
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
