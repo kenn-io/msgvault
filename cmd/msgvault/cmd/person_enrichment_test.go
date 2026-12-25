@@ -771,7 +771,7 @@ func TestPersonEnrichmentLookupOutcome(t *testing.T) {
 		{"retry_wait", "transient", "Waiting to retry"}, {"pending", "", "Waiting for the provider"}, {"succeeded", "", "Found"}, {"identity_rejected", "identity_rejected", "Not saved"},
 		{"terminal", "missing_identity", "profile link, or a name and a current company"},
 		{"suppressed", "suppressed", "opted out"}, {"terminal", "credential_rejected", "refused the API key"},
-		{"terminal", "payment_required", "out of credit"}, {"uncertain_start", "uncertain_start", "didn't answer"},
+		{"terminal", "payment_required", "out of credit"}, {"uncertain_start", "uncertain_start", "may still have accepted"},
 	} {
 		t.Run(tc.state+tc.class, func(t *testing.T) {
 			attempt := store.PersonEnrichmentAttempt{State: tc.state}
@@ -1002,4 +1002,36 @@ func TestPersonEnrichmentManualRetryAfterInterveningKeyRejection(t *testing.T) {
 	now = now.Add(2 * time.Minute)
 	run(first, "first")
 	assert.Equal(t, []string{"old-key", "old-key", "corrected-key"}, keys)
+}
+
+func TestPersonEnrichmentHistoryUncertainStart(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	provider, profile, _ := scheduleWorkerProfile(t, f, "dropped", "TEST_DROPPED_KEY")
+	_, _, err := f.Store.GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
+	require.NoError(t, err)
+	person := scheduleTestPerson(t, f, "dropped@example.test")
+	_, err = f.Store.SetPersonTrackingContext(ctx, person.ID, true)
+	require.NoError(t, err)
+	t.Setenv(provider.APIKeyEnv, "test-key")
+	deps := testPersonEnrichmentCommandDeps(t, personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}, f.Store)
+	deps.newManualWorker = func(st *store.Store, setup manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
+		gate, err := personenrichment.NewProviderBoundEgressGate(st, st, setup.hasher, setup.lookup)
+		require.NoError(t, err)
+		return personenrichment.NewWorker(st, st, *gate, map[string]personenrichment.ProviderFactory{provider.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+			return &scheduleFunctionProvider{start: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
+				return personenrichment.Attempt{}, errors.New("connection dropped")
+			}}, nil
+		}}, personenrichment.WorkerOptions{
+			PauseSince: setup.since, Owner: "manual-dropped", LeaseDuration: time.Minute, RenewEvery: 10 * time.Second,
+			Clock: time.Now, Jitter: func(delay time.Duration) time.Duration { return delay },
+			ProviderConfigs:      map[string]personenrichment.ProviderConfig{provider.Name: provider},
+			ProviderFingerprints: map[string]string{provider.Name: profile.Fingerprint},
+		})
+	}
+	_, _, err = executePersonEnrichmentCommand(t, deps, "", "run", "--person", strconv.FormatInt(person.ID, 10), "--provider", provider.Name, "--idempotency-key", "dropped")
+	require.NoError(t, err)
+	history, _, err := executePersonEnrichmentCommand(t, deps, "", "history")
+	require.NoError(t, err)
+	assert.Contains(t, history, "No clear answer: the provider may still have accepted and charged for the lookup")
 }

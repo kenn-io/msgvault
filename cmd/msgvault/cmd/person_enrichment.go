@@ -919,29 +919,27 @@ func enrichmentOutcome(a store.PersonEnrichmentAttempt, p personenrichment.Provi
 		default: // Report the attempt state below.
 		}
 	}
-	switch a.State {
-	case "succeeded":
-		return "Found"
-	case "identity_rejected":
-		return "Not saved: the provider didn't return this person"
-	case "suppressed":
+	if a.State == "suppressed" {
 		if a.AttemptCount > 0 {
 			return "Nothing saved: this person opted out"
 		}
 		return "Not sent: this person opted out"
-	case "terminal", "uncertain_start":
-		return "Failed: the provider didn't answer or returned an error"
-	case "retry_wait":
-		return "Waiting to retry after a temporary problem"
-	case "queued":
-		return "Waiting to start"
-	case "starting":
-		return "Starting the lookup"
-	case "pending":
-		return "Waiting for the provider"
-	default:
-		return "Unknown outcome"
 	}
+	if outcome, ok := enrichmentStateOutcomes[a.State]; ok {
+		return outcome
+	}
+	return "Unknown outcome"
+}
+
+var enrichmentStateOutcomes = map[string]string{
+	"succeeded":         "Found",
+	"identity_rejected": "Not saved: the provider didn't return this person",
+	"terminal":          "Failed: the provider didn't answer or returned an error",
+	"uncertain_start":   "No clear answer: the provider may still have accepted and charged for the lookup",
+	"retry_wait":        "Waiting to retry after a temporary problem",
+	"queued":            "Waiting to start",
+	"starting":          "Starting the lookup",
+	"pending":           "Waiting for the provider",
 }
 
 func newPersonEnrichmentHistoryCommand(deps personEnrichmentCommandDeps) *cobra.Command {
