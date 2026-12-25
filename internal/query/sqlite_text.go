@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -385,7 +384,8 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 	default:
 		orderBy = "last_message_at"
 	}
-	convName := parquetviews.WhatsAppChatNameSubquerySQL("c.id", "s.identifier", "conversation_participants", "participants", eligibleParticipantNameExpr("p"))
+	convName := whatsappChatNamesSQL("SELECT c.id AS conversation_id, s.identifier AS account",
+		"conversation_participants", "participants", eligibleParticipantNameExpr("p"))
 	orderBy += " " + sqliteDirection(scope.Filter.SortDirection) + ", c.id DESC"
 	args = append(slices.Clone(args), args...)
 	return fmt.Sprintf(`
@@ -393,7 +393,7 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 			c.id,
 			COALESCE(NULLIF(c.title, ''),
 				CASE WHEN c.conversation_type = 'direct_chat' AND s.source_type = 'whatsapp'
-					THEN (%s)
+					THEN (SELECT names.name FROM (%s) names)
 				END, '') AS title,
 			COALESCE(s.source_type, '') AS source_type,
 			COUNT(*) AS message_count,

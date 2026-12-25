@@ -511,12 +511,13 @@ func TestDuckDBListConversationsNamesUntitledDirectWhatsAppChats(t *testing.T) {
 	add(105, wa, "whatsapp", "direct_chat", "Stored Title", owner, lena)
 	add(106, wa, "whatsapp", "group_chat", "", owner, lena)
 	add(107, im, "imessage", "direct_chat", "", owner, lena)
+	add(108, wa, "whatsapp", "direct_chat", "", rod, mira, lena, b.AddParticipant("", "", "Mira"))
 
 	rows, err := BuildEngine(b).ListConversations(t.Context(), TextFilter{
 		SortField: TextSortByName, SortDirection: SortAsc,
 	})
 	require.NoError(t, err)
-	require.Len(t, rows, 7)
+	require.Len(t, rows, 8)
 
 	got := make(map[int64]string, len(rows))
 	titles := make([]string, len(rows))
@@ -532,6 +533,7 @@ func TestDuckDBListConversationsNamesUntitledDirectWhatsAppChats(t *testing.T) {
 		105: "Stored Title",
 		106: "",
 		107: "",
+		108: "Lena Fischer, Mira, Rod",
 	}, got)
-	assert.Equal(t, []string{"", "", "", "+15558880002", "Lena Fischer", "Mira, Rod", "Stored Title"}, titles)
+	assert.Equal(t, []string{"", "", "", "+15558880002", "Lena Fischer", "Lena Fischer, Mira, Rod", "Mira, Rod", "Stored Title"}, titles)
 }

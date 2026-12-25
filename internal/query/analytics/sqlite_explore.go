@@ -476,21 +476,13 @@ const noMailboxStateSQL = "SELECT CAST(NULL AS INTEGER) AS message_id, CAST(NULL
 func buildSQLiteExplorePageSQL(pageMailboxState string, values []string) string {
 	// SQLite's bare grouped columns select one sender row, like DuckDB FIRST.
 	senders := strings.ReplaceAll(parquetviews.SQLPageSenderLabels("SELECT anchor_id FROM page"), "FIRST(", "(")
-	chatNames := parquetviews.WhatsAppChatNamesSQL(`
-		SELECT DISTINCT c.id AS conversation_id, s.identifier AS account
-		FROM page p JOIN messages m ON m.id = p.anchor_id
-		JOIN sources s ON s.id = m.source_id JOIN conversations c ON c.id = m.conversation_id
-		WHERE p.entry_kind = 'conversation' AND c.conversation_type = 'direct_chat'
-		  AND COALESCE(c.title, '') = '' AND s.source_type = 'whatsapp'
-	`, "conversation_participants", "participants", query.EligibleParticipantNameExpr("p"))
 	return `WITH page(entry_key, entry_kind, anchor_id, position) AS MATERIALIZED (
  VALUES ` + strings.Join(values, ",") + `
- ), page_mailbox_state AS (` + pageMailboxState + `), page_senders AS (` + senders + `),
- page_chat_names AS (` + chatNames + `)
+ ), page_mailbox_state AS (` + pageMailboxState + `), page_senders AS (` + senders + `)
  SELECT p.entry_key, p.entry_kind, m.id, m.conversation_id, m.sent_at,
  m.source_id, COALESCE(s.source_type, ''), COALESCE(s.identifier, ''),
  COALESCE(m.message_type, ''), COALESCE(c.conversation_type, ''),
- CASE WHEN p.entry_kind = 'conversation' THEN COALESCE(NULLIF(c.title, ''), cn.name, 'Conversation')
+ CASE WHEN p.entry_kind = 'conversation' THEN COALESCE(NULLIF(c.title, ''), 'Conversation')
  ELSE COALESCE(NULLIF(m.subject, ''), NULLIF(c.title, ''), m.snippet, '') END,
  COALESCE(m.snippet, ''),
  '[]', '[]', NULL, 0, 0, 0, 0,
@@ -500,7 +492,6 @@ func buildSQLiteExplorePageSQL(pageMailboxState string, values []string) string 
  JOIN sources s ON s.id = m.source_id LEFT JOIN conversations c ON c.id = m.conversation_id
  LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_id
  LEFT JOIN page_mailbox_state mailbox ON mailbox.message_id = p.anchor_id
- LEFT JOIN page_chat_names cn ON p.entry_kind = 'conversation' AND cn.conversation_id = c.id
  ORDER BY p.position`
 }
 

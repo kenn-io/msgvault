@@ -1,5 +1,3 @@
 ### Bug fixes
 
-- Untitled direct WhatsApp chats now show the other participant's name (or phone
-  number) in the TUI Texts list, opened chat heading, and web Messages list and
-  reading pane instead of `(conv N)` or `Conversation`.
+- The terminal app’s Texts list now shows names or phone numbers instead of `(conv N)` for untitled direct WhatsApp chats.

@@ -53,38 +53,3 @@ const foldColumn = "CASE WHEN strlen(x) = length(x) THEN lower(x) ELSE msgvault_
 func FoldExpression(c string) string {
 	return cmp.Or(foldBound[c], strings.ReplaceAll(foldColumn, "x", c))
 }
-
-const whatsappChatNameAgg = "CASE WHEN MIN(n.name) = MAX(n.name) THEN MIN(n.name) ELSE MIN(n.name) || ', ' || MAX(n.name) END"
-
-// WhatsAppChatNamesSQL returns (conversation_id, name) for untitled direct
-// WhatsApp chats, omitting the owner matching the source account identifier.
-func WhatsAppChatNamesSQL(chats, members, participants, nameExpr string) string {
-	return fmt.Sprintf(`
-		SELECT n.conversation_id, %s AS name
-		FROM (
-			SELECT c.conversation_id, %s AS name
-			FROM (%s) c
-			JOIN %s cp ON cp.conversation_id = c.conversation_id
-			JOIN %s p ON p.id = cp.participant_id
-			WHERE COALESCE(p.phone_number, '') = '' OR p.phone_number <> COALESCE(c.account, '')
-		) n
-		WHERE n.name <> ''
-		GROUP BY n.conversation_id
-	`, whatsappChatNameAgg, nameExpr, chats, members, participants)
-}
-
-// WhatsAppChatNameSubquerySQL returns a scalar subquery for one direct
-// WhatsApp chat's name, correlated on convIDExpr and accountExpr.
-func WhatsAppChatNameSubquerySQL(convIDExpr, accountExpr, members, participants, nameExpr string) string {
-	return fmt.Sprintf(`
-		SELECT %s
-		FROM (
-			SELECT %s AS name
-			FROM %s cp
-			JOIN %s p ON p.id = cp.participant_id
-			WHERE cp.conversation_id = %s
-			  AND (COALESCE(p.phone_number, '') = '' OR p.phone_number <> COALESCE(%s, ''))
-		) n
-		WHERE n.name <> ''
-	`, whatsappChatNameAgg, nameExpr, members, participants, convIDExpr, accountExpr)
-}

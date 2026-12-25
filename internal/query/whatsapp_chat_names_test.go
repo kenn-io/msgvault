@@ -64,6 +64,8 @@ func TestLiveListConversationsNamesUntitledDirectWhatsAppChats(t *testing.T) {
 	cOther := seedConv(waOther, "wa-other", "whatsapp", "direct_chat", "", owner, lena)
 	cPhone := seedConv(wa, "wa-phone", "whatsapp", "direct_chat", "", owner, phoneOnly)
 	cTwo := seedConv(wa, "wa-two", "whatsapp", "direct_chat", "", rod, mira)
+	otherMira := store.ConversationParticipantIdentity{IdentifierType: "whatsapp_txt", IdentifierValue: "other-mira", DisplayName: "Mira"}
+	cThree := seedConv(wa, "wa-three", "whatsapp", "direct_chat", "", rod, mira, lena, otherMira)
 	cSelf := seedConv(wa, "wa-self", "whatsapp", "direct_chat", "", owner)
 	cStored := seedConv(wa, "wa-stored", "whatsapp", "direct_chat", "Stored Title", owner, lena)
 	cGroup := seedConv(wa, "wa-group", "whatsapp", "group_chat", "", owner, lena)
@@ -77,7 +79,7 @@ func TestLiveListConversationsNamesUntitledDirectWhatsAppChats(t *testing.T) {
 	rows, rev, err := engine.ListConversationsSnapshot(t.Context(), filter)
 	require.NoError(err)
 	assert.NotEmpty(rev)
-	require.Len(rows, 8)
+	require.Len(rows, 9)
 
 	got := make(map[int64]string, len(rows))
 	titles := make([]string, len(rows))
@@ -90,12 +92,13 @@ func TestLiveListConversationsNamesUntitledDirectWhatsAppChats(t *testing.T) {
 		cOther:  "Me",
 		cPhone:  "+15558880002",
 		cTwo:    "Mira, Rod",
+		cThree:  "Lena Fischer, Mira, Rod",
 		cSelf:   "",
 		cStored: "Stored Title",
 		cGroup:  "",
 		cIM:     "",
 	}, got)
-	assert.Equal([]string{"", "", "", "+15558880002", "Lena Fischer", "Me", "Mira, Rod", "Stored Title"}, titles)
+	assert.Equal([]string{"", "", "", "+15558880002", "Lena Fischer", "Lena Fischer, Mira, Rod", "Me", "Mira, Rod", "Stored Title"}, titles)
 
 	if !st.IsPostgreSQL() {
 		listed, err := engine.ListConversations(t.Context(), filter)
