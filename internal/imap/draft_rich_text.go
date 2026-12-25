@@ -79,9 +79,9 @@ func paragraphBreak(gap, leftBlock, rightBlock string) bool {
 }
 
 const (
-	draftInline   = `b|strong|i|em|u|s|span|font|small|big|sub|sup|code|mark`
-	draftTagAttrs = `(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?`                                                   // a quoted value may hold ">"
-	draftNoText   = `(?:<!--(?:[^-]|-+[^->])*-+->|</?(?:a[\w:-]|[b-z])[\w:-]*` + draftTagAttrs + `\s*/?>)*` // never <a> itself
+	draftInline   = `b|strong|i|em|u|s|span|font|small|big|sub|sup|code|mark|abbr|acronym|cite|dfn|kbd|samp|var|q|time|tt|strike|del|ins`
+	draftTagAttrs = `(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?`                                                      // a quoted value may hold ">"
+	draftNoText   = `(?:\s|<!--(?:[^-]|-+[^->])*-+->|</?(?:a[\w:-]|[b-z])[\w:-]*` + draftTagAttrs + `\s*/?>)*` // never <a> itself
 )
 
 var (
@@ -134,8 +134,7 @@ func draftOutsideBold(original, plain string, spans []draftTextSpan, i, pos int)
 			at = next.htmlEnd + len(tags)
 		}
 	}
-	// Text touching the preceding span keeps that span's style.
-	if at < 0 && i < len(spans) && marker(pos, spans[i].start) && (i == 0 || spans[i-1].layout || spans[i-1].end != pos) {
+	if at < 0 && i < len(spans) && marker(pos, spans[i].start) && (i == 0 || spans[i-1].layout || spans[i-1].end != pos) { // else the preceding style
 		next = spans[i]
 		if loc := draftBoldStart.FindStringIndex(original[:next.htmlStart]); loc != nil && !draftLinkOpen.MatchString(original[:loc[0]]) {
 			at = loc[0]
@@ -672,10 +671,9 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		delta += len(edit.New) - (edit.End - edit.Start)
 		if edit.Start == edit.End {
 			span, ok := draftOutsideBold(original, plain, spans, i, edit.Start)
-			// Lines added at the very top go above the list, if nothing precedes it.
 			if edit.Start == 0 && firstList >= 0 && len(spans) > 0 && spans[0].inList && strings.HasSuffix(edit.New, "\n") &&
 				strings.TrimSpace(draftListMarkers.ReplaceAllString("\n"+strings.ReplaceAll(plain[:spans[0].start], "*", ""), "")) == "" {
-				span, ok = draftTextSpan{htmlStart: firstList, htmlEnd: firstList}, true
+				span, ok = draftTextSpan{htmlStart: firstList, htmlEnd: firstList}, true // lines added at the very top
 			}
 			if ok && (!strings.HasSuffix(edit.New, " ") || i == len(spans) || spans[i].start != edit.Start || spans[i].layout) { // one text node holds both spaces
 				spans = slices.Insert(spans, i, span)
@@ -764,7 +762,8 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	if strings.TrimSpace(cleaned) == "" {
 		return "<div></div>", nil
 	}
-	return cleaned, nil
+	_, err := editDraftHTML(cleaned, edited, edited) // refuse what a later edit couldn't read
+	return cleaned, err
 }
 
 // Match complete lines before a character diff can borrow the next line's prefix.

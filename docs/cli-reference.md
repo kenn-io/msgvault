@@ -992,6 +992,7 @@ These edits are refused when the draft has formatting:
 - Removing a bold word and its markers, such as changing `see you *Monday*` to `see you`.
 - Adding lines in or directly after a list item, including a new list item.
 - Deleting a line whose plain text shows an `[image: ...]` marker.
+- Typing a `*` right after a bold word at the end of a line.
 
 Make those changes in your mail client.
 

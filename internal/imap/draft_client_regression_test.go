@@ -537,7 +537,7 @@ func TestDraftHTMLInsertBesideBold(t *testing.T) {
 	_, err := editDraftHTML("<ul><li><b>A</b></li></ul>", "- *A*", "- *A*\nB")
 	require.ErrorContains(t, err, "adding lines in or after a list item")
 	// A link inside bold, behind a tag the editor doesn't step over, is refused.
-	const nested = `<p><b><abbr><a href="https://example.org">Note</a></abbr></b></p>`
+	const nested = `<p><b><bdo><a href="https://example.org">Note</a></bdo></b></p>`
 	for _, edited := range []string{"*Note* now", "See *Note*"} {
 		_, err := editDraftHTML(nested, "*Note*", edited)
 		require.ErrorContains(t, err, "touches formatting", edited)
@@ -588,7 +588,7 @@ func TestDraftHTMLTypedListMarkers(t *testing.T) {
 }
 
 func TestDraftHTMLRefusesUnsafeInsertion(t *testing.T) {
-	const struck = `<p><a href="https://example.org"><strike><b>Plan</b></strike></a></p>`
+	const struck = `<p><a href="https://example.org"><bdo><b>Plan</b></bdo></a></p>`
 	const list = "<ul><li>Plan</li></ul>"
 	for _, tc := range []struct{ markup, plain, edited, want string }{
 		{struck, "*Plan*", "See *Plan*", "touches formatting"},
@@ -647,4 +647,26 @@ func TestDraftHTMLInsertBehindEmptyMarkupInLink(t *testing.T) {
 	got, err := editDraftHTML(`<p><b>Plan</b><!-- a --> <!-- b --><a href="https://example.org"><img></a></p>`, "*Plan* ", "*Plan*! ")
 	require.NoError(t, err)
 	assert.Equal(t, `<p><b>Plan</b>!<!-- a --> <!-- b --><a href="https://example.org"><img></a></p>`, got)
+}
+
+func TestDraftHTMLRefusesEditsItCannotReadBack(t *testing.T) {
+	const link = `<p><a href="https://example.org">`
+	const day = "<div>see you <b>Monday</b></div>"
+	for _, tc := range []struct{ markup, plain, edited string }{
+		{link + "<b>Plan</b> </a></p>", "*Plan*", "*Plan* today"},
+		{link + " <b>Plan</b></a></p>", "*Plan*", "See *Plan*"},
+		{day, "see you *Monday*", "see you *Monday**"},
+	} {
+		_, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
+		assert.Error(t, err, tc.markup+tc.edited)
+	}
+}
+
+func TestDraftHTMLInsertOutsideNestedBold(t *testing.T) {
+	const nested = "<strong><abbr><b>Plan</b></abbr></strong>"
+	for edited, want := range map[string]string{"*Plan* today": nested + " today", "See *Plan*": "See " + nested} {
+		got, err := editDraftHTML("<p>"+nested+"</p>", "*Plan*", edited)
+		require.NoError(t, err, edited)
+		assert.Equal(t, "<p>"+want+"</p>", got)
+	}
 }
