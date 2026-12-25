@@ -34,11 +34,11 @@ func TestImporterMessagesConversationsAndIdentity(t *testing.T) {
 		Owner: "+1 (555) 000-0001", Timezone: "UTC",
 	}).ImportPath(t.Context(), exportDir)
 	require.NoError(err)
+	assert.Equal(Summary{Files: 1, Conversations: 1, Messages: 3, Participants: 3}, summary)
 	assert.Equal(store.DirectionInbound, testutil.MessageDirection(t, st, "hello from Alice"))
 
 	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "+15550000001")
 	require.NoError(err)
-	assert.Equal(Summary{SourceID: source.ID, Files: 1, Conversations: 1, Messages: 3, Participants: 3}, summary)
 	require.True(source.SyncConfig.Valid)
 	assert.JSONEq(`{"ambiguous_time_policy":"earlier","timezone":"UTC"}`, source.SyncConfig.String)
 

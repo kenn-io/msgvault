@@ -83,7 +83,6 @@ type ImportOptions struct {
 
 // ImportSummary describes the outcome of a run.
 type ImportSummary struct {
-	SourceID         int64
 	Duration         time.Duration
 	ThreadsProcessed int
 	// ThreadsSkipped counts whole-thread skips for unparseable
@@ -183,8 +182,6 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	if err != nil {
 		return nil, fmt.Errorf("fbmessenger: source: %w", err)
 	}
-
-	summary.SourceID = source.ID
 
 	if !opts.NoDefaultIdentity {
 		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, opts.Me, opts.Me, "account-identifier", logger)

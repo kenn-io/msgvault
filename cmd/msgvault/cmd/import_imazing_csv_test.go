@@ -64,7 +64,7 @@ func TestImportIMazingCSVReportsSummary(t *testing.T) {
 	_ = testCtx
 	cfg.HomeDir = home
 	cfg.Data.DataDir = home
-	exportDir := writeIMazingCSVCommandFixture(t, "Outgoing")
+	exportDir := writeIMazingCSVCommandFixture(t)
 	command := &cobra.Command{Use: "test"}
 	command.SetContext(testCtx)
 	command.AddCommand(newImportIMazingCSVCmd())
@@ -102,7 +102,7 @@ func TestImportIMazingCSVRebuildsCacheAfterPartialImportFailure(t *testing.T) {
 	cfg.Data.DataDir = dataDir
 	t.Cleanup(func() { cfg = savedCfg })
 
-	exportDir := writeIMazingCSVCommandFixture(t, "Outgoing")
+	exportDir := writeIMazingCSVCommandFixture(t)
 	command := &cobra.Command{Use: "test"}
 	command.SetContext(testCtx)
 	command.AddCommand(newImportIMazingCSVCmd())
@@ -154,7 +154,7 @@ func TestImportIMazingCSVRejectsLocalTimezone(t *testing.T) {
 	cfg.Data.DataDir = dataDir
 	t.Cleanup(func() { cfg = savedCfg })
 
-	exportDir := writeIMazingCSVCommandFixture(t, "Outgoing")
+	exportDir := writeIMazingCSVCommandFixture(t)
 	command := &cobra.Command{Use: "test"}
 	command.SetContext(testCtx)
 	command.AddCommand(newImportIMazingCSVCmd())
@@ -233,7 +233,7 @@ func TestImportIMazingCSVOmittedTimezonePlatformContract(t *testing.T) {
 	cfg.Data.DataDir = dataDir
 	t.Cleanup(func() { cfg = savedCfg })
 
-	exportDir := writeIMazingCSVCommandFixture(t, "Outgoing")
+	exportDir := writeIMazingCSVCommandFixture(t)
 	command := &cobra.Command{Use: "test"}
 	command.SetContext(testCtx)
 	command.AddCommand(newImportIMazingCSVCmd())
@@ -272,7 +272,7 @@ func TestImportIMazingCSVOmittedTimezonePlatformContract(t *testing.T) {
 	assert.Equal(1, messages, "the import runs with the resolved zone")
 }
 
-func writeIMazingCSVCommandFixture(t *testing.T, direction string) string {
+func writeIMazingCSVCommandFixture(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(root, "csv"), 0o700))
@@ -283,13 +283,9 @@ func writeIMazingCSVCommandFixture(t *testing.T, direction string) string {
 		"Chat Session", "Message Date", "Delivered Date", "Read Date", "Service", "Type",
 		"Sender ID", "Sender Name", "Status", "Replying to", "Subject", "Text", "Attachment", "Attachment type",
 	}))
-	var senderID, senderName string
-	if direction == "Incoming" {
-		senderID, senderName = "+15550000002", "Alice"
-	}
 	require.NoError(t, writer.Write([]string{
-		"Alice", "2024-06-01 12:00:00", "", "", "iMessage", direction,
-		senderID, senderName, "", "", "", "hello", "", "",
+		"Alice", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing",
+		"", "", "", "", "", "hello", "", "",
 	}))
 	writer.Flush()
 	require.NoError(t, writer.Error())

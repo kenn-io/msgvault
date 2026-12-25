@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -48,7 +49,6 @@ func ResolveLocalTimezone() (string, error) {
 }
 
 func newImportIMazingCSVCmd() *cobra.Command {
-	var noDefaultIdentity bool
 	var opts imazingcsv.Options
 	command := &cobra.Command{
 		Use:   "import-imazing-csv <export-dir>",
@@ -77,10 +77,10 @@ there.`,
 				// inputs; a configured remote daemon cannot read them.
 				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 			}
-			return runImportIMazingCSV(cmd, args[0], opts, noDefaultIdentity)
+			return runImportIMazingCSV(cmd, args[0], opts)
 		},
 	}
-	command.Flags().BoolVar(&noDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
+	command.Flags().BoolVar(&opts.NoDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
 	command.Flags().StringVar(&opts.Owner, "me", "", "your phone number or email address")
 	command.Flags().StringVar(&opts.ContactsPath, "contacts", "", "vCard file used to fill empty participant names")
 	command.Flags().StringVar(&opts.Timezone, "timezone", "",
@@ -89,7 +89,7 @@ there.`,
 	return command
 }
 
-func runImportIMazingCSV(cmd *cobra.Command, exportDir string, opts imazingcsv.Options, noDefaultIdentity bool) error {
+func runImportIMazingCSV(cmd *cobra.Command, exportDir string, opts imazingcsv.Options) error {
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -109,7 +109,6 @@ func runImportIMazingCSV(cmd *cobra.Command, exportDir string, opts imazingcsv.O
 	}
 	defer cleanup()
 	opts.AttachmentsDir = cfg.AttachmentsDir()
-	opts.NoDefaultIdentity = noDefaultIdentity
 	summary, err := imazingcsv.NewImporter(st, opts).ImportPath(cmd.Context(), exportDir)
 	if err != nil {
 		// Messages commit one by one; committed rows must still reach the
@@ -119,9 +118,11 @@ func runImportIMazingCSV(cmd *cobra.Command, exportDir string, opts imazingcsv.O
 			rebuildCacheAfterWrite(cmd.Context(), dbPath, state),
 		)
 	}
-	if err := runExportPostImportMigrations(cmd.Context(), cmd.OutOrStdout(), st, summary.SourceID, noDefaultIdentity, state); err != nil {
+	// The import committed. A stop request that lands now must not skip the
+	// migration that follows.
+	if err := runPostSourceCreateMigrationsForInvocation(context.WithoutCancel(cmd.Context()), st, state); err != nil {
 		return errors.Join(
-			err,
+			fmt.Errorf("post-source-create migrations: %w", err),
 			rebuildCacheAfterWrite(cmd.Context(), dbPath, state),
 		)
 	}

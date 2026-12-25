@@ -116,7 +116,6 @@ func (i *Importer) ImportPathIntoSource(ctx context.Context, sourceID int64, pat
 // ImportFilesIntoSource imports already-discovered backup files into an
 // existing source without owning sync lifecycle.
 func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, files []BackupFile) (summary ImportSummary, err error) {
-	summary.SourceID = sourceID
 	summary.FilesSeen = len(files)
 	if err := i.repairUnknownNames(ctx, sourceID); err != nil {
 		return summary, fmt.Errorf("repair unknown contact names: %w", err)

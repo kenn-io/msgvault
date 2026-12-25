@@ -39,7 +39,6 @@ type Options struct {
 
 // Summary reports imported physical records and derived relationships.
 type Summary struct {
-	SourceID           int64
 	Files              int
 	Conversations      int
 	Messages           int
@@ -227,7 +226,6 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 	}
 
 	return Summary{
-		SourceID:           source.ID,
 		Files:              len(layout.CSVFiles),
 		Conversations:      len(chats),
 		Messages:           len(plans),

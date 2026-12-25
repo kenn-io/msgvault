@@ -1,20 +1,17 @@
 package cmd
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/synctechsms"
 	"go.kenn.io/msgvault/internal/textimport"
 )
 
 func newImportSynctechSMSCmd() *cobra.Command {
-	var noDefaultIdentity bool
 	opts := synctechsms.ImportOptions{
 		IncludeSMS:         true,
 		IncludeMMS:         true,
@@ -47,7 +44,6 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 				return fmt.Errorf("no SMS Backup & Restore backup found in %s", args[0])
 			}
 			opts.AttachmentsDir = cfg.AttachmentsDir()
-			opts.NoDefaultIdentity = noDefaultIdentity
 			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 			if err != nil {
 				return err
@@ -56,10 +52,6 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 			summary, err := synctechsms.NewImporter(st, opts).ImportPath(cmd.Context(), args[0])
 			if err != nil {
 				return err
-			}
-			if summary.SourceID != 0 && !noDefaultIdentity {
-				// Finish saving the normalized identity even if cancellation arrives after commit.
-				identityops.ConfirmDefaultIdentity(context.WithoutCancel(cmd.Context()), cmd.OutOrStdout(), st, summary.SourceID, opts.OwnerPhone, textimport.NormalizeAddress(opts.OwnerPhone).Value, "phone-e164", state.logger)
 			}
 			cmd.Printf("Imported %d SMS, %d MMS, %d calls, %d attachments from %d files\n",
 				summary.SMSImported, summary.MMSImported, summary.CallsImported,
@@ -70,7 +62,7 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&noDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
+	cmd.Flags().BoolVar(&opts.NoDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
 	cmd.Flags().StringVar(&opts.OwnerPhone, "owner-phone", "", "Owner phone number in E.164 format")
 	cmd.Flags().BoolVar(&opts.IncludeSMS, "sms", true, "Import SMS records")
 	cmd.Flags().BoolVar(&opts.IncludeMMS, "mms", true, "Import MMS records")

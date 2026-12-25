@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -80,15 +81,16 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 	defer stop()
 
 	opts := fbmessenger.ImportOptions{
+		Me:              importMessengerMe,
+		RootDir:         rootDir,
+		Format:          importMessengerFormat,
+		AttachmentsDir:  cfg.AttachmentsDir(),
+		Limit:           importMessengerLimit,
+		NoResume:        importMessengerNoResume,
+		CheckpointEvery: importMessengerCheckpointEvery,
+		Logger:          logger,
+
 		NoDefaultIdentity: importMessengerNoDefaultIdentity,
-		Me:                importMessengerMe,
-		RootDir:           rootDir,
-		Format:            importMessengerFormat,
-		AttachmentsDir:    cfg.AttachmentsDir(),
-		Limit:             importMessengerLimit,
-		NoResume:          importMessengerNoResume,
-		CheckpointEvery:   importMessengerCheckpointEvery,
-		Logger:            logger,
 	}
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Importing Facebook Messenger DYI from %s\n", rootDir)
@@ -104,8 +106,10 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 		return fmt.Errorf("import failed: %w", err)
 	}
 
-	if err := runExportPostImportMigrations(ctx, cmd.OutOrStdout(), s, summary.SourceID, importMessengerNoDefaultIdentity, state); err != nil {
-		return err
+	// The import committed. A stop request that lands now must not skip the
+	// migration that follows.
+	if err := runPostSourceCreateMigrationsForInvocation(context.WithoutCancel(ctx), s, state); err != nil {
+		return fmt.Errorf("post-source-create migrations: %w", err)
 	}
 
 	_, _ = fmt.Fprintln(cmd.OutOrStdout())

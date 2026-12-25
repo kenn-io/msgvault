@@ -170,7 +170,6 @@ type ImportOptions struct {
 }
 
 type ImportSummary struct {
-	SourceID            int64
 	FilesSeen           int
 	FilesImported       int
 	FilesSkipped        int
