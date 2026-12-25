@@ -240,6 +240,11 @@
       visualQuery = visualQueryDraft.trim();
     }, 600);
   }
+  // Closing Filter removes the box before any compositionend, so take its text then.
+  function commitVisualQueryOnRemoval(box: Element) {
+    const input = box.querySelector('input')!;
+    return () => commitVisualQuery(input.value);
+  }
   let visualImageBase64 = $state('');
   let visualImageName = $state('');
   let visualImageRevision = $state(0);
@@ -929,6 +934,7 @@
            box reports the text; no composition outlives its event, since a rebuilt box
            never gets its compositionend. -->
       <label
+        {@attach commitVisualQueryOnRemoval}
         oninputcapture={(event) => { composingInput = (event as unknown as InputEvent).isComposing; }}
         oninput={() => { composingInput = false; }}
         oncompositionstart={() => clearTimeout(visualQueryDebounce)}
