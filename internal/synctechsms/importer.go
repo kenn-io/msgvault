@@ -2,6 +2,7 @@ package synctechsms
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -54,7 +55,7 @@ func (i *Importer) ImportPath(ctx context.Context, path string) (ImportSummary, 
 	if err != nil {
 		return ImportSummary{}, fmt.Errorf("get source: %w", err)
 	}
-	if phone, err := textimport.NormalizePhone(i.opts.OwnerPhone); err == nil {
+	if phone, err := textimport.NormalizePhone(i.opts.OwnerPhone); err == nil && !i.opts.NoDefaultIdentity {
 		identityops.ConfirmDefaultIdentity(ctx, io.Discard, i.store, src.ID, phone, phone, "phone-e164", slog.Default())
 	}
 	syncID, err := i.store.StartSync(src.ID, AdapterName)
@@ -317,7 +318,7 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 	msgID := stableID("mms", srcIDPart, mms.Timestamp.String(), sortedKey(participantIDs))
 	var preloaded *store.StoredMessage
 	if mms.MessageID.String == "" {
-		msgID, preloaded, err = i.resolveMMSKey(ctx, sourceID, mms, srcIDPart, participantIDs, senderID, batch)
+		msgID, preloaded, err = i.resolveMMSKey(ctx, sourceID, mms, srcIDPart, participantIDs, senderID, ownerID, batch)
 		if err != nil {
 			return nil, false, err
 		}
@@ -338,8 +339,15 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 		return nil, isNew, err
 	}
 	name := contactName("", mms.ContactName.String)
+	kind := "direct_chat"
+	if len(participantIDs) > 2 {
+		kind = "group_chat"
+	}
+	if unchanged && kind == "group_chat" {
+		return nil, isNew, i.store.SetConversationGroupChat(ctx, sourceID, expected.ConversationID)
+	}
 	if !unchanged {
-		convID, err := i.ensureConversation(ctx, sourceID, textConversationKey(participantIDs), name)
+		convID, err := i.store.EnsureConversationWithTypeContext(ctx, sourceID, textConversationKey(participantIDs), kind, name)
 		if err != nil {
 			return nil, false, err
 		}
@@ -377,8 +385,10 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 // The sender keeps identical replies from different people apart. Earlier
 // imports left it out of the key, so a row archived under that key keeps it for
 // its own sender.
-func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, text string, participantIDs []int64, senderID int64, batch *recordBatch) (string, *store.StoredMessage, error) {
-	senderKey := strconv.FormatInt(senderID, 10)
+func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, text string, participantIDs []int64, senderID, ownerID int64, batch *recordBatch) (string, *store.StoredMessage, error) {
+	// Older imports used the owner when the sender was missing.
+	keySender := cmp.Or(senderID, ownerID)
+	senderKey := strconv.FormatInt(keySender, 10)
 	ids := func(text string) []string {
 		parts := []string{"mms", text, mms.Timestamp.String(), sortedKey(participantIDs)}
 		return []string{stableID(parts...), stableID(append(parts, senderKey)...)}
@@ -393,7 +403,8 @@ func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, t
 	}
 	msgID := keys[1]
 	for _, key := range keys {
-		if rows[key].SenderID.Int64 == senderID {
+		row := rows[key]
+		if row.ID != 0 && (row.SenderID.Int64 == senderID || row.SenderID.Int64 == keySender) {
 			msgID = key
 			break
 		}
@@ -699,9 +710,12 @@ func (i *Importer) ensureConversation(ctx context.Context, sourceID int64, sourc
 
 func (i *Importer) mmsParticipants(ctx context.Context, mms MMS, ownerID int64) ([]int64, int64, []store.RecipientSet, error) {
 	ids := []int64{ownerID}
-	senderID := ownerID
+	var senderID int64
 	// Unsent messages belong to the owner, as in importSMS.
 	fromMe := MMSFromOwner(mms.MessageBox)
+	if fromMe {
+		senderID = ownerID
+	}
 	var to, cc, bcc []int64
 	for _, addr := range mms.Addresses {
 		if strings.TrimSpace(addr.Address) == "" || addr.Address == "insert-address-token" {
@@ -726,8 +740,8 @@ func (i *Importer) mmsParticipants(ctx context.Context, mms MMS, ownerID int64) 
 			to = append(to, id)
 		}
 	}
-	if len(to)+len(cc)+len(bcc) == 0 {
-		to = []int64{ownerID}
+	if len(to)+len(cc)+len(bcc) == 0 || (!fromMe && !slices.Contains(to, ownerID) && !slices.Contains(cc, ownerID) && !slices.Contains(bcc, ownerID)) {
+		to = append(to, ownerID)
 	}
 	// Include empty roles so reimports remove stale recipients.
 	recipients := append(textRecipientSets(senderID, uniqueInt64s(to)),
@@ -806,7 +820,7 @@ func uniqueInt64s(ids []int64) []int64 {
 
 func textRecipientSets(senderID int64, to []int64) []store.RecipientSet {
 	return []store.RecipientSet{
-		{Type: "from", ParticipantIDs: []int64{senderID}},
+		{Type: "from", ParticipantIDs: uniqueInt64s([]int64{senderID})},
 		{Type: "to", ParticipantIDs: to},
 	}
 }
