@@ -567,3 +567,36 @@ func TestLiveExploreRejectsCursorAfterChatMoves(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), "archive_revision_changed")
 }
+
+func TestExploreDraftRow(t *testing.T) {
+	srv, st, _ := liveExploreTestServer(t)
+	srv.store = st
+	_, err := st.DB().ExecContext(t.Context(), "UPDATE messages SET is_sent=FALSE WHERE id=2")
+	require.NoError(t, err)
+	response := postExploreJSON(t, srv, "/api/v1/explore", `{"query":"needle","search_mode":"full_text"}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var page struct {
+		Rows []query.EntryRow `json:"rows"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+	require.Len(t, page.Rows, 2)
+	for _, row := range page.Rows {
+		require.NotNil(t, row.AnchorMessageID)
+		assert.Equal(t, *row.AnchorMessageID == 2, row.IsDraft)
+	}
+
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES(2,1,'chat','direct_chat');
+ INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,snippet,sent_at,is_sent) VALUES
+ (3,1,'incoming',2,'sms','haystack','2026-07-03T00:00:00Z',TRUE),(4,1,'unsent',2,'sms','haystack reply','2026-07-04T00:00:00Z',FALSE);
+ INSERT INTO message_bodies(message_id,body_text) VALUES(3,'haystack'),(4,'haystack reply');`)
+	require.NoError(t, err)
+	_, err = st.RebuildFTS(nil)
+	require.NoError(t, err)
+	response = postExploreJSON(t, srv, "/api/v1/explore", `{"query":"haystack","search_mode":"full_text"}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	page.Rows = nil
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+	require.Len(t, page.Rows, 1)
+	assert.Equal(t, query.EntryConversation, page.Rows[0].Kind)
+	assert.True(t, page.Rows[0].IsDraft)
+}
