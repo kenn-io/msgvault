@@ -1014,7 +1014,7 @@ func TestUnknownOtherPhoneOwner(t *testing.T) {
 	assert.Equal(t, "+15551234567", title)
 }
 
-func TestUnknownNamedLater(t *testing.T) {
+func TestUnknownTitlesStayNumbers(t *testing.T) {
 	f := storetest.New(t)
 	ctx := t.Context()
 	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true, IncludeCalls: true})
@@ -1042,13 +1042,13 @@ func TestUnknownNamedLater(t *testing.T) {
 	importXML(`<smses><sms address="+15551234567" date="1717214400000" type="1" body="hello" contact_name="(Unknown)" />
 		<mms date="1717214460000" msg_box="1" m_id="mms-1" contact_name="(Unknown)"><parts><part seq="0" ct="text/plain" text="hello" /></parts>
 		<addrs><addr address="+15551234567" type="137" /><addr address="+15550000001" type="151" /><addr address="+15551234568" type="151" /></addrs></mms></smses>`)
-	assert.Equal(t, []string{"+15551234567", "+15551234567, +15551234568"}, titles())
+	numbers := []string{"+15551234567", "+15551234567, +15551234568"}
+	assert.Equal(t, numbers, titles())
 
-	importXML(`<calls><call number="+15551234567" duration="42" date="1717218000000" type="1" presentation="1" contact_name="Lee, Ann" /></calls>`)
-	assert.Equal(t, []string{"Lee, Ann", "Lee, Ann, +15551234568"}, titles())
-
-	importXML(`<calls><call number="+15551234568" duration="42" date="1717218001000" type="1" presentation="1" contact_name="Sam" /></calls>`)
-	assert.Equal(t, []string{"Lee, Ann", "Lee, Ann, Sam"}, titles())
+	importXML(`<calls><call number="+15551234567" duration="42" date="1717218000000" type="1" presentation="1" contact_name="Ann" /></calls>`)
+	importXML(`<calls><call number="+15551234567" duration="42" date="1717218001000" type="1" presentation="1" contact_name="Ann Lee" /></calls>`)
+	// A title built from the old name would now be stale.
+	assert.Equal(t, numbers, titles())
 }
 
 func TestUnknownPaddedName(t *testing.T) {
@@ -1069,7 +1069,7 @@ func TestUnknownPaddedName(t *testing.T) {
 func TestUnknownReplay(t *testing.T) {
 	const mms = `<mms date="1717214460000" msg_box="1" m_id="mms-1" contact_name="Ann Lee"><parts><part seq="0" ct="text/plain" text="hello" /></parts><addrs><addr address="+15551234567" type="137" /><addr address="+15550000001" type="151" /></addrs></mms>`
 	for _, tc := range []struct{ label, records, name, replayTitle string }{
-		{"direct MMS", mms, "Ann Lee", "Ann Lee"},
+		{"direct MMS", mms, "Ann Lee", "+15551234567"},
 		{"group MMS", strings.Replace(mms, "</addrs>", `<addr address="+15551234568" type="151" /></addrs>`, 1), "", "+15551234567, +15551234568"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {

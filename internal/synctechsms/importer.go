@@ -2,7 +2,6 @@ package synctechsms
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -674,42 +673,23 @@ func (i *Importer) titleUnnamedConversations(ctx context.Context, sourceID int64
 	return nil
 }
 
-// fallbackTitles refreshes empty, placeholder, and member-based titles.
+// fallbackTitles titles empty and "(Unknown)" conversations with their
+// members' numbers.
 func fallbackTitles(members []store.SynctechMember, owner string) map[int64]string {
-	current := make(map[int64]string)
-	numbers, labels := make(map[int64][]string), make(map[int64][]string)
+	numbers := make(map[int64][]string)
 	for _, m := range members {
 		if strings.HasPrefix(m.Address, "unknown-call:") || (m.Address == owner && m.MemberCount > 1) {
 			continue
 		}
-		current[m.ConversationID] = m.Title
-		numbers[m.ConversationID] = append(numbers[m.ConversationID], m.Address)
-		labels[m.ConversationID] = append(labels[m.ConversationID], cmp.Or(m.RecordedName, m.Address))
+		if m.Title == "" || m.Title == "(Unknown)" {
+			numbers[m.ConversationID] = append(numbers[m.ConversationID], m.Address)
+		}
 	}
 	titles := make(map[int64]string)
-	for id, title := range current {
-		if title == "" || title == "(Unknown)" || matchesMemberTitle(title, numbers[id], labels[id]) {
-			titles[id] = strings.Join(labels[id], ", ")
-		}
+	for id, list := range numbers {
+		titles[id] = strings.Join(list, ", ")
 	}
 	return titles
-}
-
-func matchesMemberTitle(title string, numbers, labels []string) bool {
-	for i, number := range numbers {
-		if i == len(numbers)-1 {
-			return title == number || title == labels[i]
-		}
-		rest, ok := strings.CutPrefix(title, labels[i]+", ")
-		if !ok {
-			rest, ok = strings.CutPrefix(title, number+", ")
-			if !ok {
-				return false
-			}
-		}
-		title = rest
-	}
-	return false
 }
 
 func (i *Importer) ensureConversation(ctx context.Context, sourceID int64, sourceConversationID, title string) (int64, error) {
