@@ -187,6 +187,9 @@ func TestClientRichDraftWhitespaceAndDecorations(t *testing.T) {
 		{"removed terminal newline", "Hello\n", "<p>Hello</p>", "Hello", "<p>Hello</p>"},
 		{"removed explicit terminal break", "Hello\n", "<p>Hello<br></p>", "Hello", "<p>Hello</p>"},
 		{"retained explicit terminal break", "Hello\n", "<p>Hello<br></p>", "Hi\n", "<p>Hi<br></p>"},
+		{"retained double terminal break", "Hello there\n\n", "<div>Hello there<br><br></div>", "Hello friend\n\n", "<div>Hello friend<br><br></div>"},
+		{"retained double terminal break crlf", "Hello there\r\n\r\n", "<div>Hello there<br><br></div>", "Hello friend\r\n\r\n", "<div>Hello friend<br><br></div>"},
+		{"retained double terminal break paragraph", "Hello\n\n", "<p>Hello<br><br></p>", "Hi\n\n", "<p>Hi<br><br></p>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := editDraftHTML(tc.markup, tc.plain, tc.edit)

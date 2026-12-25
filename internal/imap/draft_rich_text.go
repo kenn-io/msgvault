@@ -381,7 +381,7 @@ func isDisplayedLinkAddress(href, text string) bool {
 // Change only text tokens covered by an edit. Unchanged tags, attributes,
 // quotations and entities remain byte-identical in the decoded HTML.
 func editDraftHTML(original, plain, edited string) (string, error) {
-	plain = strings.ReplaceAll(plain, "\r\n", "\n")
+	plain, saved := strings.ReplaceAll(plain, "\r\n", "\n"), edited
 	edited = strings.ReplaceAll(edited, "\r\n", "\n")
 	var spans []draftTextSpan
 	tok := xhtml.NewTokenizer(strings.NewReader(original))
@@ -763,7 +763,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	if strings.TrimSpace(cleaned) == "" {
 		return "<div></div>", nil
 	}
-	return editDraftHTML(cleaned, edited, edited)
+	return editDraftHTML(cleaned, saved, saved)
 }
 
 // Match complete lines before a character diff can borrow the next line's prefix.
