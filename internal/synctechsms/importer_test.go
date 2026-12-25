@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1169,7 +1170,10 @@ func TestImporterMMSMissingFrom(t *testing.T) {
 			require.Len(t, summary.MessageIDs, 1)
 			me, err := imp.participantID(ctx, owner, "Me")
 			require.NoError(t, err)
-			_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET sender_id=?"), me)
+			// Older imports keyed a senderless MMS under the owner.
+			meKey := strconv.FormatInt(me, 10)
+			oldKey := stableID("mms", "", time.UnixMilli(1717214460000).UTC().String(), meKey, meKey)
+			_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET sender_id=?, source_message_id=?"), me, oldKey)
 			require.NoError(t, err)
 			require.NoError(t, st.ReplaceMessageRecipientSetContext(ctx, summary.MessageIDs[0], store.RecipientSet{Type: "from", ParticipantIDs: []int64{me}}))
 		}
