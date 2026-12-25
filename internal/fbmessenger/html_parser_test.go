@@ -67,6 +67,73 @@ func TestParseHTMLThread_TimestampLayouts(t *testing.T) {
 	}
 }
 
+func TestParseHTMLThread_MediaPaths(t *testing.T) {
+	require := require.New(t)
+	root := t.TempDir()
+	rel := "your_activity_across_facebook/messages/inbox/zoe_1"
+	chat := filepath.Join(root, filepath.FromSlash(rel))
+	require.NoError(os.MkdirAll(filepath.Join(chat, "photos"), 0755))
+	photo := filepath.Join(chat, "photos", "1.jpg")
+	require.NoError(os.WriteFile(photo, []byte("jpeg"), 0644))
+	for _, src := range []string{
+		"photos/1.jpg",
+		rel + "/photos/1.jpg",
+		"messages/inbox/zoe_1/photos/1.jpg",
+	} {
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(
+			`<div>Participants: Zoe, Test User</div><div>Zoe</div>`+
+				`<div><img src="`+src+`"/></div><div>Sep 13, 2020, 12:26 PM</div>`), 0644))
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err, src)
+		require.Len(th.Messages, 1, src)
+		require.Len(th.Messages[0].Attachments, 1, src)
+		assert.Equal(t, photo, th.Messages[0].Attachments[0].AbsPath, src)
+	}
+}
+
+func TestParseHTMLThread_MediaElements(t *testing.T) {
+	for _, tc := range []struct {
+		name, markup, body string
+		want               []string // kind and URI
+		mime               string   // of the first file
+	}{
+		{"video", `<video src="videos/v.mp4"></video>`, "[video]", []string{"video videos/v.mp4"}, "video/mp4"},
+		{"video source", `<video><source src="videos/v.mp4"><source src="videos/v.webm"></video>`,
+			"[video]", []string{"video videos/v.mp4"}, ""},
+		{"audio", `<audio src="audio/a.mp4"></audio>`, "[audio]", []string{"audio audio/a.mp4"}, "audio/mp4"},
+		{"file link", `<a href="files/Invoice_5.pdf">Invoice_5.pdf</a>`,
+			"Invoice_5.pdf", []string{"file files/Invoice_5.pdf"}, ""},
+		{"video link", `<a href="videos/v.mp4"></a>`, "[video]", []string{"video videos/v.mp4"}, ""},
+		{"linked photo", `<a href="photos/1.jpg"><img src="photos/1.jpg"></a>`,
+			"[photo]", []string{"photo photos/1.jpg"}, ""},
+		{"typed links", `<a href="https://example.com/a.pdf">https://example.com/a.pdf</a>` +
+			`<a href="mailto:zoe@example.com"></a><a href="//example.com/a.pdf"></a><a href="#top">top</a>`,
+			"https://example.com/a.pdftop", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			root := t.TempDir()
+			chat := filepath.Join(root, "messages", "inbox", "zoe_1")
+			require.NoError(os.MkdirAll(chat, 0755))
+			require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(
+				`<div>Participants: Zoe, Test User</div><div>Zoe</div>`+
+					`<div>`+tc.markup+`</div><div>Sep 13, 2020, 12:26 PM</div>`), 0644))
+			th, err := ParseHTMLThread(root, chat)
+			require.NoError(err)
+			require.Len(th.Messages, 1)
+			assert.Equal(t, tc.body, th.Messages[0].Body)
+			var got []string
+			for _, att := range th.Messages[0].Attachments {
+				got = append(got, att.Kind+" "+att.URI)
+			}
+			assert.Equal(t, tc.want, got)
+			if tc.mime != "" {
+				assert.Equal(t, tc.mime, th.Messages[0].Attachments[0].MimeType)
+			}
+		})
+	}
+}
+
 // TestParseHTMLThread_ImagePositioning verifies that images are attached to
 // the message block where they appear in the DOM, not to the first empty or
 // attachment-less message.
@@ -151,7 +218,7 @@ func checkPhotoAfterUnreadDate(t *testing.T) {
 	const bad, good = "Jan 06, 2025 10:00:15 am", "Sep 13, 2020, 12:26:40 PM"
 
 	var thread Thread
-	_, messages := parseHTMLLines([]string{"Participants: Alice, Bob", "Alice", bad, "Bob", good}, []htmlImageRef{{LineIdx: 4, Src: "photo.jpg"}}, "", "", &thread)
+	_, messages := parseHTMLLines([]string{"Participants: Alice, Bob", "Alice", bad, "Bob", good}, []htmlMediaRef{{Tag: "img", LineIdx: 4, Src: "photo.jpg"}}, "", "", &thread)
 	assert.Equal(t, 1, thread.UnreadDates)
 	require.Len(t, messages, 1)
 	assert.Equal(t, "[photo]", messages[0].Body)
