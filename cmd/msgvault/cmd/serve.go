@@ -5563,7 +5563,7 @@ func runScheduledTeamsSync(ctx context.Context, src *store.Source, s *store.Stor
 		return err
 	}
 	opts := scheduledTeamsImportOptions(email, cfg)
-	_, err = teams.NewImporter(s, client).Import(ctx, opts)
+	_, err = teams.NewImporter(s, client).WithLocation(cfg.DayLocation()).Import(ctx, opts)
 	return err
 }
 

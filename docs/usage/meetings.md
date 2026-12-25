@@ -205,10 +205,12 @@ it, otherwise the computer's time zone. This applies to:
 - `--after`, `--before`, and the `DATE` column in `msgvault meetings actions`,
   and `--after` and `--before` in `msgvault meetings metrics`. These use the
   settings of the computer where you run the command.
-- The names of untitled meetings from Granola, Circleback, Muesli, Notion, and
-  the [import API](../api-server.md#post-apiv1importmeeting), such as "Meeting on 2026-12-23". These use
-  the settings of the computer running the daemon. If Granola or Circleback
-  gives a date with no time, the name keeps that date.
+- The names of untitled meetings from Granola, Circleback, Muesli, Notion, Omi,
+  Pocket, Plaud, Twenty, Microsoft Teams meeting calls, and the
+  [import API](../api-server.md#post-apiv1importmeeting), such as
+  "Meeting on 2026-12-23". These use the settings of the computer running the
+  daemon. If Granola or Circleback gives a date with no time, the name keeps
+  that date.
 
 `msgvault meetings metrics` groups months in UTC, so a meeting near the start or
 end of a month can be counted in the neighboring month, even one outside

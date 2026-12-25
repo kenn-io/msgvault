@@ -5032,3 +5032,34 @@ func signedIn(next http.HandlerFunc) http.Handler {
 		next(w, r)
 	})
 }
+
+func TestImportChatsNamesAnUntitledMeetingCallByLocalDate(t *testing.T) {
+	require := require.New(t)
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = w.Write([]byte(`{"value":[{"id":"19:meeting@thread.v2","chatType":"meeting"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = w.Write([]byte(`{"value":[{"id":"m1","messageType":"systemEventMessage",
+				"createdDateTime":"2026-11-20T12:30:00Z","lastModifiedDateTime":"2026-11-20T12:30:00Z",
+				"body":{"contentType":"html","content":"<systemEventMessage/>"},
+				"eventDetail":{"@odata.type":"#microsoft.graph.callEndedEventMessageDetail","callId":"call-1","callDuration":"PT30M","callParticipants":[]}}]}`))
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = w.Write([]byte(`{"value":[]}`))
+		default:
+			http.Error(w, "404", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).WithLocation(time.FixedZone("east", 14*3600))
+	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Full: true})
+	require.NoError(err)
+	var subject string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT subject FROM messages WHERE message_type = 'meeting_transcript'`).Scan(&subject))
+	assert.Equal(t, "Meeting on "+time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC).In(time.FixedZone("east", 14*3600)).Format(time.DateOnly), subject)
+}
