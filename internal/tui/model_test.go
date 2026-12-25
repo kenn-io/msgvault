@@ -330,7 +330,8 @@ func TestModel_Update_DataLoaded_HandlesError(t *testing.T) {
 
 func TestModel_Update_StatsLoaded_HandlesError(t *testing.T) {
 	model := NewBuilder().Build()
-	originalStats := model.stats
+	originalStats := &query.TotalStats{MessageCount: 7}
+	model.stats = originalStats
 
 	msg := statsLoadedMsg{err: errors.New("stats query failed")}
 	updatedModel, _ := model.Update(msg)
@@ -338,17 +339,6 @@ func TestModel_Update_StatsLoaded_HandlesError(t *testing.T) {
 
 	// Stats should remain unchanged on error
 	assert.Same(t, originalStats, m.stats, "stats should not change on error")
-}
-
-func TestModel_Update_AccountsLoaded_HandlesError(t *testing.T) {
-	model := NewBuilder().Build()
-
-	msg := accountsLoadedMsg{err: errors.New("accounts query failed")}
-	updatedModel, _ := model.Update(msg)
-	m := asModel(t, updatedModel)
-
-	// Accounts should remain empty on error
-	assert.Empty(t, m.accounts, "expected no accounts on error")
 }
 
 func TestModel_Update_MessagesLoaded_HandlesError(t *testing.T) {

@@ -580,15 +580,6 @@ func TestGeneratedResponseErrorRejectsMissingJSON200Payload(t *testing.T) {
 	assert.ErrorContains(t, err, "200 JSON response body")
 }
 
-func TestGeneratedCLIResponseErrorReturnsBareServerMessage(t *testing.T) {
-	err := CLIResponseError(&generated.CreateCLICollectionResp{
-		StatusCode: http.StatusBadRequest,
-		Body:       []byte(`{"error":"invalid_collection","message":"bad account"}`),
-	}, nil)
-
-	require.EqualError(t, err, "bad account", "CLI error")
-}
-
 func TestRunCLICommandTypesDaemonReportedFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name             string

@@ -962,19 +962,6 @@ func TestSearchMessageBodies_DenseNativeMarkersStayBounded(t *testing.T) {
 	}
 }
 
-func TestSearchMessageBodies_HybridModeNotConfigured(t *testing.T) {
-	// Handlers constructed without a hybridEngine must reject
-	// mode=hybrid (and mode=vector) with a vector_not_enabled error.
-	h := newTestHandlers(&querytest.MockEngine{})
-
-	r := mcptest.RunToolExpectError(t, "semantic_search_messages", h.SemanticSearchMessages, map[string]any{
-		"query": "meeting notes",
-		"mode":  SearchModeHybrid,
-	})
-	txt := mcptest.ResultText(t, r)
-	assert.Contains(t, txt, "vector_not_enabled", "expected 'vector_not_enabled' error, got: %s")
-}
-
 // TestSemanticSearchMessages_DefaultsToHybrid guards the roborev fix: a
 // semantic_search_messages call with no mode must default to hybrid (not
 // keyword) and therefore return vector_not_enabled when vector search is

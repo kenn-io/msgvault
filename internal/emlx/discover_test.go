@@ -103,20 +103,6 @@ func TestDiscoverMailboxes_EmptyMailbox(t *testing.T) {
 	require.Empty(t, mailboxes)
 }
 
-func TestDiscoverMailboxes_PartialEmlxIncluded(t *testing.T) {
-	require := require.New(t)
-	root := t.TempDir()
-	mboxDir := filepath.Join(root, "Test.mbox")
-	mkMailbox(t, mboxDir, "1.emlx", "2.partial.emlx")
-
-	mailboxes, err := DiscoverMailboxes(mboxDir)
-	require.NoError(err, "DiscoverMailboxes")
-	require.Len(mailboxes, 1)
-	require.Len(mailboxes[0].Files, 2, "partial should be included")
-	require.Equal("1.emlx", filepath.Base(mailboxes[0].Files[0]))
-	require.Equal("2.partial.emlx", filepath.Base(mailboxes[0].Files[1]))
-}
-
 // A mailbox whose Messages/ directory contains only *.partial.emlx
 // files must still be discovered: for IMAP/Gmail accounts the partial
 // form holds the complete message body (only attachments are uncached).

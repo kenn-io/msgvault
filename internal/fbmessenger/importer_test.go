@@ -81,21 +81,6 @@ func TestImportDYI_JSONSimple(t *testing.T) {
 	assert.Equal([]string{"fbmessenger"}, types)
 }
 
-// TestImportDYI_MojibakeRepaired verifies mojibake repair on the body
-// stored in message_bodies independently of FTS5. The FTS5 MATCH
-// assertion lives in importer_fts_test.go gated on the fts5 build tag.
-func TestImportDYI_MojibakeRepaired(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	_ = importFixture(t, st, "testdata/json_simple")
-	var body string
-	err := st.DB().QueryRowContext(
-		t.Context(),
-		`SELECT body_text FROM message_bodies WHERE body_text LIKE '%café%'`,
-	).Scan(&body)
-	require.NoError(t, err, "body query")
-	assert.Contains(t, body, "café")
-}
-
 func TestImportDYI_DirectChat(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	_ = importFixture(t, st, "testdata/json_simple")

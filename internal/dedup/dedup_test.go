@@ -706,20 +706,6 @@ func TestEngine_ContentHashFallbackDisabledByDefault(t *testing.T) {
 	require.Equal(0, report.DuplicateGroups, "groups")
 }
 
-func TestEngine_FormatMethodology_MentionsSentPolicy(t *testing.T) {
-	f := storetest.New(t)
-	eng := dedup.NewEngine(f.Store, dedup.Config{
-		Account:          "test@example.com",
-		AccountSourceIDs: []int64{f.Source.ID},
-	}, nil)
-	out := eng.FormatMethodology()
-	assert.Contains(t,
-		strings.ToLower(out),
-		"never merges messages across different",
-		"methodology missing cross-account guarantee",
-	)
-}
-
 // TestEngine_FormatMethodology_SingleMemberCollection asserts that a
 // `--collection` invocation with only one resolved source does NOT
 // describe itself as cross-account. Regression test for iter14

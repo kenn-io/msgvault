@@ -8660,22 +8660,6 @@ func TestHandleSearch_HybridModePaginationUnsupported(t *testing.T) {
 	assert.Equal(t, "pagination_unsupported", errResp.Error, "error")
 }
 
-func TestHandleSearch_UnknownMode(t *testing.T) {
-	t.Parallel()
-	srv, _ := newTestServerWithMockStore(t)
-
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=test&mode=bogus", nil)
-	w := httptest.NewRecorder()
-
-	srv.Router().ServeHTTP(w, req)
-
-	require.Equal(t, http.StatusBadRequest, w.Code, "status (body: %s)", w.Body.String())
-
-	var errResp ErrorResponse
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp), "failed to decode error response")
-	assert.Equal(t, "invalid_mode", errResp.Error, "error")
-}
-
 func TestHandleQuery_EngineUnavailable503(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

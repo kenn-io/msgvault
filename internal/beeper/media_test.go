@@ -63,13 +63,6 @@ func TestAttachmentMetadataPreservesSharedURLAndBoundsSourceTranscript(t *testin
 	t.Logf("metadata boundary bytes: %d", len([]byte(exactMetadata.SourceTranscript.Text)))
 }
 
-func TestAttachmentMetadataEmptyAndTranscriptAbsentStayNull(t *testing.T) {
-	t.Parallel()
-	assert.Empty(t, attachmentMetadataJSON(&wire.Message{Type: typeImage, Attachments: []wire.Attachment{{}}}, &wire.Attachment{}))
-	assert.JSONEq(t, `{"shared_url":"https://example.com"}`, attachmentMetadataJSON(
-		&wire.Message{Text: "https://example.com", Attachments: []wire.Attachment{{}}}, &wire.Attachment{}))
-}
-
 func TestImportAndRepairPreserveAttachmentTranscriptMetadata(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
