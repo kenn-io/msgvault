@@ -771,7 +771,7 @@ func TestImportGoogleChatFillsMissingParticipantName(t *testing.T) {
 			return count
 		}
 		assert.Equal(t, 1, eligibleNameCount("Chat Imported Name"))
-		require.NoError(st.RemoveSource(summary.SourceID))
+		require.NoError(testutil.RemoveSource(st, summary.SourceID))
 		assert.Zero(t, eligibleNameCount("Chat Imported Name"))
 	})
 }

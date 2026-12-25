@@ -2200,7 +2200,8 @@ func TestMeetingDecisionRemoveSourceAvoidsCopyScan(t *testing.T) {
 	}
 	var copyQueries int
 	gate := &meetingProjectionGate{before: func(_ context.Context, query string, _ []driver.NamedValue) error {
-		if strings.Contains(query, "meeting_copy_survivors") {
+		// Removal on PostgreSQL also names the table in its LOCK TABLE statement.
+		if strings.Contains(query, "meeting_copy_survivors") && !strings.HasPrefix(query, "LOCK TABLE") {
 			copyQueries++
 		}
 		return nil

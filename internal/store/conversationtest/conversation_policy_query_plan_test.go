@@ -204,7 +204,7 @@ func TestParticipantExportQueriesMatchPerRowPredicates(t *testing.T) {
 	insertIdent(deletedChatMember, "discord_user_id", "9001")
 	insertIdent(deletedChatMember, "email", "gone@example.test")
 	insertMsg(deletedChatSrc.ID, removedDiscordRoom, "disc-1", "discord", sql.NullInt64{Int64: deletedChatMember, Valid: true}, noStr, noStr)
-	requirements.NoError(st.RemoveSource(deletedChatSrc.ID))
+	requirements.NoError(testutil.RemoveSource(st, deletedChatSrc.ID))
 
 	// 12. Pure Gmail participant with full values.
 	gmailOnly := insertParticipant(nullStr("gmail@example.test"), nullStr("example.test"), nullStr("Gmail User"), noStr)

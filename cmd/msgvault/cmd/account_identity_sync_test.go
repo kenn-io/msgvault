@@ -167,12 +167,12 @@ func TestScheduledSyncResumesOnlyStoppedFirstSync(t *testing.T) {
 		synced, err := st.GetSourceByID(src.ID)
 		require.NoError(err)
 		assert.Equal("100", synced.SyncCursor.String)
-		require.NoError(st.RemoveSource(src.ID))
+		require.NoError(testutil.RemoveSource(st, src.ID))
 	}
 
 	// A removed account keeps its schedule, and the service account still has
 	// access, so the next scheduled run must not download the mailbox again.
-	require.NoError(st.RemoveSource(stopped(*msgsync.DefaultOptions()).ID))
+	require.NoError(testutil.RemoveSource(st, stopped(*msgsync.DefaultOptions()).ID))
 	require.ErrorContains(scheduledSync(nil), "run full sync first")
 	assert.False(*listed, "a removed account's mailbox is not listed")
 

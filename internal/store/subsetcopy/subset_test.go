@@ -2111,7 +2111,7 @@ func TestCopySubsetPreservesIdentityMatchSourceSupport(t *testing.T) {
 
 	// Removing the selected message source must not erase profile matches that
 	// are still supported by the copied support-only source.
-	require.NoError(destination.RemoveSource(1))
+	require.NoError(testutil.RemoveSource(destination, 1))
 	reloaded, err := destination.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	require.NoError(err)
 	assert.Equal(store.IdentityMatchStateCandidate, reloaded.State)
@@ -2299,7 +2299,7 @@ func TestCopySubsetPreservesConservativeSupportForIncludedSources(t *testing.T) 
 	assert.Equal(1, candidateSupport)
 	assert.Equal(1, evidenceSupport)
 
-	require.NoError(destination.RemoveSource(unrelatedSource.ID))
+	require.NoError(testutil.RemoveSource(destination, unrelatedSource.ID))
 	reloaded, err := destination.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	require.NoError(err)
 	assert.Equal(store.IdentityMatchStateAccepted, reloaded.State)
