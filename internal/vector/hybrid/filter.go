@@ -444,12 +444,18 @@ func resolveParticipantIDs(ctx context.Context, db store.SQLReader, rebind func(
 	if len(addrs) == 0 {
 		return nil, nil
 	}
+	lower := unicodeLower(rebind)
 	parts := make([]string, 0, len(addrs))
 	args := make([]any, 0, len(addrs))
 	for _, a := range addrs {
-		match, arg := store.RecipientAddressMatch("p.email_address", a)
-		parts = append(parts, match)
-		args = append(args, arg)
+		condition, pattern, ok := search.DottedAddressMatch("p.email_address", strings.ToLower(a), lower)
+		if address, err := search.ParseAccountAddress(a); err == nil {
+			condition, pattern = "LOWER(p.email_address) = ?", address
+		} else if !ok {
+			condition, pattern = `LOWER(p.email_address) LIKE ? ESCAPE '\'`, "%"+escapeLike(strings.ToLower(a))+"%"
+		}
+		parts = append(parts, condition)
+		args = append(args, pattern)
 	}
 	q := rebind("SELECT p.id FROM participants p WHERE (" + strings.Join(parts, " OR ") + ") AND " + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address"))
 	rows, err := db.QueryContext(ctx, q, args...)
@@ -528,4 +534,11 @@ func escapeLike(s string) string {
 	s = strings.ReplaceAll(s, `%`, `\%`)
 	s = strings.ReplaceAll(s, `_`, `\_`)
 	return s
+}
+
+func unicodeLower(rebind func(string) string) func(string) string {
+	if rebind("?") == "$1" {
+		return (&store.PostgreSQLDialect{}).UnicodeLowerExpression
+	}
+	return (&store.SQLiteDialect{}).UnicodeLowerExpression
 }
