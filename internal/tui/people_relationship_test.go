@@ -267,6 +267,7 @@ func TestPeopleRelationshipRejectsStaleResponseAndRestartsRevisionOnce(t *testin
 	contact.CacheRevision = "cache-new"
 	backend := &fakePeopleRelationshipBackend{fakePeopleBackend: &fakePeopleBackend{}}
 	model := peopleContentModel(backend, &contact)
+	model.peopleState.location = time.UTC
 	model.presentationGeneration = 8
 	model.peopleState.requestID = 10
 	model.peopleState.relationship.Generation = 10
@@ -279,8 +280,6 @@ func TestPeopleRelationshipRejectsStaleResponseAndRestartsRevisionOnce(t *testin
 	})
 	assert.True(model.peopleState.relationship.Loading, "stale results cannot settle the active request")
 
-	model.peopleState.location = time.UTC
-	model.peopleState.relationship.Loading = true
 	updated, cmd := model.Update(peopleRelationshipLoadedMsg{
 		response: &query.RelationshipCalendarResponse{
 			CanonicalID: 7, Year: 2025, Timezone: "UTC", CacheRevision: "cache-old", IdentityRevision: 2,

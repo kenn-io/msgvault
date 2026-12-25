@@ -17,7 +17,7 @@ import (
 func writeTablesFixture(t *testing.T, version int, ddl ...string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "database.sqlite")
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), strings.Join(ddl, ";\n"))
 	require.NoError(t, err)
