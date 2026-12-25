@@ -273,7 +273,7 @@ func expandTargets(
 	for _, key := range keys {
 		target, ok := byKey[key]
 		if !ok {
-			return nil, fmt.Errorf(`a field this provider fills in was deleted or never existed; clear "Deleted field" in Settings, or remove %q from config.toml`, key)
+			return nil, fmt.Errorf(`a field this provider fills in is unavailable (deleted, inactive, or without a usable description); restore it, clear "Unavailable field" in Settings, or remove %q from config.toml`, key)
 		}
 		if target.Sensitive && !allowSensitive {
 			return nil, fmt.Errorf("field %q is sensitive; allow sensitive fields for this provider or remove the field", target.Slug)

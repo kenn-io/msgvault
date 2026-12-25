@@ -891,6 +891,40 @@ func TestPersonEnrichmentDeepInputs(t *testing.T) {
 	assert.Contains(t, out, "public_profile_url")
 }
 
+func TestPersonEnrichmentNoticeForUnavailableField(t *testing.T) {
+	inactive := false
+	description := func(value string) store.AttributeDefinitionUpdate {
+		text := &value
+		return store.AttributeDefinitionUpdate{Description: &text}
+	}
+	for name, update := range map[string]store.AttributeDefinitionUpdate{
+		"cleared description": description(""),
+		"long description":    description(strings.Repeat("a", 281)),
+		"inactive":            {IsActive: &inactive},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := storetest.New(t)
+			field, err := f.Store.GetAttributeDefinitionBySlugContext(t.Context(), store.AttributeObjectPerson, "location")
+			require.NoError(t, err)
+			cfg := personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")
+			cfg.Providers[0].TargetKeys = []string{field.UniversalID}
+			cfg.ApplyDefaults()
+			lookup := func(string) (string, bool) { return strings.Repeat("s", 32), true }
+			_, problem, err := personEnrichmentStates(t.Context(), f.Store, cfg, lookup, nil)
+			require.NoError(t, err)
+			require.Empty(t, problem)
+
+			_, err = f.Store.UpdateAttributeDefinitionContext(t.Context(), field.ID, field.Revision, update)
+			require.NoError(t, err)
+			states, _, err := personEnrichmentStates(t.Context(), f.Store, cfg, lookup, nil)
+			require.NoError(t, err)
+			require.Len(t, states, 1)
+			assert.Contains(t, states[0].Notice, "unavailable (deleted, inactive, or without a usable description)")
+			assert.Contains(t, states[0].Notice, `clear "Unavailable field" in Settings`)
+		})
+	}
+}
+
 func TestEnrichmentDuplicatePolicy(t *testing.T) {
 	f := storetest.New(t)
 	cfg := personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")

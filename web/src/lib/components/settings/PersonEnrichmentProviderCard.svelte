@@ -55,12 +55,12 @@
     draft.endpoint !== provider.endpoint || draft.poll_endpoint !== provider.poll_endpoint,
   );
   const selectedKeys = $derived(new Set(draft.target_keys ?? []));
-  // A selected key the catalog no longer has stays listed, so it can be cleared.
+  // A selected key the catalog doesn't have stays listed, so it can be cleared.
   const shownFields = $derived([
     ...fields.filter((field) => !field.sensitive || draft.allow_sensitive_targets || selectedKeys.has(field.key)),
     ...[...selectedKeys]
       .filter((key) => !fields.some((field) => field.key === key))
-      .map((key) => ({ key, label: 'Deleted field' })),
+      .map((key) => ({ key, label: 'Unavailable field' })),
   ]);
   $effect(() => {
     const next = provider;

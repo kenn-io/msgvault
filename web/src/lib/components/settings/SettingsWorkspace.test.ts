@@ -1987,12 +1987,18 @@ it('shows duplicate-provider notices on both cards', async () => {
   expect(await screen.findAllByText('Duplicate provider name')).toHaveLength(2);
 });
 
-it('saves provider fields by key and clears deleted fields', async () => {
-  const doc = settingsDoc({ person_enrichment_providers: [{ ...primaryProvider, notice: 'Check fields', target_keys: ['deleted'] }] });
-  const { client, operationsController, onStatusChange, seen } = fixture(doc);
+it('saves provider fields by key and clears unavailable fields', async () => {
+  const doc = settingsDoc({ person_enrichment_providers: [{ ...primaryProvider, notice: 'Check fields', target_keys: ['no-description'] }] });
+  const { client, operationsController, onStatusChange, seen } = fixture(doc, request => {
+    // The field still exists, but without a description it isn't a target.
+    if (new URL(request.url).pathname === '/api/v1/attribute-definitions') return Response.json({ definitions: [
+      { id: 41, universal_id: 'no-description', slug: 'favorite_color', label: 'Favorite color', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 0, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true },
+    ] });
+    return undefined;
+  });
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
   await screen.findByText('Check fields');
-  await fireEvent.click(await screen.findByRole('checkbox', { name: 'Deleted field' }));
+  await fireEvent.click(await screen.findByRole('checkbox', { name: 'Unavailable field' }));
   await fireEvent.click(screen.getByRole('checkbox', { name: 'Location' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Save primary provider' }));
   await waitFor(() => expect(seen.find(r => r.method === 'PUT')?.body).toMatchObject({ target_keys: ['2068efb0-9808-498b-ac3a-8e0a87d4513a'] }));
