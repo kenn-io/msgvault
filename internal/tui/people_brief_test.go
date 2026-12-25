@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/tui/contactform"
 	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
@@ -294,7 +295,7 @@ func TestPeopleBriefStructuredViewListsItemsWithEvidenceDates(t *testing.T) {
 
 	model, cmd := sendKey(t, model, key('n'))
 	assert.Nil(cmd)
-	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay,
+	assert.Equal(contactform.None, model.peopleState.form.Overlay,
 		"overview keys do not act on a surface the structured view has replaced")
 
 	model, _ = sendKey(t, model, keyEsc())
@@ -384,16 +385,16 @@ func TestPeopleBriefCommandOverlayRefusesUnknownAndFailedCommands(t *testing.T) 
 	model := peopleBriefModel(backend, testPersonBrief())
 
 	model, _ = sendKey(t, model, key(':'))
-	require.Equal(t, peopleOverlayBriefCommand, model.peopleState.form.overlay)
+	require.Equal(t, contactform.BriefCommand, model.peopleState.form.Overlay)
 	model = typePeopleBriefCommand(t, model, "brief summarise")
 	model, cmd := sendKey(t, model, keyEnter())
 	assert.Nil(cmd, "an unknown command never reaches the daemon")
-	assert.Equal(peopleOverlayBriefCommand, model.peopleState.form.overlay)
+	assert.Equal(contactform.BriefCommand, model.peopleState.form.Overlay)
 	assert.Contains(tuitest.StripANSI(model.renderView()), "brief enroll")
 	assert.Empty(backend.generateRequests)
 
 	model, _ = sendKey(t, model, keyEsc())
-	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay)
+	assert.Equal(contactform.None, model.peopleState.form.Overlay)
 
 	model = runPeopleBriefCommandForTest(t, model, "brief generate")
 	assert.Contains(tuitest.StripANSI(model.renderView()), "provider budget exhausted")
@@ -692,7 +693,7 @@ func TestPeopleBriefSurfacesAreAbsentWithoutABriefBackend(t *testing.T) {
 
 	model, cmd = sendKey(t, model, key(':'))
 	assert.Nil(cmd)
-	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay)
+	assert.Equal(contactform.None, model.peopleState.form.Overlay)
 }
 
 func TestPeopleHelpListsTheBriefKeys(t *testing.T) {
@@ -717,7 +718,7 @@ func typePeopleBriefCommand(t *testing.T, model Model, command string) Model {
 func runPeopleBriefCommandForTest(t *testing.T, model Model, command string) Model {
 	t.Helper()
 	model, _ = sendKey(t, model, key(':'))
-	require.Equal(t, peopleOverlayBriefCommand, model.peopleState.form.overlay)
+	require.Equal(t, contactform.BriefCommand, model.peopleState.form.Overlay)
 	model = typePeopleBriefCommand(t, model, command)
 	var cmd tea.Cmd
 	model, cmd = sendKey(t, model, keyEnter())
@@ -834,7 +835,7 @@ func TestPeopleBriefCommandSettlesAnInFlightNotesLoad(t *testing.T) {
 	model.loading = true
 
 	model, _ = sendKey(t, model, key(':'))
-	require.Equal(peopleOverlayBriefCommand, model.peopleState.form.overlay)
+	require.Equal(contactform.BriefCommand, model.peopleState.form.Overlay)
 	model = typePeopleBriefCommand(t, model, "brief generate")
 	model, command := sendKey(t, model, keyEnter())
 	require.NotNil(command, "a valid brief command runs against the daemon")

@@ -12,6 +12,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"go.kenn.io/msgvault/internal/tui/contactform"
 )
 
 // SettingsBackend is the daemon settings boundary used by the TUI. The TUI
@@ -245,7 +246,7 @@ func (m Model) settingsShortcutAvailable() bool {
 	}
 	switch m.mode {
 	case modePeople:
-		if m.peopleState.form.overlay != peopleOverlayNone || m.peopleState.directory.SearchActive {
+		if m.peopleState.form.Overlay != contactform.None || m.peopleState.directory.SearchActive {
 			return false
 		}
 		if (m.peopleState.level == peopleLevelMessage ||

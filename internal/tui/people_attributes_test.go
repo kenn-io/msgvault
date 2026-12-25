@@ -2,12 +2,10 @@ package tui
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
@@ -15,7 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/contactform"
 	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
@@ -131,18 +129,6 @@ func peopleAttributesModel(
 	return model
 }
 
-func editablePeopleDefinition(
-	slug, label string, valueType store.AttributeValueType,
-	fieldType store.AttributeFieldType, cardinality store.AttributeCardinality,
-) store.AttributeDefinition {
-	return store.AttributeDefinition{
-		ID: 9, ObjectType: store.AttributeObjectPerson, Slug: slug, Label: label,
-		ValueType: valueType, FieldType: fieldType, Cardinality: cardinality,
-		Ownership: store.AttributeOwnershipUser, UIEditable: true, APIMutable: true,
-		IsActive: true,
-	}
-}
-
 func peopleValue(
 	id, ordinal int64, definition store.AttributeDefinition, value store.AttributeValue,
 ) store.PersonAttributeValue {
@@ -150,10 +136,6 @@ func peopleValue(
 		ID: id, PersonID: 51, DefinitionID: definition.ID,
 		DefinitionSlug: definition.Slug, Ordinal: ordinal, Value: value,
 	}
-}
-
-func textPeopleValue(value string) store.AttributeValue {
-	return store.AttributeValue{Type: store.AttributeValueText, Text: &value}
 }
 
 var expectedPeopleFieldChoices = []struct {
@@ -189,7 +171,7 @@ func TestPeoplePromotionIsExplicitAndKeepsContactTab(t *testing.T) {
 	model, cmd := sendKey(t, model, key('n'))
 	assert.Nil(cmd)
 	assert.Empty(backend.promoteRequests)
-	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay)
+	assert.Equal(contactform.None, model.peopleState.form.Overlay)
 	assert.Contains(model.peopleState.attributesNotice, "p")
 	assert.Contains(tuitest.StripANSI(model.renderView()), "Press p")
 
@@ -329,9 +311,9 @@ func TestPeopleNewFieldFormContainsOnlyUserFacingFields(t *testing.T) {
 	model := peopleAttributesModel(&fakePeopleAttributesBackend{})
 
 	model, _ = sendKey(t, model, key('n'))
-	assert.Equal(peopleOverlayNewField, model.peopleState.form.overlay)
-	assert.Equal(peopleFieldFocusName, model.peopleState.form.fieldFocus)
-	assert.True(model.peopleState.form.nameInput.Focused())
+	assert.Equal(contactform.NewField, model.peopleState.form.Overlay)
+	assert.Equal(contactform.FocusName, model.peopleState.form.FieldFocus)
+	assert.True(model.peopleState.form.NameInput.Focused())
 
 	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "Name")
@@ -341,16 +323,16 @@ func TestPeopleNewFieldFormContainsOnlyUserFacingFields(t *testing.T) {
 	assert.NotContains(view, "Slug")
 	assert.NotContains(view, "slug")
 
-	for _, focus := range []peopleFieldFocus{
-		peopleFieldFocusType, peopleFieldFocusCardinality,
-		peopleFieldFocusSave, peopleFieldFocusName,
+	for _, focus := range []contactform.Focus{
+		contactform.FocusType, contactform.FocusCardinality,
+		contactform.FocusSave, contactform.FocusName,
 	} {
 		model, _ = sendKey(t, model, keyTab())
-		assert.Equal(focus, model.peopleState.form.fieldFocus)
+		assert.Equal(focus, model.peopleState.form.FieldFocus)
 	}
 
 	model, _ = sendKey(t, model, keyEsc())
-	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay)
+	assert.Equal(contactform.None, model.peopleState.form.Overlay)
 }
 
 func TestPeopleNewFieldNameAcceptsVimLettersAndCursorEditing(t *testing.T) {
@@ -369,7 +351,7 @@ func TestPeopleNewFieldNameAcceptsVimLettersAndCursorEditing(t *testing.T) {
 		model, _ = sendKey(t, model, key(character))
 	}
 
-	assert.Equal(t, "hjkl Relationship", model.peopleState.form.nameInput.Value())
+	assert.Equal(t, "hjkl Relationship", model.peopleState.form.NameInput.Value())
 }
 
 func TestPeopleNewFieldSelectsEverySupportedTypeAndCardinality(t *testing.T) {
@@ -383,19 +365,19 @@ func TestPeopleNewFieldSelectsEverySupportedTypeAndCardinality(t *testing.T) {
 		if index > 0 {
 			model, _ = sendKey(t, model, keyRight())
 		}
-		assert.Equal(want.kind, model.peopleState.form.fieldKind())
+		assert.Equal(want.kind, model.peopleState.form.FieldKind())
 		assert.Contains(tuitest.StripANSI(model.renderView()), "Type: ‹ "+want.label+" ›")
 	}
 	model, _ = sendKey(t, model, keyRight())
-	assert.Equal(peoplebrowser.FieldKindText, model.peopleState.form.fieldKind(),
+	assert.Equal(peoplebrowser.FieldKindText, model.peopleState.form.FieldKind(),
 		"the approved ten choices must wrap directly back to Text")
 
 	model, _ = sendKey(t, model, keyTab())
-	assert.Equal(store.AttributeCardinalitySingle, model.peopleState.form.cardinality())
+	assert.Equal(store.AttributeCardinalitySingle, model.peopleState.form.Cardinality())
 	model, _ = sendKey(t, model, keyRight())
-	assert.Equal(store.AttributeCardinalityMulti, model.peopleState.form.cardinality())
+	assert.Equal(store.AttributeCardinalityMulti, model.peopleState.form.Cardinality())
 	model, _ = sendKey(t, model, keyLeft())
-	assert.Equal(store.AttributeCardinalitySingle, model.peopleState.form.cardinality())
+	assert.Equal(store.AttributeCardinalitySingle, model.peopleState.form.Cardinality())
 }
 
 func TestPeopleNewFieldValidationKeepsDraft(t *testing.T) {
@@ -403,14 +385,14 @@ func TestPeopleNewFieldValidationKeepsDraft(t *testing.T) {
 	backend := &fakePeopleAttributesBackend{}
 	model := peopleAttributesModel(backend)
 	model, _ = sendKey(t, model, key('n'))
-	model.peopleState.form.fieldFocus = peopleFieldFocusSave
+	model.peopleState.form.FieldFocus = contactform.FocusSave
 
 	model, cmd := sendKey(t, model, keyEnter())
 
 	assert.Nil(cmd)
 	assert.Empty(backend.createdFields)
-	assert.Equal(peopleOverlayNewField, model.peopleState.form.overlay)
-	assert.Contains(model.peopleState.form.notice, "Name")
+	assert.Equal(contactform.NewField, model.peopleState.form.Overlay)
+	assert.Contains(model.peopleState.form.Notice, "Name")
 }
 
 func TestPeopleNewFieldCreationOpensFirstValueForm(t *testing.T) {
@@ -423,17 +405,17 @@ func TestPeopleNewFieldCreationOpensFirstValueForm(t *testing.T) {
 				Cardinality: store.AttributeCardinalityMulti,
 			}).DefinitionInput()
 			require.NoError(err)
-			definition := editablePeopleDefinition(
+			definition := tuitest.EditableDefinition(
 				"custom_field", "Custom field", definitionInput.ValueType,
 				definitionInput.FieldType, store.AttributeCardinalityMulti,
 			)
 			backend := &fakePeopleAttributesBackend{createdDefinition: &definition}
 			model := peopleAttributesModel(backend)
 			model, _ = sendKey(t, model, key('n'))
-			model.peopleState.form.nameInput.SetValue("Custom field")
-			model.peopleState.form.fieldKindIndex = index
-			model.peopleState.form.cardinalityIndex = 1
-			model.peopleState.form.fieldFocus = peopleFieldFocusSave
+			model.peopleState.form.NameInput.SetValue("Custom field")
+			model.peopleState.form.FieldKindIndex = index
+			model.peopleState.form.CardinalityIndex = 1
+			model.peopleState.form.FieldFocus = contactform.FocusSave
 
 			model, cmd := sendKey(t, model, keyEnter())
 			created := tuitest.CommandMessage[peopleFieldCreatedMsg](t, cmd)
@@ -445,21 +427,21 @@ func TestPeopleNewFieldCreationOpensFirstValueForm(t *testing.T) {
 
 			updated, _ := model.Update(created)
 			model = asModel(t, updated)
-			assert.Equal(peopleOverlayAttributeValue, model.peopleState.form.overlay)
-			require.NotNil(model.peopleState.form.definition)
-			assert.Equal("custom_field", model.peopleState.form.definition.Slug)
-			assert.Equal(int64(0), model.peopleState.form.ordinal)
-			assert.False(model.peopleState.form.editing)
+			assert.Equal(contactform.AttributeValue, model.peopleState.form.Overlay)
+			require.NotNil(model.peopleState.form.Definition)
+			assert.Equal("custom_field", model.peopleState.form.Definition.Slug)
+			assert.Equal(int64(0), model.peopleState.form.Ordinal)
+			assert.False(model.peopleState.form.Editing)
 		})
 	}
 }
 
 func TestPeopleAttributeEnterAddsEmptyOrAdditionalValueAndEditUsesSelection(t *testing.T) {
-	single := editablePeopleDefinition(
+	single := tuitest.EditableDefinition(
 		"nickname", "Nickname", store.AttributeValueText,
 		store.AttributeFieldText, store.AttributeCardinalitySingle,
 	)
-	multi := editablePeopleDefinition(
+	multi := tuitest.EditableDefinition(
 		"score", "Score", store.AttributeValueReal,
 		store.AttributeFieldText, store.AttributeCardinalityMulti,
 	)
@@ -473,9 +455,9 @@ func TestPeopleAttributeEnterAddsEmptyOrAdditionalValueAndEditUsesSelection(t *t
 	t.Run("empty field", func(t *testing.T) {
 		model := peopleAttributesModel(backend, peoplebrowser.AttributeGroup{Definition: single})
 		model, _ = sendKey(t, model, keyEnter())
-		assert.Equal(t, peopleOverlayAttributeValue, model.peopleState.form.overlay)
-		assert.False(t, model.peopleState.form.editing)
-		assert.Zero(t, model.peopleState.form.ordinal)
+		assert.Equal(t, contactform.AttributeValue, model.peopleState.form.Overlay)
+		assert.False(t, model.peopleState.form.Editing)
+		assert.Zero(t, model.peopleState.form.Ordinal)
 	})
 
 	t.Run("multiple field lets the store allocate a new ordinal", func(t *testing.T) {
@@ -484,9 +466,9 @@ func TestPeopleAttributeEnterAddsEmptyOrAdditionalValueAndEditUsesSelection(t *t
 			Definition: multi, Current: multiValues,
 		})
 		model, _ = sendKey(t, model, keyEnter())
-		assert.Equal(t, peopleOverlayAttributeValue, model.peopleState.form.overlay)
-		assert.False(t, model.peopleState.form.editing)
-		model.peopleState.form.valueInput.SetValue("4.5")
+		assert.Equal(t, contactform.AttributeValue, model.peopleState.form.Overlay)
+		assert.False(t, model.peopleState.form.Editing)
+		model.peopleState.form.ValueInput.SetValue("4.5")
 
 		model, cmd := sendKey(t, model, keyEnter())
 		_ = tuitest.CommandMessage[peopleAttributeSetMsg](t, cmd)
@@ -502,89 +484,36 @@ func TestPeopleAttributeEnterAddsEmptyOrAdditionalValueAndEditUsesSelection(t *t
 		})
 		model.peopleState.attributeCursor = 2 // field row, ordinal 0, ordinal 2
 		model, _ = sendKey(t, model, key('e'))
-		assert.Equal(peopleOverlayAttributeValue, model.peopleState.form.overlay)
-		assert.True(model.peopleState.form.editing)
-		assert.Equal(int64(22), model.peopleState.form.expectedValueID)
-		assert.Equal(int64(2), model.peopleState.form.ordinal)
-		assert.Equal("3.5", model.peopleState.form.draft)
+		assert.Equal(contactform.AttributeValue, model.peopleState.form.Overlay)
+		assert.True(model.peopleState.form.Editing)
+		assert.Equal(int64(22), model.peopleState.form.ExpectedValueID)
+		assert.Equal(int64(2), model.peopleState.form.Ordinal)
+		assert.Equal("3.5", model.peopleState.form.Draft)
 	})
 }
 
 func TestPeopleAttributeSingleExistingValueRequiresExplicitEdit(t *testing.T) {
-	definition := editablePeopleDefinition(
+	definition := tuitest.EditableDefinition(
 		"nickname", "Nickname", store.AttributeValueText,
 		store.AttributeFieldText, store.AttributeCardinalitySingle,
 	)
 	model := peopleAttributesModel(&fakePeopleAttributesBackend{}, peoplebrowser.AttributeGroup{
 		Definition: definition,
 		Current: []store.PersonAttributeValue{
-			peopleValue(30, 0, definition, textPeopleValue("old")),
+			peopleValue(30, 0, definition, tuitest.TextValue("old")),
 		},
 	})
 
 	model, cmd := sendKey(t, model, keyEnter())
 
 	assert.Nil(t, cmd)
-	assert.Equal(t, peopleOverlayNone, model.peopleState.form.overlay)
+	assert.Equal(t, contactform.None, model.peopleState.form.Overlay)
 	assert.Contains(t, model.peopleState.attributesNotice, "e")
-}
-
-func TestPeopleAttributeDraftParsing(t *testing.T) {
-	timestamp := time.Date(2026, 8, 21, 15, 4, 5, 123456789, time.UTC)
-	tests := []struct {
-		name       string
-		definition store.AttributeDefinition
-		draft      string
-		want       store.AttributeValue
-	}{
-		{name: "text", definition: editablePeopleDefinition("text", "Text", store.AttributeValueText, store.AttributeFieldText, store.AttributeCardinalitySingle), draft: "  raw text  ", want: textPeopleValue("  raw text  ")},
-		{name: "long text", definition: editablePeopleDefinition("long", "Long", store.AttributeValueText, store.AttributeFieldTextarea, store.AttributeCardinalitySingle), draft: "line one\nline two", want: textPeopleValue("line one\nline two")},
-		{name: "number", definition: editablePeopleDefinition("number", "Number", store.AttributeValueReal, store.AttributeFieldText, store.AttributeCardinalitySingle), draft: "3.25", want: store.AttributeValue{Type: store.AttributeValueReal, Real: new(3.25)}},
-		{name: "checkbox", definition: editablePeopleDefinition("checkbox", "Checkbox", store.AttributeValueBoolean, store.AttributeFieldCheckbox, store.AttributeCardinalitySingle), draft: "TRUE", want: store.AttributeValue{Type: store.AttributeValueBoolean, Boolean: new(true)}},
-		{name: "date", definition: editablePeopleDefinition("date", "Date", store.AttributeValueDate, store.AttributeFieldDate, store.AttributeCardinalitySingle), draft: "2024-02-29", want: store.AttributeValue{Type: store.AttributeValueDate, Date: new("2024-02-29")}},
-		{name: "datetime", definition: editablePeopleDefinition("datetime", "Datetime", store.AttributeValueTimestamp, store.AttributeFieldTimestamp, store.AttributeCardinalitySingle), draft: timestamp.Format(time.RFC3339Nano), want: store.AttributeValue{Type: store.AttributeValueTimestamp, Timestamp: &timestamp}},
-		{name: "URL", definition: editablePeopleDefinition("url", "URL", store.AttributeValueText, store.AttributeFieldURL, store.AttributeCardinalitySingle), draft: "https://example.test/a", want: textPeopleValue("https://example.test/a")},
-		{name: actions.EmailMessageType, definition: editablePeopleDefinition(actions.EmailMessageType, "Email", store.AttributeValueText, store.AttributeFieldEmail, store.AttributeCardinalitySingle), draft: "alice@example.test", want: textPeopleValue("alice@example.test")},
-		{name: "phone", definition: editablePeopleDefinition("phone", "Phone", store.AttributeValueText, store.AttributeFieldPhone, store.AttributeCardinalitySingle), draft: "+1 555 0100", want: textPeopleValue("+1 555 0100")},
-		{name: "JSON", definition: editablePeopleDefinition("json", "JSON", store.AttributeValueJSON, store.AttributeFieldJSON, store.AttributeCardinalitySingle), draft: ` {"enabled":true} `, want: store.AttributeValue{Type: store.AttributeValueJSON, JSON: json.RawMessage(` {"enabled":true} `)}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := parsePeopleAttributeDraft(tt.definition, tt.draft)
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestPeopleAttributeDraftParsingRejectsMalformedValues(t *testing.T) {
-	tests := []struct {
-		name       string
-		definition store.AttributeDefinition
-		draft      string
-	}{
-		{name: "blank text", definition: editablePeopleDefinition("text", "Text", store.AttributeValueText, store.AttributeFieldText, store.AttributeCardinalitySingle), draft: listIndicatorBlank},
-		{name: "number", definition: editablePeopleDefinition("number", "Number", store.AttributeValueReal, store.AttributeFieldText, store.AttributeCardinalitySingle), draft: "3.2x"},
-		{name: "number wrong widget", definition: editablePeopleDefinition("number", "Number", store.AttributeValueReal, store.AttributeFieldTextarea, store.AttributeCardinalitySingle), draft: "3.2"},
-		{name: "checkbox", definition: editablePeopleDefinition("checkbox", "Checkbox", store.AttributeValueBoolean, store.AttributeFieldCheckbox, store.AttributeCardinalitySingle), draft: "yes"},
-		{name: "date shape", definition: editablePeopleDefinition("date", "Date", store.AttributeValueDate, store.AttributeFieldDate, store.AttributeCardinalitySingle), draft: "2026-2-03"},
-		{name: "date calendar", definition: editablePeopleDefinition("date", "Date", store.AttributeValueDate, store.AttributeFieldDate, store.AttributeCardinalitySingle), draft: "2026-02-30"},
-		{name: "datetime", definition: editablePeopleDefinition("datetime", "Datetime", store.AttributeValueTimestamp, store.AttributeFieldTimestamp, store.AttributeCardinalitySingle), draft: "2026-08-21 12:00"},
-		{name: "JSON", definition: editablePeopleDefinition("json", "JSON", store.AttributeValueJSON, store.AttributeFieldJSON, store.AttributeCardinalitySingle), draft: `{"missing":}`},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := parsePeopleAttributeDraft(tt.definition, tt.draft)
-			require.Error(t, err)
-		})
-	}
 }
 
 func TestPeopleAttributeUnsupportedDefinitionStaysReadOnly(t *testing.T) {
 	assert := assert.New(t)
-	definition := editablePeopleDefinition(
+	definition := tuitest.EditableDefinition(
 		"contact_frequency", "Contact frequency", store.AttributeValueInteger,
 		store.AttributeFieldDuration, store.AttributeCardinalitySingle,
 	)
@@ -595,7 +524,7 @@ func TestPeopleAttributeUnsupportedDefinitionStaysReadOnly(t *testing.T) {
 	model, cmd := sendKey(t, model, keyEnter())
 
 	assert.Nil(cmd)
-	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay)
+	assert.Equal(contactform.None, model.peopleState.form.Overlay)
 	assert.Contains(model.peopleState.attributesNotice, "read-only")
 	assert.Contains(tuitest.StripANSI(model.renderView()), "read-only")
 }
@@ -603,12 +532,12 @@ func TestPeopleAttributeUnsupportedDefinitionStaysReadOnly(t *testing.T) {
 func TestPeopleAttributeEditUsesCASAndReloadsWithoutDirectMutation(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	definition := editablePeopleDefinition(
+	definition := tuitest.EditableDefinition(
 		"nickname", "Nickname", store.AttributeValueText,
 		store.AttributeFieldText, store.AttributeCardinalitySingle,
 	)
-	oldValue := peopleValue(40, 0, definition, textPeopleValue("old server value"))
-	newValue := peopleValue(41, 0, definition, textPeopleValue("new server value"))
+	oldValue := peopleValue(40, 0, definition, tuitest.TextValue("old server value"))
+	newValue := peopleValue(41, 0, definition, tuitest.TextValue("new server value"))
 	backend := &fakePeopleAttributesBackend{
 		setWrites: []*store.PersonAttributeWrite{{Value: &newValue, Superseded: &oldValue}},
 		attributePages: []*peoplebrowser.Attributes{{
@@ -622,8 +551,8 @@ func TestPeopleAttributeEditUsesCASAndReloadsWithoutDirectMutation(t *testing.T)
 	})
 	model.peopleState.attributeCursor = 1
 	model, _ = sendKey(t, model, key('e'))
-	model.peopleState.form.draft = "my draft"
-	model.peopleState.form.valueInput.SetValue("my draft")
+	model.peopleState.form.Draft = "my draft"
+	model.peopleState.form.ValueInput.SetValue("my draft")
 
 	model, cmd := sendKey(t, model, keyEnter())
 	set := tuitest.CommandMessage[peopleAttributeSetMsg](t, cmd)
@@ -635,11 +564,11 @@ func TestPeopleAttributeEditUsesCASAndReloadsWithoutDirectMutation(t *testing.T)
 	assert.Equal(int64(0), *request.Ordinal)
 	require.NotNil(request.ExpectedValueID)
 	assert.Equal(int64(40), *request.ExpectedValueID)
-	assert.Equal(textPeopleValue("my draft"), request.Value)
+	assert.Equal(tuitest.TextValue("my draft"), request.Value)
 
 	updated, reload := model.Update(set)
 	model = asModel(t, updated)
-	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay)
+	assert.Equal(contactform.None, model.peopleState.form.Overlay)
 	require.Len(model.peopleState.attributes.Groups[0].Current, 1)
 	assert.Equal(int64(40), model.peopleState.attributes.Groups[0].Current[0].ID)
 	assert.Equal("old server value", *model.peopleState.attributes.Groups[0].Current[0].Value.Text)
@@ -654,13 +583,13 @@ func TestPeopleAttributeEditUsesCASAndReloadsWithoutDirectMutation(t *testing.T)
 func TestPeopleAttributeStaleConflictKeepsDraftAndRequiresResubmit(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	definition := editablePeopleDefinition(
+	definition := tuitest.EditableDefinition(
 		"nickname", "Nickname", store.AttributeValueText,
 		store.AttributeFieldText, store.AttributeCardinalitySingle,
 	)
-	oldValue := peopleValue(40, 0, definition, textPeopleValue("old server value"))
-	conflictValue := peopleValue(42, 0, definition, textPeopleValue("conflict payload value"))
-	currentValue := peopleValue(43, 0, definition, textPeopleValue("current server value"))
+	oldValue := peopleValue(40, 0, definition, tuitest.TextValue("old server value"))
+	conflictValue := peopleValue(42, 0, definition, tuitest.TextValue("conflict payload value"))
+	currentValue := peopleValue(43, 0, definition, tuitest.TextValue("current server value"))
 	backend := &fakePeopleAttributesBackend{
 		setAttributeErrs: []error{peoplebrowser.StaleValueError{
 			CurrentValueID: 42, CurrentValue: &conflictValue,
@@ -676,21 +605,21 @@ func TestPeopleAttributeStaleConflictKeepsDraftAndRequiresResubmit(t *testing.T)
 	})
 	model.peopleState.attributeCursor = 1
 	model, _ = sendKey(t, model, key('e'))
-	model.peopleState.form.draft = "new draft"
-	model.peopleState.form.valueInput.SetValue("new draft")
+	model.peopleState.form.Draft = "new draft"
+	model.peopleState.form.ValueInput.SetValue("new draft")
 
 	model, cmd := sendKey(t, model, keyEnter())
 	stale := tuitest.CommandMessage[peopleAttributeSetMsg](t, cmd)
 	updated, reload := model.Update(stale)
 	model = asModel(t, updated)
 
-	assert.Equal(peopleOverlayAttributeValue, model.peopleState.form.overlay)
-	assert.Equal("new draft", model.peopleState.form.draft)
-	assert.Equal("new draft", model.peopleState.form.valueInput.Value())
-	assert.Equal(int64(42), model.peopleState.form.expectedValueID)
-	assert.True(model.peopleState.form.staleReloadPending)
-	assert.Empty(model.peopleState.form.serverValue)
-	assert.Contains(model.peopleState.form.notice, "changed")
+	assert.Equal(contactform.AttributeValue, model.peopleState.form.Overlay)
+	assert.Equal("new draft", model.peopleState.form.Draft)
+	assert.Equal("new draft", model.peopleState.form.ValueInput.Value())
+	assert.Equal(int64(42), model.peopleState.form.ExpectedValueID)
+	assert.True(model.peopleState.form.StaleReloadPending)
+	assert.Empty(model.peopleState.form.ServerValue)
+	assert.Contains(model.peopleState.form.Notice, "changed")
 	assert.Contains(tuitest.StripANSI(model.renderView()), "new draft")
 	assert.NotContains(tuitest.StripANSI(model.renderView()), "old server value")
 	assert.NotContains(tuitest.StripANSI(model.renderView()), "Server:")
@@ -704,10 +633,10 @@ func TestPeopleAttributeStaleConflictKeepsDraftAndRequiresResubmit(t *testing.T)
 
 	loaded := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, reload)
 	model = sendMsg(t, model, loaded)
-	assert.Equal("new draft", model.peopleState.form.draft)
-	assert.Equal("current server value", model.peopleState.form.serverValue)
-	assert.Equal(int64(43), model.peopleState.form.expectedValueID)
-	assert.False(model.peopleState.form.staleReloadPending)
+	assert.Equal("new draft", model.peopleState.form.Draft)
+	assert.Equal("current server value", model.peopleState.form.ServerValue)
+	assert.Equal(int64(43), model.peopleState.form.ExpectedValueID)
+	assert.False(model.peopleState.form.StaleReloadPending)
 	assert.Contains(tuitest.StripANSI(model.renderView()), "Server: current server value")
 	assert.Contains(tuitest.StripANSI(model.renderView()), "Draft:  new draft")
 	assert.Len(backend.setRequests, 1, "reload must not resubmit the preserved draft")
@@ -721,12 +650,12 @@ func TestPeopleAttributeStaleConflictKeepsDraftAndRequiresResubmit(t *testing.T)
 }
 
 func TestPeopleAttributeStaleConflictRendersEmptyServerValue(t *testing.T) {
-	definition := editablePeopleDefinition(
+	definition := tuitest.EditableDefinition(
 		"nickname", "Nickname", store.AttributeValueText,
 		store.AttributeFieldText, store.AttributeCardinalitySingle,
 	)
-	oldValue := peopleValue(40, 0, definition, textPeopleValue("old server value"))
-	currentValue := peopleValue(43, 0, definition, textPeopleValue(""))
+	oldValue := peopleValue(40, 0, definition, tuitest.TextValue("old server value"))
+	currentValue := peopleValue(43, 0, definition, tuitest.TextValue(""))
 	backend := &fakePeopleAttributesBackend{
 		setAttributeErrs: []error{peoplebrowser.StaleValueError{CurrentValueID: 42}},
 		attributePages: []*peoplebrowser.Attributes{{
@@ -740,7 +669,7 @@ func TestPeopleAttributeStaleConflictRendersEmptyServerValue(t *testing.T) {
 	})
 	model.peopleState.attributeCursor = 1
 	model, _ = sendKey(t, model, key('e'))
-	model.peopleState.form.valueInput.SetValue("preserved draft")
+	model.peopleState.form.ValueInput.SetValue("preserved draft")
 
 	model, submit := sendKey(t, model, keyEnter())
 	stale := tuitest.CommandMessage[peopleAttributeSetMsg](t, submit)
@@ -749,19 +678,19 @@ func TestPeopleAttributeStaleConflictRendersEmptyServerValue(t *testing.T) {
 	loaded := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, reload)
 	model = sendMsg(t, model, loaded)
 
-	view := tuitest.StripANSI(model.peopleAttributeValueFormView())
+	view := tuitest.StripANSI(model.peopleState.form.View(&model.styles))
 	assert.Contains(t, view, "Server: \nDraft:  preserved draft")
-	assert.Equal(t, "preserved draft", model.peopleState.form.draft)
-	assert.False(t, model.peopleState.form.staleReloadPending)
+	assert.Equal(t, "preserved draft", model.peopleState.form.Draft)
+	assert.False(t, model.peopleState.form.StaleReloadPending)
 }
 
 func TestPeopleAttributeStaleReloadFailureKeepsWritesDisabledAndRetryable(t *testing.T) {
 	assert := assert.New(t)
-	definition := editablePeopleDefinition(
+	definition := tuitest.EditableDefinition(
 		"nickname", "Nickname", store.AttributeValueText,
 		store.AttributeFieldText, store.AttributeCardinalitySingle,
 	)
-	oldValue := peopleValue(40, 0, definition, textPeopleValue("old server value"))
+	oldValue := peopleValue(40, 0, definition, tuitest.TextValue("old server value"))
 	backend := &fakePeopleAttributesBackend{
 		setAttributeErrs: []error{peoplebrowser.StaleValueError{CurrentValueID: 42}},
 		attributeErrs: []error{
@@ -773,7 +702,7 @@ func TestPeopleAttributeStaleReloadFailureKeepsWritesDisabledAndRetryable(t *tes
 	})
 	model.peopleState.attributeCursor = 1
 	model, _ = sendKey(t, model, key('e'))
-	model.peopleState.form.valueInput.SetValue("preserved draft")
+	model.peopleState.form.ValueInput.SetValue("preserved draft")
 
 	model, submit := sendKey(t, model, keyEnter())
 	stale := tuitest.CommandMessage[peopleAttributeSetMsg](t, submit)
@@ -786,9 +715,9 @@ func TestPeopleAttributeStaleReloadFailureKeepsWritesDisabledAndRetryable(t *tes
 
 	firstFailure := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, firstReload)
 	model = sendMsg(t, model, firstFailure)
-	assert.True(model.peopleState.form.staleReloadPending)
-	assert.Equal("preserved draft", model.peopleState.form.draft)
-	assert.Contains(model.peopleState.form.notice, "reload failed")
+	assert.True(model.peopleState.form.StaleReloadPending)
+	assert.Equal("preserved draft", model.peopleState.form.Draft)
+	assert.Contains(model.peopleState.form.Notice, "reload failed")
 	assert.Len(backend.setRequests, 1)
 
 	model, retryReload := sendKey(t, model, keyEnter())
@@ -796,19 +725,19 @@ func TestPeopleAttributeStaleReloadFailureKeepsWritesDisabledAndRetryable(t *tes
 	assert.Equal([]int64{51, 51}, backend.attributeRequests)
 	assert.Len(backend.setRequests, 1, "retry performs a read, never a write")
 	model = sendMsg(t, model, secondFailure)
-	assert.True(model.peopleState.form.staleReloadPending)
-	assert.Equal("preserved draft", model.peopleState.form.draft)
+	assert.True(model.peopleState.form.StaleReloadPending)
+	assert.Equal("preserved draft", model.peopleState.form.Draft)
 	assert.Len(backend.setRequests, 1)
 }
 
 func TestPeopleAttributeStaleConflictDeletionCanBeExplicitlyRecreated(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	definition := editablePeopleDefinition(
+	definition := tuitest.EditableDefinition(
 		"nickname", "Nickname", store.AttributeValueText,
 		store.AttributeFieldText, store.AttributeCardinalitySingle,
 	)
-	oldValue := peopleValue(40, 2, definition, textPeopleValue("old server value"))
+	oldValue := peopleValue(40, 2, definition, tuitest.TextValue("old server value"))
 	backend := &fakePeopleAttributesBackend{
 		setAttributeErrs: []error{peoplebrowser.StaleValueError{CurrentValueID: 42}},
 		attributePages:   []*peoplebrowser.Attributes{{PersonID: 51, Groups: []peoplebrowser.AttributeGroup{{Definition: definition}}}},
@@ -818,18 +747,18 @@ func TestPeopleAttributeStaleConflictDeletionCanBeExplicitlyRecreated(t *testing
 	})
 	model.peopleState.attributeCursor = 1
 	model, _ = sendKey(t, model, key('e'))
-	model.peopleState.form.valueInput.SetValue("recreated draft")
+	model.peopleState.form.ValueInput.SetValue("recreated draft")
 
 	model, submit := sendKey(t, model, keyEnter())
 	updated, reload := model.Update(tuitest.CommandMessage[peopleAttributeSetMsg](t, submit))
 	model = asModel(t, updated)
 	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributesLoadedMsg](t, reload))
 
-	assert.False(model.peopleState.form.staleReloadPending)
-	assert.False(model.peopleState.form.serverValuePresent)
-	assert.Zero(model.peopleState.form.expectedValueID)
-	assert.Equal("recreated draft", model.peopleState.form.draft)
-	assert.Contains(model.peopleState.form.notice, "recreate")
+	assert.False(model.peopleState.form.StaleReloadPending)
+	assert.False(model.peopleState.form.ServerValuePresent)
+	assert.Zero(model.peopleState.form.ExpectedValueID)
+	assert.Equal("recreated draft", model.peopleState.form.Draft)
+	assert.Contains(model.peopleState.form.Notice, "recreate")
 
 	model, recreate := sendKey(t, model, keyEnter())
 	_ = tuitest.CommandMessage[peopleAttributeSetMsg](t, recreate)
@@ -843,7 +772,7 @@ func TestPeopleAttributeStaleConflictDeletionCanBeExplicitlyRecreated(t *testing
 func TestPeopleLongTextEditorAcceptsNewlinesAndUsesControlSToSave(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	definition := editablePeopleDefinition(
+	definition := tuitest.EditableDefinition(
 		"notes", "Notes", store.AttributeValueText,
 		store.AttributeFieldTextarea, store.AttributeCardinalitySingle,
 	)
@@ -857,7 +786,7 @@ func TestPeopleLongTextEditorAcceptsNewlinesAndUsesControlSToSave(t *testing.T) 
 	model, cmd := sendKey(t, model, keyEnter())
 	_ = cmd
 	assert.Empty(backend.setRequests, "Enter inserts a newline instead of saving a textarea")
-	assert.Equal("line1\n", model.peopleState.form.draft)
+	assert.Equal("line1\n", model.peopleState.form.Draft)
 	for _, input := range []tea.KeyPressMsg{key('l'), key('i'), key('n'), key('e'), key('2')} {
 		model, _ = sendKey(t, model, input)
 	}
@@ -867,18 +796,18 @@ func TestPeopleLongTextEditorAcceptsNewlinesAndUsesControlSToSave(t *testing.T) 
 	_ = tuitest.CommandMessage[peopleAttributeSetMsg](t, save)
 	require.Len(backend.setRequests, 1)
 	assert.Equal("line1\nline2", *backend.setRequests[0].Value.Text)
-	assert.Contains(tuitest.StripANSI(model.peopleAttributeValueFormView()), "Ctrl+S saves")
+	assert.Contains(tuitest.StripANSI(model.peopleState.form.View(&model.styles)), "Ctrl+S saves")
 }
 
 func TestPeopleLongTextEditPreservesMultilineDraftAcrossStaleReload(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	definition := editablePeopleDefinition(
+	definition := tuitest.EditableDefinition(
 		"notes", "Notes", store.AttributeValueText,
 		store.AttributeFieldTextarea, store.AttributeCardinalitySingle,
 	)
-	oldValue := peopleValue(40, 0, definition, textPeopleValue("old"))
-	currentValue := peopleValue(43, 0, definition, textPeopleValue("server current"))
+	oldValue := peopleValue(40, 0, definition, tuitest.TextValue("old"))
+	currentValue := peopleValue(43, 0, definition, tuitest.TextValue("server current"))
 	backend := &fakePeopleAttributesBackend{
 		setAttributeErrs: []error{peoplebrowser.StaleValueError{CurrentValueID: 42}},
 		attributePages: []*peoplebrowser.Attributes{{
@@ -894,14 +823,14 @@ func TestPeopleLongTextEditPreservesMultilineDraftAcrossStaleReload(t *testing.T
 	model, _ = sendKey(t, model, key('e'))
 	model, _ = sendKey(t, model, keyEnter())
 	model, _ = sendKey(t, model, key('x'))
-	assert.Equal("old\nx", model.peopleState.form.draft)
+	assert.Equal("old\nx", model.peopleState.form.Draft)
 
 	model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	updated, reload := model.Update(tuitest.CommandMessage[peopleAttributeSetMsg](t, save))
 	model = asModel(t, updated)
 	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributesLoadedMsg](t, reload))
-	assert.Equal("old\nx", model.peopleState.form.draft)
-	assert.Equal("old\nx", model.peopleState.form.valueTextarea.Value())
+	assert.Equal("old\nx", model.peopleState.form.Draft)
+	assert.Equal("old\nx", model.peopleState.form.ValueTextarea.Value())
 
 	_, resubmit := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	_ = tuitest.CommandMessage[peopleAttributeSetMsg](t, resubmit)
@@ -915,7 +844,7 @@ func TestPeopleAttributesViewportKeepsSelectionVisible(t *testing.T) {
 	assert := assert.New(t)
 	groups := make([]peoplebrowser.AttributeGroup, 12)
 	for i := range groups {
-		groups[i] = peoplebrowser.AttributeGroup{Definition: editablePeopleDefinition(
+		groups[i] = peoplebrowser.AttributeGroup{Definition: tuitest.EditableDefinition(
 			fmt.Sprintf("field-%d", i), fmt.Sprintf("Field %d", i),
 			store.AttributeValueText, store.AttributeFieldText, store.AttributeCardinalitySingle,
 		)}
@@ -938,27 +867,27 @@ func TestPeopleAttributesViewportKeepsSelectionVisible(t *testing.T) {
 
 func TestPeopleAttributeEscapeCancelsBeforeBackendMutation(t *testing.T) {
 	assert := assert.New(t)
-	definition := editablePeopleDefinition(
+	definition := tuitest.EditableDefinition(
 		"nickname", "Nickname", store.AttributeValueText,
 		store.AttributeFieldText, store.AttributeCardinalitySingle,
 	)
 	backend := &fakePeopleAttributesBackend{}
 	model := peopleAttributesModel(backend, peoplebrowser.AttributeGroup{Definition: definition})
 	model, _ = sendKey(t, model, keyEnter())
-	model.peopleState.form.valueInput.SetValue("unsaved")
-	model.peopleState.form.draft = "unsaved"
+	model.peopleState.form.ValueInput.SetValue("unsaved")
+	model.peopleState.form.Draft = "unsaved"
 	model.modal = modalQuitConfirm
 
 	model, cmd := sendKey(t, model, keyEsc())
 
 	assert.Nil(cmd)
 	assert.Empty(backend.setRequests)
-	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay)
+	assert.Equal(contactform.None, model.peopleState.form.Overlay)
 	assert.Equal(modalQuitConfirm, model.modal, "People form must consume Esc before root modal")
 }
 
 func TestPeopleAttributeResponsesRejectStalePresentationRequestParticipantAndTab(t *testing.T) {
-	definition := editablePeopleDefinition(
+	definition := tuitest.EditableDefinition(
 		"nickname", "Nickname", store.AttributeValueText,
 		store.AttributeFieldText, store.AttributeCardinalitySingle,
 	)
@@ -990,7 +919,7 @@ func TestPeopleAttributeResponsesRejectStalePresentationRequestParticipantAndTab
 	model.peopleState.tab = peopleTabOverview
 	model = sendMsg(t, model, base)
 	assert.Same(t, original, model.peopleState.attributes)
-	assert.Equal(t, peopleOverlayNone, model.peopleState.form.overlay)
+	assert.Equal(t, contactform.None, model.peopleState.form.Overlay)
 }
 
 func TestPeopleContactTabWaitsForContactLoad(t *testing.T) {
