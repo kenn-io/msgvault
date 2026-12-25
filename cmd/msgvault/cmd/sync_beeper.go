@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
@@ -452,7 +453,7 @@ func openBeeperImporterWithMode(ctx context.Context, flagAccounts []string, stat
 	if err != nil {
 		return nil, nil, nil, "", nil, err
 	}
-	token, err := beeper.LoadToken(cfg.TokensDir())
+	token, err := desktop.LoadToken(cfg.TokensDir())
 	if err != nil {
 		cleanup()
 		return nil, nil, nil, "", nil, err
@@ -510,7 +511,7 @@ func runConfiguredBeeperSync(ctx context.Context, s *store.Store) error {
 	if len(accountIDs) == 0 {
 		return nil
 	}
-	token, err := beeper.LoadToken(cfg.TokensDir())
+	token, err := desktop.LoadToken(cfg.TokensDir())
 	if err != nil {
 		for _, id := range accountIDs {
 			_ = recordSyncAttempt(ctx, sourceTypeBeeper, id, err)

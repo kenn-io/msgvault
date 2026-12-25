@@ -88,6 +88,10 @@ func TestNonWriteConflictPreservesOrdinaryPublicationAcrossRecovery(t *testing.T
 			if restart && st.IsPostgreSQL() {
 				t.Skip("real file reopen uses SQLite backup; PostgreSQL durable intent reopening covered by store contracts")
 			}
+			linkTelegramHandle(t, st, personID)
+			require.NoError(service.SetBookRoles(t.Context(), w.ID, BookRoles{
+				WriteTarget: true, Subscribed: true, LookupSource: true, ChatHandles: new(true),
+			}))
 			appendInferenceReviewNote(t, st, personID, "Initially approved")
 			preview, err := service.PreviewPublication(t.Context(), personID)
 			require.NoError(err)
@@ -159,6 +163,7 @@ func TestNonWriteConflictPreservesOrdinaryPublicationAcrossRecovery(t *testing.T
 			} else {
 				require.NoError(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepLocal))
 			}
+			assert.NotContains(string(sf.body), "SOCIALPROFILE")
 			after, err := st.GetCardDAVPublicationContext(t.Context(), personID)
 			require.NoError(err)
 			assert.Equal(ordinary, after)

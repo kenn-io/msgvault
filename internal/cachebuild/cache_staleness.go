@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/identityindex"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -208,7 +208,7 @@ func inspectCacheForQuery(ctx context.Context, dbPath, analyticsDir string, full
 	if store.IsPostgresURL(dbPath) {
 		return Staleness{}, nil
 	}
-	release, err := query.AcquireCacheReadLock(ctx, analyticsDir)
+	release, err := cachepub.AcquireCacheReadLock(ctx, analyticsDir)
 	if err != nil {
 		return Staleness{}, err
 	}
@@ -234,9 +234,9 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 	if ctx.Err() != nil {
 		return Staleness{}
 	}
-	inspect := query.InspectCacheReadiness
+	inspect := cachepub.InspectCacheReadiness
 	if markerOnly {
-		inspect = query.InspectCacheMarkerReadiness
+		inspect = cachepub.InspectCacheMarkerReadiness
 	}
 	readiness, err := inspect(analyticsDir)
 	if ctx.Err() != nil {
@@ -246,33 +246,33 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 		return cacheStalenessFailure(ctx, "cannot inspect cache status")
 	}
 	switch readiness {
-	case query.CacheAbsent:
+	case cachepub.CacheAbsent:
 		return Staleness{
 			NeedsBuild: true, FullRebuild: true,
 			Reason: "no cache exists",
 		}
-	case query.CacheInterrupted:
+	case cachepub.CacheInterrupted:
 		return Staleness{
 			NeedsBuild: true, FullRebuild: true,
 			Reason: "analytics cache publication interrupted",
 		}
-	case query.CacheStaleSchema:
+	case cachepub.CacheStaleSchema:
 		return Staleness{
 			NeedsBuild: true, FullRebuild: true,
 			Reason: "analytics cache schema is stale",
 		}
-	case query.CacheDrifted:
+	case cachepub.CacheDrifted:
 		return Staleness{
 			NeedsBuild: true, FullRebuild: true,
 			Reason: "analytics cache publication drifted",
 		}
-	case query.CacheReady:
+	case cachepub.CacheReady:
 	}
 
 	if ctx.Err() != nil {
 		return Staleness{}
 	}
-	state, err := query.ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	if ctx.Err() != nil {
 		return Staleness{}
 	}

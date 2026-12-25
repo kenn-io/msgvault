@@ -412,6 +412,7 @@ func scanSyncRun(sc scanner) (*SyncRun, error) {
 
 // SyncRun represents a sync operation in progress or completed.
 type SyncRun struct {
+	SyncType           string
 	ID                 int64
 	SourceID           int64
 	StartedAt          time.Time
@@ -902,7 +903,7 @@ func (s *Store) getSyncOperation(operationID string) (*SyncOperation, error) {
 	rows, err := s.db.Query(`
 		SELECT id, source_id, started_at, completed_at, status,
 		       messages_processed, messages_added, messages_updated, errors_count,
-		       error_message, cursor_before, cursor_after
+		       error_message, cursor_before, cursor_after, COALESCE(sync_type, '')
 		FROM sync_runs
 		WHERE operation_id = ?
 		ORDER BY id
@@ -918,7 +919,7 @@ func (s *Store) getSyncOperation(operationID string) (*SyncOperation, error) {
 		if err := rows.Scan(
 			&run.ID, &run.SourceID, &startedAt, &run.CompletedAt, &run.Status,
 			&run.MessagesProcessed, &run.MessagesAdded, &run.MessagesUpdated, &run.ErrorsCount,
-			&run.ErrorMessage, &run.CursorBefore, &run.CursorAfter,
+			&run.ErrorMessage, &run.CursorBefore, &run.CursorAfter, &run.SyncType,
 		); err != nil {
 			return nil, err
 		}
@@ -943,6 +944,23 @@ func (s *Store) recoverSyncSourceIfUnowned(ctx context.Context, sourceID int64) 
 		return false, err
 	}
 	return true, execution.Release()
+}
+
+// SyncOperationPause distinguishes a daemon yield from a history recovery pause.
+const SyncOperationPause = "paused for a waiting change"
+
+func (r *SyncRun) PausedForChange() bool {
+	return r.Status == SyncStatusPaused && r.ErrorMessage.Valid && r.ErrorMessage.String == SyncOperationPause
+}
+
+// PauseSyncOperationRuns closes runs left open by a stopped child without
+// losing their checkpoints or releasing the operation's source reservation.
+func (s *Store) PauseSyncOperationRuns(ctx context.Context, operationID string) error {
+	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`
+		UPDATE sync_runs SET status = 'paused', completed_at = %s, error_message = ?
+		WHERE operation_id = ? AND status IN ('running', 'failed', 'paused')
+	`, s.dialect.Now()), SyncOperationPause, operationID)
+	return err
 }
 
 // FinishSyncOperation records the first terminal result for an operation.
@@ -1041,6 +1059,24 @@ func (s *Store) UpdateSyncCheckpointContext(ctx context.Context, syncID int64, c
 		})
 	}
 	return write(boundQuerier{ctx: ctx, q: s.db})
+}
+
+// UpdateSyncMessagesAdded records a run's added count without advancing the
+// rest of its checkpoint.
+func (s *Store) UpdateSyncMessagesAdded(syncID, added int64) error {
+	const query = `UPDATE sync_runs SET messages_added = ? WHERE id = ?`
+	if s.syncGeneration == nil {
+		_, err := s.db.Exec(query, added, syncID)
+		return err
+	}
+	if syncID != s.syncGeneration.runID {
+		return fmt.Errorf("count sync run %d through scoped run %d: %w",
+			syncID, s.syncGeneration.runID, ErrSyncRunSuperseded)
+	}
+	return s.withTx(func(tx *loggedTx) error {
+		_, err := tx.Exec(query, added, syncID)
+		return err
+	})
 }
 
 // PinSyncHandoffCursorContext records the history cursor a resumable recovery

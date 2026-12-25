@@ -14,6 +14,8 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -76,9 +78,9 @@ func TestMessageRecordsSenderAuthentication(t *testing.T) {
 				return
 			}
 			h := newTestHandlers(daemonclient.NewEngineAdapter(owner))
-			list := runTool[paginatedListMessages](t, ToolListMessages, h.listMessages, map[string]any{})
+			list := mcptest.RunTool[messages.ListMessagesResponse](t, messages.ToolListMessages, h.ListMessages, map[string]any{})
 			requirements.Len(list.Data, 1)
-			thread := runTool[query.ThreadPage](t, ToolListThread, h.listThread, map[string]any{"id": float64(id)})
+			thread := mcptest.RunTool[query.ThreadPage](t, ToolListThread, h.listThread, map[string]any{"id": float64(id)})
 			requirements.Len(thread.Messages, 1)
 			assertions.Equal(tc.want, list.Data[0].SenderAuth)
 			assertions.Equal(tc.want, thread.Messages[0].SenderAuth)

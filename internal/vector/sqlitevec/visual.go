@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/filemeta"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -305,7 +306,10 @@ func (b *VisualBackend) sqliteLiveVisualTokens(ctx context.Context, db *sql.DB, 
 		query += ` AND LOWER(COALESCE(a.filename, '')) LIKE '%' || LOWER(?) || '%'`
 		args = append(args, request.Filename)
 	}
-	if request.MIMEPrefix != "" {
+	if request.MIMEPrefix == "image/" || request.MIMEPrefix == "video/" {
+		query += " AND " + filemeta.MIMEFamilySQL("a.mime_type", "a.filename") + " = ?"
+		args = append(args, strings.TrimSuffix(request.MIMEPrefix, "/"))
+	} else if request.MIMEPrefix != "" {
 		query += ` AND LOWER(COALESCE(a.mime_type, '')) LIKE LOWER(?) || '%'`
 		args = append(args, request.MIMEPrefix)
 	}

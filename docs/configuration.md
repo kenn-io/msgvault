@@ -1237,9 +1237,12 @@ client never auto-restarts a remote server. When automatic replacement is
 suppressed for a daemon that would otherwise be replaced, local commands print
 both versions and `msgvault daemon restart` to stderr.
 
-A local daemon whose API schema is older than the CLI's cannot serve it. Under
-`"newer"` and `"always"`, the CLI replaces that daemon, including one from
-another source build of the same release. With `"never"`, or with
+A local daemon that reports an older API schema version than the CLI's cannot
+serve it. Under `"newer"` and `"always"`, the CLI replaces that daemon, including
+one from another source build of the same release. Most API additions do not raise
+the schema version, so under `"newer"` an older source build of the same release
+can keep running without a route or option your CLI has; run
+`msgvault daemon restart` to replace it. With `"never"`, or with
 `daemon_auto_start = false`, the CLI stops with an error that tells you to
 upgrade the daemon. Run `msgvault daemon restart`, or restart it through your
 supervisor.

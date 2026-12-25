@@ -1,25 +1,27 @@
-package api
+package api_test
 
 import (
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
-	"go.kenn.io/msgvault/internal/vector"
-	"go.kenn.io/msgvault/internal/vector/hybrid"
 )
 
 func TestSenderClassHidesRelationshipFromIncomingRestrictedReads(t *testing.T) {
@@ -51,10 +53,10 @@ func TestSenderClassHidesRelationshipFromIncomingRestrictedReads(t *testing.T) {
 		Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender}, EmailAddresses: []string{"sender@example.test"}}},
 	})
 	requirements.NoError(err)
-	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}, Store: f.Store, Logger: testLogger()})
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}, Store: f.Store, Logger: slog.New(slog.DiscardHandler)})
 	read := func(ctx context.Context) senderclass.Readout {
-		rows := []MessageSummary{{ID: id, FromEmail: "sender@example.test", SourceID: f.Source.ID, MessageType: "email"}}
-		srv.summarySenders(ctx, rows)
+		rows := []api.MessageSummary{{ID: id, FromEmail: "sender@example.test", SourceID: f.Source.ID, MessageType: "email"}}
+		api.SummarySendersForTest(srv, ctx, rows)
 		return rows[0].Readout
 	}
 	assert.Equal(t, senderclass.RelationshipKnown, read(t.Context()).SenderRelationship)
@@ -70,17 +72,7 @@ func TestSenderClassRows(t *testing.T) {
 	cfg.SenderAuth.Sources = []config.SenderAuthSource{{SourceID: f.Source.ID, TrustedAuthservIDs: []string{"mx.example.test"}}}
 	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
-	vc := vector.Config{Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4}}
-	fp := vc.GenerationFingerprint()
-	backend := &fakeVectorBackend{
-		active:  &vector.Generation{ID: 1, Model: "fake", Dimension: 4, Fingerprint: fp, State: vector.GenerationActive},
-		loadVec: []float32{1, 0, 0, 0},
-	}
-	search := hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{ExpectedFingerprint: fp, RRFK: 60, KPerSignal: 10})
-	srv := NewServerWithOptions(ServerOptions{
-		Config: cfg, Store: f.Store, Engine: engine, Logger: testLogger(),
-		VectorCfg: vc, Backend: backend, HybridEngine: search,
-	})
+	srv, addHit := api.NewSenderRowsServerForTest(api.ServerOptions{Config: cfg, Store: f.Store, Engine: engine, Logger: slog.New(slog.DiscardHandler)})
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	type row struct {
 		senderclass.Readout
@@ -90,7 +82,8 @@ func TestSenderClassRows(t *testing.T) {
 	}
 	get := func(t *testing.T, path string, out any) {
 		t.Helper()
-		w := doGet(t.Context(), srv, "/api/v1/"+path)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/"+path, nil))
 		require.Equal(t, 200, w.Code, w.Body.String())
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), out))
 	}
@@ -111,6 +104,7 @@ func TestSenderClassRows(t *testing.T) {
 		id, err := f.Store.PersistMessage(&store.MessagePersistData{Message: m, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{pid}, EmailAddresses: []string{tc.address}}}})
 		require.NoError(t, err)
 		require.NoError(t, f.Store.UpsertMessageRaw(id, []byte("From: "+tc.address+"\r\nAuthentication-Results: mx.example.test; dmarc="+tc.dmarc+" header.from=example.test\r\n\r\nglacier")))
+		require.NoError(t, f.Store.UpsertMessageBody(id, sql.NullString{String: "glacier", Valid: true}, sql.NullString{}))
 		require.NoError(t, f.Store.UpsertFTSContext(t.Context(), id, "glacier", "glacier", tc.address, "", ""))
 		if tc.class == senderclass.Contact {
 			_, _, err = f.Store.CreatePersonFromParticipant(pid)
@@ -128,8 +122,7 @@ func TestSenderClassRows(t *testing.T) {
 		if tc.class == senderclass.Self {
 			seed = id
 		}
-		rank := len(want)
-		backend.searchHits = append(backend.searchHits, vector.Hit{MessageID: id, Rank: rank, Score: 1 / float64(rank)})
+		addHit(id)
 	}
 	check := func(t *testing.T, path string) {
 		t.Helper()
@@ -145,6 +138,18 @@ func TestSenderClassRows(t *testing.T) {
 		fmt.Sprintf("conversations/%d?anchor=%d", f.ConvID, anchor),
 	} {
 		t.Run(path, func(t *testing.T) { check(t, path) })
+	}
+	for _, path := range []string{"cli/search?q=glacier", "search/fast?q=glacier", "search/deep?q=glacier&scope=body"} {
+		t.Run(path+" grouped", func(t *testing.T) {
+			var page struct {
+				Conversations []struct{ Message row }
+			}
+			get(t, path+"&group_by=conversation", &page)
+			require.Len(t, page.Conversations, 1)
+			got := page.Conversations[0].Message
+			require.Contains(t, want, got.ID)
+			assert.Equal(t, want[got.ID], got)
+		})
 	}
 	// Similar search excludes the seed from its results.
 	delete(want, seed)

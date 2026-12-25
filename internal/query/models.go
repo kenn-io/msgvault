@@ -31,10 +31,15 @@ type AggregateRow struct {
 type MessageSummary struct {
 	senderclass.Readout
 
-	SenderAuth        *senderauth.Verdict `json:"sender_auth,omitempty"`
-	AttachmentNames   []string            `json:"attachment_names,omitzero"`
-	MatchSnippet      string              `json:"match_snippet,omitempty"`
-	HiddenTextPresent bool                `json:"hidden_text_present"`
+	SenderAuth       *senderauth.Verdict     `json:"sender_auth,omitempty"`
+	IsDraft          bool                    `json:"is_draft,omitzero"`
+	IsEdited         bool                    `json:"is_edited,omitzero"`
+	Reactions        []store.MessageReaction `json:"reactions,omitempty"`
+	ReplyToMessageID *int64                  `json:"reply_to_message_id,omitempty"`
+
+	AttachmentNames   []string `json:"attachment_names,omitzero"`
+	MatchSnippet      string   `json:"match_snippet,omitempty"`
+	HiddenTextPresent bool     `json:"hidden_text_present"`
 	// WebURL is derived by the daemon client for browser navigation.
 	WebURL                       string     `json:"web_url,omitempty"`
 	ID                           int64      `json:"id"`
@@ -76,6 +81,10 @@ type DeletionTarget struct {
 // MessageDetail represents a full message with body and attachments.
 type MessageDetail struct {
 	senderclass.Readout
+
+	IsDraft   bool                    `json:"is_draft,omitzero"`
+	IsEdited  bool                    `json:"is_edited,omitzero"`
+	Reactions []store.MessageReaction `json:"reactions,omitempty"`
 
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`

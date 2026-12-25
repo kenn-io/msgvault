@@ -41,7 +41,14 @@ function startWorker(port: Worker, signal: AbortSignal): Promise<Worker> {
 async function openDocument(bytes: Uint8Array, signal: AbortSignal) {
   const port = createWorker();
   const worker = port && PDFWorker.create({ port: await startWorker(port, signal) });
-  const task = getDocument({ data: bytes, worker });
+  const resources = import.meta.env.DEV ? '/node_modules/pdfjs-dist/' : `/pdfjs/${version}/`;
+  const task = getDocument({
+    data: bytes,
+    worker,
+    cMapUrl: resources + 'cmaps/',
+    standardFontDataUrl: resources + 'standard_fonts/',
+    wasmUrl: resources + 'wasm/'
+  });
   return {
     promise: task.promise,
     async destroy(): Promise<void> {

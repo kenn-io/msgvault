@@ -5,6 +5,7 @@ import type { Address } from "./address";
 import type { CLIQueryMessageSummarySenderClass } from "./cLIQueryMessageSummarySenderClass";
 import type { CLIQueryMessageSummarySenderClassBasis } from "./cLIQueryMessageSummarySenderClassBasis";
 import type { CLIQueryMessageSummarySenderRelationship } from "./cLIQueryMessageSummarySenderRelationship";
+import type { MessageReaction } from "./messageReaction";
 import type { SenderAuthVerdict } from "./senderAuthVerdict";
 
 export interface CLIQueryMessageSummary {
@@ -22,9 +23,13 @@ export interface CLIQueryMessageSummary {
   has_attachments: boolean;
   hidden_text_present: boolean;
   id: number;
+  is_draft?: boolean;
+  is_edited?: boolean;
   labels: string[];
   match_snippet?: string;
   message_type?: string;
+  reactions?: MessageReaction[];
+  reply_to_message_id?: number;
   sender_auth?: SenderAuthVerdict;
   /** Authentication-gated sender identity class, derived at read time. */
   sender_class?: CLIQueryMessageSummarySenderClass;

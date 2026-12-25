@@ -16,8 +16,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 // The real importer must capture authoritative bridge proof and the exact
@@ -34,9 +37,9 @@ func TestImportMessagingRouteBridgeProof(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
 
-			f := newFakeBeeper(t)
-			f.addChat(&fakeChat{ID: "!route:example.test", AccountID: "account-a", Network: "Display label", Type: "single", Title: "Avery Example", Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@whatsapp_synthetic:example.test", "fullName": "Avery Example"}}})
-			provider := f.handler()
+			f := beepertest.New(t)
+			f.AddChat(&beepertest.Chat{ID: "!route:example.test", AccountID: "account-a", Network: "Display label", Type: "single", Title: "Avery Example", Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@whatsapp_synthetic:example.test", "fullName": "Avery Example"}}})
+			provider := f.Handler()
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/v1/accounts/account-a" {
 					assertions.Equal(http.MethodGet, r.Method)
@@ -55,7 +58,7 @@ func TestImportMessagingRouteBridgeProof(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			st := testutil.NewSQLiteTestStore(t)
-			imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
+			imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 			_, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 			requirements.NoError(err)
 			var peer int64
@@ -97,21 +100,21 @@ func TestCopySubsetPreservesImportedMessagingRouteFreshness(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	now := time.Now().UTC()
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!route:example.test", AccountID: "account-a", Type: "single",
 		Title: "Avery Example", LastActivity: now,
 		Participants: []map[string]any{
 			{"id": "@self:example.test", "isSelf": true},
 			{"id": "@peer:example.test", "fullName": "Avery Example"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "message-a", SortKey: 1, Timestamp: now.Add(-time.Minute), Text: "Hello", SenderID: "@peer:example.test", SenderName: "Avery Example"},
 			{ID: "message-b", SortKey: 2, Timestamp: now, Text: "Hi", SenderID: "@self:example.test", IsSender: true},
 		},
 	})
-	provider := f.handler()
+	provider := f.Handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/accounts/account-a" {
 			w.Header().Set("Content-Type", "application/json")
@@ -126,7 +129,7 @@ func TestCopySubsetPreservesImportedMessagingRouteFreshness(t *testing.T) {
 	requirements.NoError(err)
 	t.Cleanup(func() { requirements.NoError(source.Close()) })
 	requirements.NoError(source.InitSchema())
-	imp := NewImporter(source, NewClient(srv.URL, testToken, 10000))
+	imp := NewImporter(source, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 	requirements.NoError(err)
 	account, err := source.GetSourceByTypeAndIdentifier(t.Context(), "beeper", "account-a")
@@ -165,15 +168,15 @@ func TestCopySubsetPreservesImportedMessagingRouteFreshness(t *testing.T) {
 	requirements.Len(aged.Routes.Items, 1)
 	requirements.Contains(aged.Routes.Items[0].Reasons, "source_stale")
 
-	resync := NewImporter(destination, NewClient(srv.URL, testToken, 10000))
-	f.setMessageListFailure("!route:example.test", true)
+	resync := NewImporter(destination, desktop.NewClient(srv.URL, beepertest.Token, 10000))
+	f.SetMessageListFailure("!route:example.test", true)
 	_, err = resync.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 	var partial *PartialSyncError
 	requirements.ErrorAs(err, &partial)
 	failedAccount, err := destination.GetSourceByID(account.ID)
 	requirements.NoError(err)
 	assertions.Equal(stale, failedAccount.LastSyncAt.Time, "a partial run must not refresh source freshness")
-	f.setMessageListFailure("!route:example.test", false)
+	f.SetMessageListFailure("!route:example.test", false)
 	summary, err := resync.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 	requirements.NoError(err)
 	requirements.Zero(summary.Errors)
@@ -225,8 +228,8 @@ func TestImportKeepsSourceRouteFailureForInvalidAccountMetadata(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
 
-			f := newFakeBeeper(t)
-			provider := f.handler()
+			f := beepertest.New(t)
+			provider := f.Handler()
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/v1/accounts/account-a" {
 					w.Header().Set("Content-Type", "application/json")
@@ -266,7 +269,7 @@ func TestImportKeepsSourceRouteFailureForInvalidAccountMetadata(t *testing.T) {
 			requirements.Len(before.Routes.Items, 1)
 			assertions.Equal("archive_verified", before.Routes.Items[0].Status)
 
-			imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
+			imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 			sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 			requirements.NoError(err)
 			assertions.Zero(sum.ChatsProcessed, "the quiet archived chat was not revisited")
@@ -329,7 +332,7 @@ func TestImportAccountLookupCancellationInvalidatesMessagingRoutes(t *testing.T)
 		<-accountLookupStarted
 		cancel()
 	}()
-	imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	_, err = imp.Import(ctx, ImportOptions{AccountID: "account-a", NoMedia: true})
 	requirements.ErrorIs(err, context.Canceled)
 	select {
@@ -353,12 +356,12 @@ func TestImportClearsSourceRouteFailureAfterAccountLookupRecovers(t *testing.T) 
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!quiet:example.test", AccountID: "account-a", Type: "single", Title: "Quiet Example",
 		Participants: []map[string]any{{"id": "@quiet:example.test", "email": "quiet@example.test", "fullName": "Quiet Example"}},
 	})
-	provider := f.handler()
+	provider := f.Handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/accounts/account-a" {
 			w.Header().Set("Content-Type", "application/json")
@@ -394,7 +397,7 @@ func TestImportClearsSourceRouteFailureAfterAccountLookupRecovers(t *testing.T) 
 	}))
 	requirements.NoError(st.SetSourceMessagingRouteFailureContext(t.Context(), source.ID, "account_lookup_failed"))
 
-	imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 	requirements.NoError(err)
 
@@ -424,26 +427,26 @@ func TestImportMissingChatInvalidatesMessagingRoute(t *testing.T) {
 			requirements := require.New(t)
 
 			base := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
-			f := newFakeBeeper(t)
-			f.addChat(&fakeChat{
+			f := beepertest.New(t)
+			f.AddChat(&beepertest.Chat{
 				ID: "!missing-route:example.test", AccountID: "account-a", Network: "Display label",
 				Type: "single", Title: "Avery Example", LastActivity: base.Add(time.Minute),
 				Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@avery:example.test", "fullName": "Avery Example"}},
-				Msgs: []fakeMsg{
+				Msgs: []beepertest.Message{
 					{ID: "route-one", SortKey: 1, Timestamp: base, Text: "one", SenderID: "@avery:example.test", SenderName: "Avery Example"},
 					{ID: "route-two", SortKey: 2, Timestamp: base.Add(time.Minute), Text: "two", SenderID: "@avery:example.test", SenderName: "Avery Example"},
 				},
 			})
-			f.addChat(&fakeChat{
+			f.AddChat(&beepertest.Chat{
 				ID: "!surviving-anchor:example.test", AccountID: "account-a", Network: "Display label",
 				Type: "group", Title: "Surviving anchor", LastActivity: time.Now().UTC().Truncate(time.Second),
 				Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}},
-				Msgs: []fakeMsg{{
+				Msgs: []beepertest.Message{{
 					ID: "surviving-anchor-message", SortKey: 1, Timestamp: time.Now().UTC().Truncate(time.Second),
 					Text: "anchor", SenderID: "@self:example.test", SenderName: "Self",
 				}},
 			})
-			provider := f.handler()
+			provider := f.Handler()
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/v1/accounts/account-a" {
 					w.Header().Set("Content-Type", "application/json")
@@ -457,7 +460,7 @@ func TestImportMissingChatInvalidatesMessagingRoute(t *testing.T) {
 			sourcePath := filepath.Join(t.TempDir(), "msgvault.db")
 			originalStore := testutil.NewSQLiteTestStoreAt(t, sourcePath)
 			st := originalStore
-			imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
+			imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 			first, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", Limit: test.limit, NoMedia: true})
 			requirements.NoError(err)
 			assertions.Equal(int64(2), first.ChatsProcessed)
@@ -489,7 +492,7 @@ func TestImportMissingChatInvalidatesMessagingRoute(t *testing.T) {
 				requirements.NoError(err)
 				t.Cleanup(func() { requirements.NoError(subset.Close()) })
 				st = subset
-				imp = NewImporter(st, NewClient(srv.URL, testToken, 10000))
+				imp = NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 				var runs int
 				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
 				requirements.Zero(runs, "the copy has no cursor history to remember missing chats")
@@ -500,14 +503,14 @@ func TestImportMissingChatInvalidatesMessagingRoute(t *testing.T) {
 			}
 
 			// One chat disappears while another anchor survives, allowing sync to proceed.
-			f.mu.Lock()
-			for i, chat := range f.chats {
+			f.Mu.Lock()
+			for i, chat := range f.Chats {
 				if chat.ID == "!missing-route:example.test" {
-					f.chats = append(f.chats[:i], f.chats[i+1:]...)
+					f.Chats = append(f.Chats[:i], f.Chats[i+1:]...)
 					break
 				}
 			}
-			f.mu.Unlock()
+			f.Mu.Unlock()
 			if test.completed && !test.full && !test.subset {
 				// Activity-filtered listings cannot establish that a quiet chat disappeared.
 				_, err = imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
@@ -521,14 +524,14 @@ func TestImportMissingChatInvalidatesMessagingRoute(t *testing.T) {
 				tailScanInterval = 0
 				t.Cleanup(func() { tailScanInterval = oldInterval })
 				// A failed unfiltered listing must not turn omissions into disappearance.
-				f.setChatSearchFailure(true)
+				f.SetChatSearchFailure(true)
 				_, err = imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 				requirements.Error(err)
 				failed, err := st.GetPersonMessagingRoutesContext(t.Context(), query)
 				requirements.NoError(err)
 				requirements.Len(failed.Routes.Items, 1)
 				assertions.Equal("archive_verified", failed.Routes.Items[0].Status)
-				f.setChatSearchFailure(false)
+				f.SetChatSearchFailure(false)
 			}
 			second, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true, Full: test.full})
 			requirements.NoError(err)
@@ -565,26 +568,26 @@ func TestImportUnfinishedChatFetchFailureInvalidatesMessagingRoute(t *testing.T)
 
 	base := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
 	chatID := "!unfinished-fetch-error:example.test"
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: chatID, AccountID: "account-a", Network: "Display label",
 		Type: "single", Title: "Avery Example", LastActivity: base.Add(time.Minute),
 		Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@avery:example.test", "fullName": "Avery Example"}},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "unfinished-fetch-one", SortKey: 1, Timestamp: base, Text: "one", SenderID: "@avery:example.test", SenderName: "Avery Example"},
 			{ID: "unfinished-fetch-two", SortKey: 2, Timestamp: base.Add(time.Minute), Text: "two", SenderID: "@avery:example.test", SenderName: "Avery Example"},
 		},
 	})
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!surviving-fetch-anchor:example.test", AccountID: "account-a", Network: "Display label",
 		Type: "group", Title: "Surviving anchor", LastActivity: time.Now().UTC().Truncate(time.Second),
 		Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}},
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID: "surviving-fetch-anchor-message", SortKey: 1, Timestamp: time.Now().UTC().Truncate(time.Second),
 			Text: "anchor", SenderID: "@self:example.test", SenderName: "Self",
 		}},
 	})
-	provider := f.handler()
+	provider := f.Handler()
 	accountLookups := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/accounts/account-a" {
@@ -598,7 +601,7 @@ func TestImportUnfinishedChatFetchFailureInvalidatesMessagingRoute(t *testing.T)
 	t.Cleanup(srv.Close)
 
 	st := testutil.NewSQLiteTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	first, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", Limit: 1, NoMedia: true})
 	requirements.NoError(err)
 	assertions.Equal(int64(2), first.ChatsProcessed)
@@ -615,7 +618,7 @@ func TestImportUnfinishedChatFetchFailureInvalidatesMessagingRoute(t *testing.T)
 	// The unfinished chat is outside the incremental listing window, so the
 	// importer probes it directly. A transient detail failure must invalidate
 	// its old roster proof even though the account lookup still succeeds.
-	f.setChatGetFailure(chatID, true)
+	f.SetChatGetFailure(chatID, true)
 	second, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 	requirements.Error(err)
 	requirements.ErrorContains(err, "partial Beeper sync: 1 fetch error(s)")
@@ -629,7 +632,7 @@ func TestImportUnfinishedChatFetchFailureInvalidatesMessagingRoute(t *testing.T)
 	assertions.Equal("unresolved", after.Routes.Items[0].Status)
 	assertions.Contains(after.Routes.Items[0].Reasons, "membership_fetch_failed")
 	assertions.NotContains(after.Routes.Items[0].Reasons, "account_lookup_failed")
-	assertions.Contains(f.requests(), "/v1/chats/!unfinished-fetch-error:example.test?maxParticipantCount=-1")
+	assertions.Contains(f.Requests(), "/v1/chats/!unfinished-fetch-error:example.test?maxParticipantCount=-1")
 }
 
 func TestEnumerateUnfinishedChatBudgetExpiredProbeInvalidatesMessagingRoute(t *testing.T) {
@@ -645,7 +648,7 @@ func TestEnumerateUnfinishedChatCanceledProbeInvalidatesMessagingRoute(t *testin
 func testEnumerateUnfinishedChatProbeInterruptionInvalidatesMessagingRoute(t *testing.T, cancelParent bool) {
 	t.Helper()
 	st := testutil.NewSQLiteTestStore(t)
-	client := NewClient("http://beeper.test", testToken, 10000)
+	client := desktop.NewClient("http://beeper.test", beepertest.Token, 10000)
 	imp := NewImporter(st, client)
 	synctest.Test(t, func(t *testing.T) {
 		assertions := assert.New(t)
@@ -654,26 +657,26 @@ func testEnumerateUnfinishedChatProbeInterruptionInvalidatesMessagingRoute(t *te
 		now := time.Now().UTC().Truncate(time.Second)
 		base := now.Add(-30 * 24 * time.Hour)
 		chatID := "!unfinished-budget-error:example.test"
-		f := newFakeBeeper(t)
-		f.addChat(&fakeChat{
+		f := beepertest.New(t)
+		f.AddChat(&beepertest.Chat{
 			ID: chatID, AccountID: "account-a", Network: "Display label",
 			Type: "single", Title: "Avery Example", LastActivity: base.Add(time.Minute),
 			Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@avery:example.test", "fullName": "Avery Example"}},
-			Msgs: []fakeMsg{
+			Msgs: []beepertest.Message{
 				{ID: "unfinished-budget-one", SortKey: 1, Timestamp: base, Text: "one", SenderID: "@avery:example.test", SenderName: "Avery Example"},
 				{ID: "unfinished-budget-two", SortKey: 2, Timestamp: base.Add(time.Minute), Text: "two", SenderID: "@avery:example.test", SenderName: "Avery Example"},
 			},
 		})
-		f.addChat(&fakeChat{
+		f.AddChat(&beepertest.Chat{
 			ID: "!surviving-budget-anchor:example.test", AccountID: "account-a", Network: "Display label",
 			Type: "group", Title: "Surviving anchor", LastActivity: now,
 			Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}},
-			Msgs: []fakeMsg{{
+			Msgs: []beepertest.Message{{
 				ID: "surviving-budget-anchor-message", SortKey: 1, Timestamp: now,
 				Text: "anchor", SenderID: "@self:example.test", SenderName: "Self",
 			}},
 		})
-		provider := f.handler()
+		provider := f.Handler()
 		probeStarted := make(chan struct{})
 		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/v1/accounts/account-a" {
@@ -688,7 +691,7 @@ func testEnumerateUnfinishedChatProbeInterruptionInvalidatesMessagingRoute(t *te
 			}
 			provider(w, r)
 		})
-		imp.client.http.Transport = handlerTransport(handler)
+		imp.client.HTTPClient.Transport = beepertest.HandlerTransport(handler)
 		source, err := st.GetOrCreateSource("beeper", "account-a")
 		requirements.NoError(err)
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET last_sync_at=? WHERE id=?`), time.Now().UTC(), source.ID)
@@ -770,20 +773,20 @@ func TestMessagingRouteRefreshInvalidatesIncompleteRoster(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
-	f := newFakeBeeper(t)
-	srv := f.server()
+	f := beepertest.New(t)
+	srv := f.HTTPServer()
 	st := testutil.NewSQLiteTestStore(t)
 	source, err := st.GetOrCreateSource("beeper", "account-a")
 	requirements.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `UPDATE sources SET last_sync_at=CURRENT_TIMESTAMP WHERE id=?`, source.ID)
 	requirements.NoError(err)
-	imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
-	opts := ImportOptions{AccountID: "account-a", routeAccount: &Account{AccountID: "account-a", Bridge: &AccountBridge{Type: "whatsapp"}, Status: "connected"}}
-	ch := &Chat{ID: "!refresh:example.test", AccountID: "account-a", Type: "single"}
-	ch.Participants.Items = []Participant{{ID: "@self:example.test", IsSelf: true}, {ID: "@avery:example.test", FullName: "Avery Example"}}
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
+	opts := ImportOptions{AccountID: "account-a", routeAccount: &wire.Account{AccountID: "account-a", Bridge: &wire.AccountBridge{Type: "whatsapp"}, Status: "connected"}}
+	ch := &wire.Chat{ID: "!refresh:example.test", AccountID: "account-a", Type: "single"}
+	ch.Participants.Items = []wire.Participant{{ID: "@self:example.test", IsSelf: true}, {ID: "@avery:example.test", FullName: "Avery Example"}}
 	ch.Participants.Total = 2
-	fake := &fakeChat{ID: ch.ID, AccountID: ch.AccountID, Type: ch.Type, Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@avery:example.test", "fullName": "Avery Example"}}}
-	f.addChat(fake)
+	fake := &beepertest.Chat{ID: ch.ID, AccountID: ch.AccountID, Type: ch.Type, Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@avery:example.test", "fullName": "Avery Example"}}}
+	f.AddChat(fake)
 	conv, _, _, err := imp.ensureConversation(t.Context(), 0, source.ID, ch, opts, &ImportSummary{})
 	requirements.NoError(err)
 	peer, _, err := st.ParticipantByIdentifierContext(t.Context(), participantIdentifierType, imp.res.identifierForUser("@avery:example.test"))
@@ -800,7 +803,7 @@ func TestMessagingRouteRefreshInvalidatesIncompleteRoster(t *testing.T) {
 	// the archive retains members omitted by this truncated listing.
 	ch.Participants.HasMore = true
 	ch.Participants.Items = ch.Participants.Items[:1]
-	f.setChatGetFailure(ch.ID, true)
+	f.SetChatGetFailure(ch.ID, true)
 	refreshed, _, _, err := imp.ensureConversation(t.Context(), 0, source.ID, ch, opts, &ImportSummary{})
 	requirements.NoError(err)
 	assertions.Equal(conv, refreshed)
@@ -811,11 +814,11 @@ func TestMessagingRouteRefreshInvalidatesIncompleteRoster(t *testing.T) {
 	assertions.Contains(incomplete.Routes.Items[0].Reasons, "membership_incomplete")
 	// A subsequent complete roster with that person removed clears the route.
 	ch.Participants.HasMore = false
-	f.setChatGetFailure(ch.ID, false)
+	f.SetChatGetFailure(ch.ID, false)
 	ch.Participants.Total = 1
-	f.mu.Lock()
+	f.Mu.Lock()
 	fake.Participants = fake.Participants[:1]
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	refreshed, _, _, err = imp.ensureConversation(t.Context(), 0, source.ID, ch, opts, &ImportSummary{})
 	requirements.NoError(err)
 	assertions.Equal(conv, refreshed)
@@ -835,7 +838,7 @@ func TestUnfinishedChatRosterFetchInterruptionInvalidatesMessagingRoute(t *testi
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			st := testutil.NewSQLiteTestStore(t)
-			client := NewClient("http://beeper.test", testToken, 10000)
+			client := desktop.NewClient("http://beeper.test", beepertest.Token, 10000)
 			imp := NewImporter(st, client)
 			synctest.Test(t, func(t *testing.T) {
 				assertions := assert.New(t)
@@ -847,19 +850,19 @@ func TestUnfinishedChatRosterFetchInterruptionInvalidatesMessagingRoute(t *testi
 					<-r.Context().Done()
 				})
 
-				f := newFakeBeeper(t)
-				f.addChat(&fakeChat{ID: "!roster-interruption:example.test", AccountID: "account-a", Type: "single", Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@avery:example.test", "fullName": "Avery Example"}}})
-				imp.client.http.Transport = handlerTransport(f.handler())
+				f := beepertest.New(t)
+				f.AddChat(&beepertest.Chat{ID: "!roster-interruption:example.test", AccountID: "account-a", Type: "single", Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@avery:example.test", "fullName": "Avery Example"}}})
+				imp.client.HTTPClient.Transport = beepertest.HandlerTransport(f.Handler())
 				source, err := st.GetOrCreateSource("beeper", "account-a")
 				requirements.NoError(err)
 				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET last_sync_at=? WHERE id=?`), time.Now().UTC(), source.ID)
 				requirements.NoError(err)
 				opts := ImportOptions{
 					AccountID:    "account-a",
-					routeAccount: &Account{AccountID: "account-a", Bridge: &AccountBridge{Type: "whatsapp"}, Status: "connected"},
+					routeAccount: &wire.Account{AccountID: "account-a", Bridge: &wire.AccountBridge{Type: "whatsapp"}, Status: "connected"},
 				}
-				ch := &Chat{ID: "!roster-interruption:example.test", AccountID: "account-a", Type: "single"}
-				ch.Participants.Items = []Participant{
+				ch := &wire.Chat{ID: "!roster-interruption:example.test", AccountID: "account-a", Type: "single"}
+				ch.Participants.Items = []wire.Participant{
 					{ID: "@self:example.test", IsSelf: true},
 					{ID: "@avery:example.test", FullName: "Avery Example"},
 				}
@@ -875,7 +878,7 @@ func TestUnfinishedChatRosterFetchInterruptionInvalidatesMessagingRoute(t *testi
 				requirements.Len(before.Routes.Items, 1)
 				assertions.Equal("archive_verified", before.Routes.Items[0].Status, before.Routes.Items[0].Reasons)
 
-				imp.client.http.Transport = handlerTransport(handler)
+				imp.client.HTTPClient.Transport = beepertest.HandlerTransport(handler)
 				ch.Participants.HasMore = true
 				ch.Participants.Items = ch.Participants.Items[:1]
 				ctx := t.Context()
@@ -930,15 +933,15 @@ func TestMediaChatRefreshInvalidatesPriorRouteProof(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
 
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			chatID := "!media-refresh:example.test"
 			if test.chat {
-				f.addChat(&fakeChat{
+				f.AddChat(&beepertest.Chat{
 					ID: chatID, AccountID: "account-a", Type: "single",
 					Participants: []map[string]any{{"id": "@avery:example.test", "fullName": "Avery Example"}},
 				})
 			}
-			f.setChatGetFailure(chatID, test.fail)
+			f.SetChatGetFailure(chatID, test.fail)
 
 			st := testutil.NewSQLiteTestStore(t)
 			source, err := st.GetOrCreateSource("beeper", "account-a")
@@ -970,9 +973,9 @@ func TestMediaChatRefreshInvalidatesPriorRouteProof(t *testing.T) {
 			requirements.Len(before.Routes.Items, 1)
 			assertions.Equal("archive_verified", before.Routes.Items[0].Status)
 
-			srv := f.server()
+			srv := f.HTTPServer()
 			t.Cleanup(srv.Close)
-			imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
+			imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 			refresh, err := imp.refreshChatContext(t.Context(), 0, source.ID, conversationID, chatID, &ImportSummary{})
 			requirements.NoError(err)
 			requirements.NotNil(refresh)
@@ -994,12 +997,12 @@ func TestResumedTailScanSkipsChatsAlreadyConfirmedGone(t *testing.T) {
 	requirements := require.New(t)
 
 	now := time.Now().UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!surviving:example.test", AccountID: "account-a", Type: "group", Title: "Surviving",
 		LastActivity: now, Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}},
 	})
-	provider := f.handler()
+	provider := f.Handler()
 	var mu sync.Mutex
 	probes := map[string]int{}
 	blockNextProbe := true
@@ -1021,8 +1024,8 @@ func TestResumedTailScanSkipsChatsAlreadyConfirmedGone(t *testing.T) {
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 	})
 	st := testutil.NewSQLiteTestStore(t)
-	client := NewClient("http://beeper.test", testToken, 10000)
-	client.http.Transport = handlerTransport(handler)
+	client := desktop.NewClient("http://beeper.test", beepertest.Token, 10000)
+	client.HTTPClient.Transport = beepertest.HandlerTransport(handler)
 	imp := NewImporter(st, client)
 	source, err := st.GetOrCreateSource("beeper", "account-a")
 	requirements.NoError(err)
@@ -1088,8 +1091,8 @@ func TestRouteEvidenceUsesServiceNetworkForBeeperBridgeTypes(t *testing.T) {
 		{bridgeType: " Telegram ", want: "telegram"},
 	} {
 		t.Run(test.bridgeType, func(t *testing.T) {
-			account := &Account{AccountID: "account-a", Bridge: &AccountBridge{Type: test.bridgeType}, Status: "connected"}
-			e := routeEvidenceFor(&Chat{ID: "!chat:example.test", AccountID: "account-a", Type: "single"},
+			account := &wire.Account{AccountID: "account-a", Bridge: &wire.AccountBridge{Type: test.bridgeType}, Status: "connected"}
+			e := routeEvidenceFor(&wire.Chat{ID: "!chat:example.test", AccountID: "account-a", Type: "single"},
 				ImportOptions{AccountID: "account-a", routeAccount: account})
 			assert.Equal(t, test.want, e.Network)
 			assert.Empty(t, e.Failure)
@@ -1106,19 +1109,19 @@ func TestChatMissingDuringMessageFetchInvalidatesMessagingRoute(t *testing.T) {
 
 	now := time.Now().UTC().Truncate(time.Second)
 	chatID := "!vanishing:example.test"
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: chatID, AccountID: "account-a", Type: "single", Title: "Avery Example", LastActivity: now,
 		Participants: []map[string]any{
 			{"id": "@self:example.test", "isSelf": true},
 			{"id": "@avery:example.test", "fullName": "Avery Example"},
 		},
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID: "vanishing-one", SortKey: 1, Timestamp: now.Add(-time.Minute), Text: "one",
 			SenderID: "@avery:example.test", SenderName: "Avery Example",
 		}},
 	})
-	provider := f.handler()
+	provider := f.Handler()
 	var mu sync.Mutex
 	messagesGone := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1139,7 +1142,7 @@ func TestChatMissingDuringMessageFetchInvalidatesMessagingRoute(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	st := testutil.NewSQLiteTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 	requirements.NoError(err)
 	var peer int64
@@ -1181,20 +1184,20 @@ func TestScheduledImportSyncsChatsWhenAccountLookupIsThrottled(t *testing.T) {
 	t.Cleanup(func() { routeProbeTimeout = oldTimeout })
 
 	now := time.Now().UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!throttled:example.test", AccountID: "account-a", Type: "single", Title: "Avery Example",
 		LastActivity: now,
 		Participants: []map[string]any{
 			{"id": "@self:example.test", "isSelf": true},
 			{"id": "@avery:example.test", "fullName": "Avery Example"},
 		},
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID: "throttled-one", SortKey: 1, Timestamp: now.Add(-time.Minute), Text: "one",
 			SenderID: "@avery:example.test", SenderName: "Avery Example",
 		}},
 	})
-	provider := f.handler()
+	provider := f.Handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/accounts/account-a" {
 			w.Header().Set("Retry-After", "60")
@@ -1206,7 +1209,7 @@ func TestScheduledImportSyncsChatsWhenAccountLookupIsThrottled(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	st := testutil.NewSQLiteTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	sum, err := imp.Import(t.Context(), ImportOptions{
 		AccountID: "account-a", NoMedia: true, StopAt: time.Now().Add(time.Minute),
 	})
@@ -1248,19 +1251,19 @@ func TestReanchorRequiredKeepsRoutesUnresolved(t *testing.T) {
 
 			now := time.Now().UTC().Truncate(time.Second)
 			chatID := "!sole-anchor:example.test"
-			f := newFakeBeeper(t)
-			f.addChat(&fakeChat{
+			f := beepertest.New(t)
+			f.AddChat(&beepertest.Chat{
 				ID: chatID, AccountID: "account-a", Type: "single", Title: "Avery Example", LastActivity: now,
 				Participants: []map[string]any{
 					{"id": "@self:example.test", "isSelf": true},
 					{"id": "@avery:example.test", "fullName": "Avery Example"},
 				},
-				Msgs: []fakeMsg{{
+				Msgs: []beepertest.Message{{
 					ID: "sole-anchor-one", SortKey: 1, Timestamp: now.Add(-time.Minute), Text: "one",
 					SenderID: "@avery:example.test", SenderName: "Avery Example",
 				}},
 			})
-			provider := f.handler()
+			provider := f.Handler()
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/v1/accounts/account-a" {
 					w.Header().Set("Content-Type", "application/json")
@@ -1272,7 +1275,7 @@ func TestReanchorRequiredKeepsRoutesUnresolved(t *testing.T) {
 			t.Cleanup(srv.Close)
 
 			st := testutil.NewSQLiteTestStore(t)
-			imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
+			imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 			_, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 			requirements.NoError(err)
 			var peer int64
@@ -1285,9 +1288,9 @@ func TestReanchorRequiredKeepsRoutesUnresolved(t *testing.T) {
 			requirements.Len(verified.Routes.Items, 1)
 			requirements.Equal("archive_verified", verified.Routes.Items[0].Status)
 
-			f.mu.Lock()
-			f.chats = nil
-			f.mu.Unlock()
+			f.Mu.Lock()
+			f.Chats = nil
+			f.Mu.Unlock()
 			requirements.ErrorIs(test.run(imp), ErrNeedsReanchor)
 
 			after, err := st.GetPersonMessagingRoutesContext(t.Context(), query)
@@ -1308,12 +1311,12 @@ func TestResumedTailScanClearsProofForChatMissingSinceItsVisit(t *testing.T) {
 
 	now := time.Now().UTC().Truncate(time.Second)
 	chatID := "!deleted-mid-scan:example.test"
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!surviving:example.test", AccountID: "account-a", Type: "group", Title: "Surviving",
 		LastActivity: now, Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}},
 	})
-	srv := f.server()
+	srv := f.HTTPServer()
 	t.Cleanup(srv.Close)
 
 	st := testutil.NewSQLiteTestStore(t)
@@ -1346,13 +1349,13 @@ func TestResumedTailScanClearsProofForChatMissingSinceItsVisit(t *testing.T) {
 	visited.TailProbed = state.TailScanStarted
 	syncID, err := st.StartSync(source.ID, sourceTypeBeeper)
 	requirements.NoError(err)
-	imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	chats, err := imp.enumerateChats(t.Context(), syncID, source.ID, ImportOptions{AccountID: "account-a", NoMedia: true},
 		state, now.Add(-reconcileWindow), true, &ImportSummary{})
 	requirements.NoError(err)
 	requirements.NoError(st.CompleteSyncAndPreserveSourceCursorContext(t.Context(), syncID, source.ID, ""))
 	requirements.Len(chats, 1)
-	for _, request := range f.requests() {
+	for _, request := range f.Requests() {
 		assertions.NotContains(request, chatID, "the chat checked earlier in this scan is not probed again")
 	}
 
@@ -1376,22 +1379,22 @@ func TestThrottledMissingChatProbesDoNotBlockListedChats(t *testing.T) {
 	t.Cleanup(func() { routeProbeTimeout, tailScanInterval = oldTimeout, oldInterval })
 
 	now := time.Now().UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	chat := func(id string, offset time.Duration) *fakeChat {
-		return &fakeChat{
+	f := beepertest.New(t)
+	chat := func(id string, offset time.Duration) *beepertest.Chat {
+		return &beepertest.Chat{
 			ID: id, AccountID: "account-a", Type: "group", Title: id, LastActivity: now.Add(offset),
 			Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}},
-			Msgs: []fakeMsg{{
+			Msgs: []beepertest.Message{{
 				ID: id + "-message", SortKey: 1, Timestamp: now.Add(offset), Text: "hello",
 				SenderID: "@self:example.test", SenderName: "Self",
 			}},
 		}
 	}
 	healthy := chat("!healthy:example.test", 0)
-	f.addChat(healthy)
-	f.addChat(chat("!throttled-a:example.test", -time.Hour))
-	f.addChat(chat("!throttled-b:example.test", -2*time.Hour))
-	provider := f.handler()
+	f.AddChat(healthy)
+	f.AddChat(chat("!throttled-a:example.test", -time.Hour))
+	f.AddChat(chat("!throttled-b:example.test", -2*time.Hour))
+	provider := f.Handler()
 	var mu sync.Mutex
 	probes := 0
 	throttled := false
@@ -1416,7 +1419,7 @@ func TestThrottledMissingChatProbesDoNotBlockListedChats(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	st := testutil.NewSQLiteTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 	requirements.NoError(err)
 
@@ -1426,9 +1429,9 @@ func TestThrottledMissingChatProbesDoNotBlockListedChats(t *testing.T) {
 	mu.Lock()
 	throttled = true
 	mu.Unlock()
-	f.mu.Lock()
-	f.chats = []*fakeChat{healthy}
-	f.mu.Unlock()
+	f.Mu.Lock()
+	f.Chats = []*beepertest.Chat{healthy}
+	f.Mu.Unlock()
 	tailScanInterval = 0
 	for run := range 2 {
 		mu.Lock()
@@ -1468,21 +1471,21 @@ func TestAppliedRosterRefreshesRouteAccountAndMerge(t *testing.T) {
 		for _, truncated := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/truncated=%t", action, truncated), func(t *testing.T) {
 				assertions, requirements := assert.New(t), require.New(t)
-				f := newFakeBeeper(t)
+				f := beepertest.New(t)
 				chat := budgetTestChat("!applied-route:example.test", 2, time.Now().Add(-48*time.Hour))
 				chat.ParticipantsTruncated = truncated
-				f.addChat(chat)
+				f.AddChat(chat)
 				imp, st := newHandlerTestImporter(t, f)
 				t.Cleanup(func() { requirements.NoError(st.Close()) })
 				source, err := st.GetOrCreateSource("beeper", "signal")
 				requirements.NoError(err)
 				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET last_sync_at=? WHERE id=?`), time.Now().UTC(), source.ID)
 				requirements.NoError(err)
-				listing, err := imp.client.SearchChats(t.Context(), SearchChatsParams{AccountID: "signal"})
+				listing, err := imp.client.SearchChats(t.Context(), desktop.SearchChatsParams{AccountID: "signal"})
 				requirements.NoError(err)
 				requirements.Len(listing.Items, 1)
 				detail := &listing.Items[0]
-				opts := ImportOptions{AccountID: "signal", NoMedia: true, ShouldStop: func() bool { return false }, routeAccount: &Account{AccountID: "signal", Bridge: &AccountBridge{Type: "signal"}, Status: "connected"}}
+				opts := ImportOptions{AccountID: "signal", NoMedia: true, ShouldStop: func() bool { return false }, routeAccount: &wire.Account{AccountID: "signal", Bridge: &wire.AccountBridge{Type: "signal"}, Status: "connected"}}
 				state := NewSyncState()
 				_, _, err = imp.syncChat(t.Context(), 0, source.ID, detail, opts, state, time.Time{}, false, false, &ImportSummary{})
 				requirements.NoError(err)
@@ -1536,11 +1539,11 @@ func TestAppliedRosterRefreshesRouteAccountAndMerge(t *testing.T) {
 				} else {
 					state.Chats[chat.ID].RosterWork.MemberFirst = false
 					detail.MergedIntoChatID = "!destination:example.test"
-					detail.Merge = &ChatMerge{ChatIDs: []string{"!underlying:example.test"}}
-					f.mu.Lock()
+					detail.Merge = &wire.ChatMerge{ChatIDs: []string{"!underlying:example.test"}}
+					f.Mu.Lock()
 					chat.MergedIntoChatID = detail.MergedIntoChatID
 					chat.Merge = detail.Merge
-					f.mu.Unlock()
+					f.Mu.Unlock()
 					opts.routeAccount.Status = "connected"
 					imp = NewImporter(st, imp.client)
 					_, _, err = imp.syncChat(t.Context(), 0, source.ID, detail, opts, state, time.Time{}, false, false, &ImportSummary{})
@@ -1581,24 +1584,24 @@ func TestAppliedRosterRefreshesRouteAccountAndMerge(t *testing.T) {
 func TestImportMergedRouteFindsSender(t *testing.T) {
 	t.Parallel()
 	assertions, requirements := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	now := time.Now().UTC().Truncate(time.Second)
-	merged := func(id string, at time.Time) *fakeChat {
+	merged := func(id string, at time.Time) *beepertest.Chat {
 		ch := budgetTestChat(id, 1, at)
 		ch.AccountID = "beeper"
 		ch.MemberAccountIDs = []string{"signal", "whatsapp"}
-		ch.Merge = &ChatMerge{ChatIDs: []string{"!signal:example.test", "!whatsapp:example.test"}}
+		ch.Merge = &wire.ChatMerge{ChatIDs: []string{"!signal:example.test", "!whatsapp:example.test"}}
 		ch.Msgs[0].AccountID = "signal"
 		ch.Msgs[0].ChatID = ch.Merge.ChatIDs[0]
 		return ch
 	}
 	old := merged("!old:example.test", now.Add(-48*time.Hour))
-	f.addChat(old)
+	f.AddChat(old)
 	anchor := budgetTestChat("!anchor:example.test", 1, now.Add(-time.Hour))
 	anchor.Participants = anchor.Participants[:1]
 	anchor.Msgs[0].SenderID = "@me:beeper.local"
 	anchor.Msgs[0].IsSender = true
-	f.addChat(anchor)
+	f.AddChat(anchor)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { requirements.NoError(st.Close()) })
 	opts := ImportOptions{AccountID: "signal", NoMedia: true}
@@ -1628,9 +1631,9 @@ func TestImportMergedRouteFindsSender(t *testing.T) {
 	current := merged("!current:example.test", now)
 	current.Merge.ChatIDs = append(current.Merge.ChatIDs, old.ID)
 	current.Participants[1] = map[string]any{"id": "@new:example.test", "fullName": "Other"}
-	f.mu.Lock()
-	f.chats = []*fakeChat{anchor, current}
-	f.mu.Unlock()
+	f.Mu.Lock()
+	f.Chats = []*beepertest.Chat{anchor, current}
+	f.Mu.Unlock()
 	// Incremental discovery sees the newer chat before probing the quiet one.
 	_, err = imp.Import(t.Context(), opts)
 	requirements.NoError(err)
@@ -1640,7 +1643,7 @@ func TestImportMergedRouteFindsSender(t *testing.T) {
 func TestMergedRouteGoneCheckpointBackfill(t *testing.T) {
 	t.Parallel()
 	assertions, requirements := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { requirements.NoError(st.Close()) })
 	source, err := st.GetOrCreateSource("beeper", "signal")
@@ -1667,7 +1670,7 @@ func TestMergedRouteGoneCheckpointBackfill(t *testing.T) {
 		requirements.NoError(json.Unmarshal([]byte(raw.String), &meta))
 		return meta.Route
 	}
-	f.setChatGetFailure(chat, true)
+	f.SetChatGetFailure(chat, true)
 	failed := enumerate()
 	assertions.False(failed.Gone)
 	assertions.Equal("membership_fetch_failed", failed.Failure)
@@ -1680,12 +1683,12 @@ func TestMergedRouteGoneCheckpointBackfill(t *testing.T) {
 	// Subset copies can have neither sync history nor route proof.
 	state = NewSyncState()
 	requirements.NoError(st.SetConversationMetadataContext(t.Context(), id, sql.NullString{}))
-	f.setChatGetFailure(chat, false)
+	f.SetChatGetFailure(chat, false)
 	assertions.True(enumerate().Gone)
 	// Enumeration can checkpoint and stop before the next roster visit.
 	requirements.True(state.Chats[chat].Done)
 	requirements.True(state.Chats[chat].Gone)
-	f.addChat(budgetTestChat(chat, 1, time.Now().Add(-48*time.Hour)))
+	f.AddChat(budgetTestChat(chat, 1, time.Now().Add(-48*time.Hour)))
 	relisted := enumerate()
 	assertions.False(relisted.Gone)
 	assertions.False(relisted.MembershipComplete)

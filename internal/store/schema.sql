@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS communication_service_discoveries (
 
 -- Message sources (accounts from different platforms)
 CREATE TABLE IF NOT EXISTS sources (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_type TEXT NOT NULL,  -- 'gmail', 'apple_messages', 'google_messages', 'whatsapp'
     identifier TEXT NOT NULL,   -- email, phone number, or account ID
     display_name TEXT,
@@ -300,6 +300,8 @@ CREATE TABLE IF NOT EXISTS carddav_address_books (
     is_write_target          BOOLEAN NOT NULL DEFAULT FALSE,
     is_subscribed            BOOLEAN NOT NULL DEFAULT FALSE,
     is_lookup_source         BOOLEAN NOT NULL DEFAULT TRUE,
+    chat_handles             BOOLEAN NOT NULL DEFAULT FALSE,
+    publish_policy           TEXT NOT NULL DEFAULT 'manual',
     sync_token               TEXT NOT NULL DEFAULT '',
     sync_revision            INTEGER NOT NULL DEFAULT 1 CHECK (sync_revision > 0),
     needs_full_reconcile     BOOLEAN NOT NULL DEFAULT FALSE,
@@ -1238,6 +1240,12 @@ CREATE TABLE IF NOT EXISTS carddav_resources (
     created_at              DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at              DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (address_book_id, href)
+);
+
+CREATE TABLE IF NOT EXISTS carddav_publication_optouts (
+    address_book_id INTEGER NOT NULL REFERENCES carddav_address_books(id) ON DELETE CASCADE,
+    person_id       INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+    PRIMARY KEY (address_book_id, person_id)
 );
 
 -- Explicit publication state and the durable remote-first intent. The row
@@ -4629,6 +4637,14 @@ CREATE TABLE IF NOT EXISTS delivery_policies (
     contact_point_id BIGINT REFERENCES person_contact_points(id) ON DELETE SET NULL,
     approved_through_contact_point_id BIGINT,
     PRIMARY KEY (person_id, mailbox)
+);
+CREATE TABLE IF NOT EXISTS delivery_source_policies (
+    source_id BIGINT PRIMARY KEY NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    policy TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS delivery_domain_policies (
+    domain TEXT PRIMARY KEY NOT NULL,
+    policy TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS delivery_policy_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
