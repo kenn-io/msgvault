@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -86,6 +87,37 @@ func TestStoreReadsNameUnnamedHandleFromSavedPerson(t *testing.T) {
 	timelineMessage, err := st.GetTimelineMessageContext(t.Context(), id)
 	require.NoError(err)
 	assert.Equal("Ann Lee", timelineMessage.ConversationTitle)
+}
+
+// A chat import can leave a hidden name on an imported handle. Follow-ups name
+// that handle by its saved person, like message reads.
+func TestLoopsNameColdRoomHandleFromSavedPerson(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	seeded := storetest.SeedSavedPersonChat(t, st)
+	source, err := st.GetOrCreateSource("slack", "synthetic:hidden-name")
+	require.NoError(err)
+	room, err := st.EnsureConversation(t.Context(), source.ID, "hidden", "Synthetic hidden")
+	require.NoError(err)
+	require.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, "hidden", conversationpolicy.Full))
+	member, err := st.ResolveConversationParticipantContext(t.Context(), room, store.ConversationParticipantIdentity{
+		IdentifierType: "slack", IdentifierValue: "SYNTHETIC:MEMBER",
+		DisplayName: "Hidden Handle", Phone: storetest.UnnamedHandle,
+	})
+	require.NoError(err)
+	require.Equal(seeded.Participant, member.ParticipantID, "one participant for the number")
+	require.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, "hidden", conversationpolicy.Cold))
+
+	var names []string
+	for conv, err := range st.LoopConversationsContext(t.Context(), store.LoopQuery{ConversationID: seeded.Conversation}) {
+		require.NoError(err)
+		for walked, err := range conv.Walk() {
+			require.NoError(err)
+			names = append(names, walked.Sender.DisplayName)
+		}
+	}
+	assert.Equal([]string{"Ann Lee"}, names)
 }
 
 // A saved name may come only from the owner's address book, so a caller with a
