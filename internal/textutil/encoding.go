@@ -244,7 +244,7 @@ func WindowStart(s string, start, size int) int {
 // termLen bytes matched at pos, starting no later than the matched character.
 // moved reports that a character boundary shifted the start off center.
 func MatchWindow(s string, pos, termLen, size int) (start, end int, moved bool) {
-	centered := max(0, min(pos-(size-min(termLen, size))/2, len(s)-size))
+	centered := max(0, min(pos-(size-min(NextCharStart(s, pos+termLen)-pos, size))/2, len(s)-size))
 	start = min(WindowStart(s, pos, size), NextCharStart(s, centered))
 	return start, min(len(s), start+size), start != centered
 }

@@ -1692,6 +1692,17 @@ func TestBodyByteSlice(t *testing.T) {
 		assert.Equal(t, "👨‍👩‍👧"+tail, page[0].Snippet)
 	})
 
+	t.Run("centered excerpt ends after a match that stops inside an emoji", func(t *testing.T) {
+		const family = "👨‍👩‍👧"
+		// The match through the whole emoji is exactly searchContextChars bytes.
+		head := strings.Repeat("x", searchContextChars-len(family))
+		body := strings.Repeat("a", 100) + head + family + strings.Repeat("b", 100)
+		page, _, err := findTermMatches(t.Context(), body, head+"👨", 0, 1)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		assert.Equal(t, head+family, page[0].Snippet)
+	})
+
 	t.Run("tiny window returns one rune", func(t *testing.T) {
 		assert := assert.New(t)
 		body := "aaa😀bbb"
