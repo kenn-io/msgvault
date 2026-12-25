@@ -703,8 +703,8 @@ func backgroundServeStartupError(err error, proc *backgroundServeProcess) error 
 	}
 	// Look for the error first, because the last line is often the hint printed
 	// after it. Use the last line only when no error is found.
-	lastLog, readErr := daemon.StartupError(proc.LogPath, proc.LogOffset)
-	if readErr != nil || lastLog == "" {
+	lastLog, _ := daemon.StartupError(proc.LogPath, proc.LogOffset)
+	if lastLog == "" {
 		lastLog = humanizeDaemonLogLine(latestDaemonLogLine(proc.LogPath, proc.LogOffset))
 	}
 	if lastLog != "" {

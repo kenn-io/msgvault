@@ -6655,11 +6655,10 @@ cannot be auto-restarted, the CLI reports it and asks you to stop or upgrade it
 first.
 
 When no daemon is running, `status` also shows the path to the background
-daemon's log, `serve.log`, if that file exists. If a background daemon didn't
-start, or didn't come back after a restart, check that log for the error. If you
-run `msgvault serve` yourself, in a terminal or as a service, its errors go to
-that terminal or the service's output instead, even after a restart from the Web
-UI, and any `serve.log` is from an earlier background run.
+daemon's log, `serve.log`, if that file exists. If you run `msgvault serve`
+yourself, in a terminal or as a service, its errors go to that terminal or the
+service's output instead, even after a restart from the Web UI, and any
+`serve.log` is from an earlier background run.
 
 These lifecycle commands take no command-specific flags; they read `config.toml`
 and any [runtime environment overrides](configuration.md#environment-variables).
