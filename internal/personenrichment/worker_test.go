@@ -1444,7 +1444,7 @@ func (s *bindingRenewalRaceStore) RenewLease(
 			return ctx.Err()
 		}
 	}
-	if s.currentRenewed { // a later renewal could overlap the save
+	if s.currentRenewed { // a later renewal could cancel a slow save
 		return nil
 	}
 	if err := s.WorkStore.RenewLease(ctx, token, until); err != nil {
@@ -1583,6 +1583,73 @@ func TestWorkerPublishesAttemptTokenToLeaseRenewalLoop(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Len(attempts, 1)
 	checks.Equal("succeeded", attempts[0].State)
+}
+
+// renewAfterSave holds a committed result back until a renewal has found the
+// lease released, as when a renewal tick lands just after the save.
+type renewAfterSave struct {
+	personenrichment.WorkStore
+	personenrichment.ClaimSink
+
+	stale chan struct{}
+}
+
+func (s *renewAfterSave) RenewLease(
+	ctx context.Context, token personenrichment.LeaseToken, until time.Time,
+) error {
+	err := s.WorkStore.RenewLease(ctx, token, until)
+	// Renewals stop after the first failure once an attempt is bound.
+	if errors.Is(err, store.ErrStaleLease) && token.AttemptID > 0 {
+		close(s.stale)
+	}
+	return err
+}
+
+func (s *renewAfterSave) CommitEnrichmentClaims(
+	ctx context.Context, commit personenrichment.ClaimCommit,
+) (*personenrichment.ClaimOutcome, error) {
+	outcome, err := s.ClaimSink.CommitEnrichmentClaims(ctx, commit)
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case <-s.stale:
+		return outcome, nil
+	case <-time.After(30 * time.Second):
+		return nil, errors.New("no renewal found the lease released")
+	}
+}
+
+func TestWorkerSucceedsWhenRenewalFollowsSave(t *testing.T) {
+	requirements := require.New(t)
+	f := newWorkerFixture(t, "renew-after-save", nil)
+	f.enqueue(t)
+	wrapped := &renewAfterSave{WorkStore: f.store, ClaimSink: f.store, stale: make(chan struct{})}
+	provider := &functionProvider{
+		start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+			result := workerResult(t, request, f.target, "renew-after-save-request", "", false, "", personenrichment.Cost{})
+			return personenrichment.Attempt{
+				State: personenrichment.AttemptComplete, RequestID: result.RequestID,
+				AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion,
+				ProgramFingerprint: workerProgramFingerprint(t, false, ""), Result: &result,
+			}, nil
+		},
+		poll: func(context.Context, personenrichment.Attempt) (personenrichment.Result, error) {
+			return personenrichment.Result{}, errors.New("unexpected poll")
+		},
+	}
+	options := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
+	options.RenewEvery = 50 * time.Millisecond
+	worker, err := personenrichment.NewWorker(
+		wrapped, wrapped, f.gate(t, func(string) (string, bool) { return "test-key", true }),
+		map[string]personenrichment.ProviderFactory{f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+			return provider, nil
+		}}, options)
+	requirements.NoError(err)
+
+	processed, err := worker.RunOnce(t.Context(), f.run.ID)
+	requirements.NoError(err)
+	assert.True(t, processed)
 }
 
 func TestWorkerGuaranteedCostReservesBeforeStartAndReconcilesDownward(t *testing.T) {

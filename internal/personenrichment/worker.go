@@ -231,7 +231,8 @@ func (w *Worker) processWithLeaseRenewal(ctx context.Context, lease WorkLease) e
 	processErr := w.processLease(leaseContext, lease, tokens)
 	cancel()
 	renewErr := <-renewDone
-	if renewErr != nil {
+	// A renewal right after a save finds the lease released.
+	if processErr != nil && renewErr != nil {
 		return renewErr
 	}
 	return processErr
