@@ -252,7 +252,7 @@ group act as alternatives, and different groups intersect.
 | `--domain` | Exact participant domain, repeatable |
 | `--participant-id` | Exact participant ID, repeatable |
 | `--person-id` | Durable person ID; mutually exclusive with `--participant-id` |
-| `--after`, `--before` | `YYYY-MM-DD` at UTC midnight; after inclusive, before exclusive |
+| `--after`, `--before` | `YYYY-MM-DD` at midnight in your [meeting time zone](usage/meetings.md#understand-meeting-time-and-coverage); after inclusive, before exclusive |
 | `--deletion` | Source deletion state: `any` (default), `active`, or `deleted` |
 | `--json` | Structured response including coverage or duration bases |
 
@@ -269,9 +269,7 @@ You can also pass these flags to `meetings actions`:
 | `--limit` | Action rows per page, default 50; range 1–200 |
 | `--cursor` | Opaque continuation cursor from the previous page |
 
-The `DATE` column uses [`[activity] timezone`](configuration.md#activity) if you
-set it, otherwise your computer's time zone. The `--after` and `--before` dates
-of `meetings` commands use the same zone.
+The `DATE` column uses the same time zone as `--after` and `--before`.
 
 Actions reflect the current archived source snapshot. Keep your filters
 unchanged when continuing to the next page, and refresh from page one to see

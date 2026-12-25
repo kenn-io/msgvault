@@ -199,6 +199,21 @@ dates use full RFC3339 timestamps. See the [CLI flags](../cli-reference.md#meeti
 
 ## Understand meeting time and coverage
 
+Meeting dates use [`[activity] timezone`](../configuration.md#activity) if you set
+it, otherwise the computer's time zone. This applies to:
+
+- `--after`, `--before`, and the `DATE` column in `msgvault meetings actions`,
+  and `--after` and `--before` in `msgvault meetings metrics`. These use the
+  settings of the computer where you run the command.
+- The names of untitled meetings from Granola, Circleback, Muesli, Notion, and
+  the [import API](../api-server.md#post-apiv1importmeeting), such as "Meeting on 2026-12-23". These use
+  the settings of the computer running the daemon.
+
+Changing the time zone does not rename meetings you already synced. To rename
+them, run the source's sync command with `--full`, such as
+`msgvault sync-granola --full`. For meetings from the import API, send them again.
+For Notion, this only reaches meetings in its [recent window](#sync-and-discovery-limit).
+
 Meeting metrics report your meeting count, known and unknown durations, total
 known time, average known duration, and monthly activity. Unknown durations are
 left out of averages. When no duration is known, the average is unavailable
