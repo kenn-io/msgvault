@@ -1069,11 +1069,11 @@ func saveMeetingLink(t *testing.T, st *Store, left, right MeetingLinkRef) {
 func TestMeetingDecisionGraphResolvesLinkedOccurrencesWithinBudget(t *testing.T) {
 	r := require.New(t)
 	st := newRFC822IDBackfillBackendStore(t)
-	_, series := calendarFixture(t, st, "budget-series", `{"id":"series","iCalUID":"series@example.org","start":{"dateTime":"2017-01-01T10:00:00Z"},"end":{"dateTime":"2017-01-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=4000"]}`, "owner@example.test")
-	// More links than one batch of the choice lookup holds. Each occurrence is
-	// more than 3,600 dates into the series, so expanding the series for each
-	// link would exceed the budget below.
-	const linkCount = 150
+	st.meetingChoiceBatch = 2
+	_, series := calendarFixture(t, st, "budget-series", `{"id":"series","iCalUID":"series@example.org","start":{"dateTime":"2026-11-01T10:00:00Z"},"end":{"dateTime":"2026-11-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=40"]}`, "owner@example.test")
+	// The links need three choice batches. Each occurrence is at least 30 dates
+	// into the series, so the budget covers one expansion but not one per link.
+	const linkCount = 5
 	seeds := make([]meetingDecisionEndpoint, 0, linkCount)
 	events := make([]MeetingLinkRef, 0, linkCount)
 	notes := make([]MeetingLinkRef, 0, linkCount)
@@ -1087,7 +1087,7 @@ func TestMeetingDecisionGraphResolvesLinkedOccurrencesWithinBudget(t *testing.T)
 		notes = append(notes, note)
 		seeds = append(seeds, endpointFromRef(note))
 	}
-	budget := 50_000
+	budget := 100
 	graph, err := st.loadMeetingDecisionGraph(t.Context(), seeds, &budget, false)
 	r.NoError(err)
 	root, _ := graph.reduce()

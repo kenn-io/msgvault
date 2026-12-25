@@ -91,6 +91,9 @@ func (s *Store) meetingDecisionEdges(ctx context.Context, endpoint meetingDecisi
 	return groups[endpoint], err
 }
 
+// meetingChoiceBatchSize bounds the endpoints in one choice lookup.
+const meetingChoiceBatchSize = 100
+
 // meetingDecisionEdgesBatch shares copy traversal among occurrences with the same key.
 func (s *Store) meetingDecisionEdgesBatch(ctx context.Context, endpoints []meetingDecisionEndpoint, budget *int) (map[meetingDecisionEndpoint][]meetingDecisionEdge, error) {
 	type key struct{ kind, occurrence string }
@@ -141,7 +144,7 @@ func (s *Store) meetingDecisionEdgesBatch(ctx context.Context, endpoints []meeti
 			direct    bool
 		}
 		var batches []decisionBatch
-		for batch := range slices.Chunk(groups[k], 100) {
+		for batch := range slices.Chunk(groups[k], cmp.Or(s.meetingChoiceBatch, meetingChoiceBatchSize)) {
 			if k.kind != meetingRefMessage {
 				batches = append(batches, decisionBatch{endpoints: batch})
 				continue
