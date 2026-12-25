@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/fsname"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/identityops"
@@ -84,7 +85,7 @@ Examples:
 		}
 
 		identifier := args[0]
-		exportPath := config.ExpandTilde(config.UnquoteWindowsPath(args[1]))
+		exportPath := config.ExpandTilde(fsname.UnquoteWindowsPath(args[1]))
 
 		// Handle Ctrl+C gracefully (save checkpoint and exit cleanly).
 		ctx, cancel := context.WithCancel(cmd.Context())

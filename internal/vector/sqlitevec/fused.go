@@ -11,15 +11,14 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
 	"go.kenn.io/kit/search/rrf"
 
 	"go.kenn.io/msgvault/internal/identityindex"
-	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -134,12 +133,7 @@ func (b *Backend) fuseSignals(
 		hit.RRFScore = result.Score
 		hits[i] = hit
 	}
-	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].RRFScore != hits[j].RRFScore {
-			return hits[i].RRFScore > hits[j].RRFScore
-		}
-		return hits[i].MessageID < hits[j].MessageID
-	})
+	vector.SortFusedHits(hits)
 	if req.SubjectBoost > 1 && len(req.SubjectTerms) > 0 {
 		b.applySubjectBoost(ctx, hits, req.SubjectTerms, req.SubjectBoost)
 	}
@@ -484,7 +478,7 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 		)`
 	}
 	var accountArgs []any
-	if clauses := search.AccountScopeConditionsBound(req.Filter.AccountScopes, "m", func(v any) string {
+	if clauses := search.CandidateConditionsBound(req.Filter.AccountScopes, req.Filter.ParticipantGroups, req.Filter.DomainGroups, "m", func(v any) string {
 		name := fmt.Sprintf("account_scope_%d", len(accountArgs))
 		accountArgs = append(accountArgs, sql.Named(name, v))
 		return ":" + name
@@ -611,8 +605,7 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 		// Render the dialect-neutral terms into the FTS5 MATCH arg
 		// (quoted, prefix-* terms). nil ftsArg → the CTE's
 		// `:fts_query IS NOT NULL` guard skips the BM25 leg.
-		_, arg := querydialect.SQLite{}.BuildFTSTerm(req.FTSTerms)
-		ftsArg = arg
+		ftsArg = sqldialect.SQLiteFTSExpr(req.FTSTerms, " OR ")
 	}
 
 	// When the subject boost is active, the SQL LIMIT must not cut
@@ -1134,18 +1127,7 @@ func labelGroupClauses(groups [][]int64) (string, []any, error) {
 	return sb.String(), args, nil
 }
 
-// applySubjectBoost multiplies the RRF score of each hit whose
-// subject contains any of the supplied (already-lowercased) terms as
-// a case-insensitive substring, then re-sorts hits by RRF score so
-// the boosted entries float to the top. Sets SubjectBoosted=true on
-// the hits that received the multiplier so callers (the API explain
-// surface, MCP responses) can report it back to the user.
-//
-// Subjects are fetched in one batch query against the main DB; the
-// fused query intentionally does not include them so we keep the
-// CTE column shape stable. Failures in the subject lookup are
-// logged-and-ignored — the hits remain in their pre-boost order
-// rather than dropping the response.
+// Keep the original order if subject lookup fails.
 func (b *Backend) applySubjectBoost(ctx context.Context, hits []vector.FusedHit, subjectTerms []string, boost float64) {
 	if len(hits) == 0 || len(subjectTerms) == 0 || boost <= 1.0 {
 		return
@@ -1160,31 +1142,7 @@ func (b *Backend) applySubjectBoost(ctx context.Context, hits []vector.FusedHit,
 		// caller will see unboosted scores and can retry.
 		return
 	}
-	for i := range hits {
-		subj := subjects[hits[i].MessageID]
-		if subj == "" {
-			continue
-		}
-		lower := strings.ToLower(subj)
-		for _, term := range subjectTerms {
-			if term == "" {
-				continue
-			}
-			if strings.Contains(lower, term) {
-				hits[i].RRFScore *= boost
-				hits[i].SubjectBoosted = true
-				break
-			}
-		}
-	}
-	// Re-sort by RRF DESC, message_id ASC so post-boost ordering
-	// matches the SQL CTE's tiebreak rule.
-	sort.SliceStable(hits, func(i, j int) bool {
-		if hits[i].RRFScore != hits[j].RRFScore {
-			return hits[i].RRFScore > hits[j].RRFScore
-		}
-		return hits[i].MessageID < hits[j].MessageID
-	})
+	vector.BoostSubjects(hits, subjects, subjectTerms, boost)
 }
 
 // batchGetSubjects loads m.subject for the given ids in a single
