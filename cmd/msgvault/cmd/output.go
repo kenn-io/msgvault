@@ -15,6 +15,9 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
+// newTableWriter and padRight align command-line columns by terminal cells.
+var newTableWriter, padRight = textutil.NewTableWriter, textutil.PadRight
+
 // Common flag variables used across aggregate commands.
 var (
 	aggLimit  int

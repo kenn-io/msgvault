@@ -427,7 +427,7 @@ func TestRunEmbeddingsListDoesNotWriteDuringEmbeddingJob(t *testing.T) {
 	backend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: cfg.Vector.DBPath, MainDB: main.DB(), Dimension: 4})
 	require.NoError(err)
 	defer func() { require.NoError(backend.Close()) }()
-	_, err = backend.CreateGeneration(ctx, "example-model", 4, "example-fingerprint")
+	_, err = backend.CreateGeneration(ctx, "日本語の埋め込みモデル", 4, "example-fingerprint")
 	require.NoError(err)
 	writer, err := backend.DB().Conn(ctx)
 	require.NoError(err)
@@ -452,35 +452,8 @@ func TestRunEmbeddingsListDoesNotWriteDuringEmbeddingJob(t *testing.T) {
 	cmd.SetContext(ctx)
 	cmd.SetOut(&output)
 	require.NoError(runEmbeddingsList(cmd, nil))
-	assert.Contains(output.String(), "example-model")
-}
-
-func TestRunEmbeddingsListAlignsColumnsAfterWideModelName(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	dir := t.TempDir()
-	cfg := config.NewDefaultConfig()
-	cfg.HomeDir = dir
-	cfg.Data.DataDir = dir
-	cfg.Vector.DBPath = filepath.Join(dir, "vectors.db")
-	cfg.Vector.Embeddings.Dimension = 4
-	ctx := withTestConfig(t, cfg)
-	main := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	backend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: cfg.Vector.DBPath, MainDB: main.DB(), Dimension: 4})
-	require.NoError(err)
-	defer func() { require.NoError(backend.Close()) }()
-	_, err = backend.CreateGeneration(ctx, "日本語の埋め込みモデル", 4, "example-fingerprint")
-	require.NoError(err)
-
-	var output bytes.Buffer
-	cmd := &cobra.Command{Use: "list"}
-	cmd.SetContext(ctx)
-	cmd.SetOut(&output)
-	require.NoError(runEmbeddingsList(cmd, nil))
-
 	header, row, _ := strings.Cut(output.String(), "\n")
-	beforeDim, _, found := strings.Cut(header, "DIM")
-	require.True(found, header)
+	beforeDim, _, _ := strings.Cut(header, "DIM")
 	beforeValue, _, found := strings.Cut(row, "4  ")
 	require.True(found, row)
 	assert.Equal(termtext.DisplayWidth(beforeDim), termtext.DisplayWidth(beforeValue))

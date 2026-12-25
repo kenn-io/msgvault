@@ -1,4 +1,4 @@
-package cmd
+package textutil
 
 import (
 	"bytes"
@@ -11,7 +11,7 @@ import (
 
 func TestTableWriterDropsOSCSequencesWithWideText(t *testing.T) {
 	var out bytes.Buffer
-	w := newTableWriter(&out)
+	w := NewTableWriter(&out)
 	// 本 encodes with a 0x9C byte, which also terminates an OSC string.
 	_, err := fmt.Fprintf(w, "%s\t%d\n", "\x1b]0;日本語\x07予定", 1)
 	require.NoError(t, err)
