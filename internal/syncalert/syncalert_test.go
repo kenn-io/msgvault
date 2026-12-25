@@ -1,15 +1,19 @@
 package syncalert_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -164,6 +168,65 @@ func TestCommandNotifierPassesTransitionInEnvironment(t *testing.T) {
 	} {
 		assert.True(t, strings.Contains(env, "\n"+want+"\n") || strings.HasPrefix(env, want+"\n"), "missing %s", want)
 	}
+}
+
+// helperProcess reads the process ID a script wrote to path for the helper it
+// started.
+func helperProcess(t *testing.T, path string) *os.Process {
+	t.Helper()
+	var pid int
+	require.Eventually(t, func() bool {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return false
+		}
+		pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
+		return err == nil
+	}, 10*time.Second, 20*time.Millisecond)
+	helper, err := os.FindProcess(pid)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = helper.Kill() })
+	return helper
+}
+
+func gone(p *os.Process) bool { return p.Signal(syscall.Signal(0)) != nil }
+
+func TestCommandNotifierStopsHelpers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	pidFile := filepath.Join(t.TempDir(), "helper.pid")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	notify := syncalert.CommandNotifier(ctx, []string{"sh", "-c", `sleep 60 & echo $! > "$0.tmp" && mv "$0.tmp" "$0"; wait`, pidFile}, nil)
+	notify(syncalert.Transition{Source: beeper, Failing: true})
+	helper := helperProcess(t, pidFile)
+
+	// Canceling stops the command the same way its timeout does.
+	cancel()
+	require.Eventually(t, func() bool { return gone(helper) }, 10*time.Second, 20*time.Millisecond)
+}
+
+func TestCommandNotifierKeepsBackgroundHelper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	pidFile := filepath.Join(t.TempDir(), "helper.pid")
+	logs, logWriter := io.Pipe()
+	t.Cleanup(func() { _ = logs.Close() })
+	timeout := time.AfterFunc(10*time.Second, func() { _ = logWriter.CloseWithError(errors.New("no failure logged")) })
+	t.Cleanup(func() { timeout.Stop() })
+	notify := syncalert.CommandNotifier(t.Context(),
+		[]string{"sh", "-c", `sleep 60 >/dev/null 2>&1 & echo $! > "$0.tmp" && mv "$0.tmp" "$0"; exit 1`, pidFile},
+		slog.New(slog.NewTextHandler(logWriter, nil)))
+	notify(syncalert.Transition{Source: beeper, Failing: true})
+
+	// The failure is logged once the run has returned.
+	line, err := bufio.NewReader(logs).ReadString('\n')
+	require.NoError(t, err)
+	assert.Contains(t, line, "exit status 1")
+	helper := helperProcess(t, pidFile)
+	assert.Never(t, func() bool { return gone(helper) }, 500*time.Millisecond, 20*time.Millisecond)
 }
 
 func TestCommandNotifierDisabledWithoutCommand(t *testing.T) {
