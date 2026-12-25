@@ -370,6 +370,10 @@ test:
 		$(MAKE) test-standard; \
 	fi
 
+.PHONY: install-scripts-check
+install-scripts-check:
+	GOOS= GOARCH= go tool kennlint install-scripts -check
+
 .PHONY: test-install
 test-install:
 	$(call gotestsum,install,./scripts,-timeout $(TEST_TIMEOUT) -tags "$(BUILD_TAGS)" -run '^TestInstallPath$$' -count=1)
@@ -644,7 +648,7 @@ huma-check:
 # tests also build without CGO; the others' tests need the SQLite driver.
 lint-ci: lint-ci-golangci
 
-lint-ci-golangci: custom-gcl lint-workflow-retries
+lint-ci-golangci: custom-gcl lint-workflow-retries install-scripts-check
 	@mkdir -p "$(GOLANGCI_LINT_TMP)"
 	TMPDIR="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL_BIN)" run ./...
 	CGO_ENABLED=0 TMPDIR="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL_BIN)" run $(NOCGO_LINT_PKGS)
