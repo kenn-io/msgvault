@@ -2740,7 +2740,7 @@ func TestWorkerReclaimedUncertainStartReadErrorIsNotReplayed(t *testing.T) {
 		f.gate(t, func(string) (string, bool) { return "test-key", true }),
 		map[string]personenrichment.ProviderFactory{
 			f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
-				t.Errorf("provider must not be constructed for reclaimed uncertain start")
+				checks.Fail("provider must not be constructed for reclaimed uncertain start")
 				return nil, errors.New("provider must not be constructed")
 			},
 		}, opts)
