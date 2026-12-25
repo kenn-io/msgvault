@@ -1145,7 +1145,7 @@ func bodyContextSnippets(body string, spans []bodyContextSpan) ([]string, bool) 
 		start, end := bodyContextWindow(
 			len(body), span.start, matchLen, SnippetBytes,
 		)
-		if whole := textutil.WindowStart(body, start, SnippetBytes, span.start, span.start+matchLen); whole != start {
+		if whole := textutil.WindowStart(body, start, SnippetBytes); whole != start {
 			start, end = whole, min(len(body), whole+SnippetBytes)
 			truncated = true
 		}
@@ -1193,7 +1193,7 @@ func bodyContextByteSlice(body string, start, end int) (string, bool) {
 	end = max(start, min(end, len(body)))
 	originalStart, originalEnd := start, end
 	length := end - start
-	start = textutil.WindowStart(body, start, length, start, start+1)
+	start = textutil.WindowStart(body, start, length)
 	snippet := textcut.PrefixBytes(body[start:], length)
 	return snippet, start != originalStart || start+len(snippet) != originalEnd
 }

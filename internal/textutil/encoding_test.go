@@ -536,6 +536,6 @@ func TestCharStartKeepsCRLFAndAccentsWhole(t *testing.T) {
 
 func TestWindowStart(t *testing.T) {
 	const text = "ab👨‍👩‍👧"
-	assert.Equal(t, 2, textutil.WindowStart(text, 6, 100, 6, 7))
-	assert.Equal(t, 6, textutil.WindowStart(text, 6, 8, 6, 7), "a tiny window must still advance")
+	assert.Equal(t, 2, textutil.WindowStart(text, 6, 100))
+	assert.Equal(t, 6, textutil.WindowStart(text, 6, 8), "a tiny window must still advance")
 }

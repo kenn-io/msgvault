@@ -1560,7 +1560,7 @@ func bodyByteSlice(body string, start, end int) string {
 func contextWindow(body string, pos, termLen, contextChars int) (start, end int) {
 	termLen = min(termLen, contextChars)
 	start = max(0, min(pos-(contextChars-termLen)/2, len(body)-contextChars))
-	start = textutil.WindowStart(body, start, contextChars, pos, pos+termLen)
+	start = textutil.WindowStart(body, start, contextChars)
 	return start, min(len(body), start+contextChars)
 }
 
@@ -1674,7 +1674,7 @@ func (h *Handlers) GetMessage(ctx context.Context, req contract.Request) (*contr
 		start, end = contextWindow(fullBody, centerAt, 0, maxChars)
 	} else {
 		offset := min(contract.IntArg(args, contract.ArgOffset, 0), bodyLen)
-		start = textutil.WindowStart(fullBody, offset, maxChars, offset, offset+1)
+		start = textutil.WindowStart(fullBody, offset, maxChars)
 		end = min(start+maxChars, bodyLen)
 	}
 

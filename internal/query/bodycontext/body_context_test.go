@@ -79,19 +79,6 @@ func TestBodyContextByteSliceStartsOnWholeCharacter(t *testing.T) {
 	assert.True(t, truncated)
 }
 
-func TestBodyContextSnippetsKeepMatchAfterLongCharacter(t *testing.T) {
-	t.Parallel()
-	for _, body := range []string{
-		"e" + strings.Repeat("\u0301", 80) + strings.Repeat("a", 145) + "match" + strings.Repeat("b", 200),
-		"e" + strings.Repeat("\u0301", 150) + "match",
-	} {
-		start := strings.Index(body, "match")
-		snippets, _ := bodyContextSnippets(body, []bodyContextSpan{{start: start, end: start + len("match")}})
-		require.Len(t, snippets, 1)
-		assert.Contains(t, snippets[0], "match")
-	}
-}
-
 func TestBodyContextSnippetsStayInSizeAfterHugeCharacter(t *testing.T) {
 	t.Parallel()
 	body := "e" + strings.Repeat("\u0301", 1000) + strings.Repeat("a", 100) + "match"

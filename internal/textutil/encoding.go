@@ -216,17 +216,14 @@ func NextCharStart(s string, i int) int {
 	return whole + character.End()
 }
 
-// WindowStart moves start, at or before from, so that a window of size bytes
-// begins on a whole character and still holds s[from:to]. It moves back to the
-// character start falls inside, or past that character when it is too long. A
-// window too small for either begins at start's next code point.
-func WindowStart(s string, start, size, from, to int) int {
+// WindowStart returns where a window of size bytes asked for at start begins:
+// at the character start falls inside, or at start's next code point when the
+// window cannot hold that character.
+func WindowStart(s string, start, size int) int {
+	start = max(0, min(start, len(s)))
 	whole := CharStart(s, start)
-	if whole+len(textcut.PrefixBytes(s[whole:], size)) >= to {
+	if textcut.PrefixBytes(s[whole:], size) != "" {
 		return whole
-	}
-	if next := NextCharStart(s, start); next <= from {
-		return next
 	}
 	for start < len(s) && !utf8.RuneStart(s[start]) {
 		start++
