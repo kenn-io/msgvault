@@ -19,7 +19,6 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"go.kenn.io/msgvault/internal/cronexpr"
-	"go.kenn.io/msgvault/internal/personenrichment"
 )
 
 var (
@@ -497,8 +496,7 @@ func editConfigWithMatch(
 	}
 	previous := before
 	if published != nil {
-		// A rollback puts back settings that were already live.
-		previous = expected
+		previous = expected // a rollback restores settings that were live
 	}
 	if err := validateEditableCandidate(previous, loaded); err != nil {
 		return ConfigFile{}, fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
@@ -900,30 +898,24 @@ func syncConfigDirectory(path string, open func(string) (syncDirectoryHandle, er
 }
 
 // validateEditableCandidate lets a file with wrong people-enrichment settings
-// take edits that add no problem, since those only keep lookups off. Turning
-// lookups on, or changing a provider, takes valid settings for it.
+// take edits that leave them alone, turn lookups off, or fix a provider.
 func validateEditableCandidate(previous ConfigFile, cfg *Config) error {
 	next := cfg.People.Enrichment
-	var old personenrichment.Config
-	known := make(map[string]bool)
-	// An unreadable previous file excuses nothing.
-	if loaded, err := LoadClientConfigFile(previous, ""); err == nil {
-		old = loaded.People.Enrichment
-		if old.Enabled || !next.Enabled {
-			for _, problem := range old.Problems() {
-				known[problem.Error()] = true
+	if invalid := next.Validate(); invalid != nil {
+		loaded, err := LoadClientConfigFile(previous, "")
+		if err != nil {
+			return invalid
+		}
+		old := loaded.People.Enrichment
+		next.Enabled = next.Enabled || old.Enabled
+		next.Providers = slices.Clone(next.Providers)
+		for i, p := range next.Providers {
+			if i < len(old.Providers) && p.Name == old.Providers[i].Name && p.Enabled && p.Validate() == nil {
+				next.Providers[i] = old.Providers[i]
 			}
 		}
-	}
-	for _, problem := range next.Problems() {
-		if !known[problem.Error()] {
-			return problem
-		}
-	}
-	for _, provider := range next.Providers {
-		same := func(p personenrichment.ProviderConfig) bool { return reflect.DeepEqual(p, provider) }
-		if err := provider.Validate(); err != nil && !slices.ContainsFunc(old.Providers, same) {
-			return fmt.Errorf("provider %q: %w", provider.Name, err)
+		if !reflect.DeepEqual(next, old) {
+			return invalid
 		}
 	}
 	if cfg.Vector.AnyLaneEnabled() {

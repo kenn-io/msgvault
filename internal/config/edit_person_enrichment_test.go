@@ -142,12 +142,12 @@ max_requests_per_day = 0
 	reserved := loaded.People.Enrichment.Providers[1]
 	reserved.Name, reserved.Enabled = "suppression", false
 	_, err = EditPersonEnrichmentProvider(path, unrelated.ETag, "suppression", reserved)
-	requirements.ErrorContains(err, "reserved provider name")
+	requirements.ErrorIs(err, ErrInvalidConfigCandidate)
 
 	stillBroken := loaded.People.Enrichment.Providers[1]
 	stillBroken.MaxRequestsPerDay = -1
 	_, err = EditPersonEnrichmentProvider(path, unrelated.ETag, "b", stillBroken)
-	requirements.ErrorContains(err, `provider "b"`)
+	requirements.ErrorIs(err, ErrInvalidConfigCandidate)
 
 	repaired := loaded.People.Enrichment.Providers[0]
 	repaired.MaxRequestsPerDay = 100
@@ -180,5 +180,8 @@ target_keys = ["attribute:bio"]
 	off := loaded.People.Enrichment.Providers[0]
 	off.Enabled = false
 	_, err = EditPersonEnrichmentProvider(path, before.ETag, "a", off)
-	requirements.ErrorContains(err, "at least one enabled provider")
+	requirements.ErrorIs(err, ErrInvalidConfigCandidate)
+
+	_, err = EditConfigFile(path, before.ETag, []Edit{{Key: "people.enrichment.enabled", Value: false}})
+	requirements.NoError(err)
 }

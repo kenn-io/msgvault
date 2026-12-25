@@ -84,63 +84,52 @@ func (c *Config) ApplyDefaults() {
 	}
 }
 
-// Validate reports the first of the settings' Problems.
 func (c Config) Validate() error {
-	if problems := c.Problems(); len(problems) > 0 {
-		return problems[0]
-	}
-	return nil
-}
-
-// Problems reports every invalid setting, so an edit can be judged by what it adds.
-func (c Config) Problems() []error {
-	var problems []error
 	if err := cronexpr.Validate(c.Schedule); err != nil {
-		problems = append(problems, fmt.Errorf("invalid [people.enrichment] schedule %q: %w", c.Schedule, err))
+		return fmt.Errorf("invalid [people.enrichment] schedule %q: %w", c.Schedule, err)
 	}
 	if c.BatchSize <= 0 {
-		problems = append(problems, fmt.Errorf("invalid [people.enrichment] batch_size %d: must be positive", c.BatchSize))
+		return fmt.Errorf("invalid [people.enrichment] batch_size %d: must be positive", c.BatchSize)
 	}
 	if c.LeaseDuration <= 0 {
-		problems = append(problems, fmt.Errorf("invalid [people.enrichment] lease_duration %s: must be positive", c.LeaseDuration))
+		return fmt.Errorf("invalid [people.enrichment] lease_duration %s: must be positive", c.LeaseDuration)
 	}
 	if c.SuppressionKeyEnv != "" && !environmentNamePattern.MatchString(c.SuppressionKeyEnv) {
-		problems = append(problems, errors.New("[people.enrichment] suppression_key_env must be an environment variable name"))
+		return errors.New("[people.enrichment] suppression_key_env must be an environment variable name")
 	}
 
 	seen := make(map[string]struct{}, len(c.Providers))
 	enabled := 0
 	for i := range c.Providers {
 		provider := c.Providers[i]
+		name := strings.TrimSpace(provider.Name)
+		if name == "" {
+			return fmt.Errorf("[people.enrichment.providers.%d] name is required", i)
+		}
+		if name == "suppression" {
+			return fmt.Errorf("reserved provider name %q for suppression credentials", name)
+		}
+		if _, exists := seen[name]; exists {
+			return fmt.Errorf("duplicate provider name %q", name)
+		}
+		seen[name] = struct{}{}
 		if provider.Enabled {
 			enabled++
 		}
-		name := strings.TrimSpace(provider.Name)
-		if name == "" {
-			problems = append(problems, fmt.Errorf("[people.enrichment.providers.%d] name is required", i))
-			continue
-		}
-		if name == "suppression" {
-			problems = append(problems, fmt.Errorf("reserved provider name %q for suppression credentials", name))
-		}
-		if _, exists := seen[name]; exists {
-			problems = append(problems, fmt.Errorf("duplicate provider name %q", name))
-		}
-		seen[name] = struct{}{}
 		if err := provider.Validate(); err != nil {
-			problems = append(problems, fmt.Errorf("provider %q: %w", provider.Name, err))
+			return fmt.Errorf("provider %q: %w", provider.Name, err)
 		}
 	}
 	if !c.Enabled {
-		return problems
+		return nil
 	}
 	if c.SuppressionKeyEnv == "" {
-		problems = append(problems, errors.New("[people.enrichment] suppression_key_env is required when enrichment is enabled"))
+		return errors.New("[people.enrichment] suppression_key_env is required when enrichment is enabled")
 	}
 	if enabled == 0 {
-		problems = append(problems, errors.New("[people.enrichment] requires at least one enabled provider"))
+		return errors.New("[people.enrichment] requires at least one enabled provider")
 	}
-	return problems
+	return nil
 }
 
 func (c *ProviderConfig) ApplyDefaults() {
