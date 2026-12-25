@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // Register pgx driver for database/sql
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -462,10 +463,10 @@ func pgFTSVector(doc FTSDoc) (string, []any) {
 
 func preparePostgresFTSDoc(doc FTSDoc) (FTSDoc, []string) {
 	prepare := func(s string) string {
-		s = textutil.PrefixBytes(s, maxFTSBodyBytes)
-		s = textutil.PrefixRunes(s, maxFTSBodyChars)
+		s = textcut.PrefixBytes(s, maxFTSBodyBytes)
+		s = textcut.PrefixRunes(s, maxFTSBodyChars)
 		s = sqldialect.CanonicalFTSText(s)
-		return textutil.PrefixBytes(s, maxFTSBodyBytes)
+		return textcut.PrefixBytes(s, maxFTSBodyBytes)
 	}
 	doc.Subject = prepare(doc.Subject)
 	doc.Body = prepare(doc.Body)

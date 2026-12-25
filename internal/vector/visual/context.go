@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
 
@@ -76,7 +76,7 @@ func normalizedMessageContext(context MessageContext, maxChars int) (string, boo
 		text += label
 	}
 	if maxChars > 0 && utf8.RuneCountInString(text) > maxChars {
-		return textutil.PrefixRunes(text, maxChars), true
+		return textcut.PrefixRunes(text, maxChars), true
 	}
 	return text, preprocessingTruncated
 }

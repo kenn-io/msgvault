@@ -368,6 +368,8 @@ func TestImportMediaFailureLeavesMarkerAndBackfillRepairs(t *testing.T) {
 
 	f := beepertest.New(t)
 	ch := mediaChat()
+	// Keep the original photo outside the next sync's reconciliation window.
+	ch.LastActivity = time.Now().Add(-time.Hour).UTC()
 	ch.Msgs[0].Attachments[0]["transcription"] = map[string]any{"transcription": "pending words"}
 	f.AddChat(ch)
 	// Asset intentionally missing: download fails, message still archives.
@@ -1320,6 +1322,8 @@ func TestImportBoundsRepeatedAssetAttemptsAcrossIncrementalAndReconcile(t *testi
 
 	f := beepertest.New(t)
 	ch := mediaChat()
+	// Keep the original photo outside the next sync's reconciliation window.
+	ch.LastActivity = time.Now().Add(-time.Hour).UTC()
 	f.AddChat(ch)
 	imp, _, done := newTestImporter(t, f)
 	defer done()

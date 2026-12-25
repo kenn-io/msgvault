@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -141,12 +141,10 @@ func (a ChatWindowAssembler) shouldSkip(row AssemblyMessage) bool {
 	return a.Policy.SkipMessage != nil && a.Policy.SkipMessage(row)
 }
 
-// canonicalRunePrefix caps s at maxRunes runes, cutting on a rune boundary.
+// canonicalRunePrefix caps s at maxRunes runes without splitting a character.
 func canonicalRunePrefix(s string, maxRunes int) (string, bool) {
-	if utf8.RuneCountInString(s) <= maxRunes {
-		return s, false
-	}
-	return string([]rune(s)[:maxRunes]), true
+	prefix := textcut.PrefixRunes(s, maxRunes)
+	return prefix, len(prefix) < len(s)
 }
 
 func (a ChatWindowAssembler) sessionize(

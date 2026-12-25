@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/kit/search/textmatch"
-	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/kit/textcut"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
@@ -471,7 +471,7 @@ func (s *Store) refreshDirectoryPersonTx(ctx context.Context, tx *loggedTx, pers
 	}
 	orderKey := directoryKey("")
 	if displayName.Valid {
-		name := normalizeDirectoryText(textutil.PrefixBytes(displayName.String, maxDirectoryValueBytes))
+		name := normalizeDirectoryText(textcut.PrefixBytes(displayName.String, maxDirectoryValueBytes))
 		orderKey = directoryOrderKey(name)
 	}
 	if err := s.deleteDirectoryProjectionPersonTx(ctx, tx, personID); err != nil {
@@ -483,9 +483,13 @@ func (s *Store) refreshDirectoryPersonTx(ctx context.Context, tx *loggedTx, pers
 	}
 	tokens := make(map[string]struct{})
 	for _, value := range values {
-		for _, token := range directoryTokens(textutil.PrefixBytes(value, maxDirectoryValueBytes)) {
-			// Cap bytes, not characters: folding can lengthen a word (ß to ss).
-			tokens[textutil.PrefixBytes(token, 4*maxDirectoryQueryRunes)] = struct{}{}
+		for _, token := range directoryTokens(textcut.PrefixBytes(value, maxDirectoryValueBytes)) {
+			// A search is never longer than this, so the rest cannot matter.
+			// Count code points, as the query limit does.
+			if runes := []rune(token); len(runes) > maxDirectoryQueryRunes {
+				token = string(runes[:maxDirectoryQueryRunes])
+			}
+			tokens[token] = struct{}{}
 		}
 	}
 	for token := range tokens {

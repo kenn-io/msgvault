@@ -154,6 +154,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/hex \
 	./internal/identityops \
 	./internal/imap \
+	./internal/imapsync \
 	./internal/imazingcsv \
 	./internal/imessage \
 	./internal/importer \
@@ -233,6 +234,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/testutil \
 	./internal/testutil/brieftest \
 	./internal/testutil/cachetest \
+	./internal/testutil/imaptest \
 	./internal/testutil/storetest \
 	./internal/testutil/msginspect \
 	./internal/textimport \

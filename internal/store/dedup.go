@@ -56,6 +56,7 @@ type DuplicateMessageRow struct {
 	SentAt           time.Time
 	ArchivedAt       time.Time
 	HasRawMIME       bool
+	SavedFiles       int // attachment files the archive holds, remote images aside
 	PayloadBytes     int64
 	AttachmentCount  int
 	HasAttachments   bool
@@ -354,6 +355,8 @@ var duplicateGroupMessageColumns = `m.id, m.conversation_id, m.source_id, s.sour
 		               WHERE c.id = m.conversation_id AND c.source_id = m.source_id), '')
 		           ELSE '' END AS provider_thread_key,
 		       (CASE WHEN mr.message_id IS NOT NULL THEN 1 ELSE 0 END) AS has_raw,
+		       (SELECT COUNT(*) FROM attachments a WHERE a.message_id = m.id
+		          AND SUBSTR(COALESCE(a.source_part_key, ''), 1, 13) <> 'remote-image:') AS saved_files,
 		       COALESCE(m.size_estimate, 0) AS payload_bytes,
 		       COALESCE(m.attachment_count, 0) AS attachment_count,
 		       CASE WHEN COALESCE(m.has_attachments, FALSE) THEN 1 ELSE 0 END AS has_attachments,
@@ -432,7 +435,7 @@ func (s *Store) GetDuplicateGroupMessages(
 			&dm.ID, &dm.ConversationID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
 			&dm.SourceMessageID, &dm.Subject, &sentAt, &archivedAt,
 			&evidence.rfc822ID, &evidence.metadata, &evidence.hasReplyParent, &evidence.providerThreadKey,
-			&hasRaw, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,
+			&hasRaw, &dm.SavedFiles, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,
 			&dm.LabelCount, &isFromMe, &hasSent,
 			&dm.FromEmail, &archiveOnly,
 		); err != nil {
@@ -539,7 +542,7 @@ func (s *Store) GetDuplicateGroupMessagesBatchContext(
 				&rfc822ID, &dm.ID, &dm.ConversationID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
 				&dm.SourceMessageID, &dm.Subject, &sentAt, &archivedAt,
 				&evidence.rfc822ID, &evidence.metadata, &evidence.hasReplyParent, &evidence.providerThreadKey,
-				&hasRaw, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,
+				&hasRaw, &dm.SavedFiles, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,
 				&dm.LabelCount, &isFromMe, &hasSent,
 				&dm.FromEmail, &archiveOnly,
 			); err != nil {

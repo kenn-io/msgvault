@@ -13,8 +13,9 @@ import (
 func newRepairLabelsCmd() *cobra.Command {
 	var apply bool
 	cmd := &cobra.Command{
-		Use:   "repair-labels [identifier] [--apply]",
-		Short: "Rebuild IMAP message labels from stored mailbox memberships",
+		Use:     "repair-labels [identifier] [--apply]",
+		PreRunE: refuseBlankSelector("identifier"),
+		Short:   "Rebuild IMAP message labels from stored mailbox memberships",
 		Long: `Rebuild each IMAP source's message labels from its stored
 imap_message_memberships rows — the same rebuild a full mailbox enumeration
 performs, run on demand instead of on every sync.

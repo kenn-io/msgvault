@@ -401,6 +401,8 @@ func TestTruncateRunes(t *testing.T) {
 		{"max negative", "Hello", -1, ""},
 		{"max 1", "Hello", 1, "H"},
 		{"max 2", "Hello", 2, "He"},
+		{"family emoji stays whole", "ab 👨‍👩‍👧 done", 8, "ab ..."},
+		{"accent stays on its letter", "cafe\u0301s", 4, "c..."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -518,48 +520,30 @@ func TestSanitizeTerminalMultiline(t *testing.T) {
 	}
 }
 
-func TestPrefixBytes(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-		max   int
-		want  string
-	}{
-		{name: "fits", input: "héllo", max: 6, want: "héllo"},
-		{name: "ascii cut", input: "hello", max: 3, want: "hel"},
-		{name: "cut inside two-byte rune", input: "hé", max: 2, want: "h"},
-		{name: "cut inside four-byte rune", input: "a😀b", max: 4, want: "a"},
-		{name: "cut at rune boundary", input: "a😀b", max: 5, want: "a😀"},
-		{name: "all multi-byte", input: strings.Repeat("界", 4), max: 8, want: "界界"},
-		{name: "keeps text after invalid byte", input: "a\xffbcdef", max: 5, want: "a\xffbcd"},
-		{name: "invalid byte then split rune", input: "a\xffb界", max: 5, want: "a\xffb"},
-		{name: "zero", input: "hello", max: 0, want: ""},
-		{name: "negative", input: "hello", max: -1, want: ""},
-		{name: "empty", input: "", max: 0, want: ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, textutil.PrefixBytes(tt.input, tt.max))
-		})
+func TestCharStart(t *testing.T) {
+	const text = "ab\n👨‍👩‍👧z"
+	for _, tt := range []struct{ i, want int }{{-1, 0}, {2, 2}, {3, 3}, {10, 3}, {21, 21}, {99, len(text)}} {
+		assert.Equal(t, tt.want, textutil.CharStart(text, tt.i), "offset %d", tt.i)
 	}
 }
 
-func TestPrefixRunes(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-		n     int
-		want  string
-	}{
-		{name: "ascii", input: "hello world", n: 5, want: "hello"},
-		{name: "multi-byte", input: "héllo wörld", n: 7, want: "héllo w"},
-		{name: "exact length", input: "héllo", n: 5, want: "héllo"},
-		{name: "shorter", input: "hi", n: 5, want: "hi"},
-		{name: "zero", input: "hello", n: 0, want: ""},
+func TestCharStartKeepsCRLFAndAccentsWhole(t *testing.T) {
+	const text = "a\r\nbe\u0301 cd"
+	for _, tt := range []struct{ i, want int }{{2, 1}, {3, 3}, {5, 4}, {8, 8}} {
+		assert.Equal(t, tt.want, textutil.CharStart(text, tt.i), "offset %d", tt.i)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, textutil.PrefixRunes(tt.input, tt.n))
-		})
+}
+
+func TestCharStartInUnspacedScripts(t *testing.T) {
+	// か with a combining voiced mark, then Han and Hangul.
+	const text = "か\u3099漢한글"
+	for _, tt := range []struct{ i, want int }{{3, 0}, {6, 6}, {8, 6}, {12, 12}} {
+		assert.Equal(t, tt.want, textutil.CharStart(text, tt.i), "offset %d", tt.i)
 	}
+}
+
+func TestWindowStart(t *testing.T) {
+	const text = "ab👨‍👩‍👧"
+	assert.Equal(t, 2, textutil.WindowStart(text, 6, 100))
+	assert.Equal(t, 6, textutil.WindowStart(text, 6, 8), "a tiny window must still advance")
 }

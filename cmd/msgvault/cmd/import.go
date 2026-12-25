@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
@@ -38,8 +39,9 @@ func newImportWhatsAppCmd() *cobra.Command {
 	var format string
 	var textOpts whatsapp.TextOptions
 	command := &cobra.Command{
-		Use:   "import-whatsapp <file>",
-		Short: "Import WhatsApp messages from a database or per-chat text export",
+		Use:     "import-whatsapp <file>",
+		PreRunE: refuseBlankFlags("after", "before"),
+		Short:   "Import WhatsApp messages from a database or per-chat text export",
 		Long: `Import messages from an Android msgstore.db or an Apple
 ChatStorage.sqlite database. Apple imports include text and URL messages
 from direct and group chats and link replies to quoted messages in the archive.
@@ -363,7 +365,7 @@ func (p *ImportCLIProgress) OnProgress(processed, added, skipped int64) {
 		// Truncate long chat names and sanitize to prevent terminal injection.
 		name := textutil.SanitizeTerminal(p.currentChat)
 		if len(name) > 30 {
-			name = name[:27] + "..."
+			name = textcut.PrefixBytes(name, 27) + "..."
 		}
 		chatStr = " | Chat: " + name
 	}

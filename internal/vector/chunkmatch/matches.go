@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/embed"
@@ -65,7 +66,7 @@ func Build(
 		default:
 			continue
 		}
-		chunkText, ok := textutil.RuneSlice(source, hit.ChunkCharStart, hit.ChunkCharEnd)
+		start, end, ok := textutil.RuneByteRange(source, hit.ChunkCharStart, hit.ChunkCharEnd)
 		if !ok {
 			continue
 		}
@@ -75,7 +76,7 @@ func Build(
 		}
 
 		match := Match{
-			Snippet: textutil.PrefixBytes(chunkText, snippetBytes),
+			Snippet: wholeExcerpt(source, start, end, snippetBytes),
 			Score:   hit.Score,
 		}
 		if hit.ChunkCharStart >= bodyStartRune {
@@ -83,10 +84,10 @@ func Build(
 			var located bool
 			switch hit.SourceBasis {
 			case vector.SourceBasisSubjectBody:
-				offset, located = uniqueBodyOffset(body, chunkText)
+				offset, located = uniqueBodyOffset(body, source[start:end])
 			case vector.SourceBasisBody:
 				if bodySource == body {
-					offset, located = positionalBodyOffset(body, hit.ChunkCharStart, chunkText)
+					offset, located = positionalBodyOffset(body, hit.ChunkCharStart, source[start:end])
 				}
 			}
 			if located {
@@ -98,6 +99,13 @@ func Build(
 		matches = append(matches, match)
 	}
 	return matches, qualifying > len(matches)
+}
+
+// wholeExcerpt returns a chunk as whole characters, at most limit bytes.
+// Chunks are cut by code point, so either end can fall inside one.
+func wholeExcerpt(source string, start, end, limit int) string {
+	start = textutil.NextCharStart(source, start)
+	return textcut.PrefixBytes(source[start:max(start, textutil.CharStart(source, end))], limit)
 }
 
 func preprocessConfig(cfg vector.Config) embed.PreprocessConfig {

@@ -98,7 +98,7 @@ type identityRow struct {
 }
 
 // nil error return mirrors writeIdentityJSON so callers can return either
-// uniformly; tabwriter output never fails.
+// uniformly; table output errors are ignored.
 func writeIdentityTable(w io.Writer, rows []identityRow) error {
 	if len(rows) == 0 {
 		_, _ = fmt.Fprintln(w, "No accounts in scope.")

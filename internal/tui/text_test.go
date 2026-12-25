@@ -384,6 +384,32 @@ func TestConversationTimelineSenderLineOmitsConversationTitle(t *testing.T) {
 	assert.Equal(1, strings.Count(view, "Garden club"), "only the conversation heading names the group")
 }
 
+func TestConversationTimelineMarksAttachments(t *testing.T) {
+	assert := assert.New(t)
+	model, _ := newTextTimelineDetailModel(t)
+	model.pageSize = 20
+	long := strings.Repeat("a", 100) + ".jpg"
+	model.textState.messages = []query.MessageSummary{
+		{ID: 42, FromName: "Ana", HasAttachments: true, AttachmentCount: 1, AttachmentNames: []string{"voice.amr"}},
+		{ID: 43, FromName: "Ben", HasAttachments: true, Snippet: "Look at this", AttachmentCount: 3, AttachmentNames: []string{long, long, long}},
+		{ID: 44, FromName: "Cam", Snippet: "See you"},
+	}
+	model.textState.cursor = 0
+	model.textState.scrollOffset = 0
+
+	view := tuitest.StripANSI(model.renderTextView())
+	lines := strings.Split(view, "\n")
+	i := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "Look at this") })
+	require.Positive(t, i, "missing caption in:\n%s", view)
+	assert.Contains(lines[i-1], "📎 aaa", "one attachment row above the caption")
+	assert.Contains(lines[i-1], "...")
+	right := func(line string) int { return lipgloss.Width(strings.TrimRight(line, " ")) }
+	assert.Equal(right(lines[i-2]), right(lines[i-1]), "a cut line ends under the timestamp")
+	assert.Contains(view, "📎 voice.amr")
+	assert.Equal(2, strings.Count(view, "📎"))
+	assert.NotContains(view, "(no text)")
+}
+
 type pagedConversationTextEngine struct {
 	meetingModeTextEngine
 

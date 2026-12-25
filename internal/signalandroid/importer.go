@@ -14,12 +14,12 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const reactionTypeEmoji = "emoji"
@@ -980,7 +980,7 @@ func (r *run) writeMessage(
 		ReceivedAt:      millisTime(m.DateReceived),
 		SenderID:        senderID,
 		IsFromMe:        isOutgoing(m.Type),
-		Snippet:         sql.NullString{String: textutil.PrefixRunes(body, snippetRunes), Valid: body != ""},
+		Snippet:         sql.NullString{String: textcut.PrefixRunes(body, snippetRunes), Valid: body != ""},
 		// Signal marks a message sent only once the server accepted it;
 		// outbox, sending and failed messages did not leave the phone.
 		IsSent:                  sql.NullBool{Bool: isSent(m.Type), Valid: true},

@@ -34,6 +34,7 @@ type Message struct {
 	Text            string
 	SenderID        string
 	SenderName      string
+	SendStatus      string
 	IsSender        bool
 	IsDeleted       bool
 	IsHidden        bool
@@ -313,6 +314,20 @@ func (f *Server) Handler() http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
 		switch {
+		case strings.HasPrefix(path, "/v1/accounts/"):
+			f.Mu.Lock()
+			defer f.Mu.Unlock()
+			if f.failAccounts {
+				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			for _, acct := range f.Accounts {
+				if acct["accountID"] == strings.TrimPrefix(path, "/v1/accounts/") {
+					writeJSON(f.t, w, acct)
+					return
+				}
+			}
+			http.NotFound(w, r)
 		case path == "/v1/accounts":
 			f.writeAccounts(w)
 		case path == "/v1/assets/serve":
@@ -645,6 +660,9 @@ func (f *Server) messageJSON(ch *Chat, m *Message) map[string]any {
 		"type":       typ,
 		"isSender":   m.IsSender,
 		"isDeleted":  m.IsDeleted,
+	}
+	if m.SendStatus != "" {
+		out["sendStatus"] = map[string]string{"status": m.SendStatus}
 	}
 	if !m.OmitAccountID {
 		accountID := ch.AccountID

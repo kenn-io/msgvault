@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -614,7 +613,7 @@ func writePersonSplitResult(cmd *cobra.Command, result *generated.PersonSplitRes
 }
 
 func writePersonMergeHistory(cmd *cobra.Command, history []generated.PersonMergeSummary) error {
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	w := newTableWriter(cmd.OutOrStdout())
 	_, _ = fmt.Fprintln(w, "MERGE\tSURVIVOR\tABSORBED\tCURRENT\tSPLITS\tPENDING\tROWS")
 	for _, summary := range history {
 		current := "-"

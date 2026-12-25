@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // Import preserves first-imported snapshots, repairs media from the original
@@ -316,7 +316,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		if len(reactions) > 0 {
 			snapshot = &reactions
 		}
-		snippet := textutil.PrefixRunes(strings.TrimSpace(m.Text), 200)
+		snippet := textcut.PrefixRunes(strings.TrimSpace(m.Text), 200)
 		id, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
 			Reactions:    snapshot,
 			Message:      &store.Message{SourceID: sourceID, SourceMessageID: m.ID, MessageType: store.MessageTypeGoogleChat, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, SenderID: sql.NullInt64{Int64: sender, Valid: sender != 0}, IsFromMe: sender != 0 && email == owner, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(record))},
