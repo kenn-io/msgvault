@@ -44,35 +44,9 @@ func (d *PostgreSQLDialect) UnicodeLowerExpression(expr string) string {
 	return "LOWER(" + expr + ")"
 }
 
-// pgFoldFrom and pgFoldTo map lowercase decomposed letters that textmatch.Fold
-// changes and that carry no mark to remove.
-var pgFoldFrom, pgFoldTo = func() (string, string) {
-	from, to := []rune("øđłſµςϕϰϐϑϖϱϵ"), []rune("odlsμσφκβθπρε")
-	// Full-width digits and lowercase letters.
-	for _, span := range [][2]rune{{'０', '９'}, {'ａ', 'ｚ'}} {
-		for r := span[0]; r <= span[1]; r++ {
-			from, to = append(from, r), append(to, r-0xfee0)
-		}
-	}
-	return string(from), string(to)
-}()
-
 // FoldExpression follows textmatch.Fold with built-in functions.
 func (d *PostgreSQLDialect) FoldExpression(expr string) string {
-	folded := "translate(lower(normalize(" + expr + ", NFD)), '" + pgFoldFrom + "', '" + pgFoldTo + "')"
-	// Accents after Latin and Greek letters, then the diaeresis of ё.
-	folded = "regexp_replace(" + folded + ", '([a-zß-ʯα-ω])[\u0300-\u036f]+', '\\1', 'g')"
-	folded = "regexp_replace(" + folded + ", 'е\u0308', 'е', 'g')"
-	for _, expansion := range [][2]string{
-		{"ß", "ss"}, {"ﬀ", "ff"}, {"ﬁ", "fi"}, {"ﬂ", "fl"}, {"ﬃ", "ffi"}, {"ﬄ", "ffl"}, {"ﬅ", "st"}, {"ﬆ", "st"},
-	} {
-		folded = "replace(" + folded + ", '" + expansion[0] + "', '" + expansion[1] + "')"
-	}
-	folded = "normalize(" + folded + ", NFC)"
-	if expr == "?" || strings.HasPrefix(expr, "$") {
-		return folded
-	}
-	return "CASE WHEN octet_length(" + expr + ") = char_length(" + expr + ") THEN LOWER(" + expr + ") ELSE " + folded + " END"
+	return sqldialect.FoldPostgreSQL(expr)
 }
 
 func (d *PostgreSQLDialect) BlobPrefixSQL(column string) string {
