@@ -228,8 +228,9 @@ func (w *Worker) processWithLeaseRenewal(ctx context.Context, lease WorkLease) e
 		}
 	}()
 
-	// Losing the lease cancels only provider calls. Store writes are fenced by
-	// the lease, and a renewal that overlaps one giving it up reports it stale.
+	// Losing the lease cancels new attempts and provider calls. Other store
+	// writes are fenced by it, and a renewal that overlaps one giving it up
+	// reports it stale.
 	processErr := w.processLease(ctx, leaseContext, lease, tokens)
 	cancel()
 	renewErr := <-renewDone
@@ -357,7 +358,7 @@ func (w *Worker) beginAndStart(
 		return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "policy")
 	}
 	attempt, _, err := tokens.Begin(func(token LeaseToken) (*DurableAttempt, bool, error) {
-		return w.work.BeginAttempt(ctx, token, AttemptStart{
+		return w.work.BeginAttempt(leaseContext, token, AttemptStart{
 			RunID: lease.RunID, PersonID: lease.PersonID, ProfileFingerprint: lease.ProfileFingerprint,
 			PayloadHash: hashes.PayloadHash, RequestHash: hashes.RequestHash,
 			PersonRevision: input.PersonRevision, Trigger: lease.Trigger,
@@ -433,7 +434,7 @@ func (w *Worker) resumeAttempt(
 				safeFailure(FailureTerminal, 0, "", "retry limit reached"))
 		}
 		attempt, _, err := tokens.Begin(func(token LeaseToken) (*DurableAttempt, bool, error) {
-			return w.work.BeginAttempt(ctx, token, AttemptStart{
+			return w.work.BeginAttempt(leaseContext, token, AttemptStart{
 				RunID: lease.RunID, PersonID: lease.PersonID, ProfileFingerprint: lease.ProfileFingerprint,
 				PayloadHash: hashes.PayloadHash, RequestHash: hashes.RequestHash,
 				PersonRevision: input.PersonRevision, Trigger: lease.Trigger,

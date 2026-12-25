@@ -1655,6 +1655,61 @@ func TestWorkerSucceedsWhenRenewalFindsSavedResultReleasedLease(t *testing.T) {
 	assert.True(t, processed)
 }
 
+type earlyLeaseLossStore struct {
+	personenrichment.WorkStore
+
+	canceled chan struct{}
+}
+
+func (s *earlyLeaseLossStore) RenewLease(ctx context.Context, _ personenrichment.LeaseToken, _ time.Time) error {
+	// The worker stops renewing after a failure, so this runs once.
+	context.AfterFunc(ctx, func() { close(s.canceled) })
+	return errors.New("synthetic lease loss")
+}
+
+func (s *earlyLeaseLossStore) LoadProviderPersonIDs(
+	ctx context.Context, personID int64, namespace string,
+) ([]string, error) {
+	select {
+	case <-s.canceled:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return s.WorkStore.LoadProviderPersonIDs(ctx, personID, namespace)
+}
+
+func TestWorkerLeaseLossBeforeAttemptRecordsNone(t *testing.T) {
+	requirements := require.New(t)
+	f := newWorkerFixture(t, "lease-loss-before-attempt", nil)
+	f.enqueue(t)
+	wrapped := &earlyLeaseLossStore{WorkStore: f.store, canceled: make(chan struct{})}
+	provider := &functionProvider{
+		start: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
+			return personenrichment.Attempt{}, errors.New("unexpected start")
+		},
+		poll: func(context.Context, personenrichment.Attempt) (personenrichment.Result, error) {
+			return personenrichment.Result{}, errors.New("unexpected poll")
+		},
+	}
+	options := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
+	options.RenewEvery = 10 * time.Millisecond
+	worker, err := personenrichment.NewWorker(
+		wrapped, f.store, f.gate(t, func(string) (string, bool) { return "test-key", true }),
+		map[string]personenrichment.ProviderFactory{f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+			return provider, nil
+		}}, options)
+	requirements.NoError(err)
+
+	processed, err := worker.RunOnce(t.Context(), f.run.ID)
+	assert.True(t, processed)
+	requirements.ErrorContains(err, "synthetic lease loss")
+	attempts, err := f.store.ListPersonEnrichmentAttemptsContext(t.Context(), store.PersonEnrichmentAttemptFilter{
+		PersonID: f.person.ID, RunID: f.run.ID, Limit: 10,
+	})
+	requirements.NoError(err)
+	assert.Empty(t, attempts)
+}
+
 func TestWorkerGuaranteedCostReservesBeforeStartAndReconcilesDownward(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)
