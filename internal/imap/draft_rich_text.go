@@ -80,7 +80,8 @@ func paragraphBreak(gap, leftBlock, rightBlock string) bool {
 
 const (
 	draftInline   = `b|strong|i|em|u|s|span|font|small|big|sub|sup|code|mark`
-	draftTagAttrs = `(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?` // a quoted value may hold ">"
+	draftTagAttrs = `(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?`                                                   // a quoted value may hold ">"
+	draftNoText   = `(?:<!--(?:[^-]|-+[^->])*-+->|</?(?:a[\w:-]|[b-z])[\w:-]*` + draftTagAttrs + `\s*/?>)*` // never <a> itself
 )
 
 var (
@@ -90,9 +91,8 @@ var (
 	draftBoldEnd   = regexp.MustCompile(`(?i)^(?:</(?:` + draftInline + `|a)\s*>)*</(?:b|strong)\s*>(?:(?:</(?:` + draftInline + `)\s*>)*</a\s*>)?`)
 	draftBoldStart = regexp.MustCompile(`(?i)(?:<a` + draftTagAttrs + `>(?:<(?:` + draftInline + `)` + draftTagAttrs + `>)*)?<(?:b|strong)` + draftTagAttrs + `>(?:<(?:` + draftInline + `|a)` + draftTagAttrs + `>)*$`)
 	draftBoldClose = regexp.MustCompile(`(?i)^(?:</(?:` + draftInline + `)\s*>)*</(?:b|strong)\s*>`) // no link end
-	// A position still inside a link, behind tags the runs above don't step over.
-	draftLinkOpen  = regexp.MustCompile(`(?i)<a` + draftTagAttrs + `>(?:<[a-z][\w:-]*` + draftTagAttrs + `>)*$`)
-	draftLinkClose = regexp.MustCompile(`(?i)^(?:</[^>]*>)*</a\s*>`)
+	draftLinkOpen  = regexp.MustCompile(`(?i)<a` + draftTagAttrs + `>` + draftNoText + `$`)
+	draftLinkClose = regexp.MustCompile(`(?i)^` + draftNoText + `</a\s*>`)
 	// Elements that show something the plain text may leave out.
 	draftUnwritten = regexp.MustCompile(`(?i)<(?:br|hr|img|svg|video|audio|iframe|object|embed|canvas|input)\b`)
 )

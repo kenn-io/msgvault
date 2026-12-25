@@ -630,3 +630,21 @@ func TestDraftHTMLInsertBesideBoldStaysEditable(t *testing.T) {
 	_, err := editDraftHTML(`<p><b><a href="https://x.test">B</a></b> c</p>`, linked[2:], "*B*! <https://x.test> c")
 	require.ErrorContains(t, err, "touches formatting")
 }
+
+// A comment or empty element doesn't hide the edge of a link.
+func TestDraftHTMLInsertBehindEmptyMarkupInLink(t *testing.T) {
+	const open = `<p><a href="https://example.org">`
+	for _, empty := range []string{"<!-- note -->", "<span></span>", `<span title="a > b"><br/></span>`} {
+		for _, tc := range []struct{ markup, edited string }{
+			{open + "<b>Plan</b>" + empty + "</a></p>", "*Plan* today"},
+			{open + empty + "<b>Plan</b></a></p>", "See *Plan*"},
+		} {
+			_, err := editDraftHTML(tc.markup, "*Plan*", tc.edited)
+			require.ErrorContains(t, err, "touches formatting", tc.markup)
+		}
+	}
+	// A link that starts after the word doesn't hold the new text.
+	got, err := editDraftHTML(`<p><b>Plan</b><!-- a --> <!-- b --><a href="https://example.org"><img></a></p>`, "*Plan* ", "*Plan*! ")
+	require.NoError(t, err)
+	assert.Equal(t, `<p><b>Plan</b>!<!-- a --> <!-- b --><a href="https://example.org"><img></a></p>`, got)
+}
