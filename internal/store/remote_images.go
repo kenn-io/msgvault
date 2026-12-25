@@ -28,8 +28,7 @@ func (s *Store) UpsertRemoteImageAttachment(ctx context.Context, messageID int64
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM attachments WHERE message_id = ?`, messageID).Scan(&before); err != nil {
 			return err
 		}
-		write.KeepUnkeyed = true
-		if err := s.upsertAttachmentRecord(tx, messageID, write); err != nil {
+		if err := s.upsertAttachmentRecordWithPolicy(tx, messageID, write, preserveLegacyAttachmentRows); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM attachments WHERE message_id = ?`, messageID).Scan(&after); err != nil {

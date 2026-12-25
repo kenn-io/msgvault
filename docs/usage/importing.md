@@ -473,6 +473,9 @@ added to it without losing saved ones. Importing a PST again keeps attachments
 added since. With `[sync] archive_remote_images` on, missing remote images are
 still fetched. `--no-attachments` adds neither attachments nor images.
 
+An inline text or HTML file that has no name is saved as an attachment called
+`attachment`.
+
 An email whose subject, text, or files differ is kept as a separate email.
 A later export that can't read some attachments lists them under "Not imported",
 even if the saved email already has them. Entries for the first PST stay listed

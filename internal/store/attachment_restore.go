@@ -98,8 +98,7 @@ func (s *Store) RestoreMIMEAttachmentRecordsContext(ctx context.Context, expecte
 				return err
 			}
 			if n == 0 {
-				write.KeepUnkeyed = true
-				if err := s.upsertAttachmentRecord(tx, expected.ID, write); err != nil {
+				if err := s.upsertAttachmentRecordWithPolicy(tx, expected.ID, write, preserveLegacyAttachmentRows); err != nil {
 					return err
 				}
 			}

@@ -701,6 +701,15 @@ func TestImportPst_LaterExportMatchesMailSavedWithoutItsSubject(t *testing.T) {
 			require := require.New(t)
 			st := testutil.NewTestStore(t)
 			subject := tc.savedHeader
+			extract := extractPstMessage
+			t.Cleanup(func() { extractPstMessage = extract })
+			extractPstMessage = func(msg *pstlib.Message, folder string, limit int64) (*pstreader.MessageEntry, error) {
+				entry, err := extract(msg, folder, limit)
+				if err == nil {
+					entry.Subject = "" // older versions didn't fill in a missing Subject header from it
+				}
+				return entry, err
+			}
 			setPstHeaders(t, func(id string) string {
 				return "Message-ID: <" + id + "@example.test>\r\nFrom: sender@example.test" + subject
 			})
@@ -875,6 +884,60 @@ func TestImportPst_LaterExportKeepsTheFileSavedAtTheSamePosition(t *testing.T) {
 	added, err := ImportPst(t.Context(), st, pstExportAfter(t, 3), opts)
 	require.NoError(err)
 	assert.Zero(added.MessagesAdded)
+}
+
+// Not parallel: it replaces the attachment reader.
+func TestImportPst_LaterExportMatchesMailWithAnUnnamedInlineNote(t *testing.T) {
+	note := func(mimeType, content string) []pstreader.AttachmentEntry {
+		return []pstreader.AttachmentEntry{{MIMEType: mimeType, ContentID: "note", Content: []byte(content)}}
+	}
+	named := []pstreader.AttachmentEntry{{Filename: "invite.ics", MIMEType: "text/calendar; method=REQUEST", Content: []byte("BEGIN:VCALENDAR")}}
+	older := strings.NewReplacer(`; name=attachment`, "", `filename=attachment`, `filename=""`,
+		"text/calendar; method=REQUEST; name=invite.ics", "") // what older versions wrote
+	for _, tc := range []struct {
+		name         string
+		older        bool
+		first, later []pstreader.AttachmentEntry
+		messages     int
+		files        map[string]int
+	}{
+		{name: "only the later export reads it", later: note("text/plain", "note"), messages: 17, files: map[string]int{"attachment": 17}},
+		{name: "only the first export reads it", first: note("text/html", "<p>note</p>"), messages: 17, files: map[string]int{"attachment": 17}},
+		{name: "older version saved it", older: true, first: note("text/plain", "note"), later: note("text/plain", "note"), messages: 17, files: map[string]int{"attachment": 17}},
+		{name: "older version saved another", older: true, first: note("text/plain", "first"), later: note("text/plain", "second"), messages: 34, files: map[string]int{"attachment": 17}},
+		{name: "older version lost a calendar's name", older: true, first: named, later: named, messages: 17, files: map[string]int{"invite.ics": 17}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			st := testutil.NewTestStore(t)
+			read := readPstAttachments
+			t.Cleanup(func() { readPstAttachments = read })
+			opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+			for i, files := range [][]pstreader.AttachmentEntry{tc.first, tc.later, tc.later} {
+				readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
+					if files == nil {
+						return nil, errors.New("unreadable")
+					}
+					return files, nil
+				}
+				opts.IngestFunc = nil
+				if tc.older && i == 0 {
+					ingest := pstMessageIngester(nil, nil)
+					opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+						old := older.Replace(string(raw))
+						require.NotEqual(string(raw), old)
+						return ingest(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, []byte(old), fallbackDate, log)
+					}
+				}
+				_, err := ImportPst(t.Context(), st, pstExportAfter(t, byte(i)), opts)
+				require.NoError(err)
+			}
+			messages, saved := pstCounts(t, st)
+			assert.Equal(tc.messages, messages)
+			assert.Equal(tc.files, saved)
+		})
+	}
 }
 
 // Not parallel: it replaces the message and attachment readers.
