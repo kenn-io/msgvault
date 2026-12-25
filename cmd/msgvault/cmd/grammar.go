@@ -124,7 +124,8 @@ func refuseUnusedArgs(root *cobra.Command) {
 	root.InitDefaultHelpCmd()
 	directCommand(root, "help").Args = func(cmd *cobra.Command, args []string) error {
 		if _, rest, err := cmd.Root().Find(args); err != nil || len(rest) > 0 {
-			return usageErr(cmd, fmt.Errorf("unknown help topic %q", strings.Join(args, " ")))
+			err := usageErr(cmd, fmt.Errorf("unknown help topic %q", strings.Join(args, " ")))
+			return withHint(err, "run 'msgvault --help' to list commands")
 		}
 		return nil
 	}

@@ -38,7 +38,7 @@ var deduplicateCmd = &cobra.Command{
 			return nil
 		}
 		err := usageErr(cmd, fmt.Errorf("%q takes no arguments, got %q", cmd.CommandPath(), args[0]))
-		return withHint(err, "name one account with --account <name>")
+		return withHint(err, "to deduplicate one account, use --account <name>")
 	},
 	Long: `Find and merge duplicate messages within a single account
 (for example, the same mbox imported twice, or stored MIME that
