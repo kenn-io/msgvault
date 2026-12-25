@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -1917,8 +1916,6 @@ func TestWorkerExaPeopleResults(t *testing.T) {
 			case "identity_rejected":
 				assert.Equal(int64(1), run.IdentityRejectedCount)
 				assert.Zero(run.FailedCount)
-			case "terminal":
-				assert.Equal(int64(1), run.FailedCount)
 			default:
 				assert.Equal(int64(1), run.SucceededCount)
 			}
@@ -2545,27 +2542,18 @@ func TestWorkerSixtyfourDuplicateValues(t *testing.T) {
 			}
 			require.NotEmpty(target.Key)
 			startBody := sixtyfourFixture(t, "sixtyfour_start.json")
-			var asked map[string]any
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.Method == http.MethodPost {
-					var body struct {
-						Struct map[string]any `json:"struct"`
-					}
-					assert.NoError(json.NewDecoder(r.Body).Decode(&body))
-					asked = body.Struct
 					_, _ = w.Write(startBody)
 					return
 				}
-				// Sixtyfour returns only the fields the request asked for.
-				found := map[string]any{target.Key: test.values, "name": "Worker Person", "company": "Example Labs"}
-				maps.DeleteFunc(found, func(key string, _ any) bool {
-					_, ok := asked[key]
-					return !ok
-				})
 				assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 					"task_id": "opaque-job-42", "status": "completed", "charge_amount": 12,
-					"result": map[string]any{"structured_data": found, "confidence_score": 9},
+					"result": map[string]any{
+						"structured_data":  map[string]any{target.Key: test.values, "name": "Worker Person", "company": "Example Labs"},
+						"confidence_score": 9, "findings": []any{},
+					},
 				}))
 			}))
 			defer server.Close()

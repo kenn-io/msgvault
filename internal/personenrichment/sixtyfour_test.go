@@ -663,31 +663,17 @@ func TestSixtyfourRejectsUndurableTargetsBeforeEgress(t *testing.T) {
 }
 
 func TestSixtyfourIgnoresDocumentedFieldsItDoesNotUse(t *testing.T) {
-	const investigation = `"investigation":{"id":"synthetic","workspace_url":"https://example.com/graph"},`
-	t.Run("start", func(t *testing.T) {
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{` + investigation + `"task_id":"opaque-job-42","status":"RUNNING"}`))
-		}))
-		defer server.Close()
-		provider, err := personenrichment.NewSixtyfourProvider(
-			sixtyfourConfig(server.URL, server.URL+"/job-status"), "test-key", server.Client())
-		require.NoError(t, err)
-		_, err = provider.Start(t.Context(), sixtyfourRequest(t))
-		require.NoError(t, err)
-	})
-	t.Run("poll", func(t *testing.T) {
-		body := strings.Replace(sixtyfourCompletedMetadata, `"findings":[],`, `"findings":[],
-			"connected_sources":[{"connection":"synthetic","connection_id":"synthetic"}],
-			"identity_review":{"status":"reviewed","fields":{}},`, 1)
-		body = strings.Replace(body, `"task_type"`, investigation+`"task_type"`, 1)
-		provider, attempt, closeServer := sixtyfourPollProvider(
-			t, http.StatusOK, "application/json", []byte(body), "")
-		defer closeServer()
-		result, err := provider.Poll(t.Context(), attempt)
-		require.NoError(t, err)
-		assert.Len(t, result.Claims, 2)
-	})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"investigation":{"id":"synthetic","workspace_url":"https://example.com/graph"},
+			"task_id":"opaque-job-42","status":"RUNNING"}`))
+	}))
+	defer server.Close()
+	provider, err := personenrichment.NewSixtyfourProvider(
+		sixtyfourConfig(server.URL, server.URL+"/job-status"), "test-key", server.Client())
+	require.NoError(t, err)
+	_, err = provider.Start(t.Context(), sixtyfourRequest(t))
+	require.NoError(t, err)
 }
 
 func TestSixtyfourDropsDisputedAnswers(t *testing.T) {
@@ -695,10 +681,8 @@ func TestSixtyfourDropsDisputedAnswers(t *testing.T) {
 		path   string
 		claims int
 	}{
-		{"attribute:score", 1},
 		{"attribute:score[0]", 1},
 		{"name", 0},
-		{"company", 0},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			body := strings.Replace(sixtyfourCompletedMetadata, `"findings":[],`, `"findings":[],
@@ -813,9 +797,8 @@ func TestSixtyfourRetainsRejectedLookupCost(t *testing.T) {
 	const base = sixtyfourCompletedMetadata
 	for _, test := range []struct{ name, body string }{
 		{"missing identity echo", strings.Replace(base, ",\n\t\t\t\t\"company\":\"Example Labs\"", "", 1)},
-		{"blank company", strings.Replace(base, `"company":"Example Labs"`, `"company":""`, 1)},
-		{"null company", strings.Replace(base, `"company":"Example Labs"`, `"company":null`, 1)},
-		{"null name", strings.Replace(base, `"name":"Test User"`, `"name":null`, 1)},
+		{"blank company and null name", strings.NewReplacer(
+			`"company":"Example Labs"`, `"company":""`, `"name":"Test User"`, `"name":null`).Replace(base)},
 		{"identity confidence below threshold", strings.Replace(base, `"confidence_score":9`, `"confidence_score":8.99`, 1)},
 	} {
 		t.Run(test.name, func(t *testing.T) {

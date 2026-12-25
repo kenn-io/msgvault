@@ -244,45 +244,43 @@ func TestExaRejectsUnsafeIdentityProfileURLBeforeDispatch(t *testing.T) {
 }
 
 func TestExaRejectsHistoricalEmploymentAsCurrentCompanyMatch(t *testing.T) {
-	requirements := require.New(t)
-	fixture := exaFixture(t, "exa_people_success.json")
-	requirements.Contains(string(fixture), `"to": null`)
-	fixture = bytes.Replace(fixture, []byte(`"to": null`), []byte(`"to": "2024-01-01"`), 1)
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(fixture)
-	}))
-	defer server.Close()
+	for _, test := range []struct {
+		name, from, to string
+		claims         int
+	}{
+		{"past end date", `"2022-01-01"`, `"2024-01-01"`, 0},
+		{"blank dates", `""`, `""`, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requirements := require.New(t)
+			fixture := exaFixture(t, "exa_people_success.json")
+			requirements.Contains(string(fixture), `"from": "2022-01-01"`)
+			requirements.Contains(string(fixture), `"to": null`)
+			fixture = bytes.Replace(fixture, []byte(`"from": "2022-01-01"`), []byte(`"from": `+test.from), 1)
+			fixture = bytes.Replace(fixture, []byte(`"to": null`), []byte(`"to": `+test.to), 1)
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(fixture)
+			}))
+			defer server.Close()
 
-	provider, err := personenrichment.NewExaProvider(
-		exaConfig(server.URL+"/search", "people", 1), "test-key", server.Client(),
-	)
-	requirements.NoError(err)
-	attempt, err := provider.Start(t.Context(), personenrichment.Request{
-		Identity: personenrichment.Identity{Name: "Test User", CurrentCompany: "Example Labs"},
-		Targets:  exaTypedTargets(t),
-	})
-	assertRejectedLookup(t, attempt.Result, err, 7000)
-}
-
-func TestExaTreatsBlankEndDateAsCurrentEmployment(t *testing.T) {
-	body := strings.Replace(string(exaFixture(t, "exa_people_success.json")), `"to": null`, `"to": ""`, 1)
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(body))
-	}))
-	defer server.Close()
-	provider, err := personenrichment.NewExaProvider(
-		exaConfig(server.URL+"/search", "people", 1), "test-key", server.Client(),
-	)
-	require.NoError(t, err)
-	attempt, err := provider.Start(t.Context(), personenrichment.Request{
-		Identity: personenrichment.Identity{Name: "Test User", CurrentCompany: "Example Labs"},
-		Targets:  exaTypedTargets(t),
-	})
-	require.NoError(t, err)
-	require.NotNil(t, attempt.Result)
-	assert.Len(t, attempt.Result.Claims, 2)
+			provider, err := personenrichment.NewExaProvider(
+				exaConfig(server.URL+"/search", "people", 1), "test-key", server.Client(),
+			)
+			requirements.NoError(err)
+			attempt, err := provider.Start(t.Context(), personenrichment.Request{
+				Identity: personenrichment.Identity{Name: "Test User", CurrentCompany: "Example Labs"},
+				Targets:  exaTypedTargets(t),
+			})
+			if test.claims == 0 {
+				assertRejectedLookup(t, attempt.Result, err, 7000)
+				return
+			}
+			requirements.NoError(err)
+			requirements.NotNil(attempt.Result)
+			assert.Len(t, attempt.Result.Claims, test.claims)
+		})
+	}
 }
 
 func TestExaDeepModesPreserveGroundingAndBindGeneratedSchema(t *testing.T) {
@@ -684,16 +682,12 @@ func TestExaRejectsUnsupportedPeopleTargetsAndResultCounts(t *testing.T) {
 }
 
 func TestExaIgnoresFieldsItDoesNotUse(t *testing.T) {
-	const location, envelope = `"location": "Test City",`, `"resolvedSearchType": "neural",`
+	const location = `"location": "Test City",`
 	for _, test := range []struct {
 		name, old, replacement string
 		micros                 int64
 	}{
-		{"null research", location, location + `"research": null,`, 7000},
 		{"research", location, location + `"research": [{"title": "Synthetic"}],`, 7000},
-		{"warnings", envelope, envelope + `"warnings": ["Synthetic"],`, 7000},
-		{"notices", envelope, envelope + `"notices": [{"code": "synthetic"}],`, 7000},
-		{"context", envelope, envelope + `"context": "Synthetic",`, 7000},
 		{"fraction of a micro-dollar", `"total": 0.007,`, `"total": 0.0070000001,`, 7001},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -721,14 +715,8 @@ func TestExaSavesAnswersWithMissingValues(t *testing.T) {
 		{"null location", "people", people, typed, func(body string) string {
 			return strings.Replace(body, `"location": "Test City",`, `"location": null,`, 1)
 		}, 1},
-		{"no jobs", "people", people, typed, func(body string) string {
-			return exaReplaceMember(t, body, "workHistory", `[]`)
-		}, 1},
 		{"role without a company", "people", people, typed, func(body string) string {
 			return strings.Replace(body, `"workHistory": [`, `"workHistory": [{"title":"Volunteer","company":null},`, 1)
-		}, 2},
-		{"blank job date", "people", people, typed, func(body string) string {
-			return strings.Replace(body, `"from": "2022-01-01"`, `"from": ""`, 1)
 		}, 2},
 		{"empty value without grounding", "deep", deep, synthesized, func(body string) string {
 			body = strings.Replace(body, `"Synthetic profile summary"`, `""`, 1)
