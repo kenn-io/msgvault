@@ -175,12 +175,12 @@ func identityMatchesNotes(cmd *cobra.Command, file string, stdin bool) (*string,
 		return nil, errors.New("identity match notes exceed 1 MiB")
 	}
 	// Windows PowerShell saves text as UTF-8 or UTF-16 with a mark, or as
-	// Windows-1252. The decoder leaves the UTF-8 mark in place.
+	// Windows-1252.
 	decoded, _, err := textdecode.NewReader(cmd.Context(), bytes.NewReader(data), "", false)
 	if err != nil {
 		return nil, fmt.Errorf("decode identity match notes: %w", err)
 	}
-	data, err = io.ReadAll(textutil.WithoutUTF8BOM(decoded))
+	data, err = io.ReadAll(decoded)
 	if err != nil {
 		return nil, fmt.Errorf("decode identity match notes: %w", err)
 	}
