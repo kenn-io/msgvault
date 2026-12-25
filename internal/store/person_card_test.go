@@ -343,15 +343,15 @@ func TestResolveEmailMatchesContextCombinesCuratedObservedAndLinkedClusters(t *t
 	require.NoError(t, err)
 	personA, _, err := st.CreatePersonFromParticipantContext(ctx, partA)
 	require.NoError(t, err)
+	partB, err := st.EnsureParticipantContext(ctx, "conflict@example.com", "Person B", "example.com")
+	require.NoError(t, err)
+	personB, _, err := st.CreatePersonFromParticipantContext(ctx, partB)
+	require.NoError(t, err)
 	_, err = st.AddPersonContactPointContext(ctx, personA.ID, PersonContactPointInput{
 		AddressKind:   ContactAddressEmail,
 		OriginalValue: "conflict@example.com",
 		Envelope:      ValueEnvelopeInput{Source: ProvenanceUser},
 	})
-	require.NoError(t, err)
-	partB, err := st.EnsureParticipantContext(ctx, "conflict@example.com", "Person B", "example.com")
-	require.NoError(t, err)
-	personB, _, err := st.CreatePersonFromParticipantContext(ctx, partB)
 	require.NoError(t, err)
 
 	conflict, err := st.ResolveEmailMatchesContext(ctx, "conflict@example.com")

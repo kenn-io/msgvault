@@ -882,6 +882,7 @@ type cliAccountResponse struct {
 	Alias              string                 `json:"alias"`
 	HistoryOnly        bool                   `json:"history_only"`
 	ReanchorRequired   bool                   `json:"reanchor_required"`
+	Retired            bool                   `json:"retired"`
 	MergedIntoSourceID int64                  `json:"merged_into_source_id"`
 }
 
@@ -2508,6 +2509,14 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parsed.DeletionScope = deletionScope
+	switch r.URL.Query().Get("sort") {
+	case "", "date":
+	case "relevance":
+		parsed.SortRelevance = true
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_sort", "Use date or relevance for sort.")
+		return
+	}
 	for _, raw := range r.URL.Query()["message_type"] {
 		for typ := range strings.SplitSeq(raw, ",") {
 			typ = strings.TrimSpace(strings.ToLower(typ))
@@ -2985,6 +2994,7 @@ func (s *Server) handleCLIAccounts(w http.ResponseWriter, r *http.Request) {
 func newCLIAccountResponse(src *store.Source, count, sourceDeleted int64) cliAccountResponse {
 	account := cliAccountResponse{
 		Identifier: src.Identifier, Alias: src.Alias, HistoryOnly: src.HistoryOnly,
+		Retired:          src.MergedIntoSourceID != 0,
 		ReanchorRequired: src.ReanchorRequired, MergedIntoSourceID: src.MergedIntoSourceID,
 		ID:                 src.ID,
 		Email:              src.Identifier,
