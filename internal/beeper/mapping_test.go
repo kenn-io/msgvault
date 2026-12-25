@@ -233,7 +233,7 @@ func TestBodyTextKeepsTypedTags(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.text, bodyText(&Message{Type: "TEXT", Text: tt.text}))
+			assert.Equal(t, tt.text, bodyText(&wire.Message{Type: "TEXT", Text: tt.text}))
 		})
 	}
 }

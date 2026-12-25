@@ -587,13 +587,13 @@ func TestSyncRepairsTypedTagsAfterV7(t *testing.T) {
 		typed = "put it inside a <div> and a <span>, not a <p> tag"
 		share = `<p><a href="https://www.instagram.com/p/ABC/">https://www.instagram.com/p/ABC/</a>`
 	)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := shareAndHTMLChat()
 	ch.Msgs[0].Text = typed
 	ch.Msgs[1].Text = share
-	f.addChat(ch)
-	f.setAsset("mxc://x/share1", []byte("share-preview-bytes"))
-	f.setAsset("mxc://x/photo1", []byte("photo-bytes"))
+	f.AddChat(ch)
+	f.SetAsset("mxc://x/share1", []byte("share-preview-bytes"))
+	f.SetAsset("mxc://x/photo1", []byte("photo-bytes"))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
