@@ -420,6 +420,18 @@ func TestImportPst_OverLimitAttachmentsAreNotAddedAgain(t *testing.T) {
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
 		assert.Equal(17, messages)
 	}
+	// A later export whose attachments fit adds them on a complete copy, once.
+	readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
+		return []pstreader.AttachmentEntry{{Filename: "a.txt", MIMEType: "text/plain", Content: []byte("first")}}, nil
+	}
+	for i, added := range []int64{17, 0} {
+		summary, err := ImportPst(t.Context(), st, pstExportAfter(t, byte(i+2)), opts)
+		require.NoError(err)
+		assert.Equal(added, summary.MessagesAdded)
+		var attachments int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&attachments))
+		assert.Equal(17, attachments)
+	}
 }
 
 // setPstHeaders replaces each message's transport headers for the test.
