@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json/v2"
@@ -195,4 +196,41 @@ func TestPstMessageIngester_RebuildsAnalyticsOnlyForSavedMail(t *testing.T) {
 	require.Equal(before, revision(), "the next export includes a new email and its file")
 	ingest(pstFile("a.bin"), pstFile("b.bin"))
 	require.Greater(revision(), before)
+}
+
+// failOnce makes the first database call fail and later ones succeed.
+type failOnce struct {
+	context.Context //nolint:containedctx // a test context has to wrap one
+
+	failed bool
+}
+
+func (c *failOnce) Done() <-chan struct{} {
+	if c.failed {
+		return nil
+	}
+	done := make(chan struct{})
+	close(done)
+	return done
+}
+
+func (c *failOnce) Err() error {
+	if c.failed {
+		return nil
+	}
+	c.failed = true
+	return context.DeadlineExceeded
+}
+
+func TestPstMessageIngester_FailedExistenceCheckSavesNothing(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("pst", "owner@example.test")
+	require.NoError(err)
+	raw, err := pstreader.BuildRFC5322(&pstreader.MessageEntry{Subject: "report", BodyText: "see attached"}, []pstreader.AttachmentEntry{pstFile("a.bin")})
+	require.NoError(err)
+	err = pstMessageIngester(nil, nil)(&failOnce{Context: t.Context()}, st, src.ID, src.Identifier, t.TempDir(), nil, "pst-a-1", "hash", raw, time.Unix(1, 0), slog.Default())
+	require.ErrorIs(err, context.DeadlineExceeded)
+	messages, _ := pstCounts(t, st)
+	require.Zero(messages, "an email must not be saved without its files")
 }

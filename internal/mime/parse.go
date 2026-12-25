@@ -66,6 +66,7 @@ type Message struct {
 	References            []string
 	BodyText              string
 	BodyHTML              string
+	TextParts             [][]byte // type and content of each part that is text, not a file
 	CalendarParts         []CalendarPart
 	Attachments           []Attachment
 	Errors                []string // Non-fatal parsing errors
@@ -167,6 +168,9 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	}
 
 	msg.Attachments = collectAttachments(env)
+	for _, p := range root.DepthMatchAll(func(p *enmime.Part) bool { return isBodyPart(p) || p.Parent == nil && p.FirstChild == nil }) {
+		msg.TextParts = append(msg.TextParts, []byte(p.ContentType), p.Content)
+	}
 	msg.CalendarParts = calendarParts(root, calendars)
 
 	// Collect any parsing errors

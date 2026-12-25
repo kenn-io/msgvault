@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -84,8 +83,6 @@ func archiveEarlierImages(
 	return errors.Join(err, ctx.Err())
 }
 
-var pstFileParts = regexp.MustCompile(`(?s)\r\n--[0-9a-f]{60}\r\nContent-Disposition: .*`) // parsing adds inline text files, which some exports can't read, to the body
-
 // earlierPstCopy returns every copy of raw other PSTs saved: those with its exact files or else those with more or fewer.
 func earlierPstCopy(
 	ctx context.Context, st *store.Store, sourceID int64, archivePrefix string,
@@ -108,7 +105,6 @@ func earlierPstCopy(
 	if len(parsed.From) > 0 {
 		from = parsed.From[0].Email
 	}
-	body, _ := mime.ParseWithRecovery(pstFileParts.ReplaceAll(raw, nil), "")
 	ids, exact, files, mixed := []int64{}, []int64{}, [][]mime.Attachment{}, false
 	for _, c := range copies {
 		originals, err := st.GetMessageRawsContext(ctx, []int64{c.ID})
@@ -120,12 +116,10 @@ func earlierPstCopy(
 		for _, r := range rows {
 			saved.Attachments = append(saved.Attachments, mime.Attachment{ContentHash: r.ContentHash})
 		}
-		savedBody, _ := mime.ParseWithRecovery(pstFileParts.ReplaceAll(originals[c.ID], nil), "")
-		have := saved.Attachments
+		have, headers := saved.Attachments, strings.ToLower(strings.SplitN("\n"+string(originals[c.ID]), "\r\n\r\n", 2)[0]) // older versions could leave out the subject
 		hasAll, hasOnly := pstFilesWithin(parsed.Attachments, have), pstFilesWithin(have, parsed.Attachments)
-		headers := strings.ToLower(strings.SplitN("\n"+string(originals[c.ID]), "\r\n\r\n", 2)[0]) // older versions could leave out the subject
 		if c.SentAt.Valid && c.SentAt.Time.Unix() == sentAt.Unix() && c.From == from && (saved.Subject == parsed.Subject || !strings.Contains(headers, "\nsubject:")) &&
-			err == nil && originals[c.ID] != nil && savedBody.BodyText == body.BodyText && savedBody.BodyHTML == body.BodyHTML && (hasAll || hasOnly) {
+			err == nil && originals[c.ID] != nil && slices.EqualFunc(saved.TextParts, parsed.TextParts, slices.Equal[[]byte]) && (hasAll || hasOnly) {
 			if hasAll && hasOnly {
 				exact = append(exact, c.ID)
 			}
