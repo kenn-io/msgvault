@@ -66,7 +66,7 @@ func TestCacheStatsUsesConfiguredRemoteHTTPAndPreservesOutput(t *testing.T) {
 			"min_year": 2020,
 			"max_year": 2024,
 			"total_size_bytes": 10485760,
-			"attachment_size_bytes": 2097152,
+			"attachment_size_bytes": 2199023255552,
 			"last_sync_at": "2026-06-29T15:30:17Z",
 			"last_message_id": 99
 		}`))
@@ -103,8 +103,8 @@ func TestCacheStatsUsesConfiguredRemoteHTTPAndPreservesOutput(t *testing.T) {
   Unique senders:    9
   Unique domains:    4
   Year range:        2020-2024
-  Total size:        10.0 MB
-  Attachment size:   2.0 MB
+  Total size:        10.00 MB
+  Attachment size:   2.00 TB
   Last sync:         2026-06-29 15:30:17
   Last message ID:   99
 `, stdout.String())
