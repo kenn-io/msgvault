@@ -57,10 +57,11 @@ case-insensitivity is handled at compare time by consumers, not at the store.`,
 }
 
 var identityListCmd = &cobra.Command{
-	Use:   cmdUseList,
-	Short: "List confirmed identifiers across one or more accounts",
-	Args:  cobra.NoArgs,
-	RunE:  runIdentityList,
+	Use:     cmdUseList,
+	PreRunE: refuseBlankFlags("account", "collection"),
+	Short:   "List confirmed identifiers across one or more accounts",
+	Args:    cobra.NoArgs,
+	RunE:    runIdentityList,
 }
 
 func runIdentityList(cmd *cobra.Command, _ []string) error {
@@ -163,10 +164,11 @@ func writeIdentityJSON(w io.Writer, rows []identityRow) error {
 }
 
 var identityShowCmd = &cobra.Command{
-	Use:   "show [account]",
-	Short: "Show one account's identity in detail",
-	Args:  identityShowArgs,
-	RunE:  runIdentityShow,
+	Use:     "show [account]",
+	PreRunE: refuseBlankSelector("account"),
+	Short:   "Show one account's identity in detail",
+	Args:    identityShowArgs,
+	RunE:    runIdentityShow,
 }
 
 func runIdentityShow(cmd *cobra.Command, args []string) error {

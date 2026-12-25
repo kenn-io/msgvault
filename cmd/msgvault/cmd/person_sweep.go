@@ -128,7 +128,7 @@ func newPersonSweepRunCommand(deps personSweepCommandDeps) *cobra.Command {
 	var limit int
 	var ifFingerprint string
 	command := &cobra.Command{
-		Use: "run", Short: "Run bounded person maintenance", Args: cobra.NoArgs,
+		Use: "run", PreRunE: refuseBlankFlags("if-fingerprint"), Short: "Run bounded person maintenance", Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			if invocationFromContext(command.Context()) != nil && deps.bind != nil {
 				deps = deps.bind(command.Context())

@@ -34,6 +34,7 @@ func newTimelineCommand() *cobra.Command {
 	var jsonOutput bool
 	command := &cobra.Command{
 		Use:     "timeline",
+		PreRunE: refuseBlankFlags("date", "from", "to", "with", "around"),
 		Short:   "Read activity by day, person, or anchor",
 		Long:    "Read a bounded timeline of archived messages, meetings, loops, and notes.\nUse an entry's open targets to read its details.",
 		Args:    cobra.NoArgs,

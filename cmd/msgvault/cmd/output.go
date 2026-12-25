@@ -54,6 +54,7 @@ func parseCommonFlags(cmd *cobra.Command) (query.AggregateOptions, error) {
 
 // addCommonAggregateFlags adds shared flags to aggregate commands.
 func addCommonAggregateFlags(cmd *cobra.Command) {
+	cmd.PreRunE = refuseBlankFlags("after", "before")
 	cmd.Flags().IntVarP(
 		&aggLimit, "limit", "n", 50, "Maximum number of results",
 	)

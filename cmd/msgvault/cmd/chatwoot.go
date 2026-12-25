@@ -300,7 +300,7 @@ func newSyncChatwootCmd() *cobra.Command {
 	run := chatwootRunOptions{}
 	var inboxes []string
 	cmd := &cobra.Command{
-		Use: "sync-chatwoot [identifier]", Short: "Sync Chatwoot inboxes",
+		Use: "sync-chatwoot [identifier]", PreRunE: refuseBlankFlags("inbox"), Short: "Sync Chatwoot inboxes",
 		Long: "Sync selected registered inboxes, or all configured profiles with no identifier. With several profiles, --inbox requires an identifier. Discover new messages through activity scans, resume unfinished history, and recheck recent files and calls for seven days. Daily reconciliation recovers messages committed out of order. --limit bounds history; artifact refreshes run additionally.",
 		Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			if run.Limit < 0 {

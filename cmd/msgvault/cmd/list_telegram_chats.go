@@ -174,8 +174,9 @@ func newListTelegramChatsCmd() *cobra.Command {
 
 func newListTelegramChatsCmdWithDeps(listDialogs telegramDialogsLister) *cobra.Command {
 	return &cobra.Command{
-		Use:   "list-telegram-chats [account]",
-		Short: "List the chats of Telegram accounts added with add-telegram",
+		Use:     "list-telegram-chats [account]",
+		PreRunE: refuseBlankSelector("account"),
+		Short:   "List the chats of Telegram accounts added with add-telegram",
 		Long: `List the chats of one or all Telegram accounts added with add-telegram.
 
 The output is one table with the columns ACCOUNT, KEY, TYPE, and TITLE.

@@ -66,9 +66,10 @@ func newPersonFilesCommand(deps personFilesCommandDeps) *cobra.Command {
 	var limit int
 	var jsonOutput, fuzzyFilename bool
 	command := &cobra.Command{
-		Use:   "files <person-id>",
-		Short: "Retrieve files related to one durable person",
-		Args:  cobra.ExactArgs(1),
+		Use:     "files <person-id>",
+		PreRunE: refuseBlankFlags("after", "before", "direction", "filename", "mime-family", "query"),
+		Short:   "Retrieve files related to one durable person",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			personID, err := positivePersonCLIArg(command, args[0], personValue)
 			if err != nil {

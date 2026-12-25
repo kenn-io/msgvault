@@ -38,8 +38,9 @@ var (
 )
 
 var syncFullCmd = &cobra.Command{
-	Use:   "sync-full [email]",
-	Short: "Perform a full sync of Gmail accounts",
+	Use:     "sync-full [email]",
+	PreRunE: refuseBlankSelector("account", "query", "after", "before", "folder", "skip-folder"),
+	Short:   "Perform a full sync of Gmail accounts",
 	Long: `Perform a full synchronization of a Gmail account.
 
 Downloads all messages matching the query (or all messages if no query).

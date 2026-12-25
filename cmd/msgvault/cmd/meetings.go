@@ -261,9 +261,10 @@ func newMeetingActionsCommand(deps meetingCommandDeps) *cobra.Command {
 	var limit int64
 	var jsonOutput bool
 	command := &cobra.Command{
-		Use:   "actions",
-		Short: "List archived meeting action evidence",
-		Args:  cobra.NoArgs,
+		Use:     "actions",
+		PreRunE: refuseBlankFlags("after", "before", "domain", "assignee", "status", "query"),
+		Short:   "List archived meeting action evidence",
+		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			scope, err := scopeFlags.request(command)
 			if err != nil {
@@ -366,9 +367,10 @@ func newMeetingMetricsCommand(deps meetingCommandDeps) *cobra.Command {
 	var scopeFlags meetingScopeFlags
 	var jsonOutput bool
 	command := &cobra.Command{
-		Use:   "metrics",
-		Short: "Show archived meeting duration metrics",
-		Args:  cobra.NoArgs,
+		Use:     "metrics",
+		PreRunE: refuseBlankFlags("after", "before", "domain"),
+		Short:   "Show archived meeting duration metrics",
+		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			scope, err := scopeFlags.request(command)
 			if err != nil {

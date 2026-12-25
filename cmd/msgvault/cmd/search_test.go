@@ -1014,7 +1014,7 @@ func TestSearchCmd_AccountFlagDoesNotLeakAcrossInvocations(t *testing.T) {
 	root2.SetContext(testCtx2)
 	root2.AddCommand(searchCmd)
 	root2.SetArgs([]string{
-		"search", "--account", "", "--json", "test msg",
+		"search", "--json", "test msg",
 	})
 	err = root2.Execute()
 	out := done()

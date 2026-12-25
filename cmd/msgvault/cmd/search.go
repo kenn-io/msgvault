@@ -38,8 +38,9 @@ var (
 )
 
 var searchCmd = &cobra.Command{
-	Use:   "search <query>",
-	Short: "Search messages using Gmail-like query syntax",
+	Use:     "search <query>",
+	PreRunE: refuseBlankFlags("account", "collection", "message-type"),
+	Short:   "Search messages using Gmail-like query syntax",
 	Long: `Search your archive using Gmail-like query syntax. Email, chat, and
 meeting records are all searchable; use message_type: to narrow to one of them.
 

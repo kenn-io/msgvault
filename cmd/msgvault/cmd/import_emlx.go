@@ -34,8 +34,9 @@ var (
 )
 
 var importEmlxCmd = &cobra.Command{
-	Use:   "import-emlx [mail-dir]",
-	Short: "Import Apple Mail .emlx files into msgvault",
+	Use:     "import-emlx [mail-dir]",
+	PreRunE: refuseBlankFlags("account", "identifier"),
+	Short:   "Import Apple Mail .emlx files into msgvault",
 	Long: `Import Apple Mail .emlx files into msgvault.
 
 By default, auto-discovers accounts from Apple Mail's V10 directory layout

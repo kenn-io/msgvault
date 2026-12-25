@@ -73,8 +73,12 @@ Examples:
 	RunE:    runImportImessage,
 }
 
-// validateImessageFlags rejects a bad --max-media-mb before the store opens.
-func validateImessageFlags(cmd *cobra.Command, _ []string) error {
+// validateImessageFlags rejects blank date filters and a bad --max-media-mb
+// before the store opens.
+func validateImessageFlags(cmd *cobra.Command, args []string) error {
+	if err := refuseBlankFlags("after", "before")(cmd, args); err != nil {
+		return err
+	}
 	if importImessageMaxMediaMB < 0 {
 		return usageErr(cmd, errors.New("--max-media-mb must be non-negative"))
 	}

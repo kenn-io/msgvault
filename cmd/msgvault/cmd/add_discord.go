@@ -52,8 +52,9 @@ func newAddDiscordCmd(deps discordCommandDeps) *cobra.Command {
 func newAddDiscordLocalCmd(deps discordCommandDeps) *cobra.Command {
 	opts := addDiscordOptions{}
 	cmd := &cobra.Command{
-		Use:   "add-discord",
-		Short: "Register Discord guilds for bot-based archival",
+		Use:     "add-discord",
+		PreRunE: refuseBlankFlags("guild"),
+		Short:   "Register Discord guilds for bot-based archival",
 		Long: `Validate a Discord bot token and register one or more accessible guilds.
 
 The token is read through a masked terminal prompt or piped stdin. It is never

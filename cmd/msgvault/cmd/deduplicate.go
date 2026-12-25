@@ -31,6 +31,7 @@ const deduplicateCommandName = "deduplicate"
 
 var deduplicateCmd = &cobra.Command{
 	Use:     deduplicateCommandName,
+	PreRunE: refuseBlankFlags("account", "collection"),
 	Aliases: []string{"dedup", "dedupe"},
 	Short:   "Find and merge duplicate messages within an account",
 	Long: `Find and merge duplicate messages within a single account

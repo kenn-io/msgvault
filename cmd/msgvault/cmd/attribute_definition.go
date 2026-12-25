@@ -40,9 +40,10 @@ var attributeDefinitionCmd = &cobra.Command{
 }
 
 var attributeDefinitionListCmd = &cobra.Command{
-	Use:   cmdUseList,
-	Short: "List attribute definitions",
-	Args:  cobra.NoArgs,
+	Use:     cmdUseList,
+	PreRunE: refuseBlankFlags("object-type"),
+	Short:   "List attribute definitions",
+	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		objectType, err := attributeObjectTypeArg(cmd)
 		if err != nil {

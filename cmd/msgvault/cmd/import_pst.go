@@ -25,8 +25,9 @@ var (
 )
 
 var importPstCmd = &cobra.Command{
-	Use:   "import-pst <identifier> <pst-file>",
-	Short: "Import a PST (Outlook) archive into msgvault",
+	Use:     "import-pst <identifier> <pst-file>",
+	PreRunE: refuseBlankFlags("skip-folder"),
+	Short:   "Import a PST (Outlook) archive into msgvault",
 	Long: `Import a Microsoft Outlook PST file into msgvault.
 
 All email messages are imported. Calendar items, contacts, tasks, and notes

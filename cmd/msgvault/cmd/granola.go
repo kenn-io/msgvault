@@ -109,8 +109,9 @@ Examples:
 }
 
 var syncGranolaCmd = &cobra.Command{
-	Use:   "sync-granola [identifier]",
-	Short: "Sync Granola meeting notes and transcripts",
+	Use:     "sync-granola [identifier]",
+	PreRunE: refuseBlankFlags("after"),
+	Short:   "Sync Granola meeting notes and transcripts",
 	Long: `Sync meeting notes and transcripts from Granola.
 
 Incremental by default: only notes updated since the last successful run are

@@ -48,9 +48,10 @@ const (
 var multimodalCmd = &cobra.Command{Use: "multimodal", Short: "Manage and search visual attachment embeddings"}
 
 var multimodalSearchCmd = &cobra.Command{
-	Use:   "search [text]",
-	Short: "Search attachment pixels by text or a query image",
-	Args:  cobra.ArbitraryArgs,
+	Use:     "search [text]",
+	PreRunE: refuseBlankFlags("after", "before", "direction", "filename", "mime-prefix"),
+	Short:   "Search attachment pixels by text or a query image",
+	Args:    cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) (result error) {
 		text := strings.TrimSpace(strings.Join(args, " "))
 		if (text == "") == (multimodalSearchImage == "") {

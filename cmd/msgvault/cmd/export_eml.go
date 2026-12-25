@@ -28,8 +28,9 @@ var (
 )
 
 var exportEMLCmd = &cobra.Command{
-	Use:   "export-eml <id>",
-	Short: "Export a message as .eml file",
+	Use:     "export-eml <id>",
+	PreRunE: refuseBlankFlags("account"),
+	Short:   "Export a message as .eml file",
 	Long: `Export a message from the archive as a standard .eml (MIME) file.
 <id> is the "id" from 'msgvault search --json' or a provider message ID.
 

@@ -16,8 +16,9 @@ import (
 
 func newListFoldersCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "list-folders [name]",
-		Short: "List IMAP folders (mailboxes) available for an account",
+		Use:     "list-folders [name]",
+		PreRunE: refuseBlankSelector("account"),
+		Short:   "List IMAP folders (mailboxes) available for an account",
 		Long: `List all IMAP folders (mailboxes) available for one or all
 IMAP accounts, along with message count. This helps you
   choose which folders to include or exclude via --folder or

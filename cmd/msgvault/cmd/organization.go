@@ -27,7 +27,7 @@ var (
 
 var organizationCmd = &cobra.Command{Use: "organization", Aliases: []string{"org"}, Short: "Manage curated organizations and their employment records"}
 
-var organizationListCmd = &cobra.Command{Use: cmdUseList, Short: "List curated organizations", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+var organizationListCmd = &cobra.Command{Use: cmdUseList, PreRunE: refuseBlankFlags("query"), Short: "List curated organizations", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 	client, _, err := OpenHTTPStore(cmd.Context())
 	if err != nil {
 		return err
@@ -288,7 +288,7 @@ var organizationMergeCmd = &cobra.Command{Use: "merge <survivor-id> <losing-id>"
 }}
 
 var organizationAttributeCmd = &cobra.Command{Use: "attribute", Short: "Inspect and set organization attributes"}
-var organizationAttributeListCmd = &cobra.Command{Use: "list <id>", Short: "List organization attribute values", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+var organizationAttributeListCmd = &cobra.Command{Use: "list <id>", PreRunE: refuseBlankFlags("definition"), Short: "List organization attribute values", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 	id, err := positivePersonCLIArg(cmd, args[0], "organization")
 	if err != nil {
 		return err
