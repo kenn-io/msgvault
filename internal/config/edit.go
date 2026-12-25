@@ -893,8 +893,9 @@ func syncConfigDirectory(path string, open func(string) (syncDirectoryHandle, er
 }
 
 func validateEditableCandidate(cfg *Config) error {
-	// Loading the candidate validates its configuration. Interfaces and secrets
-	// are checked when starting the server, not when editing unrelated fields.
+	if err := cfg.People.Enrichment.Validate(); err != nil {
+		return err
+	}
 	if cfg.Vector.AnyLaneEnabled() {
 		if err := cfg.Vector.Validate(); err != nil {
 			return fmt.Errorf("vector config: %w", err)

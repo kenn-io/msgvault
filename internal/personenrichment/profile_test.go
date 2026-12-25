@@ -224,7 +224,7 @@ func TestProviderProfileRejectsUnknownAndSensitiveTargets(t *testing.T) {
 	provider := validProviderConfig(personenrichment.ProviderExa)
 	provider.TargetKeys = []string{"attribute:missing"}
 	_, err := provider.Profile(profileCatalog())
-	require.ErrorContains(t, err, "target")
+	require.ErrorContains(t, err, "attribute:missing")
 
 	provider.TargetKeys = []string{"attribute:location"}
 	catalog := profileCatalog()

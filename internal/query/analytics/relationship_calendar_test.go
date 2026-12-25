@@ -586,3 +586,39 @@ func TestRelationshipCalendarIncludesActivityBeforeMidnightRollback(t *testing.T
 	assert.Equal(t, "2010-11-07", last.Date)
 	assert.Equal(t, int64(1), last.Total)
 }
+
+func TestRelationshipCalendarSkipsUnrelatedMidnightEvents(t *testing.T) {
+	t.Parallel()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
+	src := b.AddSource("owner@example.com")
+	owner := b.AddParticipant("owner@example.com", "example.com", "Owner")
+	b.AddOwnerParticipant(src, owner)
+	pat := b.AddParticipant("pat@example.com", "example.com", "Pat")
+	sam := b.AddParticipant("sam@example.com", "example.com", "Sam")
+	for i, person := range []int64{pat, sam} {
+		id := b.AddMessage(parquettest.MessageOpt{SourceID: src, MessageType: "calendar_event", SentAt: time.Date(2026, 7, 11, 9-i*9, 0, 0, 0, time.UTC)})
+		b.AddFrom(id, owner, "Owner")
+		b.AddTo(id, person, "")
+	}
+	dir, cleanup := b.Build()
+	t.Cleanup(cleanup)
+	st := liveExploreFixture(t).store
+	state, err := cachepub.ReadCacheSyncState(dir)
+	require.NoError(t, err)
+	state.ConversationPolicyRevision, err = st.ConversationPolicyRevision(t.Context())
+	require.NoError(t, err)
+	parquettest.WritePolicyCacheState(t, dir, state)
+	engine, err := Open(t.Context(), dir, "", st.DB(), query.DuckDBOptions{PolicyStore: st})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = engine.Close() })
+	// Pat's timed meeting needs no all-day lookup, even if Sam's does.
+	_, err = st.DB().ExecContext(t.Context(), "DROP TABLE calendar_events")
+	require.NoError(t, err)
+	days, err := engine.relationshipCalendarDays(t.Context(), query.RelationshipCalendarRequest{CanonicalID: pat, Year: 2026, Timezone: "America/Chicago"}, time.FixedZone("CDT", -5*3600), time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	var meetings int64
+	for _, day := range days {
+		meetings += day.Meetings
+	}
+	require.Equal(t, int64(1), meetings)
+}

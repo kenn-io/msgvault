@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -46,7 +45,7 @@ func newMeetingSuggestionsCommand(deps meetingCommandDeps) *cobra.Command {
 		if jsonOutput {
 			return json.MarshalWrite(cmd.OutOrStdout(), page)
 		}
-		out := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		out := newTableWriter(cmd.OutOrStdout())
 		if _, err := fmt.Fprintln(out, "EVENT\tNOTE\tSTART\tTITLE\tOVERLAP (MIN)\tSHARED ATTENDEES\tSHARED WORDS"); err != nil {
 			return fmt.Errorf("write suggestions header: %w", err)
 		}
