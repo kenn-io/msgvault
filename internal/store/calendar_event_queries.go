@@ -24,6 +24,7 @@ type CalendarEventRow struct {
 	CalendarID          string
 	DeletedFromSource   bool
 	EmailInvite         bool
+	EventType           string
 	Event               calevent.Event
 }
 
@@ -38,7 +39,7 @@ var calendarEventSelect = `SELECT e.message_id, m.source_id, COALESCE(m.subject,
  m.deleted_from_source_at IS NOT NULL, ` + calendarEmailInvite + `,
  e.ical_uid, e.provider_event_id, e.series_provider_id, e.kind, e.original_start_at, e.original_start_date,
  e.status, e.all_day, e.start_at, e.end_at, e.start_date, e.end_date,
- e.event_time_zone, e.calendar_time_zone, e.recurrence_json
+ e.event_time_zone, e.calendar_time_zone, e.recurrence_json, m.metadata
  ` + calendarEventFrom
 
 // Anyone can email an invitation, so emailed series yield to synced calendars
@@ -110,15 +111,16 @@ func queryCalendarEventRows(ctx context.Context, r SQLReader, predicate string, 
 		e := &row.Event
 		var original, start, end nullableTimestamp
 		var originalDate, recurrence string
-		var uid sql.NullString
+		var uid, metadata sql.NullString
 		err := result.Scan(&row.MessageID, &row.SourceID, &row.Subject, &row.DeletedFromSource, &row.EmailInvite,
 			&uid, &e.ProviderEventID, &e.SeriesProviderID, &e.Kind, &original, &originalDate, &e.Status, &e.AllDay,
-			&start, &end, &e.StartDate, &e.EndDate, &e.EventTimeZone, &e.CalendarTimeZone, &recurrence)
+			&start, &end, &e.StartDate, &e.EndDate, &e.EventTimeZone, &e.CalendarTimeZone, &recurrence, &metadata)
 		if err != nil {
 			_ = result.Close()
 			return nil, fmt.Errorf("scan calendar event: %w", err)
 		}
 		e.ICalUID = uid.String
+		row.EventType = calendarEventType(metadata.String)
 		if originalDate != "" {
 			e.Original = &calrecur.Identity{Date: originalDate, AllDay: true}
 		} else if original.Valid {
@@ -149,6 +151,18 @@ func queryCalendarEventRows(ctx context.Context, r SQLReader, predicate string, 
 		return nil, err
 	}
 	return out, nil
+}
+
+// calendarEventType reads Google's event type from calendar event metadata.
+// Missing or unreadable metadata has none.
+func calendarEventType(metadata string) string {
+	var event struct {
+		EventType string `json:"event_type"`
+	}
+	if err := json.Unmarshal([]byte(metadata), &event); err != nil {
+		return ""
+	}
+	return event.EventType
 }
 
 func loadCalendarAttendees(ctx context.Context, r SQLReader, events []CalendarEventRow) error {

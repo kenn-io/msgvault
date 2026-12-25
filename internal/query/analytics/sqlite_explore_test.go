@@ -323,7 +323,17 @@ func TestSQLiteExploreRefusesCacheOperations(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	live := liveExploreFixture(t).live
+	after := time.Unix(0, 0).UTC()
+	_, err := live.Explore(t.Context(), query.ExploreRequest{Context: query.Context{Timezone: "Invalid/Zone", After: &after}})
+	require.ErrorIs(t, err, query.ErrInvalidExploreRequest)
+	for _, c := range []query.Context{{Timezone: "America/New_York"}, {Timezone: "UTC", After: &after}} {
+		result, err := live.Explore(t.Context(), query.ExploreRequest{Context: c})
+		if assert.NoError(err, c.Timezone) {
+			assert.NotEmpty(result.Rows)
+		}
+	}
 	for name, request := range map[string]query.ExploreRequest{
+		"timezone":                {Context: query.Context{Timezone: "America/New_York", After: &after}},
 		"participant":             {Context: query.Context{ParticipantIDs: []int64{1}}},
 		"participant conjunction": {Context: query.Context{AdditionalParticipantGroups: [][]int64{{1}}}},
 		"sent only":               {SentOnly: true}, "person interactions": {PersonInteractionsOnly: true},

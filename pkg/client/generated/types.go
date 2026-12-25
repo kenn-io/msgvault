@@ -1271,6 +1271,7 @@ type CalendarOccurrence struct {
 	DeletedFromSource bool       `json:"deleted_from_source"`
 	End               time.Time  `json:"end" validate:"required"`
 	EndDate           string     `json:"end_date" validate:"omitempty"`
+	EventType         *string    `json:"event_type,omitzero"`
 	MessageID         int64      `json:"message_id"`
 	Ref               *string    `json:"ref,omitzero"`
 	SeriesMessageID   int64      `json:"series_message_id"`
@@ -5659,6 +5660,9 @@ type ExploreHTTPRequest struct {
 	// SearchMode Search mode; pipe OR is full_text only
 	SearchMode *ExploreHTTPRequestSearchMode `json:"search_mode,omitempty"`
 	Sort       []ExploreSort                 `json:"sort,omitempty"`
+
+	// Timezone IANA timezone of the after and before filters; all-day calendar events then match by their own date
+	Timezone *string `json:"timezone,omitzero"`
 }
 
 func (e ExploreHTTPRequest) Validate() error {
@@ -13613,6 +13617,7 @@ type PersonEnrichmentProviderSetting struct {
 	MaxRetries            int64                               `json:"max_retries"`
 	Mode                  *string                             `json:"mode,omitzero"`
 	Name                  string                              `json:"name" validate:"required"`
+	Notice                *string                             `json:"notice,omitzero"`
 	NumResults            *int64                              `json:"num_results,omitempty"`
 	PollEndpoint          *string                             `json:"poll_endpoint,omitzero"`
 	PollInterval          string                              `json:"poll_interval" validate:"required"`
@@ -19354,16 +19359,17 @@ func (t TimelineAnchor) Validate() error {
 }
 
 type TimelineBurstEntry struct {
-	AnchorMessageID int64                 `json:"anchor_message_id"`
-	Channel         string                `json:"channel" validate:"required"`
-	FirstAt         time.Time             `json:"first_at" validate:"required"`
-	Inbound         int64                 `json:"inbound"`
-	LastAt          time.Time             `json:"last_at" validate:"required"`
-	MessageCount    int64                 `json:"message_count"`
-	Outbound        int64                 `json:"outbound"`
-	People          []TimelinePerson      `json:"people,omitempty"`
-	Subject         *string               `json:"subject,omitzero"`
-	UntrustedText   TimelineUntrustedText `json:"untrusted_text"`
+	AnchorMessageID   int64                 `json:"anchor_message_id"`
+	Channel           string                `json:"channel" validate:"required"`
+	ConversationTitle *string               `json:"conversation_title,omitzero"`
+	FirstAt           time.Time             `json:"first_at" validate:"required"`
+	Inbound           int64                 `json:"inbound"`
+	LastAt            time.Time             `json:"last_at" validate:"required"`
+	MessageCount      int64                 `json:"message_count"`
+	Outbound          int64                 `json:"outbound"`
+	People            []TimelinePerson      `json:"people,omitempty"`
+	Subject           *string               `json:"subject,omitzero"`
+	UntrustedText     TimelineUntrustedText `json:"untrusted_text"`
 }
 
 func (t TimelineBurstEntry) Validate() error {
@@ -19574,6 +19580,7 @@ type TimelineMeetingEntry struct {
 	Attendees           []TimelinePerson      `json:"attendees,omitempty"`
 	End                 time.Time             `json:"end" validate:"required"`
 	EndDate             *string               `json:"end_date,omitzero"`
+	EventType           *string               `json:"event_type,omitzero"`
 	LinkedTranscriptIds []int64               `json:"linked_transcript_ids,omitempty"`
 	Start               time.Time             `json:"start" validate:"required"`
 	StartDate           *string               `json:"start_date,omitzero"`
@@ -19608,11 +19615,12 @@ func (t TimelineMeetingEntry) Validate() error {
 }
 
 type TimelineMessageEntry struct {
-	Channel       string                `json:"channel" validate:"required"`
-	Direction     string                `json:"direction" validate:"required"`
-	People        []TimelinePerson      `json:"people,omitempty"`
-	Subject       *string               `json:"subject,omitzero"`
-	UntrustedText TimelineUntrustedText `json:"untrusted_text"`
+	Channel           string                `json:"channel" validate:"required"`
+	ConversationTitle *string               `json:"conversation_title,omitzero"`
+	Direction         string                `json:"direction" validate:"required"`
+	People            []TimelinePerson      `json:"people,omitempty"`
+	Subject           *string               `json:"subject,omitzero"`
+	UntrustedText     TimelineUntrustedText `json:"untrusted_text"`
 }
 
 func (t TimelineMessageEntry) Validate() error {

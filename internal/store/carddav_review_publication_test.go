@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"testing"
 	"time"
 
@@ -27,7 +28,7 @@ func TestOptOutUnpublishedRejectsChangedPublicationOrTarget(t *testing.T) {
 	for _, change := range []string{"publication", "target"} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
-			st, _, book := newCardDAVResourceStore(t)
+			st, _, book := storetest.NewCardDAVStore(t)
 			require.NoError(t, st.SetCardDAVBookRolesContext(ctx, book.ID, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, PublishPolicy: "all"}, nil))
 			personID := inferenceReviewPerson(t, st)
 			if change == "publication" {
@@ -50,7 +51,7 @@ func TestReviewedPublicationStoreRejectsChangedArtifactFences(t *testing.T) {
 	for _, field := range []string{"body", "person", "inference", "generation", "book_revision", "write_target", "href", "token", "mapping", "mutation", "conflict", "etag"} {
 		t.Run(field, func(t *testing.T) {
 			require := require.New(t)
-			st, _, book := newCardDAVResourceStore(t)
+			st, _, book := storetest.NewCardDAVStore(t)
 			personID := inferenceReviewPerson(t, st)
 			_, err := st.AppendPersonNoteContext(t.Context(), store.PersonNoteAppendInput{PersonID: personID, Text: "Inferred", Source: store.ProvenanceExtraction})
 			require.NoError(err)
@@ -99,7 +100,7 @@ func TestReviewedPublicationStoreRejectsChangedArtifactFences(t *testing.T) {
 
 func TestCardDAVPersonCoordinatorSharesScopedViewsAndCancelsWaiters(t *testing.T) {
 	require := require.New(t)
-	st, _, _ := newCardDAVResourceStore(t)
+	st, _, _ := storetest.NewCardDAVStore(t)
 	personID := inferenceReviewPerson(t, st)
 	release, err := st.AcquireCardDAVPersonOperation(t.Context(), personID)
 	require.NoError(err)
@@ -127,7 +128,7 @@ func TestCardDAVPersonCoordinatorSharesScopedViewsAndCancelsWaiters(t *testing.T
 func TestAppendNotesDoesNotAdvanceDebtForDeclaredBlankOrDryRun(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, _, _ := newCardDAVResourceStore(t)
+	st, _, _ := storetest.NewCardDAVStore(t)
 	personID := inferenceReviewPerson(t, st)
 	_, err := st.AppendPersonNoteContext(t.Context(), store.PersonNoteAppendInput{PersonID: personID, Text: "Inferred", Source: store.ProvenanceExtraction})
 	require.NoError(err)
@@ -151,7 +152,7 @@ func TestAppendNotesDoesNotAdvanceDebtForDeclaredBlankOrDryRun(t *testing.T) {
 
 func TestReviewedPublicationZeroStateRemainsSparseAndIntentAuthorized(t *testing.T) {
 	require := require.New(t)
-	st, _, _ := newCardDAVResourceStore(t)
+	st, _, _ := storetest.NewCardDAVStore(t)
 	personID := inferenceReviewPerson(t, st)
 	plan := reviewedCurrentPlan(t, st, personID)
 	pending, err := st.PrepareReviewedCardDAVPublicationContext(t.Context(), plan)
@@ -169,7 +170,7 @@ func TestReviewedPublicationZeroStateRemainsSparseAndIntentAuthorized(t *testing
 func TestReviewedPublicationFirstInvalidationRejectsStalePostgresSnapshot(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, _, _ := newCardDAVResourceStore(t)
+	st, _, _ := storetest.NewCardDAVStore(t)
 	if !st.IsPostgreSQL() {
 		t.Skip("requires PostgreSQL repeatable-read row version conflicts")
 	}
@@ -215,7 +216,7 @@ func TestReviewedPublicationFirstInvalidationRejectsStalePostgresSnapshot(t *tes
 func TestReviewedPublicationUpgradeLeavesLegacyIntentUnapproved(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, _, _ := newCardDAVResourceStore(t)
+	st, _, _ := storetest.NewCardDAVStore(t)
 	personID := inferenceReviewPerson(t, st)
 	plan := reviewedCurrentPlan(t, st, personID)
 	pending, err := st.PrepareCardDAVPublicationContext(t.Context(), plan.Publication)
@@ -242,7 +243,7 @@ func TestReviewedPublicationUpgradeLeavesLegacyIntentUnapproved(t *testing.T) {
 func TestReviewedPublicationReopenPreservesExactIntentProof(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, _, _ := newCardDAVResourceStore(t)
+	st, _, _ := storetest.NewCardDAVStore(t)
 	personID := inferenceReviewPerson(t, st)
 	plan := reviewedCurrentPlan(t, st, personID)
 	pending, err := st.PrepareReviewedCardDAVPublicationContext(t.Context(), plan)
@@ -261,7 +262,7 @@ func TestReviewedPublicationReopenPreservesExactIntentProof(t *testing.T) {
 
 func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
 	t.Run("book revision", func(t *testing.T) {
-		st, _, book := newCardDAVResourceStore(t)
+		st, _, book := storetest.NewCardDAVStore(t)
 		personID := inferenceReviewPerson(t, st)
 		reviewed := reviewedCurrentPlan(t, st, personID)
 		reviewed.Publication.SourceFence = &reviewed.Fence

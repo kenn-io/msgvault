@@ -1298,7 +1298,7 @@ func TestPersonEnrichmentWorkReleasePreservesManualTrigger(t *testing.T) {
 	require := require.New(t)
 	f := newEnrichmentWorkFixture(t)
 	run, _, err := f.store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "manual-release", RequestedAt: f.now,
+		Kind: "scheduled", RequestedBy: "manual-release", RequestedAt: f.now,
 	})
 	require.NoError(err)
 	require.NoError(f.store.PutPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkInput{

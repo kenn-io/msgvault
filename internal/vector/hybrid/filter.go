@@ -32,6 +32,8 @@ func BuildFilter(ctx context.Context, db store.SQLReader, rebind func(string) st
 	}
 	f.SenderTerms = append([]string(nil), q.FromAddrs...)
 	f.ConversationScope = q.ConversationScope
+	f.ParticipantGroups = q.ParticipantGroups
+	f.DomainGroups = q.DomainGroups
 	f.AccountScopes = append(search.AccountScopesFromQuery(q), search.CloneAccountScopes(q.AccountScopes)...)
 	if rebind == nil {
 		rebind = identityRebind
@@ -75,12 +77,8 @@ func BuildFilter(ctx context.Context, db store.SQLReader, rebind func(string) st
 		v := *q.HasAttachment
 		f.HasAttachment = &v
 	}
-	if q.AfterDate != nil {
-		f.After = q.AfterDate
-	}
-	if q.BeforeDate != nil {
-		f.Before = q.BeforeDate
-	}
+	f.After, f.Before = q.AfterDate, q.BeforeDate
+	f.TimedAfter, f.TimedBefore = q.TimedAfterDate, q.TimedBeforeDate
 	if q.LargerThan != nil {
 		v := *q.LargerThan
 		f.LargerThan = &v

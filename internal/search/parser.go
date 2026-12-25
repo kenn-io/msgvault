@@ -17,6 +17,9 @@ import (
 type Query struct {
 	IncludeCold bool // explicit lexical access to retained cold conversations
 
+	// Match any value within each group and require every group.
+	ParticipantGroups [][]int64
+	DomainGroups      [][]string
 	// AccountScopes carries picker and API account selections into the
 	// engines. Only MergeFilterIntoQuery and engine code set it; the query
 	// syntax never parses or formats it, so a client must send scopes in
@@ -52,6 +55,11 @@ type Query struct {
 
 	// Alternatives holds parsed terms; parent criteria apply to every alternative.
 	Alternatives []*Query `json:",omitempty"`
+
+	// When set, these bounds replace the corresponding date bounds for
+	// everything except all-day calendar events.
+	TimedAfterDate  *time.Time `json:",omitempty"`
+	TimedBeforeDate *time.Time `json:",omitempty"`
 
 	// ListIDExactGroups carries structured exact List-Id filters. Values in
 	// each group are OR'd; groups are AND'd. The parser never populates it.
@@ -244,7 +252,7 @@ func (q *Query) IsEmpty() bool {
 			}
 		}
 	}
-	return len(q.ConversationScope) == 0 && len(q.AccountScopes) == 0 && len(q.TextTerms) == 0 &&
+	return len(q.ConversationScope) == 0 && len(q.ParticipantGroups) == 0 && len(q.DomainGroups) == 0 && len(q.AccountScopes) == 0 && len(q.TextTerms) == 0 &&
 		len(q.FromAddrs) == 0 &&
 		len(q.ToAddrs) == 0 &&
 		len(q.CcAddrs) == 0 &&
@@ -1149,7 +1157,7 @@ func subtractMonths(now time.Time, months int) time.Time {
 // HasOperators returns true if the query contains any structured
 // operators beyond plain text terms.
 func (q *Query) HasOperators() bool {
-	return q.IncludeCold || len(q.ConversationScope) > 0 || len(q.AccountScopes) > 0 || len(q.FromAddrs) > 0 ||
+	return q.IncludeCold || len(q.ConversationScope) > 0 || len(q.ParticipantGroups) > 0 || len(q.DomainGroups) > 0 || len(q.AccountScopes) > 0 || len(q.FromAddrs) > 0 ||
 		len(q.ToAddrs) > 0 ||
 		len(q.CcAddrs) > 0 ||
 		len(q.BccAddrs) > 0 ||

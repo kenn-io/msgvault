@@ -414,7 +414,7 @@ func TestSenderRelationshipsSavedAddressSurvivesEarlierDraft(t *testing.T) {
 func TestSenderRelationshipsSavedContactAddresses(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, ReplaceAll: true, NextSyncToken: "token-1",

@@ -128,7 +128,7 @@ func TestPersonEnrichmentScheduleResumesRunningRunAfterCrash(t *testing.T) {
 	base := time.Now().UTC().Truncate(time.Second)
 	now := base.Add(time.Second)
 	oldRun, _, err := f.Store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "crashed-run", RequestedAt: base.Add(-time.Hour),
+		Kind: "scheduled", RequestedBy: "crashed-run", RequestedAt: base.Add(-time.Hour),
 	})
 	require.NoError(err)
 
@@ -268,7 +268,7 @@ func TestPersonEnrichmentScheduleRealWorkerPollsAndRetriesAcrossRestart(t *testi
 		require.NoError(err)
 	}
 	oldRun, _, err := f.Store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "real-worker-crash", RequestedAt: now.Add(-time.Hour),
+		Kind: "scheduled", RequestedBy: "real-worker-crash", RequestedAt: now.Add(-time.Hour),
 	})
 	require.NoError(err)
 
@@ -333,6 +333,9 @@ func TestPersonEnrichmentScheduleRealWorkerPollsAndRetriesAcrossRestart(t *testi
 	require.NotNil(retryAttempt.NextActionAt)
 	futureRetry := *retryAttempt.NextActionAt
 	assert.True(futureRetry.After(now))
+	state, err := f.Store.PersonEnrichmentProviderStateContext(t.Context(), profile)
+	require.NoError(err)
+	assert.Equal(int64(1), state.Waiting)
 	for _, count := range polls {
 		assert.Equal(1, count)
 	}
@@ -457,7 +460,7 @@ func TestRegisterPersonEnrichmentJobCancelsWorkForUnavailableProfiles(t *testing
 				DueAt:   now,
 			}))
 			run, _, err := f.Store.StartRun(t.Context(), personenrichment.RunStart{
-				Kind: "manual", RequestedBy: "unavailable-profile-" + test.name, RequestedAt: now,
+				Kind: "scheduled", RequestedBy: "unavailable-profile-" + test.name, RequestedAt: now,
 			})
 			requirements.NoError(err)
 			attempt := scheduleTestAttempt(t, f.Store, staleProfile, run.ID, person, now, "stale-owner", "e")
@@ -563,7 +566,7 @@ func scheduleWorker(
 	require.NoError(t, err)
 	fingerprints := make(map[string]string, len(configs))
 	for name, config := range configs {
-		profile, err := config.Profile(catalog)
+		profile, err := st.ResolvePersonEnrichmentProfile(t.Context(), config, catalog)
 		require.NoError(t, err)
 		fingerprints[name] = profile.Fingerprint
 	}
@@ -688,3 +691,141 @@ func scheduleTestAttempt(
 }
 
 func formatScheduleTestID(value int) string { return strconv.Itoa(value) }
+
+func TestPersonEnrichmentStatusExplainsSetupFailure(t *testing.T) {
+	f := storetest.New(t)
+	cfg := personEnrichmentCLIConfig("TEST_MISSING_KEY")
+	for _, tc := range []struct{ key, schedule, want string }{
+		{"", "0 * * * *", "TEST_MISSING_KEY"},
+		{strings.Repeat("s", 32), "bad", "schedule"},
+	} {
+		t.Setenv(cfg.SuppressionKeyEnv, tc.key)
+		cfg.Schedule = tc.schedule
+		out, _, err := executePersonEnrichmentCommand(t, testPersonEnrichmentCommandDeps(t, cfg, f.Store), "", "status")
+		require.NoError(t, err)
+		assert.Contains(t, out, tc.want)
+	}
+}
+
+func TestPersonEnrichmentDescriptionChange(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	provider, profile, target := scheduleWorkerProfile(t, f, "description", "DESCRIPTION_KEY")
+	_, _, err := f.Store.GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
+	require.NoError(t, err)
+	def, err := f.Store.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, target.Slug)
+	require.NoError(t, err)
+	deep := provider
+	deep.Name = "deep"
+	deep.Mode = "deep"
+	deep.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierPublicProfileURL}
+	old, err := deep.Profile(personfacts.Catalog{Targets: []personfacts.TargetDescriptor{target}})
+	require.NoError(t, err)
+	_, err = f.Store.EnsurePersonEnrichmentProfile(ctx, old)
+	require.NoError(t, err)
+	_, _, err = f.Store.GrantPersonEnrichmentConsent(ctx, old.Fingerprint, "test")
+	require.NoError(t, err)
+	description := "New description"
+	value := &description
+	_, err = f.Store.UpdateAttributeDefinitionContext(ctx, def.ID, def.Revision, store.AttributeDefinitionUpdate{Description: &value})
+	require.NoError(t, err)
+	deepCfg := personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{deep}}
+	deepCfg.ApplyDefaults()
+	states, problem, err := personEnrichmentStates(ctx, f.Store, deepCfg, func(string) (string, bool) { return strings.Repeat("s", 32), true }, nil)
+	require.Empty(t, problem)
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	assert.False(t, states[0].Consent)
+	assert.Contains(t, states[0].Notice, target.Slug)
+	person := scheduleTestPerson(t, f, "description@example.test")
+	_, err = f.Store.SetPersonTrackingContext(ctx, person.ID, true)
+	require.NoError(t, err)
+	deps := testPersonEnrichmentCommandDeps(t, deepCfg, f.Store)
+	_, _, err = executePersonEnrichmentCommand(t, deps, "", "run", "--person", strconv.FormatInt(person.ID, 10), "--provider", deep.Name, "--idempotency-key", "description")
+	require.ErrorContains(t, err, "active exact consent")
+	states, _, err = personEnrichmentStates(ctx, f.Store, deps.config(), deps.lookupEnv, nil)
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	assert.True(t, strings.HasSuffix(states[0].Notice, "Needs consent. Restart msgvault after running: msgvault person enrichment consent "+states[0].Fingerprint), states[0].Notice)
+	cfg := personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}
+	cfg.ApplyDefaults()
+	lookup := func(string) (string, bool) { return strings.Repeat("s", 32), true }
+	_, profiles, err := preparePersonEnrichment(ctx, f.Store, cfg, lookup)
+	require.NoError(t, err)
+	require.Equal(t, profile.Fingerprint, profiles[provider.Name].Fingerprint)
+	now := time.Now().UTC().Add(time.Minute)
+	factory := func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+		return &scheduleFunctionProvider{start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+			assert.Equal(t, description, request.Targets[0].Description)
+			result := scheduleWorkerResult(t, request, request.Targets[0], "description-request", "")
+			return personenrichment.Attempt{State: personenrichment.AttemptComplete, RequestID: result.RequestID, AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion, ProgramFingerprint: scheduleWorkerProgramFingerprint(t), Result: &result}, nil
+		}}, nil
+	}
+	worker := scheduleWorker(t, f.Store, now, map[string]personenrichment.ProviderFactory{provider.Name: factory}, map[string]personenrichment.ProviderConfig{provider.Name: provider}, lookup)
+	run, _, err := f.Store.StartRun(ctx, personenrichment.RunStart{Kind: "scheduled", RequestedBy: "description", RequestedAt: now})
+	require.NoError(t, err)
+	processed, err := worker.RunOnce(ctx, run.ID)
+	require.NoError(t, err)
+	require.True(t, processed)
+	claims, err := f.Store.ListPersonFactClaimsContext(ctx, person.ID, personfacts.ClaimFilter{})
+	require.NoError(t, err)
+	require.Len(t, claims, 1)
+}
+
+func TestPersonEnrichmentStopsAllProvidersAfterFieldDeletion(t *testing.T) {
+	f := storetest.New(t)
+	cfg := personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")
+	t.Setenv(cfg.SuppressionKeyEnv, strings.Repeat("s", 32))
+	broken := cfg.Providers[0]
+	healthy, _, _ := scheduleWorkerProfile(t, f, "research", "TEST_RESEARCH_KEY")
+	cfg.Providers = []personenrichment.ProviderConfig{broken, healthy}
+	deps := testPersonEnrichmentCommandDeps(t, cfg, f.Store)
+	cfg = deps.config()
+	sched := scheduler.New(nil)
+	require.ErrorContains(t, registerPersonEnrichmentJob(t.Context(), sched, f.Store, cfg, testPersonEnrichmentRuntimeCredentials(t)), "attribute:bio")
+	assert.False(t, sched.IsJobScheduled(personEnrichmentJob))
+	states, problem, err := personEnrichmentStates(t.Context(), f.Store, cfg, deps.lookupEnv, nil)
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(problem, "No lookups will run after a restart until this is fixed: "), problem)
+	require.Contains(t, problem, "attribute:bio")
+	require.Len(t, states, 2)
+	for _, state := range states {
+		assert.Equal(t, problem, state.Notice)
+	}
+	_, _, err = executePersonEnrichmentCommand(t, deps, "", "run", "--person", "1", "--provider", healthy.Name, "--idempotency-key", "blocked")
+	require.ErrorContains(t, err, "attribute:bio")
+}
+
+func TestScheduledEnrichmentCountsPersonWaitingImmediatelyAfterKeyRejection(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	now := time.Now().UTC().Add(time.Minute).Truncate(time.Second)
+	config, profile, _ := scheduleWorkerProfile(t, f, "rejected", "REJECTED_PROVIDER_KEY")
+	_, _, err := f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+	require.NoError(err)
+	person := scheduleTestPerson(t, f, "waiting@example.test")
+	_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
+	require.NoError(err)
+
+	worker := scheduleWorker(t, f.Store, now, map[string]personenrichment.ProviderFactory{
+		config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+			return &scheduleFunctionProvider{
+				start: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
+					return personenrichment.Attempt{}, &personenrichment.ProviderError{Class: personenrichment.FailureCredentialRejected, Status: 401}
+				},
+			}, nil
+		},
+	}, map[string]personenrichment.ProviderConfig{config.Name: config}, func(string) (string, bool) {
+		return "rejected-key", true
+	})
+	runner := &personEnrichmentSchedule{
+		Store: f.Store, Worker: worker, CatchUpLimit: 200,
+		ActiveProfileFingerprints: []string{profile.Fingerprint},
+	}
+	// A real schedule tick is never ahead of the store clock, which decides who is waiting.
+	require.NoError(runner.Wake(t.Context(), now.Add(-time.Minute)))
+	state, err := f.Store.PersonEnrichmentProviderStateContext(t.Context(), profile)
+	require.NoError(err)
+	require.True(state.Paused)
+	require.Equal(int64(1), state.Waiting)
+}

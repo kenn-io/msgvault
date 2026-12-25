@@ -66,8 +66,8 @@ func TestListNotes_AcceptsDateOnlyTimestamps(t *testing.T) {
 	out, err := NewClient(srv.URL, "grn_testkey").ListNotes(t.Context(), ListNotesParams{})
 	require.NoError(err)
 	require.Len(out.Notes, 1)
-	assert.Equal(time.Date(2026, 5, 19, 0, 0, 0, 0, time.UTC), out.Notes[0].CreatedAt)
-	assert.Equal(time.Date(2026, 5, 20, 0, 0, 0, 0, time.UTC), out.Notes[0].UpdatedAt)
+	assert.Equal(time.Date(2026, 5, 19, 0, 0, 0, 0, bareDate), out.Notes[0].CreatedAt)
+	assert.Equal(time.Date(2026, 5, 20, 0, 0, 0, 0, bareDate), out.Notes[0].UpdatedAt)
 }
 
 func TestGetNote_DecodesAndKeepsRaw(t *testing.T) {
@@ -117,14 +117,14 @@ func TestGetNote_AcceptsDateOnlyTimestamps(t *testing.T) {
 
 	note, err := NewClient(srv.URL, "grn_testkey").GetNote(t.Context(), "note-date-only")
 	require.NoError(err)
-	assert.Equal(time.Date(2026, 5, 19, 0, 0, 0, 0, time.UTC), note.CreatedAt)
-	assert.Equal(time.Date(2026, 5, 20, 0, 0, 0, 0, time.UTC), note.UpdatedAt)
+	assert.Equal(time.Date(2026, 5, 19, 0, 0, 0, 0, bareDate), note.CreatedAt)
+	assert.Equal(time.Date(2026, 5, 20, 0, 0, 0, 0, bareDate), note.UpdatedAt)
 	require.NotNil(note.CalendarEvent)
-	assert.Equal(time.Date(2026, 5, 21, 0, 0, 0, 0, time.UTC), note.CalendarEvent.ScheduledStartTime)
-	assert.Equal(time.Date(2026, 5, 22, 0, 0, 0, 0, time.UTC), note.CalendarEvent.ScheduledEndTime)
+	assert.Equal(time.Date(2026, 5, 21, 0, 0, 0, 0, bareDate), note.CalendarEvent.ScheduledStartTime)
+	assert.Equal(time.Date(2026, 5, 22, 0, 0, 0, 0, bareDate), note.CalendarEvent.ScheduledEndTime)
 	require.Len(note.Transcript, 1)
-	assert.Equal(time.Date(2026, 5, 23, 0, 0, 0, 0, time.UTC), note.Transcript[0].StartTime)
-	assert.Equal(time.Date(2026, 5, 24, 0, 0, 0, 0, time.UTC), note.Transcript[0].EndTime)
+	assert.Equal(time.Date(2026, 5, 23, 0, 0, 0, 0, bareDate), note.Transcript[0].StartTime)
+	assert.Equal(time.Date(2026, 5, 24, 0, 0, 0, 0, bareDate), note.Transcript[0].EndTime)
 	assert.JSONEq(string(payload), string(note.Raw))
 }
 
@@ -194,4 +194,15 @@ func TestListNotesOutput_FixtureRoundTrip(t *testing.T) {
 	require.Len(n.FolderMembership, 1)
 	require.Equal("Planning", n.FolderMembership[0].Name)
 	require.Nil(n.FolderMembership[0].ParentFolderID)
+}
+
+func TestNoteTitleDatesTheLocalDay(t *testing.T) {
+	note := &Note{CreatedAt: time.Date(2026, 12, 22, 23, 0, 0, 0, time.UTC)}
+	assert.Equal(t, "Meeting on 2026-12-23", noteTitle(note, time.FixedZone("JST", 9*3600)))
+}
+
+func TestNoteTitleKeepsADateWithNoTime(t *testing.T) {
+	var note Note
+	require.NoError(t, json.Unmarshal([]byte(`{"calendar_event":{"scheduled_start_time":"2026-12-23"}}`), &note))
+	assert.Equal(t, "Meeting on 2026-12-23", noteTitle(&note, time.FixedZone("EST", -5*3600)))
 }

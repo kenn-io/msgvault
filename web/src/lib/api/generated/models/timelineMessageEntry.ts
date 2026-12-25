@@ -6,6 +6,7 @@ import type { TimelineUntrustedText } from "./timelineUntrustedText";
 
 export interface TimelineMessageEntry {
   channel: string;
+  conversation_title?: string;
   direction: string;
   people?: TimelinePerson[];
   subject?: string;

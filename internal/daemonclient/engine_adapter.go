@@ -1081,7 +1081,9 @@ func (e *Engine) SearchDeepWithStats(
 	if err != nil {
 		return nil, err
 	}
-	fields := generatedFilterMessagesQuery(filter, false)
+	fields := generatedFilterMessagesQuery(filter, true)
+	queryParams.Sort = fields.Sort
+	queryParams.Direction = fields.Direction
 	queryParams.Sender = fields.Sender
 	queryParams.SenderName = fields.SenderName
 	queryParams.Recipient = fields.Recipient

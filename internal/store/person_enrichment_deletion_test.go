@@ -147,7 +147,7 @@ func newEnrichmentDeletionFixture(t *testing.T) enrichmentDeletionFixture {
 	person, err := f.store.GetPersonContext(t.Context(), f.person.ID)
 	require.NoError(t, err)
 	run, created, err := f.store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "deletion-disclosed-attempt", RequestedAt: f.now.Add(time.Minute),
+		Kind: "scheduled", RequestedBy: "deletion-disclosed-attempt", RequestedAt: f.now.Add(time.Minute),
 	})
 	require.NoError(t, err)
 	require.True(t, created)
