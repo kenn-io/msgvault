@@ -258,7 +258,7 @@ func (m *draftTextMatcher) matchItem(from int, value string, bold, item, inList 
 	}
 	offset, positions := m.match(from+skip, value)
 	if skip > 0 && inList && (offset < 0 || !draftDecorationOnly(m.plain[from:from+skip+offset], bold, true)) {
-		line, _, _ := strings.Cut(msgmime.StripHTML(strings.ReplaceAll(draftListTag.Split(after, 2)[0], "\n", " ")), "\n") // a list tag also ends the line
+		line, _, _ := strings.Cut(msgmime.StripHTML(collapseDraftText(draftListTag.Split(after, 2)[0], nil)), "\n") // a list tag also ends the line
 		if len(strings.Fields(line)) > 1 {
 			return m.match(from, value)
 		}
