@@ -1,4 +1,4 @@
-package cmd
+package repaircmd
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func newRepairSendersCmd() *cobra.Command {
+func (c Commands) Senders() *cobra.Command {
 	apply := false
 	cmd := &cobra.Command{
 		Use:   "repair-senders",
@@ -25,10 +25,10 @@ The command reads only the local archive. It never contacts a provider and
 never overwrites sender evidence that already exists.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobra(cmd, args)
+			if !c.IsSubprocess() {
+				return c.Proxy(cmd, args)
 			}
-			return runRepairSendersLocal(cmd, apply)
+			return c.runSenders(cmd, apply)
 		},
 	}
 	cmd.Flags().BoolVar(&apply, "apply", false, "write recovered senders")
@@ -49,20 +49,19 @@ type senderRepairPlan struct {
 
 const senderRepairScanBatchSize = 100
 
-func runRepairSendersLocal(cmd *cobra.Command, apply bool) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
+func (c Commands) runSenders(cmd *cobra.Command, apply bool) error {
+	rt, err := c.Local(cmd)
+	if err != nil {
+		return err
 	}
-	cfg := state.cfg
+	cfg := rt.Config
 	ctx := cmd.Context()
 	var (
 		st      *store.Store
 		cleanup func()
-		err     error
 	)
 	if apply {
-		st, cleanup, err = openWritableStoreAndInitForInvocation(ctx, state)
+		st, cleanup, err = rt.OpenWritable(ctx)
 	} else {
 		st, err = store.OpenReadOnly(cfg.DatabaseDSN())
 		cleanup = func() { _ = st.Close() }
@@ -72,7 +71,7 @@ func runRepairSendersLocal(cmd *cobra.Command, apply bool) error {
 	}
 	defer cleanup()
 
-	plan, err := scanAndPlanSenderRepairs(ctx, st, state.logger)
+	plan, err := scanAndPlanSenderRepairs(ctx, st, rt.Logger)
 	if err != nil {
 		return err
 	}
@@ -108,7 +107,7 @@ func runRepairSendersLocal(cmd *cobra.Command, apply bool) error {
 		failures = append(failures, fmt.Errorf("write sender repair result: %w", err))
 	}
 	if repaired > 0 {
-		if err := rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state); err != nil {
+		if err := rt.Refresh(ctx); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -120,7 +119,6 @@ func scanAndPlanSenderRepairs(
 	st *store.Store,
 	logger *slog.Logger,
 ) (*senderRepairPlan, error) {
-	logger = repairLogger(logger)
 	plan := &senderRepairPlan{}
 	var afterMessageID int64
 	for {
@@ -177,8 +175,4 @@ func printSenderRepairPlan(cmd *cobra.Command, plan *senderRepairPlan) error {
 		return fmt.Errorf("write sender repair plan: %w", err)
 	}
 	return nil
-}
-
-func init() {
-	rootCmd.AddCommand(newRepairSendersCmd())
 }

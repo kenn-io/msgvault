@@ -1,15 +1,16 @@
-package cmd
+package repaircmd
 
 import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
@@ -35,7 +36,7 @@ func TestRepairDisplayNamesBumpsParticipantRevisionWithTheRepair(t *testing.T) {
 	require.NoError(err)
 
 	stats := &repairStats{}
-	require.NoError(repairDisplayNames(t.Context(), st, stats, testDiscardLogger()))
+	require.NoError(repairDisplayNames(t.Context(), st, stats, slog.New(slog.DiscardHandler)))
 	after, err := st.ParticipantDisplayNameRevision()
 	require.NoError(err)
 	assert.Equal(before+1, after,
@@ -57,10 +58,10 @@ func TestRepairEncoding_NoScanErrors(t *testing.T) {
 
 	stats := &repairStats{}
 
-	_, err := repairMessageFields(t.Context(), st, stats, testDiscardLogger())
+	_, err := repairMessageFields(t.Context(), st, stats, slog.New(slog.DiscardHandler))
 	require.NoError(err, "repairMessageFields")
-	require.NoError(repairDisplayNames(t.Context(), st, stats, testDiscardLogger()), "repairDisplayNames")
-	require.NoError(repairOtherStrings(t.Context(), st, stats, testDiscardLogger()), "repairOtherStrings")
+	require.NoError(repairDisplayNames(t.Context(), st, stats, slog.New(slog.DiscardHandler)), "repairDisplayNames")
+	require.NoError(repairOtherStrings(t.Context(), st, stats, slog.New(slog.DiscardHandler)), "repairOtherStrings")
 
 	assert.Zero(t, stats.skippedRows, "skippedRows should be 0 for valid data")
 }
@@ -91,8 +92,17 @@ func TestRepairEncodingPreservesAndReportsInvalidMessageIDs(t *testing.T) {
 		require.NoError(err, "insert message")
 	}
 
-	var reembedNeededIDs []int64
-	stderr := captureStderrDuring(t, func() { reembedNeededIDs, err = repairEncoding(t.Context(), st, testDiscardLogger()) })
+	warnings, err := os.CreateTemp(t.TempDir(), "stderr")
+	require.NoError(err)
+	old := os.Stderr
+	t.Cleanup(func() { os.Stderr = old })
+	os.Stderr = warnings
+	reembedNeededIDs, err := repairEncoding(t.Context(), st, slog.New(slog.DiscardHandler))
+	os.Stderr = old
+	require.NoError(warnings.Close())
+	data, readErr := os.ReadFile(warnings.Name())
+	require.NoError(readErr)
+	stderr := string(data)
 	require.NoError(err, "repair encoding")
 	for i, messageID := range messageIDs {
 		var got string
@@ -166,7 +176,7 @@ func TestRepairMessageFields_ReembedNeededIDsAndHiddenTextFlag(t *testing.T) {
 	}
 
 	stats := &repairStats{}
-	ids, err := repairMessageFields(t.Context(), st, stats, testDiscardLogger())
+	ids, err := repairMessageFields(t.Context(), st, stats, slog.New(slog.DiscardHandler))
 	require.NoError(err, "repairMessageFields")
 	var hidden bool
 	require.NoError(db.QueryRowContext(t.Context(), `SELECT hidden_text_present FROM messages WHERE id = 30`).Scan(&hidden))
@@ -219,7 +229,7 @@ func TestRepairOtherStrings_FixesNewColumns(t *testing.T) {
 	require.NoError(err, "insert participant")
 
 	stats := &repairStats{}
-	require.NoError(repairOtherStrings(t.Context(), st, stats, testDiscardLogger()), "repairOtherStrings")
+	require.NoError(repairOtherStrings(t.Context(), st, stats, slog.New(slog.DiscardHandler)), "repairOtherStrings")
 
 	assert.Equal(1, stats.convSourceIDs, "convSourceIDs")
 	assert.Equal(1, stats.emailAddrs, "emailAddrs")
@@ -251,14 +261,14 @@ func TestRepairConversationPreviews_RestoresPreviewStrandedByEarlierRepair(t *te
 	require.NoError(err, "insert previously repaired message")
 
 	stats := &repairStats{}
-	require.NoError(repairConversationPreviews(t.Context(), st, stats, testDiscardLogger()), "repair stranded conversation preview")
+	require.NoError(repairConversationPreviews(t.Context(), st, stats, slog.New(slog.DiscardHandler)), "repair stranded conversation preview")
 	var got string
 	require.NoError(db.QueryRowContext(t.Context(), `SELECT last_message_preview FROM conversations WHERE id = 1`).Scan(&got),
 		"read repaired conversation preview")
 	assert.Equal(want, got, "preview is rederived from the previously repaired latest message")
 	assert.Equal(1, stats.convPreviews, "convPreviews")
 
-	require.NoError(repairConversationPreviews(t.Context(), st, stats, testDiscardLogger()), "rerun preview repair")
+	require.NoError(repairConversationPreviews(t.Context(), st, stats, slog.New(slog.DiscardHandler)), "rerun preview repair")
 	assert.Equal(1, stats.convPreviews, "rerun is idempotent")
 }
 
@@ -291,9 +301,9 @@ func TestRepairConversationPreviews_UsesLatestMessageAfterCollidingRepairs(t *te
 	require.NoError(err, "insert message bodies")
 
 	stats := &repairStats{}
-	_, err = repairMessageFields(t.Context(), st, stats, testDiscardLogger())
+	_, err = repairMessageFields(t.Context(), st, stats, slog.New(slog.DiscardHandler))
 	require.NoError(err, "repair colliding message snippets")
-	require.NoError(repairConversationPreviews(t.Context(), st, stats, testDiscardLogger()), "repair conversation preview")
+	require.NoError(repairConversationPreviews(t.Context(), st, stats, slog.New(slog.DiscardHandler)), "repair conversation preview")
 
 	var older, latest, preview string
 	require.NoError(db.QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE id = 10`).Scan(&older), "read older snippet")
@@ -360,9 +370,9 @@ func TestRepairMessageFields_RegeneratesOnlyInvalidCalendarSnippetFromCanonicalB
 	require.NoError(err, "store unrelated conversation preview")
 
 	stats := &repairStats{}
-	reembedNeededIDs, err := repairMessageFields(t.Context(), st, stats, testDiscardLogger())
+	reembedNeededIDs, err := repairMessageFields(t.Context(), st, stats, slog.New(slog.DiscardHandler))
 	require.NoError(err, "repair message fields")
-	require.NoError(repairConversationPreviews(t.Context(), st, stats, testDiscardLogger()), "repair copied conversation preview")
+	require.NoError(repairConversationPreviews(t.Context(), st, stats, slog.New(slog.DiscardHandler)), "repair copied conversation preview")
 
 	got := make(map[int64]string)
 	resultRows, err := db.QueryContext(t.Context(), `SELECT id, snippet FROM messages WHERE id IN (10, 20, 30, 40, 50, 60, 70)`)
@@ -435,7 +445,7 @@ func TestRepairOtherStrings_RefreshesOwnershipAtomicallyPerBatch(t *testing.T) {
 	revisionBefore, err := st.AccountIdentityRevision()
 	require.NoError(err)
 	stats := &repairStats{}
-	require.NoError(repairOtherStrings(t.Context(), st, stats, testDiscardLogger()), "repairOtherStrings")
+	require.NoError(repairOtherStrings(t.Context(), st, stats, slog.New(slog.DiscardHandler)), "repairOtherStrings")
 	assert.Equal(broken, stats.emailAddrs)
 
 	revisionAfter, err := st.AccountIdentityRevision()
@@ -511,12 +521,8 @@ func TestRepairEncodingCancelledAfterCommittedBatchResetsEmbeddings(t *testing.T
 	runCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	ctx := cancelAfterRepairCommit{Context: runCtx, cancel: cancel, probe: probe.DB(), bad: "subj\x80bad"}
-	state := newInvocation()
-	state.cfg = cfg
-	state.logger = testDiscardLogger()
-	cmd := &cobra.Command{}
-	cmd.SetContext(withInvocation(ctx, state))
-	require.ErrorIs(runRepairEncodingLocal(cmd), context.Canceled)
+	rt := localRuntime(cfg)
+	require.ErrorIs(rt.RepairEncoding(ctx), context.Canceled)
 
 	st, err = store.Open(dbPath)
 	require.NoError(err)

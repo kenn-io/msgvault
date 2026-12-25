@@ -616,6 +616,36 @@ func BuildFullKeepingMailRecords(
 	}, builderOverrides...)
 }
 
+// RefreshAfterWrite publishes committed changes to a stale local analytics cache.
+func RefreshAfterWrite(
+	ctx context.Context, dbPath string, cfg *config.Config, logger *slog.Logger,
+	build func(context.Context, string, string, ...duckdbutil.BuilderOverrides) (*Result, error),
+) error {
+	// Callers refresh after interrupted writes too. Rows the write already
+	// committed must reach the cache even when its context was cancelled.
+	ctx = context.WithoutCancel(ctx)
+	if store.IsPostgresURL(dbPath) {
+		return nil
+	}
+	analyticsDir := cfg.AnalyticsDir()
+	staleness := NeedsBuildContext(ctx, dbPath, analyticsDir)
+	if !staleness.NeedsBuild {
+		return nil
+	}
+	result, err := build(ctx, dbPath, analyticsDir, AnalyticsBuilderOverrides(cfg.Analytics))
+	if err != nil {
+		return fmt.Errorf("refresh analytics cache: %w", err)
+	}
+	switch {
+	case result.Skipped:
+	case result.IdentityOnly:
+		logger.Info("identity datasets refreshed")
+	default:
+		logger.Info("cache rebuilt", "exported", result.ExportedCount)
+	}
+	return nil
+}
+
 // BuildAuto builds the cache for automatic (staleness-derived) callers.
 // Their fullRebuild decision predates the inter-process build lock, so it is
 // re-evaluated once the lock is held: a build another process finished while

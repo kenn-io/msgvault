@@ -211,6 +211,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/reddit \
 	./internal/rederive \
 	./internal/remoteimage \
+	./internal/repaircmd \
 	./internal/roomretention \
 	./internal/savedview \
 	./internal/scheduler \

@@ -1,4 +1,4 @@
-package cmd
+package repaircmd
 
 import (
 	"bytes"
@@ -6,7 +6,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
@@ -21,17 +20,11 @@ import (
 // cache revision for an already-current archive. The fixture uses the archive's
 // real zlib MIME rows rather than a repair stub.
 func TestRunRepairListIDsLocalDryRunApplyAndNoop(t *testing.T) {
-	useRealCacheRebuild(t)
-	cfg := testConfigValue()
 
 	assert := assert.New(t)
 	require := require.New(t)
 	dataDir := t.TempDir()
-	savedCfg := cfg
-	cfg = &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	t.Cleanup(func() { cfg = savedCfg })
+	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
 
 	messageIDs := newListIDRepairArchive(t, cfg)
 	_, err := cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
@@ -45,10 +38,10 @@ func TestRunRepairListIDsLocalDryRunApplyAndNoop(t *testing.T) {
 	assert.Equal(beforeRevision, beforeCacheState.DerivedDataRevision)
 
 	var dryRunOut bytes.Buffer
-	dryRunCmd := &cobra.Command{}
-	dryRunCmd.SetContext(testCtx)
+	dryRunCmd := localCommands(cfg).ListIDs()
+	dryRunCmd.SetArgs([]string{})
 	dryRunCmd.SetOut(&dryRunOut)
-	require.NoError(runRepairListIDsLocal(dryRunCmd, false))
+	require.NoError(dryRunCmd.ExecuteContext(t.Context()))
 	assert.Equal(
 		"List-Id repair dry run: scanned=3 found=1 changed=2 undecodable=1\n"+
 			"Dry run: no rows were modified. Re-run with --apply to write repairs.\n",
@@ -62,10 +55,10 @@ func TestRunRepairListIDsLocalDryRunApplyAndNoop(t *testing.T) {
 		"dry run must not initialize schema or apply pending migrations")
 
 	var applyOut bytes.Buffer
-	applyCmd := &cobra.Command{}
-	applyCmd.SetContext(testCtx)
+	applyCmd := localCommands(cfg).ListIDs()
+	applyCmd.SetArgs([]string{"--apply"})
 	applyCmd.SetOut(&applyOut)
-	require.NoError(runRepairListIDsLocal(applyCmd, true))
+	require.NoError(applyCmd.ExecuteContext(t.Context()))
 	assert.Equal(
 		"List-Id repair applied: scanned=3 found=1 changed=2 undecodable=1\n",
 		applyOut.String())
@@ -79,10 +72,10 @@ func TestRunRepairListIDsLocalDryRunApplyAndNoop(t *testing.T) {
 	assert.Equal(beforeRevision+1, afterCacheState.DerivedDataRevision)
 
 	var noChangeOut bytes.Buffer
-	noChangeCmd := &cobra.Command{}
-	noChangeCmd.SetContext(testCtx)
+	noChangeCmd := localCommands(cfg).ListIDs()
+	noChangeCmd.SetArgs([]string{"--apply"})
 	noChangeCmd.SetOut(&noChangeOut)
-	require.NoError(runRepairListIDsLocal(noChangeCmd, true))
+	require.NoError(noChangeCmd.ExecuteContext(t.Context()))
 	assert.Equal(
 		"List-Id repair applied: scanned=3 found=1 changed=0 undecodable=1\n",
 		noChangeOut.String())
@@ -90,26 +83,19 @@ func TestRunRepairListIDsLocalDryRunApplyAndNoop(t *testing.T) {
 }
 
 func TestRunRepairListIDsLocalApplySurfacesCacheRefreshFailure(t *testing.T) {
-	useRealCacheRebuild(t)
-	cfg := testConfigValue()
 
 	assert := assert.New(t)
 	require := require.New(t)
 	dataDir := t.TempDir()
-	savedCfg := cfg
-	cfg = &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	t.Cleanup(func() { cfg = savedCfg })
+	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
 
 	messageIDs := newListIDRepairArchive(t, cfg)
 	require.NoError(os.WriteFile(cfg.AnalyticsDir(), []byte("not a directory"), 0o600))
 
-	cmd := &cobra.Command{}
-	cmd.SetContext(testCtx)
-	cmd.SetContext(testCtx)
+	cmd := localCommands(cfg).ListIDs()
+	cmd.SetArgs([]string{"--apply"})
 	cmd.SetOut(&bytes.Buffer{})
-	err := runRepairListIDsLocal(cmd, true)
+	err := cmd.ExecuteContext(t.Context())
 	require.Error(err)
 	require.ErrorContains(err, "refresh analytics cache")
 	assert.Equal(
@@ -117,12 +103,8 @@ func TestRunRepairListIDsLocalApplySurfacesCacheRefreshFailure(t *testing.T) {
 		listIDRepairArchiveValue(t, messageIDs.missing, cfg))
 }
 
-func markListIDRepairMigrationPending(t *testing.T, migration string, configs ...*config.Config) {
+func markListIDRepairMigrationPending(t *testing.T, migration string, cfg *config.Config) {
 	t.Helper()
-	cfg := testConfigValue()
-	if len(configs) > 0 && configs[0] != nil {
-		cfg = configs[0]
-	}
 
 	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)
@@ -131,12 +113,8 @@ func markListIDRepairMigrationPending(t *testing.T, migration string, configs ..
 	require.NoError(t, st.Close())
 }
 
-func listIDRepairMigrationApplied(t *testing.T, migration string, configs ...*config.Config) bool {
+func listIDRepairMigrationApplied(t *testing.T, migration string, cfg *config.Config) bool {
 	t.Helper()
-	cfg := testConfigValue()
-	if len(configs) > 0 && configs[0] != nil {
-		cfg = configs[0]
-	}
 
 	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)
@@ -146,41 +124,13 @@ func listIDRepairMigrationApplied(t *testing.T, migration string, configs ...*co
 	return applied
 }
 
-// TestRepairListIDsCommandRoutesThroughDaemonCLIRunner catches bypassing the
-// daemon-owned writer path from a normal CLI parent process.
-func TestRepairListIDsCommandRoutesThroughDaemonCLIRunner(t *testing.T) {
-	server, requests := newDaemonCLIRunnerTestServer(t,
-		func(req daemonCLIRunTestRequest) {
-			assert.Equal(t, []string{"repair-list-ids", "--apply"}, req.Args)
-		},
-		`{"type":"stdout","data":"List-Id repair applied: scanned=1 found=1 changed=1 undecodable=0\n"}`,
-		`{"type":"complete"}`,
-	)
-	testCtx := configureRemoteDaemonForTest(t, server.URL)
-	_ = testCtx
-	t.Setenv(daemonCLISubprocessEnv, "")
-
-	cmd := newRepairListIDsCmd()
-	cmd.SetContext(testCtx)
-	var stdout bytes.Buffer
-	cmd.SetOut(&stdout)
-	cmd.SetArgs([]string{"--apply"})
-	require.NoError(t, cmd.Execute())
-	assert.Equal(t, int32(1), requests.Load())
-	assert.Equal(t, "List-Id repair applied: scanned=1 found=1 changed=1 undecodable=0\n", stdout.String())
-}
-
 type listIDRepairArchiveMessageIDs struct {
 	missing int64
 	stale   int64
 }
 
-func newListIDRepairArchive(t *testing.T, configs ...*config.Config) listIDRepairArchiveMessageIDs {
+func newListIDRepairArchive(t *testing.T, cfg *config.Config) listIDRepairArchiveMessageIDs {
 	t.Helper()
-	cfg := testConfigValue()
-	if len(configs) > 0 && configs[0] != nil {
-		cfg = configs[0]
-	}
 
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	source, err := st.GetOrCreateSource("gmail", "archive@example.test")
@@ -215,12 +165,8 @@ func newListIDRepairArchive(t *testing.T, configs ...*config.Config) listIDRepai
 	return listIDRepairArchiveMessageIDs{missing: missing, stale: stale}
 }
 
-func listIDRepairArchiveValue(t *testing.T, messageID int64, configs ...*config.Config) sql.NullString {
+func listIDRepairArchiveValue(t *testing.T, messageID int64, cfg *config.Config) sql.NullString {
 	t.Helper()
-	cfg := testConfigValue()
-	if len(configs) > 0 && configs[0] != nil {
-		cfg = configs[0]
-	}
 
 	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)
@@ -230,12 +176,8 @@ func listIDRepairArchiveValue(t *testing.T, messageID int64, configs ...*config.
 	return value
 }
 
-func listIDRepairArchiveRevision(t *testing.T, configs ...*config.Config) int64 {
+func listIDRepairArchiveRevision(t *testing.T, cfg *config.Config) int64 {
 	t.Helper()
-	cfg := testConfigValue()
-	if len(configs) > 0 && configs[0] != nil {
-		cfg = configs[0]
-	}
 
 	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)

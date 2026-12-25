@@ -1,14 +1,13 @@
-package cmd
+package repaircmd
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func newRepairListIDsCmd() *cobra.Command {
+func (c Commands) ListIDs() *cobra.Command {
 	var apply bool
 	cmd := &cobra.Command{
 		Use:   "repair-list-ids [--apply]",
@@ -20,29 +19,28 @@ modifying the archive. Pass --apply to write the repaired values. This command
 works entirely offline and never contacts a provider.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobra(cmd, args)
+			if !c.IsSubprocess() {
+				return c.Proxy(cmd, args)
 			}
-			return runRepairListIDsLocal(cmd, apply)
+			return c.runListIDs(cmd, apply)
 		},
 	}
 	cmd.Flags().BoolVar(&apply, "apply", false, "write repaired List-Id values to the archive")
 	return cmd
 }
 
-func runRepairListIDsLocal(cmd *cobra.Command, apply bool) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
+func (c Commands) runListIDs(cmd *cobra.Command, apply bool) error {
+	rt, err := c.Local(cmd)
+	if err != nil {
+		return err
 	}
-	cfg := state.cfg
+	cfg := rt.Config
 	var (
 		st      *store.Store
 		cleanup func()
-		err     error
 	)
 	if apply {
-		st, cleanup, err = openWritableStoreAndInitForInvocation(cmd.Context(), state)
+		st, cleanup, err = rt.OpenWritable(cmd.Context())
 	} else {
 		st, err = store.OpenReadOnly(cfg.DatabaseDSN())
 		cleanup = func() { _ = st.Close() }
@@ -73,13 +71,9 @@ func runRepairListIDsLocal(cmd *cobra.Command, apply bool) error {
 		}
 	}
 	if apply && summary.Changed > 0 {
-		if err := rebuildCacheAfterWrite(cmd.Context(), cfg.DatabaseDSN(), state); err != nil {
+		if err := rt.Refresh(cmd.Context()); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func init() {
-	rootCmd.AddCommand(newRepairListIDsCmd())
 }

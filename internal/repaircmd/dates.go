@@ -1,4 +1,4 @@
-package cmd
+package repaircmd
 
 import (
 	"context"
@@ -22,12 +22,12 @@ import (
 
 const dateRepairSampleLimit = 10
 
-var repairDatesApply bool
-
-var repairDatesCmd = &cobra.Command{
-	Use:   "repair-dates",
-	Short: "Repair missing or implausible email sent dates",
-	Long: `Scan email messages whose stored sent_at is missing, before 1990, or
+func (c Commands) Dates() *cobra.Command {
+	var apply bool
+	cmd := &cobra.Command{
+		Use:   "repair-dates",
+		Short: "Repair missing or implausible email sent dates",
+		Long: `Scan email messages whose stored sent_at is missing, before 1990, or
 more than 30 days in the future. For each candidate, resolve a canonical sent
 time from the Date header, the oldest plausible Received timestamp, or stored
 source metadata. Outlook PST messages imported by v0.28.0 or earlier have an
@@ -38,13 +38,16 @@ so its Date header can still show the wrong year.
 The default is a read-only report. Pass --apply to update the archive, write an
 audit ledger under the data directory, and rebuild the analytics cache for
 SQLite archives. Original source files and remote servers are never modified.`,
-	Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		return runRepairDatesLocal(cmd, repairDatesApply, time.Now().UTC())
-	},
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !c.IsSubprocess() {
+				return c.Proxy(cmd, args)
+			}
+			return c.runDates(cmd, apply, c.Now().UTC())
+		},
+	}
+	cmd.Flags().BoolVar(&apply, "apply", false, "write repaired dates to the archive")
+	return cmd
 }
 
 type plannedDateRepair struct {
@@ -81,18 +84,18 @@ type dateRepairPlan struct {
 	unresolved      []unresolvedDateCandidate
 }
 
-func runRepairDatesLocal(
+func (c Commands) runDates(
 	cmd *cobra.Command,
 	apply bool,
 	now time.Time,
 ) (runErr error) {
 	ctx := cmd.Context()
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
+	rt, err := c.Local(cmd)
+	if err != nil {
+		return err
 	}
-	cfg := state.cfg
-	st, cleanup, err := openWritableStoreAndInitForInvocation(ctx, state)
+	cfg := rt.Config
+	st, cleanup, err := rt.OpenWritable(ctx)
 	if err != nil {
 		return err
 	}
@@ -582,14 +585,4 @@ func writeDateRepairLedger(path string, ledger *dateRepairLedger) error {
 		return fmt.Errorf("publish ledger: %w", err)
 	}
 	return nil
-}
-
-func init() {
-	repairDatesCmd.Flags().BoolVar(
-		&repairDatesApply,
-		"apply",
-		false,
-		"write repaired dates to the archive",
-	)
-	rootCmd.AddCommand(repairDatesCmd)
 }

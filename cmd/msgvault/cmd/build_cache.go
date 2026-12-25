@@ -397,34 +397,10 @@ var buildCacheAfterWrite = cachebuild.BuildAuto
 // write operation. Cache maintenance is part of the operation result: SQLite
 // remains authoritative, but callers must surface any refresh failure.
 func rebuildCacheAfterWrite(ctx context.Context, dbPath string, state *invocation) error {
-	// Callers refresh after interrupted writes too. Rows the write already
-	// committed must reach the cache even when its context was cancelled.
-	ctx = context.WithoutCancel(ctx)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	cfg := state.cfg
-	logger := repairLogger(state.logger)
-	if store.IsPostgresURL(dbPath) {
-		return nil
-	}
-	analyticsDir := cfg.AnalyticsDir()
-	staleness := cachebuild.NeedsBuildContext(ctx, dbPath, analyticsDir)
-	if !staleness.NeedsBuild {
-		return nil
-	}
-	result, err := buildCacheAfterWrite(ctx, dbPath, analyticsDir, cachebuild.AnalyticsBuilderOverrides(cfg.Analytics))
-	if err != nil {
-		return fmt.Errorf("refresh analytics cache: %w", err)
-	}
-	switch {
-	case result.Skipped:
-	case result.IdentityOnly:
-		logger.Info("identity datasets refreshed")
-	default:
-		logger.Info("cache rebuilt", "exported", result.ExportedCount)
-	}
-	return nil
+	return cachebuild.RefreshAfterWrite(ctx, dbPath, state.cfg, repairLogger(state.logger), buildCacheAfterWrite)
 }
 
 // rebuildCacheAfterManualSync applies the same minimum interval as scheduled
