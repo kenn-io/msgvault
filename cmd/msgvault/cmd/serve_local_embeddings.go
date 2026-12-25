@@ -509,11 +509,26 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 			return err
 		}
 	}
-	publicationErr := c.publishText(nextCtx, vf, &state, named)
-	if live == nil {
-		publishVisualVectorFeatures(c.store, c.server, c.scheduler, vf, &state)
+	deferPublish := !startup && named != nil
+	publish := func() error {
+		err := c.publishText(nextCtx, vf, &state, named)
+		if live == nil {
+			publishVisualVectorFeatures(c.store, c.server, c.scheduler, vf, &state)
+		}
+		return err
 	}
-	defer func() { result = errors.Join(result, publicationErr) }()
+	published := false
+	if !deferPublish {
+		publicationErr := publish()
+		published = true
+		defer func() { result = errors.Join(result, publicationErr) }()
+	} else {
+		defer func() {
+			if !published && live == nil {
+				_ = vf.Close()
+			}
+		}()
+	}
 	releaseGate()
 	releaseGate = func() {}
 
@@ -522,6 +537,9 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	run := func(args ...string) error {
 		stderr := &childStderr{w: io.Discard}
 		buildCtx := c.server.WithPublishedVectorConfig(workCtx)
+		if deferPublish {
+			buildCtx = api.WithVectorConfig(workCtx, vf.Cfg)
+		}
 		if retry {
 			buildCtx = context.WithValue(buildCtx, setupRetryConfigKey{}, true)
 		}
@@ -547,7 +565,14 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	case (startup && !activeExists && !buildingExists) || (!startup && (errors.Is(err, vector.ErrNoActiveGeneration) || active.Fingerprint != fingerprint)):
 		args = append(args, "--full-rebuild")
 	}
-	return run(args...)
+	if err := run(args...); err != nil {
+		return err
+	}
+	if deferPublish {
+		published = true
+		return publish()
+	}
+	return nil
 }
 
 // Log the full command output, then surface only its final error line.
