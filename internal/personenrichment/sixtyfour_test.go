@@ -48,7 +48,9 @@ func TestSixtyfourAsyncLifecycleUsesExactWireAndSurvivesRestart(t *testing.T) {
 				},
 				"struct": {
 					"attribute:score": {"description":"Synthetic public score","type":"int"},
-					"attribute:summary": "Synthetic public profile summary"
+					"attribute:summary": "Synthetic public profile summary",
+					"name": "The individual's full name",
+					"company": "The company the individual works at"
 				},
 				"tier": "medium"
 			}`, string(body))
@@ -196,7 +198,7 @@ func TestSixtyfourRejectsUndocumentedIdentityCitationAndVersionFields(t *testing
 	for _, field := range fields {
 		t.Run(strings.SplitN(field, `"`, 3)[1], func(t *testing.T) {
 			body := bytes.Replace(sixtyfourFixture(t, "sixtyfour_complete.json"),
-				[]byte(`"findings": []`), []byte(field+`, "findings": []`), 1)
+				[]byte(`"confidence_score": 9`), []byte(field+`, "confidence_score": 9`), 1)
 			provider, attempt, closeServer := sixtyfourPollProvider(
 				t, http.StatusOK, "application/json", body, "")
 			defer closeServer()
@@ -211,31 +213,17 @@ func TestSixtyfourRejectsUndocumentedIdentityCitationAndVersionFields(t *testing
 
 func TestSixtyfourRequiresDocumentedEmptyFindings(t *testing.T) {
 	for _, test := range []struct {
-		name        string
-		replacement string
+		name     string
+		findings string
 	}{
-		{"missing", ""},
 		{"null", `"findings": null`},
 		{"nonempty", `"findings": [{"synthetic":"unsupported"}]`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			checks := assert.New(t)
 			requirements := require.New(t)
-			body := sixtyfourFixture(t, "sixtyfour_complete.json")
-			if test.name == "missing" {
-				var envelope map[string]json.RawMessage
-				requirements.NoError(json.Unmarshal(body, &envelope))
-				var result map[string]json.RawMessage
-				requirements.NoError(json.Unmarshal(envelope["result"], &result))
-				delete(result, "findings")
-				resultBody, err := json.Marshal(result)
-				requirements.NoError(err)
-				envelope["result"] = resultBody
-				body, err = json.Marshal(envelope)
-				requirements.NoError(err)
-			} else {
-				body = bytes.Replace(body, []byte(`"findings": []`), []byte(test.replacement), 1)
-			}
+			body := bytes.Replace(sixtyfourFixture(t, "sixtyfour_complete.json"),
+				[]byte(`"confidence_score": 9`), []byte(`"confidence_score": 9, `+test.findings), 1)
 			provider, attempt, closeServer := sixtyfourPollProvider(
 				t, http.StatusOK, "application/json", body, "")
 			defer closeServer()
@@ -244,6 +232,31 @@ func TestSixtyfourRequiresDocumentedEmptyFindings(t *testing.T) {
 			var providerErr *personenrichment.ProviderError
 			requirements.ErrorAs(err, &providerErr)
 			checks.Equal(personenrichment.FailureInvalidOutput, providerErr.Class)
+		})
+	}
+}
+
+func TestSixtyfourSavesAnswersWithMissingValues(t *testing.T) {
+	for _, test := range []struct {
+		name, old, replacement string
+		claims                 int
+		cost                   personenrichment.Cost
+	}{
+		{"no charge amount", `"charge_amount": 12,`, "", 2, personenrichment.Cost{}},
+		{"null charge amount", `"charge_amount": 12`, `"charge_amount": null`, 2, personenrichment.Cost{}},
+		{"null value", `"attribute:score": 42`, `"attribute:score": null`, 1,
+			personenrichment.Cost{Currency: "USD", AmountMicros: 120_000}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := bytes.Replace(sixtyfourFixture(t, "sixtyfour_complete.json"),
+				[]byte(test.old), []byte(test.replacement), 1)
+			provider, attempt, closeServer := sixtyfourPollProvider(
+				t, http.StatusOK, "application/json", body, "")
+			defer closeServer()
+			result, err := provider.Poll(t.Context(), attempt)
+			require.NoError(t, err)
+			assert.Len(t, result.Claims, test.claims)
+			assert.Equal(t, test.cost, result.Cost)
 		})
 	}
 }
@@ -281,7 +294,9 @@ func TestSixtyfourGeneratedStructUsesDocumentedTypes(t *testing.T) {
 			"attribute:integer":{"description":"Integer value","type":"int"},
 			"attribute:real":{"description":"Real value","type":"float"},
 			"attribute:boolean":{"description":"Boolean value","type":"bool"},
-			"attribute:list":{"description":"Text list","type":"list[str]"}
+			"attribute:list":{"description":"Text list","type":"list[str]"},
+			"name":"The individual's full name",
+			"company":"The company the individual works at"
 		}`, string(body.Struct))
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(sixtyfourFixture(t, "sixtyfour_start.json"))

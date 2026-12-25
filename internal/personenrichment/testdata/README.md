@@ -29,8 +29,8 @@ accessed 2026-08-22.
 - `sixtyfour_start.json` covers the opaque task ID and uppercase start status.
 - `sixtyfour_pending.json` covers a non-terminal poll response.
 - `sixtyfour_complete.json` covers requested structured data, the documented
-  global confidence score, deprecated empty findings, and a whole-US-cent
-  charge.
+  global confidence score, the credit charge, and the deprecated
+  whole-US-cent charge.
 - `sixtyfour_error.json` covers a lowercase terminal job status and safe error
   field.
 

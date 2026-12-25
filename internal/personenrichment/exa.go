@@ -653,7 +653,13 @@ func exaTypedValues(
 	}
 }
 
+// exaSubmittedValues returns no values for an absent, null, or blank value.
 func exaSubmittedValues(target personfacts.TargetDescriptor, raw jsontext.Value) ([]jsontext.Value, error) {
+	var text string
+	if len(raw) == 0 || raw.Kind() == 'n' ||
+		raw.Kind() == '"' && json.Unmarshal(raw, &text) == nil && strings.TrimSpace(text) == "" {
+		return nil, nil
+	}
 	if target.Cardinality == personfacts.CardinalitySingle {
 		return []jsontext.Value{append(jsontext.Value(nil), raw...)}, nil
 	}

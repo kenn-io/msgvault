@@ -98,14 +98,16 @@ type sixtyfourPollResponse struct {
 	Status       string                    `json:"status"`
 	Result       *sixtyfourCompletedResult `json:"result"`
 	ChargeAmount jsontext.Value            `json:"charge_amount"`
-	TaskType     string                    `json:"task_type"`
-	Error        string                    `json:"error"`
+	// ChargeCredits is Sixtyfour's own unit; msgvault doesn't price it.
+	ChargeCredits jsontext.Value `json:"charge_credits"`
+	TaskType      string         `json:"task_type"`
+	Error         string         `json:"error"`
 }
 
 type sixtyfourCompletedResult struct {
 	StructuredData  map[string]jsontext.Value `json:"structured_data"`
 	ConfidenceScore jsontext.Value            `json:"confidence_score"`
-	Findings        *[]jsontext.Value         `json:"findings"`
+	Findings        jsontext.Value            `json:"findings"`
 	Notes           string                    `json:"notes"`
 	References      map[string]string         `json:"references"`
 }
@@ -127,8 +129,12 @@ func (p *sixtyfourProvider) Start(ctx context.Context, request Request) (Attempt
 	if err != nil {
 		return Attempt{}, err
 	}
+	// The hash covers the requested targets only, so jobs started before the
+	// identity fields were added keep polling.
 	digest := sha256.Sum256(generatedStruct)
 	schemaHash := hex.EncodeToString(digest[:])
+	fields["name"] = "The individual's full name"
+	fields["company"] = "The company the individual works at"
 	programFingerprint, err := ProgramFingerprint(ProgramDescriptor{
 		HostMappingVersion: HostClaimMappingVersion, AdapterVersion: SixtyfourAdapterVersionV1,
 		WireSchemaVersion: SixtyfourWireSchemaV1, GeneratedSchema: true,
@@ -366,7 +372,12 @@ func decodeSixtyfourCompleted(
 	charge jsontext.Value,
 	attempt Attempt,
 ) (Result, error) {
-	if len(wire.StructuredData) == 0 || wire.Findings == nil || len(*wire.Findings) != 0 ||
+	var findings []jsontext.Value
+	if len(wire.Findings) != 0 && (json.Unmarshal(wire.Findings, &findings) != nil ||
+		findings == nil || len(findings) != 0) {
+		return Result{}, errors.New("invalid Sixtyfour completed result")
+	}
+	if len(wire.StructuredData) == 0 ||
 		!validSixtyfourReferences(wire.References) {
 		return Result{}, errors.New("invalid Sixtyfour completed result")
 	}
@@ -415,8 +426,11 @@ func decodeSixtyfourCompleted(
 			return Result{}, errors.New("sixtyfour output target is not in the persisted request")
 		}
 		values, valueErr := exaSubmittedValues(target, wire.StructuredData[key])
-		if valueErr != nil || len(values) == 0 {
+		if valueErr != nil {
 			return Result{}, errors.New("unsupported Sixtyfour result value")
+		}
+		if len(values) == 0 {
+			continue
 		}
 		targetClaims, claimErr := sixtyfourClaims(target, values, factConfidence)
 		if claimErr != nil {
@@ -488,8 +502,9 @@ func parseSixtyfourConfidence(value jsontext.Value) (int, error) {
 }
 
 func sixtyfourCost(value jsontext.Value) (Cost, error) {
-	if len(value) == 0 {
-		return Cost{}, errors.New("missing Sixtyfour charge amount")
+	// charge_amount is deprecated; without it the cost is unknown.
+	if len(value) == 0 || value.Kind() == 'n' {
+		return Cost{}, nil
 	}
 	cents, err := strconv.ParseInt(value.String(), 10, 64)
 	if err != nil || cents < 0 || cents > math.MaxInt64/10_000 {
