@@ -17,7 +17,7 @@ describe('format', () => {
       vi.unstubAllEnvs();
     }
   });
-  it.each([[120, '120 B'], [3 * 1024, '3 KB'], [1.5 * 1024 * 1024, '1.5 MB'], [3435973837, '3.2 GB'], [2 * 1024 ** 4, '2.0 TB']])('formats %d bytes', (value, want) => {
+  it.each([[120, '120 B'], [3 * 1024, '3 KB'], [1.5 * 1024 * 1024, '1.5 MB'], [3435973837, '3.2 GB'], [2 * 1024 ** 4, '2.0 TB'], [1024 ** 2 - 1, '1.0 MB'], [1024 ** 3 - 1, '1.0 GB'], [1024 ** 4 - 1, '1.0 TB']])('formats %d bytes', (value, want) => {
     expect(formatBytes(value)).toBe(want);
   });
   it('formats short dates and date times with the year only for earlier years', () => {
