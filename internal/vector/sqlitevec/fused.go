@@ -11,15 +11,14 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
 	"go.kenn.io/kit/search/rrf"
 
 	"go.kenn.io/msgvault/internal/identityindex"
-	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -134,12 +133,7 @@ func (b *Backend) fuseSignals(
 		hit.RRFScore = result.Score
 		hits[i] = hit
 	}
-	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].RRFScore != hits[j].RRFScore {
-			return hits[i].RRFScore > hits[j].RRFScore
-		}
-		return hits[i].MessageID < hits[j].MessageID
-	})
+	vector.SortFusedHits(hits)
 	if req.SubjectBoost > 1 && len(req.SubjectTerms) > 0 {
 		b.applySubjectBoost(ctx, hits, req.SubjectTerms, req.SubjectBoost)
 	}
@@ -230,6 +224,9 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 		}
 		conversationSQL = `AND m.conversation_id IN (SELECT value FROM json_each(:conversation_ids))`
 	}
+	if scope := req.Filter.ConversationScope.Condition("m."); scope != "" {
+		conversationSQL += " AND " + scope
+	}
 	var exactMessageTypes []string
 	includeLegacyEmail := false
 	for _, value := range req.Filter.MessageTypes {
@@ -296,7 +293,7 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 	if len(req.Filter.SubjectSubstrings) > 0 {
 		patterns := make([]string, len(req.Filter.SubjectSubstrings))
 		for i, term := range req.Filter.SubjectSubstrings {
-			patterns[i] = "%" + strings.ToLower(escapeLikeSubject(term)) + "%"
+			patterns[i] = "%" + escapeLikeSubject(term) + "%"
 		}
 		buf, err := json.Marshal(patterns, json.Deterministic(true))
 		if err != nil {
@@ -392,7 +389,7 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 			return nil, false, fmt.Errorf("encode filename filters: %w", err)
 		}
 		filenamePatterns = string(buf)
-		filenameSQL = fmt.Sprintf(`AND NOT EXISTS (SELECT 1 FROM json_each(:filename_patterns) fp WHERE NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND %s(fa.filename) LIKE %s(fp.value) ESCAPE '\'))`, sqliteutil.UnicodeLowerFunction, sqliteutil.UnicodeLowerFunction)
+		filenameSQL = fmt.Sprintf(`AND NOT EXISTS (SELECT 1 FROM json_each(:filename_patterns) fp WHERE NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND %s(fa.filename) LIKE %s(fp.value) ESCAPE '\'))`, sqliteutil.FoldFunction, sqliteutil.FoldFunction)
 	}
 
 	filterWhere := fmt.Sprintf(`%s
@@ -413,12 +410,12 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
        AND (:smaller_than IS NULL OR m.size_estimate < :smaller_than)
        AND (:subject_patterns IS NULL OR NOT EXISTS (
              SELECT 1 FROM json_each(:subject_patterns) sp
-              WHERE m.subject IS NULL OR %s(m.subject) NOT LIKE sp.value ESCAPE '\'))
+              WHERE m.subject IS NULL OR %s(m.subject) NOT LIKE %s(sp.value) ESCAPE '\'))
 	   %s
 	   %s`,
 		b.liveMessageWhere("m"), conversationSQL, messageTypeSQL, senderGroupSQL, senderExactGroupSQL,
 		recipientAnyGroupSQL, toGroupSQL, ccGroupSQL, bccGroupSQL,
-		sqliteutil.UnicodeLowerFunction, labelGroupSQL, listIDSQL+"\n"+filenameSQL)
+		sqliteutil.FoldFunction, sqliteutil.FoldFunction, labelGroupSQL, listIDSQL+"\n"+filenameSQL)
 	var senderArgs []any
 	// Resolve sender terms before building the fused query, and bind at most one
 	// ID set per direction. SQLite expands the filtered CTE at each reference,
@@ -481,7 +478,7 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 		)`
 	}
 	var accountArgs []any
-	if clauses := search.AccountScopeConditionsBound(req.Filter.AccountScopes, "m", func(v any) string {
+	if clauses := search.CandidateConditionsBound(req.Filter.AccountScopes, req.Filter.ParticipantGroups, req.Filter.DomainGroups, "m", func(v any) string {
 		name := fmt.Sprintf("account_scope_%d", len(accountArgs))
 		accountArgs = append(accountArgs, sql.Named(name, v))
 		return ":" + name
@@ -608,8 +605,7 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 		// Render the dialect-neutral terms into the FTS5 MATCH arg
 		// (quoted, prefix-* terms). nil ftsArg → the CTE's
 		// `:fts_query IS NOT NULL` guard skips the BM25 leg.
-		_, arg := query.SQLiteQueryDialect{}.BuildFTSTerm(req.FTSTerms)
-		ftsArg = arg
+		ftsArg = sqldialect.SQLiteFTSExpr(req.FTSTerms, " OR ")
 	}
 
 	// When the subject boost is active, the SQL LIMIT must not cut
@@ -856,7 +852,7 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 
 // senderTermMessageIDs returns the ids of messages that match one from: value.
 func (b *Backend) senderTermMessageIDs(ctx context.Context, conn *sql.DB, term string) (map[int64]struct{}, error) {
-	matching, args := search.SenderMatching(term, (&store.SQLiteDialect{}).UnicodeLowerExpression,
+	matching, args := search.SenderMatching(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression,
 		"messages", "message_recipients", "participants", nil, b.senderEligibility())
 	rows, err := conn.QueryContext(ctx, matching, args...)
 	if err != nil {
@@ -1131,18 +1127,7 @@ func labelGroupClauses(groups [][]int64) (string, []any, error) {
 	return sb.String(), args, nil
 }
 
-// applySubjectBoost multiplies the RRF score of each hit whose
-// subject contains any of the supplied (already-lowercased) terms as
-// a case-insensitive substring, then re-sorts hits by RRF score so
-// the boosted entries float to the top. Sets SubjectBoosted=true on
-// the hits that received the multiplier so callers (the API explain
-// surface, MCP responses) can report it back to the user.
-//
-// Subjects are fetched in one batch query against the main DB; the
-// fused query intentionally does not include them so we keep the
-// CTE column shape stable. Failures in the subject lookup are
-// logged-and-ignored — the hits remain in their pre-boost order
-// rather than dropping the response.
+// Keep the original order if subject lookup fails.
 func (b *Backend) applySubjectBoost(ctx context.Context, hits []vector.FusedHit, subjectTerms []string, boost float64) {
 	if len(hits) == 0 || len(subjectTerms) == 0 || boost <= 1.0 {
 		return
@@ -1157,31 +1142,7 @@ func (b *Backend) applySubjectBoost(ctx context.Context, hits []vector.FusedHit,
 		// caller will see unboosted scores and can retry.
 		return
 	}
-	for i := range hits {
-		subj := subjects[hits[i].MessageID]
-		if subj == "" {
-			continue
-		}
-		lower := strings.ToLower(subj)
-		for _, term := range subjectTerms {
-			if term == "" {
-				continue
-			}
-			if strings.Contains(lower, term) {
-				hits[i].RRFScore *= boost
-				hits[i].SubjectBoosted = true
-				break
-			}
-		}
-	}
-	// Re-sort by RRF DESC, message_id ASC so post-boost ordering
-	// matches the SQL CTE's tiebreak rule.
-	sort.SliceStable(hits, func(i, j int) bool {
-		if hits[i].RRFScore != hits[j].RRFScore {
-			return hits[i].RRFScore > hits[j].RRFScore
-		}
-		return hits[i].MessageID < hits[j].MessageID
-	})
+	vector.BoostSubjects(hits, subjects, subjectTerms, boost)
 }
 
 // batchGetSubjects loads m.subject for the given ids in a single

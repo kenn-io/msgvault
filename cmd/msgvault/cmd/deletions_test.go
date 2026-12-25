@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -667,7 +669,7 @@ func TestBuildDeleteStagedPlanRejectsMethodFlagMismatch(t *testing.T) {
 	})
 	require.Error(err, "trash-flag resume of a permanent batch must be refused")
 	assert.Contains(err.Error(), "must be resumed with it")
-	assert.Contains(err.Error(), "--permanent")
+	assert.Contains(err.Error(), "msgvault delete-staged "+batch.ID+" --permanent")
 
 	// The same batch plans cleanly once the flag matches the stored method.
 	plan, err := buildDeleteStagedPlan(deleteStagedPlanOptions{
@@ -676,6 +678,12 @@ func TestBuildDeleteStagedPlanRejectsMethodFlagMismatch(t *testing.T) {
 	})
 	require.NoError(err, "matching flag plans cleanly")
 	assert.Contains(plan.Stdout, "PERMANENT DELETE", "summary describes the confirmed method")
+	assert.Contains(plan.Stdout, batch.ID+": 1 messages - resumed batch\n")
+
+	claimed.Execution.Method = deletion.MethodTrash
+	err = assertDeleteStagedMethodMatchesFlag([]*deletion.Manifest{claimed}, true)
+	require.Error(err)
+	assert.Contains(err.Error(), "'msgvault delete-staged "+batch.ID+"'")
 }
 
 func TestPlanCLIDeleteStagedReportsDeletionScopeEscalation(t *testing.T) {
@@ -860,4 +868,166 @@ func TestPlanCLIDeleteStagedEscalatesLegacyGmailTokenForPermanentDelete(t *testi
 	require.NoError(err, "planCLIDeleteStaged")
 	assert.True(got.NeedsScopeEscalation, "legacy token must require foreground deletion scope escalation")
 	assert.Equal("PERMISSION UPGRADE REQUIRED", got.ScopeEscalationHeadline, "scope headline")
+}
+
+func TestDeleteStagedRetryFailures(t *testing.T) {
+	for _, interrupt := range []bool{false, true} {
+		t.Run("interrupt-"+strconv.FormatBool(interrupt), func(t *testing.T) {
+			token, restore := seedTokenEnv(t, gmailOnlyTokenJSON)
+			defer restore()
+			dir := filepath.Dir(filepath.Dir(token))
+			cfg := lifecycleTestConfig(dir)
+			cfg.OAuth.ClientSecrets = filepath.Join(dir, "client_secret.json")
+			ctx, cancel := context.WithCancel(withStoreResolverConfig(t, cfg))
+			defer cancel()
+			t.Setenv(remoteDeleteEnvVar, "1")
+			t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+			resetDeleteStagedRoutingGlobals(t)
+			st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+			src, err := st.GetOrCreateSource("gmail", scopeEscalationAccount)
+			require.NoError(t, err)
+			require.NoError(t, st.Close())
+			mgr, err := deletion.NewManager(filepath.Join(dir, "deletions"))
+			require.NoError(t, err)
+			stage := func(ids ...string) {
+				m := deletion.NewManifestForSource("retry", ids, deletion.SourceReference{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier})
+				if !interrupt {
+					m = deletion.NewManifest("retry", ids)
+				}
+				require.NoError(t, mgr.SaveManifest(m))
+			}
+			stage("a", "b")
+			if interrupt {
+				stage("c", "d")
+			}
+			old := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = old })
+			var calls []string
+			http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
+				calls = append(calls, req.URL.Path)
+				code, body := http.StatusOK, `{}`
+				if len(calls) == 1 {
+					code, body = http.StatusBadRequest, `{"error":{"code":400,"message":"injected"}}`
+				}
+				if interrupt && len(calls) == 3 {
+					cancel()
+					return nil, context.Canceled
+				}
+				return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			})
+			run := func(args ...string) (string, error) {
+				cmd := newDeleteStagedRoutingTestCommand()
+				cmd.SetContext(ctx)
+				var output bytes.Buffer
+				cmd.SetOut(&output)
+				cmd.SetErr(io.Discard)
+				cmd.SetArgs(args)
+				stop := captureStdout(t)
+				err := cmd.Execute()
+				if err != nil {
+					err = fmt.Errorf("execute delete-staged: %w", err)
+				}
+				return output.String() + stop(), err
+			}
+			out, err := run("--yes", "--account", src.Identifier)
+			deleteAccount = ""
+			require.ErrorContains(t, err, "retry with:\nmsgvault delete-staged ")
+			assert.NotContains(t, out, "Deletion complete!")
+			if interrupt {
+				assert.Contains(t, out, "Interrupted")
+				return
+			}
+			assert.Contains(t, err.Error(), "--source-id "+strconv.FormatInt(src.ID, 10))
+			failed, err := mgr.ListFailed()
+			require.NoError(t, err)
+			require.Len(t, failed, 1)
+			assert.Equal(t, &deletion.SourceReference{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}, failed[0].Source)
+			var list bytes.Buffer
+			require.NoError(t, runListDeletionsForManager(mgr, &list))
+			assert.Contains(t, list.String(), "Failed:")
+			assert.NotContains(t, list.String(), "In Progress:")
+			assert.Contains(t, list.String(), "partly failed (1 deleted, 1 failed)")
+			out, err = run("--dry-run")
+			require.NoError(t, err)
+			assert.Contains(t, out, "Messages: 1")
+			assert.Contains(t, out, ": 1 messages - retry")
+			out, err = run("--yes")
+			require.NoError(t, err)
+			assert.Contains(t, out, "[1/1] retry (1 messages)")
+			assert.Contains(t, out, "Deletion complete!")
+			require.Len(t, calls, 3)
+			assert.Equal(t, calls[0], calls[2])
+		})
+	}
+}
+
+func TestDeleteStagedMixedFailedMethods(t *testing.T) {
+	dir := t.TempDir()
+	ctx := withStoreResolverConfig(t, lifecycleTestConfig(dir))
+	mgr, err := deletion.NewManager(filepath.Join(dir, "deletions"))
+	require.NoError(t, err)
+	opts := deleteStagedPlanOptions{Invocation: invocationFromContext(ctx), RemoteDeleteEnabled: true}
+	var ids []string
+	for _, method := range []deletion.Method{deletion.MethodTrash, deletion.MethodDelete} {
+		msg := string(method)
+		m := deletion.NewManifest(msg, []string{msg})
+		m.Filters.Account = "first@example.com"
+		m.Status = deletion.StatusFailed
+		m.Execution = &deletion.Execution{Method: method, Failed: 1, FailedIDs: m.GmailIDs, LastProcessedIndex: 1}
+		require.NoError(t, mgr.SaveManifest(m))
+		ids = append(ids, m.ID)
+	}
+	for i, id := range ids {
+		opts.Permanent = i == 1
+		for _, opts.DryRun = range []bool{false, true} {
+			plan, err := buildDeleteStagedPlan(opts)
+			if assert.NoError(t, err, "permanent=%t dry-run=%t", opts.Permanent, opts.DryRun) {
+				assert.Equal(t, []string{id}, plan.PlannedBatchIDs)
+			}
+		}
+	}
+	plan, err := buildDeleteStagedPlan(deleteStagedPlanOptions{Invocation: opts.Invocation, List: true})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, ids, plan.PlannedBatchIDs)
+}
+
+func TestDeleteStagedPrioritizesNewWorkAndCancelsRetry(t *testing.T) {
+	dir := t.TempDir()
+	ctx := withStoreResolverConfig(t, lifecycleTestConfig(dir))
+	mgr, err := deletion.NewManager(filepath.Join(dir, "deletions"))
+	require.NoError(t, err)
+	m := deletion.NewManifest("legacy", []string{"a"})
+	m.Status = deletion.StatusFailed
+	m.Execution = &deletion.Execution{Method: deletion.MethodTrash, Failed: 1, FailedIDs: []string{"a"}, LastProcessedIndex: 1}
+	require.NoError(t, mgr.SaveManifest(m))
+	plan, err := buildDeleteStagedPlan(deleteStagedPlanOptions{Invocation: invocationFromContext(ctx), SourceIDSet: true, SourceID: 2, ResolvedSourceIdentifier: "other@example.com", ResolvedSourceType: "gmail", Yes: true, RemoteDeleteEnabled: true})
+	require.NoError(t, err)
+	assert.Empty(t, plan.PlannedBatchIDs)
+
+	retry := deletion.NewManifestForSource("retry", []string{"a", "b"}, deletion.SourceReference{
+		ID: 1, Type: "gmail", Identifier: "first@example.com",
+	})
+	retry.Filters.Account = "first@example.com"
+	retry.Status = deletion.StatusFailed
+	retry.Execution = &deletion.Execution{Method: deletion.MethodDelete, Succeeded: 1, Failed: 1, FailedIDs: []string{"b"}, LastProcessedIndex: 2}
+	require.NoError(t, mgr.SaveManifest(retry))
+	fresh, err := mgr.CreateManifest("fresh", []string{"c"}, deletion.Filters{Account: "second@example.com"})
+	require.NoError(t, err)
+	opts := deleteStagedPlanOptions{Invocation: invocationFromContext(ctx), RemoteDeleteEnabled: true}
+	plan, err = buildDeleteStagedPlan(opts)
+	require.NoError(t, err)
+	assert.Equal(t, []string{fresh.ID}, plan.PlannedBatchIDs)
+	opts.Account = retry.Filters.Account
+	_, err = buildDeleteStagedPlan(opts)
+	require.ErrorContains(t, err, "msgvault delete-staged "+retry.ID+" --permanent")
+	opts.Permanent = true
+	plan, err = buildDeleteStagedPlan(opts)
+	require.NoError(t, err)
+	assert.Equal(t, []string{retry.ID}, plan.PlannedBatchIDs)
+	assert.Contains(t, plan.Stdout, "Messages: 1")
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	cmd := newDeleteStagedRoutingTestCommand()
+	cmd.SetContext(ctx)
+	require.NoError(t, runCancelDeletion(cmd, []string{retry.ID}))
+	assert.True(t, mgr.ManifestCancelled(retry.ID))
 }

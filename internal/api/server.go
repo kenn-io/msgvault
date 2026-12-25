@@ -25,6 +25,9 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/inlinecache"
+	"go.kenn.io/msgvault/internal/api/readgate"
+	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
@@ -277,12 +280,12 @@ type Server struct {
 	}
 	nativeMCP nativeMCPHandlers
 
-	// statsSnapshots bounds /stats latency under load (see snapshotCache).
+	// statsSnapshots bounds /stats latency under load (see readgate.SnapshotCache).
 	// Background computations run on importContext, the server-lifetime
 	// context that Shutdown cancels.
-	statsSnapshots snapshotCache[*StoreStats]
+	statsSnapshots readgate.SnapshotCache[*StoreStats]
 	// virtualAccountSnapshots bounds the account picker catalog the same way.
-	virtualAccountSnapshots  snapshotCache[map[int64][]store.VirtualAccount]
+	virtualAccountSnapshots  readgate.SnapshotCache[map[int64][]store.VirtualAccount]
 	statsSnapshotWait        time.Duration
 	identityCacheRefreshWait time.Duration
 	identityRefresh          identityCacheRefresher
@@ -462,7 +465,7 @@ type Server struct {
 	// POST /api/v1/backup/freeze/begin. backupReads tracks and gates HTTP API
 	// reads across that window. See backup_freeze.go.
 	backupFreeze backupFreezeState
-	backupReads  backupReadGate
+	backupReads  readgate.Gate
 	// blobStore serves attachment bytes for handleCLIAttachment. Nil in tests
 	// and embedded callers that construct a Server without options, which
 	// fall back to the legacy loose-file open.
@@ -480,8 +483,8 @@ type Server struct {
 	// resolver and dialer.
 	remoteImages *remoteimage.Fetcher
 	// inlineCache parses each message's raw MIME once and serves every cid: from
-	// that result, collapsing the per-cid fan-out (see inline_cache.go).
-	inlineCache *inlineParseCache
+	// that result, collapsing the per-cid fan-out (see package inlinecache).
+	inlineCache *inlinecache.Cache
 	spaHandler  http.Handler
 	// telemetryCapture serves POST /api/v1/telemetry/events.
 	telemetryCapture http.Handler
@@ -750,9 +753,9 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		operationHistoryReader:    opts.OperationHistoryReader,
 		importContext:             importContext,
 		cancelImports:             cancelImports,
-		statsSnapshots:            snapshotCache[*StoreStats]{logger: opts.Logger},
-		virtualAccountSnapshots: snapshotCache[map[int64][]store.VirtualAccount]{
-			logger: opts.Logger, freshFor: virtualAccountCatalogFreshFor,
+		statsSnapshots:            readgate.SnapshotCache[*StoreStats]{Logger: opts.Logger},
+		virtualAccountSnapshots: readgate.SnapshotCache[map[int64][]store.VirtualAccount]{
+			Logger: opts.Logger, FreshFor: virtualAccountCatalogFreshFor,
 		},
 		statsSnapshotWait:        statsSnapshotWait,
 		identityCacheRefreshWait: identityCacheRefreshWait,
@@ -763,7 +766,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		syncAlerts:               opts.SyncAlerts,
 		onSourceLifecycleChanged: opts.OnSourceLifecycleChanged,
 		remoteImages:             remoteimage.NewFetcher(),
-		inlineCache:              newInlineParseCache(inlineCacheMaxEntries, inlineCacheMaxBytes),
+		inlineCache:              inlinecache.New(inlinecache.MaxEntries, inlinecache.MaxBytes),
 		spaHandler:               opts.SPAHandler,
 		telemetryCapture:         opts.TelemetryCapture,
 		sessions:                 newSessionStore(defaultSessionTTL),
@@ -802,7 +805,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		s.taskIdentityResolver = s.resolveTaskMessageIdentity
 	}
 	if s.taskLinkOperations == nil {
-		s.taskLinkOperations = newTaskLinkBackend(opts.Config)
+		s.taskLinkOperations = taskbackend.New(opts.Config)
 	}
 	if s.personAgendaOperations == nil {
 		s.personAgendaOperations = newPersonAgendaBackend(opts.Config, opts.Store)

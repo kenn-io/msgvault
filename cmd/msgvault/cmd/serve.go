@@ -28,7 +28,6 @@ import (
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/bland"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/carddav"
@@ -49,6 +48,7 @@ import (
 	"go.kenn.io/msgvault/internal/kataevidence"
 	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/mcpevents"
+	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/msmail"
@@ -65,6 +65,9 @@ import (
 	"go.kenn.io/msgvault/internal/pocket"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
@@ -141,8 +144,8 @@ var runDerivedCacheSubprocess = func(ctx context.Context, analyticsDir string) e
 		// never create a cache that configuration (engine="sql",
 		// auto_build_cache=false, PostgreSQL) deliberately leaves absent;
 		// the caller reports the cache stale instead.
-		readiness, inspectErr := query.InspectCacheReadiness(analyticsDir)
-		if inspectErr == nil && readiness == query.CacheAbsent {
+		readiness, inspectErr := cachepub.InspectCacheReadiness(analyticsDir)
+		if inspectErr == nil && readiness == cachepub.CacheAbsent {
 			return api.ErrIdentityCacheBuildRequired
 		}
 		if inspectErr != nil {
@@ -705,7 +708,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			Suppression: personEnrichmentEnvironmentLookup(cfg),
 			Provider:    personEnrichmentProviderCredentialLookup(cfg),
 		}); err != nil {
-		return fmt.Errorf("schedule person enrichment: %w", err)
+		logger.Error("Person enrichment is off until its setup is fixed and msgvault restarts", "error", err)
 	}
 
 	beeperJobRegistered := false
@@ -1229,7 +1232,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			return runPostSourceCreateMigrationsForInvocation(ctx, s, state)
 		},
 		RefreshCache: refreshAfterImport,
-	}).WithLogger(logger)
+	}).WithLogger(logger).WithLocation(cfg.DayLocation())
 	messageImporter := messageimport.NewImporter(s, messageimport.Hooks{
 		AfterSourceSetup: func() error {
 			return runPostSourceCreateMigrationsForInvocation(ctx, s, state)
@@ -1256,6 +1259,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		cacheJobs:              cacheJobs,
 		personEnrichmentConfig: cfg.People.Enrichment,
 		lookupEnv:              personEnrichmentEnvironmentLookup(cfg),
+		lookupProvider:         personEnrichmentProviderCredentialLookup(cfg),
 	}
 	schedAdapter := &schedulerAdapter{scheduler: sched, media: mediaSched}
 
@@ -1320,25 +1324,6 @@ func runServe(cmd *cobra.Command, args []string) error {
 				if connection.Enabled && connection.Schedule != "" {
 					if err := scheduler.ValidateCronExpr(connection.Schedule); err != nil {
 						return fmt.Errorf("CardDAV connection %q: %w", name, err)
-					}
-				}
-			}
-			if fresh.People.Enrichment.Enabled {
-				if err := scheduler.ValidateCronExpr(fresh.People.Enrichment.Schedule); err != nil {
-					return err
-				}
-				if _, err := personEnrichmentScheduleSuppressionHasher(personEnrichmentEnvironmentLookup(fresh), fresh.People.Enrichment.SuppressionKeyEnv); err != nil {
-					return err
-				}
-				catalog, err := s.BuildPersonFactCatalogContext(ctx, true)
-				if err != nil {
-					return fmt.Errorf("build person enrichment target catalog: %w", err)
-				}
-				for _, provider := range fresh.People.Enrichment.Providers {
-					if provider.Enabled {
-						if _, err := provider.Profile(catalog); err != nil {
-							return fmt.Errorf("build person enrichment profile %q: %w", provider.Name, err)
-						}
 					}
 				}
 			}
@@ -1990,7 +1975,7 @@ func runDaemonSQLQueryWithJobs(
 	if jobs == nil || c == nil || s == nil {
 		return nil, nil, errors.New("daemon cache refresh unavailable")
 	}
-	if err := query.EnsureReadOnly(sqlStr); err != nil {
+	if err := readonly.EnsureReadOnly(sqlStr); err != nil {
 		return nil, nil, err
 	}
 	if s.IsPostgreSQL() {
@@ -2044,7 +2029,8 @@ func runDaemonSQLQueryWithJobs(
 	}
 	// Raw SQL over a SQLite archive must use the committed Parquet views,
 	// even if the aggregate engine is a SQL-capable fallback.
-	querier, ok := engine.(*query.DuckDBEngine)
+	current, ok := engine.(*analytics.Engine)
+	var querier query.SQLQuerier = current
 	if options.archiveOnly {
 		duckOptions, err := cachebuild.RequestDuckDBOptions(c)
 		if err != nil {
@@ -2054,7 +2040,7 @@ func runDaemonSQLQueryWithJobs(
 		duckOptions.ConversationPolicyRevision = s.ConversationPolicyRevision
 		duckEngine, err := query.NewArchiveDuckDBEngine(ctx, c.AnalyticsDir(), duckOptions)
 		if err != nil {
-			if errors.Is(err, query.ErrCacheUnavailable) {
+			if errors.Is(err, cachepub.ErrCacheUnavailable) {
 				return acceptUnavailableCacheQuery(c, jobs, options.fresh)
 			}
 			return nil, nil, fmt.Errorf("open archive SQL engine: %w", err)
@@ -2064,7 +2050,7 @@ func runDaemonSQLQueryWithJobs(
 	} else if !ok {
 		duckEngine, err := cachebuild.OpenRequestDuckDBEngine(ctx, c, s)
 		if err != nil {
-			if errors.Is(err, query.ErrCacheUnavailable) {
+			if errors.Is(err, cachepub.ErrCacheUnavailable) {
 				return acceptUnavailableCacheQuery(c, jobs, options.fresh)
 			}
 			return nil, nil, fmt.Errorf("open DuckDB query engine: %w", err)
@@ -2074,7 +2060,7 @@ func runDaemonSQLQueryWithJobs(
 	}
 	result, err := queryCommittedSQL(ctx, querier, sqlStr, staleness)
 	if err != nil {
-		if errors.Is(err, query.ErrCacheUnavailable) {
+		if errors.Is(err, cachepub.ErrCacheUnavailable) {
 			return acceptUnavailableCacheQuery(c, jobs, options.fresh)
 		}
 		return nil, nil, err
@@ -2464,6 +2450,7 @@ type storeAPIAdapter struct {
 	cacheJobs              *cacheBuildJobs
 	personEnrichmentConfig personenrichment.Config
 	lookupEnv              personenrichment.CredentialLookup
+	lookupProvider         personenrichment.ProviderCredentialLookup
 }
 
 // publishedConfig applies live mail clients and vector activation without adopting
@@ -2643,11 +2630,11 @@ func (a *storeAPIAdapter) KataDocbankBinding(ctx context.Context, destination st
 }
 
 func (a *storeAPIAdapter) MediaRevision(ctx context.Context, attachmentID int64) (string, error) {
-	revision, err := beeper.MediaRevision(ctx, a.store, attachmentID)
-	if beeper.MediaRevisionUnavailable(err) {
+	revision, err := mediasubmit.MediaRevision(ctx, a.store, attachmentID)
+	if mediasubmit.MediaRevisionUnavailable(err) {
 		return "", kataevidence.ErrUnavailable
 	}
-	if beeper.MediaRevisionChanged(err) {
+	if mediasubmit.MediaRevisionChanged(err) {
 		return "", kataevidence.ErrChanged
 	}
 	return revision, err
@@ -2797,7 +2784,9 @@ func (a *storeAPIAdapter) ImportMuesli(ctx context.Context, req muesli.RemoteReq
 	if a == nil || a.store == nil {
 		return muesli.RemoteResult{}, errors.New("muesli import unavailable")
 	}
-	result, err := muesli.NewImporter(a.store).ImportRemote(ctx, req)
+	result, err := muesli.NewImporter(a.store).
+		WithLocation(dayLocation(invocationFromContext(a.invocationContext(ctx)))).
+		ImportRemote(ctx, req)
 	if result.Changed {
 		queueActivityProjection(a.embeddingsScheduler, a.logger)
 	}
@@ -3049,7 +3038,26 @@ func (a *storeAPIAdapter) runCLISyncOperationWithRunner(
 	run cliSyncSubprocessRunner,
 ) error {
 	defer queueActivityProjection(a.embeddingsScheduler, a.logger)
-	err := a.runCLISyncWithRunner(ctx, req, emit, run)
+	var err error
+	for {
+		if req.YieldGate == nil || a.embeddingsScheduler == nil {
+			err = a.runCLISyncWithRunner(ctx, req, emit, run)
+			break
+		}
+		attempt, stop := a.embeddingsScheduler.YieldingJobContext(ctx, "msgvault historical import")
+		err = a.runCLISyncWithRunner(attempt, req, emit, run)
+		stop()
+		if !errors.Is(err, errCLIInterrupted) || !jobctx.YieldedToWaiter(attempt) || ctx.Err() != nil {
+			break
+		}
+		if err = a.store.PauseSyncOperationRuns(ctx, req.OperationID); err != nil {
+			break
+		}
+		if !req.YieldGate() {
+			err = context.Canceled
+			break
+		}
+	}
 	if err == nil && ctx.Err() != nil {
 		err = ctx.Err()
 	}
@@ -3768,6 +3776,10 @@ func (a *storeAPIAdapter) RemoveSourcesFromCollectionContext(
 	return a.store.RemoveSourcesFromCollectionContext(ctx, name, sourceIDs)
 }
 
+func (a *storeAPIAdapter) RenameCollectionContext(ctx context.Context, name, newName string) error {
+	return a.store.RenameCollectionContext(ctx, name, newName)
+}
+
 func (a *storeAPIAdapter) DeleteCollection(name string) error {
 	return a.store.DeleteCollection(name)
 }
@@ -4068,6 +4080,10 @@ func (a *storeAPIAdapter) SetPersonBriefEnrollmentContext(
 	ctx context.Context, personID int64, enabled bool, actor string, track bool,
 ) (*store.PersonBriefEnrollment, error) {
 	return a.store.SetPersonBriefEnrollmentContext(ctx, personID, enabled, actor, track)
+}
+
+func (a *storeAPIAdapter) ResolveEnabledEnrichmentProfiles(ctx context.Context, providers []personenrichment.ProviderConfig, catalog personfacts.Catalog, updated *personenrichment.ProviderConfig) (map[string]personenrichment.ProviderProfile, error) {
+	return a.store.ResolveEnabledEnrichmentProfiles(ctx, providers, catalog, updated)
 }
 
 func (a *storeAPIAdapter) BuildPersonFactCatalogContext(
@@ -4684,7 +4700,7 @@ func (a *storeAPIAdapter) RefreshIdentityDatasets(ctx context.Context) (int64, e
 		}
 		return 0, err
 	}
-	state, err := query.ReadCacheSyncState(a.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(a.analyticsDir)
 	if err != nil {
 		if ctx.Err() == nil {
 			a.QueueCardDAVIdentityCacheRefresh(ctx)
@@ -4824,17 +4840,27 @@ func (r *personEnrichmentSchedule) Wake(ctx context.Context, occurrence time.Tim
 	if run.State != "running" {
 		return nil
 	}
+	if err := r.catchUp(ctx, requestedAt); err != nil {
+		return err
+	}
+	if err := r.drainRun(ctx, run.ID); err != nil {
+		return err
+	}
+	// A rejected key drops the person's queue row; queue them again so status counts them.
+	return r.catchUp(ctx, requestedAt)
+}
+
+func (r *personEnrichmentSchedule) catchUp(ctx context.Context, now time.Time) error {
 	for {
 		count, err := r.Store.EnqueueDuePersonEnrichmentContext(
-			ctx, requestedAt, r.CatchUpLimit, r.ActiveProfileFingerprints)
+			ctx, now, r.CatchUpLimit, r.ActiveProfileFingerprints)
 		if err != nil {
 			return fmt.Errorf("catch up person enrichment work: %w", err)
 		}
 		if count < r.CatchUpLimit {
-			break
+			return nil
 		}
 	}
-	return r.drainRun(ctx, run.ID)
 }
 
 func (r *personEnrichmentSchedule) drainRun(ctx context.Context, runID int64) error {
@@ -4868,18 +4894,28 @@ type personEnrichmentRuntimeCredentials struct {
 	Provider    personenrichment.ProviderCredentialLookup
 }
 
-func personEnrichmentScheduleSuppressionHasher(lookup personenrichment.CredentialLookup, keyEnv string) (*personenrichment.SuppressionHasher, error) {
-	suppressionKey, ok := lookup(keyEnv)
-	if !ok || suppressionKey == "" {
-		return nil, fmt.Errorf("person enrichment suppression key environment %q is not set", keyEnv)
+func (a *storeAPIAdapter) PersonEnrichmentProviderStatesContext(ctx context.Context, cfg personenrichment.Config) ([]store.PersonEnrichmentProviderState, error) {
+	states, _, err := personEnrichmentStates(ctx, a.store, cfg, a.lookupEnv, a.lookupProvider)
+	return states, err
+}
+
+func preparePersonEnrichment(ctx context.Context, st *store.Store, cfg personenrichment.Config, lookup personenrichment.CredentialLookup) (*personenrichment.SuppressionHasher, map[string]personenrichment.ProviderProfile, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, nil, err
 	}
-	keyBytes := []byte(suppressionKey)
-	defer clear(keyBytes)
-	hasher, err := personenrichment.NewSuppressionHasher(keyBytes)
+	if !cfg.Enabled {
+		return nil, nil, nil
+	}
+	hasher, err := loadPersonEnrichmentSuppressionHasher(ctx, st, cfg, lookup)
 	if err != nil {
-		return nil, fmt.Errorf("load person enrichment suppression key: %w", err)
+		return nil, nil, err
 	}
-	return hasher, nil
+	catalog, err := st.BuildPersonFactCatalogContext(ctx, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	profiles, err := st.ResolveEnabledEnrichmentProfiles(ctx, cfg.Providers, catalog, nil)
+	return hasher, profiles, err
 }
 
 func registerPersonEnrichmentJob(
@@ -4889,6 +4925,16 @@ func registerPersonEnrichmentJob(
 	enrichmentConfig personenrichment.Config,
 	credentials personEnrichmentRuntimeCredentials,
 ) error {
+	if enrichmentConfig.Enabled && (sched == nil || st == nil) {
+		return errors.New("person enrichment schedule requires scheduler and store")
+	}
+	if enrichmentConfig.Enabled && (credentials.Suppression == nil || credentials.Provider == nil) {
+		return errors.New("person enrichment schedule requires suppression and provider credential lookups")
+	}
+	hasher, profiles, err := preparePersonEnrichment(ctx, st, enrichmentConfig, credentials.Suppression)
+	if err != nil {
+		return err
+	}
 	if !enrichmentConfig.Enabled {
 		if st == nil {
 			return nil
@@ -4898,35 +4944,15 @@ func registerPersonEnrichmentJob(
 		}
 		return nil
 	}
-	if sched == nil || st == nil {
-		return errors.New("person enrichment schedule requires scheduler and store")
-	}
-	if err := enrichmentConfig.Validate(); err != nil {
-		return err
-	}
-	if credentials.Suppression == nil || credentials.Provider == nil {
-		return errors.New("person enrichment schedule requires suppression and provider credential lookups")
-	}
-	hasher, err := personEnrichmentScheduleSuppressionHasher(credentials.Suppression, enrichmentConfig.SuppressionKeyEnv)
-	if err != nil {
-		return err
-	}
-	catalog, err := st.BuildPersonFactCatalogContext(ctx, true)
-	if err != nil {
-		return fmt.Errorf("build person enrichment target catalog: %w", err)
-	}
 	factories := make(map[string]personenrichment.ProviderFactory)
 	providerConfigs := make(map[string]personenrichment.ProviderConfig)
 	providerFingerprints := make(map[string]string)
 	activeFingerprints := make([]string, 0, len(enrichmentConfig.Providers))
 	for _, configured := range enrichmentConfig.Providers {
 		provider := configured
-		if !provider.Enabled {
+		profile, ok := profiles[provider.Name]
+		if !ok {
 			continue
-		}
-		profile, err := provider.Profile(catalog)
-		if err != nil {
-			return fmt.Errorf("build person enrichment profile %q: %w", provider.Name, err)
 		}
 		if _, err := st.EnsurePersonEnrichmentProfile(ctx, profile); err != nil {
 			return fmt.Errorf("ensure person enrichment profile %q: %w", provider.Name, err)
@@ -5553,7 +5579,7 @@ func runScheduledTeamsSync(ctx context.Context, src *store.Source, s *store.Stor
 		return err
 	}
 	opts := scheduledTeamsImportOptions(email, cfg)
-	_, err = teams.NewImporter(s, client).Import(ctx, opts)
+	_, err = teams.NewImporter(s, client).WithLocation(cfg.DayLocation()).Import(ctx, opts)
 	return err
 }
 
@@ -5564,6 +5590,10 @@ func scheduledTeamsImportOptions(email string, cfg *config.Config) teams.ImportO
 		MediaPolicy:     cfg.Teams.MediaPolicy(email),
 		IncludeChannels: true,
 	}
+}
+
+func (a *storeAPIAdapter) LoadMessageMarks(ctx context.Context, ids []int64) (map[int64]store.MessageMarks, error) {
+	return a.store.LoadMessageMarks(ctx, ids)
 }
 
 func (a *storeAPIAdapter) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, includeSnippet bool) (map[int64]store.SearchMetadata, error) {

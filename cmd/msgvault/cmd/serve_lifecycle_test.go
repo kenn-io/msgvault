@@ -846,12 +846,62 @@ func TestRunServeAutomaticDaemonExitsWhenIdle(t *testing.T) {
 }
 
 func TestRunServeStatusNoDaemonWritesOnlyStdout(t *testing.T) {
-	cmd, stdout, stderr := lifecycleTestCommand(t)
+	for _, tc := range []struct {
+		name      string
+		logExists bool
+	}{
+		{"no log", false},
+		{"log exists", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			want := "No msgvault daemon is running.\n"
+			if tc.logExists {
+				logPath := filepath.Join(dataDir, "serve.log")
+				require.NoError(t, os.WriteFile(logPath, []byte("Error: open database\n"), 0o600))
+				want += "Logs: " + logPath + "\n"
+			}
+			cmd, stdout, stderr := lifecycleTestCommand(t)
 
-	require.NoError(t, runServeStatus(cmd, t.TempDir()))
+			require.NoError(t, runServeStatus(cmd, dataDir))
 
-	assert.Equal(t, "No msgvault daemon is running.\n", stdout.String())
-	assert.Empty(t, stderr.String())
+			assert.Equal(t, want, stdout.String())
+			assert.Empty(t, stderr.String())
+		})
+	}
+}
+
+func TestRunServeStartReportsThisAttemptsStartupError(t *testing.T) {
+	for _, tc := range []struct {
+		mode, want string
+	}{
+		{"startup-error", "Last log: Error: start API server: listen tcp 127.0.0.1:8080: bind: address already in use\n"},
+		{"startup-no-error-line", "Last log: applying database upgrade\n"},
+		{"startup-silent", ""},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			// Set these here because the launcher replaces the command's own
+			// environment with a copy of the test process's.
+			t.Setenv("GO_WANT_HELPER_PROCESS", "1")
+			t.Setenv("GO_HELPER_MODE", tc.mode)
+			stubStartServeBackgroundProcess(t, startServeBackgroundProcess)
+			oldCommand := newServeBackgroundCommandForRun
+			newServeBackgroundCommandForRun = func(string, ...string) *exec.Cmd {
+				return helperProcessCommand(t.Context(), tc.mode)
+			}
+			t.Cleanup(func() { newServeBackgroundCommandForRun = oldCommand })
+
+			dataDir := t.TempDir()
+			logPath := filepath.Join(dataDir, "serve.log")
+			require.NoError(t, os.WriteFile(logPath, []byte("Error: an earlier attempt\n"), 0o600))
+			cmd, _, _ := lifecycleTestCommand(t)
+
+			err := runServeStart(cmd, lifecycleTestConfig(dataDir))
+
+			require.EqualError(t, err, "server exited before becoming ready: exit status 7\n"+
+				tc.want+"Logs: "+logPath)
+		})
+	}
 }
 
 func TestRunServeStatusReturnsRuntimeListError(t *testing.T) {
@@ -1174,6 +1224,32 @@ func TestRunServeStartDoesNotDowngradeNewerDaemon(t *testing.T) {
 			" (pid "+strconv.Itoa(os.Getpid())+")\n",
 		stdout.String())
 	assert.Empty(stderr.String())
+}
+
+func TestDaemonUpgradeProgressGoesToStderr(t *testing.T) {
+	clearServerKeyEnvironment(t)
+	restoreStopWaitPacing(t, 0, time.Second)
+	rec := daemon.RuntimeRecord{PID: os.Getpid(), Metadata: map[string]string{runtimeCreateTime: "1000"}}
+	stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return 1000, true })
+	previousShutdown := requestDaemonShutdownForRun
+	t.Cleanup(func() { requestDaemonShutdownForRun = previousShutdown })
+	requestDaemonShutdownForRun = func(daemon.RuntimeRecord) (bool, error) {
+		// Keep the daemon present through the quiet window, then simulate PID reuse.
+		created := int64(1000)
+		stubProcessCreateTimeMillis(t, func(int) (int64, bool) {
+			current := created
+			created = 100000
+			return current, true
+		})
+		return true, nil
+	}
+
+	stdout, stderr := captureStdout(t), captureStderr(t)
+	err := stopDaemonRuntimeForUpgradeImpl(*lifecycleTestConfig(t.TempDir()), daemonRuntimeFromRecord(rec), testDiscardLogger())
+	out, diagnostics := stdout(), stderr()
+	require.NoError(t, err)
+	assert.Empty(t, out)
+	assert.Contains(t, diagnostics, "Waiting up to")
 }
 
 func TestRunServeStartUpgradesOlderDaemon(t *testing.T) {

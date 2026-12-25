@@ -228,6 +228,28 @@ func TestTextImportMediaCompletion(t *testing.T) {
 	assert.Equal(1, s.MediaStored)
 }
 
+func TestTextImportIPhoneDocument(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	opts := textOptions()
+	opts.MediaDir = t.TempDir()
+	opts.AttachmentsDir = t.TempDir()
+	require.NoError(os.WriteFile(filepath.Join(opts.MediaDir, "00000010-Invoice.pdf"), []byte("fictional invoice"), 0600))
+	text := "\u200e[13/06/2026, 10:00:00] Ann: \u200eInvoice.pdf • \u200e2 pages \u200e<attached: 00000010-Invoice.pdf> \u200e<This message was edited>\r\n" +
+		"\u200e[13/06/2026, 10:01:00] Ann: \u200eMenu.pdf • \u200e1 page \u200e<attached: 00000011-Menu.pdf>\r\n" +
+		"\u200e[13/06/2026, 10:02:00] Ann: \u200eMap.pdf \u200e<attached: 00000012-Map.pdf> trailing\r\n" +
+		"[13/06/2026, 10:03:00] Ann: I typed <attached: 00000010-Invoice.pdf>\r\n" +
+		"\u200e[13/06/2026, 10:04:00] Ann: \u200ePlan.pdf \u200e<attached 00000013-Plan.pdf>\r\n"
+	s, err := importTextForTest(t.Context(), NewImporter(st, nil), textFile(t, text), opts)
+	require.NoError(err)
+	assert.Equal(1, s.MediaStored)
+	assert.Equal(1, s.MediaMissing)
+	assert.Equal(2, s.MediaSkipped, "unreadable export markers are counted")
+	var filename string
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT filename FROM attachments").Scan(&filename))
+	assert.Equal("00000010-Invoice.pdf", filename)
+}
+
 func TestTextImportMediaContainment(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	st := testutil.NewTestStore(t)
@@ -246,7 +268,7 @@ func TestTextImportMediaContainment(t *testing.T) {
 	assert.Zero(textCount(t, st, "attachments"))
 	large, err := os.Create(filepath.Join(opts.MediaDir, "large.txt"))
 	require.NoError(err)
-	require.NoError(large.Truncate((100 << 20) + 1))
+	require.NoError(large.Truncate((100 << 20) + 1)) //nolint:kennlint // benchtest: sparse file above the size limit
 	require.NoError(large.Close())
 	s, err = importTextForTest(t.Context(), imp, textFile(t, "13/6/26, 10:04 - Mira: large.txt (file attached)"), opts)
 	require.NoError(err)

@@ -110,9 +110,11 @@ func TestMergeSourcesRFC822MatchKeepsHistoryVisibleWhenSurvivorLacksContent(t *t
 		name                  string
 		survivorMissingBody   bool
 		historyHasMIMERawData bool
+		historyHasRawHistory  bool
 	}{
 		{name: "history body text absent from survivor", survivorMissingBody: true},
 		{name: "history MIME raw data absent from survivor", historyHasMIMERawData: true},
+		{name: "earlier raw version absent from survivor", historyHasRawHistory: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -137,6 +139,12 @@ func TestMergeSourcesRFC822MatchKeepsHistoryVisibleWhenSurvivorLacksContent(t *t
 			}
 			if test.historyHasMIMERawData {
 				require.NoError(st.UpsertMessageRaw(history, []byte("From: sender@example.test\r\nSubject: Historical copy\r\n\r\nbody")))
+			}
+			if test.historyHasRawHistory {
+				current := []byte("Subject: Example subject\r\n\r\nsame body")
+				require.NoError(st.UpsertMessageRaw(survivor, current))
+				require.NoError(st.UpsertMessageRaw(history, []byte("Subject: Example subject\r\n\r\nearlier body")))
+				require.NoError(st.UpsertMessageRaw(history, current))
 			}
 
 			result, err := st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
@@ -784,24 +792,46 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 		name, from, into         string
 		fromNetwork, intoNetwork string
 		refusal                  string
+		fromRoutes, intoRoutes   string
+		mergeLegacyFirst         bool
 	}{
-		{"WeChat", "sh-wechat sh-wechat-example-123", "wechat", "", "", ""},
-		{"reverse WeChat", "wechat", "sh-wechat", "", "", ""},
-		{"LINE", "line", "sh-line sh-line-example", "", "", ""},
-		{"reverse LINE", "sh-line", "line", "", "", ""},
-		{"X", "x", "sh-twitter", "", "", ""},
-		{"reverse X", "sh-twitter", "x", "", "", ""},
-		{"Messenger", "facebookgo local-facebook-example opaque", "sh-meta", "", "", "facebookgo"},
-		{"Instagram on Meta", "facebookgo", "sh-meta", "", "instagram", "instagram"},
-		{"ambiguous Meta", "instagram", "sh-meta", "", "", "sh-meta"},
-		{"different networks", "signal", "whatsapp", "", "", "from [signal], into [whatsapp]"},
-		{"mixed families", "signal line", "whatsapp sh-line", "", "", "from [line signal], into [sh-line whatsapp]"},
-		{"multiple networks", "whatsapp signal", "sh-line sh-line-example", "", "", "from [signal whatsapp], into [sh-line unknown]"},
-		{"unknown bridge", "opaque", "sh-opaque", "", "", "unknown"},
-		{"qualified only", "line", "sh-line-example", "", "", "unknown"},
-		{"metadata only", "", "", "line", "sh-line", "from [line], into [sh-line]"},
-		{"conflicting metadata", "line", "sh-line", "", "signal", "signal"},
-		{"shared room conflict", "line", "sh-line", "line", "sh-line", "shared conversation has incompatible provider identity"},
+		{name: "Messenger", from: "facebookgo local-facebook-example opaque", into: "sh-meta", intoRoutes: "facebookgo"},
+		{name: "route only Instagram", fromRoutes: "instagramgo", into: "facebookgo", refusal: "conflicting bridge type"},
+		{name: "route only Meta", fromRoutes: "meta", into: "facebookgo", refusal: "no recorded Messenger network"},
+		{name: "unclassified source", into: "facebookgo"},
+		{name: "shared unrecognized name only", from: "opaque", into: "facebookgo opaque"},
+		{name: "other networks sharing an unrecognized name", from: "signal opaque", into: "whatsapp opaque"},
+		{name: "Messenger sharing an unrecognized name", from: "facebookgo opaque", into: "signal opaque", refusal: "from [facebookgo unknown], into [signal unknown]"},
+		{name: "route only Messenger into Instagram contacts", fromRoutes: "facebookgo", into: "instagram", refusal: "from [facebookgo], into [instagram]"},
+		{name: "route only Messenger sharing an unrecognized name with Instagram", fromRoutes: "facebookgo", from: "opaque", into: "instagram opaque", refusal: "from [facebookgo unknown], into [instagram unknown]"},
+		{name: "unverified after Messenger merge", from: "sh-meta", into: "sh-meta", fromRoutes: "meta", intoRoutes: "facebookgo", mergeLegacyFirst: true, refusal: "no recorded facebookgo"},
+		{name: "different Meta networks", from: "sh-meta", into: "sh-meta", fromRoutes: "facebookgo", intoRoutes: "instagramgo", refusal: "conflicting bridge type"},
+		{name: "both Instagram", from: "sh-meta", into: "sh-meta", fromRoutes: "instagramgo", intoRoutes: "instagramgo"},
+		{name: "Instagram after Messenger merge", from: "sh-meta", into: "sh-meta", fromRoutes: "instagramgo", intoRoutes: "facebookgo", mergeLegacyFirst: true, refusal: "conflicting bridge type"},
+		{name: "Messenger after ambiguous route", from: "facebookgo", into: "sh-meta", intoRoutes: "meta facebookgo"},
+		{name: "shared opaque slug", from: "facebookgo opaque", into: "sh-meta opaque", intoRoutes: "instagramgo", refusal: "conflicting bridge type"},
+		{name: "reverse Messenger", from: "sh-meta", into: "facebookgo", fromRoutes: "facebookgo"},
+		{name: "legacy route only", from: "facebookgo", into: "sh-meta", refusal: "no recorded facebookgo bridge type on sh-meta", fromRoutes: "facebookgo"},
+		{name: "ambiguous route", from: "facebookgo", into: "sh-meta", refusal: "no recorded facebookgo bridge type on sh-meta", intoRoutes: "meta"},
+		{name: "legacy conflict", from: "facebookgo", into: "sh-meta", fromRoutes: "instagramgo", intoRoutes: "facebookgo", refusal: "conflicting bridge type"},
+		{name: "mixed routes", from: "facebookgo", into: "sh-meta", refusal: "conflicting bridge type", intoRoutes: "instagramgo facebookgo"},
+		{name: "WeChat", from: "sh-wechat sh-wechat-example-123", into: "wechat"},
+		{name: "reverse WeChat", from: "wechat", into: "sh-wechat"},
+		{name: "LINE", from: "line", into: "sh-line sh-line-example"},
+		{name: "reverse LINE", from: "sh-line", into: "line"},
+		{name: "X", from: "x", into: "sh-twitter"},
+		{name: "reverse X", from: "sh-twitter", into: "x"},
+		{name: "unverified Messenger", from: "facebookgo local-facebook-example opaque", into: "sh-meta", refusal: "facebookgo"},
+		{name: "Instagram on Meta", from: "facebookgo", into: "sh-meta", intoNetwork: "instagram", refusal: "instagram"},
+		{name: "ambiguous Meta", from: "instagram", into: "sh-meta", refusal: "sh-meta"},
+		{name: "different networks", from: "signal", into: "whatsapp", refusal: "from [signal], into [whatsapp]"},
+		{name: "mixed families", from: "signal line", into: "whatsapp sh-line", refusal: "from [line signal], into [sh-line whatsapp]"},
+		{name: "multiple networks", from: "whatsapp signal", into: "sh-line sh-line-example", refusal: "from [signal whatsapp], into [sh-line unknown]"},
+		{name: "unknown bridge", from: "opaque", into: "sh-opaque", refusal: "unknown"},
+		{name: "qualified only", from: "line", into: "sh-line-example", refusal: "unknown"},
+		{name: "metadata only", fromNetwork: "line", intoNetwork: "sh-line", refusal: "from [line], into [sh-line]"},
+		{name: "conflicting metadata", from: "line", into: "sh-line", intoNetwork: "signal", refusal: "signal"},
+		{name: "shared room conflict", from: "line", into: "sh-line", fromNetwork: "line", intoNetwork: "sh-line", refusal: "shared conversation has incompatible provider identity"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			require := require.New(t)
@@ -819,9 +849,25 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 					require.NoError(err)
 				}
 			}
+			for id, routes := range map[int64]string{from.ID: tt.fromRoutes, into.ID: tt.intoRoutes} {
+				for i, network := range strings.Fields(routes) {
+					room, err := st.EnsureConversation(t.Context(), id, fmt.Sprintf("!route%d:example.test", i), "Example route")
+					require.NoError(err)
+					require.NoError(st.SetConversationMessagingRouteEvidence(t.Context(), room, store.MessagingRouteEvidence{Network: network, NetworkLabel: "facebookgo"}))
+				}
+			}
 			participant, err := st.EnsureParticipant("owner@example.test", "Example Owner", "example.test")
 			require.NoError(err)
-			for id, services := range map[int64]string{from.ID: tt.from, into.ID: tt.into} {
+			servicesBySource := map[int64]string{from.ID: tt.from, into.ID: tt.into}
+			var legacyID int64
+			if tt.mergeLegacyFirst {
+				legacy, err := st.GetOrCreateSource("beeper", "legacy-example")
+				require.NoError(err)
+				legacyID = legacy.ID
+				mergeFixtureMessage(t, st, legacyID, "legacy-room", "legacy", "legacy body", 3)
+				servicesBySource[legacyID] = "facebookgo"
+			}
+			for id, services := range servicesBySource {
 				for slug := range strings.FieldsSeq(services) {
 					_, _, err := st.EnsureCommunicationServiceContext(t.Context(), store.CommunicationServiceInput{
 						Slug: slug, DisplayLabel: slug, ScopePolicy: store.ScopePolicyNone,
@@ -836,14 +882,26 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 					require.NoError(err)
 				}
 			}
+			if tt.mergeLegacyFirst {
+				_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: legacyID, IntoSourceID: into.ID})
+				require.NoError(err)
+			}
 			req := store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID, DryRun: true}
-			preview, err := st.MergeSourcesContext(t.Context(), req)
 			if tt.refusal != "" {
-				require.ErrorIs(err, store.ErrSourceMergeInvalid)
-				require.ErrorContains(err, tt.refusal)
-				assert.NotContains(t, err.Error(), "example")
+				for _, dryRun := range []bool{true, false} {
+					req.DryRun = dryRun
+					_, err := st.MergeSourcesContext(t.Context(), req)
+					require.ErrorIs(err, store.ErrSourceMergeInvalid)
+					require.ErrorContains(err, tt.refusal)
+					assert.NotContains(t, err.Error(), "example")
+					assert.NotContains(t, err.Error(), "sync-beeper")
+					var active int
+					require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM sources s LEFT JOIN source_settings ss ON ss.source_id = s.id WHERE s.id IN (?, ?) AND ss.retired_at IS NULL AND EXISTS (SELECT 1 FROM messages m WHERE m.source_id = s.id)`), from.ID, into.ID).Scan(&active))
+					require.Equal(2, active)
+				}
 				return
 			}
+			preview, err := st.MergeSourcesContext(t.Context(), req)
 			require.NoError(err)
 			assert.Equal(t, int64(1), preview.MessagesMoved)
 			assert.Zero(t, preview.DuplicatesHidden)
@@ -862,6 +920,44 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 			}
 			assert.ElementsMatch(t, strings.Fields(tt.from+" "+tt.into), got)
 		})
+	}
+}
+
+func TestMergeSourcesKeepsBridgeTypeFromSharedRoom(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	participant, err := st.EnsureParticipant("owner@example.test", "Example Owner", "example.test")
+	require.NoError(err)
+	source := func(identifier, slug, chat string) (int64, int64) {
+		s, err := st.GetOrCreateSource("beeper", identifier)
+		require.NoError(err)
+		_, room := mergeFixtureMessage(t, st, s.ID, chat, identifier, identifier+" body", 1)
+		_, _, err = st.EnsureCommunicationServiceContext(t.Context(), store.CommunicationServiceInput{
+			Slug: slug, DisplayLabel: slug, ScopePolicy: store.ScopePolicyNone,
+			Normalization: store.NormalizationLower, NormalizationVersion: 1,
+		})
+		require.NoError(err)
+		ref := "beeper:example:" + identifier
+		_, err = st.RecordContactObservationContext(t.Context(), participant, store.ParticipantContactObservationInput{
+			SourceID: &s.ID, AddressKind: store.ContactAddressPhone, ServiceSlug: &slug, OriginalValue: "+12025550123",
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: &ref},
+		})
+		require.NoError(err)
+		return s.ID, room
+	}
+	selfHosted, selfHostedRoom := source("self-hosted-example", "sh-meta", "shared-room")
+	legacy, _ := source("legacy-example", "facebookgo", "shared-room")
+	older, _ := source("older-example", "facebookgo", "older-room")
+	require.NoError(st.SetConversationMessagingRouteEvidence(t.Context(), selfHostedRoom, store.MessagingRouteEvidence{Network: "facebookgo"}))
+	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: selfHosted, IntoSourceID: legacy})
+	require.NoError(err)
+
+	for _, req := range []store.MergeSourcesRequest{
+		{FromSourceID: older, IntoSourceID: legacy, DryRun: true},
+		{FromSourceID: legacy, IntoSourceID: older, DryRun: true},
+	} {
+		_, err = st.MergeSourcesContext(t.Context(), req)
+		require.NoError(err)
 	}
 }
 

@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/telemetry/posthog"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/chatwoot"
 	"go.kenn.io/msgvault/internal/clirun"
@@ -39,8 +39,8 @@ func TestMain(m *testing.M) {
 		runPlannerRefreshChild()
 	}
 	// Port zero cannot reach Beeper Desktop. Explicit fixture URLs still win.
-	newBeeperClient = func(url string, token beeper.TokenFunc, qps float64) *beeper.Client {
-		return beeper.NewClient(cmp.Or(url, "http://127.0.0.1:0"), token, qps)
+	newBeeperClient = func(url string, token desktop.TokenFunc, qps float64) *desktop.Client {
+		return desktop.NewClient(cmp.Or(url, "http://127.0.0.1:0"), token, qps)
 	}
 	// Fixture servers need no provider pacing.
 	newChatwootAPIClient = func(url string, accountID int64, token string) (*chatwoot.Client, error) {
@@ -188,7 +188,7 @@ func TestCLIBeeperDefaultURL(t *testing.T) {
 	require.NoError(t, err)
 	// Only the CLI overrides the default, never the library itself.
 	wantURL = "http://localhost:23373"
-	client := beeper.NewClient("", func(context.Context) (string, error) { return "synthetic", nil }, 0)
+	client := desktop.NewClient("", func(context.Context) (string, error) { return "synthetic", nil }, 0)
 	_, err = client.ListAccounts(t.Context())
 	require.NoError(t, err)
 }

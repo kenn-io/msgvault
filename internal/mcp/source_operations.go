@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -31,13 +32,13 @@ func sourceOperationalDefinitions() []operationalDefinition {
 	return []operationalDefinition{
 		newOperationalDefinition(ToolListChanges, "Read a resumable page of message changes, optionally scoped to a person, sources, conversations or incoming messages. A page can be empty while has_more is true. A filtered cursor only works with the same filters.", OperationFamilySources, closedObject(map[string]*jsonschema.Schema{
 			"cursor":           stringSchema("Cursor returned by the previous page"),
-			toolArgLimit:       boundedIntegerSchema("Maximum matching messages", 1, 500),
+			contract.ArgLimit:  boundedIntegerSchema("Maximum matching messages", 1, 500),
 			"person_id":        safeIDSchema("Durable person ID"),
 			"source_ids":       {Type: schemaTypeArray, Items: safeIDSchema("Source ID")},
 			"conversation_ids": {Type: schemaTypeArray, Items: safeIDSchema("Conversation ID")},
 			"incoming_only":    booleanSchema("Best-effort incoming filter; direction corrections alone do not redeliver changes"),
 		}), outputSchemaFor[generated.ChangesResponse](), false),
-		newOperationalDefinition("list_source_status", "Read source synchronization capabilities, latest runs, and queued or pending scheduler work.", OperationFamilySources, closedObject(map[string]*jsonschema.Schema{"source_type": stringSchema("Optional exact source type")}), outputSchemaFor[generated.SourceStatusResponse](), false),
+		newOperationalDefinition("list_source_status", "Sync support, latest runs and queued or pending jobs.", OperationFamilySources, closedObject(map[string]*jsonschema.Schema{"source_type": stringSchema("Optional exact source type")}), outputSchemaFor[generated.SourceStatusResponse](), false),
 		newOperationalDefinition("get_source_identities", "Read confirmed sender identities and confirmation signals for one source.", OperationFamilySources, closedObject(map[string]*jsonschema.Schema{"source_id": safeIDSchema("Exact archived source ID")}, "source_id"), outputSchemaFor[generated.SourceIdentitiesResponse](), false),
 		newOperationalDefinition("get_slack_sync_policy", "Read Slack channel and direct-message selection, exact settings ETag and restart state. No credentials or unrelated settings are returned.", OperationFamilySources, closedObject(nil), slackPolicyOutputSchema(), false),
 		newOperationalDefinition("update_slack_sync_policy", "Change Slack channel and direct-message selection using the exact ETag. Omitted fields are preserved; false and empty arrays are explicit changes. Requires approval and may require daemon restart.", OperationFamilySources, closedObject(map[string]*jsonschema.Schema{

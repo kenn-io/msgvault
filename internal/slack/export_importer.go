@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	attachmentexport "go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -175,10 +177,6 @@ func ImportSlackdump(
 		if _, err = scopedStore.RefreshConversationPolicyIfNeeded(ctx, []int64{conversationID}, time.Now()); err != nil {
 			return summary, err
 		}
-		wasFull, err := scopedStore.ConversationFullEligibleContext(ctx, conversationID)
-		if err != nil {
-			return summary, err
-		}
 		var replyLinks [][2]string
 		before := summary.MessagesProcessed
 		cc := &convScope{
@@ -193,6 +191,14 @@ func ImportSlackdump(
 		cc.opts.MediaConversation = attachmentpolicy.Conversation{
 			Type:             conversationType(conversation),
 			ParticipantCount: participantCount,
+		}
+		cc.retention, err = roomretention.Tier(ctx, scopedStore, conversationID)
+		if err != nil {
+			return summary, err
+		}
+		if cc.retention == conversationpolicy.Skip {
+			summary.ConversationsProcessed++
+			continue
 		}
 		var folderExists bool
 		folderExists, err = export.walkMessages(*conversation, func(message *Message) error {
@@ -248,7 +254,7 @@ func ImportSlackdump(
 		if err != nil {
 			return summary, err
 		}
-		if !wasFull && isFull {
+		if cc.retention != conversationpolicy.Full && isFull {
 			userIDs := conversation.Members
 			if conversation.IsIM {
 				userIDs = []string{conversation.User, me.ID}

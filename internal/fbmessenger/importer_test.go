@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -105,6 +106,7 @@ func TestImportDYI_DirectChat(t *testing.T) {
 	).Scan(&ct)
 	require.NoError(t, err)
 	assert.Equal(t, "direct_chat", ct, "conv type")
+	assert.Equal(t, store.DirectionInbound, testutil.MessageDirection(t, st, "café time?%"))
 }
 
 func TestImportDYI_GroupChat(t *testing.T) {
@@ -849,6 +851,66 @@ func TestImportDYI_NonTextMessageBodies(t *testing.T) {
 	}
 }
 
+// htmlMediaChat writes an HTML chat with one message per markup, all sent at the
+// same minute, and returns what reads its stored files back.
+func htmlMediaChat(t *testing.T, st *store.Store) func(markup ...string) []string {
+	t.Helper()
+	root, chat := messengerThreadDir(t)
+	for _, name := range []string{"videos/v.mp4", "files/a.pdf"} {
+		path := filepath.Join(chat, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+		require.NoError(t, os.WriteFile(path, []byte(name), 0644))
+	}
+	opts := ImportOptions{Me: Address("Test User").Email, RootDir: root, Format: "html", AttachmentsDir: t.TempDir()}
+	// Each result is "message ID: stored bytes".
+	return func(markup ...string) []string {
+		t.Helper()
+		var page strings.Builder
+		page.WriteString(`<div>Participants: Zoe, Test User</div>`)
+		for _, m := range markup {
+			page.WriteString(`<div>Zoe</div><div>` + m + `</div><div>Sep 13, 2020, 12:26 PM</div>`)
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page.String()), 0644))
+		_, err := ImportDYI(t.Context(), st, opts)
+		require.NoError(t, err)
+		rows, err := st.DB().QueryContext(t.Context(), `SELECT message_id, storage_path FROM attachments ORDER BY message_id, id`)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, rows.Close()) }()
+		var got []string
+		for rows.Next() {
+			var id int64
+			var path string
+			require.NoError(t, rows.Scan(&id, &path))
+			data, err := os.ReadFile(filepath.Join(opts.AttachmentsDir, path))
+			require.NoError(t, err)
+			got = append(got, fmt.Sprintf("%d: %s", id, data))
+		}
+		require.NoError(t, rows.Err())
+		return got
+	}
+}
+
+// A reimport must update messages archived before videos and files were read.
+func TestImportDYI_HTMLMediaReimport(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	importChat := htmlMediaChat(t, st)
+	require.Empty(importChat("", "a.pdf"))
+	ids := []int64{messageIDAt(t, st, "inbox/alice_TEST", 0), messageIDAt(t, st, "inbox/alice_TEST", 1)}
+	want := []string{fmt.Sprintf("%d: videos/v.mp4", ids[0]), fmt.Sprintf("%d: files/a.pdf", ids[1])}
+
+	for range 2 {
+		assert.Equal(want, importChat(`<video src="videos/v.mp4"></video>`, `<a href="files/a.pdf">a.pdf</a>`))
+		assert.Equal(2, countMessages(t, st, ""))
+	}
+	for _, name := range []string{"v.mp4", "a.pdf"} {
+		_, total, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("filename:"+name), 0, 10)
+		require.NoError(err)
+		assert.EqualValues(1, total, name)
+	}
+}
+
 func TestImportDYI_MixedFormatJSONWins(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1009,19 +1071,21 @@ func TestImportDYI_SelfParticipantSeeded(t *testing.T) {
 	assert.Equal(1, n, "self participant count")
 }
 
-func TestImportDYI_MeDomainValidation(t *testing.T) {
+func TestImportDYI_MeAddressValidation(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	_, err := ImportDYI(t.Context(), st, ImportOptions{
-		Me:             "wes@gmail.com",
-		RootDir:        "testdata/json_simple",
-		AttachmentsDir: t.TempDir(),
-	})
-	require.Error(err)
-	assert.Contains(err.Error(), "facebook.messenger", "error should mention facebook.messenger")
+	for _, me := range []string{"user@example.com", "@facebook.messenger"} {
+		_, err := ImportDYI(t.Context(), st, ImportOptions{
+			Me:             me,
+			RootDir:        "testdata/json_simple",
+			AttachmentsDir: t.TempDir(),
+		})
+		require.Error(err)
+		assert.Contains(err.Error(), "facebook.messenger", "error should mention facebook.messenger")
+	}
 	var n int
-	err = st.DB().QueryRowContext(
+	err := st.DB().QueryRowContext(
 		t.Context(),
 		"SELECT COUNT(*) FROM sources WHERE source_type='facebook_messenger'",
 	).Scan(&n)
@@ -1104,6 +1168,25 @@ func writeMultiThreadFixture(t *testing.T, n int) string {
 		require.NoError(t, os.WriteFile(filepath.Join(threadPath, "message_1.json"), []byte(body), 0644))
 	}
 	return tmp
+}
+
+func TestImportDYI_NewMessageDoesNotVersionThread(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := writeMultiThreadFixture(t, 1)
+	require.Equal(t, int64(1), importFixture(t, st, root).MessagesAdded)
+
+	file := filepath.Join(root, "your_activity_across_facebook/messages/inbox/thread_00_OK/message_1.json")
+	body, err := os.ReadFile(file)
+	require.NoError(t, err)
+	reply := `{"sender_name":"Test User","timestamp_ms":1600000001000,"type":"Generic","content":"hello back"}`
+	body = bytes.Replace(body, []byte(`],"title"`), []byte(`,`+reply+`],"title"`), 1)
+	require.NoError(t, os.WriteFile(file, body, 0o644))
+	importFixture(t, st, root)
+	require.Equal(t, 2, countMessages(t, st, ""))
+
+	var versions int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM message_raw_history").Scan(&versions))
+	assert.Zero(t, versions)
 }
 
 // seedInterruptedImport records a stopped import that saved the given position.

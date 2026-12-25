@@ -550,3 +550,13 @@ max_output_tokens_per_person = 65536`)
 		require.ErrorContains(t, err, "extraction_max_output_tokens: must be between 1 and 32768")
 	})
 }
+
+func TestPeopleEnrichmentInvalidScheduleDoesNotBlockLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte(`[people.enrichment]
+schedule = "bad"
+`), 0600))
+	cfg, err := Load(path, "")
+	require.NoError(t, err)
+	require.ErrorContains(t, validateEditableCandidate(cfg), "schedule")
+}

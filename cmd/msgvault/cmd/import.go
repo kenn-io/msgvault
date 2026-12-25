@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -286,6 +287,9 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 	if summary.MediaMissing > 0 {
 		fmt.Printf(", %d missing", summary.MediaMissing)
 	}
+	if summary.MediaOversized > 0 {
+		fmt.Printf(", %d skipped (over %d MiB)", summary.MediaOversized, opts.MaxMediaFileSize>>20)
+	}
 	fmt.Println()
 	if summary.Errors > 0 {
 		fmt.Printf("  Errors:         %d\n", summary.Errors)
@@ -352,7 +356,7 @@ func (p *ImportCLIProgress) OnProgress(processed, added, skipped int64) {
 		rate = float64(added) / elapsed.Seconds()
 	}
 
-	elapsedStr := formatCLIProgressDuration(elapsed, cliProgressDurationSpaced)
+	elapsedStr := cliprogress.FormatDuration(elapsed, cliprogress.DurationSpaced)
 
 	chatStr := ""
 	if p.currentChat != "" {

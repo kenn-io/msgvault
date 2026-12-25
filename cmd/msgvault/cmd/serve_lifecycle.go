@@ -80,8 +80,9 @@ func newLifecycleCommand(name string, hidden bool) *cobra.Command {
 		cmd.Short = "Show msgvault daemon status"
 		cmd.Long = `Report the daemon for this machine's archive: URL, pid, version, API
 schema, and uptime, plus vector and operation health when it answers.
-Prints "No msgvault daemon is running." when there is none and exits 0
-either way. It never checks [remote].url. Text output only.`
+If there is none, prints "No msgvault daemon is running." and, if the
+background daemon has a log, the path to it. Exits 0 either way. It never
+checks [remote].url. Text output only.`
 		cmd.Example = "  msgvault daemon status"
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 			state := invocationFromCommand(cmd)
@@ -185,6 +186,10 @@ func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string)
 		return nil
 	}
 	_, _ = fmt.Fprintln(out, "No msgvault daemon is running.")
+	logPath := serveLogPath(dataDir)
+	if _, err := os.Stat(logPath); err == nil {
+		_, _ = fmt.Fprintf(out, "Logs: %s\n", logPath)
+	}
 	return nil
 }
 
@@ -590,7 +595,7 @@ func stopDaemonRuntimeForUpgradeImpl(c config.Config, rt *DaemonRuntime, logger 
 	if err := prepareServeConfig(&c); err != nil {
 		return fmt.Errorf("validate replacement daemon: %w", err)
 	}
-	if err := stopDaemonRuntimeRecord(os.Stdout, c.Data.DataDir, rt.Record,
+	if err := stopDaemonRuntimeRecord(os.Stderr, c.Data.DataDir, rt.Record,
 		c.Server.AuthenticationKey(), serveStopGraceTimeout, logger); err != nil {
 		return fmt.Errorf("stop pid %d: %w", rt.Record.PID, err)
 	}
@@ -958,7 +963,10 @@ type backgroundServeProcess struct {
 	Process     *os.Process
 	ProcessTree backgroundServeProcessTree
 	LogPath     string
-	Wait        <-chan error
+	// LogOffset is the log's size just before the child started, so a reader
+	// can skip lines from earlier attempts.
+	LogOffset int64
+	Wait      <-chan error
 }
 
 type backgroundServeProcessTree interface {
@@ -986,6 +994,10 @@ var stopBackgroundServeStartupForRun = func(proc *backgroundServeProcess) error 
 	return stopBackgroundServeStartup(proc, backgroundServeStartupCancelGrace)
 }
 
+func serveLogPath(dataDir string) string {
+	return filepath.Join(dataDir, "serve.log")
+}
+
 func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOptions) (*backgroundServeProcess, error) {
 	exe := opts.ExecutablePath
 	if exe == "" {
@@ -995,7 +1007,7 @@ func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOpti
 			return nil, fmt.Errorf("find executable: %w", err)
 		}
 	}
-	logPath := filepath.Join(c.Data.DataDir, "serve.log")
+	logPath := serveLogPath(c.Data.DataDir)
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open serve log: %w", err)
@@ -1006,6 +1018,10 @@ func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOpti
 		time.Now().Format(time.RFC3339),
 	); err != nil {
 		return nil, fmt.Errorf("write serve log header: %w", err)
+	}
+	logInfo, err := logFile.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat serve log: %w", err)
 	}
 
 	devNull, err := os.Open(os.DevNull)
@@ -1031,6 +1047,7 @@ func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOpti
 		return nil, err
 	}
 	proc.LogPath = logPath
+	proc.LogOffset = logInfo.Size()
 	return proc, nil
 }
 

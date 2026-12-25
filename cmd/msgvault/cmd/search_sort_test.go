@@ -18,17 +18,10 @@ func TestSortSemanticPageByDate(t *testing.T) {
 }
 
 func TestSearchRejectsInvalidSortBeforeStore(t *testing.T) {
-	for _, tc := range []struct{ sort, wantError string }{
-		{"wrong", "invalid --sort"},
-		{"date", "--sort date requires --mode vector or hybrid"},
-	} {
-		t.Run(tc.sort, func(t *testing.T) {
-			resetSearchFlags()
-			t.Cleanup(resetSearchFlags)
-			root := newTestRootCmd()
-			root.AddCommand(searchCmd)
-			root.SetArgs([]string{"search", "intent", "--sort", tc.sort})
-			require.ErrorContains(t, root.Execute(), tc.wantError)
-		})
-	}
+	resetSearchFlags()
+	t.Cleanup(resetSearchFlags)
+	root := newTestRootCmd()
+	root.AddCommand(searchCmd)
+	root.SetArgs([]string{"search", "intent", "--sort", "wrong"})
+	require.ErrorContains(t, root.Execute(), "invalid --sort")
 }

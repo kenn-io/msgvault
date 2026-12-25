@@ -58,11 +58,8 @@ func (c *Config) validateConversationPolicy() error {
 		if strings.TrimSpace(o.SourceType) == "" || strings.TrimSpace(o.SourceIdentifier) == "" || strings.TrimSpace(o.ConversationID) == "" {
 			return errors.New("conversation override requires source_type, source_identifier, and conversation_id")
 		}
-		if _, err := conversationpolicy.ParseTier(string(o.Tier)); err != nil {
+		if err := conversationpolicy.ValidateOverride(o.SourceType, o.Tier); err != nil {
 			return err
-		}
-		if o.Tier == conversationpolicy.Stub || o.Tier == conversationpolicy.Skip {
-			return fmt.Errorf("tier %s requires retention/purge support, which is not enabled", o.Tier)
 		}
 		if seen[key] {
 			return fmt.Errorf("duplicate conversation override for %q/%q/%q", key[0], key[1], key[2])

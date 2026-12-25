@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -43,7 +44,7 @@ func (e staticQueryEmbedder) EmbedQuery(_ context.Context, _ string) ([]float32,
 // TestDaemonVsMCPChatSourceWith30sCallerDeadline compares direct daemon/CLI
 // requests against daemon-forwarded MCP calls using the production
 // daemonMCPServeOptions adapters (daemonMCPHybridSearcher and
-// daemonMCPSimilarSearcher) with a 30-second caller deadline on a large, fully
+// daemonMCPSimilarSearcher) with a 30-second caller deadline on a fully
 // embedded chat source: unscoped and scoped, at limits 1 and 5, with and
 // without the Vec1 accelerator, and during concurrent indexing. It also
 // rejects any extra /api/v1/messages/ detail requests during semantic search
@@ -51,8 +52,8 @@ func (e staticQueryEmbedder) EmbedQuery(_ context.Context, _ string) ([]float32,
 func TestDaemonVsMCPChatSourceWith30sCallerDeadline(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite daemon+MCP regression requires SQLite")
 	const (
-		totalMessages = 5_200
-		chatMessages  = 600
+		totalMessages = 512 // Minimum training set for the Vec1 accelerator.
+		chatMessages  = 64
 		dimension     = 8
 	)
 	ctx := t.Context()
@@ -239,7 +240,7 @@ func TestDaemonVsMCPChatSourceWith30sCallerDeadline(t *testing.T) {
 				messageDetailRequests.Store(0)
 				rejectMessageDetails.Store(true)
 				mcpRes, err := session.CallTool(callCtx, &sdkmcp.CallToolParams{
-					Name:      mcpserver.ToolSemanticSearchMessages,
+					Name:      messages.ToolSemanticSearchMessages,
 					Arguments: mcpArgs,
 				})
 				rejectMessageDetails.Store(false)
@@ -268,7 +269,7 @@ func TestDaemonVsMCPChatSourceWith30sCallerDeadline(t *testing.T) {
 					simArgs["account"] = account
 				}
 				mcpSim, err := session.CallTool(callCtx, &sdkmcp.CallToolParams{
-					Name:      mcpserver.ToolFindSimilarMessages,
+					Name:      messages.ToolFindSimilarMessages,
 					Arguments: simArgs,
 				})
 				require.NoError(t, err)

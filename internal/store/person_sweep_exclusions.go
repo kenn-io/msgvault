@@ -19,7 +19,7 @@ func (s *Store) personSweepEligibleSQL(ctx context.Context) (string, []any) {
 // from deletion and room policy, which have their own support lifecycles.
 func (s *Store) personSweepExcludedSQL(ctx context.Context) (string, []any) {
 	predicate := s.activityUnsentSQL() + `
-		OR (COALESCE(m.draft_authored,FALSE) AND NOT ` + sentConfirmedSQL(s.dialect, "", "m", "src") + `)
+		OR (COALESCE(m.draft_authored,FALSE) AND NOT ` + SentConfirmedSQL(s.dialect, "", "m", "src") + `)
 		OR COALESCE(m.hidden_text_present,FALSE) OR COALESCE(m.list_id,'') <> ''`
 	var matches []string
 	var args []any

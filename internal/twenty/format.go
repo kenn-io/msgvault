@@ -12,7 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/meetingcontent"
 )
 
-func archiveSnapshot(sourceID int64, accountEmail string, recording Recording, calendar *Calendar) (meetingarchive.Snapshot, bool, error) {
+func archiveSnapshot(sourceID int64, accountEmail string, recording Recording, calendar *Calendar, loc *time.Location) (meetingarchive.Snapshot, bool, error) {
 	var event jsontext.Value
 	participants := []jsontext.Value{}
 	if calendar != nil {
@@ -60,7 +60,7 @@ func archiveSnapshot(sourceID int64, accountEmail string, recording Recording, c
 		title = strings.TrimSpace(calendarFields.Title)
 	}
 	if title == "" {
-		title = "Untitled meeting"
+		title = meetingarchive.UntitledName(started, loc)
 	}
 	snapshot := meetingarchive.Snapshot{SourceID: sourceID, AccountEmail: accountEmail, SourceMessageID: "recording:" + recording.ID, SourceConversationID: "recording:" + recording.ID, Title: title, StartedAt: started, Raw: raw, RawFormat: RawFormat}
 	var names []string

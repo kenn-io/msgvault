@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -45,7 +46,7 @@ func TestTwentySelectsICalUid(t *testing.T) {
 	require.NoError(err)
 	require.Len(page.Records, 1)
 	recording := page.Records[0]
-	snapshot, eligible, err := archiveSnapshot(1, "recorder@example.com", recording, recording.Calendar)
+	snapshot, eligible, err := archiveSnapshot(1, "recorder@example.com", recording, recording.Calendar, time.UTC)
 	require.NoError(err)
 	require.True(eligible)
 	var metadata map[string]any
@@ -118,7 +119,7 @@ func TestTwentyCalendarMetadataOmitsUnknownEvidence(t *testing.T) {
 			if tt.raw != "" {
 				calendar = &Calendar{Raw: jsontext.Value(tt.raw)}
 			}
-			snapshot, eligible, err := archiveSnapshot(1, "recorder@example.com", recording, calendar)
+			snapshot, eligible, err := archiveSnapshot(1, "recorder@example.com", recording, calendar, time.UTC)
 			require.NoError(err)
 			require.True(eligible)
 			var metadata map[string]any
