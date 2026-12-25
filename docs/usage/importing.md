@@ -474,10 +474,9 @@ unless you pass `--no-attachments`.
 If the archived copy is missing attachments, because you used `--no-attachments`
 or the import couldn't save them, a later export that has them all adds the
 message again as a complete copy. The incomplete copy stays, so you see the
-message twice. `msgvault deduplicate` can hide the complete copy instead of the
-incomplete one; if it does, undo that batch with `--undo`. For attachments listed
-under "Not imported", import the original PST again with `--no-resume` instead,
-which adds them to the archived message.
+message twice. On a SQLite archive, `msgvault deduplicate` hides the incomplete
+copy. For attachments listed under "Not imported", you can instead import the
+original PST again with `--no-resume`, which adds them to the archived message.
 
 A message is also added again if it has no date, or no Message-ID that msgvault
 can save (missing, malformed, or over 2,600 bytes). If an earlier import stored
