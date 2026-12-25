@@ -266,7 +266,7 @@ func PreviewConfigTableEdits(snapshot ConfigFile, edits []TableEdit) (ConfigFile
 	if err != nil {
 		return ConfigFile{}, fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
 	}
-	if err := validateEditableCandidate(loaded); err != nil {
+	if err := validateEditableCandidate(snapshot, loaded); err != nil {
 		return ConfigFile{}, fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
 	}
 	return candidateFile, nil
@@ -493,7 +493,12 @@ func editConfigWithMatch(
 	if err != nil {
 		return ConfigFile{}, fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
 	}
-	if err := validateEditableCandidate(loaded); err != nil {
+	previous := before
+	if published != nil {
+		// A rollback puts back settings that were already live.
+		previous = expected
+	}
+	if err := validateEditableCandidate(previous, loaded); err != nil {
 		return ConfigFile{}, fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
 	}
 
@@ -892,9 +897,20 @@ func syncConfigDirectory(path string, open func(string) (syncDirectoryHandle, er
 	return nil
 }
 
-func validateEditableCandidate(cfg *Config) error {
-	if err := cfg.People.Enrichment.Validate(); err != nil {
-		return err
+// validateEditableCandidate accepts people-enrichment problems already in
+// previous: they only turn lookups off, so they must not block other edits.
+func validateEditableCandidate(previous ConfigFile, cfg *Config) error {
+	existing := make(map[string]bool)
+	// An unreadable previous file excuses nothing.
+	if loaded, err := LoadClientConfigFile(previous, ""); err == nil {
+		for _, problem := range loaded.People.Enrichment.Problems() {
+			existing[problem.Error()] = true
+		}
+	}
+	for _, problem := range cfg.People.Enrichment.Problems() {
+		if !existing[problem.Error()] {
+			return problem
+		}
 	}
 	if cfg.Vector.AnyLaneEnabled() {
 		if err := cfg.Vector.Validate(); err != nil {
