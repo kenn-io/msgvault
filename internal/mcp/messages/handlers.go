@@ -324,6 +324,9 @@ type DaemonAPIErrorCoder interface {
 }
 
 func TranslateDaemonRequestError(err error) *contract.Result {
+	if busy, ok := errors.AsType[*daemonclient.OperationInProgressError](err); ok {
+		return contract.ErrorResult(busy.Error())
+	}
 	if local, ok := errors.AsType[*daemonclient.LocalDaemonUnavailableError](err); ok {
 		return contract.ErrorResult(local.Error())
 	}

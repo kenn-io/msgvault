@@ -7069,14 +7069,20 @@ This command uses your selected daemon and requires API schema
 
 ## list-accounts
 
-List every archived email, chat, meeting, and file-import source. JSON rows
-include `id`, `email`, `type`, `display_name`, and `last_sync`; pass `email` to
+List archived email, chat, meeting, and file-import sources. By default,
+`msgvault account list` hides sources merged into another account. Unmerged
+history-only sources stay visible. With `--include-retired`, the table marks
+retired sources and shows the successor's name and ID. JSON keeps the
+successor ID in `merged_into_source_id`.
+
+JSON rows include `id`, `email`, `type`, `display_name`, and `last_sync`. Pass `email` to
 `--account` or `id` to `--source-id` on other commands, or `--source <type>:<email>`
 to `export-messages`.
 
 Table and JSON output also show the archive alias, history-only state,
-retirement destination, and Beeper re-anchor marker. JSON rows also include
-`message_count` and `source_deleted_count`; both are always current.
+and Beeper re-anchor marker. JSON rows also include `retired`, which is true for
+sources merged into another account, plus `message_count` and
+`source_deleted_count`; both counts are always current.
 
 ```bash
 msgvault list-accounts [flags]
@@ -7084,6 +7090,7 @@ msgvault list-accounts [flags]
 
 | Flag | Description |
 |---|---|
+| `--include-retired` | Include sources retired by a merge |
 | `--json` | Output as JSON |
 
 ---
