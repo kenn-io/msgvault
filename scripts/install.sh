@@ -117,9 +117,9 @@ install_release() {
         printf '%s must contain only %s\n' "$filename" "$binary" >&2
         return 1
     fi
-        tar -xzf "$archive" -C "$tmpdir" "$binary" || { return 1; }
+        tar -xzf "$archive" -C "$tmpdir" "$binary" || return 1
     [ -f "$program" ] || return 1
-    chmod +x "$program" || { return 1; }
+    chmod +x "$program" || return 1
     if ! mkdir -p "$install_dir" 2>/dev/null; then
         echo "Cannot create $install_dir" >&2
         return 1
