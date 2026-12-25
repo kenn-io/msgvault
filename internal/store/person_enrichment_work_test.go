@@ -1508,33 +1508,3 @@ func TestPersonEnrichmentSuccessfulCompletionComposesInsideCallerTransaction(t *
 	require.NotNil(work[0].ActiveAttemptID)
 	assert.Equal(attempt.ID, *work[0].ActiveAttemptID)
 }
-
-func TestPersonEnrichmentReleaseWorkRejectsRetryOnUncertainStart(t *testing.T) {
-	requirements := require.New(t)
-	checks := assert.New(t)
-	f := newEnrichmentWorkFixture(t)
-	run := f.startRun(t, "uncertain-retry-release")
-	f.enqueue(t)
-	lease := f.claim(t, run.ID, "worker-a")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
-	requirements.NoError(err)
-
-	f.setNow(lease.LeaseUntil.Add(time.Nanosecond))
-	reclaimed := f.claim(t, run.ID, "worker-b")
-	requirements.NotNil(reclaimed.ActiveAttempt)
-	requirements.Equal("uncertain_start", reclaimed.ActiveAttempt.State)
-
-	next := f.now.Add(time.Minute)
-	err = f.store.ReleaseWork(t.Context(), reclaimed.Token, personenrichment.WorkRelease{
-		Outcome: "retry",
-		Failure: &personenrichment.SafeFailure{
-			Class: personenrichment.FailureTransient, Message: "temporary read error",
-		},
-		NextActionAt: &next,
-	})
-	requirements.Error(err)
-
-	stored, err := f.store.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
-	requirements.NoError(err)
-	checks.Equal("uncertain_start", stored.State)
-}

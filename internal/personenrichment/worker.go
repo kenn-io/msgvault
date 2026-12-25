@@ -240,6 +240,13 @@ func (w *Worker) processWithLeaseRenewal(ctx context.Context, lease WorkLease) e
 func (w *Worker) processLease(
 	ctx context.Context, lease WorkLease, tokens *leaseTokenState,
 ) error {
+	// An uncertain start is settled before any read that could put it back in
+	// line for another paid lookup.
+	if active := lease.ActiveAttempt; active != nil &&
+		(active.State == "uncertain_start" || active.State == "starting") {
+		return w.work.MarkUncertainStart(ctx, lease.Token,
+			safeFailure(FailureUncertainStart, 0, active.RequestID, "start outcome is uncertain"))
+	}
 	profile, err := w.work.LoadProviderProfile(ctx, lease.ProfileFingerprint)
 	if err != nil {
 		return w.releaseRetry(ctx, lease, nil, safeFailure(FailureTransient, 0, "", "profile unavailable"))
@@ -452,9 +459,6 @@ func (w *Worker) resumeAttempt(
 				safeFailure(FailureUncertainStart, 0, active.RequestID, "jobless start cannot be replayed"))
 		}
 		return w.pollAttempt(ctx, lease, request, profile, config, provider, knownIDs)
-	case "uncertain_start", "starting":
-		return w.work.MarkUncertainStart(ctx, lease.Token,
-			safeFailure(FailureUncertainStart, 0, active.RequestID, "start outcome is uncertain"))
 	default:
 		return w.work.MarkTerminal(ctx, lease.Token,
 			safeFailure(FailureInvalidOutput, 0, active.RequestID, "invalid durable attempt state"))
@@ -788,11 +792,6 @@ func (w *Worker) releaseRetry(
 	input *RequestInput,
 	failure SafeFailure,
 ) error {
-	if lease.ActiveAttempt != nil &&
-		(lease.ActiveAttempt.State == "uncertain_start" || lease.ActiveAttempt.State == "starting") {
-		return w.work.MarkUncertainStart(ctx, lease.Token,
-			safeFailure(FailureUncertainStart, 0, lease.ActiveAttempt.RequestID, "start outcome is uncertain"))
-	}
 	attempt := int64(0)
 	if lease.ActiveAttempt != nil {
 		attempt = activeAttemptCount(lease)
