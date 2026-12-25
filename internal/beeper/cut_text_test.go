@@ -9,25 +9,27 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 // surrogateEscapes writes the JSON escapes that no Go string can hold, so the
 // fake server can send text the way a JavaScript program does.
 var surrogateEscapes = strings.NewReplacer("{high}", `\ud83d`, "{low}", `\ude00`, "{literal}", `\\ud83d`)
 
-func newCutTextImporter(t *testing.T, f *fakeBeeper) (*Importer, *store.Store) {
+func newCutTextImporter(t *testing.T, f *beepertest.Server) (*Importer, *store.Store) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := httptest.NewRecorder()
-		f.handler()(rec, r)
+		f.Handler()(rec, r)
 		w.WriteHeader(rec.Code)
 		_, _ = surrogateEscapes.WriteString(w, rec.Body.String())
 	}))
 	t.Cleanup(srv.Close)
 	st := testutil.NewTestStore(t)
-	return NewImporter(st, NewClient(srv.URL, testToken, 10000)), st
+	return NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000)), st
 }
 
 func TestImportContinuesPastMessageWithCutEmoji(t *testing.T) {
@@ -35,11 +37,11 @@ func TestImportContinuesPastMessageWithCutEmoji(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := recentChat()
 	ch.Msgs[2].Text = "great news {high}"
 	ch.Msgs[3].Text = "{low} first, {high}x, {high}{high}{low}, whole {high}{low}, typed {literal}"
-	f.addChat(ch)
+	f.AddChat(ch)
 	imp, st := newCutTextImporter(t, f)
 
 	first, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
@@ -59,7 +61,7 @@ func TestImportContinuesPastMessageWithCutEmoji(t *testing.T) {
 	assert.Equal("great news \uFFFD", body("s2"))
 	assert.Equal("\uFFFD first, \uFFFDx, \uFFFD😀, whole 😀, typed "+`\ud83d`, body("s3"))
 
-	f.appendMsg(ch.ID, fakeMsg{
+	f.AppendMsg(ch.ID, beepertest.Message{
 		ID: "s5", SortKey: 5, Timestamp: time.Now().UTC().Truncate(time.Second),
 		Text: "after the cut", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
@@ -80,16 +82,16 @@ func TestImportContinuesPastChatTitleWithCutEmoji(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	cut := recentChat()
 	cut.Title = "Climbing {high}"
-	f.addChat(cut)
+	f.AddChat(cut)
 	other := recentChat()
 	other.ID, other.Title = "!other:beeper.local", "Other"
 	for i := range other.Msgs {
 		other.Msgs[i].ID = "o" + other.Msgs[i].ID
 	}
-	f.addChat(other)
+	f.AddChat(other)
 	imp, st := newCutTextImporter(t, f)
 
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
@@ -112,7 +114,7 @@ func TestSetDraftAcceptsChatTitleWithCutEmoji(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	text := "hi"
-	chat, err := NewClient(srv.URL, testToken, 1000).SetDraft(t.Context(), "!c:x", &text)
+	chat, err := desktop.NewClient(srv.URL, beepertest.Token, 1000).SetDraft(t.Context(), "!c:x", &text)
 	require.NoError(t, err, "Beeper saved the draft")
 	assert.Equal(t, "Climbing \uFFFD", chat.Title)
 }
@@ -125,7 +127,7 @@ func TestMessageRawKeepsReadableReplyAsSent(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	message, err := NewClient(srv.URL, testToken, 1000).GetMessage(t.Context(), "!c:x", "1")
+	message, err := desktop.NewClient(srv.URL, beepertest.Token, 1000).GetMessage(t.Context(), "!c:x", "1")
 	require.NoError(t, err)
 	assert.Equal(t, sent, []byte(message.Raw))
 }
