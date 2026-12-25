@@ -643,6 +643,7 @@ func (d *PostgreSQLDialect) LegacyColumnMigrations() []ColumnMigration {
 		{`ALTER TABLE meeting_details ADD COLUMN IF NOT EXISTS link_key TEXT`, "meeting_details.link_key"},
 		{`ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS ical_uid TEXT NOT NULL DEFAULT ''`, "calendar_events.ical_uid"},
 		{`ALTER TABLE person_fact_decisions ADD COLUMN IF NOT EXISTS outcome TEXT`, "person_fact_decisions.outcome"},
+		{`ALTER TABLE person_fact_evidence ADD COLUMN IF NOT EXISTS cited_message_id BIGINT`, "person_fact_evidence.cited_message_id"},
 		{`ALTER TABLE carddav_sync_runs ADD COLUMN IF NOT EXISTS binding_conflicts BIGINT CHECK (binding_conflicts IS NULL OR binding_conflicts >= 0)`, "carddav_sync_runs.binding_conflicts"},
 		{`ALTER TABLE person_participants ADD COLUMN IF NOT EXISTS match_owned BOOLEAN NOT NULL DEFAULT FALSE`, "person_participants.match_owned"},
 		{`ALTER TABLE person_participants ADD COLUMN IF NOT EXISTS carddav_owned BOOLEAN NOT NULL DEFAULT FALSE`, "person_participants.carddav_owned"},
@@ -2306,7 +2307,7 @@ var exclusiveLockTables = []string{
 	// Scoped writes fence sync_runs first. Source-first sync transactions take
 	// lockSyncMaintenanceGate before their source lock, so maintenance waits
 	// here without holding tables those transactions still need.
-	"sync_runs", "sources", "source_messaging_route_failures", "conversations", "conversation_policy", "participant_contact_observation_conversations", "conversation_policy_people_refresh", "conversation_participants",
+	"sync_runs", "sources", "source_messaging_route_failures", "conversations", "conversation_policy", "participant_contact_observation_conversations", "conversation_policy_people_refresh", "conversation_policy_people_refresh_messages", "conversation_participants",
 	"messages", "provider_mailbox_observations", "message_recipients", "message_labels", "message_bodies", "message_raw", "message_raw_history", "voice_transcripts", "email_calendar_pending",
 	// Recording reconciliation and visual publication transactions take the
 	// sync_runs gate before child writes (including FK checks on messages).

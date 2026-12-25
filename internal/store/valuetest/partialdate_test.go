@@ -1,4 +1,4 @@
-package store
+package valuetest
 
 import (
 	"database/sql"
@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/store"
 )
 
 func TestPartialDateValidate(t *testing.T) {
@@ -14,7 +16,7 @@ func TestPartialDateValidate(t *testing.T) {
 
 	tests := []struct {
 		name  string
-		date  PartialDate
+		date  store.PartialDate
 		valid bool
 	}{
 		{name: "full date", date: partialDate(1985, 4, 12), valid: true},
@@ -23,7 +25,7 @@ func TestPartialDateValidate(t *testing.T) {
 		{name: "month and day without year", date: partialDate(0, 4, 12), valid: true},
 		{name: "day only", date: partialDate(0, 0, 12), valid: true},
 		{name: "month only", date: partialDate(0, 4, 0), valid: true},
-		{name: "empty", date: PartialDate{}},
+		{name: "empty", date: store.PartialDate{}},
 		{name: "month zero", date: partialDate(1985, 13, 1)},
 		{name: "leap day in common year", date: partialDate(1985, 2, 29)},
 		{name: "leap day in leap year", date: partialDate(1984, 2, 29), valid: true},
@@ -35,7 +37,7 @@ func TestPartialDateValidate(t *testing.T) {
 			require.NoError(err, test.name)
 			continue
 		}
-		assert.ErrorIs(err, ErrInvalidPartialDate, test.name)
+		assert.ErrorIs(err, store.ErrInvalidPartialDate, test.name)
 	}
 }
 
@@ -44,7 +46,7 @@ func TestPartialDateStringRoundTrips(t *testing.T) {
 	assert := assert.New(t)
 
 	tests := []struct {
-		date PartialDate
+		date store.PartialDate
 		want string
 	}{
 		{date: partialDate(1985, 4, 12), want: "1985-04-12"},
@@ -56,18 +58,18 @@ func TestPartialDateStringRoundTrips(t *testing.T) {
 	}
 	for _, test := range tests {
 		assert.Equal(test.want, test.date.String())
-		parsed, err := ParsePartialDate(test.want)
+		parsed, err := store.ParsePartialDate(test.want)
 		require.NoError(err, test.want)
 		assert.Equal(test.date, parsed, test.want)
 	}
-	_, err := ParsePartialDate("not-a-date")
-	require.ErrorIs(err, ErrInvalidPartialDate)
+	_, err := store.ParsePartialDate("not-a-date")
+	require.ErrorIs(err, store.ErrInvalidPartialDate)
 	for _, malformed := range []string{"--+4", "--04+2"} {
-		_, err := ParsePartialDate(malformed)
-		require.ErrorIs(err, ErrInvalidPartialDate, malformed)
+		_, err := store.ParsePartialDate(malformed)
+		require.ErrorIs(err, store.ErrInvalidPartialDate, malformed)
 	}
 
-	compact, err := ParsePartialDate("--0412")
+	compact, err := store.ParsePartialDate("--0412")
 	require.NoError(err)
 	assert.Equal(partialDate(0, 4, 12), compact)
 	assert.Equal("--04-12", compact.String())
@@ -78,8 +80,8 @@ func TestCompareAtSharedPrecisionUsesOnlyCommonComponents(t *testing.T) {
 
 	tests := []struct {
 		name string
-		a    PartialDate
-		b    PartialDate
+		a    store.PartialDate
+		b    store.PartialDate
 		want int
 	}{
 		{name: "full dates ordered", a: partialDate(1985, 4, 12), b: partialDate(1985, 4, 13), want: -1},
@@ -103,8 +105,8 @@ func TestCompareAtSharedPrecisionUsesOnlyCommonComponents(t *testing.T) {
 		},
 	}
 	for _, test := range tests {
-		assert.Equal(test.want, CompareAtSharedPrecision(test.a, test.b), test.name)
-		assert.Equal(-test.want, CompareAtSharedPrecision(test.b, test.a), test.name+" reversed")
+		assert.Equal(test.want, store.CompareAtSharedPrecision(test.a, test.b), test.name)
+		assert.Equal(-test.want, store.CompareAtSharedPrecision(test.b, test.a), test.name+" reversed")
 	}
 }
 
@@ -112,26 +114,25 @@ func TestPartialDateComponentColumnsRoundTrip(t *testing.T) {
 	assert := assert.New(t)
 
 	date := partialDate(1985, 4, 0)
-	args := PartialDateArgs(date)
+	args := store.PartialDateArgs(date)
 	assert.Equal([]any{1985, 4, nil}, args,
 		"absent components bind as NULL, never as zero")
 
-	scanned := ScanPartialDate(
+	scanned := store.ScanPartialDate(
 		sql.NullInt64{Int64: 1985, Valid: true},
 		sql.NullInt64{Int64: 4, Valid: true},
 		sql.NullInt64{},
 	)
 	assert.Equal(date, scanned)
-	assert.Equal(PartialDate{}, ScanPartialDate(
+	assert.Equal(store.PartialDate{}, store.ScanPartialDate(
 		sql.NullInt64{}, sql.NullInt64{}, sql.NullInt64{},
 	))
 }
 
-// partialDate and intPtr are duplicated from the store_test package's copies
-// in person_names_test.go. A helper cannot cross a package boundary, and this
-// file must stay in package store to reach joinTypeTokens/splitTypeTokens.
-func partialDate(year, month, day int) PartialDate {
-	date := PartialDate{}
+// partialDate is duplicated from the store_test package's copy in
+// person_names_test.go, because a helper cannot cross a package boundary.
+func partialDate(year, month, day int) store.PartialDate {
+	date := store.PartialDate{}
 	if year != 0 {
 		value := year
 		date.Year = &value

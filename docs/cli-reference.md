@@ -41,6 +41,12 @@ Read a bounded timeline of archived messages, meetings, linked transcripts, open
 loops, person briefs, and daily notes through the selected daemon. Defaults to
 Markdown covering the last two days in `[activity].timezone`. If those days have no conversations, it also includes the latest older conversations.
 
+The timeline labels Google Calendar focus time `[focus time]` and leaves out
+working locations, though `--around evt:<id>` still opens one. A group chat or
+channel shows its name before its people, such as
+`Weekend plan (Ann Lee, Bo Park)`. Other chats show their name only when no
+person is known. JSON output has the name shown as `conversation_title`.
+
 ```bash
 msgvault timeline
 msgvault timeline --date 2026-10-22
@@ -55,7 +61,7 @@ msgvault timeline --around msg:42 --before 5 --after 5
 | `--date YYYY-MM-DD` | One local date. |
 | `--from`, `--to YYYY-MM-DD` | Inclusive local date range (at most 31 days); pass both together. |
 | `--days N` | Days ending today (1–31; default 2 when no other date bound is set). |
-| `--with <ref>` | Relationship view for `person:<id>`, `participant:<id>`, email address, or exact display name. Prints disambiguation candidates to stderr on ambiguous names. |
+| `--with <ref>` | Relationship view for `person:<id>`, `participant:<id>`, email address, or exact display name. Without dates, shows at most about a year of each recurring meeting. Prints disambiguation candidates to stderr on ambiguous names. |
 | `--around <ref>` | Anchor view around `msg:<id>`, `conv:<id>`, `evt:<id>[@occurrence]`, `YYYY-MM-DD`, or RFC3339 timestamp. |
 | `--before N`, `--after N` | Anchor neighbor bursts before and after the target (0–50; default 5). |
 | `--json` | Output compact JSON instead of Markdown. |
@@ -4114,7 +4120,7 @@ msgvault search <query> [flags]
 | `--source-id N` | Limit results to one source ID from `msgvault account list`; cannot be combined with `--account` or `--collection` (newer `main` builds) |
 | `--collection` | Limit results to all member accounts of a collection |
 | `--message-type` | Limit results to one or more message types, e.g. `email`, `teams`, `discord`, `calendar_event`, `sms`, or an imported type such as `feed_item` |
-| `--include-cold` | Include retained cold conversations; requires `--mode fts` (newer `main` builds). |
+| `--include-cold` | Include retained history from `cold`, `stub` and `skip` rooms; requires `--mode fts` (newer `main` builds). |
 | `--deletion-scope` | Source-deletion scope: `active`, `deleted`, or `any`. Defaults to `active`, or to `[search] default_deletion_scope` from `config.toml` in full-text mode. Non-active scopes require `--mode fts`. |
 | `--mode` | Search mode: `fts` (default), `vector`, or `hybrid`. `vector` and `hybrid` require vector search to be configured. |
 | `--explain` | Include per-signal scores (RRF, BM25, vector) in the output. Only applies to `--mode vector` and `--mode hybrid`. |
@@ -4135,9 +4141,10 @@ Both `search` and `stats` reject an explicitly empty collection with
 `empty_scope` for owners and agents.
 
 Newer `main` builds search full conversations by default. Add `include:cold`
-or `--include-cold` with `--mode fts` to search retained cold text. The option
-applies to every pipe alternative. Vector and hybrid search reject it. Direct
-message and conversation detail requests can still read retained cold text.
+or `--include-cold` with `--mode fts` to search retained text from `cold`,
+`stub` and `skip` rooms. The option applies to every pipe alternative.
+Vector and hybrid search reject it. Direct message and conversation detail
+requests can still read that text.
 
 Without a message-type filter, `search` returns all matching cached message
 types, including meeting transcripts and chats. Ordinary aggregate views and
@@ -5043,15 +5050,16 @@ consented Exa or Sixtyfour policies:
 
 | Command | Purpose |
 |---|---|
+| `person enrichment history [--person <id>] [--limit 20] [--json]` | List past lookups, newest first, with their outcomes and costs |
 | `person enrichment profiles` | List saved policy fingerprints |
-| `person enrichment status [--limit 20]` | Inspect policies, consent, and bounded suppression history |
+| `person enrichment status [--limit 20]` | Show setup problems, consent, requests today, reported cost, and people waiting for each provider, plus recent opt-outs |
 | `person enrichment consent <fingerprint>` | Grant consent for that exact enrichment policy |
 | `person enrichment revoke [fingerprint]` | Revoke an exact policy; `--all` revokes all enrichment policies |
 | `person enrichment run --person <id> --provider <name> --idempotency-key <key>` | Request a lookup for one person |
 | `person enrichment suppress --person <id> --reason <reason>` | Record an opt-out for the person's current identifiers |
 | `person enrichment suppress --provider <name> --identifier-class <class> --reason <reason> < identifier.txt` | Suppress an identifier read from standard input |
 
-`status`, `profiles`, `consent`, `revoke`, and `run` all accept `--json`.
+`history`, `status`, `profiles`, `consent`, `revoke`, and `run` all accept `--json`.
 Suppression reasons are `opt_out` and `data_subject_request`. The two
 suppression forms are mutually exclusive, so `--person` does not accept
 `--provider` or `--identifier-class`.
@@ -7030,6 +7038,12 @@ ID, and JSON output includes it as `reply_to_message_id`. Both are left out when
 no parent is linked or the parent is not visible; see
 [message details](api-server.md#get-apiv1messagesid).
 
+For a calendar event, text output shows `Status`, `Start`, `End`, and `Zone`
+under `Date`, leaving out any the event does not have. JSON output, here and in
+`show-thread --json`, has these details in a `calendar` object. For an all-day
+event, text output shows the last day as `End`, while `calendar.end` is the day
+after it.
+
 Text output adds a `Status` line for an unsent draft (`DRAFT`) or an edited
 message (`edited`), and lists current reactions. JSON output carries `is_draft`,
 `is_edited`, and `reactions`.
@@ -8222,12 +8236,16 @@ msgvault policy reset SOURCE_ID CONVERSATION_ID
 ```
 
 `list` always prints JSON. Saved CLI overrides win over config. `reset` restores
-config or automatic selection. JSON includes effective full/cold tier, roster
+config or automatic selection. JSON includes the effective tier, roster
 count with known/unknown status, last activity, override origin and `staged: false`.
 Set/reset enforce eligibility immediately and request an analytics rebuild when
 automatic rebuilding is enabled. Derived cleanup failures are reported as pending
 for daemon retry. Completion does not mean the cache has finished rebuilding.
-`stub` and `skip` are rejected. No messages are removed.
+
+For Slack, Slackdump, Beeper, Discord and Teams, `TIER` can also be `stub` or
+`skip`. Other sources reject both. Stored history stays. The section linked above
+covers what each tier keeps, the Discord user ID that `stub` needs, and how to
+bring back messages after loosening a tier.
 
 ## import-tiktok
 

@@ -781,11 +781,11 @@ func (e *DuckDBEngine) parquetCTEs() string {
 	return e.parquetCTEsWithCold(false)
 }
 
-// Lexical discovery admits only Full, or persisted Full and Cold when requested.
+// Even with retained history, exclude chats exported without policy state (NULL).
 func (e *DuckDBEngine) parquetCTEsWithCold(includeCold bool) string {
 	tierFilter := "conversation_tier='full'"
 	if includeCold {
-		tierFilter = "conversation_tier IN ('full','cold')"
+		tierFilter = "conversation_tier IS NOT NULL"
 	}
 	return parquetviews.BuildCTEs(e.ParquetGlob(), e.ParquetPath, e.HasCol, tierFilter)
 }
@@ -3062,12 +3062,9 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 func (e *DuckDBEngine) buildSearchConditions(q *search.Query, filter MessageFilter) ([]string, []any) {
 	filterWhere, filterArgs := e.buildFilterConditions(filter)
 	conditions, args := e.buildSearchCriteria(q)
-	if e.HasCol(parquetviews.DatasetMessages, "conversation_tier") {
-		if q.IncludeCold {
-			conditions = append(conditions, "msg.conversation_tier IN ('full','cold')")
-		} else {
-			conditions = append(conditions, "msg.conversation_tier='full'")
-		}
+	// Keep default and include:cold searches distinct in the conditions-based cache key.
+	if !q.IncludeCold && e.HasCol(parquetviews.DatasetMessages, "conversation_tier") {
+		conditions = append(conditions, "msg.conversation_tier='full'")
 	}
 	return append([]string{filterWhere}, conditions...), append(filterArgs, args...)
 }

@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
@@ -73,6 +74,39 @@ func TestSearchMessageIDsQueryScopeAndTotal(t *testing.T) {
 	cancel()
 	_, _, err = f.Store.SearchMessageIDsQueryContext(ctx, &search.Query{TextTerms: []string{"glacier"}}, 10)
 	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestSearchMessageIDsTimedBoundsSpareAllDayEvents(t *testing.T) {
+	t.Parallel()
+	requirements := require.New(t)
+	f := storetest.New(t)
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	create := func(messageType, metadata string) int64 {
+		id := f.NewMessage().WithSubject("glacier").WithSentAt(day).Create(t, f.Store)
+		_, err := f.Store.DB().ExecContext(t.Context(),
+			f.Store.Rebind("UPDATE messages SET message_type = ? WHERE id = ?"), messageType, id)
+		requirements.NoError(err)
+		if metadata != "" {
+			requirements.NoError(f.Store.SetMessageMetadata(id, sql.NullString{String: metadata, Valid: true}))
+		}
+		requirements.NoError(f.Store.UpsertFTS(id, "glacier", "", "", "", ""))
+		return id
+	}
+	allDay := create("calendar_event", `{"all_day":true}`)
+	create("calendar_event", `{"all_day":false}`)
+	create("calendar_event", "")
+	create("email", `{"all_day":true}`)
+
+	for _, q := range []search.Query{
+		{TimedAfterDate: new(day.Add(time.Hour))},
+		{TimedBeforeDate: new(day)},
+	} {
+		q.TextTerms = []string{"glacier"}
+		ids, total, err := f.Store.SearchMessageIDsQueryContext(t.Context(), &q, 1)
+		requirements.NoError(err)
+		assert.Equal(t, []int64{allDay}, ids)
+		assert.Equal(t, int64(1), total)
+	}
 }
 
 func TestSearchMessageIDsFTSDoesNotFallBack(t *testing.T) {

@@ -207,6 +207,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/reddit \
 	./internal/rederive \
 	./internal/remoteimage \
+	./internal/roomretention \
 	./internal/savedview \
 	./internal/scheduler \
 	./internal/signalandroid \
@@ -219,6 +220,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/store/savedcontact \
 	./internal/store/storerecords \
 	./internal/store/subsetcopy \
+	./internal/store/valuetest \
 	./internal/timeline \
 	./internal/sync \
 	./internal/synctechsms \

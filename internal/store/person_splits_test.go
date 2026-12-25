@@ -357,7 +357,7 @@ func TestSplitPersonMerge_ZeroParticipantProfile(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			ctx := t.Context()
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			remote := remoteResource(
 				book.CanonicalURL+test.name+".vcf",
 				"zero-participant-"+test.name,

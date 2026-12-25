@@ -3318,6 +3318,19 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	}); err != nil {
 		return err
 	}
+	// After the bootstrap: a room without a policy row reads as not Full, and
+	// the migration queues people of messages outside Full rooms.
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(
+			ctx, migrationPersonFactEvidenceCitedMessage, 1, false,
+			s.backfillPersonFactEvidenceCitedMessage,
+		); err != nil {
+			return fmt.Errorf("index person fact evidence by cited message: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
 
 	return runOrDefer(func(ctx context.Context) error {
 		if _, err := s.db.ExecContext(ctx, `INSERT INTO archive_metadata (key, value)
