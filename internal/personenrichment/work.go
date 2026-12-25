@@ -84,6 +84,8 @@ type WorkLease struct {
 	ActiveAttempt      *DurableAttempt
 	Trigger            Trigger
 	LeaseUntil         time.Time
+
+	held context.Context // canceled when the worker loses the lease
 }
 
 type AttemptStart struct {

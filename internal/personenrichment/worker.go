@@ -228,10 +228,10 @@ func (w *Worker) processWithLeaseRenewal(ctx context.Context, lease WorkLease) e
 		}
 	}()
 
-	// Losing the lease cancels new attempts and provider calls. Other store
-	// writes are fenced by it, and a renewal that overlaps one giving it up
-	// reports it stale.
-	processErr := w.processLease(ctx, leaseContext, lease, tokens)
+	// Only new attempts and provider calls stop with the lease. Other writes are
+	// fenced, and a renewal overlapping one that releases it reports it stale.
+	lease.held = leaseContext
+	processErr := w.processLease(ctx, lease, tokens)
 	cancel()
 	renewErr := <-renewDone
 	if processErr != nil && renewErr != nil {
@@ -241,7 +241,7 @@ func (w *Worker) processWithLeaseRenewal(ctx context.Context, lease WorkLease) e
 }
 
 func (w *Worker) processLease(
-	ctx, leaseContext context.Context, lease WorkLease, tokens *leaseTokenState,
+	ctx context.Context, lease WorkLease, tokens *leaseTokenState,
 ) error {
 	profile, err := w.work.LoadProviderProfile(ctx, lease.ProfileFingerprint)
 	if err != nil {
@@ -319,10 +319,10 @@ func (w *Worker) processLease(
 			safeFailure(FailureTransient, 0, "", "provider construction failed"))
 	}
 	if lease.ActiveAttempt != nil {
-		return w.resumeAttempt(ctx, leaseContext, lease, input, request, hashes, profile, config, provider,
+		return w.resumeAttempt(ctx, lease, input, request, hashes, profile, config, provider,
 			authorization, knownIDs, tokens)
 	}
-	return w.beginAndStart(ctx, leaseContext, lease, input, request, hashes, profile, config, provider,
+	return w.beginAndStart(ctx, lease, input, request, hashes, profile, config, provider,
 		authorization, knownIDs, tokens)
 }
 
@@ -341,7 +341,7 @@ func verifyDurableRequestBinding(
 }
 
 func (w *Worker) beginAndStart(
-	ctx, leaseContext context.Context,
+	ctx context.Context,
 	lease WorkLease,
 	input RequestInput,
 	request Request,
@@ -358,7 +358,7 @@ func (w *Worker) beginAndStart(
 		return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "policy")
 	}
 	attempt, _, err := tokens.Begin(func(token LeaseToken) (*DurableAttempt, bool, error) {
-		return w.work.BeginAttempt(leaseContext, token, AttemptStart{
+		return w.work.BeginAttempt(lease.held, token, AttemptStart{
 			RunID: lease.RunID, PersonID: lease.PersonID, ProfileFingerprint: lease.ProfileFingerprint,
 			PayloadHash: hashes.PayloadHash, RequestHash: hashes.RequestHash,
 			PersonRevision: input.PersonRevision, Trigger: lease.Trigger,
@@ -381,7 +381,7 @@ func (w *Worker) beginAndStart(
 	}
 	lease.Token = attempt.Token
 	lease.ActiveAttempt = attempt
-	return w.startAttempt(ctx, leaseContext, lease, request, profile, config, provider, knownIDs)
+	return w.startAttempt(ctx, lease, request, profile, config, provider, knownIDs)
 }
 
 func guaranteedCharge(
@@ -407,7 +407,7 @@ func profileHasHardCostCap(profile ProviderProfile) bool {
 }
 
 func (w *Worker) resumeAttempt(
-	ctx, leaseContext context.Context,
+	ctx context.Context,
 	lease WorkLease,
 	input RequestInput,
 	request Request,
@@ -423,7 +423,7 @@ func (w *Worker) resumeAttempt(
 	switch active.State {
 	case "retry_wait":
 		if active.JobID != "" {
-			return w.pollAttempt(ctx, leaseContext, lease, request, profile, config, provider, knownIDs)
+			return w.pollAttempt(ctx, lease, request, profile, config, provider, knownIDs)
 		}
 		if active.RequestID != "" {
 			return w.work.MarkUncertainStart(ctx, lease.Token,
@@ -434,7 +434,7 @@ func (w *Worker) resumeAttempt(
 				safeFailure(FailureTerminal, 0, "", "retry limit reached"))
 		}
 		attempt, _, err := tokens.Begin(func(token LeaseToken) (*DurableAttempt, bool, error) {
-			return w.work.BeginAttempt(leaseContext, token, AttemptStart{
+			return w.work.BeginAttempt(lease.held, token, AttemptStart{
 				RunID: lease.RunID, PersonID: lease.PersonID, ProfileFingerprint: lease.ProfileFingerprint,
 				PayloadHash: hashes.PayloadHash, RequestHash: hashes.RequestHash,
 				PersonRevision: input.PersonRevision, Trigger: lease.Trigger,
@@ -448,13 +448,13 @@ func (w *Worker) resumeAttempt(
 		}
 		lease.Token = attempt.Token
 		lease.ActiveAttempt = attempt
-		return w.startAttempt(ctx, leaseContext, lease, request, profile, config, provider, knownIDs)
+		return w.startAttempt(ctx, lease, request, profile, config, provider, knownIDs)
 	case "pending":
 		if active.JobID == "" {
 			return w.work.MarkUncertainStart(ctx, lease.Token,
 				safeFailure(FailureUncertainStart, 0, active.RequestID, "jobless start cannot be replayed"))
 		}
-		return w.pollAttempt(ctx, leaseContext, lease, request, profile, config, provider, knownIDs)
+		return w.pollAttempt(ctx, lease, request, profile, config, provider, knownIDs)
 	case "uncertain_start", "starting":
 		return w.work.MarkUncertainStart(ctx, lease.Token,
 			safeFailure(FailureUncertainStart, 0, active.RequestID, "start outcome is uncertain"))
@@ -472,7 +472,7 @@ func durableGuaranteedCost(active *DurableAttempt) Cost {
 }
 
 func (w *Worker) startAttempt(
-	ctx, leaseContext context.Context,
+	ctx context.Context,
 	lease WorkLease,
 	request Request,
 	profile ProviderProfile,
@@ -491,11 +491,11 @@ func (w *Worker) startAttempt(
 		}
 		return fmt.Errorf("authorize person enrichment dispatch: %w", err)
 	}
-	callCtx, cancel := context.WithTimeout(leaseContext, config.RequestTimeout)
+	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)
 	started, err := provider.Start(callCtx, request)
 	cancel()
-	if leaseContext.Err() != nil {
-		return leaseContext.Err()
+	if lease.held.Err() != nil {
+		return lease.held.Err()
 	}
 	if err != nil {
 		return w.persistProviderFailure(ctx, lease, config, err, true)
@@ -571,7 +571,7 @@ func durableAttemptFromStart(lease WorkLease, started Attempt) *DurableAttempt {
 }
 
 func (w *Worker) pollAttempt(
-	ctx, leaseContext context.Context,
+	ctx context.Context,
 	lease WorkLease,
 	request Request,
 	profile ProviderProfile,
@@ -603,11 +603,11 @@ func (w *Worker) pollAttempt(
 			return fmt.Errorf("authorize person enrichment poll: %w", err)
 		}
 	}
-	callCtx, cancel := context.WithTimeout(leaseContext, config.RequestTimeout)
+	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)
 	result, err := provider.Poll(callCtx, pollInput)
 	cancel()
-	if leaseContext.Err() != nil {
-		return leaseContext.Err()
+	if lease.held.Err() != nil {
+		return lease.held.Err()
 	}
 	if err != nil {
 		return w.persistProviderFailure(ctx, lease, config, err, false)

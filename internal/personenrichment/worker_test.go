@@ -1466,7 +1466,9 @@ func (s *bindingRenewalRaceStore) BeginAttempt(
 func TestWorkerRetriesOldTokenRenewalAfterAttemptBinding(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)
-	f := newWorkerFixture(t, "renew-binding-race", nil)
+	f := newWorkerFixture(t, "renew-binding-race", func(cfg *personenrichment.ProviderConfig) {
+		cfg.RequestTimeout = 30 * time.Second // the provider waits on a real renewal
+	})
 	f.enqueue(t)
 	wrapped := &bindingRenewalRaceStore{
 		WorkStore: f.store, renewStarted: make(chan struct{}), bound: make(chan struct{}),
@@ -1492,7 +1494,6 @@ func TestWorkerRetriesOldTokenRenewalAfterAttemptBinding(t *testing.T) {
 		},
 	}
 	options := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
-	options.LeaseDuration = time.Minute
 	options.RenewEvery = 250 * time.Millisecond
 	worker, err := personenrichment.NewWorker(
 		wrapped, f.store, f.gate(t, func(string) (string, bool) { return "test-key", true }),
