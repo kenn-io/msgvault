@@ -536,6 +536,7 @@ func TestDraftHTMLInsertions(t *testing.T) {
 		{`<div dir="ltr">` + list + "</div>", "- *Plan*", "Agenda:\n- *Plan*", `<div dir="ltr">Agenda:<br>` + list + "</div>", ""},
 		{"<ol><li><span>1.</span> Plan</li></ol>", "1. Plan", "1. Ship", "<ol><li><span>1.</span> Ship</li></ol>", ""},
 		{"<p><b><i>B</i></b></p>", "*B*", "*B* c", "", touches},
+		{"<p><b>B</i></b></p>", "*B*", "*B* c", "", touches},
 		{`<p><a href="https://x.test"><b>B</b> </a></p>`, "*B*", "*B* c", "", touches},
 		{"<p><b>B</b></p>", "*B*", "*B**", "", touches},
 		{"<p><b>B</b></p>", "*B*", "*B*\n*", "", touches},

@@ -258,7 +258,7 @@ func (m *draftTextMatcher) matchItem(from int, value string, bold, item, inList 
 	}
 	offset, positions := m.match(from+skip, value)
 	if skip > 0 && inList && (offset < 0 || !draftDecorationOnly(m.plain[from:from+skip+offset], bold, true)) {
-		line, _, _ := strings.Cut(msgmime.StripHTML(strings.ReplaceAll(strings.SplitN(after, "</li>", 2)[0], "\n", " ")), "\n") // the item's end also ends the line
+		line, _, _ := strings.Cut(msgmime.StripHTML(strings.ReplaceAll(draftListTag.Split(after, 2)[0], "\n", " ")), "\n") // a list tag also ends the line
 		if len(strings.Fields(line)) > 1 || line == strings.TrimSpace(strings.SplitN(strings.TrimSpace(m.plain[from:]), "\n", 2)[0]) {
 			return m.match(from, value)
 		}
@@ -292,6 +292,7 @@ func draftHTMLText(value string, before, after byte) string {
 // Inline tags that enclose nothing, so never nest text.
 var draftVoidTags = []string{"area", "base", "col", "embed", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 
+var draftListTag = regexp.MustCompile(`(?i)</?(?:li|ul|ol)\b`)
 var draftListMarkers = regexp.MustCompile(`\n[ \t]*(?:-|[0-9]+\.) `)
 var draftPlainDecorations = regexp.MustCompile(`(?m)<https?://[^>\s]+>|\[image: [^\]\r\n]*\]|^\s*>+ ?|^-- ?$`)
 
@@ -512,7 +513,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			}
 			if hidden == "" && runDepth > 0 && !isBlockOrStructuralTag(tag) && !slices.Contains(draftVoidTags, tag) {
 				runDepth--
-				if n := len(spans); runDepth == 0 && n > 0 && spans[n-1].htmlStart >= runStart && slices.Contains([]string{"b # ", "strong # ", "a b # ", "b a # ", "a strong # ", "strong a # "}, run) { // bold alone, or with its own link
+				if n := len(spans); runDepth == 0 && n > 0 && spans[n-1].htmlStart >= runStart && strings.HasPrefix(run, tag+" ") && slices.Contains([]string{"b # ", "strong # ", "a b # ", "b a # ", "a strong # ", "strong a # "}, run) { // bold alone, or with its own link
 					spans[n-1].boldStart, spans[n-1].boldEnd = runStart, htmlAt
 				}
 			}
