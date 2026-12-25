@@ -135,7 +135,7 @@ func validEnrichmentArguments(a enrichmentArguments) bool {
 func (b *daemonMCPOperations) enrichmentContext(ctx context.Context, a enrichmentArguments) (*mcpserver.OperationResult, *generated.PersonEnrichmentProviderUpdate, string, error) {
 	result, err := readMCPOperationJSON[enrichmentSettings](ctx, b.client, http.MethodGet, "/api/v1/settings", nil, http.StatusOK)
 	if err != nil || result == nil || result.IsError {
-		return result, nil, "operation_context_unavailable", err
+		return result, nil, busyOrRefusal(result, operationContextUnavailable).Code, err
 	}
 	if result.ETag != a.ETag {
 		return result, nil, "settings_conflict", nil
@@ -182,12 +182,12 @@ func (b *daemonMCPOperations) executeEnrichmentOperation(ctx context.Context, na
 		if err != nil || !validEnrichmentArguments(a) {
 			return operationFailure("invalid_arguments", false), true, nil //nolint:nilerr // Invalid arguments become a fixed structured tool refusal.
 		}
-		_, replacement, refusal, err := b.enrichmentContext(ctx, a)
-		if err != nil {
-			return operationFailure("operation_context_unavailable", false), true, err
+		current, replacement, refusal, err := b.enrichmentContext(ctx, a)
+		if refusal == "operation_in_progress" {
+			return current, true, err
 		}
 		if refusal != "" {
-			return operationFailure(refusal, false), true, nil
+			return operationFailure(refusal, false), true, err
 		}
 		result, err := readMCPOperationJSONWithClassifier[enrichmentSettings](ctx, b.client, http.MethodPut, "/api/v1/settings/person-enrichment/providers/{name}", &generated.PutSettingsPersonEnrichmentProviderRequestOptions{PathParams: &generated.PutSettingsPersonEnrichmentProviderPath{Name: url.PathEscape(a.Name)}, Header: &generated.PutSettingsPersonEnrichmentProviderHeaders{IfMatch: a.ETag}, Body: replacement}, func(code string) bool { return code == "provider_kind_conflict" || code == "invalid_provider_name" }, http.StatusOK)
 		return enrichmentProjection(result, true), true, err
@@ -209,7 +209,7 @@ func (b *daemonMCPOperations) enrichmentOperationDisclosure(ctx context.Context,
 		return "", true, err
 	}
 	if refusal != "" {
-		return "", true, &mcpserver.OperationRefusalError{Code: refusal}
+		return "", true, busyOrRefusal(current, refusal)
 	}
 	current = enrichmentProjection(current, false)
 	if current.IsError {
