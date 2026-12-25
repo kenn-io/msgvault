@@ -691,6 +691,7 @@ type cliDeleteDedupedExecuteResponse struct {
 }
 
 type cliSearchResponse struct {
+	Conversations    []ConversationHit      `json:"conversations,omitzero"`
 	HasMore          bool                   `json:"has_more,omitzero"`
 	Hints            []query.SearchHint     `json:"hints,omitempty"`
 	HybridAvailable  bool                   `json:"hybrid_available,omitzero"`
@@ -886,6 +887,10 @@ type cliAccountResponse struct {
 
 type cliMessageResponse struct {
 	senderclass.Readout
+
+	IsDraft   bool                    `json:"is_draft,omitzero"`
+	IsEdited  bool                    `json:"is_edited,omitzero"`
+	Reactions []store.MessageReaction `json:"reactions,omitempty"`
 
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
@@ -2463,6 +2468,11 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	}
 	cliStore = bindCLIStoreContext(r.Context(), cliStore)
 
+	engine := s.queryEngineForContext(r.Context())
+	grouped, ok := conversationSearch[query.CompositeConversationSearcher](w, r, engine)
+	if !ok {
+		return
+	}
 	account := r.URL.Query().Get("account")
 	collection := r.URL.Query().Get("collection")
 
@@ -2550,20 +2560,43 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	if !scoped {
 		resp.IndexState = s.ensureCLISearchIndexAsync(cliStore, true)
 	}
-	results, err := s.queryEngineForContext(r.Context()).Search(r.Context(), parsed, limit+1, offset)
+	var results []query.MessageSummary
+	var hits []query.ConversationHit
+	var releaseSnapshot func()
+	if grouped != nil {
+		// Keep the selected representatives and their excerpts in one snapshot.
+		if snapshots, ok := s.store.(agentReadSnapshotStore); ok && !scoped {
+			ctx, release, err := snapshots.BeginReadSnapshotContext(r.Context())
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "search_failed", err.Error())
+				return
+			}
+			defer release()
+			releaseSnapshot = release
+			r = r.WithContext(ctx)
+		}
+		var result *query.SearchFastResult
+		result, err = grouped.SearchConversations(r.Context(), parsed, limit, offset)
+		if err == nil {
+			hits, resp.HasMore = result.Conversations, result.HasMore
+			results = representatives(hits)
+		}
+	} else {
+		results, err = engine.Search(r.Context(), parsed, limit+1, offset)
+	}
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if s.writeIfSearchUnavailable(w, err) {
 			return
 		}
 		s.logger.Error("CLI search failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "search_failed", err.Error())
 		return
 	}
-	resp.HasMore = len(results) > limit
-	if resp.HasMore {
+	if len(results) > limit {
+		resp.HasMore = true
 		results = results[:limit]
 	}
-	if includeSnippet {
+	if includeSnippet || grouped != nil {
 		metadata, err := s.searchMetadata(r.Context(), resultIDs(results), parsed, true)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "search_failed", err.Error())
@@ -2576,11 +2609,18 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if !s.maskQuerySummaries(w, r, results) {
+	if !s.maskSearchResults(w, r, results, hits) {
 		return
 	}
-	// Search leaves summary BodyText empty; /cli/message serves full bodies.
+	if releaseSnapshot != nil {
+		releaseSnapshot()
+		r = r.WithContext(store.WithoutReadSnapshotContext(r.Context()))
+	}
 	resp.Results = results
+	if grouped != nil {
+		resp.Conversations = conversationHits(hits, results)
+		resp.Results = []query.MessageSummary{}
+	}
 	if !scoped && len(results) == 0 && offset == 0 && len(parsed.TextTerms) > 0 &&
 		len(parsed.AccountAddrs) == 0 && len(parsed.ReceivedAddrs) == 0 &&
 		parsed.DeletionScope != search.DeletionScopeDeleted && parsed.DeletionScope != search.DeletionScopeAny {
@@ -2910,7 +2950,7 @@ func (s *Server) handleCLIAccounts(w http.ResponseWriter, r *http.Request) {
 			// the shared cache may predate a source whose ID was reused.
 			virtual, err = lister.ListVirtualAccountsContext(r.Context())
 		} else {
-			virtual, _, stale, err = s.virtualAccountSnapshots.getVersion(
+			virtual, _, stale, err = s.virtualAccountSnapshots.GetVersion(
 				r.Context(), s.importContext, "", s.virtualAccountCatalogVersion(r.Context(), lister),
 				s.statsSnapshotWait, r.Header.Get(apiprotocol.AllowPendingCountsHeader) == "true",
 				lister.ListVirtualAccountsContext,
@@ -3883,6 +3923,9 @@ func cliMessageResponseFromQuery(msg *query.MessageDetail) cliMessageResponse {
 		MessageType:          msg.MessageType,
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
+		IsDraft:              msg.IsDraft,
+		IsEdited:             msg.IsEdited,
+		Reactions:            msg.Reactions,
 		ReplyToMessageID:     msg.ReplyToMessageID,
 		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,

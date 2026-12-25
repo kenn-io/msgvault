@@ -359,6 +359,21 @@ describe('SourcesWorkspace', () => {
     expect(runs.getByText('Partial')).toBeDefined();
   });
 
+  it('says how to resume a cancelled mail file import', async () => {
+    const imported = (id: number, type: string, status: string, name: string) => source({
+      id, source_type: type, identifier: `reader${id}@example.com`, display_name: name, latest_sync: run(status, 5)
+    });
+    render(SourcesWorkspace, { client: createAPIClient(api([
+      imported(1, 'mbox', 'cancelled', 'Takeout'), imported(2, 'pst', 'cancelled', 'old.pst'),
+      imported(3, 'gmail', 'cancelled', 'Mail'), imported(4, 'mbox', 'completed', 'Done'),
+    ])) });
+    await screen.findByRole('button', { name: 'Details for Takeout' });
+    expect(screen.getAllByText(/^To resume,/).map(line => line.textContent)).toEqual([
+      'To resume, import the cancelled file again with reader1@example.com.',
+      'To resume, import the cancelled file again with reader2@example.com.',
+    ]);
+  });
+
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
       source({ display_name: 'Resuming archive', scheduled: true, scheduler_queued: true,
