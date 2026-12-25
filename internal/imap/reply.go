@@ -3,7 +3,6 @@ package imap
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -206,24 +205,24 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		if parsed, err := mail.ParseAddress(key); err == nil {
 			key = parsed.Address
 		}
-		if key != "" {
-			excluded[store.NormalizeIdentifierForCompare(key)] = struct{}{}
-		}
+		excluded[store.NormalizeIdentifierForCompare(key)] = struct{}{}
 	}
 	self := func(address *mail.Address) bool {
 		_, ok := excluded[store.NormalizeIdentifierForCompare(address.Address)]
 		return ok
 	}
-
-	whole, _ := parentAddressParser.Parse(header.Get("From"))                // A comment may hold a later "<".
-	sender, own := cmp.Or(whole, trailingAddress(header.Get("From"))), false // Reply-To is for others' answers.
-	if options.Sent && sender != nil && self(sender) {
+	authors, _, authorsErr := parseAddresses(header.Get("From")) // A comment may hold a later "<".
+	if authorsErr != nil {
+		authors = []*mail.Address{trailingAddress(header.Get("From"))}
+	}
+	own := options.Sent && !slices.ContainsFunc(authors, func(a *mail.Address) bool { return a == nil || !self(a) })
+	if own { // Reply-To is for others' answers.
 		recipients, err := HeaderAddresses(header, "To")
 		own = err != nil || slices.ContainsFunc(recipients, func(a *mail.Address) bool { return !self(a) })
 	}
 	replyTo, absent := header.Get("Reply-To"), header["Reply-To"] == nil
 	if own {
-		replyTo = sender.String()
+		replyTo = from.String()
 	} else if replyTo == "" {
 		replyTo = header.Get("From")
 	}

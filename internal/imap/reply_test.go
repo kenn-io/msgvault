@@ -295,3 +295,15 @@ func TestReplyAllKeepsValidName(t *testing.T) {
 	require.Len(t, d.Parsed.To, 3)
 	assert.Equal(t, "Bob", d.Parsed.To[1].Name)
 }
+
+func TestReplyKeepsCoAuthorOfSentMessage(t *testing.T) {
+	for _, from := range []string{"Bob <bob@example.org>, Me <me@example.org>", "Smith, Bob <bob@example.org>, Me <me@example.org>"} {
+		raw := "From: " + from + "\r\nTo: friend@example.org\r\n\r\nbody"
+		for _, all := range []bool{false, true} {
+			d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{ReplyAll: all, Sent: true}, time.Now(), "reply@example.org")
+			require.NoError(t, err)
+			require.NotEmpty(t, d.Parsed.To)
+			assert.Equal(t, "bob@example.org", d.Parsed.To[0].Email, from)
+		}
+	}
+}
