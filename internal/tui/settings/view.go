@@ -1,4 +1,4 @@
-package tui
+package settings
 
 import (
 	"fmt"
@@ -19,7 +19,7 @@ const (
 	settingsRestartingNotice = "Restarting msgvault: stopping running syncs and waiting for open searches…"
 )
 
-func (m Model) renderSettingsView() string {
+func (m Model) View() string {
 	title, body, actions, _ := m.settingsScreen()
 	v, footer := m.settingsViewport(title, body, actions)
 	return strings.Join([]string{ansi.Wrap(title, max(m.width, 20), ""), v.View(), footer}, "\n")
@@ -34,16 +34,16 @@ func (m Model) mainSettingsParts() (string, string, string, int) {
 	if m.settings.status != "" {
 		status := textutil.SanitizeTerminalMultiline(m.settings.status)
 		if m.settings.statusIsError {
-			status = m.styles.Err.Render(status)
+			status = m.Styles.Err.Render(status)
 		} else {
-			status = m.styles.Flash.Render(status)
+			status = m.Styles.Flash.Render(status)
 		}
 		lines = append(lines, status)
 	}
 	if m.settings.restarting {
-		lines = append(lines, m.styles.Flash.Render(settingsRestartingNotice))
+		lines = append(lines, m.Styles.Flash.Render(settingsRestartingNotice))
 	} else if m.settingsRestartPending() {
-		lines = append(lines, m.styles.Flash.Render(m.settingsRestartNoticeText()))
+		lines = append(lines, m.Styles.Flash.Render(m.settingsRestartNoticeText()))
 	}
 	if status := m.settings.peopleInferenceStatus; status != nil {
 		configured := textutil.SanitizeTerminal(status.Configured)
@@ -60,9 +60,9 @@ func (m Model) mainSettingsParts() (string, string, string, int) {
 		}
 	}
 	if m.settings.loading {
-		return m.styles.TitleBar.Render(title), strings.Join(append(lines, m.styles.Loading.Render("Loading settings…")), "\n"), "[Esc] Back", 0
+		return m.Styles.TitleBar.Render(title), strings.Join(append(lines, m.Styles.Loading.Render("Loading settings…")), "\n"), "[Esc] Back", 0
 	}
-	titleBar := m.styles.TitleBar.Render(title)
+	titleBar := m.Styles.TitleBar.Render(title)
 	actions := m.settingsFooter()
 	if m.settings.restarting {
 		actions = "[Ctrl+C] Quit"
@@ -106,7 +106,7 @@ func (m Model) mainSettingsParts() (string, string, string, int) {
 
 func (m Model) renderSettingsCategories(width, height int) string {
 	var sb strings.Builder
-	sb.WriteString(m.styles.TableHeader.Render("Categories"))
+	sb.WriteString(m.Styles.TableHeader.Render("Categories"))
 	sb.WriteString("\n")
 	if len(m.settings.groups) == 0 {
 		sb.WriteString("No terminal settings available")
@@ -130,7 +130,7 @@ func (m Model) renderSettingsCategories(width, height int) string {
 		}
 		line := render.TruncateRunes(cursor+label, max(width-1, 1))
 		if i == m.settings.groupCursor {
-			line = m.styles.CursorRow.Render(render.PadRight(line, max(width-1, 1)))
+			line = m.Styles.CursorRow.Render(render.PadRight(line, max(width-1, 1)))
 		}
 		sb.WriteString(line)
 		if i+1 < end {
@@ -148,7 +148,7 @@ func (m Model) renderSettingsFields(width, height int) string {
 			groupLabel = textutil.SanitizeTerminal(label)
 		}
 	}
-	sb.WriteString(m.styles.TableHeader.Render(groupLabel))
+	sb.WriteString(m.Styles.TableHeader.Render(groupLabel))
 	sb.WriteString("\n")
 
 	fields := m.settings.currentFields()
@@ -184,7 +184,7 @@ func (m Model) renderSettingsFields(width, height int) string {
 		line := fmt.Sprintf("%s%s %-*s %s", cursor, dirty, labelWidth, render.TruncateRunes(label, labelWidth), value)
 		line = render.TruncateRunes(line, max(width-1, 1))
 		if i == m.settings.rowCursor {
-			line = m.styles.CursorRow.Render(render.PadRight(line, max(width-1, 1)))
+			line = m.Styles.CursorRow.Render(render.PadRight(line, max(width-1, 1)))
 		}
 		sb.WriteString(line)
 		sb.WriteString("\n")
@@ -201,7 +201,7 @@ func (m Model) renderSettingsFields(width, height int) string {
 
 // settingsFieldDetail renders the description, key, metadata, and hints for
 // one field, wrapped to the field column so its height is the rows it takes.
-func settingsFieldDetail(selected SettingField, width int) string {
+func settingsFieldDetail(selected Field, width int) string {
 	var sb strings.Builder
 	description := textutil.SanitizeTerminalMultiline(selected.Description)
 	if description != "" {
@@ -225,7 +225,7 @@ func settingsFieldDetail(selected SettingField, width int) string {
 	if hint := strings.TrimSpace(selected.Validation.Hint); hint != "" {
 		_, _ = fmt.Fprintf(&sb, "Validation: %s\n", textutil.SanitizeTerminal(hint))
 	}
-	if selected.Kind == SettingKindSecret && selected.Secret != nil && selected.Secret.Source != "" {
+	if selected.Kind == KindSecret && selected.Secret != nil && selected.Secret.Source != "" {
 		_, _ = fmt.Fprintf(&sb, "Credential source: %s\n", textutil.SanitizeTerminal(selected.Secret.Source))
 	}
 	return ansi.Wrap(strings.TrimSuffix(sb.String(), "\n"), max(width-1, 1), "")
@@ -243,7 +243,7 @@ func (m Model) settingsFieldRows(width, height int) int {
 	return max(min(len(fields), max(height-2-detail, height/2)), 1)
 }
 
-func (m Model) settingsFieldValue(field SettingField) string {
+func (m Model) settingsFieldValue(field Field) string {
 	if m.settings.editing && m.settings.editKey == field.Key {
 		if len(m.settings.editOptions) > 0 {
 			if m.settings.editOption >= 0 && m.settings.editOption < len(m.settings.editOptions) {
@@ -253,11 +253,11 @@ func (m Model) settingsFieldValue(field SettingField) string {
 		}
 		return m.settings.editor.View()
 	}
-	if field.Kind == SettingKindSecret {
+	if field.Kind == KindSecret {
 		return m.secretSettingDisplay(field)
 	}
 	value := m.currentSettingText(field)
-	if field.Kind == SettingKindBoolean {
+	if field.Kind == KindBoolean {
 		if value == "true" {
 			return "[x] enabled"
 		}
@@ -294,7 +294,7 @@ func (m Model) settingsFooterKeys() string {
 		return "[j/k] Category  [Enter/l] Open" + peopleEntry + "  [Esc] Back"
 	}
 	if field, ok := m.settings.selectedField(); ok &&
-		field.Kind == SettingKindSecret && !field.ReadOnly {
+		field.Kind == KindSecret && !field.ReadOnly {
 		return "[j/k] Row  [h/l] Category  [Enter] Set secret  [x] Clear" + peopleEntry + "  [Ctrl+S] Save  [Esc] Back"
 	}
 	return "[j/k] Row  [h/l] Category  [Enter] Edit  [Space] Toggle" + peopleEntry + "  [Ctrl+S] Save  [Esc] Back"
