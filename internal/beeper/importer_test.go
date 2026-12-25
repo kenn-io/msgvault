@@ -1059,13 +1059,13 @@ func TestImportFinishedQuietChatResumesAfterLimit(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			now := time.Now().UTC().Truncate(time.Second)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			history := budgetTestChat(quiet, 65, now.Add(-72*time.Hour))
 			arriving := history.Msgs[tc.archived : tc.archived+60]
 			history.Msgs = history.Msgs[:tc.archived:tc.archived]
 			history.LastActivity = now.Add(-96 * time.Hour)
-			f.addChat(history)
-			f.addChat(budgetTestChat(busy, 1, now.Add(-96*time.Hour)))
+			f.AddChat(history)
+			f.AddChat(budgetTestChat(busy, 1, now.Add(-96*time.Hour)))
 			imp, _, done := newTestImporter(t, f)
 			defer done()
 			opts := ImportOptions{AccountID: "signal", NoMedia: true}
@@ -1073,9 +1073,9 @@ func TestImportFinishedQuietChatResumesAfterLimit(t *testing.T) {
 			require.NoError(err)
 
 			for _, m := range arriving {
-				f.appendMsg(quiet, m)
+				f.AppendMsg(quiet, m)
 			}
-			f.appendMsg(busy, fakeMsg{
+			f.AppendMsg(busy, beepertest.Message{
 				ID: "busy-new", SortKey: 1, Timestamp: now, Text: "today",
 				SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 			})
@@ -1099,10 +1099,10 @@ func TestImportFinishedQuietChatResumesAfterLimit(t *testing.T) {
 				return
 			}
 
-			f.resetRequests()
+			f.ResetRequests()
 			_, err = imp.Import(t.Context(), opts)
 			require.NoError(err)
-			for _, req := range f.requests() {
+			for _, req := range f.Requests() {
 				path, _, _ := strings.Cut(req, "?")
 				assert.NotEqual("/v1/chats/"+quiet, path, "a caught-up quiet chat must not be visited again")
 			}
