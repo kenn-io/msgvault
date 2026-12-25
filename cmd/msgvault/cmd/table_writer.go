@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/tui/termtext"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // tableWriter takes the tab-separated lines that text/tabwriter takes and writes
@@ -26,7 +27,12 @@ func newTableWriter(out io.Writer) *tableWriter {
 func (t *tableWriter) Flush() error {
 	var rows [][]string
 	for line := range strings.Lines(t.String()) {
-		rows = append(rows, strings.Split(strings.TrimSuffix(line, "\n"), "\t"))
+		cells := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
+		for i, cell := range cells {
+			// termtext alone can end an OSC string inside a wide character.
+			cells[i] = textutil.SanitizeTerminal(cell)
+		}
+		rows = append(rows, cells)
 	}
 	t.Reset()
 	if err := termtext.WriteTable(t.out, rows); err != nil {
