@@ -455,7 +455,6 @@ func importPstWithBatchSize(
 		FolderIndex    int
 		FolderPath     string
 		MsgIndex       int64
-		Files          []mime.Attachment // of Raw, set when earlier copies match
 	}
 
 	var (
@@ -477,7 +476,7 @@ func importPstWithBatchSize(
 
 	// A clean batch commits the threading facts with the messages. Repairs,
 	// incomplete reads, and downloads still need per-message saving markers.
-	saveNew := func(existing, withRaw map[string]int64, earlier map[string][]int64) []bool {
+	saveNew := func(existing, withRaw map[string]int64, candidates map[string]bool) []bool {
 		if retryArchive || opts.IngestFunc != nil || opts.RemoteImages != nil {
 			return nil
 		}
@@ -488,7 +487,7 @@ func importPstWithBatchSize(
 			if ctx.Err() != nil {
 				return nil
 			}
-			if _, archived := existing[p.SourceMsgID]; archived || seen[p.SourceMsgID] || len(earlier[p.SourceMsgID]) > 0 {
+			if _, archived := existing[p.SourceMsgID]; archived || seen[p.SourceMsgID] || candidates[p.SourceMsgID] {
 				continue
 			}
 			seen[p.SourceMsgID] = true
@@ -590,13 +589,15 @@ func importPstWithBatchSize(
 			return failCheck(errAny)
 		}
 
-		// earlier maps a message new to this archive to the copies others saved.
-		earlier := make(map[string][]int64)
-		for i, p := range pending {
+		// candidates are the messages new to this archive whose Message-ID others
+		// saved. Each is compared in turn below, after the files before it are added.
+		candidates := make(map[string]bool)
+		for _, p := range pending {
 			if _, archived := existingAny[p.SourceMsgID]; archived {
 				continue
 			}
-			ids, files, err := earlierPstCopies(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate, p.AttachmentKind != "")
+			rfcID, _, _ := mime.ParseThreadingHeaders(p.Raw)
+			copies, err := st.PstCopiesByMessageIDContext(ctx, src.ID, rfcID, messagePrefix)
 			if ctx.Err() != nil {
 				stopAt(0)
 				return true
@@ -604,12 +605,12 @@ func importPstWithBatchSize(
 			if err != nil {
 				return failCheck(err)
 			}
-			if len(ids) > 0 {
-				earlier[p.SourceMsgID], pending[i].Files = ids, files
+			if len(copies) > 0 {
+				candidates[p.SourceMsgID] = true
 			}
 		}
 		before := cp.MessagesProcessed
-		saved := saveNew(existingAny, existingWithRaw, earlier)
+		saved := saveNew(existingAny, existingWithRaw, candidates)
 		for i, p := range pending {
 			if saved != nil && saved[i] {
 				cp.MessagesProcessed++
@@ -621,14 +622,34 @@ func importPstWithBatchSize(
 				return true
 			}
 
+			var earlier []int64
+			var files []mime.Attachment
+			if candidates[p.SourceMsgID] {
+				var err error
+				earlier, files, err = earlierPstCopies(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate)
+				if err == nil && len(earlier) == 0 {
+					// Another folder in this batch can list the same message.
+					var found map[string]int64
+					found, err = st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{p.SourceMsgID})
+					maps.Copy(existingWithRaw, found)
+				}
+				if ctx.Err() != nil {
+					stopAt(i)
+					return true
+				}
+				if err != nil {
+					return failCheck(err)
+				}
+			}
+
 			cp.MessagesProcessed++
 			summary.MessagesProcessed++
 
-			if ids := earlier[p.SourceMsgID]; len(ids) > 0 {
+			if len(earlier) > 0 {
 				if p.AttachmentKind != "" && !omit(p.SourceMsgID+"#attachments", p.AttachmentKind, p.Where) {
 					continue
 				}
-				if err := updateEarlierCopy(ctx, st, ids, p.LabelID, p.Files, opts.AttachmentsDir, log, opts.RemoteImages); err != nil {
+				if err := updateEarlierCopy(ctx, st, earlier, p.LabelID, files, opts.AttachmentsDir, log, opts.RemoteImages); err != nil {
 					if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
 						stopAt(i)
 						return true

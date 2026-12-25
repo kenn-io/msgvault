@@ -94,7 +94,7 @@ func TestDirectoryImportRepairsInterruptedSave(t *testing.T) {
 			opts := EMLImportOptions{Identifier: "me@example.com", NoResume: true, AttachmentsDir: filepath.Join(tmp, "attachments")}
 			crash := opts
 			crash.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labels []int64, sourceMsgID, rawHash string, raw []byte, date time.Time, log *slog.Logger) error {
-				err := strictRawMessageIngester(nil, nil)(ctx, st, sourceID, identifier, attachmentsDir, labels, sourceMsgID, rawHash, raw, date, log)
+				err := strictRawMessageIngester(nil, false, nil)(ctx, st, sourceID, identifier, attachmentsDir, labels, sourceMsgID, rawHash, raw, date, log)
 				require.NoError(t, err)
 				_, err = st.DB().ExecContext(ctx, `DELETE FROM attachments`)
 				require.NoError(t, err)

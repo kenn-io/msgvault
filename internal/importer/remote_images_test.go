@@ -228,7 +228,7 @@ func TestRawImportCancelledDuringImageDownloadKeepsImageFailure(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(upstream.URL, "http://"))
 	}
 	raw := []byte("From: user@example.com\r\nTo: other@example.com\r\nSubject: Chart\r\nContent-Type: text/html\r\n\r\n<img src=\"http://images.example/chart\">")
-	err = strictRawMessageIngester(fetcher, nil)(ctx, st, src.ID, "user@example.com", t.TempDir(), nil, "message", "hash", raw, time.Time{}, slog.Default())
+	err = strictRawMessageIngester(fetcher, false, nil)(ctx, st, src.ID, "user@example.com", t.TempDir(), nil, "message", "hash", raw, time.Time{}, slog.Default())
 	require.Error(t, err)
 	assert.Equal(t, "directory_remote_image", importErrorKind("directory", err))
 }
