@@ -118,6 +118,10 @@ func TestParsePipeOR(t *testing.T) {
 	}
 }
 
+func TestQuotedWhitespace(t *testing.T) {
+	assert.Equal(t, []string{"annual\tplan"}, Parse(`"annual	plan"`).TextTerms)
+}
+
 func TestParse(t *testing.T) {
 	type testCase struct {
 		name  string

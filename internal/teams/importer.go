@@ -39,11 +39,20 @@ type Importer struct {
 	client *Client
 	res    *participantResolver
 	syncID int64
+	// location is the time zone for the date in an untitled meeting's name.
+	location *time.Location
 }
 
 // NewImporter creates an Importer backed by the given store and Graph client.
 func NewImporter(s *store.Store, c *Client) *Importer {
-	return &Importer{store: s, client: c, res: newParticipantResolver(s, c)}
+	return &Importer{store: s, client: c, res: newParticipantResolver(s, c), location: time.Local}
+}
+
+// WithLocation sets the time zone for the date in an untitled meeting's name.
+// The default is the computer's.
+func (imp *Importer) WithLocation(loc *time.Location) *Importer {
+	imp.location = loc
+	return imp
 }
 
 func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {

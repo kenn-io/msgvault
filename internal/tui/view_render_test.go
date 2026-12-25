@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -221,6 +222,48 @@ func TestHighlightedColumnsAligned(t *testing.T) {
 		highlightWidth := lipgloss.Width(highlightLines[i])
 		assert.Equal(t, noSearchWidth, highlightWidth,
 			"line %d: no search: %q | highlight: %q", i, noSearchLines[i], highlightLines[i])
+	}
+}
+
+// TestListSizesSurviveWideCharacters verifies that rows with an attachment
+// marker or double-width characters keep the columns to their right on screen.
+func TestListSizesSurviveWideCharacters(t *testing.T) {
+	const wide = "山田太郎 会議の議事録"
+	msg := query.MessageSummary{
+		ID: 1, SourceID: 7, FromName: wide, Subject: wide, SizeEstimate: 648,
+		HasAttachments: true,
+	}
+	row := query.AggregateRow{Key: wide, Count: 3, TotalSize: 648, AttachmentSize: 512}
+	m := NewBuilder().WithMessages(msg).WithRows(row).WithSize(100, 24).Build()
+	m.threadMessages = []query.MessageSummary{msg}
+	m.accounts = []query.AccountInfo{{ID: 7, Identifier: "notes@example.com"}}
+	m.meetingState.messages = []query.MessageSummary{msg}
+	m.textState.aggregateRows = []query.AggregateRow{row}
+	m.textState.conversations = []query.ConversationRow{{
+		Title: wide, SourceType: "whatsapp", MessageCount: 3,
+		LastMessageAt: time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local),
+	}}
+
+	for _, tc := range []struct {
+		name, screen, want string // want is the end of the data row
+	}{
+		{"messages", m.messageListView(), "648 B"},
+		{"thread", m.threadView(), "648 B"},
+		{"aggregates", m.aggregateTableView(), "648 B        512 B"},
+		{"text conversations", m.textConversationsView(), "2026-01-02 15:04"},
+		{"text aggregates", m.textAggregateView(), "648 B        512 B"},
+		{"meetings", m.meetingListView(), "notes@ex..."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dataRow string
+			for line := range strings.SplitSeq(tuitest.StripANSI(tc.screen), "\n") {
+				if strings.Contains(line, "山田") {
+					dataRow = line
+					break
+				}
+			}
+			assert.Contains(t, dataRow, tc.want)
+		})
 	}
 }
 
@@ -1227,6 +1270,37 @@ func TestDetailViewsShowLinkedMessages(t *testing.T) {
 	for _, lines := range [][]string{model.buildDetailLines(), model.meetingDetailLines()} {
 		assert.Contains(t, lines, "Linked message: 7")
 		assert.Contains(t, lines, "Linked message: 9")
+	}
+}
+
+func TestSearchFooterPosition(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		level       viewLevel
+		query       string
+		total       int64
+		allMessages bool
+		fromThread  bool
+		want        string
+	}{
+		{name: "list", level: levelMessageList, query: "garden", total: 4, want: "1/4 "},
+		{name: "list from All Messages", level: levelMessageList, query: "garden", total: 4, allMessages: true, want: "1/4 "},
+		{name: "list with unknown total", level: levelMessageList, query: "garden", total: -1, want: "1/4+"},
+		{name: "All Messages without a search", level: levelMessageList, allMessages: true, want: "1 of 12 "},
+		{name: "message", level: levelMessageDetail, query: "garden", total: 4, allMessages: true, want: "msg 1/4 "},
+		{name: "message with unknown total", level: levelMessageDetail, query: "garden", total: -1, want: "msg 1/4+"},
+		{name: "message from a thread", level: levelMessageDetail, query: "garden", total: -1, fromThread: true, want: "msg 1/6 "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := NewBuilder().WithMessages(makeMessages(4)...).
+				WithSize(100, 30).WithLevel(tc.level).
+				WithStats(&query.TotalStats{MessageCount: 12}).Build()
+			model.searchQuery, model.searchTotalCount = tc.query, tc.total
+			model.allMessages = tc.allMessages
+			model.threadMessages, model.detailFromThread = makeMessages(6), tc.fromThread
+
+			assert.Contains(t, model.footerView(), tc.want)
+		})
 	}
 }
 

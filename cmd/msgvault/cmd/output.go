@@ -125,12 +125,15 @@ func formatSize(bytes int64) string {
 		KB = 1024
 		MB = 1024 * KB
 		GB = 1024 * MB
+		TB = 1024 * GB
 	)
 
 	switch {
-	case bytes >= GB:
+	case float64(bytes) >= 1023.95*GB:
+		return fmt.Sprintf("%.1fT", float64(bytes)/float64(TB))
+	case float64(bytes) >= 1023.95*MB:
 		return fmt.Sprintf("%.1fG", float64(bytes)/float64(GB))
-	case bytes >= MB:
+	case float64(bytes) >= 1023.95*KB:
 		return fmt.Sprintf("%.1fM", float64(bytes)/float64(MB))
 	case bytes >= KB:
 		return fmt.Sprintf("%.1fK", float64(bytes)/float64(KB))

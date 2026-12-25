@@ -252,7 +252,7 @@ group act as alternatives, and different groups intersect.
 | `--domain` | Exact participant domain, repeatable |
 | `--participant-id` | Exact participant ID, repeatable |
 | `--person-id` | Durable person ID; mutually exclusive with `--participant-id` |
-| `--after`, `--before` | `YYYY-MM-DD` at UTC midnight; after inclusive, before exclusive |
+| `--after`, `--before` | `YYYY-MM-DD`, from the start of that day in your [meeting time zone](usage/meetings.md#understand-meeting-time-and-coverage); after inclusive, before exclusive |
 | `--deletion` | Source deletion state: `any` (default), `active`, or `deleted` |
 | `--json` | Structured response including coverage or duration bases |
 
@@ -268,6 +268,8 @@ You can also pass these flags to `meetings actions`:
 | `--query` | Literal title or description substring, at most 256 characters |
 | `--limit` | Action rows per page, default 50; range 1–200 |
 | `--cursor` | Opaque continuation cursor from the previous page |
+
+The `DATE` column uses the same time zone as `--after` and `--before`.
 
 Actions reflect the current archived source snapshot. Keep your filters
 unchanged when continuing to the next page, and refresh from page one to see
@@ -6718,6 +6720,12 @@ command prints the restart command. If an incompatible daemon is running and
 cannot be auto-restarted, the CLI reports it and asks you to stop or upgrade it
 first.
 
+When no daemon is running, `status` also shows the path to the background
+daemon's log, `serve.log`, if that file exists. If you run `msgvault serve`
+yourself, in a terminal or as a service, its errors go to that terminal or the
+service's output instead, even after a restart from the Web UI, and any
+`serve.log` is from an earlier background run.
+
 These lifecycle commands take no command-specific flags; they read `config.toml`
 and any [runtime environment overrides](configuration.md#environment-variables).
 See [Web UI & API Server](/docs/api-server/) for endpoints, or inspect the
@@ -6812,8 +6820,10 @@ confirmation.
 ## setup
 
 Run the first-run setup wizard. It writes `config.toml`, offers the detected
-host IANA timezone for activity day boundaries, and includes the effective zone
-in any NAS bundle it creates. If a daemon is already running, restart it to apply
+host IANA timezone for activity day boundaries, and includes the zone you choose,
+or the one already in your config, in any NAS bundle it creates. With neither,
+meeting dates on the NAS use the `TZ` value in the bundle's `docker-compose.yml`,
+which is `America/Los_Angeles` until you change it. If a daemon is already running, restart it to apply
 the change; later projection passes re-date existing activity rows
 automatically. Setup can also save a Google OAuth credential (needed only for
 Gmail and Google Calendar; press Enter to skip) and configure a remote
@@ -7231,9 +7241,26 @@ as equivalent. The same applies to `line` and `sh-line`, and `x` and `sh-twitter
 Each source must have exactly one recognized service name for an alias to
 apply. Its conversation metadata must omit `network` and `service` or record
 only that exact observed name. If both sources contain the same room ID,
-conflicting `network` or `service` values still block the merge. Network errors
-list recognized names on each side and group other names under `unknown` to
-avoid exposing account identifiers.
+conflicting `network` or `service` values still block the merge.
+
+A self-hosted Meta bridge can carry Messenger or Instagram. When either source
+has Messenger history, each `sh-meta` source must have at least one chat whose
+recorded bridge type is `facebookgo`. This also applies when both sources use
+`sh-meta` or one already contains a previous merge. A chat with no bridge type
+or the type `meta` doesn't prove the source is Messenger. If a chat records
+`meta`, its source needs a `facebookgo` service name or bridge type to join
+Messenger history. A source with no network information can still merge.
+Any other recorded bridge type, such as `instagramgo`, blocks the merge.
+
+If the only missing evidence is the bridge type and Beeper now reports
+`facebookgo`, run `msgvault sync-beeper --full --account <accountID>` for that
+source and preview the merge again.
+
+Network errors list recognized names on each side and group other names under
+`unknown` to avoid exposing account identifiers. For Messenger, they also say
+whether Messenger evidence is missing or a conflicting type is recorded.
+Sharing an unrecognized name does not let Messenger history merge with another
+recognized network.
 
 The merge namespaces incoming provider message and conversation IDs and hides
 only unambiguous duplicate pairs matched by an email `Message-ID` or a full
