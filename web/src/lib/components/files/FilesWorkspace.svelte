@@ -227,12 +227,15 @@
   let visualQuery = $state('');
   let visualQueryDraft = $state('');
   let visualQueryDebounce: ReturnType<typeof setTimeout> | undefined;
+  let composingVisualQuery = false;
   // Each committed visual query is a billable hosted embedding request, so
-  // keystrokes edit a local draft and commit only after a typing pause.
+  // keystrokes edit a local draft and commit only after a typing pause, and
+  // never while an input method is still composing the word.
   function commitVisualQuery(value: string) {
     visualQueryDraft = value;
     if (value) removeVisualImage();
     clearTimeout(visualQueryDebounce);
+    if (composingVisualQuery) return;
     visualQueryDebounce = setTimeout(() => {
       visualQuery = visualQueryDraft.trim();
     }, 600);
@@ -922,7 +925,10 @@
     {/if}
     {#if visual?.ready}<Toggle bind:checked={hostedVisualSearch} label="Visual search" />{:else if onConfigureVisualSearch}<span>Visual search · <Button size="sm" label="Set up" onclick={onConfigureVisualSearch} /></span>{/if}
     {#if hostedVisualSearch}
-      <label>
+      <label
+        oncompositionstart={() => { composingVisualQuery = true; clearTimeout(visualQueryDebounce); }}
+        oncompositionend={() => { composingVisualQuery = false; commitVisualQuery(visualQueryDraft); }}
+      >
         Visual query
         <SearchInput
           value={visualQueryDraft}

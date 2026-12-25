@@ -134,6 +134,30 @@ describe('FilesWorkspace', () => {
     await waitFor(() => expect(sent).toContain('青空'));
     expect(sent).not.toContain('あお');
   });
+  it('waits for the input method to accept a word before searching after a pause', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const sent: string[] = [];
+      const client = createAPIClient(async (input) => {
+        const query = /"visual_query":"([^"]*)"/.exec(await (input as Request).clone().text());
+        if (query) sent.push(query[1]!);
+        return Response.json(response());
+      });
+      renderReady({ client, predicate: { filters: [], presentation: 'table' }, sort: { field: 'occurred_at', direction: 'desc' } });
+      await fireEvent.click(await screen.findByRole('switch', { name: 'Visual search' }));
+      const query = screen.getByRole('searchbox', { name: 'Search attachment pixels' });
+      await fireEvent.compositionStart(query);
+      await fireEvent.input(query, { target: { value: 'あお' }, isComposing: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sent).toEqual([]);
+      await fireEvent.input(query, { target: { value: '青空' }, isComposing: true });
+      await fireEvent.compositionEnd(query);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitFor(() => expect(sent).toEqual(['青空']));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it.each(['submitted', 'image', 'visual', 'nonempty'])('counts only submitted empty %s searches', async (kind) => {
     const events = telemetryEvents;
     const fetchFn = vi.fn<typeof fetch>(async () => {
