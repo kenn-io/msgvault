@@ -65,6 +65,7 @@ func TestNewClientUnreadableChatDBHintsFullDiskAccess(t *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 	}
 	require.ErrorContains(t, err, "Full Disk Access")
+	require.ErrorContains(t, err, "msgvault daemon restart")
 }
 
 func TestNewClientImportsEscapedChatDBWithoutWAL(t *testing.T) {

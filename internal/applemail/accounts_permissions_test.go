@@ -47,3 +47,16 @@ func TestV10AccountDir_UnreadableNewest(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(t, newest, got)
 }
+
+func TestDiscoverV10Accounts_UnreadableMailDirNamesDaemon(t *testing.T) {
+	require := require.New(t)
+	mailDir := t.TempDir()
+	require.NoError(os.Chmod(mailDir, 0))
+	t.Cleanup(func() { require.NoError(os.Chmod(mailDir, 0700)) })
+	if _, err := os.ReadDir(mailDir); err == nil {
+		t.Skip("requires a user subject to filesystem permissions")
+	}
+	_, err := DiscoverV10Accounts(t.Context(), mailDir, filepath.Join(t.TempDir(), "Accounts4.sqlite"), nil)
+	require.ErrorIs(err, os.ErrPermission)
+	require.ErrorContains(err, "msgvault daemon restart")
+}

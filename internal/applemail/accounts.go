@@ -2,6 +2,7 @@ package applemail
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/emlx"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
@@ -113,6 +115,9 @@ func DiscoverV10Accounts(ctx context.Context, mailDir, accountsDBPath string, lo
 
 	// Scan for V* directories containing UUID subdirectories.
 	guids, err := findV10GUIDs(mailDir)
+	if errors.Is(err, os.ErrPermission) {
+		return nil, fmt.Errorf("scan V10 directories: %w; %s", err, fileutil.FullDiskAccessHint)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("scan V10 directories: %w", err)
 	}
