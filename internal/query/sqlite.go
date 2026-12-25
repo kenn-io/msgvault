@@ -888,7 +888,7 @@ func aggregateSearchKeyCondition(
 	d querydialect.Dialect, groupBy ViewType, recipientAlias, participantAlias, labelAlias string,
 ) string {
 	switch groupBy {
-	case ViewSenderNames, ViewRecipientNames:
+	case ViewSenderNames, ViewRecipients, ViewRecipientNames:
 		return foldedContainsExpression(d, eligibleRecipientNameExpr(recipientAlias, participantAlias))
 	case ViewLabels:
 		return foldedContainsExpression(d, labelAlias+".name")
@@ -907,7 +907,7 @@ func aggregateStatsSearchKeyCondition(groupBy ViewType, keyConditions string) st
 			  AND mr_key.recipient_type = 'from'
 			  AND (%s)
 		)`, keyConditions)
-	case ViewRecipientNames:
+	case ViewRecipients, ViewRecipientNames:
 		return fmt.Sprintf(`EXISTS (
 			SELECT 1 FROM message_recipients mr_key
 			JOIN participants p_key ON p_key.id = mr_key.participant_id

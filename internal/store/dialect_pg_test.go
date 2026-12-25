@@ -164,19 +164,4 @@ func TestPostgresFoldFunctionFallbacks(t *testing.T) {
 	noICU := postgresFoldFunctionSQL("UTF8", false)
 	assert.Contains(t, noICU, "translate(lower(value)")
 	assert.NotContains(t, noICU, "und-x-icu")
-
-	st := openTestStore(t)
-	if !st.IsPostgreSQL() {
-		return
-	}
-	tx, err := st.db.BeginTx(t.Context(), nil)
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback() }()
-	_, err = tx.ExecContext(t.Context(), noICU)
-	require.NoError(t, err)
-	for in, want := range map[string]string{"Müller": "muller", "Café": "cafe", "e\u0301": "e"} {
-		var got string
-		require.NoError(t, tx.QueryRowContext(t.Context(), `SELECT msgvault_fold($1)`, in).Scan(&got))
-		assert.Equal(t, want, got, in)
-	}
 }

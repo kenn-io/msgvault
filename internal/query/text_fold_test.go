@@ -436,3 +436,39 @@ func TestTextFoldUpgradeRebuildsStoredNames(t *testing.T) {
 	require.NoError(err)
 	assert.Len(t, candidates.IDs, 1)
 }
+
+// ViewRecipients search matches a recipient by folded display name in both
+// grouped rows and totals, even when the address and message text do not match.
+func TestViewRecipientsSearchMatchesFoldedDisplayName(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	matched := f.NewMessage().WithSourceMessageID("matched").
+		WithSubject("zz").WithSnippet("zz").Create(t, f.Store)
+	require.NoError(t, f.Store.ReplaceMessageRecipients(matched, "to",
+		[]int64{f.EnsureParticipant("x@example.test", "Müller", "example.test")}, []string{"Müller"}))
+
+	other := f.NewMessage().WithSourceMessageID("other").
+		WithSubject("zz").WithSnippet("zz").Create(t, f.Store)
+	require.NoError(t, f.Store.ReplaceMessageRecipients(other, "to",
+		[]int64{f.EnsureParticipant("y@example.test", "Other", "example.test")}, []string{"Other"}))
+
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+
+	rows, err := engine.Aggregate(ctx, query.ViewRecipients, query.AggregateOptions{
+		SearchQuery: "muller",
+		Limit:       10,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "x@example.test", rows[0].Key)
+	assert.Equal(t, int64(1), rows[0].Count)
+
+	stats, err := engine.GetTotalStats(ctx, query.StatsOptions{
+		GroupBy:     query.ViewRecipients,
+		SearchQuery: "muller",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), stats.MessageCount)
+}
