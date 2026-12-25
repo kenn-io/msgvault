@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/store"
@@ -294,6 +295,88 @@ func assertTextFoldFilters(t *testing.T, engine query.Engine, term, text string,
 			keys = append(keys, row.Key)
 		}
 		assert.Contains(t, keys, text, "view %v", view)
+	}
+}
+
+// Grouped views and their totals must find a message by its subject, preview or
+// sender alone, whether or not the full-text index can be used.
+func TestAggregateSearchFoldsMessageText(t *testing.T) {
+	t.Parallel()
+	const term, text, filler = "отчет", "ОТЧЁТ", "zz"
+	// Each message has its own sender address and label, named for the field
+	// that holds text.
+	fields := []string{"subject", "preview", "sender", "none"}
+	address := func(field string) string { return field + "@z.zz" }
+	content := func(field string) (subject, snippet, name string) {
+		subject, snippet, name = filler, filler, filler
+		switch field {
+		case "subject":
+			subject = text
+		case "preview":
+			snippet = text
+		case "sender":
+			name = text
+		}
+		return subject, snippet, name
+	}
+
+	f := storetest.New(t)
+	for _, field := range fields {
+		subject, snippet, name := content(field)
+		id := f.NewMessage().WithSourceMessageID(field).
+			WithSubject(subject).WithSnippet(snippet).Create(t, f.Store)
+		require.NoError(t, f.Store.ReplaceMessageRecipients(id, "from",
+			[]int64{f.EnsureParticipant(address(field), name, "z.zz")}, []string{name}))
+		labelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, field, field, "user")
+		require.NoError(t, err)
+		require.NoError(t, f.Store.ReplaceMessageLabels(id, []int64{labelID}))
+	}
+	indexed := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	var dialect querydialect.Dialect = querydialect.SQLite{}
+	if f.Store.IsPostgreSQL() {
+		dialect = querydialect.PostgreSQL{}
+	}
+	unindexed := query.NewEngineWithDialect(f.Store.DB(), dialect)
+	unindexed.SetFTSSearchReady(func() bool { return false })
+
+	b := parquettest.NewBuilder(t)
+	b.AddSource("archive@example.test")
+	for _, field := range fields {
+		subject, snippet, name := content(field)
+		id := b.AddMessage(parquettest.MessageOpt{Subject: subject, Snippet: snippet})
+		b.AddFrom(id, b.AddParticipant(address(field), "z.zz", name), name)
+		b.AddMessageLabel(id, b.AddLabel(field))
+	}
+
+	for name, engine := range map[string]query.Engine{
+		"store": indexed, "store without index": unindexed, "duckdb": query.BuildEngine(b),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for expr, want := range map[string][]string{
+				term:       {"subject", "preview", "sender"},
+				"-" + term: {"none"},
+			} {
+				for view, key := range map[query.ViewType]func(string) string{
+					query.ViewLabels:  func(field string) string { return field },
+					query.ViewSenders: address,
+				} {
+					rows, err := engine.Aggregate(t.Context(), view, query.AggregateOptions{SearchQuery: expr, Limit: 10})
+					require.NoError(t, err)
+					wantKeys, keys := []string{}, []string{}
+					for _, field := range want {
+						wantKeys = append(wantKeys, key(field))
+					}
+					for _, row := range rows {
+						keys = append(keys, row.Key)
+					}
+					assert.ElementsMatch(t, wantKeys, keys, "%s rows in view %v", expr, view)
+
+					stats, err := engine.GetTotalStats(t.Context(), query.StatsOptions{SearchQuery: expr, GroupBy: view})
+					require.NoError(t, err)
+					assert.Equal(t, int64(len(want)), stats.MessageCount, "%s count in view %v", expr, view)
+				}
+			}
+		})
 	}
 }
 

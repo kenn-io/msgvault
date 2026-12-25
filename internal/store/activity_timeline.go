@@ -788,11 +788,20 @@ func (s *Store) ResolveTimelinePersonContext(ctx context.Context, kind, value st
 			if value == "" {
 				return fmt.Errorf("%w: empty name", ErrInvalidActivityRequest)
 			}
-			for _, partial := range []bool{false, true} {
-				match, query := "= "+s.dialect.FoldExpression("?"), value
-				personName, participantName := s.dialect.FoldExpression("p.display_name"), s.dialect.FoldExpression("pt.display_name")
-				if partial {
-					match, query = `LIKE `+s.dialect.FoldExpression("?")+` ESCAPE '\'`, "%"+escapeLike(value)+"%"
+			// One record must win, so the typed spelling is tried before folded
+			// text, and a whole name before part of one.
+			for _, pass := range []struct {
+				expression func(string) string
+				partial    bool
+			}{
+				{s.dialect.UnicodeLowerExpression, false},
+				{s.dialect.FoldExpression, false},
+				{s.dialect.FoldExpression, true},
+			} {
+				match, query := "= "+pass.expression("?"), value
+				personName, participantName := pass.expression("p.display_name"), pass.expression("pt.display_name")
+				if pass.partial {
+					match, query = `LIKE `+pass.expression("?")+` ESCAPE '\'`, "%"+escapeLike(value)+"%"
 				}
 				rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
 				SELECT p.id, COALESCE(p.display_name, ''),
