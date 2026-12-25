@@ -90,6 +90,41 @@ func TestSavedPersonNameOverColdRoomName(t *testing.T) {
 	}
 }
 
+// A chat import can leave a hidden name on an imported handle. The handle's
+// direct chat still takes the saved person's name, like its sender.
+func TestSavedPersonNameTitlesChatOverColdRoomName(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	seeded := storetest.SeedSavedPersonChat(t, st)
+	source, err := st.GetOrCreateSource("slack", "synthetic:hidden-title")
+	require.NoError(err)
+	room, err := st.EnsureConversation(t.Context(), source.ID, "hidden", "Synthetic hidden")
+	require.NoError(err)
+	require.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, "hidden", conversationpolicy.Full))
+	member, err := st.ResolveConversationParticipantContext(t.Context(), room, store.ConversationParticipantIdentity{
+		IdentifierType: "slack", IdentifierValue: "SYNTHETIC:MEMBER",
+		DisplayName: "Hidden Handle", Phone: storetest.UnnamedHandle,
+	})
+	require.NoError(err)
+	require.Equal(seeded.Participant, member.ParticipantID, "one participant for the number")
+	require.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, "hidden", conversationpolicy.Cold))
+	var stored string
+	require.NoError(st.DB().QueryRowContext(t.Context(),
+		st.Rebind(`SELECT display_name FROM participants WHERE id = ?`), seeded.Participant).Scan(&stored))
+	require.Equal("Hidden Handle", stored)
+
+	message, err := st.GetMessageContext(t.Context(), seeded.Message)
+	require.NoError(err)
+	assert.Equal("Ann Lee", message.FromName)
+	assert.Equal("Ann Lee", message.ConversationTitle, "message chat title")
+	rows, err := query.NewEngine(st.DB(), st.IsPostgreSQL()).ListMessages(t.Context(),
+		query.MessageFilter{Pagination: query.Pagination{Limit: 10}})
+	require.NoError(err)
+	require.Len(rows, 1)
+	assert.Equal("Ann Lee", rows[0].ConversationTitle, "list chat title")
+}
+
 // Renaming or removing a saved person changes what a chat timeline shows, so it
 // changes the timeline's revision.
 func TestSavedPersonNameChangesTimelineRevision(t *testing.T) {
