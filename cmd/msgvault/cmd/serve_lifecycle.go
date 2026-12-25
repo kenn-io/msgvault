@@ -51,6 +51,7 @@ var (
 	waitForBackgroundServeReadyForRun     = waitForBackgroundServeReady
 	stopDaemonRuntimeForUpgrade           = stopDaemonRuntimeForUpgradeImpl
 	requestDaemonShutdownForRun           = requestDaemonShutdown
+	findDaemonProcessForRun               = os.FindProcess
 	newServeBackgroundCommandForRun       = exec.Command
 	configureServeBackgroundCommandForRun = configureServeBackgroundCommand
 )
@@ -671,10 +672,10 @@ func stopDaemonProcess(out io.Writer, rec daemon.RuntimeRecord, apiKey string, g
 	if !processIdentityConfirmed(rec) {
 		return fmt.Errorf("cannot confirm pid %d is the recorded msgvault daemon", rec.PID)
 	}
-	process, err := os.FindProcess(rec.PID)
-	if err != nil {
-		return fmt.Errorf("find process: %w", err)
-	}
+	// Windows refuses to open a daemon started from an administrator window.
+	// Only signaling or killing needs the process, so fail there instead. Open
+	// it here so the identity rechecks below cover the process we hold.
+	process, findErr := findDaemonProcessForRun(rec.PID)
 	// Capture what the daemon is working on BEFORE requesting shutdown: the
 	// API listener closes as soon as shutdown starts, so this is the last
 	// chance to learn what a long operation drain is waiting on.
@@ -688,6 +689,9 @@ func stopDaemonProcess(out io.Writer, rec daemon.RuntimeRecord, apiKey string, g
 		if !processIdentityConfirmed(rec) {
 			return fmt.Errorf("cannot confirm pid %d is still the recorded msgvault daemon", rec.PID)
 		}
+		if findErr != nil {
+			return fmt.Errorf("find process: %w", findErr)
+		}
 		if err := signalDaemonProcess(process); err != nil {
 			return fmt.Errorf("signal process: %w", err)
 		}
@@ -699,6 +703,9 @@ func stopDaemonProcess(out io.Writer, rec daemon.RuntimeRecord, apiKey string, g
 		rec.PID, grace.Round(time.Second))
 	if !processIdentityConfirmed(rec) {
 		return fmt.Errorf("cannot confirm pid %d is still the recorded msgvault daemon", rec.PID)
+	}
+	if findErr != nil {
+		return fmt.Errorf("find process: %w", findErr)
 	}
 	if err := killDaemonProcess(process); err != nil {
 		return fmt.Errorf("kill process: %w", err)
