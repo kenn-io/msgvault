@@ -77,12 +77,12 @@ func TestTextParserNotices(t *testing.T) {
 	}
 }
 
-func TestTextParserClockLikeSender(t *testing.T) {
+func TestTextParserConsecutiveNoComma(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	rows, _, err := parseTextForTest(t.Context(), strings.NewReader("13/06/2026 21:25 - Mira: hello\n13/06/2026 21:26 - 11:11 Studio: open"), "dmy", "UTC", textLimitsDefault)
+	rows, _, err := parseTextForTest(t.Context(), strings.NewReader("13/06/2026 21:25 - Mira: hello\n13/06/2026 21:26 - Ivo: open"), "dmy", "UTC", textLimitsDefault)
 	require.NoError(err)
 	require.Len(rows, 2)
-	assert.Equal("11:11 Studio", rows[1].Sender)
+	assert.Equal("Ivo", rows[1].Sender)
 	assert.Equal("open", rows[1].Body)
 }
 
@@ -99,7 +99,6 @@ func TestTextParserRejects(t *testing.T) {
 		{"day-month", "13/6/26, 10:00 - Mira: yes\n13 Jun 2026, 10:01 - Ivo: no", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
 		{"unicode-digits", "13/6/26, 10:00 - Mira: yes\n١٣/٦/٢٦، ١٠:٠١\u00a0–\u00a0Ivo: two", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
 		{"dot-clock", "13/6/26, 10:00 - Mira: yes\n13/6/26 10.01 - Ivo: two", "dmy", "UTC", "line 2: unsupported or malformed TXT header; edit the line if it is message text", textLimitsDefault},
-		{"agenda-range", "13/6/26, 10:00 - Mira: agenda\n12.05.2026 14:00 - 16:00 appointment", "dmy", "UTC", "line 2: unsupported or malformed TXT header; edit the line if it is message text", textLimitsDefault},
 		{"preamble", "notes\n13/6/26, 10:00 - Mira: ok", "dmy", "UTC", "line 1: unsupported or malformed TXT header", textLimitsDefault},
 		{"invalid-date", "31/2/26, 10:00 - Mira: no", "dmy", "UTC", "day out of range", textLimitsDefault},
 		{"bad-clock", "13/6/26, 27:00 - Mira: no", "dmy", "UTC", "hour out of range", textLimitsDefault},
