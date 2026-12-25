@@ -477,7 +477,7 @@ func importPstWithBatchSize(
 
 	// A clean batch commits the threading facts with the messages. Repairs,
 	// incomplete reads, and downloads still need per-message saving markers.
-	saveNew := func(existing, withRaw map[string]int64, earlier map[string][]int64) []bool {
+	saveNew := func(existing, withRaw, earlier map[string]int64) []bool {
 		if retryArchive || opts.IngestFunc != nil || opts.RemoteImages != nil {
 			return nil
 		}
@@ -488,7 +488,7 @@ func importPstWithBatchSize(
 			if ctx.Err() != nil {
 				return nil
 			}
-			if _, archived := existing[p.SourceMsgID]; archived || seen[p.SourceMsgID] || len(earlier[p.SourceMsgID]) > 0 {
+			if _, archived := existing[p.SourceMsgID]; archived || seen[p.SourceMsgID] || earlier[p.SourceMsgID] != 0 {
 				continue
 			}
 			seen[p.SourceMsgID] = true
@@ -590,13 +590,13 @@ func importPstWithBatchSize(
 			return failCheck(errAny)
 		}
 
-		// earlier maps a message new to this archive to the copies others saved.
-		earlier := make(map[string][]int64)
+		// earlier maps a message new to this archive to the copy another saved.
+		earlier := make(map[string]int64)
 		for _, p := range pending {
 			if _, archived := existingAny[p.SourceMsgID]; archived {
 				continue
 			}
-			ids, err := earlierPstCopies(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate)
+			id, err := earlierPstCopy(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate)
 			if ctx.Err() != nil {
 				stopAt(0)
 				return true
@@ -604,7 +604,9 @@ func importPstWithBatchSize(
 			if err != nil {
 				return failCheck(err)
 			}
-			earlier[p.SourceMsgID] = ids
+			if id != 0 {
+				earlier[p.SourceMsgID] = id
+			}
 		}
 		before := cp.MessagesProcessed
 		saved := saveNew(existingAny, existingWithRaw, earlier)
@@ -622,11 +624,11 @@ func importPstWithBatchSize(
 			cp.MessagesProcessed++
 			summary.MessagesProcessed++
 
-			if ids := earlier[p.SourceMsgID]; len(ids) > 0 {
+			if id := earlier[p.SourceMsgID]; id != 0 {
 				if p.AttachmentKind != "" && !omit(p.SourceMsgID+"#attachments", p.AttachmentKind, p.Where) {
 					continue
 				}
-				if err := updateEarlierCopy(ctx, st, ids, p.LabelID, p.Raw, true, opts.AttachmentsDir, log, opts.RemoteImages); err != nil {
+				if err := updateEarlierCopy(ctx, st, id, p.LabelID, p.Raw, true, opts.AttachmentsDir, log, opts.RemoteImages); err != nil {
 					if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
 						stopAt(i)
 						return true

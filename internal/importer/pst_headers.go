@@ -22,9 +22,7 @@ func pstMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderR
 		log *slog.Logger,
 	) error {
 		earlier, err := st.MessageExistsBatchContext(ctx, sourceID, []string{sourceMsgID})
-		if err == nil {
-			err = ingest(ctx, st, sourceID, identifier, "", labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
-		}
+		err = errors.Join(err, ingest(ctx, st, sourceID, identifier, "", labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log))
 		// A retryable failure or a cancel can come after the message is saved,
 		// so its headers are still recorded, even after a cancel, for threading.
 		if err != nil && !isEmlxRetryable(err) && ctx.Err() == nil {
@@ -32,7 +30,7 @@ func pstMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderR
 		}
 		id, headersErr := recordPstMessageHeaders(context.WithoutCancel(ctx), st, sourceID, sourceMsgID, raw)
 		if id != 0 {
-			if addErr := updateEarlierCopy(ctx, st, []int64{id}, 0, raw, len(earlier) > 0, attachmentsDir, log, images); addErr != nil {
+			if addErr := updateEarlierCopy(ctx, st, id, 0, raw, len(earlier) > 0, attachmentsDir, log, images); addErr != nil {
 				err = errors.Join(err, emlxRetryable(errors.Join(addErr, st.RecomputeMessageAttachmentStatsContext(context.WithoutCancel(ctx), id))))
 			}
 		}
