@@ -43,10 +43,19 @@ type Importer struct {
 	store  *store.Store
 	client Source
 	now    func() time.Time
+	// location is the time zone for the date in an untitled meeting's name.
+	location *time.Location
 }
 
 func NewImporter(st *store.Store, src Source) *Importer {
-	return &Importer{store: st, client: src, now: time.Now}
+	return &Importer{store: st, client: src, now: time.Now, location: time.Local}
+}
+
+// WithLocation sets the time zone for the date in an untitled meeting's name.
+// The default is the computer's.
+func (imp *Importer) WithLocation(loc *time.Location) *Importer {
+	imp.location = loc
+	return imp
 }
 
 type syncState struct {
@@ -241,7 +250,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			failures = append(failures, err)
 			continue
 		}
-		snapshot, err := e.snapshot(src.ID, email)
+		snapshot, err := e.snapshot(src.ID, email, imp.location)
 		if err == nil {
 			var result meetingarchive.Result
 			result, err = archiver.Upsert(ctx, snapshot, meetingarchive.UpsertOptions{Force: opts.Full})

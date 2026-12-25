@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
 )
@@ -36,16 +36,19 @@ func markBeeperDirty(dirty chan<- struct{}) {
 	}
 }
 
+// beeperWakeupWindow is how long live-event hints collect before one sync starts.
+const beeperWakeupWindow = time.Second
+
 // runBeeperWakeups uses a fixed window, not a trailing debounce: a busy source
 // cannot postpone admission indefinitely. Failed admission retains dirty work.
-func runBeeperWakeups(ctx context.Context, dirty <-chan struct{}, start func() error) {
+func runBeeperWakeups(ctx context.Context, dirty <-chan struct{}, window time.Duration, start func() error) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-dirty:
 		}
-		timer := time.NewTimer(time.Second)
+		timer := time.NewTimer(window)
 		for {
 			select {
 			case <-ctx.Done():
@@ -65,7 +68,7 @@ func runBeeperWakeups(ctx context.Context, dirty <-chan struct{}, start func() e
 			if start() == nil {
 				break
 			}
-			timer.Reset(time.Second)
+			timer.Reset(window)
 		}
 	}
 }
@@ -73,16 +76,16 @@ func runBeeperWakeups(ctx context.Context, dirty <-chan struct{}, start func() e
 // startBeeperEvents returns nil when Beeper live events are disabled or the
 // scheduled job was not registered; Stop is nil-safe. The caller stops it
 // before scheduler drain and before closing the archive Store.
-func startBeeperEvents(ctx context.Context, cfg *config.Config, sched beeperEventScheduler, registered bool, logger *slog.Logger) *beeperEventsRuntime {
+func startBeeperEvents(ctx context.Context, cfg *config.Config, sched beeperEventScheduler, registered bool, window time.Duration, logger *slog.Logger) *beeperEventsRuntime {
 	if !cfg.Beeper.Enabled || !cfg.Beeper.Events || cfg.Beeper.Schedule == "" || !registered {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	dirty := make(chan struct{}, 1)
-	client := newBeeperClient(cfg.Beeper.URL, func(context.Context) (string, error) { return beeper.LoadToken(cfg.TokensDir()) }, cfg.Beeper.RateLimitQPS)
+	client := newBeeperClient(cfg.Beeper.URL, func(context.Context) (string, error) { return desktop.LoadToken(cfg.TokensDir()) }, cfg.Beeper.RateLimitQPS)
 	rt := &beeperEventsRuntime{cancel: cancel}
 	rt.workers.Go(func() {
-		runBeeperWakeups(ctx, dirty, func() error { _, err := sched.StartJob(api.BeeperJobName, false); return err })
+		runBeeperWakeups(ctx, dirty, window, func() error { _, err := sched.StartJob(api.BeeperJobName, false); return err })
 	})
 	rt.workers.Go(func() {
 		lastState := ""

@@ -55,6 +55,7 @@ func TestImportEmlxDir_DiscoveryPermissions(t *testing.T) {
 			assert.False(summary.HardErrors)
 			assert.Contains(logs.String(), "WARN")
 			assert.Contains(logs.String(), blocked)
+			assert.Contains(logs.String(), "msgvault daemon restart")
 			var errorsCount int64
 			require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT errors_count FROM sync_runs WHERE source_id = ?", summary.SourceID).Scan(&errorsCount))
 			assert.Equal(int64(1), errorsCount)

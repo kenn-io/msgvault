@@ -7,7 +7,6 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
@@ -172,7 +171,7 @@ func writePersonTiersPreview(w io.Writer, preview *store.PersonTierPreview) erro
 	if _, err := fmt.Fprintln(w, personTiersProjectionLine(preview.Projection)); err != nil {
 		return fmt.Errorf("write person tiers preview: %w", err)
 	}
-	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	table := newTableWriter(w)
 	_, _ = fmt.Fprintln(table, "TIER\tPERSON\tNAME\tRULE\tTRACKED\tLAST COUNTED")
 	for _, row := range preview.People {
 		_, _ = fmt.Fprintf(table, "%d\t%d\t%s\t%s\t%t\t%s\n", row.Tier, row.PersonID,
@@ -193,7 +192,7 @@ func writePersonTierExplanation(w io.Writer, e *store.PersonTierExplanation) err
 	if err != nil {
 		return fmt.Errorf("write person tier explanation: %w", err)
 	}
-	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	table := newTableWriter(w)
 	_, _ = fmt.Fprintln(table, "THRESHOLD\tCOUNT\tREQUIRED\tMET")
 	for _, check := range e.Thresholds {
 		required := strconv.Itoa(check.Required)

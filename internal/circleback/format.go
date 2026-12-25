@@ -14,7 +14,7 @@ import (
 // items, and the transcript. Attendee email addresses stay out of the body
 // (they reach FTS via the toAddrs column only). Transcript lines use
 // meetingarchive.FormatTranscriptLine, with "Unknown" for an unnamed speaker.
-func buildBody(m *Meeting, tr *Transcript) string {
+func buildBody(m *Meeting, tr *Transcript, loc *time.Location) string {
 	var b strings.Builder
 	writeLine := func(s string) {
 		if s != "" {
@@ -22,7 +22,7 @@ func buildBody(m *Meeting, tr *Transcript) string {
 			b.WriteString("\n")
 		}
 	}
-	writeLine(meetingTitle(m))
+	writeLine(meetingTitle(m, loc))
 	if start := m.StartedAt(); !start.IsZero() {
 		writeLine("When: " + start.UTC().Format("2006-01-02 15:04"))
 	}
@@ -166,12 +166,12 @@ func entryOffset(e TranscriptEntry, base time.Time) time.Duration {
 
 // meetingTitle picks the subject/conversation title with a date fallback so
 // the row is never blank.
-func meetingTitle(m *Meeting) string {
+func meetingTitle(m *Meeting, loc *time.Location) string {
 	if title := m.DisplayName(); title != "" {
 		return title
 	}
-	if t := m.StartedAt(); !t.IsZero() {
-		return "Meeting on " + t.UTC().Format("2006-01-02")
+	if t := m.startedAtIn(loc); !t.IsZero() {
+		return "Meeting on " + t.In(loc).Format("2006-01-02")
 	}
 	return "Meeting"
 }

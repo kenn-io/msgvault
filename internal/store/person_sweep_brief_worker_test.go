@@ -27,6 +27,41 @@ func briefPacketEventContextEvents(t *testing.T, packet map[string]any) []any {
 	return list
 }
 
+func TestPersonSweepWorkerLeavesOwnerAttributesAlone(t *testing.T) {
+	f := brieftest.New(t, "owner-fields")
+	st, personID := f.Journal.Store, f.Journal.AlicePersonID
+	for slug, value := range map[string]store.AttributeValue{
+		store.AttributeSlugContactFrequency: {Type: store.AttributeValueInteger, Integer: new(int64(14))},
+		store.AttributeSlugPersonality:      {Type: store.AttributeValueText, Text: new("patient")},
+	} {
+		_, err := st.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{
+			PersonID: personID, DefinitionSlug: slug, Value: value, Source: store.ProvenanceUser,
+		})
+		require.NoError(t, err)
+	}
+	before, err := st.ListPersonAttributeValuesContext(t.Context(), personID, store.PersonAttributeQuery{})
+	require.NoError(t, err)
+	require.Len(t, before, 2)
+	result, err := f.Worker.Run(t.Context(), peoplesweep.RunRequest{
+		Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
+		PersonID: personID, Limit: 1, Brief: peoplesweep.BriefModeForce,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.PeopleSucceeded)
+	require.NotEmpty(t, f.Runner.ExtractionInput)
+	require.Len(t, f.Runner.BriefPackets, 1)
+	brief, err := json.Marshal(f.Runner.BriefPackets[0])
+	require.NoError(t, err)
+	for _, input := range []string{f.Runner.ExtractionInput, string(brief)} {
+		assert.NotContains(t, input, store.AttributeUniversalIDContactFrequency)
+		assert.NotContains(t, input, store.AttributeUniversalIDPersonality)
+		assert.Contains(t, input, store.AttributeUniversalIDPrimaryChannel)
+	}
+	after, err := st.ListPersonAttributeValuesContext(t.Context(), personID, store.PersonAttributeQuery{})
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
 // TestPersonSweepWorkerStoresARealBriefThroughApplyPersonSweep is the
 // worker-to-store seam: a brief the real ParseBrief and RenderBrief produced,
 // over a real archive window, committed by the real ApplyPersonSweep.

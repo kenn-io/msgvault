@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.kenn.io/kit/textcut"
 	"golang.org/x/time/rate"
 )
 
@@ -46,11 +48,21 @@ type ToolInfo struct {
 	InputSchema jsontext.Value
 }
 
+// requestTimeout bounds one request to the provider, including its whole reply.
+// Without it a server that never answers keeps the sync, and every scheduled job
+// after it, waiting.
+const requestTimeout = 2 * time.Minute
+
 func Connect(ctx context.Context, endpoint string, handler auth.OAuthHandler) (*Session, error) {
+	return connect(ctx, endpoint, handler, http.DefaultTransport)
+}
+
+func connect(ctx context.Context, endpoint string, handler auth.OAuthHandler, transport http.RoundTripper) (*Session, error) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "msgvault", Version: "dev"}, nil)
 	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             endpoint,
 		OAuthHandler:         handler,
+		HTTPClient:           &http.Client{Timeout: requestTimeout, Transport: transport},
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
@@ -160,12 +172,12 @@ func (s *Session) call(ctx context.Context, name string, args map[string]any) (*
 				}
 			}
 			err = errors.New("tool returned an error")
-			message := []rune(strings.TrimSpace(strings.Join(messages, "\n")))
-			if len(message) > 1024 {
-				message = append(message[:1024], '…')
+			message := strings.TrimSpace(strings.Join(messages, "\n"))
+			if short := textcut.PrefixRunes(message, 1024); short != message {
+				message = short + "…"
 			}
-			if len(message) > 0 {
-				err = fmt.Errorf("%w: %s", err, string(message))
+			if message != "" {
+				err = fmt.Errorf("%w: %s", err, message)
 			}
 		}
 		if err == nil {

@@ -5,8 +5,8 @@ import (
 	"time"
 	"unicode"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -98,7 +98,10 @@ func projectConflictContact(body []byte, tombstone bool) ContactSummary {
 				continue
 			}
 			property.RawValue = decoded
-			value, uri, err = vcard.ContactPointValue(envelope.RenderMetadata.StoredVersion, property)
+			value, uri, decodeErr = vcard.ContactPointValue(envelope.RenderMetadata.StoredVersion, property)
+			if decodeErr != nil {
+				continue
+			}
 			if uri != "" {
 				value = uri[len("tel:"):]
 			}
@@ -168,6 +171,6 @@ func normalizePublicCardDAVText(value string) string {
 }
 
 func capPublicCardDAVText(value string) (string, bool) {
-	prefix := textutil.PrefixBytes(value, maxPublicCardDAVValueBytes)
+	prefix := textcut.PrefixBytes(value, maxPublicCardDAVValueBytes)
 	return prefix, len(prefix) < len(value)
 }

@@ -34,7 +34,7 @@ func TestCalendarEventRowsEmptyCalendarSkipsMessageQueries(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	reader := &calendarQueryReader{SQLReader: st.meetingSQLReader(t.Context())}
 	from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
-	rows, err := calendarEventRowsInWindow(t.Context(), reader, st.dialect, from, from.AddDate(0, 0, 1))
+	rows, _, err := calendarEventRowsInWindow(t.Context(), reader, st.dialect, from, from.AddDate(0, 0, 1))
 	require.NoError(t, err)
 	assert.Empty(t, rows)
 	assert.NotContains(t, strings.ToLower(strings.Join(reader.queries, "\n")), "messages")
@@ -49,7 +49,8 @@ func calendarWindow(t *testing.T, st *Store, from, to string) ([]CalendarEventRo
 	ctx, release, err := st.BeginReadSnapshotContext(t.Context())
 	require.NoError(t, err)
 	defer release()
-	return calendarEventRowsInWindow(ctx, st.meetingSQLReader(ctx), st.dialect, start, end)
+	rows, _, err := calendarEventRowsInWindow(ctx, st.meetingSQLReader(ctx), st.dialect, start, end)
+	return rows, err
 }
 func bulkCalendarCandidates(t *testing.T, st *Store, sourceID, conversationID int64, kind string, count int) {
 	t.Helper()
@@ -412,4 +413,17 @@ func TestCalendarClearedMasterKeepsStandaloneAndFirstOccurrenceExceptions(t *tes
 			}
 		})
 	}
+}
+
+func TestCalendarExceptionsWithYearZeroOriginal(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	_, series := calendarFixture(t, st, "series", `{"id":"series","start":{"date":"2027-03-02"},"end":{"date":"2027-03-03"},"recurrence":["RRULE:FREQ=DAILY"]}`)
+	_, exception := calendarFixture(t, st, "exception", `{"id":"exception","recurringEventId":"series","originalStartTime":{"date":"2027-03-05"},"status":"cancelled"}`)
+	_, err := st.db.Exec(st.Rebind(`UPDATE calendar_events SET original_start_date = '0000-01-01' WHERE message_id = ?`), exception)
+	require.NoError(t, err)
+	from := time.Date(2027, 3, 10, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
+	require.NoError(t, err)
+	require.Len(t, page.Occurrences, 1)
+	assert.Equal(t, series, page.Occurrences[0].MessageID)
 }

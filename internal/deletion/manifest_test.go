@@ -324,7 +324,7 @@ func TestClaimManifestWithDigestRejectsReplacement(t *testing.T) {
 	replacement.Filters.Account = "changed@example.invalid"
 	require.NoError(replacement.Save(filepath.Join(mgr.PendingDir(), manifest.ID+".json")))
 
-	_, err = mgr.ClaimManifestWithDigest(manifest.ID, MethodTrash, digest)
+	_, err = mgr.ClaimManifestWithDigest(manifest.ID, MethodTrash, digest, nil)
 	require.ErrorContains(err, "changed since confirmation")
 	assert.FileExists(filepath.Join(mgr.PendingDir(), manifest.ID+".json"))
 	assert.NoFileExists(filepath.Join(mgr.InProgressDir(), manifest.ID+".json"))
@@ -392,11 +392,21 @@ func TestManifest_FormatSummary(t *testing.T) {
 			wantContains: []string{"pending", "Messages: 3", "5.00 MB", "2024-01-01", "alice@example.com"},
 		},
 		{
+			name: "terabyte summary",
+			setupManifest: func(t *testing.T) *Manifest {
+				t.Helper()
+				return BuildManifest(t, "terabyte test", "id1").
+					WithSummary(1, 2<<40, [2]string{"", ""}, nil).Build()
+			},
+			wantContains: []string{"Total Size: 2.00 TB"},
+		},
+		{
 			name: "with execution",
 			setupManifest: func(t *testing.T) *Manifest {
 				t.Helper()
 				now := time.Now()
-				return BuildManifest(t, "exec test", "id1").
+				return BuildManifest(t, "exec test", msgIDs(12)...).
+					WithStatus(StatusFailed).
 					WithExecution(MethodTrash, 10, 2, &now).Build()
 			},
 			wantContains: []string{"Execution:", "Method: trash", "Succeeded: 10", "Failed: 2", "Completed:"},
@@ -1535,4 +1545,9 @@ func TestManager_ClaimCancelStress(t *testing.T) {
 		}
 		assertSingleValidManifest(t, mgr, id)
 	}
+}
+
+func TestStatusLabelFailedBeforeFirstAttempt(t *testing.T) {
+	m := Manifest{Status: StatusFailed, Execution: &Execution{}}
+	assert.Equal(t, "failed", m.StatusLabel())
 }

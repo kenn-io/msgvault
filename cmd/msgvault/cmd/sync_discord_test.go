@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/discord"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -180,6 +181,26 @@ func TestSyncDiscordResolvesUnambiguousDisplayNameAndForwardsBounds(t *testing.T
 	var messageCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), source.ID).Scan(&messageCount))
 	assert.Zero(messageCount, "--after must exclude earlier Discord messages")
+}
+
+func TestSyncDiscordStubMissingOwnerID(t *testing.T) {
+	st := newDiscordCLIStore(t)
+	tokensDir := t.TempDir()
+	require.NoError(t, discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	src, err := st.GetOrCreateSource("discord", testDiscordGuildA)
+	require.NoError(t, err)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "discord", SourceIdentifier: testDiscordGuildA, ConversationID: testDiscordChannel, Tier: conversationpolicy.Stub}}
+	_, err = st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	api := newDiscordCLIServer(t)
+	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	var output bytes.Buffer
+	cmd.SetArgs([]string{testDiscordGuildA})
+	cmd.SetOut(&output)
+	cmd.SetErr(&output)
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, output.String(), fmt.Sprintf("general (%s): msgvault identity add --source-id %d <numeric-discord-user-id>", testDiscordChannel, src.ID))
 }
 
 func TestSyncDiscordReportsSanitizedCatalogAndContainerAccessIssues(t *testing.T) {

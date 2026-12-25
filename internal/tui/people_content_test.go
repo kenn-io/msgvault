@@ -18,6 +18,8 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 type fakePeopleContentBackend struct {
@@ -164,31 +166,31 @@ func TestPeopleContactStatusUsesOnlyActiveContentTab(t *testing.T) {
 
 	model.peopleState.tab = peopleTabFiles
 	model.peopleState.filesErr = errors.New("active files failure")
-	view := stripANSI(model.renderPeopleView())
+	view := tuitest.StripANSI(model.renderPeopleView())
 	assert.Contains(view, "active files failure")
 	assert.NotContains(view, "old meetings failure")
 
 	model.peopleState.filesErr = nil
 	model.peopleState.filesLoading = true
-	view = stripANSI(model.renderPeopleView())
+	view = tuitest.StripANSI(model.renderPeopleView())
 	assert.Contains(view, "Loading received files")
 	assert.NotContains(view, "old meetings failure")
 
 	model.peopleState.filesLoading = false
 	model.peopleState.filesErr = errors.New("retry active files")
 	model, cmd := sendKey(t, model, key('r'))
-	retriedFiles := runPeopleCommandMessage[peopleFilesLoadedMsg](t, cmd)
+	retriedFiles := tuitest.CommandMessage[peopleFilesLoadedMsg](t, cmd)
 	assert.Equal(contact.ID, retriedFiles.participantID)
 
 	model.peopleState.tab = peopleTabActivity
 	model.peopleState.activityErr = errors.New("active activity failure")
-	view = stripANSI(model.renderPeopleView())
+	view = tuitest.StripANSI(model.renderPeopleView())
 	assert.Contains(view, "active activity failure")
 	assert.NotContains(view, "old meetings failure")
 
 	model.peopleState.activityErr = nil
 	model.peopleState.activityLoading = true
-	view = stripANSI(model.renderPeopleView())
+	view = tuitest.StripANSI(model.renderPeopleView())
 	assert.Contains(view, "Loading contact activity")
 	assert.NotContains(view, "old meetings failure")
 }
@@ -212,18 +214,18 @@ func TestPeopleContentDetailErrorsRetryTheSelectedItem(t *testing.T) {
 		model := peopleContentModel(backend, &contact)
 		updated, cmd := model.activatePeopleTab(peopleTabMeetings)
 		model = asModel(t, updated)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleMeetingsLoadedMsg](t, cmd))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleMeetingsLoadedMsg](t, cmd))
 		model, cmd = sendKey(t, model, keyEnter())
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleMeetingLoadedMsg](t, cmd))
-		assert.Contains(stripANSI(model.renderPeopleView()), "meeting detail failed")
-		assert.Contains(stripANSI(model.renderPeopleView()), "r retry")
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleMeetingLoadedMsg](t, cmd))
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "meeting detail failed")
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "r retry")
 
 		model, cmd = sendKey(t, model, key('r'))
-		retried := runPeopleCommandMessage[peopleMeetingLoadedMsg](t, cmd)
+		retried := tuitest.CommandMessage[peopleMeetingLoadedMsg](t, cmd)
 		model = sendMsg(t, model, retried)
 		assert.Equal(peopleLevelMeetingDetail, model.peopleState.level)
 		assert.Equal(messageID, model.peopleState.selectedContentMessage)
-		assert.Contains(stripANSI(model.renderPeopleView()), "Recovered transcript")
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "Recovered transcript")
 		assert.Equal([]int64{messageID, messageID}, backend.detailRequests)
 	})
 
@@ -243,18 +245,18 @@ func TestPeopleContentDetailErrorsRetryTheSelectedItem(t *testing.T) {
 		model := peopleContentModel(backend, &contact)
 		updated, cmd := model.activatePeopleTab(peopleTabActivity)
 		model = asModel(t, updated)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleActivityLoadedMsg](t, cmd))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleActivityLoadedMsg](t, cmd))
 		model, cmd = sendKey(t, model, keyEnter())
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleActivityMessageLoadedMsg](t, cmd))
-		assert.Contains(stripANSI(model.renderPeopleView()), "activity detail failed")
-		assert.Contains(stripANSI(model.renderPeopleView()), "r retry")
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleActivityMessageLoadedMsg](t, cmd))
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "activity detail failed")
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "r retry")
 
 		model, cmd = sendKey(t, model, key('r'))
-		retried := runPeopleCommandMessage[peopleActivityMessageLoadedMsg](t, cmd)
+		retried := tuitest.CommandMessage[peopleActivityMessageLoadedMsg](t, cmd)
 		model = sendMsg(t, model, retried)
 		assert.Equal(peopleLevelActivityMessage, model.peopleState.level)
 		assert.Equal(messageID, model.peopleState.selectedContentMessage)
-		assert.Contains(stripANSI(model.renderPeopleView()), "Recovered message")
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "Recovered message")
 		assert.Equal([]int64{messageID, messageID}, backend.detailRequests)
 	})
 
@@ -281,22 +283,22 @@ func TestPeopleContentDetailErrorsRetryTheSelectedItem(t *testing.T) {
 			detailErrs: map[int64][]error{messageID: {errors.New("file detail failed")}},
 		}
 		model := peopleContentModel(backend, &contact)
-		model.actions = NewActionControllerWithOptions(model.engine, ActionControllerOptions{
+		model.actions = actions.NewControllerWithOptions(model.engine, actions.Options{
 			DataDir: t.TempDir(),
-			AttachmentReader: mapAttachmentReader{data: map[string][]byte{
+			AttachmentReader: tuitest.MapAttachmentReader{Data: map[string][]byte{
 				contentHash: []byte("attachment bytes"),
 			}},
 		})
 		updated, cmd := model.activatePeopleTab(peopleTabFiles)
 		model = asModel(t, updated)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleFilesLoadedMsg](t, cmd))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleFilesLoadedMsg](t, cmd))
 		model, cmd = sendKey(t, model, keyEnter())
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleFileMessageLoadedMsg](t, cmd))
-		assert.Contains(stripANSI(model.renderPeopleView()), "file detail failed")
-		assert.Contains(stripANSI(model.renderPeopleView()), "r retry")
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleFileMessageLoadedMsg](t, cmd))
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "file detail failed")
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "r retry")
 
 		model, cmd = sendKey(t, model, key('r'))
-		retried := runPeopleCommandMessage[peopleFileMessageLoadedMsg](t, cmd)
+		retried := tuitest.CommandMessage[peopleFileMessageLoadedMsg](t, cmd)
 		updatedModel, exportCmd := model.Update(retried)
 		model = asModel(t, updatedModel)
 		require.NotNil(t, exportCmd)
@@ -328,12 +330,12 @@ func TestPeopleFileFailureDoesNotFollowCursorToAnotherFile(t *testing.T) {
 	model := peopleContentModel(backend, &contact)
 	updated, cmd := model.activatePeopleTab(peopleTabFiles)
 	model = asModel(t, updated)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleFilesLoadedMsg](t, cmd))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleFilesLoadedMsg](t, cmd))
 
 	model, cmd = sendKey(t, model, keyEnter())
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleFileMessageLoadedMsg](t, cmd))
-	assert.Contains(stripANSI(model.renderPeopleView()), "file A failed")
-	assert.Contains(stripANSI(model.renderPeopleView()), "r retry")
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleFileMessageLoadedMsg](t, cmd))
+	assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "file A failed")
+	assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "r retry")
 
 	model, _ = sendKey(t, model, keyDown())
 	assert.Equal(1, model.peopleState.cursor)
@@ -341,7 +343,7 @@ func TestPeopleFileFailureDoesNotFollowCursorToAnotherFile(t *testing.T) {
 	assert.False(model.peopleState.fileOpenFailed)
 	assert.Zero(model.peopleState.selectedContentFile)
 	assert.Zero(model.peopleState.selectedContentMessage)
-	view := stripANSI(model.renderPeopleView())
+	view := tuitest.StripANSI(model.renderPeopleView())
 	assert.NotContains(view, "file A failed")
 	assert.NotContains(view, "r retry")
 
@@ -350,7 +352,7 @@ func TestPeopleFileFailureDoesNotFollowCursorToAnotherFile(t *testing.T) {
 	assert.Equal([]int64{messageA}, backend.detailRequests)
 
 	_, cmd = sendKey(t, model, keyEnter())
-	opened := runPeopleCommandMessage[peopleFileMessageLoadedMsg](t, cmd)
+	opened := tuitest.CommandMessage[peopleFileMessageLoadedMsg](t, cmd)
 	assert.Equal(fileB, opened.fileID)
 	assert.Equal(messageB, opened.messageID)
 }
@@ -389,7 +391,7 @@ func TestPeopleMeetingsUseExactParticipantAndExistingTranscriptReader(t *testing
 
 	updated, cmd := model.activatePeopleTab(peopleTabMeetings)
 	model = asModel(t, updated)
-	loaded := runPeopleCommandMessage[peopleMeetingsLoadedMsg](t, cmd)
+	loaded := tuitest.CommandMessage[peopleMeetingsLoadedMsg](t, cmd)
 	model = sendMsg(t, model, loaded)
 
 	require.Len(t, backend.meetingRequests, 1)
@@ -404,12 +406,12 @@ func TestPeopleMeetingsUseExactParticipantAndExistingTranscriptReader(t *testing
 	assert.Less(stringsIndex(view, "Newest sync"), stringsIndex(view, "Older sync"))
 
 	model, cmd = sendKey(t, model, keyEnter())
-	detailLoaded := runPeopleCommandMessage[peopleMeetingLoadedMsg](t, cmd)
+	detailLoaded := tuitest.CommandMessage[peopleMeetingLoadedMsg](t, cmd)
 	model = sendMsg(t, model, detailLoaded)
 
 	assert.Equal([]int64{802}, backend.detailRequests)
 	assert.Equal(peopleLevelMeetingDetail, model.peopleState.level)
-	assert.Contains(stripANSI(model.renderPeopleView()), "needle in transcript")
+	assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "needle in transcript")
 
 	model, _ = sendKey(t, model, key('/'))
 	assert.True(model.meetingState.detailSearchActive)
@@ -439,7 +441,7 @@ func TestPeopleFilesPageDeduplicatesAndUsesAttachmentExportPath(t *testing.T) {
 				{
 					Rows: []query.FileRow{
 						{ID: 81, MessageID: 881, OccurredAt: newest.Add(-time.Hour), Filename: "photo.png"},
-						{ID: 82, MessageID: 882, OccurredAt: newest.Add(-2 * time.Hour), Filename: "archive.zip", MimeType: "application/zip", Size: 4096, SourceType: emailMessageType, SourceIdentifier: "account@example.test"},
+						{ID: 82, MessageID: 882, OccurredAt: newest.Add(-2 * time.Hour), Filename: "archive.zip", MimeType: "application/zip", Size: 4096, SourceType: actions.EmailMessageType, SourceIdentifier: "account@example.test"},
 					},
 					TotalCount: 3, CacheRevision: "cache-8",
 				},
@@ -462,17 +464,17 @@ func TestPeopleFilesPageDeduplicatesAndUsesAttachmentExportPath(t *testing.T) {
 	}
 	model := peopleContentModel(backend, &contact)
 	outputDir := t.TempDir()
-	model.actions = NewActionControllerWithOptions(model.engine, ActionControllerOptions{
+	model.actions = actions.NewControllerWithOptions(model.engine, actions.Options{
 		DataDir:             t.TempDir(),
 		AttachmentOutputDir: outputDir,
-		AttachmentReader: mapAttachmentReader{data: map[string][]byte{
+		AttachmentReader: tuitest.MapAttachmentReader{Data: map[string][]byte{
 			contentHash: bytes.Repeat([]byte("a"), 2048),
 		}},
 	})
 
 	updated, cmd := model.activatePeopleTab(peopleTabFiles)
 	model = asModel(t, updated)
-	first := runPeopleCommandMessage[peopleFilesLoadedMsg](t, cmd)
+	first := tuitest.CommandMessage[peopleFilesLoadedMsg](t, cmd)
 	model = sendMsg(t, model, first)
 
 	require.Len(backend.fileRequests, 1)
@@ -488,7 +490,7 @@ func TestPeopleFilesPageDeduplicatesAndUsesAttachmentExportPath(t *testing.T) {
 	assert.NotContains(view, "outbound.txt")
 
 	model, cmd = sendKey(t, model, keyDown())
-	second := runPeopleCommandMessage[peopleFilesLoadedMsg](t, cmd)
+	second := tuitest.CommandMessage[peopleFilesLoadedMsg](t, cmd)
 	model = sendMsg(t, model, second)
 
 	require.Len(backend.fileRequests, 2)
@@ -502,7 +504,7 @@ func TestPeopleFilesPageDeduplicatesAndUsesAttachmentExportPath(t *testing.T) {
 
 	model, _ = sendKey(t, model, keyHome())
 	model, cmd = sendKey(t, model, keyEnter())
-	detailLoaded := runPeopleCommandMessage[peopleFileMessageLoadedMsg](t, cmd)
+	detailLoaded := tuitest.CommandMessage[peopleFileMessageLoadedMsg](t, cmd)
 	updatedModel, exportCmd := model.Update(detailLoaded)
 	model = asModel(t, updatedModel)
 	require.NotNil(exportCmd)
@@ -536,7 +538,7 @@ func TestPeopleFileExportCompletionRequiresCurrentPeopleSelection(t *testing.T) 
 	base.peopleState.fileOpening = true
 	base.loading = true
 	result := peopleFileExportedMsg{
-		result:    ExportResultMsg{Result: "Exported first.txt"},
+		result:    actions.ExportResultMsg{Result: "Exported first.txt"},
 		requestID: base.peopleState.requestID, participantID: contact.ID,
 		tab: peopleTabFiles, fileID: 80, messageID: 880,
 		presentationGeneration: base.presentationGeneration,
@@ -581,7 +583,7 @@ func TestPeopleFileExportCompletionRequiresCurrentPeopleSelection(t *testing.T) 
 
 	t.Run("valid error", func(t *testing.T) {
 		failed := result
-		failed.result = ExportResultMsg{Err: errors.New("disk full")}
+		failed.result = actions.ExportResultMsg{Err: errors.New("disk full")}
 		updated := sendMsg(t, base, failed)
 		assert.Equal(t, modalExportResult, updated.modal)
 		assert.Contains(t, updated.modalResult, "disk full")
@@ -602,11 +604,11 @@ func TestPeopleFileExportRetryKeepsTheSelectionChecks(t *testing.T) {
 	base.loading = true
 	retried := false
 	failed := peopleFileExportedMsg{
-		result: ExportResultMsg{
+		result: actions.ExportResultMsg{
 			Err: errors.New("disk full"),
-			retry: func() tea.Msg {
+			Retry: func() tea.Msg {
 				retried = true
-				return ExportResultMsg{Result: "Exported first.txt"}
+				return actions.ExportResultMsg{Result: "Exported first.txt"}
 			},
 		},
 		requestID: base.peopleState.requestID, participantID: contact.ID,
@@ -621,7 +623,7 @@ func TestPeopleFileExportRetryKeepsTheSelectionChecks(t *testing.T) {
 	require.True(t, model.peopleState.fileOpening)
 	require.True(t, model.loading)
 	var retryMsg tea.Msg
-	for _, msg := range runBatchCommand(t, cmd) {
+	for _, msg := range tuitest.RunBatch(t, cmd) {
 		if typed, ok := msg.(peopleFileExportedMsg); ok {
 			retryMsg = typed
 		}
@@ -666,17 +668,17 @@ func TestPeoplePromotionSettlesPendingFileExport(t *testing.T) {
 		promoted: &store.Person{ID: 51, Revision: 1, ParticipantIDs: []int64{contact.ID}},
 	}
 	model := peopleContentModel(backend, &contact)
-	model.actions = NewActionControllerWithOptions(model.engine, ActionControllerOptions{
+	model.actions = actions.NewControllerWithOptions(model.engine, actions.Options{
 		DataDir: t.TempDir(),
-		AttachmentReader: mapAttachmentReader{data: map[string][]byte{
+		AttachmentReader: tuitest.MapAttachmentReader{Data: map[string][]byte{
 			contentHash: []byte("attachment bytes"),
 		}},
 	})
 	updated, cmd := model.activatePeopleTab(peopleTabFiles)
 	model = asModel(t, updated)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleFilesLoadedMsg](t, cmd))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleFilesLoadedMsg](t, cmd))
 	model, cmd = sendKey(t, model, keyEnter())
-	fileLoaded := runPeopleCommandMessage[peopleFileMessageLoadedMsg](t, cmd)
+	fileLoaded := tuitest.CommandMessage[peopleFileMessageLoadedMsg](t, cmd)
 	updatedModel, exportCmd := model.Update(fileLoaded)
 	model = asModel(t, updatedModel)
 	require.NotNil(exportCmd)
@@ -699,25 +701,25 @@ func TestPeoplePromotionSettlesPendingFileExport(t *testing.T) {
 	assert.Equal(modalNone, model.modal)
 	assert.False(model.peopleState.fileOpening)
 
-	promoted := runPeopleCommandMessage[peoplePromotedMsg](t, promoteCmd)
+	promoted := tuitest.CommandMessage[peoplePromotedMsg](t, promoteCmd)
 	updatedModel, attributesCmd := model.Update(promoted)
 	model = asModel(t, updatedModel)
 	require.NotNil(attributesCmd)
 	require.NotNil(model.peopleState.contact.Profile)
 	assert.Equal(int64(51), model.peopleState.contact.Profile.ID)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributesLoadedMsg](t, attributesCmd))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributesLoadedMsg](t, attributesCmd))
 
 	assert.Equal(peopleTabFiles, model.peopleState.tab)
 	assert.False(model.loading)
 	assert.False(model.peopleState.fileOpening)
 	require.Len(model.peopleState.files, 1)
-	assert.Contains(stripANSI(model.renderPeopleView()), "promotion.txt")
-	assert.NotContains(stripANSI(model.renderPeopleView()), "Loading received files")
+	assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "promotion.txt")
+	assert.NotContains(tuitest.StripANSI(model.renderPeopleView()), "Loading received files")
 	assert.Equal([]int64{contact.ID}, backend.promoteRequests)
 	assert.Equal([]int64{51}, backend.attributeRequests)
 
 	_, reopen := sendKey(t, model, keyEnter())
-	reopened := runPeopleCommandMessage[peopleFileMessageLoadedMsg](t, reopen)
+	reopened := tuitest.CommandMessage[peopleFileMessageLoadedMsg](t, reopen)
 	assert.Equal(messageID, reopened.messageID)
 	assert.Equal([]int64{messageID, messageID}, backend.detailRequests)
 }
@@ -761,9 +763,9 @@ func TestPeopleMeetingDetailPreservesStandaloneMeetingReader(t *testing.T) {
 
 	updated, cmd := model.activatePeopleTab(peopleTabMeetings)
 	model = asModel(t, updated)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleMeetingsLoadedMsg](t, cmd))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleMeetingsLoadedMsg](t, cmd))
 	model, cmd = sendKey(t, model, keyEnter())
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleMeetingLoadedMsg](t, cmd))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleMeetingLoadedMsg](t, cmd))
 	require.NotNil(model.meetingState.detail)
 	assert.Equal(contactID, model.meetingState.detail.ID)
 	model, _ = sendKey(t, model, key('/'))
@@ -787,7 +789,7 @@ func TestPeopleMeetingDetailPreservesStandaloneMeetingReader(t *testing.T) {
 	assert.Equal("standalone needle", model.meetingState.detailSearchQuery)
 	assert.Equal("standalone needle", model.meetingState.detailSearchInput.Value())
 	assert.Equal([]int{4}, model.meetingState.detailSearchMatches)
-	assert.Contains(stripANSI(model.renderMeetingView()), "Standalone transcript")
+	assert.Contains(tuitest.StripANSI(model.renderMeetingView()), "Standalone transcript")
 
 	reentered, _, handled := model.handleGlobalKeys(key('m'))
 	require.True(handled)
@@ -828,7 +830,7 @@ func TestPeopleContentTabsAdvertiseImplementedNavigation(t *testing.T) {
 		case peopleTabOverview, peopleTabAttributes, peopleTabInboxes, peopleTabCount:
 		}
 
-		wide := stripANSI(model.peopleFooterView())
+		wide := tuitest.StripANSI(model.peopleFooterView())
 		assert.Contains(wide, helpLabelVertical)
 		assert.Contains(wide, "PgUp/PgDn")
 		assert.Contains(wide, helpLabelEnter)
@@ -836,7 +838,7 @@ func TestPeopleContentTabsAdvertiseImplementedNavigation(t *testing.T) {
 		assert.Contains(wide, "Tab")
 
 		model.width = 44
-		narrow := stripANSI(model.peopleFooterView())
+		narrow := tuitest.StripANSI(model.peopleFooterView())
 		assert.Contains(narrow, helpLabelVertical)
 		assert.Contains(narrow, "Pg")
 		assert.Contains(narrow, helpLabelEnter)
@@ -849,7 +851,7 @@ func TestPeopleActivityDoesNotCreditAnotherRecipientAsSender(t *testing.T) {
 	contact := contentTestContact()
 	model := peopleContentModel(nil, &contact)
 	model.peopleState.activity = []query.EntryRow{{
-		MessageType: emailMessageType, Title: "Picnic plan",
+		MessageType: actions.EmailMessageType, Title: "Picnic plan",
 		SenderParticipantID:        new(int64(42)),
 		MatchedRecipientIdentities: []string{"owner@example.test"},
 	}}
@@ -872,7 +874,7 @@ func TestPeopleActivityGroupsLocalDaysPagesAndOpensExistingMessageReader(t *test
 						{
 							Key: "email:901", Kind: query.EntryEmail, AnchorMessageID: &emailMessageID,
 							OccurredAt: time.Date(2026, 8, 20, 16, 42, 0, 0, time.UTC),
-							SourceType: "gmail", MessageType: emailMessageType, Title: "Re: Plans",
+							SourceType: "gmail", MessageType: actions.EmailMessageType, Title: "Re: Plans",
 							SenderParticipantID:        &contact.Cluster.MemberIDs[1],
 							MatchedRecipientIdentities: []string{"owner@example.test"},
 						},
@@ -896,7 +898,7 @@ func TestPeopleActivityGroupsLocalDaysPagesAndOpensExistingMessageReader(t *test
 				{
 					Rows: []query.EntryRow{
 						{Key: "email:901", Kind: query.EntryEmail, OccurredAt: time.Date(2026, 8, 20, 16, 42, 0, 0, time.UTC), Title: "Re: Plans"},
-						{Key: "email:900", Kind: query.EntryEmail, OccurredAt: time.Date(2026, 8, 18, 8, 0, 0, 0, time.UTC), SourceType: "gmail", MessageType: emailMessageType, Title: "Earlier note"},
+						{Key: "email:900", Kind: query.EntryEmail, OccurredAt: time.Date(2026, 8, 18, 8, 0, 0, 0, time.UTC), SourceType: "gmail", MessageType: actions.EmailMessageType, Title: "Earlier note"},
 					},
 					TotalCount: 4, CacheRevision: "cache-8",
 				},
@@ -914,7 +916,7 @@ func TestPeopleActivityGroupsLocalDaysPagesAndOpensExistingMessageReader(t *test
 
 	updated, cmd := model.activatePeopleTab(peopleTabActivity)
 	model = asModel(t, updated)
-	first := runPeopleCommandMessage[peopleActivityLoadedMsg](t, cmd)
+	first := tuitest.CommandMessage[peopleActivityLoadedMsg](t, cmd)
 	model = sendMsg(t, model, first)
 
 	require.Len(backend.activityRequests, 1)
@@ -944,7 +946,7 @@ func TestPeopleActivityGroupsLocalDaysPagesAndOpensExistingMessageReader(t *test
 
 	model.width = 100
 	model, cmd = sendKey(t, model, key('G'))
-	second := runPeopleCommandMessage[peopleActivityLoadedMsg](t, cmd)
+	second := tuitest.CommandMessage[peopleActivityLoadedMsg](t, cmd)
 	model = sendMsg(t, model, second)
 	require.Len(model.peopleState.activity, 4)
 	assert.Equal([]string{"message:902", "meeting:903", "email:901", "email:900"}, []string{
@@ -956,7 +958,7 @@ func TestPeopleActivityGroupsLocalDaysPagesAndOpensExistingMessageReader(t *test
 
 	model, _ = sendKey(t, model, keyHome())
 	model, cmd = sendKey(t, model, keyEnter())
-	detailLoaded := runPeopleCommandMessage[peopleActivityMessageLoadedMsg](t, cmd)
+	detailLoaded := tuitest.CommandMessage[peopleActivityMessageLoadedMsg](t, cmd)
 	model = sendMsg(t, model, detailLoaded)
 	assert.Equal([]int64{chatMessageID}, backend.detailRequests)
 	assert.Equal(peopleLevelActivityMessage, model.peopleState.level)
@@ -976,14 +978,14 @@ func TestPeopleActivityErrorRetriesToEmptyState(t *testing.T) {
 
 	updated, cmd := model.activatePeopleTab(peopleTabActivity)
 	model = asModel(t, updated)
-	failed := runPeopleCommandMessage[peopleActivityLoadedMsg](t, cmd)
+	failed := tuitest.CommandMessage[peopleActivityLoadedMsg](t, cmd)
 	model = sendMsg(t, model, failed)
 	view := model.renderPeopleView()
 	assert.Contains(t, view, "temporary activity failure")
 	assert.Contains(t, view, "r retry")
 
 	model, cmd = sendKey(t, model, key('r'))
-	retried := runPeopleCommandMessage[peopleActivityLoadedMsg](t, cmd)
+	retried := tuitest.CommandMessage[peopleActivityLoadedMsg](t, cmd)
 	model = sendMsg(t, model, retried)
 	assert.Contains(t, model.renderPeopleView(), "No activity found for this contact")
 }
@@ -1017,19 +1019,19 @@ func TestPeopleContentPaginationRevisionRestartsOnceThenPauses(t *testing.T) {
 		model := peopleContentModel(backend, &contact)
 		updated, cmd := model.activatePeopleTab(peopleTabMeetings)
 		model = asModel(t, updated)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleMeetingsLoadedMsg](t, cmd))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleMeetingsLoadedMsg](t, cmd))
 
 		model, cmd = sendKey(t, model, keyDown())
-		mismatch := runPeopleCommandMessage[peopleMeetingsLoadedMsg](t, cmd)
+		mismatch := tuitest.CommandMessage[peopleMeetingsLoadedMsg](t, cmd)
 		updatedModel, restartCmd := model.Update(mismatch)
 		model = asModel(t, updatedModel)
 		require.NotNil(t, restartCmd)
 		assert.True(model.peopleState.meetingsRestarted)
 		assert.Empty(model.peopleState.meetings)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleMeetingsLoadedMsg](t, restartCmd))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleMeetingsLoadedMsg](t, restartCmd))
 
 		model, cmd = sendKey(t, model, keyDown())
-		secondMismatch := runPeopleCommandMessage[peopleMeetingsLoadedMsg](t, cmd)
+		secondMismatch := tuitest.CommandMessage[peopleMeetingsLoadedMsg](t, cmd)
 		updatedModel, retryCmd := model.Update(secondMismatch)
 		model = asModel(t, updatedModel)
 		assert.Nil(retryCmd)
@@ -1055,19 +1057,19 @@ func TestPeopleContentPaginationRevisionRestartsOnceThenPauses(t *testing.T) {
 		model := peopleContentModel(backend, &contact)
 		updated, cmd := model.activatePeopleTab(peopleTabFiles)
 		model = asModel(t, updated)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleFilesLoadedMsg](t, cmd))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleFilesLoadedMsg](t, cmd))
 
 		model, cmd = sendKey(t, model, keyDown())
-		mismatch := runPeopleCommandMessage[peopleFilesLoadedMsg](t, cmd)
+		mismatch := tuitest.CommandMessage[peopleFilesLoadedMsg](t, cmd)
 		updatedModel, restartCmd := model.Update(mismatch)
 		model = asModel(t, updatedModel)
 		require.NotNil(t, restartCmd)
 		assert.True(model.peopleState.filesRestarted)
 		assert.Empty(model.peopleState.files)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleFilesLoadedMsg](t, restartCmd))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleFilesLoadedMsg](t, restartCmd))
 
 		model, cmd = sendKey(t, model, keyDown())
-		secondMismatch := runPeopleCommandMessage[peopleFilesLoadedMsg](t, cmd)
+		secondMismatch := tuitest.CommandMessage[peopleFilesLoadedMsg](t, cmd)
 		updatedModel, retryCmd := model.Update(secondMismatch)
 		model = asModel(t, updatedModel)
 		assert.Nil(retryCmd)
@@ -1093,19 +1095,19 @@ func TestPeopleContentPaginationRevisionRestartsOnceThenPauses(t *testing.T) {
 		model := peopleContentModel(backend, &contact)
 		updated, cmd := model.activatePeopleTab(peopleTabActivity)
 		model = asModel(t, updated)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleActivityLoadedMsg](t, cmd))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleActivityLoadedMsg](t, cmd))
 
 		model, cmd = sendKey(t, model, keyDown())
-		mismatch := runPeopleCommandMessage[peopleActivityLoadedMsg](t, cmd)
+		mismatch := tuitest.CommandMessage[peopleActivityLoadedMsg](t, cmd)
 		updatedModel, restartCmd := model.Update(mismatch)
 		model = asModel(t, updatedModel)
 		require.NotNil(t, restartCmd)
 		assert.True(model.peopleState.activityRestarted)
 		assert.Empty(model.peopleState.activity)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleActivityLoadedMsg](t, restartCmd))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleActivityLoadedMsg](t, restartCmd))
 
 		model, cmd = sendKey(t, model, keyDown())
-		secondMismatch := runPeopleCommandMessage[peopleActivityLoadedMsg](t, cmd)
+		secondMismatch := tuitest.CommandMessage[peopleActivityLoadedMsg](t, cmd)
 		updatedModel, retryCmd := model.Update(secondMismatch)
 		model = asModel(t, updatedModel)
 		assert.Nil(retryCmd)
@@ -1158,7 +1160,7 @@ func TestPeopleContentTabLeaveAbandonsPaginationAndReloads(t *testing.T) {
 	assert.False(model.peopleState.filesLoadingMore)
 	assert.False(model.peopleState.filesLoaded)
 
-	staleFile := runPeopleCommandMessage[peopleFilesLoadedMsg](t, pendingFileCmd)
+	staleFile := tuitest.CommandMessage[peopleFilesLoadedMsg](t, pendingFileCmd)
 	model = sendMsg(t, model, staleFile)
 	assert.Equal(peopleTabActivity, model.peopleState.tab)
 	assert.Empty(model.peopleState.files)
@@ -1166,13 +1168,13 @@ func TestPeopleContentTabLeaveAbandonsPaginationAndReloads(t *testing.T) {
 	updated, reloadCmd := model.activatePeopleTab(peopleTabFiles)
 	model = asModel(t, updated)
 	require.NotNil(reloadCmd)
-	reloaded := runPeopleCommandMessage[peopleFilesLoadedMsg](t, reloadCmd)
+	reloaded := tuitest.CommandMessage[peopleFilesLoadedMsg](t, reloadCmd)
 	model = sendMsg(t, model, reloaded)
 	require.Len(model.peopleState.files, 1)
 	assert.Equal(int64(3), model.peopleState.files[0].ID)
 	assert.Equal([]string{"old-next", ""}, contentRequestCursors(backend.fileRequests))
 
-	staleActivity := runPeopleCommandMessage[peopleActivityLoadedMsg](t, pendingActivityCmd)
+	staleActivity := tuitest.CommandMessage[peopleActivityLoadedMsg](t, pendingActivityCmd)
 	model = sendMsg(t, model, staleActivity)
 	assert.Equal(peopleTabFiles, model.peopleState.tab)
 	assert.Empty(model.peopleState.activity)
@@ -1226,10 +1228,10 @@ func TestPeopleContentModeLeaveReloadsAbandonedTab(t *testing.T) {
 
 	require.NotNil(fresh)
 	assert.True(model.peopleState.meetingsLoading)
-	stale := runPeopleCommandMessage[peopleMeetingsLoadedMsg](t, pending)
+	stale := tuitest.CommandMessage[peopleMeetingsLoadedMsg](t, pending)
 	model = sendMsg(t, model, stale)
 	assert.Empty(model.peopleState.meetings)
-	loaded := runPeopleCommandMessage[peopleMeetingsLoadedMsg](t, fresh)
+	loaded := tuitest.CommandMessage[peopleMeetingsLoadedMsg](t, fresh)
 	model = sendMsg(t, model, loaded)
 	require.Len(model.peopleState.meetings, 1)
 	assert.Equal("Fresh meeting", model.peopleState.meetings[0].Subject)
@@ -1304,15 +1306,15 @@ func TestPeopleContentModeReentryReloadsAbandonedDetail(t *testing.T) {
 		model := peopleContentModel(backend, &contact)
 		updated, cmd := model.activatePeopleTab(peopleTabMeetings)
 		model = asModel(t, updated)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleMeetingsLoadedMsg](t, cmd))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleMeetingsLoadedMsg](t, cmd))
 		model, pending := sendKey(t, model, keyEnter())
 
 		model, fresh := leaveAndReenterPeople(t, model)
 		require.NotNil(fresh)
 		assert.True(model.meetingState.detailLoading)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleMeetingLoadedMsg](t, pending))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleMeetingLoadedMsg](t, pending))
 		assert.Nil(model.meetingState.detail)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleMeetingLoadedMsg](t, fresh))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleMeetingLoadedMsg](t, fresh))
 		require.NotNil(model.meetingState.detail)
 		assert.Equal("Fresh transcript", model.meetingState.detail.BodyText)
 		assert.Equal([]int64{messageID, messageID}, backend.detailRequests)
@@ -1333,15 +1335,15 @@ func TestPeopleContentModeReentryReloadsAbandonedDetail(t *testing.T) {
 		model := peopleContentModel(backend, &contact)
 		updated, cmd := model.activatePeopleTab(peopleTabActivity)
 		model = asModel(t, updated)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleActivityLoadedMsg](t, cmd))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleActivityLoadedMsg](t, cmd))
 		model, pending := sendKey(t, model, keyEnter())
 
 		model, fresh := leaveAndReenterPeople(t, model)
 		require.NotNil(fresh)
 		assert.True(model.peopleState.messageLoading)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleActivityMessageLoadedMsg](t, pending))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleActivityMessageLoadedMsg](t, pending))
 		assert.Nil(model.messageDetail)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleActivityMessageLoadedMsg](t, fresh))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleActivityMessageLoadedMsg](t, fresh))
 		require.NotNil(model.messageDetail)
 		assert.Equal("Fresh activity body", model.messageDetail.BodyText)
 		assert.Equal([]int64{messageID, messageID}, backend.detailRequests)
@@ -1365,7 +1367,7 @@ func TestPeopleActivitySelectionRemainsVisibleAtConstrainedHeight(t *testing.T) 
 	model, _ = sendKey(t, model, key('G'))
 
 	assert.Equal(t, 7, model.peopleState.cursor)
-	view := stripANSI(model.renderPeopleView())
+	view := tuitest.StripANSI(model.renderPeopleView())
 	assert.Regexp(t, `(?m)^.*▶ ● .*Activity 7`, view)
 }
 

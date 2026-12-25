@@ -128,8 +128,9 @@ Examples:
 }
 
 var syncOmiCmd = &cobra.Command{
-	Use:   "sync-omi [identifier]",
-	Short: "Sync Omi meeting conversations and transcripts",
+	Use:     "sync-omi [identifier]",
+	PreRunE: refuseBlankFlags("after"),
+	Short:   "Sync Omi meeting conversations and transcripts",
 	Long: `Sync meeting conversations and transcripts from Omi.
 
 Each source gets a resumable pass of up to five minutes. Run the same
@@ -213,7 +214,7 @@ Examples:
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Omi for %s\n\n", src.Identifier)
 
 			ctx, cancel := context.WithTimeoutCause(interruptCtx, omiPassRuntime, jobctx.ErrRunBudgetExceeded)
-			imp := omi.NewImporter(s, newOmiClient(src.BaseURL, src.APIKey, omiPaceDir(cfg)))
+			imp := omi.NewImporter(s, newOmiClient(src.BaseURL, src.APIKey, omiPaceDir(cfg))).WithLocation(dayLocation(state))
 			sum, err := imp.Import(ctx, omi.ImportOptions{
 				Identifier:   src.Identifier,
 				AccountEmail: validated.accountEmail,
@@ -291,7 +292,7 @@ func runConfiguredOmiSync(ctx context.Context, st *store.Store, paceDir string, 
 	if err != nil {
 		return recordSyncAttempt(ctx, omi.SourceType, src.Identifier, err)
 	}
-	imp := omi.NewImporter(st, newOmiClient(src.BaseURL, src.APIKey, paceDir))
+	imp := omi.NewImporter(st, newOmiClient(src.BaseURL, src.APIKey, paceDir)).WithLocation(dayLocation(invocationFromContext(ctx)))
 	sum, err := imp.Import(ctx, omi.ImportOptions{
 		Identifier:   src.Identifier,
 		AccountEmail: accountEmail,

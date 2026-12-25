@@ -61,6 +61,10 @@ func PopulateRelatedMessagesContext(ctx context.Context, db SQLReader, rebind fu
 	if err := populateImportLinks(ctx, db, rebind, lower, tablePrefix, messages); err != nil {
 		return err
 	}
+	return populateMessageTargets(ctx, db, rebind, lower, tablePrefix, messages)
+}
+
+func populateMessageTargets(ctx context.Context, db SQLReader, rebind func(string) string, lower func(string) string, tablePrefix string, messages []APIMessage) error {
 	var args []any
 	var placeholders []string
 	for _, message := range messages {

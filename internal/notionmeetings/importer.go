@@ -40,10 +40,19 @@ type Importer struct {
 	store  *store.Store
 	client Source
 	now    func() time.Time
+	// location is the time zone for the date in an untitled meeting's name.
+	location *time.Location
 }
 
 func NewImporter(st *store.Store, client Source) *Importer {
-	return &Importer{store: st, client: client, now: time.Now}
+	return &Importer{store: st, client: client, now: time.Now, location: time.Local}
+}
+
+// WithLocation sets the time zone for the date in an untitled meeting's name.
+// The default is the computer's.
+func (imp *Importer) WithLocation(loc *time.Location) *Importer {
+	imp.location = loc
+	return imp
 }
 
 // WithUserSource resolves attendees with a separate workspace users token.
@@ -284,10 +293,11 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		meeting, loadErr := imp.retrieveMeeting(ctx, id)
 		if loadErr != nil {
 			sum.Errors++
-			if ctx.Err() != nil || !transcriptTemporarilyUnavailable(loadErr) {
+			if ctx.Err() != nil || errors.Is(loadErr, ErrUnauthorized) {
 				return sum, fmt.Errorf("load pending Notion meeting %s: %w", id, loadErr)
 			}
-			if errors.Is(loadErr, ErrProvider) {
+			// Any other failure concerns this meeting only.
+			if errors.Is(loadErr, ErrProvider) || !transcriptTemporarilyUnavailable(loadErr) {
 				hardErrors = append(hardErrors, fmt.Errorf("load pending Notion meeting %s: %w", id, loadErr))
 			}
 			pending.NextAttemptAt = now.Add(transcriptRetryCadence).Format(time.RFC3339)
@@ -501,7 +511,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			}
 		}
 
-		snapshot, snapshotErr := hydrated.ArchiveSnapshot(source.ID, opts.Identifier, opts.AccountEmail)
+		snapshot, snapshotErr := hydrated.ArchiveSnapshot(source.ID, opts.Identifier, opts.AccountEmail, imp.location)
 		if snapshotErr != nil {
 			sum.Errors++
 			hardErrors = append(hardErrors, fmt.Errorf("meeting %s: build archive snapshot: %w", id, snapshotErr))

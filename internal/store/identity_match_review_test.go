@@ -522,7 +522,7 @@ func TestIdentityMatchReviewPendingRetryAppliesOnce(t *testing.T) {
 func TestIdentityMatchReviewCardDAVResourceRevision(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	ctx := t.Context()
 	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_address_books
 		SET is_write_target = FALSE WHERE id = ?`), book.ID)
@@ -702,7 +702,7 @@ func TestIdentityMatchReviewPendingRecoverySettlesExistingConnection(t *testing.
 func TestIdentityMatchReviewIgnoresPublicationTimestampRefresh(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, _, book := newCardDAVResourceStore(t)
+	st, _, book := storetest.NewCardDAVStore(t)
 	ctx := t.Context()
 	left, err := st.EnsureParticipantByIdentifier("beeper", "refresh-left", "Synthetic Left")
 	require.NoError(err)

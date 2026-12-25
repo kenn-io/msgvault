@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"golang.org/x/time/rate"
 
 	"go.kenn.io/msgvault/internal/httpretry"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -205,6 +205,7 @@ func (c *Client) call(ctx context.Context, method string, params url.Values, out
 		if closeErr != nil {
 			return fmt.Errorf("slack %s: close body: %w", method, closeErr)
 		}
+		data = repairJSONText(data)
 
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			wait := httpretry.RetryAfter(resp.Header.Get("Retry-After"), attempt, maxRetryAfter)
@@ -268,7 +269,7 @@ func truncate(b []byte, n int) string {
 	if len(b) <= n {
 		return string(b)
 	}
-	return textutil.PrefixBytes(string(b), n) + "…"
+	return textcut.PrefixBytes(string(b), n) + "…"
 }
 
 // AuthTest validates the token and identifies its workspace and user.

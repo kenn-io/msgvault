@@ -304,6 +304,10 @@ container and time range. A partial page, cancellation, API failure, or lost
 access never causes msgvault to infer deletions. Upstream-deleted messages are
 marked deleted, while their archived content and attachments stay intact.
 
+If a bot can see a channel but not read its history, Discord lists no messages
+and reports no error. msgvault then asks for one archived message to tell this
+apart from a channel that was really emptied.
+
 A `403` records `container_inaccessible_since`, and a Discord `404 Unknown
 Channel` records `container_missing_since` along with its reason. Neither
 response mass-deletes messages or discards the cursor, and a successful later

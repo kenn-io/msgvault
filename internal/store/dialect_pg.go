@@ -9,9 +9,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // Register pgx driver for database/sql
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -42,6 +44,32 @@ func (d *PostgreSQLDialect) Rebind(query string) string {
 
 func (d *PostgreSQLDialect) UnicodeLowerExpression(expr string) string {
 	return "LOWER(" + expr + ")"
+}
+
+// Translate only accented Latin letters. Normalizing the whole string
+// would also split voiced kana and Hangul syllables into searchable parts.
+var pgAccentTranslation = sync.OnceValue(func() string {
+	var from, to strings.Builder
+	for _, span := range unicode.Latin.R16 {
+		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
+			if unicode.ToLower(r) != r {
+				continue
+			}
+			if folded := textutil.FoldAccents(string(r)); folded != string(r) {
+				from.WriteRune(r)
+				to.WriteString(folded)
+			}
+		}
+	}
+	return "'" + from.String() + "', '" + to.String() + "'"
+})
+
+func (d *PostgreSQLDialect) FoldExpression(expr string) string {
+	folded := "regexp_replace(translate(LOWER(" + expr + "), " + pgAccentTranslation() + "), '([a-zß-ɏ])[\u0300-\u036f]+', '\\1', 'g')"
+	if expr == "?" || strings.HasPrefix(expr, "$") {
+		return folded
+	}
+	return "CASE WHEN octet_length(" + expr + ") = char_length(" + expr + ") THEN LOWER(" + expr + ") ELSE " + folded + " END"
 }
 
 func (d *PostgreSQLDialect) BlobPrefixSQL(column string) string {
@@ -457,10 +485,10 @@ func pgFTSVector(doc FTSDoc) (string, []any) {
 
 func preparePostgresFTSDoc(doc FTSDoc) (FTSDoc, []string) {
 	prepare := func(s string) string {
-		s = textutil.PrefixBytes(s, maxFTSBodyBytes)
-		s = textutil.PrefixRunes(s, maxFTSBodyChars)
+		s = textcut.PrefixBytes(s, maxFTSBodyBytes)
+		s = textcut.PrefixRunes(s, maxFTSBodyChars)
 		s = sqldialect.CanonicalFTSText(s)
-		return textutil.PrefixBytes(s, maxFTSBodyBytes)
+		return textcut.PrefixBytes(s, maxFTSBodyBytes)
 	}
 	doc.Subject = prepare(doc.Subject)
 	doc.Body = prepare(doc.Body)
@@ -638,7 +666,9 @@ func (d *PostgreSQLDialect) LegacyColumnMigrations() []ColumnMigration {
 		{`ALTER TABLE meeting_details ADD COLUMN IF NOT EXISTS link_key TEXT`, "meeting_details.link_key"},
 		{`ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS ical_uid TEXT NOT NULL DEFAULT ''`, "calendar_events.ical_uid"},
 		{`ALTER TABLE person_fact_decisions ADD COLUMN IF NOT EXISTS outcome TEXT`, "person_fact_decisions.outcome"},
+		{`ALTER TABLE person_fact_evidence ADD COLUMN IF NOT EXISTS cited_message_id BIGINT`, "person_fact_evidence.cited_message_id"},
 		{`ALTER TABLE carddav_sync_runs ADD COLUMN IF NOT EXISTS binding_conflicts BIGINT CHECK (binding_conflicts IS NULL OR binding_conflicts >= 0)`, "carddav_sync_runs.binding_conflicts"},
+		{`ALTER TABLE person_participants ADD COLUMN IF NOT EXISTS match_owned BOOLEAN NOT NULL DEFAULT FALSE`, "person_participants.match_owned"},
 		{`ALTER TABLE person_participants ADD COLUMN IF NOT EXISTS carddav_owned BOOLEAN NOT NULL DEFAULT FALSE`, "person_participants.carddav_owned"},
 		{`ALTER TABLE carddav_resources ADD COLUMN IF NOT EXISTS owns_display_name BOOLEAN NOT NULL DEFAULT FALSE`, "carddav_resources.owns_display_name"},
 		{`ALTER TABLE carddav_resources ADD COLUMN IF NOT EXISTS locally_published BOOLEAN NOT NULL DEFAULT FALSE`, "carddav_resources.locally_published"},
@@ -649,6 +679,8 @@ func (d *PostgreSQLDialect) LegacyColumnMigrations() []ColumnMigration {
 		{`ALTER TABLE carddav_publications ADD COLUMN IF NOT EXISTS approved_mutation_revision BIGINT`, "carddav_publications.approved_mutation_revision"},
 		{`ALTER TABLE person_sweep_cursors ADD COLUMN IF NOT EXISTS backstop_upper_key TEXT NOT NULL DEFAULT ''`, "person_sweep_cursors.backstop_upper_key"},
 		{`ALTER TABLE person_sweep_cursors ADD COLUMN IF NOT EXISTS backstop_after_key TEXT NOT NULL DEFAULT ''`, "person_sweep_cursors.backstop_after_key"},
+		{`ALTER TABLE carddav_address_books ADD COLUMN IF NOT EXISTS chat_handles BOOLEAN NOT NULL DEFAULT FALSE`, "carddav_address_books.chat_handles"},
+		{`ALTER TABLE carddav_address_books ADD COLUMN IF NOT EXISTS publish_policy TEXT NOT NULL DEFAULT 'manual'`, "carddav_address_books.publish_policy"},
 		{`ALTER TABLE carddav_address_books ADD COLUMN IF NOT EXISTS needs_full_reconcile BOOLEAN NOT NULL DEFAULT FALSE`, "carddav_address_books.needs_full_reconcile"},
 		{`ALTER TABLE carddav_address_books ADD COLUMN IF NOT EXISTS sync_token TEXT NOT NULL DEFAULT ''`, "carddav_address_books.sync_token"},
 		{`ALTER TABLE carddav_conflicts ADD COLUMN IF NOT EXISTS review_revision BIGINT NOT NULL DEFAULT 1`, "carddav_conflicts.review_revision"},
@@ -2298,8 +2330,8 @@ var exclusiveLockTables = []string{
 	// Scoped writes fence sync_runs first. Source-first sync transactions take
 	// lockSyncMaintenanceGate before their source lock, so maintenance waits
 	// here without holding tables those transactions still need.
-	"sync_runs", "sources", "source_messaging_route_failures", "conversations", "conversation_policy", "participant_contact_observation_conversations", "conversation_policy_people_refresh", "conversation_participants",
-	"messages", "provider_mailbox_observations", "message_recipients", "message_labels", "message_bodies", "message_raw", "voice_transcripts", "email_calendar_pending",
+	"sync_runs", "sources", "source_messaging_route_failures", "conversations", "conversation_policy", "participant_contact_observation_conversations", "conversation_policy_people_refresh", "conversation_policy_people_refresh_messages", "conversation_participants",
+	"messages", "provider_mailbox_observations", "message_recipients", "message_labels", "message_bodies", "message_raw", "message_raw_history", "voice_transcripts", "email_calendar_pending",
 	// Recording reconciliation and visual publication transactions take the
 	// sync_runs gate before child writes (including FK checks on messages).
 	// Publication commit writes publications then claims; generation cleanup
@@ -2332,7 +2364,7 @@ var exclusiveLockTables = []string{
 	// mutation, and the counts row cascades with its source.
 	"source_message_counts", "source_message_count_deltas",
 	"collections", "collection_sources", "account_identities", "applied_migrations",
-	"source_merges", "source_settings", "source_merge_preserved_labels",
+	"source_merges", "source_settings", "delivery_source_policies", "source_merge_preserved_labels",
 	// Source merge takes the identity row before any archive writes, matching
 	// BeginExclusive. Subset copies write these markers only to new SQLite DBs.
 	"source_merge_messages", "source_merge_archive_only_messages", "source_merge_conversations",

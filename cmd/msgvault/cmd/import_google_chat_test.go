@@ -33,6 +33,7 @@ func TestImportGoogleChatRequiresOwner(t *testing.T) {
 }
 
 func TestImportGoogleChatRefreshesCacheAfterPartialFailure(t *testing.T) {
+	useRealCacheRebuild(t)
 	require := require.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Data.DataDir = t.TempDir()

@@ -3,6 +3,7 @@
 package syncalert
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"go.kenn.io/kit/processtree"
 )
 
 // FailingThreshold is the number of failed sync attempts in a row after
@@ -302,12 +305,17 @@ func CommandNotifier(ctx context.Context, argv []string, logger *slog.Logger) fu
 			cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...) //nolint:gosec // The operator configures this command.
 			cmd.Env = append(os.Environ(), commandEnv(tr)...)
 			cmd.WaitDelay = commandWaitDelay
-			if out, err := cmd.CombinedOutput(); err != nil {
+			var out bytes.Buffer
+			cmd.Stdout = &out
+			cmd.Stderr = &out
+			// Stopping the command takes its helpers with it; one that
+			// finishes may leave a program running.
+			if err := processtree.Run(runCtx, cmd, processtree.Options{LeaveRunning: true}); err != nil {
 				logger.Warn("sync alert command failed",
 					"source_type", tr.SourceType,
 					"identifier", tr.Identifier,
 					"error", err,
-					"output", string(out))
+					"output", out.String())
 			}
 		}()
 	}

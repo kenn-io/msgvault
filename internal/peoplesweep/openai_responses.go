@@ -17,6 +17,9 @@ type responsesRequest struct {
 	Text            *responseText      `json:"text,omitzero"`
 	MaxOutputTokens int                `json:"max_output_tokens"`
 	Reasoning       *responseReasoning `json:"reasoning,omitzero"`
+	// Store is always sent as false. The API keeps each request and response
+	// when the field is missing, and msgvault never reads a stored response.
+	Store bool `json:"store"`
 }
 
 type responseItem struct {

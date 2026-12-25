@@ -627,3 +627,44 @@ func TestUpdateSeriesKeepsEventTimeZone(t *testing.T) {
 	assert.Equal(t, "Asia/Kolkata", f.input.Start.TimeZone)
 	assert.Equal(t, "Asia/Kolkata", f.input.End.TimeZone)
 }
+
+func TestSeriesWithGuestsInOneOccurrenceNeedsInvitePermission(t *testing.T) {
+	guests := []gcal.Attendee{{Email: "person@example.com", Organizer: true}, {Email: "guest@example.com"}}
+	summary := "Updated"
+	for _, tc := range []struct {
+		name, action string
+		instances    map[string]gcal.EventsPage
+		invite, ok   bool
+	}{
+		{"delete", "delete", map[string]gcal.EventsPage{"": {Items: []gcal.Event{{ID: "a"}}, NextPageToken: "p2"}, "p2": {Items: []gcal.Event{{ID: "b", Attendees: guests}}}}, false, false},
+		{"update", actionUpdate, map[string]gcal.EventsPage{"": {Items: []gcal.Event{{ID: "b", Attendees: guests}}}}, false, false},
+		{"no guests", "delete", map[string]gcal.EventsPage{"": {Items: []gcal.Event{{ID: "a", Attendees: guests[:1]}}}}, false, true},
+		{"unfinished list", "delete", map[string]gcal.EventsPage{"": {NextPageToken: "p2"}, "p2": {NextPageToken: "p2"}}, false, false},
+		{"with permission", "delete", map[string]gcal.EventsPage{"": {Items: []gcal.Event{{ID: "b", Attendees: guests}}}}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, r := fixture(t)
+			r.Action, r.EventID, r.Scope, r.Event = tc.action, "series", "all", gcal.EventInput{}
+			if tc.action == actionUpdate {
+				r.Event.Summary = &summary
+			}
+			f.instancePages = tc.instances
+			f.EventsByID["team@example.com"] = map[string]gcal.Event{"series": {ID: "series", Recurrence: []string{"RRULE:FREQ=DAILY"}}}
+			grant := &agentgrant.Grant{
+				Permissions: []agentgrant.Permission{agentgrant.PermissionCalendarWrite},
+				Sources:     []agentgrant.SourceRef{{Type: gcal.SourceType, Identifier: "person@example.com/team@example.com"}},
+			}
+			if tc.invite {
+				grant.Permissions = append(grant.Permissions, agentgrant.PermissionCalendarInvite)
+			}
+			_, err := s.Execute(t.Context(), r, grant)
+			if !tc.ok {
+				require.Error(t, err)
+				assert.Empty(t, f.calls, "nothing may be written")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []string{"delete:series"}, f.calls)
+		})
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 
 	"go.kenn.io/msgvault/internal/operations"
 	apiclient "go.kenn.io/msgvault/pkg/client"
@@ -147,8 +146,8 @@ func SafeMCPError(err error) error {
 	if local, ok := errors.AsType[*LocalDaemonUnavailableError](err); ok {
 		return local
 	}
-	if _, ok := errors.AsType[*OperationInProgressError](err); ok {
-		return fmt.Errorf("daemon request failed (%d, %s)", http.StatusServiceUnavailable, operationInProgressCode)
+	if busy, ok := errors.AsType[*OperationInProgressError](err); ok {
+		return busy
 	}
 	if apiErr, ok := errors.AsType[*APIError](err); ok {
 		switch apiErr.Code {
@@ -178,9 +177,10 @@ func SafeMCPError(err error) error {
 			"invalid_evidence", "invalid_offset", "invalid_ref", "issue_evidence_full", "kata_conflict", "kata_issue_changed", "kata_issue_deleted",
 			"kata_issue_not_found", "kata_issue_outside_project", "kata_request_rejected", "kata_unavailable", "person_identity_required",
 			"person_identity_unavailable", "quote_ambiguous", "quote_not_found", "ref_required",
-			"revision_conflict", "unknown_person", "invalid_policy",
+			"revision_conflict", "unknown_person", "unknown_source", "source_retired", "invalid_policy",
 			"detached_endpoint", "ambiguous_endpoint", "scope_acknowledgement_missing",
 			"delivery_policy_unavailable",
+			"task_response_too_large", "unsafe_task_metadata",
 			"unsupported_issue_evidence", "wrong_project":
 			return fmt.Errorf("daemon request failed (%d, %s)", apiErr.Status, apiErr.Code)
 		default:

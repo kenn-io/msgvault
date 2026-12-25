@@ -26,7 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
-	"go.kenn.io/msgvault/internal/query"
+	queryanalytics "go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -98,7 +98,7 @@ func TestMCPStageDeletionSelectionConfirmsReviewedSelection(t *testing.T) {
 	require.NoError(t, err)
 	_, err = cachebuild.Build(t.Context(), dbPath, analytics, false)
 	require.NoError(t, err)
-	engine, err := query.NewDuckDBEngine(t.Context(), analytics, "", st.DB())
+	engine, err := queryanalytics.Open(t.Context(), analytics, "", st.DB())
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
 	cfg := config.NewDefaultConfig()
@@ -236,6 +236,7 @@ func TestMCPDeletionSelectionRefusalAllowlist(t *testing.T) {
 		{"preflight_deletion_selection", "candidate_snapshot_expired", "candidate_snapshot_expired", false},
 		{"preflight_deletion_selection", "internal_error", "operation_refused", false},
 		{"stage_deletion_selection", "operation_token_invalid", "operation_token_invalid", false},
+		{"stage_deletion_selection", "search_index_incomplete", "search_index_incomplete", false},
 		{"stage_deletion_selection", "selection_not_deletable", "selection_not_deletable", false},
 		{"stage_deletion_selection", "stage_deletion_failed", "stage_deletion_failed", true},
 		{"stage_deletion_selection", "unexpected_native_code", "operation_refused", true},

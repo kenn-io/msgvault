@@ -913,6 +913,36 @@ func TestFullSyncCanceledFailsRunAndKeepsCheckpointResumable(t *testing.T) {
 	assertMessageCount(t, env.Store, 4)
 }
 
+// cancelOnProgress cancels after a page's messages are committed and before
+// its checkpoint is saved.
+type cancelOnProgress struct {
+	gmail.NullProgress
+
+	cancel context.CancelFunc
+}
+
+func (p cancelOnProgress) OnProgress(int64, int64, int64) { p.cancel() }
+
+func TestFullSyncCanceledBeforePageCheckpointKeepsAddedCount(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	env := newTestEnv(t)
+	env.Mock.Profile.HistoryID = 12345
+	seedPagedMessages(env, 4)
+
+	ctx, cancel := context.WithCancel(env.Context)
+	defer cancel()
+	syncer := New(&cancelOnSecondListAPI{MockAPI: env.Mock}, env.Store, nil).
+		WithProgress(cancelOnProgress{cancel: cancel})
+	_, err := syncer.Full(ctx, testEmail)
+	require.ErrorIs(err, context.Canceled)
+	assertMessageCount(t, env.Store, 2)
+
+	summary, err := New(env.Mock, env.Store, nil).Full(env.Context, testEmail)
+	require.NoError(err, "resumed sync")
+	assert.Equal(t, int64(4), summary.MessagesAdded)
+}
+
 func TestFullSyncRestartsWhenCheckpointRequestDiffers(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
@@ -2319,6 +2349,105 @@ func TestRecoverExpiredHistoryConsumesChangesAfterSnapshotCursor(t *testing.T) {
 	assert.Equal("2000", refreshed.SyncCursor.String, "persisted history cursor")
 }
 
+func TestRecoveryPausedDuringCatchupDiscovery(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	source := seedConfirmedSentIdentity(t, env)
+	seedMessages(env, 1, 2000, "present")
+	env.Mock.MessagePages = [][]string{{"present"}}
+	env.Mock.HistoryRecords = []gmail.HistoryRecord{historyAdded("msg-sent")}
+	env.Mock.HistoryID = 2000
+	opts := DefaultOptions()
+	opts.OperationID = "catchup-discovery"
+	_, err := env.Store.CreateSyncOperation(source.ID, opts.OperationID)
+	require.NoError(t, err)
+	installFailingIdentityDiscovery(t, env, "fail_catchup_discovery")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	logs := newSyncLogCapture(func(record slog.Record) {
+		if record.Message == identityDiscoveryRetryLogMessage {
+			cancel()
+		}
+	})
+	api := &recoveryProfileSequenceAPI{MockAPI: env.Mock, historyIDs: []uint64{1500, 2000}}
+	_, err = New(api, env.Store, opts).WithLogger(logs.logger()).RecoverExpiredHistory(ctx, source)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, env.Store.PauseSyncOperationRuns(t.Context(), opts.OperationID))
+	run, err := env.Store.GetLatestSync(source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, run.MessagesAdded)
+	assert.Zero(t, run.MessagesProcessed)
+
+	_, err = env.Store.DB().ExecContext(t.Context(), "DROP TRIGGER fail_catchup_discovery")
+	require.NoError(t, err)
+	_, err = New(env.Mock, env.Store, opts).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	op, err := env.Store.GetSyncOperation(opts.OperationID)
+	require.NoError(t, err)
+	var added int64
+	for _, run := range op.Runs {
+		if run.SyncType == "incremental" {
+			added += run.MessagesAdded
+		}
+	}
+	assert.EqualValues(t, 1, added)
+}
+
+func TestRecoveryPausedDuringScanDiscovery(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.Mock.Labels = []*gmail.Label{{ID: "SENT", Name: "SENT"}, {ID: "INBOX", Name: "INBOX"}}
+	seedMessages(env, 1, 1000)
+	env.Mock.AddMessage("msg-sent", testemail.NewMessage().
+		From("sent-alias@example.test").Bytes(), []string{"SENT"})
+	runFullSync(t, env)
+	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+	require.NoError(t, err)
+	// Confirmed after the first sync, so the rescan has signals to write.
+	require.NoError(t, env.Store.AddAccountIdentity(source.ID, "sent-alias@example.test", "manual"))
+	env.Mock.Messages["msg-sent"].LabelIDs = []string{"SENT", "INBOX"}
+	installFailingIdentityDiscovery(t, env, "fail_scan_discovery")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	logs := newSyncLogCapture(func(record slog.Record) {
+		if record.Message == identityDiscoveryRetryLogMessage {
+			cancel()
+		}
+	})
+	api := &labelMetadataSnapshotAPI{MockAPI: env.Mock, complete: true}
+	_, err = New(api, env.Store, DefaultOptions()).WithLogger(logs.logger()).RecoverExpiredHistory(ctx, source)
+	require.ErrorIs(t, err, context.Canceled)
+	run, err := env.Store.GetLatestSync(source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, run.MessagesUpdated)
+}
+
+func TestRecoveryYieldDuringCatchup(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	source := env.CreateSource(t)
+	seedMessages(env, 1, 1000, "present")
+	opts := DefaultOptions()
+	opts.OperationID = "catchup-yield"
+	_, err := env.Store.CreateSyncOperation(source.ID, opts.OperationID)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	api := &recoveryProfileSequenceAPI{MockAPI: env.Mock, historyIDs: []uint64{1500, 2000}, beforeFetch: func(call int) {
+		if call == 1 {
+			cancel()
+		}
+	}}
+	_, err = New(api, env.Store, opts).RecoverExpiredHistory(ctx, source)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, env.Store.PauseSyncOperationRuns(t.Context(), opts.OperationID))
+	op, err := env.Store.GetSyncOperation(opts.OperationID)
+	require.NoError(t, err)
+	require.NotEmpty(t, op.Runs)
+	require.EqualValues(t, 1, op.Runs[0].MessagesAdded)
+	assert.True(t, op.Runs[0].PausedForChange(), "the replay must replace the scan totals")
+}
+
 func TestRecoverExpiredHistoryRetainsSourceOwnershipThroughCatchup(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
@@ -2717,6 +2846,24 @@ func TestIncrementalSyncWithLabelAdded(t *testing.T) {
 
 	// Verify the label was actually added in the database
 	assertMessageHasLabel(t, env.Store, "msg1", "STARRED")
+}
+
+func TestIncrementalSyncWithLabelRemovedThenDeleted(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.Mock.Profile.MessagesTotal = 1
+	env.Mock.Profile.HistoryID = 12340
+	inbox := &gmail.Label{ID: "INBOX", Name: "INBOX", Type: "system"}
+	env.Mock.Labels = []*gmail.Label{inbox, {ID: "Label_42", Name: "Clients", Type: "user"}}
+	env.Mock.AddMessage("msg1", testMIME(), []string{"INBOX", "Label_42"})
+	runFullSync(t, env)
+	assertMessageHasLabel(t, env.Store, "msg1", "Label_42")
+
+	env.Mock.Labels = []*gmail.Label{inbox}
+	env.SetHistory(12350, historyLabelRemoved("msg1", "Label_42"))
+	runIncrementalSync(t, env)
+	assertMessageNotHasLabel(t, env.Store, "msg1", "Label_42")
+	assertMessageHasLabel(t, env.Store, "msg1", "INBOX")
 }
 
 func TestIncrementalSyncWithLabelRemoved(t *testing.T) {
@@ -3656,6 +3803,41 @@ func TestInitSyncState_NewSync(t *testing.T) {
 	assert.Equal(int64(0), state.checkpoint.MessagesProcessed, "MessagesProcessed")
 }
 
+func TestInitSyncState_RescanAfterPause(t *testing.T) {
+	t.Parallel()
+	for name, recovery := range map[string]bool{"full": false, "history recovery": true} {
+		t.Run(name, func(t *testing.T) {
+			env := newTestEnv(t)
+			source := env.CreateSource(t)
+			const operation = "rescan"
+			_, err := env.Store.CreateSyncOperation(source.ID, operation)
+			require.NoError(t, err)
+			id, err := env.Store.StartSyncOperation(t.Context(), source.ID, operation)
+			require.NoError(t, err)
+			require.NoError(t, env.Store.ScopedToSync(source.ID, id).PinSyncHandoffCursorContext(t.Context(), id, "1000"))
+			require.NoError(t, env.Store.FailSyncWithCheckpoint(id, context.Canceled.Error(), &store.Checkpoint{MessagesProcessed: 10, MessagesAdded: 3, MessagesUpdated: 4}))
+			require.NoError(t, env.Store.PauseSyncOperationRuns(t.Context(), operation))
+			execution, err := env.Store.AcquireSyncExecutionContext(t.Context(), source.ID)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = execution.Release() })
+			env.Syncer.opts.OperationID = operation
+			env.Syncer.opts.NoResume = true
+			init := env.Syncer.initSyncState
+			if recovery {
+				init = env.Syncer.initHistoryRecoveryState
+			}
+			state, err := init(t.Context(), source.ID, execution)
+			require.NoError(t, err)
+			if !recovery {
+				assert.Equal(t, "1000", state.handoffCursor)
+			}
+			assert.Zero(t, state.checkpoint.MessagesProcessed)
+			assert.EqualValues(t, 3, state.checkpoint.MessagesAdded)
+			assert.EqualValues(t, 4, state.checkpoint.MessagesUpdated)
+		})
+	}
+}
+
 func TestInitSyncState_Resume(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
@@ -4574,6 +4756,28 @@ func TestIMAPThreading(t *testing.T) {
 	assert.Equal(t, 2, convCount, "expected 2 conversations (1 thread + 1 standalone)")
 }
 
+func TestIMAPThreadsByOversizedMessageID(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.SetOptions(t, func(o *Options) { o.SourceType = sourceTypeIMAP })
+	long := strings.Repeat("a", 2600) + "@example.com"
+	root := testemail.NewMessage().Subject("Root").Header("Message-ID", "<"+long+">").Body("Root.").Bytes()
+	reply := testemail.NewMessage().Subject("Re: Root").Header("Message-ID", "<reply@example.com>").
+		Header("In-Reply-To", "<"+long+">").Header("References", "<"+long+">").Body("Reply.").Bytes()
+	env.Mock.Profile.MessagesTotal = 2
+	env.Mock.Profile.HistoryID = 100
+	env.Mock.AddMessage("INBOX|1", root, []string{"INBOX"})
+	env.Mock.AddMessage("INBOX|2", reply, []string{"INBOX"})
+	runFullSync(t, env)
+	assertThreadSourceID(t, env.Store, "INBOX|1", long)
+	assertThreadSourceID(t, env.Store, "INBOX|2", long)
+
+	var stored sql.NullString
+	require.NoError(t, env.Store.DB().QueryRowContext(t.Context(), env.Store.Rebind(
+		`SELECT rfc822_message_id FROM messages WHERE source_message_id = ?`), "INBOX|1").Scan(&stored))
+	assert.False(t, stored.Valid, "the ID is too long to be saved with the message")
+}
+
 // TestIMAPCrossSyncDedup verifies that a message imported from one mailbox
 // is not re-imported when it appears under a different mailbox|uid on a
 // subsequent sync (e.g. moved from All Mail to Trash).
@@ -4654,6 +4858,9 @@ func TestIMAPFullRescanWithoutAllReconcilesMovedMessage(t *testing.T) {
 	summary := runFullSync(t, env)
 	assertSummary(t, summary, WantSummary{Added: new(int64(1))})
 	assertMessageHasLabel(t, env.Store, "INBOX|1", "INBOX")
+	inbox, statusErr := user.Status("INBOX", &imapv2.StatusOptions{UIDValidity: true})
+	require.NoError(statusErr)
+	firstClient.ExpectUIDValidity(map[string]uint32{"INBOX": inbox.UIDValidity})
 	require.NoError(firstClient.TrashMessage(env.Context, "INBOX|1"))
 	require.NoError(firstClient.Close())
 
@@ -4787,6 +4994,9 @@ func TestIMAPUnsupportedQresyncMoveUsesFullFallback(t *testing.T) {
 	assertSummary(t, summary, WantSummary{Added: new(int64(1))})
 	saved := firstClient.ObservedFolderStates()
 	require.NotEmpty(saved)
+	inbox, statusErr := user.Status("INBOX", &imapv2.StatusOptions{UIDValidity: true})
+	require.NoError(statusErr)
+	firstClient.ExpectUIDValidity(map[string]uint32{"INBOX": inbox.UIDValidity})
 	require.NoError(firstClient.TrashMessage(env.Context, "INBOX|1"))
 	require.NoError(firstClient.Close())
 
@@ -5378,6 +5588,9 @@ func TestIMAPFilteredMoveReconcilesBeforeAdvancingFolderState(t *testing.T) {
 	saved := firstClient.ObservedFolderStates()
 	require.NotEmpty(saved)
 	trashBefore := saved["Trash"]
+	inbox, statusErr := user.Status("INBOX", &imapv2.StatusOptions{UIDValidity: true})
+	require.NoError(statusErr)
+	firstClient.ExpectUIDValidity(map[string]uint32{"INBOX": inbox.UIDValidity})
 	require.NoError(firstClient.TrashMessage(env.Context, "INBOX|1"))
 	require.NoError(firstClient.Close())
 
@@ -5770,7 +5983,7 @@ func (*labelMetadataSnapshotAPI) FetchedSourceMessageMatches(
 }
 
 func (a *labelMetadataSnapshotAPI) SeedValidatedMessageDedup(
-	messageID, rfc822MessageID string,
+	messageID, rfc822MessageID string, _ bool,
 ) error {
 	a.seedCalls = append(
 		a.seedCalls,
@@ -6540,4 +6753,105 @@ func TestStopOnExpiredHistoryRecovery(t *testing.T) {
 			}
 		})
 	}
+}
+
+func scanMessage(day string) []byte {
+	return testemail.MakeRaw(testemail.Options{Body: day, Headers: map[string]string{"Message-ID": "<scan@example.test>"}})
+}
+
+func assertScan(t *testing.T, db *store.Store, key, day string) {
+	t.Helper()
+	var id int64
+	require.NoError(t, db.DB().QueryRowContext(t.Context(), "SELECT id FROM messages WHERE source_message_id = ?", key).Scan(&id))
+	raw, err := db.GetMessageRawContext(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, scanMessage(day), raw)
+}
+
+func TestIMAPReusedMessageID(t *testing.T) {
+	t.Parallel()
+	for folder, attrs := range map[string][]imapv2.MailboxAttr{"INBOX": nil, "All Mail": {imapv2.MailboxAttrAll}} {
+		t.Run(folder, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			opts := DefaultOptions()
+			opts.SourceType = sourceTypeIMAP
+			addr, user := testutil.StartIMAPMemServerWithSpecialUse(t, map[string]int{"INBOX": 0, folder: 0}, map[string][]imapv2.MailboxAttr{folder: attrs})
+			for _, day := range []string{"Monday", "Tuesday"} {
+				testutil.AppendIMAPRawMessage(t, user, folder, scanMessage(day))
+			}
+			env.Syncer = New(newSyncTestIMAPClient(t, addr), env.Store, opts)
+			assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(2))})
+			assertScan(t, env.Store, folder+"|1", "Monday")
+			assertScan(t, env.Store, folder+"|2", "Tuesday")
+			testutil.AppendIMAPRawMessage(t, user, folder, scanMessage("Tuesday"))
+			env.Syncer = New(newSyncTestIMAPClient(t, addr, imapclient.WithForceFullEnumeration()), env.Store, opts)
+			assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(0))})
+		})
+	}
+}
+
+func TestIMAPReusedMessageIDAfterUIDValidityChange(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	opts := DefaultOptions()
+	opts.SourceType = sourceTypeIMAP
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0, "Archive": 0})
+	testutil.AppendIMAPMessageWithMessageID(t, user, "Archive", "old@example.test")
+	first := newSyncTestIMAPClient(t, addr)
+	env.Syncer = New(first, env.Store, opts)
+	assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(1))})
+	saved := first.ObservedFolderStates()
+	require.NoError(t, first.Close())
+
+	require.NoError(t, user.Delete("Archive"))
+	require.NoError(t, user.Create("Archive", nil))
+	testutil.AppendIMAPRawMessage(t, user, "Archive", scanMessage("Tuesday"))
+	testutil.AppendIMAPRawMessage(t, user, "Archive", scanMessage("Wednesday"))
+	env.Syncer = New(newSyncTestIMAPClient(t, addr, imapclient.WithFolderStates(saved)), env.Store, opts)
+	assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(2))})
+	assertScan(t, env.Store, "Archive|1", "Tuesday")
+	assertScan(t, env.Store, "Archive|2", "Wednesday")
+}
+
+func TestIMAPReusedMessageIDAcrossSyncs(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	opts := DefaultOptions()
+	opts.SourceType = sourceTypeIMAP
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	for _, day := range []string{"Monday", "Tuesday", "Wednesday"} {
+		if day == "Wednesday" {
+			testutil.ExpungeIMAPMessage(t, addr, "INBOX", 1)
+		}
+		testutil.AppendIMAPRawMessage(t, user, "INBOX", scanMessage(day))
+		client := newSyncTestIMAPClient(t, addr)
+		env.Syncer = New(client, env.Store, opts)
+		assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(1))})
+		require.NoError(t, client.Close())
+	}
+	assertScan(t, env.Store, "INBOX|1", "Monday")
+	assertScan(t, env.Store, "INBOX|2", "Tuesday")
+	assertScan(t, env.Store, "INBOX|3", "Wednesday")
+}
+
+func TestFullSyncReplayedPageCountsFetchErrorOnce(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	seedPagedMessages(env, 4)
+	env.Mock.Profile.HistoryID = 12345
+	env.Mock.GetMessageError["msg3"] = errors.New("fetch failed")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	logs := newSyncLogCapture(func(record slog.Record) {
+		if record.Message == "failed to fetch message" {
+			cancel()
+		}
+	})
+	_, err := New(env.Mock, env.Store, nil).WithLogger(logs.logger()).Full(ctx, testEmail)
+	require.ErrorIs(t, err, context.Canceled)
+	summary, err := New(env.Mock, env.Store, nil).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	require.Equal(t, "page_1", summary.ResumedFromToken)
+	assert.EqualValues(t, 1, summary.Errors)
 }

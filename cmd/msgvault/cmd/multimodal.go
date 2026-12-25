@@ -7,13 +7,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/personscope"
 	personresolver "go.kenn.io/msgvault/internal/personscope/resolver"
+	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
@@ -144,11 +144,11 @@ var multimodalSearchCmd = &cobra.Command{
 		if multimodalSearchJSON {
 			return printJSON(response)
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		w := newTableWriter(cmd.OutOrStdout())
 		_, _ = fmt.Fprintln(w, "RANK\tDATE\tFILE\tMESSAGE\tSCORE")
 		for _, result := range response.Results {
 			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%.4f\n", result.Rank,
-				formatSummaryDate(result.SentAt), result.Filename, result.MessageID, result.Score)
+				formatSummaryDate(result.SentAt), textutil.SanitizeTerminal(result.Filename), result.MessageID, result.Score)
 		}
 		if response.NextCursor != "" {
 			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "next cursor:", response.NextCursor)

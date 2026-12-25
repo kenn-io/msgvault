@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -291,8 +292,8 @@ func TestMergeKeepsLiveGmailSurvivorMailboxState(t *testing.T) {
 	require.NoError(err)
 	into, err := st.GetOrCreateSource("gmail", "live@example.test")
 	require.NoError(err)
-	survivor := emailMergeFixtureMessage(t, st, into.ID, "live-1", []string{"recipient@example.test"}, true)
-	historical := emailMergeFixtureMessage(t, st, from.ID, "history-1", []string{"recipient@example.test"}, true)
+	survivor := storetest.EmailMergeMessage(t, st, into.ID, "live-1", []string{"recipient@example.test"}, true)
+	historical := storetest.EmailMergeMessage(t, st, from.ID, "history-1", []string{"recipient@example.test"}, true)
 	for _, id := range []int64{survivor, historical} {
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET rfc822_message_id = 'duplicate@example.test' WHERE id = ?`), id)
 		require.NoError(err)
@@ -378,7 +379,7 @@ func TestDedupKeepsLiveGmailSurvivorMailboxState(t *testing.T) {
 				require.NoError(err)
 				return id
 			}
-			hidden := emailMergeFixtureMessage(t, st, hiddenSource, "copy-a", []string{"recipient@example.test"}, true)
+			hidden := storetest.EmailMergeMessage(t, st, hiddenSource, "copy-a", []string{"recipient@example.test"}, true)
 			setRFC822ID(t, st, hidden, "duplicate@example.test")
 			require.NoError(st.AddMessageLabels(t.Context(), hidden, []int64{
 				label(hiddenSource, "INBOX", "INBOX", "system"), label(hiddenSource, "UNREAD", "UNREAD", "system"),
@@ -392,7 +393,7 @@ func TestDedupKeepsLiveGmailSurvivorMailboxState(t *testing.T) {
 				require.NoError(err)
 			}
 			// Gmail delivers the same mail to the live account, read and archived.
-			survivor := emailMergeFixtureMessage(t, st, live.ID, "copy-b", []string{"recipient@example.test"}, true)
+			survivor := storetest.EmailMergeMessage(t, st, live.ID, "copy-b", []string{"recipient@example.test"}, true)
 			setRFC822ID(t, st, survivor, "duplicate@example.test")
 			require.NoError(st.AddMessageLabels(t.Context(), survivor, []int64{projects}))
 			groups, err := st.FindDuplicatesByRFC822ID(t.Context(), live.ID)
@@ -427,8 +428,8 @@ func TestProviderMailboxGmailObservationNeedsOwnProviderLabels(t *testing.T) {
 	require.NoError(err)
 
 	// Cross-source deduplication copies an IMAP label.
-	crossSource := emailMergeFixtureMessage(t, st, gmail.ID, "gmail-1", []string{"recipient@example.test"}, true)
-	imapCopy := emailMergeFixtureMessage(t, st, other.ID, "INBOX|1", []string{"recipient@example.test"}, true)
+	crossSource := storetest.EmailMergeMessage(t, st, gmail.ID, "gmail-1", []string{"recipient@example.test"}, true)
+	imapCopy := storetest.EmailMergeMessage(t, st, other.ID, "INBOX|1", []string{"recipient@example.test"}, true)
 	setRFC822ID(t, st, crossSource, "cross@example.test")
 	setRFC822ID(t, st, imapCopy, "cross@example.test")
 	work, err := st.EnsureLabel(t.Context(), other.ID, "Work", "Work", "user")
@@ -457,8 +458,8 @@ func TestProviderMailboxGmailObservationNeedsOwnProviderLabels(t *testing.T) {
 	require.NoError(err)
 	history, err := st.GetOrCreateSource("gmail", "history@example.test")
 	require.NoError(err)
-	merged := emailMergeFixtureMessage(t, st, gmail.ID, "gmail-2", []string{"recipient@example.test"}, true)
-	historical := emailMergeFixtureMessage(t, st, history.ID, "history-2", []string{"recipient@example.test"}, true)
+	merged := storetest.EmailMergeMessage(t, st, gmail.ID, "gmail-2", []string{"recipient@example.test"}, true)
+	historical := storetest.EmailMergeMessage(t, st, history.ID, "history-2", []string{"recipient@example.test"}, true)
 	setRFC822ID(t, st, merged, "merged@example.test")
 	setRFC822ID(t, st, historical, "merged@example.test")
 	receipts, err := st.EnsureLabel(t.Context(), history.ID, "Label_9", "Receipts", "user")

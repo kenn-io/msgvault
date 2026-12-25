@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // messageType is the msgvault message_type for all Slack-archived messages.
@@ -369,15 +369,26 @@ func appendSource(src []payloadSource, textType, text string) []payloadSource {
 func containsWords(text, phrase string) bool {
 	text = " " + strings.Join(strings.Fields(text), " ") + " "
 	phrase = strings.Join(strings.Fields(phrase), " ")
+	// wordStart reports whether only opening brackets separate text[scanned]
+	// from the space before it. It moves forward with start, so a long run of
+	// brackets is read once.
+	wordStart, scanned := false, 0
 	for start := 0; ; start++ {
 		i := strings.Index(text[start:], phrase)
 		if i < 0 {
 			return false
 		}
 		start += i
-		before := strings.TrimRight(text[:start], "([")
-		after := strings.TrimLeft(text[start+len(phrase):], ".,;)]")
-		if strings.HasSuffix(before, " ") && strings.HasPrefix(after, " ") {
+		for ; scanned < start; scanned++ {
+			switch text[scanned] {
+			case ' ':
+				wordStart = true
+			case '(', '[':
+			default:
+				wordStart = false
+			}
+		}
+		if wordStart && strings.HasPrefix(strings.TrimLeft(text[start+len(phrase):], ".,;)]"), " ") {
 			return true
 		}
 	}
@@ -409,7 +420,7 @@ func mapMessage(m *Message, channelID string, conversationID, storeSourceID int6
 		SentAt:          sql.NullTime{Time: t, Valid: !t.IsZero()},
 		ReceivedAt:      sql.NullTime{Time: t, Valid: !t.IsZero()},
 		IsFromMe:        isFromMe,
-		Snippet:         sql.NullString{String: textutil.PrefixRunes(text, 100), Valid: text != ""},
+		Snippet:         sql.NullString{String: textcut.PrefixRunes(text, 100), Valid: text != ""},
 		SizeEstimate:    messageSizeEstimate(m, text),
 		HasAttachments:  len(m.Files) > 0,
 		AttachmentCount: len(m.Files),

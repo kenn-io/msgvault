@@ -53,11 +53,20 @@ type Importer struct {
 	store  *store.Store
 	client meetingSource
 	now    func() time.Time
+	// location is the time zone for the date in an untitled meeting's name.
+	location *time.Location
 }
 
 // NewImporter creates an Importer backed by the given store and session.
 func NewImporter(s *store.Store, c meetingSource) *Importer {
-	return &Importer{store: s, client: c, now: time.Now}
+	return &Importer{store: s, client: c, now: time.Now, location: time.Local}
+}
+
+// WithLocation sets the time zone for the date in an untitled meeting's name.
+// The default is the computer's.
+func (imp *Importer) WithLocation(loc *time.Location) *Importer {
+	imp.location = loc
+	return imp
 }
 
 // ImportOptions controls a sync run.
@@ -156,6 +165,17 @@ func schedulePendingTranscript(m *Meeting, now time.Time, previous *pendingTrans
 		NextAttemptAt: nextAttempt.UTC().Format(time.RFC3339),
 		RetryUntil:    retryUntil.UTC().Format(time.RFC3339),
 	}, true
+}
+
+// postponePendingTranscript moves the next attempt one interval ahead, but not
+// past the deadline.
+func postponePendingTranscript(pending pendingTranscript, now time.Time) pendingTranscript {
+	next := now.UTC().Add(transcriptRetryCadence)
+	if retryUntil, err := time.Parse(time.RFC3339, pending.RetryUntil); err == nil && next.After(retryUntil) {
+		next = retryUntil
+	}
+	pending.NextAttemptAt = next.UTC().Format(time.RFC3339)
+	return pending
 }
 
 func (s syncState) validate() error {
@@ -339,6 +359,15 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 		}
 	}
 
+	noteUnreadable := func(what string, items []error) {
+		for _, itemErr := range items {
+			sum.Errors++
+			hardErr := fmt.Errorf("%s: %w", what, itemErr)
+			hardErrors = append(hardErrors, hardErr)
+			progress(hardErr.Error())
+		}
+	}
+
 	processWorkIDs := func(workIDs []string) error {
 		for batchStart := 0; batchStart < len(workIDs); batchStart += readBatchSize {
 			if cancelIfDone(1) {
@@ -350,6 +379,8 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 			if cancelIfDone(len(ids)) {
 				return err
 			}
+			unreadable, readErr := splitUnreadable(readErr)
+			noteUnreadable(fmt.Sprintf("read meetings %v", ids), unreadable)
 			if readErr != nil {
 				sum.Errors += int64(len(ids))
 				hardErr := fmt.Errorf("read meetings %v: %w", ids, readErr)
@@ -390,6 +421,18 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 				}
 				for _, id := range ids {
 					if _, ok := readIDs[id]; !ok {
+						if pending, waiting := pendingByID[id]; waiting && len(unreadable) == 0 {
+							// The archived meeting was deleted or is no longer
+							// shared, so its transcript will never come.
+							if pendingTranscriptExpired(pending, now) {
+								delete(pendingByID, id)
+							} else {
+								pending = postponePendingTranscript(pending, now)
+								pendingByID[id] = pending
+							}
+							progress(fmt.Sprintf("meeting %s: no longer in Circleback; its transcript is still missing", id))
+							continue
+						}
 						hardErr := fmt.Errorf("meeting %s: missing from ReadMeetings result", id)
 						sum.Errors++
 						hardErrors = append(hardErrors, hardErr)
@@ -443,12 +486,16 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 				}
 
 				transcripts := map[string]*Transcript{}
-				var trErr error
+				var trErr, unreadableTranscripts error
 				if len(transcriptFetchIDs) > 0 {
 					transcripts, trErr = imp.client.GetTranscripts(ctx, transcriptFetchIDs)
 					if cancelIfDone(len(transcriptFetchIDs)) {
 						return err
 					}
+					var unreadable []error
+					unreadable, trErr = splitUnreadable(trErr)
+					noteUnreadable(fmt.Sprintf("get transcripts %v", transcriptFetchIDs), unreadable)
+					unreadableTranscripts = errors.Join(unreadable...)
 					if errors.Is(trErr, context.Canceled) {
 						sum.Errors += int64(len(transcriptFetchIDs))
 						hardErrors = append(hardErrors,
@@ -501,12 +548,17 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 						}
 						progress(fmt.Sprintf(
 							"refreshed %q (%s); transcript retry expired, use --full to check again",
-							meetingTitle(m), m.ID,
+							meetingTitle(m, imp.location), m.ID,
 						))
 						continue
 					}
 					tr := transcripts[id]
 					msgID, exists := existing["meeting:"+id]
+					trErr := trErr
+					if tr == nil && trErr == nil {
+						// The reply may have held this transcript.
+						trErr = unreadableTranscripts
+					}
 					if trErr != nil {
 						if exists {
 							progress(fmt.Sprintf("meeting %s: transcript fetch failed; keeping the archived copy", m.ID))
@@ -580,7 +632,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 					if ct := m.CreatedTime(); ct.After(maxCreated) {
 						maxCreated = ct
 					}
-					progress(fmt.Sprintf("imported %q (%s)", meetingTitle(m), m.ID))
+					progress(fmt.Sprintf("imported %q (%s)", meetingTitle(m, imp.location), m.ID))
 				}
 			}
 
@@ -606,20 +658,32 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 
 	var searchedIDs []string
 	seenSearchIDs := make(map[string]struct{})
+	const maxUnreadablePages = 5
+	unreadablePages := 0
 	for pageIndex := 0; ; pageIndex++ {
 		page, pageErr := imp.client.SearchMeetings(ctx, searchStart, "", pageIndex)
 		if cancelIfDone(1) {
 			return sum, err
 		}
+		unreadable, pageErr := splitUnreadable(pageErr)
+		noteUnreadable(fmt.Sprintf("search meetings page %d", pageIndex), unreadable)
 		if pageErr != nil {
+			// Meetings from earlier pages can still be archived.
 			sum.Errors++
 			hardErrors = append(hardErrors, fmt.Errorf("search meetings page %d: %w", pageIndex, pageErr))
-			err = errors.Join(hardErrors...)
-			return sum, err
-		}
-		if len(page) == 0 {
 			break
 		}
+		if len(page) == 0 {
+			// A page of unreadable meetings is not the end of the list. It cannot
+			// be told from a repeated page either, so only a few may follow each
+			// other.
+			unreadablePages++
+			if len(unreadable) > 0 && unreadablePages < maxUnreadablePages {
+				continue
+			}
+			break
+		}
+		unreadablePages = 0
 		pageSMIDs := make([]string, 0, len(page))
 		for i := range page {
 			if id := string(page[i].ID); id != "" {
@@ -642,8 +706,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 				sum.Errors++
 				hardErrors = append(hardErrors,
 					fmt.Errorf("search meetings page %d returned a meeting without an id", pageIndex))
-				err = errors.Join(hardErrors...)
-				return sum, err
+				continue
 			}
 			if _, ok := seenSearchIDs[id]; ok {
 				continue
@@ -690,8 +753,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 			sum.Errors++
 			hardErrors = append(hardErrors,
 				fmt.Errorf("search meetings page %d repeated previously seen meetings", pageIndex))
-			err = errors.Join(hardErrors...)
-			return sum, err
+			break
 		}
 	}
 	progress(fmt.Sprintf("search worklist: %d newly searched meetings", len(searchedIDs)))
@@ -968,14 +1030,14 @@ func (imp *Importer) ingestMeeting(
 	for _, a := range m.Attendees {
 		attendees = append(attendees, meetingarchive.Person{Name: a.Name, Email: a.Email})
 	}
-	body := buildBody(m, tr)
+	body := buildBody(m, tr, imp.location)
 	return meetingarchive.New(imp.store).Upsert(ctx, meetingarchive.Snapshot{
 		SourceID:             sourceID,
 		AccountEmail:         opts.AccountEmail,
 		SourceMessageID:      smid,
 		SourceConversationID: smid,
-		Title:                meetingTitle(m),
-		StartedAt:            m.StartedAt().UTC(),
+		Title:                meetingTitle(m, imp.location),
+		StartedAt:            m.startedAtIn(imp.location).UTC(),
 		Body:                 body,
 		Snippet:              meetingarchive.Snippet(body),
 		Metadata:             metaJSON,

@@ -56,7 +56,7 @@ func runDaemonCLISubprocessStreamWithEnv(
 	if err != nil {
 		return err
 	}
-	if isMailImportCommand(args) || (len(args) > 0 && args[0] == "import-whatsapp") {
+	if isMailImportCommand(args) || (len(args) > 0 && (args[0] == "import-whatsapp" || args[0] == "sync-full")) {
 		input, err := cmd.StdinPipe()
 		if err != nil {
 			return fmt.Errorf("open import cancellation pipe: %w", err)
@@ -70,7 +70,7 @@ func runDaemonCLISubprocessStreamWithEnv(
 				}
 				return fmt.Errorf("signal import cancellation: %w", err)
 			}
-			return nil
+			return os.ErrProcessDone // Let the child's exit status decide whether cancellation came too late.
 		}
 	}
 	stdout, err := cmd.StdoutPipe()
@@ -128,6 +128,8 @@ func waitForDaemonImportCancellation(input io.Reader, cancel context.CancelFunc)
 // match on this exact value.
 const cliSubprocessExitSentinel = "msgvault: cli subprocess exited non-zero"
 
+var errCLIInterrupted = errors.New(cliSubprocessExitSentinel)
+
 // classifyDaemonCLIWaitErr maps a subprocess Wait() error to what the proxy
 // should report. A paused exit emits its outcome and succeeds; an interrupted
 // full sync emits its outcome and fails. Other non-zero exits become the
@@ -147,7 +149,7 @@ func classifyDaemonCLIWaitErr(waitErr error, args []string, emit func(string, st
 					return err
 				}
 			}
-			return errors.New(cliSubprocessExitSentinel)
+			return errCLIInterrupted
 		}
 		if exitErr.ExitCode() == ExitCodeSyncPaused {
 			if emit != nil {

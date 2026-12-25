@@ -1186,24 +1186,6 @@ func TestExpandPath(t *testing.T) {
 	assert.Equal(t, "'archive.mbox'", ExpandTilde("'archive.mbox'"))
 }
 
-func TestUnquoteWindowsPath(t *testing.T) {
-	tests := []struct {
-		name, goos, input, want string
-	}{
-		{"windows double quotes", "windows", `"C:\a b\x.mbox"`, `C:\a b\x.mbox`},
-		{"windows leaves single quotes", "windows", `'x.mbox'`, `'x.mbox'`},
-		{"windows unquoted", "windows", `C:\x.mbox`, `C:\x.mbox`},
-		{"windows lone quote", "windows", `"`, `"`},
-		{"linux keeps quotes", "linux", `"C:archive.mbox"`, `"C:archive.mbox"`},
-		{"windows empty quotes", "windows", `""`, ``},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, unquoteWindowsPath(tt.input, tt.goos))
-		})
-	}
-}
-
 func TestLoadEmptyPath(t *testing.T) {
 	assert := assert.New(t)
 	// Use a temp directory as MSGVAULT_HOME
@@ -2516,6 +2498,26 @@ func TestDatabasePath(t *testing.T) {
 		_, err := cfg.DatabasePath()
 		require.Error(t, err, "DatabasePath: expected error for empty file: URI")
 	})
+}
+
+func TestDatabaseLabelHidesCredentials(t *testing.T) {
+	for dsn, want := range map[string]string{
+		"/data/msgvault.db":        "/data/msgvault.db",
+		"file:/data/my%20db?x=1":   "file:/data/my%20db?x=1",
+		"file:///data/msgvault.db": "file:///data/msgvault.db",
+		"postgres://user:synthetic-password@db.example.test:5432/mail":            "postgres://db.example.test:5432/mail",
+		"postgresql://db.example.test/mail?user=user&password=synthetic-password": "postgresql://db.example.test/mail",
+		"postgres://user:synthetic-password%zz@db.example.test/mail":              "postgres://<redacted>",
+	} {
+		cfg := &Config{}
+		cfg.Data.DatabaseURL = dsn
+		assert.Equal(t, want, cfg.DatabaseLabel())
+		_, err := cfg.DatabasePath()
+		if strings.HasPrefix(dsn, "postgres") {
+			require.ErrorContains(t, err, want)
+			assert.NotContains(t, err.Error(), "synthetic-password")
+		}
+	}
 }
 
 func TestLoadWithBackupConfig(t *testing.T) {

@@ -292,26 +292,32 @@ func listLiveDaemonRuntimeRecords(dataDir string) ([]daemon.RuntimeRecord, error
 }
 
 func listLiveDaemonRuntimeRecordsContext(ctx context.Context, dataDir string) ([]daemon.RuntimeRecord, error) {
+	records, _, err := inspectDaemonRuntimeRecords(ctx, dataDir)
+	return records, err
+}
+
+// inspectDaemonRuntimeRecords reports ownership only when there are records to validate.
+func inspectDaemonRuntimeRecords(ctx context.Context, dataDir string) ([]daemon.RuntimeRecord, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	store := daemonRuntimeStore(dataDir)
 	_, _ = store.CleanupDead()
 	records, err := store.List()
 	if err != nil {
-		return nil, fmt.Errorf("list daemon runtimes: %w", err)
+		return nil, false, fmt.Errorf("list daemon runtimes: %w", err)
 	}
 	if len(records) == 0 {
 		// Probing takes the ownership lock briefly. Leave startup free to claim
 		// it while there are no runtime records to validate.
-		return records, nil
+		return records, false, nil
 	}
 	ownershipHeld, err := daemonOwnerLockHeld(dataDir)
 	if err != nil {
-		return nil, fmt.Errorf("inspect daemon ownership: %w", err)
+		return nil, false, fmt.Errorf("inspect daemon ownership: %w", err)
 	}
 	alive := make([]daemon.RuntimeRecord, 0, len(records))
 	for _, rec := range records {
@@ -332,7 +338,7 @@ func listLiveDaemonRuntimeRecordsContext(ctx context.Context, dataDir string) ([
 			proved, proofErr := proveDaemonRuntimeIdentity(ctx, rec)
 			if proofErr != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					return nil, ctxErr
+					return nil, false, ctxErr
 				}
 				continue
 			}
@@ -342,7 +348,7 @@ func listLiveDaemonRuntimeRecordsContext(ctx context.Context, dataDir string) ([
 		}
 		alive = append(alive, rec)
 	}
-	return alive, nil
+	return alive, ownershipHeld, nil
 }
 
 func daemonRuntimeFromRecord(rec daemon.RuntimeRecord) *DaemonRuntime {
@@ -413,9 +419,11 @@ func apiSchemaCompatibilityError(peerVersion string) error {
 			peerVersion, api.APISchemaVersion,
 		)
 	}
-	// The CLI and its daemon run the same release. A newer daemon of the
-	// same major version only adds to the contract, but an older one may lack
-	// routes and fields this CLI relies on without checking for them.
+	// The CLI and its daemon ship in the same release. A newer daemon of the
+	// same major version only adds to the contract, but one with an older
+	// schema version may widen results or actions. Additive changes need no
+	// version bump, so a daemon with the same version may still lack routes
+	// and fields this CLI has.
 	if !daemonclient.APISchemaVersionAtLeast(peerVersion, api.APISchemaVersion) {
 		return fmt.Errorf(
 			"daemon API schema version %q is older than this CLI's API schema %s; upgrade the daemon",
@@ -486,7 +494,7 @@ func probeDaemonRuntimeIdentity(ctx context.Context, rec daemon.RuntimeRecord) (
 	}
 	proofCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	client, err := localDaemonAPIClient(url, "")
+	client, err := localDaemonAPIClient(localDaemonHTTPClient, url, "", "")
 	if err != nil {
 		return daemonIdentityUnverified, fmt.Errorf("create daemon identity client: %w", err)
 	}
@@ -540,6 +548,12 @@ func runtimeRecordIdentity(rec daemon.RuntimeRecord) createTimeComparison {
 	return compareProcessCreateTime(rec.PID, rec.Metadata[runtimeCreateTime])
 }
 
+func init() {
+	// Keep the same boot time across PID checks during stop. In containers,
+	// gopsutil estimates it from uptime and can round differently on each read.
+	process.EnableBootTimeCache(true)
+}
+
 // processCreateTimeMillisForRun is swappable in tests to simulate gopsutil
 // failures and skewed create-time reads.
 var processCreateTimeMillisForRun = processCreateTimeMillis
@@ -575,12 +589,8 @@ const (
 	createTimeUnknown
 )
 
-// createTimeToleranceMillis classifies whole-second jitter separately from a
-// process-identity mismatch. gopsutil derives a process's create time from the
-// boot time, and on Linux the boot-time read is recomputed per call with
-// one-second granularity (in container guests it is now-minus-uptime,
-// truncated), so two reads of the same live process legitimately differ by up
-// to a whole second in either direction.
+// The daemon and CLI can still estimate different boot times. Treat small
+// differences as skew for discovery, never as permission to signal a PID.
 const createTimeToleranceMillis int64 = 2000
 
 func compareProcessCreateTime(pid int, recordedMillis string) createTimeComparison {
@@ -781,9 +791,13 @@ func shouldUpgradeIncompatibleDaemonRuntimeWithPolicy(rt *DaemonRuntime, current
 	return shouldUpgradeDaemonRuntimeWithPolicy(rt, currentVersion, policy)
 }
 
-func localDaemonAPIClient(baseURL, apiKey string) (*apiclient.Client, error) {
+// localDaemonAPIClient returns a client for the daemon at baseURL. Requests with a
+// key or a token need an httpClient from provedDaemonHTTPClient. runtimeToken is
+// the private token from the runtime record of the daemon, or empty if it is not
+// needed.
+func localDaemonAPIClient(httpClient *http.Client, baseURL, apiKey, runtimeToken string) (*apiclient.Client, error) {
 	client, err := daemonclient.New(daemonclient.Config{
-		URL: baseURL, APIKey: apiKey, AllowInsecure: true, HTTPClient: localDaemonHTTPClient,
+		URL: baseURL, APIKey: apiKey, LocalDaemonToken: runtimeToken, AllowInsecure: true, HTTPClient: httpClient,
 	})
 	if err != nil {
 		return nil, err

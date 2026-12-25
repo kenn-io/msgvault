@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
@@ -273,7 +274,7 @@ func (s *Syncer) incrementalWithRecovery(
 			}
 			for _, record := range historyResp.History {
 				if err := s.processLabelChanges(ctx, syncID, source.ID, record, labelMap, existingMap, newMsgThreads, updatedExisting, identityDiscoverySet, checkpoint, summary); err != nil {
-					s.failStoppedSync(syncID, err)
+					s.failHistoryPage(syncID, checkpoint.MessagesAdded, err)
 					return nil, err
 				}
 			}
@@ -290,62 +291,61 @@ func (s *Syncer) incrementalWithRecovery(
 
 			// Batch-fetch and ingest new messages
 			if len(newMsgIDs) > 0 {
-				rawMessages, fetchErr := s.getMessagesRawBatchWithDiagnostics(ctx, newMsgIDs)
-				if fetchErr != nil {
-					s.logger.Warn("failed to batch fetch messages", "error", fetchErr)
-					for _, id := range newMsgIDs {
-						if err := s.recordAcquisitionFailure(syncID, id, syncItemPhaseFetch, syncItemKindBatchFetchError, fetchErr); err != nil {
-							s.failStoppedSync(syncID, err)
+				groups := rawMessageGroups{syncer: s, messageIDs: newMsgIDs}
+				for i, fetch := range groups.all(ctx) {
+					raw := fetch.Message
+					if raw == nil {
+						if kind, gone := messageGoneKind(fetch.Err); gone {
+							s.logger.Debug("skipping message deleted before fetch", "id", newMsgIDs[i])
+							s.recordSyncItem(syncID, newMsgIDs[i], syncItemPhaseFetch, store.SyncRunItemStatusSkipped, kind, fetch.Err)
+							continue
+						}
+						errMsg := syncItemErrorMessage(fetch.Err, errRawBatchMissing.Error())
+						s.logger.Warn("failed to fetch message", "id", newMsgIDs[i], "error", errMsg)
+						if err := s.recordAcquisitionFailure(syncID, newMsgIDs[i], syncItemPhaseFetch, syncItemKindFetchError, fetch.Err); err != nil {
+							s.failHistoryPage(syncID, checkpoint.MessagesAdded, err)
+							return nil, err
+						}
+						checkpoint.ErrorsCount++
+						continue
+					}
+					if s.skipGmailAcquisition(syncID, newMsgIDs[i], raw.LabelIDs) {
+						summary.MessagesSkipped++
+						continue
+					}
+					threadID := newMsgThreads[newMsgIDs[i]]
+					_, err := s.ingestMessage(
+						ctx, source.ID, raw, threadID, labelMap,
+					)
+					if err != nil {
+						s.logger.Warn("failed to ingest added message", "id", newMsgIDs[i], "error", err)
+					}
+					_, acquired, recErr := s.recordIngestOutcome(syncID, newMsgIDs[i], err, checkpoint)
+					if recErr != nil {
+						s.failHistoryPage(syncID, checkpoint.MessagesAdded, recErr)
+						return nil, recErr
+					}
+					if !acquired {
+						continue
+					}
+					checkpoint.MessagesAdded++
+					summary.BytesDownloaded += int64(len(raw.Raw))
+					identityDiscoverySet[newMsgIDs[i]] = struct{}{}
+				}
+				if groups.err != nil {
+					s.logger.Warn("failed to batch fetch messages", "error", groups.err)
+					for _, id := range groups.missing {
+						if err := s.recordAcquisitionFailure(syncID, id, syncItemPhaseFetch, syncItemKindBatchFetchError, groups.err); err != nil {
+							s.failHistoryPage(syncID, checkpoint.MessagesAdded, err)
 							return nil, err
 						}
 					}
-					checkpoint.ErrorsCount += int64(len(newMsgIDs))
-				} else {
-					for i, fetch := range rawMessages {
-						raw := fetch.Message
-						if raw == nil {
-							if kind, gone := messageGoneKind(fetch.Err); gone {
-								s.logger.Debug("skipping message deleted before fetch", "id", newMsgIDs[i])
-								s.recordSyncItem(syncID, newMsgIDs[i], syncItemPhaseFetch, store.SyncRunItemStatusSkipped, kind, fetch.Err)
-								continue
-							}
-							errMsg := syncItemErrorMessage(fetch.Err, errRawBatchMissing.Error())
-							s.logger.Warn("failed to fetch message", "id", newMsgIDs[i], "error", errMsg)
-							if err := s.recordAcquisitionFailure(syncID, newMsgIDs[i], syncItemPhaseFetch, syncItemKindFetchError, fetch.Err); err != nil {
-								s.failStoppedSync(syncID, err)
-								return nil, err
-							}
-							checkpoint.ErrorsCount++
-							continue
-						}
-						if s.skipGmailAcquisition(syncID, newMsgIDs[i], raw.LabelIDs) {
-							summary.MessagesSkipped++
-							continue
-						}
-						threadID := newMsgThreads[newMsgIDs[i]]
-						_, err := s.ingestMessage(
-							ctx, source.ID, raw, threadID, labelMap,
-						)
-						if err != nil {
-							s.logger.Warn("failed to ingest added message", "id", newMsgIDs[i], "error", err)
-						}
-						_, acquired, recErr := s.recordIngestOutcome(syncID, newMsgIDs[i], err, checkpoint)
-						if recErr != nil {
-							s.failStoppedSync(syncID, recErr)
-							return nil, recErr
-						}
-						if !acquired {
-							continue
-						}
-						checkpoint.MessagesAdded++
-						summary.BytesDownloaded += int64(len(raw.Raw))
-						identityDiscoverySet[newMsgIDs[i]] = struct{}{}
-					}
-
-					// Newly-persisted messages get embed_gen = NULL by column
-					// default, so the scan-and-fill embed worker picks them up
-					// automatically — no sync-time enqueue step is needed.
+					checkpoint.ErrorsCount += int64(len(groups.missing))
 				}
+
+				// Newly-persisted messages get embed_gen = NULL by column
+				// default, so the scan-and-fill embed worker picks them up
+				// automatically — no sync-time enqueue step is needed.
 			}
 
 			// Batch-mark deleted messages
@@ -356,7 +356,7 @@ func (s *Syncer) incrementalWithRecovery(
 						s.recordSyncItem(syncID, id, syncItemPhaseDelete, store.SyncRunItemStatusError, syncItemKindDeleteError, err)
 					}
 					checkpoint.ErrorsCount += int64(len(deletedIDs))
-					s.failStoppedSync(syncID, err)
+					s.failHistoryPage(syncID, checkpoint.MessagesAdded, err)
 					return nil, fmt.Errorf("save deleted-message state: %w", err)
 				}
 			}
@@ -369,7 +369,7 @@ func (s *Syncer) incrementalWithRecovery(
 			discoveryHealth.observe(s.runPageIdentityDiscovery(ctx, source.ID, identityDiscoveryIDs))
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				err := fmt.Errorf("sync canceled during identity discovery: %w", ctxErr)
-				s.failStoppedSync(syncID, err)
+				s.failHistoryPage(syncID, checkpoint.MessagesAdded, err)
 				return nil, err
 			}
 
@@ -440,6 +440,16 @@ func (s *Syncer) incrementalWithRecovery(
 		s.progress.OnComplete(summary)
 	}
 	return summary, nil
+}
+
+// failHistoryPage fails a run partway through a History page, keeping its count
+// of added messages. A retry replays the page's label changes but skips stored
+// messages, so the additions would otherwise never be counted.
+func (s *Syncer) failHistoryPage(syncID, added int64, err error) {
+	if saveErr := s.store.UpdateSyncMessagesAdded(syncID, added); saveErr != nil {
+		s.logger.Warn("failed to save added count before failing sync", "error", saveErr)
+	}
+	s.failStoppedSync(syncID, err)
 }
 
 // replayAcquisitionFailures retries earlier acquisition failures, skipping IDs that
@@ -687,9 +697,22 @@ func (s *Syncer) handleLabelChange(ctx context.Context, syncID, sourceID int64, 
 	// Convert Gmail label IDs to internal label IDs
 	var labelIDs []int64
 	for _, gmailID := range gmailLabelIDs {
-		if id, ok := labelMap[gmailID]; ok {
-			labelIDs = append(labelIDs, id)
+		id, ok := labelMap[gmailID]
+		if !ok {
+			if isAdd {
+				continue
+			}
+			// History can report a removal after Gmail has deleted the label.
+			var err error
+			id, err = s.store.LabelIDContext(ctx, sourceID, gmailID)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return false, false, err
+			}
 		}
+		labelIDs = append(labelIDs, id)
 	}
 
 	// Apply label diff directly — no API call needed

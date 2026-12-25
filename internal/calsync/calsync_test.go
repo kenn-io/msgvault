@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/gcal/gcalmodel"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -498,24 +499,35 @@ func TestFull_IdempotentReRun(t *testing.T) {
 	m := gcal.NewMockAPI()
 	m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
 	m.FullEvents["primary"] = [][]gcal.Event{
-		{timedEvent("e1", "One"), timedEvent("e2", "Two")},
+		{timedEvent("e1", "One"), {ID: "e2", Status: gcal.StatusCancelled}},
 	}
 	m.FullSyncToken["primary"] = "T1"
 
 	s, st := newSyncer(t, m, Options{})
 
-	_, err := s.Full(t.Context())
+	event := &m.FullEvents["primary"][0][0]
+	event.Raw = []byte(`{"id":"e1","summary":"One"}`)
+	res, err := s.Full(t.Context())
 	require.NoError(err)
+	assert.Equal([]int{1, 0, 1}, []int{res.EventsAdded, res.EventsUpdated, res.EventsCancelled})
 	src := primarySource(t, st)
 	first, _ := getMsg(t, st, src.ID, "e1")
 	assert.Equal(2, countMessages(t, st, src.ID))
 
 	// Re-run: no duplicate rows, stable ids.
-	_, err = s.Full(t.Context())
+	event.Raw = []byte(`{"summary":"One","id":"e1"}`)
+	res, err = s.Full(t.Context())
 	require.NoError(err)
+	assert.Equal([]int{0, 0, 0}, []int{res.EventsAdded, res.EventsUpdated, res.EventsCancelled})
 	assert.Equal(2, countMessages(t, st, src.ID), "re-run must not duplicate rows")
 	again, _ := getMsg(t, st, src.ID, "e1")
 	assert.Equal(first.id, again.id, "message id stable across re-sync")
+
+	event.Summary = "Renamed"
+	event.Raw = []byte(`{"summary":"Renamed","id":"e1"}`)
+	res, err = s.Full(t.Context())
+	require.NoError(err)
+	assert.Equal([]int{0, 1, 0}, []int{res.EventsAdded, res.EventsUpdated, res.EventsCancelled})
 }
 
 func TestFull_ReusesMixedCaseCalendarSource(t *testing.T) {
@@ -1064,9 +1076,9 @@ func TestCancellationPreservesEmptyExceptionSnapshot(t *testing.T) {
 		if cancelled {
 			ev, err := gcalmodel.DecodeEvent([]byte(`{"id":"exception","recurringEventId":"master","originalStartTime":{"dateTime":"2027-03-09T09:00:00Z"},"status":"cancelled"}`))
 			requirements.NoError(err)
-			_, inserted, err := s.flagCancelled(t.Context(), src.ID, cal, ev)
+			_, changed, err := s.flagCancelled(t.Context(), src.ID, cal, ev)
 			requirements.NoError(err)
-			assertions.False(inserted)
+			assertions.True(changed)
 		}
 		page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
 		requirements.NoError(err)
@@ -1141,9 +1153,9 @@ func TestOffsetFreeExceptionResyncAndSparseCancellationReuseRow(t *testing.T) {
 
 	ev, err = gcalmodel.DecodeEvent([]byte(exceptionJSON("cancelled", "", original)))
 	requirements.NoError(err)
-	id, inserted, err := s.flagCancelled(t.Context(), src.ID, cal, ev)
+	id, changed, err := s.flagCancelled(t.Context(), src.ID, cal, ev)
 	requirements.NoError(err)
-	assertions.False(inserted)
+	assertions.True(changed)
 	assertions.Equal(first, id)
 	assertions.Equal(1, countMessages(t, st, src.ID))
 	row, ok = getMsg(t, st, src.ID, "instance-example")
@@ -1246,4 +1258,73 @@ func TestFull_CancelledAllDayOccurrence(t *testing.T) {
 	dates, err := st.AllDayDates(t.Context(), []int64{row.id})
 	require.NoError(t, err)
 	assert.Equal(t, "2026-10-31", dates[row.id])
+}
+
+func TestFullLinkedDescription(t *testing.T) {
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	m.FullSyncToken["primary"] = "TOKEN"
+	ev := allDayEvent("trip", "2027-01-01", "2027-01-02")
+	s, st := newSyncer(t, m, Options{})
+	ev.Description = `Westbridge <a href="https://example.org/map">station</a>`
+	m.FullEvents["primary"] = [][]gcal.Event{{ev}}
+	_, err := s.Full(t.Context())
+	require.NoError(t, err)
+	_, total, err := st.SearchMessagesQuery(search.Parse("\"Westbridge station\""), 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+	row, ok := getMsg(t, st, primarySource(t, st).ID, ev.ID)
+	require.True(t, ok)
+	raw, err := st.GetMessageRawContext(t.Context(), row.id)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "href")
+}
+
+func TestFullDescriptionKeepsLinkAddresses(t *testing.T) {
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	m.FullSyncToken["primary"] = "TOKEN"
+	ev := allDayEvent("call", "2027-01-01", "2027-01-02")
+	s, st := newSyncer(t, m, Options{})
+	ev.Description = `<a href="https://zoom.us/j/987654321?pwd=a&amp;b=1">Join the meeting</a> <br><https://example.org/agenda>`
+	m.FullEvents["primary"] = [][]gcal.Event{{ev}}
+	_, err := s.Full(t.Context())
+	require.NoError(t, err)
+	row, ok := getMsg(t, st, primarySource(t, st).ID, ev.ID)
+	require.True(t, ok)
+	body := bodyText(t, st, row.id)
+	assert.Contains(t, body, "Join the meeting\nhttps://zoom.us/j/987654321?pwd=a&b=1\nhttps://example.org/agenda")
+	_, total, err := st.SearchMessagesQuery(search.Parse("987654321"), 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+}
+
+func TestFullDescriptionKeepsBracketedEmail(t *testing.T) {
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	m.FullSyncToken["primary"] = "TOKEN"
+	ev := allDayEvent("visit", "2027-01-01", "2027-01-02")
+	s, st := newSyncer(t, m, Options{})
+	ev.Description = `Contact Sam <sam@example.com><br>Bring ID`
+	m.FullEvents["primary"] = [][]gcal.Event{{ev}}
+	_, err := s.Full(t.Context())
+	require.NoError(t, err)
+	row, ok := getMsg(t, st, primarySource(t, st).ID, ev.ID)
+	require.True(t, ok)
+	assert.Contains(t, bodyText(t, st, row.id), "Contact Sam\nBring ID\nsam@example.com")
+}
+
+func TestFullDescriptionJoinsWordBreaks(t *testing.T) {
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	m.FullSyncToken["primary"] = "TOKEN"
+	ev := allDayEvent("trip", "2027-01-01", "2027-01-02")
+	s, st := newSyncer(t, m, Options{})
+	ev.Description = `West<wbr>bridge station`
+	m.FullEvents["primary"] = [][]gcal.Event{{ev}}
+	_, err := s.Full(t.Context())
+	require.NoError(t, err)
+	_, total, err := st.SearchMessagesQuery(search.Parse("\"Westbridge station\""), 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
 }
