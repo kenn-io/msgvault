@@ -170,12 +170,12 @@ func (p *exaProvider) Start(ctx context.Context, request Request) (Attempt, erro
 	} else {
 		result, err = decodeExaPeopleResult(wire, request, now)
 	}
+	if errors.Is(err, errExaIdentityMismatch) {
+		result = Result{State: ResultComplete, RequestID: wire.RequestID, ProviderVersion: ExaSearchWireSchemaV1}
+		result.Cost, err = exaCost(wire.CostDollars)
+	}
 	if err != nil {
-		class := FailureInvalidOutput
-		if errors.Is(err, errExaIdentityMismatch) {
-			class = FailureIdentityRejected
-		}
-		return Attempt{}, exaFailure(response.StatusCode, class, wire.RequestID, "")
+		return Attempt{}, exaFailure(response.StatusCode, FailureInvalidOutput, wire.RequestID, "")
 	}
 	result.AdapterVersion = ExaAdapterVersionV1
 	result.SchemaVersion = ExaSearchWireSchemaV1
@@ -359,7 +359,7 @@ func exaPeopleCapabilityForTarget(target personfacts.TargetDescriptor) (exaPeopl
 		return exaCapabilityEmployment, nil
 	}
 	if target.Kind != personfacts.TargetAttribute || target.ValueType != personfacts.ValueText {
-		return "", fmt.Errorf("exa people mode target %q is unsupported", target.Key)
+		return "", fmt.Errorf("search mode \"people\" can't fill in %q; remove the field or change the mode", target.Slug)
 	}
 	key := target.Slug
 	if key == "" {
@@ -377,7 +377,7 @@ func exaPeopleCapabilityForTarget(target personfacts.TargetDescriptor) (exaPeopl
 	case "education", "education_history":
 		return exaCapabilityEducation, nil
 	default:
-		return "", fmt.Errorf("exa people mode target %q is unsupported by the fixed entity schema", target.Key)
+		return "", fmt.Errorf("search mode \"people\" can't fill in %q; remove the field or change the mode", target.Slug)
 	}
 }
 
@@ -413,7 +413,10 @@ func decodeExaPeopleResult(wire exaSearchResponse, request Request, now time.Tim
 			selectedRow = &wire.Results[i]
 		}
 	}
-	if selected == nil || selectedRow == nil || !safeExaOpaqueID(selected.ID) || selected.Version <= 0 {
+	if selected == nil {
+		return Result{}, errExaIdentityMismatch
+	}
+	if selectedRow == nil || !safeExaOpaqueID(selected.ID) || selected.Version <= 0 {
 		return Result{}, errors.New("missing Exa person identity")
 	}
 	if len(selected.Properties.Research) > 0 &&
@@ -722,6 +725,9 @@ func exaTypedIdentityMatches(
 }
 
 func exaDeepResultIdentityMatch(identity Identity, results []exaSearchResult) ([]IdentityMatch, int, error) {
+	if len(results) == 0 {
+		return nil, 0, errExaIdentityMismatch
+	}
 	if len(results) != 1 {
 		return nil, 0, errors.New("ambiguous Exa synthesized result identity")
 	}
@@ -890,7 +896,7 @@ func exaHTTPFailure(response *http.Response) error {
 			requestID = safeExaErrorRequestID(envelope.RequestID)
 		}
 	}
-	class := FailureTerminal
+	class := providerFailureClass(response.StatusCode, FailureTerminal)
 	if response.StatusCode == http.StatusTooManyRequests {
 		class = FailureRateLimited
 	} else if response.StatusCode >= http.StatusInternalServerError {

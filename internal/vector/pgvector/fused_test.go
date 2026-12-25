@@ -371,11 +371,31 @@ func TestFusedSearchFiltersPhrasesBeforePoolLimit(t *testing.T) {
 	var higherRank bool
 	require.NoError(t, f.db.QueryRowContext(f.ctx, `SELECT min(rank) FILTER (WHERE id BETWEEN 7 AND 9) > max(rank) FILTER (WHERE id = 10) FROM (SELECT id, ts_rank_cd(ARRAY[0.1, 0.1, 0.4, 1.0]::real[], search_fts, to_tsquery('simple', 'alice & example:*'), 32) AS rank FROM messages WHERE id BETWEEN 7 AND 10) ranked`).Scan(&higherRank))
 	require.True(t, higherRank, "nonmatching candidates must outrank the true phrase")
-	hits, metadata, err := f.b.FusedSearch(f.ctx, vector.FusedRequest{FTSTerms: []string{"alice@example"}, Generation: f.gen, KPerSignal: 1, Limit: 1, RRFK: 60})
-	require.NoError(t, err)
-	require.Len(t, hits, 1)
-	assert.Equal(t, int64(10), hits[0].MessageID)
-	assert.False(t, metadata.CandidatePoolOmitted)
+	body := strings.Repeat("annual report ", 300) + "annual plan"
+	f.seedMsg(t, 11, "", body, 10, time.Now(), false)
+	require.NoError(t, (&store.PostgreSQLDialect{}).FTSUpsert(f.db, store.FTSDoc{MessageID: 11, Body: body}))
+
+	for _, tc := range []struct {
+		name  string
+		terms []string
+		want  []int64
+	}{
+		{"before pool limit", []string{"alice@example"}, []int64{10}},
+		{"late phrase", []string{"annual plan"}, []int64{11}},
+		{"mixed terms", []string{"quantum roadmap", "vector"}, []int64{1, 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limit := len(tc.want)
+			hits, metadata, err := f.b.FusedSearch(f.ctx, vector.FusedRequest{FTSTerms: tc.terms, Generation: f.gen, KPerSignal: limit, Limit: limit, RRFK: 60})
+			require.NoError(t, err)
+			var ids []int64
+			for _, hit := range hits {
+				ids = append(ids, hit.MessageID)
+			}
+			assert.ElementsMatch(t, tc.want, ids)
+			assert.False(t, metadata.CandidatePoolOmitted)
+		})
+	}
 }
 
 func TestFusedSearch_FilterBySource(t *testing.T) {
@@ -663,4 +683,17 @@ func TestFusedSearch_CandidatePoolOmission(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHybridRareTermWinsBeforePoolLimit(t *testing.T) {
+	f := newFusedFixture(t)
+	for i := int64(1); i <= 2; i++ {
+		f.seedMsg(t, i, "report report report", "report report", 1, time.Now(), false)
+	}
+	f.seedMsg(t, 3, "note", "zebra", 1, time.Now(), false)
+	f.embedAll(t, map[int64][]float32{3: {1, 0, 0, 0}})
+	hits, _, err := f.b.FusedSearch(f.ctx, vector.FusedRequest{Generation: f.gen, FTSTerms: []string{"report", "zebra"}, KPerSignal: 1, Limit: 1, RRFK: 60})
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	assert.Equal(t, int64(3), hits[0].MessageID)
 }

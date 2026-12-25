@@ -193,6 +193,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/personenrichment \
 	./internal/personenrollment \
 	./internal/personmatchworker \
+	./internal/personscope \
 	./internal/personscope/resolver \
 	./internal/plaud \
 	./internal/pocket \
@@ -207,6 +208,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/reddit \
 	./internal/rederive \
 	./internal/remoteimage \
+	./internal/roomretention \
 	./internal/savedview \
 	./internal/scheduler \
 	./internal/signalandroid \
@@ -217,8 +219,10 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/store/icalendartest \
 	./internal/store/packcatalog \
 	./internal/store/savedcontact \
+	./internal/store/storerecords \
 	./internal/store/subsetcopy \
 	./internal/store/syncstatus \
+	./internal/store/valuetest \
 	./internal/timeline \
 	./internal/sync \
 	./internal/synctechsms \
@@ -246,6 +250,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/vector/chunkmatch \
 	./internal/vector/embed \
 	./internal/vector/hybrid \
+	./internal/vector/internal/vectortest \
 	./internal/vector/personsearch \
 	./internal/vector/pgvector \
 	./internal/vector/sqlitevec \

@@ -120,6 +120,8 @@
   const conversationRow = $derived(selection?.kind === 'entry' && selection.row.conversation_id &&
     selection.row.anchor_message_id ? selection.row : undefined);
   const counterpartParticipantId = $derived(selection?.kind === 'entry' ? selection.row.counterpart_participant_id : undefined);
+  // An all-day event sits at midnight UTC on its date, which a viewer's local day can miss.
+  const allDay = $derived(selection?.kind === 'entry' && Boolean(selection.row.all_day_date));
   const archiveMessage = $derived(selection?.kind === 'archive' ? selection.message : undefined);
   const conversationID = $derived(archiveMessage?.conversation_id ?? conversationRow?.conversation_id ?? conversationRefID);
   // The thread opens immediately at the entry's own anchor; an explicit
@@ -247,8 +249,8 @@
         titleAnchorId={archiveMessage?.id ?? conversationRow?.anchor_message_id ?? conversationTitleAnchorId ?? directTitleAnchorId ?? threadAnchorId}
         loadMissingTitle={conversationRefID !== undefined && conversationTitleAnchorId !== undefined}
         bind:anchorTitle
-        start={conversationStart}
-        end={conversationEnd}
+        start={allDay ? undefined : conversationStart}
+        end={allDay ? undefined : conversationEnd}
         onAnchorChange={(anchorId) => onConversationAnchorChange?.(anchorId)}
       />
     {:else if !selection}

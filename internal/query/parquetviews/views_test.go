@@ -35,13 +35,13 @@ func TestVMessagesFilteredWideColumnsUnderSpill(t *testing.T) {
 	}
 
 	// Build a Parquet archive large enough that v_messages' unaggregated
-	// direct-sender join spills under a 48MB memory limit while the filtered
+	// direct-sender join spills under the memory limit below while the filtered
 	// meeting_transcript subset stays small enough for dictionary emission.
 	setupDB, err := sql.Open("duckdb", "")
 	require.NoError(t, err)
 	defer func() { _ = setupDB.Close() }()
 
-	const totalEmails = 400_000
+	const totalEmails = 600_000
 	const halfEmails = totalEmails / 2
 	exec := func(stmt string) {
 		t.Helper()
@@ -118,8 +118,10 @@ func TestVMessagesFilteredWideColumnsUnderSpill(t *testing.T) {
 	exec(fmt.Sprintf(`COPY (SELECT 1::BIGINT AS participant_id, ''::VARCHAR AS identifier_type, ''::VARCHAR AS identifier_value, ''::VARCHAR AS display_value, false AS is_primary WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("participant_identifiers/data.parquet")))
 
 	policy := duckdbutil.InteractivePolicyWithOverrides(t.TempDir(), duckdbutil.InteractiveOverrides{
-		MemoryLimit: "48MB",
-		Threads:     4,
+		MemoryLimit: "96MB",
+		// Parallel threads compete for the limit: the queries then run out of
+		// memory at random, or miss the DuckDB bug.
+		Threads: 1,
 	})
 	db, err := duckdbutil.Open(t.Context(), policy)
 	require.NoError(t, err)

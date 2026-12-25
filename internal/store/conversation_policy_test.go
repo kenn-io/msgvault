@@ -52,7 +52,7 @@ func TestConversationPolicyOverrides(t *testing.T) {
 	requirements.NoError(err)
 	assertions.Equal(revision, unchanged)
 	requirements.Error(st.SetConversationPolicyOverride(t.Context(), a.ID, "missing", conversationpolicy.Cold))
-	requirements.Error(st.SetConversationPolicyOverride(t.Context(), a.ID, "shared-room", conversationpolicy.Stub))
+	requirements.NoError(st.SetConversationPolicyOverride(t.Context(), a.ID, "shared-room", conversationpolicy.Stub))
 	requirements.Error(st.SetConversationPolicyOverride(t.Context(), a.ID, "shared-room", conversationpolicy.Tier("invalid")))
 	requirements.NoError(st.SetConversationPolicyOverride(t.Context(), a.ID, "shared-room", ""))
 	rows, err = st.ListConversationPolicies(t.Context())
@@ -60,7 +60,15 @@ func TestConversationPolicyOverrides(t *testing.T) {
 	assertions.Empty(rows[0].Override)
 	reset, err := st.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
-	assertions.Equal(revision+1, reset)
+	assertions.Equal(revision+2, reset)
+
+	gmail, err := st.GetOrCreateSource("gmail", "account@example.test")
+	requirements.NoError(err)
+	_, err = st.EnsureConversation(t.Context(), gmail.ID, "room", "Room")
+	requirements.NoError(err)
+	for _, tier := range []conversationpolicy.Tier{conversationpolicy.Stub, conversationpolicy.Skip} {
+		requirements.ErrorContains(st.SetConversationPolicyOverride(t.Context(), gmail.ID, "room", tier), "does not support")
+	}
 }
 
 func TestConversationPolicyScopeAndRollback(t *testing.T) {

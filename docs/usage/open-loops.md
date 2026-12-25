@@ -43,8 +43,8 @@ or last synced more than 24 hours ago, even when no loops are open:
 ```text
 No open loops.
 Newer messages may be missing from 2 accounts:
-  me@example.com (gmail)    last synced 3d ago   Run 'msgvault sync --source-id 4'.
-  Work (slack, T0EXAMPLE)   never synced         Check msgvault's Sources page.
+  me@example.com (gmail)   last synced 3d ago  Run 'msgvault sync --source-id 4'.
+  Work (slack, T0EXAMPLE)  never synced        Check msgvault's Sources page.
 ```
 
 Mail accounts come with the command to run. For the others, open

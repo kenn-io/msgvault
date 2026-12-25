@@ -762,7 +762,8 @@ func TestDelegatedDraftAccessWithholdsSignInCodes(t *testing.T) {
 			}
 			masked, err := run(agentgrant.PermissionMessageRead, api.CLIRunDraftGetCommand, created.DraftID)
 			require.NoError(err)
-			assert.NotContains(masked, "482913")
+			// The random draft ID can contain the code's digits.
+			assert.NotContains(strings.ReplaceAll(masked, created.DraftID, ""), "482913")
 			assert.Contains(masked, created.DraftID)
 			shown, err := run(agentgrant.PermissionVerificationRead, api.CLIRunDraftGetCommand, created.DraftID)
 			require.NoError(err)

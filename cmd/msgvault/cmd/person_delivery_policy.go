@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/store"
@@ -105,7 +104,7 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 			if source == "" {
 				source = state.InheritanceSource
 			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			writer := newTableWriter(cmd.OutOrStdout())
 			targetHeader, target := "PERSON UID\tENDPOINT", textutil.SanitizeTerminal(state.PersonUID)+"\t"+textutil.SanitizeTerminal(state.Endpoint)
 			switch {
 			case state.SourceID != 0:
