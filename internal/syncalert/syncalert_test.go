@@ -191,6 +191,22 @@ func helperProcess(t *testing.T, path string) *os.Process {
 
 func gone(p *os.Process) bool { return p.Signal(syscall.Signal(0)) != nil }
 
+// failureLog returns a logger and a function that waits for the line a
+// notifier logs once a failed command's run has returned.
+func failureLog(t *testing.T) (*slog.Logger, func() string) {
+	t.Helper()
+	logs, logWriter := io.Pipe()
+	t.Cleanup(func() { _ = logs.Close() })
+	return slog.New(slog.NewTextHandler(logWriter, nil)), func() string {
+		t.Helper()
+		timeout := time.AfterFunc(10*time.Second, func() { _ = logWriter.CloseWithError(errors.New("no failure logged")) })
+		defer timeout.Stop()
+		line, err := bufio.NewReader(logs).ReadString('\n')
+		require.NoError(t, err)
+		return line
+	}
+}
+
 func TestCommandNotifierStopsHelpers(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX shell")
@@ -198,12 +214,14 @@ func TestCommandNotifierStopsHelpers(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "helper.pid")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	notify := syncalert.CommandNotifier(ctx, []string{"sh", "-c", `sleep 60 & echo $! > "$0.tmp" && mv "$0.tmp" "$0"; wait`, pidFile}, nil)
+	logger, failure := failureLog(t)
+	notify := syncalert.CommandNotifier(ctx, []string{"sh", "-c", `sleep 60 & echo $! > "$0.tmp" && mv "$0.tmp" "$0"; wait`, pidFile}, logger)
 	notify(syncalert.Transition{Source: beeper, Failing: true})
 	helper := helperProcess(t, pidFile)
 
 	// Canceling stops the command the same way its timeout does.
 	cancel()
+	assert.Contains(t, failure(), "sync alert command failed")
 	require.Eventually(t, func() bool { return gone(helper) }, 10*time.Second, 20*time.Millisecond)
 }
 
@@ -212,19 +230,13 @@ func TestCommandNotifierKeepsBackgroundHelper(t *testing.T) {
 		t.Skip("uses a POSIX shell")
 	}
 	pidFile := filepath.Join(t.TempDir(), "helper.pid")
-	logs, logWriter := io.Pipe()
-	t.Cleanup(func() { _ = logs.Close() })
-	timeout := time.AfterFunc(10*time.Second, func() { _ = logWriter.CloseWithError(errors.New("no failure logged")) })
-	t.Cleanup(func() { timeout.Stop() })
+	logger, failure := failureLog(t)
 	notify := syncalert.CommandNotifier(t.Context(),
 		[]string{"sh", "-c", `sleep 60 >/dev/null 2>&1 & echo $! > "$0.tmp" && mv "$0.tmp" "$0"; exit 1`, pidFile},
-		slog.New(slog.NewTextHandler(logWriter, nil)))
+		logger)
 	notify(syncalert.Transition{Source: beeper, Failing: true})
 
-	// The failure is logged once the run has returned.
-	line, err := bufio.NewReader(logs).ReadString('\n')
-	require.NoError(t, err)
-	assert.Contains(t, line, "exit status 1")
+	assert.Contains(t, failure(), "exit status 1")
 	helper := helperProcess(t, pidFile)
 	assert.Never(t, func() bool { return gone(helper) }, 500*time.Millisecond, 20*time.Millisecond)
 }
