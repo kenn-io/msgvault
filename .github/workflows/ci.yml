@@ -1345,6 +1345,12 @@ jobs:
   # so this code would otherwise have zero CI coverage.
   test-pgvector:
     needs: changes
+    name: test-pgvector (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # cli runs the command package's shards; library runs everything else.
+        name: [library, cli]
     if: *go-changed-outside-queue
     runs-on: ubuntu-latest
     timeout-minutes: 109
@@ -1413,6 +1419,7 @@ jobs:
       # binaries open connections to the one service container at once. See
       # the Makefile comment for the arithmetic.
       - name: Test (pgvector-tagged)
+        if: matrix.name == 'library'
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/pgvector.json --rerun-fails=0 --rerun-fails-report gotestsum/pgvector-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/pgvector.json"
           --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/..." --
@@ -1431,24 +1438,24 @@ jobs:
         if: failure() || github.run_attempt > 1 || steps.check-pgvector-reruns.outputs.reruns == 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: gotestsum-pgvector-attempt-${{ github.run_attempt }}
+          name: gotestsum-pgvector-${{ matrix.name }}-attempt-${{ github.run_attempt }}
           path: gotestsum/pgvector.json
           retention-days: 14
           if-no-files-found: ignore
 
       - name: Test package in isolated shards (pgvector-tagged)
-        if: ${{ !cancelled() && steps.postgres.outcome == 'success' }}
+        if: matrix.name == 'cli'
         run: scripts/test-package-shards.sh ./cmd/msgvault/cmd 4 "fts5 sqlite_vec pgvector" 18m pgvector-cli
 
       - name: Test cache builder in isolated shards (pgvector)
-        if: ${{ !cancelled() && steps.postgres.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.name == 'library' && steps.postgres.outcome == 'success' }}
         run: scripts/test-package-shards.sh ./internal/cachebuild 4 "fts5 sqlite_vec pgvector" 18m pgvector-cachebuild
 
       - name: Upload test events
         if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: gotestsum-pgvector-cli-attempt-${{ github.run_attempt }}
+          name: gotestsum-pgvector-shards-${{ matrix.name }}-attempt-${{ github.run_attempt }}
           path: |
             gotestsum/pgvector-cli.json
             gotestsum/pgvector-cachebuild.json
@@ -1456,6 +1463,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Test store cold-policy vector cleanup (pgvector-tagged)
+        if: matrix.name == 'library'
         run: go test -timeout 60m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1 ./internal/store -run '^(TestVisualColdPolicyCleanupAllGenerations|TestVisualColdPolicyDeletionPreservesCurrentAndAllowsAbort|TestVisualColdPolicyNativeTokensWithOneConnection|TestPostgresColdPolicyNativeLanesSerializePublicationAndTransition)$'
 
       - name: Show PostgreSQL logs on failure
