@@ -1272,3 +1272,40 @@ func TestBreadcrumbNamesEveryFilter(t *testing.T) {
 		})
 	}
 }
+
+func TestThreadViewMarksDrafts(t *testing.T) {
+	model := NewBuilder().WithLevel(levelThreadView).Build()
+	model.threadMessages = []query.MessageSummary{
+		{ID: 1, FromEmail: "alice@example.com", Subject: "Plan"},
+		{ID: 2, FromEmail: "me@example.com", Subject: "Re: Plan", IsDraft: true},
+	}
+	model = resizeModel(t, model, 100, 20)
+
+	view := tuitest.StripANSI(model.View().Content)
+	assert.Contains(t, view, "[DRAFT] me@example.com: Re: Plan")
+	assert.NotContains(t, view, "[DRAFT] alice@example.com")
+}
+
+func TestMessageListMarksDrafts(t *testing.T) {
+	model := NewBuilder().WithLevel(levelMessageList).WithMessages(
+		query.MessageSummary{ID: 1, FromEmail: "alice@example.com", Subject: "Plan"},
+		query.MessageSummary{ID: 2, FromEmail: "me@example.com", Subject: "Re: Plan", IsDraft: true},
+	).Build()
+	model = resizeModel(t, model, 100, 20)
+
+	view := tuitest.StripANSI(model.View().Content)
+	assert.Contains(t, view, "[DRAFT] Re: Plan")
+	assert.NotContains(t, view, "[DRAFT] Plan")
+}
+
+func TestTextTimelineMarksDrafts(t *testing.T) {
+	model := NewBuilder().WithSize(100, 24).Build()
+	model.textState.messages = []query.MessageSummary{
+		{ID: 1, FromName: "Ann", Snippet: "Friday?"},
+		{ID: 2, FromName: "Me", Snippet: "Yes", IsDraft: true},
+	}
+
+	view := tuitest.StripANSI(model.textTimelineView())
+	assert.Contains(t, view, "[DRAFT] Me")
+	assert.NotContains(t, view, "[DRAFT] Ann")
+}

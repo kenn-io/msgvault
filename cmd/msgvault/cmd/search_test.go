@@ -372,7 +372,7 @@ func TestSearchCmd_DeletionScopeForwardsToRemoteFTS(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.URL.Path == "/api/v1/health" {
-					_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"5.153.0"}`))
+					_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"5.154.0"}`))
 					return
 				}
 				searchRequests.Add(1)
@@ -1233,13 +1233,15 @@ func TestOutputSearchResultsJSONHiddenTextPresent(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	done := captureStdout(t)
 	require.NoError(outputSearchResultsJSON([]query.MessageSummary{
-		{ID: 1, HiddenTextPresent: true},
+		{ID: 1, HiddenTextPresent: true, IsDraft: true},
 		{ID: 2},
 	}))
 	var rows []map[string]any
 	require.NoError(json.Unmarshal([]byte(done()), &rows))
 	require.Len(rows, 2)
 	assert.Equal(true, rows[0]["hidden_text_present"])
+	assert.Equal(true, rows[0]["is_draft"])
+	assert.Equal(false, rows[1]["is_draft"])
 	assert.Equal(false, rows[1]["hidden_text_present"])
 }
 

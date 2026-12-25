@@ -79,6 +79,11 @@ var (
 type APIMessage struct {
 	senderclass.Readout
 
+	AttachmentNames []string          `json:"attachment_names,omitzero"`
+	IsDraft         bool              `json:"is_draft,omitzero"`
+	IsEdited        bool              `json:"is_edited,omitzero"`
+	Reactions       []MessageReaction `json:"reactions,omitempty"`
+
 	ImportedRecords  []mailrecords.ImportedRecord
 	LinkedMessageIDs []int64
 	RawVersions      []MessageRawVersion

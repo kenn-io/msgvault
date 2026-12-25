@@ -542,8 +542,9 @@ import (
 // 5.150.0 adds account and email domain rules to delivery policies.
 // 5.151.0 adds optional chat handle publication for the CardDAV write target.
 // 5.152.0 adds CardDAV book publication policies.
-// 5.153.0 adds sort=date|relevance to CLI search.
-const APISchemaVersion = "5.153.0"
+// 5.153.0 adds draft status, replies, edits, reactions, and file names to message reads.
+// 5.154.0 adds sort=date|relevance to CLI search.
+const APISchemaVersion = "5.154.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

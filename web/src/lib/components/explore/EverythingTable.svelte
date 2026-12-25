@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     Button,
+    Chip,
     EmptyState,
     LoadError,
     MEDIA,
@@ -582,7 +583,11 @@
                 />
               {/if}
             {:else if column === 'title'}
-              <strong>{row.title || '(untitled)'}</strong>
+              {#if row.is_draft}
+                <span class="draft-title"><strong>{row.title || '(untitled)'}</strong><Chip size="xs" tone="warning">Draft</Chip></span>
+              {:else}
+                <strong>{row.title || '(untitled)'}</strong>
+              {/if}
               {@const mailboxStatus = providerMailboxStatus(row, filters)}
               {#if mailboxStatus}<span class="mailbox-status">{mailboxStatus}</span>{/if}
             {:else if column === 'excerpt'}
@@ -853,6 +858,22 @@
   .data-row .cell--attachments,
   .data-row .cell--size {
     color: var(--text-muted);
+  }
+
+  /* The title gives way first, so a long one never hides the chip. */
+  .draft-title {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .draft-title strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .draft-title :global(.kit-chip) {
+    flex: none;
   }
 
   .match-count {

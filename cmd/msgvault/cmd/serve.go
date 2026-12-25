@@ -28,7 +28,6 @@ import (
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/bland"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/carddav"
@@ -49,6 +48,7 @@ import (
 	"go.kenn.io/msgvault/internal/kataevidence"
 	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/mcpevents"
+	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/msmail"
@@ -2647,11 +2647,11 @@ func (a *storeAPIAdapter) KataDocbankBinding(ctx context.Context, destination st
 }
 
 func (a *storeAPIAdapter) MediaRevision(ctx context.Context, attachmentID int64) (string, error) {
-	revision, err := beeper.MediaRevision(ctx, a.store, attachmentID)
-	if beeper.MediaRevisionUnavailable(err) {
+	revision, err := mediasubmit.MediaRevision(ctx, a.store, attachmentID)
+	if mediasubmit.MediaRevisionUnavailable(err) {
 		return "", kataevidence.ErrUnavailable
 	}
-	if beeper.MediaRevisionChanged(err) {
+	if mediasubmit.MediaRevisionChanged(err) {
 		return "", kataevidence.ErrChanged
 	}
 	return revision, err
@@ -5572,6 +5572,10 @@ func scheduledTeamsImportOptions(email string, cfg *config.Config) teams.ImportO
 		MediaPolicy:     cfg.Teams.MediaPolicy(email),
 		IncludeChannels: true,
 	}
+}
+
+func (a *storeAPIAdapter) LoadMessageMarks(ctx context.Context, ids []int64) (map[int64]store.MessageMarks, error) {
+	return a.store.LoadMessageMarks(ctx, ids)
 }
 
 func (a *storeAPIAdapter) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, includeSnippet bool) (map[int64]store.SearchMetadata, error) {

@@ -375,7 +375,7 @@ func writeSearchResultsTable(out io.Writer, results []query.MessageSummary) erro
 
 func writeSearchResultsTableWidth(out io.Writer, results []query.MessageSummary, width int) error {
 	headers := []string{"ID", "DATE", "FROM", "SUBJECT", "SIZE"}
-	states := searchTableStates(len(results), func(i int) []string { return results[i].Labels })
+	states := searchTableStates(len(results), func(i int) ([]string, bool) { return results[i].Labels, results[i].IsDraft })
 	if states != nil {
 		headers = append(headers, "STATE")
 	}
@@ -481,6 +481,7 @@ func outputConversationSearchJSON(hits []query.ConversationHit) error {
 
 func searchResultJSONRow(msg query.MessageSummary) map[string]any {
 	row := map[string]any{
+		"is_draft":               msg.IsDraft,
 		"id":                     msg.ID,
 		"source_message_id":      msg.SourceMessageID,
 		"conversation_id":        msg.ConversationID,
