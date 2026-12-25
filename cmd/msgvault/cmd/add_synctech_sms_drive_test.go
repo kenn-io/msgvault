@@ -161,6 +161,7 @@ func TestSynctechSMSDriveRunRecordsZeroSelectedPoll(t *testing.T) {
 	f := storetest.New(t)
 	src := synctechDriveTestSource()
 	src.StableAfter = "1h"
+	src.IncludeSMS, src.IncludeMMS = false, false
 	client := fakeSynctechDriveClient{
 		files: []synctechsms.DriveFile{{
 			ID:           "backup-1",
@@ -178,6 +179,7 @@ func TestSynctechSMSDriveRunRecordsZeroSelectedPoll(t *testing.T) {
 	assert.Equal(1, countSyncRuns(t, f.Store, source.ID), "sync run count")
 	run := getOnlySyncRun(t, f.Store, source.ID)
 	assert.Equal(store.SyncStatusCompleted, run.Status, "sync status")
+	assert.Equal("import-synctech-sms-calls", run.SyncType, "sync type")
 	assert.Equal(int64(0), run.MessagesProcessed, "messages processed")
 	assert.Equal(int64(0), run.MessagesAdded, "messages added")
 	assert.True(getSynctechSource(t, f.Store, src.OwnerPhone).LastSyncAt.Valid, "last_sync_at should be touched")
@@ -469,13 +471,13 @@ func getOnlySyncRun(t *testing.T, st *store.Store, sourceID int64) store.SyncRun
 	t.Helper()
 	var run store.SyncRun
 	err := st.DB().QueryRowContext(t.Context(), st.Rebind(`
-		SELECT id, source_id, started_at, completed_at, status,
+		SELECT sync_type, id, source_id, started_at, completed_at, status,
 		       messages_processed, messages_added, messages_updated, errors_count,
 		       error_message, cursor_before, cursor_after
 		FROM sync_runs
 		WHERE source_id = ?
 	`), sourceID).Scan(
-		&run.ID, &run.SourceID, &run.StartedAt, &run.CompletedAt, &run.Status,
+		&run.SyncType, &run.ID, &run.SourceID, &run.StartedAt, &run.CompletedAt, &run.Status,
 		&run.MessagesProcessed, &run.MessagesAdded, &run.MessagesUpdated, &run.ErrorsCount,
 		&run.ErrorMessage, &run.CursorBefore, &run.CursorAfter,
 	)

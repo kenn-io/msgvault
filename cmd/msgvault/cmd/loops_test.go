@@ -187,8 +187,8 @@ Showing the oldest 50. Use --limit up to 200 to see more.
 	assert.Equal("No open loops.\n1 stored message could not be read, so a reply in it may have settled a loop.\n", out.String())
 
 	out.Reset()
-	require.NoError(writeLoops(&out, generated.LoopListResponse{CoverageIncomplete: true}, 50, now))
-	assert.Equal("No open loops.\nMore history remains. Run the list again to continue checking.\n", out.String())
+	require.NoError(writeLoops(&out, generated.LoopListResponse{CoverageIncomplete: true, BehindSources: []generated.LoopBehindSource{{}}}, 50, now))
+	assert.Contains(out.String(), "No open loops.\nMore history remains. Run the list again to continue checking.\nNewer messages may be missing from 1 account:\n")
 
 	out.Reset()
 	require.NoError(writeLoops(&out, generated.LoopListResponse{Items: []generated.LoopItem{
