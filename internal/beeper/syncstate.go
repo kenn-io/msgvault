@@ -173,7 +173,7 @@ func (s *SyncState) Merge(other *SyncState) {
 		if ocs.Newest != "" {
 			cs.Newest = ocs.Newest
 		}
-		if ocs.Oldest != "" {
+		if ocs.Oldest != "" || (ocs.Merged && !ocs.Done) {
 			cs.Oldest = ocs.Oldest
 		}
 		cs.Visited = ocs.Visited

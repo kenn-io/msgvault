@@ -18,6 +18,13 @@ import (
 	"golang.org/x/time/rate"
 )
 
+type transportError struct{ error }
+
+func (e transportError) Unwrap() error { return e.error }
+func (transportError) Hint() string {
+	return "open Beeper Desktop; if it's already open, check [beeper].url in config.toml"
+}
+
 const (
 	maxRetries = 8
 	// maxAssetAttempts bounds transient HTTP responses for one asset download,
@@ -168,8 +175,8 @@ func (c *Client) fetch(ctx context.Context, path string, maxBytes int64, asset b
 		req.Header.Set("Accept", "application/json")
 		resp, err := c.HTTPClient.Do(req)
 		if err != nil {
-			if errors.Is(err, syscall.ECONNREFUSED) {
-				return nil, fmt.Errorf("connect to Beeper Desktop at %s (is Beeper Desktop running?): %w", c.baseURL, err)
+			if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.Errno(10061)) {
+				return nil, transportError{fmt.Errorf("connect to Beeper Desktop at %s (is Beeper Desktop running?): %w", c.baseURL, err)}
 			}
 			return nil, err
 		}

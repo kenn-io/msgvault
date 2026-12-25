@@ -24,6 +24,24 @@ const messageType = "beeper"
 // understand reply relations; keeping it would index the parent as new text.
 var mxReplyFallbackRe = regexp.MustCompile(`(?is)<mx-reply(?:\s[^<>]*)?>.*?</mx-reply\s*>`)
 
+func previewLines(m *wire.Message) []string {
+	var lines []string
+	for _, link := range m.Links {
+		title := strings.Join(strings.Fields(textutil.SanitizeTerminalMultiline(link.Title)), " ")
+		summary := strings.Join(strings.Fields(textutil.SanitizeTerminalMultiline(link.Summary)), " ")
+		if title == "" {
+			title, summary = summary, ""
+		}
+		if title != "" {
+			lines = append(lines, "Link preview: "+title)
+		}
+		if summary != "" {
+			lines = append(lines, summary)
+		}
+	}
+	return lines
+}
+
 // MessageHTML retains message links and escaped transcripts outside quoted replies.
 func MessageHTML(m *wire.Message) string {
 	text := mxReplyFallbackRe.ReplaceAllString(m.Text, "")
@@ -37,6 +55,9 @@ func MessageHTML(m *wire.Message) string {
 			body.WriteString("<br>🎤 transcript: ")
 			body.WriteString(strings.ReplaceAll(html.EscapeString(transcript), "\n", "<br>"))
 		}
+	}
+	if lines := previewLines(m); len(lines) > 0 {
+		body.WriteString("<blockquote>" + strings.ReplaceAll(html.EscapeString(strings.Join(lines, "\n")), "\n", "<br>") + "</blockquote>")
 	}
 	return body.String()
 }
@@ -143,6 +164,9 @@ func sharedLink(m *wire.Message) string {
 // guarded by the SyncState anchor probe).
 func mapMessage(m *wire.Message, conversationID, sourceID int64) (store.Message, string) {
 	text := bodyText(m)
+	if lines := previewLines(m); len(lines) > 0 {
+		text += "\n> " + strings.Join(lines, "\n> ")
+	}
 	msg := store.Message{
 		ConversationID:  conversationID,
 		SourceID:        sourceID,
@@ -155,6 +179,14 @@ func mapMessage(m *wire.Message, conversationID, sourceID int64) (store.Message,
 		SizeEstimate:    messageSizeEstimate(m, text),
 		HasAttachments:  len(m.Attachments) > 0,
 		AttachmentCount: len(m.Attachments),
+	}
+	if m.IsSender {
+		switch m.SendStatus.Status {
+		case "SUCCESS":
+			msg.IsSent = sql.NullBool{Bool: true, Valid: true}
+		case "FAIL_RETRIABLE", "FAIL_PERMANENT":
+			msg.IsSent = sql.NullBool{Valid: true}
+		}
 	}
 	return msg, text
 }

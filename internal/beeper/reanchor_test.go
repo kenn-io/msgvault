@@ -1,4 +1,4 @@
-package beeper
+package beeper_test
 
 import (
 	"fmt"
@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/beepertest"
@@ -49,13 +50,13 @@ func TestReanchorPreservesHistoryAcrossReassignedIDsAndCollisions(t *testing.T) 
 		LastActivity: now.Add(-48 * time.Hour),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
-	srcBefore, err := st.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, "signal")
+	srcBefore, err := st.GetSourceByTypeAndIdentifier(ctx, beeper.SourceTypeBeeper, "signal")
 	require.NoError(err)
 
 	// Simulate Beeper Desktop reinstall:
@@ -86,13 +87,13 @@ func TestReanchorPreservesHistoryAcrossReassignedIDsAndCollisions(t *testing.T) 
 
 	// First sync detects reassigned IDs and sets reanchor_required without
 	// suggesting destructive account removal.
-	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
-	require.ErrorIs(err, ErrNeedsReanchor)
+	_, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
+	require.ErrorIs(err, beeper.ErrNeedsReanchor)
 	assert.Contains(err.Error(), "sync-beeper reanchor")
 	assert.NotContains(err.Error(), "remove and re-add")
 
 	// Preview does not mutate the archive or clear the marker.
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: false})
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: false})
 	require.NoError(err)
 	assert.False(preview.Applied)
 	assert.True(preview.CanApply)
@@ -105,7 +106,7 @@ func TestReanchorPreservesHistoryAcrossReassignedIDsAndCollisions(t *testing.T) 
 	assert.True(marked, "preview must not clear reanchor marker")
 
 	// Apply commits atomically and clears the marker.
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true})
 	require.NoError(err)
 	assert.True(applied.Applied)
 	assert.False(applied.ReanchorRequired)
@@ -118,25 +119,25 @@ func TestReanchorPreservesHistoryAcrossReassignedIDsAndCollisions(t *testing.T) 
 	assert.False(marked, "apply must clear reanchor marker")
 
 	// Source identity is preserved.
-	srcAfter, err := st.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, "signal")
+	srcAfter, err := st.GetSourceByTypeAndIdentifier(ctx, beeper.SourceTypeBeeper, "signal")
 	require.NoError(err)
 	assert.Equal(srcBefore.ID, srcAfter.ID)
 
 	// Follow-up sync imports ONLY the 2 new messages (even though they reuse
 	// old IDs "5" and "2" and live inside the 24h reconcile window!) with zero
 	// duplicates and zero overwritten history.
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(2), sum.MessagesAdded)
 
 	// Repeat sync is a clean no-op.
-	sum2, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum2, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(0), sum2.MessagesAdded)
 	assert.Equal(int64(0), sum2.MessagesUpdated)
 
 	// Repeat reanchor is idempotent.
-	reapply, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true})
+	reapply, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true})
 	require.NoError(err)
 	assert.True(reapply.Applied)
 
@@ -198,10 +199,10 @@ func TestReanchorRecoversWhenFiveMostRecentMessagesWereDeletedUpstream(t *testin
 		LastActivity: msgs[len(msgs)-1].Timestamp,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reassign IDs AND delete the 5 newest archived messages upstream (old-4..old-8),
@@ -217,12 +218,12 @@ func TestReanchorRecoversWhenFiveMostRecentMessagesWereDeletedUpstream(t *testin
 
 	// Sync fails with the exact "none of the 5 most recently archived messages
 	// resolve" condition.
-	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
-	require.ErrorIs(err, ErrNeedsReanchor)
+	_, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
+	require.ErrorIs(err, beeper.ErrNeedsReanchor)
 	assert.Contains(err.Error(), "none of the 5 most recently archived messages resolve")
 
 	// Reanchor scans past the 5 deleted messages and anchors on message 3 ("new-3").
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true})
 	require.NoError(err)
 	assert.True(applied.Applied)
 	assert.Equal(1, applied.MatchedChats)
@@ -232,7 +233,7 @@ func TestReanchorRecoversWhenFiveMostRecentMessagesWereDeletedUpstream(t *testin
 
 	// Next sync fetches only "after reinstall" and preserves all 5 deleted
 	// messages (8 original + 1 new = 9).
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.MessagesAdded)
 
@@ -262,10 +263,10 @@ func TestReanchorRequiresOperatorResolutionOnAmbiguousMatches(t *testing.T) {
 		LastActivity: ts,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reinstall produces two identical live messages at the same timestamp.
@@ -278,42 +279,42 @@ func TestReanchorRequiresOperatorResolutionOnAmbiguousMatches(t *testing.T) {
 	}
 	ch.LastActivity = ts.Add(time.Minute)
 
-	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
-	require.ErrorIs(err, ErrNeedsReanchor)
+	_, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
+	require.ErrorIs(err, beeper.ErrNeedsReanchor)
 
 	// Preview reports ambiguity with both candidates; Apply refuses without
 	// writing anything.
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: false})
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: false})
 	require.NoError(err)
 	assert.False(preview.CanApply)
 	assert.Equal(1, preview.AmbiguousChats)
 	require.Len(preview.Chats, 1)
-	assert.Equal(ReanchorChatAmbiguous, preview.Chats[0].Status)
+	assert.Equal(beeper.ReanchorChatAmbiguous, preview.Chats[0].Status)
 	assert.Len(preview.Chats[0].Candidates, 2)
 
-	_, err = imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true})
-	require.ErrorIs(err, ErrReanchorNeedsResolution)
+	_, err = imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true})
+	require.ErrorIs(err, beeper.ErrReanchorNeedsResolution)
 
 	// Source is still marked and original source_message_ids are untouched.
-	src, err := st.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, "signal")
+	src, err := st.GetSourceByTypeAndIdentifier(ctx, beeper.SourceTypeBeeper, "signal")
 	require.NoError(err)
 	_, marked, err := st.GetArchiveMarker(ctx, store.BeeperReanchorMarkerKey(src.ID))
 	require.NoError(err)
 	assert.True(marked)
 
 	// Operator resolves explicitly with --anchor '!ambig:beeper.local=new-2b'.
-	chatID, res, err := ParseAnchorResolution("!ambig:beeper.local=new-2b")
+	chatID, res, err := beeper.ParseAnchorResolution("!ambig:beeper.local=new-2b")
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: res},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
 	assert.Equal(1, applied.ResolvedChats)
 
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.MessagesAdded)
 }
@@ -338,10 +339,10 @@ func TestReanchorNeverGuessesFromDisplayNameOrChatTitle(t *testing.T) {
 		LastActivity: ts,
 	})
 
-	imp, _, done := newTestImporter(t, f)
+	imp, _, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Live Beeper has the SAME chat title and SAME sender display name "Alice"
@@ -364,14 +365,14 @@ func TestReanchorNeverGuessesFromDisplayNameOrChatTitle(t *testing.T) {
 		LastActivity: ts,
 	})
 
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: false})
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: false})
 	require.NoError(err)
 	assert.False(preview.CanApply)
 	assert.Equal(0, preview.MatchedChats)
 	assert.Equal(1, preview.UnresolvedChats)
 	require.Len(preview.Chats, 1)
 	assert.Equal("!room1:beeper.local", preview.Chats[0].ChatID)
-	assert.Equal(ReanchorChatUnresolved, preview.Chats[0].Status)
+	assert.Equal(beeper.ReanchorChatUnresolved, preview.Chats[0].Status)
 }
 
 func TestRepeatSyncWhileReanchorRequiredReportsPausedWithoutAddingFailedRuns(t *testing.T) {
@@ -381,15 +382,15 @@ func TestRepeatSyncWhileReanchorRequiredReportsPausedWithoutAddingFailedRuns(t *
 	ctx := t.Context()
 
 	f := beepertest.New(t)
-	f.AddChat(e2eChat())
-	imp, st, done := newTestImporter(t, f)
+	f.AddChat(beeper.E2eChat())
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	sourceID := reassignFirstAnchor(t, f, imp, st)
+	sourceID := beeper.ReassignFirstAnchor(t, f, imp, st)
 
 	// First failing sync records the failure and sets the reanchor marker.
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
-	require.ErrorIs(err, ErrNeedsReanchor)
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
+	require.ErrorIs(err, beeper.ErrNeedsReanchor)
 
 	var failedRunsBefore int
 	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(
@@ -399,18 +400,18 @@ func TestRepeatSyncWhileReanchorRequiredReportsPausedWithoutAddingFailedRuns(t *
 	// Repeat scheduled sync pauses immediately without calling Beeper or
 	// creating another failed sync run.
 	f.ResetRequests()
-	sumSched, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true, Scheduled: true})
-	var pausedErr *ReanchorPausedError
+	sumSched, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true, Scheduled: true})
+	var pausedErr *beeper.ReanchorPausedError
 	require.ErrorAs(err, &pausedErr)
-	require.ErrorIs(err, ErrNeedsReanchor)
+	require.ErrorIs(err, beeper.ErrNeedsReanchor)
 	assert.True(sumSched.ReanchorRequired)
 	assert.Empty(f.Requests(), "scheduled sync of a paused account must not call Beeper")
 
 	// Repeat manual sync probes anchors read-only and reports paused without
 	// creating another failed sync run.
-	sumManual, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sumManual, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.ErrorAs(err, &pausedErr)
-	require.ErrorIs(err, ErrNeedsReanchor)
+	require.ErrorIs(err, beeper.ErrNeedsReanchor)
 	assert.True(sumManual.ReanchorRequired)
 
 	var failedRunsAfter int
@@ -440,10 +441,10 @@ func TestReanchorBoundedOverlapWindowTruncationRequiresResolution(t *testing.T) 
 		LastActivity: base,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reinstall + 6 newer messages (> MaxOverlapPages=2 * pageSize=2 = 4).
@@ -463,21 +464,21 @@ func TestReanchorBoundedOverlapWindowTruncationRequiresResolution(t *testing.T) 
 	}
 	ch.LastActivity = base.Add(6 * time.Hour)
 
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", MaxOverlapPages: 2})
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", MaxOverlapPages: 2})
 	require.NoError(err)
 	assert.False(preview.CanApply)
 	require.Len(preview.Chats, 1)
-	assert.Equal(ReanchorChatUnresolved, preview.Chats[0].Status)
+	assert.Equal(beeper.ReanchorChatUnresolved, preview.Chats[0].Status)
 	assert.True(preview.Chats[0].OverlapTruncated)
 
 	// Operator can resolve with keep-history without deleting archived history.
-	chatID, res, err := ParseAnchorResolution("!busy:beeper.local=keep-history")
+	chatID, res, err := beeper.ParseAnchorResolution("!busy:beeper.local=keep-history")
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:       "signal",
 		Apply:           true,
 		MaxOverlapPages: 2,
-		Resolutions:     map[string]AnchorResolution{chatID: res},
+		Resolutions:     map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
@@ -487,7 +488,7 @@ func TestReanchorBoundedOverlapWindowTruncationRequiresResolution(t *testing.T) 
 		ID: "after-head", SortKey: 99, Timestamp: base.Add(8 * time.Hour),
 		Text: "after keep-history", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.MessagesAdded)
 
@@ -517,10 +518,10 @@ func TestReanchorManyArchivedToOneLiveRequiresExplicitPair(t *testing.T) {
 		LastActivity: ts,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// One of the two identical messages was deleted upstream and IDs reassigned.
@@ -529,7 +530,7 @@ func TestReanchorManyArchivedToOneLiveRequiresExplicitPair(t *testing.T) {
 		{ID: "live-1", SortKey: 20, Timestamp: ts, Text: "ok", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal"})
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.False(preview.CanApply)
 	assert.Equal(1, preview.AmbiguousChats)
@@ -537,23 +538,23 @@ func TestReanchorManyArchivedToOneLiveRequiresExplicitPair(t *testing.T) {
 
 	// Passing bare live ID without archived DB ID must still fail because two
 	// archived messages match live-1.
-	chatID, bareRes, err := ParseAnchorResolution("!dup:beeper.local=live-1")
+	chatID, bareRes, err := beeper.ParseAnchorResolution("!dup:beeper.local=live-1")
 	require.NoError(err)
-	_, err = imp.Reanchor(ctx, ReanchorOptions{
+	_, err = imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: bareRes},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: bareRes},
 	})
 	require.ErrorContains(err, "<archivedID>:live-1")
 
 	// Passing explicit <archivedID>:<liveID> succeeds and preserves both archived rows.
 	chosen := preview.Chats[0].Candidates[0]
-	chatID, pairRes, err := ParseAnchorResolution(fmt.Sprintf("!dup:beeper.local=%d:live-1", chosen.ArchivedMessageID))
+	chatID, pairRes, err := beeper.ParseAnchorResolution(fmt.Sprintf("!dup:beeper.local=%d:live-1", chosen.ArchivedMessageID))
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: pairRes},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: pairRes},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
@@ -583,10 +584,10 @@ func TestReanchorAllArchivedDeletedUpstreamRequiresExplicitConfirmationWhenZeroM
 		LastActivity: base,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Upstream deleted old-1; live chat only has a strictly newer message.
@@ -597,24 +598,24 @@ func TestReanchorAllArchivedDeletedUpstreamRequiresExplicitConfirmationWhenZeroM
 	ch.LastActivity = base.Add(10 * time.Hour)
 
 	// Zero matched anchors across the entire source blocks blind apply.
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal"})
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.False(preview.CanApply)
 	assert.Equal(1, preview.NewerOnlyChats)
 	assert.Contains(preview.BlockedReason, "no candidate anchor matched")
 
 	// Explicit backfill confirmation preserves old-1 and syncs live-new.
-	chatID, res, err := ParseAnchorResolution("!ephemeral:beeper.local=backfill")
+	chatID, res, err := beeper.ParseAnchorResolution("!ephemeral:beeper.local=backfill")
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: res},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.MessagesAdded)
 
@@ -644,10 +645,10 @@ func TestReanchorEditedNewestArchivedRequiresResolution(t *testing.T) {
 		LastActivity: base.Add(time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reassign IDs and edit the newest archived message; an older message still
@@ -662,28 +663,28 @@ func TestReanchorEditedNewestArchivedRequiresResolution(t *testing.T) {
 	}
 	ch.LastActivity = base.Add(5 * time.Minute)
 
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal"})
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.False(preview.CanApply, "unmatched edited live message in overlap must require resolution")
 	require.Len(preview.Chats, 1)
-	assert.Equal(ReanchorChatUnresolved, preview.Chats[0].Status)
+	assert.Equal(beeper.ReanchorChatUnresolved, preview.Chats[0].Status)
 	assert.Contains(preview.Chats[0].Reason, "unmatched live")
 
 	// Operator explicitly pairs archived #2 with live new-2; next sync imports
 	// only new-3 without duplicating the edited message.
 	var archID int64
 	require.NoError(st.DB().QueryRowContext(ctx, `SELECT id FROM messages WHERE source_message_id = '2'`).Scan(&archID))
-	chatID, res, err := ParseAnchorResolution(fmt.Sprintf("!edit:beeper.local=%d:new-2", archID))
+	chatID, res, err := beeper.ParseAnchorResolution(fmt.Sprintf("!edit:beeper.local=%d:new-2", archID))
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: res},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.MessagesAdded)
 
@@ -717,10 +718,10 @@ func TestReanchorMissingRawImageCannotMatchUnrelatedTextPlaceholder(t *testing.T
 		LastActivity: base.Add(time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Simulate missing beeper_json on the archived image row (whose body text is "[image]").
@@ -736,11 +737,11 @@ func TestReanchorMissingRawImageCannotMatchUnrelatedTextPlaceholder(t *testing.T
 	}
 	ch.LastActivity = base.Add(time.Minute + time.Second)
 
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal"})
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.False(preview.CanApply, "missing beeper_json must block automatic binding")
 	require.Len(preview.Chats, 1)
-	assert.Equal(ReanchorChatUnresolved, preview.Chats[0].Status)
+	assert.Equal(beeper.ReanchorChatUnresolved, preview.Chats[0].Status)
 	assert.Nil(preview.Chats[0].Anchor)
 }
 
@@ -764,10 +765,10 @@ func TestReanchorAllGoneChatsCanBeConfirmedWithKeepHistory(t *testing.T) {
 		LastActivity: base,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Remove the chat from Beeper entirely.
@@ -776,37 +777,37 @@ func TestReanchorAllGoneChatsCanBeConfirmedWithKeepHistory(t *testing.T) {
 	f.Mu.Unlock()
 
 	// Unconfirmed plan stays blocked when zero chats matched.
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal"})
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.False(preview.CanApply)
 	assert.Equal(1, preview.GoneChats)
 
 	// Message binding and backfill against a missing chat are rejected.
-	chatID, msgRes, err := ParseAnchorResolution("!gone:beeper.local=999")
+	chatID, msgRes, err := beeper.ParseAnchorResolution("!gone:beeper.local=999")
 	require.NoError(err)
-	_, err = imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Resolutions: map[string]AnchorResolution{chatID: msgRes}})
+	_, err = imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Resolutions: map[string]beeper.AnchorResolution{chatID: msgRes}})
 	require.ErrorContains(err, "no longer exists")
 
-	chatID, bfRes, err := ParseAnchorResolution("!gone:beeper.local=backfill")
+	chatID, bfRes, err := beeper.ParseAnchorResolution("!gone:beeper.local=backfill")
 	require.NoError(err)
-	_, err = imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Resolutions: map[string]AnchorResolution{chatID: bfRes}})
+	_, err = imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Resolutions: map[string]beeper.AnchorResolution{chatID: bfRes}})
 	require.ErrorContains(err, "no longer exists")
 
 	// Explicit keep-history resolves the missing chat and unblocks re-anchor.
-	chatID, keepRes, err := ParseAnchorResolution("!gone:beeper.local=keep-history")
+	chatID, keepRes, err := beeper.ParseAnchorResolution("!gone:beeper.local=keep-history")
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: keepRes},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: keepRes},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
 	assert.Equal(1, applied.ResolvedChats)
 
-	src, err := st.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, "signal")
+	src, err := st.GetSourceByTypeAndIdentifier(ctx, beeper.SourceTypeBeeper, "signal")
 	require.NoError(err)
-	state, err := imp.loadResumeState(ctx, src.ID, false)
+	state, err := imp.LoadResumeState(ctx, src.ID, false)
 	require.NoError(err)
 	require.NotNil(state.Chats["!gone:beeper.local"])
 	assert.True(state.Chats["!gone:beeper.local"].Done)
@@ -838,10 +839,10 @@ func TestReanchorOverlapTruncationAfterMatchRequiresResolution(t *testing.T) {
 		LastActivity: base,
 	})
 
-	imp, _, done := newTestImporter(t, f)
+	imp, _, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Page 1 (newest) holds a candidate match at base+1s; page 2 holds a second
@@ -854,11 +855,11 @@ func TestReanchorOverlapTruncationAfterMatchRequiresResolution(t *testing.T) {
 	}
 	ch.LastActivity = base.Add(time.Second)
 
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", MaxOverlapPages: 1})
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", MaxOverlapPages: 1})
 	require.NoError(err)
 	assert.False(preview.CanApply, "truncated overlap scan must not accept a partial match as unique")
 	require.Len(preview.Chats, 1)
-	assert.Equal(ReanchorChatUnresolved, preview.Chats[0].Status)
+	assert.Equal(beeper.ReanchorChatUnresolved, preview.Chats[0].Status)
 	assert.True(preview.Chats[0].OverlapTruncated)
 }
 
@@ -886,11 +887,11 @@ func TestReanchorPreservesUnfinishedBackfillAndTailProbeBoundary(t *testing.T) {
 		LastActivity: base.Add(3 * time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
 	// Limited import archives only the newest 2 messages (3, 4), leaving Done=false.
-	sum1, err := imp.Import(ctx, ImportOptions{AccountID: "signal", Limit: 2, NoMedia: true})
+	sum1, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", Limit: 2, NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(2), sum1.MessagesAdded)
 
@@ -905,18 +906,18 @@ func TestReanchorPreservesUnfinishedBackfillAndTailProbeBoundary(t *testing.T) {
 
 	// If archived window limit stops short of the chat's oldest archived message,
 	// re-anchor refuses to silently mark the unfinished chat complete.
-	shortPreview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", ArchivedWindowLimit: 1})
+	shortPreview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", ArchivedWindowLimit: 1})
 	require.NoError(err)
 	assert.False(shortPreview.CanApply)
-	assert.Equal(ReanchorChatUnresolved, shortPreview.Chats[0].Status)
+	assert.Equal(beeper.ReanchorChatUnresolved, shortPreview.Chats[0].Status)
 
 	// With full overlap verified, re-anchor preserves Done=false and sets Oldest
 	// to new-3's sortKey so the next sync resumes into msg 1 and msg 2.
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
-	sum2, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum2, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(2), sum2.MessagesAdded, "resumed backfill must import only older unarchived messages")
 
@@ -955,10 +956,10 @@ func TestReanchorReconnectsRetiredMessagesOnReactionAndFullSync(t *testing.T) {
 		LastActivity: base.Add(3 * time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	var origMsg1ID int64
@@ -975,7 +976,7 @@ func TestReanchorReconnectsRetiredMessagesOnReactionAndFullSync(t *testing.T) {
 
 	// Re-anchor with a 2-message overlap window so msgs 1 and 2 stay retired
 	// (msgvault-invalidated:*) while msgs 3 and 4 are rekeyed immediately.
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:           "signal",
 		Apply:               true,
 		ArchivedWindowLimit: 2,
@@ -998,7 +999,7 @@ func TestReanchorReconnectsRetiredMessagesOnReactionAndFullSync(t *testing.T) {
 		Text: "reused old ID safely", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
 
-	sumInc, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sumInc, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sumInc.MessagesAdded, "only the brand-new message reusing ID 1 is added")
 	assert.Equal(int64(1), sumInc.ReactionsRefreshed, "reaction target reconnected in place")
@@ -1014,7 +1015,7 @@ func TestReanchorReconnectsRetiredMessagesOnReactionAndFullSync(t *testing.T) {
 
 	// 2. Full sync re-walks every message including retired msg 2 ("new-2"):
 	// must reconnect in place with zero duplicates.
-	sumFull, err := imp.Import(ctx, ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
+	sumFull, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(0), sumFull.MessagesAdded, "full sync must reconnect retired messages without duplicating")
 
@@ -1049,11 +1050,11 @@ func TestBackfillMediaHandlesRetiredSourceIDsWithoutDiscardingMarkers(t *testing
 		LastActivity: base.Add(time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
 	// Initial sync with NoMedia leaves a pending media marker on msg 1.
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reassign IDs and re-anchor only msg 2 (ArchivedWindowLimit: 1) so msg 1
@@ -1067,13 +1068,13 @@ func TestBackfillMediaHandlesRetiredSourceIDsWithoutDiscardingMarkers(t *testing
 		},
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(time.Minute), Text: "newer", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
-	_, err = imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
+	_, err = imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
 	require.NoError(err)
 
 	// BackfillMedia must download the attachment from retained beeper_json refs
 	// instead of calling GetMessage with msgvault-invalidated:<id> and wiping markers.
 	attDir := t.TempDir()
-	sum, err := imp.BackfillMedia(ctx, ImportOptions{AccountID: "signal", AttachmentsDir: attDir})
+	sum, err := imp.BackfillMedia(ctx, beeper.ImportOptions{AccountID: "signal", AttachmentsDir: attDir})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.AttachmentsDownloaded)
 
@@ -1104,10 +1105,10 @@ func TestReanchorFullSyncRejectsTwoLiveMatchingOneRetired(t *testing.T) {
 		LastActivity: base.Add(time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Re-anchor only msg 2 (ArchivedWindowLimit: 1), leaving msg 1 retired.
@@ -1119,11 +1120,11 @@ func TestReanchorFullSyncRejectsTwoLiveMatchingOneRetired(t *testing.T) {
 		{ID: "new-1b", SortKey: 101, Timestamp: base, Text: "ok", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(time.Minute), Text: "recent", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
-	_, err = imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
+	_, err = imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
 	require.NoError(err)
 
 	// Full sync must not let whichever live message arrives first claim msg 1.
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(0), sum.MessagesAdded)
 	assert.Equal(int64(0), sum.Errors, "ambiguous retired skips must not flag the sync run as failing")
@@ -1161,10 +1162,10 @@ func TestReanchorCompletedChatOverWindowStillDiscoversOlderHistoryOnTailScan(t *
 		LastActivity: base.Add(3 * time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reassign IDs and add newly backfilled older history ("new-0") before msg 1.
@@ -1178,26 +1179,26 @@ func TestReanchorCompletedChatOverWindowStillDiscoversOlderHistoryOnTailScan(t *
 	}
 
 	// Re-anchor with ArchivedWindowLimit=2 (< 4 archived messages).
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
 	// Verify cs.Oldest is preserved so tail scans still have a starting boundary.
-	src, err := st.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, "signal")
+	src, err := st.GetSourceByTypeAndIdentifier(ctx, beeper.SourceTypeBeeper, "signal")
 	require.NoError(err)
-	state, err := imp.loadResumeState(ctx, src.ID, false)
+	state, err := imp.LoadResumeState(ctx, src.ID, false)
 	require.NoError(err)
 	require.NotNil(state.Chats["!tail:beeper.local"])
 	assert.NotEmpty(state.Chats["!tail:beeper.local"].Oldest)
 
 	// Age LastTailScan past tailScanInterval to trigger a regular scheduled tail scan.
-	state.LastTailScan = formatWatermark(time.Now().Add(-48 * time.Hour))
+	state.LastTailScan = beeper.FormatWatermark(time.Now().Add(-48 * time.Hour))
 	blob, err := state.Marshal()
 	require.NoError(err)
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), blob, applied.SyncRunID)
 	require.NoError(err)
 
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.ChatsReopened, "daily tail scan must reopen beyond the re-anchor window")
 	assert.Equal(int64(1), sum.MessagesAdded, "only newly added older message is inserted; retired messages reconnect in place")
@@ -1228,10 +1229,10 @@ func TestReanchorExplicitBackfillImportsEditedAndReconnectsUnchanged(t *testing.
 		LastActivity: base.Add(time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reassign IDs and edit msg 2 while keeping its original timestamp.
@@ -1242,12 +1243,12 @@ func TestReanchorExplicitBackfillImportsEditedAndReconnectsUnchanged(t *testing.
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(time.Minute), EditedTimestamp: &editAt, Text: "edited text", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 
-	chatID, res, err := ParseAnchorResolution("!bf:beeper.local=backfill")
+	chatID, res, err := beeper.ParseAnchorResolution("!bf:beeper.local=backfill")
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: res},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
@@ -1255,7 +1256,7 @@ func TestReanchorExplicitBackfillImportsEditedAndReconnectsUnchanged(t *testing.
 	// Even if the operator runs --full after choosing --anchor <chat>=backfill,
 	// the explicit backfill flag survives until backfill finishes: unchanged msg 1
 	// reconnects in place AND edited live msg 2 imports separately.
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(0), sum.Errors)
 	assert.Equal(int64(1), sum.MessagesUpdated, "unchanged retired msg 1 reconnected in place")
@@ -1266,9 +1267,9 @@ func TestReanchorExplicitBackfillImportsEditedAndReconnectsUnchanged(t *testing.
 	assert.Equal(3, count)
 
 	// ReanchorBackfill flag clears once backfill finishes.
-	src, err := st.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, "signal")
+	src, err := st.GetSourceByTypeAndIdentifier(ctx, beeper.SourceTypeBeeper, "signal")
 	require.NoError(err)
-	state, err := imp.loadResumeState(ctx, src.ID, false)
+	state, err := imp.LoadResumeState(ctx, src.ID, false)
 	require.NoError(err)
 	assert.True(state.Chats["!bf:beeper.local"].Done)
 	assert.False(state.Chats["!bf:beeper.local"].ReanchorBackfill)
@@ -1294,14 +1295,14 @@ func TestReanchorUnreadableSavedProgressRequiresExplicitResolution(t *testing.T)
 		LastActivity: base,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Corrupt the saved sync state JSON so completion status is unknown.
-	src, err := st.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, "signal")
+	src, err := st.GetSourceByTypeAndIdentifier(ctx, beeper.SourceTypeBeeper, "signal")
 	require.NoError(err)
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE sync_runs SET cursor_after = '{not-json' WHERE source_id = ?`), src.ID)
 	require.NoError(err)
@@ -1311,11 +1312,11 @@ func TestReanchorUnreadableSavedProgressRequiresExplicitResolution(t *testing.T)
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "hello", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal"})
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.False(preview.CanApply, "unreadable saved progress must not silently assume completed backfill")
 	require.Len(preview.Chats, 1)
-	assert.Equal(ReanchorChatUnresolved, preview.Chats[0].Status)
+	assert.Equal(beeper.ReanchorChatUnresolved, preview.Chats[0].Status)
 	assert.Contains(preview.Chats[0].Reason, "could not be read")
 }
 
@@ -1341,10 +1342,10 @@ func TestReanchorRejectsIndistinguishableMessagesAcrossArchivedCutoff(t *testing
 		LastActivity: base.Add(5 * time.Minute),
 	})
 
-	imp, _, done := newTestImporter(t, f)
+	imp, _, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reassign IDs and delete one of the two identical messages straddling the
@@ -1356,11 +1357,11 @@ func TestReanchorRejectsIndistinguishableMessagesAcrossArchivedCutoff(t *testing
 		{ID: "new-3", SortKey: 103, Timestamp: base.Add(5 * time.Minute), Text: "latest", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", ArchivedWindowLimit: 2})
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", ArchivedWindowLimit: 2})
 	require.NoError(err)
 	assert.False(preview.CanApply, "indistinguishable messages across the archived cutoff must require explicit resolution")
 	require.Len(preview.Chats, 1)
-	assert.Equal(ReanchorChatAmbiguous, preview.Chats[0].Status)
+	assert.Equal(beeper.ReanchorChatAmbiguous, preview.Chats[0].Status)
 }
 
 func TestReanchorExplicitAnchorMatchingBoundaryRow(t *testing.T) {
@@ -1385,10 +1386,10 @@ func TestReanchorExplicitAnchorMatchingBoundaryRow(t *testing.T) {
 		LastActivity: base.Add(5 * time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reassign IDs and make the boundary archived row (msg 1, outside
@@ -1403,29 +1404,29 @@ func TestReanchorExplicitAnchorMatchingBoundaryRow(t *testing.T) {
 		{ID: "new-3", SortKey: 104, Timestamp: base.Add(5 * time.Minute), Text: "core-newer", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", ArchivedWindowLimit: 2})
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", ArchivedWindowLimit: 2})
 	require.NoError(err)
 	assert.False(preview.CanApply)
 	require.Len(preview.Chats, 1)
-	assert.Equal(ReanchorChatAmbiguous, preview.Chats[0].Status)
+	assert.Equal(beeper.ReanchorChatAmbiguous, preview.Chats[0].Status)
 	require.True(strings.HasPrefix(preview.Chats[0].ResolutionHint, "--anchor "))
 
 	anchorSpec := strings.TrimPrefix(preview.Chats[0].ResolutionHint, "--anchor ")
-	chatID, res, err := ParseAnchorResolution(anchorSpec)
+	chatID, res, err := beeper.ParseAnchorResolution(anchorSpec)
 	require.NoError(err)
 	assert.Equal(int64(0), res.ArchivedMessageID, "preview recommends live-ID-only resolution when live message uniquely matches one archived row")
 
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:           "signal",
 		Apply:               true,
 		ArchivedWindowLimit: 2,
-		Resolutions:         map[string]AnchorResolution{chatID: res},
+		Resolutions:         map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.CanApply)
 	assert.True(applied.Applied)
 	require.Len(applied.Chats, 1)
-	assert.Equal(ReanchorChatResolved, applied.Chats[0].Status)
+	assert.Equal(beeper.ReanchorChatResolved, applied.Chats[0].Status)
 	assert.Equal(3, applied.Chats[0].OverlapMatched, "boundary anchor plus both core overlap rows rekeyed")
 
 	var boundarySourceID string
@@ -1460,10 +1461,10 @@ func TestReanchorExplicitPairOnTruncatedScanDoesNotAutoRekeyOtherRows(t *testing
 		LastActivity: base.Add(5 * time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	var arch2ID int64
@@ -1478,14 +1479,14 @@ func TestReanchorExplicitPairOnTruncatedScanDoesNotAutoRekeyOtherRows(t *testing
 		{ID: "new-2", SortKey: 103, Timestamp: base.Add(5 * time.Minute), Text: "anchor-msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 
-	chatID, res, err := ParseAnchorResolution(fmt.Sprintf("!trunc:beeper.local=%d:new-2", arch2ID))
+	chatID, res, err := beeper.ParseAnchorResolution(fmt.Sprintf("!trunc:beeper.local=%d:new-2", arch2ID))
 	require.NoError(err)
 
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:       "signal",
 		Apply:           true,
 		MaxOverlapPages: 1,
-		Resolutions:     map[string]AnchorResolution{chatID: res},
+		Resolutions:     map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
@@ -1528,10 +1529,10 @@ func TestReanchorPreservesProviderOrderAcrossTiedNumericIDsForTailProbe(t *testi
 		LastActivity: base.Add(time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reassign live IDs across a numeric string-length boundary ("99" vs "100")
@@ -1545,13 +1546,13 @@ func TestReanchorPreservesProviderOrderAcrossTiedNumericIDsForTailProbe(t *testi
 		{ID: "101", SortKey: 101, Timestamp: base.Add(time.Minute), Text: "msg 101", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
-	src, err := st.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, "signal")
+	src, err := st.GetSourceByTypeAndIdentifier(ctx, beeper.SourceTypeBeeper, "signal")
 	require.NoError(err)
-	state, err := imp.loadResumeState(ctx, src.ID, false)
+	state, err := imp.LoadResumeState(ctx, src.ID, false)
 	require.NoError(err)
 	assert.Equal("99", state.Chats["!tied:beeper.local"].Oldest, "oldest matched cursor must follow provider pagination order, not string ID sort")
 
@@ -1565,7 +1566,7 @@ func TestReanchorPreservesProviderOrderAcrossTiedNumericIDsForTailProbe(t *testi
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE source_id = ?`), stateJSON, src.ID)
 	require.NoError(err)
 
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.MessagesAdded, "tail probe must discover older message 98 behind tied cursor 99")
 
@@ -1599,11 +1600,11 @@ func TestReanchorUnfinishedChatFetchesBothOlderAndNewerWithActiveSecondChat(t *t
 		LastActivity: oldBase.Add(3 * time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
 	// Limited import leaves !unfin-gap unfinished (Done=false) with only 3 and 4.
-	sum1, err := imp.Import(ctx, ImportOptions{AccountID: "signal", Limit: 2, NoMedia: true})
+	sum1, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", Limit: 2, NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(2), sum1.MessagesAdded)
 
@@ -1631,13 +1632,13 @@ func TestReanchorUnfinishedChatFetchesBothOlderAndNewerWithActiveSecondChat(t *t
 		LastActivity: now.Add(-5 * time.Minute),
 	})
 
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
 	// One regular sync must archive BOTH older (new-1, new-2) and newer (new-5)
 	// messages on !unfin-gap before !active-other advances ListWatermark.
-	sum2, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum2, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(4), sum2.MessagesAdded, "must import older (2) + newer (1) on unfinished chat plus active second chat (1)")
 
@@ -1684,10 +1685,10 @@ func TestReanchorKeepHistoryHonoredOnEmptyArchivedChat(t *testing.T) {
 		LastActivity: base,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reassign IDs and add a live message to the empty-archive chat.
@@ -1699,18 +1700,18 @@ func TestReanchorKeepHistoryHonoredOnEmptyArchivedChat(t *testing.T) {
 	}
 	f.Chat("!empty-arch:beeper.local").LastActivity = base.Add(time.Minute)
 
-	chatID, res, err := ParseAnchorResolution("!empty-arch:beeper.local=keep-history")
+	chatID, res, err := beeper.ParseAnchorResolution("!empty-arch:beeper.local=keep-history")
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: res},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
 	// Follow-up normal sync must respect keep-history and NOT backfill live-skip.
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(0), sum.MessagesAdded)
 
@@ -1741,10 +1742,10 @@ func TestReanchorPreservesExistingReplyLinkWhenParentOutsideWindow(t *testing.T)
 		LastActivity: base.Add(2 * time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	var parentDBID, replyToBefore int64
@@ -1760,7 +1761,7 @@ func TestReanchorPreservesExistingReplyLinkWhenParentOutsideWindow(t *testing.T)
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(time.Minute), Text: "middle", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-3", SortKey: 103, Timestamp: base.Add(2 * time.Minute), Text: "recent reply", LinkedMessageID: "new-1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
@@ -1774,7 +1775,7 @@ func TestReanchorPreservesExistingReplyLinkWhenParentOutsideWindow(t *testing.T)
 	})
 	ch.LastActivity = base.Add(3 * time.Minute)
 
-	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	var replyToAfter int64
@@ -1805,10 +1806,10 @@ func TestReanchorReconnectsOldestMessageUnderTailCountdown(t *testing.T) {
 		LastActivity: base.Add(5 * time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reassign IDs and re-anchor only msg 2 so oldest msg 1 is retired.
@@ -1817,14 +1818,14 @@ func TestReanchorReconnectsOldestMessageUnderTailCountdown(t *testing.T) {
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "oldest msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(5 * time.Minute), Text: "newest msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
 	// Under TailCountdown, direction=before past new-1 re-serves the oldest
 	// messages with decrementing synthetic cursors; --full must still recognize
 	// end-of-history and reconnect msg 1 in place.
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
 	require.NoError(err)
 	assert.Empty(sum.SkippedRetiredMatches, "TailCountdown repeated oldest pages must not block reconnection")
 	assert.Equal(int64(0), sum.MessagesAdded)
@@ -1860,10 +1861,10 @@ func TestReanchorFullSyncDetectsIndistinguishableCandidateSeveralPagesApart(t *t
 		LastActivity: base.Add(5 * time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reassign IDs and place an indistinguishable candidate ("new-dup") two
@@ -1876,13 +1877,13 @@ func TestReanchorFullSyncDetectsIndistinguishableCandidateSeveralPagesApart(t *t
 		{ID: "new-dup", SortKey: 103, Timestamp: base, Text: "same", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-4", SortKey: 104, Timestamp: base.Add(5 * time.Minute), Text: "anchor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
 	// During --full, scanning "after" from new-1 must advance past cached
 	// prevPage (new-mid) to see new-dup and reject ambiguous reconnection.
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
 	require.NoError(err)
 	assert.NotEmpty(sum.SkippedRetiredMatches, "indistinguishable live candidates several pages apart must be skipped, not misbound")
 
@@ -1924,10 +1925,10 @@ func TestReanchorRequiresExplicitResolutionForTimestamplessArchivedChat(t *testi
 		LastActivity: base,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET sent_at = NULL WHERE source_message_id = '2'`)
@@ -1940,24 +1941,24 @@ func TestReanchorRequiresExplicitResolutionForTimestamplessArchivedChat(t *testi
 		{ID: "new-2", SortKey: 102, Timestamp: base, Text: "legacy row", SenderID: "@signal_bob:beeper.local", SenderName: "Bob"},
 	}
 
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal"})
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.False(preview.CanApply, "chat with archived rows missing timestamps must require explicit resolution")
-	var noTSReport *ReanchorChatReport
+	var noTSReport *beeper.ReanchorChatReport
 	for i := range preview.Chats {
 		if preview.Chats[i].ChatID == "!no-ts:beeper.local" {
 			noTSReport = &preview.Chats[i]
 		}
 	}
 	require.NotNil(noTSReport)
-	assert.Equal(ReanchorChatUnresolved, noTSReport.Status)
+	assert.Equal(beeper.ReanchorChatUnresolved, noTSReport.Status)
 
-	chatID, res, err := ParseAnchorResolution("!no-ts:beeper.local=keep-history")
+	chatID, res, err := beeper.ParseAnchorResolution("!no-ts:beeper.local=keep-history")
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: res},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
@@ -1984,10 +1985,10 @@ func TestReanchorReconcileRefreshesEditsOnMatchedOlderMessagesIn24hWindow(t *tes
 		LastActivity: now.Add(-1 * time.Hour),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	ch := f.Chat("!edit24h:beeper.local")
@@ -1995,14 +1996,14 @@ func TestReanchorReconcileRefreshesEditsOnMatchedOlderMessagesIn24hWindow(t *tes
 		{ID: "new-1", SortKey: 101, Timestamp: now.Add(-3 * time.Hour), Text: "before edit", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: now.Add(-1 * time.Hour), Text: "anchor msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
 	// Edit the older matched message (new-1, predating anchor new-2's
 	// ReconcileAfter timestamp but inside the 24h reconciliation window).
 	ch.Msgs[0].Text = "after edit"
-	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	var body string
@@ -2045,10 +2046,10 @@ func TestReanchorKeepHistoryPreservesCursorWhenFirstPageHasOnlyReactions(t *test
 		LastActivity: base,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	f.Chat("!matched-kh:beeper.local").Msgs = []beepertest.Message{
@@ -2063,12 +2064,12 @@ func TestReanchorKeepHistoryPreservesCursorWhenFirstPageHasOnlyReactions(t *test
 	}
 	reactChat.LastActivity = base.Add(time.Minute)
 
-	chatID, res, err := ParseAnchorResolution("!empty-react:beeper.local=keep-history")
+	chatID, res, err := beeper.ParseAnchorResolution("!empty-react:beeper.local=keep-history")
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: res},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
@@ -2079,7 +2080,7 @@ func TestReanchorKeepHistoryPreservesCursorWhenFirstPageHasOnlyReactions(t *test
 		ID: "live-new", SortKey: 203, Timestamp: base.Add(2 * time.Minute), Text: "after keep-history", SenderID: "@signal_bob:beeper.local", SenderName: "Bob",
 	})
 
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.MessagesAdded)
 
@@ -2110,10 +2111,10 @@ func TestVerifyAnchorsRequiresReanchorAfterKeepHistoryWhenProbesDisappear(t *tes
 		LastActivity: base,
 	})
 
-	imp, _, done := newTestImporter(t, f)
+	imp, _, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reassign IDs and recover via keep-history (all archived rows retired, head
@@ -2124,12 +2125,12 @@ func TestVerifyAnchorsRequiresReanchorAfterKeepHistoryWhenProbesDisappear(t *tes
 	}
 	ch.LastActivity = base.Add(time.Minute)
 
-	chatID, res, err := ParseAnchorResolution("!kh-reinstall:beeper.local=keep-history")
+	chatID, res, err := beeper.ParseAnchorResolution("!kh-reinstall:beeper.local=keep-history")
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: res},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
@@ -2142,8 +2143,8 @@ func TestVerifyAnchorsRequiresReanchorAfterKeepHistoryWhenProbesDisappear(t *tes
 	}
 	ch.LastActivity = base.Add(2 * time.Minute)
 
-	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
-	require.ErrorIs(err, ErrNeedsReanchor)
+	_, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
+	require.ErrorIs(err, beeper.ErrNeedsReanchor)
 }
 
 func TestReanchorRejectsChangedAttachmentRefWithIdenticalMetadata(t *testing.T) {
@@ -2176,11 +2177,11 @@ func TestReanchorRejectsChangedAttachmentRefWithIdenticalMetadata(t *testing.T) 
 		LastActivity: base.Add(time.Minute),
 	})
 
-	imp, _, done := newTestImporter(t, f)
+	imp, _, done := beeper.NewTestImporter(t, f)
 	defer done()
 
 	attDir := t.TempDir()
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", AttachmentsDir: attDir})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", AttachmentsDir: attDir})
 	require.NoError(err)
 
 	// Vanished image is replaced at the same timestamp with a different media
@@ -2198,11 +2199,11 @@ func TestReanchorRejectsChangedAttachmentRefWithIdenticalMetadata(t *testing.T) 
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(time.Minute), Text: "anchor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal"})
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.False(preview.CanApply, "changed attachment reference must require explicit operator resolution instead of silently rebinding")
 	require.Len(preview.Chats, 1)
-	assert.Equal(ReanchorChatUnresolved, preview.Chats[0].Status)
+	assert.Equal(beeper.ReanchorChatUnresolved, preview.Chats[0].Status)
 }
 
 func TestReanchorKeepHistoryReactionDoesNotImportSkippedMessage(t *testing.T) {
@@ -2227,10 +2228,10 @@ func TestReanchorKeepHistoryReactionDoesNotImportSkippedMessage(t *testing.T) {
 		LastActivity: oldTS.Add(-time.Hour),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reassign IDs with an unarchived skipped message and an older head (>24h
@@ -2243,19 +2244,19 @@ func TestReanchorKeepHistoryReactionDoesNotImportSkippedMessage(t *testing.T) {
 	}
 	ch.LastActivity = headTS
 
-	chatID, res, err := ParseAnchorResolution("!kh-react:beeper.local=keep-history")
+	chatID, res, err := beeper.ParseAnchorResolution("!kh-react:beeper.local=keep-history")
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: res},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
 	// Run a normal sync first so reconcileChat runs with cutoff > ReconcileAfter
 	// and must preserve ReconcileAfter rather than discarding it.
-	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// A new reaction targets both the skipped message (must NOT be imported)
@@ -2271,7 +2272,7 @@ func TestReanchorKeepHistoryReactionDoesNotImportSkippedMessage(t *testing.T) {
 		LinkedMessageID: "live-orig", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
 
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(0), sum.MessagesAdded, "reaction to a keep-history skipped message must not insert it")
 
@@ -2282,7 +2283,7 @@ func TestReanchorKeepHistoryReactionDoesNotImportSkippedMessage(t *testing.T) {
 	assert.Equal(1, reconnectedCount, "reaction to retired archived message must still reconnect and update in place")
 
 	// Explicit --full sync still imports the skipped message when requested.
-	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
+	_, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
 	require.NoError(err)
 	require.NoError(st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE source_message_id = 'live-skipped'`).Scan(&skippedCount))
 	assert.Equal(1, skippedCount, "explicit --full sync must import skipped messages")
@@ -2309,10 +2310,10 @@ func TestReanchorPreservesReplyLinkToDeletedRetiredParent(t *testing.T) {
 		LastActivity: now.Add(-2 * time.Hour),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	var parentDBID int64
@@ -2321,7 +2322,7 @@ func TestReanchorPreservesReplyLinkToDeletedRetiredParent(t *testing.T) {
 	// Delete parent msg 1 in Beeper and sync so deleted_from_source_at is set.
 	ch := f.Chat("!del-parent:beeper.local")
 	ch.Msgs[0].IsDeleted = true
-	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reassign live IDs: active msg 2 becomes live-2 (still pointing to missing
@@ -2330,14 +2331,14 @@ func TestReanchorPreservesReplyLinkToDeletedRetiredParent(t *testing.T) {
 	ch.Msgs = []beepertest.Message{
 		{ID: "live-2", SortKey: 102, Timestamp: now.Add(-2 * time.Hour), Text: "reply msg", LinkedMessageID: "live-1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
 	// Edit live-2 in the reconcile window so persistMessage + flushReplies runs
 	// even though zero active non-deleted messages remain invalidated.
 	ch.Msgs[0].Text = "reply msg (edited)"
-	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	var replyToAfter int64
@@ -2376,11 +2377,11 @@ func TestReanchorInvalidatesRouteEvidenceForGoneChatsOnApplyOnly(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	_, st, done := newTestImporter(t, f)
+	_, st, done := beeper.NewTestImporter(t, f)
 	defer done()
-	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
+	imp := beeper.NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "account-a", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "account-a", NoMedia: true})
 	require.NoError(err)
 
 	var peer int64
@@ -2399,20 +2400,20 @@ func TestReanchorInvalidatesRouteEvidenceForGoneChatsOnApplyOnly(t *testing.T) {
 	f.Chats = nil
 	f.Mu.Unlock()
 	require.ErrorIs(func() error {
-		_, rerr := imp.Import(ctx, ImportOptions{AccountID: "account-a", NoMedia: true})
+		_, rerr := imp.Import(ctx, beeper.ImportOptions{AccountID: "account-a", NoMedia: true})
 		return rerr
-	}(), ErrNeedsReanchor)
+	}(), beeper.ErrNeedsReanchor)
 
-	resChatID, res, err := ParseAnchorResolution(chatID + "=keep-history")
+	resChatID, res, err := beeper.ParseAnchorResolution(chatID + "=keep-history")
 	require.NoError(err)
 
 	// Preview must stay read-only and leave stored conversation metadata untouched.
 	var metaBefore string
 	require.NoError(st.DB().QueryRowContext(ctx, `SELECT COALESCE(CAST(metadata AS TEXT), '') FROM conversations WHERE source_conversation_id = '!gone-route:example.test'`).Scan(&metaBefore))
-	preview, err := imp.Reanchor(ctx, ReanchorOptions{
+	preview, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "account-a",
 		Apply:       false,
-		Resolutions: map[string]AnchorResolution{resChatID: res},
+		Resolutions: map[string]beeper.AnchorResolution{resChatID: res},
 	})
 	require.NoError(err)
 	assert.True(preview.CanApply)
@@ -2423,10 +2424,10 @@ func TestReanchorInvalidatesRouteEvidenceForGoneChatsOnApplyOnly(t *testing.T) {
 
 	// Apply clears reanchor_required AND invalidates route evidence for the gone
 	// chat atomically so contact lookup never reports it as archive_verified again.
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "account-a",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{resChatID: res},
+		Resolutions: map[string]beeper.AnchorResolution{resChatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
@@ -2462,10 +2463,10 @@ func TestReanchorDenseChatImportsProvenNonMatchWhileSkippingPossibleMatch(t *tes
 		LastActivity: base.Add(5 * time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Re-anchor only msg 2 so msg 1 stays retired. Then create >5 pages within
@@ -2492,11 +2493,11 @@ func TestReanchorDenseChatImportsProvenNonMatchWhileSkippingPossibleMatch(t *tes
 	})
 	ch.Msgs = denseMsgs
 
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(7), sum.MessagesAdded, "proven non-match messages from another sender must import even when dense neighborhood exceeds 5 pages")
 	require.Len(sum.SkippedRetiredMatches, 1, "possible match with incomplete live neighborhood must still be skipped")
@@ -2531,10 +2532,10 @@ func TestReanchorTailScanAdvancesPastReactionReconnectedOlderPage(t *testing.T) 
 		LastActivity: base.Add(3 * time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	origIDs := make(map[string]int64, 4)
@@ -2557,13 +2558,13 @@ func TestReanchorTailScanAdvancesPastReactionReconnectedOlderPage(t *testing.T) 
 
 	// Re-anchor with ArchivedWindowLimit=2 (< 4 archived messages), leaving
 	// new-3 as an uncertain Oldest boundary.
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
-	src, err := st.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, "signal")
+	src, err := st.GetSourceByTypeAndIdentifier(ctx, beeper.SourceTypeBeeper, "signal")
 	require.NoError(err)
-	state, err := imp.loadResumeState(ctx, src.ID, false)
+	state, err := imp.LoadResumeState(ctx, src.ID, false)
 	require.NoError(err)
 	require.NotNil(state.Chats["!tail-react:beeper.local"])
 	assert.Equal("103", state.Chats["!tail-react:beeper.local"].Oldest)
@@ -2580,7 +2581,7 @@ func TestReanchorTailScanAdvancesPastReactionReconnectedOlderPage(t *testing.T) 
 	)
 	ch.LastActivity = base.Add(5 * time.Minute)
 
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(0), sum.MessagesAdded, "reactions must reconnect archived messages in place without inserting duplicates")
 	assert.Equal(int64(2), sum.ReactionsRefreshed)
@@ -2592,9 +2593,9 @@ func TestReanchorTailScanAdvancesPastReactionReconnectedOlderPage(t *testing.T) 
 	}
 
 	// Age LastTailScan past tailScanInterval so the next sync probes the tail.
-	state, err = imp.loadResumeState(ctx, src.ID, false)
+	state, err = imp.LoadResumeState(ctx, src.ID, false)
 	require.NoError(err)
-	state.LastTailScan = formatWatermark(time.Now().Add(-48 * time.Hour))
+	state.LastTailScan = beeper.FormatWatermark(time.Now().Add(-48 * time.Hour))
 	blob, err := state.Marshal()
 	require.NoError(err)
 	var latestRunID int64
@@ -2602,7 +2603,7 @@ func TestReanchorTailScanAdvancesPastReactionReconnectedOlderPage(t *testing.T) 
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), blob, latestRunID)
 	require.NoError(err)
 
-	sum, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.ChatsReopened, "tail scan must advance past the reaction-reconnected page to discover new-0")
 	assert.Equal(int64(1), sum.MessagesAdded, "only newly backfilled new-0 should be added")
@@ -2619,7 +2620,7 @@ func TestReanchorTailScanAdvancesPastReactionReconnectedOlderPage(t *testing.T) 
 		assert.Equal(origIDs[pair[0]], id, "archived row %s must keep its original DB id", pair[1])
 	}
 
-	finalState, err := imp.loadResumeState(ctx, src.ID, false)
+	finalState, err := imp.LoadResumeState(ctx, src.ID, false)
 	require.NoError(err)
 	require.NotNil(finalState.Chats["!tail-react:beeper.local"])
 	assert.False(finalState.Chats["!tail-react:beeper.local"].OldestUncertain, "completing backfill must clear OldestUncertain")
@@ -2649,10 +2650,10 @@ func TestReanchorTailScanClearsUncertainBoundaryWhenHistoryExhausted(t *testing.
 		LastActivity: base.Add(3 * time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	ch := f.Chat("!tail-end:beeper.local")
@@ -2663,7 +2664,7 @@ func TestReanchorTailScanClearsUncertainBoundaryWhenHistoryExhausted(t *testing.
 		{ID: "new-4", SortKey: 104, Timestamp: base.Add(3 * time.Minute), Text: "msg 4", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
@@ -2676,14 +2677,14 @@ func TestReanchorTailScanClearsUncertainBoundaryWhenHistoryExhausted(t *testing.
 	)
 	ch.LastActivity = base.Add(5 * time.Minute)
 
-	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
-	src, err := st.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, "signal")
+	src, err := st.GetSourceByTypeAndIdentifier(ctx, beeper.SourceTypeBeeper, "signal")
 	require.NoError(err)
-	state, err := imp.loadResumeState(ctx, src.ID, false)
+	state, err := imp.LoadResumeState(ctx, src.ID, false)
 	require.NoError(err)
-	state.LastTailScan = formatWatermark(time.Now().Add(-48 * time.Hour))
+	state.LastTailScan = beeper.FormatWatermark(time.Now().Add(-48 * time.Hour))
 	blob, err := state.Marshal()
 	require.NoError(err)
 	var latestRunID int64
@@ -2691,12 +2692,12 @@ func TestReanchorTailScanClearsUncertainBoundaryWhenHistoryExhausted(t *testing.
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), blob, latestRunID)
 	require.NoError(err)
 
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(0), sum.ChatsReopened, "exhausting already-archived history must not reopen the chat")
 	assert.Equal(int64(0), sum.MessagesAdded)
 
-	finalState, err := imp.loadResumeState(ctx, src.ID, false)
+	finalState, err := imp.LoadResumeState(ctx, src.ID, false)
 	require.NoError(err)
 	require.NotNil(finalState.Chats["!tail-end:beeper.local"])
 	assert.Equal("101", finalState.Chats["!tail-end:beeper.local"].Oldest, "tail probe must advance Oldest to the true oldest message")
@@ -2723,10 +2724,10 @@ func TestReanchorKeepHistoryEventOnlyChatResumesSyncAndDetectsLaterReinstall(t *
 		LastActivity: base,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// After reinstall, only non-persisted events remain upstream (a reaction,
@@ -2739,12 +2740,12 @@ func TestReanchorKeepHistoryEventOnlyChatResumesSyncAndDetectsLaterReinstall(t *
 	}
 	ch.LastActivity = base.Add(3 * time.Minute)
 
-	chatID, res, err := ParseAnchorResolution("!events-only:beeper.local=keep-history")
+	chatID, res, err := beeper.ParseAnchorResolution("!events-only:beeper.local=keep-history")
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: res},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
@@ -2753,7 +2754,7 @@ func TestReanchorKeepHistoryEventOnlyChatResumesSyncAndDetectsLaterReinstall(t *
 	// Two consecutive normal syncs while only non-persisted events remain must
 	// both succeed instead of pausing again on an unverifiable saved cursor.
 	for i := range 2 {
-		sum, serr := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+		sum, serr := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 		require.NoError(serr, "follow-up sync %d must not pause on event-only keep-history chat", i+1)
 		assert.Equal(int64(0), sum.MessagesAdded)
 	}
@@ -2767,7 +2768,7 @@ func TestReanchorKeepHistoryEventOnlyChatResumesSyncAndDetectsLaterReinstall(t *
 	f.AppendMsg("!events-only:beeper.local", beepertest.Message{
 		ID: "live-new", SortKey: 104, Timestamp: base.Add(4 * time.Minute), Text: "fresh message", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.MessagesAdded)
 
@@ -2776,8 +2777,8 @@ func TestReanchorKeepHistoryEventOnlyChatResumesSyncAndDetectsLaterReinstall(t *
 		{ID: "reinstall-1", SortKey: 1, Timestamp: base.Add(5 * time.Minute), Text: "after second reinstall", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	ch.LastActivity = base.Add(5 * time.Minute)
-	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
-	require.ErrorIs(err, ErrNeedsReanchor)
+	_, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
+	require.ErrorIs(err, beeper.ErrNeedsReanchor)
 }
 
 func TestReanchorKeepHistoryAllArchivedDeletedAndEventOnlyLiveResumesConsecutiveSyncs(t *testing.T) {
@@ -2800,16 +2801,16 @@ func TestReanchorKeepHistoryAllArchivedDeletedAndEventOnlyLiveResumesConsecutive
 		LastActivity: base,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Mark the only archived message deleted upstream before reinstall so
 	// HasInvalidatedBeeperMessages is false while HasAnyInvalidatedBeeperMessages
 	// is true after re-anchor retires it.
-	src, err := st.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, "signal")
+	src, err := st.GetSourceByTypeAndIdentifier(ctx, beeper.SourceTypeBeeper, "signal")
 	require.NoError(err)
 	require.NoError(st.MarkMessageDeletedContext(ctx, src.ID, "orig-1"))
 
@@ -2820,19 +2821,19 @@ func TestReanchorKeepHistoryAllArchivedDeletedAndEventOnlyLiveResumesConsecutive
 	}
 	ch.LastActivity = base.Add(2 * time.Minute)
 
-	chatID, res, err := ParseAnchorResolution("!deleted-events:beeper.local=keep-history")
+	chatID, res, err := beeper.ParseAnchorResolution("!deleted-events:beeper.local=keep-history")
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: res},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
 	assert.Equal(0, applied.AnchorsArmed)
 
 	for i := range 2 {
-		sum, serr := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+		sum, serr := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 		require.NoError(serr, "consecutive sync %d must not pause when all retired rows are deleted upstream and live has only events", i+1)
 		assert.Equal(int64(0), sum.MessagesAdded)
 	}
@@ -2841,7 +2842,7 @@ func TestReanchorKeepHistoryAllArchivedDeletedAndEventOnlyLiveResumesConsecutive
 	f.AppendMsg("!deleted-events:beeper.local", beepertest.Message{
 		ID: "live-new", SortKey: 103, Timestamp: base.Add(3 * time.Minute), Text: "fresh after deleted", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.MessagesAdded)
 
@@ -2849,8 +2850,8 @@ func TestReanchorKeepHistoryAllArchivedDeletedAndEventOnlyLiveResumesConsecutive
 		{ID: "reinstall-1", SortKey: 1, Timestamp: base.Add(4 * time.Minute), Text: "reinstalled", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	ch.LastActivity = base.Add(4 * time.Minute)
-	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
-	require.ErrorIs(err, ErrNeedsReanchor)
+	_, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
+	require.ErrorIs(err, beeper.ErrNeedsReanchor)
 }
 
 func TestReanchorKeepHistorySkipsOlderMessagesBehindDeepEventOnlyHead(t *testing.T) {
@@ -2874,10 +2875,10 @@ func TestReanchorKeepHistorySkipsOlderMessagesBehindDeepEventOnlyHead(t *testing
 		LastActivity: base,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// After reinstall, live chat has >25 pages of non-persisted events at the
@@ -2902,12 +2903,12 @@ func TestReanchorKeepHistorySkipsOlderMessagesBehindDeepEventOnlyHead(t *testing
 	ch.Msgs = msgs
 	ch.LastActivity = base.Add(30 * time.Minute)
 
-	chatID, res, err := ParseAnchorResolution("!deep-kh:beeper.local=keep-history")
+	chatID, res, err := beeper.ParseAnchorResolution("!deep-kh:beeper.local=keep-history")
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: res},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
@@ -2918,7 +2919,7 @@ func TestReanchorKeepHistorySkipsOlderMessagesBehindDeepEventOnlyHead(t *testing
 		ID: "live-new", SortKey: 200, Timestamp: base.Add(35 * time.Minute), Text: "after recovery", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
 
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.MessagesAdded, "only the genuinely newer message after keep-history should be imported")
 
@@ -2950,10 +2951,10 @@ func TestReanchorBackfillWithLimitAdvancesPastDeepEventOnlyHead(t *testing.T) {
 		LastActivity: base,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// 27 event-only pages ahead of an older persisted message.
@@ -2974,12 +2975,12 @@ func TestReanchorBackfillWithLimitAdvancesPastDeepEventOnlyHead(t *testing.T) {
 	ch.Msgs = msgs
 	ch.LastActivity = base.Add(30 * time.Minute)
 
-	chatID, res, err := ParseAnchorResolution("!deep-bf:beeper.local=backfill")
+	chatID, res, err := beeper.ParseAnchorResolution("!deep-bf:beeper.local=backfill")
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: res},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: res},
 	})
 	require.NoError(err)
 	assert.True(applied.Applied)
@@ -2988,7 +2989,7 @@ func TestReanchorBackfillWithLimitAdvancesPastDeepEventOnlyHead(t *testing.T) {
 	// UnverifiedBackfillCursor instead of restarting from page 1.
 	var totalAdded int64
 	for range 4 {
-		sum, serr := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true, Limit: 10})
+		sum, serr := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true, Limit: 10})
 		require.NoError(serr)
 		totalAdded += sum.MessagesAdded
 	}
@@ -2998,9 +2999,9 @@ func TestReanchorBackfillWithLimitAdvancesPastDeepEventOnlyHead(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE source_message_id = 'live-older'`).Scan(&importedCount))
 	assert.Equal(1, importedCount)
 
-	src, err := st.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, "signal")
+	src, err := st.GetSourceByTypeAndIdentifier(ctx, beeper.SourceTypeBeeper, "signal")
 	require.NoError(err)
-	state, err := imp.loadResumeState(ctx, src.ID, false)
+	state, err := imp.LoadResumeState(ctx, src.ID, false)
 	require.NoError(err)
 	require.NotNil(state.Chats["!deep-bf:beeper.local"])
 	assert.Empty(state.Chats["!deep-bf:beeper.local"].UnverifiedBackfillCursor, "completed backfill must clear UnverifiedBackfillCursor")
@@ -3011,8 +3012,8 @@ func TestReanchorBackfillWithLimitAdvancesPastDeepEventOnlyHead(t *testing.T) {
 		{ID: "reinstall-1", SortKey: 1, Timestamp: base.Add(40 * time.Minute), Text: "reinstalled", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	ch.LastActivity = base.Add(40 * time.Minute)
-	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
-	require.ErrorIs(err, ErrNeedsReanchor)
+	_, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
+	require.ErrorIs(err, beeper.ErrNeedsReanchor)
 }
 
 func TestReanchorKeepHistoryReconnectRetryDoesNotFailOrSkipLaterChats(t *testing.T) {
@@ -3045,10 +3046,10 @@ func TestReanchorKeepHistoryReconnectRetryDoesNotFailOrSkipLaterChats(t *testing
 		LastActivity: base,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Put 27 event-only pages ahead of live-orig-1 in !a-retry so keep-history
@@ -3072,14 +3073,14 @@ func TestReanchorKeepHistoryReconnectRetryDoesNotFailOrSkipLaterChats(t *testing
 	f.Chat("!a-retry:beeper.local").Msgs = retryMsgs
 	f.Chat("!a-retry:beeper.local").LastActivity = base.Add(35 * time.Minute)
 
-	chatA, resA, err := ParseAnchorResolution("!a-retry:beeper.local=keep-history")
+	chatA, resA, err := beeper.ParseAnchorResolution("!a-retry:beeper.local=keep-history")
 	require.NoError(err)
-	chatB, resB, err := ParseAnchorResolution("!b-later:beeper.local=keep-history")
+	chatB, resB, err := beeper.ParseAnchorResolution("!b-later:beeper.local=keep-history")
 	require.NoError(err)
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID: "signal",
 		Apply:     true,
-		Resolutions: map[string]AnchorResolution{
+		Resolutions: map[string]beeper.AnchorResolution{
 			chatA: resA,
 			chatB: resB,
 		},
@@ -3097,7 +3098,7 @@ func TestReanchorKeepHistoryReconnectRetryDoesNotFailOrSkipLaterChats(t *testing
 	f.FailMessageListCursor["!a-retry:beeper.local"] = "100"
 	f.Mu.Unlock()
 
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.ErrorContains(err, "partial Beeper sync: 1 fetch error(s)")
 	assert.False(sum.Stopped)
 	assert.Equal(int64(1), sum.FetchErrors, "neighbor-page fetch failure must be recorded")
@@ -3129,10 +3130,10 @@ func TestReanchorFullSyncSkipsTimestamplessLiveWhenRetiredTimestamplessExists(t 
 		LastActivity: base,
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Ensure old-nots has sent_at = NULL in storage while old-ts has a timestamp.
@@ -3147,13 +3148,13 @@ func TestReanchorFullSyncSkipsTimestamplessLiveWhenRetiredTimestamplessExists(t 
 		{ID: "live-ts", SortKey: 102, Timestamp: base, Text: "has timestamp", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true})
 	require.NoError(err)
 	assert.True(applied.Applied)
 	assert.Equal(1, applied.MatchedChats)
 
 	// --full must NOT silently duplicate live-nots while retired old-nots exists.
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(0), sum.MessagesAdded, "timestampless live message must not duplicate retired timestampless row")
 	require.Len(sum.SkippedRetiredMatches, 1)
@@ -3164,17 +3165,17 @@ func TestReanchorFullSyncSkipsTimestamplessLiveWhenRetiredTimestamplessExists(t 
 	assert.Equal(2, totalCount)
 
 	// Explicit --anchor <chat>=backfill allows importing live-nots separately.
-	chatID, bfRes, err := ParseAnchorResolution("!mixed-ts:beeper.local=backfill")
+	chatID, bfRes, err := beeper.ParseAnchorResolution("!mixed-ts:beeper.local=backfill")
 	require.NoError(err)
-	appliedBF, err := imp.Reanchor(ctx, ReanchorOptions{
+	appliedBF, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: bfRes},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: bfRes},
 	})
 	require.NoError(err)
 	assert.True(appliedBF.Applied)
 
-	sumBF, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sumBF, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.GreaterOrEqual(sumBF.MessagesAdded, int64(1), "explicit backfill must allow importing timestampless message")
 	var liveNoTSCount int
@@ -3203,10 +3204,10 @@ func TestReanchorFullSyncSkipsSenderlessMessageOutsideOverlapWindow(t *testing.T
 		LastActivity: base.Add(10 * time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
+	imp, st, done := beeper.NewTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
 	// Reassign IDs; re-anchor with ArchivedWindowLimit=1 matches old-anchor
@@ -3217,14 +3218,14 @@ func TestReanchorFullSyncSkipsSenderlessMessageOutsideOverlapWindow(t *testing.T
 		{ID: "live-anchor", SortKey: 102, Timestamp: base.Add(10 * time.Minute), Text: "anchor msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
 	require.NoError(err)
 	assert.True(applied.Applied)
 	assert.Equal(1, applied.MatchedChats)
 
 	// --full must treat the senderless message as uncertain and skip it rather
 	// than silently duplicating the retired senderless row.
-	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
+	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", Full: true, NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(0), sum.MessagesAdded, "senderless live message must not duplicate retired senderless row")
 	require.Len(sum.SkippedRetiredMatches, 1)
@@ -3235,17 +3236,17 @@ func TestReanchorFullSyncSkipsSenderlessMessageOutsideOverlapWindow(t *testing.T
 	assert.Equal(2, totalCount)
 
 	// Explicit --anchor <chat>=backfill allows importing live-system separately.
-	chatID, bfRes, err := ParseAnchorResolution("!senderless:beeper.local=backfill")
+	chatID, bfRes, err := beeper.ParseAnchorResolution("!senderless:beeper.local=backfill")
 	require.NoError(err)
-	appliedBF, err := imp.Reanchor(ctx, ReanchorOptions{
+	appliedBF, err := imp.Reanchor(ctx, beeper.ReanchorOptions{
 		AccountID:   "signal",
 		Apply:       true,
-		Resolutions: map[string]AnchorResolution{chatID: bfRes},
+		Resolutions: map[string]beeper.AnchorResolution{chatID: bfRes},
 	})
 	require.NoError(err)
 	assert.True(appliedBF.Applied)
 
-	sumBF, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	sumBF, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.GreaterOrEqual(sumBF.MessagesAdded, int64(1), "explicit backfill must allow importing senderless message")
 	var liveSystemCount int
