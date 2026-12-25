@@ -139,7 +139,7 @@ func messageIDList(id string) []string {
 	return []string{id}
 }
 
-var surname = regexp.MustCompile(`("(?:\\.|[^"\\])*")|(^|[,;])[^,;<>"@()]+,((?:"[^"]*"|[^,;<>"@()])*<)`) // Quoted text, or "Smith,".
+var surname = regexp.MustCompile(`("(?:\\.|[^"\\])*")|(^|[,;])[^,;<>"@()]+,(\s*(?:"[^"]+"|[^,;<>"@()\s])(?:"[^"]*"|[^,;<>"@()])*<)`) // Quoted text, or "Smith,".
 
 // parseAddresses retries a list with each "Smith, Bob <...>" read as Bob, and returns what it parsed.
 func parseAddresses(value string) ([]*mail.Address, string, error) {
@@ -215,14 +215,22 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		_, ok := excluded[store.NormalizeIdentifierForCompare(address.Address)]
 		return ok
 	}
+	other := func(a *mail.Address) bool { return !self(a) }
+	var parentTo, parentCc []*mail.Address
+	loadRecipients := func() (err error) {
+		if parentTo, err = HeaderAddresses(header, "To"); err != nil || !options.ReplyAll {
+			return err
+		}
+		parentCc, err = HeaderAddresses(header, "Cc")
+		return err
+	}
 	replyTo, absent := header.Get("Reply-To"), header["Reply-To"] == nil
 	if options.Sent && !absent {
 		if sender := trailingAddress(header.Get("From")); sender != nil && self(sender) {
-			recipients, err := HeaderAddresses(header, "To")
-			if err != nil {
+			if err := loadRecipients(); err != nil {
 				return nil, nil, err
 			}
-			if slices.ContainsFunc(recipients, func(a *mail.Address) bool { return !self(a) }) {
+			if slices.ContainsFunc(parentTo, other) || slices.ContainsFunc(parentCc, other) {
 				replyTo = sender.String()
 			}
 		}
@@ -252,7 +260,7 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		}
 	}
 	if !options.ReplyAll {
-		if slices.ContainsFunc(primary, func(a *mail.Address) bool { return !self(a) }) {
+		if slices.ContainsFunc(primary, other) {
 			return primary, nil, nil
 		}
 		if !absent {
@@ -262,16 +270,8 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 			}
 		}
 	}
-	parentTo, err := HeaderAddresses(header, "To")
-	if err != nil {
+	if err := loadRecipients(); err != nil {
 		return nil, nil, err
-	}
-	var parentCc []*mail.Address
-	if options.ReplyAll {
-		parentCc, err = HeaderAddresses(header, "Cc")
-		if err != nil {
-			return nil, nil, err
-		}
 	}
 	seen := make(map[string]struct{}, len(primary)+len(parentTo)+len(parentCc))
 	appendVisible := func(dst []*mail.Address, addresses []*mail.Address) []*mail.Address {

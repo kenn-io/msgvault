@@ -206,6 +206,8 @@ func TestReplyAllDamagedHeaders(t *testing.T) {
 		{`bob@example.org; "Carl"`, true},
 		{"Alice; Bob <bob@example.org>", true}, {"Doe, bob@example.org", true},
 		{"alice, carol, Bob <bob@example.org>", true},
+		{"broken, <bob@example.org>", true},
+		{"broken,<bob@example.org>", true},
 		{`Smith, Bob <a@example.org>, "b"@example.org`, false},
 		{"a@example.org; wrong@example.org (work) <b@example.org>;", false},
 	} {
@@ -293,4 +295,13 @@ func TestReplyToSentMessageWithDamagedToFails(t *testing.T) {
 	raw := "From: me@example.org\r\nTo: friend@example.org, broken\r\nReply-To: team@example.org\r\n\r\nbody"
 	_, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{Sent: true}, time.Now(), "reply@example.org")
 	require.ErrorContains(t, err, "original message's To line")
+}
+
+func TestReplyAllToSentMessageWithCcRecipientIgnoresReplyTo(t *testing.T) {
+	raw := "From: me@example.org\r\nTo: me@example.org\r\nCc: bob@example.org\r\nReply-To: team@example.org\r\n\r\nbody"
+	d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{ReplyAll: true, Sent: true}, time.Now(), "reply@example.org")
+	require.NoError(t, err)
+	assert.Empty(t, d.Parsed.To)
+	require.Len(t, d.Parsed.Cc, 1)
+	assert.Equal(t, "bob@example.org", d.Parsed.Cc[0].Email)
 }
