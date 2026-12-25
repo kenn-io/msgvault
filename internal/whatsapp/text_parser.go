@@ -21,8 +21,6 @@ import (
 // clocks, and either Android's dash or iOS's brackets. Never guess date order.
 var textHeader = regexp.MustCompile(`^(\[?)([0-9]{1,4}[/.-][0-9]{1,2}[/.-][0-9]{1,4})(,?) ([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:[ \x{00a0}\x{202f}]+(?:[AaPp][Mm]|[AaPp]\. ?[Mm]\.))?)(\] | - )(.*)$`)
 
-var textClockStart = regexp.MustCompile(`^[0-9]{1,2}:[0-9]{2}`)
-
 // A date, clock, and separator may mark an unfamiliar header.
 var textDateStart = regexp.MustCompile(`^[\s\p{Z}]*\[?[\s\p{Z}]*(?:\p{Nd}{1,4}[/.-]\p{Nd}{1,2}[/.-]\p{Nd}{1,4}|\p{Nd}{1,2}\.? \p{L}+\.? \p{Nd}{2,4}|\p{L}+\.? \p{Nd}{1,2},? \p{Nd}{4})[,،]?[\s\p{Z}]+\p{Nd}{1,2}[:.]\p{Nd}{2}(?:[:.]\p{Nd}{2})?(?:[\s\p{Z}]+(?:[AaPp][Mm]|[AaPp]\. ?[Mm]\.))?(?:[\s\p{Z}]+[-\p{Pd}][\s\p{Z}]+|\][\s\p{Z}]*|:[\s\p{Z}]+)`)
 var textNotice = regexp.MustCompile(`^(?:Messages and calls are end-to-end encrypted$|Messages to this chat and calls are now secured with end-to-end encryption$|.+ changed (?:the group (?:description|name|icon)|the subject)(?:$| )|.+ changed their phone number to a new number\. Tap to message or add the new number$|.+ cambió la descripción del grupo$|.+ hat den Gruppenbetreff geändert$|.+ created group "|You created (?:group|this group)(?:$| ))`)
@@ -153,13 +151,9 @@ func textHeaderConflict(first, match []string) string {
 	switch {
 	case match[3] != first[3]:
 		return "the comma after the date differs from line 1"
-	case match[3] != "":
-		return ""
 	// Without the comma, dated agenda text has the shape of a header.
-	case separator(match[2]) != separator(first[2]):
+	case match[3] == "" && separator(match[2]) != separator(first[2]):
 		return "the date separator differs from line 1"
-	case textClockStart.MatchString(match[6]):
-		return "it reads as a time range"
 	}
 	return ""
 }

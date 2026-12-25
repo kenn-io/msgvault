@@ -143,11 +143,11 @@ date order or timezone.
   payload` and iOS `[date, time] payload` headers, with or without the comma
   after the date, and multiline bodies. One export must use the comma on every
   header or on none. Without it, a later line that starts with a date and time
-  also fails if its date separator differs from line 1's or a time follows the
-  dash, as in `14:00 - 16:00`. Unrecognized lines that start with a date,
-  numeric clock, and header separator fail preflight before opening the archive;
-  dated prose and clocks stay in the preceding message body. Inputs are bounded
-  to 128 MiB, 250,000 records, and 1 MiB per record.
+  also fails if its date separator differs from line 1's. Unrecognized lines
+  that start with a date, numeric clock, and header separator fail preflight
+  before opening the archive; dated prose and clocks stay in the preceding
+  message body. Inputs are bounded to 128 MiB, 250,000 records, and 1 MiB per
+  record.
 - **Media.** WhatsApp's `<attached: NAME>` and whole-line
   `NAME (file attached)` markers resolve inside `--media-dir` (regular files up
   to 100 MiB, rejecting path traversal and symlinks outside the directory).
