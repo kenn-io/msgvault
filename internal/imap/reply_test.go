@@ -204,6 +204,8 @@ func TestReplyAllDamagedHeaders(t *testing.T) {
 		{"bob@example.org Carl <carl@example.org>", true},
 		{`bob@example.org; "Carl"`, true},
 		{"Alice; Bob <bob@example.org>", true}, {"Doe, bob@example.org", true},
+		{"alice, carol, Bob <bob@example.org>", true},
+		{`Smith, Bob <a@example.org>, "b"@example.org`, false},
 		{"a@example.org; wrong@example.org (work) <b@example.org>;", false},
 	} {
 		raw := "From: sender@example.org\r\nTo: " + tc.value + "\r\nCc: \r\n\r\nbody"
@@ -232,13 +234,21 @@ func TestReplyToSentMessage(t *testing.T) {
 		{"me@example.org", "<>", "Reply-To: team@example.org\r\n", "me@example.org"},
 		{"friend@example.org", "me@example.org", "Reply-To: team@example.org\r\n", "team@example.org"},
 		{"me@example.org", "Smith, Bob <bob@example.org>", "", "bob@example.org"},
+		{"me@example.org", "friend@example.org", "Reply-To: <>\r\n", "friend@example.org"},
+		{"me@example.org", "friend@example.org", "Reply-To: Team, Sales <team@example.org>\r\n", "friend@example.org"},
+		{"friend@example.org, Me <me@example.org>", "other@example.org", "Reply-To: team@example.org\r\n", "team@example.org"},
 		{"Smith, Ann <me@example.org>", "friend@example.org", "Reply-To: me@example.org\r\n", "friend@example.org"},
 	} {
 		raw := "From: " + tc.from + "\r\nTo: " + tc.to + "\r\n" + tc.replyTo + "\r\nbody"
-		d, err := BuildReply([]byte(raw), "me@example.org", "reply", time.Now(), "reply@example.org")
-		require.NoError(t, err)
-		require.Len(t, d.Parsed.To, 1)
-		assert.Equal(t, tc.want, d.Parsed.To[0].Email)
+		for _, all := range []bool{false, true} {
+			if all && strings.HasPrefix(tc.from, "friend@") {
+				continue
+			}
+			d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{ReplyAll: all}, time.Now(), "reply@example.org")
+			require.NoError(t, err)
+			require.Len(t, d.Parsed.To, 1)
+			assert.Equal(t, tc.want, d.Parsed.To[0].Email)
+		}
 	}
 }
 

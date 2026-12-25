@@ -154,11 +154,16 @@ func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 			for _, group := range msgmime.SplitAddressTokens(value, ';') {
 				token := ""
 				for _, part := range msgmime.SplitAddressTokens(group, ',') {
+					// Stripping would erase a quoted mailbox such as "a, b"@example.org.
+					if address, err := parentAddressParser.Parse(part); err == nil && token == "" {
+						addresses = append(addresses, address)
+						continue
+					}
 					clean, _ := msgmime.StripAddressDecorations(part)
 					if token = strings.TrimSpace(token + clean); token == "" {
 						continue
 					}
-					if !strings.ContainsAny(token, `@<"`) {
+					if !strings.ContainsAny(token, `@<",`) {
 						token += ", " // An unquoted "Smith, Bob <...>" is one entry.
 						continue
 					}
@@ -195,11 +200,41 @@ func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 }
 
 func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, options ReplyOptions) (to, cc []*mail.Address, err error) {
+	excluded := make(map[string]struct{}, len(options.SelfAddresses)+1)
+	excluded[store.NormalizeIdentifierForCompare(from.Address)] = struct{}{}
+	for _, address := range options.SelfAddresses {
+		parsed, parseErr := mail.ParseAddress(strings.TrimSpace(address))
+		key := strings.TrimSpace(address)
+		if parseErr == nil && parsed != nil {
+			key = parsed.Address
+		}
+		if key != "" {
+			excluded[store.NormalizeIdentifierForCompare(key)] = struct{}{}
+		}
+	}
+
+	// Reply-To says where answers go, not who wrote the message.
+	authors, authorsErr := parentAddressParser.ParseList(header.Get("From"))
+	if authorsErr != nil {
+		if sender := trailingAddress(header.Get("From")); sender != nil {
+			authors = []*mail.Address{sender}
+		}
+	}
+	own := len(authors) > 0 && !slices.ContainsFunc(authors, func(a *mail.Address) bool {
+		_, ok := excluded[store.NormalizeIdentifierForCompare(a.Address)]
+		return !ok
+	})
 	replyTo, absent := header.Get("Reply-To"), header["Reply-To"] == nil
 	if replyTo == "" {
 		replyTo = header.Get("From")
 	}
-	primary, parseErr := parentAddressParser.ParseList(replyTo)
+	var primary []*mail.Address
+	var parseErr error
+	if own {
+		primary = authors[:1] // Your own Reply-To can't block a follow-up.
+	} else {
+		primary, parseErr = parentAddressParser.ParseList(replyTo)
+	}
 	if parseErr != nil && absent {
 		// Only recover From, and only to an address the archive reads there.
 		sender := trailingAddress(replyTo)
@@ -217,28 +252,6 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 			return nil, nil, fmt.Errorf("parent has invalid reply address: %w", err)
 		}
 	}
-	excluded := make(map[string]struct{}, len(options.SelfAddresses)+1)
-	excluded[store.NormalizeIdentifierForCompare(from.Address)] = struct{}{}
-	for _, address := range options.SelfAddresses {
-		parsed, parseErr := mail.ParseAddress(strings.TrimSpace(address))
-		key := strings.TrimSpace(address)
-		if parseErr == nil && parsed != nil {
-			key = parsed.Address
-		}
-		if key != "" {
-			excluded[store.NormalizeIdentifierForCompare(key)] = struct{}{}
-		}
-	}
-
-	// Reply-To says where answers go, not who wrote the message.
-	sender, senderErr := parentAddressParser.Parse(header.Get("From"))
-	if senderErr != nil {
-		sender = trailingAddress(header.Get("From"))
-	}
-	own := false
-	if sender != nil {
-		_, own = excluded[store.NormalizeIdentifierForCompare(sender.Address)]
-	}
 	if !options.ReplyAll && !own {
 		return primary, nil, nil
 	}
@@ -253,11 +266,9 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 			return nil, nil, err
 		}
 	}
-	if !options.ReplyAll {
-		// Following up on your own message goes to the people it was sent to.
-		if primary = parentTo; len(primary) == 0 {
-			primary = []*mail.Address{sender}
-		}
+	// Following up on your own message goes to the people it was sent to.
+	if own && len(parentTo) > 0 {
+		primary = parentTo
 	}
 	seen := make(map[string]struct{}, len(primary)+len(parentTo)+len(parentCc))
 	appendVisible := func(dst []*mail.Address, addresses []*mail.Address) []*mail.Address {
