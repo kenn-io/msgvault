@@ -1,4 +1,4 @@
-package render
+package relationship
 
 import (
 	"strings"
@@ -10,11 +10,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/render"
 	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestRelationshipHeatmapCellsHaveFixedWidthAcrossAllLevelsAndFuture(t *testing.T) {
-	styles := NewStyles(true)
+	styles := render.NewStyles(true)
 	levels := []identityindex.HeatLevel{
 		identityindex.HeatNone,
 		identityindex.HeatFirstQuartile,
@@ -24,25 +25,25 @@ func TestRelationshipHeatmapCellsHaveFixedWidthAcrossAllLevelsAndFuture(t *testi
 	}
 	for _, noColor := range []bool{false, true} {
 		for _, level := range levels {
-			cell := relationshipHeatCell(styles, level, false, noColor)
-			assert.Equal(t, relationshipHeatCellWidth, lipgloss.Width(cell),
+			cell := heatCell(styles, level, false, noColor)
+			assert.Equal(t, heatCellWidth, lipgloss.Width(cell),
 				"level %s noColor=%v", level, noColor)
 		}
-		assert.Equal(t, relationshipHeatCellWidth,
-			lipgloss.Width(relationshipHeatCell(styles, identityindex.HeatNone, true, noColor)))
+		assert.Equal(t, heatCellWidth,
+			lipgloss.Width(heatCell(styles, identityindex.HeatNone, true, noColor)))
 	}
 }
 
 func TestRelationshipHeatmapWideUsesSundayRowsMonthsAndAlignedSummary(t *testing.T) {
 	assert := assert.New(t)
 	calendar := tuitest.RelationshipCalendar()
-	calendar.Days = relationshipElapsedDays(calendar.Year, time.Date(2026, 8, 22, 0, 0, 0, 0, time.UTC))
+	calendar.Days = elapsedDays(calendar.Year, time.Date(2026, 8, 22, 0, 0, 0, 0, time.UTC))
 	calendar.Days[1].Level = identityindex.HeatFirstQuartile
 	calendar.Days[2].Level = identityindex.HeatSecondQuartile
 	calendar.Days[3].Level = identityindex.HeatThirdQuartile
 	calendar.Days[4].Level = identityindex.HeatFourthQuartile
 
-	lines := RelationshipHeatmapLines(calendar, 120, NewStyles(true), true)
+	lines := heatmapLines(calendar, 120, render.NewStyles(true), true)
 	view := strings.Join(lines, "\n")
 	require.NotEmpty(t, lines)
 	assert.Contains(lines[0], "● Relationship")
@@ -65,7 +66,7 @@ func TestRelationshipHeatmapWideUsesSundayRowsMonthsAndAlignedSummary(t *testing
 func TestRelationshipHeatmapNarrowStacksEqualSizedHalfYearsAndLeavesFutureBlank(t *testing.T) {
 	assert := assert.New(t)
 	calendar := tuitest.RelationshipCalendar()
-	lines := RelationshipHeatmapLines(calendar, 70, NewStyles(true), true)
+	lines := heatmapLines(calendar, 70, render.NewStyles(true), true)
 	view := strings.Join(lines, "\n")
 	assert.Contains(view, "Jan")
 	assert.Contains(view, "Jun")
@@ -82,9 +83,9 @@ func TestRelationshipHeatmapNarrowStacksEqualSizedHalfYearsAndLeavesFutureBlank(
 	assert.NotContains(view, "No interactions in 2026.")
 
 	empty := tuitest.RelationshipCalendar()
-	empty.Days = relationshipElapsedDays(2026, time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC))
+	empty.Days = elapsedDays(2026, time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC))
 	assert.Contains(strings.Join(
-		RelationshipHeatmapLines(empty, 70, NewStyles(true), true), "\n",
+		heatmapLines(empty, 70, render.NewStyles(true), true), "\n",
 	), "No interactions in 2026.")
 }
 
@@ -99,7 +100,7 @@ func TestRelationshipHeatmapYearLabel(t *testing.T) {
 		t.Run(tt.timezone, func(t *testing.T) {
 			calendar := tuitest.RelationshipCalendar()
 			calendar.Timezone = tt.timezone
-			lines := RelationshipHeatmapLines(calendar, 120, NewStyles(true), true)
+			lines := heatmapLines(calendar, 120, render.NewStyles(true), true)
 			require.NotEmpty(t, lines)
 			assert.True(t, strings.HasSuffix(lines[0], tt.want), "year is unbracketed and right aligned with UTC labeled")
 		})
@@ -107,17 +108,17 @@ func TestRelationshipHeatmapYearLabel(t *testing.T) {
 }
 
 func TestRelationshipHeatmapSupportsFiftyThreeAndFiftyFourWeekYears(t *testing.T) {
-	assert.Equal(t, 4+53*relationshipHeatCellWidth, relationshipHeatPanelWidth(relationshipHeatPanel{
+	assert.Equal(t, 4+53*heatCellWidth, heatPanelWidth(heatPanel{
 		start: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 		end:   time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC),
 	}))
-	assert.Equal(t, 4+54*relationshipHeatCellWidth, relationshipHeatPanelWidth(relationshipHeatPanel{
+	assert.Equal(t, 4+54*heatCellWidth, heatPanelWidth(heatPanel{
 		start: time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC),
 		end:   time.Date(2028, 12, 31, 0, 0, 0, 0, time.UTC),
 	}))
 }
 
-func relationshipElapsedDays(year int, end time.Time) []query.RelationshipCalendarDay {
+func elapsedDays(year int, end time.Time) []query.RelationshipCalendarDay {
 	days := make([]query.RelationshipCalendarDay, 0, end.YearDay())
 	for day := time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC); !day.After(end); day = day.AddDate(0, 0, 1) {
 		days = append(days, query.RelationshipCalendarDay{Date: day.Format(time.DateOnly)})

@@ -113,7 +113,7 @@ func TestMediaSearchCLIDaemonRoundTrip(t *testing.T) {
 			}))
 			t.Cleanup(daemon.Close)
 			command := newMediaCmd(func(context.Context) (*daemonclient.Client, func(), error) {
-				client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true})
+				client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true, HTTPClient: daemon.Client()})
 				return client, func() {
 					if client != nil {
 						_ = client.Close()
@@ -157,7 +157,7 @@ func TestMediaSearchCLIAlignsWideFilenames(t *testing.T) {
 	}))
 	t.Cleanup(daemon.Close)
 	command := newMediaCmd(func(context.Context) (*daemonclient.Client, func(), error) {
-		client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true})
+		client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true, HTTPClient: daemon.Client()})
 		return client, func() {
 			if client != nil {
 				_ = client.Close()

@@ -1007,9 +1007,13 @@ func staleStoredCredentialIDs(committed *config.Config, credentials providercred
 			ids = append(ids, binding.credentialID)
 		}
 	}
+	// Removal or a readable address elsewhere severs a key; invalid settings do not.
+	providers := committed.People.Enrichment.Providers
 	for _, id := range credentials.StoredPersonEnrichmentIDs() {
-		binding, ok := providerCredentialBindingForID(committed, id)
-		if !ok || storedCredentialOriginMismatch(credentials, id, binding.endpoint) {
+		if !slices.ContainsFunc(providers, func(p personenrichment.ProviderConfig) bool {
+			return providercredentials.PersonEnrichmentID(p.Name) == id &&
+				(safePublicProviderEndpoint(p.Endpoint) == "" || !storedCredentialOriginMismatch(credentials, id, p.Endpoint))
+		}) {
 			ids = append(ids, id)
 		}
 	}

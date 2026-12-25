@@ -573,6 +573,11 @@ func postgresConnConfig(dbURL string, readOnly bool) (*pgx.ConnConfig, error) {
 		connConfig.RuntimeParams = map[string]string{}
 	}
 	connConfig.RuntimeParams["statement_timeout"] = "30s"
+	// Generated search and meeting SQL has hundreds of subplans. Once the
+	// planner's cost estimate crosses jit_above_cost, compiling them takes far
+	// longer than running them, and LLVM ignores cancellation, so
+	// statement_timeout cannot stop it.
+	connConfig.RuntimeParams["jit"] = "off"
 	// Raise pgvector's HNSW ef_search so the vector backend's over-fetch
 	// (inner ORDER BY <=> LIMIT) is not silently capped at the pgvector
 	// default of 40. The fused ANN path issues the largest inner LIMIT —

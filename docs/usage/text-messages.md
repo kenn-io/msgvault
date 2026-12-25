@@ -636,6 +636,11 @@ leading `@` removed so refreshed downloads for the same account share one
 source (`instagram_export`). `--self-name` marks sent messages only on an exact
 decoded display-name match and does not confirm a contact identity.
 
+Instagram names every deleted account "Instagram User", so each chat with one
+gets its own person. Import the same export again to separate deleted accounts
+that an earlier import mixed together. Two deleted accounts in one group still
+count as one person.
+
 Each run rereads the export using content-derived message keys, adding new
 messages and retrying missing media without deleting archived messages or
 stored media. `--limit N` caps new messages per run (`0` imports all; negatives
@@ -975,6 +980,11 @@ filename is reported missing, never guessed.
 After independently verifying which local file belongs to that reference, restore
 its referenced `export_name` within the conversation directory and replay to
 repair the missing media slot.
+
+Takeout can give the same attachment a different `export_name` in a later export,
+and give its old name to another message's file. Replay then follows the original
+message's own `original_name` in the later export. If either export omits that
+name or repeats it within the message, the attachment stays missing.
 
 Output reports supplied conversations and messages, additions, duplicates,
 unsupported records, unknown senders, unparsed dates, unsupported roster members,

@@ -20,6 +20,8 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/contactform"
+	"go.kenn.io/msgvault/internal/tui/directory"
 	"go.kenn.io/msgvault/internal/tui/render"
 	"go.kenn.io/msgvault/internal/tui/settings"
 	"go.kenn.io/msgvault/internal/update"
@@ -562,10 +564,6 @@ func New(engine query.Engine, opts Options) Model {
 	timelineMeetingDetailInput.Placeholder = "find in transcript"
 	timelineMeetingDetailInput.CharLimit = 200
 	timelineMeetingDetailInput.SetWidth(40)
-	peopleInput := textinput.New()
-	peopleInput.Placeholder = "search names and identifiers"
-	peopleInput.CharLimit = 200
-	peopleInput.SetWidth(50)
 
 	aggLimit := opts.AggregateLimit
 	if aggLimit == 0 {
@@ -629,7 +627,7 @@ func New(engine query.Engine, opts Options) Model {
 		},
 		timelineState: timelineState{meeting: meetingState{detailSearchInput: timelineMeetingDetailInput}},
 		peopleState: peopleState{
-			searchInput: peopleInput, location: time.Local,
+			directory: directory.New(), location: time.Local,
 			parkedMeetingState: meetingState{detailSearchInput: peopleMeetingDetailInput},
 		},
 		pageSize:      20,
@@ -2354,7 +2352,7 @@ func (m Model) settingsShortcutAvailable() bool {
 	}
 	switch m.mode {
 	case modePeople:
-		if m.peopleState.form.overlay != peopleOverlayNone || m.peopleState.searchActive {
+		if m.peopleState.form.Overlay != contactform.None || m.peopleState.directory.SearchActive {
 			return false
 		}
 		if (m.peopleState.level == peopleLevelMessage ||
