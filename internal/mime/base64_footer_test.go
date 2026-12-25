@@ -158,6 +158,7 @@ func TestParseDoesNotTakeDamagedNonASCIIForFooter(t *testing.T) {
 		{"wrong charset after the damage", "utf-8", "SGVsbG8g\n!Q2Fm6SEh\n", "Hello Café!!"},
 		{"wrong charset before more damage", "utf-8", "SGVsbG8g\n!Q2Fm6SEh\n!bGlz\n!dCEh\n", "Hello Café!!list!!"},
 		{"windows-1252 quotes declared as iso-8859-1", "iso-8859-1", "SGVsbG8g\n!k4A1lCAxMKCA\n", "Hello “€5” 10\u00a0€"},
+		{"padded data in lowercase", "utf-8", "SGVsbG8g\n!cmlzaw==\n", "Hello risk"},
 		{"unusual charset label", "iso8859_5", "v+DY0tXi\n!INLh1dwh\n", "Привет всем!"},
 		{"zero byte", "utf-8", "SGVsbG8g\n!YmVmb3JldG9rZW4AYWZ0ZXJ0b2tlbg==\n", "Hello beforetoken\uFFFDaftertoken"},
 	} {

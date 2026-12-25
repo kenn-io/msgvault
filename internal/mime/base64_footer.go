@@ -100,8 +100,9 @@ const maxBase64Ends = 8
 
 // lowerCaseWord matches a whole run of base64 characters that is a word in lower
 // case, with or without a capital first letter. Encoded data mixes capitals and
-// digits into its letters. A run of fewer than five can be the end of the data.
-var lowerCaseWord = regexp.MustCompile(`(?:^|[^A-Za-z0-9+/])[A-Za-z][a-z]{4,}(?:[^A-Za-z0-9+/]|$)`)
+// digits into its letters. A run of fewer than five can be the end of the data, and
+// so can one with padding after it.
+var lowerCaseWord = regexp.MustCompile(`(?:^|[^A-Za-z0-9+/])[A-Za-z][a-z]{4,}(?:[^A-Za-z0-9+/=]|$)`)
 
 // looksEncoded reports whether a run of letters and digits changes between
 // capitals, lowercase letters, and digits at least twice, as encoded data does. A
