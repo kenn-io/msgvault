@@ -70,6 +70,7 @@ is selected automatically; otherwise repeat --guild with the desired guild IDs.`
 	}
 	cmd.Flags().StringVar(&opts.OAuthApp, "oauth-app", "", "Discord bot credential binding label")
 	cmd.Flags().StringSliceVar(&opts.GuildIDs, "guild", nil, "Discord guild ID to register (repeatable)")
+	keepBlankItems(cmd.Flags(), "guild")
 	return cmd
 }
 

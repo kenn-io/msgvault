@@ -47,7 +47,7 @@ var agentTokenIssueCmd = &cobra.Command{
 		}
 		sourceIDs, err := parseAgentTokenSourceIDs(agentTokenSourceIDs)
 		if err != nil {
-			return err
+			return usageErr(cmd, err)
 		}
 		senderSelections, err := parseAgentTokenSenders(agentTokenSenders, "--sender")
 		if err != nil {
@@ -121,11 +121,14 @@ var agentTokenRevokeCmd = &cobra.Command{
 
 // parseAgentTokenSourceIDs parses the comma-separated source IDs flag.
 func parseAgentTokenSourceIDs(raw string) ([]int64, error) {
+	if raw == "" {
+		return nil, nil
+	}
 	var ids []int64
 	for part := range strings.SplitSeq(raw, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
-			continue
+			return nil, errors.New("invalid --source-ids: blank value")
 		}
 		id, err := strconv.ParseInt(part, 10, 64)
 		if err != nil {

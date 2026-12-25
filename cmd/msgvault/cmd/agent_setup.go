@@ -79,6 +79,7 @@ func agentCLIAvailable() bool {
 func init() {
 	setup := agentsetup.NewCommand(agentsetup.Options{SetupCommand: "msgvault agent setup", Items: agentSetupItems})
 	setup.PreRunE = refuseBlankFlags("agent")
+	keepBlankItems(setup.Flags(), "agent")
 	agentCmd.AddCommand(setup)
 	rootCmd.AddCommand(agentCmd)
 }

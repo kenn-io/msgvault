@@ -300,7 +300,7 @@ func newSyncChatwootCmd() *cobra.Command {
 	run := chatwootRunOptions{}
 	var inboxes []string
 	cmd := &cobra.Command{
-		Use: "sync-chatwoot [identifier]", PreRunE: refuseBlankFlags("inbox"), Short: "Sync Chatwoot inboxes",
+		Use: "sync-chatwoot [identifier]", PreRunE: refuseBlankSelector("identifier", "inbox"), Short: "Sync Chatwoot inboxes",
 		Long: "Sync selected registered inboxes, or all configured profiles with no identifier. With several profiles, --inbox requires an identifier. Discover new messages through activity scans, resume unfinished history, and recheck recent files and calls for seven days. Daily reconciliation recovers messages committed out of order. --limit bounds history; artifact refreshes run additionally.",
 		Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			if run.Limit < 0 {
@@ -351,6 +351,7 @@ func newSyncChatwootCmd() *cobra.Command {
 			return errors.Join(errs...)
 		}}
 	cmd.Flags().StringSliceVar(&inboxes, "inbox", nil, "inbox ID to sync (repeatable; requires identifier with several profiles; default: included registered inboxes)")
+	keepBlankItems(cmd.Flags(), "inbox")
 	cmd.Flags().IntVar(&run.Limit, "limit", 0, "max history messages per conversation this run; artifact refreshes are additional (0 = no limit)")
 	cmd.Flags().BoolVar(&run.Full, "full", false, "reread all history and update existing rows in place")
 	cmd.Flags().BoolVar(&run.NoMedia, "no-media", false, "defer attachment downloads this run; recent files retry on later syncs")

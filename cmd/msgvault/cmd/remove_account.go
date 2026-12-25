@@ -52,7 +52,7 @@ var removeAccountBeforeDiscordLifecycleLockHook func()
 func newRemoveAccountCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     removeAccountCommandName + " [account]",
-		PreRunE: refuseBlankFlags("type"),
+		PreRunE: refuseBlankSelector("account", "type"),
 		Short:   "Remove an account and all its data",
 		Long: `Remove an account and all associated messages, labels, and sync data
 from the local database. This is irreversible.

@@ -110,7 +110,7 @@ Examples:
 
 var syncGranolaCmd = &cobra.Command{
 	Use:     "sync-granola [identifier]",
-	PreRunE: refuseBlankFlags("after"),
+	PreRunE: refuseBlankSelector("identifier", "after"),
 	Short:   "Sync Granola meeting notes and transcripts",
 	Long: `Sync meeting notes and transcripts from Granola.
 

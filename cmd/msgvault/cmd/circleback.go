@@ -172,7 +172,7 @@ func runAddCirclebackLocal(cmd *cobra.Command, args []string) error {
 
 var syncCirclebackCmd = &cobra.Command{
 	Use:     "sync-circleback [identifier]",
-	PreRunE: refuseBlankFlags("after"),
+	PreRunE: refuseBlankSelector("identifier", "after"),
 	Short:   "Sync Circleback meetings, notes, and transcripts",
 	Long: `Sync meetings, notes, action items, and transcripts from Circleback.
 

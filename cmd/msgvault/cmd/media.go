@@ -102,6 +102,7 @@ func newMediaCmd(open func(context.Context) (*daemonclient.Client, func(), error
 	search.Flags().StringVar(&request.Mode, "mode", "lexical", "Search mode: lexical, semantic, or hybrid")
 	search.Flags().Int64Var(&request.PersonID, "person", 0, "Limit to one durable person")
 	search.Flags().StringSliceVar(&directions, "direction", nil, "Person relation: from_person, to_person, or group")
+	keepBlankItems(search.Flags(), "direction")
 	search.Flags().IntVarP(&request.Limit, "limit", "n", 20, "Maximum occurrences per list, 1 to 100")
 	search.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
 	clisearch.SetKeywords(search, "extracted document attachments")

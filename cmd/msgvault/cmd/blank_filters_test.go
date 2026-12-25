@@ -20,19 +20,19 @@ func TestBlankFiltersAreRefused(t *testing.T) {
 	}{
 		{[]string{"deduplicate"}, []string{"account", "collection"}},
 		{[]string{"delete-staged"}, []string{"account"}},
-		{[]string{"search", "term"}, []string{"account", "collection", "message-type"}},
+		{[]string{"search", "term"}, []string{"account", "collection", "message-type", "sort"}},
 		{[]string{"stats"}, []string{"account", "collection"}},
 		{[]string{"identity", "list"}, []string{"account", "collection"}},
 		{[]string{"list-senders"}, []string{"after", "before"}},
 		{[]string{"list-domains"}, []string{"after", "before"}},
 		{[]string{"list-labels"}, []string{"after", "before"}},
 		{[]string{"logs"}, []string{"run-id", "level", "grep"}},
-		{[]string{"meetings", "actions"}, []string{"after", "before", "domain", "assignee", "status", "query"}},
+		{[]string{"meetings", "actions"}, []string{"after", "before", "domain", "assignee", "status", "query", "cursor"}},
 		{[]string{"meetings", "metrics"}, []string{"after", "before", "domain"}},
-		{[]string{"multimodal", "search", "term"}, []string{"after", "before", "direction", "filename", "mime-prefix"}},
+		{[]string{"multimodal", "search", "term"}, []string{"after", "before", "direction", "filename", "mime-prefix", "cursor"}},
 		{[]string{"media", "search", "term"}, []string{"direction"}},
-		{[]string{"person", "files", "1"}, []string{"after", "before", "direction", "filename", "mime-family", "query"}},
-		{[]string{"person", "directory"}, []string{"address", "cadence", "category", "contact-state", "last-contact-after", "last-contact-before", "organization", "query"}},
+		{[]string{"person", "files", "1"}, []string{"after", "before", "direction", "filename", "mime-family", "query", "cursor"}},
+		{[]string{"person", "directory"}, []string{"address", "cadence", "category", "contact-state", "last-contact-after", "last-contact-before", "organization", "query", "sort", "cursor"}},
 		{[]string{"organization", "list"}, []string{"query"}},
 		{[]string{"organization", "attribute", "list", "1"}, []string{"definition"}},
 		{[]string{"attribute-definition", "list"}, []string{"object-type"}},
@@ -45,6 +45,8 @@ func TestBlankFiltersAreRefused(t *testing.T) {
 		{[]string{"timeline"}, []string{"date", "from", "to", "with", "around"}},
 		{[]string{"export-eml", "1"}, []string{"account"}},
 		{[]string{"export-messages", "--start=2026-07-20T00:00:00Z", "--end=2026-07-21T00:00:00Z"}, []string{"source", "message-type"}},
+		{[]string{"doctor", "fts"}, []string{"cursor"}},
+		{[]string{"repair-identity"}, []string{"type"}},
 		{[]string{"sync"}, []string{"folder", "skip-folder"}},
 		{[]string{"sync-full"}, []string{"query", "after", "before", "folder", "skip-folder"}},
 		{[]string{"sync-discord"}, []string{"after"}},
@@ -87,12 +89,24 @@ func TestBlankFiltersAreRefused(t *testing.T) {
 		require.NoError(t, err)
 		command.Flags().VisitAll(func(flag *pflag.Flag) { flag.Changed = false })
 		for _, flag := range test.blank {
-			args := append(append([]string{"--home", home}, test.args...), "--"+flag+"=")
-			t.Run(strings.Join(args[2:], " "), func(t *testing.T) {
-				err := executeRootForTest(t.Context(), strings.NewReader(""), io.Discard, io.Discard, args...)
-				require.Error(t, err)
-				assert.ErrorContains(t, err, "invalid --"+flag+": blank value")
-			})
+			values := [][]string{{"--" + flag + "="}}
+			list, isList := command.Flag(flag).Value.(pflag.SliceValue)
+			if isList {
+				values = append(values, []string{"--" + flag + "=x", "--" + flag + "="})
+			}
+			for _, value := range values {
+				args := append(append([]string{"--home", home}, test.args...), value...)
+				t.Run(strings.Join(args[2:], " "), func(t *testing.T) {
+					if isList {
+						// pflag appends to what an earlier run left behind.
+						require.NoError(t, list.Replace([]string{}))
+						t.Cleanup(func() { require.NoError(t, list.Replace([]string{})) })
+					}
+					err := executeRootForTest(t.Context(), strings.NewReader(""), io.Discard, io.Discard, args...)
+					require.Error(t, err)
+					assert.ErrorContains(t, err, "invalid --"+flag+": blank value")
+				})
+			}
 		}
 	}
 }
@@ -103,6 +117,26 @@ func TestBlankSelectorArgumentsAreRefused(t *testing.T) {
 		args []string
 		name string
 	}{
+		{[]string{"remove-account", "--source-id=42", "--yes"}, "account"},
+		{[]string{"update-account", "--source-id=42", "--display-name=W"}, "account"},
+		{[]string{"import-emlx", "--no-attachments"}, "identifier"},
+		{[]string{"sync-bland"}, "identifier"},
+		{[]string{"sync-chatwoot"}, "identifier"},
+		{[]string{"sync-circleback"}, "identifier"},
+		{[]string{"sync-granola"}, "identifier"},
+		{[]string{"sync-hex"}, "identifier"},
+		{[]string{"sync-muesli"}, "identifier"},
+		{[]string{"sync-notion-meetings"}, "identifier"},
+		{[]string{"sync-omi"}, "identifier"},
+		{[]string{"sync-plaud"}, "identifier"},
+		{[]string{"sync-pocket"}, "identifier"},
+		{[]string{"sync-twenty"}, "identifier"},
+		{[]string{"sync-twilio"}, "identifier"},
+		{[]string{"source", "facebook-comments", "sync"}, "identifier"},
+		{[]string{"source", "facebook-messages", "sync"}, "identifier"},
+		{[]string{"source", "instagram-comments", "sync"}, "identifier"},
+		{[]string{"source", "instagram-mentions", "sync"}, "identifier"},
+		{[]string{"source", "instagram-messages", "sync"}, "identifier"},
 		{[]string{"sync"}, "account"},
 		{[]string{"sync-full"}, "account"},
 		{[]string{"sync-discord"}, "guild"},
@@ -121,6 +155,9 @@ func TestBlankSelectorArgumentsAreRefused(t *testing.T) {
 	for _, test := range tests {
 		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
 			args := append(append([]string{"--home", home}, test.args...), " ")
+			if test.args[0] == "import-emlx" {
+				args = append(args, "mail-dir")
+			}
 			err := executeRootForTest(t.Context(), strings.NewReader(""), io.Discard, io.Discard, args...)
 			require.Error(t, err)
 			assert.ErrorContains(t, err, "invalid "+test.name+": blank value")

@@ -49,7 +49,7 @@ var multimodalCmd = &cobra.Command{Use: "multimodal", Short: "Manage and search 
 
 var multimodalSearchCmd = &cobra.Command{
 	Use:     "search [text]",
-	PreRunE: refuseBlankFlags("after", "before", "direction", "filename", "mime-prefix"),
+	PreRunE: refuseBlankFlags("after", "before", "direction", "filename", "mime-prefix", "cursor"),
 	Short:   "Search attachment pixels by text or a query image",
 	Args:    cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) (result error) {
@@ -287,6 +287,7 @@ func init() {
 	multimodalSearchCmd.Flags().Int64Var(&multimodalPersonID, "person", 0, "Only attachments related to this durable person ID")
 	multimodalSearchCmd.Flags().Int64Var(&multimodalParticipantID, "participant", 0, "Only attachments related to this observed participant")
 	multimodalSearchCmd.Flags().StringSliceVar(&multimodalDirections, "direction", nil, "Person relation: from_person, to_person, or group")
+	keepBlankItems(multimodalSearchCmd.Flags(), "direction")
 	multimodalSearchCmd.Flags().StringVar(&multimodalSearchAfter, "after", "", "Only messages on or after YYYY-MM-DD")
 	multimodalSearchCmd.Flags().StringVar(&multimodalSearchBefore, "before", "", "Only messages before YYYY-MM-DD")
 	multimodalSearchCmd.Flags().StringVar(&multimodalSearchCursor, "cursor", "", "Continue from an opaque search cursor")

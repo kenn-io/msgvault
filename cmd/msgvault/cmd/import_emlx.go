@@ -33,9 +33,18 @@ var (
 	importEmlxNoBuildCache       bool
 )
 
+// refuseBlankImportEmlx also checks the legacy <identifier> <mail-dir> form. A
+// blank identifier there would import every account.
+func refuseBlankImportEmlx(cmd *cobra.Command, args []string) error {
+	if len(args) == 2 {
+		return refuseBlankSelector("identifier", "account", "identifier")(cmd, args)
+	}
+	return refuseBlankFlags("account", "identifier")(cmd, args)
+}
+
 var importEmlxCmd = &cobra.Command{
 	Use:     "import-emlx [mail-dir]",
-	PreRunE: refuseBlankFlags("account", "identifier"),
+	PreRunE: refuseBlankImportEmlx,
 	Short:   "Import Apple Mail .emlx files into msgvault",
 	Long: `Import Apple Mail .emlx files into msgvault.
 
@@ -550,6 +559,7 @@ func init() {
 		&importEmlxAccounts, "account", nil,
 		"Filter to specific account email(s) (repeatable)",
 	)
+	keepBlankItems(importEmlxCmd.Flags(), "account")
 	importEmlxCmd.Flags().StringVar(
 		&importEmlxIdentifier, "identifier", "",
 		"Explicit email/identifier for single-directory import (manual fallback)",

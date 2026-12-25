@@ -154,7 +154,7 @@ func (p inboxProvider) addCmd(short, long string) *cobra.Command {
 func (p inboxProvider) syncCmd(short, long string) *cobra.Command {
 	options := meta.ImportOptions{MaxRequests: meta.DefaultMaxRequests}
 	cmd := &cobra.Command{
-		Use: "sync [identifier]", Short: short, Long: long,
+		Use: "sync [identifier]", PreRunE: refuseBlankSelector("identifier"), Short: short, Long: long,
 		Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			if options.MaxRequests <= 0 {
 				return opserr.Invalid(errors.New("--max-requests must be positive"))
