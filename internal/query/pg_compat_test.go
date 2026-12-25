@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -739,4 +740,35 @@ var pipeORAggregateCases = []struct {
 	{query: "message_type:sms subject:receipt | invoice", wantDefault: 2, wantAll: 3, wantSMS: 2},
 	{query: "invoice | account:missing@example.org", wantDefault: 1, wantAll: 2, wantSMS: 1},
 	{query: "invoice | subject:receipt", wantDefault: 1, wantAll: 3, wantSMS: 2},
+}
+
+func TestQueryEngineRelevancePages(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("gmail", "rank@example.com")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), src.ID, "rank", "Plans")
+	require.NoError(t, err)
+	var ids []int64
+	for i, subject := range []string{"Annual plan", "Update"} {
+		id, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: subject, MessageType: "email", Subject: sql.NullString{String: subject, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, i+1, 12, 0, 0, 0, time.UTC), Valid: true}})
+		require.NoError(t, err)
+		require.NoError(t, st.UpsertFTS(id, subject, []string{"details", "see the plan"}[i], "", "", ""))
+		ids = append(ids, id)
+	}
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	q := search.Parse("plan after:2025-01-01")
+	q.SortRelevance = true
+	for i, id := range ids {
+		rows, err := engine.Search(t.Context(), q, 1, i)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, id, rows[0].ID)
+	}
+	if sqlite, ok := engine.(*query.SQLiteEngine); ok {
+		var probes atomic.Int32
+		sqlite.SetFTSSearchReady(func() bool { return probes.Add(1) > 1 })
+		rows, err := engine.Search(t.Context(), q, 2, 0)
+		require.NoError(t, err)
+		assert.NotEmpty(t, rows)
+	}
 }

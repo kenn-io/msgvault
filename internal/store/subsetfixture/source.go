@@ -1,5 +1,5 @@
-// Package subsetfixture seeds the source archive that subset-copy tests copy
-// from. It does not import the store, so the store's own tests can use it.
+// Package subsetfixture seeds the source archive shared by the subset-copy
+// tests. It must not import internal/store, whose own tests use it.
 package subsetfixture
 
 import (
@@ -12,8 +12,9 @@ import (
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
-// Seed adds msgCount messages to the empty, initialized SQLite archive at dbPath.
-func Seed(t *testing.T, dbPath string, msgCount int) {
+// SeedSource inserts one source, its participants, conversations, labels, and
+// msgCount messages into the initialized SQLite archive at dbPath.
+func SeedSource(t *testing.T, dbPath string, msgCount int) {
 	t.Helper()
 	require := require.New(t)
 

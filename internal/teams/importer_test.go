@@ -3761,9 +3761,11 @@ func TestChannelReplyLinkCancellationRelinksOnResume(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	opts := ImportOptions{Email: "me@example.com", IncludeChannels: true}
 
+	opts.Progress = func(message string) { assert.NotContains(t, message, "link reply") }
 	_, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).Import(ctx, opts)
 	require.ErrorIs(err, context.Canceled)
 
+	opts.Progress = nil
 	_, err = NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).Import(t.Context(), opts)
 	require.NoError(err)
 
@@ -4254,7 +4256,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			}
 			if tc.failMark {
 				assert.Contains(t, joinedProgress, "channel Team / A: reconcile messages:")
-				assert.Contains(t, joinedProgress, "deletion blocked")
+				assert.Contains(t, joinedProgress, "update blocked")
 				assert.EqualValues(t, 1, sum.Errors)
 				assert.EqualValues(t, 2, sum.ChannelsProcessed)
 			}
@@ -4285,7 +4287,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 					}
 				} else {
 					assert.Contains(t, items[0].ErrorMessage, "channel Team / A: reconcile messages:")
-					assert.Contains(t, items[0].ErrorMessage, "deletion blocked")
+					assert.Contains(t, items[0].ErrorMessage, "update blocked")
 				}
 			}
 			assert.Equal(t, serverURL+tc.wantLink, state.ChannelDelta("team1/chanA"))
@@ -4297,13 +4299,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				assert.Zero(t, sum.Errors)
 			}
 			if tc.failMark {
-				_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_teams_deletion`+func() string {
-					if st.IsPostgreSQL() {
-						return ` ON messages`
-					}
-					return ""
-				}())
-				require.NoError(t, err)
+				dropFailingTeamsUpdateTrigger(t, st)
 			}
 			if tc.refuseReply || tc.failMark || tc.failRoot || tc.failPrime || tc.limit > 0 {
 				stage = 2
@@ -4416,9 +4412,14 @@ func installFailingTeamsDeletionTrigger(t *testing.T, st *store.Store, callOnly 
 	if len(callOnly) > 0 && callOnly[0] {
 		predicate += " AND NEW.source_message_id LIKE 'call:%'"
 	}
-	query := `CREATE TRIGGER fail_teams_deletion BEFORE UPDATE OF deleted_from_source_at ON messages WHEN ` + predicate + ` BEGIN SELECT RAISE(FAIL, 'deletion blocked'); END;`
+	installFailingTeamsUpdateTrigger(t, st, "deleted_from_source_at", predicate)
+}
+
+func installFailingTeamsUpdateTrigger(t *testing.T, st *store.Store, column, predicate string) {
+	t.Helper()
+	query := `CREATE TRIGGER fail_teams_update BEFORE UPDATE OF ` + column + ` ON messages WHEN ` + predicate + ` BEGIN SELECT RAISE(FAIL, 'update blocked'); END;`
 	if st.IsPostgreSQL() {
-		query = `CREATE FUNCTION fail_teams_deletion() RETURNS trigger AS $$ BEGIN IF ` + predicate + ` THEN RAISE EXCEPTION 'deletion blocked'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql; CREATE TRIGGER fail_teams_deletion BEFORE UPDATE OF deleted_from_source_at ON messages FOR EACH ROW EXECUTE FUNCTION fail_teams_deletion();`
+		query = `CREATE FUNCTION fail_teams_update() RETURNS trigger AS $$ BEGIN IF ` + predicate + ` THEN RAISE EXCEPTION 'update blocked'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql; CREATE TRIGGER fail_teams_update BEFORE UPDATE OF ` + column + ` ON messages FOR EACH ROW EXECUTE FUNCTION fail_teams_update();`
 	}
 	_, err := st.DB().ExecContext(t.Context(), query)
 	require.NoError(t, err)
@@ -4543,13 +4544,13 @@ func (f *teamsDeletionFixture) deletionTime(t *testing.T) sql.NullTime {
 	return deleted
 }
 
-func (f *teamsDeletionFixture) unblockDeletion(t *testing.T) {
+func dropFailingTeamsUpdateTrigger(t *testing.T, st *store.Store) {
 	t.Helper()
-	query := `DROP TRIGGER fail_teams_deletion`
-	if f.st.IsPostgreSQL() {
+	query := `DROP TRIGGER fail_teams_update`
+	if st.IsPostgreSQL() {
 		query += ` ON messages`
 	}
-	_, err := f.st.DB().ExecContext(t.Context(), query)
+	_, err := st.DB().ExecContext(t.Context(), query)
 	require.NoError(t, err)
 }
 
@@ -4576,14 +4577,14 @@ func TestTeamsRetriesFailedDeletion(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, items, 1)
 			assert.Equal(t, f.messageID(), items[0].SourceMessageID)
-			assert.Contains(t, items[0].ErrorMessage, "deletion blocked")
+			assert.Contains(t, items[0].ErrorMessage, "update blocked")
 			if tc.full {
 				assert.Empty(t, f.position(t))
 			} else {
 				assert.Equal(t, initial, f.position(t))
 			}
 			assert.False(t, f.deleted(t))
-			f.unblockDeletion(t)
+			dropFailingTeamsUpdateTrigger(t, f.st)
 			_, err = f.imp.Import(t.Context(), f.opts)
 			require.NoError(t, err)
 			assert.NotEqual(t, initial, f.position(t))
@@ -4609,13 +4610,13 @@ func TestDeletionFailureReportWriteFails(t *testing.T) {
 			_, err = f.imp.Import(t.Context(), f.opts)
 			require.Error(t, err)
 			require.ErrorContains(t, err, f.messageID())
-			require.ErrorContains(t, err, "deletion blocked")
+			require.ErrorContains(t, err, "update blocked")
 			require.ErrorContains(t, err, "item blocked")
 			run, err := f.st.GetLatestSync(f.sourceID)
 			require.NoError(t, err)
 			assert.Equal(t, store.SyncStatusFailed, run.Status)
 			assert.Contains(t, run.ErrorMessage.String, f.messageID())
-			assert.Contains(t, run.ErrorMessage.String, "deletion blocked")
+			assert.Contains(t, run.ErrorMessage.String, "update blocked")
 			assert.Contains(t, run.ErrorMessage.String, "item blocked")
 		})
 	}
@@ -4649,7 +4650,7 @@ func TestTeamsRetriesDeletionAfterInterruptedFullSync(t *testing.T) {
 			sum, err := f.imp.Import(ctx, full)
 			require.ErrorIs(t, err, context.Canceled)
 			assert.GreaterOrEqual(t, sum.Errors, int64(1))
-			f.unblockDeletion(t)
+			dropFailingTeamsUpdateTrigger(t, f.st)
 			_, err = f.imp.Import(t.Context(), f.opts)
 			require.NoError(t, err)
 			assert.True(t, f.deleted(t), "an interrupted full sync must retry the missed deletion")
@@ -4778,7 +4779,7 @@ func TestChannelIncrementalReplies(t *testing.T) {
 	}
 	type thread struct{ id, modified, reply string }
 	a, b, c, d := thread{"a", stamp(4), ""}, thread{"b", stamp(3), ""}, thread{"c", stamp(2), ""}, thread{"d", stamp(1), ""}
-	for _, scenario := range []string{"new and old threads", "limited", "retry", "page failure", "upgrade", "concurrent replies"} {
+	for _, scenario := range []string{"new and old threads", "limited", "retry", "page failure", "upgrade", "concurrent replies", "link failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			var phase atomic.Int32
@@ -4787,6 +4788,9 @@ func TestChannelIncrementalReplies(t *testing.T) {
 			var runs [][]thread
 			var deltaRoot string
 			switch scenario {
+			case "link failure":
+				runs = [][]thread{{a, b, c, d}, {{"a", stamp(7), ""}, {"b", stamp(6), ""}, {"c", stamp(2), stamp(5)}, d}}
+				deltaRoot = strings.Join([]string{message("c", "", stamp(2)), message("rc", "c", stamp(5)), message("rc2", "c", stamp(5)), message("sibling", "c", stamp(5))}, ",")
 			case "new and old threads", "limited":
 				runs = [][]thread{{a, b, c, d}, {{"new", stamp(5), stamp(7)}, {"d", stamp(1), stamp(6)}, a, b, c}}
 				deltaRoot = strings.Replace(message("new", "", stamp(6)), `"content":"new"`, `"content":"edited"`, 1)
@@ -4815,7 +4819,7 @@ func TestChannelIncrementalReplies(t *testing.T) {
 					_, _ = fmt.Fprint(w, `{"value":[{"id":"chanA","displayName":"General","membershipType":"standard"}]}`)
 				case strings.HasSuffix(r.URL.Path, "/messages/delta"), r.URL.Path == "/delta":
 					root := ""
-					if n == 1 {
+					if n == 1 || (scenario == "link failure" && r.URL.Query().Get("n") == "0") {
 						root = deltaRoot
 					}
 					_, _ = io.WriteString(w, fmt.Sprintf(`{"value":[%s],"@odata.deltaLink":"%s/delta?n=%d"}`, root, base, n)) //nolint:gosec // test server writes its own fixtures
@@ -4904,7 +4908,41 @@ func TestChannelIncrementalReplies(t *testing.T) {
 			}
 			first := run(0, 4, 4)
 			assert.Equal(t, stamp(4), first.ChannelReplyCursor(key))
+			parent := func(id string) sql.NullString {
+				t.Helper()
+				var result sql.NullString
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages r LEFT JOIN messages p ON r.reply_to_message_id=p.id WHERE r.source_message_id=?`), channelSourceMessageID("team1", "chanA", id)).Scan(&result))
+				return result
+			}
 			switch scenario {
+			case "link failure":
+				// Once the cursor advances to day 7, the scan stops at B, before C.
+				installFailingTeamsUpdateTrigger(t, st, "reply_to_message_id", "NEW.reply_to_message_id IS NOT NULL AND NEW.source_message_id IN ('channel:team1:chanA:rc', 'channel:team1:chanA:rc2')")
+				want := sql.NullString{String: channelSourceMessageID("team1", "chanA", "c"), Valid: true}
+				failed := run(1, 3, 4)
+				assert.False(t, parent("rc").Valid)
+				assert.False(t, parent("rc2").Valid)
+				assert.Equal(t, want, parent("sibling"))
+				assert.Equal(t, first.ChannelDelta(key), failed.ChannelDelta(key))
+				assert.Equal(t, first.ChannelReplyCursor(key), failed.ChannelReplyCursor(key))
+				last, err := st.GetLastSuccessfulSync(src.ID)
+				require.NoError(t, err)
+				items, err := st.ListSyncRunItemsContext(t.Context(), last.ID, store.SyncRunItemStatusError, 10)
+				require.NoError(t, err)
+				if assert.Len(t, items, 1) {
+					assert.Equal(t, key, items[0].SourceMessageID)
+					assert.Equal(t, "link reply", items[0].Phase)
+					assert.Contains(t, items[0].ErrorMessage, "General")
+					assert.Contains(t, items[0].ErrorMessage, "database could not save the link")
+					assert.NotContains(t, items[0].ErrorMessage, "update blocked")
+				}
+				dropFailingTeamsUpdateTrigger(t, st)
+				retried := run(2, 0, 4)
+				assert.Equal(t, want, parent("rc"))
+				assert.Equal(t, want, parent("rc2"))
+				assert.Equal(t, want, parent("sibling"))
+				assert.Equal(t, srv.URL+"/delta?n=2", retried.ChannelDelta(key))
+				assert.Equal(t, stamp(7), retried.ChannelReplyCursor(key))
 			case "limited":
 				limited := run(1, 1, 0)
 				assert.Equal(t, srv.URL+"/delta?n=1", limited.ChannelDelta(key))
@@ -4918,9 +4956,7 @@ func TestChannelIncrementalReplies(t *testing.T) {
 					assert.Equal(t, "edited", body)
 				}
 				checkEdit()
-				var parent string
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages r JOIN messages p ON r.reply_to_message_id=p.id WHERE r.source_message_id=?`), channelSourceMessageID("team1", "chanA", "rd")).Scan(&parent))
-				assert.Equal(t, channelSourceMessageID("team1", "chanA", "d"), parent)
+				assert.Equal(t, sql.NullString{String: channelSourceMessageID("team1", "chanA", "d"), Valid: true}, parent("rd"))
 				run(2, 0, 2)
 				checkEdit()
 			case "page failure":

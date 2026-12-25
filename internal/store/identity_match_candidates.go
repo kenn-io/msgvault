@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -859,31 +861,10 @@ func (s *Store) rejectSystemAcceptedIdentityMatchTxContext(
 		return fmt.Errorf("find replacement identity match link owner: %w", err)
 	}
 
-	var result sql.Result
-	if err == nil && decidedBy.String == string(ProvenanceUser) {
-		result, err = tx.ExecContext(ctx, `UPDATE participant_links
-			SET identity_match_candidate_id = NULL
-			WHERE participant_a = ? AND participant_b = ?
-			  AND identity_match_candidate_id = ?`, lo, hi, candidateID)
-	} else if err == nil {
-		result, err = tx.ExecContext(ctx, `UPDATE participant_links
-			SET identity_match_candidate_id = ?
-			WHERE participant_a = ? AND participant_b = ?
-			  AND identity_match_candidate_id = ?`, replacementID, lo, hi, candidateID)
-	} else {
-		result, err = tx.ExecContext(ctx, `DELETE FROM participant_links
-			WHERE participant_a = ? AND participant_b = ?
-			  AND identity_match_candidate_id = ?`, lo, hi, candidateID)
-	}
-	if err != nil {
-		return fmt.Errorf("replace rejected identity match link owner: %w", err)
-	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("count replaced identity match link owner: %w", err)
-	}
-	if changed == 0 {
-		return nil
+	replacement := replacementOwner{candidateID: replacementID, manual: decidedBy.String == string(ProvenanceUser)}
+	changed, people, err := replaceIdentityMatchLink(ctx, tx, lo, hi, candidateID, replacement, buildAdjacency(originalEdges))
+	if err != nil || !changed {
+		return err
 	}
 	if err := s.reapplyAcceptedIdentityMatchAfterRejectionTxContext(
 		ctx, tx, candidateID, leftID, rightID, originalEdges,
@@ -893,7 +874,51 @@ func (s *Store) rejectSystemAcceptedIdentityMatchTxContext(
 	if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
 		return fmt.Errorf("bump identity revision after identity match rejection: %w", err)
 	}
-	return s.releaseMatchedMembersTx(ctx, tx)
+	return s.releaseMatchedMembersTx(ctx, tx, people...)
+}
+
+type replacementOwner struct {
+	candidateID int64
+	manual      bool
+}
+
+func replaceIdentityMatchLink(ctx context.Context, tx *loggedTx, lo, hi, candidateID int64, replacement replacementOwner, adj map[int64][]int64) (bool, []int64, error) {
+	var result sql.Result
+	var people []int64
+	var err error
+	if replacement.manual {
+		result, err = tx.ExecContext(ctx, `UPDATE participant_links
+			SET identity_match_candidate_id = NULL
+			WHERE participant_a = ? AND participant_b = ?
+			  AND identity_match_candidate_id = ?`, lo, hi, candidateID)
+	} else if replacement.candidateID != 0 {
+		result, err = tx.ExecContext(ctx, `UPDATE participant_links
+			SET identity_match_candidate_id = ?
+			WHERE participant_a = ? AND participant_b = ?
+			  AND identity_match_candidate_id = ?`, replacement.candidateID, lo, hi, candidateID)
+	} else {
+		if !slices.Contains(adj[lo], hi) {
+			return false, nil, nil
+		}
+		people, err = personIDsForParticipantsTx(ctx, tx, slices.Sorted(maps.Keys(componentOfAdj(lo, adj))))
+		if err != nil {
+			return false, nil, err
+		}
+		result, err = tx.ExecContext(ctx, `DELETE FROM participant_links
+			WHERE participant_a = ? AND participant_b = ?
+			  AND identity_match_candidate_id = ?`, lo, hi, candidateID)
+	}
+	if err != nil {
+		return false, nil, fmt.Errorf("replace identity match link owner: %w", err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return false, nil, fmt.Errorf("count replaced identity match link owner: %w", err)
+	}
+	if changed == 0 {
+		return false, nil, nil
+	}
+	return true, people, nil
 }
 
 // reapplyAcceptedIdentityMatchAfterRejectionTxContext restores an accepted

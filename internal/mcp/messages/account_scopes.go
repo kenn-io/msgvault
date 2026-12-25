@@ -1,4 +1,4 @@
-package mcp
+package messages
 
 import (
 	"context"
@@ -6,69 +6,70 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// accountSelection is a resolved account argument: a physical source, a
+// AccountSelection is a resolved account argument: a physical source, a
 // virtual account of one source, or an address matched on every source.
-type accountSelection struct {
-	sourceID  *int64
-	scope     *search.AccountScope
+type AccountSelection struct {
+	SourceID  *int64
+	Scope     *search.AccountScope
 	sourceIDs []int64
 }
 
 var errAccountSelectionConflict = errors.New(
 	"the account argument and the query's account: or received: operator select different addresses")
 
-// resolveAccount reads the account argument. A physical source identifier
+// ResolveAccount reads the account argument. A physical source identifier
 // keeps its old meaning; a virtual account key from get_stats selects one
 // identity or the unattributed rows of its source; the exact address of a
 // confirmed identity selects mail attributed to it on every source. Any other
 // value is "account not found", so a typo never silently matches nothing.
-func (h *handlers) resolveAccount(ctx context.Context, account string) (accountSelection, error) {
+func (h *Handlers) ResolveAccount(ctx context.Context, account string) (AccountSelection, error) {
 	if account == "" {
-		return accountSelection{}, nil
+		return AccountSelection{}, nil
 	}
 	if _, scopes, err := virtualAccountScopes(account); err != nil {
-		return accountSelection{}, err
+		return AccountSelection{}, err
 	} else if len(scopes) > 0 {
 		sourceID := *scopes[0].SourceID
-		accounts, err := h.engine.ListAccounts(ctx)
+		accounts, err := h.Engine.ListAccounts(ctx)
 		if err != nil {
-			return accountSelection{}, newInternalError("list accounts", err)
+			return AccountSelection{}, contract.NewInternalError("list accounts", err)
 		}
 		if !slices.ContainsFunc(accounts, func(a query.AccountInfo) bool { return a.ID == sourceID }) {
-			return accountSelection{}, &expectedHandlerError{message: "account not found: " + account}
+			return AccountSelection{}, &expectedHandlerError{message: "account not found: " + account}
 		}
-		return accountSelection{sourceID: &sourceID, scope: &scopes[0]}, nil
+		return AccountSelection{SourceID: &sourceID, Scope: &scopes[0]}, nil
 	}
 	sourceID, err := h.getAccountID(ctx, account)
 	if err == nil {
-		return accountSelection{sourceID: sourceID}, nil
+		return AccountSelection{SourceID: sourceID}, nil
 	}
 	if !isAccountNotFound(err) {
-		return accountSelection{}, err
+		return AccountSelection{}, err
 	}
 	address, parseErr := search.ParseAccountAddress(account)
 	if parseErr != nil {
-		return accountSelection{}, err
+		return AccountSelection{}, err
 	}
 	known, knownErr := h.isConfirmedIdentity(ctx, address)
 	if knownErr != nil {
-		return accountSelection{}, newInternalError("list virtual accounts", knownErr)
+		return AccountSelection{}, contract.NewInternalError("list virtual accounts", knownErr)
 	}
 	if !known {
-		return accountSelection{}, err
+		return AccountSelection{}, err
 	}
-	return accountSelection{scope: &search.AccountScope{Addresses: []string{address}}}, nil
+	return AccountSelection{Scope: &search.AccountScope{Addresses: []string{address}}}, nil
 }
 
 // isConfirmedIdentity reports whether any source lists address as a confirmed
 // identity in the virtual account catalog.
-func (h *handlers) isConfirmedIdentity(ctx context.Context, address string) (bool, error) {
-	lister, ok := h.engine.(query.VirtualAccountLister)
+func (h *Handlers) isConfirmedIdentity(ctx context.Context, address string) (bool, error) {
+	lister, ok := h.Engine.(query.VirtualAccountLister)
 	if !ok {
 		return false, nil
 	}
@@ -87,33 +88,33 @@ func (h *handlers) isConfirmedIdentity(ctx context.Context, address string) (boo
 }
 
 // scopes returns the selection as filter scopes.
-func (a accountSelection) scopes() []search.AccountScope {
-	if a.scope == nil {
+func (a AccountSelection) scopes() []search.AccountScope {
+	if a.Scope == nil {
 		return nil
 	}
-	return search.CloneAccountScopes([]search.AccountScope{*a.scope})
+	return search.CloneAccountScopes([]search.AccountScope{*a.Scope})
 }
 
-// applyToFilter narrows a message filter to the selection.
-func (a accountSelection) applyToFilter(filter *query.MessageFilter) {
-	filter.SourceID = a.sourceID
+// ApplyToFilter narrows a message filter to the selection.
+func (a AccountSelection) ApplyToFilter(filter *query.MessageFilter) {
+	filter.SourceID = a.SourceID
 	filter.SourceIDs = a.sourceIDs
 	filter.AccountScopes = append(filter.AccountScopes, a.scopes()...)
 }
 
-// applyToQuery narrows a parsed query. An address selection becomes the
+// ApplyToQuery narrows a parsed query. An address selection becomes the
 // account: operator; the unattributed bucket, which no operator can express,
 // rides the query's structured scopes.
-func (a accountSelection) applyToQuery(q *search.Query) error {
+func (a AccountSelection) ApplyToQuery(q *search.Query) error {
 	if a.sourceIDs != nil {
 		q.AccountIDs = slices.Clone(a.sourceIDs)
-	} else if a.sourceID != nil {
-		q.AccountIDs = []int64{*a.sourceID}
+	} else if a.SourceID != nil {
+		q.AccountIDs = []int64{*a.SourceID}
 	}
-	if a.scope == nil {
+	if a.Scope == nil {
 		return nil
 	}
-	if a.scope.Unattributed {
+	if a.Scope.Unattributed {
 		// Unattributed mail has no address for an operator to match.
 		if len(q.AccountAddrs) > 0 || len(q.ReceivedAddrs) > 0 {
 			return errAccountSelectionConflict
@@ -123,18 +124,18 @@ func (a accountSelection) applyToQuery(q *search.Query) error {
 	}
 	if len(q.ReceivedAddrs) > 0 {
 		// received: values are alternatives; keep those the selection allows.
-		received, _ := search.IntersectValues(q.ReceivedAddrs, a.scope.Addresses)
+		received, _ := search.IntersectValues(q.ReceivedAddrs, a.Scope.Addresses)
 		if len(received) == 0 {
 			return errAccountSelectionConflict
 		}
 		q.ReceivedAddrs = received
 	}
 	if len(q.AccountAddrs) == 0 {
-		q.AccountAddrs = slices.Clone(a.scope.Addresses)
+		q.AccountAddrs = slices.Clone(a.Scope.Addresses)
 		return nil
 	}
 	// account: values are alternatives, so the selection must intersect them.
-	kept, _ := search.IntersectValues(q.AccountAddrs, a.scope.Addresses)
+	kept, _ := search.IntersectValues(q.AccountAddrs, a.Scope.Addresses)
 	if len(kept) == 0 {
 		return errAccountSelectionConflict
 	}
@@ -144,18 +145,18 @@ func (a accountSelection) applyToQuery(q *search.Query) error {
 
 // resolveForwardedAccount rejects ambiguous source names before forwarding the request.
 // The daemon resolves names MCP doesn't recognize, except unknown virtual account keys.
-func (h *handlers) resolveForwardedAccount(ctx context.Context, account string) (string, []search.AccountScope, error) {
-	if account == "" || h.engine == nil {
+func (h *Handlers) resolveForwardedAccount(ctx context.Context, account string) (string, []search.AccountScope, error) {
+	if account == "" || h.Engine == nil {
 		return virtualAccountScopes(account)
 	}
-	selection, err := h.resolveAccount(ctx, account)
+	selection, err := h.ResolveAccount(ctx, account)
 	if err != nil {
 		if _, scopes, _ := virtualAccountScopes(account); len(scopes) == 0 && isAccountNotFound(err) {
 			return account, nil, nil
 		}
 		return "", nil, err
 	}
-	if selection.scope == nil {
+	if selection.Scope == nil {
 		return account, nil, nil
 	}
 	return "", selection.scopes(), nil
