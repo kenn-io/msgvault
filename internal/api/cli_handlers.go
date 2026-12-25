@@ -487,6 +487,7 @@ type CLISyncRequest struct {
 	After                 string
 	Limit                 int
 	OperationID           string
+	YieldGate             func() bool `json:"-"`
 	Folders               []string
 	SkipFolders           []string
 }
