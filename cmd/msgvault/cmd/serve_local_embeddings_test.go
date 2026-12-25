@@ -556,6 +556,7 @@ func TestLocalEmbeddingsPublishesScheduledBuildWithoutBlockingSyncDuringInstall(
 	require.True(t, ok)
 	install := f.controller.install
 	f.controller.install = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		assert.True(t, opts.SkipGPUPacks)
 		_, _, held := gate.Holder()
 		assert.False(t, held, "installation leaves the archive available to sync")
 		release, ok := gate.BeginLabeledWorkContext(ctx, "scheduled sync")
@@ -1055,14 +1056,15 @@ func stockNomicFixture(t *testing.T) *localActivationFixture {
 func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 	const older, newer = "old-model:768:p1-111111:c1000:e1", "old-model:768:p999999-111111:c1000:e1"
 	for _, tc := range []struct {
-		name                                 string
-		model                                string
-		dimensions                           int
-		listed, choice, configured, matching bool
-		savedBatchSize                       int
-		active, building                     string
-		wantErr                              string
+		name                                         string
+		model                                        string
+		dimensions                                   int
+		listed, choice, configured, matching, turnOn bool
+		savedBatchSize                               int
+		active, building                             string
+		wantErr                                      string
 	}{
+		{name: "turn on", listed: true, turnOn: true},
 		{name: "Nemotron saved batch size", listed: true, model: embedlocal.Nemotron35Embed8BModel, dimensions: 4096, savedBatchSize: 2},
 		{name: "Nemotron reduced width", listed: true, model: embedlocal.Nemotron35Embed8BModel, dimensions: 1024},
 		{name: "listed", listed: true, choice: true},
@@ -1120,7 +1122,11 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			before, err := os.ReadFile(f.cfg.ConfigFilePath())
 			require.NoError(t, err)
 
-			err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+			if tc.turnOn {
+				err = f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {})
+			} else {
+				err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+			}
 
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
