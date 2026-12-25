@@ -127,7 +127,7 @@ func TestListLoopsAnswersWhileGateBusyWithoutWritingEvidence(t *testing.T) {
 	releaseGate()
 	// The busy requests queued a background fill, which now takes the gate for
 	// each write. A list racing it may find the gate busy and save nothing.
-	awaitLoopEvidenceFill(t, srv)
+	srv.importWG.Wait()
 	// Drop what the fill saved, so only the next list can save evidence.
 	_, err := l.f.Store.DB().ExecContext(t.Context(), `DELETE FROM loop_message_evidence`)
 	require.NoError(err)
@@ -412,15 +412,6 @@ func awaitLoopSignal(t *testing.T, ch <-chan struct{}) {
 	}
 }
 
-func awaitLoopEvidenceFill(t *testing.T, s *Server) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		s.importMu.Lock()
-		defer s.importMu.Unlock()
-		return !s.loopEvidenceRunning
-	}, 20*time.Second, 10*time.Millisecond)
-}
-
 func TestIncompleteListsContinueEachQueuedScope(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -462,7 +453,11 @@ func TestIncompleteListsContinueEachQueuedScope(t *testing.T) {
 	personPath := fmt.Sprintf("/api/v1/loops?person_id=%d", person.ID)
 	require.True(list(t.Context(), personPath).CoverageIncomplete)
 	close(st.resume)
-	awaitLoopEvidenceFill(t, server)
+	require.Eventually(func() bool {
+		server.importMu.Lock()
+		defer server.importMu.Unlock()
+		return !server.loopEvidenceRunning
+	}, 20*time.Second, 10*time.Millisecond)
 	reads := st.reads.Load()
 	personResult := list(t.Context(), personPath)
 	assert.False(personResult.CoverageIncomplete)
