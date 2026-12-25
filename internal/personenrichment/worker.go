@@ -697,7 +697,8 @@ func (w *Worker) completeAttempt(
 		return w.work.MarkTerminal(ctx, lease.Token,
 			safeFailure(FailureInvalidOutput, 0, result.RequestID, "invalid provider output"))
 	}
-	_, err = w.sink.CommitEnrichmentClaims(ctx, commit)
+	// The lease fences this save, and saving releases it, so losing it must not cancel.
+	_, err = w.sink.CommitEnrichmentClaims(context.WithoutCancel(ctx), commit)
 	return err
 }
 

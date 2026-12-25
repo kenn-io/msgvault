@@ -1412,7 +1412,6 @@ type bindingRenewalRaceStore struct {
 	renewStarted   chan struct{}
 	bound          chan struct{}
 	renewedCurrent chan personenrichment.LeaseToken
-	currentRenewed bool // used only by the renewal goroutine
 	renewOnce      sync.Once
 	boundOnce      sync.Once
 }
@@ -1444,13 +1443,9 @@ func (s *bindingRenewalRaceStore) RenewLease(
 			return ctx.Err()
 		}
 	}
-	if s.currentRenewed { // a later renewal could cancel a slow save
-		return nil
-	}
 	if err := s.WorkStore.RenewLease(ctx, token, until); err != nil {
 		return err
 	}
-	s.currentRenewed = true
 	select {
 	case s.renewedCurrent <- token:
 	default:
@@ -1586,7 +1581,8 @@ func TestWorkerPublishesAttemptTokenToLeaseRenewalLoop(t *testing.T) {
 }
 
 // renewAfterSave holds a committed result back until a renewal has found the
-// lease released, as when a renewal tick lands just after the save.
+// lease released and canceled, as when a slow database has yet to acknowledge
+// the save.
 type renewAfterSave struct {
 	personenrichment.WorkStore
 	personenrichment.ClaimSink
@@ -1600,7 +1596,7 @@ func (s *renewAfterSave) RenewLease(
 	err := s.WorkStore.RenewLease(ctx, token, until)
 	// Renewals stop after the first failure once an attempt is bound.
 	if errors.Is(err, store.ErrStaleLease) && token.AttemptID > 0 {
-		close(s.stale)
+		context.AfterFunc(ctx, func() { close(s.stale) })
 	}
 	return err
 }
@@ -1614,7 +1610,7 @@ func (s *renewAfterSave) CommitEnrichmentClaims(
 	}
 	select {
 	case <-s.stale:
-		return outcome, nil
+		return outcome, ctx.Err()
 	case <-time.After(30 * time.Second):
 		return nil, errors.New("no renewal found the lease released")
 	}
