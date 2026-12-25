@@ -44,6 +44,7 @@ func TestBlankFiltersAreRefused(t *testing.T) {
 		{[]string{"person", "facts", "evidence-status", "1"}, []string{"evidence-key"}},
 		{[]string{"timeline"}, []string{"date", "from", "to", "with", "around"}},
 		{[]string{"export-eml", "1"}, []string{"account"}},
+		{[]string{"export-messages", "--start=2026-07-20T00:00:00Z", "--end=2026-07-21T00:00:00Z"}, []string{"source", "message-type"}},
 		{[]string{"sync"}, []string{"folder", "skip-folder"}},
 		{[]string{"sync-full"}, []string{"query", "after", "before", "folder", "skip-folder"}},
 		{[]string{"sync-discord"}, []string{"after"}},

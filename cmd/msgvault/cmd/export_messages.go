@@ -65,6 +65,7 @@ nothing), or --person-id from 'msgvault person list'.`,
 		Example: `  msgvault export-messages --start 2026-09-01T00:00:00Z --end 2026-10-01T00:00:00Z > sept.jsonl
   msgvault export-messages --start 2026-09-01T00:00:00Z --end 2026-10-01T00:00:00Z --source mbox:you@example.com`,
 		Args:         cobra.NoArgs,
+		PreRunE:      refuseBlankFlags("source", "message-type"),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runExportMessages(cmd, deps, opts)
