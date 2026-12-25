@@ -92,6 +92,17 @@ func TestDirectoryPeoplePageContextKeepsMarksInWords(t *testing.T) {
 	assert.Equal(t, []int64{kiran.ID}, directoryPersonIDs(page.People))
 }
 
+// Folding can lengthen a word, so a name within the input limit must stay
+// searchable to its last letter.
+func TestDirectoryPeoplePageContextMatchesEndOfWordLengthenedByFolding(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	long := createDirectoryPerson(t, st, strings.Repeat("ß", 128)+"Straße", "long@example.test", "friend", "active", "Acme")
+
+	page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Query: "strasse"})
+	require.NoError(t, err)
+	assert.Equal(t, []int64{long.ID}, directoryPersonIDs(page.People))
+}
+
 // This catches backend-specific SQL lowercasing: Directory matching must use
 // the same Go-canonical Unicode token representation on every backend.
 func TestDirectoryPeoplePageContextMatchesUnicodeCaseFoldedTokens(t *testing.T) {

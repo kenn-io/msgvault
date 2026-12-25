@@ -484,8 +484,8 @@ func (s *Store) refreshDirectoryPersonTx(ctx context.Context, tx *loggedTx, pers
 	tokens := make(map[string]struct{})
 	for _, value := range values {
 		for _, token := range directoryTokens(textutil.PrefixBytes(value, maxDirectoryValueBytes)) {
-			// Letters past a word's first 256 characters aren't searchable.
-			tokens[textutil.PrefixRunes(token, maxDirectoryQueryRunes)] = struct{}{}
+			// Cap bytes, not characters: folding can lengthen a word (ß to ss).
+			tokens[textutil.PrefixBytes(token, 4*maxDirectoryQueryRunes)] = struct{}{}
 		}
 	}
 	for token := range tokens {
