@@ -154,6 +154,12 @@ describe('FilesWorkspace', () => {
       await fireEvent.compositionEnd(query);
       await vi.advanceTimersByTimeAsync(1_000);
       await waitFor(() => expect(sent).toEqual(['青空']));
+      // A box rebuilt mid-word never ends its composition; later typing still searches.
+      await fireEvent.compositionStart(query);
+      await fireEvent.input(query, { target: { value: 'う' }, isComposing: true });
+      await fireEvent.input(query, { target: { value: 'harbor' } });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitFor(() => expect(sent).toEqual(['青空', 'harbor']));
     } finally {
       vi.useRealTimers();
     }
