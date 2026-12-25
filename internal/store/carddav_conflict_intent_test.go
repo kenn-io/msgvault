@@ -5,6 +5,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"testing"
 )
 
@@ -134,7 +135,7 @@ func approvedStandaloneConflict(t *testing.T) (*store.Store, *store.CardDAVConfl
 
 func standaloneConflict(t *testing.T, inferred bool) (*store.Store, *store.CardDAVConflict) {
 	t.Helper()
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	_, seedErr := st.DB().ExecContext(t.Context(), `INSERT INTO persons(vcard_uid,display_name) VALUES ('standalone','Standalone')`)
 	require.NoError(t, seedErr)
 	remote := remoteResource(book.CanonicalURL+"standalone.vcf", "standalone", "Standalone", "", `"base"`)

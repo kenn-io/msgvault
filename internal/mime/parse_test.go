@@ -1072,3 +1072,10 @@ func TestParseReturnedMessageWithoutDisposition(t *testing.T) {
 	assert.Empty(t, file.Disposition)
 	assert.False(t, file.IsInline)
 }
+
+func TestVisibleText(t *testing.T) {
+	assert.Equal(t, "<https://example.org>", VisibleText("<https://example.org>"))
+	for _, tag := range []string{"mark", "sub", "sup", "small", "big", "strike", "ins"} {
+		assert.True(t, HasHTMLTag("<"+tag+">station</"+tag+">"), tag)
+	}
+}

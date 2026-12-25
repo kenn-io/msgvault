@@ -9,6 +9,7 @@ export interface CalendarOccurrence {
   deleted_from_source: boolean;
   end: string;
   end_date: string;
+  event_type?: string;
   message_id: number;
   ref?: string;
   series_message_id: number;

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/clisearch"
@@ -48,7 +47,7 @@ func newMediaCmd(open func(context.Context) (*daemonclient.Client, func(), error
 		if jsonOutput {
 			return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), response, json.Deterministic(true))
 		}
-		writer := tabwriter.NewWriter(command.OutOrStdout(), 0, 4, 2, ' ', 0)
+		writer := newTableWriter(command.OutOrStdout())
 		_, _ = fmt.Fprintln(writer, "MESSAGE\tCONVERSATION\tATTACHMENT\tORIGIN\tTIMING MS\tEXCERPT")
 		for _, result := range response.Results {
 			timing := ""

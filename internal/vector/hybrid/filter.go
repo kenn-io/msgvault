@@ -77,12 +77,8 @@ func BuildFilter(ctx context.Context, db store.SQLReader, rebind func(string) st
 		v := *q.HasAttachment
 		f.HasAttachment = &v
 	}
-	if q.AfterDate != nil {
-		f.After = q.AfterDate
-	}
-	if q.BeforeDate != nil {
-		f.Before = q.BeforeDate
-	}
+	f.After, f.Before = q.AfterDate, q.BeforeDate
+	f.TimedAfter, f.TimedBefore = q.TimedAfterDate, q.TimedBeforeDate
 	if q.LargerThan != nil {
 		v := *q.LargerThan
 		f.LargerThan = &v

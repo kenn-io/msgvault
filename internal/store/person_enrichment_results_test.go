@@ -70,7 +70,7 @@ func newEnrichmentResultFixture(t *testing.T) *enrichmentResultFixture {
 	now := time.Date(2026, 8, 23, 12, 0, 0, 123000000, time.UTC)
 	SetPersonEnrichmentClockForTest(st, func() time.Time { return now })
 	run, created, err := st.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "result-fixture", RequestedAt: now,
+		Kind: "scheduled", RequestedBy: "result-fixture", RequestedAt: now,
 	})
 	require.NoError(t, err)
 	require.True(t, created)
@@ -1347,4 +1347,28 @@ func TestPersonEnrichmentResultCommitAndLeaseRenewalDoNotDeadlock(t *testing.T) 
 	if renewErr != nil {
 		checks.ErrorIs(renewErr, ErrStaleLease)
 	}
+}
+
+func TestPersonEnrichmentWaitingCountsDeferredRefresh(t *testing.T) {
+	f := newEnrichmentResultFixture(t)
+	ctx := t.Context()
+	_, err := f.store.CommitEnrichmentClaims(ctx, f.commit)
+	require.NoError(t, err)
+	now := f.now.Add(f.profile.RefreshInterval - time.Hour)
+	SetPersonEnrichmentClockForTest(f.store, func() time.Time { return now })
+	state := PersonEnrichmentProviderState{Name: f.profile.Name, Fingerprint: f.profile.Fingerprint, MaxRequestsPerDay: f.profile.MaxRequestsPerDay}
+	require.NoError(t, f.store.enrichmentUsage(ctx, &state))
+	assert.Zero(t, state.Waiting, "a future refresh isn't waiting")
+	now = f.now.Add(f.profile.RefreshInterval)
+	_, err = f.store.DB().ExecContext(ctx, f.store.Rebind(`INSERT INTO person_enrichment_day_counters (profile_fingerprint,utc_day,requests_started) VALUES (?,?,?)`), f.profile.Fingerprint, now.Format(time.DateOnly), f.profile.MaxRequestsPerDay)
+	require.NoError(t, err)
+	lease, err := f.store.ClaimWork(ctx, personenrichment.ClaimOptions{RunID: f.attempt.RunID, Owner: "refresh", ProviderName: f.profile.Name, ProfileFingerprint: f.profile.Fingerprint, Now: now, LeaseDuration: time.Minute})
+	require.NoError(t, err)
+	require.NotNil(t, lease)
+	person, err := f.store.GetPersonContext(ctx, f.person.ID)
+	require.NoError(t, err)
+	_, _, err = f.store.BeginAttempt(ctx, lease.Token, personenrichment.AttemptStart{RunID: lease.RunID, PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint, PersonRevision: person.Revision, Trigger: lease.Trigger, PayloadHash: strings.Repeat("3", 64), RequestHash: strings.Repeat("4", 64)})
+	require.ErrorIs(t, err, ErrRequestBudgetExceeded)
+	require.NoError(t, f.store.enrichmentUsage(ctx, &state))
+	assert.Equal(t, int64(1), state.Waiting)
 }

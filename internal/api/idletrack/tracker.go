@@ -1,4 +1,5 @@
-package api
+// Package idletrack shuts the daemon down once it has been idle.
+package idletrack
 
 import (
 	"context"
@@ -7,10 +8,10 @@ import (
 	"time"
 )
 
-// IdleTracker tracks external HTTP activity and daemon-owned background work.
+// Tracker tracks external HTTP activity and daemon-owned background work.
 // When no request or tracked background job has run for timeout, it starts
 // draining and invokes onIdle exactly once.
-type IdleTracker struct {
+type Tracker struct {
 	timeout time.Duration
 	onIdle  func()
 
@@ -23,8 +24,9 @@ type IdleTracker struct {
 	once           sync.Once
 }
 
-func NewIdleTracker(timeout time.Duration, onIdle func()) *IdleTracker {
-	return &IdleTracker{
+// New returns a tracker that calls onIdle after timeout without activity.
+func New(timeout time.Duration, onIdle func()) *Tracker {
+	return &Tracker{
 		timeout:      timeout,
 		onIdle:       onIdle,
 		lastExternal: time.Now(),
@@ -32,7 +34,7 @@ func NewIdleTracker(timeout time.Duration, onIdle func()) *IdleTracker {
 	}
 }
 
-func (t *IdleTracker) Wrap(next http.Handler) http.Handler {
+func (t *Tracker) Wrap(next http.Handler) http.Handler {
 	if t == nil {
 		return next
 	}
@@ -47,21 +49,21 @@ func (t *IdleTracker) Wrap(next http.Handler) http.Handler {
 	})
 }
 
-func (t *IdleTracker) BeginWork() (func(), bool) {
+func (t *Tracker) BeginWork() (func(), bool) {
 	return t.beginWork(context.Background(), true)
 }
 
-func (t *IdleTracker) BeginWorkContext(ctx context.Context) (func(), bool) {
+func (t *Tracker) BeginWorkContext(ctx context.Context) (func(), bool) {
 	return t.beginWork(ctx, true)
 }
 
 // BeginMaintenanceWorkContext prevents idle shutdown while maintenance is
 // active without counting recurring no-op passes as external activity.
-func (t *IdleTracker) BeginMaintenanceWorkContext(ctx context.Context) (func(), bool) {
+func (t *Tracker) BeginMaintenanceWorkContext(ctx context.Context) (func(), bool) {
 	return t.beginWork(ctx, false)
 }
 
-func (t *IdleTracker) beginWork(ctx context.Context, refreshExternal bool) (func(), bool) {
+func (t *Tracker) beginWork(ctx context.Context, refreshExternal bool) (func(), bool) {
 	if t == nil {
 		return func() {}, true
 	}
@@ -91,7 +93,7 @@ func (t *IdleTracker) beginWork(ctx context.Context, refreshExternal bool) (func
 	}, true
 }
 
-func (t *IdleTracker) Do(fn func()) bool {
+func (t *Tracker) Do(fn func()) bool {
 	done, ok := t.BeginWork()
 	if !ok {
 		return false
@@ -101,7 +103,7 @@ func (t *IdleTracker) Do(fn func()) bool {
 	return true
 }
 
-func (t *IdleTracker) Touch() {
+func (t *Tracker) Touch() {
 	if t == nil {
 		return
 	}
@@ -113,7 +115,7 @@ func (t *IdleTracker) Touch() {
 	t.mu.Unlock()
 }
 
-func (t *IdleTracker) Run(ctx context.Context) {
+func (t *Tracker) Run(ctx context.Context) {
 	if t == nil || t.timeout <= 0 {
 		return
 	}
@@ -145,7 +147,7 @@ func (t *IdleTracker) Run(ctx context.Context) {
 	}
 }
 
-func (t *IdleTracker) beginExternal() (func(), bool) {
+func (t *Tracker) beginExternal() (func(), bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.draining {
@@ -167,7 +169,7 @@ func (t *IdleTracker) beginExternal() (func(), bool) {
 	}, true
 }
 
-func (t *IdleTracker) nextWait(now time.Time) (time.Duration, bool) {
+func (t *Tracker) nextWait(now time.Time) (time.Duration, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.draining {
@@ -184,7 +186,7 @@ func (t *IdleTracker) nextWait(now time.Time) (time.Duration, bool) {
 	return t.timeout - elapsed, false
 }
 
-func (t *IdleTracker) signalLocked() {
+func (t *Tracker) signalLocked() {
 	select {
 	case t.notify <- struct{}{}:
 	default:

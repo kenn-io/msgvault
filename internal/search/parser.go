@@ -56,6 +56,11 @@ type Query struct {
 	// Alternatives holds parsed terms; parent criteria apply to every alternative.
 	Alternatives []*Query `json:",omitempty"`
 
+	// When set, these bounds replace the corresponding date bounds for
+	// everything except all-day calendar events.
+	TimedAfterDate  *time.Time `json:",omitempty"`
+	TimedBeforeDate *time.Time `json:",omitempty"`
+
 	// ListIDExactGroups carries structured exact List-Id filters. Values in
 	// each group are OR'd; groups are AND'd. The parser never populates it.
 	ListIDExactGroups [][]string

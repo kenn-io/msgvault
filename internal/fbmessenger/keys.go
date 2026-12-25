@@ -49,6 +49,9 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 		var identity strings.Builder
 		identity.WriteString(m.IdentityBody)
 		for _, att := range m.Attachments {
+			if att.Unkeyed {
+				continue
+			}
 			uri := att.URI
 			if uri == "" {
 				uri = att.Filename

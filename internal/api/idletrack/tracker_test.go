@@ -1,4 +1,4 @@
-package api
+package idletrack
 
 import (
 	"net/http"
@@ -11,26 +11,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type idleTrackerFixture struct {
-	tracker *IdleTracker
+type trackerFixture struct {
+	tracker *Tracker
 	fired   chan struct{}
 }
 
-func newIdleTrackerFixture(t *testing.T, timeout time.Duration) *idleTrackerFixture {
+func newTrackerFixture(t *testing.T, timeout time.Duration) *trackerFixture {
 	t.Helper()
 	fired := make(chan struct{}, 1)
-	return &idleTrackerFixture{
-		tracker: NewIdleTracker(timeout, func() { fired <- struct{}{} }),
+	return &trackerFixture{
+		tracker: New(timeout, func() { fired <- struct{}{} }),
 		fired:   fired,
 	}
 }
 
-func (f *idleTrackerFixture) run(t *testing.T) {
+func (f *trackerFixture) run(t *testing.T) {
 	t.Helper()
 	go f.tracker.Run(t.Context())
 }
 
-func (f *idleTrackerFixture) requireNotFiredWithin(t *testing.T, d time.Duration, msg string) {
+func (f *trackerFixture) requireNotFiredWithin(t *testing.T, d time.Duration, msg string) {
 	t.Helper()
 	select {
 	case <-f.fired:
@@ -39,7 +39,7 @@ func (f *idleTrackerFixture) requireNotFiredWithin(t *testing.T, d time.Duration
 	}
 }
 
-func (f *idleTrackerFixture) requireFiredWithin(t *testing.T, d time.Duration, msg string) {
+func (f *trackerFixture) requireFiredWithin(t *testing.T, d time.Duration, msg string) {
 	t.Helper()
 	select {
 	case <-f.fired:
@@ -48,7 +48,7 @@ func (f *idleTrackerFixture) requireFiredWithin(t *testing.T, d time.Duration, m
 	}
 }
 
-func serveTrackedNoContent(t *testing.T, tracker *IdleTracker) *httptest.ResponseRecorder {
+func serveTrackedNoContent(t *testing.T, tracker *Tracker) *httptest.ResponseRecorder {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	tracker.Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -57,10 +57,10 @@ func serveTrackedNoContent(t *testing.T, tracker *IdleTracker) *httptest.Respons
 	return rec
 }
 
-func TestIdleTrackerExternalRequestResetsIdle(t *testing.T) {
+func TestTrackerExternalRequestResetsIdle(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		f := newIdleTrackerFixture(t, 200*time.Millisecond)
+		f := newTrackerFixture(t, 200*time.Millisecond)
 		f.run(t)
 		synctest.Sleep(50 * time.Millisecond)
 		rec := serveTrackedNoContent(t, f.tracker)
@@ -70,10 +70,10 @@ func TestIdleTrackerExternalRequestResetsIdle(t *testing.T) {
 	})
 }
 
-func TestIdleTrackerInternalWorkBlocksIdle(t *testing.T) {
+func TestTrackerInternalWorkBlocksIdle(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		f := newIdleTrackerFixture(t, 20*time.Millisecond)
+		f := newTrackerFixture(t, 20*time.Millisecond)
 		done, ok := f.tracker.BeginWork()
 		require.True(t, ok, "BeginWork")
 		f.run(t)
@@ -85,10 +85,10 @@ func TestIdleTrackerInternalWorkBlocksIdle(t *testing.T) {
 	})
 }
 
-func TestIdleTrackerRejectsRequestsAfterDrainStarts(t *testing.T) {
+func TestTrackerRejectsRequestsAfterDrainStarts(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		f := newIdleTrackerFixture(t, 1*time.Millisecond)
+		f := newTrackerFixture(t, 1*time.Millisecond)
 		f.run(t)
 
 		f.requireFiredWithin(t, time.Second, "idle did not fire")

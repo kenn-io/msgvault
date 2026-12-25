@@ -238,6 +238,8 @@ func TestCLIRunCommandAllowedPermitsExactPersonEnrichmentCommandsAndRejectsRawSh
 		args []string
 		want bool
 	}{
+		{name: "history", args: []string{"person", "enrichment", "history", "--person=7", "--limit=5", "--json"}, want: true},
+		{name: "history provider", args: []string{"person", "enrichment", "history", "--provider=exa"}},
 		{name: "status", args: []string{"person", "enrichment", "status", "--limit=20", "--json"}, want: true},
 		{name: "profiles", args: []string{"person", "enrichment", "profiles"}, want: true},
 		{name: "consent", args: []string{"person", "enrichment", "consent", strings.Repeat("a", 64)}, want: true},

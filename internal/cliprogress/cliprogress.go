@@ -1,4 +1,5 @@
-package cmd
+// Package cliprogress formats the progress bars and durations that commands print.
+package cliprogress
 
 import (
 	"fmt"
@@ -7,41 +8,41 @@ import (
 	"time"
 )
 
-const cliProgressBarWidth = 30
+const BarWidth = 30
 
-type cliProgressBarStyle struct {
+type BarStyle struct {
 	Width  int
 	Filled string
 	Empty  string
 }
 
-type cliProgressDurationStyle int
+type DurationStyle int
 
 const (
-	cliProgressDurationSpaced cliProgressDurationStyle = iota
-	cliProgressDurationCompactMinutes
+	DurationSpaced DurationStyle = iota
+	DurationCompactMinutes
 )
 
 var (
-	cliPercentProgressStyle = cliProgressBarStyle{
-		Width:  cliProgressBarWidth,
+	percentStyle = BarStyle{
+		Width:  BarWidth,
 		Filled: "=",
 		Empty:  " ",
 	}
-	cliDeletionProgressStyle = cliProgressBarStyle{
-		Width:  cliProgressBarWidth,
+	DeletionStyle = BarStyle{
+		Width:  BarWidth,
 		Filled: "#",
 		Empty:  "-",
 	}
 )
 
-func formatCLIProgressDuration(d time.Duration, style cliProgressDurationStyle) string {
+func FormatDuration(d time.Duration, style DurationStyle) string {
 	d = d.Round(time.Second)
 	h := d / time.Hour
 	m := (d % time.Hour) / time.Minute
 	s := (d % time.Minute) / time.Second
 
-	if style == cliProgressDurationCompactMinutes {
+	if style == DurationCompactMinutes {
 		if d < time.Minute {
 			return fmt.Sprintf("%ds", int(d.Seconds()))
 		}
@@ -57,9 +58,9 @@ func formatCLIProgressDuration(d time.Duration, style cliProgressDurationStyle) 
 	return fmt.Sprintf("%ds", s)
 }
 
-func formatCLIProgressBar(pct float64, style cliProgressBarStyle) string {
+func FormatBar(pct float64, style BarStyle) string {
 	if style.Width <= 0 {
-		style.Width = cliProgressBarWidth
+		style.Width = BarWidth
 	}
 	if style.Filled == "" {
 		style.Filled = "="
@@ -88,7 +89,7 @@ func formatCLIProgressBar(pct float64, style cliProgressBarStyle) string {
 	return b.String()
 }
 
-func writeCLIProgressPercent(w io.Writer, done, total int64) {
+func WritePercent(w io.Writer, done, total int64) {
 	if total <= 0 {
 		return
 	}
@@ -101,13 +102,13 @@ func writeCLIProgressPercent(w io.Writer, done, total int64) {
 	pct := int(done * 100 / total)
 	_, _ = fmt.Fprintf(w,
 		"\r  %s %3d%%",
-		formatCLIProgressBar(float64(pct), cliPercentProgressStyle),
+		FormatBar(float64(pct), percentStyle),
 		pct,
 	)
 }
 
-func writeCLIIndexedProgressComplete(w io.Writer, indexed int64) {
+func WriteIndexedComplete(w io.Writer, indexed int64) {
 	_, _ = fmt.Fprintf(w,
 		"\r  %s 100%%  %d messages indexed.\n",
-		formatCLIProgressBar(100, cliPercentProgressStyle), indexed)
+		FormatBar(100, percentStyle), indexed)
 }
