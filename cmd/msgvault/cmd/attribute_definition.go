@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/api"
@@ -77,7 +76,7 @@ var attributeDefinitionListCmd = &cobra.Command{
 		if attributeDefinitionJSON {
 			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.Definitions, json.Deterministic(true))
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		w := newTableWriter(cmd.OutOrStdout())
 		_, _ = fmt.Fprintln(w,
 			"ID\tSLUG\tLABEL\tOBJECT\tVALUE TYPE\tWIDGET\tCARDINALITY\tOWNER\tSENSITIVE\tMODE\tUNIVERSAL ID")
 		for _, definition := range resp.JSON200.Definitions {

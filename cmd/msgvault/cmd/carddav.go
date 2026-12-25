@@ -9,7 +9,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
@@ -297,7 +296,7 @@ func runCardDAVBooks(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	w := newTableWriter(cmd.OutOrStdout())
 	_, _ = fmt.Fprintln(w, "ID\tCONNECTION\tNAME\tWRITE\tSUBSCRIBED\tLOOKUP\tRECONCILE\tCHAT HANDLES\tPOLICY")
 	for _, b := range resp.JSON200.Books {
 		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%t\t%t\t%t\t%t\t%t\t%s\n", b.ID, cardDAVCLIOptionalString(b.Connection),
@@ -459,7 +458,7 @@ func runCardDAVConnections(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	w := newTableWriter(cmd.OutOrStdout())
 	_, _ = fmt.Fprintln(w, "CONNECTION\tENABLED\tAVAILABLE\tSTATE")
 	for _, connection := range response.JSON200.Connections {
 		state := "configured"

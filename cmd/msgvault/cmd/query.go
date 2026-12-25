@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/tui/termtext"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
@@ -190,13 +191,11 @@ func writeTable(
 	// Calculate column widths (min = header length)
 	widths := make([]int, len(cols))
 	for i, col := range cols {
-		widths[i] = len(col)
+		widths[i] = termtext.DisplayWidth(col)
 	}
 	for _, row := range strRows {
 		for i, val := range row {
-			if len(val) > widths[i] {
-				widths[i] = len(val)
-			}
+			widths[i] = max(widths[i], termtext.DisplayWidth(val))
 		}
 	}
 
@@ -205,7 +204,7 @@ func writeTable(
 		if i > 0 {
 			_, _ = fmt.Fprint(w, "  ")
 		}
-		_, _ = fmt.Fprintf(w, "%-*s", widths[i], col)
+		_, _ = fmt.Fprint(w, padRight(col, widths[i]))
 	}
 	_, _ = fmt.Fprintln(w)
 
@@ -224,7 +223,7 @@ func writeTable(
 			if i > 0 {
 				_, _ = fmt.Fprint(w, "  ")
 			}
-			_, _ = fmt.Fprintf(w, "%-*s", widths[i], val)
+			_, _ = fmt.Fprint(w, padRight(val, widths[i]))
 		}
 		_, _ = fmt.Fprintln(w)
 	}
