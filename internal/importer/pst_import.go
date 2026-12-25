@@ -98,6 +98,12 @@ func (s *PstImportSummary) noteNeeds(kind string) {
 	s.NeedsImages = s.NeedsImages || strings.Contains(kind, "remote_image")
 }
 
+// noteFailedCheck records that the archive's messages couldn't be checked.
+func (s *PstImportSummary) noteFailedCheck(archive string) {
+	s.Errors++
+	s.NotImported = append(s.NotImported, archive+": couldn't check what's already archived")
+}
+
 // pstCheckpoint tracks resume state for PST imports. ArchiveID is the
 // content-based fingerprint from pstArchiveFingerprint and is the
 // authoritative identity check during resume — path/inode comparisons
@@ -555,7 +561,7 @@ func importPstWithBatchSize(
 		// failed check fails the run for a rerun to repeat.
 		failCheck := func(err error) (stop bool) {
 			cp.ErrorsCount++
-			summary.Errors++
+			summary.noteFailedCheck(pstBase)
 			hardErrors = true
 			summary.Duration = time.Since(start)
 			log.Warn("existence check failed", "error", err)

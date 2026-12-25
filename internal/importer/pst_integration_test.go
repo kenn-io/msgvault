@@ -508,6 +508,8 @@ func TestImportPst_FailedExistenceCheckSavesNothing(t *testing.T) {
 			require.NoError(err)
 			assert.True(failed.HardErrors)
 			assert.Equal(int64(1), failed.Errors)
+			require.Len(failed.NotImported, 1)
+			assert.Contains(failed.NotImported[0], "couldn't check what's already archived")
 			var messages int
 			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
 			assert.Zero(messages)
