@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -226,7 +225,7 @@ func newPersonFilesCommand(deps personFilesCommandDeps) *cobra.Command {
 }
 
 func writePersonFilenameSuggestionsOutput(command *cobra.Command, response generated.PersonFileSuggestionHTTPResponse) error {
-	w := tabwriter.NewWriter(command.OutOrStdout(), 0, 0, 2, ' ', 0)
+	w := newTableWriter(command.OutOrStdout())
 	_, _ = fmt.Fprintln(w, "ATTACHMENT\tMESSAGE\tCONVERSATION\tSOURCE\tDATE\tFILE\tMIME\tSIZE\tCONTENT\tMATCH\tPARTICIPANTS\tROLES\tDIRECTIONS")
 	for _, row := range response.Suggestions {
 		_, _ = fmt.Fprintf(w, "%d\t%d\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%s\t%v\t%v\t%v\n",
@@ -284,7 +283,7 @@ func personFilesVisualMIMEPrefix(families []query.FileMIMEFamily) (string, error
 }
 
 func writePersonFilesOutput(command *cobra.Command, output personFilesOutput) error {
-	w := tabwriter.NewWriter(command.OutOrStdout(), 0, 0, 2, ' ', 0)
+	w := newTableWriter(command.OutOrStdout())
 	for _, lane := range []string{personFilesLaneMetadata, personFilesLaneVisual} {
 		status, selected := output.Availability[lane]
 		if !selected {

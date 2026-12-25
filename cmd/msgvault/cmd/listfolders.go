@@ -142,9 +142,9 @@ func listFolders(ctx context.Context, src *store.Source, cfg *config.Config, log
 	fmt.Println("  " + strings.Repeat("-", 46))
 	for _, f := range folders {
 		if f.NumMessages == -1 {
-			fmt.Printf("  %-35s %10s\n", textutil.SanitizeTerminal(f.Mailbox), "??")
+			fmt.Printf("  %s %10s\n", padRight(textutil.SanitizeTerminal(f.Mailbox), 35), "??")
 		} else {
-			fmt.Printf("  %-35s %10d\n", textutil.SanitizeTerminal(f.Mailbox), f.NumMessages)
+			fmt.Printf("  %s %10d\n", padRight(textutil.SanitizeTerminal(f.Mailbox), 35), f.NumMessages)
 		}
 	}
 	fmt.Println()
