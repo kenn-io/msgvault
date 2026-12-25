@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -419,14 +420,13 @@ func parseHTMLLines(lines []string, media []htmlMediaRef, absRoot, htmlDir strin
 		blockMedia := mediaInRange(remainingStart+i, remainingStart+end+1)
 		shown := make(map[string]bool, len(blockMedia))
 		for _, ref := range blockMedia {
-			if ref.Tag != "a" {
-				shown[ref.Src] = true
-			}
+			shown[ref.Src] = shown[ref.Src] || ref.Tag != "a"
 		}
 		hasImage := false
 		for _, ref := range blockMedia {
-			// A link around or beside the media it points at adds nothing.
-			if ref.Tag == "a" && shown[ref.Src] {
+			// A link beside the media it points at, or a repeated file, adds nothing.
+			repeated := slices.ContainsFunc(msg.Attachments, func(a Attachment) bool { return a.URI == ref.Src })
+			if ref.Tag == "a" && shown[ref.Src] || ref.Tag != "img" && repeated {
 				continue
 			}
 			hasImage = hasImage || ref.Tag == "img"
