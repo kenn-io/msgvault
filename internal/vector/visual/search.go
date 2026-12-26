@@ -293,10 +293,6 @@ func (s *SearchService) Search(ctx context.Context, query SearchQuery) (SearchRe
 			return SearchResponse{}, fmt.Errorf("invalid visual person scope: %w", err)
 		}
 	}
-	generation, err := s.activeGeneration(ctx)
-	if err != nil {
-		return SearchResponse{}, err
-	}
 	queryHash, err := visualSearchQueryHash(query)
 	if err != nil {
 		return SearchResponse{}, err
@@ -304,9 +300,16 @@ func (s *SearchService) Search(ctx context.Context, query SearchQuery) (SearchRe
 	var cursor searchCursor
 	if query.Cursor != "" {
 		cursor, err = decodeSearchCursor(query.Cursor)
-		if err != nil || cursor.GenerationID != generation.ID || cursor.QueryHash != queryHash || cursor.Token == "" {
+		if err != nil || cursor.QueryHash != queryHash || cursor.Token == "" {
 			return SearchResponse{}, ErrInvalidCursor
 		}
+	}
+	generation, err := s.activeGeneration(ctx)
+	if err != nil {
+		return SearchResponse{}, err
+	}
+	if query.Cursor != "" && cursor.GenerationID != generation.ID {
+		return SearchResponse{}, ErrInvalidCursor
 	}
 	vector, usage := query.QueryVector, Usage{}
 	if len(vector) == 0 {

@@ -523,9 +523,6 @@ func cleanupObsoleteVisualVectors(ctx context.Context, vf *visualFeatures) error
 
 func runBuiltinVisualJob(ctx context.Context, vf *visualFeatures, builtin *visual.BuiltinProvider) error {
 	if err := builtin.Connect(ctx); err != nil {
-		if errors.Is(err, visual.ErrModelsMissing) {
-			return nil
-		}
 		return err
 	}
 	return runVisualOperation(ctx, vf, newOperationPassScope("scheduled:visual", operations.TriggerScheduled), func(ctx context.Context) (visual.WorkerResult, error) {
@@ -557,7 +554,11 @@ func registerVisualJob(sched *scheduler.Scheduler, vf *visualFeatures, cfg *conf
 			return err
 		}
 		if builtin, ok := vf.Provider.(*visual.BuiltinProvider); ok {
-			return runBuiltinVisualJob(ctx, vf, builtin)
+			err := runBuiltinVisualJob(ctx, vf, builtin)
+			if generation.State == store.VisualGenerationBuilding && errors.Is(err, visual.ErrModelsMissing) {
+				return nil
+			}
+			return err
 		}
 		// Consent (bound to the manifest in force) gates every scheduled
 		// pass; before it is recorded the schedule is a silent no-op.

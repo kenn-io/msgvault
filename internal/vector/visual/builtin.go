@@ -24,8 +24,7 @@ var ErrModelsMissing = errors.New("local photo models are not installed")
 
 // BuiltinProvider prepares still images for the local embedding server.
 type BuiltinProvider struct {
-	connect     func(context.Context) (string, error)
-	download    func(context.Context) (string, error)
+	connect     func(context.Context, bool) (string, error)
 	client      *http.Client
 	fingerprint string
 
@@ -36,13 +35,8 @@ type BuiltinProvider struct {
 	downloadFailed bool
 }
 
-func NewBuiltinProvider(connect func(context.Context) (string, error), client *http.Client, fingerprint string) *BuiltinProvider {
+func NewBuiltinProvider(connect func(context.Context, bool) (string, error), client *http.Client, fingerprint string) *BuiltinProvider {
 	return &BuiltinProvider{connect: connect, client: client, fingerprint: fingerprint}
-}
-
-// SetDownload registers the online connector before the provider is shared.
-func (p *BuiltinProvider) SetDownload(download func(context.Context) (string, error)) {
-	p.download = download
 }
 
 func (p *BuiltinProvider) DownloadFailed() bool {
@@ -86,12 +80,8 @@ func (p *BuiltinProvider) getProvider(ctx context.Context, download bool) (*KitP
 		}
 		p.connecting = make(chan struct{})
 		p.downloading = download
-		connect := p.connect
-		if download && p.download != nil {
-			connect = p.download
-		}
 		p.mu.Unlock()
-		endpoint, err := connect(ctx)
+		endpoint, err := p.connect(ctx, download)
 		var provider *KitProvider
 		if err == nil {
 			provider, err = newKitProvider("kit", endpoint, vector.BuiltinVisualModel, 768, "", p.client, p.fingerprint, 5*time.Minute)

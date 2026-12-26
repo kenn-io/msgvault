@@ -836,10 +836,7 @@ func newVisualRuntime(
 		if credential.ConnectBuiltin != nil {
 			connect = credential.ConnectBuiltin
 		}
-		builtin := visual.NewBuiltinProvider(func(ctx context.Context) (string, error) {
-			return connect(ctx, false)
-		}, providerHTTPClientWithoutRedirects(httpClient), fingerprint)
-		builtin.SetDownload(func(ctx context.Context) (string, error) { return connect(ctx, true) })
+		builtin := visual.NewBuiltinProvider(connect, providerHTTPClientWithoutRedirects(httpClient), fingerprint)
 		mediaPolicy = builtin.VisualPolicy()
 		mediaPolicy.IncludeImages = vecCfg.Multimodal.ImagesEnabled()
 		provider = builtin

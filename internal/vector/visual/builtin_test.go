@@ -44,7 +44,7 @@ func TestBuiltinProvider(t *testing.T) {
 		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"index": 0, "embedding": values}}}))
 	}))
 	t.Cleanup(server.Close)
-	p := NewBuiltinProvider(func(_ context.Context) (string, error) { return server.URL + "/v1", nil }, server.Client(), "test")
+	p := NewBuiltinProvider(func(context.Context, bool) (string, error) { return server.URL + "/v1", nil }, server.Client(), "test")
 	media := &MediaInput{Bytes: mediatest.PNG(1200, 2000, color.White), MIMEType: "image/png"}
 	docs, err := p.EmbedDocuments(t.Context(), []DocumentInput{{Parts: []InputPart{{Media: media}}}})
 	require.NoError(t, err)
@@ -89,7 +89,7 @@ func TestBuiltinProviderReconnects(t *testing.T) {
 			first := httptest.NewServer(handler)
 			t.Cleanup(first.Close)
 			endpoint := first.URL + "/v1"
-			p := NewBuiltinProvider(func(context.Context) (string, error) { return endpoint, nil }, first.Client(), "test")
+			p := NewBuiltinProvider(func(context.Context, bool) (string, error) { return endpoint, nil }, first.Client(), "test")
 			require.NoError(t, tc.embed(t.Context(), p))
 			second := httptest.NewServer(handler)
 			t.Cleanup(second.Close)
@@ -105,7 +105,7 @@ func TestBuiltinProviderReconnects(t *testing.T) {
 func TestBuiltinDocumentConnectPreservesCancellation(t *testing.T) {
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
 		t.Run(cause.Error(), func(t *testing.T) {
-			p := NewBuiltinProvider(func(context.Context) (string, error) { return "", cause }, nil, "test")
+			p := NewBuiltinProvider(func(context.Context, bool) (string, error) { return "", cause }, nil, "test")
 			_, err := p.EmbedDocuments(t.Context(), nil)
 			require.ErrorIs(t, err, cause)
 			require.ErrorIs(t, err, ErrProviderConfiguration)
@@ -139,7 +139,11 @@ func TestBuiltinConnectWaitHonorsCancellation(t *testing.T) {
 		started := make(chan struct{})
 		release := make(chan struct{})
 		done := make(chan error, 1)
-		p := NewBuiltinProvider(func(context.Context) (string, error) { close(started); <-release; return "http://example.test/v1", nil }, nil, "test")
+		p := NewBuiltinProvider(func(context.Context, bool) (string, error) {
+			close(started)
+			<-release
+			return "http://example.test/v1", nil
+		}, nil, "test")
 		go func() { done <- p.Connect(t.Context()) }()
 		<-started
 		ctx, cancel := context.WithCancel(t.Context())
@@ -159,14 +163,24 @@ func TestBuiltinConnectWaitHonorsCancellation(t *testing.T) {
 	})
 }
 
+func TestBuiltinDocumentMissingModels(t *testing.T) {
+	p := NewBuiltinProvider(func(_ context.Context, download bool) (string, error) {
+		assert.False(t, download)
+		return "", ErrModelsMissing
+	}, nil, "test")
+	_, err := p.EmbedDocuments(t.Context(), nil)
+	require.ErrorIs(t, err, ErrProviderConfiguration)
+	assert.ErrorContains(t, err, "Run an image search or build the visual index")
+}
+
 func TestBuiltinConnectDuringDownload(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p := NewBuiltinProvider(nil, nil, "test")
 		release := make(chan struct{})
-		p.SetDownload(func(context.Context) (string, error) {
+		p := NewBuiltinProvider(func(_ context.Context, download bool) (string, error) {
+			assert.True(t, download)
 			<-release
 			return "http://example.test/v1", nil
-		})
+		}, nil, "test")
 		done := make(chan error, 1)
 		go func() { done <- p.Download(t.Context()) }()
 		synctest.Wait()
