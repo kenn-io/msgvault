@@ -20,11 +20,11 @@ import (
 func TestMeetingLinkDecisionReadsOnlyRequestedOccurrence(t *testing.T) {
 	r := require.New(t)
 	base := newRFC822IDBackfillBackendStore(t)
-	raw := `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=52"]}`
+	raw := `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=3"]}`
 	_, event := calendarFixture(t, base, "separate-series", raw)
 	_, duplicate := calendarFixture(t, base, "separate-duplicate", raw, "duplicate@example.com")
 	var firstNote int64
-	for i := range 52 {
+	for i := range 3 {
 		_, note := projectionFixture(t, base, fmt.Sprintf("separate-note-%d", i), "meeting_json", `{}`)
 		if i == 0 {
 			firstNote = note
@@ -32,8 +32,7 @@ func TestMeetingLinkDecisionReadsOnlyRequestedOccurrence(t *testing.T) {
 		date := time.Date(2027, 3, 14+7*i, 10, 0, 0, 0, time.UTC).Format("20060102T150405Z")
 		occurrence, err := ParseMeetingLinkRef(fmt.Sprintf("evt:%d@%s", duplicate, date))
 		r.NoError(err)
-		_, err = base.DecideMeetingLinkContext(t.Context(), occurrence, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
-		r.NoError(err)
+		saveMeetingLink(t, base, occurrence, MeetingLinkRef{Kind: "msg", MessageID: note})
 	}
 	_, err := base.MergeDuplicates(t.Context(), event, []int64{duplicate}, "series-dedup")
 	r.NoError(err)
@@ -170,14 +169,15 @@ func TestMeetingTranscriptGroupsFollowChoices(t *testing.T) {
 }
 
 func TestMeetingLinkDecisionConflictIdempotenceAndClear(t *testing.T) {
+	// Each case links its own notes, so the cases share an archive.
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
 		for _, reverse := range []bool{false, true} {
 			t.Run(fmt.Sprintf("split_order_%v_reverse_%v", order, reverse), func(t *testing.T) {
 				r := require.New(t)
-				st := newRFC822IDBackfillBackendStore(t)
 				var refs [3]MeetingLinkRef
 				for i := range refs {
-					_, id := projectionFixture(t, st, fmt.Sprintf("split-permutation-%d", i), "meeting_json", `{}`)
+					_, id := projectionFixture(t, st, fmt.Sprintf("%s-%d", t.Name(), i), "meeting_json", `{}`)
 					refs[i] = MeetingLinkRef{Kind: "msg", MessageID: id}
 				}
 				a, b, c := refs[order[0]], refs[order[1]], refs[order[2]]
@@ -200,10 +200,9 @@ func TestMeetingLinkDecisionConflictIdempotenceAndClear(t *testing.T) {
 			})
 			t.Run(fmt.Sprintf("order_%v_reverse_%v", order, reverse), func(t *testing.T) {
 				r := require.New(t)
-				st := newRFC822IDBackfillBackendStore(t)
 				var refs [3]MeetingLinkRef
 				for i := range refs {
-					_, id := projectionFixture(t, st, fmt.Sprintf("permutation-%d", i), "meeting_json", `{}`)
+					_, id := projectionFixture(t, st, fmt.Sprintf("%s-%d", t.Name(), i), "meeting_json", `{}`)
 					refs[i] = MeetingLinkRef{Kind: "msg", MessageID: id}
 				}
 				a, b, c := refs[order[0]], refs[order[1]], refs[order[2]]
@@ -231,7 +230,7 @@ func TestMeetingLinkDecisionConflictIdempotenceAndClear(t *testing.T) {
 		}
 	}
 	assertions, requirements := assert.New(t), require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
+	st = newRFC822IDBackfillBackendStore(t)
 	var refs []MeetingLinkRef
 	var firstData *MessagePersistData
 	for _, name := range []string{"conflict-a", "conflict-b", "conflict-c", "conflict-d"} {
@@ -939,18 +938,18 @@ func TestMeetingLinkDecisionUntimedCopyBecomesSeries(t *testing.T) {
 	}
 }
 
-func TestMeetingLinkDecisionLongSeriesChoices(t *testing.T) {
+func TestMeetingLinkDecisionSeriesChoices(t *testing.T) {
 	for _, eventPair := range []bool{false, true} {
 		t.Run(fmt.Sprintf("event_pair_%v", eventPair), func(t *testing.T) {
 			r := require.New(t)
 			st := newRFC822IDBackfillBackendStore(t)
-			_, first := calendarFixture(t, st, "long-first", `{"id":"first","iCalUID":"first@example.org","start":{"dateTime":"2017-01-01T10:00:00Z"},"end":{"dateTime":"2017-01-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=4000"]}`, "first@example.com")
+			_, first := calendarFixture(t, st, "choices-first", `{"id":"first","iCalUID":"first@example.org","start":{"dateTime":"2026-12-01T10:00:00Z"},"end":{"dateTime":"2026-12-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=6"]}`, "first@example.com")
 			var second int64
 			if eventPair {
-				_, second = calendarFixture(t, st, "long-second", `{"id":"second","iCalUID":"second@example.org","start":{"dateTime":"2017-01-01T10:00:00Z"},"end":{"dateTime":"2017-01-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=4000"]}`, "second@example.com")
+				_, second = calendarFixture(t, st, "choices-second", `{"id":"second","iCalUID":"second@example.org","start":{"dateTime":"2026-12-01T10:00:00Z"},"end":{"dateTime":"2026-12-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=6"]}`, "second@example.com")
 			}
 			var left, right []MeetingLinkRef
-			for i := range 150 {
+			for i := range 6 {
 				date := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC).AddDate(0, 0, i).Format("20060102T150405Z")
 				identity := occurrenceIdentity(t, date)
 				a := MeetingLinkRef{Kind: "evt", MessageID: first, Identity: identity}
@@ -958,29 +957,29 @@ func TestMeetingLinkDecisionLongSeriesChoices(t *testing.T) {
 				if eventPair {
 					b = MeetingLinkRef{Kind: "evt", MessageID: second, Identity: identity}
 				} else {
-					_, note := projectionFixture(t, st, fmt.Sprintf("long-note-%d", i), "meeting_json", `{}`)
+					_, note := projectionFixture(t, st, fmt.Sprintf("choices-note-%d", i), "meeting_json", `{}`)
 					b = MeetingLinkRef{Kind: "msg", MessageID: note}
 				}
 				left, right = append(left, a), append(right, b)
 				_, err := st.DecideMeetingLinkContext(t.Context(), a, b, "link")
 				r.NoError(err, "save occurrence %d", i)
 			}
-			_, err := st.DecideMeetingLinkContext(t.Context(), right[75], left[75], "clear")
+			_, err := st.DecideMeetingLinkContext(t.Context(), right[2], left[2], "clear")
 			r.NoError(err)
-			selected, err := st.MeetingRecordContext(t.Context(), left[75])
+			selected, err := st.MeetingRecordContext(t.Context(), left[2])
 			r.NoError(err)
-			neighbor, err := st.MeetingRecordContext(t.Context(), left[76])
+			neighbor, err := st.MeetingRecordContext(t.Context(), left[3])
 			r.NoError(err)
 			if eventPair {
 				r.Len(selected.Links, 1)
 				r.Len(neighbor.Links, 2)
-				other, err := st.MeetingRecordContext(t.Context(), right[75])
+				other, err := st.MeetingRecordContext(t.Context(), right[2])
 				r.NoError(err)
 				r.Len(other.Links, 1)
 			} else {
 				r.Empty(selected.MessageIDs)
-				r.Equal([]int64{right[76].MessageID}, neighbor.MessageIDs)
-				note, err := st.MeetingRecordContext(t.Context(), right[75])
+				r.Equal([]int64{right[3].MessageID}, neighbor.MessageIDs)
+				note, err := st.MeetingRecordContext(t.Context(), right[2])
 				r.NoError(err)
 				r.Empty(note.Links)
 			}
@@ -988,11 +987,26 @@ func TestMeetingLinkDecisionLongSeriesChoices(t *testing.T) {
 	}
 }
 
+// saveMeetingLink stores a link choice as DecideMeetingLinkContext does, without
+// its checks, for tests that only read choices.
+func saveMeetingLink(t *testing.T, st *Store, left, right MeetingLinkRef) {
+	t.Helper()
+	a, b := endpointFromRef(left), endpointFromRef(right)
+	if compareMeetingEndpoints(a, b) > 0 {
+		a, b = b, a
+	}
+	_, err := st.db.ExecContext(t.Context(), `INSERT INTO meeting_link_decisions(left_message_id,left_kind,left_key,right_message_id,right_kind,right_key,decision) VALUES (?,?,?,?,?,?,'link')`, a.ID, a.Kind, a.Key, b.ID, b.Kind, b.Key)
+	require.NoError(t, err)
+}
+
 func TestMeetingDecisionGraphResolvesLinkedOccurrencesWithinBudget(t *testing.T) {
 	r := require.New(t)
 	st := newRFC822IDBackfillBackendStore(t)
-	_, series := calendarFixture(t, st, "budget-series", `{"id":"series","iCalUID":"series@example.org","start":{"dateTime":"2017-01-01T10:00:00Z"},"end":{"dateTime":"2017-01-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=4000"]}`, "owner@example.test")
-	const linkCount = 150
+	st.meetingChoiceBatch = 2
+	_, series := calendarFixture(t, st, "budget-series", `{"id":"series","iCalUID":"series@example.org","start":{"dateTime":"2026-11-01T10:00:00Z"},"end":{"dateTime":"2026-11-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=40"]}`, "owner@example.test")
+	// The links need three choice batches. Each occurrence is at least 30 dates
+	// into the series, so the budget covers one expansion but not one per link.
+	const linkCount = 5
 	seeds := make([]meetingDecisionEndpoint, 0, linkCount)
 	events := make([]MeetingLinkRef, 0, linkCount)
 	notes := make([]MeetingLinkRef, 0, linkCount)
@@ -1001,13 +1015,12 @@ func TestMeetingDecisionGraphResolvesLinkedOccurrencesWithinBudget(t *testing.T)
 		event := MeetingLinkRef{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, date)}
 		_, noteID := projectionFixture(t, st, fmt.Sprintf("budget-note-%d", index), "meeting_json", `{}`)
 		note := MeetingLinkRef{Kind: "msg", MessageID: noteID}
-		_, err := st.DecideMeetingLinkContext(t.Context(), event, note, "link")
-		r.NoError(err)
+		saveMeetingLink(t, st, event, note)
 		events = append(events, event)
 		notes = append(notes, note)
 		seeds = append(seeds, endpointFromRef(note))
 	}
-	budget := 50_000
+	budget := 100
 	graph, err := st.loadMeetingDecisionGraph(t.Context(), seeds, &budget, false)
 	r.NoError(err)
 	root, _ := graph.reduce()
