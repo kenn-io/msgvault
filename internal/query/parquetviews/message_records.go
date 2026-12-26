@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/duckdbutil"
 )
 
 // MessageRecordsSchemaSQL is the message_records Parquet shape. The archive
@@ -34,7 +36,7 @@ func createMessageRecordsView(ctx context.Context, db *sql.DB, analyticsDir stri
 	if len(files) > 0 {
 		source = "read_parquet('" + strings.ReplaceAll(filepath.ToSlash(pattern), "'", "''") + "')"
 	}
-	if _, err := db.ExecContext(ctx, `CREATE OR REPLACE VIEW message_records AS
+	if _, err := (duckdbutil.DB{DB: db}).ExecContext(ctx, `CREATE OR REPLACE VIEW message_records AS
 		SELECT * FROM `+source+`
 		WHERE message_id IN (SELECT id FROM messages)`); err != nil {
 		return fmt.Errorf("create message records view: %w", err)

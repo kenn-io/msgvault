@@ -2985,7 +2985,7 @@ func TestBuildWhereClause_SearchOperators(t *testing.T) {
 		{
 			name:        "text terms",
 			searchQuery: "hello world",
-			wantClauses: []string{"msg.subject ILIKE"},
+			wantClauses: []string{"msgvault_fold(msg.subject) END LIKE msgvault_fold(?)"},
 		},
 		{
 			name:        "to operator",
@@ -3211,7 +3211,7 @@ func TestBuildSearchConditions_EscapedWildcards(t *testing.T) {
 			query: &search.Query{
 				TextTerms: []string{"100%_off"},
 			},
-			wantClauses: []string{"msg.subject ILIKE"},
+			wantClauses: []string{"msgvault_fold(msg.subject) END LIKE msgvault_fold(?)"},
 			wantInArgs:  []string{"100\\%\\_off"},
 		},
 		{
@@ -3298,9 +3298,9 @@ func TestDuckDBEngine_ConversationIDFilterScopesAggregatesAndStats(t *testing.T)
 	assert.Equal(int64(2), stats.MessageCount, "stats message count")
 }
 
-// TestBuildSearchConditions_UsesILIKENotRegex verifies that the fast search
-// path uses ILIKE (fast on Parquet scans) instead of regexp_matches (slow).
-func TestBuildSearchConditions_UsesILIKENotRegex(t *testing.T) {
+// TestBuildSearchConditions_UsesLIKENotRegex verifies that the fast search
+// path uses LIKE (fast on Parquet scans) instead of regexp_matches (slow).
+func TestBuildSearchConditions_UsesLIKENotRegex(t *testing.T) {
 	t.Parallel()
 	engine := &DuckDBEngine{}
 
@@ -3308,11 +3308,11 @@ func TestBuildSearchConditions_UsesILIKENotRegex(t *testing.T) {
 	conditions, args := engine.buildSearchConditions(q, MessageFilter{})
 	where := strings.Join(conditions, " AND ")
 
-	// Must use ILIKE, not regexp_matches
-	assert.NotContains(t, where, "regexp_matches", "fast search path should use ILIKE, not regexp_matches")
-	assert.Contains(t, where, "ILIKE", "fast search path should contain ILIKE")
+	// Must use LIKE, not regexp_matches
+	assert.NotContains(t, where, "regexp_matches", "fast search path should use LIKE, not regexp_matches")
+	assert.Contains(t, where, "LIKE msgvault_fold(?)", "fast search path should contain LIKE")
 
-	// Args should be ILIKE patterns (%%term%%), not regex patterns
+	// Args should be LIKE patterns (%%term%%), not regex patterns
 	for _, arg := range args {
 		if s, ok := arg.(string); ok {
 			assert.NotContains(t, s, "(?i)", "fast search args should not contain regex patterns")
@@ -3320,17 +3320,17 @@ func TestBuildSearchConditions_UsesILIKENotRegex(t *testing.T) {
 	}
 }
 
-// TestBuildAggregateSearchConditions_UsesILIKENotRegex verifies that the
-// aggregate search path also uses ILIKE instead of regexp_matches.
-func TestBuildAggregateSearchConditions_UsesILIKENotRegex(t *testing.T) {
+// TestBuildAggregateSearchConditions_UsesLIKENotRegex verifies that the
+// aggregate search path also uses LIKE instead of regexp_matches.
+func TestBuildAggregateSearchConditions_UsesLIKENotRegex(t *testing.T) {
 	t.Parallel()
 	engine := &DuckDBEngine{}
 
 	conditions, args := engine.buildAggregateSearchConditions(search.Parse("hello world"))
 	where := strings.Join(conditions, " AND ")
 
-	assert.NotContains(t, where, "regexp_matches", "aggregate search should use ILIKE, not regexp_matches")
-	assert.Contains(t, where, "ILIKE", "aggregate search should contain ILIKE")
+	assert.NotContains(t, where, "regexp_matches", "aggregate search should use LIKE, not regexp_matches")
+	assert.Contains(t, where, "LIKE msgvault_fold(?)", "aggregate search should contain LIKE")
 
 	for _, arg := range args {
 		if s, ok := arg.(string); ok {
@@ -4760,8 +4760,8 @@ func TestDuckDBFilenameFilterParquet(t *testing.T) {
 	assertAggregateCounts(t, agg, map[string]int64{"alice@example.com": 1})
 }
 
-func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testing.T) {
-	t.Parallel()
+func repeatedRecipientMessages(t *testing.T) (*parquettest.Builder, int64) {
+	t.Helper()
 	b := parquettest.NewBuilder(t)
 	b.AddSource("owner@example.com")
 	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
@@ -4773,6 +4773,12 @@ func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testi
 	b.AddFrom(toAndCc, sender, "Sender")
 	b.AddTo(toAndCc, reader, "Reader")
 	b.AddCc(toAndCc, reader, "Reader")
+	return b, toAndCc
+}
+
+func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testing.T) {
+	t.Parallel()
+	b, _ := repeatedRecipientMessages(t)
 	engine := BuildEngine(b)
 
 	listed, err := engine.ListMessages(t.Context(), MessageFilter{Recipient: "reader@example.net"})
@@ -4785,6 +4791,33 @@ func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testi
 	assert.Equal(t, "reader@example.net", rows[0].Key)
 	assert.Equal(t, int64(len(listed)), rows[0].Count)
 	assert.Equal(t, int64(1000), rows[0].TotalSize)
+}
+
+func TestDuckDBEngine_AggregateByRecipientName_CountsMessageOncePerName(t *testing.T) {
+	t.Parallel()
+	b, toAndCc := repeatedRecipientMessages(t)
+	other := b.AddParticipant("other@example.net", "example.net", "Reader")
+	b.AddCc(toAndCc, other, "Reader")
+	b.AddAttachment(toAndCc, 75, "file.txt")
+	engine := BuildEngine(b)
+
+	opts := DefaultAggregateOptions()
+	rows, err := engine.Aggregate(t.Context(), ViewRecipientNames, opts)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "Reader", rows[0].Key)
+	assert.Equal(t, int64(2), rows[0].Count)
+	assert.Equal(t, int64(1000), rows[0].TotalSize)
+	assert.Equal(t, int64(75), rows[0].AttachmentSize)
+	assert.Equal(t, int64(1), rows[0].AttachmentCount)
+
+	opts.SearchQuery = "other@example.net"
+	rows, err = engine.Aggregate(t.Context(), ViewRecipientNames, opts)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "Reader", rows[0].Key)
+	assert.Equal(t, int64(1), rows[0].Count)
+	assert.Equal(t, int64(500), rows[0].TotalSize)
 }
 
 func TestDuckDBLabelAggregateMergedMessages(t *testing.T) {

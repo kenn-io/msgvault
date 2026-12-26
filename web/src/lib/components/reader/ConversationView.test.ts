@@ -185,9 +185,9 @@ describe('ConversationView', () => {
     if (isChat) {
       expect(await screen.findByRole('banner')).toBeTruthy();
       expect(screen.getByRole('article', { name: /^Message 1 from / }).textContent).toContain('Body 1');
-      expect(screen.queryByRole('button', { name: /Expand message/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Preview 1/ })).toBeNull();
     } else {
-      expect(await screen.findByRole('button', { name: /Expand message 1/ })).toBeTruthy();
+      expect(await screen.findByRole('button', { name: /Preview 1/ })).toBeTruthy();
       expect(screen.queryByRole('banner')).toBeNull();
     }
   });
@@ -264,6 +264,33 @@ describe('ConversationView', () => {
     }));
     render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 1, titleAnchorId: 1 });
     expect(await screen.findByText('Draft')).toBeTruthy();
+  });
+
+  it('marks a message the window reports as deleted at the source', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 1, messages: [{ ...message(1), deleted_at: '2026-02-01T00:00:00Z' }],
+      has_before: false, has_after: false, total: 1
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 1, titleAnchorId: 1 });
+    expect(await screen.findByText('Deleted from source')).toBeTruthy();
+  });
+
+  it.each([true, false])('refreshes the source deletion mark when loading an omitted body (deleted: %s)', async (deleted) => {
+    const timestamp = '2026-02-01T00:00:00Z';
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      if (new URL((input as Request).url).pathname === '/api/v1/messages/1') {
+        return Response.json({ ...message(1), body_html: '', deleted_at: deleted ? timestamp : undefined });
+      }
+      return Response.json({
+        id: 7, anchor_id: 2, messages: [{ ...omittedMessage(1), deleted_at: deleted ? undefined : timestamp }, message(2)],
+        has_before: false, has_after: false, total: 2
+      });
+    });
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    await fireEvent.click(await screen.findByRole('button', { name: /Preview 1/ }));
+    const card = within(await screen.findByRole('article', { name: 'Message 1' }));
+    await card.findByText('Body 1');
+    expect(Boolean(card.queryByText('Deleted from source'))).toBe(deleted);
   });
 
   it('passes linked message IDs from the window to the card', async () => {
@@ -919,5 +946,36 @@ describe('ConversationView', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.queryByRole('button', { name: /Preview 1/ })).toBeNull();
     expect(screen.getByRole('article', { name: 'Message 3' })).toBeTruthy();
+  });
+
+  it('names the answered sender without their number', async () => {
+    const chat = (id: number) => ({ ...message(id, 'whatsapp'), from: 'Ann Lee <+15550100>' });
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2, messages: [chat(1), { ...chat(2), reply_to_message_id: 1 }], has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    const reply = await screen.findByRole('article', { name: /^Message 2 from / });
+    expect(reply.textContent).toContain('replying to Ann Lee: Preview 1');
+  });
+
+  // Slack stores a thread's first message as the parent, not the one answered.
+  it('labels a Slack quote as the thread it is in', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2, messages: [message(1, 'slack'), { ...message(2, 'slack'), reply_to_message_id: 1 }], has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    const reply = await screen.findByRole('article', { name: 'Message 2' });
+    expect(reply.textContent).toContain('in thread alice@example.com: Preview 1');
+    expect(reply.textContent).not.toContain('replying to');
+  });
+
+  // A Teams channel stores a thread's first post as the parent; a Teams chat quote names the message answered.
+  it.each([['channel:team:chan:2', 'in thread'], ['chat:room:2', 'replying to']])('labels the Teams quote of %s', async (source, verb) => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2, messages: [message(1, 'teams'), { ...message(2, 'teams'), source_message_id: source, reply_to_message_id: 1 }], has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    const reply = await screen.findByRole('article', { name: 'Message 2' });
+    expect(reply.textContent).toContain(`${verb} alice@example.com: Preview 1`);
   });
 });

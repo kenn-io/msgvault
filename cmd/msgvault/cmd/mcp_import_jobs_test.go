@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/gmail"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	msgsync "go.kenn.io/msgvault/internal/sync"
@@ -159,7 +160,7 @@ func TestMCPImportRealWorker(t *testing.T) {
 			cfg.Data.DataDir = t.TempDir()
 			cfg.Analytics.AutoBuildCache = true
 			refreshes := make(chan struct{}, 2)
-			jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error { refreshes <- struct{}{}; return nil })
+			jobs := daemonanalytics.NewJobs(t.Context(), nil, nil, func(context.Context, daemonanalytics.RefreshMode) error { refreshes <- struct{}{}; return nil })
 			st := &importMCPStore{storeAPIAdapter: &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t), config: cfg, cacheJobs: jobs}}
 			source, err := st.store.GetOrCreateSource("gmail", "archive@example.com")
 			requirements.NoError(err)
@@ -183,7 +184,7 @@ func TestMCPImportRealWorker(t *testing.T) {
 				assertions.NoError(srv.Shutdown(context.WithoutCancel(t.Context())))
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), serveLifecycleTestTimeout)
 				defer cancel()
-				assertions.True(jobs.waitContext(ctx))
+				assertions.True(jobs.WaitContext(ctx))
 			})
 			approvals := 0
 			session := operationMCPSession(t, sourceOperationFixture(t, srv), []mcpserver.OperationFamily{mcpserver.OperationFamilyImports}, &sdkmcp.ClientOptions{ElicitationHandler: func(context.Context, *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
@@ -230,7 +231,7 @@ func TestMCPImportRealWorker(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
 			defer cancel()
-			requirements.True(jobs.waitContext(ctx))
+			requirements.True(jobs.WaitContext(ctx))
 			assertions.Empty(refreshes)
 		})
 	}

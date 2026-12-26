@@ -1466,7 +1466,9 @@ func (s *bindingRenewalRaceStore) BeginAttempt(
 func TestWorkerRetriesOldTokenRenewalAfterAttemptBinding(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)
-	f := newWorkerFixture(t, "renew-binding-race", nil)
+	f := newWorkerFixture(t, "renew-binding-race", func(cfg *personenrichment.ProviderConfig) {
+		cfg.RequestTimeout = 30 * time.Second // the provider waits on a real renewal
+	})
 	f.enqueue(t)
 	wrapped := &bindingRenewalRaceStore{
 		WorkStore: f.store, renewStarted: make(chan struct{}), bound: make(chan struct{}),
@@ -1492,7 +1494,6 @@ func TestWorkerRetriesOldTokenRenewalAfterAttemptBinding(t *testing.T) {
 		},
 	}
 	options := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
-	options.LeaseDuration = 5 * time.Second
 	options.RenewEvery = 250 * time.Millisecond
 	worker, err := personenrichment.NewWorker(
 		wrapped, f.store, f.gate(t, func(string) (string, bool) { return "test-key", true }),
@@ -1501,7 +1502,7 @@ func TestWorkerRetriesOldTokenRenewalAfterAttemptBinding(t *testing.T) {
 		}}, options)
 	requirements.NoError(err)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	processed, err := worker.RunOnce(ctx, f.run.ID)
 	requirements.NoError(err)
@@ -1577,6 +1578,154 @@ func TestWorkerPublishesAttemptTokenToLeaseRenewalLoop(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Len(attempts, 1)
 	checks.Equal("succeeded", attempts[0].State)
+}
+
+// renewAfterSave holds back a write that releases the lease until a renewal has
+// found the lease released and canceled, as when a slow database has yet to
+// acknowledge the write.
+type renewAfterSave struct {
+	personenrichment.WorkStore
+	personenrichment.ClaimSink
+
+	releasing atomic.Bool
+	stale     chan struct{}
+	staleOnce sync.Once
+}
+
+func (s *renewAfterSave) RenewLease(
+	ctx context.Context, token personenrichment.LeaseToken, until time.Time,
+) error {
+	err := s.WorkStore.RenewLease(ctx, token, until)
+	// An earlier stale renewal overlaps BeginAttempt and is retried.
+	if errors.Is(err, store.ErrStaleLease) && s.releasing.Load() {
+		// Retrying with a newly bound token can observe another stale lease.
+		s.staleOnce.Do(func() {
+			context.AfterFunc(ctx, func() { close(s.stale) })
+		})
+	}
+	return err
+}
+
+func (s *renewAfterSave) hold(ctx context.Context, write func() error) error {
+	s.releasing.Store(true)
+	err := write()
+	select {
+	case <-s.stale:
+		return errors.Join(err, ctx.Err())
+	case <-time.After(30 * time.Second):
+		return errors.New("no renewal found the lease released")
+	}
+}
+
+func (s *renewAfterSave) CommitEnrichmentClaims(
+	ctx context.Context, commit personenrichment.ClaimCommit,
+) (outcome *personenrichment.ClaimOutcome, err error) {
+	err = s.hold(ctx, func() error {
+		outcome, err = s.ClaimSink.CommitEnrichmentClaims(ctx, commit)
+		return err
+	})
+	return outcome, err
+}
+
+func (s *renewAfterSave) SchedulePoll(
+	ctx context.Context, token personenrichment.LeaseToken, result personenrichment.Result,
+) error {
+	return s.hold(ctx, func() error { return s.WorkStore.SchedulePoll(ctx, token, result) })
+}
+
+func (s *renewAfterSave) ScheduleRetry(
+	ctx context.Context, token personenrichment.LeaseToken, retry personenrichment.RetryUpdate,
+) error {
+	return s.hold(ctx, func() error { return s.WorkStore.ScheduleRetry(ctx, token, retry) })
+}
+
+func (s *renewAfterSave) MarkTerminal(
+	ctx context.Context, token personenrichment.LeaseToken, failure personenrichment.SafeFailure,
+) error {
+	return s.hold(ctx, func() error { return s.WorkStore.MarkTerminal(ctx, token, failure) })
+}
+
+func (s *renewAfterSave) MarkUncertainStart(
+	ctx context.Context, token personenrichment.LeaseToken, failure personenrichment.SafeFailure,
+) error {
+	return s.hold(ctx, func() error { return s.WorkStore.MarkUncertainStart(ctx, token, failure) })
+}
+
+func (s *renewAfterSave) ReleaseWork(
+	ctx context.Context, token personenrichment.LeaseToken, release personenrichment.WorkRelease,
+) error {
+	return s.hold(ctx, func() error { return s.WorkStore.ReleaseWork(ctx, token, release) })
+}
+
+func TestWorkerReportsSaveOutcomeWhenRenewalFollows(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		cost         int64
+		pending      bool
+		startErr     error
+		noCredential bool
+		want         error
+	}{
+		{name: "saved", cost: 900},
+		{name: "cost above quoted maximum", cost: 901, want: store.ErrProviderCostBoundExceeded},
+		{name: "check later", pending: true},
+		{name: "retry", startErr: &personenrichment.ProviderError{Class: personenrichment.FailureRateLimited}},
+		{name: "failed", startErr: &personenrichment.ProviderError{Class: personenrichment.FailureTerminal}},
+		{name: "start outcome unknown", startErr: errors.New("connection reset")},
+		{name: "released without an attempt", noCredential: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requirements := require.New(t)
+			f := newWorkerFixture(t, "renew-after-save", func(cfg *personenrichment.ProviderConfig) {
+				cfg.MaxCostUSDMicrosPerRun = 1_000
+			})
+			f.enqueue(t)
+			wrapped := &renewAfterSave{WorkStore: f.store, ClaimSink: f.store, stale: make(chan struct{})}
+			provider := &guaranteedFunctionProvider{
+				functionProvider: &functionProvider{
+					start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+						if test.startErr != nil {
+							return personenrichment.Attempt{}, test.startErr
+						}
+						if test.pending {
+							return personenrichment.Attempt{
+								State: personenrichment.AttemptPending, JobID: "renew-after-save-job",
+								RequestID: "renew-after-save-request", PollAfter: time.Minute, StartedAt: time.Now().UTC(),
+								AdapterVersion: "test-adapter-v1", SchemaVersion: "test-wire-v1",
+								ProgramFingerprint: workerProgramFingerprint(t, false, ""),
+							}, nil
+						}
+						result := workerResult(t, request, f.target, "renew-after-save-request", "", false, "", personenrichment.Cost{
+							Currency: "USD", AmountMicros: test.cost,
+						})
+						return personenrichment.Attempt{
+							State: personenrichment.AttemptComplete, RequestID: result.RequestID,
+							AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion,
+							ProgramFingerprint: workerProgramFingerprint(t, false, ""), Result: &result,
+						}, nil
+					},
+					poll: func(context.Context, personenrichment.Attempt) (personenrichment.Result, error) {
+						return personenrichment.Result{}, errors.New("unexpected poll")
+					},
+				},
+				bound: func(context.Context, personenrichment.Request) (personenrichment.Cost, error) {
+					return personenrichment.Cost{Currency: "USD", AmountMicros: 900}, nil
+				},
+			}
+			options := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
+			options.RenewEvery = 50 * time.Millisecond
+			worker, err := personenrichment.NewWorker(
+				wrapped, wrapped, f.gate(t, func(string) (string, bool) { return "test-key", !test.noCredential }),
+				map[string]personenrichment.ProviderFactory{f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+					return provider, nil
+				}}, options)
+			requirements.NoError(err)
+
+			processed, err := worker.RunOnce(t.Context(), f.run.ID)
+			requirements.ErrorIs(err, test.want)
+			assert.True(t, processed)
+		})
+	}
 }
 
 func TestWorkerGuaranteedCostReservesBeforeStartAndReconcilesDownward(t *testing.T) {

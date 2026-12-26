@@ -20,9 +20,9 @@ func WhenLine(start, end time.Time, allDay bool) string {
 		return "When: " + start.Format("2006-01-02") + " (all day)"
 	}
 	if !end.IsZero() {
-		return "When: " + start.Format("2006-01-02 15:04") + " - " + end.Format("2006-01-02 15:04")
+		return "When: " + start.Format("2006-01-02 15:04 MST") + " - " + end.Format("2006-01-02 15:04 MST")
 	}
-	return "When: " + start.Format("2006-01-02 15:04")
+	return "When: " + start.Format("2006-01-02 15:04 MST")
 }
 
 // BodyText keeps display names searchable without adding address fields.

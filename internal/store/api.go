@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -66,14 +67,37 @@ var participantDisplaySQL = func() string {
 }()
 
 var (
-	participantSenderEmailSQL   = `COALESCE(` + participantSenderAddressSQL + `, '')`
-	participantSenderNameSQL    = `COALESCE(NULLIF(TRIM(COALESCE(` + participantNameValueSQL("mr.display_name") + `,` + participantNameValueSQL("p.display_name") + `)), ''), ` + participantIdentifierSQL + `, '')`
-	participantSenderPhoneSQL   = `COALESCE(` + participantContactValueSQL(ContactAddressPhone, "p.phone_number") + `, '')`
-	participantSummarySenderSQL = participantDisplaySQL + ` as from_display,
-			` + participantSenderEmailSQL + ` as from_email,
-			` + participantSenderNameSQL + ` as from_name,
+	participantSenderEmailSQL     = `COALESCE(` + participantSenderAddressSQL + `, '')`
+	participantSenderKnownNameSQL = `COALESCE(` + participantNameValueSQL("mr.display_name") + `,` + participantNameValueSQL("p.display_name") + `, '')`
+	participantSenderNameSQL      = `COALESCE(NULLIF(` + participantSenderKnownNameSQL + `, ''), ` + participantIdentifierSQL + `, '')`
+	participantSenderPhoneSQL     = `COALESCE(` + participantContactValueSQL(ContactAddressPhone, "p.phone_number") + `, '')`
+	// participantSummarySenderSQL feeds messageSender. It leaves the display
+	// string to Go, because repeating the eligibility checks doubles the time
+	// that PostgreSQL needs to plan the query.
+	participantSummarySenderSQL = participantSenderEmailSQL + ` as from_email,
+			` + participantSenderKnownNameSQL + ` as from_name,
+			COALESCE(` + participantIdentifierSQL + `, '') as from_identifier,
 			` + participantSenderPhoneSQL + ` as from_phone`
 )
+
+// messageSender receives the participantSummarySenderSQL columns.
+type messageSender struct {
+	email, name, identifier, phone string
+}
+
+// setOn fills the sender fields of m. From has the format of
+// participantDisplaySQL.
+func (sender messageSender) setOn(m *APIMessage) {
+	m.FromEmail = sender.email
+	m.FromName = cmp.Or(sender.name, sender.identifier)
+	m.FromPhone = sender.phone
+	address := cmp.Or(sender.email, sender.phone)
+	if sender.name != "" && address != "" {
+		m.From = sender.name + " <" + address + ">"
+	} else {
+		m.From = cmp.Or(address, m.FromName)
+	}
+}
 
 // APIMessage represents a message for API responses.
 type APIMessage struct {
@@ -349,6 +373,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	`, participantSummarySenderSQL, scope)
 
 	var m APIMessage
+	var sender messageSender
 	// sentAt is a COALESCE expression; use nullableTimestamp so
 	// SQLite TEXT results parse correctly. deletedAt is a real
 	// TIMESTAMP column but routing it through the same scanner
@@ -366,10 +391,10 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		&m.ConversationType,
 		&m.Subject,
 		&m.MessageType,
-		&m.From,
-		&m.FromEmail,
-		&m.FromName,
-		&m.FromPhone,
+		&sender.email,
+		&sender.name,
+		&sender.identifier,
+		&sender.phone,
 		&sentAt,
 		&m.Snippet,
 		&m.HasAttachments,
@@ -385,6 +410,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	if err != nil {
 		return nil, err
 	}
+	sender.setOn(&m)
 	m.ImportedRecords = mailrecords.ImportedFromMetadata(metadata.String)
 	m.RelatedMessageID = RelatedMessageCandidate(m.ID, m.MessageType, metadata.String)
 	if m.MessageType == messageTypeCalendarEvent {
@@ -406,19 +432,13 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		m.DeletedAt = &t
 	}
 
-	// Get recipients (single message, per-row is fine)
-	m.To, err = s.getRecipients(ctx, m.ID, "to")
+	recipients, err := s.batchGetRecipients(ctx, []int64{m.ID})
 	if err != nil {
 		return nil, err
 	}
-	m.Cc, err = s.getRecipients(ctx, m.ID, "cc")
-	if err != nil {
-		return nil, err
-	}
-	m.Bcc, err = s.getRecipients(ctx, m.ID, "bcc")
-	if err != nil {
-		return nil, err
-	}
+	m.To = recipientDisplays(recipients["to"][m.ID])
+	m.Cc = recipientDisplays(recipients["cc"][m.ID])
+	m.Bcc = recipientDisplays(recipients["bcc"][m.ID])
 
 	// Get labels (single message, per-row is fine)
 	m.Labels, err = s.getLabels(ctx, m.ID)
@@ -1462,44 +1482,7 @@ func (s *Store) searchMessagesLike(query string, offset, limit int) ([]APIMessag
 	return messages, total, nil
 }
 
-// nullableTimestamp is a sql.Scanner that accepts time.Time (pgx/v5
-// stdlib for TIMESTAMP/TIMESTAMPTZ), string, []byte (SQLite for
-// computed COALESCE expressions whose declared datetime affinity is
-// lost), and nil. The sql.NullTime path that previously covered both
-// drivers is not sufficient for SQLite: when SELECT COALESCE(...) is
-// used over datetime columns, go-sqlite3 may surface the value as
-// TEXT because the COALESCE result has no column type info, and
-// NullTime's Scan rejects strings.
-type nullableTimestamp struct {
-	Time  time.Time
-	Valid bool
-}
-
-// Scan implements sql.Scanner. Strings and []byte are parsed via
-// parseSQLiteTime which already enumerates every layout SQLite emits;
-// unparseable values are treated as "not valid" rather than a hard
-// error so a single malformed row does not abort an entire listing.
-func (n *nullableTimestamp) Scan(src any) error {
-	if src == nil {
-		n.Time, n.Valid = time.Time{}, false
-		return nil
-	}
-	switch v := src.(type) {
-	case time.Time:
-		n.Time, n.Valid = v.UTC(), !v.IsZero()
-		return nil
-	case string:
-		t := parseSQLiteTime(v)
-		n.Time, n.Valid = t, !t.IsZero()
-		return nil
-	case []byte:
-		t := parseSQLiteTime(string(v))
-		n.Time, n.Valid = t, !t.IsZero()
-		return nil
-	default:
-		return fmt.Errorf("nullableTimestamp: unsupported scan type %T", src)
-	}
-}
+type nullableTimestamp = sqliteutil.NullableTimestamp
 
 // requiredTimestamp rejects missing or malformed values. Feed watermarks are
 // cursor state, so silently treating corruption as a zero timestamp would make
@@ -1522,7 +1505,7 @@ func (r *requiredTimestamp) Scan(src any) error {
 
 // scanMessageRows scans the standard message row set
 // (id, source_id, source_message_id, conversation_id, source_conversation_id, subject,
-// message_type, from_display, from_email, from_name, from_phone, sent_at,
+// message_type, from_email, from_name, from_identifier, from_phone, sent_at,
 // snippet, has_attachments, hidden_text_present, size_estimate). All SELECT statements that feed
 // this scanner must produce the same column order.
 // Timestamps go through nullableTimestamp because the sent_at column
@@ -1535,6 +1518,7 @@ func scanMessageRows(rows *loggedRows) ([]APIMessage, []int64, error) {
 	var ids []int64
 	for rows.Next() {
 		var m APIMessage
+		var sender messageSender
 		var sentAt nullableTimestamp
 		err := rows.Scan(
 			&m.ID,
@@ -1544,10 +1528,10 @@ func scanMessageRows(rows *loggedRows) ([]APIMessage, []int64, error) {
 			&m.SourceConversationID,
 			&m.Subject,
 			&m.MessageType,
-			&m.From,
-			&m.FromEmail,
-			&m.FromName,
-			&m.FromPhone,
+			&sender.email,
+			&sender.name,
+			&sender.identifier,
+			&sender.phone,
 			&sentAt,
 			&m.Snippet,
 			&m.HasAttachments,
@@ -1557,6 +1541,7 @@ func scanMessageRows(rows *loggedRows) ([]APIMessage, []int64, error) {
 		if err != nil {
 			return nil, nil, err
 		}
+		sender.setOn(&m)
 		if sentAt.Valid {
 			m.SentAt = sentAt.Time
 		}
@@ -1583,19 +1568,14 @@ func (s *Store) batchPopulate(messages []APIMessage, ids []int64) error {
 // the count/result queries, instead of running to completion on a background
 // context after the request budget is exceeded.
 func (s *Store) batchPopulateContext(ctx context.Context, messages []APIMessage, ids []int64) error {
-	var recipientMap, ccMap, bccMap map[int64][]ParticipantDisplay
+	var recipients messageRecipients
 	var labelMap map[int64][]string
-	recipients := func(dest *map[int64][]ParticipantDisplay, recipientType string) func(context.Context) error {
-		return func(ctx context.Context) error {
-			var err error
-			*dest, err = s.batchGetRecipients(ctx, ids, recipientType)
-			return err
-		}
-	}
 	if err := RunIndependentReads(ctx, s.db.DB,
-		recipients(&recipientMap, "to"),
-		recipients(&ccMap, "cc"),
-		recipients(&bccMap, "bcc"),
+		func(ctx context.Context) error {
+			var err error
+			recipients, err = s.batchGetRecipients(ctx, ids)
+			return err
+		},
 		func(ctx context.Context) error {
 			var err error
 			labelMap, err = s.batchGetLabels(ctx, ids)
@@ -1605,10 +1585,10 @@ func (s *Store) batchPopulateContext(ctx context.Context, messages []APIMessage,
 		return err
 	}
 	for i := range messages {
-		messages[i].ToParticipants = recipientMap[messages[i].ID]
+		messages[i].ToParticipants = recipients["to"][messages[i].ID]
 		messages[i].To = recipientDisplays(messages[i].ToParticipants)
-		messages[i].Cc = recipientDisplays(ccMap[messages[i].ID])
-		messages[i].Bcc = recipientDisplays(bccMap[messages[i].ID])
+		messages[i].Cc = recipientDisplays(recipients["cc"][messages[i].ID])
+		messages[i].Bcc = recipientDisplays(recipients["bcc"][messages[i].ID])
 		messages[i].Labels = labelMap[messages[i].ID]
 	}
 	return nil
@@ -1623,16 +1603,16 @@ func (s *Store) batchPopulateContext(ctx context.Context, messages []APIMessage,
 // a different package's copy of the batch-hydration pattern.
 const batchQueryIDChunk = 500
 
-// batchGetRecipients loads recipients for multiple messages, chunked to stay
+// messageRecipients holds recipients by recipient type, then by message id.
+type messageRecipients map[string]map[int64][]ParticipantDisplay
+
+// batchGetRecipients loads to, cc, and bcc recipients, chunked to stay
 // under the SQLite bound-parameter ceiling.
-func (s *Store) batchGetRecipients(ctx context.Context, messageIDs []int64, recipientType string) (map[int64][]ParticipantDisplay, error) {
-	if len(messageIDs) == 0 {
-		return map[int64][]ParticipantDisplay{}, nil
-	}
-	result := make(map[int64][]ParticipantDisplay, len(messageIDs))
+func (s *Store) batchGetRecipients(ctx context.Context, messageIDs []int64) (messageRecipients, error) {
+	result := messageRecipients{"to": {}, "cc": {}, "bcc": {}}
 	for start := 0; start < len(messageIDs); start += batchQueryIDChunk {
 		end := min(start+batchQueryIDChunk, len(messageIDs))
-		if err := s.fetchRecipientsInto(ctx, messageIDs[start:end], recipientType, result); err != nil {
+		if err := s.fetchRecipientsInto(ctx, messageIDs[start:end], result); err != nil {
 			return nil, err
 		}
 	}
@@ -1640,25 +1620,24 @@ func (s *Store) batchGetRecipients(ctx context.Context, messageIDs []int64, reci
 }
 
 // fetchRecipientsInto runs one chunk's IN-list query and merges its rows
-// into result, keyed by message id. Every id belongs to exactly one chunk,
-// so no key is ever written by more than one call.
+// into result. Every id belongs to exactly one chunk, so no key is ever
+// written by more than one call.
 func (s *Store) fetchRecipientsInto(
-	ctx context.Context, messageIDs []int64, recipientType string, result map[int64][]ParticipantDisplay,
+	ctx context.Context, messageIDs []int64, result messageRecipients,
 ) error {
 	placeholders := make([]string, len(messageIDs))
-	args := make([]any, 0, len(messageIDs)+1)
+	args := make([]any, 0, len(messageIDs))
 	for i, id := range messageIDs {
 		placeholders[i] = "?"
 		args = append(args, id)
 	}
-	args = append(args, recipientType)
 
 	query := fmt.Sprintf(`
-		SELECT mr.message_id, p.id, %s, COALESCE(p.domain, ''),
+		SELECT mr.message_id, mr.recipient_type, p.id, %s, COALESCE(p.domain, ''),
 		       EXISTS (SELECT 1 FROM participant_links l WHERE l.participant_a = p.id OR l.participant_b = p.id)
 		FROM message_recipients mr
 		JOIN participants p ON p.id = mr.participant_id
-		WHERE mr.message_id IN (%s) AND mr.recipient_type = ?
+		WHERE mr.message_id IN (%s) AND mr.recipient_type IN ('to', 'cc', 'bcc')
 	`, participantDisplaySQL, strings.Join(placeholders, ","))
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -1669,17 +1648,18 @@ func (s *Store) fetchRecipientsInto(
 
 	for rows.Next() {
 		var msgID int64
+		var recipientType string
 		var recipient ParticipantDisplay
 		var domain string
 		var hasIdentityLink bool
-		if err := rows.Scan(&msgID, &recipient.ParticipantID, &recipient.Display, &domain, &hasIdentityLink); err != nil {
+		if err := rows.Scan(&msgID, &recipientType, &recipient.ParticipantID, &recipient.Display, &domain, &hasIdentityLink); err != nil {
 			return fmt.Errorf("scan recipient: %w", err)
 		}
 		if !hasIdentityLink && calevent.IsRoomAttendee("@"+domain, false) {
 			recipient.ParticipantID = 0
 		}
 		if recipient.Display != "" {
-			result[msgID] = append(result[msgID], recipient)
+			result[recipientType][msgID] = append(result[recipientType][msgID], recipient)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -1739,37 +1719,6 @@ func (s *Store) fetchLabelsInto(ctx context.Context, messageIDs []int64, result 
 		return fmt.Errorf("iterate labels: %w", err)
 	}
 	return nil
-}
-
-// Single-message helpers (still used by GetMessage for single PK lookups)
-
-func (s *Store) getRecipients(ctx context.Context, messageID int64, recipientType string) ([]string, error) {
-	query := fmt.Sprintf(`
-		SELECT %s
-		FROM message_recipients mr
-		JOIN participants p ON p.id = mr.participant_id
-		WHERE mr.message_id = ? AND mr.recipient_type = ?
-	`, participantDisplaySQL)
-	rows, err := s.db.QueryContext(ctx, query, messageID, recipientType)
-	if err != nil {
-		return nil, fmt.Errorf("get recipients: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var recipients []string
-	for rows.Next() {
-		var display string
-		if err := rows.Scan(&display); err != nil {
-			return nil, fmt.Errorf("scan recipient: %w", err)
-		}
-		if display != "" {
-			recipients = append(recipients, display)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate recipients: %w", err)
-	}
-	return recipients, nil
 }
 
 // GetMessageRecipientsContext returns structured recipient relationships for a

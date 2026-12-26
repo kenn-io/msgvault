@@ -533,7 +533,7 @@ next step. The values it picks are listed in
 |---|---|---|
 | `data_dir` | `~/.msgvault` | Base directory for all data |
 | `export_dir` | `{data_dir}/exports` | Directory for attachment ZIPs, downloads, and files opened from the TUI |
-| `database_url` | `{data_dir}/msgvault.db` | SQLite database path or PostgreSQL DSN |
+| `database_url` | `{data_dir}/msgvault.db` | SQLite database path or PostgreSQL DSN. In a plain path, `~` expands and a relative path resolves against the config directory. `file:` URIs are used as written |
 | `loose_attachments` | `false` | Keep attachments as loose files and reject pack/repack commands instead of creating immutable packs |
 
 msgvault stores attachments in `{data_dir}/attachments/` and OAuth tokens in
@@ -2038,13 +2038,17 @@ requires attachment upload consent and the attachment mirror job.
 The daemon discovers newly stored attachments and restored messages
 automatically, queueing each new file as `sending` without contacting Docbank
 so discovery finishes even while Docbank is unreachable. Uploads then drain the
-queue, retrying folder errors automatically. Temporary I/O or upload errors
-wait at least five minutes before retrying and stay under `sending` in status
-output with their failure reason, while attempts interrupted before recording a
-result show `retrying`. Missing or corrupt bytes fail only that file, and
-restoring a message or updating its attachment makes unavailable files eligible
-again. HTTP 400, 413, 415, or 422 responses and invalid receipts need a
-backfill after you fix the underlying cause.
+queue, retrying folder errors automatically. If Docbank rejects the API key or
+the mirror cannot reach the folder, check `Last error` in status output or the
+daemon log. Both report the error even without a document profile.
+
+Temporary I/O or upload errors wait at least five minutes before retrying and
+stay under `sending` in status output with their failure reason, while
+attempts interrupted before recording a result show `retrying`. Missing or
+corrupt bytes fail only that file, and restoring a message or updating its
+attachment makes unavailable files eligible again. HTTP 400, 413, 415, or 422
+responses and invalid receipts need a backfill after you fix the
+underlying cause.
 
 Purging messages from msgvault leaves mirrored copies and delivery receipts in
 place. To start fresh against a rebuilt Docbank at the same URL, change
@@ -3265,7 +3269,7 @@ batches or two minutes.
 | Key | Default | Description |
 |---|---|---|
 | `schedule` | `17 * * * *` | 5-field cron used by `msgvault serve`. Empty disables the scheduled job. |
-| `timezone` | `UTC` | IANA zone name for day bucketing. If you set it, it also applies to mail and chat dates in `msgvault search` and the terminal UI, and to [meeting dates](usage/meetings.md#understand-meeting-time-and-coverage). These otherwise use the computer's time zone. Calendar events keep their dates. Plain dates in `before:` and `after:` and the terminal UI's time groups stay in UTC; to search a local date, [add a UTC offset](usage/searching.md#quotes-dates-and-pasted-addresses). `Local` is rejected because the projection keys replay on the persisted zone name. |
+| `timezone` | `UTC` | IANA zone name for day bucketing. If you set it, it also applies to mail and chat dates in `msgvault search` and the terminal UI, to People dates and the Relationship calendar in the terminal UI, and to [meeting dates](usage/meetings.md#understand-meeting-time-and-coverage). These otherwise use the computer's time zone. In People, timed calendar events use the display time zone. All-day events keep their dates. Plain dates in `before:` and `after:` and the terminal UI's time groups stay in UTC; to search a local date, [add a UTC offset](usage/searching.md#quotes-dates-and-pasted-addresses). `Local` is rejected because the projection keys replay on the persisted zone name. |
 | `max_direct_counterparts` | `25` | Largest conversation still projected as direct activity between its participants. |
 | `batch_size` | `500` | Messages per projection batch. |
 

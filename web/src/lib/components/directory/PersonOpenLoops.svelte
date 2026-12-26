@@ -5,7 +5,9 @@
   import type { APIClient } from '../../api/client';
   import { formatContactDate } from '../../directory/labels';
   import { listLoops } from '../../api/generated/api/api';
-  import type { LoopItem } from '../../api/generated/models';
+  import type { LoopBehindSource, LoopItem } from '../../api/generated/models';
+  import { sourceDetails, sourceMailbox, sourceTypeLabel } from '../../sources/labels';
+  import { formatRelativeTime } from '../../util/format';
 
   // refreshKey changes when the person's identities change, so the list reloads.
   interface Props { client: APIClient; personID: number; refreshKey?: string }
@@ -19,6 +21,8 @@
   let truncated = $state(false);
   let coverageIncomplete = $state(false);
   let unreadable = $state(0);
+  let behind = $state<LoopBehindSource[]>([]);
+  let behindUnknown = $state(false);
   let checkMore = $state<() => void>(() => {});
 
   $effect(() => {
@@ -38,6 +42,8 @@
         truncated = false;
         coverageIncomplete = false;
         unreadable = 0;
+        behind = [];
+        behindUnknown = false;
         failed = false;
       }
       try {
@@ -51,6 +57,8 @@
         truncated = Boolean(result.data.truncated);
         coverageIncomplete = Boolean(result.data.coverage_incomplete);
         unreadable = result.data.skipped_unparseable ?? 0;
+        behind = result.data.behind_sources ?? [];
+        behindUnknown = Boolean(result.data.behind_sources_unknown);
       } catch {
         if (controller.signal.aborted) return;
         if (more) checkMoreFailed = true;
@@ -77,6 +85,13 @@
     if (seconds >= 86400) return `${Math.floor(seconds / 86400)}d`;
     if (seconds >= 3600) return `${Math.floor(seconds / 3600)}h`;
     return `${Math.floor(seconds / 60)}m`;
+  }
+
+  function behindLabel(source: LoopBehindSource): string {
+    const address = source.source_type === 'imap' ? sourceMailbox(source.identifier) : source.identifier;
+    const name = source.display_name || address;
+    const synced = source.last_synced_at ? `last synced ${formatRelativeTime(source.last_synced_at)}` : 'never synced';
+    return [name, ...sourceDetails(name, sourceTypeLabel(source.source_type), address), synced].join(' · ');
   }
 </script>
 
@@ -109,6 +124,19 @@
       {unreadable === 1 ? '1 message' : `${unreadable} messages`} could not be read, so a reply in {unreadable === 1 ? 'it' : 'one'} may have settled a loop.
     </p>
   {/if}
+  {#if !loading && !failed && behindUnknown}
+    <p class="muted">Couldn't read when accounts last synced, so newer messages may be missing.</p>
+  {/if}
+  {#if !loading && !failed && behind.length > 0}
+    <div class="group behind muted">
+      <p>Newer messages may be missing from:</p>
+      <ul>
+        {#each behind as source (`${source.source_type}:${source.identifier}`)}
+          <li><span>{behindLabel(source)}</span><span>{source.hint}</span></li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
   {#if !loading && !failed && coverageIncomplete}
     {#if checkMoreFailed}<p role="alert">Couldn't check more archive history.</p>{/if}
     <div><Button size="sm" label={checkingMore ? 'Checking…' : 'Check more'} disabled={checkingMore} onclick={checkMore} /></div>
@@ -126,6 +154,8 @@
   a { min-width: 0; overflow: hidden; color: var(--link-ink); text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
   a:hover { text-decoration: underline; }
   li > span { flex: none; }
+  .behind, .behind ul { gap: var(--space-3); }
+  .behind li { display: grid; gap: 0; overflow-wrap: anywhere; }
   .muted { color: var(--text-muted); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
   [role="alert"] { color: var(--text-danger); }
 </style>

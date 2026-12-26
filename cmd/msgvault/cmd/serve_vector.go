@@ -792,7 +792,7 @@ func newVisualRuntime(
 			if err != nil {
 				return "", err
 			}
-			installation, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: "nomic-embed-text", Confirm: func(context.Context, int64) (bool, error) { return true, nil }})
+			installation, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: "nomic-embed-text", SkipGPUPacks: true, Confirm: func(context.Context, int64) (bool, error) { return true, nil }})
 			if err != nil {
 				return "", fmt.Errorf("install local visual server: %w", err)
 			}

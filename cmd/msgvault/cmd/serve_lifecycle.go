@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/syncalert"
 )
 
@@ -154,12 +155,15 @@ func runServeStatus(cmd *cobra.Command, dataDir string) error {
 
 func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string) error {
 	out := cmd.OutOrStdout()
-	if rt := findDaemonRuntime(cmd.Context(), dataDir); rt != nil {
+	if rt := findAnyDaemonRuntimeContext(cmd.Context(), dataDir); rt != nil {
 		lines := serveStatusLines(rt)
 		if health := fetchDaemonHealthWithAPIKey(cmd.Context(), provedDaemonHTTPClient(onlyDaemonRecord(rt.Record)), urlFromDaemonRuntime(rt), apiKey, rt.Record.Metadata[runtimeShutdownToken]); health != nil {
 			lines = append(lines, vectorStatusLines(health.Vector)...)
 			lines = append(lines, operationStatusLines(health.Operation)...)
 			lines = append(lines, failingSourceStatusLines(health)...)
+		}
+		if daemonRuntimeCompatibilityError(rt) != nil {
+			lines = append(lines, fmt.Sprintf("Another version of the daemon is running; run %s with the newer of the two versions (this CLI is %s).", daemonRestartCommandFor(cmd.Context(), "msgvault"), Version))
 		}
 		for _, line := range lines {
 			_, _ = fmt.Fprintln(out, line)
@@ -378,7 +382,7 @@ type backgroundDaemonStartPreparation struct {
 type backgroundServeStartOptions struct {
 	Persistent       bool
 	ExecutablePath   string
-	CacheBuildIntent startupCacheBuildIntent
+	CacheBuildIntent daemonanalytics.Intent
 	Invocation       *invocationOptions
 }
 
@@ -700,7 +704,7 @@ func stopDaemonProcess(out io.Writer, dataDir string, rec daemon.RuntimeRecord, 
 			return fmt.Errorf("signal process: %w", err)
 		}
 	}
-	if waitForDaemonExitWithProgress(out, rec, op, grace, daemonProbeTick, recordedDaemonStillPresent) {
+	if waitForDaemonExitWithProgress(out, rec, op, grace, daemonExitTick, recordedDaemonStillPresent) {
 		return nil
 	}
 	_, _ = fmt.Fprintf(out, "msgvault (pid %d) did not exit within %s; force-killing it.\n",
@@ -711,7 +715,7 @@ func stopDaemonProcess(out io.Writer, dataDir string, rec daemon.RuntimeRecord, 
 	if err := killDaemonProcess(process); err != nil {
 		return fmt.Errorf("kill process: %w", err)
 	}
-	if waitForRecordedDaemonExit(rec, grace, daemonProbeTick, recordedDaemonStillPresent) {
+	if waitForRecordedDaemonExit(rec, grace, daemonExitTick, recordedDaemonStillPresent) {
 		return nil
 	}
 	return errors.New("process still alive")
@@ -785,7 +789,7 @@ func stopDaemonByShutdownEndpoint(
 		}
 		return errors.New("daemon shutdown endpoint is unavailable")
 	}
-	if waitForDaemonExitWithProgress(out, rec, op, grace, daemonProbeTick,
+	if waitForDaemonExitWithProgress(out, rec, op, grace, daemonExitTick,
 		func(daemon.RuntimeRecord) bool {
 			ownershipHeld, ownershipErr := daemonOwnerLockHeld(dataDir)
 			return ownershipErr != nil || ownershipHeld

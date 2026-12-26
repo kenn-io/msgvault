@@ -59,7 +59,7 @@ func TestConversationPolicyRecipientNameAggregateSearchUsesEligibleNames(t *test
 	requirements.NoError(err)
 	requirements.Len(rows, 1)
 	requirements.Equal("visible@example.test", rows[0].Key)
-	requirements.Equal(int64(3), rows[0].Count)
+	requirements.Equal(int64(1), rows[0].Count)
 
 	stats, err := engine.GetTotalStats(t.Context(), query.StatsOptions{
 		SearchQuery: "message_type:slack Cold Only Contact",

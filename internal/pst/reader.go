@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
+	"net/mail"
 	"os"
 	"slices"
 	"strings"
@@ -97,8 +99,9 @@ type MessageEntry struct {
 	SenderEmail       string
 	SenderAddressType string // "SMTP" or "EX" (Exchange DN)
 
+	to, cc, bcc []mail.Address
+
 	// DisplayTo/Cc/Bcc are semicolon-separated display names from MAPI.
-	// Email addresses must be parsed from TransportHeaders when available.
 	DisplayTo  string
 	DisplayCc  string
 	DisplayBcc string
@@ -305,6 +308,12 @@ func ExtractMessage(msg *pstlib.Message, folderPath string, maxBodyBytes int64) 
 		CreationTime:      unixNanoToTime(props.GetCreationTime()),
 	}
 
+	if entry.TransportHeaders == "" {
+		if err := readRecipients(msg, entry); err != nil {
+			slog.Warn("using PST display names after recipient table read failed", "entry_id", entry.EntryID, "error", err)
+		}
+	}
+
 	bodyHTML, err := readHTMLBody(msg, props.GetBodyHtml(), maxBodyBytes)
 	if err != nil {
 		return entry, err
@@ -314,6 +323,88 @@ func ExtractMessage(msg *pstlib.Message, folderPath string, maxBodyBytes int64) 
 	}
 	entry.BodyHTML = bodyHTML
 	return entry, nil
+}
+
+const recipientType, displayName, smtpAddress, emailAddress = 0x0C15, 0x3001, 0x39FE, 0x3003
+
+func readRecipients(msg *pstlib.Message, entry *MessageEntry) (err error) {
+	// go-pst can panic on malformed heap offsets. Leave the display lists intact.
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("read recipient table: %v", r)
+		}
+	}()
+	descriptor, err := pstlib.FindLocalDescriptor(0x692, msg.LocalDescriptors)
+	if eris.Is(err, pstlib.ErrLocalDescriptorNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("find recipient table: %w", err)
+	}
+	heap, err := msg.File.GetHeapOnNodeFromLocalDescriptor(descriptor)
+	if err != nil {
+		return fmt.Errorf("open recipient heap: %w", err)
+	}
+	locals, err := msg.File.GetLocalDescriptorsFromIdentifier(descriptor.LocalDescriptorsIdentifier)
+	if err != nil {
+		return fmt.Errorf("read recipient descriptors: %w", err)
+	}
+	table, err := msg.File.GetTableContext(heap, locals, recipientType, displayName, smtpAddress, emailAddress)
+	if eris.Is(err, pstlib.ErrTableContextNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read recipient table: %w", err)
+	}
+	var lists [4][]mail.Address // MAPI recipient types: 1 To, 2 Cc, 3 Bcc.
+	for _, row := range table.Properties {
+		kind, addr, err := readRecipientRow(&table, row, locals)
+		if err != nil {
+			return err
+		}
+		if kind >= 1 && kind <= 3 {
+			lists[kind] = append(lists[kind], addr)
+		}
+	}
+	entry.to, entry.cc, entry.bcc = lists[1], lists[2], lists[3]
+	return nil
+}
+
+func readRecipientRow(table *pstlib.TableContext, row []pstlib.Property, locals []pstlib.LocalDescriptor) (int32, mail.Address, error) {
+	var kind int32
+	fields := make(map[uint16]string, 3)
+	for _, prop := range row {
+		reader, err := table.GetPropertyReader(prop, locals...)
+		if eris.Is(err, pstlib.ErrPropertyNoData) {
+			continue
+		}
+		if err != nil {
+			return 0, mail.Address{}, fmt.Errorf("open recipient property %#x: %w", prop.ID, err)
+		}
+		switch {
+		case prop.ID == recipientType:
+			kind, err = reader.GetInteger32()
+		case prop.Type == pstlib.PropertyTypeString8:
+			fields[prop.ID], err = reader.GetString8(65001)
+		default:
+			fields[prop.ID], err = reader.GetString()
+		}
+		if err != nil && !eris.Is(err, pstlib.ErrPropertyTypeMismatch) {
+			return 0, mail.Address{}, fmt.Errorf("read recipient property %#x: %w", prop.ID, err)
+		}
+	}
+	kind &= 0x0FFFFFFF // Ignore resend flags in the high bits.
+	return kind, mail.Address{Name: strings.TrimSpace(fields[displayName]), Address: recipientAddress(fields[smtpAddress], fields[emailAddress])}, nil
+}
+
+func recipientAddress(smtp, other string) string {
+	for _, value := range []string{smtp, other} {
+		value = unquoteBareAddress(strings.TrimSpace(value))
+		if addr, err := mail.ParseAddress(value); err == nil && !isExchangeDN(addr.Address) {
+			return addr.Address
+		}
+	}
+	return ""
 }
 
 var errAttachmentTooLarge = errors.New("attachment exceeds size limit")

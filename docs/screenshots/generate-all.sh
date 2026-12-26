@@ -43,7 +43,11 @@ REPO="$REPO_RESOLVED"
 export MSGVAULT_REPO="$REPO"
 SCREENSHOT_VERSION="${MSGVAULT_DOCS_SCREENSHOT_VERSION:-$(git -C "$REPO" describe --tags --abbrev=0 2>/dev/null || printf 'dev')}"
 # Containers run as the caller so every generated file stays removable without root.
+# In a rootless Docker container, the caller is root.
 DOCKER_USER="$(id -u):$(id -g)"
+case "$(docker info --format '{{.SecurityOptions}}')" in
+*name=rootless*) DOCKER_USER=0:0 ;;
+esac
 # Trixie ships SQLite 3.46+, needed for OCTET_LENGTH in internal/store/schema.sql.
 UV_IMAGE="ghcr.io/astral-sh/uv:0.9.5-python3.12-trixie-slim"
 

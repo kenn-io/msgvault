@@ -288,34 +288,34 @@ func TestDirectoryPeopleAddressLookupRejectsReboundAnchor(t *testing.T) {
 }
 
 func TestDirectoryPeopleAddressMissStatementsGrowLogarithmically(t *testing.T) {
-	for _, order := range []string{store.DirectoryPeopleSortName, store.DirectoryPeopleSortLastContactAsc, store.DirectoryPeopleSortLastContactDesc} {
-		t.Run(order, func(t *testing.T) {
-			assert := Assert.New(t)
-			st := testutil.NewTestStore(t)
-			var baseline int
-			for _, size := range []int{200, 1600} {
-				first := 0
-				if size == 1600 {
-					first = 200
-				}
-				seedDirectoryLookupPeople(t, st, first, size-first)
-				// Refresh the projection before counting the address search itself.
-				Require.NoError(t, st.RefreshDirectoryProjectionContext(t.Context()))
-				logs := captureAttachmentQueryLogs(t)
-				page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Address: "nobody@nowhere", Sort: order, Limit: 50})
-				Require.NoError(t, err)
-				assert.Empty(page.People)
-				assert.Empty(page.NextCursor)
-				count := strings.Count(logs.String(), `"kind":"query"`)
-				if size == 200 {
-					baseline = count
-				} else {
-					// Allow one extra fetch/verification pair beyond the three doublings.
-					assert.Greater(count, baseline)
-					assert.LessOrEqual(count-baseline, 8)
-				}
+	assert := Assert.New(t)
+	st := testutil.NewTestStore(t)
+	baseline := map[string]int{}
+	// A page of one starts with a chunk of 16 people. The chunk doubles, so 20
+	// people take two chunks and 160 people take four.
+	const small, large = 20, 160
+	for _, size := range []int{small, large} {
+		first := 0
+		if size == large {
+			first = small
+		}
+		seedDirectoryLookupPeople(t, st, first, size-first)
+		// Refresh the projection before counting the address search itself.
+		Require.NoError(t, st.RefreshDirectoryProjectionContext(t.Context()))
+		for _, order := range []string{store.DirectoryPeopleSortName, store.DirectoryPeopleSortLastContactAsc, store.DirectoryPeopleSortLastContactDesc} {
+			logs := captureAttachmentQueryLogs(t)
+			page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Address: "nobody@nowhere", Sort: order, Limit: 1})
+			Require.NoError(t, err, order)
+			assert.Empty(page.People, order)
+			assert.Empty(page.NextCursor, order)
+			count := strings.Count(logs.String(), `"kind":"query"`)
+			if size == small {
+				baseline[order] = count
+			} else {
+				// Each chunk takes one fetch and one verification.
+				assert.Equal(baseline[order]+4, count, order)
 			}
-		})
+		}
 	}
 }
 

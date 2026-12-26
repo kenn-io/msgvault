@@ -2,6 +2,7 @@ package pst
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -85,6 +86,9 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 			att := &attachments[i]
 			ah := make(textproto.MIMEHeader)
 			fname := sanitizeFilename(att.Filename)
+			if fname == "" && att.ContentID != "" && strings.HasPrefix(attachmentContentType(att.MIMEType, ""), "text/") {
+				fname = "attachment" // parsers take unnamed inline text for the body
+			}
 			ah.Set("Content-Type", attachmentContentType(att.MIMEType, fname))
 			disposition := "attachment"
 			if att.ContentID != "" {
@@ -226,14 +230,14 @@ func writeSynthesizedHeaders(buf *bytes.Buffer, msg *MessageEntry) {
 		writeHeader(buf, "From", formatNamedParticipant(name))
 	}
 
-	if msg.DisplayTo != "" {
-		writeHeader(buf, "To", formatDisplayList(msg.DisplayTo))
+	if list := formatDisplayList(msg.DisplayTo, msg.to); list != "" {
+		writeHeader(buf, "To", list)
 	}
-	if msg.DisplayCc != "" {
-		writeHeader(buf, "Cc", formatDisplayList(msg.DisplayCc))
+	if list := formatDisplayList(msg.DisplayCc, msg.cc); list != "" {
+		writeHeader(buf, "Cc", list)
 	}
-	if msg.DisplayBcc != "" {
-		writeHeader(buf, "Bcc", formatDisplayList(msg.DisplayBcc))
+	if list := formatDisplayList(msg.DisplayBcc, msg.bcc); list != "" {
+		writeHeader(buf, "Bcc", list)
 	}
 
 	t := msg.SentAt
@@ -418,17 +422,54 @@ func formatMailbox(name, address string) string {
 	return formatAddr(name, quoted[1:len(quoted)-1])
 }
 
-func formatDisplayList(display string) string {
-	parts := strings.Split(display, ";")
-	cleaned := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
+// formatDisplayList formats the recipient table's rows. The display names fill
+// in when there are no rows, or for the rows that hold neither name nor address.
+func formatDisplayList(display string, recipients []mail.Address) string {
+	names := splitDisplayNames(display)
+	cleaned := make([]string, 0, len(names))
+	useNames := len(recipients) == 0
+	for _, r := range recipients {
+		names = withoutDisplayName(names, cmp.Or(r.Name, r.Address))
+		switch {
+		case r.Address != "":
+			if strings.EqualFold(unquoteBareAddress(r.Name), r.Address) {
+				r.Name = ""
+			}
+			cleaned = append(cleaned, formatMailbox(r.Name, r.Address))
+		case r.Name != "":
+			cleaned = append(cleaned, formatNamedParticipant(r.Name))
+		default:
+			useNames = true
 		}
-		cleaned = append(cleaned, formatNamedParticipant(p))
+	}
+	if useNames {
+		for _, name := range names {
+			cleaned = append(cleaned, formatNamedParticipant(name))
+		}
 	}
 	return strings.Join(cleaned, ", ")
+}
+
+func splitDisplayNames(display string) []string {
+	var names []string
+	for part := range strings.SplitSeq(display, ";") {
+		if part = strings.TrimSpace(part); part != "" {
+			names = append(names, part)
+		}
+	}
+	return names
+}
+
+// withoutDisplayName removes the first match of name, which can itself contain
+// semicolons.
+func withoutDisplayName(names []string, name string) []string {
+	parts := splitDisplayNames(name)
+	for i := 0; len(parts) > 0 && i+len(parts) <= len(names); i++ {
+		if slices.EqualFunc(names[i:i+len(parts)], parts, strings.EqualFold) {
+			return slices.Delete(names, i, i+len(parts))
+		}
+	}
+	return names
 }
 
 // writeQP writes s as quoted-printable text to dst.
