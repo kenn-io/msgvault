@@ -749,7 +749,9 @@ func TestBuiltinVisualFirstSearch(t *testing.T) {
 				notice(downloading)
 				want = 1
 				if tc.failFirst {
-					require.Eventually(t, vf.Provider.(*visual.BuiltinProvider).DownloadFailed, 5*time.Second, time.Millisecond)
+					provider, ok := vf.Provider.(*visual.BuiltinProvider)
+					require.True(t, ok)
+					require.Eventually(t, provider.DownloadFailed, 5*time.Second, time.Millisecond)
 					notice("The last photo model download failed. Trying again (about 650 MB).")
 					want++
 				}

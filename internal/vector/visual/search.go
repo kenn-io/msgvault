@@ -150,10 +150,10 @@ func (s *SearchService) SetSetup(setup func(context.Context) (string, error)) {
 	s.setup = setup
 }
 
-type setupNotice string
+type setupError string
 
-func (n setupNotice) Error() string { return string(n) }
-func (n setupNotice) Unwrap() error { return ErrSearchNotReady }
+func (n setupError) Error() string { return string(n) }
+func (n setupError) Unwrap() error { return ErrSearchNotReady }
 
 func (s *SearchService) notReady(ctx context.Context) error {
 	if s.setup == nil {
@@ -163,7 +163,7 @@ func (s *SearchService) notReady(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return setupNotice(message)
+	return setupError(message)
 }
 
 func (s *SearchService) embedError(ctx context.Context, err error) error {

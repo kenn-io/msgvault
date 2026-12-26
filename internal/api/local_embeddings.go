@@ -92,37 +92,24 @@ func (s *Server) StartLocalEmbeddings(work func(context.Context, func(LocalEmbed
 
 func (s *Server) startLocalEmbeddings(work func(context.Context, func(LocalEmbeddingsStatus)) error) (LocalEmbeddingsStatus, bool) {
 	s.importMu.Lock()
+	defer s.importMu.Unlock()
 	if s.localEmbeddings == nil || s.importsClosed {
-		s.importMu.Unlock()
 		return LocalEmbeddingsStatus{}, false
 	}
 	if s.localSetup.Running {
-		status := s.localSetup
-		s.importMu.Unlock()
-		return status, true
+		return s.localSetup, true
 	}
 	if work == nil {
 		work = s.localEmbeddings.Enable
 	}
-	finishIdle, ok := s.idleTracker.BeginWork()
-	if !ok {
-		s.importMu.Unlock()
-		return LocalEmbeddingsStatus{}, false
-	}
-	s.localSetup = LocalEmbeddingsStatus{Phase: "idle", Running: true}
-	status := s.localSetup
-	s.importWG.Add(1)
-	s.importMu.Unlock()
-	go func() {
-		defer s.importWG.Done()
-		defer finishIdle()
+	ok := s.startModelWorkLocked(func(ctx context.Context) {
 		report := func(status LocalEmbeddingsStatus) {
 			s.importMu.Lock()
 			status.Running = true
 			s.localSetup = status
 			s.importMu.Unlock()
 		}
-		err := work(s.importContext, report)
+		err := work(ctx, report)
 		s.importMu.Lock()
 		s.localSetup.Running = false
 		s.localSetup.Phase = "idle"
@@ -130,17 +117,22 @@ func (s *Server) startLocalEmbeddings(work func(context.Context, func(LocalEmbed
 			s.localSetup.Error = err.Error()
 		}
 		s.importMu.Unlock()
-	}()
-	return status, true
+	})
+	if !ok {
+		return LocalEmbeddingsStatus{}, false
+	}
+	s.localSetup = LocalEmbeddingsStatus{Phase: "idle", Running: true}
+	return s.localSetup, true
 }
 
 // StartPhotoDownload keeps the daemon awake for setup even after the search returns.
 func (s *Server) StartPhotoDownload(work func(context.Context)) bool {
 	s.importMu.Lock()
 	defer s.importMu.Unlock()
-	if s.importsClosed {
-		return false
-	}
+	return !s.importsClosed && s.startModelWorkLocked(work)
+}
+
+func (s *Server) startModelWorkLocked(work func(context.Context)) bool {
 	finishIdle, ok := s.idleTracker.BeginWork()
 	if !ok {
 		return false
