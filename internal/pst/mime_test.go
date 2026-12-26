@@ -667,7 +667,7 @@ func TestBuildRFC5322_RecipientTable(t *testing.T) {
 		{
 			"usable row beside blank row",
 			MessageEntry{to: []mail.Address{{Name: "Lee; Alice", Address: alice.Address}, {}}, DisplayTo: "Lee; Alice; Bob"},
-			map[string][]mail.Address{"To": {{Name: "Lee; Alice", Address: alice.Address}}},
+			map[string][]mail.Address{"To": {{Name: "Lee; Alice", Address: alice.Address}, bob}},
 		},
 		{
 			"independent lists",
