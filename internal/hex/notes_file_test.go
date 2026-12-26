@@ -137,7 +137,7 @@ func TestReaderNotesFileBoundaries(t *testing.T) {
 		warnings++
 	}
 
-	reader, err := Open(t.Context(), root)
+	reader, err := Open(t.Context(), root, true)
 	must.NoError(err)
 	defer func() { _ = reader.Close() }()
 	scan, err := reader.ListMeetings(t.Context())

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"encoding/json/v2"
 	"os"
 	"path/filepath"
@@ -18,16 +19,54 @@ type HexSource struct {
 	Enabled           bool   `toml:"enabled"`
 	Recordings        *bool  `toml:"recordings"`
 	RecordingMaxBytes int64  `toml:"recording_max_bytes"`
+
+	resolvedMeetingsDir string
 }
 
 func (s HexSource) EffectiveAccountEmail() (string, error) {
 	return effectiveMeetingAccountEmail("hex", s.Identifier, s.AccountEmail)
 }
+
+// EffectiveMeetingsDir returns the folder's real path, so later path cleaning
+// cannot turn "link/../meetings" into another folder. A folder that does not
+// exist keeps its configured path for the error message.
 func (s HexSource) EffectiveMeetingsDir() string {
-	if s.MeetingsDir != "" {
-		return s.MeetingsDir
+	dir := cmp.Or(s.resolvedMeetingsDir, s.MeetingsDir, DefaultHexMeetingsDir())
+	path := dir
+	if runtime.GOOS == windowsOS {
+		// Windows removes ".." before it follows links; EvalSymlinks does not.
+		path = filepath.Clean(path)
 	}
-	return DefaultHexMeetingsDir()
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return dir
+}
+
+// absoluteHexDir resolves dir against the config directory without cleaning
+// it, because filepath.Join would remove "link/.." before link is followed.
+func absoluteHexDir(dir, home string) (string, error) {
+	if userHome, err := os.UserHomeDir(); err == nil && strings.HasPrefix(dir, "~/") {
+		// expandPath would clean the path too.
+		dir, home = cmp.Or(strings.TrimLeft(dir[2:], "/"), "."), userHome
+	} else {
+		dir = expandPath(dir)
+	}
+	if dir == "" || filepath.IsAbs(dir) {
+		return dir, nil
+	}
+	if filepath.VolumeName(dir) != "" {
+		return filepath.Abs(dir) // "D:meetings" uses the current folder of drive D.
+	}
+	base, err := filepath.Abs(home)
+	if err != nil {
+		return "", err
+	}
+	if os.IsPathSeparator(dir[0]) {
+		return filepath.VolumeName(base) + dir, nil // "\meetings" on the config drive.
+	}
+	separator := string(filepath.Separator)
+	return strings.TrimSuffix(base, separator) + separator + filepath.FromSlash(dir), nil
 }
 
 // RecordingsEnabled checks Keep audio on each scan, including scheduled and
@@ -39,14 +78,12 @@ func (s HexSource) RecordingsEnabled() bool {
 	meetings := DefaultHexMeetingsDir()
 	support := filepath.Dir(meetings)
 	if !matchesHexDirectory(os.Getenv("HEX_APPLICATION_SUPPORT_DIR"), support) ||
-		!matchesHexDirectory(s.MeetingsDir, meetings) {
+		!matchesHexDirectory(s.EffectiveMeetingsDir(), meetings) {
 		return false
 	}
 	return hexKeepsAudio(filepath.Join(support, "settings.json"))
 }
 
-// The meeting reader follows symlinks before resolving "..". The support
-// path builder and WAV reader clean paths first. Both must reach the same store.
 func matchesHexDirectory(path, active string) bool {
 	if path == "" || path == active {
 		return true
@@ -56,16 +93,8 @@ func matchesHexDirectory(path, active string) bool {
 		return false
 	}
 	// #nosec G703 -- The local operator selects this directory. Only its identity is compared with the active store.
-	raw, err := os.Stat(path)
-	if err != nil || !os.SameFile(want, raw) {
-		return false
-	}
-	if clean := filepath.Clean(path); clean != path && clean != active {
-		// #nosec G703 -- Check the same operator-selected path after cleaning to reject a different store.
-		resolved, err := os.Stat(clean)
-		return err == nil && os.SameFile(want, resolved)
-	}
-	return true
+	info, err := os.Stat(path)
+	return err == nil && os.SameFile(want, info)
 }
 
 func hexKeepsAudio(path string) bool {

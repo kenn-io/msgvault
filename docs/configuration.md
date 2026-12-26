@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-24"
+last_edited: "2026-12-25"
 title: Configuration
 description: Configuration file reference, environment variables, and file locations.
 ---
@@ -2877,7 +2877,7 @@ schedule = "*/30 * * * *"
 |---|---|---|
 | `identifier` | `default` for one entry | Stable source label; required with multiple entries |
 | `account_email` | Required | Recorder identity, used as the meeting organizer |
-| `meetings_dir` | OS-specific Hex store | Folder containing schema-1 meeting folders; `~` expands and relative paths resolve against the config directory |
+| `meetings_dir` | OS-specific Hex store | Folder containing schema-1 meeting folders; `~` expands and relative paths resolve against the config directory. If set, the folder must exist; if it does not, `add-hex` and sync fail and report the full path |
 | `enabled` | `false` | Enables scheduled scans |
 | `schedule` | Empty | Five-field cron; daemon schedule or recorder-side `sync-hex --watch` |
 | `recordings` | Follows **Keep audio** in Hex's default store | Set `true` to archive available WAV tracks or `false` to skip audio, regardless of Hex's setting |
