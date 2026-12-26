@@ -402,6 +402,7 @@ func TestPersonMergeCommandsUseConfiguredRemote(t *testing.T) {
 		"--survivor-revision", "3", "--absorbed-revision", "2",
 		"--idempotency-key", "remote-merge")
 	assertions.Contains(mergeOutput, "Merge: 12")
+	assertions.Contains(mergeOutput, "opted out")
 	assertions.Contains(mergeOutput, "msgvault person publish 7")
 	assertions.Contains(mergeOutput, "Absorbed UID: absorbed-uid")
 	assertions.Contains(mergeOutput, "Identity revision: 42")

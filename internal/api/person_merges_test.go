@@ -268,6 +268,18 @@ func TestPersonMergeHTTPPreconditionsAndTypedErrors(t *testing.T) {
 	require.NoError(json.Unmarshal(stale.Body.Bytes(), &apiErr))
 	assert.Equal("person_merge_revision_conflict", apiErr.Error)
 
+	_, err = st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(
+		`INSERT INTO carddav_publications (person_id, desired) VALUES (?, TRUE)`), second.ID)
+	require.NoError(err)
+	published := personMergeAPIRequest(t, srv, http.MethodPost, path, body, map[string]string{
+		"If-Match": validTags, "Idempotency-Key": "merge-published",
+	})
+	require.Equal(http.StatusConflict, published.Code, published.Body.String())
+	require.NoError(json.Unmarshal(published.Body.Bytes(), &apiErr))
+	assert.Equal("person_carddav_published", apiErr.Error)
+	assert.Contains(apiErr.Message, fmt.Sprintf("msgvault person publish %d", first.ID))
+	assert.Contains(apiErr.Message, "republish")
+
 	missingMerge := personMergeAPIRequest(t, srv, http.MethodGet,
 		"/api/v1/person-merges/999999", nil, nil)
 	assert.Equal(http.StatusNotFound, missingMerge.Code)
@@ -384,8 +396,6 @@ func TestPersonMergeHTTPErrorMapping(t *testing.T) {
 			wantStatus: http.StatusBadRequest, wantCode: "person_merge_invalid"},
 		{name: "missing merge", err: store.ErrPersonMergeNotFound,
 			wantStatus: http.StatusNotFound, wantCode: "person_merge_not_found"},
-		{name: "published contact", err: store.ErrPersonCardDAVPublished,
-			wantStatus: http.StatusConflict, wantCode: "person_carddav_published"},
 		{name: "merge revision", err: store.ErrPersonRevisionConflict,
 			wantStatus: http.StatusConflict, wantCode: "person_merge_revision_conflict"},
 		{name: "split revision", err: store.ErrPersonSplitRevision,

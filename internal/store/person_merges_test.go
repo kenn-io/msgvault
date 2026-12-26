@@ -158,7 +158,7 @@ func TestMergePersons_RootsAndBindings(t *testing.T) {
 }
 
 func TestMergePersons_CardDAVState(t *testing.T) {
-	t.Run("inherited card suppresses opt-out warning and follows exact split", func(t *testing.T) {
+	t.Run("inherited card preserves opt-out warning and follows exact split", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		ctx := t.Context()
@@ -183,7 +183,7 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 			IdempotencyKey:           "carddav-resource-merge", Actor: "test",
 		})
 		require.NoError(err)
-		assert.False(merged.CardDAVPublishOptOut)
+		assert.True(merged.CardDAVPublishOptOut)
 		var ownerID int64
 		var ownsDisplayName bool
 		require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(

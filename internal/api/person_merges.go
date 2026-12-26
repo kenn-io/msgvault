@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -154,6 +155,11 @@ func (s *Server) handleMergePersons(w http.ResponseWriter, r *http.Request) {
 		ExpectedAbsorbedRevision: revisions[body.AbsorbedPersonID],
 		IdempotencyKey:           idempotencyKey, Actor: apiPersonMergeActor,
 	})
+	if errors.Is(err, store.ErrPersonCardDAVPublished) {
+		writeError(w, http.StatusConflict, "person_carddav_published",
+			fmt.Sprintf("Unpublish the CardDAV profiles before merging. After the merge, republish the merged profile with msgvault person publish %d.", survivorID))
+		return
+	}
 	if err != nil {
 		s.writePersonMergeError(w, err)
 		return
@@ -341,9 +347,6 @@ func (s *Server) writePersonMergeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrPersonSplitOwnership):
 		writeError(w, http.StatusConflict, "person_split_merge_not_owned",
 			"The selected merge is no longer owned by this person")
-	case errors.Is(err, store.ErrPersonCardDAVPublished):
-		writeError(w, http.StatusConflict, "person_carddav_published",
-			"Unpublish the person profiles before merging them. If the merged person needs a new CardDAV card, run msgvault person publish <survivor-id> after the merge.")
 	case errors.Is(err, store.ErrPersonMergeCandidateNotFound):
 		writeError(w, http.StatusNotFound, "person_merge_candidate_not_found",
 			"Person merge candidate not found")
