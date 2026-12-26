@@ -384,6 +384,8 @@ func TestPersonMergeHTTPErrorMapping(t *testing.T) {
 			wantStatus: http.StatusBadRequest, wantCode: "person_merge_invalid"},
 		{name: "missing merge", err: store.ErrPersonMergeNotFound,
 			wantStatus: http.StatusNotFound, wantCode: "person_merge_not_found"},
+		{name: "published contact", err: store.ErrPersonCardDAVPublished,
+			wantStatus: http.StatusConflict, wantCode: "person_carddav_published"},
 		{name: "merge revision", err: store.ErrPersonRevisionConflict,
 			wantStatus: http.StatusConflict, wantCode: "person_merge_revision_conflict"},
 		{name: "split revision", err: store.ErrPersonSplitRevision,
@@ -415,6 +417,9 @@ func TestPersonMergeHTTPErrorMapping(t *testing.T) {
 			var apiErr ErrorResponse
 			require.NoError(json.Unmarshal(response.Body.Bytes(), &apiErr))
 			assert.Equal(test.wantCode, apiErr.Error)
+			if test.err == store.ErrPersonCardDAVPublished {
+				assert.Contains(apiErr.Message, "msgvault person publish")
+			}
 			assert.NotContains(response.Body.String(), "private driver detail")
 		})
 	}

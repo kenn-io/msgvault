@@ -182,6 +182,7 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 			IdempotencyKey:           "carddav-resource-merge", Actor: "test",
 		})
 		require.NoError(err)
+		assert.False(merged.CardDAVPublishOptOut)
 		var ownerID int64
 		var ownsDisplayName bool
 		require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(
@@ -218,6 +219,7 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 				WHERE address_book_id = ? AND person_id = ?`), bookID, id).Scan(&count))
 			assert.Equal(t, 1, count)
 		}
+		assert.True(t, f.merge.CardDAVPublishOptOut)
 		checkOptOut(f.survivor.ID)
 		split, err := f.store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
 			SourcePersonID: f.survivor.ID, MergeID: f.merge.Merge.ID,
