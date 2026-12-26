@@ -26,3 +26,7 @@ func ClassifyStatement(*sql.Conn, string) (StatementKind, error) {
 func RegisterFold(context.Context, *sql.DB) error {
 	return errors.New("this build does not include DuckDB")
 }
+
+func execOnce(context.Context, *sql.Conn, string, func() bool) (sql.Result, error) {
+	return nil, errors.New("this build does not include DuckDB")
+}
