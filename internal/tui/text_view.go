@@ -712,8 +712,7 @@ func (m Model) textTimelineView() string {
 // textContextLines gives reactions and the reply quote one line each.
 func textContextLines(byID map[int64]query.MessageSummary, msg query.MessageSummary, width int) []string {
 	var lines []string
-	// The Messenger importers already list reactions in the text.
-	if len(msg.Reactions) > 0 && !strings.Contains(msg.BodyText+msg.Snippet, "[reacted: ") {
+	if len(msg.Reactions) > 0 {
 		lines = append(lines, render.TruncateRunes("Reactions: "+textReactions(msg.Reactions), width))
 	}
 	if msg.ReplyToMessageID != nil {
@@ -754,7 +753,7 @@ func textSenderName(msg query.MessageSummary) string {
 // textReplyLabel quotes the answered message when the timeline holds it.
 func textReplyLabel(byID map[int64]query.MessageSummary, msg query.MessageSummary) string {
 	verb, missing := "↳ replying to ", "↳ replying to an earlier message"
-	if msg.MessageType == "slack" { // Slack records the thread's first message, not the one answered.
+	if msg.MessageType == "slack" || msg.MessageType == "teams" && strings.HasPrefix(msg.SourceMessageID, "channel:") { // The parent is the thread's first post.
 		verb, missing = "↳ in thread ", "↳ in thread"
 	}
 	target, ok := byID[*msg.ReplyToMessageID]

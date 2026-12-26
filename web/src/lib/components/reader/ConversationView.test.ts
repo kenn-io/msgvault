@@ -968,4 +968,14 @@ describe('ConversationView', () => {
     expect(reply.textContent).toContain('in thread alice@example.com: Preview 1');
     expect(reply.textContent).not.toContain('replying to');
   });
+
+  // A Teams channel stores a thread's first post as the parent; a Teams chat quote names the message answered.
+  it.each([['channel:team:chan:2', 'in thread'], ['chat:room:2', 'replying to']])('labels the Teams quote of %s', async (source, verb) => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2, messages: [message(1, 'teams'), { ...message(2, 'teams'), source_message_id: source, reply_to_message_id: 1 }], has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    const reply = await screen.findByRole('article', { name: 'Message 2' });
+    expect(reply.textContent).toContain(`${verb} alice@example.com: Preview 1`);
+  });
 });

@@ -63,6 +63,7 @@ export interface ArchiveMessageDetail extends ArchiveMessageSummary {
   recipientParticipants?: { display: string; participantID: number }[];
   messageType?: string;
   replyToMessageId?: number;
+  sourceMessageId?: string;
   reactions?: MessageReaction[];
   relatedMessageId?: number;
   /** The archive owner sent this message. */

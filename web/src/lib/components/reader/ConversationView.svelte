@@ -425,6 +425,7 @@
       snippet: message.snippet,
       messageType: message.message_type,
       replyToMessageId: message.reply_to_message_id,
+      sourceMessageId: message.source_message_id,
       reactions: message.reactions,
       relatedMessageId: message.related_message_id,
       fromMe: message.is_from_me,

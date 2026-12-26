@@ -132,7 +132,7 @@
 
     <div class="body-reveal">
       <section class="card-body" aria-label="Message body">
-        {#if isChatReply}<ReplyQuote target={replyTarget} thread={message.messageType === 'slack'} />{/if}
+        {#if isChatReply}<ReplyQuote target={replyTarget} thread={message.messageType === 'slack' || (message.messageType === 'teams' && message.sourceMessageId?.startsWith('channel:'))} />{/if}
         {#if bodyError}
           <div class="body-error">
             <p class="body-state" role="alert">{bodyError}</p>
@@ -203,7 +203,7 @@
         <span class="collapsed-snippet">{collapsedText}</span>
         <time datetime={message.allDayDate || message.sentAt} data-mono>{formatShortDateTime(message.sentAt, message.allDayDate)}</time>
       </span>
-      {#if isChatReply}<ReplyQuote target={replyTarget} thread={message.messageType === 'slack'} />{/if}
+      {#if isChatReply}<ReplyQuote target={replyTarget} thread={message.messageType === 'slack' || (message.messageType === 'teams' && message.sourceMessageId?.startsWith('channel:'))} />{/if}
       {#if message.reactions?.length}<span class="reactions">Reactions: {reactionText(message.reactions)}</span>{/if}
       <!-- On its own line, so the date stays on a narrow row. -->
       {#if message.deletedFromSource}<span><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}

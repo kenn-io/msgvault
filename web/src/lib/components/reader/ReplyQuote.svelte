@@ -2,11 +2,10 @@
   import type { ArchiveMessageDetail } from '../../archive/types';
   import { bubbleText } from './chat-thread';
 
-  /** Names the message a reply answers; without a target, it is outside the loaded window. */
+  /** Names the message a reply answers, or its thread's first; without a target, that is outside the loaded window. */
   let { target, thread = false }: { target?: ArchiveMessageDetail; thread?: boolean } = $props();
 
   const label = $derived.by(() => {
-    // Slack records the thread's first message, not the one answered.
     if (!target) return thread ? 'in thread' : 'replying to an earlier message';
     const name = target.sender.replace(/\s*<[^<>]*>\s*$/, '').trim() || target.sender.trim() || 'Unknown sender';
     const text = bubbleText(target.snippet, target).trim() || target.attachments[0]?.filename;
