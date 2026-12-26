@@ -155,6 +155,8 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/granola \
 	./internal/gvoice \
 	./internal/hex \
+	./internal/identitycmd \
+	./internal/identitycmd/identitytest \
 	./internal/identityops \
 	./internal/imap \
 	./internal/imapsync \
