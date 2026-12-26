@@ -255,11 +255,11 @@ func localVectorConfig(ctx context.Context, cfg vector.Config, install bool) (ve
 		return vector.Config{}, fmt.Errorf("local embedding directory: %w", err)
 	}
 	endpoint, err := localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
+	if err != nil && !install {
+		cfg.Embeddings.Endpoint = ""
+		return cfg, nil
+	}
 	if errors.Is(err, embedlocal.ErrNotFound) {
-		if !install {
-			cfg.Embeddings.Endpoint = ""
-			return cfg, nil
-		}
 		installation, installErr := installLocalEmbeddings(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, SkipGPUPacks: true,
 			Confirm: func(context.Context, int64) (bool, error) { return true, nil },
 		})

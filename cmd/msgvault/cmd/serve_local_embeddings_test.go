@@ -916,6 +916,23 @@ func startupTestFingerprint(t *testing.T, f *localActivationFixture, named *embe
 	return next.Vector.GenerationFingerprint()
 }
 
+func TestLocalEmbeddingsDiscoveryOutage(t *testing.T) {
+	f := newLocalActivationFixture(t, setupNomicTextModel)
+	f.useBuiltin(t)
+	endpoint := localEmbeddingEndpoint
+	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) {
+		return "", errors.New("models endpoint returned 503")
+	}
+	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+	require.True(t, f.handle.WaitContext(f.ctx))
+	f.controller.handle = f.handle
+	require.NotNil(t, f.handle.vf)
+	require.Empty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
+	localEmbeddingEndpoint = endpoint
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	assert.Equal(t, f.endpoint.URL+"/v1", f.handle.vf.Cfg.Embeddings.Endpoint)
+}
+
 func TestLocalEmbeddingsRestoreGranite(t *testing.T) {
 	f := newLocalActivationFixture(t, "")
 	f.start(t)
@@ -1117,6 +1134,7 @@ func TestLocalEmbeddingsWatch(t *testing.T) {
 				f.controller.handle = f.handle
 				f.server.SetLocalEmbeddings(f.controller)
 				f.controller.runner = migrationRunnerFunc(func(context.Context, api.CLIRunRequest, func(api.CLIRunEvent) error) error { return nil })
+				f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) { return embedlocal.Status{}, nil }
 				f.controller.install = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
 					f.installs++
 					if f.installs == 3 {
@@ -1129,27 +1147,26 @@ func TestLocalEmbeddingsWatch(t *testing.T) {
 				defer cancel()
 				go f.controller.watch(ctx)
 				synctest.Wait()
-				for _, attempts := range []int{1, 1, 2} {
-					time.Sleep(time.Minute)
-					synctest.Wait()
-					require.Equal(t, attempts, f.installs)
-				}
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				require.Equal(t, 1, f.installs)
 				if disable {
 					snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 					require.NoError(t, err)
 					_, err = config.EditConfigFile(f.cfg.ConfigFilePath(), snapshot.ETag, []config.Edit{{Key: "vector.enabled", Value: false}})
 					require.NoError(t, err)
 				}
-				time.Sleep(4 * time.Minute)
-				synctest.Wait()
+				for minute := 0; minute < 7 && f.installs < 3; minute++ {
+					time.Sleep(time.Minute)
+					synctest.Wait()
+				}
 				if disable {
-					assert.Equal(t, 2, f.installs)
+					assert.Equal(t, 1, f.installs)
 					assert.Empty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
 					return
 				}
 				require.NotNil(t, f.handle.vf)
-				time.Sleep(8 * time.Minute)
-				synctest.Wait()
+				require.NotEmpty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
 				assert.Equal(t, 3, f.installs)
 				localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "", embedlocal.ErrNotFound }
 				time.Sleep(time.Minute)

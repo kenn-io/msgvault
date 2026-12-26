@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
-	"github.com/cenkalti/backoff/v7"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
@@ -321,11 +320,7 @@ func (c *localEmbeddingsController) watch(ctx context.Context) {
 	if _, unavailable := setupVectorBackend(c.state.cfg); unavailable != "" || !c.handle.WaitContext(ctx) {
 		return
 	}
-	retry := backoff.NewExponentialBackOff()
-	retry.InitialInterval, retry.MaxInterval = time.Minute, time.Hour
-	retry.Multiplier, retry.RandomizationFactor = 2, 0
-	retry.Reset()
-	timer := time.NewTimer(retry.NextBackOff())
+	timer := time.NewTimer(time.Minute)
 	defer timer.Stop()
 	for {
 		select {
@@ -334,10 +329,8 @@ func (c *localEmbeddingsController) watch(ctx context.Context) {
 		case <-timer.C:
 			if c.repairNeeded(ctx) {
 				c.server.StartLocalEmbeddings(c.Start)
-			} else {
-				retry.Reset()
 			}
-			timer.Reset(retry.NextBackOff())
+			timer.Reset(time.Minute)
 		}
 	}
 }

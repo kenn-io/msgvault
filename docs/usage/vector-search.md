@@ -65,8 +65,8 @@ is already running. Set
 archives require explicit setup.
 
 MsgVault restores missing model files and reconnects if the built-in server
-stops or moves. After a failed download, it retries after a minute, then
-doubles the delay up to an hour. You can still search by keyword meanwhile.
+stops or moves. It checks every minute and retries failed downloads.
+You can still search by keyword meanwhile.
 
 If another app recorded an embedding server for MsgVault to use, MsgVault uses
 that server in place of the built-in one under the same conditions, and
