@@ -1390,29 +1390,17 @@ func TestTextTimelineShowsRepliesAndReactions(t *testing.T) {
 	model := NewBuilder().WithSize(100, 24).Build()
 	model.textState.messages = []query.MessageSummary{
 		{ID: 1, FromName: "Ann", Snippet: "Dinner on Friday?"},
-		{ID: 2, FromName: "Ann", Snippet: "Cancel Saturday?", Reactions: []store.MessageReaction{{Type: "emoji", Value: "👎"}}},
+		{ID: 2, FromName: "Ann", Snippet: "Cancel Saturday?", Reactions: []store.MessageReaction{
+			{Type: "emoji", Value: "👎"}, {Type: "emoji", Value: "👍"}, {Type: "emoji", Value: "👍"},
+		}},
 		{ID: 3, FromName: "Bo", Snippet: "yes", ReplyToMessageID: &dinner},
 		{ID: 4, FromName: "Bo", Snippet: "sure", ReplyToMessageID: &gone},
 	}
 
 	view := tuitest.StripANSI(model.textTimelineView())
 	assert.Contains(t, view, "↳ replying to Ann: Dinner on Friday?")
-	assert.Contains(t, view, "Reactions: 👎")
+	assert.Contains(t, view, "Reactions: 👎 👍 ×2")
 	assert.Contains(t, view, "↳ replying to an earlier message")
-}
-
-func TestTextTimelineKeepsLastMessageReactionsOnScreen(t *testing.T) {
-	model := NewBuilder().WithSize(80, 20).Build()
-	for i := range 13 {
-		model.textState.messages = append(model.textState.messages,
-			query.MessageSummary{ID: int64(i + 1), FromName: "Ann", Snippet: "hi"})
-	}
-	last := &model.textState.messages[12]
-	last.BodyText = strings.Repeat("a long answer ", 120)
-	last.Reactions = []store.MessageReaction{{Type: "emoji", Value: "👎"}}
-	model.textState.cursor = 12
-
-	assert.Contains(t, tuitest.StripANSI(model.textTimelineView()), "Reactions: 👎")
 }
 
 func TestTextTimelineKeepsLastMessageTextOnScreen(t *testing.T) {
@@ -1430,6 +1418,9 @@ func TestTextTimelineKeepsLastMessageTextOnScreen(t *testing.T) {
 		last      query.MessageSummary
 		reactions string
 	}{
+		{"long body", query.MessageSummary{
+			BodyText: strings.Repeat(" a long answer", 120), Reactions: []store.MessageReaction{{Type: "emoji", Value: "👎"}},
+		}, "Reactions: 👎"},
 		{"reply with reaction and file", query.MessageSummary{
 			ReplyToMessageID: &first, Reactions: many[:1],
 			HasAttachments: true, AttachmentCount: 1, AttachmentNames: []string{"a.jpg"},
@@ -1445,7 +1436,8 @@ func TestTextTimelineKeepsLastMessageTextOnScreen(t *testing.T) {
 					query.MessageSummary{ID: int64(i + 1), FromName: "Ann", Snippet: "hi"})
 			}
 			last := tt.last
-			last.ID, last.FromName, last.BodyText = 14, "Bo", "yes cancel it"
+			last.ID, last.FromName = 14, "Bo"
+			last.BodyText = "yes cancel it" + last.BodyText
 			model.textState.messages = append(model.textState.messages, last)
 			model.textState.cursor = 13
 
