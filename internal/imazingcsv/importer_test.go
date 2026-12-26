@@ -2362,3 +2362,156 @@ func TestMessageIDSenderKeyIgnoresLettersOfSenderNames(t *testing.T) {
 		assert.Equal(t, want, messageIDSenderKey(sender), value)
 	}
 }
+
+func TestImporterStoresAttachmentsBesideCSV(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	const ref = "IMG_0001.heic"
+	root := newTestExport(t, [][]string{
+		{"Alice", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "photo", ref, "image/heic"},
+	})
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "attachments", ref), 0o700))
+	converted := filepath.Join(root, "csv", "2024-06-01 12 00 00 - Alice - IMG_0001.jpg")
+	writeTestFile(t, converted, "converted")
+
+	dest := t.TempDir()
+	importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC", AttachmentsDir: dest})
+	result, err := importer.ImportPath(t.Context(), root)
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.AttachmentsStored)
+	assert.Zero(t, result.AttachmentsMissing)
+	attachment := singleImportedAttachment(t, st)
+	assert.Equal(t, "IMG_0001.jpg", attachment.filename)
+	assert.Equal(t, "image/jpeg", attachment.mimeType)
+	data, err := os.ReadFile(filepath.Join(dest, attachment.storagePath))
+	require.NoError(t, err)
+	assert.Equal(t, []byte("converted"), data)
+
+	require.NoError(t, os.Remove(converted))
+	require.NoError(t, os.RemoveAll(filepath.Join(root, "attachments")))
+	_, err = importer.ImportPath(t.Context(), root)
+	require.NoError(t, err)
+	assert.Equal(t, attachment, singleImportedAttachment(t, st))
+}
+
+func TestImporterKeepsNameOfAttachmentWithoutExtension(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := newTestExport(t, [][]string{
+		{"Dr. Smith", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "report", "report", "application/pdf"},
+	})
+	writeTestFile(t, filepath.Join(root, "csv", "2024-06-01 12 00 00 - Dr. Smith - report"), "report")
+
+	importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC", AttachmentsDir: t.TempDir()})
+	result, err := importer.ImportPath(t.Context(), root)
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.AttachmentsStored)
+	attachment := singleImportedAttachment(t, st)
+	assert.Equal(t, "report", attachment.filename)
+	assert.Equal(t, "application/pdf", attachment.mimeType)
+}
+
+func TestImporterAttachmentLookupOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name, csvDir, input, want string
+	}{
+		{"export root", "csv", ".", "export"},
+		{"csv directory", "csv", "csv", "export"},
+		{"uppercase CSV directory", "CSV", "CSV", "export"},
+		{"chat folder", "Alice", "Alice", "adjacent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			csvDir := filepath.Join(root, tc.csvDir)
+			require.NoError(t, os.Mkdir(csvDir, 0o700))
+			require.NoError(t, os.Mkdir(filepath.Join(root, "attachments"), 0o700))
+			writeTestCSV(t, filepath.Join(csvDir, "messages.csv"), [][]string{
+				{"Alice", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "photo", "photo.jpg", "image/jpeg"},
+			})
+			writeTestFile(t, filepath.Join(csvDir, "photo.jpg"), "adjacent")
+			writeTestFile(t, filepath.Join(root, "attachments", "photo.jpg"), "export")
+
+			st := testutil.NewTestStore(t)
+			dest := t.TempDir()
+			importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC", AttachmentsDir: dest})
+			_, err := importer.ImportPath(t.Context(), filepath.Join(root, tc.input))
+			require.NoError(t, err)
+			attachment := singleImportedAttachment(t, st)
+			data, err := os.ReadFile(filepath.Join(dest, attachment.storagePath))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(data))
+		})
+	}
+}
+
+func TestImporterCSVWithoutMessageColumns(t *testing.T) {
+	for _, tc := range []struct {
+		name, file  string
+		link        bool
+		wantErr     string
+		wantMissing int
+	}{
+		{"attachment with its own name", "budget.csv", false, "", 0},
+		{"attachment with a dated name", "2024-06-01 12 00 00 - Alice - budget.csv", false, "", 0},
+		{"damaged chat", "Messages - Bob.csv", false, "Messages - Bob.csv", 0},
+		{"damaged chat named like the message date", "2024-06-01 12 00 00 - Bob.csv", false, "2024-06-01 12 00 00 - Bob.csv", 0},
+		{"link instead of an attachment", "budget.csv", true, "", 1},
+		{"link to a damaged chat", "Messages - Bob.csv", true, "Messages - Bob.csv", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The first line is Latin-1, as spreadsheet programs can write it.
+			const content = "caf\xe9,price\nlatte,4\n"
+			chat := filepath.Join(t.TempDir(), "Alice")
+			require.NoError(t, os.Mkdir(chat, 0o700))
+			writeTestCSV(t, filepath.Join(chat, "Messages - Alice.csv"), [][]string{
+				{"Alice", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "budget", "budget.csv", "text/csv"},
+			})
+			if tc.link {
+				target := filepath.Join(t.TempDir(), "target.csv")
+				writeTestFile(t, target, content)
+				require.NoError(t, os.Symlink(target, filepath.Join(chat, tc.file)))
+			} else {
+				writeTestFile(t, filepath.Join(chat, tc.file), content)
+			}
+
+			st := testutil.NewTestStore(t)
+			dest := t.TempDir()
+			importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC", AttachmentsDir: dest})
+			result, err := importer.ImportPath(t.Context(), chat)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, 1, result.Files)
+			assert.Equal(t, 1, result.Messages)
+			assert.Equal(t, tc.wantMissing, result.AttachmentsMissing)
+			if tc.wantMissing > 0 {
+				return
+			}
+			data, err := os.ReadFile(filepath.Join(dest, singleImportedAttachment(t, st).storagePath))
+			require.NoError(t, err)
+			assert.Equal(t, content, string(data))
+		})
+	}
+}
+
+func TestImporterKeepsTypeOfUnreadableConvertedAttachment(t *testing.T) {
+	root := newTestExport(t, [][]string{
+		{"Alice", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "photo", "IMG_0001.heic", "image/heic"},
+	})
+	converted := filepath.Join(root, "csv", "2024-06-01 12 00 00 - Alice - IMG_0001.jpg")
+	writeTestFile(t, converted, "converted")
+	require.NoError(t, os.Chmod(converted, 0))
+	if file, err := os.Open(converted); err == nil {
+		_ = file.Close()
+		t.Skip("file permissions do not block reads here")
+	}
+
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC", AttachmentsDir: t.TempDir()})
+	result, err := importer.ImportPath(t.Context(), root)
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.AttachmentsMissing)
+	var mimeType string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT mime_type FROM attachments`).Scan(&mimeType))
+	assert.Equal(t, "image/heic", mimeType)
+}

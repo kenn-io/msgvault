@@ -10,8 +10,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"unicode"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
@@ -123,6 +126,87 @@ func (index *attachmentIndex) resolve(reference string) (string, bool, error) {
 	}
 }
 
+var convertedExtensions = map[string]string{
+	".heic": ".jpg", ".caf": ".mp3", ".opus": ".mp3", ".webp": ".png",
+}
+
+func convertedAttachmentName(name string) string {
+	dir, name := path.Split(strings.ReplaceAll(name, `\`, "/"))
+	ext := path.Ext(name)
+	stem := strings.Map(func(r rune) rune {
+		if r > unicode.MaxASCII {
+			return -1
+		}
+		return r
+	}, strings.TrimSuffix(name, ext))
+	if converted, ok := convertedExtensions[strings.ToLower(ext)]; ok {
+		ext = converted
+	}
+	return dir + textcut.PrefixRunes(stem, 40) + ext
+}
+
+// datedFiles returns the sorted files that carry the name iMazing gives a
+// row's attachment beside the CSV: "<message date> - <chat label> - <name>".
+//
+// The label can differ from Chat Session, and both the label and the name can
+// contain " - ". So any label without " - " fits when the CSV files hold one
+// chat, and every other label must equal Chat Session. A file that fails this
+// may belong to another chat or to a longer attachment name.
+func datedFiles(files []string, row Row, oneChat bool) []string {
+	const separator = " - "
+	prefix := strings.ReplaceAll(row.MessageDate, ":", " ") + separator
+	start, _ := slices.BinarySearch(files, prefix)
+	for _, name := range []string{row.Attachment, convertedAttachmentName(row.Attachment)} {
+		var matches []string
+		for _, file := range files[start:] {
+			rest, ok := strings.CutPrefix(file, prefix)
+			if !ok {
+				break
+			}
+			label, ok := strings.CutSuffix(rest, separator+name)
+			if ok && (label == row.ChatSession || oneChat && !strings.Contains(label, separator)) {
+				matches = append(matches, file)
+			}
+		}
+		if len(matches) > 0 {
+			return matches
+		}
+	}
+	return nil
+}
+
+func matchCSVDirFiles(files []string, plans []*plannedMessage) map[*plannedMessage]string {
+	matches := make(map[*plannedMessage]string)
+	claims := make(map[string]int)
+	oneChat := !slices.ContainsFunc(plans, func(plan *plannedMessage) bool {
+		return plan.row.ChatSession != plans[0].row.ChatSession
+	})
+	for _, plan := range plans {
+		if plan.row.Attachment == "" {
+			continue
+		}
+		dated := datedFiles(files, plan.row, oneChat)
+		for _, name := range dated {
+			claims[name]++
+		}
+		if len(dated) == 1 {
+			matches[plan] = dated[0]
+		}
+	}
+	// Exact references may share a file. Timestamped names must identify one row.
+	for _, plan := range plans {
+		ref := plan.row.Attachment
+		if ref == "" || claims[matches[plan]] == 1 {
+			continue
+		}
+		delete(matches, plan)
+		if _, exact := slices.BinarySearch(files, ref); exact {
+			matches[plan] = ref
+		}
+	}
+	return matches
+}
+
 func importAttachments(
 	ctx context.Context,
 	st *store.Store,
@@ -134,6 +218,8 @@ func importAttachments(
 	if err != nil {
 		return 0, 0, 0, err
 	}
+	adjacent := matchCSVDirFiles(layout.CSVDirFiles, plans)
+	exportLayout := strings.EqualFold(filepath.Base(layout.CSVDir), "csv")
 	maxBytes := opts.MaxAttachmentBytes
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxAttachmentBytes
@@ -183,10 +269,24 @@ func importAttachments(
 					plan.row.File, plan.row.Record, err))
 			}
 		}
-		sourcePath, found, err := index.resolve(reference)
-		if err != nil {
-			fail(fmt.Errorf("%s record %d: %w", plan.row.File, plan.row.Record, err))
-			continue
+		var sourcePath, convertedExt string
+		var found bool
+		name := adjacent[plan]
+		if exportLayout || name == "" {
+			sourcePath, found, err = index.resolve(reference)
+			if err != nil && name == "" {
+				fail(fmt.Errorf("%s record %d: %w", plan.row.File, plan.row.Record, err))
+				continue
+			}
+		}
+		if !found && name != "" {
+			sourcePath, found = filepath.Join(layout.CSVDir, name), true
+			// Take the extension from the reference. Without one, the last dot in
+			// the file name can belong to the chat label.
+			ext := path.Ext(convertedAttachmentName(reference))
+			if !strings.HasSuffix(name, reference) && ext != path.Ext(reference) {
+				convertedExt = ext
+			}
 		}
 		if found {
 			info, statErr := os.Lstat(sourcePath)
@@ -224,6 +324,10 @@ func importAttachments(
 		}
 		if !found {
 			missing++
+		} else if convertedExt != "" {
+			write.Filename = strings.TrimSuffix(write.Filename, path.Ext(write.Filename)) + convertedExt
+			write.MIMEType = normalizeAttachmentMIME("", convertedExt)
+			write.MediaType = attachmentMediaType(write.MIMEType)
 		}
 		if err := st.UpsertAttachmentRecordPreservingStored(ctx, plan.messageID, write); err != nil {
 			rowErrs = append(rowErrs, fmt.Errorf("%s record %d: persist attachment %q: %w",
