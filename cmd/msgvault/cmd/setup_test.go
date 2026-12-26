@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -161,17 +162,17 @@ func TestSetupPersistsDetectedActivityTimezone(t *testing.T) {
 func TestSetupNASBundleSavesOnlyAChosenTimezone(t *testing.T) {
 	for _, tc := range []struct {
 		name, timezoneAnswer string
-		want                 string
+		want                 *time.Location
 	}{
-		{"nothing chosen leaves the NAS computer's zone", "", "Local"},
-		{"typed UTC is a choice", "UTC", "UTC"},
+		{"nothing chosen leaves the NAS computer's zone", "", time.Local},
+		{"typed UTC is a choice", "UTC", time.UTC},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, _ := runSetupForTest(t, "\n"+tc.timezoneAnswer+"\ny\nnas\n\n")
 			bundle := filepath.Join(home, "nas-bundle")
 			cfg, err := config.Load(filepath.Join(bundle, "config.toml"), bundle)
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, cfg.DayLocation().String())
+			assert.Same(t, tc.want, cfg.DayLocation())
 		})
 	}
 }
