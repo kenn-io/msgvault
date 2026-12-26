@@ -140,7 +140,8 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
   Warning: no messages matched --me %q (slug: %q).
   The --me value must match the slug of your display name in the export.
   If it doesn't, find this account's ID with 'msgvault account list' and run
-  'msgvault account remove --source-id <ID>' before importing your exports again.
+  'msgvault account remove --source-id <ID>' before importing your exports again,
+  both with this import's --home, --config, or --local flags, if any.
   Otherwise every message will be saved twice.
   Keep the account if --me is right or matched messages in an earlier import.
 `, importMessengerMe, fbmessenger.Slug(fbmessenger.StripDomain(importMessengerMe)))

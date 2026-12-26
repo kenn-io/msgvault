@@ -94,6 +94,7 @@ func TestImportMessenger_JSON_EndToEnd(t *testing.T) {
 		out := run(t, t.TempDir(), "Wrong.Name@facebook.messenger")
 		assert.Contains(t, out, `no messages matched --me "Wrong.Name@facebook.messenger" (slug: "wrong.name")`)
 		assert.Contains(t, out, "'msgvault account remove --source-id <ID>' before importing")
+		assert.Contains(t, out, "both with this import's --home, --config, or --local flags")
 		assert.Contains(t, out, "Keep the account if --me is right")
 	})
 }
