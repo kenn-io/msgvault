@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/cacheops"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -115,9 +116,9 @@ func requestedBuildCacheMode(full, auto, derived, scheduledAuto bool) (buildCach
 }
 
 func runBuildCacheHTTP(cmd *cobra.Command, fullRebuild bool) error {
-	intent := startupCacheBuildIntentDefault
+	intent := daemonanalytics.IntentDefault
 	if fullRebuild {
-		intent = startupCacheBuildIntentFull
+		intent = daemonanalytics.IntentFull
 	}
 	st, info, err := openHTTPStoreWithStartupCacheIntent(cmd.Context(), intent)
 	if err != nil {
@@ -126,26 +127,26 @@ func runBuildCacheHTTP(cmd *cobra.Command, fullRebuild bool) error {
 	defer func() { _ = st.Close() }()
 	if info.StartedLocalDaemon {
 		switch info.StartupCacheBuildOutcome {
-		case startupCacheBuildOutcomeFulfilled:
+		case daemonanalytics.OutcomeFulfilled:
 			_, writeErr := fmt.Fprintln(cmd.OutOrStdout(),
 				"Cache build complete. The daemon is running and using the analytics cache.")
 			if writeErr != nil {
 				return fmt.Errorf("write build-cache completion: %w", writeErr)
 			}
 			return nil
-		case startupCacheBuildOutcomeFailed:
+		case daemonanalytics.OutcomeFailed:
 			return fmt.Errorf(
 				"analytics cache build failed during daemon startup; "+
 					"the daemon is running with live SQL\nLogs: %s",
 				info.DaemonLogPath,
 			)
-		case startupCacheBuildOutcomeFatal:
+		case daemonanalytics.OutcomeFatal:
 			return fmt.Errorf(
 				"analytics cache build failed during required DuckDB initialization; "+
 					"the daemon is shutting down\nLogs: %s",
 				info.DaemonLogPath,
 			)
-		case startupCacheBuildOutcomeNone, startupCacheBuildOutcomeUnconsumed:
+		case daemonanalytics.OutcomeNone, daemonanalytics.OutcomeUnconsumed:
 		}
 	}
 
