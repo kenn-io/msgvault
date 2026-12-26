@@ -149,6 +149,13 @@ Join the [msgvault Discord](https://discord.gg/fDnmxB8Wkq),
 [report an issue](https://github.com/kenn-io/msgvault/issues), or read the
 [full documentation](https://msgvault.io/docs/).
 
+## Contributing
+
+We welcome bug reports and feature requests from everyone. To protect our users'
+security, we accept pull requests only from trusted collaborators, so please do
+not send unsolicited ones. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+report a problem, request a feature, or become a collaborator.
+
 ## License
 
 [MIT](LICENSE)
