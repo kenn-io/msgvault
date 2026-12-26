@@ -80,20 +80,24 @@ remove `--group-by conversation` before trying `--mode hybrid`.
 
 ## Search metadata
 
-The TUI's Fast search, MCP `search_metadata`, and HTTP `/api/v1/search/fast` search subjects, snippets, participant addresses, names, phone numbers, and names captured on individual recipient occurrences. They exclude message bodies. Each free-text term is a literal substring, and multiple terms use AND semantics and may match different fields or participants. Matching ignores letter case using Unicode lowercasing, keeps accents significant, and treats `%`, `_`, and `\` as literal characters.
+The TUI's Fast search, MCP `search_metadata`, and HTTP `/api/v1/search/fast` search subjects, snippets, participant addresses, names, phone numbers, and names captured on individual recipient occurrences. They exclude message bodies. Each free-text term is a literal substring, and multiple terms use AND semantics and may match different fields or participants. Matching ignores letter case and accents as described in [Search operators](#search-operators), and treats `%`, `_`, and `\` as literal characters. On PostgreSQL, free-text terms ignore case only, so type accents as stored.
+
+Grouped message views, such as Senders and Labels, search snippets when they use the analytics cache. When they read SQLite or PostgreSQL directly, they use the full-text index, which doesn't include snippets.
 
 For broad metadata searches on SQLite, msgvault uses separate FTS5 trigram indexes to find candidates, then checks the original substring predicates. That preserves infix, phrase, punctuation, and participant matches without pulling in body-only results. Date, address, and conversation scopes keep their existing scoped query paths and avoid enumerating a global candidate set for common terms. Source-only scopes can still use the trigram indexes. Very common terms can still take substantial work.
 
 Archive initialization builds and backfills these indexes once, which can take time on large archives. They add disk space for trigram entries without storing a copy of the indexed text. SQLite triggers keep them current as metadata changes, adding work to imports and metadata updates. Initializing without FTS5 disables their maintenance, while initializing with FTS5 rebuilds them before indexed search resumes.
 
-Terms shorter than three Unicode characters, terms containing NUL or invalid UTF-8, and archives without usable indexes fall back to the substring scan. If a caller cancels a combined request, it fails rather than returning results without their count or stats. PostgreSQL keeps its existing metadata substring queries and statement timeout.
+Terms shorter than three Unicode characters, terms containing NUL or invalid UTF-8, and archives without usable indexes fall back to the substring scan. If a caller cancels a combined request, it fails rather than returning results without their count or stats. PostgreSQL always uses the substring scan, under its statement timeout.
 
 ## Search operators
 
 msgvault supports a local subset of Gmail-like search syntax.
 
-Sender names, subjects, attachment filenames, and labels match without Latin accents, including in exclusions.
+Sender names, subjects, attachment filenames, and labels match in any letter case, with or without Latin and Greek accents, including in exclusions.
 For example, `from:zoe` finds Zoë, and `subject:cafe` finds Café.
+
+`ё` also matches `е`, `ø` matches `o`, `đ` matches `d`, `ł` matches `l`, `ß` matches `ss`, and full-width letters and digits match ordinary ones. Accents in other scripts still count: `и` doesn't find `й`, and `か` doesn't find `が`. Full-text message body search is unchanged. On PostgreSQL, non-`UTF8` databases match by case only, and `UTF8` databases without ICU fold Latin accents only.
 
 | Operator | Description | Example |
 |---|---|---|
