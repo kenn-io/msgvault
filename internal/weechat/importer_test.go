@@ -99,8 +99,9 @@ func TestImportNetworksChannelsAndQueries(t *testing.T) {
 	require.NoError(err)
 	assert.EqualValues(1, total)
 	require.Len(results, 1)
-	before, after := testutil.SearchAroundFTSRebuild(t, st, "alex")
-	assert.NotEmpty(before["alex"])
+	// No message body has this nick.
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "blake")
+	assert.Len(before["blake"], 3)
 	assert.Equal(before, after)
 
 	// A second run finds nothing new.
