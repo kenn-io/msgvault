@@ -1589,6 +1589,7 @@ type renewAfterSave struct {
 
 	releasing atomic.Bool
 	stale     chan struct{}
+	staleOnce sync.Once
 }
 
 func (s *renewAfterSave) RenewLease(
@@ -1597,7 +1598,10 @@ func (s *renewAfterSave) RenewLease(
 	err := s.WorkStore.RenewLease(ctx, token, until)
 	// An earlier stale renewal overlaps BeginAttempt and is retried.
 	if errors.Is(err, store.ErrStaleLease) && s.releasing.Load() {
-		context.AfterFunc(ctx, func() { close(s.stale) })
+		// Retrying with a newly bound token can observe another stale lease.
+		s.staleOnce.Do(func() {
+			context.AfterFunc(ctx, func() { close(s.stale) })
+		})
 	}
 	return err
 }
