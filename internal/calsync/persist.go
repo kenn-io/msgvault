@@ -194,6 +194,13 @@ func (s *Syncer) ingestEvent(ctx context.Context, sourceID int64, cal gcal.Calen
 		s.logger.Warn("upsert calendar event fts failed", "message_id", msgID, "event_id", smid, "error", err)
 	}
 
+	// A live event saved after a complete full sync marked it deleted is current
+	// again, whether a later sync returned it or msgvault wrote it through.
+	if !ev.IsCancelled() {
+		if err := s.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, smid); err != nil {
+			return 0, fmt.Errorf("clear deletion mark: %w", err)
+		}
+	}
 	return msgID, nil
 }
 

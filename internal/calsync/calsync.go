@@ -267,6 +267,7 @@ func (s *Syncer) syncCalendarFull(
 	finalToken := ""
 	ingested := 0
 	limitHit := false
+	seen := map[string]struct{}{}
 
 	fail := func(e error) error {
 		_ = s.store.FailSync(syncID, e.Error())
@@ -299,6 +300,7 @@ func (s *Syncer) syncCalendarFull(
 			if err != nil {
 				return fail(fmt.Errorf("persist event %s: %w", ev.ID, err))
 			}
+			seen[deriveSourceMessageID(ev)] = struct{}{}
 			ingested++
 			cp.MessagesProcessed++
 			if added {
@@ -338,8 +340,18 @@ func (s *Syncer) syncCalendarFull(
 	// would advance past un-ingested events, and the next incremental sync (which
 	// carries no time bounds) would never see them (silent data loss). Only a
 	// complete, unbounded traversal advances the cursor.
-	if limitHit || s.opts.TimeMin != "" || s.opts.TimeMax != "" {
+	complete := !limitHit && s.opts.TimeMin == "" && s.opts.TimeMax == ""
+	if !complete {
 		finalToken = ""
+	}
+	// A complete read from the start (not a resumed tail) lists every live
+	// event, so an archived event it did not return was deleted upstream, for
+	// example while the incremental token had expired. The archive keeps it,
+	// marked deleted.
+	if complete && resumePageToken == "" {
+		if _, err := s.store.ReconcileSourceMessageSnapshot(ctx, src.ID, seen); err != nil {
+			return fail(fmt.Errorf("reconcile deleted events: %w", err))
+		}
 	}
 	if err := s.store.RecomputeConversationStatsContext(ctx, src.ID); err != nil {
 		s.logger.Warn("recompute conversation stats failed", "calendar", cal.ID, "error", err)

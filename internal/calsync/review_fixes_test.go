@@ -672,3 +672,56 @@ func (r *listEventsRecorder) ListEvents(ctx context.Context, calendarID string, 
 	}
 	return r.MockAPI.ListEvents(ctx, calendarID, p)
 }
+
+// Only a complete read from the first page proves an archived event is gone.
+// A limited, date-bounded or resumed run sees part of the calendar, so the
+// events it does not return stay current.
+func TestFull_PartialReadsLeaveUnreturnedEventsCurrent(t *testing.T) {
+	archive := func(t *testing.T, opts Options) (*Syncer, *store.Store, *gcal.MockAPI, int64) {
+		m := gcal.NewMockAPI()
+		m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+		m.FullEvents["primary"] = [][]gcal.Event{{timedEvent("e1", "One"), timedEvent("e2", "Two"), timedEvent("e3", "Three")}}
+		m.FullSyncToken["primary"] = "T1"
+		_, st := newSyncer(t, m, Options{})
+		_, err := New(m, st, Options{AccountEmail: testAccount}).WithLogger(quietLogger()).Full(t.Context())
+		require.NoError(t, err)
+		return New(m, st, opts).WithLogger(quietLogger()), st, m, primarySource(t, st).ID
+	}
+	assertCurrent := func(t *testing.T, st *store.Store, sourceID int64, ids ...string) {
+		for _, id := range ids {
+			msg, ok := getMsg(t, st, sourceID, id)
+			require.True(t, ok, id)
+			assert.False(t, msg.deletedFromSource.Valid, "%s was not returned by a partial read, so it must not be marked deleted", id)
+		}
+	}
+
+	t.Run("limited", func(t *testing.T) {
+		s, st, _, sourceID := archive(t, Options{AccountEmail: testAccount, Limit: 1})
+		_, err := s.Full(t.Context())
+		require.NoError(t, err)
+		assertCurrent(t, st, sourceID, "e2", "e3")
+	})
+
+	t.Run("date-bounded", func(t *testing.T) {
+		s, st, m, sourceID := archive(t, Options{AccountEmail: testAccount, TimeMin: "2024-01-01T00:00:00Z"})
+		m.FullEvents["primary"] = [][]gcal.Event{{timedEvent("e1", "One")}}
+		_, err := s.Full(t.Context())
+		require.NoError(t, err)
+		assertCurrent(t, st, sourceID, "e2", "e3")
+	})
+
+	t.Run("resumed", func(t *testing.T) {
+		s, st, m, sourceID := archive(t, Options{AccountEmail: testAccount})
+		m.FullEvents["primary"] = [][]gcal.Event{{timedEvent("e1", "One")}, {timedEvent("e3", "Three")}}
+		m.FullSyncToken["primary"] = "T2"
+		runID, err := st.StartSync(sourceID, "full")
+		require.NoError(t, err)
+		require.NoError(t, st.UpdateSyncCheckpoint(runID, &store.Checkpoint{
+			PageToken: encodeCalendarFullCheckpoint("1"), MessagesProcessed: 1, MessagesAdded: 1,
+		}))
+		require.NoError(t, st.FailSync(runID, "worker stopped"))
+		_, err = s.Full(t.Context())
+		require.NoError(t, err)
+		assertCurrent(t, st, sourceID, "e1", "e2")
+	})
+}
