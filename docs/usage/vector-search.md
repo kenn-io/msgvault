@@ -58,11 +58,15 @@ turns on semantic search in the running daemon. You can watch download and
 indexing progress in that row, or close the page and keep using keyword
 search while it runs.
 
-If you turned on built-in search in another app, the shared model files are
-installed, and no provider is configured, MsgVault starts indexing a SQLite
-archive at launch. It does not download missing files at startup, and a
-configured provider takes precedence. PostgreSQL archives require an explicit
-setup.
+If you turned on built-in search in another app and haven't configured a
+provider, MsgVault starts indexing your SQLite archive even if MsgVault
+is already running. Set
+`enabled = false` under `[vector]` to prevent automatic downloads. PostgreSQL
+archives require explicit setup.
+
+MsgVault restores missing model files and reconnects if the built-in server
+stops or moves. After a failed download, it retries after a minute, then
+doubles the delay up to an hour. You can still search by keyword meanwhile.
 
 If another app recorded an embedding server for MsgVault to use, MsgVault uses
 that server in place of the built-in one under the same conditions, and
@@ -71,20 +75,20 @@ a SQLite archive has no provider configured, and leaves your saved settings
 unchanged. When the server or its model changes,
 MsgVault rebuilds the message index at its next start.
 
-The built-in server uses Granite 30M. Existing setups using the standard built-in Nomic recipe migrate automatically at startup. Meaning search continues using Nomic while the Granite index builds. If the build fails, it retries at the next start. Custom built-in recipes and Ollama, OpenAI, Voyage, and named-server setups keep their models.
+The built-in server uses Granite 30M. At startup, MsgVault switches the default Nomic settings to Granite, including Ollama on localhost or 127.0.0.1 at port 11434 unless you use an Intel Mac. Meaning search continues using Nomic while the Granite index builds. If the build fails, MsgVault retries automatically. Custom recipes, other Ollama setups, hosted providers, and named servers keep their models.
 
 One people-search consent covers every built-in model. Revoking it covers them all. Other embedding servers require their own consent.
 
 The Granite index covers roughly the first 31,000 characters of very long messages. Keyword search can still find text beyond that point.
 
-If Ollama already serves `granite-embedding:30m`, **Turn on** uses it, and an
-existing Ollama configuration stays on Ollama. When you open the Web UI from
+If Ollama already serves `granite-embedding:30m`, **Turn on** uses it, and keeps
+that model on Ollama. When you open the Web UI from
 a remote address, the download line names the daemon host. You can also click
 the **Turn on** hint below full-text search results to open **Settings**.
 
 **Turn on** skips missing optional NVIDIA GPU packs. To add them, run
 `msgvault setup providers --local-embeddings` while no local embedding server
-is running. It shows the download size and asks before downloading.
+is running. It shows the download size and proceeds without asking.
 
 ## Use Nemotron for message search
 
@@ -165,8 +169,8 @@ search separately after the switch.
 ## Prerequisites
 
 1. **An embedding provider.** Run `msgvault setup providers --local-embeddings`
-   to install and start the shared local server after confirming any missing
-   downloads. That option works even if you do not have a running endpoint yet.
+   to install and start the shared local server and download missing
+   files without a prompt. That option works even if you do not have a running endpoint yet.
    To move existing text (and eligible visual) search to a running Kit
    embedding server in one step, run
    `msgvault setup providers --embedding-server URL --embedding-model MODEL --embedding-dimensions N`

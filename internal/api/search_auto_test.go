@@ -441,6 +441,19 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		w = httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
 		requireErrorCode(t, w, http.StatusInternalServerError, "internal_error")
+
+		vectorCfg.Embeddings.LocalOnly = true
+		srv = newReadyAutoSearchServer(t, st, backend, embedder, vectorCfg)
+		req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=vector", nil)
+		w = httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		assert.Contains(w.Body.String(), "being restored")
+		requireErrorCode(t, w, http.StatusServiceUnavailable, "embedding_unavailable")
+
+		w = httptest.NewRecorder()
+		srv.writeExploreVectorError(t.Context(), w, vector.ErrEmbeddingUnavailable)
+		assert.Contains(w.Body.String(), "being restored")
+		requireErrorCode(t, w, http.StatusServiceUnavailable, "embedding_unavailable")
 	})
 
 	t.Run("missing_free_text_bypasses_hybrid_window_cap", func(t *testing.T) {

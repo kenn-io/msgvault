@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1387,7 +1388,7 @@ func TestSetupProvidersExplicitLocalSwitch(t *testing.T) {
 	}
 }
 
-func TestSetupProvidersDifferentModelLocalSwitchNeedsConfirmation(t *testing.T) {
+func TestSetupProvidersDifferentModelLocalSwitchWithoutConfirmation(t *testing.T) {
 	for _, tty := range []bool{true, false} {
 		t.Run(fmt.Sprintf("terminal=%t", tty), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -1400,22 +1401,36 @@ model = "other-model"
 dimension = 768
 `)
 			fixture.tty = tty
-			fixture.input = strings.NewReader("n\n")
-			before := fixture.readConfig(t)
+			fixture.confirm = true
 			output, err := fixture.run(t, "providers", "--local-embeddings")
-			if tty {
-				require.NoError(err, output)
-				assert.Contains(output, "Semantic search stays unavailable until `msgvault embeddings build --full-rebuild --yes` finishes.")
-				assert.Contains(output, "Enable the local lanes? [y/N]:")
-			} else {
-				require.ErrorContains(err, "--yes")
-			}
-			assert.Equal(before, fixture.readConfig(t))
+			require.NoError(err, output)
+			assert.Contains(output, "search by meaning is unavailable until you rebuild the index")
+			assert.Contains(output, "295000000 bytes")
+			assert.NotContains(output, "[y/N]")
+			assert.True(fixture.load(t).Vector.Embeddings.LocalOnly)
 		})
 	}
 }
 
-func TestSetupProvidersDeclinedLocalSwitchKeepsSavedProvider(t *testing.T) {
+func TestSetupProvidersLocalSkipsVoyage(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			f := newSetupProvidersFixture(t, setupProvidersMinimalConfig+fmt.Sprintf("\n[vector.multimodal]\nprovider = \"voyage\"\nenabled = %t\n", enabled))
+			f.env[setupVoyageKeyEnv] = setupProvidersTestKey
+			f.writeVisualManifest(t, filepath.Join(f.dir, setupVoyageManifestName), voyage.CapabilityQueryText)
+			output, err := f.run(t, "providers", "--local-embeddings")
+			require.NoError(t, err, output)
+			assert.Contains(t, output, "msgvault setup providers")
+			loaded := f.load(t)
+			assert.True(t, loaded.Vector.Embeddings.LocalOnly)
+			assert.Equal(t, enabled, loaded.Vector.Multimodal.Enabled)
+			assert.Empty(t, loaded.Vector.Multimodal.CapabilitiesFile)
+			assert.False(t, setupConsentFromStore(t.Context(), loaded, f.store).Visual)
+		})
+	}
+}
+
+func TestSetupProvidersFailedLocalSwitchKeepsSavedProvider(t *testing.T) {
 	for _, jsonOutput := range []bool{false, true} {
 		t.Run(fmt.Sprintf("json=%t", jsonOutput), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -1437,11 +1452,11 @@ training_posture = "declared"
 			deps := fixture.deps(t)
 			deps.localInstall = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
 				approved, err := opts.Confirm(ctx, 295000000)
-				require.False(approved)
+				require.True(approved)
 				if err != nil {
 					return embedlocal.Installation{}, fmt.Errorf("confirm download: %w", err)
 				}
-				return embedlocal.Installation{}, errors.New("download declined")
+				return embedlocal.Installation{}, errors.New("disk full")
 			}
 			command := newSetupProvidersCommand(deps)
 			var output bytes.Buffer
@@ -1462,11 +1477,11 @@ training_posture = "declared"
 				for _, lane := range result.Plan {
 					if lane.Lane == laneTextSearch {
 						assert.Equal(planActionPending, lane.Action)
-						assert.Contains(lane.Reason, "download needs confirmation")
+						assert.Contains(lane.Reason, "disk full")
 					}
 				}
 			} else {
-				assert.Contains(output.String(), "Download? [y/N]:")
+				assert.Contains(output.String(), "295000000 bytes")
 				assert.NotContains(output.String(), "msgvault documents vectors build")
 			}
 		})
@@ -2196,6 +2211,7 @@ func nomicBuiltinConfig(mutate func(*vector.EmbeddingsConfig)) *config.Config {
 }
 
 func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
+	supported := runtime.GOOS != "darwin" || runtime.GOARCH != "amd64"
 	info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
 	require.True(t, ok)
 	for _, tc := range []struct {
@@ -2206,6 +2222,12 @@ func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 	}{
 		{"fresh setup", config.NewDefaultConfig(), false, true},
 		{"enabled stock Nomic", nomicBuiltinConfig(nil), true, false},
+		{"Ollama localhost", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.LocalOnly, e.Endpoint = false, "http://localhost:11434/v1" }), supported, false},
+		{"Ollama IPv4", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.LocalOnly, e.Endpoint = false, "http://127.0.0.1:11434/v1" }), supported, false},
+		{"custom port", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.LocalOnly, e.Endpoint = false, "http://localhost:11435/v1" }), false, false},
+		{"Ollama prefix", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) {
+			e.LocalOnly, e.Endpoint, e.QueryPrefix = false, "http://localhost:11434/v1", "find: "
+		}), false, false},
 		{"latest spelling", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Model = "nomic-embed-text:latest" }), false, false},
 		{"custom prefix", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.QueryPrefix = "find: " }), false, true},
 		{"custom window", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.MaxInputChars = 3000 }), false, false},

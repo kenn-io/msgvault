@@ -633,6 +633,21 @@ func TestMCPInternalErrorIsolationMapsOnlyKnownDaemonVectorCodes(t *testing.T) {
 	}
 }
 
+func TestMCPModelDownloadErrors(t *testing.T) {
+	for code, message := range map[string]string{
+		"vector_initializing":   "the local search model is downloading",
+		"embedding_unavailable": "the local search model is unavailable and being restored",
+	} {
+		client := task4DaemonErrorClient(t, "/api/v1/search", code, message, http.StatusServiceUnavailable)
+		opts := ServeOptions{Engine: &querytest.MockEngine{}, HybridSearcher: task4DaemonHybridErrorSearcher{client}}
+		response, raw := task4RawRequest(t, newMCPHTTPServer(opts, HTTPOptions{}).Handler, "tools/call",
+			map[string]any{"name": messages.ToolSemanticSearchMessages, "arguments": map[string]any{"query": "needle", "mode": messages.SearchModeHybrid}}, nil)
+		require.Empty(t, response.Error)
+		assert.Equal(t, true, response.Result["isError"])
+		assert.Contains(t, raw, code+": "+message)
+	}
+}
+
 func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -684,15 +699,6 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 			status: http.StatusBadRequest, tool: messages.ToolSemanticSearchMessages,
 			args: map[string]any{"query": "needle", "mode": messages.SearchModeHybrid},
 			want: "invalid_account: account filter is invalid",
-			opts: func(client *daemonclient.Client) ServeOptions {
-				return ServeOptions{Engine: &querytest.MockEngine{}, HybridSearcher: task4DaemonHybridErrorSearcher{client}}
-			},
-		},
-		{
-			name: "hybrid vector initializing", path: "/api/v1/search", code: "vector_initializing",
-			status: http.StatusServiceUnavailable, tool: messages.ToolSemanticSearchMessages,
-			args: map[string]any{"query": "needle", "mode": messages.SearchModeHybrid},
-			want: "vector_initializing: vector search is still initializing",
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{Engine: &querytest.MockEngine{}, HybridSearcher: task4DaemonHybridErrorSearcher{client}}
 			},

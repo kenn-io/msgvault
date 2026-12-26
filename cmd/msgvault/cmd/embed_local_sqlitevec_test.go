@@ -128,15 +128,24 @@ func TestLocalEmbeddingStatusDiscoversWithoutInstallation(t *testing.T) {
 	require.NoError(err)
 }
 
-func TestLocalEmbeddingRuntimeNeedsSetup(t *testing.T) {
-	dir := t.TempDir()
-	original := localEmbeddingsDir
-	localEmbeddingsDir = func() (string, error) { return dir, nil }
-	t.Cleanup(func() { localEmbeddingsDir = original })
-	cfg := vector.Config{Enabled: true, Embeddings: vector.EmbeddingsConfig{LocalOnly: true, Model: "nomic-embed-text", Dimension: 768}}
-	_, err := resolveLocalVectorConfig(t.Context(), cfg)
-	require.ErrorContains(t, err, "msgvault setup providers --local-embeddings")
-	assert.NotContains(t, err.Error(), "provide Confirm")
+func TestLocalEmbeddingRuntimeRestoresMissingModel(t *testing.T) {
+	f := newLocalActivationFixture(t, setupNomicTextModel)
+	f.useBuiltin(t)
+	localEmbeddingEndpoint = func(_ context.Context, opts embedlocal.Options) (string, error) {
+		if opts.Executable == "" {
+			return "", embedlocal.ErrNotFound
+		}
+		return f.endpoint.URL, nil
+	}
+	installLocalEmbeddings = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		approved, err := opts.Confirm(ctx, 100)
+		assert.True(t, approved)
+		assert.True(t, opts.SkipGPUPacks)
+		return embedlocal.Installation{Executable: "restored"}, err
+	}
+	cfg, err := resolveLocalVectorConfig(f.ctx, f.cfg.Vector)
+	require.NoError(t, err)
+	assert.Equal(t, f.endpoint.URL, cfg.Embeddings.Endpoint)
 }
 
 func TestLocalEmbeddingRuntimeInstallError(t *testing.T) {

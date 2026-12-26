@@ -36,11 +36,15 @@ func carryLocalPersonConsent(ctx context.Context, st personProviderStore, cfg ve
 	if !cfg.Embeddings.LocalOnly {
 		return nil
 	}
-	exact, err := cfg.ExactSemanticPersonEmbeddingProfile()
+	return carryPersonConsent(ctx, st, cfg, cfg)
+}
+
+func carryPersonConsent(ctx context.Context, st personProviderStore, from, to vector.Config) error {
+	exact, err := from.ExactSemanticPersonEmbeddingProfile()
 	if err != nil {
 		return nil //nolint:nilerr // An invalid policy cannot have an active grant.
 	}
-	local, err := cfg.SemanticPersonEmbeddingProfile()
+	local, err := to.SemanticPersonEmbeddingProfile()
 	if err != nil {
 		return nil //nolint:nilerr // An invalid local profile cannot receive a grant.
 	}
@@ -75,6 +79,7 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 			return err
 		}
 		recipe = builtinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)
+		recipe.Values["local_only"], recipe.Values["endpoint"] = true, ""
 	}
 	edits := []config.TableEdit{recipe}
 	candidate, err := config.PreviewConfigTableEdits(snapshot, edits)
@@ -130,7 +135,7 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 			previous.cfg = loaded
 			restored := vecCfg
 			restored.Embeddings = loaded.Vector.Embeddings
-			restored, err = resolveLocalVectorConfig(ctx, restored)
+			restored, err = runningLocalVectorConfig(ctx, restored)
 			if err != nil {
 				return err
 			}
@@ -147,7 +152,12 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 			return err
 		}
 	} else {
-		vecCfg.Embeddings.Endpoint, err = c.graniteEndpoint(ctx, report, embedlocal.Granite30MModel, alreadyActive)
+		if !loaded.Vector.Embeddings.LocalOnly && stockBuiltinNomic(loaded.Vector.Embeddings) {
+			if err := carryPersonConsent(ctx, c.store, loaded.Vector, next.Vector); err != nil {
+				return fmt.Errorf("carry people search consent: %w", err)
+			}
+		}
+		vecCfg.Embeddings.Endpoint, err = c.builtinEndpoint(ctx, report, embedlocal.Granite30MModel, alreadyActive)
 		if err != nil {
 			return err
 		}
@@ -298,22 +308,23 @@ func clearGraniteMigration(path string, expected config.ConfigFile) error {
 	return err
 }
 
-// graniteEndpoint installs the built-in server unless Granite is already
+// builtinEndpoint installs the built-in server unless the model is already
 // active, and returns its endpoint.
-func (c *localEmbeddingsController) graniteEndpoint(ctx context.Context, report func(api.LocalEmbeddingsStatus), model string, alreadyActive bool) (string, error) {
+func (c *localEmbeddingsController) builtinEndpoint(ctx context.Context, report func(api.LocalEmbeddingsStatus), model string, alreadyActive bool) (string, error) {
 	dir, err := localEmbeddingsDirFor(ctx, model)
 	if err != nil {
 		return "", err
 	}
 	if alreadyActive {
-		return localEmbeddingEndpoint(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
+		endpoint, err := localEmbeddingEndpoint(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
+		if !errors.Is(err, embedlocal.ErrNotFound) {
+			return endpoint, err
+		}
 	}
 	installation, err := c.install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, SkipGPUPacks: true,
 		Confirm: func(context.Context, int64) (bool, error) { return true, nil },
 		Progress: func(done, total int64) {
-			if done > 0 {
-				report(api.LocalEmbeddingsStatus{Phase: "downloading", DoneBytes: done, TotalBytes: total})
-			}
+			report(api.LocalEmbeddingsStatus{Phase: "downloading", DoneBytes: done, TotalBytes: total})
 		},
 	})
 	if err != nil {
@@ -357,6 +368,7 @@ func (c *localEmbeddingsController) revertGraniteEdit(ctx context.Context, backe
 	}
 	e := saved.Vector.Embeddings
 	recipe := builtinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)
+	recipe.Values["local_only"], recipe.Values["endpoint"] = e.LocalOnly, e.Endpoint
 	_, marker, err := graniteMigrationDigest(committed)
 	if err != nil {
 		return err

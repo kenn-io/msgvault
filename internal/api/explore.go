@@ -1737,7 +1737,7 @@ func (s *Server) resolveExploreVectorSearch(
 	}
 	hybridEngine, _, _ := s.vectorComponents()
 	if hybridEngine == nil {
-		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
+		s.writeVectorUnavailable(w)
 		return query.SearchSpec{}, "", false
 	}
 	exploreCtx, err := request.exploreContext()
@@ -2067,7 +2067,10 @@ func (s *Server) enrichExploreSemanticRows(rows []query.EntryRow, request Explor
 }
 
 func (s *Server) writeExploreVectorError(ctx context.Context, w http.ResponseWriter, err error) {
+	_, _, cfg := s.vectorComponents()
 	switch {
+	case cfg.Embeddings.LocalOnly && errors.Is(err, vector.ErrEmbeddingUnavailable):
+		writeLocalModelUnavailable(w)
 	case errors.Is(err, vector.ErrNotEnabled):
 		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
 	case errors.Is(err, vector.ErrIndexStale):

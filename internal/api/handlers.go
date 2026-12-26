@@ -1556,6 +1556,10 @@ func autoFallbackFilterMessage(param, fallbackReason string, scopeErr error) str
 // from silently widening the result set. Agent grants never reach mode=auto.
 var autoFallbackRejectedFilterParamNames = append(slices.Clone(semanticSearchStructuredFilterParamNames), "source_ids")
 
+func writeLocalModelUnavailable(w http.ResponseWriter) {
+	writeError(w, http.StatusServiceUnavailable, "embedding_unavailable", "the local search model is unavailable and being restored")
+}
+
 // handleHybridSearch runs vector or hybrid search via the configured
 // hybrid engine. Returns 503 when the engine is not configured or the
 // index is stale/building; otherwise returns RRF-ranked hits hydrated
@@ -1714,6 +1718,8 @@ func (s *Server) executeHybridSearch(
 		case errors.Is(err, vector.ErrNotEnabled):
 			writeError(w, http.StatusServiceUnavailable, "vector_not_enabled",
 				"vector search is not configured")
+		case vectorCfg.Embeddings.LocalOnly && errors.Is(err, vector.ErrEmbeddingUnavailable):
+			writeLocalModelUnavailable(w)
 		case errors.Is(err, vector.ErrIndexStale):
 			s.writeIndexStale(reqCtx, w, err)
 		case errors.Is(err, vector.ErrIndexBuilding):

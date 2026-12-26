@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -35,10 +36,8 @@ const (
 	planActionSkip    = "skip"
 	planActionOnboard = "onboard"
 
-	// Consent gates: one explicit answer per hosted provider, plus a local
-	// switch that leaves semantic search down until a full rebuild.
+	// Ask once per hosted provider or explicit server switch.
 	gateServer     = "server"
-	gateLocal      = "local"
 	gateVoyage     = "voyage"
 	gateOpenAI     = "openai"
 	gateOpenRouter = "openrouter"
@@ -394,7 +393,7 @@ func (p *setupProvidersPlan) gates() []string {
 		}
 	}
 	ordered := []string{}
-	for _, gate := range []string{gateServer, gateLocal, gateVoyage, gateOpenAI, gateOpenRouter, gateVenice} {
+	for _, gate := range []string{gateServer, gateVoyage, gateOpenAI, gateOpenRouter, gateVenice} {
 		if seen[gate] {
 			ordered = append(ordered, gate)
 		}
@@ -525,6 +524,10 @@ func planSetupProviders(loaded *config.Config, detection setupDetection, options
 	plan := setupProvidersPlan{Lanes: []setupLanePlan{text}, server: options.embeddingServer}
 	person := planPersonSearch(loaded, &plan, options)
 	visual := planVisualSearch(loaded, detection)
+	if options.localEmbeddings && !options.yes && visual.Gate == gateVoyage {
+		visual = setupLanePlan{Lane: visual.Lane, Label: visual.Label, Action: planActionSkip,
+			Reason: "run msgvault setup providers to enable Voyage picture search", next: []string{"msgvault setup providers"}}
+	}
 	if options.embeddingServer != "" {
 		visual = planServerVisual(loaded, options)
 	}
@@ -572,19 +575,31 @@ func setupScheduleEdits(keys toml.MetaData, lane string) []config.TableEdit {
 	return []config.TableEdit{{Path: path, Values: values}}
 }
 
-// stockBuiltinNomic reports whether the built-in server config is exactly what
+// stockBuiltinNomic reports whether the local server config is exactly what
 // setup wrote before Granite 30M became the default. Any other value is a recipe
 // someone chose.
 func stockBuiltinNomic(e vector.EmbeddingsConfig) bool {
-	defaults := vector.Config{Embeddings: vector.EmbeddingsConfig{LocalOnly: true}}
+	if e.LocalOnly {
+		if e.Endpoint != "" {
+			return false
+		}
+	} else {
+		if e.Endpoint != "http://localhost:11434/v1" && e.Endpoint != "http://127.0.0.1:11434/v1" {
+			return false
+		}
+		if _, err := embedassets.CurrentBundleAsset(); err != nil {
+			return false
+		}
+	}
+	defaults := vector.Config{Embeddings: vector.EmbeddingsConfig{LocalOnly: e.LocalOnly}}
 	defaults.ApplyDefaults()
 	current := vector.Config{Embeddings: e}
 	current.ApplyDefaults()
 	e = current.Embeddings
-	return e.LocalOnly && e.EffectiveAPIFormat() == vector.APIFormatOpenAI &&
+	return e.EffectiveAPIFormat() == vector.APIFormatOpenAI &&
 		e.Model == setupNomicTextModel && e.Dimension == setupNomicTextDim &&
 		e.DocumentPrefix == setupNomicDocPrefix && e.QueryPrefix == setupNomicQueryPrefix &&
-		e.MaxInputChars == setupNomicMaxInput && e.Endpoint == "" && e.APIKeyEnv == "" &&
+		e.MaxInputChars == setupNomicMaxInput && e.APIKeyEnv == "" &&
 		e.BatchSize == defaults.Embeddings.BatchSize && e.Timeout == defaults.Embeddings.Timeout &&
 		e.MaxRetries == defaults.Embeddings.MaxRetries && e.ETAWindow == defaults.Embeddings.ETAWindow
 }
@@ -690,7 +705,7 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 			if embeddings.LocalCompatible() {
 				lane.Reason += "; keeps the message index when its recipe matches"
 			} else {
-				lane.Reason, lane.Gate = lane.Reason+"; different model: run `msgvault embeddings build --full-rebuild --yes`", gateLocal
+				lane.Reason += "; search by meaning is unavailable until you rebuild the index"
 			}
 		}
 		values := builtinRecipeEdit(model, dimension, docPrefix, queryPrefix, maxInput).Values
@@ -900,7 +915,7 @@ func planPeopleInference(
 // gateDisclosure states plainly what each hosted provider receives once the
 // operator answers yes.
 func gateDisclosure(gate string, plan *setupProvidersPlan) string {
-	lines := localSwitchDisclosure(gate)
+	var lines []string
 	switch gate {
 	case gateServer:
 		lines = append(lines, "The embedding server at "+plan.server+" receives what the plan lists for each lane it moves.")
@@ -958,14 +973,6 @@ func gateDisclosure(gate string, plan *setupProvidersPlan) string {
 		}
 	}
 	return strings.Join(lines, "\n")
-}
-
-// localSwitchDisclosure states what a different-model local switch costs.
-func localSwitchDisclosure(gate string) []string {
-	if gate != gateLocal {
-		return nil
-	}
-	return []string{"Semantic search stays unavailable until `msgvault embeddings build --full-rebuild --yes` finishes."}
 }
 
 func textLaneProvider(plan *setupProvidersPlan) string {
@@ -1225,13 +1232,13 @@ func installSetupLocalEmbeddings(command *cobra.Command, deps setupProvidersDeps
 		return fmt.Errorf("local embedding directory: %w", err)
 	}
 	_, err = deps.localInstall(command.Context(), embedlocal.InstallOptions{DataDir: dir, Model: model, Confirm: func(_ context.Context, size int64) (bool, error) {
-		if options.yes {
+		if !options.jsonOutput {
+			_, _ = fmt.Fprintf(command.OutOrStdout(), "Download approximately %d bytes for local embeddings.\n", size)
+		}
+		if options.localEmbeddings {
 			return true, nil
 		}
-		if options.jsonOutput || deps.isTerminal == nil || !deps.isTerminal(command) {
-			return false, errors.New("local embedding download needs confirmation; run msgvault setup providers --local-embeddings --yes")
-		}
-		_, _ = fmt.Fprintf(command.OutOrStdout(), "Download approximately %d bytes for local embeddings.\nDownload? [y/N]: ", size)
+		_, _ = fmt.Fprint(command.OutOrStdout(), "Download? [y/N]: ")
 		answer, err := reader.ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
 			return false, fmt.Errorf("read download answer: %w", err)
