@@ -8429,57 +8429,49 @@ func TestHandleStats_ContextErrorReturns503(t *testing.T) {
 	assert.Equal("query_timeout", resp.Error, "error code")
 }
 
-// TestHandleSearch_HybridHydrationErrorIsReported verifies that a failed
-// hydration on the hybrid path is an error instead of a 200 with missing
-// results.
-func TestHandleSearch_HybridHydrationErrorIsReported(t *testing.T) {
+// TestSearchReportsHydrationErrors verifies that hybrid and similar search
+// answer with an error when they cannot read their hits, instead of a 200 with
+// missing results.
+func TestSearchReportsHydrationErrors(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		err    error
-		status int
-		code   string
-	}{
-		{"canceled", context.Canceled, http.StatusServiceUnavailable, "query_canceled"},
-		{"archive cannot be read", errors.New("disk I/O error"), http.StatusInternalServerError, "internal_error"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			require := require.New(t)
-			assert := assert.New(t)
-			store := &mockStore{
-				messages: []APIMessage{
-					{ID: 1, Subject: "first", From: "a@x", Snippet: "..."},
-				},
-				summariesErr: tc.err,
-			}
-			backend := &fakeVectorBackend{
-				active: &vector.Generation{
-					ID: 1, Model: "fake", Dimension: 4,
-					Fingerprint: "fake:4", State: vector.GenerationActive,
-				},
-				searchHits: []vector.Hit{{MessageID: 1, Score: 0.9, Rank: 1}},
-			}
-			engine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
-				ExpectedFingerprint: "fake:4", RRFK: 60, KPerSignal: 10,
-			})
-			srv := NewServerWithOptions(ServerOptions{
-				Config:       &config.Config{Server: config.ServerConfig{APIPort: 8080}},
-				Store:        store,
-				HybridEngine: engine,
-				Backend:      backend,
-				Logger:       testLogger(),
-			})
+	cfg := vector.Config{Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4}}
+	for _, path := range []string{"/api/v1/search?q=test&mode=vector", "/api/v1/search/similar?message_id=1&limit=2"} {
+		for _, tc := range []struct {
+			err    error
+			status int
+			code   string
+		}{
+			{context.Canceled, http.StatusServiceUnavailable, "query_canceled"},
+			{errors.New("disk I/O error"), http.StatusInternalServerError, "internal_error"},
+		} {
+			t.Run(tc.code+" "+path, func(t *testing.T) {
+				backend := &fakeVectorBackend{
+					active: &vector.Generation{
+						ID: 7, Model: "fake", Dimension: 4,
+						Fingerprint: cfg.GenerationFingerprint(), State: vector.GenerationActive,
+					},
+					loadVec:    []float32{1, 0, 0, 0},
+					searchHits: []vector.Hit{{MessageID: 1, Score: 1, Rank: 1}, {MessageID: 2, Score: 0.9, Rank: 2}},
+				}
+				srv := NewServerWithOptions(ServerOptions{
+					Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+					Store:  &mockStore{messages: []APIMessage{{ID: 1}, {ID: 2}}, summariesErr: tc.err},
+					HybridEngine: hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
+						ExpectedFingerprint: cfg.GenerationFingerprint(), RRFK: 60, KPerSignal: 10,
+					}),
+					VectorCfg: cfg,
+					Backend:   backend,
+					Logger:    testLogger(),
+				})
+				w := httptest.NewRecorder()
+				srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=test&mode=vector", nil)
-			w := httptest.NewRecorder()
-			srv.Router().ServeHTTP(w, req)
-
-			require.Equal(tc.status, w.Code, "status (body: %s)", w.Body.String())
-			var resp ErrorResponse
-			require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode")
-			assert.Equal(tc.code, resp.Error, "error code")
-		})
+				require.Equal(t, tc.status, w.Code, w.Body.String())
+				var resp ErrorResponse
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+				assert.Equal(t, tc.code, resp.Error)
+			})
+		}
 	}
 }
 
@@ -8512,64 +8504,6 @@ func TestHandleSearch_MarksDeadlineReportsHydration(t *testing.T) {
 	assert.Equal(t, "query_timeout", resp.Error)
 	require.NotNil(t, resp.Details)
 	assert.Equal(t, "hydration", resp.Details.Phase)
-}
-
-// TestHandleSimilarSearch_HydrationErrorIsReported verifies the same for the
-// similar search path.
-func TestHandleSimilarSearch_HydrationErrorIsReported(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		err    error
-		status int
-		code   string
-	}{
-		{"canceled", context.Canceled, http.StatusServiceUnavailable, "query_canceled"},
-		{"archive cannot be read", errors.New("disk I/O error"), http.StatusInternalServerError, "internal_error"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			require := require.New(t)
-			assert := assert.New(t)
-			store := &mockStore{
-				messages: []APIMessage{
-					{ID: 1, Subject: "seed", From: "seed@example.com", Snippet: "..."},
-					{ID: 2, Subject: "second", From: "a@example.com", Snippet: "..."},
-				},
-				summariesErr: tc.err,
-			}
-			cfg := vector.Config{
-				Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
-			}
-			backend := &fakeVectorBackend{
-				active: &vector.Generation{
-					ID: 7, Model: "fake", Dimension: 4,
-					Fingerprint: cfg.GenerationFingerprint(), State: vector.GenerationActive,
-				},
-				loadVec: []float32{1, 0, 0, 0},
-				searchHits: []vector.Hit{
-					{MessageID: 1, Score: 1, Rank: 1},
-					{MessageID: 2, Score: 0.9, Rank: 2},
-				},
-			}
-			srv := NewServerWithOptions(ServerOptions{
-				Config:    &config.Config{Server: config.ServerConfig{APIPort: 8080}},
-				Store:     store,
-				VectorCfg: cfg,
-				Backend:   backend,
-				Logger:    testLogger(),
-			})
-
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search/similar?message_id=1&limit=2", nil)
-			w := httptest.NewRecorder()
-			srv.Router().ServeHTTP(w, req)
-
-			require.Equal(tc.status, w.Code, "status (body: %s)", w.Body.String())
-			var resp ErrorResponse
-			require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode")
-			assert.Equal(tc.code, resp.Error, "error code")
-		})
-	}
 }
 
 // TestHandleSearch_HybridPoolSaturatedAlwaysEmitted regression-guards
