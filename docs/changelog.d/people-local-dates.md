@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- The terminal app now shows People and Meetings dates in your display time zone.
+- The terminal app now shows dates in People and the Meetings list in your display time zone.

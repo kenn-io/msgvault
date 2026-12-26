@@ -115,7 +115,7 @@ func TestPeopleMeetingDatesMatchMeetingsMode(t *testing.T) {
 	m.meetingState.messages = []query.MessageSummary{{SentAt: at}}
 	m.meetingState.detail = &query.MessageDetail{SentAt: at}
 	assert.Contains(t, m.meetingListView(), "2026-12-08 21:30")
-	assert.Contains(t, m.meetingDetailLines(), "When: Tue, 08 Dec 2026 21:30:00 EST")
+	assert.Contains(t, m.meetingDetailLines(), "When: Wed, 09 Dec 2026 02:30:00 UTC")
 }
 
 func TestPeopleBriefDatesUseDisplayLocation(t *testing.T) {

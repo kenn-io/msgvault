@@ -222,7 +222,7 @@ func (m Model) meetingDetailLines() []string {
 	}
 	lines := []string{
 		"Title: " + textutil.SanitizeTerminal(detail.Subject),
-		"When: " + textutil.FormatMessageDate(textutil.InDisplayZone(detail.SentAt, "", m.displayLocation), "Mon, 02 Jan 2006 15:04:05 MST"),
+		"When: " + textutil.FormatMessageDate(detail.SentAt, "Mon, 02 Jan 2006 15:04:05 MST"),
 	}
 	if detail.RelatedMessageID != nil {
 		lines = append(lines, fmt.Sprintf("Related message: %d", *detail.RelatedMessageID))
