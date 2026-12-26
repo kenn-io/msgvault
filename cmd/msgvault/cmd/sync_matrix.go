@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -116,18 +115,14 @@ func runMatrixSync(
 			if openErr != nil {
 				return openErr
 			}
-			excludeRooms := cfg.Matrix.ExcludeRooms
+			var skipRooms []string
 			var bridge *matrixsource.WhatsAppBridge
 			if cfg.Matrix.WhatsAppBridgeDB != "" {
 				var bridgeErr error
 				bridge, bridgeErr = matrixsource.OpenWhatsAppBridge(ctx, cfg.Matrix.WhatsAppBridgeDB)
 				if bridgeErr == nil {
 					defer func(opened *matrixsource.WhatsAppBridge) { _ = opened.Close() }(bridge)
-					var portals []string
-					portals, bridgeErr = bridge.PortalRooms(ctx, current.Identifier)
-					if bridgeErr == nil {
-						excludeRooms = append(slices.Clone(excludeRooms), portals...)
-					}
+					skipRooms, bridgeErr = bridge.PortalRooms(ctx, current.Identifier)
 				}
 				if bridgeErr != nil {
 					return fmt.Errorf("WhatsApp bridge unavailable: %w", bridgeErr)
@@ -145,17 +140,24 @@ func runMatrixSync(
 			var importErr error
 			summary, importErr = imp.Import(ctx, matrixsource.ImportOptions{
 				UserID: current.Identifier, Full: full, NoMedia: noMedia, SkipKeyBackup: skipKeyBackup,
-				Rooms: cfg.Matrix.Rooms, ExcludeRooms: excludeRooms,
+				Rooms: cfg.Matrix.Rooms, ExcludeRooms: cfg.Matrix.ExcludeRooms, SkipRooms: skipRooms,
 				AttachmentsDir: cfg.AttachmentsDir(), MediaPolicy: cfg.Matrix.MediaPolicy(current.Identifier),
 				MediaMutation: mediaMutation, Progress: progress,
 			})
 			if importErr == nil && creds.BackupKey == "" {
 				needsBackupKey = summary.PendingEncrypted > 0 && !skipKeyBackup
 			}
-			if bridge != nil {
+			// Without resolved filters, the bridge could import a room that replaced
+			// an excluded one.
+			filtered := len(cfg.Matrix.Rooms) > 0 || len(cfg.Matrix.ExcludeRooms) > 0
+			if bridge != nil && (!filtered || summary != nil && summary.RoomsResolved) {
+				var bridgeRooms, bridgeExclude []string
+				if filtered {
+					bridgeRooms, bridgeExclude = summary.EffectiveRooms, summary.EffectiveExcludeRooms
+				}
 				var bridgeErr error
 				bridgeSummary, bridgeErr = matrixsource.ImportWhatsAppBridge(ctx, s, runtime, bridge, matrixsource.WhatsAppBridgeOptions{
-					UserID: current.Identifier, Full: full, Progress: progress, Rooms: cfg.Matrix.Rooms, ExcludeRooms: cfg.Matrix.ExcludeRooms,
+					UserID: current.Identifier, Full: full, Progress: progress, Rooms: bridgeRooms, ExcludeRooms: bridgeExclude,
 					NoMedia: noMedia, AttachmentsDir: cfg.AttachmentsDir(), MediaPolicy: cfg.Matrix.MediaPolicy(current.Identifier), MediaMutation: mediaMutation,
 				})
 				importErr = errors.Join(importErr, bridgeErr)

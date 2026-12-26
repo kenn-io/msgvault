@@ -180,10 +180,11 @@ func (imp *Importer) discoverLegacyMedia(ctx context.Context, sourceID int64, st
 }
 
 func mediaDiscoveryScope(opts ImportOptions) string {
-	if len(opts.Rooms) == 0 && len(opts.ExcludeRooms) == 0 {
+	exclude := combinedExcludeRooms(opts)
+	if len(opts.Rooms) == 0 && len(exclude) == 0 {
 		return ""
 	}
-	filters := [2][]string{slices.Clone(opts.Rooms), slices.Clone(opts.ExcludeRooms)}
+	filters := [2][]string{slices.Clone(opts.Rooms), slices.Clone(exclude)}
 	for i := range filters {
 		slices.Sort(filters[i])
 		filters[i] = slices.Compact(filters[i])

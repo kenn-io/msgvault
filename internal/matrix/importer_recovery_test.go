@@ -1284,6 +1284,7 @@ func TestImportRecoversRoomMedia(t *testing.T) {
 			req := require.New(t)
 			check := assert.New(t)
 			f := newRecoveryFixture(t)
+			f.extraRooms = map[string][]*event.Event{"!other:example.org": {}}
 			mux, ok := f.server.Config.Handler.(*http.ServeMux)
 			req.True(ok)
 			mux.HandleFunc("GET /_matrix/client/v1/media/download/example.org/photo", func(w http.ResponseWriter, _ *http.Request) {

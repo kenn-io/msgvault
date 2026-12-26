@@ -1891,8 +1891,8 @@ whatsapp_bridge_db = ""           # mautrix-whatsapp database; empty = off
 |---|---|---|
 | `enabled` | `false` | Whether the daemon schedules Matrix sync |
 | `schedule` | — | Cron expression used by `msgvault serve` |
-| `rooms` | all joined rooms | Exact Matrix room IDs to sync |
-| `exclude_rooms` | — | Exact Matrix room IDs to skip; exclusions win over inclusions |
+| `rooms` | all joined rooms | Exact Matrix room IDs to sync (also covers rooms upgraded to a newer version; unknown IDs fail sync) |
+| `exclude_rooms` | — | Exact Matrix room IDs to skip; exclusions win over inclusions (also covers upgraded rooms; unknown IDs stop sync before archiving) |
 | `media` | `true` | Download attachment bytes during sync |
 | `media_scope` | `all` | `all`, `direct` for rooms listed in `m.direct`, or `none`; `direct` excludes group rooms absent from `m.direct`. See [Media policy](#media-policy) |
 | `media_max_participants` | `20` | Skip media from rooms above this many joined members; `0` = no cap |
@@ -1922,8 +1922,8 @@ max_media_mb = 8    # largest file to download, in MiB
 |---|---|---|
 | `enabled` | `false` | Whether the daemon schedules Telegram sync |
 | `schedule` | — | Cron expression used by `msgvault serve` |
-| `chats` | all chats | Chat keys to sync, such as `user123`, `chat456`, or `channel789` |
-| `exclude_chats` | — | Chat keys to skip; exclusions win over `chats` |
+| `chats` | all chats | Chat keys to sync, such as `user123`, `chat456`, or `channel789` (follows basic-group-to-supergroup upgrades; unknown keys fail sync) |
+| `exclude_chats` | — | Chat keys to skip; exclusions win over `chats` (follows basic-group-to-supergroup upgrades; unknown keys stop sync before archiving) |
 | `channels` | `false` | With an empty `chats`, also sync broadcast channels; a channel that `chats` lists always syncs |
 | `media` | `false` | Download media of the synced chats. With `false`, media of new messages is marked skipped |
 | `max_media_mb` | `8` | Largest media file to download, in MiB, the same default as Telegram Desktop export; `0` uses the default |
@@ -2456,8 +2456,8 @@ max_media_mb = 250                # per-file download cap (MiB)
 |---|---|---|
 | `enabled` | `false` | Whether the daemon schedules Slack sync |
 | `schedule` | — | Cron expression used by `msgvault serve` |
-| `channels` | all | Channel names to sync (include filter; never applies to DMs or group DMs) |
-| `exclude_channels` | — | Channel names to skip (wins over `channels`) |
+| `channels` | all | Channel names to sync (include filter; never applies to DMs or group DMs; follows renames by remembered channel ID and Slack's previous names; unknown names fail sync) |
+| `exclude_channels` | — | Channel names to skip (wins over `channels`; follows renames by remembered channel ID and Slack's previous names; unknown names stop sync before archiving) |
 | `private_channels` | `true` | Sync private channels; `false` pauses them without removing archived messages or affecting DMs |
 | `dms` | `true` | Sync one-to-one DMs; `false` pauses them without removing archived messages |
 | `group_dms` | `true` | Sync group DMs; `false` pauses them without removing archived messages |

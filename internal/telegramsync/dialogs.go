@@ -26,10 +26,13 @@ type Dialog struct {
 	Title    string
 	Username string
 
-	id         int64
-	top        int
-	exportType string
-	input      tg.InputPeerClass
+	id           int64
+	top          int
+	exportType   string
+	input        tg.InputPeerClass
+	inputChannel tg.InputChannelClass
+	migratedTo   string
+	migratedFrom string
 
 	usernameKnown bool
 }
@@ -83,17 +86,57 @@ func runSession(ctx context.Context, tokensDir string, userID int64, appVersion 
 }
 
 func ListDialogs(ctx context.Context, api *tg.Client) ([]Dialog, error) {
+	out, _, err := listDialogsWithMigrations(ctx, api)
+	return out, err
+}
+
+func listDialogsWithMigrations(ctx context.Context, api *tg.Client) ([]Dialog, map[string]string, error) {
 	var out []Dialog
+	migrations := map[string]string{}
 	err := dialogs.NewQueryBuilder(api).GetDialogs().BatchSize(100).ForEach(ctx, func(_ context.Context, elem dialogs.Elem) error {
+		for chatID, c := range elem.Entities.Chats() {
+			if target, ok := chatMigratedToKey(c); ok {
+				migrations[chatKey(chatID)] = target
+			}
+		}
 		if d, ok := describeDialog(elem); ok {
+			if d.migratedTo != "" {
+				migrations[d.Key] = d.migratedTo
+			}
+			if d.migratedFrom != "" {
+				migrations[d.migratedFrom] = d.Key
+			}
 			out = append(out, d)
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list Telegram dialogs: %w", asFloodWait(err))
+		return nil, nil, fmt.Errorf("list Telegram dialogs: %w", asFloodWait(err))
 	}
-	return out, nil
+	return out, migrations, nil
+}
+
+func chatKey(id int64) string {
+	return "chat" + strconv.FormatInt(id, 10)
+}
+
+func channelKey(id int64) string {
+	return "channel" + strconv.FormatInt(id, 10)
+}
+
+func chatMigratedToKey(c *tg.Chat) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	migratedTo, ok := c.GetMigratedTo()
+	if !ok {
+		return "", false
+	}
+	ic, ok := migratedTo.(*tg.InputChannel)
+	if !ok || ic.ChannelID == 0 {
+		return "", false
+	}
+	return channelKey(ic.ChannelID), true
 }
 
 func describeDialog(elem dialogs.Elem) (Dialog, bool) {
@@ -116,19 +159,38 @@ func describeDialog(elem dialogs.Elem) (Dialog, bool) {
 			}
 		}
 	case *tg.PeerChat:
-		d.id, d.Key, d.Type, d.exportType = p.ChatID, "chat"+strconv.FormatInt(p.ChatID, 10), DialogGroup, "private_group"
+		d.id, d.Key, d.Type, d.exportType = p.ChatID, chatKey(p.ChatID), DialogGroup, "private_group"
 		if c, ok := elem.Entities.Chats()[p.ChatID]; ok {
 			d.Title, d.usernameKnown = c.Title, true
+			if target, ok := chatMigratedToKey(c); ok {
+				d.migratedTo = target
+			}
+		}
+		if svc, ok := elem.Last.(*tg.MessageService); ok {
+			if act, ok := svc.Action.(*tg.MessageActionChatMigrateTo); ok && act.ChannelID != 0 {
+				d.migratedTo = channelKey(act.ChannelID)
+			}
 		}
 	case *tg.PeerChannel:
-		d.id, d.Key, d.Type, d.exportType = p.ChannelID, "channel"+strconv.FormatInt(p.ChannelID, 10), DialogGroup, "private_supergroup"
+		d.id, d.Key, d.Type, d.exportType = p.ChannelID, channelKey(p.ChannelID), DialogGroup, "private_supergroup"
+		if ip, ok := elem.Peer.(*tg.InputPeerChannel); ok {
+			d.inputChannel = &tg.InputChannel{ChannelID: ip.ChannelID, AccessHash: ip.AccessHash}
+		}
 		if c, ok := elem.Entities.Channels()[p.ChannelID]; ok {
 			d.Title = c.Title
+			if d.inputChannel == nil {
+				d.inputChannel = &tg.InputChannel{ChannelID: c.ID, AccessHash: c.AccessHash}
+			}
 			if !c.Min {
 				d.Username, d.usernameKnown = primaryUsername(c.Username, c.Usernames), true
 			}
 			if c.Broadcast {
 				d.Type, d.exportType = DialogChannel, "private_channel"
+			}
+		}
+		if svc, ok := elem.Last.(*tg.MessageService); ok {
+			if act, ok := svc.Action.(*tg.MessageActionChannelMigrateFrom); ok && act.ChatID != 0 {
+				d.migratedFrom = chatKey(act.ChatID)
 			}
 		}
 	default:

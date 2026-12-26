@@ -79,9 +79,14 @@ earlier versions.
 
 To filter rooms, configure include and exclude lists with exact Matrix room IDs
 in the [`[matrix]` settings](../configuration.md#matrix). If a room appears in
-both lists, the exclude list wins. After changing either list, the next sync
-archives available history in newly included rooms, including quiet rooms.
-Restart a running daemon after editing the lists so scheduled syncs use them.
+both lists, the exclude list wins. When an admin upgrades a room to a newer
+room version, msgvault follows the upgrade link so your include or exclude
+setting still applies to the replacement room. If a configured room ID in
+`rooms` or `exclude_rooms` does not match any known room, sync fails before
+archiving messages and names the missing ID. After changing either list, the
+next sync archives available history in newly included rooms, including quiet
+rooms. Restart a running daemon after editing the lists so scheduled syncs use
+them.
 
 Every `/sync` request sends `set_presence=offline`. The Matrix client-server
 specification defines that value as "the client is not marked as being online
@@ -270,7 +275,9 @@ msgvault opens the bridge database read-only. Each run imports new history and r
   consume excessive CPU; to avoid passphrase derivation, use a recovery key.
 - Only rooms the account has joined are archived; invited, knocked, and left
   rooms are not imported.
-- Room filters accept stable room IDs, not aliases or display names.
+- Room filters accept room IDs, not aliases or display names. When an admin
+  upgrades a room to a new version, msgvault follows the upgrade link so your
+  `rooms` and `exclude_rooms` entries still apply to the replacement room.
 - Historical membership is not reconstructed. msgvault uses the current
   joined-member list as the conversation roster for participant and
   media-policy decisions.

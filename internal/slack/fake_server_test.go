@@ -79,17 +79,21 @@ func (m *fakeMsg) toJSON() map[string]any {
 }
 
 type fakeConv struct {
-	ID        string
-	Name      string
-	Kind      string // "public" | "private" | "mpim" | "im"
-	IMUser    string // peer for im
-	Members   []string
-	Msgs      []fakeMsg // top-level messages, oldest → newest
-	NotMember bool
+	ID            string
+	Name          string
+	PreviousNames []string
+	Kind          string // "public" | "private" | "mpim" | "im"
+	IMUser        string // peer for im
+	Members       []string
+	Msgs          []fakeMsg // top-level messages, oldest → newest
+	NotMember     bool
 }
 
 func (c *fakeConv) toJSON() map[string]any {
 	out := map[string]any{"id": c.ID, "name": c.Name, "is_member": true}
+	if len(c.PreviousNames) > 0 {
+		out["previous_names"] = c.PreviousNames
+	}
 	switch c.Kind {
 	case "im":
 		out["is_im"] = true
