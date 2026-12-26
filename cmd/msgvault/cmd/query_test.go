@@ -224,6 +224,66 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 	}
 }
 
+func TestQueryCommandPrintsDuckDBDecimals(t *testing.T) {
+	engine, err := query.NewDuckDBEngine(t.Context(), "", "", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
+
+	dataDir := t.TempDir()
+	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+	srv := api.NewServerWithOptions(api.ServerOptions{
+		Config: cfg, Engine: engine, Logger: slog.New(slog.DiscardHandler),
+	})
+	mux := http.NewServeMux()
+	mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{
+		Service: daemonService, Version: Version,
+	}))
+	mux.Handle("/", srv.Router())
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	writeStatsHTTPDaemonRuntime(t, dataDir, server)
+
+	savedFormat, savedFresh := queryFormat, queryFresh
+	t.Cleanup(func() { queryFormat, queryFresh = savedFormat, savedFresh })
+	queryFresh = false
+
+	const sql = `SELECT 1.5 AS literal, MIN(amount) AS low, SUM(amount) AS total
+		FROM (VALUES (12.30::DECIMAL(22,4)), (-0.05), (900719925474099301.25)) t(amount)`
+	for format, want := range map[string]string{
+		"csv": "literal,low,total\n1.5,-0.05,900719925474099313.5\n",
+		"table": "literal  low    total               \n" +
+			"-------  -----  --------------------\n" +
+			"1.5      -0.05  900719925474099313.5\n(1 rows)\n",
+		"json": `{
+  "columns": [
+    "literal",
+    "low",
+    "total"
+  ],
+  "rows": [
+    [
+      1.5,
+      -0.05,
+      900719925474099313.5
+    ]
+  ],
+  "row_count": 1
+}
+`,
+	} {
+		t.Run(format, func(t *testing.T) {
+			queryFormat = format
+			var stdout bytes.Buffer
+			cmd := &cobra.Command{Use: "query", Args: queryCmd.Args, RunE: queryCmd.RunE}
+			cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true}))
+			cmd.SetOut(&stdout)
+			cmd.SetArgs([]string{sql})
+			require.NoError(t, cmd.Execute())
+			assert.Equal(t, want, stdout.String())
+		})
+	}
+}
+
 func TestWriteQueryResult_PlainDecimalNumbers(t *testing.T) {
 	result := &query.QueryResult{
 		Columns: []string{"name", "message_count", "id", "ratio"},

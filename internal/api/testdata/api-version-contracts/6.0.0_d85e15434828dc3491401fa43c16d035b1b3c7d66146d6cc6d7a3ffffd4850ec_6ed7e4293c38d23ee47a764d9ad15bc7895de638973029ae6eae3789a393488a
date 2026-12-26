@@ -1,0 +1,1 @@
+Return top-level DuckDB decimals from both SQL query endpoints as JSON numbers.
