@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -1589,6 +1590,7 @@ type renewAfterSave struct {
 
 	releasing atomic.Bool
 	stale     chan struct{}
+	staleOnce sync.Once
 }
 
 func (s *renewAfterSave) RenewLease(
@@ -1597,7 +1599,10 @@ func (s *renewAfterSave) RenewLease(
 	err := s.WorkStore.RenewLease(ctx, token, until)
 	// An earlier stale renewal overlaps BeginAttempt and is retried.
 	if errors.Is(err, store.ErrStaleLease) && s.releasing.Load() {
-		context.AfterFunc(ctx, func() { close(s.stale) })
+		// Retrying with a newly bound token can observe another stale lease.
+		s.staleOnce.Do(func() {
+			context.AfterFunc(ctx, func() { close(s.stale) })
+		})
 	}
 	return err
 }
@@ -1651,6 +1656,34 @@ func (s *renewAfterSave) ReleaseWork(
 	ctx context.Context, token personenrichment.LeaseToken, release personenrichment.WorkRelease,
 ) error {
 	return s.hold(ctx, func() error { return s.WorkStore.ReleaseWork(ctx, token, release) })
+}
+
+func TestRenewAfterSaveRepeatedStaleRenewals(t *testing.T) {
+	fixture := storetest.New(t)
+	until := time.Now().Add(time.Hour)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		wrapped := &renewAfterSave{WorkStore: fixture.Store, stale: make(chan struct{})}
+		wrapped.releasing.Store(true)
+		// A renewal can use the old token and retry with the newly bound token.
+		// Both are stale once the save has released the lease.
+		for range 2 {
+			require.ErrorIs(t, wrapped.RenewLease(ctx, personenrichment.LeaseToken{}, until), store.ErrStaleLease)
+		}
+		select {
+		case <-wrapped.stale:
+			require.Fail(t, "renewal signaled before cancellation")
+		default:
+		}
+		cancel()
+		synctest.Wait()
+		select {
+		case <-wrapped.stale:
+		default:
+			require.Fail(t, "renewal did not signal cancellation")
+		}
+	})
 }
 
 func TestWorkerReportsSaveOutcomeWhenRenewalFollows(t *testing.T) {
