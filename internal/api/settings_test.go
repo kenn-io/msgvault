@@ -50,6 +50,8 @@ func TestSettingsSharedSearch(t *testing.T) {
 	}{
 		{"shared", "", "server", true},
 		{"built-in shared", "", "builtin", true},
+		{"explicit disable", "[vector]\nenabled = false\n", "server", false},
+		{"explicit disable built-in", "[vector]\nenabled = false\n", "builtin", false},
 		{"own provider", "[vector.embeddings]\nendpoint = 'https://example.test/v1'\nmodel = 'model'\n", "builtin", false},
 		{"running custom provider after config removal", "", "configured", false},
 	} {

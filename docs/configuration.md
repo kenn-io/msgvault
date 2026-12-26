@@ -2977,7 +2977,7 @@ workflow, see [Vector Search](/docs/usage/vector-search/).
 
 | Key | Default | Description |
 |---|---|---|
-| `enabled` | `false` | Turn on vector and hybrid search. When `false`, `mode=vector` and `mode=hybrid` return `vector_not_enabled`. |
+| `enabled` | `false` | Turn on vector and hybrid search. When explicitly set to `false`, `mode=vector` and `mode=hybrid` return `vector_not_enabled` and msgvault does not auto-enable a shared embedding server or shared built-in choice at startup. |
 | `backend` | `sqlite-vec` | Backend marker. Supported values are `sqlite-vec` and `pgvector`; the concrete backend is selected from `[data].database_url`. |
 | `db_path` | `<data_dir>/vectors.db` | SQLite vector database path. Ignored by the PostgreSQL pgvector backend. |
 | `skip_extension_create` | `false` | PostgreSQL only. Skip `CREATE EXTENSION IF NOT EXISTS vector` when pgvector is already installed by an administrator. |
@@ -2987,13 +2987,14 @@ workflow, see [Vector Search](/docs/usage/vector-search/).
 Text embeddings use either a configured endpoint or the shared local
 `kennembed` server. To install the local server (after confirming any missing
 downloads), run `msgvault setup providers --local-embeddings`. When msgvault
-has no text embedding provider of its own configured on a SQLite archive, it
-also follows a shared embedding server recorded for msgvault by another app:
-msgvault enables it on next start, rebuilds the message index when that server
-or its model changes, and displays the server in **Settings**. A configured
-provider takes precedence. Local requests ignore saved and environment API
-keys. Local and self-hosted endpoints keep text on your machine or network,
-whereas hosted endpoints receive the text being embedded.
+has no text embedding provider of its own configured on a SQLite archive and
+`[vector] enabled` is unset, it also follows a shared embedding server recorded
+for msgvault by another app: msgvault enables it on next start, rebuilds the
+message index when that server or its model changes, and displays the server in
+**Settings**. A configured provider or an explicit `[vector] enabled = false`
+takes precedence. Local requests ignore saved and environment API keys. Local
+and self-hosted endpoints keep text on your machine or network, whereas hosted
+endpoints receive the text being embedded.
 
 | Key | Default | Description |
 |---|---|---|

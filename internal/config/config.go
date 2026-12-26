@@ -1315,6 +1315,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		}
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
+	cfg.Vector.EnabledSet = metadata.IsDefined("vector", "enabled")
 	cfg.MultimodalConfigured = metadata.IsDefined("vector", "multimodal")
 	activityTimezoneSet := cfg.Activity.Timezone != ""
 	if cfg.Vector.Enabled && !metadata.IsDefined("vector", "multimodal", "provider") &&

@@ -243,6 +243,9 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if store.IsPostgresURL(c.dbPath) {
 		return nil
 	}
+	if loaded.Vector.TextProviderConfigured() || loaded.Vector.ExplicitlyDisabled() {
+		return nil
+	}
 	// msgvault's own provider wins, then the named server, then the built-in choice.
 	named := c.namedServer(ctx)
 	if named == nil {
@@ -255,7 +258,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if err != nil {
 		return err
 	}
-	if loaded.Vector.TextProviderConfigured() {
+	if loaded.Vector.TextProviderConfigured() || loaded.Vector.ExplicitlyDisabled() {
 		return nil
 	}
 	if named != nil {
@@ -345,6 +348,9 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		}
 		if err != nil {
 			return err
+		}
+		if startup && (loaded.Vector.TextProviderConfigured() || loaded.Vector.ExplicitlyDisabled()) {
+			return nil
 		}
 	}
 	if !startup && !retry && named == nil && !store.IsPostgresURL(c.dbPath) && !loaded.Vector.TextProviderConfigured() {
@@ -496,6 +502,18 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		if named == nil && ((activeExists && active.Fingerprint != fingerprint) || (buildingExists && building.Fingerprint != fingerprint)) {
 			closeNew()
 			return errors.New("An existing search index uses a different model. Turn on search in Settings to rebuild it.") //nolint:revive,staticcheck // Displayed in Settings.
+		}
+	}
+	if !startup && named != nil && loaded.Vector.ExplicitlyDisabled() {
+		// The shared server applies while the setting is absent, also after a restart.
+		if _, err := config.EditConfigFile(loaded.ConfigFilePath(), snapshot.ETag, []config.Edit{{Key: "vector.enabled", Remove: true}}); err != nil {
+			if live == nil {
+				_ = vf.Close()
+			}
+			if errors.Is(err, config.ErrConfigConflict) {
+				return localEmbeddingsConflictError{cause: err}
+			}
+			return err
 		}
 	}
 	if !startup && named == nil && (!retry || live == nil) {
