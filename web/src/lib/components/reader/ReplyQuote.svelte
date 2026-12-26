@@ -13,10 +13,7 @@
   });
 </script>
 
-<span class="reply-quote">
-  <span class="line"><span aria-hidden="true">↳</span> {label.who}</span>
-  {#if label.text}<span class="line">{label.text}</span>{/if}
-</span>
+<span class="reply-quote"><span><span aria-hidden="true">↳</span> {label.who}</span> <span>{label.text}</span></span>
 
 <style>
   .reply-quote {
@@ -29,10 +26,5 @@
     font-size: var(--font-size-xs);
   }
 
-  .line {
-    display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+  .reply-quote > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>
