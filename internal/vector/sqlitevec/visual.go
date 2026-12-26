@@ -202,10 +202,11 @@ func (b *VisualBackend) Search(ctx context.Context, request visual.SearchRequest
 			}
 			break
 		}
-		if err := b.collectLiveHits(ctx, request, live, k, &hits); err != nil {
+		farthest, err := b.collectLiveHits(ctx, request, live, k, &hits)
+		if err != nil {
 			return nil, err
 		}
-		if len(hits) >= request.Limit || k == count {
+		if k == count || pageComplete(hits, request.Limit, farthest) {
 			break
 		}
 	}
@@ -224,26 +225,35 @@ func (b *VisualBackend) Search(ctx context.Context, request visual.SearchRequest
 	return hits, nil
 }
 
+// pageComplete reports whether hits, nearest first, fill a page of limit hits.
+// sqlite-vec can leave out vectors that tie with the farthest one it returned,
+// and pages order ties by token, so the whole page must be nearer than that.
+// Otherwise the next page would skip the hits that were left out.
+func pageComplete(hits []visual.Hit, limit int, farthest float64) bool {
+	return len(hits) >= limit && hits[limit-1].Score > 1-farthest
+}
+
 // collectLiveHits appends the eligible hits among the k nearest stored
-// vectors, filtering obsolete tokens and applying score-cursor pagination.
+// vectors, filtering obsolete tokens and applying score-cursor pagination. It
+// returns the distance of the farthest vector read.
 func (b *VisualBackend) collectLiveHits(
 	ctx context.Context,
 	request visual.SearchRequest,
 	live map[string]struct{},
 	k int,
 	hits *[]visual.Hit,
-) error {
-	_, err := b.scanLiveHits(ctx, request, live, hits, `
+) (float64, error) {
+	_, farthest, err := b.scanLiveHits(ctx, request, live, hits, `
 		SELECT vv.vector_token, v.distance
 		FROM visual_vectors_vec v JOIN visual_vectors vv ON vv.vector_id = v.rowid
 		WHERE v.embedding MATCH ? AND k = ?
 		ORDER BY v.distance, vv.vector_token`, float32SliceBlob(request.Vector), k)
-	return err
+	return farthest, err
 }
 
-// collectLiveHitsInRounds appends eligible hits until there are enough for the
-// request. Each round reads the nearest live vectors that no earlier round
-// read, as many as sqlite-vec returns at once.
+// collectLiveHitsInRounds appends eligible hits until they fill the page. Each
+// round reads the nearest live vectors that no earlier round read, as many as
+// sqlite-vec returns at once.
 func (b *VisualBackend) collectLiveHitsInRounds(
 	ctx context.Context,
 	request visual.SearchRequest,
@@ -251,12 +261,12 @@ func (b *VisualBackend) collectLiveHitsInRounds(
 	hits *[]visual.Hit,
 ) error {
 	unread := maps.Clone(live)
-	for len(unread) > 0 && len(*hits) < request.Limit {
+	for len(unread) > 0 {
 		tokens, err := json.Marshal(slices.Collect(maps.Keys(unread)))
 		if err != nil {
 			return fmt.Errorf("encode live visual tokens: %w", err)
 		}
-		read, err := b.scanLiveHits(ctx, request, unread, hits, `
+		read, farthest, err := b.scanLiveHits(ctx, request, unread, hits, `
 			SELECT vv.vector_token, v.distance
 			FROM visual_vectors_vec v JOIN visual_vectors vv ON vv.vector_id = v.rowid
 			WHERE v.rowid IN (
@@ -268,7 +278,7 @@ func (b *VisualBackend) collectLiveHitsInRounds(
 		if err != nil {
 			return err
 		}
-		if len(read) == 0 {
+		if len(read) == 0 || pageComplete(*hits, request.Limit, farthest) {
 			break
 		}
 		for _, token := range read {
@@ -278,8 +288,8 @@ func (b *VisualBackend) collectLiveHitsInRounds(
 	return nil
 }
 
-// scanLiveHits appends the eligible hits of a nearest-vector query and returns
-// every live token the query read.
+// scanLiveHits appends the eligible hits of a nearest-vector query. It returns
+// every live token the query read and the distance of the farthest vector.
 func (b *VisualBackend) scanLiveHits(
 	ctx context.Context,
 	request visual.SearchRequest,
@@ -287,18 +297,18 @@ func (b *VisualBackend) scanLiveHits(
 	hits *[]visual.Hit,
 	query string,
 	args ...any,
-) ([]string, error) {
+) ([]string, float64, error) {
 	rows, err := b.backend.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("scan visual vectors: %w", err)
+		return nil, 0, fmt.Errorf("scan visual vectors: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var read []string
+	var distance float64
 	for rows.Next() {
 		var token string
-		var distance float64
 		if err := rows.Scan(&token, &distance); err != nil {
-			return nil, fmt.Errorf("scan visual vector: %w", err)
+			return nil, 0, fmt.Errorf("scan visual vector: %w", err)
 		}
 		if _, ok := live[token]; !ok {
 			continue
@@ -312,9 +322,9 @@ func (b *VisualBackend) scanLiveHits(
 		*hits = append(*hits, visual.Hit{Token: visual.VectorToken(token), Score: score})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate visual vectors: %w", err)
+		return nil, 0, fmt.Errorf("iterate visual vectors: %w", err)
 	}
-	return read, nil
+	return read, distance, nil
 }
 
 func (b *VisualBackend) LoadOwnerVector(ctx context.Context, generationID visual.GenerationID, owner visual.Owner) ([]float32, error) {
