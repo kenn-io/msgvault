@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- `msgvault logs` and `msgvault logs --follow` now show today's log file when file logging is on. Before, they showed `serve.log`, which could be left over from an earlier background run.
+- `msgvault logs` and `msgvault logs --follow` no longer show an old `serve.log` instead of today's log file. This happened when you ran `msgvault serve` yourself after an earlier background run.
