@@ -709,7 +709,8 @@ for (const [messageType, role] of [['slack', 'message card'], ['whatsapp', 'chat
       const snippetBox = (await snippet.boundingBox())!;
       const reactionBox = (await row.getByText('Reactions: 👍 ×2').boundingBox())!;
       expect(reactionBox.y).toBeGreaterThanOrEqual(snippetBox.y + snippetBox.height);
-      expect(reactionBox.x).toBeCloseTo((await row.locator('.kit-avatar, [class*="avatar"]').first().boundingBox())!.x, 0);
+      expect(reactionBox.x).toBeCloseTo((await row.getByText('Ann', { exact: true }).boundingBox())!.x, 0);
+      expect((await row.getByText('Reactions: 👍 ×2').evaluate(style))[0]).toBe((await row.locator('time').evaluate(style))[0]);
     });
   });
 }

@@ -287,6 +287,7 @@
     color: var(--text-secondary);
     font-size: 12px;
   }
+  span.reactions { margin-left: calc(24px + var(--space-4)); color: var(--text-muted); }
 
   .card-body :global(.folded-text) {
     margin-top: var(--space-3);

@@ -22,8 +22,7 @@
     margin-bottom: 4px;
     padding-left: var(--space-2);
     border-left: 2px solid var(--text-muted);
-    border-start-start-radius: 0;
-    border-end-start-radius: 0;
+    border-radius: 0;
     color: var(--text-secondary);
     font-size: var(--font-size-xs);
     overflow-wrap: anywhere;
