@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/omi"
 	"go.kenn.io/msgvault/internal/query/cachepub"
@@ -306,10 +307,10 @@ func TestDaemonManualOmiQueuesCacheRefreshAfterRealImport(t *testing.T) {
 		auto      bool
 		flag      string
 		wantQueue bool
-		wantMode  buildCacheMode
+		wantMode  daemonanalytics.RefreshMode
 	}{
-		{name: "automatic", auto: true, wantQueue: true, wantMode: buildCacheModeScheduledAuto},
-		{name: "forced", flag: "--build-cache", wantQueue: true, wantMode: buildCacheModeAuto},
+		{name: "automatic", auto: true, wantQueue: true, wantMode: daemonanalytics.RefreshScheduled},
+		{name: "forced", flag: "--build-cache", wantQueue: true, wantMode: daemonanalytics.RefreshAuto},
 		{name: "skipped", auto: true, flag: "--no-build-cache"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -330,8 +331,8 @@ func TestDaemonManualOmiQueuesCacheRefreshAfterRealImport(t *testing.T) {
 			t.Cleanup(server.Close)
 			cfg.Omi = []config.OmiSource{{Identifier: "work", AccountEmail: "owner@example.com", APIKey: "omi_dev_synthetic", BaseURL: server.URL}}
 			testCtx := withStoreResolverConfig(t, cfg)
-			queued := make(chan buildCacheMode, 1)
-			jobs := newCacheBuildJobs(testCtx, nil, func(_ context.Context, mode buildCacheMode) error {
+			queued := make(chan daemonanalytics.RefreshMode, 1)
+			jobs := daemonanalytics.NewJobs(testCtx, nil, nil, func(_ context.Context, mode daemonanalytics.RefreshMode) error {
 				queued <- mode
 				return nil
 			})
@@ -339,7 +340,7 @@ func TestDaemonManualOmiQueuesCacheRefreshAfterRealImport(t *testing.T) {
 			t.Cleanup(func() {
 				waitCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), serveLifecycleTestTimeout)
 				defer cancel()
-				require.True(jobs.waitContext(waitCtx))
+				require.True(jobs.WaitContext(waitCtx))
 			})
 			for _, name := range []string{"build-cache", "no-build-cache"} {
 				if flag := syncOmiCmd.Flags().Lookup(name); flag != nil {
@@ -367,8 +368,8 @@ func TestDaemonManualOmiQueuesCacheRefreshAfterRealImport(t *testing.T) {
 			require.NoError(err)
 			waitCtx, cancel := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
 			defer cancel()
-			require.True(jobs.waitContext(waitCtx))
-			var gotMode buildCacheMode
+			require.True(jobs.WaitContext(waitCtx))
+			var gotMode daemonanalytics.RefreshMode
 			var gotQueue bool
 			select {
 			case gotMode = <-queued:

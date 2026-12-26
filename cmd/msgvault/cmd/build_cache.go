@@ -500,6 +500,13 @@ func buildCacheSubprocess(ctx context.Context, fullRebuild, auto bool) error {
 	return buildCacheSubprocessMode(ctx, mode)
 }
 
+func runCacheRefresh(ctx context.Context, mode daemonanalytics.RefreshMode) error {
+	if mode == daemonanalytics.RefreshScheduled {
+		return buildCacheSubprocessMode(ctx, buildCacheModeScheduledAuto)
+	}
+	return buildCacheSubprocessMode(ctx, buildCacheModeAuto)
+}
+
 func buildCacheSubprocessMode(ctx context.Context, mode buildCacheMode) error {
 	// Serialize with each other so parallel per-account syncs in the
 	// daemon don't spawn concurrent cache builds racing on shared files.

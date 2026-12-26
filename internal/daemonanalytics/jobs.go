@@ -1,29 +1,37 @@
-package cmd
+package daemonanalytics
 
 import (
 	"context"
 	"errors"
-	"go.kenn.io/msgvault/internal/api/idletrack"
 	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 )
 
-// cacheBuildJobs owns detached builds for one daemon. The builder's file lock
+// RefreshMode distinguishes immediate cache refreshes from throttled checks.
+type RefreshMode string
+
+const (
+	RefreshAuto      RefreshMode = "auto"
+	RefreshScheduled RefreshMode = "scheduled"
+)
+
+// Jobs owns detached builds for one daemon. The builder's file lock
 // remains the cross-process serialization boundary; the registry coalesces
 // requests arriving at this daemon and gives callers a stable status ID.
-type cacheBuildJobs struct {
+type Jobs struct {
 	mu                  sync.Mutex
 	ctx                 context.Context
 	idle                *idletrack.Tracker
 	logger              *slog.Logger
-	run                 func(context.Context, buildCacheMode) error
+	run                 func(context.Context, RefreshMode) error
 	current             string
 	pending             string
-	pendingMode         buildCacheMode
+	pendingMode         RefreshMode
 	lastVerification    time.Time
 	verificationRetryAt time.Time
 	jobs                map[string]api.CacheBuildStatus
@@ -41,7 +49,7 @@ type cacheBuildJobs struct {
 // verifyWhenDue queues a full staleness check in the builder subprocess.
 // A clean publication keeps its original timestamp, so remember the last
 // check to avoid launching another subprocess on every subsequent query.
-func (m *cacheBuildJobs) verifyWhenDue(publishedAt time.Time, interval time.Duration, now time.Time) error {
+func (m *Jobs) verifyWhenDue(publishedAt time.Time, interval time.Duration, now time.Time) error {
 	if publishedAt.IsZero() {
 		return nil
 	}
@@ -68,7 +76,7 @@ func (m *cacheBuildJobs) verifyWhenDue(publishedAt time.Time, interval time.Dura
 	if !due {
 		return nil
 	}
-	_, err := m.acceptWithFollowup(buildCacheModeScheduledAuto, false, now)
+	_, err := m.acceptWithFollowup(RefreshScheduled, false, now)
 	if err != nil {
 		m.mu.Lock()
 		if m.lastVerification.Equal(now) {
@@ -79,30 +87,37 @@ func (m *cacheBuildJobs) verifyWhenDue(publishedAt time.Time, interval time.Dura
 	return err
 }
 
-func newCacheBuildJobs(
-	ctx context.Context, idle *idletrack.Tracker,
-	run func(context.Context, buildCacheMode) error,
-) *cacheBuildJobs {
+// NewJobs runs cache builds through the daemon's subprocess launcher.
+func NewJobs(
+	ctx context.Context, idle *idletrack.Tracker, logger *slog.Logger,
+	run func(context.Context, RefreshMode) error,
+) *Jobs {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if run == nil {
-		run = buildCacheSubprocessMode
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
-	return &cacheBuildJobs{ctx: ctx, idle: idle, run: run, jobs: make(map[string]api.CacheBuildStatus)}
+	return &Jobs{ctx: ctx, idle: idle, logger: logger, run: run, jobs: make(map[string]api.CacheBuildStatus)}
 }
 
-func (m *cacheBuildJobs) accept(mode buildCacheMode) (api.CacheBuildStatus, error) {
+// Stopped reports whether the daemon has canceled background work.
+func (m *Jobs) Stopped() bool {
+	return m.ctx.Err() != nil
+}
+
+func (m *Jobs) Accept(mode RefreshMode) (api.CacheBuildStatus, error) {
 	return m.acceptWithFollowup(mode, false, time.Now())
 }
 
+// AcceptAfterWrite requests a build that includes the latest write.
 // A sync may commit while the active builder is reading an older snapshot.
 // Return a separate queued job so callers can wait for the later snapshot.
-func (m *cacheBuildJobs) acceptAfterWrite(mode buildCacheMode) (api.CacheBuildStatus, error) {
+func (m *Jobs) AcceptAfterWrite(mode RefreshMode) (api.CacheBuildStatus, error) {
 	return m.acceptWithFollowup(mode, true, time.Now())
 }
 
-func (m *cacheBuildJobs) acceptWithFollowup(mode buildCacheMode, afterWrite bool, now time.Time) (api.CacheBuildStatus, error) {
+func (m *Jobs) acceptWithFollowup(mode RefreshMode, afterWrite bool, now time.Time) (api.CacheBuildStatus, error) {
 	if m == nil {
 		return api.CacheBuildStatus{}, errors.New("analytics cache build manager unavailable")
 	}
@@ -111,14 +126,14 @@ func (m *cacheBuildJobs) acceptWithFollowup(mode buildCacheMode, afterWrite bool
 	if m.ctx.Err() != nil {
 		return api.CacheBuildStatus{}, m.ctx.Err()
 	}
-	if mode == buildCacheModeScheduledAuto && now.Before(m.verificationRetryAt) {
+	if mode == RefreshScheduled && now.Before(m.verificationRetryAt) {
 		return api.CacheBuildStatus{}, nil
 	}
 	if m.current != "" && !afterWrite {
 		return m.jobs[m.current], nil
 	}
 	if m.pending != "" {
-		if m.pendingMode == buildCacheModeScheduledAuto && mode != buildCacheModeScheduledAuto {
+		if m.pendingMode == RefreshScheduled && mode != RefreshScheduled {
 			m.pendingMode = mode
 		}
 		return m.jobs[m.pending], nil
@@ -138,7 +153,7 @@ func (m *cacheBuildJobs) acceptWithFollowup(mode buildCacheMode, afterWrite bool
 	return job, nil
 }
 
-func (m *cacheBuildJobs) startLocked(id string, mode buildCacheMode) error {
+func (m *Jobs) startLocked(id string, mode RefreshMode) error {
 	done, ok := m.idle.BeginWorkContext(m.ctx)
 	if !ok {
 		return errors.New("daemon is shutting down")
@@ -151,7 +166,7 @@ func (m *cacheBuildJobs) startLocked(id string, mode buildCacheMode) error {
 	return nil
 }
 
-func (m *cacheBuildJobs) execute(runCtx context.Context, id string, mode buildCacheMode, done func()) {
+func (m *Jobs) execute(runCtx context.Context, id string, mode RefreshMode, done func()) {
 	defer m.wg.Done()
 	defer done()
 	m.mu.Lock()
@@ -181,13 +196,13 @@ func (m *cacheBuildJobs) execute(runCtx context.Context, id string, mode buildCa
 		if m.ctx.Err() != nil {
 			failure = "daemon is shutting down"
 		} else {
-			repairLogger(m.logger).Error("background analytics cache build failed", "job_id", id, "error", err)
+			m.logger.Error("background analytics cache build failed", "job_id", id, "error", err)
 		}
-		if mode == buildCacheModeScheduledAuto {
+		if mode == RefreshScheduled {
 			m.lastVerification = time.Time{}
 			m.verificationRetryAt = finishedAt.Add(time.Minute)
 		}
-	} else if mode == buildCacheModeScheduledAuto {
+	} else if mode == RefreshScheduled {
 		m.verificationRetryAt = time.Time{}
 	}
 	m.finishLocked(id, failure, finishedAt)
@@ -197,17 +212,17 @@ func (m *cacheBuildJobs) execute(runCtx context.Context, id string, mode buildCa
 	if m.pending != "" && !m.paused {
 		pending, pendingMode := m.pending, m.pendingMode
 		m.pending = ""
-		m.pendingMode = buildCacheModeDefault
+		m.pendingMode = ""
 		switch {
 		case m.ctx.Err() != nil:
 			m.finishLocked(pending, "daemon is shutting down", finishedAt)
-		case pendingMode == buildCacheModeScheduledAuto && finishedAt.Before(m.verificationRetryAt):
+		case pendingMode == RefreshScheduled && finishedAt.Before(m.verificationRetryAt):
 			m.finishLocked(pending, "analytics cache retry deferred after build failure", finishedAt)
 		default:
 			if startErr := m.startLocked(pending, pendingMode); startErr != nil {
 				m.finishLocked(pending, startErr.Error(), finishedAt)
 				if m.ctx.Err() == nil {
-					repairLogger(m.logger).Error("queue follow-up analytics cache build failed", "error", startErr)
+					m.logger.Error("queue follow-up analytics cache build failed", "error", startErr)
 				}
 			}
 		}
@@ -219,7 +234,7 @@ func (m *cacheBuildJobs) execute(runCtx context.Context, id string, mode buildCa
 // returns to the queue and runs again after resume, unless a later request is
 // already queued. That later build reads a newer snapshot and covers this one,
 // so this job stays queued and finishes with the later build's outcome.
-func (m *cacheBuildJobs) requeueInterruptedLocked(id string, mode buildCacheMode) {
+func (m *Jobs) requeueInterruptedLocked(id string, mode RefreshMode) {
 	m.current = ""
 	job := m.jobs[id]
 	job.Status = api.CacheBuildQueued
@@ -229,7 +244,7 @@ func (m *cacheBuildJobs) requeueInterruptedLocked(id string, mode buildCacheMode
 			m.followers = make(map[string][]string)
 		}
 		m.followers[m.pending] = append(m.followers[m.pending], id)
-		if mode != buildCacheModeScheduledAuto && m.pendingMode == buildCacheModeScheduledAuto {
+		if mode != RefreshScheduled && m.pendingMode == RefreshScheduled {
 			m.pendingMode = mode
 		}
 		return
@@ -237,10 +252,10 @@ func (m *cacheBuildJobs) requeueInterruptedLocked(id string, mode buildCacheMode
 	m.pending, m.pendingMode = id, mode
 }
 
-// pause cancels the current build, waits for it to return, and holds new
+// Pause cancels the current build, waits for it to return, and holds new
 // builds until the returned resume is called. The interrupted build stays
 // queued under its job ID. On error the jobs are already resumed.
-func (m *cacheBuildJobs) pause(ctx context.Context) (func(), error) {
+func (m *Jobs) Pause(ctx context.Context) (func(), error) {
 	if m == nil {
 		return func() {}, nil
 	}
@@ -261,7 +276,7 @@ func (m *cacheBuildJobs) pause(ctx context.Context) (func(), error) {
 	return func() { once.Do(m.resume) }, nil
 }
 
-func (m *cacheBuildJobs) resume() {
+func (m *Jobs) resume() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.paused = false
@@ -269,13 +284,13 @@ func (m *cacheBuildJobs) resume() {
 }
 
 // dispatchPendingLocked starts the queued job when no build is running.
-func (m *cacheBuildJobs) dispatchPendingLocked() {
+func (m *Jobs) dispatchPendingLocked() {
 	if m.current != "" || m.pending == "" {
 		return
 	}
 	pending, pendingMode := m.pending, m.pendingMode
 	m.pending = ""
-	m.pendingMode = buildCacheModeDefault
+	m.pendingMode = ""
 	if m.ctx.Err() != nil {
 		m.finishLocked(pending, "daemon is shutting down", time.Now().UTC())
 		return
@@ -286,7 +301,7 @@ func (m *cacheBuildJobs) dispatchPendingLocked() {
 }
 
 // Keep the last 100 completions. Running and queued jobs are never evicted.
-func (m *cacheBuildJobs) finishLocked(id, failure string, finishedAt time.Time) {
+func (m *Jobs) finishLocked(id, failure string, finishedAt time.Time) {
 	job := m.jobs[id]
 	job.Status = api.CacheBuildPublished
 	if failure != "" {
@@ -307,7 +322,7 @@ func (m *cacheBuildJobs) finishLocked(id, failure string, finishedAt time.Time) 
 	}
 }
 
-func (m *cacheBuildJobs) waitContext(ctx context.Context) bool {
+func (m *Jobs) WaitContext(ctx context.Context) bool {
 	if m == nil {
 		return true
 	}
@@ -328,7 +343,7 @@ func (m *cacheBuildJobs) waitContext(ctx context.Context) bool {
 	}
 }
 
-func (m *cacheBuildJobs) status(id string) (api.CacheBuildStatus, bool) {
+func (m *Jobs) Status(id string) (api.CacheBuildStatus, bool) {
 	if m == nil {
 		return api.CacheBuildStatus{}, false
 	}
@@ -338,7 +353,7 @@ func (m *cacheBuildJobs) status(id string) (api.CacheBuildStatus, bool) {
 	return job, ok
 }
 
-func (m *cacheBuildJobs) active() bool {
+func (m *Jobs) Active() bool {
 	if m == nil {
 		return false
 	}
