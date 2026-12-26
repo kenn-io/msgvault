@@ -1400,3 +1400,17 @@ func TestTextTimelineShowsRepliesAndReactions(t *testing.T) {
 	assert.Contains(t, view, "Reactions: 👎")
 	assert.Contains(t, view, "↳ replying to an earlier message")
 }
+
+func TestTextTimelineKeepsLastMessageReactionsOnScreen(t *testing.T) {
+	model := NewBuilder().WithSize(80, 20).Build()
+	for i := range 13 {
+		model.textState.messages = append(model.textState.messages,
+			query.MessageSummary{ID: int64(i + 1), FromName: "Ann", Snippet: "hi"})
+	}
+	last := &model.textState.messages[12]
+	last.BodyText = strings.Repeat("a long answer ", 120)
+	last.Reactions = []store.MessageReaction{{Type: "emoji", Value: "👎"}}
+	model.textState.cursor = 12
+
+	assert.Contains(t, tuitest.StripANSI(model.textTimelineView()), "Reactions: 👎")
+}

@@ -198,7 +198,7 @@
     {#if isMail && firstRecipient}
       <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
     {/if}
-    <span class="collapsed-snippet">{#if isChatReply}<span aria-hidden="true">↳</span> replying to {replyTarget?.sender || 'an earlier message'} · {/if}{collapsedText}</span>
+    <span class="collapsed-snippet">{#if isChatReply}<ReplyQuote target={replyTarget} />{/if}{collapsedText}</span>
     {#if reactions}<span>{reactions}</span>{/if}
     <time datetime={message.allDayDate || message.sentAt} data-mono>{formatShortDateTime(message.sentAt, message.allDayDate)}</time>
   </button>
@@ -297,6 +297,14 @@
     font-size: var(--font-size-sm);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* The quote keeps to one line above the reply's own. */
+  .collapsed-snippet :global(.reply-quote) {
+    margin-bottom: 0;
+    white-space: normal;
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
   }
 
   .message-card time {

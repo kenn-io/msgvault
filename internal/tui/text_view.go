@@ -598,12 +598,14 @@ func (m Model) textTimelineView() string {
 			quote := textReplyLabel(byID, *msg.ReplyToMessageID)
 			bodyLines = append([]string{render.TruncateRunes(quote, bodyWidth-2)}, bodyLines...)
 		}
+		// Reactions go first: the selection scrolls to a message's opening
+		// lines, so anything after a long body can stay off screen.
 		if len(msg.Reactions) > 0 {
 			values := make([]string, len(msg.Reactions))
 			for j, reaction := range msg.Reactions {
 				values[j] = textutil.SanitizeTerminal(reaction.Value)
 			}
-			bodyLines = append(bodyLines, render.WrapText("Reactions: "+strings.Join(values, " "), bodyWidth-2)...)
+			bodyLines = append(render.WrapText("Reactions: "+strings.Join(values, " "), bodyWidth-2), bodyLines...)
 		}
 		for _, wline := range bodyLines {
 			allLines = append(allLines, chatLine{

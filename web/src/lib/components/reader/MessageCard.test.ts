@@ -91,7 +91,7 @@ describe('MessageCard', () => {
     const reply = detail({ messageType: 'slack', replyToMessageId: 1, reactions: [{ type: 'emoji', value: '👎' }] });
     const replyTarget = detail({ id: 1, sender: 'Ann', snippet: 'Dinner on Friday?' });
     const { container, rerender } = render(MessageCard, { message: reply, replyTarget, expanded: false });
-    expect(container.textContent).toContain('replying to Ann');
+    expect(container.textContent).toContain('replying to Ann: Dinner on Friday?');
     expect(container.textContent).toContain('👎');
     await rerender({ message: reply, replyTarget, expanded: true });
     expect(container.textContent).toContain('replying to Ann: Dinner on Friday?');
