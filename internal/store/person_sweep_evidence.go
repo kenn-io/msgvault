@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/personscope"
@@ -456,6 +457,10 @@ func (s *Store) hydratePersonSweepMessageSet(
 			personID, prov, lane == peoplesweep.SourceConversationText, authenticated)
 		text := canonicalSweepMessageText(row.subject, row.body, row.snippet)
 		if slices.Contains(prov.Roles, personscope.RoleFrom) {
+			if authored, forwarded := cutForwardedText(row.body); forwarded {
+				// The snippet can hold the forwarded words too.
+				row.body, row.snippet = authored, ""
+			}
 			body, _ := preprocess.Preprocess("", row.body, 0, preprocess.Config{
 				StripQuotes: true, StripSignatures: true, StripHTML: true,
 				StripBase64: true, CollapseWhitespace: true,
@@ -518,6 +523,19 @@ func canonicalSweepMessageText(subject, body, snippet string) string {
 func sweepSHA256(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
+}
+
+// cutForwardedText drops the first forward separator line and all that follows,
+// which is someone else's text. It reports whether the body had a separator.
+func cutForwardedText(body string) (string, bool) {
+	end := 0
+	for line := range strings.Lines(body) {
+		if strings.TrimSpace(line) == msgsegment.ForwardedSeparator {
+			return body[:end], true
+		}
+		end += len(line)
+	}
+	return body, false
 }
 
 func (s *Store) ListPersonSweepHistoricalCandidates(
