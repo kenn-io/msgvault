@@ -155,7 +155,6 @@ import (
 // when set, the response contains only the group whose key equals it exactly
 // (any rank), and total_count reports the matched-row count (0 or 1). Clients
 // use it to hydrate a selected group without paging the ranked listing.
-// Additive (minor bump): omitting the field preserves the ranked listing.
 // 1.32.0 adds durable person profiles: promote an observed participant
 // cluster (201 on creation, 200 on idempotent re-promotion), list/get stable
 // profiles, update the display-name override and delete a profile with
