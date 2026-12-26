@@ -371,7 +371,7 @@ func readRecipients(msg *pstlib.Message, entry *MessageEntry) error {
 			case emailAddress:
 				other, err = reader.GetString()
 			}
-			if err != nil && !eris.Is(err, pstlib.ErrPropertyNoData) && !eris.Is(err, pstlib.ErrPropertyTypeMismatch) {
+			if err != nil && !eris.Is(err, pstlib.ErrPropertyTypeMismatch) {
 				return err
 			}
 		}

@@ -422,7 +422,8 @@ func formatMailbox(name, address string) string {
 }
 
 func formatDisplayList(display string, recipients []mail.Address) string {
-	cleaned := make([]string, 0, len(recipients))
+	parts := strings.Split(display, ";")
+	cleaned := make([]string, 0, len(parts))
 	for _, r := range recipients {
 		switch {
 		case r.Address != "":
@@ -434,12 +435,15 @@ func formatDisplayList(display string, recipients []mail.Address) string {
 			cleaned = append(cleaned, formatNamedParticipant(r.Name))
 		}
 	}
-	if len(cleaned) == 0 {
-		for part := range strings.SplitSeq(display, ";") {
-			if name := strings.TrimSpace(part); name != "" {
-				cleaned = append(cleaned, formatNamedParticipant(name))
-			}
+	if len(cleaned) > 0 {
+		return strings.Join(cleaned, ", ")
+	}
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
 		}
+		cleaned = append(cleaned, formatNamedParticipant(p))
 	}
 	return strings.Join(cleaned, ", ")
 }
