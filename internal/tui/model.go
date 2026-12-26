@@ -84,7 +84,7 @@ type Options struct {
 	// "Local"; empty when unknown.
 	LocalTimezone string
 
-	// DisplayLocation is the zone for message dates; nil shows stored times.
+	// DisplayLocation is the zone for message and People dates; nil shows stored times.
 	DisplayLocation *time.Location
 
 	// Timeline enables the daemon-composed Timeline mode when available.
@@ -627,7 +627,7 @@ func New(engine query.Engine, opts Options) Model {
 		},
 		timelineState: timelineState{meeting: meetingState{detailSearchInput: timelineMeetingDetailInput}},
 		peopleState: peopleState{
-			directory: directory.New(), location: time.Local,
+			directory: directory.New(), location: opts.DisplayLocation,
 			parkedMeetingState: meetingState{detailSearchInput: peopleMeetingDetailInput},
 		},
 		pageSize:      20,

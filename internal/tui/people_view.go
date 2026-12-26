@@ -24,7 +24,8 @@ func (m Model) renderPeopleView() string {
 	var content string
 	if m.peopleState.level == peopleLevelDirectory {
 		content = m.peopleState.directory.View(directory.Viewport{
-			Title: m.peopleTitle(), Width: m.width, VisibleRows: m.visibleRows(),
+			Location: m.peopleState.location,
+			Title:    m.peopleTitle(), Width: m.width, VisibleRows: m.visibleRows(),
 			Cursor: m.peopleState.cursor, ScrollOffset: m.peopleState.scrollOffset,
 			Styles: &m.styles, Spinner: m.spinnerIndicator(), Err: m.peopleState.err,
 		})
@@ -74,7 +75,7 @@ func (m Model) peopleHeaderView() string {
 			detail = fmt.Sprintf(
 				" %s | %s | Activity: %d | Meetings: %d | Files: %d | First %s | Latest %s ",
 				status, identifiers, contact.ActivityCount, contact.MeetingCount,
-				contact.FileCount, render.PeopleTime(contact.FirstAt), render.PeopleTime(contact.LastAt),
+				contact.FileCount, render.ContactTime(contact.FirstAt, m.peopleState.location), render.ContactTime(contact.LastAt, m.peopleState.location),
 			)
 		}
 	}
@@ -299,8 +300,8 @@ func (m Model) peopleContactTabLines() []string {
 		" Contact overview",
 		" Observed name: " + textutil.SanitizeTerminal(observedName),
 		" Sources: " + strings.Join(sources, ", "),
-		" First interaction: " + render.PeopleTime(contact.FirstAt),
-		" Latest interaction: " + render.PeopleTime(contact.LastAt),
+		" First interaction: " + render.ContactTime(contact.FirstAt, m.peopleState.location),
+		" Latest interaction: " + render.ContactTime(contact.LastAt, m.peopleState.location),
 		" Profile: " + profile,
 	}
 	lines = append(lines, m.peopleOverviewBriefLines()...)
@@ -363,7 +364,7 @@ func (m Model) peopleMeetingLines() []string {
 			indicator = " ▶ "
 		}
 		lines = append(lines, fmt.Sprintf(
-			"%s%s  %s  %s", indicator, meeting.SentAt.Format("2006-01-02 15:04"),
+			"%s%s  %s  %s", indicator, render.PeopleTime(meeting.SentAt, m.peopleState.location),
 			textutil.SanitizeTerminal(meeting.Subject), m.meetingSourceLabel(meeting.SourceID),
 		))
 	}
@@ -384,7 +385,7 @@ func (m Model) peopleFileLines() []string {
 		}
 		lines = append(lines, fmt.Sprintf(
 			"%s%s  %s  %s  %s  %s", indicator,
-			file.OccurredAt.Format("2006-01-02 15:04"),
+			render.PeopleTime(file.OccurredAt, m.peopleState.location),
 			textutil.SanitizeTerminal(file.Filename),
 			textutil.SanitizeTerminal(file.MimeType), render.FormatBytes(file.Size),
 			peopleContentSource(file.SourceType, file.SourceIdentifier),
@@ -417,9 +418,11 @@ func (m Model) peopleActivityLines() []string {
 	if len(m.peopleState.activity) == 0 && !m.peopleState.activityLoading {
 		return []string{" No activity found for this contact"}
 	}
-	location := m.peopleState.location
-	if location == nil {
-		location = time.Local
+	displayTime := func(entry query.EntryRow) time.Time {
+		if entry.AllDayDate != "" {
+			return entry.OccurredAt
+		}
+		return textutil.InDisplayZone(entry.OccurredAt, "", m.peopleState.location)
 	}
 	start, end := m.peopleActivityWindow(len(m.peopleState.activity))
 	memberIDs := contactMemberIDs(m.peopleState.contact)
@@ -427,7 +430,7 @@ func (m Model) peopleActivityLines() []string {
 	lastDay := ""
 	for i := start; i < end; i++ {
 		entry := m.peopleState.activity[i]
-		localTime := entry.OccurredAt.In(location)
+		localTime := displayTime(entry)
 		day := localTime.Format("2006-01-02")
 		if day != lastDay {
 			lines = append(lines, " "+day)
@@ -456,7 +459,7 @@ func (m Model) peopleActivityLines() []string {
 				peopleActivityKind(entry), textutil.SanitizeTerminal(title),
 			))
 		}
-		if i+1 < end && m.peopleState.activity[i+1].OccurredAt.In(location).Format("2006-01-02") == day {
+		if i+1 < end && displayTime(m.peopleState.activity[i+1]).Format("2006-01-02") == day {
 			lines = append(lines, "   │")
 		}
 	}
@@ -545,7 +548,7 @@ func (m Model) peopleInboxLines() []string {
 			}
 			latestReceived := "—"
 			if source.LatestReceivedAt != nil {
-				latestReceived = render.PeopleTime(*source.LatestReceivedAt)
+				latestReceived = render.PeopleTime(*source.LatestReceivedAt, m.peopleState.location)
 			}
 			lines = append(lines, fmt.Sprintf(
 				"%s%s  latest received %s  sent %d  received %d  conversations %d",
@@ -573,7 +576,7 @@ func (m Model) peopleInboxLines() []string {
 			lines = append(lines, fmt.Sprintf(
 				"%s%s  %d messages  %s", indicator,
 				textutil.SanitizeTerminal(title), conversation.MessageCount,
-				render.PeopleTime(conversation.LastMessageAt),
+				render.PeopleTime(conversation.LastMessageAt, m.peopleState.location),
 			))
 		}
 		return lines
