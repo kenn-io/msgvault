@@ -27,9 +27,10 @@ stores embeddings in the same database as the message archive.
 - PostgreSQL 16 is the tested target.
 - `UTF8` encoding with ICU support enables full accent-free matching in search
   filters, grouped views, people completion, contact candidates, organization
-  lookup, and meeting action items. Without ICU, `UTF8` databases fold only
-  Latin accents. Non-`UTF8` databases match by case only. Free-text terms
-  in metadata search ignore case but not accents on every PostgreSQL database.
+  lookup, activity timeline lookup by name, and meeting action items.
+  Without ICU, `UTF8` databases fold only Latin accents. Non-`UTF8` databases
+  match by case only. Free-text terms in metadata search ignore case but not
+  accents on every PostgreSQL database.
   The People directory and filename suggestions always ignore accents because
   msgvault matches them itself.
 - The `pgvector` extension must be available if `[vector].enabled = true`.
