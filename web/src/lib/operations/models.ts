@@ -6,7 +6,6 @@ import type {
   OperationRunSummary as GeneratedOperationRunSummary,
   OperationRunSummaryKind as GeneratedOperationKind,
   OperationRunSummaryLane as GeneratedOperationLane,
-  OperationRunSummaryState as GeneratedOperationState,
   OperationStatusResponse as GeneratedOperationStatusResponse,
   OperationUnavailableKind as GeneratedOperationUnavailableKind,
 } from '../api/generated/models';
@@ -21,7 +20,6 @@ export type OperationRunDetail = GeneratedOperationRunDetail;
 export type OperationRunSummary = GeneratedOperationRunSummary;
 export type OperationRunsResponse = GeneratedOperationRunsResponse;
 export type OperationStatusResponse = GeneratedOperationStatusResponse;
-export type OperationState = GeneratedOperationState;
 export type OperationUnavailableKind = GeneratedOperationUnavailableKind;
 
 export type OperationsURLState = Pick<ExploreURLState,
