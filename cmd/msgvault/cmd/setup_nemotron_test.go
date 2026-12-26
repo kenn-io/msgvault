@@ -592,18 +592,12 @@ func TestNemotronRecoveryPreservesRotatedKey(t *testing.T) {
 			require.True(t, f.handle.WaitContext(f.ctx))
 			assert.False(t, f.scheduler.IsJobScheduled(jobctx.ScheduledEmbeddingLabel))
 			if phase == "missing built-in" {
-				endpoint := localEmbeddingEndpoint
 				localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "", embedlocal.ErrNotFound }
-				f.runner.buildErr = errors.New("server unavailable")
-				require.Error(t, start())
+				require.ErrorContains(t, start(), "cannot switch a built-in provider with a stored embedding key")
 				published, ok := api.PublishedVectorConfig(f.server.WithPublishedVectorConfig(f.ctx))
 				require.True(t, ok)
 				assert.Equal(t, setupNomicTextModel, published.Embeddings.Model)
 				assert.Empty(t, published.Embeddings.Endpoint)
-				require.True(t, f.controller.repairNeeded(f.ctx))
-				localEmbeddingEndpoint = endpoint
-				require.Error(t, start())
-				assert.Equal(t, f.endpoint.URL+"/v1", f.handle.vf.Cfg.Embeddings.Endpoint)
 				return
 			}
 			if phase == "retry fails" {

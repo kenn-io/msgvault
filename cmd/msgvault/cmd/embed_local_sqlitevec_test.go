@@ -129,13 +129,18 @@ func TestLocalEmbeddingStatusDiscoversWithoutInstallation(t *testing.T) {
 }
 
 func TestLocalEmbeddingRuntimeRestoresMissingModel(t *testing.T) {
-	f := newLocalActivationFixture(t, setupNomicTextModel)
-	f.useBuiltin(t)
+	dir := t.TempDir()
+	oldDir, oldEndpoint, oldInstall := localEmbeddingsDir, localEmbeddingEndpoint, installLocalEmbeddings
+	t.Cleanup(func() {
+		localEmbeddingsDir, localEmbeddingEndpoint, installLocalEmbeddings = oldDir, oldEndpoint, oldInstall
+	})
+	localEmbeddingsDir = func() (string, error) { return dir, nil }
+	const endpoint = "http://127.0.0.1:4600/v1"
 	localEmbeddingEndpoint = func(_ context.Context, opts embedlocal.Options) (string, error) {
 		if opts.Executable == "" {
 			return "", embedlocal.ErrNotFound
 		}
-		return f.endpoint.URL, nil
+		return endpoint, nil
 	}
 	installLocalEmbeddings = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
 		approved, err := opts.Confirm(ctx, 100)
@@ -144,9 +149,10 @@ func TestLocalEmbeddingRuntimeRestoresMissingModel(t *testing.T) {
 		assert.True(t, opts.SkipGPUPacks)
 		return embedlocal.Installation{Executable: "restored"}, nil
 	}
-	cfg, err := resolveLocalVectorConfig(f.ctx, f.cfg.Vector)
+	cfg := vector.Config{Enabled: true, Embeddings: vector.EmbeddingsConfig{LocalOnly: true, Model: setupNomicTextModel, Dimension: 768}}
+	cfg, err := resolveLocalVectorConfig(t.Context(), cfg)
 	require.NoError(t, err)
-	assert.Equal(t, f.endpoint.URL, cfg.Embeddings.Endpoint)
+	assert.Equal(t, endpoint, cfg.Embeddings.Endpoint)
 }
 
 func TestLocalEmbeddingRuntimeInstallError(t *testing.T) {

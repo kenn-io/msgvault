@@ -1353,12 +1353,24 @@ func TestSetupProvidersLocalDownloadTransaction(t *testing.T) {
 }
 
 func TestSetupProvidersExplicitLocalSwitch(t *testing.T) {
-	for _, model := range []string{"nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5", "other-model"} {
-		t.Run(model, func(t *testing.T) {
+	for _, tc := range []struct {
+		model string
+		tty   bool
+	}{
+		{"nomic-embed-text", false},
+		{"nomic-embed-text:latest", false},
+		{"nomic-embed-text:v1.5", false},
+		{"other-model", true},
+		{"other-model", false},
+	} {
+		t.Run(fmt.Sprintf("%s/terminal=%t", tc.model, tc.tty), func(t *testing.T) {
+			model := tc.model
 			assert, require := assert.New(t), require.New(t)
 			content := setupProvidersMinimalConfig + "\n[chat]\nserver = \"http://ollama.example.com:11434\"\n"
 			content += fmt.Sprintf("\n[vector]\nenabled = true\n[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = %q\ndimension = 768\nmax_input_chars = 1000\ndocument_prefix = \"document: \"\nquery_prefix = \"query: \"\n", model)
 			fixture := newSetupProvidersFixture(t, content)
+			fixture.tty = tc.tty
+			fixture.confirm = true
 			before := fixture.load(t).Vector.GenerationFingerprint()
 			deps := fixture.deps(t)
 			deps.localEndpoint = func(_ context.Context, opts embedlocal.Options) (string, error) {
@@ -1368,8 +1380,13 @@ func TestSetupProvidersExplicitLocalSwitch(t *testing.T) {
 			command := newSetupProvidersCommand(deps)
 			var output bytes.Buffer
 			command.SetOut(&output)
-			command.SetErr(io.Discard)
-			command.SetArgs([]string{"--local-embeddings", "--yes", "--json"})
+			command.SetErr(&output)
+			command.SetIn(strings.NewReader(""))
+			args := []string{"--local-embeddings"}
+			if model != "other-model" {
+				args = append(args, "--yes", "--json")
+			}
+			command.SetArgs(args)
 			require.NoError(command.ExecuteContext(t.Context()))
 			after := fixture.load(t)
 			assert.True(after.Vector.Embeddings.LocalOnly)
@@ -1382,32 +1399,12 @@ func TestSetupProvidersExplicitLocalSwitch(t *testing.T) {
 				assert.Equal(1000, after.Vector.Embeddings.MaxInputChars)
 				assert.Equal(before, after.Vector.GenerationFingerprint())
 				build = "msgvault embeddings build --yes"
+			} else {
+				assert.Contains(output.String(), "search by meaning is unavailable until you rebuild the index")
+				assert.Contains(output.String(), "295000000 bytes")
+				assert.NotContains(output.String(), "[y/N]")
 			}
 			assert.Contains(output.String(), build)
-		})
-	}
-}
-
-func TestSetupProvidersDifferentModelLocalSwitchWithoutConfirmation(t *testing.T) {
-	for _, tty := range []bool{true, false} {
-		t.Run(fmt.Sprintf("terminal=%t", tty), func(t *testing.T) {
-			assert, require := assert.New(t), require.New(t)
-			fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig+`
-[vector]
-enabled = true
-[vector.embeddings]
-endpoint = "http://127.0.0.1:11434/v1"
-model = "other-model"
-dimension = 768
-`)
-			fixture.tty = tty
-			fixture.confirm = true
-			output, err := fixture.run(t, "providers", "--local-embeddings")
-			require.NoError(err, output)
-			assert.Contains(output, "search by meaning is unavailable until you rebuild the index")
-			assert.Contains(output, "295000000 bytes")
-			assert.NotContains(output, "[y/N]")
-			assert.True(fixture.load(t).Vector.Embeddings.LocalOnly)
 		})
 	}
 }

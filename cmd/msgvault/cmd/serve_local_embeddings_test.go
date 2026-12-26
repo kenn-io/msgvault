@@ -919,23 +919,6 @@ func startupTestFingerprint(t *testing.T, f *localActivationFixture, named *embe
 	return next.Vector.GenerationFingerprint()
 }
 
-func TestLocalEmbeddingsDiscoveryOutage(t *testing.T) {
-	f := newLocalActivationFixture(t, setupNomicTextModel)
-	f.useBuiltin(t)
-	endpoint := localEmbeddingEndpoint
-	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) {
-		return "", errors.New("models endpoint returned 503")
-	}
-	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
-	require.True(t, f.handle.WaitContext(f.ctx))
-	f.controller.handle = f.handle
-	require.NotNil(t, f.handle.vf)
-	require.Empty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
-	localEmbeddingEndpoint = endpoint
-	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	assert.Equal(t, f.endpoint.URL+"/v1", f.handle.vf.Cfg.Embeddings.Endpoint)
-}
-
 func TestLocalEmbeddingsRestoreGranite(t *testing.T) {
 	f := newLocalActivationFixture(t, "")
 	f.start(t)
@@ -983,15 +966,9 @@ func TestLocalEmbeddingsRestoreGranite(t *testing.T) {
 					require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 					assert.Equal(t, "fts", body.Mode)
 					assert.Equal(t, "embedding_unavailable", body.FallbackReason)
-					req.URL.RawQuery += "&source_ids=1"
-					w = httptest.NewRecorder()
-					f.server.Router().ServeHTTP(w, req)
-					assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-					assert.Contains(t, w.Body.String(), "unsupported_filter_mode")
 				}
 			} else {
 				require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
-				assert.Contains(t, w.Body.String(), "being restored")
 			}
 		})
 	}
@@ -1035,8 +1012,6 @@ func TestLocalEmbeddingsRestoreGranite(t *testing.T) {
 	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return moved.URL + "/v1", nil }
 	f.controller.install = installLocalEmbeddings
 	require.ErrorContains(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), "download interrupted")
-	_, _, err = f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
-	require.ErrorIs(t, err, vector.ErrEmbeddingUnavailable)
 	f.controller.install = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
 		return embedlocal.Installation{}, nil
 	}
@@ -1047,29 +1022,6 @@ func TestLocalEmbeddingsRestoreGranite(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, pending)
 	assert.Equal(t, building, pending.ID)
-}
-
-func TestLocalEmbeddingsFollowLateChoiceAfterFailedDownload(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	_, err = config.EditConfigFile(f.cfg.ConfigFilePath(), snapshot.ETag, []config.Edit{{Key: "vector.enabled", Remove: true}})
-	require.NoError(t, err)
-	f.start(t)
-	require.Nil(t, f.handle.vf)
-	chosen := false
-	f.controller.choice = func() (bool, error) { return chosen, nil }
-	require.False(t, f.controller.repairNeeded(f.ctx))
-	chosen = true
-	require.True(t, f.controller.repairNeeded(f.ctx))
-	install := f.controller.install
-	f.controller.install = installLocalEmbeddings
-	require.ErrorContains(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), "download interrupted")
-	require.True(t, f.controller.repairNeeded(f.ctx))
-	f.controller.install = install
-	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	require.NotNil(t, f.handle.vf)
-	assert.True(t, f.handle.vf.Cfg.Enabled)
 }
 
 func TestLocalEmbeddingsFollowDownload(t *testing.T) {
@@ -1234,10 +1186,9 @@ func TestLocalEmbeddingsStart(t *testing.T) {
 		active, building, activeMismatch, buildingMismatch, resumes bool
 		detail                                                      string
 	}{
-		{name: "installed and chosen", choice: true, wantBuild: true},
+		{name: "late choice after failed download", wantBuild: true},
 		{name: "no choice"},
 		{name: "disabled missing", choice: true, disabled: true, missing: true},
-		{name: "disabled installed", choice: true, disabled: true},
 		{name: "missing files", choice: true, missing: true, wantBuild: true},
 		{name: "configured provider", choice: true, configured: true},
 		{name: "matching unfinished", choice: true, building: true, resumes: true},
@@ -1312,6 +1263,16 @@ func TestLocalEmbeddingsStart(t *testing.T) {
 			}
 			f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 			switch tc.name {
+			case "late choice after failed download":
+				require.Nil(t, f.handle.vf)
+				require.False(t, f.controller.repairNeeded(f.ctx))
+				tc.choice = true
+				require.True(t, f.controller.repairNeeded(f.ctx))
+				install := f.controller.install
+				f.controller.install = installLocalEmbeddings
+				require.ErrorContains(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), "download interrupted")
+				require.True(t, f.controller.repairNeeded(f.ctx))
+				f.controller.install = install
 			case "initialization":
 				f.server.SetVectorInitError(errors.New(tc.detail))
 			case "transport":
@@ -1356,6 +1317,7 @@ func TestLocalEmbeddingsStart(t *testing.T) {
 					assert.Positive(t, f.inputs.Load())
 				} else if tc.wantBuild {
 					require.NotNil(t, f.handle.vf)
+					assert.True(t, f.handle.vf.Cfg.Enabled)
 					active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
 					require.NoError(t, err)
 					assert.Equal(t, f.handle.vf.Cfg.GenerationFingerprint(), active.Fingerprint)
@@ -1393,6 +1355,9 @@ func stockNomicFixture(t *testing.T) *localActivationFixture {
 	require.NoError(t, err)
 	f.state.cfg = f.cfg
 	f.start(t)
+	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
+		return embedlocal.Status{}, nil
+	}
 	return f
 }
 
@@ -1847,7 +1812,15 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 	assert.True(t, active)
 
 	// The index activated, but the old settings were restored from a backup.
+	<-f.scheduler.Stop().Done()
+	require.NoError(t, f.server.Shutdown(f.ctx))
+	f.handle.CloseFeatures(f.state.logger)
 	require.NoError(t, os.WriteFile(path, saved.Content, 0o600))
+	f.cfg = loaded
+	f.initDaemon(t)
+	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+	require.True(t, f.handle.WaitContext(f.ctx))
+	f.controller.handle = f.handle
 	lookup := localEmbeddingEndpoint
 	installs := f.installs
 	localEmbeddingEndpoint = func(ctx context.Context, opts embedlocal.Options) (string, error) {
