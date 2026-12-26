@@ -69,9 +69,18 @@ type invocation struct {
 type invocationContextKey struct{}
 
 func newInvocation() *invocation {
+	return newInvocationWithLogger(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
+}
+
+// newInvocationWithLogger uses the daemon's logger without reading process
+// stderr, which tests can redirect while background work is still running.
+func newInvocationWithLogger(logger *slog.Logger) *invocation {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	return &invocation{
 		restart:            new(atomic.Pointer[restartError]),
-		logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		logger:             logger,
 		sends:              &posthog.SendGroup{},
 		imapFolderAccounts: new(sync.Once),
 	}

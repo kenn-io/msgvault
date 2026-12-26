@@ -207,6 +207,30 @@ func TestParse_InvalidPartContentTypePreservesNameParameter(t *testing.T) {
 	assert.Equal([]byte("synthetic pdf bytes"), msg.Attachments[0].Content)
 }
 
+func TestParse_PreservesContentIDAsWritten(t *testing.T) {
+	for _, tc := range []struct{ name, header, want string }{
+		{"plain", "<image-1@x.example>", "image-1@x.example"},
+		{"plus", "<part1.abc+def@x.example>", "part1.abc+def@x.example"},
+		{"percent escape", "<part1%20abc@x.example>", "part1%20abc@x.example"},
+		{"surrounding whitespace", " \t<image-1@x.example> \t", "image-1@x.example"},
+		{"without brackets", "part1.abc+def@x.example", "part1.abc+def@x.example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte("MIME-Version: 1.0\r\n" +
+				"Content-Type: multipart/related; boundary=outer\r\n\r\n" +
+				"--outer\r\nContent-Type: text/html\r\n\r\n<p>body</p>\r\n" +
+				"--outer\r\nContent-Type: image/png\r\n" +
+				"Content-Disposition: inline\r\n" +
+				"Content-ID: " + tc.header + "\r\n\r\npng\r\n" +
+				"--outer--\r\n")
+
+			msg := mustParse(t, raw)
+			require.Len(t, msg.Attachments, 1)
+			assert.Equal(t, tc.want, msg.Attachments[0].ContentID)
+		})
+	}
+}
+
 func TestParse_InvalidPartContentTypePreservesContentIDAsInline(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
