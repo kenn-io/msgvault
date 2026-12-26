@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/syncstatus"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -550,7 +551,7 @@ func (s *Syncer) fullSyncRequestFingerprint() string {
 	if s.opts.RefreshLabels {
 		// Acquire-only prefixes have not observed archived memberships.
 		request += "\x00refresh-labels:v1"
-		version += ":refresh-labels:v1"
+		version += syncstatus.RefreshLabelsMarker + "v1"
 	}
 	return fmt.Sprintf("%s:%x", version, sha256.Sum256([]byte(request)))
 }

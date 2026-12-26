@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/loops"
+	"go.kenn.io/msgvault/internal/loops/freshness"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -38,9 +39,11 @@ type LoopItem struct {
 
 // LoopListResponse lists open loops oldest first.
 type LoopListResponse struct {
-	Items              []LoopItem `json:"items"`
-	Truncated          bool       `json:"truncated" doc:"True when more loops are open than limit returned"`
-	CoverageIncomplete bool       `json:"coverage_incomplete" doc:"True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue"`
+	BehindSources        []freshness.LoopBehindSource `json:"behind_sources" doc:"Email and chat accounts with an enabled sync schedule that never synced or last synced over 36 hours ago, so newer messages may be missing. person_id does not narrow this list."`
+	BehindSourcesUnknown bool                         `json:"behind_sources_unknown" doc:"True when sync times or schedules could not be read. behind_sources is then empty, but accounts may still be behind."`
+	Items                []LoopItem                   `json:"items"`
+	Truncated            bool                         `json:"truncated" doc:"True when more loops are open than limit returned"`
+	CoverageIncomplete   bool                         `json:"coverage_incomplete" doc:"True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue"`
 	// SkippedUnparseable counts stored originals the list could not parse. A reply in one of them may have settled a loop that still lists.
 	SkippedUnparseable int `json:"skipped_unparseable" doc:"Stored originals that failed to parse and were passed over; a reply in one may have settled a listed loop"`
 }
@@ -116,6 +119,14 @@ func (s *Server) loopStore(w http.ResponseWriter) (loops.Store, bool) {
 	return loopStore, ok
 }
 
+func (s *Server) behindLoopSources(ctx context.Context, now time.Time) ([]freshness.LoopBehindSource, error) {
+	status, ok := s.store.(SourceStatusStore)
+	if !ok {
+		return nil, errors.New("store cannot read sync times")
+	}
+	return freshness.Behind(ctx, status, s.cfg, now, s.scheduledSources)
+}
+
 func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 	loopStore, ok := s.loopStore(w)
 	if !ok {
@@ -139,16 +150,23 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "person_id and limit must be valid")
 		return
 	}
-	evidence := &gatedLoopEvidence{Store: loopStore, gate: s.operationGate}
-	result, err := loops.List(r.Context(), evidence, opts, s.clockNow().UTC())
+	now := s.clockNow().UTC()
+	// Freshness is advisory. A status lookup failure must not hide open loops.
+	behind, behindErr := s.behindLoopSources(r.Context(), now)
+	if behindErr != nil {
+		s.logger.Warn("failed to check account freshness for open loops", "error", behindErr)
+		behind = []freshness.LoopBehindSource{}
+	}
+	result, err := loops.List(r.Context(), &gatedLoopEvidence{Store: loopStore, gate: s.operationGate}, opts, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list open loops")
 		return
 	}
 	response := loopListResponse(result)
+	response.BehindSources, response.BehindSourcesUnknown = behind, behindErr != nil
 	for _, l := range result.Loops {
 		item := LoopItem{
-			Kind: l.Kind, AnchorMessageID: l.Anchor.ID, QuestionMessageIDs: loopQuestionIDs(l),
+			Kind: l.Kind, AnchorMessageID: l.Anchor.ID, QuestionMessageIDs: l.QuestionIDs(),
 			ConversationID: l.ConversationID, SourceID: l.SourceID,
 			Channel: string(l.Channel), Summary: l.Summary,
 			OwedSinceAt: l.OwedSince.UTC(), LastActivityAt: l.LastActivity.UTC(),
@@ -306,14 +324,6 @@ func (s *Server) applyLoopDecision(
 			AnchorMessageID: decision.AnchorMessageID, State: decision.State, SnoozedUntil: decision.SnoozedUntil,
 		})
 	}
-}
-
-func loopQuestionIDs(l loops.Loop) []int64 {
-	ids := make([]int64, len(l.Questions))
-	for i, q := range l.Questions {
-		ids[i] = q.ID
-	}
-	return ids
 }
 
 // optionalGateWait bounds how long a read request waits for the operation gate
