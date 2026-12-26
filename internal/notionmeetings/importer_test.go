@@ -1571,7 +1571,7 @@ func TestImporterArchivesMetadataWhileContentIsPending(t *testing.T) {
 		WHERE m.source_message_id = 'meeting-1'
 	`).Scan(&body))
 	assert.Contains(body, "Weekly planning")
-	assert.Contains(body, "When: 2026-08-29 10:00 - 10:30")
+	assert.Contains(body, "When: 2026-08-29 10:00 UTC - 10:30 UTC")
 	assert.NotContains(body, "Summary:")
 	assert.NotContains(body, "Notes:")
 	assert.NotContains(body, "Transcript:")

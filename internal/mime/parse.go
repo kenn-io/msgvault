@@ -56,6 +56,7 @@ type Message struct {
 	ListID          string
 	AutoSubmitted   string
 	AutoRespond     string
+	XAutoreply      string
 	Precedence      string
 	ListUnsubscribe bool
 	// AuthenticationResults is the topmost header of that name. The receiving
@@ -63,9 +64,11 @@ type Message struct {
 	AuthenticationResults string
 	HasCalendarPart       bool
 	HasReactionPart       bool
+	IsReadReceipt         bool
 	References            []string
 	BodyText              string
 	BodyHTML              string
+	TextParts             []Attachment // text that isn't a named file, in the order it was written
 	CalendarParts         []CalendarPart
 	Attachments           []Attachment
 	Errors                []string // Non-fatal parsing errors
@@ -133,10 +136,12 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 		BodyHTML:        env.HTML,
 		AutoSubmitted:   env.GetHeader("Auto-Submitted"),
 		AutoRespond:     env.GetHeader("X-Autorespond"),
+		XAutoreply:      env.GetHeader("X-Autoreply"),
 		Precedence:      env.GetHeader("Precedence"),
 		ListUnsubscribe: len(env.GetHeaderValues("List-Unsubscribe")) > 0,
 		HasCalendarPart: hasCalendarPart(root),
 		HasReactionPart: hasReactionPart(root),
+		IsReadReceipt:   isReadReceipt(root),
 	}
 
 	if msg.BodyText == "" && msg.BodyHTML != "" {
@@ -167,6 +172,9 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	}
 
 	msg.Attachments = collectAttachments(env)
+	for _, p := range root.DepthMatchAll(func(p *enmime.Part) bool { return isBodyPart(p) || p.Parent == nil && p.FirstChild == nil }) {
+		msg.TextParts = append(msg.TextParts, makeAttachment(p, false))
+	}
 	msg.CalendarParts = calendarParts(root, calendars)
 
 	// Collect any parsing errors
@@ -227,6 +235,7 @@ func salvageHeaders(raw []byte) *Message {
 		ListID:          NormalizeListID(firstHeader(headers, "list-id")),
 		AutoSubmitted:   firstHeader(headers, "auto-submitted"),
 		AutoRespond:     firstHeader(headers, "x-autorespond"),
+		XAutoreply:      firstHeader(headers, "x-autoreply"),
 		Precedence:      firstHeader(headers, "precedence"),
 		ListUnsubscribe: len(headers["list-unsubscribe"]) > 0,
 

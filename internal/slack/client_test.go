@@ -13,6 +13,7 @@ func testClient(t *testing.T, f *fakeSlack) *Client {
 	t.Helper()
 	srv := f.serve()
 	c := NewClient(srv.URL, "xoxp-test")
+	c.http.Transport = srv.Client().Transport
 	c.disableRateLimits()
 	return c
 }

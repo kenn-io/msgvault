@@ -215,11 +215,9 @@ func (s *Store) cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, c
 			return nil, nil, nil, nil, nil, err
 		}
 		if user != nil {
-			match := cardDAVIMessageCloudID.FindStringSubmatch(*user)
-			if match == nil {
+			if value = cardDAVIMessageCloudPhone(*user); value == "" {
 				continue
 			}
-			value = match[1]
 		}
 		key, ok := cardDAVParticipantAddressFromIdentifier(kind, value)
 		if !ok {

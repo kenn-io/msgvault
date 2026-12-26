@@ -598,7 +598,7 @@ func (h *Handlers) SearchMetadata(ctx context.Context, req contract.Request) (*c
 		q.AccountIDs = []int64{*selection.SourceID}
 	}
 
-	var filter query.MessageFilter
+	filter := query.MessageFilter{HideDeletedFromSource: true}
 	selection.ApplyToFilter(&filter)
 
 	if grouped != nil {
@@ -684,6 +684,7 @@ func (h *Handlers) SearchMessageBodies(ctx context.Context, req contract.Request
 	if err := selection.ApplyToQuery(q); err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
+	q.HideDeleted = true
 
 	if len(q.TextTerms) == 0 {
 		return contract.ErrorResult(

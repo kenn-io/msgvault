@@ -10,7 +10,7 @@ import (
 	"fmt"
 
 	"github.com/duckdb/duckdb-go/v2"
-	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/kit/search/textmatch"
 
 	// Exit with a message instead of crashing on CPUs DuckDB cannot run on.
 	_ "go.kenn.io/msgvault/internal/cpucheck"
@@ -71,23 +71,23 @@ func ClassifyStatement(conn *sql.Conn, query string) (StatementKind, error) {
 	return kind, err
 }
 
-type duckAccentFold struct{ varchar duckdb.TypeInfo }
+type duckTextFold struct{ varchar duckdb.TypeInfo }
 
-func (f duckAccentFold) Config() duckdb.ScalarFuncConfig {
+func (f duckTextFold) Config() duckdb.ScalarFuncConfig {
 	return duckdb.ScalarFuncConfig{InputTypeInfos: []duckdb.TypeInfo{f.varchar}, ResultTypeInfo: f.varchar}
 }
 
-func (duckAccentFold) Executor() duckdb.ScalarFuncExecutor {
+func (duckTextFold) Executor() duckdb.ScalarFuncExecutor {
 	return duckdb.ScalarFuncExecutor{RowExecutor: func(values []driver.Value) (any, error) {
 		value, ok := values[0].(string)
 		if !ok {
 			return nil, fmt.Errorf("msgvault_fold: expected string, got %T", values[0])
 		}
-		return textutil.FoldAccents(value), nil
+		return textmatch.Fold(value), nil
 	}}
 }
 
-// RegisterFold installs the same Latin accent folding used by SQLite.
+// RegisterFold installs the same text folding used by SQLite.
 func RegisterFold(ctx context.Context, db *sql.DB) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -98,8 +98,18 @@ func RegisterFold(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("create VARCHAR type for msgvault_fold: %w", err)
 	}
-	if err := duckdb.RegisterScalarUDF(conn, "msgvault_fold", duckAccentFold{varchar}); err != nil {
+	if err := duckdb.RegisterScalarUDF(conn, "msgvault_fold", duckTextFold{varchar}); err != nil {
 		return fmt.Errorf("register msgvault_fold: %w", err)
 	}
 	return nil
+}
+
+// DecimalText returns the exact plain-number text of a DECIMAL value scanned
+// from DuckDB. It reports false for any other value.
+func DecimalText(value any) (string, bool) {
+	decimal, ok := value.(duckdb.Decimal)
+	if !ok {
+		return "", false
+	}
+	return decimal.String(), true
 }

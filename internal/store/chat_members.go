@@ -269,13 +269,23 @@ func (s *Store) rebuildChatMembersContext(ctx context.Context) error {
 	})
 }
 
+// ChatMembersPendingContext reports whether any chat membership updates are
+// queued for refresh. It runs one indexed read and takes no write lock.
+func (s *Store) ChatMembersPendingContext(ctx context.Context) (bool, error) {
+	var dirty bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_members_dirty)`).Scan(&dirty); err != nil {
+		return false, fmt.Errorf("check chat members projection: %w", err)
+	}
+	return dirty, nil
+}
+
 // RefreshChatMembersContext applies queued chat changes before discovery
 // reads the projection. A clean projection costs one indexed read and takes
 // no write lock.
 func (s *Store) RefreshChatMembersContext(ctx context.Context) error {
-	var dirty bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_members_dirty)`).Scan(&dirty); err != nil {
-		return fmt.Errorf("check chat members projection: %w", err)
+	dirty, err := s.ChatMembersPendingContext(ctx)
+	if err != nil {
+		return err
 	}
 	if !dirty {
 		return nil

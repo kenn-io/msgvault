@@ -239,6 +239,30 @@ func TestHealICSNames(t *testing.T) {
 	}
 }
 
+func TestHealCalDAVAfterICSTextV1(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("caldav", "archive")
+	require.NoError(t, err)
+	raw := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\nBEGIN:VEVENT\r\nDTSTAMP:20270101T000000Z\r\nUID:class\r\nDTSTART:20270105T150000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+	items, err := store.PrepareCalendarResource(raw, "UTC")
+	require.NoError(t, err)
+	_, err = st.PersistICalendarContext(ctx, src.ID, items)
+	require.NoError(t, err)
+	rows, err := st.ScanArchivedRawMessagesContext(ctx, src.ID, "ics", 0, 2)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	id := rows[0].MessageID
+	old := sql.NullString{String: "When: 2027-01-05 15:00", Valid: true}
+	require.NoError(t, st.RepairMessageBodyContext(ctx, id, old, sql.NullString{}))
+	require.NoError(t, st.MarkMigrationApplied(LedgerKey(src.SourceType, src.Identifier, "ics-text-v1")))
+
+	Heal(ctx, slog.Default(), st, src)
+	body, err := st.GetMessageBodyText(ctx, id)
+	require.NoError(t, err)
+	assert.Contains(t, body, "When: 2027-01-05 15:00 UTC")
+}
+
 func TestRepairCalDAVFloatingDuration(t *testing.T) {
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)

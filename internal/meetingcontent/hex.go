@@ -58,16 +58,13 @@ func decodeHex(raw []byte) Content {
 	if len(notes) > 0 {
 		content.Notes = Section{State: StateAvailable, Text: strings.Join(notes, "\n")}
 	}
-	var lines []string
 	for _, entry := range m.Entries {
 		offset := float64(entry.StartMS) / 1000
 		end := time.UnixMilli(m.Manifest.CreatedAtMS + entry.EndMS).UTC()
 		content.Transcript.Segments = append(content.Transcript.Segments, Segment{Speaker: m.Manifest.Speaker(entry.Source), Text: entry.Text, OffsetSeconds: &offset, EndedAt: &end})
-		lines = append(lines, FormatTranscriptLine(time.Duration(entry.StartMS)*time.Millisecond, m.Manifest.Speaker(entry.Source), entry.Text))
 	}
-	if len(lines) > 0 {
+	if len(m.Entries) > 0 {
 		content.Transcript.State = StateAvailable
-		content.Transcript.Text = strings.Join(lines, "\n")
 	}
 	if m.TranscriptState == "missing" {
 		content.Transcript.State = StateUnavailable
@@ -77,7 +74,7 @@ func decodeHex(raw []byte) Content {
 	}
 	if m.TranscriptPartial {
 		content.Transcript.Reason = "hex_partial"
-		if len(lines) == 0 {
+		if len(m.Entries) == 0 {
 			content.Transcript.State = StateUnavailable
 		}
 	}

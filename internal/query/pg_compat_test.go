@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 // TestQueryEngine_PostgresPortability exercises the three SQL shapes
@@ -413,6 +414,54 @@ func TestQueryEngine_ListIDCaseInsensitiveParity(t *testing.T) {
 	assert.Equal(t, int64(2), subRows[0].Count)
 }
 
+// TestQueryEngine_ListIDFilterCaseOnly verifies that list: and -list: ignore
+// case only, keeping accented and unaccented characters distinct.
+func TestQueryEngine_ListIDFilterCaseOnly(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("gmail", "list-case-only@example.test")
+	require.NoError(err)
+	conversationID, err := st.EnsureConversation(t.Context(), src.ID, "list-case-only-thread", "List case only")
+	require.NoError(err)
+
+	addMessage := func(sourceMessageID, listID string) int64 {
+		messageID, upsertErr := st.UpsertMessage(&store.Message{
+			ConversationID:  conversationID,
+			SourceID:        src.ID,
+			SourceMessageID: sourceMessageID,
+			MessageType:     "email",
+			ListID:          sql.NullString{String: listID, Valid: true},
+			SentAt:          sql.NullTime{Time: time.Date(2024, 7, 1, 9, 0, 0, 0, time.UTC), Valid: true},
+			Subject:         sql.NullString{String: sourceMessageID, Valid: true},
+			SizeEstimate:    100,
+		})
+		require.NoError(upsertErr)
+		return messageID
+	}
+
+	plain := addMessage("list-plain", "<cafe.first.example.org>")
+	accented := addMessage("list-accented", "<CAFÉ.second.example.org>")
+
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	ctx := t.Context()
+
+	for expr, want := range map[string][]int64{
+		"list:café":  {accented},
+		"-list:café": {plain},
+		"list:cafe":  {plain},
+		"-list:cafe": {accented},
+	} {
+		rows, searchErr := engine.SearchFast(ctx, search.Parse(expr), query.MessageFilter{}, 10, 0)
+		require.NoError(searchErr, expr)
+		got := make([]int64, 0, len(rows))
+		for _, row := range rows {
+			got = append(got, row.ID)
+		}
+		assert.ElementsMatch(t, want, got, expr)
+	}
+}
+
 // TestQueryEngine_FTSBodySearch is the regression guard for cf-4: on
 // PostgreSQL, query.Engine.Search must take the tsvector FTS path
 // (search_fts @@ to_tsquery), not the subject/snippet LIKE fallback. The bug
@@ -740,6 +789,29 @@ var pipeORAggregateCases = []struct {
 	{query: "message_type:sms subject:receipt | invoice", wantDefault: 2, wantAll: 3, wantSMS: 2},
 	{query: "invoice | account:missing@example.org", wantDefault: 1, wantAll: 2, wantSMS: 1},
 	{query: "invoice | subject:receipt", wantDefault: 1, wantAll: 3, wantSMS: 2},
+}
+
+func TestAggregateByRecipientName_CountsMessageOncePerName(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	reader := f.EnsureParticipant("reader@example.net", "Reader", "example.net")
+	other := f.EnsureParticipant("other@example.net", "Reader", "example.net")
+	first := f.CreateMessage("to-only")
+	second := f.CreateMessage("to-and-cc")
+	require.NoError(t, f.Store.ReplaceMessageRecipients(first, "to", []int64{reader}, []string{"Reader"}))
+	require.NoError(t, f.Store.ReplaceMessageRecipients(second, "to", []int64{reader}, []string{"Reader"}))
+	require.NoError(t, f.Store.ReplaceMessageRecipients(second, "cc", []int64{reader, other}, []string{"Reader", "Reader"}))
+	require.NoError(t, f.Store.UpsertAttachment(t.Context(), second, "file.txt", "text/plain", "file.txt", "", 75))
+
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	rows, err := engine.Aggregate(t.Context(), query.ViewRecipientNames, query.DefaultAggregateOptions())
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "Reader", rows[0].Key)
+	assert.Equal(t, int64(2), rows[0].Count)
+	assert.Equal(t, int64(2000), rows[0].TotalSize)
+	assert.Equal(t, int64(75), rows[0].AttachmentSize)
+	assert.Equal(t, int64(1), rows[0].AttachmentCount)
 }
 
 func TestQueryEngineRelevancePages(t *testing.T) {

@@ -99,7 +99,7 @@ func TestArchiveSnapshot(t *testing.T) {
 	assert.Equal([]meetingarchive.Person{{Name: "Alice Example", Email: "alice@example.com"}}, snapshot.Attendees)
 	assert.Equal(RawFormat, snapshot.RawFormat)
 	assert.Equal("Weekly sync\n"+
-		"When: 2026-09-01 14:00 - 14:45\n"+
+		"When: 2026-09-01 14:00 UTC - 14:45 UTC\n"+
 		"Attendees: Carol Example, Alice Example\n"+
 		"\n"+
 		"Summary:\n"+
@@ -154,7 +154,7 @@ func TestArchiveSnapshotOmitsFallbackNotesFromSummary(t *testing.T) {
 	snapshot, err := meeting.ArchiveSnapshot(7, "mac", "you@example.com", time.UTC)
 	require.NoError(err)
 
-	assert.Equal("Weekly sync\nWhen: 2026-09-01 14:00 - 14:45\n\nTranscript:\n[10:00:01] You: hello", snapshot.Body)
+	assert.Equal("Weekly sync\nWhen: 2026-09-01 14:00 UTC - 14:45 UTC\n\nTranscript:\n[10:00:01] You: hello", snapshot.Body)
 	var metadata map[string]any
 	require.NoError(json.Unmarshal(snapshot.Metadata, &metadata))
 	assert.Equal(false, metadata["has_summary"])
@@ -170,14 +170,14 @@ func TestArchiveSnapshotTimes(t *testing.T) {
 	byDuration.DurationSeconds = 600
 	snapshot, err := byDuration.ArchiveSnapshot(7, "mac", "you@example.com", time.UTC)
 	require.NoError(err)
-	assert.Contains(snapshot.Body, "When: 2026-09-01 14:00 - 14:10\n")
+	assert.Contains(snapshot.Body, "When: 2026-09-01 14:00 UTC - 14:10 UTC\n")
 
 	backwards := sampleMeeting()
 	backwards.EndTime = "2026-09-01T13:00:00Z"
 	backwards.DurationSeconds = 0
 	snapshot, err = backwards.ArchiveSnapshot(7, "mac", "you@example.com", time.UTC)
 	require.NoError(err)
-	assert.Contains(snapshot.Body, "When: 2026-09-01 14:00\n")
+	assert.Contains(snapshot.Body, "When: 2026-09-01 14:00 UTC\n")
 
 	untitled := sampleMeeting()
 	untitled.Title = "  "

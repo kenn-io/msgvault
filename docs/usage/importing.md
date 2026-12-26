@@ -464,19 +464,26 @@ file is idempotent, and it resumes from checkpoints by default. If you
 first imported it with `--no-attachments`, a rerun without that flag doesn't add
 the attachments.
 
-Importing a later export of the same mailbox under the same identifier adds only
-new mail. A message whose Message-ID, date, and sender match one already imported
-from a PST is skipped and gets the folder's label. The archived copy keeps the
-attachments it has, even if the later export's differ. With
-`[sync] archive_remote_images` on, its missing remote images are still fetched,
-unless you pass `--no-attachments`.
+Importing a later export of the same mailbox under the same identifier adds new
+mail and missing attachments. An email matches one already imported from a PST
+when their Message-ID, date, sender, subject, and text are the same and either
+one's files are all in the other's. It isn't added again. It gets the folder's
+label, and the attachments it lacks, for example after `--no-attachments`, are
+added to it without losing saved ones. Importing a PST again keeps attachments
+added since. With `[sync] archive_remote_images` on, missing remote images are
+still fetched. `--no-attachments` adds neither attachments nor images.
 
-If the archived copy is missing attachments, because you used `--no-attachments`
-or the import couldn't save them, a later export that has them all adds the
-message again as a complete copy. The incomplete copy stays, so you see the
-message twice. On a SQLite archive, `msgvault deduplicate` hides the incomplete
-copy. For attachments listed under "Not imported", you can instead import the
-original PST again with `--no-resume`, which adds them to the archived message.
+An inline text or HTML file that has no name is saved as an attachment called
+`attachment`.
+
+An email whose subject or text differs is kept as a separate email. So is one
+that matches otherwise when each copy has a file the other lacks: msgvault can't
+tell whether they are the same email, and combining them could put one email's
+files on another. You may then see the same email twice.
+
+A later export that can't read some attachments lists them under "Not imported",
+even if the saved email already has them. Entries for the first PST stay listed
+until that PST is imported again with `--no-resume`.
 
 A message is also added again if it has no date, or no Message-ID that msgvault
 can save (missing, malformed, or over 2,600 bytes). If an earlier import stored
