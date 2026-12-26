@@ -5653,7 +5653,7 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	part, ok := entry.Parts[cidParam]
+	part, ok := entry.Lookup(cidParam)
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "Inline part not found")
 		return
