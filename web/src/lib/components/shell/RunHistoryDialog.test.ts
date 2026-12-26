@@ -65,14 +65,14 @@ describe('Past runs', () => {
   });
 
   it('says the photo models are downloading after Build visual index', async () => {
-    const message = 'Downloading photo models (about 650 MB). Search again once ready.';
+    const message = 'Downloading photo models (about 650 MB). Photos are indexed once the download finishes.';
     const client = createAPIClient(async input => {
       const path = new URL((input as Request).url).pathname;
       if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
       if (path === '/api/v1/operations/runs') return Response.json({ runs: [run], membership_revision: 1, unavailable_kinds: [] });
       if (path === `/api/v1/operations/runs/${run.id}`) return Response.json({ ...run, supported_actions: ['visual_build'] });
       if (path === '/api/v1/multimodal/status') return Response.json({ ...visualStatus, local: true });
-      if (path === '/api/v1/multimodal/build') return Response.json({ error: 'visual_search_not_ready', message }, { status: 503 });
+      if (path === '/api/v1/multimodal/build') return Response.json({ error: 'visual_models_downloading', message }, { status: 503 });
       throw new Error(`Unexpected request: ${path}`);
     });
     const controller = new OperationsController(client); controllers.push(controller);
@@ -81,8 +81,9 @@ describe('Past runs', () => {
       state: { ...defaultOperationsState(), operationRunID: run.id },
       onNavigate: vi.fn(), onclose: vi.fn(), onConfigure: vi.fn(), onAnnounce });
     await fireEvent.click(await screen.findByRole('button', { name: 'Build visual index' }));
-    await vi.waitFor(() => expect(onAnnounce).toHaveBeenCalledWith(message));
-    expect(screen.getByRole('alert').textContent).toBe(message);
+    await vi.waitFor(() => expect(onAnnounce).toHaveBeenCalledWith(message.replace(' MB', '\u00a0MB')));
+    expect(screen.getByRole('status').textContent).toBe(message.replace(' MB', '\u00a0MB'));
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it.each([

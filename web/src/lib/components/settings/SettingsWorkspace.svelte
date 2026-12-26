@@ -148,6 +148,7 @@
   }
   let error = $state('');
   let buildError = $state('');
+  let buildNotice = $state('');
   // The start action whose build failed, so its button offers Retry while the error shows.
   let buildFailedID = $state('');
   let activeCategory = $state(untrack(() => category));
@@ -336,6 +337,7 @@
     if (building[id]) return;
     building[id] = true;
     buildError = '';
+    buildNotice = '';
     buildFailedID = '';
     try {
       const operation = run();
@@ -370,7 +372,8 @@
     void build(action.id, async () => {
       if (action.id === 'messages') return createExploreAPI(client).runCoverageAction('build_index', coverage?.status ?? 'unavailable');
       const result = await runOperationAction(action.id, client, action.confirms);
-      if (result.outcome !== 'succeeded') throw new Error(result.message);
+      if (result.outcome === 'pending') buildNotice = result.message ?? '';
+      else if (result.outcome !== 'succeeded') throw new Error(result.message);
     });
   }
   // Retries a failed local search build by finishing or topping up the index, as setup does.
@@ -793,6 +796,7 @@
           {/if}
           {#if error}<p class="notice notice--error" role="alert">{error}</p>{/if}
           {#if buildError && (activeId === 'overview' || (activeId === 'search' && searchTabRow && buildFailedID === 'messages'))}<p class="notice notice--error" role="alert">{buildError}</p>{/if}
+          {#if buildNotice && activeId === 'overview'}<InlineNotice tone="info" message={buildNotice} />{/if}
           {#if pendingRestart || inference.status?.pending_restart}
             <div class="restart-notice"><InlineNotice tone="warning" message={unsaved ? 'Restart pending. Save or discard your unsaved changes first, because restarting reloads Settings.' : restarting ? "Restarting msgvault… This page reconnects when it's back. If it doesn't, start msgvault again on its computer." : restartError || 'Restart pending.'} actions={restarting || unsaved ? undefined : [{ label: restartError ? 'Retry' : 'Restart now', onclick: () => void restartDaemon() }]} /></div>
           {/if}

@@ -201,7 +201,7 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 				if generation.State == store.VisualGenerationRetired {
 					return visual.ErrSearchNotReady
 				}
-				if err := setup(ctx); err != nil {
+				if err := setup(ctx, "Search again once ready."); err != nil {
 					return err
 				}
 				if _, err := sched.StartJob("multimodal-attachments", false); err != nil {
@@ -221,7 +221,7 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 			if _, err := currentVisualGeneration(runCtx, vf.Visual); err != nil {
 				return err
 			}
-			if err := setup(runCtx); err != nil {
+			if err := setup(runCtx, "Photos are indexed once the download finishes."); err != nil {
 				return err
 			}
 		}
@@ -282,16 +282,17 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 	})
 }
 
-// builtinVisualSetup returns nil when the caller can index immediately.
-func builtinVisualSetup(server *api.Server, sched *scheduler.Scheduler, builtin *visual.BuiltinProvider, logger *slog.Logger) func(context.Context) error {
+// builtinVisualSetup returns nil when the caller can index immediately. While
+// models download, its message ends with what the caller should expect next.
+func builtinVisualSetup(server *api.Server, sched *scheduler.Scheduler, builtin *visual.BuiltinProvider, logger *slog.Logger) func(context.Context, string) error {
 	var pending atomic.Bool
-	return func(ctx context.Context) error {
+	return func(ctx context.Context, next string) error {
 		if err := builtin.Connect(ctx); !errors.Is(err, visual.ErrModelsMissing) {
 			return err
 		}
-		message := "Downloading photo models (about 650 MB). Search again once ready."
+		message := "Downloading photo models (about 650 MB). "
 		if builtin.DownloadFailed() {
-			message = "The last photo model download failed. Trying again (about 650 MB). Search again once ready."
+			message = "The last photo model download failed. Trying again (about 650 MB). "
 		}
 		if pending.CompareAndSwap(false, true) && !server.StartPhotoDownload(func(ctx context.Context) {
 			defer pending.Store(false)
@@ -305,7 +306,7 @@ func builtinVisualSetup(server *api.Server, sched *scheduler.Scheduler, builtin 
 		}) {
 			return visual.ErrSearchNotReady
 		}
-		return visual.SetupError(message)
+		return visual.SetupError(message + next)
 	}
 }
 

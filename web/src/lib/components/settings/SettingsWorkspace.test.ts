@@ -1110,15 +1110,19 @@ it('requests a built-in visual build without consent and warns if the provider b
 });
 
 it('says the photo models are downloading after Build visual index', async () => {
-  const message = 'Downloading photo models (about 650 MB). Search again once ready.';
+  const message = 'Downloading photo models (about 650 MB). Photos are indexed once the download finishes.';
+  let builds = 0;
   const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
     if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
     if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local: true });
-    if (request.url.endsWith('/multimodal/build')) return Response.json({ error: 'visual_search_not_ready', message }, { status: 503 });
+    if (request.url.endsWith('/multimodal/build')) return builds++ ? Response.json(visualStatus) : Response.json({ error: 'visual_models_downloading', message }, { status: 503 });
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   await fireEvent.click(await screen.findByRole('button', { name: 'Build visual index, Visual search' }));
   await screen.findByText(message);
+  expect(screen.queryByRole('alert')).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Build visual index, Visual search' }));
+  await vi.waitFor(() => expect(screen.queryByText(message)).toBeNull());
 });
 
 it('keeps feature rows during refresh and recovers from a later status failure', async () => {

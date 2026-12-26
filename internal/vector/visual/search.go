@@ -156,6 +156,15 @@ type SetupError string
 func (n SetupError) Error() string { return string(n) }
 func (n SetupError) Unwrap() error { return ErrSearchNotReady }
 
+// BuildNotReadyCode is the API code for a build that stopped with
+// ErrSearchNotReady: a model download it started is not a failure.
+func BuildNotReadyCode(err error) string {
+	if _, ok := errors.AsType[SetupError](err); ok {
+		return "visual_models_downloading"
+	}
+	return "visual_search_not_ready"
+}
+
 func (s *SearchService) notReady(ctx context.Context) error {
 	if s.setup == nil {
 		return ErrSearchNotReady

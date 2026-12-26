@@ -787,8 +787,8 @@ func TestVisualHTTPBuildConsent(t *testing.T) {
 
 			response = serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", `{"consent":false}`)
 			require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
-			assert.Contains(t, response.Body.String(), "visual_search_not_ready")
-			assert.Contains(t, response.Body.String(), "Downloading photo models (about 650 MB).")
+			assert.Contains(t, response.Body.String(), "visual_models_downloading")
+			assert.Contains(t, response.Body.String(), "Downloading photo models (about 650 MB). Photos are indexed once the download finishes.")
 			assert.Empty(t, visualOperationRuns(t, st))
 			close(release)
 			require.Eventually(t, func() bool {

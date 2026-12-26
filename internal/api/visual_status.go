@@ -204,7 +204,7 @@ func (s *Server) runVisualOperation(
 	}
 	if err := run(r.Context(), scope); err != nil {
 		if errors.Is(err, visual.ErrSearchNotReady) {
-			writeError(w, http.StatusServiceUnavailable, "visual_search_not_ready", err.Error())
+			writeError(w, http.StatusServiceUnavailable, visual.BuildNotReadyCode(err), err.Error())
 			return
 		}
 		writeError(w, http.StatusBadGateway, errorCode, err.Error())

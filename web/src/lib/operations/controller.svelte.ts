@@ -45,6 +45,7 @@ export class OperationsController {
   private actionPending = $state<OperationAction>();
   private actionConflict = $state<string | null>(null);
   private actionError = $state<string | null>(null);
+  private actionNotice = $state<string | null>(null);
 
   private readonly client: APIClient;
   private filters: OperationsURLState = defaultOperationsState();
@@ -90,7 +91,8 @@ export class OperationsController {
       restartRequired: this.restartRequired,
       actionPending: this.actionPending ?? null,
       actionConflict: this.actionConflict,
-      actionError: this.actionError
+      actionError: this.actionError,
+      actionNotice: this.actionNotice
     });
   }
 
@@ -229,6 +231,7 @@ export class OperationsController {
   async runAction(action: OperationAction, confirmed = false): Promise<OperationActionOutcome> {
     if (this.disposed || this.actionPending) return 'discarded';
     if (!this.advertisedActions().has(action)) {
+      this.actionNotice = null;
       this.actionError = 'This operation is not currently available.';
       return 'failed';
     }
@@ -240,6 +243,7 @@ export class OperationsController {
     this.actionPending = action;
     this.actionConflict = null;
     this.actionError = null;
+    this.actionNotice = null;
     let reconcile = false;
     let uncertain = false;
     let outcome: OperationActionOutcome = 'succeeded';
@@ -249,6 +253,7 @@ export class OperationsController {
       reconcile = true;
       outcome = result.outcome;
       if (outcome === 'conflict') this.actionConflict = result.message ?? null;
+      else if (outcome === 'pending') this.actionNotice = result.message ?? null;
       else this.actionError = result.message ?? null;
     } catch {
       if (this.ownsAction(request, generation, context)) {
@@ -398,6 +403,7 @@ export class OperationsController {
     this.actionPending = undefined;
     this.actionConflict = null;
     this.actionError = null;
+    this.actionNotice = null;
   }
 
   private cancelPage(): void {

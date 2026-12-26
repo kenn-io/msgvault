@@ -44,7 +44,7 @@ func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
 				if tc.missing {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusServiceUnavailable)
-					_, _ = io.WriteString(w, `{"error":"visual_search_not_ready","message":"Downloading photo models (about 650 MB). Search again once ready."}`)
+					_, _ = io.WriteString(w, `{"error":"visual_models_downloading","message":"Downloading photo models (about 650 MB). Photos are indexed once the download finishes."}`)
 					return
 				}
 				if !tc.builtin && !tc.yes {
@@ -77,7 +77,7 @@ func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
 			err := multimodalBuildCmd.RunE(cmd, nil)
 
 			if tc.missing {
-				require.ErrorContains(t, err, "Downloading photo models (about 650 MB).")
+				require.ErrorContains(t, err, "Downloading photo models (about 650 MB). Photos are indexed once the download finishes.")
 			} else if tc.builtin || tc.yes {
 				require.NoError(t, err)
 			} else {
