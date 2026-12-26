@@ -93,11 +93,17 @@ func whenLine(n *Note) string {
 	if n.CalendarEvent == nil || n.CalendarEvent.ScheduledStartTime.IsZero() {
 		return ""
 	}
-	start := n.CalendarEvent.ScheduledStartTime
-	if end := n.CalendarEvent.ScheduledEndTime; !end.IsZero() {
-		return "When: " + start.Format("2006-01-02 15:04") + " - " + end.Format("15:04")
+	format := func(t time.Time, layout string) string {
+		if t.Location() == bareDate {
+			return t.Format(time.DateOnly)
+		}
+		return t.Format(layout)
 	}
-	return "When: " + start.Format("2006-01-02 15:04")
+	line := "When: " + format(n.CalendarEvent.ScheduledStartTime, "2006-01-02 15:04 MST")
+	if end := n.CalendarEvent.ScheduledEndTime; !end.IsZero() {
+		line += " - " + format(end, "15:04 MST")
+	}
+	return line
 }
 
 // noteStartIn is noteStartTime, except that a start with no time of day is the

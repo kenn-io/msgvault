@@ -24,7 +24,7 @@ func buildBody(m *Meeting, tr *Transcript, loc *time.Location) string {
 	}
 	writeLine(meetingTitle(m, loc))
 	if start := m.StartedAt(); !start.IsZero() {
-		writeLine("When: " + start.UTC().Format("2006-01-02 15:04"))
+		writeLine("When: " + start.UTC().Format("2006-01-02 15:04 MST"))
 	}
 
 	var names []string

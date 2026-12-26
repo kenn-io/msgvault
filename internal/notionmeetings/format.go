@@ -157,9 +157,9 @@ func (h *HydratedMeeting) times() (time.Time, time.Time) {
 
 func (h *HydratedMeeting) body(title string, start, end time.Time) string {
 	lines := []string{title}
-	when := "When: " + start.UTC().Format("2006-01-02 15:04")
+	when := "When: " + start.UTC().Format("2006-01-02 15:04 MST")
 	if !end.IsZero() {
-		when += " - " + end.UTC().Format("15:04")
+		when += " - " + end.UTC().Format("15:04 MST")
 	}
 	lines = append(lines, when)
 	if len(h.AttendeeLabels) > 0 {
