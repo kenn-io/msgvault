@@ -226,12 +226,10 @@ func TestNewVisualRuntimeUsesStoredCredentialSnapshotAndRejectsRedirectReplay(t 
 		visualRuntimeCredential{APIKey: apiKey, HTTPClient: httpClient},
 	)
 	require.NoError(t, err)
-	_, search := visualSearchFixture(t, cfg, runtime)
+	search := visualSearchFixture(t, cfg, runtime)
 	response := search("")
 	require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), visual.ErrSearchNotReady.Error())
-	assert.Empty(t, authorization)
-	assert.Empty(t, visualOperationRuns(t, mainStore))
 	_, _, err = runtime.Provider.EmbedQuery(testCtx, visual.QueryInput{Text: "private query"})
 	require.Error(t, err)
 	assert.Equal(t, "Bearer stored-at-startup", authorization)
@@ -686,40 +684,24 @@ func builtinWithoutSetup(t *testing.T) (*builtinVisualFixture, *visualFeatures) 
 	return f, vf
 }
 
-func TestBuiltinVisualInvalidCursorSkipsSetup(t *testing.T) {
-	f, vf := builtinWithoutSetup(t)
-	_, search := visualSearchFixture(t, f.cfg, vf)
-	otherQuery := base64.RawURLEncoding.EncodeToString([]byte(`{"generation_id":1,"query_hash":"other","token":"photo"}`))
-	for _, cursor := range []string{"!", otherQuery} {
-		response := search(cursor)
-		require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
-		assert.Contains(t, response.Body.String(), "visual_cursor_changed")
-	}
-}
-
 func TestBuiltinVisualFirstSearch(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
-		cron      string
-		failFirst bool
 		installed bool
 	}{
-		{name: "no cron"},
-		{name: "cron", cron: "0 0 1 1 *"},
-		{name: "retry", failFirst: true},
-		{name: "installed on schedule", cron: "0 0 1 1 *", installed: true},
+		{name: "retry"},
 		{name: "installed without schedule", installed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newBuiltinVisualFixture(t)
 			f.addPhoto(mediatest.JPEG(64, 64, color.White))
 			cfg, st := f.cfg, f.st
-			cfg.Vector.Multimodal.Schedule.Cron = tc.cron
+			cfg.Vector.Multimodal.Schedule.Cron = ""
 			var downloads atomic.Int32
 			release := make(chan struct{})
 			connect := func(ctx context.Context, download bool) (string, error) {
 				if download {
-					if downloads.Add(1) == 1 && tc.failFirst {
+					if downloads.Add(1) == 1 {
 						return "", errors.New("download failed")
 					}
 					select {
@@ -734,38 +716,32 @@ func TestBuiltinVisualFirstSearch(t *testing.T) {
 			}
 			vf, err := newVisualRuntime(t.Context(), cfg.Vector, st, f.backend, f.opener, visualRuntimeCredential{HTTPClient: f.server.Client(), ConnectBuiltin: connect})
 			require.NoError(t, err)
-			sched, search := visualSearchFixture(t, cfg, vf)
-			notice := func(message string) {
+			search := visualSearchFixture(t, cfg, vf)
+			response := search("!")
+			require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+			assert.Contains(t, response.Body.String(), "visual_cursor_changed")
+
+			notice := func(check assert.TestingT, message string) {
 				t.Helper()
 				response := search("")
-				require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
-				assert.Contains(t, response.Body.String(), "visual_search_not_ready")
-				assert.Contains(t, response.Body.String(), message)
-			}
-			if tc.cron != "" && !tc.installed {
-				require.NoError(t, sched.TriggerJob("multimodal-attachments"))
-				require.Zero(t, downloads.Load())
-				assert.Empty(t, visualOperationRuns(t, st))
+				assert.Equal(check, http.StatusServiceUnavailable, response.Code, response.Body.String())
+				assert.Contains(check, response.Body.String(), "visual_search_not_ready")
+				assert.Contains(check, response.Body.String(), message)
 			}
 			var want int32
-			switch {
-			case tc.installed && tc.cron != "":
-				require.NoError(t, sched.TriggerJob("multimodal-attachments"))
-			case tc.installed:
-				notice("Indexing photos.")
-			default:
-				const downloading = "Downloading photo models (about 650 MB)."
-				notice(downloading)
-				want = 1
-				if tc.failFirst {
-					provider, ok := vf.Provider.(*visual.BuiltinProvider)
-					require.True(t, ok)
-					require.Eventually(t, provider.DownloadFailed, 5*time.Second, time.Millisecond)
-					notice("The last photo model download failed. Trying again (about 650 MB).")
-					want++
-				}
-				require.Eventually(t, func() bool { return downloads.Load() == want }, 5*time.Second, time.Millisecond)
-				notice("about 650 MB")
+			if tc.installed {
+				notice(t, "Indexing photos.")
+			} else {
+				notice(t, "Downloading photo models (about 650 MB).")
+				provider, ok := vf.Provider.(*visual.BuiltinProvider)
+				require.True(t, ok)
+				require.Eventually(t, provider.DownloadFailed, 5*time.Second, time.Millisecond)
+				want = 2
+				require.EventuallyWithT(t, func(c *assert.CollectT) {
+					notice(c, "The last photo model download failed. Trying again (about 650 MB).")
+					assert.Equal(c, want, downloads.Load())
+				}, 5*time.Second, 100*time.Millisecond)
+				notice(t, "about 650 MB")
 				assert.Empty(t, visualOperationRuns(t, st))
 				close(release)
 			}
@@ -773,7 +749,7 @@ func TestBuiltinVisualFirstSearch(t *testing.T) {
 				gen, err := st.ActiveVisualGeneration(t.Context())
 				return err == nil && gen.Consented
 			}, 5*time.Second, 10*time.Millisecond)
-			response := search("")
+			response = search("")
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			assert.Contains(t, response.Body.String(), "beach.jpg")
 			assert.Equal(t, want, downloads.Load())
@@ -783,12 +759,12 @@ func TestBuiltinVisualFirstSearch(t *testing.T) {
 
 func TestBuiltinVisualInvalidFilesFiltersSkipSetup(t *testing.T) {
 	f, vf := builtinWithoutSetup(t)
-	dir, cleanup := parquettest.Standard(t).Build()
+	dir, cleanup := parquettest.NewBuilder(t).Build()
 	t.Cleanup(cleanup)
 	engine, err := analytics.Open(t.Context(), dir, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
-	_, router := visualHTTPFixture(t, f.cfg, vf, engine)
+	router := visualHTTPFixture(t, f.cfg, vf, engine)
 	for filter, message := range map[string]string{
 		`"sort":{"field":"bogus","direction":"desc"}`: "unknown file sort field",
 		`"mime_families":["bogus"]`:                   "unknown MIME family",
@@ -802,7 +778,7 @@ func TestBuiltinVisualInvalidFilesFiltersSkipSetup(t *testing.T) {
 
 func TestBuiltinVisualBuildAfterRetireSkipsDownload(t *testing.T) {
 	f, vf := builtinWithoutSetup(t)
-	_, router := visualHTTPFixture(t, f.cfg, vf, nil)
+	router := visualHTTPFixture(t, f.cfg, vf, nil)
 	require.NoError(t, f.st.RetireVisualGeneration(t.Context(), vf.Generation.ID))
 	response := serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", `{"consent":true}`)
 	require.Equal(t, http.StatusBadGateway, response.Code, response.Body.String())

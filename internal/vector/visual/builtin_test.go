@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"net/http"
@@ -103,12 +104,25 @@ func TestBuiltinProviderReconnects(t *testing.T) {
 }
 
 func TestBuiltinDocumentConnectPreservesCancellation(t *testing.T) {
-	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
-		t.Run(cause.Error(), func(t *testing.T) {
-			p := NewBuiltinProvider(func(context.Context, bool) (string, error) { return "", cause }, nil, "test")
+	for _, tc := range []struct {
+		name  string
+		cause error
+	}{
+		{"canceled", context.Canceled},
+		{"deadline exceeded", context.DeadlineExceeded},
+		{"models missing", ErrModelsMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewBuiltinProvider(func(_ context.Context, download bool) (string, error) {
+				assert.False(t, download)
+				return "", tc.cause
+			}, nil, "test")
 			_, err := p.EmbedDocuments(t.Context(), nil)
-			require.ErrorIs(t, err, cause)
+			require.ErrorIs(t, err, tc.cause)
 			require.ErrorIs(t, err, ErrProviderConfiguration)
+			if errors.Is(tc.cause, ErrModelsMissing) {
+				assert.ErrorContains(t, err, "Run an image search or build the visual index")
+			}
 		})
 	}
 }
@@ -135,59 +149,47 @@ func TestBuiltinJPEGOrientationAndTransparency(t *testing.T) {
 }
 
 func TestBuiltinConnectWaitHonorsCancellation(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		started := make(chan struct{})
-		release := make(chan struct{})
-		done := make(chan error, 1)
-		p := NewBuiltinProvider(func(context.Context, bool) (string, error) {
-			close(started)
-			<-release
-			return "http://example.test/v1", nil
-		}, nil, "test")
-		go func() { done <- p.Connect(t.Context()) }()
-		<-started
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		result := make(chan error, 1)
-		go func() { result <- p.Connect(ctx) }()
-		synctest.Wait()
-		var err error
-		select {
-		case err = <-result:
-		default:
-			assert.Fail(t, "waiting connect ignored cancellation")
-		}
-		close(release)
-		require.NoError(t, <-done)
-		require.ErrorIs(t, err, context.Canceled)
-	})
-}
-
-func TestBuiltinDocumentMissingModels(t *testing.T) {
-	p := NewBuiltinProvider(func(_ context.Context, download bool) (string, error) {
-		assert.False(t, download)
-		return "", ErrModelsMissing
-	}, nil, "test")
-	_, err := p.EmbedDocuments(t.Context(), nil)
-	require.ErrorIs(t, err, ErrProviderConfiguration)
-	assert.ErrorContains(t, err, "Run an image search or build the visual index")
-}
-
-func TestBuiltinConnectDuringDownload(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		release := make(chan struct{})
-		p := NewBuiltinProvider(func(_ context.Context, download bool) (string, error) {
-			assert.True(t, download)
-			<-release
-			return "http://example.test/v1", nil
-		}, nil, "test")
-		done := make(chan error, 1)
-		go func() { done <- p.Download(t.Context()) }()
-		synctest.Wait()
-		err := p.Connect(t.Context())
-		close(release)
-		require.ErrorIs(t, err, ErrModelsMissing)
-		require.NoError(t, <-done)
-		assert.NoError(t, p.Connect(t.Context()))
-	})
+	for _, tc := range []struct {
+		name     string
+		download bool
+		want     error
+	}{
+		{"canceled while connecting", false, context.Canceled},
+		{"during download", true, ErrModelsMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				release := make(chan struct{})
+				p := NewBuiltinProvider(func(_ context.Context, download bool) (string, error) {
+					assert.Equal(t, tc.download, download)
+					<-release
+					return "http://example.test/v1", nil
+				}, nil, "test")
+				start := p.Connect
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.download {
+					start = p.Download
+				} else {
+					cancel()
+				}
+				done := make(chan error, 1)
+				go func() { done <- start(t.Context()) }()
+				synctest.Wait()
+				result := make(chan error, 1)
+				go func() { result <- p.Connect(ctx) }()
+				synctest.Wait()
+				var err error
+				select {
+				case err = <-result:
+				default:
+					assert.Fail(t, "connect blocked")
+				}
+				close(release)
+				require.NoError(t, <-done)
+				require.ErrorIs(t, err, tc.want)
+				assert.NoError(t, p.Connect(t.Context()))
+			})
+		})
+	}
 }

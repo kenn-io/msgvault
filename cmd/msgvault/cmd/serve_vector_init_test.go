@@ -737,6 +737,7 @@ func startVisualHTTPServer(t *testing.T, name string, configure func(*visualFeat
 func TestVisualHTTPBuildConsent(t *testing.T) {
 	for _, provider := range []string{"hosted", "built-in"} {
 		t.Run(provider, func(t *testing.T) {
+			var downloaded bool
 			srv, st := startVisualHTTPServer(t, provider+"-consent", func(vf *visualFeatures) {
 				vf.PolicyFingerprint = "test-policy"
 				if provider == "built-in" {
@@ -744,6 +745,7 @@ func TestVisualHTTPBuildConsent(t *testing.T) {
 						if !download {
 							return "", visual.ErrModelsMissing
 						}
+						downloaded = true
 						return "http://example.test/v1", nil
 					}, nil, "visual-status-builtin")
 				}
@@ -776,6 +778,7 @@ func TestVisualHTTPBuildConsent(t *testing.T) {
 
 			response = serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", `{"consent":false}`)
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.True(t, downloaded)
 			assert.Len(t, visualOperationRuns(t, st), 1)
 		})
 	}
@@ -1132,15 +1135,15 @@ func TestBuiltinVisualBackgroundSkipsMissingModels(t *testing.T) {
 	require.ErrorIs(t, sched.TriggerJob("multimodal-attachments"), visual.ErrModelsMissing)
 }
 
-func visualSearchFixture(t *testing.T, cfg *config.Config, vf *visualFeatures) (*scheduler.Scheduler, func(string) *httptest.ResponseRecorder) {
+func visualSearchFixture(t *testing.T, cfg *config.Config, vf *visualFeatures) func(string) *httptest.ResponseRecorder {
 	t.Helper()
-	sched, router := visualHTTPFixture(t, cfg, vf, nil)
-	return sched, func(cursor string) *httptest.ResponseRecorder {
+	router := visualHTTPFixture(t, cfg, vf, nil)
+	return func(cursor string) *httptest.ResponseRecorder {
 		return serveVisualOperationRequest(t, router, "/api/v1/search/attachments/visual", fmt.Sprintf(`{"text":"beach","limit":10,"cursor":%q}`, cursor))
 	}
 }
 
-func visualHTTPFixture(t *testing.T, cfg *config.Config, vf *visualFeatures, engine query.Engine) (*scheduler.Scheduler, http.Handler) {
+func visualHTTPFixture(t *testing.T, cfg *config.Config, vf *visualFeatures, engine query.Engine) http.Handler {
 	t.Helper()
 	sched := scheduler.New(nil)
 	logger := testDiscardLogger()
@@ -1150,5 +1153,5 @@ func visualHTTPFixture(t *testing.T, cfg *config.Config, vf *visualFeatures, eng
 		<-sched.Stop().Done()
 	})
 	publishVisualVectorFeatures(vf.Archive, srv, sched, &vectorFeatures{Visual: vf}, &invocation{cfg: cfg, logger: logger})
-	return sched, srv.Router()
+	return srv.Router()
 }
