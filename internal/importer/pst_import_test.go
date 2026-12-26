@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	pstlib "github.com/mooijtech/go-pst/v6/pkg"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	pstreader "go.kenn.io/msgvault/internal/pst"
@@ -182,4 +183,49 @@ func TestImportPstCanceledDuringSetup(t *testing.T) {
 	})
 	require.ErrorIs(t, err, context.Canceled)
 	assert.NotContains(t, logs.String(), "level=WARN")
+}
+
+func TestRecoveredLegacyNames(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	setPstFiles(t, nil, "original.bin")
+	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+	_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), "UPDATE attachments SET source_part_key = NULL, attachment_role = 'unknown', role_source = 'unknown'")
+	require.NoError(t, err)
+	readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
+		a := pstFile("original.bin")
+		a.Filename = "other.bin"
+		return []pstreader.AttachmentEntry{a, pstFile("original.bin")}, nil
+	}
+	_, err = ImportPst(t.Context(), st, laterPstExport(t), opts)
+	require.NoError(t, err)
+	_, before := pstCounts(t, st)
+	require.Equal(t, map[string]int{"original.bin": 17, "other.bin": 17}, before)
+	_, err = st.RepairHistoricalAttachmentRolesBatch(t.Context(), 100)
+	require.NoError(t, err)
+	_, after := pstCounts(t, st)
+	assert.Equal(t, before, after)
+}
+
+func TestRecoveredInvite(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	setPstFiles(t, pstreader.ErrAttachmentsOverLimit)
+	setPstHeaders(t, func(id string) string {
+		return "Message-ID: <" + id + "@example.test>\r\nFrom: organizer@example.test\r\nDate: Mon, 6 Jul 2015 10:00:00 +0000"
+	})
+	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+	_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
+	require.NoError(t, err)
+	readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
+		return []pstreader.AttachmentEntry{{Filename: "invite.ics", MIMEType: "text/calendar; method=REQUEST", Content: []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:meeting@example.test\r\nDTSTART:20270302T120000Z\r\nORGANIZER:mailto:organizer@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")}}, nil
+	}
+	later, err := ImportPst(t.Context(), st, laterPstExport(t), opts)
+	require.NoError(t, err)
+	require.Zero(t, later.MessagesAdded)
+	_, files := pstCounts(t, st)
+	require.Equal(t, 17, files["invite.ics"])
+	var events int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages WHERE message_type='calendar_event'").Scan(&events))
+	assert.Positive(t, events)
 }

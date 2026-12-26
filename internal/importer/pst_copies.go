@@ -27,7 +27,7 @@ func updateEarlierCopy(
 		}
 	}
 	parsed, _ := mime.ParseWithRecovery(raw, "(MIME parse error)")
-	err := addMissingFiles(context.WithoutCancel(ctx), st, attachmentsDir, messageID, parsed.Attachments, exported)
+	err := errors.Join(addMissingFiles(context.WithoutCancel(ctx), st, attachmentsDir, messageID, parsed.Attachments, exported), st.RefreshSavedEmailCalendarContext(context.WithoutCancel(ctx), messageID, parsed))
 	if images == nil || attachmentsDir == "" {
 		return err
 	}
@@ -53,7 +53,7 @@ func addMissingFiles(ctx context.Context, st *store.Store, attachmentsDir string
 	for _, f := range files {
 		row, err := prepareAttachment(attachmentsDir, &f, true)
 		if row != nil {
-			for slices.ContainsFunc(saved, func(r store.AttachmentRef) bool { return r.SourcePartKey == row.SourcePartKey }) {
+			for slices.ContainsFunc(saved, func(r store.AttachmentRef) bool { return partKeyTaken(r, row) }) {
 				row.SourcePartKey += ":" + row.ContentHash
 			}
 			row.KeepUnkeyed = true
@@ -64,6 +64,13 @@ func addMissingFiles(ctx context.Context, st *store.Store, attachmentsDir string
 		}
 	}
 	return errs
+}
+
+// partKeyTaken also reserves an unkeyed row's bytes, or role repair would give
+// that row the new row's key and merge the two.
+func partKeyTaken(saved store.AttachmentRef, row *store.AttachmentWrite) bool {
+	return saved.SourcePartKey == row.SourcePartKey ||
+		saved.SourcePartKey == "" && saved.ContentHash == row.ContentHash && !strings.HasSuffix(row.SourcePartKey, ":"+row.ContentHash)
 }
 
 // archiveEarlierImages archives the remote images the saved message's own HTML
