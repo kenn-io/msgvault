@@ -81,9 +81,8 @@ func (e *Engine) Explore(ctx context.Context, request query.ExploreRequest) (*qu
 	fastPath := !e.exploreFastPathDisabled
 	firstPage := fastPath && conditions == "true" && request.Search.Mode == query.SearchNone &&
 		request.Page.Offset == 0 && len(request.Sort) == 1 && request.Sort[0].Direction == query.SortDirectionDesc
-	var fingerprint string
+	fingerprint := state.DatasetFingerprint
 	if firstPage {
-		fingerprint = e.CurrentCacheFingerprint()
 		page := e.firstPage.Load()
 		if page != nil && page.fingerprint == fingerprint && page.response.CacheRevision == state.Revision() && page.limit >= limit {
 			return copyExplorePage(page.response, limit), nil
