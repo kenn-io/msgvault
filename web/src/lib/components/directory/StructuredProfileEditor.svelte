@@ -255,7 +255,8 @@
           contact_points: {
             add: [
               {
-                ...keep(currentContact, ['uri']),
+                // The link names the old value, and exports prefer it.
+                ...(sameDiscriminator() && contactValue.trim() === currentContact?.original_value.trim() ? keep(currentContact, ['uri']) : {}),
                 address_kind: contactKind,
                 original_value: contactValue.trim(),
                 ...(serviceSlug.trim() ? { service_slug: serviceSlug.trim() } : {}),
