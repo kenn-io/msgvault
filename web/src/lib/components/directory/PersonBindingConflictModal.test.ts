@@ -102,7 +102,7 @@ describe('PersonBindingConflictModal', () => {
 
     expect(onSuccess).toHaveBeenCalledOnce();
     expect(getFlashes()).toMatchObject([
-      { message: expect.stringMatching(/add or update.*open Synthetic One's profile.*Publish to address book.*turn on Publish person to CardDAV/s), durationMs: 60_000 },
+      { message: expect.stringMatching(/add or update.*open Synthetic One's profile.*Publish to address book.*turn on the switch under CardDAV publication/s), durationMs: 60_000 },
     ]);
   });
 
