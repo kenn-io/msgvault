@@ -9,7 +9,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -948,33 +947,6 @@ func (s *Server) buildSettingsResponse(
 	}, nil
 }
 
-// credentialBinding ties an endpoint setting to the credential that gets sent
-// to it. When the endpoint's origin changes, the stored credential must not
-// silently follow: it is cleared unless the same PATCH explicitly provides a
-// replacement, so a retained secret can never be replayed to a new
-// destination after restart.
-type credentialBinding struct {
-	endpointKey     string
-	credentialKey   string
-	currentEndpoint func(*config.Config) string
-	credentialSet   func(*config.Config) bool
-}
-
-var credentialBindings = []credentialBinding{
-	{
-		endpointKey:     "integrations.tasks.endpoint",
-		credentialKey:   "integrations.tasks.api_key",
-		currentEndpoint: func(c *config.Config) string { return c.Integrations.Tasks.Endpoint },
-		credentialSet:   func(c *config.Config) bool { return c.Integrations.Tasks.APIKey != "" },
-	},
-	{
-		endpointKey:     "integrations.kata.endpoint",
-		credentialKey:   "integrations.kata.api_key",
-		currentEndpoint: func(c *config.Config) string { return c.Integrations.Kata.Endpoint },
-		credentialSet:   func(c *config.Config) bool { return c.Integrations.Kata.APIKey != "" },
-	},
-}
-
 // storedCredentialBinding ties an endpoint setting to the write-only provider
 // credential bound to its origin in the credential store. When a PATCH moves
 // the endpoint to a different origin, the stored credential is deleted in the
@@ -1048,59 +1020,6 @@ func deleteStoredCredentials(
 	return credentials, nil
 }
 
-// endpointOrigin reduces an endpoint to the destination that would receive
-// credentials: scheme plus host for URLs with a host, the socket or opaque
-// path otherwise, and the trimmed raw value when it is not a URL. Values that
-// cannot be proven to name the same destination compare as different, which
-// errs toward clearing the credential.
-func endpointOrigin(endpoint string) string {
-	trimmed := strings.TrimSpace(endpoint)
-	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.Scheme == "" {
-		return trimmed
-	}
-	scheme := strings.ToLower(parsed.Scheme)
-	if parsed.Host != "" {
-		// IPv6 interface zones are case-sensitive destination identities.
-		host, zone, zoned := strings.Cut(parsed.Host, "%")
-		origin := scheme + "://" + strings.ToLower(host)
-		if zoned {
-			origin += "%" + zone
-		}
-		return origin
-	}
-	return scheme + "://" + parsed.Opaque + parsed.Path
-}
-
-// credentialSeveranceEdits returns the extra edits that clear stored
-// credentials whose endpoint origin is being changed by this PATCH without an
-// explicit credential update alongside it.
-func credentialSeveranceEdits(current *config.Config, edits []config.Edit) []config.Edit {
-	byKey := make(map[string]any, len(edits))
-	for _, edit := range edits {
-		byKey[edit.Key] = edit.Value
-	}
-	var severance []config.Edit
-	for _, binding := range credentialBindings {
-		endpointValue, endpointEdited := byKey[binding.endpointKey]
-		if !endpointEdited {
-			continue
-		}
-		endpoint, ok := endpointValue.(string)
-		if !ok || endpointOrigin(endpoint) == endpointOrigin(binding.currentEndpoint(current)) {
-			continue
-		}
-		if _, credentialEdited := byKey[binding.credentialKey]; credentialEdited {
-			continue
-		}
-		if !binding.credentialSet(current) {
-			continue
-		}
-		severance = append(severance, config.Edit{Key: binding.credentialKey, Value: ""})
-	}
-	return severance
-}
-
 func settingsEdits(current *config.Config, updates []SettingUpdate) ([]config.Edit, bool, error) {
 	definitions := settingsDefinitionByKey()
 	seen := make(map[string]struct{}, len(updates))
@@ -1162,7 +1081,7 @@ func settingsEdits(current *config.Config, updates []SettingUpdate) ([]config.Ed
 		}
 		restartRequired = restartRequired || definition.restartRequired
 	}
-	edits = append(edits, credentialSeveranceEdits(current, edits)...)
+	edits = append(edits, config.CredentialSeveranceEdits(current, edits)...)
 	return edits, restartRequired, nil
 }
 
