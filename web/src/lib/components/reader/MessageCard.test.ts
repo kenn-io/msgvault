@@ -133,9 +133,9 @@ describe('MessageCard', () => {
     expect(screen.getByText('Reactions: like ×2 dislike')).toBeTruthy();
   });
 
-  it('keeps the sender of a collapsed chat card whole', () => {
+  it('drops the address from a collapsed chat sender', () => {
     const chat = render(MessageCard, { message: detail({ messageType: 'slack', sender: 'Alice <alice@example.com>' }), expanded: false });
-    expect(chat.container.querySelector('.collapsed-sender')?.textContent).toBe('Alice <alice@example.com>');
+    expect(chat.container.querySelector('.collapsed-sender')?.textContent).toBe('Alice');
   });
 
   it('renders the expanded header directly: sender, recipients, date, subject, then the body', async () => {

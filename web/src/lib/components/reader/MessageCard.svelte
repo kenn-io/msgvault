@@ -81,7 +81,7 @@
   );
   // Only an address like <ana@x.com> is dropped; <Europe> is part of the name.
   const stripAddress = (name: string) => name.replace(/\s*<[^<>@\s]+@[^<>\s]+>\s*$/, '').trim();
-  const senderName = $derived((isMail ? stripAddress(message.sender) : message.sender) || message.sender);
+  const senderName = $derived(stripAddress(message.sender) || message.sender);
   const firstRecipient = $derived(stripAddress(message.recipientParticipants?.[0]?.display ?? message.recipients[0] ?? ''));
   const otherRecipients = $derived(Math.max(0, (message.recipientParticipants?.length ?? message.recipients.length) - 1));
 </script>
@@ -195,7 +195,7 @@
     <IdentityAvatar label={message.sender || '?'} size={24} />
     <span class="collapsed-content">
       <span class="collapsed-line">
-        <span class="collapsed-sender" class:chat={!isMail}>{senderName || 'Unknown sender'}</span>
+        <span class="collapsed-sender">{senderName || 'Unknown sender'}</span>
         {#if message.isDraft}<Chip size="xs" tone="warning">Draft</Chip>{/if}
         {#if isMail && firstRecipient}
           <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
@@ -280,7 +280,6 @@
   .collapsed-sender {
     flex: none;
     max-width: 220px;
-    &.chat { max-width: min(220px, 40%); }
     overflow: hidden;
     color: var(--text-primary);
     font-size: var(--font-size-sm);
