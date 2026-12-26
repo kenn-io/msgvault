@@ -22,7 +22,7 @@
   } from '../../explore/models';
   import type { LoadFailure } from '../../explore/loader.svelte';
   import { EXPLORE_COLUMNS } from '../../explore/labels';
-  import { providerMailboxStatus } from '../../explore/mailbox-state';
+  import { isDeletedFromSource, providerMailboxStatus } from '../../explore/mailbox-state';
   import { DEFAULT_EXPLORE_COLUMNS, isEmailMessageType } from '../../explore/models';
   import type { ExploreSelectionState } from '../../explore/state.svelte';
   import { rebaseVirtualScroll, RowGeometry, scrollPositionAnchor, tableViewportHeight } from '../../theme/preferences.svelte';
@@ -583,8 +583,13 @@
                 />
               {/if}
             {:else if column === 'title'}
-              {#if row.is_draft}
-                <span class="draft-title"><strong>{row.title || '(untitled)'}</strong><Chip size="xs" tone="warning">Draft</Chip></span>
+              {@const deleted = isDeletedFromSource(row)}
+              {#if row.is_draft || deleted}
+                <span class="marked-title">
+                  <strong>{row.title || '(untitled)'}</strong>
+                  {#if row.is_draft}<Chip size="xs" tone="warning">Draft</Chip>{/if}
+                  {#if deleted}<Chip size="xs" tone="danger">Deleted from source</Chip>{/if}
+                </span>
               {:else}
                 <strong>{row.title || '(untitled)'}</strong>
               {/if}
@@ -861,18 +866,18 @@
   }
 
   /* The title gives way first, so a long one never hides the chip. */
-  .draft-title {
+  .marked-title {
     display: flex;
     align-items: center;
     gap: var(--space-2);
   }
 
-  .draft-title strong {
+  .marked-title strong {
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  .draft-title :global(.kit-chip) {
+  .marked-title :global(.kit-chip) {
     flex: none;
   }
 

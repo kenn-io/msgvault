@@ -427,6 +427,7 @@
       relatedMessageId: message.related_message_id,
       fromMe: message.is_from_me,
       isDraft: message.is_draft,
+      deletedFromSource: Boolean(message.deleted_at),
       bodyOmitted: message.body_omitted,
       linkedMessageIds: message.linked_message_ids,
       body: message.body,

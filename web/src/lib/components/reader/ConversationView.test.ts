@@ -266,6 +266,15 @@ describe('ConversationView', () => {
     expect(await screen.findByText('Draft')).toBeTruthy();
   });
 
+  it('marks a message the window reports as deleted at the source', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 1, messages: [{ ...message(1), deleted_at: '2026-02-01T00:00:00Z' }],
+      has_before: false, has_after: false, total: 1
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 1, titleAnchorId: 1 });
+    expect(await screen.findByText('Deleted from source')).toBeTruthy();
+  });
+
   it('passes linked message IDs from the window to the card', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
       id: 7, anchor_id: 1, messages: [{ ...message(1), linked_message_ids: [8] }],

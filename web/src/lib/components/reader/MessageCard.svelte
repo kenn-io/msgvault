@@ -94,6 +94,7 @@
           <span class="sender-line">
             <strong class="sender"><PersonLink name={message.sender || 'Unknown sender'} participantID={message.senderParticipantID} {onOpenPerson} /></strong>
             {#if message.isDraft}<Chip size="xs" tone="warning">Draft</Chip>{/if}
+            {#if message.deletedFromSource}<Chip size="xs" tone="danger">Deleted from source</Chip>{/if}
           </span>
           <time datetime={message.allDayDate || message.sentAt} data-mono>{formatShortDateTime(message.sentAt, message.allDayDate)}</time>
         </span>
@@ -186,6 +187,7 @@
     <IdentityAvatar label={message.sender || '?'} size={24} />
     <span class="collapsed-sender">{senderName || 'Unknown sender'}</span>
     {#if message.isDraft}<Chip size="xs" tone="warning">Draft</Chip>{/if}
+    {#if message.deletedFromSource}<Chip size="xs" tone="danger">Deleted from source</Chip>{/if}
     {#if isMail && firstRecipient}
       <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
     {/if}

@@ -48,6 +48,15 @@ describe('MessageCard', () => {
     expect(screen.queryByText('Draft')).toBeNull();
   });
 
+  it('marks a source-deleted message when expanded and collapsed', async () => {
+    const { rerender } = render(MessageCard, { message: detail({ deletedFromSource: true }), expanded: true });
+    expect(screen.getByText('Deleted from source')).toBeTruthy();
+    await rerender({ message: detail({ deletedFromSource: true }), expanded: false });
+    expect(screen.getByText('Deleted from source')).toBeTruthy();
+    await rerender({ message: detail(), expanded: false });
+    expect(screen.queryByText('Deleted from source')).toBeNull();
+  });
+
   it('links each imported linked message under the header, beside the meeting link', () => {
     render(MessageCard, { message: detail({ relatedMessageId: 5, linkedMessageIds: [8, 9] }), expanded: true });
     const links = screen.getAllByRole('link');

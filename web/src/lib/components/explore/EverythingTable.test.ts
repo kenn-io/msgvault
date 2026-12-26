@@ -59,6 +59,23 @@ describe('EverythingTable', () => {
     expect(screen.getByText('Draft').closest('td')?.textContent).toContain('Unsent');
   });
 
+  it.each(['table', 'cards'] as const)('marks source-deleted messages in the %s layout, but not a chat with some deleted', (layout) => {
+    render(EverythingTable, {
+      layout,
+      rows: [
+        row(1, { kind: 'email', title: 'Kept' }),
+        row(2, { kind: 'email', title: 'Gone', deleted_from_source: true }),
+        row(3, { kind: 'conversation', message_type: 'whatsapp', title: 'Partly gone', deleted_from_source: true })
+      ]
+    });
+    const marked = screen.getByText('Deleted from source').closest('tr')!;
+    expect(marked.textContent).toContain('Gone');
+    if (layout === 'table') {
+      expect(marked.textContent).not.toContain('unknown');
+      expect(screen.getByText('Kept').closest('tr')?.textContent).toContain('Inbox unknown · Read status unknown');
+    }
+  });
+
   it('sorts by the Time header on wide screens and leaves no hidden button on a phone', async () => {
     const onTimeSort = vi.fn();
     const wide = render(EverythingTable, { rows: [row(1)], timeSort: 'asc', onTimeSort });
