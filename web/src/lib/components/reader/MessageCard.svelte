@@ -194,7 +194,6 @@
   >
     <IdentityAvatar label={message.sender || '?'} size={24} />
     <span class="collapsed-content">
-      {#if isChatReply}<ReplyQuote target={replyTarget} thread={message.messageType === 'slack'} />{/if}
       <span class="collapsed-line">
         <span class="collapsed-sender">{senderName || 'Unknown sender'}</span>
         {#if message.isDraft}<Chip size="xs" tone="warning">Draft</Chip>{/if}
@@ -204,6 +203,7 @@
         <span class="collapsed-snippet">{collapsedText}</span>
         <time datetime={message.allDayDate || message.sentAt} data-mono>{formatShortDateTime(message.sentAt, message.allDayDate)}</time>
       </span>
+      {#if isChatReply}<ReplyQuote target={replyTarget} thread={message.messageType === 'slack'} />{/if}
       {#if message.reactions?.length}<span class="reactions">Reactions: {reactionText(message.reactions)}</span>{/if}
       <!-- On its own line, so the date stays on a narrow row. -->
       {#if message.deletedFromSource}<span><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
@@ -238,6 +238,9 @@
   }
 
   .collapsed-content { display: grid; min-width: 0; flex: 1; gap: 2px; }
+  .collapsed-content :global(.reply-quote) { margin-bottom: 0; }
+  .message-card--collapsed:has(:global(.reply-quote), .reactions) { align-items: flex-start; .collapsed-line { min-height: 24px; } }
+  .collapsed-line + .reactions { margin-top: 0; }
 
   .collapsed-line {
     display: flex;

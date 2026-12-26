@@ -68,7 +68,7 @@ describe('MessageCard', () => {
       replyTarget,
       expanded: false,
     });
-    const name = /Dinner on Friday\?.*Bo.*Draft.*yes.*Reactions: \+1.*Deleted from source/s;
+    const name = /Bo.*Draft.*yes.*Dinner on Friday\?.*Reactions: \+1.*Deleted from source/s;
     expect(screen.getByRole('button', { name })).toBeTruthy();
   });
 
