@@ -230,14 +230,14 @@ func (e *DuckDBEngine) listConversations(
 		limit = 100
 	}
 
-	convNames := whatsappChatNamesSQL(`
+	convNames := chatMemberNamesSQL(`
 		SELECT conv.id AS conversation_id, src.account_email AS account
 		FROM conv_stats cs
 		JOIN conv ON conv.id = cs.conversation_id
 		JOIN src ON src.id = cs.source_id
-		WHERE conv.conversation_type = 'direct_chat'
-		  AND COALESCE(conv.title, '') = ''
-		  AND src.source_type = 'whatsapp'
+		WHERE COALESCE(conv.title, '') = ''
+		  AND ((src.source_type = 'whatsapp' AND conv.conversation_type = 'direct_chat')
+		    OR (src.source_type = 'teams' AND conv.conversation_type IN ('direct_chat', 'group_chat')))
 	`, "cp", "p", participantNameExpr("p"))
 
 	query := fmt.Sprintf(`

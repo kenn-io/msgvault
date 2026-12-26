@@ -384,7 +384,7 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 	default:
 		orderBy = "last_message_at"
 	}
-	convName := whatsappChatNamesSQL("SELECT c.id AS conversation_id, s.identifier AS account",
+	convName := chatMemberNamesSQL("SELECT c.id AS conversation_id, s.identifier AS account",
 		"conversation_participants", "participants", eligibleParticipantNameExpr("p"))
 	orderBy += " " + sqliteDirection(scope.Filter.SortDirection) + ", c.id DESC"
 	args = append(slices.Clone(args), args...)
@@ -392,7 +392,8 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 		SELECT
 			c.id,
 			COALESCE(NULLIF(c.title, ''),
-				CASE WHEN c.conversation_type = 'direct_chat' AND s.source_type = 'whatsapp'
+				CASE WHEN (s.source_type = 'whatsapp' AND c.conversation_type = 'direct_chat')
+					   OR (s.source_type = 'teams' AND c.conversation_type IN ('direct_chat', 'group_chat'))
 					THEN (SELECT names.name FROM (%s) names)
 				END, '') AS title,
 			COALESCE(s.source_type, '') AS source_type,
