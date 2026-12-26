@@ -177,16 +177,10 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			imp.progress.OnError(fmt.Errorf("ensure conversation %s: %w", sourceConvID, err))
 			continue
 		}
-		if sourceConvID != chat.RawString {
-			lidConvID, exists, err := imp.store.LookupConversationIDContext(ctx, source.ID, chat.RawString)
-			if err == nil && exists {
-				err = imp.store.CarryConversationExclusionContext(ctx, lidConvID, conversationID)
-			}
-			if err != nil {
-				summary.Errors++
-				imp.progress.OnError(fmt.Errorf("keep policy of conversation %s: %w", chat.RawString, err))
-				continue
-			}
+		if err := imp.keepChatExcluded(ctx, source.ID, chat.RawString, sourceConvID, conversationID); err != nil {
+			summary.Errors++
+			imp.progress.OnError(err)
+			continue
 		}
 
 		imp.progress.OnChatStart(chat.RawString, chatTitle(chat), 0)
@@ -755,5 +749,21 @@ func verifyWhatsAppDB(ctx context.Context, db *sql.DB) error {
 		return errors.New("not a valid WhatsApp database: 'chat' table not found")
 	}
 
+	return nil
+}
+
+// keepChatExcluded carries the user's exclusion of the chat rawID to the
+// conversation of the phone number that it now belongs to.
+func (imp *Importer) keepChatExcluded(ctx context.Context, sourceID int64, rawID, canonicalID string, conversationID int64) error {
+	if rawID == canonicalID {
+		return nil
+	}
+	previous, exists, err := imp.store.LookupConversationIDContext(ctx, sourceID, rawID)
+	if err == nil && exists {
+		err = imp.store.CarryConversationExclusionContext(ctx, previous, conversationID)
+	}
+	if err != nil {
+		return fmt.Errorf("keep policy of conversation %s: %w", rawID, err)
+	}
 	return nil
 }

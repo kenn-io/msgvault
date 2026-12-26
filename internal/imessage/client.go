@@ -1011,23 +1011,33 @@ func marshalMessageRaw(msg *messageRow, body string) ([]byte, error) {
 
 // keepRenamedChatExcluded carries the user's exclusion to a chat that macOS
 // renamed. A resumed import does not read the older messages again, so the
-// newest of them shows which conversation the chat had before.
+// newest archived one shows which conversation the chat had before. Reactions
+// and other events are not archived as messages, so it can be some rows back.
 func (c *Client) keepRenamedChatExcluded(ctx context.Context, s *store.Store, sourceID, chatROWID, convID int64) error {
-	var older sql.NullInt64
-	if err := c.db.QueryRowContext(ctx,
-		`SELECT MAX(message_id) FROM chat_message_join WHERE chat_id = ? AND message_id <= ?`,
-		chatROWID, c.afterROWID,
-	).Scan(&older); err != nil {
-		return fmt.Errorf("find earlier message of chat %d: %w", chatROWID, err)
+	rows, err := c.db.QueryContext(ctx,
+		`SELECT message_id FROM chat_message_join WHERE chat_id = ? AND message_id <= ? ORDER BY message_id DESC`,
+		chatROWID, c.afterROWID)
+	if err != nil {
+		return fmt.Errorf("find earlier messages of chat %d: %w", chatROWID, err)
 	}
-	if !older.Valid {
-		return nil
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var older int64
+		if err := rows.Scan(&older); err != nil {
+			return fmt.Errorf("read earlier message of chat %d: %w", chatROWID, err)
+		}
+		previous, ok, err := s.ConversationIDOfMessageContext(ctx, sourceID, strconv.FormatInt(older, 10))
+		if err != nil {
+			return err
+		}
+		if ok {
+			if previous == convID {
+				return nil
+			}
+			return s.CarryConversationExclusionContext(ctx, previous, convID)
+		}
 	}
-	previous, ok, err := s.ConversationIDOfMessageContext(ctx, sourceID, strconv.FormatInt(older.Int64, 10))
-	if err != nil || !ok || previous == convID {
-		return err
-	}
-	return s.CarryConversationExclusionContext(ctx, previous, convID)
+	return rows.Err()
 }
 
 // ensureConversation gets or creates a conversation for the chat,

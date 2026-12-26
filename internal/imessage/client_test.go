@@ -1749,6 +1749,12 @@ func TestImportRenamedChatGUIDKeepsColdPolicy(t *testing.T) {
 				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
 					VALUES (1, 'msg-1', 'first cold message', 725760000000000000, 0, 1, 'iMessage');
 				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 1);
+				-- A reaction is not archived as a message.
+				ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
+				ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service, associated_message_type, associated_message_guid)
+					VALUES (2, 'tapback-1', 'Loved', 725760030000000000, 0, 1, 'iMessage', 2000, 'p:0/msg-1');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 2);
 			`, oldGUID)
 			require.NoError(t, err)
 
@@ -1780,8 +1786,8 @@ func TestImportRenamedChatGUIDKeepsColdPolicy(t *testing.T) {
 			_, err = db.ExecContext(t.Context(), `
 				UPDATE chat SET guid = ? WHERE ROWID = 1;
 				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
-					VALUES (2, 'msg-2', 'second cold message', 725760060000000000, 0, 1, 'iMessage');
-				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 2);
+					VALUES (3, 'msg-2', 'second cold message', 725760060000000000, 0, 1, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 3);
 			`, newGUID)
 			require.NoError(t, err)
 
@@ -1810,7 +1816,7 @@ func TestImportRenamedChatGUIDKeepsColdPolicy(t *testing.T) {
 			}
 
 			conv1, tier1 := tierOf("1")
-			conv2, tier2 := tierOf("2")
+			conv2, tier2 := tierOf("3")
 			assert.Equal(t, wantConv1, conv1)
 			assert.Equal(t, newGUID, conv2)
 			assert.Equal(t, "cold", tier1)
@@ -1819,7 +1825,7 @@ func TestImportRenamedChatGUIDKeepsColdPolicy(t *testing.T) {
 			_, err = st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
 			require.NoError(t, err)
 			_, tier1After := tierOf("1")
-			_, tier2After := tierOf("2")
+			_, tier2After := tierOf("3")
 			assert.Equal(t, "cold", tier1After)
 			assert.Equal(t, "cold", tier2After)
 		})

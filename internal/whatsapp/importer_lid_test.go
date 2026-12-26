@@ -300,6 +300,12 @@ func TestImportMappedLidKeepsColdPolicyForNewMessagesOnly(t *testing.T) {
 }
 
 func TestImportAppleLidToPhoneKeepsColdPolicy(t *testing.T) {
+	t.Run("all messages", func(t *testing.T) { testImportAppleLidToPhoneKeepsColdPolicy(t, false) })
+	t.Run("new messages only", func(t *testing.T) { testImportAppleLidToPhoneKeepsColdPolicy(t, true) })
+}
+
+func testImportAppleLidToPhoneKeepsColdPolicy(t *testing.T, onlyNew bool) {
+	t.Helper()
 	chatPath := filepath.Join(t.TempDir(), "ChatStorage.sqlite")
 	execAppleFixture(t, chatPath, appleFixtureSchema+`
 		INSERT INTO ZWACHATSESSION VALUES
@@ -335,14 +341,21 @@ func TestImportAppleLidToPhoneKeepsColdPolicy(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 
+	if onlyNew {
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = 'gone' WHERE source_message_id = ? RETURNING 1`), "lid-in").Scan(new(int)))
+		opts.After = time.Unix(700000024+978307200, 0)
+	}
 	summary2, err := NewImporter(st, nil).Import(t.Context(), chatPath, opts)
 	require.NoError(t, err)
 	require.Zero(t, summary2.Errors)
 
-	oldConv, oldTier := whatsappMessageTier(t, st, summary.SourceID, "lid-in")
 	newConv, newTier := whatsappMessageTier(t, st, summary.SourceID, "lid-in-new")
-	assert.Equal(t, phoneJID, oldConv)
 	assert.Equal(t, phoneJID, newConv)
-	assert.Equal(t, "cold", oldTier)
 	assert.Equal(t, "cold", newTier)
+	if onlyNew {
+		return
+	}
+	oldConv, oldTier := whatsappMessageTier(t, st, summary.SourceID, "lid-in")
+	assert.Equal(t, phoneJID, oldConv)
+	assert.Equal(t, "cold", oldTier)
 }
