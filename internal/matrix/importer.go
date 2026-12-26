@@ -86,6 +86,10 @@ type SyncState struct {
 	// RoomUpgrades maps an older room ID to newer room IDs that replaced it
 	// (from m.room.tombstone replacement_room and m.room.create predecessor).
 	RoomUpgrades map[string][]string `json:"room_upgrades,omitempty"`
+	// ConfirmedUpgrades holds the part of RoomUpgrades that the newer room itself
+	// names. Only these add a room to the archive: an administrator of the older
+	// room can name any room as its replacement.
+	ConfirmedUpgrades map[string][]string `json:"confirmed_upgrades,omitempty"`
 	// KnownRooms records room IDs seen for this account so incremental /sync
 	// responses that omit quiet rooms still recognize valid filter entries.
 	KnownRooms []string `json:"known_rooms,omitempty"`
@@ -195,6 +199,9 @@ type ImportSummary struct {
 	ErrorsCount           int64
 	EventsSkipped         int64
 	RelationsUnresolved   int64
+	// RoomsResolved reports that the room filters were matched with the account's
+	// rooms. EffectiveRooms and EffectiveExcludeRooms are valid only then.
+	RoomsResolved         bool
 	EffectiveRooms        []string
 	EffectiveExcludeRooms []string
 }
@@ -252,6 +259,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			// across --full so multi-hop upgrades and left excluded rooms stay
 			// linked even if intermediate rooms were already left.
 			state.RoomUpgrades = loaded.RoomUpgrades
+			state.ConfirmedUpgrades = loaded.ConfirmedUpgrades
 			state.KnownExcluded = loaded.KnownExcluded
 		}
 	}
@@ -273,10 +281,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	selection := roomSelection{Rooms: opts.Rooms, ExcludeRooms: combinedExclude}
 	var snapshot *mautrix.RespSync
 	if state.NextBatch != "" && state.MediaDiscoveryScope != mediaDiscoveryScope(opts) {
-		expandedCurrent := expandRoomSelection(selection, state.RoomUpgrades)
+		expandedCurrent := expandRoomSelection(selection, state)
 		filter, needed := expandedCurrent, true
 		if state.Selection != nil {
-			filter, needed = newlyIncluded(expandRoomSelection(*state.Selection, state.RoomUpgrades), expandedCurrent)
+			filter, needed = newlyIncluded(expandRoomSelection(*state.Selection, state), expandedCurrent)
 		}
 		if needed {
 			snapshot, err = imp.syncRooms(ctx, "", filter)
@@ -297,6 +305,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err != nil {
 		return sum, err
 	}
+	sum.RoomsResolved = true
 	sum.EffectiveRooms = effectiveRooms
 	sum.EffectiveExcludeRooms = expandRoomUpgrades(opts.ExcludeRooms, state.RoomUpgrades)
 	effectiveOpts := opts
@@ -478,18 +487,25 @@ func combinedExcludeRooms(opts ImportOptions) []string {
 	return out
 }
 
-func (s *SyncState) recordUpgrade(oldRoom, newRoom string) {
+// recordUpgrade notes that newRoom replaced oldRoom. confirmed means that
+// newRoom says so itself.
+func (s *SyncState) recordUpgrade(oldRoom, newRoom string, confirmed bool) {
 	if oldRoom == "" || newRoom == "" || oldRoom == newRoom {
 		return
 	}
-	if s.RoomUpgrades == nil {
-		s.RoomUpgrades = map[string][]string{}
+	add := func(upgrades *map[string][]string) {
+		if *upgrades == nil {
+			*upgrades = map[string][]string{}
+		}
+		if !slices.Contains((*upgrades)[oldRoom], newRoom) {
+			(*upgrades)[oldRoom] = append((*upgrades)[oldRoom], newRoom)
+			slices.Sort((*upgrades)[oldRoom])
+		}
 	}
-	if slices.Contains(s.RoomUpgrades[oldRoom], newRoom) {
-		return
+	add(&s.RoomUpgrades)
+	if confirmed {
+		add(&s.ConfirmedUpgrades)
 	}
-	s.RoomUpgrades[oldRoom] = append(s.RoomUpgrades[oldRoom], newRoom)
-	slices.Sort(s.RoomUpgrades[oldRoom])
 }
 
 func expandRoomUpgrades(rooms []string, upgrades map[string][]string) []string {
@@ -523,10 +539,10 @@ func expandRoomUpgrades(rooms []string, upgrades map[string][]string) []string {
 	return out
 }
 
-func expandRoomSelection(sel roomSelection, upgrades map[string][]string) roomSelection {
+func expandRoomSelection(sel roomSelection, state *SyncState) roomSelection {
 	return roomSelection{
-		Rooms:        expandRoomUpgrades(sel.Rooms, upgrades),
-		ExcludeRooms: expandRoomUpgrades(sel.ExcludeRooms, upgrades),
+		Rooms:        expandRoomUpgrades(sel.Rooms, state.ConfirmedUpgrades),
+		ExcludeRooms: expandRoomUpgrades(sel.ExcludeRooms, state.RoomUpgrades),
 	}
 }
 
@@ -548,13 +564,13 @@ func collectRoomUpgrades(resp *mautrix.RespSync, upgrades *SyncState, knownRooms
 				checkedCreate[roomID.String()] = true
 				if parseContent(evt) {
 					if pred := evt.Content.AsCreate().Predecessor; pred != nil && pred.RoomID != "" {
-						upgrades.recordUpgrade(pred.RoomID.String(), roomID.String())
+						upgrades.recordUpgrade(pred.RoomID.String(), roomID.String(), true)
 					}
 				}
 			case event.StateTombstone:
 				if parseContent(evt) {
 					if repl := evt.Content.AsTombstone().ReplacementRoom; repl != "" {
-						upgrades.recordUpgrade(roomID.String(), repl.String())
+						upgrades.recordUpgrade(roomID.String(), repl.String(), false)
 					}
 				}
 			}
@@ -668,7 +684,29 @@ func (imp *Importer) resolveRoomSelection(
 				checkedCreate[roomID.String()] = true
 			}
 			if pred != "" {
-				state.recordUpgrade(pred, roomID.String())
+				state.recordUpgrade(pred, roomID.String(), true)
+			}
+		}
+	}
+
+	if len(opts.ExcludeRooms) > 0 || len(opts.SkipRooms) > 0 {
+		// A room can be replaced twice between two syncs, and the account may have
+		// left the rooms before the last one. Ask them for their own predecessors.
+		// A server can refuse that; such a room is not asked again.
+		older := slices.Sorted(maps.Keys(state.RoomUpgrades))
+		for i := 0; i < len(older); i++ {
+			room := older[i]
+			if checkedCreate[room] {
+				continue
+			}
+			checkedCreate[room] = true
+			pred, _, readErr := imp.readRoomCreatePredecessor(ctx, id.RoomID(room))
+			if readErr != nil {
+				return nil, nil, readErr
+			}
+			if pred != "" {
+				state.recordUpgrade(pred, room, true)
+				older = append(older, pred)
 			}
 		}
 	}
@@ -712,7 +750,7 @@ func (imp *Importer) resolveRoomSelection(
 						checkedCreate[roomID.String()] = true
 					}
 					if pred != "" {
-						state.recordUpgrade(pred, roomID.String())
+						state.recordUpgrade(pred, roomID.String(), true)
 					}
 					if !hasUnmatchedConfigured() {
 						break
@@ -766,7 +804,7 @@ func (imp *Importer) resolveRoomSelection(
 	slices.Sort(checkedList)
 	state.CheckedCreate = checkedList
 
-	effectiveRooms = expandRoomUpgrades(opts.Rooms, state.RoomUpgrades)
+	effectiveRooms = expandRoomUpgrades(opts.Rooms, state.ConfirmedUpgrades)
 	effectiveExclude = expandRoomUpgrades(combinedExcludeRooms(opts), state.RoomUpgrades)
 	return effectiveRooms, effectiveExclude, nil
 }

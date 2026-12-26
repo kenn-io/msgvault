@@ -321,6 +321,58 @@ func TestSelectedMatrixRoomKeepsSyncingAfterUpgradeAndHonorsExplicitExclude(t *t
 	check.NotContains(ids, "$o2")
 }
 
+func TestExcludedMatrixRoomUpgradedTwiceBeforeFullSync(t *testing.T) {
+	t.Parallel()
+	req, check := require.New(t), assert.New(t)
+	f := newMatrixSelectionFixture(t)
+	room := func(events ...any) map[string]any {
+		return map[string]any{"timeline": map[string]any{"events": events}}
+	}
+	join := map[string]any{"!v1:example.org": room(matrixMsgEvent("$s1", "s1", 1000)), "!public:example.org": room(matrixMsgEvent("$pub", "public", 1000))}
+	f.syncHandler = func(string) map[string]any {
+		return map[string]any{"next_batch": "b1", "rooms": map[string]any{"join": join}}
+	}
+	opts := ImportOptions{UserID: "@archive:example.org", NoMedia: true, ExcludeRooms: []string{"!v1:example.org"}}
+	_, err := NewImporter(f.store, &Runtime{Client: f.client}).Import(t.Context(), opts)
+	req.NoError(err)
+
+	// The account left !v1 and !v2 before the next sync.
+	delete(join, "!v1:example.org")
+	join["!v3:example.org"] = room(matrixCreateEvent("!v2:example.org"), matrixMsgEvent("$s3", "s3", 3000))
+	f.createStates["!v2:example.org"] = map[string]any{"room_version": "11", "predecessor": map[string]any{"room_id": "!v1:example.org", "event_id": "$t"}}
+	opts.Full = true
+	_, err = NewImporter(f.store, &Runtime{Client: f.client}).Import(t.Context(), opts)
+	req.NoError(err)
+
+	ids, err := f.store.MessageExistsBatch(f.sourceID, []string{"$pub", "$s1", "$s3"})
+	req.NoError(err)
+	check.Contains(ids, "$pub")
+	check.NotContains(ids, "$s1")
+	check.NotContains(ids, "$s3")
+}
+
+// An administrator of a selected room can name any room as its replacement.
+func TestSelectedMatrixRoomCannotAddAnUnrelatedRoom(t *testing.T) {
+	t.Parallel()
+	req, check := require.New(t), assert.New(t)
+	f := newMatrixSelectionFixture(t)
+	f.syncHandler = func(string) map[string]any {
+		return map[string]any{"next_batch": "b1", "rooms": map[string]any{"join": map[string]any{
+			"!work:example.org":    map[string]any{"timeline": map[string]any{"events": []any{matrixMsgEvent("$w1", "work", 1000), matrixTombstoneEvent("!private:example.org")}}},
+			"!private:example.org": map[string]any{"timeline": map[string]any{"events": []any{matrixCreateEvent(""), matrixMsgEvent("$p1", "private", 1000)}}},
+		}}}
+	}
+	_, err := NewImporter(f.store, &Runtime{Client: f.client}).Import(t.Context(), ImportOptions{
+		UserID: "@archive:example.org", NoMedia: true, Rooms: []string{"!work:example.org"},
+	})
+	req.NoError(err)
+
+	ids, err := f.store.MessageExistsBatch(f.sourceID, []string{"$w1", "$p1"})
+	req.NoError(err)
+	check.Contains(ids, "$w1")
+	check.NotContains(ids, "$p1")
+}
+
 func TestUnknownMatrixRoomsFailBeforeArchiving(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

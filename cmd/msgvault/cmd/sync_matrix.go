@@ -147,15 +147,13 @@ func runMatrixSync(
 			if importErr == nil && creds.BackupKey == "" {
 				needsBackupKey = summary.PendingEncrypted > 0 && !skipKeyBackup
 			}
-			if bridge != nil && !errors.Is(importErr, matrixsource.ErrUnknownRoom) {
-				bridgeRooms, bridgeExclude := cfg.Matrix.Rooms, cfg.Matrix.ExcludeRooms
-				if summary != nil {
-					if len(summary.EffectiveRooms) > 0 {
-						bridgeRooms = summary.EffectiveRooms
-					}
-					if len(summary.EffectiveExcludeRooms) > 0 {
-						bridgeExclude = summary.EffectiveExcludeRooms
-					}
+			// Without resolved filters, the bridge could import a room that replaced
+			// an excluded one.
+			filtered := len(cfg.Matrix.Rooms) > 0 || len(cfg.Matrix.ExcludeRooms) > 0
+			if bridge != nil && (!filtered || summary != nil && summary.RoomsResolved) {
+				var bridgeRooms, bridgeExclude []string
+				if filtered {
+					bridgeRooms, bridgeExclude = summary.EffectiveRooms, summary.EffectiveExcludeRooms
 				}
 				var bridgeErr error
 				bridgeSummary, bridgeErr = matrixsource.ImportWhatsAppBridge(ctx, s, runtime, bridge, matrixsource.WhatsAppBridgeOptions{
