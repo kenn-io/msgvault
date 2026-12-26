@@ -2502,6 +2502,8 @@ for what counts as a loop.
 | `truncated` | More loops are open than `limit` returned. |
 | `coverage_incomplete` | The request stopped before checking all history, because it read 1,000 new messages or ran out of time. Items come only from conversations checked in full. Call again to continue; saved results carry over. |
 | `skipped_unparseable` | Stored emails that couldn't be parsed. A reply in one of them may have answered a listed loop. |
+| `behind_sources` | [Accounts that are behind](usage/open-loops.md#accounts-that-are-behind), or `[]`. `person_id` doesn't narrow it. Each has `source_type`, `identifier`, `hint` (what to run or where to look, or why the first sync failed), and, when known, `source_id`, `display_name`, and `last_synced_at`. `source_id` is omitted for a scheduled account that isn't in the archive yet; `identifier` is then the account or the name of its sync job. `last_synced_at` is when a message sync last completed, even a partial one or a manual `import-synctech-sms` of calls only, and is omitted if none has. |
+| `behind_sources_unknown` | The daemon couldn't read sync times or schedules. `behind_sources` is then `[]`, but accounts may still be behind. The daemon log has the error. |
 
 A list doesn't wait for backups or syncs. While one is running, the list still
 answers, but saves nothing new for the next request. A smaller `limit` doesn't

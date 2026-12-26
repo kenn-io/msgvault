@@ -493,7 +493,7 @@ func (e *Engine) GetDomain(ctx context.Context, domain string, analyticalContext
 	if domain == "" {
 		return nil, fmt.Errorf("%w: domain is required", query.ErrInvalidExploreRequest)
 	}
-	if identityRequestIsUnfiltered(query.ExploreRequest{Context: analyticalContext}) && len(analyticalContext.MailingLists) == 0 && len(analyticalContext.AdditionalMailingListGroups) == 0 {
+	if identityRequestIsUnfiltered(query.ExploreRequest{Context: analyticalContext}) {
 		return e.indexedDomainSummary(ctx, domain)
 	}
 	result, err := e.searchDomainsLegacy(ctx, query.DomainSearchRequest{Explore: query.ExploreRequest{Context: analyticalContext}, Page: query.PageSpec{Limit: 1}}, domain)

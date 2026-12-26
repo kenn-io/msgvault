@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"sync"
 
@@ -72,9 +73,22 @@ type Part struct {
 // charge it contributes to the cache. Err records a terminal outcome (oversized
 // raw, parse failure, too many parts) that applies to every cid of the message.
 type Entry struct {
-	Parts map[string]Part
-	bytes int
-	Err   error
+	Parts        map[string]Part
+	decodedParts map[string]Part
+	bytes        int
+	Err          error
+}
+
+// Lookup resolves cid against exact Content-ID headers first, then falls back
+// to the URL-decoded Content-ID form for mailers that percent-encode reserved
+// characters (such as "+" as "%2B") in the header while leaving HTML cid: URLs
+// unencoded.
+func (e *Entry) Lookup(cid string) (Part, bool) {
+	if part, ok := e.Parts[cid]; ok {
+		return part, true
+	}
+	part, ok := e.decodedParts[cid]
+	return part, ok
 }
 
 // cacheNode is the LRU list payload: it ties an entry to its message id so
@@ -205,6 +219,7 @@ func buildEntry(raw []byte) *Entry {
 		return &Entry{Err: fmt.Errorf("parse inline MIME: %w", err)}
 	}
 	parts := make(map[string]Part)
+	var decodedParts map[string]Part
 	total := 0
 	for _, att := range parsed.Attachments {
 		if !att.IsInline {
@@ -213,11 +228,20 @@ func buildEntry(raw []byte) *Entry {
 		if _, exists := parts[att.ContentID]; exists {
 			continue
 		}
-		parts[att.ContentID] = Part{ContentType: att.ContentType, Content: att.Content}
+		part := Part{ContentType: att.ContentType, Content: att.Content}
+		parts[att.ContentID] = part
 		total += len(att.Content)
+		if decoded, err := url.QueryUnescape(att.ContentID); err == nil && decoded != att.ContentID {
+			if decodedParts == nil {
+				decodedParts = make(map[string]Part)
+			}
+			if _, exists := decodedParts[decoded]; !exists {
+				decodedParts[decoded] = part
+			}
+		}
 	}
 	if len(parts) > MaxPartsPerMessage {
 		return &Entry{Err: ErrTooManyParts}
 	}
-	return &Entry{Parts: parts, bytes: total}
+	return &Entry{Parts: parts, decodedParts: decodedParts, bytes: total}
 }

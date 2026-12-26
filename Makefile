@@ -170,6 +170,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/line \
 	./internal/linkedin \
 	./internal/loops \
+	./internal/loops/freshness \
 	./internal/matrix \
 	./internal/mcp \
 	./internal/mcp/download \
@@ -230,6 +231,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/store/savedcontact \
 	./internal/store/storerecords \
 	./internal/store/subsetcopy \
+	./internal/store/syncstatus \
 	./internal/store/valuetest \
 	./internal/timeline \
 	./internal/sync \

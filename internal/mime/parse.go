@@ -29,7 +29,7 @@ const (
 
 // DecoderVersion invalidates saved inconclusive attachment repair outcomes.
 // Bump it on any msgvault parser change or enmime upgrade; older builds ignore higher versions.
-const DecoderVersion = 4
+const DecoderVersion = 5
 
 var envelopeParser = enmime.NewParser(
 	enmime.DisableTextConversion(true),
@@ -712,7 +712,7 @@ func makeAttachment(part *enmime.Part, isInline bool) Attachment {
 	return Attachment{
 		Filename:           part.FileName,
 		ContentType:        contentType,
-		ContentID:          part.ContentID,
+		ContentID:          contentID(part),
 		Disposition:        disposition,
 		PartKey:            partKey,
 		Size:               len(content),
@@ -721,6 +721,13 @@ func makeAttachment(part *enmime.Part, isInline bool) Attachment {
 		IsInline:           isInline || disposition == "inline",
 		IsApplePlaceholder: len(part.Header.Values("X-Apple-Content-Length")) > 0,
 	}
+}
+
+// contentID returns the part's Content-ID as the sender wrote it, without the
+// angle brackets. enmime's Part.ContentID is URL-decoded, which turns "+" into
+// a space and stops the ID matching the message's cid: references.
+func contentID(part *enmime.Part) string {
+	return strings.Trim(strings.TrimSpace(part.Header.Get("Content-ID")), "<>")
 }
 
 // parseReferences parses the References header into individual message IDs.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
@@ -35,14 +36,14 @@ func matchForwardAttachmentRef(part msgmime.Attachment, refs []store.AttachmentR
 		}
 		if ref.SourcePartKey != "" {
 			// Keyed rows record one occurrence each, with its own Content-ID.
-			if !used[i] && ref.Filename == part.Filename && ref.ContentID == part.ContentID {
+			if !used[i] && ref.Filename == part.Filename && matchesStoredContentID(ref.ContentID, part.ContentID) {
 				return i
 			}
 			continue
 		}
 		// Keyless legacy rows are unique per hash, keep only the first part's
 		// metadata and may lack a Content-ID, so one may back several identical parts.
-		if named < 0 && ref.Filename == part.Filename && (ref.ContentID == "" || ref.ContentID == part.ContentID) {
+		if named < 0 && ref.Filename == part.Filename && (ref.ContentID == "" || matchesStoredContentID(ref.ContentID, part.ContentID)) {
 			named = i
 		}
 		if legacy < 0 {
@@ -53,6 +54,16 @@ func matchForwardAttachmentRef(part msgmime.Attachment, refs []store.AttachmentR
 		return named
 	}
 	return legacy
+}
+
+// matchesStoredContentID also accepts the URL-decoded form that older versions
+// stored, so mail archived by them can still be forwarded.
+func matchesStoredContentID(stored, contentID string) bool {
+	if stored == contentID {
+		return true
+	}
+	decoded, err := url.QueryUnescape(contentID)
+	return err == nil && stored == decoded
 }
 
 // prepareIMAPDraftAttachmentWrites binds generated MIME occurrences to the
