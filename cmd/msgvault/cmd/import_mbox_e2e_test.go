@@ -482,7 +482,7 @@ func TestImportMboxCmd_CancelDuringCacheRefresh(t *testing.T) {
 	err := importMboxCmd.RunE(cmd, []string{"archive@example.com", path})
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 	assert.Contains(t, out.String(), "Import complete.")
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, []int{1}, *refreshes)
 }
 
