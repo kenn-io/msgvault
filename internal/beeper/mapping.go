@@ -191,7 +191,7 @@ func plainText(s string) string {
 	var text string
 	switch {
 	case isHTML(s):
-		text = mime.HTMLBodyText(mime.PreserveTextLines(s))
+		text = htmlToText(s)
 	case mime.HasHTMLTag(s):
 		// The text was not escaped, so its entities were typed as well.
 		text = s
@@ -200,6 +200,8 @@ func plainText(s string) string {
 	}
 	return textutil.StripImportControls(text)
 }
+
+func htmlToText(s string) string { return mime.HTMLBodyText(mime.PreserveTextLines(s)) }
 
 // typeImage is the Beeper message type for a photo — including the link
 // previews that arrive typed as images rather than as the media they preview.
