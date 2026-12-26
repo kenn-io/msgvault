@@ -37,6 +37,20 @@ func TestTimelinePersonExactUnicodeName(t *testing.T) {
 	}
 }
 
+// Names that differ only by accents must each still pick their own record.
+func TestTimelinePersonTypedSpellingWins(t *testing.T) {
+	f := storetest.New(t)
+	accented := f.EnsureParticipant("accented@example.test", "Zoë", "example.test")
+	plain := f.EnsureParticipant("plain@example.test", "Zoe", "example.test")
+
+	for query, want := range map[string]int64{"Zoë": accented, "zoë": accented, "Zoe": plain} {
+		matches, err := f.Store.ResolveTimelinePersonContext(t.Context(), "name", query, 10)
+		require.NoError(t, err)
+		require.Len(t, matches, 1, query)
+		assert.Equal(t, want, matches[0].ParticipantID, query)
+	}
+}
+
 func TestTimelineUnsavedLinkedNames(t *testing.T) {
 	f := storetest.New(t)
 	home := f.EnsureParticipant("home@example.test", "Ana Silva", "example.test")

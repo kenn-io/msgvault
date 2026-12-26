@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/tui"
+	tuisettings "go.kenn.io/msgvault/internal/tui/settings"
 )
 
 var forceLocalTUI bool
@@ -120,6 +121,7 @@ HTTP Mode:
 			TextEngine:            textEngine,
 			PeopleBackend:         peopleBackend,
 			LocalTimezone:         localTimezone,
+			DisplayLocation:       currentCfg.DayLocation(),
 			Timeline:              tuiTimelineBackend(cmd.Context(), backend.client),
 			ManifestSaver:         backend.client,
 			AttachmentReader:      tuiAttachmentOpener{client: backend.client},
@@ -260,7 +262,7 @@ func (o tuiAttachmentOpener) OpenAttachment(ctx context.Context, contentHash str
 type tuiBackend struct {
 	engine   *daemonclient.Engine
 	client   *daemonclient.Client
-	settings tui.SettingsBackend
+	settings tuisettings.Backend
 	info     HTTPStoreInfo
 	cleanup  func()
 }

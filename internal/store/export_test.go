@@ -477,3 +477,7 @@ func (s *Store) ApplyAcceptedIdentityMatchSnapshotForTest(ctx context.Context, c
 func (s *Store) SetSenderRelationshipBatchSizeForTest(size int) {
 	s.senderRelationshipBatchSizeOverride = size
 }
+
+// SetScoringCandidatesPerClaimForTest limits the candidates that one judgment
+// claim examines.
+func (s *Store) SetScoringCandidatesPerClaimForTest(n int) { s.scoringCandidatesPerClaim = n }

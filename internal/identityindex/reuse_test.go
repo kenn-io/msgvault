@@ -1,7 +1,6 @@
 package identityindex
 
 import (
-	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -82,8 +81,9 @@ func testRefreshRelationshipActivity(t *testing.T, scenario, base, committed, gr
 	assert := assert.New(t)
 	staged := filepath.Join(t.TempDir(), "staged")
 	require.NoError(os.CopyFS(staged, os.DirFS(base)))
-	db, err := duckdbutil.Open(t.Context(), duckdbutil.BuilderPolicy(filepath.Join(t.TempDir(), "duckdb-tmp")))
+	opened, err := duckdbutil.Open(t.Context(), duckdbutil.BuilderPolicy(filepath.Join(t.TempDir(), "duckdb-tmp")))
 	require.NoError(err)
+	db := duckdbutil.DB{DB: opened}
 	t.Cleanup(func() { require.NoError(db.Close()) })
 	opts := BuildOptions{CommittedRoot: committed, StagedBaseRoot: staged, OutputRoot: staged, EffectiveAt: after, ReuseUnchanged: true, MeetingGroups: groups}
 	switch scenario {
@@ -164,7 +164,7 @@ func testRefreshRelationshipActivity(t *testing.T, scenario, base, committed, gr
 	}
 }
 
-func rewriteRelationshipBase(t *testing.T, db *sql.DB, root, dataset, query string) {
+func rewriteRelationshipBase(t *testing.T, db duckdbutil.DB, root, dataset, query string) {
 	t.Helper()
 	old := moveRelationshipDatasetAside(t, root, dataset)
 	output := filepath.Join(root, dataset, "data.parquet")
@@ -173,7 +173,7 @@ func rewriteRelationshipBase(t *testing.T, db *sql.DB, root, dataset, query stri
 	require.NoError(t, err)
 }
 
-func addRelationshipHistory(t *testing.T, db *sql.DB, root string) {
+func addRelationshipHistory(t *testing.T, db duckdbutil.DB, root string) {
 	t.Helper()
 	rewriteRelationshipBase(t, db, root, "messages", `SELECT * FROM src
 		UNION ALL SELECT * REPLACE (99::BIGINT AS id, TIMESTAMP '2025-03-01' AS sent_at, 2025 AS year) FROM src`)

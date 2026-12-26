@@ -174,9 +174,13 @@ type Message struct {
 	LinkedMessageID string       `json:"linkedMessageID"` // reply target (or reaction target for REACTION events)
 	Mentions        []string     `json:"mentions"`        // mentioned user IDs or "@room"; null for legacy messages
 	Reactions       []Reaction   `json:"reactions"`
+	SendStatus      struct {
+		Status string `json:"status"`
+	} `json:"sendStatus"`
+	Links []LinkPreview `json:"links"`
 	// Raw holds the exact original JSON for this message, captured during decode
-	// (see UnmarshalJSON). It is archived verbatim so no API field is lost to
-	// our partial struct modelling.
+	// (see UnmarshalJSON), unless the client had to repair the reply. It is
+	// archived verbatim so no API field is lost to our partial struct modelling.
 	Raw jsontext.Value `json:"-"`
 }
 
@@ -254,4 +258,9 @@ func SourceTranscript(att *Attachment) string {
 		return ""
 	}
 	return strings.TrimSpace(att.Transcription.Transcription)
+}
+
+type LinkPreview struct {
+	Title   string `json:"title"`
+	Summary string `json:"summary"`
 }

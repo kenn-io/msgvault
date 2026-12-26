@@ -205,14 +205,8 @@ func TestPersonMergeHTTPPreconditionsAndTypedErrors(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	srv, st := newIdentityLinkTestServer(t)
-	firstParticipant := st.mustParticipant(t,
-		"merge-precondition-a@example.com", "Merge A", "example.com")
-	secondParticipant := st.mustParticipant(t,
-		"merge-precondition-b@example.com", "Merge B", "example.com")
-	first, _, err := st.Store.CreatePersonFromParticipant(firstParticipant)
-	require.NoError(err)
-	second, _, err := st.Store.CreatePersonFromParticipant(secondParticipant)
-	require.NoError(err)
+	first := mustAPIPerson(t, st.Store, "merge-precondition-a@example.com", "Merge A")
+	second := mustAPIPerson(t, st.Store, "merge-precondition-b@example.com", "Merge B")
 	path := fmt.Sprintf("/api/v1/people/%d/merge", first.ID)
 	body := fmt.Appendf(nil, `{"absorbed_person_id":%d}`, second.ID)
 	validTags := fmt.Sprintf(`%s, %s`, personETag(*first), personETag(*second))
@@ -251,10 +245,7 @@ func TestPersonMergeHTTPPreconditionsAndTypedErrors(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			response := personMergeAPIRequest(t, srv, http.MethodPost, path, body, test.headers)
-			assert.Equal(test.wantStatus, response.Code, response.Body.String())
-			var apiErr ErrorResponse
-			require.NoError(json.Unmarshal(response.Body.Bytes(), &apiErr))
-			assert.Equal(test.wantCode, apiErr.Error)
+			requireErrorCode(t, response, test.wantStatus, test.wantCode)
 		})
 	}
 
@@ -263,10 +254,18 @@ func TestPersonMergeHTTPPreconditionsAndTypedErrors(t *testing.T) {
 			"If-Match":        fmt.Sprintf(`"person-%d-r%d", %s`, first.ID, first.Revision+1, personETag(*second)),
 			"Idempotency-Key": "stale-merge",
 		})
-	assert.Equal(http.StatusConflict, stale.Code, stale.Body.String())
-	var apiErr ErrorResponse
-	require.NoError(json.Unmarshal(stale.Body.Bytes(), &apiErr))
-	assert.Equal("person_merge_revision_conflict", apiErr.Error)
+	requireErrorCode(t, stale, http.StatusConflict, "person_merge_revision_conflict")
+
+	_, err := st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(
+		`INSERT INTO carddav_publications (person_id, desired) VALUES (?, TRUE)`), second.ID)
+	require.NoError(err)
+	published := personMergeAPIRequest(t, srv, http.MethodPost, path, body, map[string]string{
+		"If-Match": validTags, "Idempotency-Key": "merge-published",
+	})
+	require.Equal(http.StatusConflict, published.Code, published.Body.String())
+	apiErr := decodeErrorResponse(t, published)
+	assert.Equal("person_carddav_published", apiErr.Error)
+	assert.Contains(apiErr.Message, fmt.Sprintf("After the merge, publish the merged profile with msgvault person publish %d", first.ID))
 
 	missingMerge := personMergeAPIRequest(t, srv, http.MethodGet,
 		"/api/v1/person-merges/999999", nil, nil)

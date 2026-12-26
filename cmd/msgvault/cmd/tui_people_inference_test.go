@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/tui"
+	tuisettings "go.kenn.io/msgvault/internal/tui/settings"
 )
 
 func TestTUICodexAdapterUsesGeneratedLoginAndProfileRoutes(t *testing.T) {
@@ -78,8 +78,8 @@ func TestTUICodexAdapterUsesGeneratedLoginAndProfileRoutes(t *testing.T) {
 	assert.True(poll.Complete)
 	models, err := backend.ListCodexModels(t.Context(), login.SessionID)
 	require.NoError(err)
-	assert.Equal([]tui.CodexModelChoice{{ID: "codex-model-a", DefaultReasoningEffort: "medium", ReasoningEfforts: []string{"low", "medium"}}}, models)
-	profile, err := backend.SaveCodexProfile(t.Context(), login.SessionID, tui.CodexProfileRequest{
+	assert.Equal([]tuisettings.CodexModelChoice{{ID: "codex-model-a", DefaultReasoningEffort: "medium", ReasoningEfforts: []string{"low", "medium"}}}, models)
+	profile, err := backend.SaveCodexProfile(t.Context(), login.SessionID, tuisettings.CodexProfileRequest{
 		Name: "codex-custom", Model: models[0].ID, ReasoningEffort: "low",
 		RetentionPosture: "operator assertion: no retention", TrainingPosture: "operator assertion: no training",
 		AllowedSources: []string{"conversation_text"}, SourceSince: "2025-01-01", SourceUntil: "2025-12-31",
@@ -119,15 +119,15 @@ func TestTUICodexProfileSaveReportsConfigConflict(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
-	_, err := backend.SaveCodexProfile(t.Context(), "session-1", tui.CodexProfileRequest{
+	_, err := backend.SaveCodexProfile(t.Context(), "session-1", tuisettings.CodexProfileRequest{
 		Name: "codex-custom", Model: "codex-model-a", ReasoningEffort: "low",
 		RetentionPosture: "operator assertion", TrainingPosture: "operator assertion",
 		AllowedSources: []string{"conversation_text"}, SourceSince: "2025-01-01",
 	})
 	require.Error(err)
-	var conflict *tui.SettingsConflictError
+	var conflict *tuisettings.ConflictError
 	require.ErrorAs(err, &conflict)
-	assert.Equal(tui.SettingsConflictConfig, conflict.Scope)
+	assert.Equal(tuisettings.ConflictConfig, conflict.Scope)
 }
 
 func TestTUIPeopleInferenceBackendUsesGeneratedStatusRoute(t *testing.T) {
@@ -411,9 +411,9 @@ func TestTUIPeopleInferenceBackendRemoveReportsConflict(t *testing.T) {
 			_, err := backend.RemovePeopleInferenceProfile(t.Context(), "router", "fp-router")
 			require.Error(err)
 			if status == http.StatusPreconditionFailed {
-				var conflict *tui.SettingsConflictError
+				var conflict *tuisettings.ConflictError
 				require.ErrorAs(err, &conflict)
-				assert.Equal(tui.SettingsConflictConfig, conflict.Scope)
+				assert.Equal(tuisettings.ConflictConfig, conflict.Scope)
 			} else {
 				assert.Contains(err.Error(), "another profile")
 			}
@@ -474,9 +474,9 @@ func TestTUIPeopleInferenceBackendRevokeAndDisablePreserveConfigConflict(t *test
 			} else {
 				_, err = backend.DisablePeopleInference(t.Context(), "fp-1")
 			}
-			var conflict *tui.SettingsConflictError
+			var conflict *tuisettings.ConflictError
 			require.ErrorAs(err, &conflict)
-			assert.Equal(tui.SettingsConflictConfig, conflict.Scope)
+			assert.Equal(tuisettings.ConflictConfig, conflict.Scope)
 		})
 	}
 }
@@ -521,9 +521,9 @@ func TestTUIPeopleInferenceBackendCheckAndConsentConflicts(t *testing.T) {
 			}
 			require.Error(err)
 			if test.conflict {
-				var conflict *tui.SettingsConflictError
+				var conflict *tuisettings.ConflictError
 				require.ErrorAs(err, &conflict)
-				assert.Equal(tui.SettingsConflictConfig, conflict.Scope)
+				assert.Equal(tuisettings.ConflictConfig, conflict.Scope)
 			} else {
 				assert.Contains(err.Error(), test.want)
 			}
@@ -559,9 +559,9 @@ func TestTUIPeopleInferenceBackendSelectPreservesConfigConflict(t *testing.T) {
 	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
 
 	err := backend.SelectCodexProfile(t.Context(), "codex-profile")
-	var conflict *tui.SettingsConflictError
+	var conflict *tuisettings.ConflictError
 	require.ErrorAs(err, &conflict)
-	assert.Equal(tui.SettingsConflictConfig, conflict.Scope)
+	assert.Equal(tuisettings.ConflictConfig, conflict.Scope)
 }
 
 func TestTUIPeopleInferenceBackendSelectReportsDaemonGate(t *testing.T) {

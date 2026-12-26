@@ -27,6 +27,7 @@ func newFeedSyncer(s *store.Store, state *invocation) *feeds.Syncer {
 func newAddFeedCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add <url>... | add --opml <file>",
+		Args:  cobra.ArbitraryArgs,
 		Short: "Follow RSS, Atom or JSON feeds",
 		Long: `Follow feeds and archive their items. Each URL is fetched first: a URL that
 is not a reachable RSS 2.0, Atom or JSON feed is reported and not followed.
@@ -253,6 +254,7 @@ again to resume it.`,
 func newSyncFeedsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sync [url]...",
+		Args:  cobra.ArbitraryArgs,
 		Short: "Archive new items from followed feeds",
 		Long: `Fetch every followed feed, or the given ones, and archive each item the
 archive does not hold yet. Unchanged feeds are not downloaded again. A feed

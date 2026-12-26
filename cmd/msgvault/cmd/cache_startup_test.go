@@ -6,15 +6,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 )
 
 func TestStartupCacheBuildIntentFromEnv(t *testing.T) {
-	t.Setenv(daemonStartupCacheBuildEnv, string(startupCacheBuildIntentFull))
+	t.Setenv(daemonStartupCacheBuildEnv, string(daemonanalytics.IntentFull))
 
 	intent, err := startupCacheBuildIntentFromEnv()
 
 	require.NoError(t, err)
-	assert.Equal(t, startupCacheBuildIntentFull, intent)
+	assert.Equal(t, daemonanalytics.IntentFull, intent)
 }
 
 func TestStartupCacheBuildIntentFromEnvRejectsUnknownValue(t *testing.T) {
@@ -28,7 +29,7 @@ func TestStartupCacheBuildIntentFromEnvRejectsUnknownValue(t *testing.T) {
 func TestWithStartupCacheBuildIntentReplacesStaleValue(t *testing.T) {
 	base := []string{"KEEP=1", daemonStartupCacheBuildEnv + "=default", "TAIL=2"}
 
-	got := withStartupCacheBuildIntent(base, startupCacheBuildIntentFull)
+	got := withStartupCacheBuildIntent(base, daemonanalytics.IntentFull)
 
 	assert.Equal(t, []string{
 		"KEEP=1",
@@ -39,9 +40,9 @@ func TestWithStartupCacheBuildIntentReplacesStaleValue(t *testing.T) {
 
 func TestStartupCacheBuildOutcomeFromRuntime(t *testing.T) {
 	rt := &DaemonRuntime{Record: daemon.RuntimeRecord{Metadata: map[string]string{
-		runtimeStartupCacheBuildOutcome: string(startupCacheBuildOutcomeFailed),
+		runtimeStartupCacheBuildOutcome: string(daemonanalytics.OutcomeFailed),
 	}}}
 
-	assert.Equal(t, startupCacheBuildOutcomeFailed, startupCacheBuildOutcomeFromRuntime(rt))
-	assert.Equal(t, startupCacheBuildOutcomeNone, startupCacheBuildOutcomeFromRuntime(nil))
+	assert.Equal(t, daemonanalytics.OutcomeFailed, startupCacheBuildOutcomeFromRuntime(rt))
+	assert.Equal(t, daemonanalytics.OutcomeNone, startupCacheBuildOutcomeFromRuntime(nil))
 }

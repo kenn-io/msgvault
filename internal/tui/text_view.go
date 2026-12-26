@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -271,7 +272,7 @@ func (m Model) textConversationsView() string {
 		source := render.TruncateRunes(conv.SourceType, sourceWidth)
 		source = render.PadRight(source, sourceWidth)
 		msgs := render.FormatCount(conv.MessageCount)
-		lastMsg := textutil.FormatMessageDate(conv.LastMessageAt, "2006-01-02 15:04")
+		lastMsg := textutil.FormatMessageDate(textutil.InDisplayZone(conv.LastMessageAt, "", m.displayLocation), "2006-01-02 15:04")
 
 		line := fmt.Sprintf(
 			"%s  %s %*s  %-*s",
@@ -416,7 +417,7 @@ func (m Model) textAggregateView() string {
 			indicator = m.styles.CursorRow.Render("\u25b6  ")
 		}
 
-		key := peopleCell(row.Key, keyWidth)
+		key := render.Cell(row.Key, keyWidth)
 
 		line := fmt.Sprintf(
 			"%s %*s %*s %*s",
@@ -541,25 +542,23 @@ func (m Model) textTimelineView() string {
 		// indent + margin
 		m.width-6, 20)
 
+	byID := make(map[int64]query.MessageSummary, len(m.textState.messages))
+	// A search narrows the list, so the answered message may only be in the saved one.
+	for _, msg := range slices.Concat(m.textState.unfilteredMessages, m.textState.messages) {
+		byID[msg.ID] = msg
+	}
+
 	var allLines []chatLine
+	cursorContext := 0
 	for i := range len(m.textState.messages) {
 		msg := m.textState.messages[i]
 
 		// Sender line: "Name  12:34 PM" or "Name  2026-03-05 12:34"
-		from := textutil.SanitizeTerminal(msg.FromName)
-		if from == "" && msg.FromPhone != "" {
-			from = textutil.SanitizeTerminal(msg.FromPhone)
-		}
-		if from == "" {
-			from = textutil.SanitizeTerminal(msg.FromEmail)
-		}
-		if from == "" {
-			from = "Unknown"
-		}
+		from := render.ChatSenderName(msg)
 		if msg.IsDraft {
 			from = draftMarker + from
 		}
-		timeStr := textutil.FormatMessageDate(msg.SentAt, "2006-01-02 15:04")
+		timeStr := textutil.FormatMessageDate(textutil.InDisplayZone(msg.SentAt, msg.MessageType, m.displayLocation), "2006-01-02 15:04")
 		if m.textState.globalSearchTimeline {
 			// Global hits span conversations, so name each hit's group
 			// and truncate the label to keep the timestamp visible.
@@ -586,10 +585,24 @@ func (m Model) textTimelineView() string {
 		if body == "" {
 			body = textutil.SanitizeTerminal(msg.Snippet)
 		}
-		if body == "" {
-			body = "(no text)"
+		// Files go first so a long caption can't push them off screen.
+		var bodyLines []string
+		if msg.HasAttachments {
+			// The 2-cell indent is outside bodyWidth; end under the timestamp.
+			bodyLines = []string{render.TruncateRunes(render.AttachmentLabel(msg), bodyWidth-2)}
 		}
-		for _, wline := range render.WrapText(body, bodyWidth) {
+		if body != "" {
+			bodyLines = append(bodyLines, render.WrapText(body, bodyWidth)...)
+		}
+		if len(bodyLines) == 0 {
+			bodyLines = []string{"(no text)"}
+		}
+		context := render.ChatContextLines(byID, msg, bodyWidth-2)
+		if i == m.textState.cursor {
+			cursorContext = len(context)
+		}
+		bodyLines = append(context, bodyLines...)
+		for _, wline := range bodyLines {
 			allLines = append(allLines, chatLine{
 				text: wline, msgIdx: i,
 			})
@@ -617,7 +630,7 @@ func (m Model) textTimelineView() string {
 	scrollLine := min(cursorLine, m.textState.scrollOffset)
 	// Show the message header plus a few body lines (not just
 	// the header), so long messages don't appear cut off.
-	cursorEndLine := cursorLine + 3
+	cursorEndLine := cursorLine + min(3+cursorContext, visibleLines-1)
 	if cursorEndLine >= scrollLine+visibleLines {
 		scrollLine = cursorEndLine - visibleLines + 1
 	}

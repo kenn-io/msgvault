@@ -21,9 +21,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
@@ -152,6 +154,36 @@ func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBeeperClosedDesktopCLIHint(t *testing.T) {
+	srv := httptest.NewServer(nil)
+	srv.Close()
+	resetSyncBeeperRoutingGlobals(t)
+	cfg := lifecycleTestConfig(t.TempDir())
+	cfg.Analytics.AutoBuildCache = false
+	cfg.Beeper.URL = srv.URL
+	cfg.Beeper.RateLimitQPS = 1000
+	require.NoError(t, desktop.SaveToken(cfg.TokensDir(), "synthetic"))
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	_, err := st.GetOrCreateSource(sourceTypeBeeper, "signal")
+	require.NoError(t, err)
+	_, err = st.GetOrCreateSource(sourceTypeBeeper, "telegram")
+	require.NoError(t, err)
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	cmd := newSyncBeeperCmd()
+	cmd.SetContext(withInvocation(t.Context(), testInvocationWithConfig(cfg)))
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--account", "signal", "--account", "telegram"})
+	err = cmd.Execute()
+	require.ErrorContains(t, err, "2 account(s) failed to sync")
+	assert.Contains(t, err.Error(), "\ntelegram:")
+	t.Setenv(daemonCLISubprocessEnv, "")
+	got := classifyCLIError(cmd, err)
+	assert.Equal(t, 7, got.ExitCode)
+	assert.Contains(t, got.Hint, "open Beeper Desktop")
 }
 
 func TestClassifyCLIErrorNetworkHintInDaemonSubprocess(t *testing.T) {

@@ -228,7 +228,11 @@ func (r *DocbankReader) LoadKataEvidenceSource(ctx context.Context, selector Sel
 	return SourceRecord{Reference: ref, Text: window.Text, TextStart: window.ActualStart, More: !window.EOF, Display: binding.Display}, nil
 }
 
-// ReadKataEvidenceSource reads the cited window with up to ContextRunes on each
+// contextReadRunes reads past ContextRunes so a context read can see a
+// character split at either edge.
+const contextReadRunes = ContextRunes + 32
+
+// ReadKataEvidenceSource reads the cited window with up to contextReadRunes on each
 // side, for a context read, and only while the attachment's retained delivery
 // still names the cited file.
 func (r *DocbankReader) ReadKataEvidenceSource(ctx context.Context, ref Reference) (SourceRecord, error) {
@@ -251,13 +255,13 @@ func (r *DocbankReader) ReadKataEvidenceSource(ctx context.Context, ref Referenc
 	if err := r.checkRevision(ctx, binding); err != nil {
 		return SourceRecord{Display: binding.Display}, err
 	}
-	from := max(0, p.StartRune-ContextRunes)
+	from := max(0, p.StartRune-contextReadRunes)
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, DocbankTimeout)
 	defer cancel()
 	request := docbankmedia.EvidenceWindowRequest{VaultUID: p.VaultUID, NodeID: p.NodeID, ContentVersionID: p.ContentVersionID,
 		ContentSHA256: p.ContentSHA256, RenditionAttachmentID: p.RenditionAttachmentID, BuildID: p.BuildID, RenditionSHA256: p.RenditionSHA256,
-		Offset: from, MaxChars: p.EndRune - from + ContextRunes}
+		Offset: from, MaxChars: p.EndRune - from + contextReadRunes}
 	window, err := r.client.ReadEvidenceWindow(ctx, request)
 	if notFound(err) {
 		err = r.classify(ctx, p.NodeID, binding, &request, err)

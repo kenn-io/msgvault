@@ -46,6 +46,8 @@ type fakeGraph struct {
 	// before isRead was selected do.
 	omitReadInDelta bool
 
+	draft          bool
+	invite         bool
 	withAttachment map[string]bool      // message IDs whose MIME carries a file
 	shifted        map[string]bool      // message IDs whose file moves to another part
 	attachmentBody map[string]string    // message ID -> base64 file content
@@ -183,6 +185,9 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body := raw(id, f.version[id])
+		if f.invite {
+			body = "From: a@example.com\r\nSubject: Tour\r\nMIME-Version: 1.0\r\nContent-Type: text/calendar; method=REQUEST\r\nContent-Disposition: attachment; filename=visit.ics\r\n\r\nBEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:visit@example.org\r\nORGANIZER:mailto:a@example.com\r\nDTSTAMP:20270101T120000Z\r\nDTSTART:20270102T120000Z\r\nSUMMARY:Tour\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		}
 		if f.withAttachment[id] {
 			body = rawWithAttachment(id, f.shifted[id], f.attachmentBody[id])
 		}
@@ -209,7 +214,7 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":{"code":"ErrorItemNotFound"}}`, http.StatusNotFound)
 			return
 		}
-		item := map[string]any{"parentFolderId": folder, "receivedDateTime": "2024-01-01T10:00:00Z"}
+		item := map[string]any{"isDraft": f.draft, "parentFolderId": folder, "receivedDateTime": "2024-01-01T10:00:00Z"}
 		if f.categories != nil {
 			assert.Contains(f.t, strings.Split(q.Get("$select"), ","), "categories")
 		}
@@ -273,6 +278,9 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 	if f.read != nil && get("token") == "" && get("skip") == "" {
 		assert.Contains(f.t, strings.Split(get("$select"), ","), "isRead")
 	}
+	if f.draft && get("token") == "" && get("skip") == "" {
+		assert.Contains(f.t, strings.Split(get("$select"), ","), "isDraft")
+	}
 	if id := f.changeOnWalk; id != "" && get("token") == "" && get("skip") == "" {
 		f.changeOnWalk = ""
 		f.version[id]++
@@ -315,7 +323,7 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 			}
 			seen[id] = true
 			if f.folder[id] == folder {
-				item := map[string]any{"id": id}
+				item := map[string]any{"isDraft": f.draft, "id": id}
 				if categories, ok := f.categories[id]; ok {
 					item["categories"] = categories
 				}
@@ -354,7 +362,7 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 	end := min(skip+f.pageSize, len(ids))
 	var out []map[string]any
 	for _, id := range ids[skip:end] {
-		item := map[string]any{"id": id, "receivedDateTime": "2024-01-01T10:00:00Z"}
+		item := map[string]any{"isDraft": f.draft, "id": id, "receivedDateTime": "2024-01-01T10:00:00Z"}
 		if categories, ok := f.categories[id]; ok {
 			item["categories"] = categories
 		}
@@ -1600,6 +1608,63 @@ func TestImportGenuinePermission403FailsSync(t *testing.T) {
 			got := state(t, st)
 			assert.Equal("Inbox", got["m2"], "message must not be marked deleted on a permission failure")
 			assert.NotContains(got, "s1", "sync must abort before advancing to later folders")
+		})
+	}
+}
+
+func TestDraftInvitation(t *testing.T) {
+	for _, tc := range []struct {
+		name                                         string
+		keep, walk, discarded, archived, draft, fail bool
+		want                                         int
+	}{
+		{name: "failed send download", fail: true},
+		{name: "sent then trashed", discarded: true, keep: true, want: 1},
+		{name: "archived draft", archived: true, keep: true, draft: true},
+		{name: "archived", archived: true, keep: true, want: 1},
+		{name: "removed before full walk", walk: true},
+		{name: "discarded", draft: true, discarded: true, keep: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			f.folders = []string{"drafts", "sentitems", "deleteditems", "archive"}
+			f.draft = true
+			f.invite = true
+			f.put("tour", "drafts")
+			check := func(want int) {
+				_, err := f.sync(t, st)
+				require.NoError(t, err)
+				var count int
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM calendar_events").Scan(&count))
+				assert.Equal(t, want, count)
+			}
+			check(0)
+			f.draft = tc.draft
+			f.invite = tc.keep
+			f.expired["sentitems"] = tc.walk
+			folder := "sentitems"
+			if tc.archived {
+				folder = "archive"
+			}
+			if tc.discarded {
+				folder = "deleteditems"
+			}
+			f.put("tour", folder)
+			if tc.fail {
+				f.badValue["tour"] = true
+				sum, err := f.sync(t, st)
+				require.NoError(t, err)
+				require.Equal(t, 1, sum.Errors)
+				f.badValue["tour"] = false
+			}
+			check(tc.want)
+			wantCalls := 2
+			if tc.fail {
+				wantCalls++
+			}
+			require.EqualValues(t, wantCalls, f.mimeCalls.Load(), "sending a draft refreshes its MIME")
+			check(tc.want)
 		})
 	}
 }

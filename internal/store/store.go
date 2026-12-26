@@ -99,6 +99,13 @@ type Store struct {
 	walTruncateNow         func() time.Time
 	walTruncateThreshold   atomic.Int64
 	checkpointRetryBackoff []time.Duration
+	// meetingChoiceBatch is a test seam for the endpoints that one meeting choice
+	// lookup reads. Zero uses meetingChoiceBatchSize.
+	meetingChoiceBatch int
+
+	// scoringCandidatesPerClaim is a test seam for the candidates that one
+	// judgment claim examines. Zero uses maxScoringCandidatesPerClaim.
+	scoringCandidatesPerClaim int
 	// Test-only seams into migration, backfill, and transaction paths, nil in
 	// production and settable only from test files. They belong to the
 	// Store rather than the package because more than one Store can be
@@ -158,6 +165,7 @@ type Store struct {
 	// Zero means "use the production limit"; tests shrink these so paging and
 	// cap paths run against small fixtures.
 	filenameDiscoveryBatchSizeOverride    int
+	sourceMergeBatchSizeOverride          int
 	activityContactLockChunkOverride      int
 	docbankAttachmentPageSizeOverride     int
 	maxMeetingRawBytesOverride            int64
@@ -574,6 +582,11 @@ func postgresConnConfig(dbURL string, readOnly bool) (*pgx.ConnConfig, error) {
 		connConfig.RuntimeParams = map[string]string{}
 	}
 	connConfig.RuntimeParams["statement_timeout"] = "30s"
+	// Generated search and meeting SQL has hundreds of subplans. Once the
+	// planner's cost estimate crosses jit_above_cost, compiling them takes far
+	// longer than running them, and LLVM ignores cancellation, so
+	// statement_timeout cannot stop it.
+	connConfig.RuntimeParams["jit"] = "off"
 	// Raise pgvector's HNSW ef_search so the vector backend's over-fetch
 	// (inner ORDER BY <=> LIMIT) is not silently capped at the pgvector
 	// default of 40. The fused ANN path issues the largest inner LIMIT —
@@ -1827,6 +1840,9 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	// INVALID, buildLargeIndexesConcurrently repairs it without blocking writers.
 	freshPostgreSQLSchema := false
 	if s.IsPostgreSQL() {
+		if err := EnsurePostgresFoldFunction(ctx, s.db.DB); err != nil {
+			return err
+		}
 		var messagesTableExists bool
 		if err := s.db.QueryRowContext(ctx, `
 			SELECT EXISTS (
@@ -1988,7 +2004,7 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	// archive that predates it gets every person marked dirty and refreshed
 	// once. Later opens find the ledger entry and skip the backfill; triggers
 	// keep the projection current from then on.
-	if err := s.runOnceMigration(ctx, migrationDirectoryProjectionV1, 2, false, s.backfillDirectoryProjectionContext); err != nil {
+	if err := s.runOnceMigration(ctx, migrationDirectoryProjectionV1, TextFoldVersion, false, s.backfillDirectoryProjectionContext); err != nil {
 		return err
 	}
 	// Legacy databases may hold duplicate (message_id, content_hash)
@@ -3297,6 +3313,14 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	}
 
 	if err := s.ensureFilenameDiscoveryInfrastructure(ctx); err != nil {
+		return err
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationFilenameDiscoveryTextFold, TextFoldVersion, false, s.refoldFilenameDiscovery); err != nil {
+			return fmt.Errorf("refold filename suggestions: %w", err)
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 

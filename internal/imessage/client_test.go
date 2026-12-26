@@ -65,6 +65,7 @@ func TestNewClientUnreadableChatDBHintsFullDiskAccess(t *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 	}
 	require.ErrorContains(t, err, "Full Disk Access")
+	require.ErrorContains(t, err, "msgvault daemon restart")
 }
 
 func TestNewClientImportsEscapedChatDBWithoutWAL(t *testing.T) {
@@ -1702,4 +1703,25 @@ func TestImportLimitCountsSuccessfulRowsAfterBatchRetry(t *testing.T) {
 	var ids string
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT group_concat(source_message_id, ',' ORDER BY source_message_id) FROM messages`).Scan(&ids))
 	assert.Equal(t, "1,3,4", ids)
+}
+
+func TestNewClientUnreadableMessagesRootNamesDaemon(t *testing.T) {
+	require := require.New(t)
+	parent := filepath.Join(t.TempDir(), "locked")
+	root := filepath.Join(parent, "Messages")
+	require.NoError(os.MkdirAll(root, 0o700))
+	chatDB, db := testutil.NewIMessageChatDB(t)
+	require.NoError(db.Close())
+	require.NoError(os.Chmod(parent, 0))
+	t.Cleanup(func() { require.NoError(os.Chmod(parent, 0o700)) })
+	if _, err := os.Stat(root); err == nil {
+		t.Skip("requires a user subject to filesystem permissions")
+	}
+
+	client, err := NewClient(t.Context(), chatDB, WithAttachments(t.TempDir(), root, attachmentpolicy.Policy{}))
+	if client != nil {
+		t.Cleanup(func() { _ = client.Close() })
+	}
+	require.ErrorIs(err, os.ErrPermission)
+	require.ErrorContains(err, "msgvault daemon restart")
 }

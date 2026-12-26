@@ -18,7 +18,6 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // SQLiteEngine implements Engine using direct SQL queries.
@@ -885,37 +884,42 @@ func (e *SQLiteEngine) buildAggregateSearchParts(
 	return ftsJoin, conditions, args
 }
 
-func aggregateSearchKeyCondition(
-	d querydialect.Dialect, groupBy ViewType, recipientAlias, participantAlias, labelAlias string,
-) string {
+func aggregateSearchKeyCondition(d querydialect.Dialect, groupBy ViewType, recipientAlias, participantAlias, labelAlias string) string {
+	var name string
 	switch groupBy {
+	case ViewRecipients:
+		name = eligibleParticipantNameExpr(participantAlias) + " || ' ' || " + eligibleParticipantEmailExpr(participantAlias)
 	case ViewSenderNames, ViewRecipientNames:
-		return metadataContainsExpression(d, eligibleRecipientNameExpr(recipientAlias, participantAlias))
+		name = eligibleRecipientNameExpr(recipientAlias, participantAlias)
 	case ViewLabels:
-		return metadataContainsExpression(d, labelAlias+".name")
+		return foldedContainsExpression(d, labelAlias+".name")
 	default:
 		return ""
 	}
+	if _, pg := d.(querydialect.PostgreSQL); !pg {
+		return foldedContainsExpression(d, name)
+	}
+	// LIMIT 1 keeps PostgreSQL from pulling the privacy checks back into
+	// the argument to msgvault_fold, which would prevent inlining.
+	return "(SELECT " + foldedContainsExpression(d, "v.name") + " FROM (SELECT " + name + " AS name LIMIT 1) v)"
 }
 
 func aggregateStatsSearchKeyCondition(groupBy ViewType, keyConditions string) string {
 	switch groupBy {
-	case ViewSenderNames:
+	case ViewSenderNames, ViewRecipients, ViewRecipientNames:
+		scope := "mr_key.recipient_type IN ('to', 'cc', 'bcc')"
+		if groupBy == ViewSenderNames {
+			scope = "mr_key.recipient_type = 'from'"
+		}
+		if groupBy == ViewRecipients {
+			scope += " AND p_key.email_address IS NOT NULL AND " + store.FullParticipantValueWhere("p_key.id", "'email'", "p_key.email_address")
+		}
 		return fmt.Sprintf(`EXISTS (
 			SELECT 1 FROM message_recipients mr_key
 			JOIN participants p_key ON p_key.id = mr_key.participant_id
 			WHERE mr_key.message_id = m.id
-			  AND mr_key.recipient_type = 'from'
-			  AND (%s)
-		)`, keyConditions)
-	case ViewRecipientNames:
-		return fmt.Sprintf(`EXISTS (
-			SELECT 1 FROM message_recipients mr_key
-			JOIN participants p_key ON p_key.id = mr_key.participant_id
-			WHERE mr_key.message_id = m.id
-			  AND mr_key.recipient_type IN ('to', 'cc', 'bcc')
-			  AND (%s)
-		)`, keyConditions)
+			  AND %s AND (%s)
+		)`, scope, keyConditions)
 	case ViewLabels:
 		return fmt.Sprintf(`EXISTS (
 			SELECT 1 FROM message_labels ml_key
@@ -2681,6 +2685,10 @@ func (e *SQLiteEngine) buildMetadataSearchCriteria(ctx context.Context, q *searc
 
 func (e *SQLiteEngine) metadataTextMatchCondition(term string) (string, []any) {
 	pattern := "%" + escapeSQLiteLike(term) + "%"
+	contains := foldedContainsExpression
+	if _, pg := e.dialect.(querydialect.PostgreSQL); pg {
+		contains = metadataContainsExpression
+	}
 	cond := fmt.Sprintf(`(
 			%s OR
 			%s OR
@@ -2708,22 +2716,22 @@ func (e *SQLiteEngine) metadataTextMatchCondition(term string) (string, []any) {
 				  )
 			)
 		)`,
-		metadataContainsExpression(e.dialect, "m.subject"),
-		metadataContainsExpression(e.dialect, "m.snippet"),
-		metadataContainsExpression(e.dialect, "p_meta.email_address"),
+		contains(e.dialect, "m.subject"),
+		contains(e.dialect, "m.snippet"),
+		contains(e.dialect, "p_meta.email_address"),
 		store.FullParticipantValueWhere("p_meta.id", "'email'", "p_meta.email_address"),
-		metadataContainsExpression(e.dialect, "p_meta.display_name"),
+		contains(e.dialect, "p_meta.display_name"),
 		store.FullParticipantNameWhere("p_meta.id", "p_meta.display_name"),
-		metadataContainsExpression(e.dialect, "p_meta.phone_number"),
+		contains(e.dialect, "p_meta.phone_number"),
 		store.FullParticipantValueWhere("p_meta.id", "'phone'", "p_meta.phone_number"),
-		metadataContainsExpression(e.dialect, "mr_meta.display_name"),
+		contains(e.dialect, "mr_meta.display_name"),
 		store.FullParticipantNameWhere("p_meta.id", "mr_meta.display_name"),
-		metadataContainsExpression(e.dialect, "mr_meta.email_address"),
-		metadataContainsExpression(e.dialect, "p_direct_meta.email_address"),
+		contains(e.dialect, "mr_meta.email_address"),
+		contains(e.dialect, "p_direct_meta.email_address"),
 		store.FullParticipantValueWhere("p_direct_meta.id", "'email'", "p_direct_meta.email_address"),
-		metadataContainsExpression(e.dialect, "p_direct_meta.display_name"),
+		contains(e.dialect, "p_direct_meta.display_name"),
 		store.FullParticipantNameWhere("p_direct_meta.id", "p_direct_meta.display_name"),
-		metadataContainsExpression(e.dialect, "p_direct_meta.phone_number"),
+		contains(e.dialect, "p_direct_meta.phone_number"),
 		store.FullParticipantValueWhere("p_direct_meta.id", "'phone'", "p_direct_meta.phone_number"),
 	)
 	args := make([]any, 10)
@@ -2744,12 +2752,8 @@ func (e *SQLiteEngine) buildFilteredMetadataSearchQueryParts(
 	if len(q.TextTerms) > 0 && !metadataSearchScoped(q, filter) && e.hasMetadataFTS(ctx) {
 		for _, term := range q.TextTerms {
 			if candidate, ok := metadataTermCandidate(term); ok {
-				folded, ok := metadataTermCandidate(textutil.FoldAccents(term))
-				if !ok {
-					continue
-				}
 				conditions = append(conditions, metadataCandidateSQL)
-				args = append(args, candidate, folded, folded, folded)
+				args = append(args, candidate, candidate, candidate, candidate)
 			}
 		}
 	}

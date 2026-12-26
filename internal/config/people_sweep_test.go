@@ -558,5 +558,5 @@ schedule = "bad"
 `), 0600))
 	cfg, err := Load(path, "")
 	require.NoError(t, err)
-	require.ErrorContains(t, validateEditableCandidate(cfg), "schedule")
+	require.ErrorContains(t, validateEditableCandidate(ConfigFile{}, cfg), "schedule")
 }

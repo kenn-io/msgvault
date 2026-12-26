@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -467,6 +468,249 @@ func TestRunServeStatusKeepsInitializingRecordWhenOwnershipHeldDespiteCreateTime
 	assert.Empty(stderr.String())
 }
 
+func TestRunServeStatusReportsIncompatibleDaemonVersion(t *testing.T) {
+	execPath, err := os.Executable()
+	require.NoError(t, err, "resolve test executable path")
+
+	expectedRestartAdvice := func(args ...string) string {
+		parts := append(append([]string{"msgvault"}, args...), "daemon", "restart")
+		var cmd string
+		if runtime.GOOS == "windows" {
+			quoted := make([]string, 0, len(parts))
+			for _, part := range parts {
+				quoted = append(quoted, "'"+strings.ReplaceAll(part, "'", "''")+"'")
+			}
+			cmd = "& " + strings.Join(quoted, " ")
+		} else {
+			cmd = strings.Join(parts, " ")
+		}
+		return fmt.Sprintf("Another version of the daemon is running; run %s with the newer of the two versions (this CLI is %s).", cmd, Version)
+	}
+
+	t.Run("older incompatible daemon includes health and restart advice", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+
+		dataDir := t.TempDir()
+		mux := http.NewServeMux()
+		mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{
+			Service: daemonService,
+			Version: "v0.29.0",
+		}))
+		startedAt := time.Now().Add(-14 * time.Minute).UTC().Format(time.RFC3339)
+		mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok","operation":{"busy":true,` +
+				`"label":"syncing gmail","started_at":"` + startedAt + `"}}`))
+		})
+		server := httptest.NewServer(mux)
+		t.Cleanup(server.Close)
+		host, portText, err := net.SplitHostPort(server.Listener.Addr().String())
+		require.NoError(err, "split listener address")
+		port, err := strconv.Atoi(portText)
+		require.NoError(err, "parse listener port")
+
+		_, err = daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
+			PID:       os.Getpid(),
+			Network:   daemon.NetworkTCP,
+			Address:   net.JoinHostPort(host, portText),
+			Service:   daemonService,
+			Version:   "v0.29.0",
+			StartedAt: time.Now().Add(-2 * time.Minute),
+			Metadata: map[string]string{
+				runtimeHost:             host,
+				runtimePort:             strconv.Itoa(port),
+				runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
+				runtimeAPISchemaVersion: "5.122.0",
+				runtimeCreateTime:       matchingProcessCreateTime(t),
+			},
+		})
+		require.NoError(err, "write incompatible runtime record")
+
+		cmd, stdout, stderr := lifecycleTestCommand(t)
+		cmd.SetContext(t.Context())
+		require.NoError(runServeStatus(cmd, dataDir), "runServeStatus")
+
+		out := stdout.String()
+		assert.Contains(out, "msgvault running at http://"+net.JoinHostPort(host, portText))
+		assert.Contains(out, "version: v0.29.0")
+		assert.Contains(out, "api:     5.122.0")
+		assert.Contains(out, "busy:    syncing gmail (running for 14m")
+		assert.Contains(out, expectedRestartAdvice())
+		assert.NotContains(out, execPath)
+		assert.NotContains(out, os.Args[0])
+		assert.NotContains(out, "not responding")
+		assert.Empty(stderr.String())
+	})
+
+	t.Run("restart advice preserves home and config selection", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+
+		dataDir := t.TempDir()
+		server := httptestPingDaemon(t)
+		_, err := daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
+			PID:       os.Getpid(),
+			Network:   daemon.NetworkTCP,
+			Address:   net.JoinHostPort(server.Host, strconv.Itoa(server.Port)),
+			Service:   daemonService,
+			Version:   "v0.29.0",
+			StartedAt: time.Now().Add(-2 * time.Minute),
+			Metadata: map[string]string{
+				runtimeHost:             server.Host,
+				runtimePort:             strconv.Itoa(server.Port),
+				runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
+				runtimeAPISchemaVersion: "5.122.0",
+				runtimeCreateTime:       matchingProcessCreateTime(t),
+			},
+		})
+		require.NoError(err, "write incompatible runtime record")
+
+		cfgPath := filepath.Join(dataDir, "archive.toml")
+		homePath := filepath.Join(dataDir, "alt-home")
+		cmd, stdout, stderr := lifecycleTestCommand(t)
+		cmd.SetContext(testInvocationContext(t.Context(), nil, invocationOptions{
+			cfgFile: cfgPath,
+			homeDir: homePath,
+		}))
+		require.NoError(runServeStatus(cmd, dataDir), "runServeStatus")
+
+		out := stdout.String()
+		assert.Contains(out, "--config")
+		assert.Contains(out, cfgPath)
+		assert.Contains(out, "--home")
+		assert.Contains(out, homePath)
+		assert.Contains(out, expectedRestartAdvice("--config", cfgPath, "--home", homePath))
+		assert.NotContains(out, execPath)
+		assert.NotContains(out, os.Args[0])
+		assert.Empty(stderr.String())
+	})
+
+	t.Run("newer major API version advises restarting with newer version", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+
+		dataDir := t.TempDir()
+		server := httptestPingDaemon(t)
+		_, err := daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
+			PID:       os.Getpid(),
+			Network:   daemon.NetworkTCP,
+			Address:   net.JoinHostPort(server.Host, strconv.Itoa(server.Port)),
+			Service:   daemonService,
+			Version:   "v99.0.0",
+			StartedAt: time.Now().Add(-2 * time.Minute),
+			Metadata: map[string]string{
+				runtimeHost:             server.Host,
+				runtimePort:             strconv.Itoa(server.Port),
+				runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
+				runtimeAPISchemaVersion: "99.0.0",
+				runtimeCreateTime:       matchingProcessCreateTime(t),
+			},
+		})
+		require.NoError(err, "write newer runtime record")
+
+		cmd, stdout, stderr := lifecycleTestCommand(t)
+		cmd.SetContext(t.Context())
+		require.NoError(runServeStatus(cmd, dataDir), "runServeStatus")
+
+		out := stdout.String()
+		assert.Contains(out, "api:     99.0.0")
+		assert.Contains(out, expectedRestartAdvice())
+		assert.NotContains(out, execPath)
+		assert.NotContains(out, os.Args[0])
+		assert.NotContains(out, "not responding")
+		assert.Empty(stderr.String())
+	})
+
+	t.Run("compatible daemon has no version mismatch advice", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+
+		dataDir := t.TempDir()
+		server := httptestPingDaemon(t)
+		_, err := daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
+			PID:       os.Getpid(),
+			Network:   daemon.NetworkTCP,
+			Address:   net.JoinHostPort(server.Host, strconv.Itoa(server.Port)),
+			Service:   daemonService,
+			Version:   Version,
+			StartedAt: time.Now().Add(-2 * time.Minute),
+			Metadata: map[string]string{
+				runtimeHost:             server.Host,
+				runtimePort:             strconv.Itoa(server.Port),
+				runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
+				runtimeAPISchemaVersion: api.APISchemaVersion,
+				runtimeCreateTime:       matchingProcessCreateTime(t),
+			},
+		})
+		require.NoError(err, "write compatible runtime record")
+
+		cmd, stdout, stderr := lifecycleTestCommand(t)
+		cmd.SetContext(t.Context())
+		require.NoError(runServeStatus(cmd, dataDir), "runServeStatus")
+
+		out := stdout.String()
+		assert.Contains(out, "msgvault running at http://"+net.JoinHostPort(server.Host, strconv.Itoa(server.Port)))
+		assert.NotContains(out, "Another version")
+		assert.NotContains(out, "daemon restart")
+		assert.NotContains(out, "not responding")
+		assert.Empty(stderr.String())
+	})
+
+	t.Run("unresponsive or transiently failing ping probes once and does not claim another version", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+
+		dataDir := t.TempDir()
+		pingHandler := daemon.NewPingHandler(daemon.PingHandlerOptions{
+			Service: daemonService,
+			Version: Version,
+		})
+		var pingCount atomic.Int32
+		mux := http.NewServeMux()
+		mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
+			if pingCount.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			pingHandler.ServeHTTP(w, r)
+		})
+		server := httptest.NewServer(mux)
+		t.Cleanup(server.Close)
+		host, portText, err := net.SplitHostPort(server.Listener.Addr().String())
+		require.NoError(err, "split listener address")
+		port, err := strconv.Atoi(portText)
+		require.NoError(err, "parse listener port")
+
+		_, err = daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
+			PID:       os.Getpid(),
+			Network:   daemon.NetworkTCP,
+			Address:   net.JoinHostPort(host, portText),
+			Service:   daemonService,
+			Version:   Version,
+			StartedAt: time.Now().Add(-2 * time.Minute),
+			Metadata: map[string]string{
+				runtimeHost:             host,
+				runtimePort:             strconv.Itoa(port),
+				runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
+				runtimeAPISchemaVersion: api.APISchemaVersion,
+				runtimeCreateTime:       matchingProcessCreateTime(t),
+			},
+		})
+		require.NoError(err, "write runtime record")
+
+		cmd, stdout, stderr := lifecycleTestCommand(t)
+		cmd.SetContext(t.Context())
+		require.NoError(runServeStatus(cmd, dataDir), "runServeStatus")
+
+		out := stdout.String()
+		assert.Equal(int32(1), pingCount.Load(), "unresponsive daemon should be pinged only once")
+		assert.Contains(out, fmt.Sprintf("msgvault process running (pid %d) but not responding to daemon ping.", os.Getpid()))
+		assert.NotContains(out, "Another version")
+		assert.Empty(stderr.String())
+	})
+}
+
 func TestStopTargetRequiresProcessIdentityDespiteRespondingPing(t *testing.T) {
 	require := require.New(t)
 
@@ -503,6 +747,55 @@ func startBlockingDaemonStandIn(t *testing.T) *exec.Cmd {
 		_ = cmd.Wait()
 	})
 	return cmd
+}
+
+// Windows refuses a normal window that opens a daemon started from an
+// administrator window, while its create time and liveness stay readable.
+func TestDaemonStopWhenProcessOpenFails(t *testing.T) {
+	require := require.New(t)
+	dataDir := t.TempDir()
+	lock, err := tryAcquireDaemonOwnerLock(dataDir)
+	require.NoError(err, "hold daemon ownership")
+	t.Cleanup(func() { _ = lock.Close() })
+	standIn := startBlockingDaemonStandIn(t)
+	stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return 1_000, true })
+	previousFind, previousShutdown := findDaemonProcessForRun, requestDaemonShutdownForRun
+	t.Cleanup(func() {
+		findDaemonProcessForRun, requestDaemonShutdownForRun = previousFind, previousShutdown
+	})
+	openErr := os.ErrPermission
+	findDaemonProcessForRun = func(int) (*os.Process, error) { return nil, openErr }
+	shutdownAccepted := false
+	requestDaemonShutdownForRun = func(daemon.RuntimeRecord) (bool, error) {
+		if !shutdownAccepted {
+			return false, nil
+		}
+		require.NoError(standIn.Process.Kill(), "daemon stand-in exits")
+		_ = standIn.Wait()
+		require.NoError(lock.Close(), "release daemon ownership")
+		return true, nil
+	}
+	_, err = daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
+		PID:      standIn.Process.Pid,
+		Network:  daemon.NetworkTCP,
+		Address:  "127.0.0.1:1",
+		Service:  daemonService,
+		Metadata: map[string]string{runtimeCreateTime: "1000"},
+	})
+	require.NoError(err, "write runtime record")
+	cmd, stdout, _ := lifecycleTestCommand(t)
+
+	err = runServeStopWithAPIKey(cmd, dataDir, "")
+	require.ErrorContains(err, "shutdown endpoint is unavailable")
+	require.ErrorIs(err, os.ErrPermission)
+	require.True(daemon.ProcessAlive(standIn.Process.Pid), "daemon keeps running")
+
+	openErr = os.ErrInvalid
+	require.ErrorIs(runServeStopWithAPIKey(cmd, dataDir, ""), os.ErrInvalid)
+
+	openErr, shutdownAccepted = os.ErrPermission, true
+	require.NoError(runServeStopWithAPIKey(cmd, dataDir, ""))
+	assert.Contains(t, stdout.String(), "Stopped msgvault")
 }
 
 func TestStopDaemonRuntimeRecordRejectsUnprovedCreateTimeMismatch(t *testing.T) {

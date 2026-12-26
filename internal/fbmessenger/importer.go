@@ -17,8 +17,8 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/mime"
@@ -41,6 +41,7 @@ var errLimitReached = errors.New("fbmessenger: import limit reached")
 type fbmessengerCheckpoint struct {
 	MessagesProcessed int64  `json:"messages_processed"`
 	MessagesAdded     int64  `json:"messages_added"`
+	FromMeCount       int64  `json:"from_me_count"`
 	UnreadDates       int    `json:"unread_dates,omitempty"`
 	UnreadDateExample string `json:"unread_date_example,omitempty"`
 	RootDir           string `json:"root_dir"`
@@ -73,6 +74,8 @@ type ImportOptions struct {
 	CheckpointEvery int
 	// Logger is the slog logger to use; a discard logger is used when nil.
 	Logger *slog.Logger
+	// NoDefaultIdentity skips recording Me as this source's own identity.
+	NoDefaultIdentity bool
 
 	// batchSize is the most messages written in one transaction; zero means
 	// defaultBatchSize.
@@ -181,7 +184,9 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		return nil, fmt.Errorf("fbmessenger: source: %w", err)
 	}
 
-	identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, opts.Me, opts.Me, "account-identifier", logger)
+	if !opts.NoDefaultIdentity {
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, opts.Me, opts.Me, "account-identifier", logger)
+	}
 
 	// Resume only a checkpoint whose worker has stopped. StartSync rejects a
 	// running sync, so a live worker cannot be replaced by this import.
@@ -218,6 +223,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 					cp.MessagesUpdated = prev.MessagesUpdated
 					summary.MessagesProcessed = prior.MessagesProcessed
 					summary.MessagesAdded = prior.MessagesAdded
+					summary.FromMeCount = prior.FromMeCount
 					logger.Info("fbmessenger: resuming import",
 						"root", absRoot,
 						"thread_index", startThreadIdx,
@@ -259,7 +265,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		labelIDs[pair.name] = lid
 	}
 
-	// Seed the self participant.
+	opts.Me = strings.ToLower(opts.Me)
 	meAddr := mime.Address{Name: "", Email: opts.Me, Domain: Domain}
 	if _, err := st.EnsureParticipantsBatch(ctx, []mime.Address{meAddr}); err != nil {
 		syncErr = err
@@ -875,6 +881,7 @@ func checkpointAt(threadIdx int, prefixes []string, summary *ImportSummary) fbme
 	return fbmessengerCheckpoint{
 		MessagesProcessed: summary.MessagesProcessed,
 		MessagesAdded:     summary.MessagesAdded,
+		FromMeCount:       summary.FromMeCount,
 		ThreadIndex:       threadIdx,
 		ThreadPrefix:      prefixes[threadIdx],
 		UnreadDates:       summary.UnreadDates,
@@ -916,11 +923,7 @@ func nameToEmailsList(m map[string]string, me, skipName string) []string {
 }
 
 func buildSnippet(body string) string {
-	s := strings.TrimSpace(body)
-	if utf8.RuneCountInString(s) > 200 {
-		s = string([]rune(s)[:200])
-	}
-	return s
+	return textcut.PrefixRunes(strings.TrimSpace(body), 200)
 }
 
 // handleAttachment copies an attachment file into content-addressed

@@ -15,14 +15,16 @@ import (
 // or the cursor's position within the candidate set.
 func FuzzIdentityMatchJudgmentSweepDoesNotSkipChangedCandidate(f *testing.F) {
 	f.Add(uint16(0), uint16(0))
-	f.Add(uint16(126), uint16(63))
-	f.Add(uint16(257), uint16(129))
+	f.Add(uint16(2), uint16(2))
+	f.Add(uint16(9), uint16(5))
 	f.Fuzz(func(t *testing.T, size, position uint16) {
 		assert := assert.New(t)
 		require := require.New(t)
-		count := 3 + int(size%258)
+		const budget = 4
+		count := 3 + int(size%(2*budget+2))
 		pivot := 1 + int(position)%(count-2)
 		st := storetest.New(t).Store
+		st.SetScoringCandidatesPerClaimForTest(budget)
 		ids := make([]int64, count)
 		for i := range count {
 			ids[i] = createScoringCandidate(t, st, fmt.Sprintf("property-%d", i))

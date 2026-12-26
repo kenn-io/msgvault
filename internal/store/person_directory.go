@@ -20,7 +20,6 @@ import (
 
 	"go.kenn.io/msgvault/internal/contactcadence"
 	"go.kenn.io/msgvault/internal/namematch"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -151,8 +150,8 @@ func normalizeDirectoryPeopleQuery(query DirectoryPeopleQuery) (normalizedDirect
 		cadence:        normalizeDirectoryText(query.Cadence),
 		cursor:         strings.TrimSpace(query.Cursor),
 		contactState:   normalizeDirectoryText(query.ContactState),
-		category:       normalizeDirectoryText(query.Category),
-		organization:   normalizeDirectoryText(query.Organization),
+		category:       directoryFilterText(query.Category),
+		organization:   directoryFilterText(query.Organization),
 		organizationID: query.OrganizationID,
 		primaryChannel: normalizeDirectoryText(query.PrimaryChannel),
 		sort:           strings.TrimSpace(query.Sort),
@@ -195,7 +194,7 @@ func normalizeDirectoryPeopleQuery(query DirectoryPeopleQuery) (normalizedDirect
 	if normalized.contactState != "" && normalized.contactState != "active" && normalized.contactState != "inactive" {
 		return normalized, fmt.Errorf("%w: unknown contact state", ErrInvalidDirectoryQuery)
 	}
-	normalized.terms = directoryTokens(textutil.FoldAccents(query.Query))
+	normalized.terms = directoryTokens(query.Query)
 	normalized.query = strings.Join(normalized.terms, " ")
 	normalized.limit = query.Limit
 	if normalized.limit <= 0 {

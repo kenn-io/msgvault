@@ -80,20 +80,24 @@ remove `--group-by conversation` before trying `--mode hybrid`.
 
 ## Search metadata
 
-The TUI's Fast search, MCP `search_metadata`, and HTTP `/api/v1/search/fast` search subjects, snippets, participant addresses, names, phone numbers, and names captured on individual recipient occurrences. They exclude message bodies. Each free-text term is a literal substring, and multiple terms use AND semantics and may match different fields or participants. Matching ignores letter case using Unicode lowercasing, keeps accents significant, and treats `%`, `_`, and `\` as literal characters.
+The TUI's Fast search, MCP `search_metadata`, and HTTP `/api/v1/search/fast` search subjects, snippets, participant addresses, names, phone numbers, and names captured on individual recipient occurrences. They exclude message bodies. Each free-text term is a literal substring, and multiple terms use AND semantics and may match different fields or participants. Matching ignores letter case and accents as described in [Search operators](#search-operators), and treats `%`, `_`, and `\` as literal characters. On PostgreSQL, free-text terms ignore case only, so type accents as stored.
+
+Grouped message views, such as Senders and Labels, search snippets when they use the analytics cache. When they read SQLite or PostgreSQL directly, they use the full-text index, which doesn't include snippets.
 
 For broad metadata searches on SQLite, msgvault uses separate FTS5 trigram indexes to find candidates, then checks the original substring predicates. That preserves infix, phrase, punctuation, and participant matches without pulling in body-only results. Date, address, and conversation scopes keep their existing scoped query paths and avoid enumerating a global candidate set for common terms. Source-only scopes can still use the trigram indexes. Very common terms can still take substantial work.
 
 Archive initialization builds and backfills these indexes once, which can take time on large archives. They add disk space for trigram entries without storing a copy of the indexed text. SQLite triggers keep them current as metadata changes, adding work to imports and metadata updates. Initializing without FTS5 disables their maintenance, while initializing with FTS5 rebuilds them before indexed search resumes.
 
-Terms shorter than three Unicode characters, terms containing NUL or invalid UTF-8, and archives without usable indexes fall back to the substring scan. If a caller cancels a combined request, it fails rather than returning results without their count or stats. PostgreSQL keeps its existing metadata substring queries and statement timeout.
+Terms shorter than three Unicode characters, terms containing NUL or invalid UTF-8, and archives without usable indexes fall back to the substring scan. If a caller cancels a combined request, it fails rather than returning results without their count or stats. PostgreSQL always uses the substring scan, under its statement timeout.
 
 ## Search operators
 
 msgvault supports a local subset of Gmail-like search syntax.
 
-Sender names, subjects, attachment filenames, and labels match without Latin accents, including in exclusions.
+Sender names, subjects, attachment filenames, and labels match in any letter case, with or without Latin and Greek accents, including in exclusions.
 For example, `from:zoe` finds Zoë, and `subject:cafe` finds Café.
+
+`ё` also matches `е`, `ø` matches `o`, `đ` matches `d`, `ł` matches `l`, `ß` matches `ss`, and full-width letters and digits match ordinary ones. Accents in other scripts still count: `и` doesn't find `й`, and `か` doesn't find `が`. Full-text message body search is unchanged. On PostgreSQL, non-`UTF8` databases match by case only, and `UTF8` databases without ICU fold Latin accents only.
 
 | Operator | Description | Example |
 |---|---|---|
@@ -124,6 +128,13 @@ Bare words and `"quoted phrases"` run a full-text search across message subjects
 
 - Curly quotes (`“annual plan”`, `‘annual plan’`, `„annual plan“`), angle quotes (`«annual plan»`), and paired single quotes (`'annual plan'`) work like straight double quotes, including after a filter such as `subject:`. Paired quotes keep `subject:'2026 | budget'` together as one phrase. Apostrophes inside words and unmatched single quotes stay literal, as in `O’Neil` or `the '26 plan`.
 - Write dates as `YYYY-MM-DD`. Slash dates work only when they have one reading: `after:20/05/2026` is May 20, while `after:02/05/2026` could be February 5 or May 2 and returns an error.
+- `after:` includes its boundary and `before:` excludes it. A plain date means midnight UTC, while search tables show mail and chat dates in your [display time zone](../configuration.md#activity). In New York, an email sent June 30 at 8:15 PM shows as June 30 but matches `after:2026-07-01`. To search a local date, give both boundaries as RFC3339 times with your UTC offset. This finds mail from June 30 in New York:
+
+  ```bash
+  msgvault search "after:2026-06-30T00:00:00-04:00 before:2026-07-01T00:00:00-04:00"
+  ```
+
+  Use the offset in effect at each boundary, since daylight saving time changes it.
 - `from:`, `to:`, `cc:`, and `bcc:` accept an address pasted from a mail header, such as `from:"Example, Alice <alice@example.com>"`, and ignore a comma or semicolon at the end. The display name can contain `@`, as in `from:"@alice <alice@example.com>"`. Use one address per filter. To exclude two senders, write `-from:alice@example.com -from:bob@example.com`.
 
 ### Words and symbols that don't combine terms
@@ -392,7 +403,7 @@ msgvault show-thread 7
 
 `filename:` matches case-insensitive literal substrings, including `%` and `_`, and searches filenames rather than document contents. Repeating it requires every value to match an attachment on the message.
 
-`show-thread` takes a message ID as the conversation anchor, shows up to 100 archived messages in chronological order, strips quoted history, and reports truncation on stderr. Raise `--limit` up to 500, use `--offset` for later pages, or add `--json` for structured output; see the [CLI reference](../cli-reference.md#show-thread) for the exact contract. The shorter reading view preserves complete URLs and uncertain wrapped headers.
+`show-thread` takes a message ID as the conversation anchor, shows up to 100 archived messages in chronological order, strips quoted history from email, and reports truncation on stderr. Raise `--limit` up to 500, use `--offset` for later pages, or add `--json` for structured output; see the [CLI reference](../cli-reference.md#show-thread) for the exact contract. The shorter reading view preserves complete URLs and uncertain wrapped headers.
 
 ## Semantic and hybrid search
 

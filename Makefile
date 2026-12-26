@@ -135,11 +135,14 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/circleback \
 	./internal/collectionops \
 	./internal/config \
+	./internal/daemonanalytics \
 	./internal/daemonclient \
 	./internal/dedup \
 	./internal/deletion \
 	./internal/discord \
 	./internal/emailpush \
+	./internal/evalcmd \
+	./internal/evalcmd/evaltest \
 	./internal/export \
 	./internal/fakevault \
 	./internal/fbmessenger \
@@ -152,8 +155,11 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/granola \
 	./internal/gvoice \
 	./internal/hex \
+	./internal/identitycmd \
+	./internal/identitycmd/identitytest \
 	./internal/identityops \
 	./internal/imap \
+	./internal/imapsync \
 	./internal/imazingcsv \
 	./internal/imessage \
 	./internal/importer \
@@ -207,6 +213,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/reddit \
 	./internal/rederive \
 	./internal/remoteimage \
+	./internal/repaircmd \
 	./internal/roomretention \
 	./internal/savedview \
 	./internal/scheduler \
@@ -215,7 +222,10 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/conversationtest \
 	./internal/store/icalendartest \
+	./internal/store/messagetest \
+	./internal/store/sourcetest \
 	./internal/store/packcatalog \
 	./internal/store/savedcontact \
 	./internal/store/storerecords \
@@ -231,6 +241,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/testutil \
 	./internal/testutil/brieftest \
 	./internal/testutil/cachetest \
+	./internal/testutil/imaptest \
 	./internal/testutil/storetest \
 	./internal/testutil/msginspect \
 	./internal/textimport \
@@ -238,7 +249,11 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/tiktokexport \
 	./internal/tui \
 	./internal/tui/actions \
+	./internal/tui/contactform \
+	./internal/tui/directory \
+	./internal/tui/relationship \
 	./internal/tui/render \
+	./internal/tui/settings \
 	./internal/tui/tuitest \
 	./internal/twenty \
 	./internal/twilio \

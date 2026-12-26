@@ -14,7 +14,12 @@ import (
 // Runtime-only consumers require an exact match and never run migrations.
 // TestSchemaVersionContract catches most missed bumps. API, cache and optional
 // vector backend versions are independent.
-const SchemaVersion = 85
+const SchemaVersion = 86
+
+// TextFoldVersion identifies the text folding behind the stored folded copies:
+// the metadata FTS indexes, the people directory, and filename suggestions.
+// Raise it, with SchemaVersion, whenever textmatch.Fold changes its results.
+const TextFoldVersion = 4
 
 // SchemaVersionContext reads the stored completion marker without migrating.
 // A missing marker identifies a legacy archive and returns zero.
