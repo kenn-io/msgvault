@@ -28,6 +28,8 @@ export async function runOperationAction(
   if (result.error?.error === 'visual_consent_required') {
     return { outcome: 'failed', message: 'Your search provider changed. Start again to confirm the upload.' };
   }
+  // A build that has to download the photo models first says so here.
+  if (result.error?.error === 'visual_search_not_ready') return { outcome: 'failed', message: result.error.message };
   if (!result.response.ok) return { outcome: 'failed', message: 'Unable to start the operation.' };
   if (action === 'carddav_sync' && result.data && 'status' in result.data &&
     (result.data.status === 'partial' || result.data.status === 'failed')) {

@@ -64,6 +64,27 @@ describe('Past runs', () => {
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Build visual index' }).disabled).toBe(false);
   });
 
+  it('says the photo models are downloading after Build visual index', async () => {
+    const message = 'Downloading photo models (about 650 MB). Search again once ready.';
+    const client = createAPIClient(async input => {
+      const path = new URL((input as Request).url).pathname;
+      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
+      if (path === '/api/v1/operations/runs') return Response.json({ runs: [run], membership_revision: 1, unavailable_kinds: [] });
+      if (path === `/api/v1/operations/runs/${run.id}`) return Response.json({ ...run, supported_actions: ['visual_build'] });
+      if (path === '/api/v1/multimodal/status') return Response.json({ ...visualStatus, local: true });
+      if (path === '/api/v1/multimodal/build') return Response.json({ error: 'visual_search_not_ready', message }, { status: 503 });
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const controller = new OperationsController(client); controllers.push(controller);
+    const onAnnounce = vi.fn();
+    render(RunHistoryDialog, { client, controller,
+      state: { ...defaultOperationsState(), operationRunID: run.id },
+      onNavigate: vi.fn(), onclose: vi.fn(), onConfigure: vi.fn(), onAnnounce });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Build visual index' }));
+    await vi.waitFor(() => expect(onAnnounce).toHaveBeenCalledWith(message));
+    expect(screen.getByRole('alert').textContent).toBe(message);
+  });
+
   it.each([
     { provider: 'hosted', status: () => Response.json({ ...visualStatus, local: false }), warned: true },
     { provider: 'built-in', status: () => Response.json({ ...visualStatus, local: true }), warned: false },

@@ -1109,6 +1109,18 @@ it('requests a built-in visual build without consent and warns if the provider b
   await screen.findByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.');
 });
 
+it('says the photo models are downloading after Build visual index', async () => {
+  const message = 'Downloading photo models (about 650 MB). Search again once ready.';
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
+    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
+    if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local: true });
+    if (request.url.endsWith('/multimodal/build')) return Response.json({ error: 'visual_search_not_ready', message }, { status: 503 });
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Build visual index, Visual search' }));
+  await screen.findByText(message);
+});
+
 it('keeps feature rows during refresh and recovers from a later status failure', async () => {
   let finish!: (response: Response) => void;
   let reads = 0;
