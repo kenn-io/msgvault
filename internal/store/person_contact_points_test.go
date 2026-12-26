@@ -62,14 +62,11 @@ func TestSameUsernameIsSafeAcrossServicesAndScopes(t *testing.T) {
 		})
 		require.NoError(err)
 	}
-	found, err := st.FindPersonContactPointsContext(ctx, store.ContactPointQuery{
-		AddressKind: store.ContactAddressUsername, ServiceSlug: new("irc"),
-		ScopeKind: new("network"), ScopeValue: new("irc.example.net"),
-		NormalizedValue: "alice",
-	})
+	points, err := st.ListPersonContactPointsContext(ctx, personID, true)
 	require.NoError(err)
-	require.Len(found, 1)
-	assert.Equal("irc.example.net", *found[0].ScopeValue)
+	require.Len(points, 2)
+	assert.ElementsMatch([]string{"irc.example.net", "irc.example.org"},
+		[]string{*points[0].ScopeValue, *points[1].ScopeValue})
 }
 
 func TestContactPointScopeKindAndLanguageValidation(t *testing.T) {

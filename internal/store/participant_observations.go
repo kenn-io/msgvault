@@ -846,37 +846,6 @@ func currentParticipantObservationsTx(ctx context.Context, tx *loggedTx, ids []i
 	return observations, nil
 }
 
-func (s *Store) FindObservationsByAddressContext(
-	ctx context.Context, query ContactPointQuery,
-) ([]ParticipantContactObservation, error) {
-	if !query.AddressKind.Valid() {
-		return nil, ErrInvalidContactAddressKind
-	}
-	query.ScopeKind = trimmedOrNil(query.ScopeKind)
-	query.ScopeValue = trimmedOrNil(query.ScopeValue)
-	service, hasService, err := s.resolveOptionalCommunicationServiceContext(ctx, query.ServiceSlug)
-	if err != nil {
-		return nil, err
-	}
-	var serviceID any
-	if hasService {
-		serviceID = service.ID
-	}
-	return s.queryParticipantObservationsContext(ctx, participantObservationSelect+`
-		WHERE o.address_kind = ?
-		  AND (o.service_id = ? OR (o.service_id IS NULL AND CAST(? AS BIGINT) IS NULL))
-		  AND (o.scope_kind = ? OR (o.scope_kind IS NULL AND CAST(? AS TEXT) IS NULL))
-		  AND (o.scope_value = ? OR (o.scope_value IS NULL AND CAST(? AS TEXT) IS NULL))
-		  AND o.normalized_value = ?
-		  AND o.active_until IS NULL AND o.superseded_at IS NULL
-		ORDER BY o.participant_id, o.id`,
-		query.AddressKind, serviceID, serviceID,
-		stringValue(query.ScopeKind), stringValue(query.ScopeKind),
-		stringValue(query.ScopeValue), stringValue(query.ScopeValue),
-		query.NormalizedValue,
-	)
-}
-
 func (s *Store) SupersedeParticipantObservationContext(
 	ctx context.Context, participantID, observationID int64, activeUntil *time.Time,
 ) error {

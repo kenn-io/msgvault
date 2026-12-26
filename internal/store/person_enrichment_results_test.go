@@ -931,7 +931,7 @@ func TestCommitEnrichmentClaimsLateReturnedIdentifierSuppressionIsPrivateAndTerm
 			})
 			requirements.NotEqual(-1, index)
 			digest := digests[index]
-			requirements.NoError(f.store.InsertPersonEnrichmentSuppressionsContext(t.Context(),
+			requirements.NoError(f.store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
 				[]PersonEnrichmentSuppressionInput{{
 					ProviderNamespace:    digest.ProviderNamespace,
 					IdentifierClass:      digest.IdentifierClass,

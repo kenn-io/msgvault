@@ -34,10 +34,10 @@ func TestPersonAddressRoundTripsStructuredComponentsAndMetadata(t *testing.T) {
 	require.NoError(err)
 	assert.Equal("123 Example St.", *address.StreetAddress)
 	assert.Equal("geo:37.386,-122.084", *address.GeoURI)
-	stored, err := st.ListPersonAddressesContext(ctx, personID, true)
+	profile, err := st.GetPersonProfileContext(ctx, personID)
 	require.NoError(err)
-	require.Len(stored, 1)
-	assert.Equal("a1", *stored[0].Envelope.VCard.PropID)
+	require.Len(profile.Addresses, 1)
+	assert.Equal("a1", *profile.Addresses[0].Envelope.VCard.PropID)
 }
 
 func TestAddPersonAddressRejectsMalformedExtendedComponents(t *testing.T) {
@@ -60,9 +60,9 @@ func TestAddPersonAddressRejectsMalformedExtendedComponents(t *testing.T) {
 			})
 			require.Error(err)
 
-			addresses, err := st.ListPersonAddressesContext(t.Context(), personID, true)
+			profile, err := st.GetPersonProfileContext(t.Context(), personID)
 			require.NoError(err)
-			assert.Empty(addresses)
+			assert.Empty(profile.Addresses)
 		})
 	}
 }
@@ -87,11 +87,11 @@ func TestBirthAndDeathPlacesAreAddressRows(t *testing.T) {
 			VCard: store.VCardIdentity{Property: "DEATHPLACE"}},
 	})
 	require.NoError(err)
-	addresses, err := st.ListPersonAddressesContext(ctx, personID, true)
+	profile, err := st.GetPersonProfileContext(ctx, personID)
 	require.NoError(err)
-	require.Len(addresses, 2)
-	assert.Equal(store.PersonAddressBirthPlace, addresses[0].AddressKind)
-	assert.Equal(store.PersonAddressDeathPlace, addresses[1].AddressKind)
+	require.Len(profile.Addresses, 2)
+	assert.Equal(store.PersonAddressBirthPlace, profile.Addresses[0].AddressKind)
+	assert.Equal(store.PersonAddressDeathPlace, profile.Addresses[1].AddressKind)
 }
 
 func TestPersonAddressDerivesOriginalValueFromAlternateRepresentation(t *testing.T) {
@@ -162,12 +162,12 @@ func TestPersonAddressDerivesOriginalValueFromAlternateRepresentation(t *testing
 			if test.check != nil {
 				test.check(t, address)
 			}
-			stored, err := st.ListPersonAddressesContext(t.Context(), personID, true)
+			profile, err := st.GetPersonProfileContext(t.Context(), personID)
 			require.NoError(err)
-			require.Len(stored, 1)
-			require.Equal(test.value, stored[0].OriginalValue)
+			require.Len(profile.Addresses, 1)
+			require.Equal(test.value, profile.Addresses[0].OriginalValue)
 			if test.check != nil {
-				test.check(t, &stored[0])
+				test.check(t, &profile.Addresses[0])
 			}
 		})
 	}
@@ -204,7 +204,7 @@ func TestPersonAddressValidationAndSupersession(t *testing.T) {
 	})
 	require.NoError(err)
 	require.NoError(st.SupersedePersonAddressContext(ctx, personID, address.Envelope.ID, nil))
-	current, err := st.ListPersonAddressesContext(ctx, personID, true)
+	profile, err := st.GetPersonProfileContext(ctx, personID)
 	require.NoError(err)
-	assert.Empty(current)
+	assert.Empty(profile.Addresses)
 }

@@ -220,43 +220,6 @@ func (s *Store) SetPersonBriefEnrollmentContext(
 	return enrollment, nil
 }
 
-// ListPersonBriefEnrollmentsContext returns a bounded ascending page of enrolled
-// people.
-func (s *Store) ListPersonBriefEnrollmentsContext(
-	ctx context.Context, afterID int64, limit int,
-) ([]PersonBriefEnrollment, error) {
-	if limit < 1 || limit > maxPersonBriefEnrollmentList {
-		return nil, fmt.Errorf(
-			"list person brief enrollments: limit must be between 1 and %d",
-			maxPersonBriefEnrollmentList)
-	}
-	rows, err := s.db.QueryContext(ctx, s.Rebind(`
-		SELECT person_id, enabled_at, actor FROM person_brief_enrollments
-		WHERE person_id > ?
-		ORDER BY person_id
-		LIMIT ?`), afterID, limit)
-	if err != nil {
-		return nil, fmt.Errorf("list person brief enrollments: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	enrollments := make([]PersonBriefEnrollment, 0, limit)
-	for rows.Next() {
-		enrollment := PersonBriefEnrollment{Enrolled: true}
-		var enabledAt nullableTimestamp
-		if err := rows.Scan(&enrollment.PersonID, &enabledAt, &enrollment.Actor); err != nil {
-			return nil, fmt.Errorf("scan person brief enrollment: %w", err)
-		}
-		if enabledAt.Valid {
-			enrollment.EnabledAt = &enabledAt.Time
-		}
-		enrollments = append(enrollments, enrollment)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate person brief enrollments: %w", err)
-	}
-	return enrollments, nil
-}
-
 // ListBriefEligiblePeopleContext returns a bounded ascending page of people that
 // are both enrolled and tracked, each with the latest version's metadata.
 func (s *Store) ListBriefEligiblePeopleContext(

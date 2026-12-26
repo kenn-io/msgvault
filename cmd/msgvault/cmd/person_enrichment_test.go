@@ -352,7 +352,7 @@ func TestPersonEnrichmentSuppressDaemonRejectsMismatchedDurableKey(t *testing.T)
 	requirements.NoError(err)
 	oldDigest := oldHasher.Digest(namespace, personenrichment.SuppressionEmail,
 		personenrichment.EmailNormalizationV1, "old@example.test")
-	requirements.NoError(f.Store.InsertPersonEnrichmentSuppressionsContext(t.Context(),
+	requirements.NoError(f.Store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), oldDigest.KeyID,
 		[]store.PersonEnrichmentSuppressionInput{{
 			ProviderNamespace: oldDigest.ProviderNamespace, IdentifierClass: oldDigest.IdentifierClass,
 			NormalizationVersion: oldDigest.NormalizationVersion, KeyID: oldDigest.KeyID,
