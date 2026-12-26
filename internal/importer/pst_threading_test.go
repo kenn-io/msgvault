@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json/v2"
@@ -91,7 +92,9 @@ func TestPstThreadingPipeline(t *testing.T) {
 				require.NoError(err)
 				sourceID := fmt.Sprintf("pst-synthetic-%d", i)
 				require.NoError(IngestRawMessage(t.Context(), st, src.ID, "owner@example.test", "", nil, sourceID, strconv.Itoa(i), raw, time.Time{}, slog.Default(), nil))
-				require.NoError(recordPstMessageHeaders(t.Context(), st, src.ID, sourceID, raw))
+				ids, err := st.MessageExistsBatch(src.ID, []string{sourceID})
+				require.NoError(err)
+				require.NoError(recordPstMessageHeadersByID(t.Context(), st, src.ID, ids[sourceID], raw))
 			}
 			require.NoError(st.ResolveEmailReplyParentsContext(t.Context(), src.ID, 0, nil))
 			require.NoError(st.ReconcilePstEmailThreadsContext(t.Context(), src.ID))
@@ -170,4 +173,64 @@ func TestImportPst_RerunRepairsMissingIdentifiers(t *testing.T) {
 		require.NoError(err)
 		assert.Equal(rawBefore[id], sha256.Sum256(raw))
 	}
+}
+
+func TestPstMessageIngester_RebuildsAnalyticsOnlyForSavedMail(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("pst", "owner@example.test")
+	require.NoError(err)
+	revision := func() int64 {
+		n, err := st.DerivedDataRevisionContext(t.Context())
+		require.NoError(err)
+		return n
+	}
+	dir := t.TempDir()
+	ingest := func(files ...pstreader.AttachmentEntry) {
+		raw, err := pstreader.BuildRFC5322(&pstreader.MessageEntry{Subject: "report", SenderEmail: "sender@example.test", BodyText: "see attached"}, files)
+		require.NoError(err)
+		require.NoError(pstMessageIngester(nil, nil)(t.Context(), st, src.ID, src.Identifier, dir, nil, "pst-a-1", "hash", raw, time.Unix(1, 0), slog.Default()))
+	}
+	before := revision()
+	ingest(pstFile("a.bin"))
+	require.Equal(before, revision(), "the next export includes a new email and its file")
+	ingest(pstFile("a.bin"), pstFile("b.bin"))
+	require.Greater(revision(), before)
+}
+
+// failOnce makes the first database call fail and later ones succeed.
+type failOnce struct {
+	context.Context //nolint:containedctx // a test context has to wrap one
+
+	failed bool
+}
+
+func (c *failOnce) Done() <-chan struct{} {
+	if c.failed {
+		return nil
+	}
+	done := make(chan struct{})
+	close(done)
+	return done
+}
+
+func (c *failOnce) Err() error {
+	if c.failed {
+		return nil
+	}
+	c.failed = true
+	return context.DeadlineExceeded
+}
+
+func TestPstMessageIngester_FailedExistenceCheckSavesNothing(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("pst", "owner@example.test")
+	require.NoError(err)
+	raw, err := pstreader.BuildRFC5322(&pstreader.MessageEntry{Subject: "report", BodyText: "see attached"}, []pstreader.AttachmentEntry{pstFile("a.bin")})
+	require.NoError(err)
+	err = pstMessageIngester(nil, nil)(&failOnce{Context: t.Context()}, st, src.ID, src.Identifier, t.TempDir(), nil, "pst-a-1", "hash", raw, time.Unix(1, 0), slog.Default())
+	require.ErrorIs(err, context.DeadlineExceeded)
+	messages, _ := pstCounts(t, st)
+	require.Zero(messages, "a failed check must stop the ingest, or a saved email reads as new and analytics aren't rebuilt")
 }

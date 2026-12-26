@@ -59,6 +59,7 @@ type AttachmentWrite struct {
 	RoleSource         AttachmentRoleSource
 	SourcePartKey      string
 	ContentID          string
+	KeepUnkeyed        bool // don't replace a row with the same content but no part key
 	// State and SkipReason distinguish unfinished fetches from deliberate policy exclusions.
 	State      attachmentpolicy.DownloadState
 	SkipReason attachmentpolicy.SkipReason
@@ -385,7 +386,7 @@ func (s *Store) upsertAttachmentRecordWithPolicy(
 		keyedConflictPredicate = " WHERE attachments.source_attachment_id IS NULL"
 	}
 
-	if conflictPolicy != preserveLegacyAttachmentRows && write.SourcePartKey != "" && write.ContentHash != "" {
+	if !write.KeepUnkeyed && conflictPolicy != preserveLegacyAttachmentRows && write.SourcePartKey != "" && write.ContentHash != "" {
 		// Upgrade the pre-provenance row in place when a resync supplies a
 		// stable source occurrence for the same bytes. This preserves its row
 		// identity and prevents a later raw-MIME repair from colliding with a
