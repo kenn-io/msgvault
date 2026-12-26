@@ -237,7 +237,7 @@
     background: var(--bg-surface-hover);
   }
 
-  .collapsed-content { display: grid; min-width: 0; flex: 1; gap: 2px; }
+  .collapsed-content { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; flex: 1; gap: 2px; }
   .collapsed-content :global(.reply-quote) { margin-bottom: 0; }
   .message-card--collapsed:has(:global(.reply-quote), .reactions) { align-items: flex-start; .collapsed-line { min-height: 24px; } }
   .collapsed-line + .reactions { margin-top: 0; }

@@ -681,8 +681,8 @@ for (const [messageType, role] of [['slack', 'message card'], ['whatsapp', 'chat
     test(`sets reactions apart from the message text`, async ({ page }) => {
       const messages = [41, 42, 43].map(id => ({
         ...recordingMessage, id, conversation_id: 7, subject: '', from: id === 41 ? 'Alexandria Montgomery-Williams of the Northern Regional Office and Field Operations' : 'Ann Lee <ann.lee@example.com>', to: ['Bo'], message_type: messageType,
-        reply_to_message_id: id === 43 ? 41 : undefined,
-        body: 'Dinner on Friday?', snippet: 'Dinner on Friday?', sent_at: '2026-07-18T12:00:00Z', has_attachments: false, attachments: [],
+        reply_to_message_id: id > 41 ? 41 : undefined,
+        body: 'Dinner on Friday?', snippet: id === 41 ? 'Dinner on Friday? The usual place by the station, or somewhere quieter' : 'Dinner on Friday?', sent_at: '2026-07-18T12:00:00Z', has_attachments: false, attachments: [],
         reactions: [{ type: 'emoji', value: '👍' }, { type: 'emoji', value: '👍' }]
       }));
       await page.route('**/api/session', route => route.fulfill({ json: { auth_mode: 'loopback', https: false, plain_http_warning: false } }));
@@ -740,6 +740,10 @@ for (const [messageType, role] of [['slack', 'message card'], ['whatsapp', 'chat
       const sender = row.getByText('Ann Lee', { exact: true });
       expect(await sender.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
       await expect(row.locator('time')).toBeInViewport({ ratio: 1 });
+      // A long quote is cut with "…" inside the row rather than widening it.
+      const quoteWho = row.getByText(/in thread Alexandria/);
+      await expect(quoteWho).toBeInViewport({ ratio: 1 });
+      expect(await quoteWho.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
       expect(reactionBox.x).toBeCloseTo((await sender.boundingBox())!.x, 0);
       expect((await row.getByText('Reactions: 👍 ×2').evaluate(style))[0]).toBe((await row.locator('time').evaluate(style))[0]);
     });
