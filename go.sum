@@ -554,8 +554,8 @@ go.duckdb.org/libduckdb/linux-arm64 v0.20001.0 h1:ZhiKCwn6WVUc5yzKBLZImd1gLoUiNw
 go.duckdb.org/libduckdb/linux-arm64 v0.20001.0/go.mod h1:6M2OstXvJldvfXMYleJHkJjx7HM1R9cjElMB2cCffAw=
 go.duckdb.org/libduckdb/windows-amd64 v0.20001.0 h1:Lh/jDl3JPP6xogVLSYHi2kc+abkEDfBvKZgVy4YIM/4=
 go.duckdb.org/libduckdb/windows-amd64 v0.20001.0/go.mod h1:2SrAepeNwMN8CZux9TKF1sKdKs2sy2ESpcauEE0Mzx0=
-go.kenn.io/docbank v0.22.1-0.20261225233751-cc163c6de5b1 h1:cy2/TY8LeEGVuOlJSZrrAP5k3XdQo5Fh5tsSTQRI/00=
-go.kenn.io/docbank v0.22.1-0.20261225233751-cc163c6de5b1/go.mod h1:kdNRp+6nQDKDg8E1xDKZZgaEML8j4Chore48cXEbKIo=
+go.kenn.io/docbank v0.22.1-0.20261226010021-f5bd314843a7 h1:FhEri+T+FXRBz+ULq0kBlBPVaSZiq2M8QfDAdFHGeOA=
+go.kenn.io/docbank v0.22.1-0.20261226010021-f5bd314843a7/go.mod h1:kdNRp+6nQDKDg8E1xDKZZgaEML8j4Chore48cXEbKIo=
 go.kenn.io/kata v0.28.0 h1:NlxV0zGX3XlWHrELEKelA/PLLRzPfOYVFGXnWDKbOt0=
 go.kenn.io/kata v0.28.0/go.mod h1:Ir7u2yEj3waNBu40dbbcnxHw/BsnTLWh7m6Vfp6TPZo=
 go.kenn.io/kit v0.72.1-0.20261225225412-151e4c08cba8 h1:l2t6UDIOPo+oG0ixH1RWZzcRYvj4KlhnCUwdcqVp5i4=
