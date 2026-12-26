@@ -3190,8 +3190,9 @@ func (cc *chatScope) directlyInvolvesOwner(m *wire.Message) bool {
 	if m.Mentions != nil {
 		return slices.ContainsFunc(m.Mentions, func(id string) bool { return cc.self[id] })
 	}
-	// Legacy messages omit mentions and can quote the parent's links.
-	text := plainText(m.Text)
+	// Legacy messages omit mentions and can quote the parent's links. A link
+	// counts even in text that isHTML takes for typed text.
+	text := htmlToText(mxReplyFallbackRe.ReplaceAllString(m.Text, ""))
 	for id := range cc.self {
 		if strings.Contains(text, "(https://matrix.to/#/"+id+")") {
 			return true

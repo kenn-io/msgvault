@@ -5,6 +5,7 @@ import (
 	"html"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kit/textcut"
@@ -12,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	xhtml "golang.org/x/net/html"
 )
 
 // messageType is the msgvault message_type for all Beeper-archived messages.
@@ -43,10 +45,120 @@ func previewLines(m *wire.Message) []string {
 	return lines
 }
 
+// optionalEndTags lists elements whose end tag HTML lets a writer leave out,
+// each with the elements that can hold it. A paragraph can stand anywhere.
+var optionalEndTags = map[string][]string{
+	"p":  nil,
+	"li": {"ul", "ol"}, "dt": {"dl"}, "dd": {"dl"},
+	"caption": {"table"}, "thead": {"table"}, "tbody": {"table"}, "tfoot": {"table"},
+	"tr": {"table"}, "td": {"table"}, "th": {"table"},
+}
+
+// isHTML reports whether text is HTML, as opposed to typed text that mentions
+// tags. HTML escapes a typed "<", so a tag without its partner, such as the
+// ones in "a <div> and a <span>" or "a <b and c> d", was typed by a person.
+// The exceptions are end tags that HTML makes optional, as in "<p>one<p>two".
+func isHTML(text string) bool {
+	if !mime.HasHTMLTag(text) {
+		return false
+	}
+	// open records, for each open tag, whether it needs an end tag.
+	open, unclosed := map[string][]bool{}, 0
+	// structured is set by markup that a lone "<p>" does not have: a closed
+	// element, an attribute value, or a second paragraph.
+	structured := false
+	// inParagraph is set while the text is in a paragraph whose "<p>" cannot be
+	// a word in a sentence.
+	inParagraph := false
+	// lastTag is the tag that the current text follows.
+	lastTag, textFollows := "", false
+	z := xhtml.NewTokenizer(strings.NewReader(text))
+	for end := 0; ; {
+		kind := z.Next()
+		start := end
+		end += len(z.Raw())
+		if kind == xhtml.ErrorToken {
+			// A tag that never reaches its ">" is left over at the end.
+			return unclosed == 0 && start == end && (len(open["p"]) == 0 || structured)
+		}
+		if kind == xhtml.TextToken {
+			textFollows = strings.TrimSpace(text[start:end]) != ""
+			continue
+		}
+		tag, hasAttr := z.TagName()
+		name := string(tag)
+		hasValue := false
+		for more := hasAttr; more; {
+			var value []byte
+			_, value, more = z.TagAttr()
+			hasValue = hasValue || len(value) > 0
+		}
+		structured = structured || hasValue
+		switch {
+		case name == "" || name == "br" || name == "wbr" || name == "hr":
+		case name == "img":
+			// An image without a source shows nothing, so only prose has one.
+			if !hasAttr {
+				return false
+			}
+		case kind == xhtml.EndTagToken:
+			last := len(open[name]) - 1
+			if last < 0 {
+				return false
+			}
+			if open[name][last] {
+				unclosed--
+			}
+			open[name] = open[name][:last]
+			structured = true
+			inParagraph = inParagraph && name != "p"
+		default:
+			// This includes "<div/>": HTML ignores the slash.
+			parents, optional := optionalEndTags[name]
+			if name == "p" {
+				structured = structured || len(open["p"]) > 0
+				optional = hasAttr == hasValue && !usedAsWord(text[:start], text[end:], inParagraph)
+				// "<p>one" starts a paragraph, but "<p> one" can be about the tag.
+				inParagraph = optional && (inParagraph || hasValue || !endsWord(text[end:]))
+			} else if optional {
+				// Lists and tables hold only items, so text right after
+				// "<ul>" means that a person is writing about the tag.
+				optional = slices.ContainsFunc(parents, func(parent string) bool { return len(open[parent]) > 0 }) &&
+					(!textFollows || !slices.Contains(parents, lastTag))
+			}
+			open[name] = append(open[name], !optional)
+			if !optional {
+				unclosed++
+			}
+		}
+		lastTag, textFollows = name, false
+	}
+}
+
+// usedAsWord reports whether a tag between before and after stands in a
+// sentence, as in "not a <p> tag", instead of starting the text that follows.
+// Inside a paragraph, spaces around the tag do not count: "<p>one <p> two".
+func usedAsWord(before, after string, inParagraph bool) bool {
+	word := strings.TrimRight(before, " \t")
+	if word == "" || strings.HasSuffix(word, "\n") || strings.HasSuffix(word, ">") {
+		return false
+	}
+	spaced := len(word) < len(before)
+	if inParagraph && spaced && after != "" && strings.ContainsAny(after[:1], " \t\r\n") {
+		return false
+	}
+	return (spaced || strings.ContainsAny(word[len(word)-1:], "(\"'`")) && endsWord(after)
+}
+
+// endsWord reports whether a word can end where after begins.
+func endsWord(after string) bool {
+	return after == "" || strings.ContainsAny(after[:1], " \t\r\n.,;:!?)\"'`")
+}
+
 // MessageHTML retains message links and escaped transcripts outside quoted replies.
 func MessageHTML(m *wire.Message) string {
 	text := mxReplyFallbackRe.ReplaceAllString(m.Text, "")
-	if !mime.HasHTMLTag(text) {
+	if !isHTML(text) {
 		return ""
 	}
 	var body strings.Builder
@@ -77,13 +189,19 @@ func MessageHTML(m *wire.Message) string {
 func plainText(s string) string {
 	s = mxReplyFallbackRe.ReplaceAllString(s, "")
 	var text string
-	if mime.HasHTMLTag(s) {
-		text = mime.HTMLBodyText(mime.PreserveTextLines(s))
-	} else {
+	switch {
+	case isHTML(s):
+		text = htmlToText(s)
+	case mime.HasHTMLTag(s):
+		// The text was not escaped, so its entities were typed as well.
+		text = s
+	default:
 		text = mime.DecodeEntities(s)
 	}
 	return textutil.StripImportControls(text)
 }
+
+func htmlToText(s string) string { return mime.HTMLBodyText(mime.PreserveTextLines(s)) }
 
 // typeImage is the Beeper message type for a photo — including the link
 // previews that arrive typed as images rather than as the media they preview.
