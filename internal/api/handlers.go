@@ -2349,7 +2349,16 @@ func (s *Server) scheduledSources(ctx context.Context, sources []*store.Source) 
 		}
 	}
 	for _, job := range s.scheduler.JobStatus() {
-		if !hasSource[job.Name] {
+		if job.Name == InlineJobName {
+			// This job syncs every account in the config, so check each one.
+			for _, account := range s.cfg.Inline.Accounts {
+				if !slices.ContainsFunc(sources, func(source *store.Source) bool {
+					return source.SourceType == sourceTypeInline && source.Identifier == account.Identifier
+				}) {
+					addMissing(sourceTypeInline, account.Identifier, job.LastError)
+				}
+			}
+		} else if !hasSource[job.Name] {
 			kind, identifier, _ := strings.Cut(job.Name, ":")
 			addMissing(strings.ReplaceAll(kind, "-", "_"), cmp.Or(identifier, job.Name), job.LastError)
 		}

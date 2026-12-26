@@ -101,7 +101,9 @@ func seedBehindSources(t *testing.T, st *store.Store, owner *store.Source, now t
 	const cron = "0 6 * * *"
 	cfg := config.NewDefaultConfig()
 	cfg.Beeper.ExcludeAccounts = []string{"excluded"}
-	cfg.Inline.Accounts = []config.InlineAccount{{Identifier: "api.inline.chat:user:42"}}
+	cfg.Inline.Accounts = []config.InlineAccount{
+		{Identifier: "api.inline.chat:user:42"}, {Identifier: "api.inline.chat:user:44"}, {Identifier: "api.inline.chat:user:45"},
+	}
 	cfg.SynctechSMS.Sources = []config.SynctechSMSSource{
 		{Enabled: true, Schedule: cron, OwnerPhone: "+12025550101", IncludeSMS: true},
 		{Enabled: true, Schedule: cron, OwnerPhone: "+12025550102", IncludeCalls: true},
@@ -135,11 +137,16 @@ func seedBehindSources(t *testing.T, st *store.Store, owner *store.Source, now t
 			want = append(want, freshness.LoopBehindSource{SourceType: missing.kind, Identifier: missing.shown, Hint: missing.hint})
 		}
 	}
-	const phone = "+12025550105"
-	job := api.WhatsAppAppleJobName(phone)
-	require.NoError(t, sched.AddJob(scheduler.Job{Name: job, Schedule: cron, Run: func(context.Context) error { return errors.New("permission denied") }}))
-	require.Error(t, sched.TriggerJob(job))
-	want = append(want, freshness.LoopBehindSource{SourceType: "whatsapp", Identifier: phone, Hint: "Its scheduled sync failed: permission denied"})
+	for _, failed := range []struct{ kind, identifier string }{
+		{"whatsapp", "+12025550105"},
+		{"inline", "api.inline.chat:user:45"}, // Other accounts of this job have sources.
+	} {
+		job, ok := api.SchedulerJobNameForSource(failed.kind, failed.identifier)
+		require.True(t, ok)
+		require.NoError(t, sched.AddJob(scheduler.Job{Name: job, Schedule: cron, Run: func(context.Context) error { return errors.New("permission denied") }}))
+		require.Error(t, sched.TriggerJob(job))
+		want = append(want, freshness.LoopBehindSource{SourceType: failed.kind, Identifier: failed.identifier, Hint: "Its scheduled sync failed: permission denied"})
+	}
 	for _, tc := range []struct {
 		kind, identifier string
 		scheduled        bool
@@ -159,6 +166,7 @@ func seedBehindSources(t *testing.T, st *store.Store, owner *store.Source, now t
 		{"beeper", "history", true, "beeper", old, ""},
 		{"inline", "api.inline.chat:user:42", true, "", never, web},
 		{"inline", "api.inline.chat:user:43", true, "", never, ""}, // Removed from the config.
+		{"inline", "api.inline.chat:user:44", true, "inline", late, ""},
 		{"apple_messages", "local", false, "imessage_import", old, ""},
 		{"whatsapp", "+12025550103", true, "whatsapp_apple_import", old, web},
 		{"whatsapp", "+12025550104", false, "whatsapp_import", old, ""},
