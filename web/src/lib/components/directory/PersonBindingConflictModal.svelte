@@ -198,7 +198,7 @@
         };
         if (response.data.carddav_publish_opt_out) {
           showFlash(
-            `CardDAV sync won't add or update the merged person. To publish them, open ${profileName({ person: success.survivor, etag: '' })}'s profile and choose More actions, then Publish to address book.`,
+            `CardDAV sync won't add or update the merged person. To publish them, open ${profileName({ person: success.survivor, etag: '' })}'s profile and choose More actions, then Publish to address book, and turn on Publish person to CardDAV.`,
             { tone: 'info', durationMs: 60_000 },
           );
         }
