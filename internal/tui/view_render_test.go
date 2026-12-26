@@ -1430,7 +1430,7 @@ func TestTextTimelineKeepsLastMessageTextOnScreen(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			model := NewBuilder().WithSize(80, 20).Build()
+			model := NewBuilder().WithSize(80, 11).Build()
 			for i := range 13 {
 				model.textState.messages = append(model.textState.messages,
 					query.MessageSummary{ID: int64(i + 1), FromName: "Ann", Snippet: "hi"})
@@ -1442,6 +1442,7 @@ func TestTextTimelineKeepsLastMessageTextOnScreen(t *testing.T) {
 			model.textState.cursor = 13
 
 			view := tuitest.StripANSI(model.textTimelineView())
+			assert.Contains(t, view, "▶  Bo")
 			assert.Contains(t, view, "yes cancel it")
 			assert.Contains(t, view, tt.reactions)
 		})

@@ -629,7 +629,7 @@ func (m Model) textTimelineView() string {
 	scrollLine := min(cursorLine, m.textState.scrollOffset)
 	// Show the message header plus a few body lines (not just
 	// the header), so long messages don't appear cut off.
-	cursorEndLine := cursorLine + 3 + cursorContext
+	cursorEndLine := cursorLine + min(3+cursorContext, visibleLines-1)
 	if cursorEndLine >= scrollLine+visibleLines {
 		scrollLine = cursorEndLine - visibleLines + 1
 	}
