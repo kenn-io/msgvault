@@ -316,20 +316,23 @@ func loopQuestionIDs(l loops.Loop) []int64 {
 	return ids
 }
 
-// loopEvidenceGateWait bounds how long one evidence write waits for the
-// operation gate before the request stops saving evidence.
-const loopEvidenceGateWait = 50 * time.Millisecond
+// optionalGateWait bounds how long a read request waits for the operation gate
+// before proceeding without updating a rebuildable index or cache (loop
+// evidence writes and chat membership refreshes).
+const optionalGateWait = 50 * time.Millisecond
 
 // gatedLoopEvidence lets a list read the archive without holding the operation
 // gate for the whole scan. Evidence is a rebuildable cache, so each write takes
-// the gate briefly. Once the gate is busy, as during a sync or import, the
-// request keeps reading saved evidence but saves no more.
+// the gate briefly. Once the gate is busy, as during a sync or import, or when
+// readOnly is set, the request keeps reading saved evidence but saves no more,
+// and missed reports whether any message lacked saved evidence.
 type gatedLoopEvidence struct {
 	loops.Store
 
 	gate       OperationGate
 	readOnly   bool
 	background bool
+	missed     bool
 }
 
 // begin takes the gate for one write, or marks the request read-only.
@@ -343,7 +346,7 @@ func (g *gatedLoopEvidence) begin(ctx context.Context) (func(), bool) {
 	if g.background {
 		return g.gate.BeginWorkContext(ctx)
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, loopEvidenceGateWait)
+	waitCtx, cancel := context.WithTimeout(ctx, optionalGateWait)
 	defer cancel()
 	release, ok := g.gate.BeginWorkContext(waitCtx)
 	if !ok {
@@ -359,6 +362,9 @@ func (g *gatedLoopEvidence) LoopMessageEvidenceContext(ctx context.Context, id i
 			return store.LoopMessageEvidence{}, "", false, errMutationGateBusy
 		}
 		e, hit, err := g.CachedLoopMessageEvidenceContext(ctx, id, version)
+		if err == nil && !hit {
+			g.missed = true
+		}
 		return e, "", hit, err
 	}
 	defer release()

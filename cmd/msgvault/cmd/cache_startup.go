@@ -9,48 +9,31 @@ import (
 
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 )
 
 const daemonStartupCacheBuildEnv = "MSGVAULT_DAEMON_STARTUP_CACHE_BUILD"
 
-type startupCacheBuildIntent string
-
-const (
-	startupCacheBuildIntentNone    startupCacheBuildIntent = ""
-	startupCacheBuildIntentDefault startupCacheBuildIntent = "default"
-	startupCacheBuildIntentFull    startupCacheBuildIntent = "full"
-)
-
-type startupCacheBuildOutcome string
-
-const (
-	startupCacheBuildOutcomeNone       startupCacheBuildOutcome = ""
-	startupCacheBuildOutcomeFulfilled  startupCacheBuildOutcome = "fulfilled"
-	startupCacheBuildOutcomeFailed     startupCacheBuildOutcome = "failed"
-	startupCacheBuildOutcomeFatal      startupCacheBuildOutcome = "fatal"
-	startupCacheBuildOutcomeUnconsumed startupCacheBuildOutcome = "unconsumed"
-)
-
-func startupCacheBuildIntentFromEnv() (startupCacheBuildIntent, error) {
-	intent := startupCacheBuildIntent(os.Getenv(daemonStartupCacheBuildEnv))
+func startupCacheBuildIntentFromEnv() (daemonanalytics.Intent, error) {
+	intent := daemonanalytics.Intent(os.Getenv(daemonStartupCacheBuildEnv))
 	switch intent {
-	case startupCacheBuildIntentNone,
-		startupCacheBuildIntentDefault,
-		startupCacheBuildIntentFull:
+	case daemonanalytics.IntentNone,
+		daemonanalytics.IntentDefault,
+		daemonanalytics.IntentFull:
 		return intent, nil
 	default:
-		return startupCacheBuildIntentNone,
+		return daemonanalytics.IntentNone,
 			fmt.Errorf("invalid daemon startup cache build intent %q", intent)
 	}
 }
 
-func withStartupCacheBuildIntent(base []string, intent startupCacheBuildIntent) []string {
+func withStartupCacheBuildIntent(base []string, intent daemonanalytics.Intent) []string {
 	prefix := daemonStartupCacheBuildEnv + "="
 	out := make([]string, 0, len(base)+1)
 	replaced := false
 	for _, entry := range base {
 		if strings.HasPrefix(entry, prefix) {
-			if !replaced && intent != startupCacheBuildIntentNone {
+			if !replaced && intent != daemonanalytics.IntentNone {
 				out = append(out, prefix+string(intent))
 				replaced = true
 			}
@@ -58,17 +41,17 @@ func withStartupCacheBuildIntent(base []string, intent startupCacheBuildIntent) 
 		}
 		out = append(out, entry)
 	}
-	if !replaced && intent != startupCacheBuildIntentNone {
+	if !replaced && intent != daemonanalytics.IntentNone {
 		out = append(out, prefix+string(intent))
 	}
 	return out
 }
 
-func startupCacheBuildOutcomeFromRuntime(rt *DaemonRuntime) startupCacheBuildOutcome {
+func startupCacheBuildOutcomeFromRuntime(rt *DaemonRuntime) daemonanalytics.Outcome {
 	if rt == nil || rt.Record.Metadata == nil {
-		return startupCacheBuildOutcomeNone
+		return daemonanalytics.OutcomeNone
 	}
-	return startupCacheBuildOutcome(rt.Record.Metadata[runtimeStartupCacheBuildOutcome])
+	return daemonanalytics.Outcome(rt.Record.Metadata[runtimeStartupCacheBuildOutcome])
 }
 
 // durableStartupCacheBuildOutcomePath identifies the one-shot result for an
@@ -84,7 +67,7 @@ func durableStartupCacheBuildOutcomePath(dataDir string, rec daemon.RuntimeRecor
 func writeDurableStartupCacheBuildOutcome(
 	dataDir string,
 	rec daemon.RuntimeRecord,
-	outcome startupCacheBuildOutcome,
+	outcome daemonanalytics.Outcome,
 ) error {
 	path := durableStartupCacheBuildOutcomePath(dataDir, rec)
 	if err := atomicfile.WriteFile(path, []byte(string(outcome)+"\n")); err != nil {
@@ -96,23 +79,23 @@ func writeDurableStartupCacheBuildOutcome(
 func consumeDurableStartupCacheBuildOutcome(
 	dataDir string,
 	rec daemon.RuntimeRecord,
-) (startupCacheBuildOutcome, bool, error) {
+) (daemonanalytics.Outcome, bool, error) {
 	path := durableStartupCacheBuildOutcomePath(dataDir, rec)
 	body, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return startupCacheBuildOutcomeNone, false, nil
+		return daemonanalytics.OutcomeNone, false, nil
 	}
 	if err != nil {
-		return startupCacheBuildOutcomeNone, false,
+		return daemonanalytics.OutcomeNone, false,
 			fmt.Errorf("read startup cache outcome: %w", err)
 	}
-	outcome := startupCacheBuildOutcome(strings.TrimSpace(string(body)))
-	if outcome != startupCacheBuildOutcomeFatal {
-		return startupCacheBuildOutcomeNone, false,
+	outcome := daemonanalytics.Outcome(strings.TrimSpace(string(body)))
+	if outcome != daemonanalytics.OutcomeFatal {
+		return daemonanalytics.OutcomeNone, false,
 			fmt.Errorf("invalid durable startup cache outcome %q", outcome)
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return startupCacheBuildOutcomeNone, false,
+		return daemonanalytics.OutcomeNone, false,
 			fmt.Errorf("consume startup cache outcome: %w", err)
 	}
 	return outcome, true, nil

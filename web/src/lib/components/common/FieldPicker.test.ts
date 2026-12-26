@@ -49,3 +49,11 @@ it('offers Manage fields', async () => {
   await fireEvent.mouseDown(screen.getByRole('option', { name: 'Manage fields…' }));
   expect(onmanage).toHaveBeenCalledOnce();
 });
+
+it('finds an accented field typed without its accents and still offers the plain spelling', async () => {
+  render(FieldPicker, { placeholder: 'Field', options: [{ name: 'mill', label: 'Müller' }], value: '', onselect: vi.fn(), onmanage: vi.fn(), oncreate: vi.fn(), createLabel: 'Create “{query}”' });
+  await fireEvent.click(screen.getByRole('button', { name: 'Field' }));
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'muller' } });
+  expect(screen.getByRole('option', { name: 'Müller' })).toBeDefined();
+  expect(screen.getByRole('option', { name: 'Create “muller”' })).toBeDefined();
+});

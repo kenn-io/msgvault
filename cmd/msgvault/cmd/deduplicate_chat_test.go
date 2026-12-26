@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -246,15 +247,15 @@ func TestDeduplicateDaemonQueuesCacheAndActivityOnlyOnWrites(t *testing.T) {
 
 			synctest.Test(t, func(t *testing.T) {
 				var cacheRuns, activityRuns atomic.Int32
-				var gotMode buildCacheMode
-				jobs := newCacheBuildJobs(t.Context(), nil, func(_ context.Context, mode buildCacheMode) error {
+				var gotMode daemonanalytics.RefreshMode
+				jobs := daemonanalytics.NewJobs(t.Context(), nil, nil, func(_ context.Context, mode daemonanalytics.RefreshMode) error {
 					gotMode = mode
 					cacheRuns.Add(1)
 					return nil
 				})
 				sched := scheduler.New(nil)
 				t.Cleanup(func() {
-					jobs.waitContext(context.WithoutCancel(t.Context()))
+					jobs.WaitContext(context.WithoutCancel(t.Context()))
 					<-sched.Stop().Done()
 				})
 				require.NoError(t, sched.AddJob(scheduler.Job{
@@ -281,7 +282,7 @@ func TestDeduplicateDaemonQueuesCacheAndActivityOnlyOnWrites(t *testing.T) {
 				synctest.Wait()
 				assert.Equal(t, tc.wantCache, cacheRuns.Load(), "analytics cache refresh count")
 				if tc.wantCache > 0 {
-					assert.Equal(t, buildCacheModeAuto, gotMode, "deduplicate refresh bypasses min_rebuild_interval")
+					assert.Equal(t, daemonanalytics.RefreshAuto, gotMode, "deduplicate refresh bypasses min_rebuild_interval")
 				}
 				assert.Equal(t, tc.wantActivity, activityRuns.Load(), "activity projection count")
 			})

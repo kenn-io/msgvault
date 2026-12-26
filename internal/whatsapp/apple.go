@@ -179,9 +179,7 @@ func (imp *Importer) importApple(
 	}
 
 	participantIDs := make(map[string]int64)
-	selfParticipantID, err := ensureAppleParticipant(
-		ctx, imp.store, source.ID, opts.Phone, opts.DisplayName, participantIDs, summary,
-	)
+	selfParticipantID, err := ensureAppleSelf(ctx, imp.store, source.ID, opts, participantIDs, summary)
 	if err != nil {
 		return nil, fmt.Errorf("ensure self participant: %w", err)
 	}
@@ -894,6 +892,17 @@ func ensureAppleParticipant(
 		summary.Participants++
 	}
 	return participantID, nil
+}
+
+func ensureAppleSelf(
+	ctx context.Context, s *store.Store, sourceID int64, opts ImportOptions,
+	participantIDs map[string]int64, summary *ImportSummary,
+) (int64, error) {
+	id, err := ensureAppleParticipant(ctx, s, sourceID, opts.Phone, opts.DisplayName, participantIDs, summary)
+	if err != nil {
+		return 0, err
+	}
+	return observeOwnPhone(ctx, s, sourceID, id, opts.Phone)
 }
 
 // mapAppleMessage derives a stored message from an Apple row. Bump

@@ -352,7 +352,9 @@ source on the daemon host.
     ```
 
     Leave out `--all` for a direct reply. If you sent the parent yourself, a
-    direct reply goes to the people you sent it to. To target a different live IMAP
+    direct reply goes to the people you sent it to. For mail from your address
+    that is in Sent and went to someone else, msgvault ignores Reply-To, with or
+    without `--all`. To target a different live IMAP
     destination, pass `--account <account>` or `--source-id <id>`. If the parent
     is offline, one of those selectors is required.
 
@@ -448,9 +450,9 @@ Editing supports plain-text drafts, supported matching text and HTML alternative
 with attachments, and forwarded drafts created with `draft forward` (where
 `--body` replaces only your note and keeps the quoted message and attachments).
 In a formatted draft, you can change words, including bold text and list items,
-and delete whole paragraphs or list items. To add lines in or directly after a
-list item, or text directly after a bold word that ends a line, use your mail
-client.
+and delete whole paragraphs or list items. Text added right before or after a
+bold word with no other formatting isn't bold. To add lines in or directly after
+a list item, use your mail client.
 See the [draft editing reference](../cli-reference.md#draft-get-draft-edit-draft-delete-and-draft-recover)
 for other limits, formatting markers, and supported MIME structures. Unsupported structures and edits that cannot be
 mapped safely are rejected. `--body=` sets an empty body. An edit keeps the From,
