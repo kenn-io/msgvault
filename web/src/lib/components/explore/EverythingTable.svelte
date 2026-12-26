@@ -884,8 +884,19 @@
     flex: none;
   }
 
+  /* A compact row holds the subject and the mark with equal space above and below. */
+  .data-row td:has(.deleted-line) {
+    line-height: 1.25;
+  }
+
   .deleted-line {
-    display: block;
+    display: flex;
+    margin-bottom: 3px;
+  }
+
+  .deleted-line :global(.kit-chip) {
+    min-height: 14px;
+    padding-block: 0;
   }
 
   .match-count {

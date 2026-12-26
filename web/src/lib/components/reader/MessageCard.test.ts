@@ -52,6 +52,8 @@ describe('MessageCard', () => {
     const { rerender } = render(MessageCard, { message: detail({ deletedFromSource: true }), expanded: true });
     // Outside the sender's line, so the name keeps its width.
     expect(screen.getByText('Deleted from source').closest('.sender-line')).toBeNull();
+    const recipients = document.querySelector('.recipients')!;
+    expect(recipients.compareDocumentPosition(screen.getByText('Deleted from source')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await rerender({ message: detail({ deletedFromSource: true }), expanded: false });
     expect(screen.getByText('Deleted from source')).toBeTruthy();
     await rerender({ message: detail(), expanded: false });
