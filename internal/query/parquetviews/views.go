@@ -1039,6 +1039,11 @@ func BuildCTEs(
 	}
 	srcCTE += fmt.Sprintf(" FROM read_parquet('%s')", parquetPath("sources"))
 
+	mrExtra := ""
+	if !hasCol("message_recipients", "envelope_address") {
+		mrExtra = ", NULL::VARCHAR AS envelope_address"
+	}
+
 	return fmt.Sprintf(`
 		msg AS (
 			%s
@@ -1049,7 +1054,7 @@ func BuildCTEs(
 				CAST(participant_id AS BIGINT) AS participant_id,
 				CAST(recipient_type AS VARCHAR) AS recipient_type,
 				CAST(display_name AS VARCHAR) AS display_name
-			) FROM read_parquet('%s')
+			)%s FROM read_parquet('%s')
 		),
 		p AS (
 			%s
@@ -1085,7 +1090,7 @@ func BuildCTEs(
 				CAST(participant_id AS BIGINT) AS participant_id
 			FROM read_parquet('%s')
 		)
-		`, msgCTE,
+		`, msgCTE, mrExtra,
 		parquetPath("message_recipients"),
 		pCTE,
 		parquetPath("labels"),

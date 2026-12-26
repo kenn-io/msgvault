@@ -25,7 +25,7 @@ func escapeLike(value string) string {
 // Pass a trusted SQL column expression and a lowercase value.
 func DottedAddressMatch(column, value string, lower func(string) string) (condition, pattern string, ok bool) {
 	if strings.HasPrefix(value, "@") {
-		return lower(column) + ` LIKE ? ESCAPE '\'`, "%" + escapeLike(value), true
+		return lower("COALESCE("+column+", '')") + ` LIKE ? ESCAPE '\'`, "%" + escapeLike(value), true
 	}
 	if !isDottedAddress(value) {
 		return "", "", false
@@ -110,8 +110,8 @@ type SenderIndex func(fragment string) (recipients, participants string, arg any
 func SenderLookup(value string, lower, fold func(string) string, messages, recipients, participants, alias string, eligible SenderEligibility) (condition, matching string, args []any) {
 	operator, pattern, metadata := senderMatch(value)
 	participant, _ := senderCondition(operator, pattern, metadata, lower, fold, eligible)
-	envelope := senderEnvelope(operator, lower)
-	condition = `(EXISTS (SELECT 1 FROM ` + recipients + ` mr2 WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND mr2.is_relayed AND ` + envelope + `) OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id
+	envelope := senderEnvelope(participants, operator, value, lower)
+	condition = `(EXISTS (SELECT 1 FROM ` + recipients + ` mr2 WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND ` + envelope + `) OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id
   WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND ` + participant + ` AND NOT mr2.is_relayed)`
 	if metadata {
 		condition += ` OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND ` + senderHeader(fold, eligible) + `)`
@@ -129,7 +129,6 @@ func SenderLookup(value string, lower, fold func(string) string, messages, recip
 func SenderMatching(value string, lower, fold func(string) string, messages, recipients, participants string, index SenderIndex, eligible SenderEligibility) (matching string, args []any) {
 	operator, pattern, metadata := senderMatch(value)
 	participant, participantArgs := senderCondition(operator, pattern, metadata, lower, fold, eligible)
-	envelope := senderEnvelope(operator, lower)
 	if metadata && index != nil {
 		if recipientIDs, participantIDs, arg, ok := index(normalizeAddr(value)); ok {
 			participant = `p2.id IN (` + participantIDs + `) AND ` + participant
@@ -137,12 +136,9 @@ func SenderMatching(value string, lower, fold func(string) string, messages, rec
 			// Participant names cover relayed rows in the last arm; the second covers the rest.
 			name := fold("COALESCE(mr2.display_name, '')") + ` LIKE ` + fold("?") + ` ESCAPE '\'`
 			participantName := eligible.wrap(fold("COALESCE(p2.display_name, '')")+` LIKE `+fold("?")+` ESCAPE '\'`, "p2.display_name", "name")
-			// A recorded From name is eligible through its participant, so
-			// that comparison joins the participant row when eligibility applies.
-			rows := `SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.id IN (` + recipientIDs + `) AND mr2.recipient_type = 'from' AND ((mr2.is_relayed AND ` + envelope + `) OR ` + name + `)`
-			if eligible != nil {
-				rows = `SELECT mr2.message_id FROM ` + recipients + ` mr2 LEFT JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.id IN (` + recipientIDs + `) AND mr2.recipient_type = 'from' AND ((mr2.is_relayed AND ` + envelope + `) OR ` + eligible.wrap(name, "mr2.display_name", "name") + `)`
-			}
+			// Check only indexed candidates. Relayed rows need no participant.
+			envelope := senderEnvelopeLike("p2.id IS NOT NULL AND COALESCE(p2.email_address, '') = ''", lower)
+			rows := `SELECT mr2.message_id FROM ` + recipients + ` mr2 LEFT JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.id IN (` + recipientIDs + `) AND mr2.recipient_type = 'from' AND (` + envelope + ` OR ` + eligible.wrap(name, "mr2.display_name", "name") + `)`
 			matching = rows + `
 UNION ` + senderParticipantRows(recipients, participants, participant) + `
 UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from' AND mr2.is_relayed
@@ -152,7 +148,8 @@ UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type
 			return senderDirect(matching, args, messages, recipients, participants, participant, participantArgs)
 		}
 	}
-	matching = `SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from' AND mr2.is_relayed AND ` + envelope + ` UNION ` + senderParticipantRows(recipients, participants, participant)
+	envelope := senderEnvelope(participants, operator, value, lower)
+	matching = `SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from' AND ` + envelope + ` UNION ` + senderParticipantRows(recipients, participants, participant)
 	args = append([]any{pattern}, participantArgs...)
 	if metadata {
 		matching += ` UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.recipient_type = 'from' AND ` + senderHeader(fold, eligible)
@@ -173,19 +170,36 @@ func senderDirect(matching string, args []any, messages, recipients, participant
 	return matching, append(args, participantArgs...)
 }
 
-// senderEnvelope compares the address a relayed From row recorded.
-func senderEnvelope(operator string, lower func(string) string) string {
+// senderEnvelope compares the address a From row recorded.
+func senderEnvelope(participants, operator, value string, lower func(string) string) string {
 	if operator == "=" {
-		return "LOWER(mr2.email_address) = ?"
+		return "(mr2.is_relayed OR " + MissingEmail(participants, "mr2.participant_id") +
+			") AND mr2.email_address IS NOT NULL AND TRIM(mr2.email_address) <> '' AND LOWER(TRIM(mr2.email_address)) = ?"
 	}
-	if operator == "dotted" {
-		return dottedAddressSQL("mr2.email_address", lower)
+	missing := MissingEmailSet(participants, "mr2.participant_id")
+	if condition, _, ok := DottedAddressMatch("TRIM(mr2.email_address)", normalizeAddr(value), lower); ok {
+		return "(mr2.is_relayed OR " + missing + ") AND " + condition
 	}
-	return lower("COALESCE((mr2.email_address), '')") + ` LIKE ? ESCAPE '\'`
+	return senderEnvelopeLike(missing, lower)
+}
+
+func senderEnvelopeLike(missing string, lower func(string) string) string {
+	return "(mr2.is_relayed OR " + missing +
+		") AND " + lower("COALESCE(TRIM(mr2.email_address), '')") + ` LIKE ? ESCAPE '\'`
 }
 
 // senderHeader matches the From name a message recorded or its participant's name.
 func senderHeader(fold func(string) string, eligible SenderEligibility) string {
 	return `(` + eligible.wrap(fold("COALESCE(mr2.display_name, '')")+` LIKE `+fold("?")+` ESCAPE '\'`, "mr2.display_name", "name") + ` OR ` +
 		eligible.wrap(fold("COALESCE(p2.display_name, '')")+` LIKE `+fold("?")+` ESCAPE '\'`, "p2.display_name", "name") + `)`
+}
+
+// MissingEmail checks whether the participant needs the message's stored address.
+func MissingEmail(participants, id string) string {
+	return `EXISTS (SELECT 1 FROM ` + participants + ` p_missing WHERE p_missing.id = ` + id + ` AND COALESCE(p_missing.email_address, '') = '')`
+}
+
+// MissingEmailSet lets broad searches collect participants without email once.
+func MissingEmailSet(participants, id string) string {
+	return id + ` IN (SELECT id FROM ` + participants + ` WHERE COALESCE(email_address, '') = '')`
 }

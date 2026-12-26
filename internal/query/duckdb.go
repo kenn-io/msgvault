@@ -3236,12 +3236,13 @@ func appendDuckDBRecipientSearchCondition(
 	for _, address := range addresses {
 		address = strings.ToLower(address)
 		if condition, pattern, ok := search.DottedAddressMatch("p_recipient.email_address", address, duckLower); ok {
-			addressParts = append(addressParts, condition)
-			recipientArgs = append(recipientArgs, pattern)
+			stored, _, _ := search.DottedAddressMatch("TRIM(mr_recipient.envelope_address)", address, duckLower)
+			addressParts = append(addressParts, "("+condition+" OR (NULLIF(p_recipient.email_address, '') IS NULL AND "+stored+"))")
+			recipientArgs = append(recipientArgs, pattern, pattern)
 		} else {
-			addressParts = append(addressParts,
-				"(LOWER(p_recipient.email_address) = ? OR p_recipient.phone_number = ?)")
-			recipientArgs = append(recipientArgs, address, address)
+			addressParts = append(addressParts, `(LOWER(p_recipient.email_address) = ? OR p_recipient.phone_number = ?
+				OR (NULLIF(p_recipient.email_address, '') IS NULL AND LOWER(TRIM(mr_recipient.envelope_address)) = ?))`)
+			recipientArgs = append(recipientArgs, address, address, address)
 		}
 	}
 	membership := "EXISTS"
@@ -3285,9 +3286,14 @@ func (e *DuckDBEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 	return e.sqliteEngine.ListThread(ctx, q)
 }
 
+// SenderLookup expects the recorded address. The cache's email_address
+// can include a participant address withheld by conversation policy.
+const duckDBSenderRecipients = `(SELECT message_id, participant_id, recipient_type, display_name,
+	is_relayed, envelope_address AS email_address FROM mr)`
+
 func appendDuckDBSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", "mr", "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", duckDBSenderRecipients, "p", "msg", nil)
 		conditions = append(conditions, condition)
 		args = append(args, senderArgs...)
 	}
@@ -3296,7 +3302,7 @@ func appendDuckDBSenderConditions(conditions []string, args []any, addresses []s
 
 func appendDuckDBExcludeSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", "mr", "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, duckLower, parquetviews.FoldExpression, "msg", duckDBSenderRecipients, "p", "msg", nil)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}

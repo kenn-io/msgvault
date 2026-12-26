@@ -2463,12 +2463,21 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 	}
 	parts := make([]string, 0, len(addresses))
 	matchArgs := make([]any, 0, len(addresses)*2)
+	var stored []string
+	var storedArgs []any
+	missing := search.MissingEmail("participants", "mr_addr.participant_id")
 	for _, address := range addresses {
 		address = strings.ToLower(address)
 		if condition, pattern, ok := search.DottedAddressMatch("p_addr.email_address", address, e.dialect.UnicodeLowerExpression); ok {
 			parts = append(parts, "("+condition+" AND "+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+")")
 			matchArgs = append(matchArgs, pattern)
+			condition, _, _ = search.DottedAddressMatch("TRIM(mr_addr.email_address)", address, e.dialect.UnicodeLowerExpression)
+			stored = append(stored, condition)
+			storedArgs = append(storedArgs, pattern)
+			missing = search.MissingEmailSet("participants", "mr_addr.participant_id")
 		} else {
+			stored = append(stored, "LOWER(TRIM(mr_addr.email_address)) = ?")
+			storedArgs = append(storedArgs, address)
 			parts = append(parts, `((LOWER(p_addr.email_address) = ? AND `+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+
 				`) OR (p_addr.phone_number = ? AND `+store.FullParticipantValueWhere("p_addr.id", "'phone'", "p_addr.phone_number")+`))`)
 			matchArgs = append(matchArgs, address, address)
@@ -2480,10 +2489,14 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 		  AND mr_addr.participant_id IN (
 			SELECT p_addr.id FROM participants p_addr WHERE %s
 		  )
-	)`, membership, strings.Join(parts, " OR ")))
+		UNION ALL SELECT mr_addr.message_id FROM message_recipients mr_addr
+		WHERE mr_addr.recipient_type = ? AND mr_addr.email_address IS NOT NULL AND TRIM(mr_addr.email_address) <> ''
+		  AND (%s) AND %s
+	)`, membership, strings.Join(parts, " OR "), strings.Join(stored, " OR "), missing))
 	args = append(args, recipientType)
 	args = append(args, matchArgs...)
-	return conditions, args
+	args = append(args, recipientType)
+	return conditions, append(args, storedArgs...)
 }
 
 func (e *SQLiteEngine) Search(ctx context.Context, q *search.Query, limit, offset int) ([]MessageSummary, error) {

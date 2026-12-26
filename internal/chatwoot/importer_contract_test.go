@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querydialect"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/chatwootapi"
@@ -839,5 +840,66 @@ func TestImportContractJoinsContactsOnlyByProvenAddress(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, slices.ContainsFunc(observed, func(o store.ParticipantContactObservation) bool { return o.NormalizedValue == email }), "the contact keeps the address that the visitor entered")
 		})
+	}
+}
+
+func TestImportContractStoredEmailSearch(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+	contact := map[string]any{"id": int64(7), "type": "contact", "phone_number": "+12025550101", "email": "ann@example.org"}
+	api := newContractAPI(t, 3, []map[string]any{chatwootapi.Message(101, 1767225601, contact)})
+	api.Contact, api.Channel = contact, "Channel::Whatsapp"
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, api.client(t))
+	_, err := importer.Register(t.Context(), []Inbox{{ID: 7}, {ID: 8}})
+	require.NoError(err)
+	_, err = importer.Import(t.Context(), ImportOptions{InboxID: 7})
+	require.NoError(err)
+
+	in := chatwootapi.Message(102, 1767225602, contact)
+	out := chatwootapi.Message(103, 1767225603, api.Assignee)
+	in["inbox_id"], out["inbox_id"], out["message_type"] = 8, 8, 1
+	api.Mu.Lock()
+	api.Channel, api.ConversationInboxID = "Channel::Email", 8
+	api.Conversations[42] = []map[string]any{in, out}
+	api.Mu.Unlock()
+	_, err = importer.Import(t.Context(), ImportOptions{InboxID: 8})
+	require.NoError(err)
+
+	whatsapp := contractArchivedMessageID(t, st, "101")
+	incoming := contractArchivedMessageID(t, st, "102")
+	outgoing := contractArchivedMessageID(t, st, "103")
+	sender := contractSender(t, st, incoming)
+	require.True(sender.Valid)
+	assert.Equal(contractSender(t, st, whatsapp), sender)
+	var email sql.NullString
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT email_address FROM participants WHERE id = ?`), sender.Int64).Scan(&email))
+	assert.Empty(email.String)
+
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	for _, tc := range []struct {
+		input string
+		want  []int64
+	}{
+		{"from:ann@example.org", []int64{incoming}},
+		{"to:ann@example.org", []int64{outgoing}},
+		{"-from:ann@example.org", []int64{whatsapp, outgoing}},
+	} {
+		q := search.Parse(tc.input)
+		rows, err := engine.Search(t.Context(), q, 10, 0)
+		require.NoError(err)
+		var got []int64
+		for _, row := range rows {
+			got = append(got, row.ID)
+		}
+		assert.ElementsMatch(tc.want, got, tc.input)
+		hits, _, err := st.SearchMessagesQueryContext(t.Context(), q, 0, 10)
+		require.NoError(err)
+		got = nil
+		for _, hit := range hits {
+			got = append(got, hit.ID)
+		}
+		assert.ElementsMatch(tc.want, got, tc.input)
 	}
 }

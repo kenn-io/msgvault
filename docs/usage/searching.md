@@ -183,6 +183,8 @@ Delivery headers are routing hints rather than proof that you own an address, an
 
 `from:` matches full email addresses exactly, domains as described below, and other values as literal substrings of the sender's name, address, or phone number. Every repeated `from:` value must match. On SQLite archives with metadata search indexes, sender fragments of at least three Unicode characters use those indexes instead of scanning every sender row; shorter fragments fall back to a full sender scan.
 
+In newer `main` builds, `from:`, `to:`, `cc:`, and `bcc:` also match the email address saved on a message when the person has no main email address. For example, a Chatwoot contact first seen in a WhatsApp inbox may later write to an email inbox. Only messages with the saved address match. Vector and hybrid search do this only for `from:`.
+
 A full address after `to:`, `cc:`, or `bcc:` matches only that mailbox, ignoring letter case. `to:ann@example.com` does not match `joann@example.com`. In vector and hybrid search, a value that is neither a domain nor a dotted name matches part of an address, so `to:ann` finds both.
 
 The `from:`, `to:`, `cc:`, and `bcc:` operators recognize bare domain names with common TLDs. For example, `from:example.com` matches all messages from the `example.com` domain, but not from `mail.example.com`. For uncommon TLDs, add an explicit `@` prefix, such as `from:@brand.pizza`.
