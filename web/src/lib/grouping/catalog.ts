@@ -15,17 +15,13 @@ export type GroupingConcept =
   | 'attachment_facts'
   | 'conversation';
 
-export type GroupingFamily = GroupingConcept;
-
 export interface GroupingCatalogEntry {
   concept: GroupingConcept;
   label: string;
-  family: GroupingFamily;
   keywords: string;
   requestable: boolean;
   drillable: boolean;
   requestDimensions: readonly ExploreGroupDimension[];
-  unavailableReason?: string;
 }
 
 /**
@@ -37,7 +33,6 @@ export const GROUPING_CATALOG: readonly GroupingCatalogEntry[] = [
   {
     concept: 'people',
     label: 'People',
-    family: 'people',
     keywords: 'person sender recipient email phone identity',
     requestable: true,
     drillable: true,
@@ -46,17 +41,14 @@ export const GROUPING_CATALOG: readonly GroupingCatalogEntry[] = [
   {
     concept: 'identifiers',
     label: 'Identifiers',
-    family: 'identifiers',
     keywords: 'email phone address account identity',
     requestable: false,
     drillable: false,
-    requestDimensions: [],
-    unavailableReason: 'Grouping by identifier is not available yet.'
+    requestDimensions: []
   },
   {
     concept: 'domains',
     label: 'Domains',
-    family: 'domains',
     keywords: 'organization host email domain',
     requestable: true,
     drillable: true,
@@ -65,7 +57,6 @@ export const GROUPING_CATALOG: readonly GroupingCatalogEntry[] = [
   {
     concept: 'time',
     label: 'Time',
-    family: 'time',
     keywords: 'year month date annual monthly',
     requestable: true,
     drillable: true,
@@ -74,7 +65,6 @@ export const GROUPING_CATALOG: readonly GroupingCatalogEntry[] = [
   {
     concept: 'source',
     label: 'Source',
-    family: 'source',
     keywords: 'account archive provider',
     requestable: true,
     drillable: true,
@@ -83,7 +73,6 @@ export const GROUPING_CATALOG: readonly GroupingCatalogEntry[] = [
   {
     concept: 'modality',
     label: 'Modality',
-    family: 'modality',
     keywords: 'type email chat text calendar meeting note',
     requestable: true,
     drillable: true,
@@ -92,7 +81,6 @@ export const GROUPING_CATALOG: readonly GroupingCatalogEntry[] = [
   {
     concept: 'kind',
     label: 'Entry kind',
-    family: 'kind',
     keywords: 'entry kind message conversation',
     requestable: true,
     drillable: true,
@@ -101,7 +89,6 @@ export const GROUPING_CATALOG: readonly GroupingCatalogEntry[] = [
   {
     concept: 'mailing_lists',
     label: 'Lists',
-    family: 'mailing_lists',
     keywords: 'mailing list newsletter list id list-id',
     requestable: true,
     drillable: true,
@@ -110,32 +97,26 @@ export const GROUPING_CATALOG: readonly GroupingCatalogEntry[] = [
   {
     concept: 'labels',
     label: 'Labels',
-    family: 'labels',
     keywords: 'tag category mailbox',
     requestable: false,
     drillable: false,
-    requestDimensions: [],
-    unavailableReason: 'Grouping by label is not available yet.'
+    requestDimensions: []
   },
   {
     concept: 'attachment_facts',
     label: 'Attachment facts',
-    family: 'attachment_facts',
     keywords: 'file attachment size type extension',
     requestable: false,
     drillable: false,
-    requestDimensions: [],
-    unavailableReason: 'Grouping by attachment facts is not available yet.'
+    requestDimensions: []
   },
   {
     concept: 'conversation',
     label: 'Conversation',
-    family: 'conversation',
     keywords: 'thread chat logical entry',
     requestable: false,
     drillable: false,
-    requestDimensions: [],
-    unavailableReason: 'Grouping by conversation is not available yet.'
+    requestDimensions: []
   }
 ] as const;
 

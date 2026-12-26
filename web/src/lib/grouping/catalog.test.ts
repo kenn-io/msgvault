@@ -14,12 +14,9 @@ describe('universal grouping catalog', () => {
     expect(new Set(groupingOptions().map((entry) => entry.value))).toEqual(
       new Set(Object.values(ExploreGroupDimension).filter((dimension) => dimension !== 'day'))
     );
-    expect(groupingByDimension('participant')).toMatchObject({
-      label: 'People',
-      family: 'people'
-    });
-    expect(groupingByDimension('year')).toMatchObject({ family: 'time' });
-    expect(groupingByDimension('mailing_list')).toMatchObject({ label: 'Lists', family: 'mailing_lists' });
+    expect(groupingByDimension('participant')).toMatchObject({ label: 'People' });
+    expect(groupingByDimension('year')).toMatchObject({ label: 'Time' });
+    expect(groupingByDimension('mailing_list')).toMatchObject({ label: 'Lists' });
   });
 
   it('keeps unsupported concepts visible but incapable of forming API requests', () => {

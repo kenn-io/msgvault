@@ -1,6 +1,5 @@
 import type { RelationshipsHTTPRequest } from '../api/generated/models';
 import type {
-  DomainContextSummaryHTTPResponse as GeneratedDomainContextSummaryHTTPResponse,
   DomainSummary as GeneratedDomainSummary,
   EntryRow as GeneratedEntryRow,
   ExploreCacheUnavailableResponse as GeneratedExploreCacheUnavailableResponse,
@@ -16,7 +15,6 @@ import type {
   ExploreSort as GeneratedExploreSort,
   FileGroupsHTTPResponse as GeneratedFileGroupsHTTPResponse,
   FileMetadataResponse as GeneratedFileMetadataResponse,
-  FileSearchHTTPRequest as GeneratedFileSearchHTTPRequest,
   FileSearchHTTPResponse as GeneratedFileSearchHTTPResponse,
   FileSearchRow as GeneratedFileSearchRow,
   IdentitySearchSort as GeneratedIdentitySearchSort,
@@ -24,18 +22,12 @@ import type {
   OperationRunSummaryKind as GeneratedOperationKind,
   OperationRunSummaryLane as GeneratedOperationLane,
   OperationRunSummaryState as GeneratedOperationState,
-  ParticipantContextSummaryHTTPResponse as GeneratedParticipantContextSummaryHTTPResponse,
-  PersonCluster as GeneratedPersonCluster,
-  PersonClusterEdge as GeneratedPersonClusterEdge,
-  PersonFileProvenance as GeneratedPersonFileProvenance,
   PersonFileSearchHTTPRequest as GeneratedPersonFileSearchHTTPRequest,
   PersonFileSearchHTTPResponse as GeneratedPersonFileSearchHTTPResponse,
   PersonFileSearchRow as GeneratedPersonFileSearchRow,
-  PersonIdentifier as GeneratedPersonIdentifier,
   PersonSummary as GeneratedPersonSummary,
   SearchProvenance as GeneratedSearchProvenance,
   SavedViewStateEnvelopeGroupingItem,
-  SourceIdentitiesResponse as GeneratedSourceIdentitiesResponse,
   SourceIdentityResponse as GeneratedSourceIdentityResponse,
 } from '../api/generated/models';
 import { trimAttributeText } from '../directory/attribute-text';
@@ -48,13 +40,11 @@ export type ExploreFilterDimension = ExploreFilter['dimension'];
 export type ExploreFileFact = GeneratedExploreFileFact;
 export type ExploreFilesResponse = GeneratedExploreFilesHTTPResponse;
 export type FileMetadata = GeneratedFileMetadataResponse;
-export type FileSearchRequest = GeneratedFileSearchHTTPRequest;
 export type FileSearchResponse = GeneratedFileSearchHTTPResponse;
 export type FileSearchRow = GeneratedFileSearchRow;
 export type PersonFileSearchRequest = GeneratedPersonFileSearchHTTPRequest;
 export type PersonFileSearchResponse = GeneratedPersonFileSearchHTTPResponse;
 export type PersonFileSearchRow = GeneratedPersonFileSearchRow;
-export type PersonFileProvenance = GeneratedPersonFileProvenance;
 export type PersonFileDirection = NonNullable<PersonFileSearchRequest['directions']>[number];
 export interface FileViewerTarget {
   occurred_at?: FileSearchRow['occurred_at'];
@@ -104,16 +94,10 @@ export function requestSort(state: Pick<ExploreURLState, 'query' | 'searchMode' 
   return ranksByRelevance(state) ? [{ field: 'occurred_at', direction: 'desc' }] : state.sort;
 }
 export type SearchProvenance = GeneratedSearchProvenance;
-export type SourceIdentitiesResponse = GeneratedSourceIdentitiesResponse;
 export type SourceIdentityResponse = GeneratedSourceIdentityResponse;
 export type IdentityDirection = 'any' | 'sender' | 'recipient';
 export type PersonSummary = GeneratedPersonSummary;
-export type PersonIdentifier = GeneratedPersonIdentifier;
-export type PersonCluster = GeneratedPersonCluster;
-export type PersonClusterEdge = GeneratedPersonClusterEdge;
 export type DomainSummary = GeneratedDomainSummary;
-export type PersonContextSummaryResponse = GeneratedParticipantContextSummaryHTTPResponse;
-export type DomainContextSummaryResponse = GeneratedDomainContextSummaryHTTPResponse;
 export type IdentitySearchSort = GeneratedIdentitySearchSort;
 
 export type TimelineTab = 'day' | 'person' | 'around';
