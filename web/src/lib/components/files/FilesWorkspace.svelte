@@ -226,6 +226,8 @@
   let hostedVisualSearch = $state(false);
   let visualQuery = $state('');
   let visualQueryDraft = $state('');
+  // Why the built-in model can't rank this listing yet; while set, its pages are ordinary matches.
+  let visualNotice = $state('');
   let visualQueryDebounce: ReturnType<typeof setTimeout> | undefined;
   // Set only while one input event is being handled.
   let composingInput = false;
@@ -445,6 +447,7 @@
     loadFailure = undefined;
     pageError = '';
     unavailable = undefined;
+    visualNotice = '';
     pendingRestoration = undefined;
     completingRestoration = '';
     loading = true;
@@ -483,8 +486,8 @@
       sort,
       limit: 500,
       ...(filenameQuery ? { filename_query: filenameQuery } : {}),
-      ...(hostedVisualSearch && visualQuery.trim() ? { visual_query: visualQuery.trim() } : {}),
-      ...(hostedVisualSearch && visualImageBase64 ? { visual_image_base64: visualImageBase64 } : {}),
+      ...(hostedVisualSearch && !visualNotice && visualQuery.trim() ? { visual_query: visualQuery.trim() } : {}),
+      ...(hostedVisualSearch && !visualNotice && visualImageBase64 ? { visual_image_base64: visualImageBase64 } : {}),
       ...(effectiveMIMEFamilies.length ? { mime_families: effectiveMIMEFamilies } : {}),
       ...(cursor ? { cursor } : {}),
     };
@@ -550,6 +553,10 @@
       if (cursor) {
         if (isRetryableStatus(response.status)) pageError = message;
         else failPaging(message);
+      } else if (visual?.local && body.visual_query && response.status === 503 && isVisualNotReady(responseError)) {
+        visualNotice = message;
+        loading = true;
+        return requestPage(currentGeneration, undefined, signal);
       } else if (response.status === 503 && isCacheUnavailable(responseError)) {
         unavailable = responseError;
         if (responseError.readiness === 'building') {
@@ -624,6 +631,9 @@
   }
   function isCacheUnavailable(value: unknown): value is ExploreCacheUnavailable {
     return typeof value === 'object' && value !== null && 'readiness' in value && 'recovery_action' in value;
+  }
+  function isVisualNotReady(value: unknown): boolean {
+    return typeof value === 'object' && value !== null && 'error' in value && value.error === 'visual_search_not_ready';
   }
   function failPaging(message: string): void {
     error = message;
@@ -949,20 +959,22 @@
           onkeydown={(event) => { if (!isComposingKey(event) && event.key === 'Enter' && visualQueryDraft.trim()) { clearTimeout(visualQueryDebounce); submitted = true; visualQuery = visualQueryDraft.trim(); } }}
         />
       </label>
-      <label>
-        Query image
-        <input
-          type="file"
-          bind:this={visualImageInput}
-          accept="image/jpeg,image/png,image/webp"
-          onchange={(event) => void chooseVisualImage(event)}
-        />
-      </label>
-      {#if visualImageName}
-        <span>{visualImageName}</span>
-        <Button size="sm" surface="outline" label="Remove query image" onclick={removeVisualImage} />
+      {#if !visual?.local}
+        <label>
+          Query image
+          <input
+            type="file"
+            bind:this={visualImageInput}
+            accept="image/jpeg,image/png,image/webp"
+            onchange={(event) => void chooseVisualImage(event)}
+          />
+        </label>
+        {#if visualImageName}
+          <span>{visualImageName}</span>
+          <Button size="sm" surface="outline" label="Remove query image" onclick={removeVisualImage} />
+        {/if}
+        <span class="hosted-disclosure">The query is sent to the configured visual embedding provider.</span>
       {/if}
-      <span class="hosted-disclosure">The query is sent to the configured visual embedding provider.</span>
     {/if}
   </div>
   {/snippet}
@@ -977,6 +989,9 @@
     </div>
   {/if}
 
+  {#if visualNotice}
+    <InlineNotice tone="info" message={`${visualNotice.replace(/\.?$/, '.')} Showing files that match your other filters.`} />
+  {/if}
 
   {#if personScoped && personPresentation === 'media'}
     <PersonMediaGallery

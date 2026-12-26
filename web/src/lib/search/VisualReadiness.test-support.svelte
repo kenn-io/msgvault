@@ -7,3 +7,4 @@
 </script>
 
 <span>Ready: {readiness.ready}</span>
+<span>Local: {readiness.local}</span>
