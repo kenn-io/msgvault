@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
@@ -225,4 +226,74 @@ func TestSearchFromDomainManyMatchesPagesNewestFirst(t *testing.T) {
 	for i := 1; i < len(first); i++ {
 		assert.False(first[i].SentAt.After(first[i-1].SentAt), "newest first")
 	}
+}
+
+func TestSearchChecksCommonSenderOnNarrowHits(t *testing.T) {
+	t.Parallel()
+	dbtest.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+	env := &testEnv{TestDB: dbtest.WrapDB(t, testutil.NewSQLiteTestStore(t).DB()), Ctx: t.Context()}
+	env.SeedStandardDataSet()
+	sender := env.AddParticipant(dbtest.ParticipantOpts{DisplayName: new("Morgan René")})
+	// Each filter alone reaches the limit, but their overlap is one below it.
+	const limit = 3
+	for range limit {
+		env.AddMessage(dbtest.MessageOpts{Subject: "Meeting", FromID: sender, SentAt: "2020-01-01"})
+	}
+	env.AddMessage(dbtest.MessageOpts{Subject: "Routine", SentAt: "2025-01-01"})
+	want := env.AddMessage(dbtest.MessageOpts{Subject: "Zanzibar meeting", FromID: sender, SentAt: "2026-12-21"})
+	env.AddMessage(dbtest.MessageOpts{Subject: "Zanzibar meeting", SentAt: "2026-12-22"})
+	env.EnableFTS()
+	env.Engine.senderCandidateLimitOverride = limit
+
+	for _, text := range []string{"from:morgan meeting after:2025-01-01", "from:morgan zanzibar after:2026-12-20", "from:morgan zanzibar", "from:rene zanzibar", "from:morgan after:2026-12-20", "from:morgan zanzibar | from:rene zanzibar"} {
+		q := search.ParseOR(text)
+		assertMessageIDs(t, env.MustSearch(q, 3, 0), []int64{want})
+		plan := explainSearchPlan(t, env, q)
+		assert.NotContains(t, plan, "UNION", text+"\n"+plan)
+		assert.NotRegexp(t, `(?m)^SCAN m(?: |$)`, plan, plan)
+		if !q.HasOR() && len(q.TextTerms) == 0 {
+			assert.Contains(t, plan, "idx_messages_sent_at_julianday", plan)
+		} else {
+			assert.Regexp(t, `SCAN (messages_)?fts VIRTUAL TABLE INDEX`, plan, plan)
+			assert.Contains(t, plan, "SEARCH m USING INTEGER PRIMARY KEY", plan)
+		}
+	}
+	plan := explainSearchPlan(t, env, search.Parse("from:morgan meeting before:2021-01-01"))
+	assert.Contains(t, plan, "UNION", plan)
+
+	// One message below the limit, recorded both as From rows and as direct senders.
+	rare := env.AddParticipant(dbtest.ParticipantOpts{Email: new("zelda@example.com"), DisplayName: new("Zelda Quinn")})
+	env.AddMessage(dbtest.MessageOpts{Subject: "Routine", FromID: rare, SentAt: "2019-01-01"})
+	wantRare := env.AddMessage(dbtest.MessageOpts{Subject: "Meeting", FromID: rare, SentAt: "2026-12-23"})
+	_, err := env.DB.ExecContext(env.Ctx, `UPDATE messages SET sender_id = ? WHERE id IN (SELECT message_id FROM message_recipients WHERE participant_id = ?)`, rare, rare)
+	require.NoError(t, err)
+	env.EnableFTS()
+	env.Engine.senderCandidateLimitOverride = limit
+	for _, text := range []string{"from:zelda meeting after:2026-12-23", "from:zelda@example.com meeting after:2026-12-23", "from:zelda after:2026-12-23", "from:morgan from:zelda meeting after:2026-12-23"} {
+		q := search.Parse(text)
+		var ids []int64
+		if len(q.FromAddrs) == 1 {
+			ids = []int64{wantRare}
+		}
+		assertMessageIDs(t, env.MustSearch(q, 3, 0), ids)
+		plan := explainSearchPlan(t, env, q)
+		assert.Contains(t, plan, "UNION", text+"\n"+plan)
+		assert.NotRegexp(t, `(?m)^SCAN m(?: |$)`, plan, plan)
+	}
+	// No index serves two letters, so counting this sender would scan every sender row.
+	short := search.Parse("from:qu meeting after:2026-12-23")
+	assertMessageIDs(t, env.MustSearch(short, 3, 0), []int64{wantRare})
+	plan = explainSearchPlan(t, env, short)
+	assert.NotContains(t, plan, "UNION", plan)
+
+	// The same word is common in subjects but absent from bodies.
+	q := search.Parse("from:morgan meeting")
+	result, err := env.Engine.SearchMessageBodies(env.Ctx, q, 3, 0)
+	require.NoError(t, err)
+	assert.Empty(t, result.Messages)
+	expr, arg := env.Engine.dialect.BuildFTSBodyTerm(q.TextTerms)
+	q.TextTerms = nil
+	conditions, args, join := env.Engine.buildSearchQueryPartsWithFTS(env.Ctx, q, expr, arg)
+	plan = dbtest.ExplainQueryPlan(t, env.DB, searchResultsSQL(join, strings.Join(conditions, " AND ")), append(args, 50, 0)...)
+	assert.NotContains(t, plan, "UNION", plan)
 }

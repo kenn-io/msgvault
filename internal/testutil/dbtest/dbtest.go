@@ -134,6 +134,12 @@ func NewTestDB(tb testing.TB, schemaPath string) *TestDB {
 	})
 	require.NoError(tb, err, "copy schema template")
 
+	return WrapDB(tb, db)
+}
+
+// WrapDB supplies fixture builders for an initialized database owned by the caller.
+func WrapDB(tb testing.TB, db *sql.DB) *TestDB {
+	tb.Helper()
 	return &TestDB{
 		DB:                db,
 		T:                 tb,
