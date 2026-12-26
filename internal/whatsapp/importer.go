@@ -132,6 +132,13 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	// STARRED is created on first use so imports without stars add no label.
 	starredLabelID := int64(0)
 
+	phoneChats := make(map[string]bool)
+	for _, chat := range chats {
+		if !isGroupChat(chat) && chat.Server != lidServer && chat.RawString != "" {
+			phoneChats[chat.RawString] = true
+		}
+	}
+
 	for _, chat := range chats {
 		// Clear reply map per chat to prevent unbounded growth.
 		clear(keyIDToMsgID)
@@ -147,12 +154,32 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 		summary.ChatsProcessed++
 
-		// Map chat to conversation.
+		// Map chat to conversation. When a direct chat uses a mapped @lid JID
+		// and a phone-JID conversation already exists in the archive or in this
+		// backup, reuse it so history and conversation policy stay together.
 		sourceConvID, convType, title := mapConversation(chat)
+		if !isGroupChat(chat) && chat.Server == lidServer {
+			if phoneConvID := resolveLidConversationID(chat.JIDRowID, lidMap); phoneConvID != "" {
+				if phoneChats[phoneConvID] {
+					sourceConvID = phoneConvID
+				} else if _, exists, err := imp.store.LookupConversationIDContext(ctx, source.ID, phoneConvID); err != nil {
+					summary.Errors++
+					imp.progress.OnError(fmt.Errorf("lookup conversation %s: %w", phoneConvID, err))
+					continue
+				} else if exists {
+					sourceConvID = phoneConvID
+				}
+			}
+		}
 		conversationID, err := imp.store.EnsureConversationWithTypeContext(ctx, source.ID, sourceConvID, convType, title)
 		if err != nil {
 			summary.Errors++
 			imp.progress.OnError(fmt.Errorf("ensure conversation %s: %w", sourceConvID, err))
+			continue
+		}
+		if err := imp.keepChatExcluded(ctx, source.ID, chat.RawString, sourceConvID, conversationID); err != nil {
+			summary.Errors++
+			imp.progress.OnError(err)
 			continue
 		}
 
@@ -162,7 +189,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 		var peerPhone string
 		if !isGroupChat(chat) {
 			peerPhone = NormalizePhone(chat.User, chat.Server)
-			if chat.Server == "lid" {
+			if chat.Server == lidServer {
 				peerPhone = resolveLidSender(sql.NullInt64{Int64: chat.JIDRowID, Valid: true}, chat.Server, lidMap)
 			}
 			if peerPhone != "" {
@@ -183,7 +210,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			} else {
 				for _, member := range members {
 					phone := NormalizePhone(member.MemberUser, member.MemberServer)
-					if member.MemberServer == "lid" {
+					if member.MemberServer == lidServer {
 						phone = resolveLidSender(member.MemberJIDRowID, member.MemberServer, lidMap)
 					}
 					if phone == "" {
@@ -295,7 +322,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				var senderID sql.NullInt64
 				if waMsg.FromMe == 1 {
 					senderID = sql.NullInt64{Int64: selfParticipantID, Valid: true}
-				} else if waMsg.SenderServer.Valid && waMsg.SenderServer.String == "lid" {
+				} else if waMsg.SenderServer.Valid && waMsg.SenderServer.String == lidServer {
 					phone := resolveLidSender(waMsg.SenderJIDRowID, waMsg.SenderServer.String, lidMap)
 					if phone != "" {
 						pid, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp")
@@ -464,14 +491,14 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 						reactorID := selfParticipantID
 						if r.FromMe != 1 {
 							var phone string
-							if r.SenderServer.String == "lid" {
+							if r.SenderServer.String == lidServer {
 								phone = resolveLidSender(r.SenderJIDRowID, r.SenderServer.String, lidMap)
 							} else {
 								phone = NormalizePhone(r.SenderUser.String, r.SenderServer.String)
 							}
 							if phone == "" && r.FromMe == 0 && !isGroupChat(chat) {
 								switch chat.Server {
-								case "lid":
+								case lidServer:
 									phone = resolveLidSender(sql.NullInt64{Int64: chat.JIDRowID, Valid: true}, chat.Server, lidMap)
 								case "s.whatsapp.net":
 									phone = NormalizePhone(chat.User, chat.Server)
@@ -506,7 +533,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					senderAddr := peerPhone
 					if waMsg.FromMe == 1 {
 						senderAddr = opts.Phone
-					} else if waMsg.SenderServer.Valid && waMsg.SenderServer.String == "lid" {
+					} else if waMsg.SenderServer.Valid && waMsg.SenderServer.String == lidServer {
 						senderAddr = resolveLidSender(waMsg.SenderJIDRowID, waMsg.SenderServer.String, lidMap)
 					} else if waMsg.SenderUser.Valid && waMsg.SenderUser.String != "" {
 						senderAddr = NormalizePhone(waMsg.SenderUser.String, waMsg.SenderServer.String)
@@ -722,6 +749,22 @@ func verifyWhatsAppDB(ctx context.Context, db *sql.DB) error {
 		return errors.New("not a valid WhatsApp database: 'chat' table not found")
 	}
 
+	return nil
+}
+
+// keepChatExcluded carries the user's exclusion of the chat rawID to the
+// conversation of the phone number that it now belongs to.
+func (imp *Importer) keepChatExcluded(ctx context.Context, sourceID int64, rawID, canonicalID string, conversationID int64) error {
+	if rawID == canonicalID {
+		return nil
+	}
+	previous, exists, err := imp.store.LookupConversationIDContext(ctx, sourceID, rawID)
+	if err == nil && exists {
+		err = imp.store.CarryConversationExclusionContext(ctx, previous, conversationID)
+	}
+	if err != nil {
+		return fmt.Errorf("keep policy of conversation %s: %w", rawID, err)
+	}
 	return nil
 }
 

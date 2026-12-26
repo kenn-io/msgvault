@@ -273,6 +273,9 @@ func (imp *Importer) importApple(
 		if err != nil {
 			return summary, fmt.Errorf("ensure Apple conversation: %w", err)
 		}
+		if err := imp.keepChatExcluded(ctx, source.ID, chat.RawJID, canonicalChatJID, conversationID); err != nil {
+			return summary, err
+		}
 		summary.ChatsProcessed++
 		imp.progress.OnChatStart(canonicalChatJID, appleChatTitle(chat, lidMap), 0)
 

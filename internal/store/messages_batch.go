@@ -217,6 +217,21 @@ func (s *Store) persistMessagesBatchPG(
 			return nil, false, nil
 		}
 	}
+	var movedRooms []movedMessageRoom
+	for _, d := range batch {
+		if prior, ok := priors[d.Message.SourceMessageID]; ok &&
+			prior.conversationID.Valid && prior.conversationID.Int64 != d.Message.ConversationID {
+			movedRooms = append(movedRooms, movedMessageRoom{
+				from: prior.conversationID.Int64,
+				to:   d.Message.ConversationID,
+			})
+		}
+	}
+	if len(movedRooms) > 0 {
+		if err := s.carryMovedMessageOverridesTx(ctx, tx, movedRooms); err != nil {
+			return nil, true, err
+		}
+	}
 
 	type recKey struct {
 		msgID   int64

@@ -82,9 +82,10 @@ type waQuoted struct {
 // waLidMapping maps a "lid" JID row to its corresponding phone JID,
 // populated from the WhatsApp jid_map table.
 type waLidMapping struct {
-	LidRowID    int64  // jid._id for the lid entry
-	PhoneUser   string // jid.user for the phone entry (e.g., "447700900000")
-	PhoneServer string // jid.server for the phone entry (e.g., "s.whatsapp.net")
+	LidRowID       int64  // jid._id for the lid entry
+	PhoneUser      string // jid.user for the phone entry (e.g., "447700900000")
+	PhoneServer    string // jid.server for the phone entry (e.g., "s.whatsapp.net")
+	PhoneRawString string // jid.raw_string for the phone entry (e.g., "447700900000@s.whatsapp.net")
 }
 
 // ImportOptions configures the WhatsApp import process.

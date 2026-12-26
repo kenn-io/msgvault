@@ -150,10 +150,11 @@ func (s *Store) withConversationPolicyWrite(ctx context.Context, fn func(*logged
 	}
 	return s.withTxLockedContext(ctx, nil, func(tx *loggedTx) error {
 		if s.IsPostgreSQL() {
-			if err := s.LockPostgresConversationPolicyTx(ctx, tx.Tx, ConversationPolicyExclusive); err != nil {
+			if err := s.LockPostgresConversationPolicyTx(ctx, tx.callerTransaction(), ConversationPolicyExclusive); err != nil {
 				return err
 			}
 		}
+		tx.conversationPolicyExclusive = true
 		return s.lockIdentityMutationTxContext(ctx, tx)
 	}, fn)
 }

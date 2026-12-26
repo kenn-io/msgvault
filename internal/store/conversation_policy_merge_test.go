@@ -1,6 +1,8 @@
 package store_test
 
 import (
+	"context"
+	"database/sql"
 	"testing"
 	"time"
 
@@ -109,6 +111,144 @@ func TestPstThreadReconciliationKeepsExcludedConversations(t *testing.T) {
 			require.NoError(t, st.SetConversationPolicyOverride(t.Context(), f.Source.ID, "root@example.test", conversationpolicy.Full))
 			require.NoError(t, st.ReconcilePstEmailThreadsContext(t.Context(), f.Source.ID))
 			assert.Equal(t, "full", messageTier(t, st, child), "the user can include the joined thread again")
+		})
+	}
+}
+
+func TestMoveMessageKeepsExcludedConversation(t *testing.T) {
+	cold, full, skip := conversationpolicy.Cold, conversationpolicy.Full, conversationpolicy.Skip
+	type moveFunc func(t *testing.T, st *store.Store, srcID, destConv int64, msgType string)
+	movers := map[string]moveFunc{
+		"upsert": func(t *testing.T, st *store.Store, srcID, destConv int64, msgType string) {
+			t.Helper()
+			_, err := st.UpsertMessageContext(t.Context(), &store.Message{
+				SourceID: srcID, ConversationID: destConv, SourceMessageID: "moved", MessageType: msgType,
+			})
+			require.NoError(t, err)
+		},
+		"persist": func(t *testing.T, st *store.Store, srcID, destConv int64, msgType string) {
+			t.Helper()
+			_, err := st.PersistMessageContext(t.Context(), &store.MessagePersistData{
+				Message: &store.Message{
+					SourceID: srcID, ConversationID: destConv, SourceMessageID: "moved", MessageType: msgType,
+				},
+			})
+			require.NoError(t, err)
+		},
+		"batch": func(t *testing.T, st *store.Store, srcID, destConv int64, msgType string) {
+			t.Helper()
+			_, err := st.PersistMessagesContext(t.Context(), []*store.MessagePersistData{
+				{
+					Message: &store.Message{
+						SourceID: srcID, ConversationID: destConv, SourceMessageID: "new-in-dest", MessageType: msgType,
+					},
+					PreserveLabels: true,
+				},
+				{
+					Message: &store.Message{
+						SourceID: srcID, ConversationID: destConv, SourceMessageID: "moved", MessageType: msgType,
+					},
+					PreserveLabels: true,
+				},
+			})
+			require.NoError(t, err)
+		},
+		"source_write_tx": func(t *testing.T, st *store.Store, srcID, destConv int64, msgType string) {
+			t.Helper()
+			err := st.WithSourceWriteTxContext(t.Context(), srcID, func(ctx context.Context) error {
+				_, err := st.PersistMessageContext(ctx, &store.MessagePersistData{
+					Message: &store.Message{
+						SourceID: srcID, ConversationID: destConv, SourceMessageID: "moved", MessageType: msgType,
+					},
+				})
+				if err != nil {
+					return err
+				}
+				return st.SetReplyToContext(ctx, srcID, "moved", "dest-preexisting")
+			})
+			require.NoError(t, err)
+		},
+	}
+
+	for name, move := range movers {
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name        string
+				sourceType  string
+				saved       bool
+				fromTier    conversationpolicy.Tier
+				destTier    conversationpolicy.Tier
+				wantTier    string
+				wantRevBump bool
+			}{
+				{"cold saved to new whatsapp room", "whatsapp", true, cold, "", "cold", true},
+				{"cold configured to new whatsapp room", "whatsapp", false, cold, "", "cold", true},
+				{"skip saved to cold slack room", "slack", true, skip, cold, "skip", true},
+				{"cold saved to explicit full room keeps full", "slack", true, cold, full, "full", false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					st := testutil.NewTestStore(t)
+					src, err := st.GetOrCreateSource(tc.sourceType, "+12025550123")
+					require.NoError(t, err)
+					fromConv, err := st.EnsureConversation(t.Context(), src.ID, "old-room", "Old")
+					require.NoError(t, err)
+					destConv, err := st.EnsureConversation(t.Context(), src.ID, "new-room", "New")
+					require.NoError(t, err)
+
+					existingInDest, err := st.UpsertMessageContext(t.Context(), &store.Message{
+						SourceID: src.ID, ConversationID: destConv, SourceMessageID: "dest-preexisting", MessageType: tc.sourceType,
+					})
+					require.NoError(t, err)
+					require.NoError(t, st.SetEmbedGen(t.Context(), []int64{existingInDest}, 11))
+
+					settings := conversationpolicy.DefaultSettings()
+					if !tc.saved {
+						settings.Overrides = []conversationpolicy.Override{{
+							SourceType:       tc.sourceType,
+							SourceIdentifier: src.Identifier,
+							ConversationID:   "old-room",
+							Tier:             tc.fromTier,
+						}}
+					}
+					_, err = st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+					require.NoError(t, err)
+					if tc.saved {
+						require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, "old-room", tc.fromTier))
+					}
+					if tc.destTier != "" {
+						require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, "new-room", tc.destTier))
+					}
+
+					movedID, err := st.UpsertMessageContext(t.Context(), &store.Message{
+						SourceID: src.ID, ConversationID: fromConv, SourceMessageID: "moved", MessageType: tc.sourceType,
+					})
+					require.NoError(t, err)
+
+					beforeRev, err := st.ConversationPolicyRevision(t.Context())
+					require.NoError(t, err)
+
+					move(t, st, src.ID, destConv, tc.sourceType)
+
+					assert.Equal(t, tc.wantTier, messageTier(t, st, movedID))
+					assert.Equal(t, tc.wantTier, messageTier(t, st, existingInDest))
+					afterRev, err := st.ConversationPolicyRevision(t.Context())
+					require.NoError(t, err)
+					if tc.wantRevBump {
+						assert.Greater(t, afterRev, beforeRev)
+						var embedGen sql.NullInt64
+						require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT embed_gen FROM messages WHERE id = ?`), existingInDest).Scan(&embedGen))
+						assert.False(t, embedGen.Valid, "preexisting message in newly excluded room must lose its embedding stamp")
+					}
+					_, err = st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+					require.NoError(t, err)
+					assert.Equal(t, tc.wantTier, messageTier(t, st, movedID), "a later policy refresh keeps the carried override")
+
+					if tc.wantTier != "full" {
+						require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, "new-room", full))
+						assert.Equal(t, "full", messageTier(t, st, movedID), "the user can explicitly override the new room back to full")
+					}
+				})
+			}
 		})
 	}
 }
