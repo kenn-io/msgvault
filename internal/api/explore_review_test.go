@@ -505,6 +505,20 @@ func TestExploreFullTextAppliesFiltersBeforeCandidateCap(t *testing.T) {
 	assertions.Equal(http.StatusOK, groups.Code, groups.Body.String())
 }
 
+func TestExploreHybridDuringModelDownload(t *testing.T) {
+	st := &mockStore{messages: []APIMessage{{ID: 1, Subject: "alpha"}}, total: 1}
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{}, Store: st, Engine: newExploreDuckDBFixture(t), Logger: testLogger(),
+	})
+	srv.localSetup.Phase = "downloading"
+	response := postExploreJSON(t, srv, "/api/v1/explore", `{"query":"alpha","search_mode":"hybrid"}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var body ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	require.NotNil(t, body.TotalCount)
+	assert.Equal(t, int64(1), *body.TotalCount)
+}
+
 func TestExploreHybridLexicalBranchResolvesWithFilters(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
