@@ -158,13 +158,14 @@ func TestMergePersons_RootsAndBindings(t *testing.T) {
 }
 
 func TestMergePersons_CardDAVState(t *testing.T) {
-	t.Run("resource binding follows exact split", func(t *testing.T) {
+	t.Run("inherited card suppresses opt-out warning and follows exact split", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		ctx := t.Context()
 		st, _, book := storetest.NewCardDAVStore(t)
 		survivor := mustPromotedPerson(t.Context(), t, st, "carddav-merge-survivor@example.com", "Survivor")
 		absorbed := mustPromotedPerson(t.Context(), t, st, "carddav-merge-absorbed@example.com", "Absorbed")
+		require.NoError(st.OptOutUnpublishedCardDAVPersonContext(ctx, book.ID, survivor.ID))
 
 		var resourceID int64
 		require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`INSERT INTO carddav_resources (

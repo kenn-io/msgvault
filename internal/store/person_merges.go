@@ -2352,6 +2352,10 @@ func (s *Store) personMergeResultTx(
 		SELECT 1 FROM carddav_publication_optouts o
 		JOIN carddav_address_books b ON b.id = o.address_book_id
 		WHERE o.person_id = ? AND b.is_write_target = TRUE
+		AND NOT EXISTS (
+			SELECT 1 FROM carddav_resources r
+			WHERE r.address_book_id = b.id AND r.person_id = o.person_id
+		)
 	)`, person.ID).Scan(&optedOut); err != nil {
 		return nil, fmt.Errorf("read merged person's CardDAV opt-out: %w", err)
 	}

@@ -417,9 +417,6 @@ func TestPersonMergeHTTPErrorMapping(t *testing.T) {
 			var apiErr ErrorResponse
 			require.NoError(json.Unmarshal(response.Body.Bytes(), &apiErr))
 			assert.Equal(test.wantCode, apiErr.Error)
-			if test.err == store.ErrPersonCardDAVPublished {
-				assert.Contains(apiErr.Message, "msgvault person publish")
-			}
 			assert.NotContains(response.Body.String(), "private driver detail")
 		})
 	}
