@@ -311,7 +311,7 @@ func TestExecutorMissingLegacySourceFinalizesClaimedManifest(t *testing.T) {
 			tc := NewTestContext(t)
 			source, err := tc.Store.GetOrCreateSource("gmail", "removed@example.test")
 			require.NoError(err)
-			require.NoError(tc.Store.RemoveSource(source.ID))
+			require.NoError(testutil.RemoveSource(tc.Store, source.ID))
 			manifest := NewManifest("removed legacy source", []string{"provider-message"})
 			require.NoError(tc.Mgr.SaveManifest(manifest))
 			tc.Exec.WithSourceID(source.ID)

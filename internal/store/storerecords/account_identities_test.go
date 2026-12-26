@@ -333,7 +333,7 @@ func TestAccountIdentities_FKCascadeOnSourceDelete(t *testing.T) {
 	st := f.Store
 
 	require.NoError(st.AddAccountIdentity(f.Source.ID, "alice@example.com", "manual"))
-	require.NoError(st.RemoveSource(f.Source.ID))
+	require.NoError(testutil.RemoveSource(st, f.Source.ID))
 	var n int
 	require.NoError(st.DB().QueryRowContext(
 		t.Context(),

@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func openBenchStore(b *testing.B) *store.Store {
@@ -39,7 +40,7 @@ func BenchmarkProcessPage(b *testing.B) {
 				source, err := st.GetOrCreateSource("slack", fmt.Sprintf("T01:UME:%s:%d:%d", mode, runID, pageSize))
 				require.NoError(b, err)
 				if st.IsPostgreSQL() {
-					b.Cleanup(func() { _ = st.RemoveSource(source.ID) })
+					b.Cleanup(func() { _ = testutil.RemoveSource(st, source.ID) })
 				}
 				conv, err := st.EnsureConversation(b.Context(), source.ID, fmt.Sprintf("C%03d", pageSize), "general")
 				require.NoError(b, err)

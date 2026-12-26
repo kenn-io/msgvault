@@ -328,7 +328,7 @@ func TestImportTwentyFailsWithoutOverwritingEvidence(t *testing.T) {
 	run, err := st.GetLatestSync(1)
 	require.NoError(err)
 	assert.Equal(store.SyncStatusFailed, run.Status)
-	require.NoError(st.RemoveSource(1))
+	require.NoError(testutil.RemoveSource(st, 1))
 	_, err = imp.Import(t.Context(), opts)
 	require.Error(err)
 	_, err = st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "work")

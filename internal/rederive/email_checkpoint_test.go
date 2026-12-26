@@ -253,7 +253,7 @@ func TestEmailRemovedSourceCannotInheritCheckpoint(t *testing.T) {
 			if serialized {
 				_, _, err = st.RemoveSourceSerialized(t.Context(), src.ID)
 			} else {
-				err = st.RemoveSource(src.ID)
+				err = testutil.RemoveSource(st, src.ID)
 			}
 			require.NoError(err)
 			testutil.InsertSourceWithID(t, st, src.ID, src.SourceType, src.Identifier)

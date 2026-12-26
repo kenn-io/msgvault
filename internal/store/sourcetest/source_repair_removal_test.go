@@ -60,7 +60,7 @@ func removeRepairFixtureSource(ctx context.Context, st *store.Store, id int64, s
 		_, _, err := st.RemoveSourceSerialized(ctx, id)
 		return err
 	}
-	return st.RemoveSource(id)
+	return testutil.RemoveSource(st, id)
 }
 
 func TestSourceRemovalRollsBackRepairCleanup(t *testing.T) {

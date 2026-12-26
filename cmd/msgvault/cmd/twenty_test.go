@@ -222,7 +222,7 @@ func TestTwentyManualMultipleSourcesRefreshesEarlierWritesOnFailure(t *testing.T
 	run, err := st.GetLatestSync(source.ID)
 	require.NoError(err)
 	assert.Equal(int64(1), run.MessagesAdded)
-	require.NoError(st.RemoveSource(source.ID))
+	require.NoError(testutil.RemoveSource(st, source.ID))
 	_, err = st.GetSourceByTypeAndIdentifier(t.Context(), "twenty", "first")
 	require.ErrorIs(err, store.ErrSourceNotFound)
 }

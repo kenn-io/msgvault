@@ -473,6 +473,14 @@ func (s *Store) ApplyAcceptedIdentityMatchSnapshotForTest(ctx context.Context, c
 	return err
 }
 
+// RemoveSource removes a source the way production does, for tests that do not
+// need the sync and packed-attachment results. testutil has the same helper for
+// other packages.
+func (s *Store) RemoveSource(sourceID int64) error {
+	_, _, err := s.RemoveSourceSerialized(context.Background(), sourceID)
+	return err
+}
+
 // SetScoringCandidatesPerClaimForTest limits the candidates that one judgment
 // claim examines.
 func (s *Store) SetScoringCandidatesPerClaimForTest(n int) { s.scoringCandidatesPerClaim = n }
