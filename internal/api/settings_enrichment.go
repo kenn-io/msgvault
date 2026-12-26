@@ -139,7 +139,7 @@ func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter,
 	// Every provider names a key variable, so it cannot be cleared here. Only
 	// the host may send the key of that variable to another server.
 	key, _ := osLookupEnv(base.APIKeyEnv)
-	if key != "" && endpointOrigin(updated.Endpoint) != endpointOrigin(base.Endpoint) {
+	if key != "" && config.EndpointOrigin(updated.Endpoint) != config.EndpointOrigin(base.Endpoint) {
 		writeError(w, http.StatusConflict, "environment_key_bound",
 			"The daemon has the key of this provider in "+base.APIKeyEnv+". To send it to another server, change the endpoint in config.toml")
 		return
