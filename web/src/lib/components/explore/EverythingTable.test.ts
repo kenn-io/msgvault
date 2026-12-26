@@ -76,6 +76,17 @@ describe('EverythingTable', () => {
     }
   });
 
+  it.each([
+    { columns: ['kind', 'people', 'excerpt', 'time'] as const, cell: 'cell--people' },
+    { columns: ['kind', 'excerpt', 'time'] as const, cell: 'cell--excerpt' },
+    { columns: ['kind', 'time'] as const, cell: 'cell--time' },
+    { columns: ['kind'] as const, cell: 'cell--kind' }
+  ])('keeps the deleted mark in $cell when the title column is hidden', ({ columns, cell }) => {
+    render(EverythingTable, { columns: [...columns], rows: [row(1, { kind: 'email', deleted_from_source: true }), row(2, { kind: 'email' })] });
+    expect(screen.getAllByText('Deleted from source')).toHaveLength(1);
+    expect(screen.getByText('Deleted from source').closest('td')?.classList).toContain(cell);
+  });
+
   it('sorts by the Time header on wide screens and leaves no hidden button on a phone', async () => {
     const onTimeSort = vi.fn();
     const wide = render(EverythingTable, { rows: [row(1)], timeSort: 'asc', onTimeSort });

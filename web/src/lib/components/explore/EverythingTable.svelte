@@ -117,6 +117,10 @@
   let renderedRange = $state<[number, number]>([0, 0]);
   let activeKey = $state<string | null>(untrack(() => focusedKey ?? rows[0]?.key ?? null));
   const visibleColumns = $derived(providedColumns);
+  // The cell carrying the deleted mark: the widest text column still shown.
+  const markColumn = $derived(
+    (['title', 'people', 'excerpt', 'time', 'size', 'attachments', 'kind'] as const).find((column) => visibleColumns.includes(column))
+  );
   const columnCount = $derived((cards ? 1 : visibleColumns.length) + (selection ? 1 : 0));
   // Rows show only once the row height is known and no state replaces them.
   const tableRows = $derived(unavailable || error || rowHeight === undefined ? [] : rows);
@@ -246,6 +250,8 @@
     if (compact.current) return { fill: 1, minWidth: 0 };
     const configured = columnWidths[column];
     if (configured !== undefined) return { width: configured };
+    // A narrow column widens when it has to carry the deleted mark.
+    if (column === markColumn && column !== 'title' && column !== 'people' && column !== 'excerpt') return { fill: 1, minWidth: 200 };
     if (column === 'kind') return { fill: 0.7, minWidth: 86 };
     if (column === 'people') return { fill: 1.2, minWidth: 150 };
     if (column === 'title') return { fill: 1.5, minWidth: 180 };
@@ -611,6 +617,8 @@
             {:else if column === 'size'}
               <span data-mono>{formatBytes(row.attachment_size)}</span>
             {/if}
+            <!-- On its own line, so it neither clips the cell's text nor is clipped by it. -->
+            {#if column === markColumn && column !== 'title' && isDeletedFromSource(row)}<span class="deleted-line"><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
           </td>
         {/each}{/if}
       </tr>
@@ -879,6 +887,10 @@
 
   .marked-title :global(.kit-chip) {
     flex: none;
+  }
+
+  .deleted-line {
+    display: block;
   }
 
   .match-count {

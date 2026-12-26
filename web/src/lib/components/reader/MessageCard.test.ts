@@ -57,6 +57,11 @@ describe('MessageCard', () => {
     expect(screen.queryByText('Deleted from source')).toBeNull();
   });
 
+  it('names a collapsed non-mail message as deleted', () => {
+    render(MessageCard, { message: detail({ messageType: 'linkedin', sender: 'Alice', deletedFromSource: true }), expanded: false });
+    expect(screen.getByRole('button', { name: 'Expand message 42 from Alice, deleted from source' })).toBeTruthy();
+  });
+
   it('links each imported linked message under the header, beside the meeting link', () => {
     render(MessageCard, { message: detail({ relatedMessageId: 5, linkedMessageIds: [8, 9] }), expanded: true });
     const links = screen.getAllByRole('link');

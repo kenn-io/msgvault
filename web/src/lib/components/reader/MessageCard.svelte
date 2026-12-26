@@ -179,7 +179,7 @@
   <button
     type="button"
     class="message-card message-card--collapsed"
-    aria-label={isMail ? undefined : `Expand ${message.isDraft ? 'draft ' : ''}message ${message.id} from ${message.sender || 'unknown sender'}`}
+    aria-label={isMail ? undefined : `Expand ${message.isDraft ? 'draft ' : ''}message ${message.id} from ${message.sender || 'unknown sender'}${message.deletedFromSource ? ', deleted from source' : ''}`}
     aria-expanded="false"
     data-message-id={message.id}
     onclick={() => onToggle?.(message.id)}
