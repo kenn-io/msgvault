@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -79,7 +80,7 @@ func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 			return nil, ctx.Err()
 		case <-releaseVector:
 			// This test needs no backend to publish after the health checks.
-			return nil, nil
+			return nil, errors.New("vector initialization released by test")
 		}
 	})
 
