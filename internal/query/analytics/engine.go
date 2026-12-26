@@ -4,6 +4,7 @@ package analytics
 import (
 	"context"
 	"database/sql"
+	"sync/atomic"
 
 	"go.kenn.io/msgvault/internal/query"
 )
@@ -11,6 +12,7 @@ import (
 // Engine adds the archive's analytical views to the DuckDB message engine.
 type Engine struct {
 	*query.DuckDBEngine
+	firstPage atomic.Pointer[explorePage]
 
 	// exploreFastPathDisabled forces Explore and SearchFiles onto the
 	// single-pass legacy listing queries. Test hook only: the fast-path

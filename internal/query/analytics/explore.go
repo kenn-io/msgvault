@@ -29,6 +29,18 @@ const defaultExploreLimit = 100
 const maxExploreLimit = 1000
 const maxExploreEntryLimit = 5000
 
+type explorePage struct {
+	fingerprint string
+	limit       int
+	response    query.ExploreResponse
+}
+
+// The API fills in draft, identity, and calendar fields on each request.
+func copyExplorePage(response query.ExploreResponse, limit int) *query.ExploreResponse {
+	response.Rows = slices.Clone(response.Rows[:min(limit, len(response.Rows))])
+	return &response
+}
+
 // Explore projects the committed analytical cache into modality-neutral row
 // units. It never consults the transactional database.
 func (e *Engine) Explore(ctx context.Context, request query.ExploreRequest) (*query.ExploreResponse, error) {
@@ -66,10 +78,20 @@ func (e *Engine) Explore(ctx context.Context, request query.ExploreRequest) (*qu
 	if limit == 0 {
 		limit = defaultExploreLimit
 	}
+	fastPath := !e.exploreFastPathDisabled
+	firstPage := fastPath && conditions == "true" && request.Search.Mode == query.SearchNone &&
+		request.Page.Offset == 0 && len(request.Sort) == 1 && request.Sort[0].Direction == query.SortDirectionDesc
+	var fingerprint string
+	if firstPage {
+		fingerprint = e.CurrentCacheFingerprint()
+		page := e.firstPage.Load()
+		if page != nil && page.fingerprint == fingerprint && page.response.CacheRevision == state.Revision() && page.limit >= limit {
+			return copyExplorePage(page.response, limit), nil
+		}
+	}
 	countArgs := append(append([]any{}, conditionArgs...), candidateRankArgs...)
 	args := append(append([]any{}, countArgs...), limit, request.Page.Offset)
 	var queryText string
-	fastPath := !e.exploreFastPathDisabled
 	if fastPath {
 		shareFilteredPopulation := len(request.Context.Domains) > 0 || len(request.Context.ParticipantIDs) > 0 || len(request.Context.AdditionalParticipantGroups) > 0
 		for _, group := range request.Context.AdditionalDomainGroups {
@@ -113,6 +135,10 @@ func (e *Engine) Explore(ctx context.Context, request query.ExploreRequest) (*qu
 		if err := e.DB().QueryRowContext(ctx, countSQL, countArgs...).Scan(&response.TotalCount); err != nil {
 			return nil, fmt.Errorf("count analytical entries beyond page: %w", err)
 		}
+	}
+	if firstPage {
+		e.firstPage.Store(&explorePage{fingerprint: fingerprint, limit: limit, response: *response})
+		return copyExplorePage(*response, limit), nil
 	}
 	return response, nil
 }

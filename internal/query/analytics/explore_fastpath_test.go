@@ -130,6 +130,78 @@ func runExploreBothPaths(t *testing.T, engine *Engine, request query.ExploreRequ
 	return fast, legacy
 }
 
+func newestMessagesRequest(limit int) query.ExploreRequest {
+	return query.ExploreRequest{
+		Sort: []query.SortSpec{{Field: "sent_at", Direction: query.SortDirectionDesc}},
+		Page: query.PageSpec{Limit: limit},
+	}
+}
+
+func TestExploreReusesNewestPage(t *testing.T) {
+	t.Parallel()
+	engine, _ := buildFastPathEquivalenceEngine(t)
+	first, err := engine.Explore(t.Context(), newestMessagesRequest(3))
+	require.NoError(t, err)
+	require.Len(t, first.Rows, 3)
+	full, err := engine.Explore(t.Context(), newestMessagesRequest(500))
+	require.NoError(t, err)
+	require.Greater(t, len(full.Rows), 3)
+	assert.Equal(t, first.Rows, full.Rows[:3])
+
+	// Neither the refresh probe nor a reload should need another query.
+	require.NoError(t, engine.DB().Close())
+	probe, err := engine.Explore(t.Context(), newestMessagesRequest(1))
+	require.NoError(t, err)
+	require.Equal(t, full.Rows[:1], probe.Rows)
+	assert.Equal(t, full.TotalCount, probe.TotalCount)
+	want := *full
+	want.Rows = slices.Clone(full.Rows)
+	probe.Rows[0].IsDraft = true
+	full.Rows[0].MatchedSenderIdentities = []string{"owner@example.com"}
+
+	reload, err := engine.Explore(t.Context(), newestMessagesRequest(500))
+	require.NoError(t, err)
+	assert.Equal(t, &want, reload)
+}
+
+func TestExploreNewestPageIgnoresOtherRequests(t *testing.T) {
+	t.Parallel()
+	engine, ids := buildFastPathEquivalenceEngine(t)
+	fresh, err := Open(t.Context(), engine.AnalyticsDir(), "", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = fresh.Close() })
+	full, err := engine.Explore(t.Context(), newestMessagesRequest(500))
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		name string
+		edit func(*query.ExploreRequest)
+	}{
+		{"identity", func(r *query.ExploreRequest) {
+			r.Context.Identity = &query.IdentityPredicate{SourceID: ids.gmailSource, ParticipantIDs: []int64{ids.alice}, Direction: query.IdentityDirectionSender}
+		}},
+		{"sent", func(r *query.ExploreRequest) { r.SentOnly = true }},
+		{"person", func(r *query.ExploreRequest) { r.PersonInteractionsOnly = true }},
+		{"source", func(r *query.ExploreRequest) { r.Context.SourceIDs = []int64{ids.chatSource} }},
+		{"oldest", func(r *query.ExploreRequest) { r.Sort[0].Direction = query.SortDirectionAsc }},
+		{"offset", func(r *query.ExploreRequest) { r.Page.Offset = 1 }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			request := newestMessagesRequest(500)
+			tt.edit(&request)
+			want, err := fresh.Explore(t.Context(), request)
+			require.NoError(t, err)
+			got, err := engine.Explore(t.Context(), request)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
+	require.NoError(t, engine.DB().Close())
+	reload, err := engine.Explore(t.Context(), newestMessagesRequest(500))
+	require.NoError(t, err)
+	assert.Equal(t, full, reload)
+}
+
 func TestExploreListingFastPathMatchesLegacy(t *testing.T) {
 	t.Parallel()
 	engine, ids := buildFastPathEquivalenceEngine(t)

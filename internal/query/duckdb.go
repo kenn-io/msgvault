@@ -771,7 +771,8 @@ func (e *DuckDBEngine) ensureFreshOptionalCols(ctx context.Context, fp string) e
 	return nil
 }
 
-func (e *DuckDBEngine) currentCacheFingerprint() string {
+// CurrentCacheFingerprint identifies the Parquet datasets held by the query slot.
+func (e *DuckDBEngine) CurrentCacheFingerprint() string {
 	e.optColsMu.RLock()
 	defer e.optColsMu.RUnlock()
 	return e.cacheFP
@@ -2965,7 +2966,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	if e.analyticsDir == "" {
 		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheInterrupted}
 	}
-	cacheKey := searchCacheKeyFor(conditions, args, e.currentCacheFingerprint()+"|"+state.Revision())
+	cacheKey := searchCacheKeyFor(conditions, args, e.CurrentCacheFingerprint()+"|"+state.Revision())
 	if cacheKey == e.searchCacheKey && e.searchCacheTable != "" {
 		// Retry stats if a previous attempt failed (transient error).
 		if includeStats && e.searchCacheStats == nil {
