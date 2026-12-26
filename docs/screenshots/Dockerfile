@@ -51,4 +51,5 @@ COPY --from=builder /src/msgvault /usr/local/bin/msgvault
 RUN msgvault version
 
 WORKDIR /tapes
+USER 1000:1000
 ENTRYPOINT ["bash"]

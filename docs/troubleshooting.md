@@ -174,19 +174,15 @@ Common causes:
 
 - Missing `config.toml` with `[oauth] client_secrets`, `[server] bind_addr = "0.0.0.0"`, and `api_key`.
 - Port 8080 is already in use. Change `api_port` in config or the port mapping in `docker-compose.yml`.
-- Volume mount permissions. On Synology, add `user: root` to `docker-compose.yml` (see [Platform Notes](/docs/guides/remote-deployment/#platform-notes)).
+- Missing `MSGVAULT_UID` or `MSGVAULT_GID` in the `.env` file next to `docker-compose.yml` (see [Deploy to the remote host](/docs/guides/remote-deployment/#2-deploy-to-the-remote-host)).
+- Volume mount permissions. The account in `.env` must own the data folder (see [Wrong owner on the data folder](#wrong-owner-on-the-data-folder)).
 
-### `permission denied` on Synology
+### Wrong owner on the data folder
 
-Synology ACLs override standard Unix permissions. Add `user: root` to your `docker-compose.yml`:
+The container logs `/data is not owned by current user` or `permission denied` when its user does not own the data folder and the files in it.
 
-```yaml
-services:
-  msgvault:
-    image: ghcr.io/kenn-io/msgvault:latest
-    user: root
-    # ... rest of config
-```
+- If `docker-compose.yml` has `user: root`, follow [Move an older bundle off root](/docs/guides/remote-deployment/#move-an-older-bundle-off-root).
+- Otherwise, run `sudo chown -R "$(id -u):$(id -g)" .` in the bundle folder from the account in `.env`, then `docker-compose up -d`.
 
 ### Scheduled sync not running
 
