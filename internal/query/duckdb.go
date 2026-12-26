@@ -1308,10 +1308,11 @@ func timeExpr(g TimeGranularity) string {
 
 // aggViewDef defines the varying parts of an aggregate query for each view type.
 type aggViewDef struct {
-	keyExpr    string // SQL expression returned as the grouping key (e.g. "p.email_address")
-	groupExpr  string // SQL expression used to group key-equivalent rows
-	joinClause string // JOIN clause specific to this view
-	nullGuard  string // WHERE condition to exclude NULL keys
+	groupByMessage bool
+	keyExpr        string // SQL expression returned as the grouping key (e.g. "p.email_address")
+	groupExpr      string // SQL expression used to group key-equivalent rows
+	joinClause     string // JOIN clause specific to this view
+	nullGuard      string // WHERE condition to exclude NULL keys
 	// keyColumns for buildWhereClause search filtering (passed through to buildAggregateSearchConditions)
 	keyColumns []string
 }
@@ -1372,10 +1373,10 @@ func getViewDef(view ViewType, granularity TimeGranularity, tablePrefix string) 
 	case ViewRecipientNames:
 		nameExpr := parquetviews.RecipientNameExpr(mrAlias, pAlias)
 		return aggViewDef{
-			keyExpr:    nameExpr,
-			joinClause: fmt.Sprintf("JOIN mr %s ON %s.message_id = msg.id AND %s.recipient_type IN ('to', 'cc', 'bcc')\n\t\t\t\tJOIN p %s ON %s.id = %s.participant_id", mrAlias, mrAlias, mrAlias, pAlias, pAlias, mrAlias),
-			nullGuard:  nameExpr + " != ''",
-			keyColumns: aggregateNameKeyColumns(mrAlias, pAlias),
+			keyExpr:        nameExpr,
+			joinClause:     fmt.Sprintf("JOIN mr %s ON %s.message_id = msg.id AND %s.recipient_type IN ('to', 'cc', 'bcc')\n\t\t\t\tJOIN p %s ON %s.id = %s.participant_id", mrAlias, mrAlias, mrAlias, pAlias, pAlias, mrAlias),
+			groupByMessage: true,
+			keyColumns:     aggregateNameKeyColumns(mrAlias, pAlias),
 		}, nil
 	case ViewDomains:
 		return aggViewDef{
@@ -1421,8 +1422,12 @@ func (e *DuckDBEngine) runAggregation(ctx context.Context, def aggViewDef, where
 		limit = 100
 	}
 
+	from := "msg"
 	fullWhere := whereClause
-	if def.nullGuard != "" {
+	if def.groupByMessage {
+		from, def.joinClause, def.keyExpr, fullWhere = recipientNameMessages(
+			from, "msg", def.keyExpr, def.joinClause, fullWhere)
+	} else if def.nullGuard != "" {
 		fullWhere += " AND " + def.nullGuard
 	}
 	groupExpr := def.keyExpr
@@ -1441,7 +1446,7 @@ func (e *DuckDBEngine) runAggregation(ctx context.Context, def aggViewDef, where
 				CAST(COALESCE(SUM(att.attachment_size), 0) AS BIGINT) as attachment_size,
 				CAST(COALESCE(SUM(att.attachment_count), 0) AS BIGINT) as attachment_count,
 				COUNT(*) OVER() as total_unique
-			FROM msg
+			FROM %s
 			%s
 			LEFT JOIN att ON att.message_id = msg.id
 			WHERE %s
@@ -1449,7 +1454,7 @@ func (e *DuckDBEngine) runAggregation(ctx context.Context, def aggViewDef, where
 		)
 		%s
 		LIMIT ?
-	`, e.parquetCTEs(), def.keyExpr, def.joinClause, fullWhere, groupExpr, e.sortClause(opts))
+	`, e.parquetCTEs(), def.keyExpr, from, def.joinClause, fullWhere, groupExpr, e.sortClause(opts))
 
 	args = append(args, limit)
 	return e.executeAggregateQuery(ctx, query, args)

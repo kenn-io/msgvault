@@ -2451,10 +2451,11 @@ When `document_profile` is configured and the worker is running, the status
 response adds `processing` with `profile`, `waiting`, `requested`, `extracted`,
 and `outcomes` counts keyed by Docbank failure or refusal code. Counts reflect
 the profile fingerprint last read by the worker, and `waiting` counts files
-covered by attachment search. For a running worker, `last_error` shows its most
-recent blocking error, including missing consent or a missing profile. Because
-status reads saved job outcomes from the archive, it makes no live Docbank
-request.
+covered by attachment search.
+
+For a running worker, `last_error` reports the latest blocking error, such as
+a rejected API key or missing processing consent. Folder errors appear even
+without a document profile. Checking status makes no live Docbank request.
 
 Call `POST /api/v1/integrations/docbank/attachments/backfill` to reset
 discovery and requeue failed deliveries as sending intents with attempts reset
@@ -2495,6 +2496,8 @@ for what counts as a loop.
 | `truncated` | More loops are open than `limit` returned. |
 | `coverage_incomplete` | The request stopped before checking all history, because it read 1,000 new messages or ran out of time. Items come only from conversations checked in full. Call again to continue; saved results carry over. |
 | `skipped_unparseable` | Stored emails that couldn't be parsed. A reply in one of them may have answered a listed loop. |
+| `behind_sources` | [Accounts that are behind](usage/open-loops.md#accounts-that-are-behind), or `[]`. `person_id` doesn't narrow it. Each has `source_type`, `identifier`, `hint` (what to run or where to look, or why the first sync failed), and, when known, `source_id`, `display_name`, and `last_synced_at`. `source_id` is omitted for a scheduled account that isn't in the archive yet; `identifier` is then the account or the name of its sync job. `last_synced_at` is when a message sync last completed, even a partial one or a manual `import-synctech-sms` of calls only, and is omitted if none has. |
+| `behind_sources_unknown` | The daemon couldn't read sync times or schedules. `behind_sources` is then `[]`, but accounts may still be behind. The daemon log has the error. |
 
 A list doesn't wait for backups or syncs. While one is running, the list still
 answers, but saves nothing new for the next request. A smaller `limit` doesn't

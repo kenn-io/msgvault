@@ -90,6 +90,7 @@ func TestGeneratedContactCandidatesAcceptEmptySavedDisplayName(t *testing.T) {
 func TestGeneratedLoopListAcceptsUnnamedCounterpartyAndEmptySummary(t *testing.T) {
 	asked := time.Date(2026, time.October, 20, 9, 0, 0, 0, time.UTC)
 	page := generated.LoopListResponse{
+		BehindSources: []generated.LoopBehindSource{},
 		Items: []generated.LoopItem{{
 			AnchorMessageID:    4521,
 			QuestionMessageIds: []int64{4521},

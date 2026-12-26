@@ -27,6 +27,8 @@ function clientFor(
   truncated = false,
   skipped = 0,
   coverageIncomplete = false,
+  behindSources: object[] = [],
+  behindSourcesUnknown = false,
 ) {
   const fetcher = vi.fn<typeof fetch>(async () =>
     Response.json({
@@ -34,6 +36,8 @@ function clientFor(
       truncated,
       skipped_unparseable: skipped,
       coverage_incomplete: coverageIncomplete,
+      behind_sources: behindSources,
+      behind_sources_unknown: behindSourcesUnknown,
     }),
   );
   return { client: createAPIClient(fetcher), fetcher };
@@ -58,6 +62,7 @@ describe("PersonOpenLoops", () => {
     expect(screen.getAllByText("2d")).toHaveLength(2);
     expect(screen.getByText("2 open")).toBeDefined();
     expect(screen.queryByText(/could not be read/)).toBeNull();
+    expect(screen.queryByText(/may be missing/)).toBeNull();
     const request = fetcher.mock.calls[0]?.[0];
     const url = new URL(
       request instanceof Request ? request.url : String(request),
@@ -99,6 +104,70 @@ describe("PersonOpenLoops", () => {
       ),
     ).toBeDefined();
     expect(screen.queryByText(/open$/)).toBeNull();
+  });
+
+  it("names the accounts that are behind, with or without loops", async () => {
+    const behind = [
+      {
+        source_id: 4,
+        source_type: "gmail",
+        identifier: "me@example.com",
+        last_synced_at: new Date(Date.now() - 3 * 86400_000).toISOString(),
+        hint: "Run 'msgvault sync --source-id 4'.",
+      },
+      {
+        source_id: 5,
+        source_type: "slack",
+        identifier: "T0EXAMPLE",
+        display_name: "Work",
+        hint: "Check msgvault's Sources page.",
+      },
+      {
+        source_id: 6,
+        source_type: "imap",
+        identifier: "imaps://team%40example.com@imap.example.com:993",
+        display_name: "team@example.com",
+        hint: "Run 'msgvault sync-full --source-id 6'.",
+      },
+      // Accounts that are not in the archive yet have no source_id.
+      {
+        source_type: "apple_messages",
+        identifier: "apple-messages",
+        hint: "Its scheduled sync failed: permission denied",
+      },
+      {
+        source_type: "whatsapp",
+        identifier: "+12025550105",
+        hint: "Its scheduled sync hasn't saved anything yet.",
+      },
+    ];
+    for (const items of [[loop()], []]) {
+      const { client } = clientFor(items, false, 0, false, behind);
+      const view = render(PersonOpenLoops, { client, personID: 7 });
+      expect(
+        await screen.findByText("Newer messages may be missing from:"),
+      ).toBeDefined();
+      expect(
+        screen.getByText("me@example.com · Gmail · last synced 3 days ago"),
+      ).toBeDefined();
+      expect(screen.getByText("Run 'msgvault sync --source-id 4'.")).toBeDefined();
+      expect(screen.getByText("Work · Slack · T0EXAMPLE · never synced")).toBeDefined();
+      expect(screen.getByText("Check msgvault's Sources page.")).toBeDefined();
+      expect(screen.getByText("team@example.com · IMAP · never synced")).toBeDefined();
+      expect(screen.getByText("Its scheduled sync failed: permission denied")).toBeDefined();
+      expect(screen.getByText("+12025550105 · WhatsApp · never synced")).toBeDefined();
+      view.unmount();
+    }
+  });
+
+  it("says when it could not check which accounts are behind", async () => {
+    const { client } = clientFor([loop()], false, 0, false, [], true);
+    render(PersonOpenLoops, { client, personID: 7 });
+    expect(
+      await screen.findByText(
+        "Couldn't read when accounts last synced, so newer messages may be missing.",
+      ),
+    ).toBeDefined();
   });
 
   it("warns when the scan could not cover all stored originals", async () => {

@@ -8184,6 +8184,27 @@ func (l LocalEmbeddingsStatus) Validate() error {
 	return errors
 }
 
+type LoopBehindSource struct {
+	DisplayName *string `json:"display_name,omitzero"`
+
+	// Hint What to run or where to look, or why the first sync failed
+	Hint string `json:"hint" validate:"required"`
+
+	// Identifier The account, or the name of its sync job if no account is saved yet
+	Identifier string `json:"identifier" validate:"required"`
+
+	// LastSyncedAt When a message sync last completed, or omitted if none has. A partial sync counts, and so does a manual SMS import of calls only.
+	LastSyncedAt *time.Time `json:"last_synced_at,omitempty"`
+
+	// SourceID Omitted until a sync has saved the account in the archive
+	SourceID   *int64 `json:"source_id,omitempty"`
+	SourceType string `json:"source_type" validate:"required"`
+}
+
+func (l LoopBehindSource) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(l))
+}
+
 type LoopCounterparty struct {
 	Address       string `json:"address"`
 	DisplayName   string `json:"display_name"`
@@ -8267,6 +8288,12 @@ func (l LoopItem) Validate() error {
 }
 
 type LoopListResponse struct {
+	// BehindSources Email and chat accounts with an enabled sync schedule that never synced or last synced over 36 hours ago, so newer messages may be missing. person_id does not narrow this list.
+	BehindSources []LoopBehindSource `json:"behind_sources" validate:"required"`
+
+	// BehindSourcesUnknown True when sync times or schedules could not be read. behind_sources is then empty, but accounts may still be behind.
+	BehindSourcesUnknown bool `json:"behind_sources_unknown"`
+
 	// CoverageIncomplete True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue
 	CoverageIncomplete bool       `json:"coverage_incomplete"`
 	Items              []LoopItem `json:"items" validate:"required"`
@@ -8280,6 +8307,16 @@ type LoopListResponse struct {
 
 func (l LoopListResponse) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(l.BehindSources, "required"); err != nil {
+		errors = errors.Append("BehindSources", err)
+	}
+	for i, item := range l.BehindSources {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("BehindSources[%d]", i), err)
+			}
+		}
+	}
 	if err := typesValidator.Var(l.Items, "required"); err != nil {
 		errors = errors.Append("Items", err)
 	}

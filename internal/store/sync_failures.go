@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/store/syncstatus"
 )
 
 // SourceFailureRun is a source's failed sync attempts since its last
@@ -33,21 +34,13 @@ type ReanchorBlockedSource struct {
 	LastError           string
 }
 
-// pollingRun limits a sync_runs alias to attempts to sync the source itself.
-// Webhook runs and Muesli and Hex pushes apply changes sent to msgvault, and media
-// runs backfill attachments; none shows whether the source still syncs.
-func pollingRun(alias string) string {
-	return alias + ".sync_type NOT IN ('" + SyncTypeWebhook + "', 'muesli_push', 'hex_push') AND " +
-		alias + ".sync_type NOT LIKE '%_media'"
-}
-
 // failedAttempt limits failed runs to real failures. A run cut short by a
 // daemon restart, or stopped or yielded with no item errors, was interrupted,
 // so it neither counts as a failure nor ends a failure run. A stopped run
 // that also hit item errors still counts.
 func failedAttempt(alias string) string {
 	msg := "COALESCE(" + alias + ".error_message, '')"
-	return alias + ".status = 'failed' AND " + pollingRun(alias) +
+	return alias + ".status = 'failed' AND " + syncstatus.PollingRun(alias) +
 		" AND " + msg + " NOT IN ('" + syncRunRestartedError + "', '" + syncWorkerExitedMessage + "')" +
 		" AND NOT (COALESCE(" + alias + ".errors_count, 0) = 0 AND (" +
 		msg + " LIKE '%context canceled%' OR " +
@@ -96,7 +89,7 @@ func sourceFailureRunsQuery() string {
 		WITH active AS MATERIALIZED (
 			SELECT src.id, src.source_type, src.identifier,
 			       (SELECT ok.id FROM sync_runs ok
-			         WHERE ok.source_id = src.id AND ok.status = 'completed' AND ` + pollingRun("ok") + `
+			         WHERE ok.source_id = src.id AND ok.status = 'completed' AND ` + syncstatus.PollingRun("ok") + `
 			         ORDER BY ok.id DESC LIMIT 1) AS last_ok_id
 			FROM sources src
 			WHERE NOT EXISTS (
@@ -162,7 +155,7 @@ func reanchorBlockedSourcesQuery() string {
 		WITH blocked AS MATERIALIZED (
 			SELECT src.id, src.source_type, src.identifier, am.value AS marker_reason,
 			       (SELECT ok.id FROM sync_runs ok
-			         WHERE ok.source_id = src.id AND ok.status = 'completed' AND ` + pollingRun("ok") + `
+			         WHERE ok.source_id = src.id AND ok.status = 'completed' AND ` + syncstatus.PollingRun("ok") + `
 			         ORDER BY ok.id DESC LIMIT 1) AS last_ok_id
 			FROM sources src
 			JOIN archive_metadata am ON am.key = '` + beeperReanchorMarkerPrefix + `' || CAST(src.id AS TEXT)
@@ -196,4 +189,9 @@ func (s *Store) LatestSyncRunID(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("latest sync run id: %w", err)
 	}
 	return id, nil
+}
+
+// LastSourceSyncsContext reports each source's last successful message poll.
+func (s *Store) LastSourceSyncsContext(ctx context.Context) (map[int64]time.Time, error) {
+	return syncstatus.LastSourceSyncsContext(ctx, s.db.QueryContext)
 }

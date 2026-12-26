@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/kit/tui/termtext"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/loops"
+	"go.kenn.io/msgvault/internal/loops/freshness"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -214,7 +215,7 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 	if len(result.Items) == 0 {
 		var sb strings.Builder
 		sb.WriteString("No open loops.\n")
-		writeLoopWarnings(&sb, result.SkippedUnparseable, result.CoverageIncomplete)
+		freshness.WriteWarnings(&sb, result, now, loopAge)
 		if _, err := io.WriteString(w, sb.String()); err != nil {
 			return fmt.Errorf("write loops: %w", err)
 		}
@@ -254,7 +255,7 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 			fmt.Fprintf(&notes, "Showing the oldest %d; more loops remain.\n", limit)
 		}
 	}
-	writeLoopWarnings(&notes, result.SkippedUnparseable, result.CoverageIncomplete)
+	freshness.WriteWarnings(&notes, result, now, loopAge)
 	if notes.Len() > 0 {
 		sb.WriteString("\n" + notes.String())
 	}
@@ -262,19 +263,6 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 		return fmt.Errorf("write loops: %w", err)
 	}
 	return nil
-}
-
-// writeLoopWarnings reports unreadable originals and incomplete archive scans.
-func writeLoopWarnings(sb *strings.Builder, skipped int64, incomplete bool) {
-	switch {
-	case skipped == 1:
-		sb.WriteString("1 stored message could not be read, so a reply in it may have settled a loop.\n")
-	case skipped > 1:
-		fmt.Fprintf(sb, "%d stored messages could not be read, so a reply in one may have settled a loop.\n", skipped)
-	}
-	if incomplete {
-		fmt.Fprint(sb, "More history remains. Run the list again to continue checking.\n")
-	}
 }
 
 func loopAge(d time.Duration) string {

@@ -48,6 +48,9 @@ func (s *Server) handleVisualSearch(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_image_query", "Invalid image query upload")
 			return
 		}
+		// net/http removes the temporary files of the request it created, but
+		// the middleware passes on a copy.
+		defer func() { _ = r.MultipartForm.RemoveAll() }()
 		file, _, err := r.FormFile("image")
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_image_query", "Image form field is required")

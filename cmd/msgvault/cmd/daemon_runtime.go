@@ -50,6 +50,9 @@ const (
 	runtimeBackgroundValue          = "true"
 	runtimeStartupCacheBuildOutcome = "startup_cache_build_outcome"
 	daemonProbeTick                 = 250 * time.Millisecond
+	// daemonExitTick is short because it only checks a process or a lock file,
+	// and the user waits for the result.
+	daemonExitTick = 25 * time.Millisecond
 )
 
 // daemonStartupPhaseInitial is published in the runtime record the moment the

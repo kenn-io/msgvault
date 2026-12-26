@@ -2066,12 +2066,9 @@ func (a *storeAPIAdapter) invocationContext(ctx context.Context) context.Context
 	if a == nil {
 		return ctx
 	}
-	state := newInvocation()
+	state := newInvocationWithLogger(a.logger)
 	state.cfg = a.publishedConfig(ctx)
 	state.options = a.options
-	if a.logger != nil {
-		state.logger = a.logger
-	}
 	return withInvocation(ctx, state)
 }
 

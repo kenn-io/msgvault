@@ -118,7 +118,11 @@ func configureDocbankAttachmentJob(
 		return sched.AddJob(scheduler.Job{
 			Name: api.DocbankAttachmentMirrorJob, Schedule: beeperMediaSubmitCron,
 			Run: func(ctx context.Context) error {
-				return docbankAttachmentJobError(mirror.RunBatch(ctx))
+				more, err := mirror.RunBatch(ctx)
+				if err != nil && logger != nil && !errors.Is(err, context.Canceled) {
+					logger.Warn("Docbank attachment mirror failed", "error", err)
+				}
+				return docbankAttachmentJobError(more, err)
 			},
 		})
 	}()
