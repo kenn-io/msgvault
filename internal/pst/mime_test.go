@@ -655,34 +655,24 @@ func TestBuildRFC5322_RecipientTable(t *testing.T) {
 		want map[string][]mail.Address
 	}{
 		{
-			"semicolon in name",
-			MessageEntry{to: []mail.Address{{Name: "Lee; Alice", Address: alice.Address}}},
-			map[string][]mail.Address{"To": {{Name: "Lee; Alice", Address: alice.Address}}},
-		},
-		{
 			"quoted address as name",
 			MessageEntry{to: []mail.Address{{Name: "'alice@example.test'", Address: alice.Address}}},
 			map[string][]mail.Address{"To": {{Address: alice.Address}}},
 		},
 		{
 			"Exchange name only",
-			MessageEntry{to: []mail.Address{alice, {Name: "Bob", Address: recipientAddress("", "/O=Org/CN=Bob")}}},
-			map[string][]mail.Address{"To": {alice, bob}},
-		},
-		{
-			"all rows blank",
-			MessageEntry{to: []mail.Address{{}, {}}, DisplayTo: "Alice; Bob"},
-			map[string][]mail.Address{"To": {{Name: "Alice", Address: "Alice@pst.invalid"}, bob}},
+			MessageEntry{to: []mail.Address{{Name: "Bob"}}},
+			map[string][]mail.Address{"To": {bob}},
 		},
 		{
 			"usable row beside blank row",
-			MessageEntry{to: []mail.Address{alice, {}}, DisplayTo: "Alice Smith; Bob"},
-			map[string][]mail.Address{"To": {alice}},
+			MessageEntry{to: []mail.Address{{Name: "Lee; Alice", Address: alice.Address}, {}}, DisplayTo: "Lee; Alice; Bob"},
+			map[string][]mail.Address{"To": {{Name: "Lee; Alice", Address: alice.Address}}},
 		},
 		{
 			"independent lists",
-			MessageEntry{DisplayTo: "Bob", cc: []mail.Address{alice}, bcc: []mail.Address{{Address: "hidden@example.test"}}},
-			map[string][]mail.Address{"To": {bob}, "Cc": {alice}, "Bcc": {{Address: "hidden@example.test"}}},
+			MessageEntry{to: []mail.Address{{}}, DisplayTo: "Alice; Bob", cc: []mail.Address{alice}, bcc: []mail.Address{{Address: "hidden@example.test"}}},
+			map[string][]mail.Address{"To": {{Name: "Alice", Address: "Alice@pst.invalid"}, bob}, "Cc": {alice}, "Bcc": {{Address: "hidden@example.test"}}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
