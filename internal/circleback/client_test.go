@@ -201,6 +201,11 @@ func TestReadMeetings_OfficialArgumentsAndSchemas(t *testing.T) {
 	assert.Contains(buildBody(&meetings[0], nil, time.UTC), "- Send recap (Bob Example) [open]")
 }
 
+func TestBuildBodyDateOnlyStart(t *testing.T) {
+	m := &Meeting{Name: "Planning", StartTime: "2026-12-23"}
+	assert.Equal(t, "Planning\nWhen: 2026-12-23", buildBody(m, nil, time.FixedZone("EST", -5*3600)))
+}
+
 func TestBuildBodyIncludesSearchableMeetingMetadata(t *testing.T) {
 	body := buildBody(&Meeting{
 		Name:      "Planning",

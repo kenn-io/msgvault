@@ -23,9 +23,7 @@ func buildBody(m *Meeting, tr *Transcript, loc *time.Location) string {
 		}
 	}
 	writeLine(meetingTitle(m, loc))
-	if start := m.StartedAt(); !start.IsZero() {
-		writeLine("When: " + start.UTC().Format("2006-01-02 15:04 MST"))
-	}
+	writeLine(whenLine(m))
 
 	var names []string
 	for _, a := range m.Attendees {
@@ -162,6 +160,17 @@ func entryOffset(e TranscriptEntry, base time.Time) time.Duration {
 		}
 	}
 	return 0
+}
+
+func whenLine(m *Meeting) string {
+	raw := strings.TrimSpace(m.startText())
+	if _, err := time.Parse(time.DateOnly, raw); err == nil {
+		return "When: " + raw
+	}
+	if start := parseFlexibleTime(raw); !start.IsZero() {
+		return "When: " + start.UTC().Format("2006-01-02 15:04 MST")
+	}
+	return ""
 }
 
 // meetingTitle picks the subject/conversation title with a date fallback so
