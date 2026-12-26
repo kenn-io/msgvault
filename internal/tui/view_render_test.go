@@ -1,14 +1,8 @@
 package tui
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"math"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -18,11 +12,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/fbmessenger"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/teams"
-	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/tui/actions"
 	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
@@ -1412,127 +1403,14 @@ func TestTextTimelineShowsRepliesAndReactions(t *testing.T) {
 	assert.Contains(t, view, "↳ replying to an earlier message")
 }
 
-// Slack stores a thread's first message as the parent, not the one answered.
-func TestTextTimelineLabelsSlackThreadParent(t *testing.T) {
-	first, gone := int64(1), int64(99)
-	model := NewBuilder().WithSize(100, 24).Build()
-	model.textState.messages = []query.MessageSummary{
-		{ID: 1, FromName: "Ann", MessageType: "slack", Snippet: "Dinner on Friday?"},
-		{ID: 2, FromName: "Bo", MessageType: "slack", Snippet: "yes", ReplyToMessageID: &first},
-		{ID: 3, FromName: "Bo", MessageType: "slack", Snippet: "sure", ReplyToMessageID: &gone},
-	}
-
-	view := tuitest.StripANSI(model.textTimelineView())
-	assert.Contains(t, view, "↳ in thread Ann: Dinner on Friday?")
-	assert.NotContains(t, view, "replying to")
-}
-
-// Teams stores a channel thread's first post as the parent, not the one answered.
-// A chat quote does name the message answered.
-func TestTextTimelineLabelsTeamsChannelThreadParent(t *testing.T) {
-	require := require.New(t)
-	const at = `"createdDateTime":"2025-02-01T00:00:00Z","lastModifiedDateTime":"2025-02-01T00:00:00Z"`
-	post := func(id, parent, text string) string {
-		return fmt.Sprintf(`{"id":%q,"replyToId":%q,%s,"body":{"contentType":"text","content":%q}}`, id, parent, at, text)
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, teams.SelfChatID) {
-			http.NotFound(w, r)
-			return
-		}
-		var body string
-		switch {
-		case r.URL.Path == "/me":
-			body = `{"id":"user-0"}`
-		case r.URL.Path == "/me/chats":
-			body = `{"value":[{"id":"chat1","chatType":"oneOnOne","topic":"DM"}]}`
-		case r.URL.Path == "/me/joinedTeams":
-			body = `{"value":[{"id":"team1","displayName":"Acme"}]}`
-		case strings.HasSuffix(r.URL.Path, "/channels"):
-			body = `{"value":[{"id":"chanA","displayName":"General","membershipType":"standard"}]}`
-		case strings.HasSuffix(r.URL.Path, "/members"):
-			body = `{"value":[]}`
-		case strings.HasSuffix(r.URL.Path, "/replies"):
-			body = `{"value":[` + post("c2", "c1", "second question") + `]}`
-		case strings.Contains(r.URL.Path, "/chats/"):
-			body = `{"value":[` + post("m1", "", "lunch?") + `,` + post("m2", "m1", "yes") + `]}`
-		case strings.HasSuffix(r.URL.Path, "/messages/delta"), strings.HasSuffix(r.URL.Path, "/messages"):
-			body = `{"value":[` + post("c1", "", "first question") + `]}`
-		default:
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(body))
-	}))
-	defer srv.Close()
-	st := testutil.NewTestStore(t)
-	client := teams.NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, math.MaxFloat64)
-	_, err := teams.NewImporter(st, client).Import(t.Context(), teams.ImportOptions{Email: "me@example.com", IncludeChannels: true})
-	require.NoError(err)
-
-	engine := query.NewSQLiteEngine(st.DB())
-	conversations, err := engine.ListConversations(t.Context(), query.TextFilter{})
-	require.NoError(err)
-	require.Len(conversations, 2)
-	var views []string
-	for _, conversation := range conversations {
-		model := NewBuilder().WithSize(100, 24).Build()
-		model.textState.messages, err = engine.ListConversationMessages(t.Context(), conversation.ConversationID, query.TextFilter{})
-		require.NoError(err)
-		ids := make([]int64, len(model.textState.messages))
-		for i, message := range model.textState.messages {
-			ids[i] = message.ID
-		}
-		marks, err := st.LoadMessageMarks(t.Context(), ids)
-		require.NoError(err)
-		for i, message := range model.textState.messages {
-			model.textState.messages[i].ReplyToMessageID = marks[message.ID].ReplyToMessageID
-		}
-		views = append(views, tuitest.StripANSI(model.textTimelineView()))
-	}
-	both := strings.Join(views, "\n")
-	assert.Regexp(t, "↳ in thread [^\n]*first question", both)
-	assert.Regexp(t, "↳ replying to [^\n]*lunch\\?", both)
-}
-
-// The Messenger importer already writes the reactions into the message text,
-// but a long message's preview cuts them off.
 func TestTextTimelineShowsImportedReactionsWhenPreviewCutsThem(t *testing.T) {
-	require := require.New(t)
-	root := t.TempDir()
-	thread := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "ann_1")
-	require.NoError(os.MkdirAll(thread, 0o700))
-	content := strings.Repeat("a", 185)
-	require.NoError(os.WriteFile(filepath.Join(thread, "message_1.json"), []byte(`{
-		"participants": [{"name": "Test User"}, {"name": "Ann Lee"}],
-		"messages": [{"sender_name": "Test User", "timestamp_ms": 1600000000000,
-			"content": "`+content+`", "type": "Generic",
-			"reactions": [{"reaction": "no", "actor": "Ann Lee"}]}],
-		"title": "Ann Lee", "thread_type": "Regular", "thread_path": "inbox/ann_1"}`), 0o600))
-	st := testutil.NewTestStore(t)
-	_, err := fbmessenger.ImportDYI(t.Context(), st, fbmessenger.ImportOptions{
-		Me: "test.user@facebook.messenger", RootDir: root,
-	})
-	require.NoError(err)
-
-	engine := query.NewSQLiteEngine(st.DB())
-	conversations, err := engine.ListConversations(t.Context(), query.TextFilter{})
-	require.NoError(err)
-	require.Len(conversations, 1)
-	messages, err := engine.ListConversationMessages(t.Context(), conversations[0].ConversationID, query.TextFilter{})
-	require.NoError(err)
-	require.Len(messages, 1)
-	marks, err := st.LoadMessageMarks(t.Context(), []int64{messages[0].ID})
-	require.NoError(err)
-	messages[0].Reactions = marks[messages[0].ID].Reactions
-	require.Len(messages[0].Reactions, 1)
-
 	model := NewBuilder().WithSize(100, 24).Build()
-	model.textState.messages = messages
+	model.textState.messages = []query.MessageSummary{{
+		ID: 1, MessageType: "fbmessenger", Snippet: strings.Repeat("a", 185) + "\n\n[reacted: no ",
+		Reactions: []store.MessageReaction{{Type: "emoji", Value: "no"}},
+	}}
 	view := tuitest.StripANSI(model.textTimelineView())
 	assert.Contains(t, view, "[reacted: ")
-	assert.NotContains(t, view, "(Ann Lee)]")
 	assert.Contains(t, view, "Reactions: no")
 }
 

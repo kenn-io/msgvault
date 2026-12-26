@@ -11,6 +11,7 @@ import (
 	"github.com/mattn/go-runewidth"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -33,6 +34,67 @@ func AttachmentLabel(msg query.MessageSummary) string {
 		parts = append(parts, fmt.Sprintf("%d more", unnamed))
 	}
 	return "📎 " + strings.Join(parts, ", ")
+}
+
+// ChatContextLines gives reactions and the reply quote one line each.
+func ChatContextLines(byID map[int64]query.MessageSummary, msg query.MessageSummary, width int) []string {
+	var lines []string
+	if len(msg.Reactions) > 0 {
+		lines = append(lines, TruncateRunes("Reactions: "+reactionText(msg.Reactions), width))
+	}
+	if msg.ReplyToMessageID != nil {
+		lines = append(lines, TruncateRunes(chatReplyLabel(byID, msg), width))
+	}
+	return lines
+}
+
+// reactionText counts repeated reactions, in the order first seen.
+func reactionText(reactions []store.MessageReaction) string {
+	counts := make(map[string]int, len(reactions))
+	var values []string
+	for _, reaction := range reactions {
+		value := textutil.SanitizeTerminal(reaction.Value)
+		if counts[value] == 0 {
+			values = append(values, value)
+		}
+		counts[value]++
+	}
+	for i, value := range values {
+		if n := counts[value]; n > 1 {
+			values[i] = fmt.Sprintf("%s ×%d", value, n)
+		}
+	}
+	return strings.Join(values, " ")
+}
+
+// ChatSenderName names a message's sender for the timeline.
+func ChatSenderName(msg query.MessageSummary) string {
+	for _, name := range []string{msg.FromName, msg.FromPhone, msg.FromEmail} {
+		if name = textutil.SanitizeTerminal(name); name != "" {
+			return name
+		}
+	}
+	return "Unknown"
+}
+
+func chatReplyLabel(byID map[int64]query.MessageSummary, msg query.MessageSummary) string {
+	verb, missing := "↳ replying to ", "↳ replying to an earlier message"
+	if msg.MessageType == "slack" || msg.MessageType == "teams" && strings.HasPrefix(msg.SourceMessageID, "channel:") { // The parent is the thread's first post.
+		verb, missing = "↳ in thread ", "↳ in thread"
+	}
+	target, ok := byID[*msg.ReplyToMessageID]
+	if !ok {
+		return missing
+	}
+	label := verb + ChatSenderName(target)
+	text := textutil.SanitizeTerminal(target.Snippet)
+	if text == "" && target.HasAttachments {
+		text = AttachmentLabel(target)
+	}
+	if text == "" {
+		return label
+	}
+	return label + ": " + text
 }
 
 // HighlightTerms applies highlight styling to all occurrences of search terms in text.

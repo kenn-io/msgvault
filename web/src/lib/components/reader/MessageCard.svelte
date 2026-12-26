@@ -195,7 +195,7 @@
     <IdentityAvatar label={message.sender || '?'} size={24} />
     <span class="collapsed-content">
       <span class="collapsed-line">
-        <span class="collapsed-sender">{senderName || 'Unknown sender'}</span>
+        <span class="collapsed-sender" class:chat={!isMail}>{senderName || 'Unknown sender'}</span>
         {#if message.isDraft}<Chip size="xs" tone="warning">Draft</Chip>{/if}
         {#if isMail && firstRecipient}
           <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
@@ -279,7 +279,8 @@
 
   .collapsed-sender {
     flex: none;
-    max-width: min(220px, 40%);
+    max-width: 220px;
+    &.chat { max-width: min(220px, 40%); }
     overflow: hidden;
     color: var(--text-primary);
     font-size: var(--font-size-sm);

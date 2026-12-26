@@ -66,10 +66,14 @@ describe('ChatThread', () => {
     expect(article(3).textContent).toContain('replying to an earlier message');
   });
 
-  it('leaves out the reaction line when the imported text already lists them', () => {
+  it('shows reactions when a preview cuts off the imported reaction list', () => {
+    const body = 'a'.repeat(185) + '\n\n[reacted: 👍 (Ann Lee)]';
     const reactions = [{ type: 'emoji', value: '👍' }];
-    render(ChatThread, { messages: [bubble(1, { messageType: 'fbmessenger', body: 'Hello\n\n[reacted: 👍 (Ann Lee)]', reactions })], activeId: 1 });
-    expect(screen.queryByText(/^Reactions:/)).toBeNull();
+    render(ChatThread, { messages: [
+      bubble(1, { messageType: 'fbmessenger', body: '', snippet: body.slice(0, 200), reactions }),
+      bubble(2, { body: 'What does [reacted: mean?', reactions }),
+    ], activeId: 2 });
+    expect(screen.getAllByText('Reactions: 👍')).toHaveLength(2);
   });
 
   it('counts repeated reactions under a visible label', () => {
