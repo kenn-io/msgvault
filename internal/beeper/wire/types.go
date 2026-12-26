@@ -179,8 +179,8 @@ type Message struct {
 	} `json:"sendStatus"`
 	Links []LinkPreview `json:"links"`
 	// Raw holds the exact original JSON for this message, captured during decode
-	// (see UnmarshalJSON). It is archived verbatim so no API field is lost to
-	// our partial struct modelling.
+	// (see UnmarshalJSON), unless the client had to repair the reply. It is
+	// archived verbatim so no API field is lost to our partial struct modelling.
 	Raw jsontext.Value `json:"-"`
 }
 

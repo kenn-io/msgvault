@@ -543,7 +543,8 @@ var (
 		83: "3991e120f81fe79b5a2df450804f29589115e4ae8d6f0d3b847d06c773fe3386",
 		84: "bbf5cb6766b15212afba14dba31dec3637c539ed52578ef9d8efdf4e9a46e6b0",
 		85: "3137db55f409c3e141a90f82d1e17e61c855a5da957ee3ca2c7366b5ea503c1b",
-		86: "199aaed2c3b1fca1ee267b526a7677f384fb93066c323d046b26b4503eea74c9",
+		86: "d6d68e5185cffd0bb154dcc6c0c333fca12d6bbd0963bd7dd7064e6062eacd3a",
+		87: "8b944531903a6a9576c68771a69d18df25af8ec5c7419312930f90b8e1c1c66e",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -626,7 +627,8 @@ var (
 		83: "3b1b21399d12ed7c184923f7d40af2322b74655ea3f475c7c794ff8eaceb3cb5",
 		84: "43556eba02b3b67b643b609f4f463ce21ae077a2e6676bd931f63686f39e0d83",
 		85: "9210b881905f512ad0a8b810e1cbe7520ee10f2e57d12b4227d9516f893dcbb4",
-		86: "82a76ece44ae687c9b1182f89f25138425211087fb1a03beebadebfccf4c1589",
+		86: "bbd6f5ed7f9353acc12b543543e13058a49a26da47786b50d136670331bbb633",
+		87: "c04c1c866e98ed3c7400923d691ff18e8151834759459d1fa236add222af8ed6",
 	}
 )
 
@@ -1170,7 +1172,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 
 		var metaVersion string
 		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
-		assert.Equal("3", metaVersion)
+		assert.Equal(strconv.Itoa(store.TextFoldVersion), metaVersion)
 	})
 
 	t.Run("PrepareSchemaForDaemonContext keeps fallback until finish backfills messages_fts", func(t *testing.T) {
@@ -1228,7 +1230,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 
 		var metaVersion string
 		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
-		assert.Equal("3", metaVersion)
+		assert.Equal(strconv.Itoa(store.TextFoldVersion), metaVersion)
 
 		// Steady-state restart once reconciled returns no deferred work.
 		finishAgain, err := reopened.PrepareSchemaForDaemonContext(ctx)

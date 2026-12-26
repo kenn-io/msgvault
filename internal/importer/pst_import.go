@@ -307,7 +307,6 @@ func importPstWithBatchSize(
 		}
 	}
 	retryArchive := len(unresolvedHere) > 0
-	unsaved := unsavedPstAttachments(unresolvedBefore)
 	earlierOmission := func(msgID string) bool {
 		_, message := unresolvedHere[msgID]
 		_, attachments := unresolvedHere[msgID+"#attachments"]
@@ -445,6 +444,7 @@ func importPstWithBatchSize(
 
 	type pendingPstMessage struct {
 		Raw         []byte
+		RFC822ID    string
 		RawHash     string
 		SourceMsgID string
 		Where       string
@@ -596,7 +596,7 @@ func importPstWithBatchSize(
 			if _, archived := existingAny[p.SourceMsgID]; archived {
 				continue
 			}
-			id, err := earlierPstCopy(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate, opts.AttachmentsDir == "" || p.AttachmentKind != "", unsaved)
+			copies, err := earlierPstCopy(ctx, st, src.ID, messagePrefix, p.Raw, p.FallbackDate)
 			if ctx.Err() != nil {
 				stopAt(0)
 				return true
@@ -604,8 +604,8 @@ func importPstWithBatchSize(
 			if err != nil {
 				return failCheck(err)
 			}
-			if id != 0 {
-				earlier[p.SourceMsgID] = id
+			if len(copies) > 0 {
+				earlier[p.SourceMsgID] = copies[0].ID
 			}
 		}
 		before := cp.MessagesProcessed
@@ -625,7 +625,10 @@ func importPstWithBatchSize(
 			summary.MessagesProcessed++
 
 			if id := earlier[p.SourceMsgID]; id != 0 {
-				if err := updateEarlierCopy(ctx, st, id, p.LabelID, opts.AttachmentsDir, log, opts.RemoteImages); err != nil {
+				if p.AttachmentKind != "" && !omit(p.SourceMsgID+"#attachments", p.AttachmentKind, p.Where) {
+					continue
+				}
+				if err := updateEarlierCopy(ctx, st, id, p.LabelID, p.Raw, true, opts.AttachmentsDir, log, opts.RemoteImages); err != nil {
 					if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
 						stopAt(i)
 						return true
@@ -925,7 +928,13 @@ func importPstWithBatchSize(
 				fallbackDate = entry.CreationTime
 			}
 
+			rfcID, _, _ := mime.ParseThreadingHeaders(raw) // an email is compared with the files the last one with its ID added
+			if slices.ContainsFunc(pending, func(p pendingPstMessage) bool { return rfcID != "" && p.RFC822ID == rfcID }) && flushPending() {
+				summary.HardErrors = hardErrors
+				return summary, nil
+			}
 			pending = append(pending, pendingPstMessage{
+				RFC822ID:       rfcID,
 				Raw:            raw,
 				RawHash:        rawHash,
 				SourceMsgID:    sourceMsgID,

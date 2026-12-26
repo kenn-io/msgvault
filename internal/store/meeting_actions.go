@@ -262,10 +262,10 @@ func (s *Store) meetingActionFilters(query MeetingActionsQuery) (string, []any) 
 		args = append(args, string(query.Status))
 	}
 	if query.Query != "" {
-		pattern := "%" + escapeLike(strings.ToLower(query.Query)) + "%"
+		pattern := "%" + escapeLike(query.Query) + "%"
 		conditions = append(conditions, `(`+
-			s.dialect.UnicodeLowerExpression(`a.title`)+` LIKE ? ESCAPE '\' OR `+
-			s.dialect.UnicodeLowerExpression(`a.description`)+` LIKE ? ESCAPE '\')`)
+			s.dialect.FoldExpression(`a.title`)+` LIKE `+s.dialect.FoldExpression(`?`)+` ESCAPE '\' OR `+
+			s.dialect.FoldExpression(`a.description`)+` LIKE `+s.dialect.FoldExpression(`?`)+` ESCAPE '\')`)
 		args = append(args, pattern, pattern)
 	}
 	if len(conditions) == 0 {

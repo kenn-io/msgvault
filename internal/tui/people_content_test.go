@@ -138,7 +138,7 @@ func (b *fakePeopleContentBackend) GetMessage(
 }
 
 func contentTestContact() query.PersonSummary {
-	contact := testPerson(7, "Test Contact")
+	contact := tuitest.Person(7, "Test Contact")
 	contact.CacheRevision = "cache-8"
 	contact.Cluster = &query.PersonCluster{
 		CanonicalID: 7,
@@ -567,7 +567,7 @@ func TestPeopleFileExportCompletionRequiresCurrentPeopleSelection(t *testing.T) 
 
 	t.Run("contact changed", func(t *testing.T) {
 		changed := base
-		other := testPerson(9, "Other Contact")
+		other := tuitest.Person(9, "Other Contact")
 		changed.peopleState.participantID = other.ID
 		changed.peopleState.contact = &other
 		updated := sendMsg(t, changed, result)

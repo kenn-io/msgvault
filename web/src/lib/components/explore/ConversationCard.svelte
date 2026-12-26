@@ -4,6 +4,7 @@
   import type { EntryRow } from '../../explore/models';
   import IdentityAvatar from '../common/IdentityAvatar.svelte';
   import { sourceTypeLabel } from '../../sources/labels';
+  import { isDeletedFromSource } from '../../explore/mailbox-state';
   import { formatShortDateTime } from '../../util/format';
   import { cardPreview, cardTitle } from './conversation-card';
 
@@ -27,7 +28,8 @@
     </span>
     <span class="preview">{cardPreview(row) || ' '}</span>
     <span class="meta">
-      {#if row.is_draft}<span class="draft"><Chip size="xs" tone="warning">Draft</Chip></span>{/if}
+      {#if row.is_draft}<span class="mark"><Chip size="xs" tone="warning">Draft</Chip></span>{/if}
+      {#if isDeletedFromSource(row)}<span class="mark"><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
       <span class="meta-text">{sourceTypeLabel(row.source_type)}</span>
       {#if row.has_attachments}
         <span class="attachments">
@@ -108,7 +110,7 @@
 
   /* On this line the chip takes no room from the title. It does not make the
      line taller than on other cards. */
-  .draft {
+  .mark {
     flex: 0 0 auto;
     margin-block: -3px;
   }
