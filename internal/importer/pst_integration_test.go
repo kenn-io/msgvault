@@ -1050,7 +1050,7 @@ func TestImportPst_LaterExportKeepsMailWithDifferentContent(t *testing.T) {
 }
 
 // Not parallel: it replaces the attachment reader.
-func TestImportPst_LaterExportAddsFilesToEverySavedCopy(t *testing.T) {
+func TestImportPst_LaterExportAddsFilesToOneSavedCopy(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -1078,7 +1078,7 @@ func TestImportPst_LaterExportAddsFilesToEverySavedCopy(t *testing.T) {
 	assert.Zero(later.MessagesAdded)
 	messages, files := pstCounts(t, st)
 	assert.Equal(17, messages)
-	assert.Equal(map[string]int{"a.bin": 17}, files)
+	assert.Equal(map[string]int{"a.bin": 1}, files)
 }
 
 // Not parallel: it replaces the attachment reader.

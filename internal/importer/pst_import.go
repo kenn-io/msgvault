@@ -591,7 +591,7 @@ func importPstWithBatchSize(
 		}
 
 		// earlier maps a message new to this archive to the copy another saved.
-		earlier, copies := make(map[string]int64), make(map[string][]int64)
+		earlier := make(map[string]int64)
 		for _, p := range pending {
 			if _, archived := existingAny[p.SourceMsgID]; archived {
 				continue
@@ -605,7 +605,7 @@ func importPstWithBatchSize(
 				return failCheck(err)
 			}
 			if len(ids) > 0 {
-				earlier[p.SourceMsgID], copies[p.SourceMsgID] = ids[0], ids
+				earlier[p.SourceMsgID] = ids[0]
 			}
 		}
 		before := cp.MessagesProcessed
@@ -624,11 +624,11 @@ func importPstWithBatchSize(
 			cp.MessagesProcessed++
 			summary.MessagesProcessed++
 
-			if ids := copies[p.SourceMsgID]; len(ids) > 0 {
+			if id := earlier[p.SourceMsgID]; id != 0 {
 				if p.AttachmentKind != "" && !omit(p.SourceMsgID+"#attachments", p.AttachmentKind, p.Where) {
 					continue
 				}
-				if err := updateEarlierCopy(ctx, st, ids, p.LabelID, p.Raw, true, opts.AttachmentsDir, log, opts.RemoteImages); err != nil {
+				if err := updateEarlierCopy(ctx, st, id, p.LabelID, p.Raw, true, opts.AttachmentsDir, log, opts.RemoteImages); err != nil {
 					if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
 						stopAt(i)
 						return true

@@ -14,27 +14,24 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// updateEarlierCopy gives every earlier copy the files it lacks, and the first one this folder label and its remote images.
+// updateEarlierCopy adds missing files, the folder label, and remote images to the matched email.
 func updateEarlierCopy(
-	ctx context.Context, st *store.Store, messageIDs []int64, labelID int64, raw []byte, exported bool,
+	ctx context.Context, st *store.Store, messageID, labelID int64, raw []byte, exported bool,
 	attachmentsDir string, log *slog.Logger, images *remoteimage.Fetcher,
 ) error {
 	if labelID != 0 {
 		// A cancel checkpoints past this message, so save its folder label
 		// even after one.
-		if err := st.AddMessageLabels(context.WithoutCancel(ctx), messageIDs[0], []int64{labelID}); err != nil {
+		if err := st.AddMessageLabels(context.WithoutCancel(ctx), messageID, []int64{labelID}); err != nil {
 			return fmt.Errorf("add folder label: %w", err)
 		}
 	}
 	parsed, _ := mime.ParseWithRecovery(raw, "(MIME parse error)")
-	var err error
-	for _, id := range messageIDs {
-		err = errors.Join(err, addMissingFiles(context.WithoutCancel(ctx), st, attachmentsDir, id, parsed.Attachments, exported))
-	}
+	err := addMissingFiles(context.WithoutCancel(ctx), st, attachmentsDir, messageID, parsed.Attachments, exported)
 	if images == nil || attachmentsDir == "" {
 		return err
 	}
-	return errors.Join(err, archiveEarlierImages(ctx, st, attachmentsDir, messageIDs[0], log, images))
+	return errors.Join(err, archiveEarlierImages(ctx, st, attachmentsDir, messageID, log, images))
 }
 
 // addMissingFiles saves the files no row holds, and never rewrites a saved row.
@@ -112,7 +109,7 @@ func earlierPstCopy(
 		}
 		saved, err := mime.ParseWithRecovery(originals[c.ID], "(MIME parse error)")
 		n, headers := len(saved.TextParts), strings.ToLower(strings.SplitN("\n"+string(originals[c.ID]), "\r\n\r\n", 2)[0]) // older versions could leave out the subject
-		for n > 0 && saved.TextParts[n-1].IsInline {                                                                        // older versions left inline text files unnamed, after the body
+		for n > 1 && saved.TextParts[n-1].IsInline {                                                                        // older versions left inline text files unnamed, after the body
 			n--
 		}
 		have := pstFilesHeld(slices.Concat(saved.Attachments, saved.TextParts[n:]), rows)

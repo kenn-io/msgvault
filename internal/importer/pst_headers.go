@@ -33,7 +33,7 @@ func pstMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderR
 		}
 		ids, headersErr := st.MessageExistsBatchContext(context.WithoutCancel(ctx), sourceID, []string{sourceMsgID})
 		if id, ok := ids[sourceMsgID]; ok {
-			err = errors.Join(err, recordPstMessageHeadersByID(context.WithoutCancel(ctx), st, sourceID, id, raw), emlxRetryable(updateEarlierCopy(ctx, st, []int64{id}, 0, raw, len(earlier) > 0, attachmentsDir, log, images)))
+			err = errors.Join(err, recordPstMessageHeadersByID(context.WithoutCancel(ctx), st, sourceID, id, raw), emlxRetryable(updateEarlierCopy(ctx, st, id, 0, raw, len(earlier) > 0, attachmentsDir, log, images)))
 		}
 		return errors.Join(err, headersErr)
 	}
