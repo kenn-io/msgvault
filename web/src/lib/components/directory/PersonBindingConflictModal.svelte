@@ -13,7 +13,7 @@
     Spinner,
     type SegmentedControlOption,
   } from '@kenn-io/kit-ui';
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { flushSync, onDestroy, onMount, untrack } from 'svelte';
   import { createBrowserRequestID } from '../../api/request-id';
   import { isRetryableStatus } from '../../directory/controller.svelte';
   import type { APIClient } from '../../api/client';
@@ -178,8 +178,7 @@
     const survivor = profiles.find((profile) => profile.person.id === survivorID);
     const absorbed = profiles.find((profile) => profile.person.id !== survivorID);
     if (!survivor || !absorbed) return;
-    const key = idempotencyKey ?? createBrowserRequestID();
-    idempotencyKey = key;
+    idempotencyKey ??= createBrowserRequestID();
     pending = true;
     error = null;
     abortController = new AbortController();
@@ -193,7 +192,7 @@
           signal: abortController.signal,
           headers: {
             'If-Match': `${survivor.etag}, ${absorbed.etag}`,
-            'Idempotency-Key': key,
+            'Idempotency-Key': idempotencyKey,
           },
         },
       );
@@ -208,6 +207,7 @@
         };
         if (response.data.carddav_publish_opt_out) {
           publishHint = `CardDAV sync won't add or update the merged person. To publish them, open ${profileName({ person: success.survivor, etag: '' })}'s profile and choose More actions, then Publish to address book…, and turn on the switch under CardDAV publication.`;
+          flushSync();
         }
         await finish(success);
         return;
