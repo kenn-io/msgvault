@@ -76,6 +76,7 @@ func TestImportMessenger_JSON_EndToEnd(t *testing.T) {
 	})
 	require.NoError(rootCmd.ExecuteContext(t.Context()), "import-messenger")
 	assert.Contains(stdout.String(), "Import complete", "stdout missing Import complete")
+	assert.NotContains(stdout.String(), "remove-account")
 
 	st, err := store.Open(filepath.Join(tmp, "msgvault.db"))
 	require.NoError(err, "open store")
@@ -86,6 +87,25 @@ func TestImportMessenger_JSON_EndToEnd(t *testing.T) {
 	assert.Equal(4, n, "messages")
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM participants WHERE email_address='test.user@facebook.messenger'").Scan(&n))
 	assert.Equal(1, n, "self participant count")
+}
+
+func TestImportMessenger_UnmatchedMeWarnsBeforeReimport(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveMessengerState(t))
+	fixture, err := filepath.Abs("../../../internal/fbmessenger/testdata/json_simple")
+	require.NoError(t, err)
+
+	var stdout bytes.Buffer
+	rootCmd.SetOut(&stdout)
+	rootCmd.SetErr(io.Discard)
+	rootCmd.SetArgs([]string{"--home", t.TempDir(), "import-messenger", "--me", "wrong.name@facebook.messenger", fixture})
+	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+
+	out := stdout.String()
+	assert.Contains(t, out, "If --me was wrong and this was your first import with it")
+	assert.Contains(t, out, "every message will be saved twice")
+	assert.Contains(t, out, "msgvault remove-account --type facebook_messenger -- 'wrong.name@facebook.messenger'")
+	assert.Contains(t, out, "If --me was right, keep this account")
 }
 
 func TestImportMessenger_HTML_EndToEnd(t *testing.T) {
