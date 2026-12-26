@@ -155,6 +155,24 @@ func newTimelineTestServer(t *testing.T) timelineAPIFixture {
 	}
 }
 
+func TestTimelineFillsLoopEvidenceAfterBuildError(t *testing.T) {
+	t.Parallel()
+	fx := newTimelineTestServer(t)
+	t.Cleanup(func() { shutdownLoopServer(t, fx.srv) })
+
+	// Relationship timelines read loops before validating the history window.
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?with=alice@example.test&date=invalid", nil)
+	req.Header.Set("X-Api-Key", "owner-key")
+	rec := httptest.NewRecorder()
+	fx.srv.Router().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+	fx.srv.importWG.Wait()
+	var saved int
+	require.NoError(t, fx.st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence WHERE message_id = ? AND facts IS NOT NULL`, fx.msg1ID).Scan(&saved))
+	assert.Equal(t, 1, saved)
+}
+
 func TestTimelineContinuesLoopEvidence(t *testing.T) { //nolint:paralleltest // overrides the package-wide evidence budget
 	t.Cleanup(loops.OverrideListEvidenceBudgetForTest(0))
 	fx := newTimelineTestServer(t)

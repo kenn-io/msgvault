@@ -154,6 +154,9 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := timeline.Build(ctx, src, req)
 	if err != nil {
+		if evidence != nil && evidence.missed {
+			s.startLoopEvidence(src.Store, 0)
+		}
 		if errors.Is(err, timeline.ErrActivityRebuildRequired) {
 			s.queueActivityRebuild()
 		}
