@@ -168,20 +168,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Check for test reruns
-        if: always()
-        id: check-reruns
-        shell: bash
-        run: |
-          for report in gotestsum/*-reruns.txt; do
-            if [ -s "$report" ]; then
-              echo "reruns=true" >> "$GITHUB_OUTPUT"
-              break
-            fi
-          done
-
       - name: Upload test events
-        if: failure() || github.run_attempt > 1 || steps.check-reruns.outputs.reruns == 'true'
+        if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-cli-e2e-${{ matrix.goarch }}-attempt-${{ github.run_attempt }}
@@ -399,17 +387,8 @@ jobs:
           reports: gotestsum/*.json
           suite: linux
 
-      - name: Check for test reruns
-        if: always()
-        id: check-unsharded-reruns
-        shell: bash
-        run: |
-          if [ -s gotestsum/unsharded-reruns.txt ]; then
-            echo "reruns=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Upload test events
-        if: failure() || github.run_attempt > 1 || steps.check-unsharded-reruns.outputs.reruns == 'true'
+        if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-unsharded-attempt-${{ github.run_attempt }}
@@ -598,20 +577,8 @@ jobs:
       - name: Test
         run: make test TEST_TIMEOUT=39m
 
-      - name: Check for test reruns
-        if: always()
-        id: check-reruns
-        shell: bash
-        run: |
-          for report in gotestsum/*-reruns.txt; do
-            if [ -s "$report" ]; then
-              echo "reruns=true" >> "$GITHUB_OUTPUT"
-              break
-            fi
-          done
-
       - name: Upload test events
-        if: failure() || github.run_attempt > 1 || steps.check-reruns.outputs.reruns == 'true'
+        if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-macos-attempt-${{ github.run_attempt }}
@@ -971,7 +938,7 @@ jobs:
           $packages = go list -tags "fts5 sqlite_vec" ./... |
             Where-Object { $_ -notin $separatePackages }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows.json --rerun-fails=0 --rerun-fails-report gotestsum/windows-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows.json" `
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows.json --rerun-fails=0 --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows.json" `
             --packages "$packages" -- -shuffle=on -timeout 20m -tags "fts5 sqlite_vec"
 
       - name: Upload test events
@@ -1097,20 +1064,8 @@ jobs:
           CGO_CFLAGS: "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
         run: >-
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-slow.json --rerun-fails=0 --rerun-fails-report gotestsum/windows-slow-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows-slow.json"
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-slow.json --rerun-fails=0 --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows-slow.json"
           --packages "./internal/api ./internal/importer ./scripts" -- -shuffle=on -timeout 9m -tags "fts5 sqlite_vec"
-
-      - name: Check for test reruns
-        if: always()
-        id: check-reruns
-        shell: bash
-        run: |
-          for report in gotestsum/*-reruns.txt; do
-            if [ -s "$report" ]; then
-              echo "reruns=true" >> "$GITHUB_OUTPUT"
-              break
-            fi
-          done
 
       - name: Compare with affected tests
         if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
@@ -1123,7 +1078,7 @@ jobs:
           suite: windows-slow
 
       - name: Upload test events
-        if: failure() || github.run_attempt > 1 || steps.check-reruns.outputs.reruns == 'true'
+        if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-windows-slow-attempt-${{ github.run_attempt }}
@@ -1206,7 +1161,7 @@ jobs:
         shell: pwsh
         env: *windows-test-env
         run: |
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-additional.json --rerun-fails=0 --rerun-fails-report gotestsum/windows-additional-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows-additional.json" `
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-additional.json --rerun-fails=0 --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows-additional.json" `
             --packages "${{ matrix.extra_packages }}" -- -shuffle=on -timeout 20m -tags "fts5 sqlite_vec"
 
       - name: Compare with affected tests
@@ -1348,21 +1303,12 @@ jobs:
       # the Makefile comment for the arithmetic.
       - name: Test (pgvector-tagged)
         run: >-
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/pgvector.json --rerun-fails=0 --rerun-fails-report gotestsum/pgvector-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/pgvector.json"
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/pgvector.json --rerun-fails=0 --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/pgvector.json"
           --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/... ./internal/evalcmd ./internal/daemonanalytics ./internal/repaircmd ./internal/identitycmd" --
           -shuffle=on -timeout 82m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1
 
-      - name: Check for test reruns
-        if: always()
-        id: check-pgvector-reruns
-        shell: bash
-        run: |
-          if [ -s gotestsum/pgvector-reruns.txt ]; then
-            echo "reruns=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Upload test events
-        if: failure() || github.run_attempt > 1 || steps.check-pgvector-reruns.outputs.reruns == 'true'
+        if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-pgvector-attempt-${{ github.run_attempt }}
@@ -1449,20 +1395,8 @@ jobs:
       - name: Test (PostgreSQL)
         run: make test-pg-shipped-unsharded TEST_TIMEOUT=24m EXCLUDE_PKGS="${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && env.PG_MOVED_PKGS || '' }}"
 
-      - name: Check for test reruns
-        if: always()
-        id: check-reruns
-        shell: bash
-        run: |
-          for report in gotestsum/*-reruns.txt; do
-            if [ -s "$report" ]; then
-              echo "reruns=true" >> "$GITHUB_OUTPUT"
-              break
-            fi
-          done
-
       - name: Upload test events
-        if: failure() || github.event_name == 'workflow_dispatch' || github.run_attempt > 1 || steps.check-reruns.outputs.reruns == 'true'
+        if: failure() || github.event_name == 'workflow_dispatch' || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-pg-shipped-unsharded-attempt-${{ github.run_attempt }}
@@ -1580,16 +1514,8 @@ jobs:
         if: ${{ matrix.name == 'pg_extra' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
         run: make test-pg-packages PKGS="$PG_MOVED_PKGS" TEST_TIMEOUT=24m
 
-      - name: Check for additional test reruns
-        if: always() && matrix.name == 'pg_extra'
-        id: check-pg-packages-reruns
-        run: |
-          if [ -s gotestsum/pg-packages-reruns.txt ]; then
-            echo "reruns=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Upload additional test events
-        if: ${{ matrix.name == 'pg_extra' && (failure() || github.event_name == 'workflow_dispatch' || github.run_attempt > 1 || steps.check-pg-packages-reruns.outputs.reruns == 'true') }}
+        if: ${{ matrix.name == 'pg_extra' && (failure() || github.event_name == 'workflow_dispatch' || github.run_attempt > 1) }}
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-pg-packages-attempt-${{ github.run_attempt }}
@@ -1601,17 +1527,8 @@ jobs:
         if: ${{ !cancelled() && matrix.name == 'api' && steps.postgres-shards.outcome != 'skipped' }}
         run: make test-pg-nocgo TEST_TIMEOUT=5m
 
-      - name: Check for test reruns
-        if: always()
-        id: check-pg-nocgo-reruns
-        shell: bash
-        run: |
-          if [ -s gotestsum/pg-nocgo-reruns.txt ]; then
-            echo "reruns=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Upload test events
-        if: ${{ matrix.name == 'api' && (failure() || github.run_attempt > 1 || steps.check-pg-nocgo-reruns.outputs.reruns == 'true') }}
+        if: ${{ matrix.name == 'api' && (failure() || github.run_attempt > 1) }}
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-pg-nocgo-attempt-${{ github.run_attempt }}
