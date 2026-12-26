@@ -2,12 +2,12 @@ import type { SearchCoverageValue } from '../search/modes';
 import type { ChipTone } from '@kenn-io/kit-ui';
 
 import type { EmbeddingStatus, OperationLaneStatus, Status } from '../api/generated/models';
-import { BUILD_VISUAL_CONSENT, OPERATION_SETUP, operationStateChip, type OperationSetup } from '../operations/labels';
+import { BUILD_VISUAL_CONSENT, VISUAL_MODELS_DOWNLOAD, OPERATION_SETUP, operationStateChip, type OperationSetup } from '../operations/labels';
 
 /** What the one button on a row does. */
 export type OverviewAction =
   | OperationSetup
-  | { kind: 'start'; id: 'messages' | 'visual_build' | 'visual_resume' | 'carddav_sync'; label: string; consent?: string; resumable?: boolean }
+  | { kind: 'start'; id: 'messages' | 'visual_build' | 'visual_resume' | 'carddav_sync'; label: string; consent?: string; confirms?: boolean; resumable?: boolean }
   | { kind: 'sources' };
 
 export interface OverviewRow {
@@ -100,7 +100,7 @@ export function overviewRows(
     action: !on('visual_embedding')
       ? setup('visual_embedding')
       : visual && visualActions.includes('visual_build')
-        ? { kind: 'start', id: 'visual_build', label: 'Build visual index', consent: visual.local ? undefined : BUILD_VISUAL_CONSENT }
+        ? { kind: 'start', id: 'visual_build', label: 'Build visual index', consent: visual.local ? VISUAL_MODELS_DOWNLOAD : BUILD_VISUAL_CONSENT, confirms: !visual.local }
         : visualActions.includes('visual_resume')
           ? { kind: 'start', id: 'visual_resume', label: 'Resume visual index' }
           : undefined,

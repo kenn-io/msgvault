@@ -141,12 +141,16 @@ describe('FilesWorkspace', () => {
     });
     await fireEvent.click(await screen.findByRole('switch', { name: 'Visual search' }));
     expect(screen.queryByLabelText('Query image')).toBeNull();
+    expect(screen.queryByText('Visual query')).toBeNull();
+    const download = 'Downloads any missing photo models (about 650 MB).';
+    expect(screen.getByText(download)).toBeDefined();
     expect(screen.queryByText('The query is sent to the configured visual embedding provider.')).toBeNull();
 
     const query = screen.getByRole('searchbox', { name: 'Search attachment pixels' });
     await fireEvent.input(query, { target: { value: 'dog on the beach' } });
     await fireEvent.keyDown(query, { key: 'Enter' });
     await screen.findByText(`${notice} Showing files that match your other filters.`);
+    expect(screen.queryByText(download)).toBeNull();
     await screen.findByText('fixture.pdf');
 
     const grid = screen.getByRole('grid', { name: 'Files results' });

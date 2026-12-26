@@ -2,7 +2,7 @@
   import { Button, Chip } from '@kenn-io/kit-ui';
 
   import {
-    BUILD_VISUAL_CONSENT,
+    BUILD_VISUAL_CONSENT, VISUAL_MODELS_DOWNLOAD,
     OPERATION_ACTION_LABELS,
     OPERATION_KIND_LABELS,
     RELATED_STATUS_LABELS,
@@ -35,6 +35,7 @@
   const stateChip = $derived(operationStateChip(detail.state));
   // An unread status may mean a hosted provider, so only a built-in status drops the warning.
   const warned = $derived(detail.supported_actions.includes('visual_build') && !visualStatus?.local);
+  const buildNote = $derived(warned ? BUILD_VISUAL_CONSENT : VISUAL_MODELS_DOWNLOAD);
 </script>
 
 <section class="detail" aria-label="Operation run detail">
@@ -85,11 +86,11 @@
           tone="info"
           label={actionPending === action ? `${OPERATION_ACTION_LABELS[action]}…` : OPERATION_ACTION_LABELS[action]}
           disabled={actionPending !== null}
-          ariaDescribedby={action === 'visual_build' && warned ? consentID : undefined}
+          ariaDescribedby={action === 'visual_build' ? consentID : undefined}
           onclick={() => onAction(action, action === 'visual_build' && warned)}
         />
       {/each}
-      {#if warned}<p id={consentID} class="muted consent">{BUILD_VISUAL_CONSENT}</p>{/if}
+      {#if detail.supported_actions.includes('visual_build')}<p id={consentID} class="muted consent">{buildNote}</p>{/if}
     </div>
   {/if}
 </section>

@@ -8,3 +8,4 @@
 
 <span>Ready: {readiness.ready}</span>
 <span>Local: {readiness.local}</span>
+<span>Download unannounced: {readiness.downloadUnannounced}</span>

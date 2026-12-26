@@ -1100,9 +1100,9 @@ it('requests a built-in visual build without consent and warns if the provider b
     }
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
-  const button = await screen.findByRole('button', { name: 'Build visual index, Visual search' });
+  const description = 'Downloads any missing photo models (about 650 MB).';
+  const button = await screen.findByRole('button', { name: 'Build visual index, Visual search', description });
   expect(screen.queryByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.')).toBeNull();
-  expect(button.getAttribute('aria-describedby')).toBeNull();
   await fireEvent.click(button);
   await waitFor(() => expect(body).toEqual({ consent: false }));
   await screen.findByText('Your search provider changed. Start again to confirm the upload.');

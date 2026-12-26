@@ -74,6 +74,7 @@
   import { rebaseVirtualScroll, RowGeometry, tableViewportHeight } from '../../theme/preferences.svelte';
   import { formatBytes } from '../../util/format';
   import { reportError, reportAction, reportSearch, reportWhenVisible } from '../../telemetry/actions';
+  import { VISUAL_MODELS_DOWNLOAD } from '../../operations/labels';
   import { visualReadiness } from '../../search/visual-ready.svelte';
   import RowKind from '../explore/RowKind.svelte';
   import FileFilters from './FileFilters.svelte';
@@ -555,6 +556,7 @@
         else failPaging(message);
       } else if (visual?.local && body.visual_query && response.status === 503 && isVisualNotReady(responseError)) {
         visualNotice = message;
+        visual.downloadUnannounced = false;
         loading = true;
         return requestPage(currentGeneration, undefined, signal);
       } else if (response.status === 503 && isCacheUnavailable(responseError)) {
@@ -585,6 +587,7 @@
       return false;
     }
     if (!cursor) {
+      if (visual && body.visual_query) visual.downloadUnannounced = false;
       reportWhenVisible(() => reportSearch(client, requestPredicate.query ?? '', requestPredicate.search_mode ?? 'full_text', searchSubmitted && !body.visual_query && !body.visual_image_base64 ? (result.files ?? []).length : undefined), signal);
       if (body.visual_query || body.visual_image_base64) reportWhenVisible(() => {
         if (searchSubmitted && (result.files ?? []).length === 0) void reportAction(client, 'search_empty', 'search_type', 'semantic');
@@ -950,7 +953,7 @@
         oncompositionstart={() => clearTimeout(visualQueryDebounce)}
         oncompositionend={(event) => commitVisualQuery((event.target as HTMLInputElement).value)}
       >
-        Visual query
+        {#if !visual?.local}Visual query{/if}
         <SearchInput
           value={visualQueryDraft}
           ariaLabel="Search attachment pixels"
@@ -974,6 +977,8 @@
           <Button size="sm" surface="outline" label="Remove query image" onclick={removeVisualImage} />
         {/if}
         <span class="hosted-disclosure">The query is sent to the configured visual embedding provider.</span>
+      {:else if visual.downloadUnannounced}
+        <span class="hosted-disclosure">{VISUAL_MODELS_DOWNLOAD}</span>
       {/if}
     {/if}
   </div>

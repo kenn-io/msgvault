@@ -7,20 +7,23 @@ export const visualReadinessKey = Symbol('visual-readiness');
 export class VisualReadiness extends IntegrationReadiness {
   // The built-in model: searching before an index is active starts its setup.
   local = $state(false);
+  // Built-in, no active index, and no search on this page has reported on the models yet.
+  downloadUnannounced = $state(false);
 
   constructor(client: APIClient) {
-    let setLocal: () => void = () => undefined;
+    let setLocal: (indexed: boolean) => void = () => undefined;
     super(async signal => {
       // A 503 also covers daemon initialization, so it stays inconclusive.
       const { data, response } = await getVisualAttachmentStatus({ ...client, signal });
       if (!response.ok) return undefined;
-      if (data?.local) {
-        setLocal();
+      // A retired index waits for a daemon restart, so a search can't start setup.
+      if (data?.local && data.generation?.state !== 'retired') {
+        setLocal(data.generation?.state === 'active');
         return true;
       }
       return data?.generation?.state === 'active' && data.generation.consented ? true : undefined;
     });
-    setLocal = () => { this.local = true; };
+    setLocal = indexed => { this.local = true; this.downloadUnannounced = !indexed; };
   }
 }
 
