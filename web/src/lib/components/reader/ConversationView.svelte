@@ -424,6 +424,8 @@
       allDayDate: allDayDate(message.calendar),
       snippet: message.snippet,
       messageType: message.message_type,
+      replyToMessageId: message.reply_to_message_id,
+      reactions: message.reactions,
       relatedMessageId: message.related_message_id,
       fromMe: message.is_from_me,
       isDraft: message.is_draft,

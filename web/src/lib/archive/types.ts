@@ -1,3 +1,5 @@
+import type { MessageReaction } from '../api/generated/models';
+
 export type ArchiveSearchMode = 'fts' | 'vector' | 'hybrid';
 
 export type ArchiveFilterValue = string | number | boolean | string[];
@@ -60,6 +62,8 @@ export interface ArchiveMessageDetail extends ArchiveMessageSummary {
   senderParticipantID?: number;
   recipientParticipants?: { display: string; participantID: number }[];
   messageType?: string;
+  replyToMessageId?: number;
+  reactions?: MessageReaction[];
   relatedMessageId?: number;
   /** The archive owner sent this message. */
   fromMe?: boolean;
