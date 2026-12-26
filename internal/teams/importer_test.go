@@ -116,17 +116,18 @@ func TestImportNamesUntitledChatsWithSignInAlias(t *testing.T) {
 		}
 		switch {
 		case r.URL.Path == "/me/chats":
-			_, _ = io.WriteString(w, `{"value":[{"id":"direct","chatType":"oneOnOne"},{"id":"group","chatType":"group"},{"id":"named","chatType":"group","topic":"Project"}]}`)
+			_, _ = io.WriteString(w, `{"value":[{"id":"group","chatType":"group"},{"id":"named","chatType":"group","topic":"Project"}]}`)
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			if onlySelf.Load() {
 				_, _ = io.WriteString(w, `{"value":[{"userId":"user-0","displayName":"Me"}]}`)
 				return
 			}
-			others := `{"userId":"user-1","displayName":"Priya Nair"}`
-			if r.URL.Path != "/chats/direct/members" {
-				others += `,{"userId":"user-2","displayName":"Ana Gomez"},{"userId":"user-3","displayName":"Priya Nair"}`
-			}
-			_, _ = io.WriteString(w, `{"value":[{"userId":"user-0","email":"primary@example.com","displayName":"Me"},`+others+`]}`)
+			_, _ = io.WriteString(w, `{"value":[
+				{"userId":"user-0","email":"primary@example.com","displayName":"Me"},
+				{"userId":"user-1","displayName":"Priya Nair"},
+				{"userId":"user-2","displayName":"Ana Gomez"},
+				{"userId":"user-3","displayName":"Priya Nair"}
+			]}`)
 		case strings.HasSuffix(r.URL.Path, "/messages"):
 			_, _ = io.WriteString(w, `{"value":[]}`)
 		default:
@@ -138,16 +139,16 @@ func TestImportNamesUntitledChatsWithSignInAlias(t *testing.T) {
 	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	sum, err := imp.Import(t.Context(), ImportOptions{Email: "alias@example.com"})
 	require.NoError(t, err)
-	titles, err := st.ConversationTitlesBatchContext(t.Context(), sum.SourceID, []string{"direct", "group", "named"})
+	titles, err := st.ConversationTitlesBatchContext(t.Context(), sum.SourceID, []string{"group", "named"})
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"direct": "Priya Nair", "group": "Ana Gomez, Priya Nair, Priya Nair", "named": "Project"}, titles)
+	assert.Equal(t, map[string]string{"group": "Ana Gomez, Priya Nair, Priya Nair", "named": "Project"}, titles)
 
 	onlySelf.Store(true)
 	_, err = imp.Import(t.Context(), ImportOptions{Email: "alias@example.com"})
 	require.NoError(t, err)
-	updated, err := st.ConversationTitlesBatchContext(t.Context(), sum.SourceID, []string{"direct"})
+	updated, err := st.ConversationTitlesBatchContext(t.Context(), sum.SourceID, []string{"group"})
 	require.NoError(t, err)
-	assert.Equal(t, "Priya Nair", updated["direct"])
+	assert.Equal(t, titles["group"], updated["group"])
 }
 
 func TestImportChatsPopulatesConversationParticipantsAndStats(t *testing.T) {

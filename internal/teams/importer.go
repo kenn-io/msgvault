@@ -296,7 +296,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if err != nil {
 			return err
 		}
-		chatComplete := merr == nil
+		chatComplete := true
 		var toRecips []recipientRef
 		if merr == nil {
 			toRecips = make([]recipientRef, 0, len(members))
@@ -311,8 +311,11 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 				}
 				toRecips = append(toRecips, recipientRef{ID: pid, Name: m.DisplayName})
 			}
-		} else if err := recordFailure(ch, "members", merr, "", false); err != nil {
-			return err
+		} else {
+			chatComplete = false
+			if err := recordFailure(ch, "members", merr, "", false); err != nil {
+				return err
+			}
 		}
 		chatOpts := opts
 		chatOpts.MediaConversation = attachmentpolicy.Conversation{
