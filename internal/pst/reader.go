@@ -331,15 +331,15 @@ func readRecipients(msg *pstlib.Message, entry *MessageEntry) error {
 		return nil
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("find recipient table: %w", err)
 	}
 	heap, err := msg.File.GetHeapOnNodeFromLocalDescriptor(descriptor)
 	if err != nil {
-		return err
+		return fmt.Errorf("open recipient heap: %w", err)
 	}
 	locals, err := msg.File.GetLocalDescriptorsFromIdentifier(descriptor.LocalDescriptorsIdentifier)
 	if err != nil {
-		return err
+		return fmt.Errorf("read recipient descriptors: %w", err)
 	}
 	const recipientType, displayName, smtpAddress, emailAddress = 0x0C15, 0x3001, 0x39FE, 0x3003
 	table, err := msg.File.GetTableContext(heap, locals, recipientType, displayName, smtpAddress, emailAddress)
@@ -347,7 +347,7 @@ func readRecipients(msg *pstlib.Message, entry *MessageEntry) error {
 		return nil
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("read recipient table: %w", err)
 	}
 	var lists [4][]mail.Address // MAPI recipient types: 1 To, 2 Cc, 3 Bcc.
 	for _, row := range table.Properties {
@@ -359,7 +359,7 @@ func readRecipients(msg *pstlib.Message, entry *MessageEntry) error {
 				continue
 			}
 			if err != nil {
-				return err
+				return fmt.Errorf("open recipient property %#x: %w", prop.ID, err)
 			}
 			switch prop.ID {
 			case recipientType:
@@ -372,7 +372,7 @@ func readRecipients(msg *pstlib.Message, entry *MessageEntry) error {
 				other, err = reader.GetString()
 			}
 			if err != nil && !eris.Is(err, pstlib.ErrPropertyTypeMismatch) {
-				return err
+				return fmt.Errorf("read recipient property %#x: %w", prop.ID, err)
 			}
 		}
 		kind &= 0x0FFFFFFF // Ignore resend flags in the high bits.
