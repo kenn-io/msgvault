@@ -612,7 +612,7 @@
             {:else if column === 'size'}
               <span data-mono>{formatBytes(row.attachment_size)}</span>
             {/if}
-            <!-- On its own line, so it neither clips the cell's text nor is clipped by it. -->
+            <!-- On its own line on a desktop, so it neither clips the cell's text nor is clipped by it. -->
             {#if column === markColumn && isDeletedFromSource(row)}<span class="deleted-line"><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
           </td>
         {/each}{/if}
@@ -1044,6 +1044,10 @@
     /* With Kind the only column, the mark sits beside the checkbox, across the row. */
     .data-row .cell--kind:has(.deleted-line) { display: flex; grid-column: 1 / -1; justify-self: start; gap: var(--control-gap); }
     .cell--kind:has(.deleted-line) :global(.row-kind) { width: 16px; }
+    /* A card's height is fixed, so the mark shares the subject's line. */
+    .data-row .cell--title:has(.deleted-line) { display: flex; align-items: center; gap: var(--space-2); }
+    .cell--title:has(.deleted-line) > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .cell--title .deleted-line { flex: none; margin-bottom: 0; }
     .data-row .cell--people { grid-area: people; font-weight: 500; }
     .data-row .cell--time { grid-area: time; font-size: var(--font-size-xs); }
     .cell--attachments { grid-area: att; }

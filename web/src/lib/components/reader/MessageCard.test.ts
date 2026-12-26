@@ -55,7 +55,8 @@ describe('MessageCard', () => {
     const recipients = document.querySelector('.recipients')!;
     expect(recipients.compareDocumentPosition(screen.getByText('Deleted from source')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await rerender({ message: detail({ deletedFromSource: true }), expanded: false });
-    expect(screen.getByText('Deleted from source')).toBeTruthy();
+    // Read out, but with no chip taking width from the date.
+    expect(screen.getByText('Deleted from source').classList.contains('kit-sr-only')).toBe(true);
     await rerender({ message: detail(), expanded: false });
     expect(screen.queryByText('Deleted from source')).toBeNull();
   });

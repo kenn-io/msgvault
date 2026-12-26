@@ -188,7 +188,8 @@
     <IdentityAvatar label={message.sender || '?'} size={24} />
     <span class="collapsed-sender">{senderName || 'Unknown sender'}</span>
     {#if message.isDraft}<Chip size="xs" tone="warning">Draft</Chip>{/if}
-    {#if message.deletedFromSource}<Chip size="xs" tone="danger">Deleted from source</Chip>{/if}
+    <!-- Unseen: a visible chip pushes the date off a narrow row. -->
+    {#if message.deletedFromSource}<span class="kit-sr-only">Deleted from source</span>{/if}
     {#if isMail && firstRecipient}
       <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
     {/if}
