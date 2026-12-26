@@ -589,13 +589,8 @@
                 />
               {/if}
             {:else if column === 'title'}
-              {@const deleted = isDeletedFromSource(row)}
-              {#if row.is_draft || deleted}
-                <span class="marked-title">
-                  <strong>{row.title || '(untitled)'}</strong>
-                  {#if row.is_draft}<Chip size="xs" tone="warning">Draft</Chip>{/if}
-                  {#if deleted}<Chip size="xs" tone="danger">Deleted from source</Chip>{/if}
-                </span>
+              {#if row.is_draft}
+                <span class="marked-title"><strong>{row.title || '(untitled)'}</strong><Chip size="xs" tone="warning">Draft</Chip></span>
               {:else}
                 <strong>{row.title || '(untitled)'}</strong>
               {/if}
@@ -618,7 +613,7 @@
               <span data-mono>{formatBytes(row.attachment_size)}</span>
             {/if}
             <!-- On its own line, so it neither clips the cell's text nor is clipped by it. -->
-            {#if column === markColumn && column !== 'title' && isDeletedFromSource(row)}<span class="deleted-line"><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
+            {#if column === markColumn && isDeletedFromSource(row)}<span class="deleted-line"><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
           </td>
         {/each}{/if}
       </tr>
@@ -1032,9 +1027,12 @@
       grid-template-areas: 'kind people att time' 'title title title title' 'excerpt excerpt excerpt excerpt';
     }
     .selection-cell { grid-area: kind; z-index: 1; }
-    .data-row:hover .selection-cell ~ .cell--kind, .data-row:focus-within .selection-cell ~ .cell--kind, .everything-table.selection-mode .selection-cell ~ .cell--kind { visibility: hidden; }
+    .data-row:hover .selection-cell ~ .cell--kind :global(.row-kind), .data-row:focus-within .selection-cell ~ .cell--kind :global(.row-kind), .everything-table.selection-mode .selection-cell ~ .cell--kind :global(.row-kind) { visibility: hidden; }
     .data-row .cell--kind { grid-area: kind; justify-self: center; color: var(--artifact-ink); }
     .cell--kind :global(.row-kind__label) { display: none; }
+    /* With Kind the only column, the mark sits beside the checkbox, across the row. */
+    .data-row .cell--kind:has(.deleted-line) { display: flex; grid-column: 1 / -1; justify-self: start; gap: var(--control-gap); }
+    .cell--kind:has(.deleted-line) :global(.row-kind) { width: 16px; }
     .data-row .cell--people { grid-area: people; font-weight: 500; }
     .data-row .cell--time { grid-area: time; font-size: var(--font-size-xs); }
     .cell--attachments { grid-area: att; }

@@ -70,6 +70,8 @@ describe('EverythingTable', () => {
     });
     const marked = screen.getByText('Deleted from source').closest('tr')!;
     expect(marked.textContent).toContain('Gone');
+    // Its own line, so it takes no width from the subject.
+    if (layout === 'table') expect(screen.getByText('Deleted from source').closest('.deleted-line')?.closest('td')?.classList).toContain('cell--title');
     if (layout === 'table') {
       expect(marked.textContent).not.toContain('unknown');
       expect(screen.getByText('Kept').closest('tr')?.textContent).toContain('Inbox unknown · Read status unknown');
