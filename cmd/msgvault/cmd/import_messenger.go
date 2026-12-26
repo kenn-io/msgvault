@@ -139,18 +139,11 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), `
   Warning: no messages matched --me %q (slug: %q).
   The --me value must match the slug of your display name in the export.
-
-  Importing again with a different --me creates a second account and saves the same messages twice.
-  If --me was wrong every time you imported into this account, first remove the account with
-  msgvault remove-account, using the same archive as this import:
-
-    Account: %q
-    Source type: facebook_messenger
-
-  Then import all of its exports again with the correct --me.
-
-  Otherwise, keep this account. The export may not include any messages you sent.
-`, importMessengerMe, fbmessenger.Slug(fbmessenger.StripDomain(importMessengerMe)), importMessengerMe)
+  If it doesn't, find this account's ID with 'msgvault account list' and run
+  'msgvault account remove --source-id <ID>' before importing your exports again.
+  Otherwise every message will be saved twice.
+  Keep the account if --me is right or matched messages in an earlier import.
+`, importMessengerMe, fbmessenger.Slug(fbmessenger.StripDomain(importMessengerMe)))
 	}
 
 	return rebuildCacheAfterWrite(ctx, dbPath, state)

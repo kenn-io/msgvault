@@ -77,7 +77,7 @@ func TestImportMessenger_JSON_EndToEnd(t *testing.T) {
 		tmp := t.TempDir()
 		out := run(t, tmp, "Test.User@facebook.messenger")
 		assert.Contains(out, "Import complete", "stdout missing Import complete")
-		assert.NotContains(out, "remove-account")
+		assert.NotContains(out, "account remove")
 
 		st, err := store.Open(filepath.Join(tmp, "msgvault.db"))
 		require.NoError(err, "open store")
@@ -90,20 +90,11 @@ func TestImportMessenger_JSON_EndToEnd(t *testing.T) {
 		assert.Equal(1, n, "self participant count")
 	})
 
-	t.Run("warning distinguishes invisible characters in the account", func(t *testing.T) {
-		out := run(t, t.TempDir(), "test.\u200euser@facebook.messenger")
-		assert.Contains(t, out, `Account: "test.\u200euser@facebook.messenger"`)
-	})
-
 	t.Run("unmatched me warns before reimport", func(t *testing.T) {
 		out := run(t, t.TempDir(), "Wrong.Name@facebook.messenger")
 		assert.Contains(t, out, `no messages matched --me "Wrong.Name@facebook.messenger" (slug: "wrong.name")`)
-		assert.Contains(t, out, "creates a second account and saves the same messages twice")
-		assert.Contains(t, out, "If --me was wrong every time you imported into this account")
-		assert.Contains(t, out, "msgvault remove-account, using the same archive as this import")
-		assert.Contains(t, out, `Account: "Wrong.Name@facebook.messenger"`)
-		assert.Contains(t, out, "Source type: facebook_messenger")
-		assert.Contains(t, out, "Otherwise, keep this account")
+		assert.Contains(t, out, "'msgvault account remove --source-id <ID>' before importing")
+		assert.Contains(t, out, "Keep the account if --me is right")
 	})
 }
 
