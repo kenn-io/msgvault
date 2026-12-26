@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
+	"github.com/mooijtech/go-pst/v6/pkg/properties"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mime"
@@ -32,6 +34,37 @@ func openIntegrationStore(t *testing.T) *store.Store {
 	tmp := t.TempDir()
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
 	return st
+}
+
+func TestImportPst_RecipientAddressesWithoutHeaders(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	extract := extractPstMessage
+	t.Cleanup(func() { extractPstMessage = extract })
+	var address string
+	extractPstMessage = func(msg *pstlib.Message, folder string, limit int64) (*pstreader.MessageEntry, error) {
+		if props, ok := msg.Properties.(*properties.Message); ok {
+			// Use the original To header as an independent source for the search.
+			if original, err := mail.ReadMessage(strings.NewReader(props.GetTransportMessageHeaders())); err == nil {
+				to, err := original.Header.AddressList("To")
+				if err == nil && len(to) == 1 && to[0].Name != "" && !strings.Contains(props.GetDisplayTo(), "@") {
+					address = to[0].Address
+				}
+			}
+			props.TransportMessageHeaders = nil
+		}
+		return extract(msg, folder, limit)
+	}
+
+	_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "work@example.test", AttachmentsDir: t.TempDir()})
+	require.NoError(t, err)
+	require.NotEmpty(t, address)
+	hits, _, err := st.SearchMessagesQuery(search.Parse("to:"+address), 0, 10)
+	require.NoError(t, err)
+	assert.Len(t, hits, 1)
+
+	var placeholders int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_recipients WHERE recipient_type IN ('to', 'cc', 'bcc') AND email_address LIKE '%@pst.invalid'`).Scan(&placeholders))
+	assert.Zero(t, placeholders)
 }
 
 // TestImportPst_SupportPST imports the real support.pst fixture and asserts

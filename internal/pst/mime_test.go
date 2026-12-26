@@ -645,3 +645,68 @@ func TestPstMixedRecipients(t *testing.T) {
 	assert.Equal(t, "Bob Lee", parsed.To[0].Name)
 	assert.Equal(t, "casey@example.test", parsed.To[1].Email)
 }
+
+func TestBuildRFC5322_RecipientTable(t *testing.T) {
+	alice := mail.Address{Name: "Alice", Address: "alice@example.test"}
+	bob := mail.Address{Name: "Bob", Address: "Bob@pst.invalid"}
+	for _, tc := range []struct {
+		name string
+		msg  MessageEntry
+		want map[string][]mail.Address
+	}{
+		{
+			"semicolon in name",
+			MessageEntry{to: []mail.Address{{Name: "Lee; Alice", Address: alice.Address}}},
+			map[string][]mail.Address{"To": {{Name: "Lee; Alice", Address: alice.Address}}},
+		},
+		{
+			"quoted address as name",
+			MessageEntry{to: []mail.Address{{Name: "'alice@example.test'", Address: alice.Address}}},
+			map[string][]mail.Address{"To": {{Address: alice.Address}}},
+		},
+		{
+			"Exchange name only",
+			MessageEntry{to: []mail.Address{alice, {Name: "Bob", Address: recipientAddress("", "/O=Org/CN=Bob")}}},
+			map[string][]mail.Address{"To": {alice, bob}},
+		},
+		{
+			"missing table name",
+			MessageEntry{to: []mail.Address{alice, {}}, DisplayTo: "ALICE; Bob"},
+			map[string][]mail.Address{"To": {alice, bob}},
+		},
+		{
+			"independent lists",
+			MessageEntry{DisplayTo: "Bob", cc: []mail.Address{alice}, bcc: []mail.Address{{Address: "hidden@example.test"}}},
+			map[string][]mail.Address{"To": {bob}, "Cc": {alice}, "Bcc": {{Address: "hidden@example.test"}}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := BuildRFC5322(&tc.msg, nil)
+			require.NoError(t, err)
+			msg, err := mail.ReadMessage(bytes.NewReader(raw))
+			require.NoError(t, err)
+			for header, want := range tc.want {
+				got, err := msg.Header.AddressList(header)
+				require.NoError(t, err)
+				require.Len(t, got, len(want))
+				for i := range want {
+					assert.Equal(t, want[i], *got[i])
+				}
+			}
+		})
+	}
+}
+
+func TestRecipientAddress(t *testing.T) {
+	const other = "other@example.test"
+	const dn = "/O=Org/CN=alice@example.test"
+	for _, tc := range []struct{ smtp, other, want string }{
+		{" 'alice@example.test' ", other, "alice@example.test"},
+		{"", dn, ""},
+		{"", other, other},
+		{"invalid", other, other},
+		{dn, other, other},
+	} {
+		assert.Equal(t, tc.want, recipientAddress(tc.smtp, tc.other), tc.smtp)
+	}
+}

@@ -229,14 +229,14 @@ func writeSynthesizedHeaders(buf *bytes.Buffer, msg *MessageEntry) {
 		writeHeader(buf, "From", formatNamedParticipant(name))
 	}
 
-	if msg.DisplayTo != "" {
-		writeHeader(buf, "To", formatDisplayList(msg.DisplayTo))
+	if list := formatDisplayList(msg.DisplayTo, msg.to); list != "" {
+		writeHeader(buf, "To", list)
 	}
-	if msg.DisplayCc != "" {
-		writeHeader(buf, "Cc", formatDisplayList(msg.DisplayCc))
+	if list := formatDisplayList(msg.DisplayCc, msg.cc); list != "" {
+		writeHeader(buf, "Cc", list)
 	}
-	if msg.DisplayBcc != "" {
-		writeHeader(buf, "Bcc", formatDisplayList(msg.DisplayBcc))
+	if list := formatDisplayList(msg.DisplayBcc, msg.bcc); list != "" {
+		writeHeader(buf, "Bcc", list)
 	}
 
 	t := msg.SentAt
@@ -421,13 +421,37 @@ func formatMailbox(name, address string) string {
 	return formatAddr(name, quoted[1:len(quoted)-1])
 }
 
-func formatDisplayList(display string) string {
-	parts := strings.Split(display, ";")
-	cleaned := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
+func formatDisplayList(display string, recipients []mail.Address) string {
+	cleaned := make([]string, 0, len(recipients))
+	missing := len(recipients) == 0
+	for _, r := range recipients {
+		switch {
+		case r.Address != "":
+			if strings.EqualFold(unquoteBareAddress(r.Name), r.Address) {
+				r.Name = ""
+			}
+			cleaned = append(cleaned, formatMailbox(r.Name, r.Address))
+		case r.Name != "":
+			cleaned = append(cleaned, formatNamedParticipant(r.Name))
+		default:
+			missing = true
+		}
+	}
+	if !missing {
+		return strings.Join(cleaned, ", ")
+	}
+	// A blank row has no identity. Keep display names the table didn't supply.
+next:
+	for part := range strings.SplitSeq(display, ";") {
+		p := strings.TrimSpace(part)
 		if p == "" {
 			continue
+		}
+		address := unquoteBareAddress(p)
+		for _, r := range recipients {
+			if strings.EqualFold(p, r.Name) || strings.EqualFold(address, r.Address) {
+				continue next
+			}
 		}
 		cleaned = append(cleaned, formatNamedParticipant(p))
 	}

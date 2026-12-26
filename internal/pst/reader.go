@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
+	"net/mail"
 	"os"
 	"slices"
 	"strings"
@@ -97,8 +99,9 @@ type MessageEntry struct {
 	SenderEmail       string
 	SenderAddressType string // "SMTP" or "EX" (Exchange DN)
 
+	to, cc, bcc []mail.Address
+
 	// DisplayTo/Cc/Bcc are semicolon-separated display names from MAPI.
-	// Email addresses must be parsed from TransportHeaders when available.
 	DisplayTo  string
 	DisplayCc  string
 	DisplayBcc string
@@ -305,6 +308,12 @@ func ExtractMessage(msg *pstlib.Message, folderPath string, maxBodyBytes int64) 
 		CreationTime:      unixNanoToTime(props.GetCreationTime()),
 	}
 
+	if entry.TransportHeaders == "" {
+		if err := readRecipients(msg, entry); err != nil {
+			slog.Warn("using PST display names after recipient table read failed", "entry_id", entry.EntryID, "error", err)
+		}
+	}
+
 	bodyHTML, err := readHTMLBody(msg, props.GetBodyHtml(), maxBodyBytes)
 	if err != nil {
 		return entry, err
@@ -314,6 +323,74 @@ func ExtractMessage(msg *pstlib.Message, folderPath string, maxBodyBytes int64) 
 	}
 	entry.BodyHTML = bodyHTML
 	return entry, nil
+}
+
+func readRecipients(msg *pstlib.Message, entry *MessageEntry) error {
+	descriptor, err := pstlib.FindLocalDescriptor(0x692, msg.LocalDescriptors)
+	if eris.Is(err, pstlib.ErrLocalDescriptorNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	heap, err := msg.File.GetHeapOnNodeFromLocalDescriptor(descriptor)
+	if err != nil {
+		return err
+	}
+	locals, err := msg.File.GetLocalDescriptorsFromIdentifier(descriptor.LocalDescriptorsIdentifier)
+	if err != nil {
+		return err
+	}
+	const recipientType, displayName, smtpAddress, emailAddress = 0x0C15, 0x3001, 0x39FE, 0x3003
+	table, err := msg.File.GetTableContext(heap, locals, recipientType, displayName, smtpAddress, emailAddress)
+	if eris.Is(err, pstlib.ErrTableContextNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var lists [4][]mail.Address // MAPI recipient types: 1 To, 2 Cc, 3 Bcc.
+	for _, row := range table.Properties {
+		var kind int32
+		var name, smtp, other string
+		for _, prop := range row {
+			reader, err := table.GetPropertyReader(prop, locals...)
+			if eris.Is(err, pstlib.ErrPropertyNoData) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			switch prop.ID {
+			case recipientType:
+				kind, err = reader.GetInteger32()
+			case displayName:
+				name, err = reader.GetString()
+			case smtpAddress:
+				smtp, err = reader.GetString()
+			case emailAddress:
+				other, err = reader.GetString()
+			}
+			if err != nil && !eris.Is(err, pstlib.ErrPropertyNoData) {
+				return err
+			}
+		}
+		if kind >= 1 && kind <= 3 {
+			lists[kind] = append(lists[kind], mail.Address{Name: strings.TrimSpace(name), Address: recipientAddress(smtp, other)})
+		}
+	}
+	entry.to, entry.cc, entry.bcc = lists[1], lists[2], lists[3]
+	return nil
+}
+
+func recipientAddress(smtp, other string) string {
+	for _, value := range []string{smtp, other} {
+		value = unquoteBareAddress(strings.TrimSpace(value))
+		if addr, err := mail.ParseAddress(value); err == nil && !isExchangeDN(addr.Address) {
+			return addr.Address
+		}
+	}
+	return ""
 }
 
 var errAttachmentTooLarge = errors.New("attachment exceeds size limit")
