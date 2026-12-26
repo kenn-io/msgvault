@@ -418,9 +418,7 @@ func (m Model) peopleActivityLines() []string {
 	if len(m.peopleState.activity) == 0 && !m.peopleState.activityLoading {
 		return []string{" No activity found for this contact"}
 	}
-	displayTime := func(entry query.EntryRow) time.Time {
-		return textutil.InDisplayZone(entry.OccurredAt, "", m.peopleState.location)
-	}
+	displayTime := m.peopleActivityTime
 	start, end := m.peopleActivityWindow(len(m.peopleState.activity))
 	memberIDs := contactMemberIDs(m.peopleState.contact)
 	lines := []string{" Activity", ""}
@@ -461,6 +459,14 @@ func (m Model) peopleActivityLines() []string {
 		}
 	}
 	return lines
+}
+
+// peopleActivityTime keeps an all-day event on its own date.
+func (m Model) peopleActivityTime(entry query.EntryRow) time.Time {
+	if entry.AllDayDate != "" {
+		return entry.OccurredAt.UTC()
+	}
+	return textutil.InDisplayZone(entry.OccurredAt, "", m.peopleState.location)
 }
 
 func (m Model) peopleActivityDataRows() int {

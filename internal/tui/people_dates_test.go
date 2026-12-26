@@ -1,12 +1,15 @@
 package tui
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 )
@@ -73,12 +76,24 @@ func TestPeopleActivityGroupsLocalDayAcrossPages(t *testing.T) {
 	m.peopleState.location = peopleDateModel(t).peopleState.location
 	m.peopleState.tab = peopleTabActivity
 	midnight := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, err := w.Write([]byte(`{"rows":[
+			{"key":"calendar:3","message_type":"calendar_event","occurred_at":"2026-12-09T02:30:00Z"},
+			{"key":"calendar:2","message_type":"calendar_event","occurred_at":"2026-12-09T00:00:00Z","all_day_date":"2026-12-09"}
+		],"next_cursor":"next"}`))
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+	engine, err := daemonclient.NewEngine(daemonclient.Config{URL: server.URL, AllowInsecure: true})
+	require.NoError(t, err)
+	page, err := daemonclient.NewPeopleBrowser(engine).ListActivity(t.Context(), peoplebrowser.ActivityPageRequest{ParticipantID: contact.ID, Limit: 2})
+	require.NoError(t, err)
+	require.Len(t, page.Rows, 2)
+	assert.Equal(t, "2026-12-09", page.Rows[1].AllDayDate)
 	msg := peopleActivityLoadedMsg{
 		requestID: m.peopleState.requestID, participantID: contact.ID, presentationGeneration: m.presentationGeneration,
-		page: &peoplebrowser.ActivityPage{NextCursor: "next", Rows: []query.EntryRow{
-			{Key: "email:3", OccurredAt: midnight.Add(150 * time.Minute)},
-			{Key: "calendar:2", OccurredAt: midnight, AllDayDate: "2026-12-09"},
-		}},
+		page: page,
 	}
 	m = sendMsg(t, m, msg)
 	msg.append, msg.cursor = true, "next"
@@ -87,10 +102,10 @@ func TestPeopleActivityGroupsLocalDayAcrossPages(t *testing.T) {
 	lines := m.peopleActivityLines()
 	require.Len(t, lines, 8)
 	assert.Equal(t, " 2026-12-08", lines[2])
-	assert.Equal(t, "   │", lines[4])
-	assert.Equal(t, "   │", lines[6])
+	assert.Equal(t, " 2026-12-09", lines[4])
+	assert.Equal(t, " 2026-12-08", lines[6])
 	assert.Contains(t, lines[3], "● 21:30")
-	assert.Contains(t, lines[5], "● 19:00")
+	assert.Contains(t, lines[5], "● 00:00")
 	assert.Contains(t, lines[7], "● 18:00")
 }
 
