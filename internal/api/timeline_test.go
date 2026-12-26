@@ -529,8 +529,13 @@ func TestFillsUncheckedMailWithCompleteCoverage(t *testing.T) {
 			srv := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
 			t.Cleanup(func() { shutdownLoopServer(t, srv) })
 			if endpoint == "loops" {
-				fixture := loopFixture{f: f, router: srv.Router()}
-				assert.False(t, fixture.list(t, "").CoverageIncomplete)
+				rec := httptest.NewRecorder()
+				srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/loops", nil))
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+				var list LoopListResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
+				assert.False(t, list.CoverageIncomplete)
 			} else {
 				projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
 				require.NoError(t, err)

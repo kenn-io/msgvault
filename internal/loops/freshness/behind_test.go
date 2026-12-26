@@ -24,10 +24,7 @@ import (
 func TestListLoopsBehindSources(t *testing.T) {
 	f := storetest.New(t)
 	now := time.Now().UTC().Truncate(time.Second)
-	const owner, alex, sam = storetest.OwnerAddress, "alex@example.test", "sam@example.test"
-	f.PersistEmail(storetest.EmailSpec{Thread: "owed", From: owner, To: []string{alex}, Body: "Hello", SentAt: now.Add(-10 * 24 * time.Hour)})
-	f.PersistEmail(storetest.EmailSpec{Thread: "owed", From: alex, To: []string{owner}, Subject: "Contract draft", Body: "Can you send the contract?", SentAt: now.Add(-5 * 24 * time.Hour)})
-	f.PersistEmail(storetest.EmailSpec{Thread: "asked", From: owner, To: []string{sam}, Subject: "Lunch Friday?", Body: "Are you free?", SentAt: now.Add(-20 * 24 * time.Hour)})
+	storetest.PersistOpenLoops(f, now)
 
 	newRouter := func(cfg *config.Config, st api.MessageStore, sched api.SyncScheduler) http.Handler {
 		t.Helper()
