@@ -177,6 +177,17 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			imp.progress.OnError(fmt.Errorf("ensure conversation %s: %w", sourceConvID, err))
 			continue
 		}
+		if sourceConvID != chat.RawString {
+			lidConvID, exists, err := imp.store.LookupConversationIDContext(ctx, source.ID, chat.RawString)
+			if err == nil && exists {
+				err = imp.store.CarryConversationExclusionContext(ctx, lidConvID, conversationID)
+			}
+			if err != nil {
+				summary.Errors++
+				imp.progress.OnError(fmt.Errorf("keep policy of conversation %s: %w", chat.RawString, err))
+				continue
+			}
+		}
 
 		imp.progress.OnChatStart(chat.RawString, chatTitle(chat), 0)
 

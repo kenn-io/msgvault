@@ -139,6 +139,21 @@ func (s *Store) carryMovedMessageOverridesTx(ctx context.Context, tx *loggedTx, 
 	return err
 }
 
+// CarryConversationExclusionContext keeps an excluded chat excluded when its
+// new messages go to another conversation. An importer calls it before it
+// writes them, because no archived message moves that would carry the choice.
+func (s *Store) CarryConversationExclusionContext(ctx context.Context, from, to int64) error {
+	carry := func(tx *loggedTx) error {
+		return s.carryMovedMessageOverridesTx(ctx, tx, []movedMessageRoom{{from: from, to: to}})
+	}
+	// Most calls have nothing to carry and do not need the exclusive lock.
+	err := s.withReadSnapshotContext(ctx, carry)
+	if !errors.Is(err, errMoveExcludedConversation) {
+		return err
+	}
+	return s.withConversationPolicyWrite(ctx, carry)
+}
+
 // withAttributionPolicyRetryTxContext runs fn in an attribution transaction and
 // retries once under the exclusive conversation policy lock if a message moves
 // out of an excluded conversation into a destination that must inherit the

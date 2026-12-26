@@ -1009,6 +1009,27 @@ func marshalMessageRaw(msg *messageRow, body string) ([]byte, error) {
 	return rawJSON, nil
 }
 
+// keepRenamedChatExcluded carries the user's exclusion to a chat that macOS
+// renamed. A resumed import does not read the older messages again, so the
+// newest of them shows which conversation the chat had before.
+func (c *Client) keepRenamedChatExcluded(ctx context.Context, s *store.Store, sourceID, chatROWID, convID int64) error {
+	var older sql.NullInt64
+	if err := c.db.QueryRowContext(ctx,
+		`SELECT MAX(message_id) FROM chat_message_join WHERE chat_id = ? AND message_id <= ?`,
+		chatROWID, c.afterROWID,
+	).Scan(&older); err != nil {
+		return fmt.Errorf("find earlier message of chat %d: %w", chatROWID, err)
+	}
+	if !older.Valid {
+		return nil
+	}
+	previous, ok, err := s.ConversationIDOfMessageContext(ctx, sourceID, strconv.FormatInt(older.Int64, 10))
+	if err != nil || !ok || previous == convID {
+		return err
+	}
+	return s.CarryConversationExclusionContext(ctx, previous, convID)
+}
+
 // ensureConversation gets or creates a conversation for the chat,
 // resolving participants and setting the title.
 func (c *Client) ensureConversation(
@@ -1063,6 +1084,11 @@ func (c *Client) ensureConversation(
 	)
 	if err != nil {
 		return 0, false, err
+	}
+	if c.afterROWID > 0 && msg.ChatROWID != nil {
+		if err := c.keepRenamedChatExcluded(ctx, s, sourceID, *msg.ChatROWID, convID); err != nil {
+			return 0, false, err
+		}
 	}
 	// Purge trusts the stored roster size, so refresh it for every chat the run sees.
 	if msg.ChatROWID != nil {

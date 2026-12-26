@@ -161,7 +161,10 @@ func TestMoveMessageKeepsExcludedConversation(t *testing.T) {
 						SourceID: srcID, ConversationID: destConv, SourceMessageID: "moved", MessageType: msgType,
 					},
 				})
-				return err
+				if err != nil {
+					return err
+				}
+				return st.SetReplyToContext(ctx, srcID, "moved", "dest-preexisting")
 			})
 			require.NoError(t, err)
 		},

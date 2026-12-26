@@ -261,6 +261,44 @@ func TestImportDirectChatPhoneToLidKeepsColdPolicy(t *testing.T) {
 	}
 }
 
+func TestImportMappedLidKeepsColdPolicyForNewMessagesOnly(t *testing.T) {
+	const lidJID, phoneJID = "987654321012345@lid", "12025550125@s.whatsapp.net"
+	const tables = `
+		CREATE TABLE jid (_id INTEGER PRIMARY KEY, user TEXT, server TEXT, raw_string TEXT);
+		CREATE TABLE chat (_id INTEGER PRIMARY KEY, jid_row_id INTEGER UNIQUE, hidden INTEGER, subject TEXT, sort_timestamp INTEGER);
+		CREATE TABLE message (_id INTEGER PRIMARY KEY, chat_row_id INTEGER, from_me INTEGER, key_id TEXT, sender_jid_row_id INTEGER, timestamp INTEGER, message_type INTEGER, text_data TEXT, status INTEGER, starred INTEGER);
+		CREATE TABLE message_media (message_row_id INTEGER PRIMARY KEY, mime_type TEXT, media_caption TEXT, file_size INTEGER, file_path TEXT, width INTEGER, height INTEGER, media_duration INTEGER);
+		INSERT INTO jid VALUES (4, '12025550125', 's.whatsapp.net', '12025550125@s.whatsapp.net'), (6, '987654321012345', 'lid', '987654321012345@lid');
+		INSERT INTO chat VALUES (30, 6, 0, NULL, 2000);`
+	st := testutil.NewTestStore(t)
+	opts := DefaultOptions()
+	opts.Phone = "+12025550123"
+	importBackup := func(rows string) int64 {
+		path := filepath.Join(t.TempDir(), "msgstore.db")
+		db, err := sql.Open("sqlite3", path)
+		require.NoError(t, err)
+		_, err = db.ExecContext(t.Context(), tables+rows)
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+		summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+		require.NoError(t, err)
+		require.Zero(t, summary.Errors)
+		return summary.SourceID
+	}
+	source := importBackup(`INSERT INTO message VALUES (100, 30, 0, 'msg-old', 6, 1700000001000, 0, 'first private message', 0, 0);`)
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), source, lidJID, conversationpolicy.Cold))
+
+	importBackup(`
+		CREATE TABLE jid_map (lid_row_id INTEGER PRIMARY KEY, jid_row_id INTEGER);
+		INSERT INTO jid_map VALUES (6, 4);
+		INSERT INTO chat VALUES (10, 4, 0, NULL, 1000);
+		INSERT INTO message VALUES (101, 30, 0, 'msg-new', 6, 1700000002000, 0, 'second private message', 0, 0);`)
+
+	conv, tier := whatsappMessageTier(t, st, source, "msg-new")
+	assert.Equal(t, phoneJID, conv)
+	assert.Equal(t, "cold", tier)
+}
+
 func TestImportAppleLidToPhoneKeepsColdPolicy(t *testing.T) {
 	chatPath := filepath.Join(t.TempDir(), "ChatStorage.sqlite")
 	execAppleFixture(t, chatPath, appleFixtureSchema+`

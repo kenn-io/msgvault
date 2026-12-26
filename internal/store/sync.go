@@ -275,11 +275,12 @@ func (s *Store) withSourceWriteTxContext(
 					return err
 				}
 			}
-			tx.conversationPolicyShared = true
 			if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
 				return err
 			}
 		}
+		// The exclusive fence covers the shared one for nested writes.
+		tx.conversationPolicyShared = true
 		if err := s.lockSyncSourceTx(ctx, tx, sourceID); err != nil {
 			return err
 		}

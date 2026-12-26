@@ -7913,6 +7913,19 @@ func (s *Store) LookupConversationIDContext(ctx context.Context, sourceID int64,
 	return id, true, nil
 }
 
+// ConversationIDOfMessageContext returns the conversation that holds an archived message.
+func (s *Store) ConversationIDOfMessageContext(ctx context.Context, sourceID int64, sourceMessageID string) (int64, bool, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT conversation_id FROM messages WHERE source_id = ? AND source_message_id = ?`,
+		sourceID, sourceMessageID,
+	).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	return id, err == nil, err
+}
+
 // ConversationMessageSender summarizes one archived sender in a conversation.
 type ConversationMessageSender struct {
 	ParticipantID int64

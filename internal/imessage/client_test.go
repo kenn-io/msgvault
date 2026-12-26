@@ -1731,12 +1731,16 @@ func TestImportRenamedChatGUIDKeepsColdPolicy(t *testing.T) {
 		oldGUID = "iMessage;-;+15555550102"
 		newGUID = "any;-;+15555550102"
 	)
-	for _, saved := range []bool{true, false} {
-		name := "configured"
-		if saved {
-			name = "saved"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		saved, resumed bool
+	}{
+		{"saved", true, false},
+		{"configured", false, false},
+		{"saved, resumed", true, true},
+		{"configured, resumed", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			path, db := testutil.NewIMessageChatDB(t)
 			_, err := db.ExecContext(t.Context(), `
 				UPDATE handle SET id = '+15555550102' WHERE ROWID = 1;
@@ -1754,12 +1758,12 @@ func TestImportRenamedChatGUIDKeepsColdPolicy(t *testing.T) {
 
 			client1, err := NewClient(t.Context(), path)
 			require.NoError(t, err)
-			_, err = client1.Import(t.Context(), st, src.ID)
+			first, err := client1.Import(t.Context(), st, src.ID)
 			require.NoError(t, err)
 			require.NoError(t, client1.Close())
 
 			settings := conversationpolicy.DefaultSettings()
-			if saved {
+			if tc.saved {
 				require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, oldGUID, conversationpolicy.Cold))
 			} else {
 				settings.Overrides = []conversationpolicy.Override{{
@@ -1784,6 +1788,11 @@ func TestImportRenamedChatGUIDKeepsColdPolicy(t *testing.T) {
 			client2, err := NewClient(t.Context(), path)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = client2.Close() })
+			wantConv1 := newGUID
+			if tc.resumed {
+				client2.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
+				wantConv1 = oldGUID
+			}
 			_, err = client2.Import(t.Context(), st, src.ID)
 			require.NoError(t, err)
 
@@ -1802,7 +1811,7 @@ func TestImportRenamedChatGUIDKeepsColdPolicy(t *testing.T) {
 
 			conv1, tier1 := tierOf("1")
 			conv2, tier2 := tierOf("2")
-			assert.Equal(t, newGUID, conv1)
+			assert.Equal(t, wantConv1, conv1)
 			assert.Equal(t, newGUID, conv2)
 			assert.Equal(t, "cold", tier1)
 			assert.Equal(t, "cold", tier2)
