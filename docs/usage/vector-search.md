@@ -67,7 +67,8 @@ archives require explicit setup.
 MsgVault restores missing model files and reconnects if the built-in server
 stops or moves. It checks every minute and retries failed downloads.
 Meanwhile keyword search keeps working, and hybrid search returns keyword
-matches with a warning.
+matches with a warning. If you haven't configured a provider in MsgVault, hybrid
+search may ask you to retry until the download finishes.
 
 If another app recorded an embedding server for MsgVault to use, MsgVault uses
 that server in place of the built-in one under the same conditions, and

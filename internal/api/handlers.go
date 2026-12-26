@@ -1448,10 +1448,18 @@ func (s *Server) executeFTSSearch(
 		err      error
 	)
 	if !parsedQuery.IsEmpty() || parsedQuery.HasOperators() {
-		messages, total, err = s.searchMessages(r.Context(), parsedQuery, offset, pageSize)
+		if searcher, ok := s.store.(ctxMessageSearcher); ok {
+			messages, total, err = searcher.SearchMessagesQueryContext(r.Context(), parsedQuery, offset, pageSize)
+		} else {
+			messages, total, err = s.store.SearchMessagesQuery(parsedQuery, offset, pageSize)
+		}
 	}
 	if err != nil {
-		s.writeSearchFailure(w, searchText, err)
+		if s.writeIfContextError(w, err) {
+			return
+		}
+		s.logger.Error("search failed", "query", searchText, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Search failed")
 		return
 	}
 
@@ -1474,23 +1482,6 @@ func (s *Server) executeFTSSearch(
 		PageSize:       pageSize,
 		Messages:       summaries,
 	})
-}
-
-func (s *Server) searchMessages(
-	ctx context.Context, parsed *search.Query, offset, limit int,
-) ([]store.APIMessage, int64, error) {
-	if searcher, ok := s.store.(ctxMessageSearcher); ok {
-		return searcher.SearchMessagesQueryContext(ctx, parsed, offset, limit)
-	}
-	return s.store.SearchMessagesQuery(parsed, offset, limit)
-}
-
-func (s *Server) writeSearchFailure(w http.ResponseWriter, searchText string, err error) {
-	if s.writeIfContextError(w, err) {
-		return
-	}
-	s.logger.Error("search failed", "query", searchText, "error", err)
-	writeError(w, http.StatusInternalServerError, "internal_error", "Search failed")
 }
 
 func parseSearchQueryRequest(r *http.Request, queryText string) *search.Query {
@@ -1583,7 +1574,7 @@ func (s *Server) handleHybridSearch(
 ) {
 	hybridEngine, backend, vectorCfg := s.vectorComponents()
 	if hybridEngine == nil {
-		s.answerWithoutTextSearch(w, r, q, parsed, structuredFilter.ConversationID, mode, offset, pageSize, scope)
+		s.writeVectorUnavailable(w)
 		return
 	}
 	ctx := r.Context()
@@ -1611,49 +1602,6 @@ func (s *Server) handleHybridSearch(
 		mode, explain, offset, pageSize, includeMatches, minScore,
 		scope, start, false,
 	)
-}
-
-// answerWithoutTextSearch answers a hybrid search with keyword matches while
-// the local model downloads. It reports vector search unavailable for any other
-// request, including one with a filter that word search cannot apply.
-func (s *Server) answerWithoutTextSearch(
-	w http.ResponseWriter, r *http.Request, q string, parsed *search.Query,
-	conversationID *int64, mode string, offset, pageSize int, scope cliScope,
-) {
-	_, filtered := firstPresentQueryParam(r, autoFallbackRejectedFilterParamNames)
-	if mode != exploreSearchModeHybrid || filtered || len(parsed.TextTerms) == 0 || !s.downloadingTextModel() {
-		s.writeVectorUnavailable(w)
-		return
-	}
-	start := time.Now()
-	parsed = query.MergeFilterIntoQuery(parsed, query.MessageFilter{ConversationID: conversationID})
-	messages, total, err := s.searchMessages(r.Context(), parsed, offset, pageSize)
-	if err != nil {
-		s.writeSearchFailure(w, q, err)
-		return
-	}
-	summaries := make([]MessageSummary, len(messages))
-	for i, m := range messages {
-		summaries[i] = toMessageSummary(m)
-	}
-	if !s.maskMessageSummaries(w, r, summaries, nil) {
-		return
-	}
-	items := make([]hybridSearchItem, len(summaries))
-	for i, summary := range summaries {
-		items[i] = hybridSearchItem{MessageSummary: summary}
-	}
-	writeJSON(w, http.StatusOK, hybridSearchResponse{
-		Query:            q,
-		Mode:             mode,
-		Returned:         len(items),
-		HasMore:          int64(offset+len(items)) < total,
-		ScopeLabel:       scope.displayName(),
-		ScopeSourceCount: len(scope.sourceIDs()),
-		TookMS:           time.Since(start).Milliseconds(),
-		Results:          items,
-		Warnings:         []string{"The local search model is downloading and being restored; showing keyword matches only."},
-	})
 }
 
 // buildHybridFilter resolves the vector filter for a hybrid query and writes an

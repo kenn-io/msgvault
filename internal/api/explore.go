@@ -1743,7 +1743,7 @@ func (s *Server) resolveExploreVectorSearch(
 		return spec, request.CandidateSnapshotID, true
 	}
 	hybridEngine, _, _ := s.vectorComponents()
-	if hybridEngine == nil && (request.SearchMode != exploreSearchModeHybrid || !s.downloadingTextModel()) {
+	if hybridEngine == nil {
 		s.writeVectorUnavailable(w)
 		return query.SearchSpec{}, "", false
 	}
@@ -1768,12 +1768,12 @@ func (s *Server) resolveExploreVectorSearch(
 		// context to active-only, so the lexical branch must resolve the
 		// same population instead of the requested (possibly unrestricted)
 		// scope. deletion:deleted never reaches here — it was rejected above.
-		lexicalSpec, _, ok = s.resolveExploreSearchWith(ctx, w, ExploreHTTPRequest{
+		lexicalSpec, _, ok = s.resolveExploreSearch(ctx, w, ExploreHTTPRequest{
 			Query: search.Format(parsed), SearchMode: exploreSearchModeFullText,
 			Filters: withActiveDeletionFilter(request.Filters), Timezone: request.Timezone,
-		}, requireIndex && hybridEngine == nil)
-		if !ok || hybridEngine == nil {
-			return lexicalSpec, "", ok
+		})
+		if !ok {
+			return query.SearchSpec{}, "", false
 		}
 	}
 	// Mirror the lexical resolver's pushdown semantics: request source and

@@ -1119,20 +1119,8 @@ func TestLocalEmbeddingsFollowDownload(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:1234"
 	w := httptest.NewRecorder()
 	f.server.Router().ServeHTTP(w, req)
-	req.URL.RawQuery = "q=orchard&mode=hybrid"
-	keyword := httptest.NewRecorder()
-	f.server.Router().ServeHTTP(keyword, req)
 	close(resume)
 	require.ErrorContains(t, <-done, "offline")
-	t.Run("hybrid", func(t *testing.T) {
-		require.Equal(t, http.StatusOK, keyword.Code, keyword.Body.String())
-		var body struct {
-			Results []api.MessageSummary `json:"results"`
-		}
-		require.NoError(t, json.Unmarshal(keyword.Body.Bytes(), &body))
-		require.Len(t, body.Results, 1)
-		assert.Equal(t, "Orchard", body.Results[0].Subject)
-	})
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Contains(t, w.Body.String(), "vector_initializing")
 	assert.Contains(t, w.Body.String(), "downloading")
