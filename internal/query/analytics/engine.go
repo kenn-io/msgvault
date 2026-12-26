@@ -12,6 +12,7 @@ import (
 // Engine adds the archive's analytical views to the DuckDB message engine.
 type Engine struct {
 	*query.DuckDBEngine
+
 	firstPage atomic.Pointer[explorePage]
 
 	// exploreFastPathDisabled forces Explore and SearchFiles onto the
