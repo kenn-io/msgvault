@@ -959,19 +959,37 @@ func TestLocalEmbeddingsRestoreGranite(t *testing.T) {
 	f.controller.handle = f.handle
 	require.NotNil(t, f.handle.vf)
 	require.Empty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
-	for _, mode := range []string{"auto", "vector"} {
-		req := httptest.NewRequestWithContext(f.ctx, http.MethodGet, "/api/v1/search?q=orchard&mode="+mode, nil)
-		req.Header.Set("Authorization", "Bearer owner")
-		req.RemoteAddr = "127.0.0.1:1234"
-		w := httptest.NewRecorder()
-		f.server.Router().ServeHTTP(w, req)
-		if mode == "auto" {
-			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-			assert.Contains(t, w.Body.String(), "Orchard")
-		} else {
-			require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
-			assert.Contains(t, w.Body.String(), "being restored")
+	for _, mode := range []string{"auto", "vector", "hybrid"} {
+		t.Run(mode, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(f.ctx, http.MethodGet, "/api/v1/search?q=orchard&mode="+mode, nil)
+			req.Header.Set("Authorization", "Bearer owner")
+			req.RemoteAddr = "127.0.0.1:1234"
+			w := httptest.NewRecorder()
+			f.server.Router().ServeHTTP(w, req)
+			if mode != "vector" {
+				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				assert.Contains(t, w.Body.String(), "Orchard")
+				if mode == "hybrid" {
+					var body struct {
+						Warnings []string `json:"warnings"`
+					}
+					require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+					assert.Contains(t, strings.Join(body.Warnings, " "), "being restored")
+				}
+			} else {
+				require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+				assert.Contains(t, w.Body.String(), "being restored")
+			}
+		})
+	}
+	filesMissing := false
+	f.controller.inspect = func(_ context.Context, opts embedlocal.Options) (embedlocal.Status, error) {
+		if filesMissing {
+			assert.True(t, opts.SkipOllama)
+			assert.Equal(t, embedlocal.Granite30MModel, opts.Model)
+			return embedlocal.Status{DownloadBytes: 290000000}, nil
 		}
+		return embedlocal.Status{}, nil
 	}
 	f.controller.install = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
 		release, ok := f.controller.gate.BeginWorkContext(ctx)
@@ -979,7 +997,7 @@ func TestLocalEmbeddingsRestoreGranite(t *testing.T) {
 		release()
 		assert.Equal(t, embedlocal.Granite30MModel, opts.Model)
 		assert.True(t, opts.SkipGPUPacks)
-		missing = false
+		missing, filesMissing = false, false
 		return embedlocal.Installation{Executable: "restored"}, nil
 	}
 	require.True(t, f.controller.repairNeeded(f.ctx))
@@ -988,6 +1006,13 @@ func TestLocalEmbeddingsRestoreGranite(t *testing.T) {
 	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
 	require.NoError(t, err)
 	assert.NotEmpty(t, results)
+
+	t.Run("files deleted while server stays up", func(t *testing.T) {
+		filesMissing = true
+		require.True(t, f.controller.repairNeeded(f.ctx))
+		require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+		assert.False(t, filesMissing)
+	})
 
 	building, err := f.handle.vf.Backend.CreateGeneration(f.ctx, "other", 384, "unfinished")
 	require.NoError(t, err)
