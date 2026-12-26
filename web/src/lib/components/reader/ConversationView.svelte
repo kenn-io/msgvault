@@ -395,7 +395,7 @@
         return;
       }
       messages = messages.map((entry) =>
-        entry.id === id ? { ...entry, body: data.body, body_html: data.body_html, body_omitted: false } : entry,
+        entry.id === id ? { ...entry, body: data.body, body_html: data.body_html, body_omitted: false, deleted_at: data.deleted_at } : entry,
       );
     } catch (requestError) {
       if (requestGeneration !== generation) return;
@@ -427,6 +427,7 @@
       relatedMessageId: message.related_message_id,
       fromMe: message.is_from_me,
       isDraft: message.is_draft,
+      deletedFromSource: Boolean(message.deleted_at),
       bodyOmitted: message.body_omitted,
       linkedMessageIds: message.linked_message_ids,
       body: message.body,
