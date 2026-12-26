@@ -903,7 +903,8 @@ func aggregateStatsSearchKeyCondition(groupBy ViewType, keyConditions string) st
 		scope := "mr_key.recipient_type IN ('to', 'cc', 'bcc')"
 		if groupBy == ViewSenderNames {
 			scope = "mr_key.recipient_type = 'from'"
-		} else if groupBy == ViewRecipients {
+		}
+		if groupBy == ViewRecipients {
 			scope += " AND p_key.email_address IS NOT NULL AND " + store.FullParticipantValueWhere("p_key.id", "'email'", "p_key.email_address")
 		}
 		return fmt.Sprintf(`EXISTS (
