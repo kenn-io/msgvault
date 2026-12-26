@@ -763,37 +763,6 @@ func TestColdListIncludesOldestEligibleLoopBeforeEvidenceCap(t *testing.T) {
 	assert.Equal(oldest, result.Loops[0].Anchor.ID, "the first partial response must include the oldest eligible question")
 }
 
-func persistChatQuestion(t *testing.T, f *storetest.Fixture, provider, replyBody string) (question, reply int64) {
-	t.Helper()
-	require := require.New(t)
-	source, err := f.Store.GetOrCreateSourceContext(t.Context(), provider, me)
-	require.NoError(err)
-	require.NoError(f.Store.AddAccountIdentity(source.ID, me, "manual"))
-	owner := f.EnsureParticipant(me, "", "example.com")
-	friend := f.EnsureParticipant(alex, "", "example.test")
-	conversation, err := f.Store.EnsureConversationWithType(source.ID, "chat-question", "direct_chat", "Question")
-	require.NoError(err)
-	require.NoError(f.Store.EnsureConversationParticipant(conversation, owner, "member"))
-	require.NoError(f.Store.EnsureConversationParticipant(conversation, friend, "member"))
-	persist := func(sender int64, key, body string, age time.Duration) int64 {
-		t.Helper()
-		id, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
-			Message: &store.Message{
-				SourceID: source.ID, ConversationID: conversation, MessageType: provider, SourceMessageID: key,
-				SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: ago(age), Valid: true},
-			},
-			BodyText: sql.NullString{String: body, Valid: true},
-		})
-		require.NoError(err)
-		return id
-	}
-	question = persist(friend, "question", "What happened to my pinned post?", 5*day)
-	if replyBody != "" {
-		reply = persist(owner, "reply", replyBody, 4*day)
-	}
-	return question, reply
-}
-
 func addChatQuestion(t *testing.T, f *storetest.Fixture, id string, outgoing bool, metadata string) int64 {
 	t.Helper()
 	require := require.New(t)
@@ -826,7 +795,7 @@ func TestListChatDoesNotReadMIMEOriginal(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := storetest.New(t)
-	question, _ := persistChatQuestion(t, f, "whatsapp", "")
+	question, _ := f.PersistChatQuestion("whatsapp", ago(5*day), "")
 	counted := &countingStore{Store: f.Store}
 
 	result, err := loops.List(t.Context(), counted, loops.Options{}, now)
@@ -868,7 +837,7 @@ func TestListChatDeletionMarker(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			f := storetest.New(t)
-			question, reply := persistChatQuestion(t, f, provider, "You deleted this message.")
+			question, reply := f.PersistChatQuestion(provider, ago(5*day), "You deleted this message.")
 			// Version 5 counted the deletion notice as a substantive reply.
 			const previousVersion = 5<<20 | preprocess.LoopEvidenceTextVersion<<10 | mime.AutomationEvidenceVersion
 			_, token, _, err := f.Store.LoopMessageEvidenceContext(t.Context(), reply, previousVersion)
