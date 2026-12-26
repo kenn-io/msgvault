@@ -1414,7 +1414,7 @@ dimension = 768
 
 func TestSetupProvidersLocalSkipsVoyage(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
-		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
 			f := newSetupProvidersFixture(t, setupProvidersMinimalConfig+fmt.Sprintf("\n[vector.multimodal]\nprovider = \"voyage\"\nenabled = %t\n", enabled))
 			f.env[setupVoyageKeyEnv] = setupProvidersTestKey
 			f.writeVisualManifest(t, filepath.Join(f.dir, setupVoyageManifestName), voyage.CapabilityQueryText)
