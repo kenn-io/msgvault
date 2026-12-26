@@ -978,6 +978,16 @@ func TestLocalEmbeddingsRestoreGranite(t *testing.T) {
 					}
 					require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 					assert.Contains(t, strings.Join(body.Warnings, " "), "being restored")
+				} else {
+					var body api.SearchResult
+					require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+					assert.Equal(t, "fts", body.Mode)
+					assert.Equal(t, "embedding_unavailable", body.FallbackReason)
+					req.URL.RawQuery += "&source_ids=1"
+					w = httptest.NewRecorder()
+					f.server.Router().ServeHTTP(w, req)
+					assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+					assert.Contains(t, w.Body.String(), "unsupported_filter_mode")
 				}
 			} else {
 				require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
@@ -1109,8 +1119,20 @@ func TestLocalEmbeddingsFollowDownload(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:1234"
 	w := httptest.NewRecorder()
 	f.server.Router().ServeHTTP(w, req)
+	req.URL.RawQuery = "q=orchard&mode=hybrid"
+	keyword := httptest.NewRecorder()
+	f.server.Router().ServeHTTP(keyword, req)
 	close(resume)
 	require.ErrorContains(t, <-done, "offline")
+	t.Run("hybrid", func(t *testing.T) {
+		require.Equal(t, http.StatusOK, keyword.Code, keyword.Body.String())
+		var body struct {
+			Results []api.MessageSummary `json:"results"`
+		}
+		require.NoError(t, json.Unmarshal(keyword.Body.Bytes(), &body))
+		require.Len(t, body.Results, 1)
+		assert.Equal(t, "Orchard", body.Results[0].Subject)
+	})
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Contains(t, w.Body.String(), "vector_initializing")
 	assert.Contains(t, w.Body.String(), "downloading")

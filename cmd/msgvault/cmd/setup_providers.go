@@ -1350,22 +1350,22 @@ func writeSetupProvidersResult(
 		env.consent = deps.consentState(ctx, loaded)
 	}
 	report := buildLaneReport(loaded, env)
-	if applied && plan.migrateText {
-		for i := range report.Lanes {
-			if report.Lanes[i].Lane == laneTextSearch {
-				report.Lanes[i].Next = []string{"msgvault embeddings status"}
+	for i := range report.Lanes {
+		status := &report.Lanes[i]
+		if applied && plan.migrateText {
+			if status.Lane == laneTextSearch {
+				status.Next = []string{"msgvault embeddings status"}
 			}
-			if report.Lanes[i].Lane == lanePersonSearch && loaded.Vector.People.Enabled {
-				report.Lanes[i].Next = nil
-				report.Lanes[i].Reason = "Review people search consent after the new message index is active."
+			if status.Lane == lanePersonSearch && loaded.Vector.People.Enabled {
+				status.Next = nil
+				status.Reason = "Review people search consent after the new message index is active."
 			}
 		}
-	}
-	for _, lane := range plan.Lanes {
-		if lane.local && lane.Action == planActionPending && !loaded.Vector.Enabled {
-			for i := range report.Lanes {
-				if report.Lanes[i].Lane == lane.Lane {
-					report.Lanes[i].State, report.Lanes[i].Reason, report.Lanes[i].Next = laneStatePending, lane.Reason, lane.next
+		for _, lane := range plan.Lanes {
+			if lane.Lane == status.Lane && lane.local && lane.Action == planActionPending {
+				status.Reason = lane.Reason
+				if !loaded.Vector.Enabled {
+					status.State, status.Next = laneStatePending, lane.next
 				}
 			}
 		}

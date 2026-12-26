@@ -1688,13 +1688,12 @@ func (s *Server) executeHybridSearch(
 
 	scoped := !filter.IsEmpty()
 	hits, meta, err := hybridEngine.Search(searchCtx, req)
+	if err == nil && allowFallback && len(meta.Warnings) > 0 {
+		return "embedding_unavailable", false
+	}
 	if err != nil {
-		phase := meta.FailedPhase
-		if phase == "" {
-			phase = "retrieval"
-		}
 		diag := SearchPhaseDiagnostics{
-			Phase:            phase,
+			Phase:            cmp.Or(meta.FailedPhase, "retrieval"),
 			Accelerator:      meta.Accelerator,
 			TookMS:           time.Since(start).Milliseconds(),
 			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),

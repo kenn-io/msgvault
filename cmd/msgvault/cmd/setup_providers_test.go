@@ -1482,6 +1482,7 @@ training_posture = "declared"
 				}
 			} else {
 				assert.Contains(output.String(), "295000000 bytes")
+				assert.Contains(output.String(), "disk full")
 				assert.NotContains(output.String(), "msgvault documents vectors build")
 			}
 		})
