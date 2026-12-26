@@ -67,6 +67,58 @@ func TestImportPst_RecipientAddressesWithoutHeaders(t *testing.T) {
 	assert.Zero(t, placeholders)
 }
 
+func importModifiedRecipientTable(t *testing.T, modify func([]byte)) *store.Store {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	modify(data)
+	path := filepath.Join(t.TempDir(), "modified.pst")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+
+	extract := extractPstMessage
+	t.Cleanup(func() { extractPstMessage = extract })
+	extractPstMessage = func(msg *pstlib.Message, folder string, limit int64) (*pstreader.MessageEntry, error) {
+		if props, ok := msg.Properties.(*properties.Message); ok {
+			props.TransportMessageHeaders = nil
+		}
+		return extract(msg, folder, limit)
+	}
+	st := testutil.NewTestStore(t)
+	summary, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "work@example.test", AttachmentsDir: t.TempDir()})
+	require.NoError(t, err)
+	assert.Equal(t, int64(17), summary.MessagesAdded)
+	assert.Zero(t, summary.Errors)
+	return st
+}
+
+func TestImportPst_DamagedRecipientTable(t *testing.T) {
+	importModifiedRecipientTable(t, func(data []byte) {
+		// Corrupt the first recipient heap's allocation map offset.
+		data[95104] = 0
+	})
+}
+
+func TestImportPst_String8RecipientAddress(t *testing.T) {
+	const address = "casey@example.test"
+	st := importModifiedRecipientTable(t, func(data []byte) {
+		// support.pst uses permuted bytes. Keep the original 46-byte cell size.
+		alphabet := make([]byte, 256)
+		for i := range alphabet {
+			alphabet[i] = byte(i)
+		}
+		decoded := new(pstlib.HeapOnNodeReader).DecodeCompressibleEncryption(alphabet)
+		const column, cell = 466770, 467459
+		require.Equal(t, byte(pstlib.PropertyTypeString), decoded[data[column]])
+		data[column] = byte(bytes.IndexByte(decoded, byte(pstlib.PropertyTypeString8)))
+		for i, b := range []byte(fmt.Sprintf("%-46s", address)) {
+			data[cell+i] = byte(bytes.IndexByte(decoded, b))
+		}
+	})
+	hits, _, err := st.SearchMessagesQuery(search.Parse("bcc:"+address), 0, 10)
+	require.NoError(t, err)
+	assert.Len(t, hits, 1)
+}
+
 // TestImportPst_SupportPST imports the real support.pst fixture and asserts
 // the expected message counts and deduplication behaviour.
 func TestImportPst_SupportPST(t *testing.T) {
