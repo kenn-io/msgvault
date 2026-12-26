@@ -21,8 +21,8 @@ func TestChatContextLinesDistinguishThreadsFromDirectReplies(t *testing.T) {
 	} {
 		t.Run(tt.source+"/"+tt.id, func(t *testing.T) {
 			msg := query.MessageSummary{MessageType: tt.source, SourceMessageID: tt.id, ReplyToMessageID: &first}
-			assert.Equal(t, []string{tt.loaded}, ChatContextLines(messages, msg, "", 80))
-			assert.Equal(t, []string{tt.missing}, ChatContextLines(nil, msg, "", 80))
+			assert.Equal(t, []string{tt.loaded}, ChatContextLines(messages, msg, 80))
+			assert.Equal(t, []string{tt.missing}, ChatContextLines(nil, msg, 80))
 		})
 	}
 }
@@ -30,7 +30,7 @@ func TestChatContextLinesDistinguishThreadsFromDirectReplies(t *testing.T) {
 func TestChatContextLinesKeepQuoteAfterLongSender(t *testing.T) {
 	first := int64(1)
 	messages := map[int64]query.MessageSummary{first: {FromName: strings.Repeat("李", 60), Snippet: "Dinner?"}}
-	lines := ChatContextLines(messages, query.MessageSummary{ReplyToMessageID: &first}, "", 40)
+	lines := ChatContextLines(messages, query.MessageSummary{ReplyToMessageID: &first}, 40)
 	assert.Contains(t, lines[0], "李")
 	assert.Contains(t, lines[0], ": Dinner?")
 }

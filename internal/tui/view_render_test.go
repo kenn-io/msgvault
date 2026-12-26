@@ -1403,14 +1403,28 @@ func TestTextTimelineShowsRepliesAndReactions(t *testing.T) {
 	assert.Contains(t, view, "↳ replying to an earlier message")
 }
 
-func TestTextTimelineShowsImportedReactionsOnce(t *testing.T) {
+func TestTextTimelineShowsReactionsWhenImportedListIsOffscreen(t *testing.T) {
+	for _, source := range []string{"fbmessenger", "instagram"} {
+		t.Run(source, func(t *testing.T) {
+			model := NewBuilder().WithSize(40, 11).Build()
+			model.textState.messages = []query.MessageSummary{{
+				ID: 1, MessageType: source, Snippet: strings.Repeat("a", 170) + "\n\n[reacted: 👍 (Ann)]",
+				Reactions: []store.MessageReaction{{Type: "emoji", Value: "👍"}},
+			}}
+			view := tuitest.StripANSI(model.textTimelineView())
+			assert.Contains(t, view, "Reactions: 👍")
+		})
+	}
+}
+
+func TestTextTimelineKeepsImportedReactorNamesAlongsideSummary(t *testing.T) {
 	model := NewBuilder().WithSize(100, 24).Build()
 	model.textState.messages = []query.MessageSummary{{
 		ID: 1, MessageType: "instagram", BodyText: "Dinner?\n\n[reacted: 👍 (Ann)]",
 		Reactions: []store.MessageReaction{{Type: "emoji", Value: "👍"}},
 	}}
 	view := tuitest.StripANSI(model.textTimelineView())
-	assert.Equal(t, 1, strings.Count(view, "👍"))
+	assert.Contains(t, view, "Reactions: 👍")
 	assert.Contains(t, view, "Ann")
 }
 

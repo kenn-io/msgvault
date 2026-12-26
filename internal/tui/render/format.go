@@ -38,9 +38,9 @@ func AttachmentLabel(msg query.MessageSummary) string {
 }
 
 // ChatContextLines gives reactions and the reply quote one line each.
-func ChatContextLines(byID map[int64]query.MessageSummary, msg query.MessageSummary, body string, width int) []string {
+func ChatContextLines(byID map[int64]query.MessageSummary, msg query.MessageSummary, width int) []string {
 	var lines []string
-	if len(msg.Reactions) > 0 && !((msg.MessageType == "fbmessenger" || msg.MessageType == "instagram") && strings.Contains(body, "[reacted: ") && strings.HasSuffix(body, ")]")) {
+	if len(msg.Reactions) > 0 {
 		lines = append(lines, TruncateRunes("Reactions: "+reactionText(msg.Reactions), width))
 	}
 	if msg.ReplyToMessageID != nil {
