@@ -139,7 +139,7 @@ func TestLocalEmbeddingRuntimeRestoresMissingModel(t *testing.T) {
 	}
 	installLocalEmbeddings = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
 		approved, err := opts.Confirm(ctx, 100)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		assert.True(t, approved)
 		assert.True(t, opts.SkipGPUPacks)
 		return embedlocal.Installation{Executable: "restored"}, nil
