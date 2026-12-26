@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"testing"
 
 	"github.com/duckdb/duckdb-go/v2"
@@ -121,7 +122,7 @@ func TestCanceledTxRunsNothingMore(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	tx, err := BeginTx(ctx, db)
 	require.NoError(t, err)
-	// Cancel while a statement waits for the connection.
+	// Race a statement with cancellation while holding the connection.
 	outcome := make(chan error, 1)
 	require.NoError(t, tx.conn.Raw(func(any) error {
 		go func() {
@@ -131,7 +132,12 @@ func TestCanceledTxRunsNothingMore(t *testing.T) {
 		cancel()
 		return nil
 	}))
-	require.ErrorIs(t, <-outcome, sql.ErrTxDone)
+	// Automatic rollback can close the connection before the statement acquires
+	// it. Both errors mean that the canceled transaction ran nothing more.
+	err = <-outcome
+	if !errors.Is(err, sql.ErrConnDone) {
+		require.ErrorIs(t, err, sql.ErrTxDone)
+	}
 	// database/sql may have rolled the transaction back already.
 	if err := tx.Rollback(); err != nil {
 		require.ErrorIs(t, err, sql.ErrTxDone)
