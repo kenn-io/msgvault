@@ -2,7 +2,7 @@
   import { Button, Chip, Disclosure } from '@kenn-io/kit-ui';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import { isEmailMessageType } from '../../explore/models';
-  import { hasHTMLBody } from './chat-thread';
+  import { hasHTMLBody, reactionText } from './chat-thread';
   import MessageMenu from './MessageMenu.svelte';
   import PersonLink from './PersonLink.svelte';
   import MessageTasks from '../tasks/MessageTasks.svelte';
@@ -73,7 +73,7 @@
   const isMail = $derived(isEmailMessageType(message.messageType ?? ''));
   // Mail quotes what it answers in its own body; a chat reply does not.
   const isChatReply = $derived(!isMail && Boolean(message.replyToMessageId));
-  const reactions = $derived((message.reactions ?? []).map((reaction) => reaction.value).join(' '));
+  const reactions = $derived(reactionText(message.reactions));
   // A reply's quoted history and signature fold away, so the card shows what was new.
   const reply = $derived(isMail ? splitReply(message.body ?? '') : { fresh: message.body ?? '', folded: '' });
   // The body can be the HTML fallback, so use the snippet when HTML is available.
@@ -156,7 +156,7 @@
             </Disclosure>
           {/if}
         {/if}
-        {#if reactions}<p class="reactions"><span class="kit-sr-only">Reactions: </span>{reactions}</p>{/if}
+        {#if reactions}<p class="reactions">Reactions: {reactions}</p>{/if}
       </section>
     </div>
 
@@ -201,7 +201,7 @@
       <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
     {/if}
     <span class="collapsed-snippet">{collapsedText}</span>
-    {#if reactions}<span>{reactions}</span>{/if}
+    {#if reactions}<span class="reactions">Reactions: {reactions}</span>{/if}
     <time datetime={message.allDayDate || message.sentAt} data-mono>{formatShortDateTime(message.sentAt, message.allDayDate)}</time>
   </button>
 {/if}
@@ -287,6 +287,7 @@
     margin: var(--space-2) 0 0;
     font-size: var(--font-size-sm);
   }
+  span.reactions { margin: 0; }
 
   .card-body :global(.folded-text) {
     margin-top: var(--space-3);

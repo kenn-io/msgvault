@@ -8,7 +8,7 @@
   const label = $derived.by(() => {
     if (!target) return 'replying to an earlier message';
     const name = target.sender.trim() || 'Unknown sender';
-    const text = bubbleText(target.snippet || target.body, target).trim() || target.attachments[0]?.filename;
+    const text = bubbleText(target.snippet, target).trim() || target.attachments[0]?.filename;
     return `replying to ${name}${text ? `: ${text}` : ''}`;
   });
 </script>

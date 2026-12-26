@@ -92,12 +92,21 @@ describe('MessageCard', () => {
     const replyTarget = detail({ id: 1, sender: 'Ann', snippet: 'Dinner on Friday?' });
     const { container, rerender } = render(MessageCard, { message: reply, replyTarget, expanded: false });
     expect(container.textContent).toContain('replying to Ann: Dinner on Friday?');
-    expect(container.textContent).toContain('👎');
+    expect(screen.getByText('Reactions: 👎')).toBeTruthy();
     await rerender({ message: reply, replyTarget, expanded: true });
     expect(container.textContent).toContain('replying to Ann: Dinner on Friday?');
-    expect(container.textContent).toContain('Reactions:👎');
+    expect(screen.getByText('Reactions: 👎')).toBeTruthy();
     await rerender({ message: detail({ messageType: 'email', replyToMessageId: 1 }), replyTarget, expanded: true });
     expect(container.textContent).not.toContain('replying to');
+  });
+
+  it('counts repeated reactions collapsed and expanded', async () => {
+    const reactions = ['like', 'dislike', 'like'].map((value) => ({ type: 'emoji', value }));
+    const message = detail({ messageType: 'slack', reactions });
+    const { rerender } = render(MessageCard, { message, expanded: false });
+    expect(screen.getByText('Reactions: like ×2 dislike')).toBeTruthy();
+    await rerender({ message, expanded: true });
+    expect(screen.getByText('Reactions: like ×2 dislike')).toBeTruthy();
   });
 
   it('announces a collapsed chat draft', () => {

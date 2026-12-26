@@ -14,7 +14,7 @@
   import MessageRecordings from './MessageRecordings.svelte';
   import PersonLink from './PersonLink.svelte';
   import ReplyQuote from './ReplyQuote.svelte';
-  import { bubbleText, chatRuns, hasHTMLBody, linkify, senderKey } from './chat-thread';
+  import { bubbleText, chatRuns, hasHTMLBody, linkify, reactionText, senderKey } from './chat-thread';
 
   let {
     messages,
@@ -206,9 +206,7 @@
                     <a class="related" href={`/messages/${linkedID}`}>Linked message {linkedID}</a>
                   {/each}
                 {/if}
-                {#if message.reactions?.length}
-                  <span class="reactions"><span class="kit-sr-only">Reactions: </span>{message.reactions.map((reaction) => reaction.value).join(' ')}</span>
-                {/if}
+                {#if message.reactions?.length}<span class="reactions">Reactions: {reactionText(message.reactions)}</span>{/if}
                 <time datetime={message.sentAt} data-mono>{clock(message.sentAt, browserTimeZone())}</time>
               </article>
               {#if active}
