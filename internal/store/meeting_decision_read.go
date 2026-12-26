@@ -91,6 +91,9 @@ func (s *Store) meetingDecisionEdges(ctx context.Context, endpoint meetingDecisi
 	return groups[endpoint], err
 }
 
+// meetingChoiceBatchSize bounds the endpoints in one choice lookup.
+const meetingChoiceBatchSize = 100
+
 // meetingDecisionEdgesBatch shares copy traversal among occurrences with the same key.
 func (s *Store) meetingDecisionEdgesBatch(ctx context.Context, endpoints []meetingDecisionEndpoint, budget *int) (map[meetingDecisionEndpoint][]meetingDecisionEdge, error) {
 	type key struct{ kind, occurrence string }
@@ -141,7 +144,7 @@ func (s *Store) meetingDecisionEdgesBatch(ctx context.Context, endpoints []meeti
 			direct    bool
 		}
 		var batches []decisionBatch
-		for batch := range slices.Chunk(groups[k], 100) {
+		for batch := range slices.Chunk(groups[k], cmp.Or(s.meetingChoiceBatch, meetingChoiceBatchSize)) {
 			if k.kind != meetingRefMessage {
 				batches = append(batches, decisionBatch{endpoints: batch})
 				continue
@@ -187,14 +190,6 @@ func (s *Store) meetingDecisionEdgesBatch(ctx context.Context, endpoints []meeti
 			query := prefix + `
  SELECT i.idx,d.id,d.left_message_id,d.left_kind,d.left_key,d.right_message_id,d.right_kind,d.right_key,d.decision FROM inputs i JOIN meeting_link_decisions d ON ((d.left_message_id IN (` + matches + `) AND d.left_kind=? AND (d.left_key=? OR (d.left_kind='evt' AND d.left_key=''))) OR (d.right_message_id IN (` + matches + `) AND d.right_kind=? AND (d.right_key=? OR (d.right_kind='evt' AND d.right_key='')))) JOIN messages l ON l.id=d.left_message_id JOIN messages r ON r.id=d.right_message_id WHERE TRUE` + leftScope + rightScope + ` LIMIT ?`
 			err := func() error {
-				restore := func() error { return nil }
-				if !item.direct {
-					var err error
-					restore, err = s.meetingGraphWithoutJIT(ctx, reader)
-					if err != nil {
-						return err
-					}
-				}
 				rows, err := reader.QueryContext(ctx, query, args...)
 				if err != nil {
 					return err
@@ -209,7 +204,7 @@ func (s *Store) meetingDecisionEdgesBatch(ctx context.Context, endpoints []meeti
 					result[batch[index]] = append(result[batch[index]], edge)
 					*budget--
 				}
-				return errors.Join(rows.Err(), rows.Close(), restore())
+				return errors.Join(rows.Err(), rows.Close())
 			}()
 			if err != nil {
 				return nil, err

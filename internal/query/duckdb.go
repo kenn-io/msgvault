@@ -640,10 +640,15 @@ func (e *DuckDBEngine) ParquetPath(table string) string {
 	return filepath.Join(e.analyticsDir, table, "*.parquet")
 }
 
+// foldedLike matches column against a bound LIKE pattern under the shared text rule.
+func foldedLike(column string) string {
+	return parquetviews.FoldExpression(column) + ` LIKE msgvault_fold(?) ESCAPE '\'`
+}
+
 // filenameCondition matches msg rows with an attachment name ILIKE the bound pattern.
 // It reads the cached Parquet.
 func (e *DuckDBEngine) filenameCondition() string {
-	return fmt.Sprintf(`EXISTS (SELECT 1 FROM read_parquet('%s') fa WHERE CAST(fa.message_id AS BIGINT) = msg.id AND `+parquetviews.FoldExpression("CAST(fa.filename AS VARCHAR)")+` LIKE msgvault_fold(?) ESCAPE '\')`, e.ParquetPath("attachments"))
+	return fmt.Sprintf(`EXISTS (SELECT 1 FROM read_parquet('%s') fa WHERE CAST(fa.message_id AS BIGINT) = msg.id AND `+foldedLike("CAST(fa.filename AS VARCHAR)")+`)`, e.ParquetPath("attachments"))
 }
 
 // HasCol returns true if the named column exists in the Parquet schema for the given table.
@@ -850,14 +855,14 @@ func escapeILIKE(s string) string {
 
 func aggregateTextSearchParts(termPattern string) ([]string, []any) {
 	return []string{
-		`msg.subject ILIKE ? ESCAPE '\'`,
-		`COALESCE(msg.snippet, '') ILIKE ? ESCAPE '\'`,
+		foldedLike("msg.subject"),
+		foldedLike("COALESCE(msg.snippet, '')"),
 		`EXISTS (
 			SELECT 1 FROM mr mr_search
 			JOIN p p_search ON p_search.id = mr_search.participant_id
 			WHERE mr_search.message_id = msg.id
 			  AND mr_search.recipient_type = 'from'
-			  AND (` + identityindex.SenderAddressExpr("mr_search", "p_search") + ` ILIKE ? ESCAPE '\' OR COALESCE(p_search.display_name, '') ILIKE ? ESCAPE '\')
+			  AND (` + foldedLike(identityindex.SenderAddressExpr("mr_search", "p_search")) + ` OR ` + foldedLike("COALESCE(p_search.display_name, '')") + `)
 		)`,
 	}, []any{termPattern, termPattern, termPattern, termPattern}
 }
@@ -885,12 +890,11 @@ func (e *DuckDBEngine) buildAggregateSearchConditions(q *search.Query, keyColumn
 
 	// Text terms: always search subject + sender, plus the view's grouping
 	// key columns when provided (e.g., label name in Labels view).
-	// Uses ILIKE for performance on Parquet scans.
 	for _, term := range q.TextTerms {
 		termPattern := "%" + escapeILIKE(term) + "%"
 		parts, termArgs := aggregateTextSearchParts(termPattern)
 		for _, col := range keyColumns {
-			parts = append(parts, "COALESCE("+col+`, '') ILIKE ? ESCAPE '\'`)
+			parts = append(parts, foldedLike("COALESCE("+col+", '')"))
 			termArgs = append(termArgs, termPattern)
 		}
 		conditions = append(conditions, "("+strings.Join(parts, " OR ")+")")
@@ -900,7 +904,7 @@ func (e *DuckDBEngine) buildAggregateSearchConditions(q *search.Query, keyColumn
 		termPattern := "%" + escapeILIKE(term) + "%"
 		parts, termArgs := aggregateTextSearchParts(termPattern)
 		for _, col := range keyColumns {
-			parts = append(parts, "COALESCE("+col+`, '') ILIKE ? ESCAPE '\'`)
+			parts = append(parts, foldedLike("COALESCE("+col+", '')"))
 			termArgs = append(termArgs, termPattern)
 		}
 		conditions = append(conditions, "NOT COALESCE("+strings.Join(parts, " OR ")+", FALSE)")
@@ -945,7 +949,7 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 	// subject: filter
 	for _, subj := range q.SubjectTerms {
 		subjPattern := "%" + escapeILIKE(subj) + "%"
-		conditions = append(conditions, parquetviews.FoldExpression("msg.subject")+" LIKE msgvault_fold(?) ESCAPE '\\'")
+		conditions = append(conditions, foldedLike("msg.subject"))
 		args = append(args, subjPattern)
 	}
 
@@ -986,7 +990,7 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 		// Use OR so label:arrow label:inbox shows both matching labels.
 		var labelParts []string
 		for _, label := range q.Labels {
-			labelParts = append(labelParts, parquetviews.FoldExpression(labelKeyCol)+` LIKE msgvault_fold(?) ESCAPE '\'`)
+			labelParts = append(labelParts, foldedLike(labelKeyCol))
 			args = append(args, "%"+escapeILIKE(label)+"%")
 		}
 		conditions = append(conditions, "("+strings.Join(labelParts, " OR ")+")")
@@ -1150,7 +1154,7 @@ func (e *DuckDBEngine) buildStatsSearchConditions(q *search.Query, groupBy ViewT
 		for _, term := range q.TextTerms {
 			termPattern := "%" + escapeILIKE(term) + "%"
 			parts, termArgs := aggregateTextSearchParts(termPattern)
-			parts = append(parts, `COALESCE(lbl_rs.name, '') ILIKE ? ESCAPE '\'`)
+			parts = append(parts, foldedLike("COALESCE(lbl_rs.name, '')"))
 			termArgs = append(termArgs, termPattern)
 			labelRowConditions = append(labelRowConditions,
 				"("+strings.Join(parts, " OR ")+")")
@@ -1159,7 +1163,7 @@ func (e *DuckDBEngine) buildStatsSearchConditions(q *search.Query, groupBy ViewT
 		for _, term := range q.Exclude.TextTerms {
 			termPattern := "%" + escapeILIKE(term) + "%"
 			parts, termArgs := aggregateTextSearchParts(termPattern)
-			parts = append(parts, `COALESCE(lbl_rs.name, '') ILIKE ? ESCAPE '\'`)
+			parts = append(parts, foldedLike("COALESCE(lbl_rs.name, '')"))
 			termArgs = append(termArgs, termPattern)
 			labelRowConditions = append(labelRowConditions,
 				"NOT COALESCE("+strings.Join(parts, " OR ")+", FALSE)")
@@ -1204,7 +1208,7 @@ func (e *DuckDBEngine) buildStatsSearchConditions(q *search.Query, groupBy ViewT
 				termPattern := "%" + escapeILIKE(term) + "%"
 				parts, termArgs := aggregateTextSearchParts(termPattern)
 				for _, col := range keyColumns {
-					parts = append(parts, "COALESCE("+col+`, '') ILIKE ? ESCAPE '\'`)
+					parts = append(parts, foldedLike("COALESCE("+col+", '')"))
 					termArgs = append(termArgs, termPattern)
 				}
 				cond := "(" + strings.Join(parts, " OR ") + ")"
@@ -3080,25 +3084,24 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 	// without consulting message bodies (fast path). The EXISTS branch includes
 	// all from rows as well as recipients because msg_sender retains only one
 	// display sender for result hydration.
-	// Uses ILIKE for performance on Parquet scans.
 	duckDBMetadataTextCond := func(term string) (string, []any) {
 		termPattern := "%" + escapeILIKE(term) + "%"
 		cond := `(
-				msg.subject ILIKE ? ESCAPE '\' OR
-				COALESCE(msg.snippet, '') ILIKE ? ESCAPE '\' OR
-				COALESCE(ms.from_email, ds.from_email, '') ILIKE ? ESCAPE '\' OR
-				COALESCE(ms.from_name, ds.from_name, '') ILIKE ? ESCAPE '\' OR
-				COALESCE(ms.from_phone, ds.from_phone, '') ILIKE ? ESCAPE '\' OR
+				` + foldedLike("msg.subject") + ` OR
+				` + foldedLike("COALESCE(msg.snippet, '')") + ` OR
+				` + foldedLike("COALESCE(ms.from_email, ds.from_email, '')") + ` OR
+				` + foldedLike("COALESCE(ms.from_name, ds.from_name, '')") + ` OR
+				` + foldedLike("COALESCE(ms.from_phone, ds.from_phone, '')") + ` OR
 				EXISTS (
 					SELECT 1
 					FROM mr mr_meta
 					JOIN p p_meta ON p_meta.id = mr_meta.participant_id
 					WHERE mr_meta.message_id = msg.id
 					  AND (
-						COALESCE(p_meta.email_address, '') ILIKE ? ESCAPE '\' OR
-						COALESCE(p_meta.display_name, '') ILIKE ? ESCAPE '\' OR
-						COALESCE(p_meta.phone_number, '') ILIKE ? ESCAPE '\' OR
-						COALESCE(mr_meta.display_name, '') ILIKE ? ESCAPE '\'
+						` + foldedLike("COALESCE(p_meta.email_address, '')") + ` OR
+						` + foldedLike("COALESCE(p_meta.display_name, '')") + ` OR
+						` + foldedLike("COALESCE(p_meta.phone_number, '')") + ` OR
+						` + foldedLike("COALESCE(mr_meta.display_name, '')") + `
 					  )
 				)
 			)`
@@ -3128,7 +3131,7 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 	// Subject filter
 	if len(q.SubjectTerms) > 0 {
 		for _, term := range q.SubjectTerms {
-			conditions = append(conditions, parquetviews.FoldExpression("msg.subject")+" LIKE msgvault_fold(?) ESCAPE '\\'")
+			conditions = append(conditions, foldedLike("msg.subject"))
 			args = append(args, "%"+escapeILIKE(term)+"%")
 		}
 	}

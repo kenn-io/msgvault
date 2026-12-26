@@ -413,6 +413,54 @@ func TestQueryEngine_ListIDCaseInsensitiveParity(t *testing.T) {
 	assert.Equal(t, int64(2), subRows[0].Count)
 }
 
+// TestQueryEngine_ListIDFilterCaseOnly verifies that list: and -list: ignore
+// case only, keeping accented and unaccented characters distinct.
+func TestQueryEngine_ListIDFilterCaseOnly(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("gmail", "list-case-only@example.test")
+	require.NoError(err)
+	conversationID, err := st.EnsureConversation(t.Context(), src.ID, "list-case-only-thread", "List case only")
+	require.NoError(err)
+
+	addMessage := func(sourceMessageID, listID string) int64 {
+		messageID, upsertErr := st.UpsertMessage(&store.Message{
+			ConversationID:  conversationID,
+			SourceID:        src.ID,
+			SourceMessageID: sourceMessageID,
+			MessageType:     "email",
+			ListID:          sql.NullString{String: listID, Valid: true},
+			SentAt:          sql.NullTime{Time: time.Date(2024, 7, 1, 9, 0, 0, 0, time.UTC), Valid: true},
+			Subject:         sql.NullString{String: sourceMessageID, Valid: true},
+			SizeEstimate:    100,
+		})
+		require.NoError(upsertErr)
+		return messageID
+	}
+
+	plain := addMessage("list-plain", "<cafe.first.example.org>")
+	accented := addMessage("list-accented", "<CAFÉ.second.example.org>")
+
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	ctx := t.Context()
+
+	for expr, want := range map[string][]int64{
+		"list:café":  {accented},
+		"-list:café": {plain},
+		"list:cafe":  {plain},
+		"-list:cafe": {accented},
+	} {
+		rows, searchErr := engine.SearchFast(ctx, search.Parse(expr), query.MessageFilter{}, 10, 0)
+		require.NoError(searchErr, expr)
+		got := make([]int64, 0, len(rows))
+		for _, row := range rows {
+			got = append(got, row.ID)
+		}
+		assert.ElementsMatch(t, want, got, expr)
+	}
+}
+
 // TestQueryEngine_FTSBodySearch is the regression guard for cf-4: on
 // PostgreSQL, query.Engine.Search must take the tsvector FTS path
 // (search_fts @@ to_tsquery), not the subject/snippet LIKE fallback. The bug

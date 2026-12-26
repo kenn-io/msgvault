@@ -706,9 +706,13 @@ func reportRetainedDaemonVersion(ctx context.Context, w io.Writer, rt *DaemonRun
 }
 
 func daemonRestartCommand(ctx context.Context) string {
+	return daemonRestartCommandFor(ctx, nativeCommandExecutable())
+}
+
+func daemonRestartCommandFor(ctx context.Context, executable string) string {
 	options := optionsFromContext(ctx)
 	args := invocationGlobalArgs(invocationOptions{cfgFile: options.cfgFile, homeDir: options.homeDir})
-	restart, _ := formatNativeCommand(append(args, "daemon", "restart"))
+	restart, _ := formatCommand(executable, append(args, "daemon", "restart"), runtime.GOOS)
 	return restart
 }
 

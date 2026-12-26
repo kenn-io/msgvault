@@ -94,7 +94,7 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 	}
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Importing Facebook Messenger DYI from %s\n", rootDir)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Me: %s\n", importMessengerMe)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Me: %q\n", importMessengerMe)
 	_, _ = fmt.Fprintln(cmd.OutOrStdout())
 
 	summary, err := fbmessenger.ImportDYI(ctx, s, opts)
@@ -136,10 +136,15 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Errors:         %d\n", summary.Errors)
 	}
 	if summary.MessagesAdded > 0 && summary.FromMeCount == 0 {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-			"\n  Warning: no messages matched --me %q (slug: %q).\n"+
-				"  The --me value must match the slug of your display name in the export.\n",
-			importMessengerMe, fbmessenger.Slug(fbmessenger.StripDomain(importMessengerMe)))
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), `
+  Warning: no messages matched --me %q (slug: %q).
+  The --me value must match the slug of your display name in the export.
+  If it doesn't, find this account's ID with 'msgvault account list' and run
+  'msgvault account remove --source-id <ID>' before importing your exports again,
+  both with this import's --home, --config, or --local flags, if any.
+  Otherwise every message will be saved twice.
+  Keep the account if --me is right or matched messages in an earlier import.
+`, importMessengerMe, fbmessenger.Slug(fbmessenger.StripDomain(importMessengerMe)))
 	}
 
 	return rebuildCacheAfterWrite(ctx, dbPath, state)

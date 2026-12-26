@@ -7,6 +7,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 )
 
 // daemonBackupQuiesce stops the daemon's analytics cache work for a backup
@@ -19,7 +20,7 @@ import (
 // these managers, cannot keep reading either. Interrupted work runs again
 // after release.
 func daemonBackupQuiesce(
-	refresher *backgroundCacheRefresher, jobs *cacheBuildJobs, analyticsDir string, initializer *api.SerialOperationGate,
+	refresher *backgroundCacheRefresher, jobs *daemonanalytics.Jobs, analyticsDir string, initializer *api.SerialOperationGate,
 ) api.BackupQuiesceFunc {
 	return func(ctx context.Context) (func(), error) {
 		resumeRefresher := func() {}
@@ -30,7 +31,7 @@ func daemonBackupQuiesce(
 			}
 			resumeRefresher = resume
 		}
-		resumeJobs, err := jobs.pause(ctx)
+		resumeJobs, err := jobs.Pause(ctx)
 		if err != nil {
 			resumeRefresher()
 			return nil, fmt.Errorf("the running analytics cache build did not stop: %w", err)

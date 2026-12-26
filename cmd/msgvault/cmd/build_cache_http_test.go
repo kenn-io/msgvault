@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 )
 
 func TestBuildCacheAutostartFulfilledSkipsRedundantHTTPRequest(t *testing.T) {
@@ -27,7 +28,7 @@ func TestBuildCacheAutostartFulfilledSkipsRedundantHTTPRequest(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := stubBuildCacheDaemonAutostart(t, server, startupCacheBuildOutcomeFulfilled, nil)
+	testCtx := stubBuildCacheDaemonAutostart(t, server, daemonanalytics.OutcomeFulfilled, nil)
 
 	cmd, stdout := buildCacheHTTPTestCommand(testCtx)
 	var err error
@@ -53,7 +54,7 @@ func TestBuildCacheAutostartFailedReturnsErrorWithoutRetry(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	logPath := filepath.Join(t.TempDir(), "serve.log")
-	testCtx := stubBuildCacheDaemonAutostart(t, server, startupCacheBuildOutcomeFailed, &logPath)
+	testCtx := stubBuildCacheDaemonAutostart(t, server, daemonanalytics.OutcomeFailed, &logPath)
 
 	cmd, _ := buildCacheHTTPTestCommand(testCtx)
 	var err error
@@ -78,7 +79,7 @@ func TestBuildCacheAutostartFatalDuckDBFailureDoesNotReportSQLFallback(t *testin
 	}))
 	t.Cleanup(server.Close)
 	logPath := filepath.Join(t.TempDir(), "serve.log")
-	testCtx := stubBuildCacheDaemonAutostart(t, server, startupCacheBuildOutcomeFatal, &logPath)
+	testCtx := stubBuildCacheDaemonAutostart(t, server, daemonanalytics.OutcomeFatal, &logPath)
 
 	cmd, _ := buildCacheHTTPTestCommand(testCtx)
 	var err error
@@ -104,7 +105,7 @@ func TestBuildCacheAutostartUnconsumedUsesHTTPRequest(t *testing.T) {
 		_, _ = w.Write([]byte(`{"type":"complete"}` + "\n"))
 	}))
 	t.Cleanup(server.Close)
-	testCtx := stubBuildCacheDaemonAutostart(t, server, startupCacheBuildOutcomeUnconsumed, nil)
+	testCtx := stubBuildCacheDaemonAutostart(t, server, daemonanalytics.OutcomeUnconsumed, nil)
 
 	cmd, stdout := buildCacheHTTPTestCommand(testCtx)
 	var err error
@@ -122,9 +123,9 @@ func TestBuildCacheFullRebuildPassesFullStartupIntent(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(server.Close)
-	var gotIntent startupCacheBuildIntent
-	testCtx := stubBuildCacheDaemonAutostart(t, server, startupCacheBuildOutcomeFulfilled, nil,
-		func(intent startupCacheBuildIntent) { gotIntent = intent })
+	var gotIntent daemonanalytics.Intent
+	testCtx := stubBuildCacheDaemonAutostart(t, server, daemonanalytics.OutcomeFulfilled, nil,
+		func(intent daemonanalytics.Intent) { gotIntent = intent })
 
 	cmd, _ := buildCacheHTTPTestCommand(testCtx)
 	var err error
@@ -133,7 +134,7 @@ func TestBuildCacheFullRebuildPassesFullStartupIntent(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	assert.Equal(t, startupCacheBuildIntentFull, gotIntent)
+	assert.Equal(t, daemonanalytics.IntentFull, gotIntent)
 }
 
 func TestBuildCacheUsesConfiguredRemoteHTTPAndPreservesOutput(t *testing.T) {
@@ -246,9 +247,9 @@ func buildCacheHTTPTestCommand(ctx context.Context) (*cobra.Command, *bytes.Buff
 func stubBuildCacheDaemonAutostart(
 	t *testing.T,
 	server *httptest.Server,
-	outcome startupCacheBuildOutcome,
+	outcome daemonanalytics.Outcome,
 	logPathOverride *string,
-	observeIntent ...func(startupCacheBuildIntent),
+	observeIntent ...func(daemonanalytics.Intent),
 ) context.Context {
 	t.Helper()
 	dataDir := t.TempDir()

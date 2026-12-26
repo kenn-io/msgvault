@@ -16,6 +16,8 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/contactform"
+	"go.kenn.io/msgvault/internal/tui/relationship"
 )
 
 type peopleDirectoryLoadedMsg struct {
@@ -205,7 +207,7 @@ type peopleActivityMessageLoadedMsg struct {
 func (m Model) loadPeopleDirectory(cursor string, appendResults bool) tea.Cmd {
 	backend := m.peopleBackend
 	request := peoplebrowser.SearchRequest{
-		Query: m.peopleState.searchQuery, Cursor: cursor, Limit: peoplePageSize,
+		Query: m.peopleState.directory.SearchQuery, Cursor: cursor, Limit: peoplePageSize,
 	}
 	requestID := m.peopleState.requestID
 	presentationGeneration := m.presentationGeneration
@@ -249,30 +251,12 @@ func (m Model) loadPeopleCompletions(queryText string) tea.Cmd {
 }
 
 func (m Model) handlePeopleCompletionLoaded(msg peopleCompletionLoadedMsg) (tea.Model, tea.Cmd) {
-	if m.mode != modePeople || !m.peopleState.searchActive ||
+	if m.mode != modePeople || !m.peopleState.directory.SearchActive ||
 		msg.presentationGeneration != m.presentationGeneration ||
-		msg.requestID != m.peopleState.requestID || msg.query != m.peopleState.searchQuery {
+		msg.requestID != m.peopleState.requestID || msg.query != m.peopleState.directory.SearchQuery {
 		return m, nil
 	}
-	m.peopleState.completionLoading = false
-	if msg.err != nil {
-		m.peopleState.completions = nil
-		m.peopleState.completionCursor = 0
-		m.peopleState.completionCacheRevision = ""
-		m.peopleState.completionErr = fmt.Errorf("complete people search: %w", msg.err)
-		return m, nil
-	}
-	if msg.page == nil {
-		m.peopleState.completions = nil
-		m.peopleState.completionCursor = 0
-		m.peopleState.completionCacheRevision = ""
-		m.peopleState.completionErr = errors.New("complete people search: empty response")
-		return m, nil
-	}
-	m.peopleState.completions = append([]peoplebrowser.CompletionRow(nil), msg.page.Rows...)
-	m.peopleState.completionCursor = 0
-	m.peopleState.completionCacheRevision = msg.page.CacheRevision
-	m.peopleState.completionErr = nil
+	m.peopleState.directory.SetCompletions(msg.page, msg.err)
 	return m, nil
 }
 
@@ -281,8 +265,8 @@ func (m Model) handlePeopleDirectoryLoaded(msg peopleDirectoryLoadedMsg) (tea.Mo
 		msg.requestID != m.peopleState.requestID {
 		return m, nil
 	}
-	m.peopleState.directoryLoading = false
-	m.peopleState.loadingMore = false
+	m.peopleState.directory.Loading = false
+	m.peopleState.directory.LoadingMore = false
 
 	if msg.err != nil {
 		if isPeopleRevisionChange(msg.err) {
@@ -297,45 +281,30 @@ func (m Model) handlePeopleDirectoryLoaded(msg peopleDirectoryLoadedMsg) (tea.Mo
 		m.updatePeopleLoading()
 		return m, nil
 	}
-	if msg.append && m.peopleState.cacheRevision != "" &&
-		msg.page.CacheRevision != m.peopleState.cacheRevision {
+	if !m.peopleState.directory.ApplyPage(msg.page, msg.append) {
 		return m.handlePeopleDirectoryDrift()
 	}
-
 	m.peopleState.err = nil
-	m.peopleState.initialized = true
-	if msg.append {
-		m.peopleState.rows = append(m.peopleState.rows, msg.page.Rows...)
-	} else {
-		m.peopleState.rows = append([]query.PersonSummary(nil), msg.page.Rows...)
+	if !msg.append {
 		m.peopleState.cursor = 0
 		m.peopleState.scrollOffset = 0
 	}
-	m.peopleState.totalCount = msg.page.TotalCount
-	m.peopleState.nextCursor = msg.page.NextCursor
-	m.peopleState.cacheRevision = msg.page.CacheRevision
 	m.updatePeopleLoading()
 	return m, nil
 }
 
 func (m Model) handlePeopleDirectoryDrift() (tea.Model, tea.Cmd) {
-	if m.peopleState.paginationRestarted {
+	if m.peopleState.directory.PaginationRestarted {
 		m.peopleState.err = errPeopleDirectoryChanged
 		m.updatePeopleLoading()
 		return m, nil
 	}
-	m.peopleState.paginationRestarted = true
-	m.peopleState.initialized = false
-	m.peopleState.rows = nil
-	m.peopleState.totalCount = 0
-	m.peopleState.nextCursor = ""
-	m.peopleState.cacheRevision = ""
+	m.peopleState.directory.StartLoad()
+	m.peopleState.directory.PaginationRestarted = true
 	m.peopleState.cursor = 0
 	m.peopleState.scrollOffset = 0
 	m.peopleState.err = nil
 	m.peopleState.requestID++
-	m.peopleState.directoryLoading = true
-	m.peopleState.loadingMore = false
 	m.loading = true
 	return m, m.loadPeopleDirectory("", false)
 }
@@ -415,14 +384,14 @@ func (m Model) handlePeopleContactLoaded(msg peopleContactLoadedMsg) (tea.Model,
 			m.peopleState.breadcrumbs = nil
 			m.peopleState.resetAttributes()
 			m.peopleState.resetBrief()
-			m.peopleState.resetRelationshipContact()
+			m.peopleState.relationship.Reset()
 			m.peopleState.resetInboxes()
 			m.peopleState.resetContent()
 			m.messageDetail = nil
 			m.textState.messages = nil
 			m.peopleState.requestID++
 			m, cmd := m.startPeopleDirectoryLoad()
-			m.peopleState.directoryNotice = "Contact is no longer available; the directory was refreshed."
+			m.peopleState.directory.Notice = "Contact is no longer available; the directory was refreshed."
 			return m, cmd
 		}
 		m.peopleState.err = fmt.Errorf("load contact: %w", msg.err)
@@ -432,7 +401,8 @@ func (m Model) handlePeopleContactLoaded(msg peopleContactLoadedMsg) (tea.Model,
 		contact := *msg.contact
 		m.peopleState.contact = &contact
 		m.peopleState.err = nil
-		m.initializePeopleRelationshipYears(&contact, time.Now())
+		_, location := relationship.Zone(m.peopleState.location, m.localTimezone)
+		m.peopleState.relationship.InitializeYears(&contact, time.Now(), location)
 		if m.peopleState.tab == peopleTabOverview || m.peopleState.tab == peopleTabAttributes {
 			var commands []tea.Cmd
 			m.peopleState.bumpRequestID()
@@ -1544,11 +1514,7 @@ func (m Model) handlePeopleAttributesLoaded(
 		m.peopleState.attributesLoadErr = fmt.Errorf("load attributes failed: %w", msg.err)
 		m.peopleState.attributesLoadErrTab = msg.tab
 		m.peopleState.attributesNotice = ""
-		if m.peopleState.form.staleReloadPending {
-			m.peopleState.form.serverValue = ""
-			m.peopleState.form.serverValuePresent = false
-			m.peopleState.form.notice = "Server reload failed. Draft preserved; press Enter to retry reload or Esc to cancel."
-		}
+		m.peopleState.form.ReloadFailed()
 		m.updatePeopleLoading()
 		return m, nil
 	}
@@ -1556,11 +1522,7 @@ func (m Model) handlePeopleAttributesLoaded(
 		m.peopleState.attributesLoadErr = errors.New("load attributes failed: empty or mismatched response")
 		m.peopleState.attributesLoadErrTab = msg.tab
 		m.peopleState.attributesNotice = ""
-		if m.peopleState.form.staleReloadPending {
-			m.peopleState.form.serverValue = ""
-			m.peopleState.form.serverValuePresent = false
-			m.peopleState.form.notice = "Server reload failed. Draft preserved; press Enter to retry reload or Esc to cancel."
-		}
+		m.peopleState.form.ReloadFailed()
 		m.updatePeopleLoading()
 		return m, nil
 	}
@@ -1575,7 +1537,7 @@ func (m Model) handlePeopleAttributesLoaded(
 		m.peopleState.attributeCursor, m.peopleState.attributeScrollOffset,
 		m.peopleAttributesDataRows(),
 	)
-	m.refreshStalePeopleForm(msg.attributes)
+	m.peopleState.form.RefreshStale(msg.attributes)
 	m.updatePeopleLoading()
 	return m, nil
 }
@@ -1583,19 +1545,19 @@ func (m Model) handlePeopleAttributesLoaded(
 func (m Model) handlePeopleFieldCreated(msg peopleFieldCreatedMsg) (tea.Model, tea.Cmd) {
 	if !m.peopleAsyncContextMatches(
 		msg.presentationGeneration, msg.requestID, msg.participantID, msg.personID, msg.tab,
-	) || m.peopleState.form.overlay != peopleOverlayNewField {
+	) || m.peopleState.form.Overlay != contactform.NewField {
 		return m, nil
 	}
-	m.peopleState.form.submitting = false
+	m.peopleState.form.Submitting = false
 	if msg.err != nil {
-		m.peopleState.form.notice = fmt.Sprintf("Create field failed: %v.", msg.err) + peopleFormRetryHint(msg.err, "Enter")
+		m.peopleState.form.Notice = fmt.Sprintf("Create field failed: %v.", msg.err) + peopleFormRetryHint(msg.err, "Enter")
 		return m, nil
 	}
 	if msg.definition == nil {
-		m.peopleState.form.notice = "Create field failed: empty response. Enter to retry."
+		m.peopleState.form.Notice = "Create field failed: empty response. Enter to retry."
 		return m, nil
 	}
-	m.peopleState.form = newPeopleValueForm(*msg.definition, nil, 0)
+	m.peopleState.form = contactform.Value(*msg.definition, nil, 0)
 	m.peopleState.bumpRequestID()
 	m.peopleState.attributesLoading = true
 	m.loading = true
@@ -1605,34 +1567,29 @@ func (m Model) handlePeopleFieldCreated(msg peopleFieldCreatedMsg) (tea.Model, t
 func (m Model) handlePeopleAttributeSet(msg peopleAttributeSetMsg) (tea.Model, tea.Cmd) {
 	if !m.peopleAsyncContextMatches(
 		msg.presentationGeneration, msg.requestID, msg.participantID, msg.personID, msg.tab,
-	) || m.peopleState.form.overlay != peopleOverlayAttributeValue {
+	) || m.peopleState.form.Overlay != contactform.AttributeValue {
 		return m, nil
 	}
-	m.peopleState.form.submitting = false
+	m.peopleState.form.Submitting = false
 	if msg.err != nil {
 		if stale, ok := stalePeopleValue(msg.err); ok {
-			m.peopleState.form.expectedValueID = stale.CurrentValueID
-			m.peopleState.form.serverValue = ""
-			m.peopleState.form.serverValuePresent = false
-			m.peopleState.form.staleConflict = true
-			m.peopleState.form.staleReloadPending = true
-			m.peopleState.form.notice = "Value changed on the server. Reloading the current server value; draft preserved."
+			m.peopleState.form.MarkStale(stale.CurrentValueID)
 			m.peopleState.bumpRequestID()
 			m.peopleState.attributesLoading = true
 			m.loading = true
 			return m, m.loadPeopleAttributes(msg.personID, msg.tab)
 		}
 		saveKey := "Enter"
-		if m.peopleState.form.longText {
+		if m.peopleState.form.LongText {
 			saveKey = "Ctrl+S"
 		}
-		m.peopleState.form.notice = fmt.Sprintf("Save failed: %v.", msg.err) + peopleFormRetryHint(msg.err, saveKey)
+		m.peopleState.form.Notice = fmt.Sprintf("Save failed: %v.", msg.err) + peopleFormRetryHint(msg.err, saveKey)
 		return m, nil
 	}
 	// The write response is intentionally not copied into loaded values. The
 	// following server reload is the only source of displayed current values.
 	_ = msg.write
-	m.peopleState.form.close()
+	m.peopleState.form.Close()
 	m.peopleState.attributesNotice = "Value saved. Reloading attributes..."
 	m.peopleState.bumpRequestID()
 	m.peopleState.attributesLoading = true
@@ -1644,8 +1601,8 @@ func (m *Model) updatePeopleLoading() {
 	if m.mode != modePeople {
 		return
 	}
-	m.loading = m.peopleState.directoryLoading || m.peopleState.contactLoading ||
-		m.peopleState.attributesLoading || m.peopleState.relationshipLoading ||
+	m.loading = m.peopleState.directory.Loading || m.peopleState.contactLoading ||
+		m.peopleState.attributesLoading || m.peopleState.relationship.Loading ||
 		m.peopleState.briefLoading || m.peopleState.briefCommandRunning ||
 		m.peopleState.promoting ||
 		m.peopleState.inboxesLoading || m.peopleState.conversationsLoading ||

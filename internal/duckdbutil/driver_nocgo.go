@@ -29,3 +29,7 @@ func RegisterFold(context.Context, *sql.DB) error {
 
 // DecimalText is false because this build cannot produce DuckDB values.
 func DecimalText(any) (string, bool) { return "", false }
+
+func execOnce(context.Context, *sql.Conn, string, func() bool) (sql.Result, error) {
+	return nil, errors.New("this build does not include DuckDB")
+}
