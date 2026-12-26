@@ -4462,10 +4462,15 @@ download progress, and `error` reports a startup or setup failure for the
 current daemon session.
 
 Call `POST /api/v1/embeddings/local` with no body to turn on local message
-search. If Ollama already serves `granite-embedding:30m`, setup reuses it;
-otherwise, setup downloads the local model when needed, saves the
-message-search configuration, publishes it to the running daemon, and builds
-the message index. Poll `GET` for completion; setup continues after the HTTP
+search. On SQLite, if no provider is configured and another app recorded an
+embedding server for msgvault, setup uses that server and leaves the saved
+settings unchanged. Otherwise, if Ollama already serves `granite-embedding:30m`, setup reuses it;
+if not, setup downloads the local model when needed. Both save the
+message-search configuration. Setup then publishes the provider to the running
+daemon and builds the message index. Setup skips missing optional NVIDIA GPU
+packs. To add them, run `msgvault setup providers --local-embeddings` while no
+local embedding server is running; it shows the download size and asks first.
+Poll `GET` for completion; setup continues after the HTTP
 connection closes. If a saved, enabled provider failed at startup, `POST`
 retries the current saved settings and key. A disabled custom provider stays
 off; Turn on activates a disabled built-in provider and downloads its model when
