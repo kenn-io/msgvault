@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-06
+last_edited: 2026-12-25
 title: PostgreSQL Backend
 description: Run msgvault on PostgreSQL with native full-text search and optional pgvector semantic search.
 ---
@@ -26,9 +26,12 @@ stores embeddings in the same database as the message archive.
 
 - PostgreSQL 16 is the tested target.
 - `UTF8` encoding with ICU support enables full accent-free matching in search
-  filters, grouped views, and people search; `UTF8` without ICU folds Latin
-  accents only, and non-`UTF8` databases match by case only. Free-text terms
+  filters, grouped views, people completion, contact candidates, organization
+  lookup, activity timeline lookup by name, and meeting action items;
+  `UTF8` without ICU folds Latin accents only, and non-`UTF8` databases
+  match by case only. Free-text terms
   in metadata search ignore case but not accents on every PostgreSQL database.
+  The People directory and filename suggestions always ignore accents.
 - The `pgvector` extension must be available if `[vector].enabled = true`.
 - The standalone msgvault database role needs normal DDL privileges so msgvault
   can create its schema on first connection. The [Go library](../guides/embedding.md)

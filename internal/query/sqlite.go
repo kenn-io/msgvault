@@ -885,16 +885,23 @@ func (e *SQLiteEngine) buildAggregateSearchParts(
 }
 
 func aggregateSearchKeyCondition(d querydialect.Dialect, groupBy ViewType, recipientAlias, participantAlias, labelAlias string) string {
+	var name string
 	switch groupBy {
 	case ViewRecipients:
-		return foldedContainsExpression(d, eligibleParticipantNameExpr(participantAlias)+" || ' ' || "+eligibleParticipantEmailExpr(participantAlias))
+		name = eligibleParticipantNameExpr(participantAlias) + " || ' ' || " + eligibleParticipantEmailExpr(participantAlias)
 	case ViewSenderNames, ViewRecipientNames:
-		return foldedContainsExpression(d, eligibleRecipientNameExpr(recipientAlias, participantAlias))
+		name = eligibleRecipientNameExpr(recipientAlias, participantAlias)
 	case ViewLabels:
 		return foldedContainsExpression(d, labelAlias+".name")
 	default:
 		return ""
 	}
+	if _, pg := d.(querydialect.PostgreSQL); !pg {
+		return foldedContainsExpression(d, name)
+	}
+	// LIMIT 1 keeps PostgreSQL from pulling the privacy checks back into
+	// the argument to msgvault_fold, which would prevent inlining.
+	return "(SELECT " + foldedContainsExpression(d, "v.name") + " FROM (SELECT " + name + " AS name LIMIT 1) v)"
 }
 
 func aggregateStatsSearchKeyCondition(groupBy ViewType, keyConditions string) string {
