@@ -202,7 +202,7 @@ func messageCodeCheckSQLiteTriggers() []string {
 		        UPDATE message_code_checks SET content_changed_at = NULL WHERE message_id `+messages+`;
 		    END`)
 	}
-	add("subject", "UPDATE OF subject ON messages FOR EACH ROW WHEN OLD.subject IS NOT NEW.subject", "= NEW.id")
+	add("subject", "UPDATE OF subject, snippet ON messages FOR EACH ROW WHEN OLD.subject IS NOT NEW.subject OR OLD.snippet IS NOT NEW.snippet", "= NEW.id")
 	add("body_insert", "INSERT ON message_bodies FOR EACH ROW", "= NEW.message_id")
 	add("body_update", "UPDATE ON message_bodies FOR EACH ROW WHEN OLD.body_text IS NOT NEW.body_text OR OLD.body_html IS NOT NEW.body_html", "= NEW.message_id")
 	add("title", "UPDATE OF title ON conversations FOR EACH ROW WHEN OLD.title IS NOT NEW.title",
