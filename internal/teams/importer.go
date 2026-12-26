@@ -296,7 +296,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if err != nil {
 			return err
 		}
-		chatComplete := true
+		chatComplete := merr == nil
 		var toRecips []recipientRef
 		if merr == nil {
 			toRecips = make([]recipientRef, 0, len(members))
@@ -311,11 +311,8 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 				}
 				toRecips = append(toRecips, recipientRef{ID: pid, Name: m.DisplayName})
 			}
-		} else {
-			chatComplete = false
-			if err := recordFailure(ch, "members", merr, "", false); err != nil {
-				return err
-			}
+		} else if err := recordFailure(ch, "members", merr, "", false); err != nil {
+			return err
 		}
 		chatOpts := opts
 		chatOpts.MediaConversation = attachmentpolicy.Conversation{
@@ -326,10 +323,11 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if retention == conversationpolicy.Skip {
 			continue
 		}
-		if ch.Topic == "" && merr == nil && ch.ID != SelfChatID {
-			title := chatMemberTitle(members, imp.res.self)
-			if err := imp.store.SetConversationTitle(ctx, sourceID, convID, title); err != nil {
-				return fmt.Errorf("name chat %s: %w", ch.ID, err)
+		if ch.Topic == "" && merr == nil {
+			if title := chatMemberTitle(members, imp.res.self); title != "" {
+				if err := imp.store.SetConversationTitle(ctx, sourceID, convID, title); err != nil {
+					return fmt.Errorf("name chat %s: %w", ch.ID, err)
+				}
 			}
 		}
 		since := state.ChatCursor(ch.ID)
@@ -462,11 +460,11 @@ func chatMemberTitle(members []ChatMember, self string) string {
 		}
 	}
 	slices.Sort(names)
-	return strings.Join(slices.Compact(names), ", ")
+	return strings.Join(names, ", ")
 }
 
 func chatLabel(ch Chat) string {
-	if topic := strings.TrimSpace(textutil.SanitizeTerminal(ch.Topic)); topic != "" {
+	if topic := strings.TrimSpace(textutil.SanitizeTerminal(ch.Topic)); topic != "" && ch.ID != SelfChatID {
 		return topic
 	}
 	chatType := strings.ReplaceAll(conversationType(ch.ChatType), "_", " ")
@@ -528,7 +526,7 @@ func (imp *Importer) selfChat(ctx context.Context, email string) ([]Chat, []Chat
 		return nil, nil, nil, nil
 	}
 	members, rosterErr := imp.selfChatRoster(ctx, page, email)
-	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne"}}, members, rosterErr, nil
+	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne", Topic: "Notes to self"}}, members, rosterErr, nil
 }
 
 // selfChatRoster finds the self chat's sole member in the first user-authored
