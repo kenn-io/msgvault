@@ -106,6 +106,15 @@ describe('PersonBindingConflictModal', () => {
     ]);
   });
 
+  it('shows one publish notice when successive merges keep the same person', async () => {
+    for (let i = 0; i < 2; i++) {
+      const { unmount } = await mergeOptedOut(vi.fn());
+      await screen.findByText('People merged.');
+      unmount();
+    }
+    expect(getFlashes()).toMatchObject([{ message: expect.stringContaining('skip Synthetic One until you publish them') }]);
+  });
+
   it('leaves an enabled way out when the view cannot refresh after such a merge', async () => {
     await mergeOptedOut(vi.fn().mockRejectedValue(new Error('refresh failed')));
     await screen.findByText('People merged.');

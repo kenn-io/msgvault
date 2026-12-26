@@ -7,6 +7,7 @@
     appShortcuts,
     Button,
     Checkbox,
+    getFlashes,
     Modal,
     SegmentedControl,
     showFlash,
@@ -68,7 +69,7 @@
   // The open dialog shows the hint itself, so the flash appears only once it closes.
   // It stays until dismissed: the duration is the longest a browser timer allows.
   onDestroy(() => {
-    if (publishHint) showFlash(publishHint, { tone: 'info', durationMs: 2_147_483_647 });
+    if (publishHint && !getFlashes().some((flash) => flash.message === publishHint)) showFlash(publishHint, { tone: 'info', durationMs: 2_147_483_647 });
   });
   function refusalMessage(refusal: { error?: string; message?: string } | undefined, survivor: Profile): string {
     if (refusal?.error !== 'person_carddav_published') return refusal?.message ?? 'The people could not be merged.';
