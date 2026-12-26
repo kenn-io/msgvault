@@ -1,6 +1,6 @@
 //go:build sqlite_vec
 
-package cmd
+package evalcmd
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/eval"
+	"go.kenn.io/msgvault/internal/evalcmd/evaltest"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
@@ -59,14 +60,6 @@ func (b *saturatingFusingBackend) Search(
 	return b.vectorHits, nil
 }
 
-// stubEmbedder returns a fixed query vector; the fake backend never looks at
-// it, but the engine insists on embedding before it will search.
-type stubEmbedder struct{}
-
-func (stubEmbedder) EmbedQuery(context.Context, string) ([]float32, error) {
-	return []float32{1, 0, 0, 0}, nil
-}
-
 // threadedCorpus builds a ranked corpus of threads*perThread messages, ordered
 // thread by thread: the first perThread hits all belong to one conversation.
 // That is the shape that breaks a truncate-then-collapse ranking.
@@ -108,9 +101,8 @@ func newPagingFTS(corpus []store.APIMessage) *pagingFTS {
 	return &pagingFTS{corpus: corpus}
 }
 
-// evalTestLimit is the retrieval depth every ranking test uses; it matches the
-// command's own -n default, so the over-fetch arithmetic in the assertions is
-// the arithmetic a real run does.
+// evalTestLimit matches the command default. Paging tests override it to
+// exercise the same fetch plan with small corpora.
 const evalTestLimit = 100
 
 func newTestEvaluator(t *testing.T, fts ftsSearcher, docKey string) (*evaluator, *runDiagnostics) {
@@ -130,51 +122,34 @@ func evalTestQuery(t *testing.T, qstr string) *search.Query {
 	return q
 }
 
-// TestRankedFTS_ConversationKeyFillsTheRequestedDepth is the regression for the
-// ordering bug. The corpus has 4 messages per thread, so a raw fetch of 100
-// covers only 25 threads. Collapsing after truncating returned those 25 and
-// reported them as "R@100"; the ranking must instead over-fetch, collapse, and
-// hand back 100 distinct threads.
 func TestRankedFTS_ConversationKeyFillsTheRequestedDepth(t *testing.T) {
-	corpus := threadedCorpus(200, 4)
+	corpus := threadedCorpus(4, 4)
 	eng := newPagingFTS(corpus)
 	ev, diag := newTestEvaluator(t, eng, "conversation")
+	ev.limit = 4
 
-	// For contrast, what the old ordering produced: collapsing the first
-	// --limit raw hits only ever reached a quarter of the requested depth.
-	firstPage := make([]string, 0, 100)
-	for _, m := range corpus[:100] {
+	var firstPage []string
+	for _, m := range corpus[:ev.limit] {
 		firstPage = append(firstPage, m.SourceConversationID)
 	}
-	require.Len(t, eval.DedupeKeys(firstPage), 25, "truncate-then-collapse caps out at 25 threads here")
+	require.Len(t, eval.DedupeKeys(firstPage), 1, "truncating before collapse would return one thread")
 
 	ranked, err := ev.rankedFTS(evalTestQuery(t, "lease renewal"))
 	require.NoError(t, err)
-
-	require.Len(t, ranked, 100, "-n 100 with --doc-key=conversation means 100 distinct threads")
-	assert.Equal(t, "thread-000", ranked[0], "best rank wins")
-	assert.Equal(t, "thread-099", ranked[99])
-	seen := map[string]struct{}{}
-	for _, k := range ranked {
-		_, dup := seen[k]
-		require.False(t, dup, "collapsed ranking must not repeat a thread: %s", k)
-		seen[k] = struct{}{}
-	}
-	assert.Equal(t, []int{400}, eng.depths, "one over-fetch was enough here")
+	assert.Equal(t, []string{"thread-000", "thread-001", "thread-002", "thread-003"}, ranked)
+	assert.Equal(t, []int{16}, eng.depths, "one over-fetch was enough here")
 	assert.Zero(t, diag.DepthShortfalls)
 }
 
-// TestRankedFTS_MessageKeyDoesNotOverFetch: the message doc-key is 1:1 with
-// hits, so padding the query would only inflate the latency this command
-// reports.
 func TestRankedFTS_MessageKeyDoesNotOverFetch(t *testing.T) {
-	eng := newPagingFTS(threadedCorpus(200, 5))
+	eng := newPagingFTS(threadedCorpus(1, 3))
 	ev, _ := newTestEvaluator(t, eng, "message")
+	ev.limit = 2
 
 	ranked, err := ev.rankedFTS(evalTestQuery(t, "lease renewal"))
 	require.NoError(t, err)
-	assert.Len(t, ranked, 100)
-	assert.Equal(t, []int{100}, eng.depths, "no over-fetch for a 1:1 doc-key")
+	assert.Equal(t, []string{"<t000-m0@example.com>", "<t000-m1@example.com>"}, ranked)
+	assert.Equal(t, []int{2}, eng.depths, "no over-fetch for a 1:1 doc-key")
 }
 
 func TestRankedFTS_CapturesMessageIdentityWithKey(t *testing.T) {
@@ -192,17 +167,17 @@ func TestRankedFTS_CapturesMessageIdentityWithKey(t *testing.T) {
 	assert.Equal(t, corpus[0].SourceMessageID, ranked[0])
 }
 
-// TestRankedFTS_GrowsThePoolUntilTheDepthIsFilled: one over-fetch is not always
-// enough. With 50 messages per thread, limit*4 still only covers 8 threads, so
-// the pool has to grow.
 func TestRankedFTS_GrowsThePoolUntilTheDepthIsFilled(t *testing.T) {
-	eng := newPagingFTS(threadedCorpus(200, 50))
+	// The first thread fills the 8-hit and 32-hit pages. The 128-hit page
+	// reaches four threads, so the ranking must keep only the first two.
+	eng := newPagingFTS(threadedCorpus(4, 33))
 	ev, diag := newTestEvaluator(t, eng, "conversation")
+	ev.limit = 2
 
 	ranked, err := ev.rankedFTS(evalTestQuery(t, "lease renewal"))
 	require.NoError(t, err)
-	assert.Len(t, ranked, 100)
-	assert.Equal(t, []int{400, 1600, 6400}, eng.depths, "the pool grows geometrically")
+	assert.Equal(t, []string{"thread-000", "thread-001"}, ranked)
+	assert.Equal(t, []int{8, 32, 128}, eng.depths, "the pool grows geometrically")
 	assert.Zero(t, diag.DepthShortfalls, "the depth was filled on the last attempt")
 }
 
@@ -227,13 +202,14 @@ func TestRankedFTS_StopsWhenTheEngineIsExhausted(t *testing.T) {
 func TestRankedFTS_ReportsADepthShortfall(t *testing.T) {
 	// One single thread, deeper than the biggest pool: every fetch is
 	// saturated, and every fetch collapses to one key.
-	eng := newPagingFTS(threadedCorpus(1, 20_000))
+	eng := newPagingFTS(threadedCorpus(1, 129))
 	ev, diag := newTestEvaluator(t, eng, "conversation")
+	ev.limit = 2
 
 	ranked, err := ev.rankedFTS(evalTestQuery(t, "lease renewal"))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"thread-000"}, ranked)
-	assert.Equal(t, []int{400, 1600, 6400}, eng.depths, "the pool grows to the documented ceiling and stops")
+	assert.Equal(t, []int{8, 32, 128}, eng.depths, "the pool grows to the documented ceiling and stops")
 	assert.Equal(t, 1, diag.DepthShortfalls)
 	assert.Contains(t, diag.notes()[0], "could not fill")
 }
@@ -340,7 +316,7 @@ func TestRankedVector_CarriesPoolSaturationFromTheEngine(t *testing.T) {
 	ev, diag := newTestEvaluator(t, nil, "conversation")
 	ev.captureHits = true
 	ev.qeng = qeng
-	ev.heng = hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{
+	ev.heng = hybrid.NewEngine(backend, nil, evaltest.Embedder{}, hybrid.Config{
 		ExpectedFingerprint: vectorTestGeneration.Fingerprint,
 	})
 
@@ -370,7 +346,7 @@ func TestRankedVector_CapturesMessageIdentityWithKey(t *testing.T) {
 			}}, nil
 		},
 	}
-	ev.heng = hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{
+	ev.heng = hybrid.NewEngine(backend, nil, evaltest.Embedder{}, hybrid.Config{
 		ExpectedFingerprint: vectorTestGeneration.Fingerprint,
 	})
 

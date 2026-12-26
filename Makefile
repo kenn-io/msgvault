@@ -140,6 +140,8 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/deletion \
 	./internal/discord \
 	./internal/emailpush \
+	./internal/evalcmd \
+	./internal/evalcmd/evaltest \
 	./internal/export \
 	./internal/fakevault \
 	./internal/fbmessenger \

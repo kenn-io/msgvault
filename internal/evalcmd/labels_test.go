@@ -1,15 +1,16 @@
 //go:build fts5 && sqlite_vec
 
-package cmd
+package evalcmd
 
 import (
 	"encoding/json"
 	"strings"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/evalcmd/evaltest"
 )
 
 // TestRunEval_LabelsMAPAndMRRAtTheRetrievalDepth pins the labels against the
@@ -26,20 +27,14 @@ func TestRunEval_LabelsMAPAndMRRAtTheRetrievalDepth(t *testing.T) {
 	assert := assert.New(t)
 
 	dir := t.TempDir()
-	seedRankingDivergenceArchiveIn(t, dir)
-	testCtx := configureEvalRun(t, dir, "q1 0 <m1@example.com> 1\n", "q1\trenewal\n")
-	evalLimit = 5
+	evaltest.RankingArchive(t, dir)
+	cmd, _ := newEvalCommand(t, dir, "q1 0 <m1@example.com> 1\n", "q1\trenewal\n", "-n", "5", "--json")
 
 	var report struct {
 		Cutoffs map[string]int            `json:"cutoffs"`
 		Results map[string]map[string]any `json:"results"`
 	}
-	cmd := &cobra.Command{}
-	cmd.SetContext(testCtx)
-	done := captureStdout(t)
-	err := runEval(cmd, nil)
-	out := done()
-	require.NoError(err, "eval run")
+	out := runFTSCommand(t, cmd)
 	require.NoError(json.Unmarshal([]byte(out), &report), "parse report: %s", out)
 
 	scored := report.Results[evalTestMode]
@@ -61,17 +56,10 @@ func TestEvalReport_TableLabelsMAPAndMRRAtTheRetrievalDepth(t *testing.T) {
 	assert := assert.New(t)
 
 	dir := t.TempDir()
-	seedRankingDivergenceArchiveIn(t, dir)
-	testCtx := configureEvalRun(t, dir, "q1 0 <m1@example.com> 1\n", "q1\trenewal\n")
-	evalLimit = 5
-	evalJSON = false
+	evaltest.RankingArchive(t, dir)
+	cmd, _ := newEvalCommand(t, dir, "q1 0 <m1@example.com> 1\n", "q1\trenewal\n", "-n", "5")
 
-	cmd := &cobra.Command{}
-	cmd.SetContext(testCtx)
-	done := captureStdout(t)
-	err := runEval(cmd, nil)
-	out := done()
-	require.NoError(err, "eval run")
+	out := runFTSCommand(t, cmd)
 
 	header := ""
 	for line := range strings.SplitSeq(out, "\n") {

@@ -1,70 +1,15 @@
 //go:build fts5 && sqlite_vec
 
-package cmd
+package evalcmd
 
 import (
-	"path/filepath"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/evalcmd/evaltest"
 )
-
-// seedTwoSourceArchiveIn builds an archive with two connected accounts whose
-// source-assigned ids overlap, which is the shape a multi-source archiver
-// routinely ends up in and no single-account benchmark corpus ever has.
-//
-//	source 1 (gmail)     thread-1 / <shared@example.com>, thread-1 / <s1-only@example.com>
-//	source 2 (whatsapp)  thread-1 / <shared@example.com>
-//
-// Both the message id and the conversation id are shared across the two
-// sources, and every message is live, so retrieval can return either copy.
-// Passing shareMessageID=false keeps the message ids disjoint while leaving the
-// conversation ids shared, so a test can tell the two doc-keys apart.
-func seedTwoSourceArchiveIn(t *testing.T, dataDir string, shareMessageID bool) *store.Store {
-	t.Helper()
-	require := require.New(t)
-
-	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(dataDir, "msgvault.db"))
-
-	secondMessageID := "<shared@example.com>"
-	if !shareMessageID {
-		secondMessageID = "<s2-only@example.com>"
-	}
-	_, err := s.DB().ExecContext(t.Context(), `
-INSERT INTO sources (id, source_type, identifier) VALUES
-	(1, 'gmail', 'me@example.com'),
-	(2, 'whatsapp', '+15550100');
-INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type) VALUES
-	(1, 1, 'thread-1', 'email_thread'),
-	(2, 2, 'thread-1', 'whatsapp_chat');
-INSERT INTO messages
-	(id, conversation_id, source_id, source_message_id, message_type, subject, sent_at, size_estimate) VALUES
-	(1, 1, 1, '<shared@example.com>',  'email',    'Lease renewal terms', '2020-01-01T00:00:00Z', 100),
-	(2, 1, 1, '<s1-only@example.com>', 'email',    'Re: Lease renewal',   '2020-01-02T00:00:00Z', 100),
-	(3, 2, 2, ?,                       'whatsapp', 'Lease renewal chat',  '2020-01-03T00:00:00Z', 100);
-`, secondMessageID)
-	require.NoError(err, "seed two-source archive")
-
-	for id, body := range map[int64]string{
-		1: "Signed and returned.",
-		2: "Counter-signed.",
-		3: "Unrelated chat that happens to reuse the id.",
-	} {
-		_, err = s.DB().ExecContext(
-			t.Context(),
-			`INSERT INTO message_bodies (message_id, body_text) VALUES (?, ?)`, id, body)
-		require.NoError(err, "seed body %d", id)
-	}
-	indexed, err := s.BackfillFTS(nil)
-	require.NoError(err, "backfill FTS")
-	require.EqualValues(3, indexed, "every message must be indexed")
-	return s
-}
 
 // TestRankedFTS_CrossSourceIDsCollapseIntoOneKey characterizes the hazard the
 // precondition exists to prevent, so the guard below is not asserting the
@@ -80,7 +25,7 @@ func TestRankedFTS_CrossSourceIDsCollapseIntoOneKey(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	s := seedTwoSourceArchiveIn(t, t.TempDir(), true)
+	s := evaltest.TwoSourceArchive(t, t.TempDir(), true)
 	const topic = "renewal"
 
 	found, _, err := s.SearchMessagesQueryContext(t.Context(), evalTestQuery(t, topic), 0, 10)
@@ -105,7 +50,7 @@ func TestRequireDisjointSourceIDs_RejectsCollidingMessageIDs(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	s := seedTwoSourceArchiveIn(t, t.TempDir(), true)
+	s := evaltest.TwoSourceArchive(t, t.TempDir(), true)
 	registry := newDocKeyRegistry()
 
 	err := requireDisjointSourceIDs(t.Context(), s.DB(), "message", registry["message"])
@@ -125,7 +70,7 @@ func TestRequireDisjointSourceIDs_RejectsCollidingConversationIDs(t *testing.T) 
 	require := require.New(t)
 	assert := assert.New(t)
 
-	s := seedTwoSourceArchiveIn(t, t.TempDir(), false)
+	s := evaltest.TwoSourceArchive(t, t.TempDir(), false)
 	registry := newDocKeyRegistry()
 
 	require.NoError(requireDisjointSourceIDs(t.Context(), s.DB(), "message", registry["message"]),
@@ -144,7 +89,7 @@ func TestRequireDisjointSourceIDs_RejectsCollidingConversationIDs(t *testing.T) 
 // built for a hazard that is not there.
 func TestRequireDisjointSourceIDs_AllowsSeveralSourcesWithDisjointIDs(t *testing.T) {
 	require := require.New(t)
-	s := seedTwoSourceArchiveIn(t, t.TempDir(), false)
+	s := evaltest.TwoSourceArchive(t, t.TempDir(), false)
 
 	var sources int
 	require.NoError(s.DB().QueryRowContext(
@@ -163,7 +108,7 @@ func TestRequireDisjointSourceIDs_AllowsSeveralSourcesWithDisjointIDs(t *testing
 // anything — counting it would refuse to score an archive that is fine.
 func TestRequireDisjointSourceIDs_IgnoresUnretrievableCopies(t *testing.T) {
 	require := require.New(t)
-	s := seedTwoSourceArchiveIn(t, t.TempDir(), true)
+	s := evaltest.TwoSourceArchive(t, t.TempDir(), true)
 
 	// Hide the second source's copy the way dedup does, leaving the row in
 	// place.
@@ -185,7 +130,7 @@ func TestRequireDisjointSourceIDs_RejectsAKeyWithNoArchiveColumn(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	s := seedTwoSourceArchiveIn(t, t.TempDir(), false)
+	s := evaltest.TwoSourceArchive(t, t.TempDir(), false)
 	unbacked := docKeySpec{extract: func(evalHit) string { return "x" }}
 
 	err := requireDisjointSourceIDs(t.Context(), s.DB(), "thread", unbacked)
@@ -203,15 +148,12 @@ func TestRunEval_StopsOnCrossSourceIDCollisions(t *testing.T) {
 	assert := assert.New(t)
 
 	dir := t.TempDir()
-	seedTwoSourceArchiveIn(t, dir, true)
-	testCtx := configureEvalRun(t, dir,
+	evaltest.TwoSourceArchive(t, dir, true)
+	cmd, _ := newEvalCommand(t, dir,
 		"q1 0 <shared@example.com> 1\n",
 		"q1\trenewal\n")
 
-	cmd := &cobra.Command{}
-	cmd.SetContext(testCtx)
-
-	err := runEval(cmd, nil)
+	err := cmd.ExecuteContext(t.Context())
 	require.Error(err, "the run must stop rather than print a number it cannot justify")
 	assert.Contains(err.Error(), "more than one connected source")
 	assert.Contains(err.Error(), "--doc-key=message")
