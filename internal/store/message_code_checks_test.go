@@ -125,6 +125,7 @@ func testMessageCodeChecks(t *testing.T, st *store.Store) {
 		for name, change := range map[string]string{
 			"body":    `UPDATE message_bodies SET body_text = body_text || '!' WHERE message_id = ?`,
 			"subject": `UPDATE messages SET subject = subject || '!' WHERE id = ?`,
+			"preview": `UPDATE messages SET snippet = COALESCE(snippet, '') || '!' WHERE id = ?`,
 		} {
 			exec(change, plain)
 			var pending bool
