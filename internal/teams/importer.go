@@ -326,6 +326,12 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if retention == conversationpolicy.Skip {
 			continue
 		}
+		if ch.Topic == "" && merr == nil && ch.ID != SelfChatID {
+			title := chatMemberTitle(members, imp.res.self)
+			if err := imp.store.SetConversationTitle(ctx, sourceID, convID, title); err != nil {
+				return fmt.Errorf("name chat %s: %w", ch.ID, err)
+			}
+		}
 		since := state.ChatCursor(ch.ID)
 		msgs, pageTruncated, fetchErr := imp.client.ListChatMessages(ctx, ch.ID, chatQuerySince(since), opts.Limit)
 		if fetchErr != nil {
@@ -438,6 +444,25 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		}
 	}
 	return nil
+}
+
+// The address used to sign in can be an alias of the roster address.
+func chatMemberTitle(members []ChatMember, self string) string {
+	var names []string
+	for _, m := range members {
+		if m.UserID == self {
+			continue
+		}
+		name := strings.TrimSpace(m.DisplayName)
+		if name == "" {
+			name = strings.TrimSpace(m.Email)
+		}
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return strings.Join(slices.Compact(names), ", ")
 }
 
 func chatLabel(ch Chat) string {

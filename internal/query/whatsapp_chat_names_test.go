@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
-func TestLiveListConversationsNamesUntitledChats(t *testing.T) {
+func TestLiveListConversationsNamesUntitledDirectWhatsAppChats(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
@@ -72,15 +72,6 @@ func TestLiveListConversationsNamesUntitledChats(t *testing.T) {
 	cGroup := seedConv(wa, "wa-group", "whatsapp", "group_chat", "", owner, lena)
 	cIM := seedConv(im, "im-direct", "imessage", "direct_chat", "", owner, lena)
 
-	teams, err := st.GetOrCreateSourceContext(t.Context(), "teams", "Me@example.com")
-	require.NoError(err)
-	me := store.ConversationParticipantIdentity{IdentifierType: "teams", IdentifierValue: "u1", Email: "me@example.com", DisplayName: "Me"}
-	ana := store.ConversationParticipantIdentity{IdentifierType: "teams", IdentifierValue: "u2", Email: "ana@example.com", DisplayName: "Ana Gomez"}
-	priya := store.ConversationParticipantIdentity{IdentifierType: "teams", IdentifierValue: "u3", DisplayName: "Priya Nair"}
-	direct := seedConv(teams, "teams-direct", "teams", "direct_chat", "", me, ana)
-	group := seedConv(teams, "teams-group", "teams", "group_chat", "", me, priya, ana)
-	named := seedConv(teams, "teams-named", "teams", "group_chat", "Project", me, ana)
-
 	engine := query.NewSQLiteEngine(st.DB())
 	if st.IsPostgreSQL() {
 		engine = query.NewEngineWithDialect(st.DB(), querydialect.PostgreSQL{})
@@ -88,7 +79,7 @@ func TestLiveListConversationsNamesUntitledChats(t *testing.T) {
 	filter := query.TextFilter{SortField: query.TextSortByName, SortDirection: query.SortAsc}
 	rows, _, err := engine.ListConversationsSnapshot(t.Context(), filter)
 	require.NoError(err)
-	require.Len(rows, 12)
+	require.Len(rows, 9)
 
 	got := make(map[int64]string, len(rows))
 	titles := make([]string, len(rows))
@@ -106,9 +97,6 @@ func TestLiveListConversationsNamesUntitledChats(t *testing.T) {
 		cStored: "Stored Title",
 		cGroup:  "",
 		cIM:     "",
-		direct:  "Ana Gomez",
-		group:   "Ana Gomez, Priya Nair",
-		named:   "Project",
 	}, got)
-	assert.Equal([]string{"", "", "", "+15558880002", "Alex, Mira, Rod", "Ana Gomez", "Ana Gomez, Priya Nair", "Lena Fischer", "Mira, Rod", "Project", "Sam", "Stored Title"}, titles)
+	assert.Equal([]string{"", "", "", "+15558880002", "Alex, Mira, Rod", "Lena Fischer", "Mira, Rod", "Sam", "Stored Title"}, titles)
 }

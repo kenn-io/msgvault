@@ -484,7 +484,7 @@ func TestDuckDBTextContactDrillMatchesItsGroup(t *testing.T) {
 	}
 }
 
-func TestDuckDBListConversationsNamesUntitledChats(t *testing.T) {
+func TestDuckDBListConversationsNamesUntitledDirectWhatsAppChats(t *testing.T) {
 	t.Parallel()
 	b := parquettest.NewBuilder(t)
 	wa := b.AddSourceWithType("+15551234567", "whatsapp")
@@ -513,19 +513,11 @@ func TestDuckDBListConversationsNamesUntitledChats(t *testing.T) {
 	add(107, im, "imessage", "direct_chat", "", owner, lena)
 	add(108, wa, "whatsapp", "direct_chat", "", b.AddParticipant("", "", "Rod"), b.AddParticipant("", "", "Mira"), b.AddParticipant("", "", "Alex"))
 
-	teams := b.AddSourceWithType("Me@example.com", "teams")
-	me := b.AddParticipant("me@example.com", "example.com", "Me")
-	ana := b.AddParticipant("ana@example.com", "example.com", "Ana Gomez")
-	priya := b.AddParticipant("", "", "Priya Nair")
-	add(109, teams, "teams", "direct_chat", "", me, ana)
-	add(110, teams, "teams", "group_chat", "", me, priya, ana)
-	add(111, teams, "teams", "group_chat", "Project", me, ana)
-
 	rows, err := BuildEngine(b).ListConversations(t.Context(), TextFilter{
 		SortField: TextSortByName, SortDirection: SortAsc,
 	})
 	require.NoError(t, err)
-	require.Len(t, rows, 11)
+	require.Len(t, rows, 8)
 
 	got := make(map[int64]string, len(rows))
 	titles := make([]string, len(rows))
@@ -542,9 +534,6 @@ func TestDuckDBListConversationsNamesUntitledChats(t *testing.T) {
 		106: "",
 		107: "",
 		108: "Alex, Mira, Rod",
-		109: "Ana Gomez",
-		110: "Ana Gomez, Priya Nair",
-		111: "Project",
 	}, got)
-	assert.Equal(t, []string{"", "", "", "+15558880002", "Alex, Mira, Rod", "Ana Gomez", "Ana Gomez, Priya Nair", "Lena Fischer", "Mira, Rod", "Project", "Stored Title"}, titles)
+	assert.Equal(t, []string{"", "", "", "+15558880002", "Alex, Mira, Rod", "Lena Fischer", "Mira, Rod", "Stored Title"}, titles)
 }

@@ -108,6 +108,36 @@ func TestImportChatsEndToEnd(t *testing.T) {
 	assert.Equal(1, cnt)
 }
 
+func TestImportNamesUntitledChatsWithSignInAlias(t *testing.T) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = io.WriteString(w, `{"value":[{"id":"direct","chatType":"oneOnOne"},{"id":"group","chatType":"group"},{"id":"named","chatType":"group","topic":"Project"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			others := `{"userId":"user-1","displayName":"Priya Nair"}`
+			if r.URL.Path != "/chats/direct/members" {
+				others += `,{"userId":"user-2","displayName":"Ana Gomez"}`
+			}
+			_, _ = io.WriteString(w, `{"value":[{"userId":"user-0","email":"primary@example.com","displayName":"Me"},`+others+`]}`)
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = io.WriteString(w, `{"value":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "alias@example.com"})
+	require.NoError(t, err)
+	titles, err := st.ConversationTitlesBatchContext(t.Context(), sum.SourceID, []string{"direct", "group", "named"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"direct": "Priya Nair", "group": "Ana Gomez, Priya Nair", "named": "Project"}, titles)
+}
+
 func TestImportChatsPopulatesConversationParticipantsAndStats(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
