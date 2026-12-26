@@ -4,7 +4,9 @@ package sqlitevec
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -110,8 +112,14 @@ func publishNamedVisualVectorOwner(
 	consumer, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), "visual-backend-test")
 	require.NoError(t, err)
 	require.NoError(t, f.Store.CompleteAttachmentChangeReconciliation(t.Context(), consumer.ConsumerKey, consumer.BaselineSequence))
-	messageID := f.CreateMessage("visual-backend")
-	hash := strings.Repeat("b", 64)
+	return publishVisualImage(t, f, filename, "visual-backend", strings.Repeat("b", 64))
+}
+
+func publishVisualImage(
+	t *testing.T, f *storetest.Fixture, filename, sourceMessageID, hash string,
+) (store.VisualGeneration, store.VisualOwner, string) {
+	t.Helper()
+	messageID := f.CreateMessage(sourceMessageID)
 	require.NoError(t, f.Store.UpsertAttachmentRecord(t.Context(), messageID, store.AttachmentWrite{
 		Filename: filename, MIMEType: "application/octet-stream", ContentHash: hash,
 		StoragePath: hash[:2] + "/" + hash, Size: 10, SourcePartKey: "part:1",
@@ -234,6 +242,66 @@ func TestVisualSearchWidensPastDeadVectorClusters(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	assert.Equal(t, visual.VectorToken(token), hits[0].Token)
+}
+
+func TestVisualSearchReadsMoreThanSQLiteVecReturnsAtOnce(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+	st := testutil.NewSQLiteTestStore(t)
+	source, err := st.GetOrCreateSource("gmail", "test@example.com")
+	require.NoError(t, err)
+	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "visual-rounds", "Visual rounds")
+	require.NoError(t, err)
+	f := &storetest.Fixture{T: t, Store: st, Source: source, ConvID: conversationID}
+	backend, err := openFixtureBackend(t.Context(), Options{
+		Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 0, MainDB: f.Store.DB(),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backend.Close() })
+	visualBackend := backend.Visual()
+	put := func(token string, similarity float64) {
+		t.Helper()
+		vector := make([]float32, visualDimension)
+		vector[0], vector[1] = float32(similarity), float32(math.Sqrt(1-similarity*similarity))
+		require.NoError(t, visualBackend.PutUnpublished(t.Context(), visual.VectorToken(token), vector))
+	}
+
+	generation, _, first := publishVisualVectorOwner(t, f)
+	want := []visual.VectorToken{visual.VectorToken(first)}
+	put(first, 0.9)
+	for i, similarity := range []float64{0.8, 0.7, 0.6, 0.5} {
+		_, _, token := publishVisualImage(t, f, "clip.mp4", fmt.Sprintf("visual-round-%d", i), strings.Repeat(strconv.Itoa(i), 64))
+		put(token, similarity)
+		want = append(want, visual.VectorToken(token))
+		put(fmt.Sprintf("dead-%d", i), 0.99)
+	}
+	require.NoError(t, f.Store.ConsentVisualGeneration(t.Context(), generation.ID, "synthetic-policy-fingerprint"))
+	highWater, err := f.Store.AttachmentChangeHighWater(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, f.Store.AdvanceVisualGenerationSourceFence(t.Context(), generation.ID, highWater))
+	_, err = f.Store.ActivateVisualGeneration(t.Context(), generation.ID, highWater)
+	require.NoError(t, err)
+
+	backend.maxVec0KNN = 2
+	for _, limit := range []int{1, 2, 3, 10} {
+		request := visual.SearchRequest{
+			GenerationID: visual.GenerationID(generation.ID), Vector: unitVec(visualDimension, 0), Limit: limit,
+		}
+		var got []visual.VectorToken
+		for len(got) <= len(want) {
+			hits, err := visualBackend.Search(t.Context(), request)
+			require.NoError(t, err)
+			if len(hits) == 0 {
+				break
+			}
+			require.LessOrEqual(t, len(hits), limit)
+			for _, hit := range hits {
+				got = append(got, hit.Token)
+			}
+			last := hits[len(hits)-1]
+			request.AfterScore, request.AfterToken = &last.Score, last.Token
+		}
+		assert.Equal(t, want, got, "pages of %d", limit)
+	}
 }
 
 func TestVisualPersonFilterCoversLegacyFromRecipientSenders(t *testing.T) {

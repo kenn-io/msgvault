@@ -5,9 +5,12 @@ package sqlitevec
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -186,11 +189,19 @@ func (b *VisualBackend) Search(ctx context.Context, request visual.SearchRequest
 	// cleanup, so eligible results are filtered against the live token set.
 	// k grows progressively instead of streaming the whole store: most
 	// searches finish in the first bounded batch, and only a query landing
-	// in a cluster of dead vectors pays for a deeper pass.
+	// in a cluster of dead vectors, or a filter that few images match, pays
+	// for a deeper pass. sqlite-vec refuses a k above its limit, so a search
+	// that needs more reads only the live vectors, in rounds.
 	hits := make([]visual.Hit, 0, min(request.Limit, len(live)))
 	for k := max(request.Limit*4, 64); ; k *= 4 {
 		k = min(k, count)
 		hits = hits[:0]
+		if k > b.backend.vec0KNNLimit() {
+			if err := b.collectLiveHitsInRounds(ctx, request, live, &hits); err != nil {
+				return nil, err
+			}
+			break
+		}
 		if err := b.collectLiveHits(ctx, request, live, k, &hits); err != nil {
 			return nil, err
 		}
@@ -222,24 +233,77 @@ func (b *VisualBackend) collectLiveHits(
 	k int,
 	hits *[]visual.Hit,
 ) error {
-	rows, err := b.backend.db.QueryContext(ctx, `
+	_, err := b.scanLiveHits(ctx, request, live, hits, `
 		SELECT vv.vector_token, v.distance
 		FROM visual_vectors_vec v JOIN visual_vectors vv ON vv.vector_id = v.rowid
 		WHERE v.embedding MATCH ? AND k = ?
 		ORDER BY v.distance, vv.vector_token`, float32SliceBlob(request.Vector), k)
+	return err
+}
+
+// collectLiveHitsInRounds appends eligible hits until there are enough for the
+// request. Each round reads the nearest live vectors that no earlier round
+// read, as many as sqlite-vec returns at once.
+func (b *VisualBackend) collectLiveHitsInRounds(
+	ctx context.Context,
+	request visual.SearchRequest,
+	live map[string]struct{},
+	hits *[]visual.Hit,
+) error {
+	unread := maps.Clone(live)
+	for len(unread) > 0 && len(*hits) < request.Limit {
+		tokens, err := json.Marshal(slices.Collect(maps.Keys(unread)))
+		if err != nil {
+			return fmt.Errorf("encode live visual tokens: %w", err)
+		}
+		read, err := b.scanLiveHits(ctx, request, unread, hits, `
+			SELECT vv.vector_token, v.distance
+			FROM visual_vectors_vec v JOIN visual_vectors vv ON vv.vector_id = v.rowid
+			WHERE v.rowid IN (
+				SELECT vector_id FROM visual_vectors
+				WHERE vector_token IN (SELECT value FROM json_each(?))
+			) AND v.embedding MATCH ? AND k = ?
+			ORDER BY v.distance, vv.vector_token`,
+			string(tokens), float32SliceBlob(request.Vector), b.backend.vec0KNNLimit())
+		if err != nil {
+			return err
+		}
+		if len(read) == 0 {
+			break
+		}
+		for _, token := range read {
+			delete(unread, token)
+		}
+	}
+	return nil
+}
+
+// scanLiveHits appends the eligible hits of a nearest-vector query and returns
+// every live token the query read.
+func (b *VisualBackend) scanLiveHits(
+	ctx context.Context,
+	request visual.SearchRequest,
+	live map[string]struct{},
+	hits *[]visual.Hit,
+	query string,
+	args ...any,
+) ([]string, error) {
+	rows, err := b.backend.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return fmt.Errorf("scan visual vectors: %w", err)
+		return nil, fmt.Errorf("scan visual vectors: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
+	var read []string
 	for rows.Next() {
 		var token string
 		var distance float64
 		if err := rows.Scan(&token, &distance); err != nil {
-			return fmt.Errorf("scan visual vector: %w", err)
+			return nil, fmt.Errorf("scan visual vector: %w", err)
 		}
 		if _, ok := live[token]; !ok {
 			continue
 		}
+		read = append(read, token)
 		score := 1 - distance
 		if request.AfterScore != nil && (score > *request.AfterScore ||
 			(score == *request.AfterScore && visual.VectorToken(token) <= request.AfterToken)) {
@@ -248,9 +312,9 @@ func (b *VisualBackend) collectLiveHits(
 		*hits = append(*hits, visual.Hit{Token: visual.VectorToken(token), Score: score})
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate visual vectors: %w", err)
+		return nil, fmt.Errorf("iterate visual vectors: %w", err)
 	}
-	return nil
+	return read, nil
 }
 
 func (b *VisualBackend) LoadOwnerVector(ctx context.Context, generationID visual.GenerationID, owner visual.Owner) ([]float32, error) {
