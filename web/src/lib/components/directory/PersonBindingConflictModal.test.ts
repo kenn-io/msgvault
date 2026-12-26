@@ -1,5 +1,5 @@
 import { mergeResult, person, requestOf } from '../../directory/entity-fixtures.test-support';
-import { appShortcuts } from '@kenn-io/kit-ui';
+import { appShortcuts, dismissFlash, getFlashes } from '@kenn-io/kit-ui';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +10,7 @@ import PersonBindingConflictModal from './PersonBindingConflictModal.svelte';
 
 afterEach(() => {
   cleanup();
+  dismissFlash();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -82,23 +83,36 @@ describe('PersonBindingConflictModal', () => {
     expect(screen.queryByRole('button', { name: 'Merge into selected survivor' })).toBeNull();
   });
 
-  it('holds a merge that leaves the person off CardDAV open until the user reads how to publish them', async () => {
+  async function mergeOptedOut(onSuccess: () => void | Promise<void>) {
     const merged = person(7, 5, [70, 90], 'Synthetic One');
     const fetchFn = vi.fn<typeof fetch>(async () =>
       Response.json({ ...mergeResult(merged), carddav_publish_opt_out: true }, { headers: { ETag: '"person-7-r5"' } }),
     );
-    const { onSuccess, onClose } = renderModal(fetchFn);
+    const rendered = renderModal(fetchFn, { onSuccess });
     await selectSurvivor();
     await fireEvent.click(screen.getByRole('button', { name: 'Merge into selected survivor' }));
+    return rendered;
+  }
 
-    expect(await screen.findByText(/open Synthetic One's profile.*Publish to address book/s)).toBeDefined();
-    expect(onSuccess).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
-    expect((screen.getByRole('button', { name: 'Open Synthetic One profile' }) as HTMLButtonElement).disabled).toBe(true);
+  it('finishes a merge at once and says how to publish a person CardDAV sync now skips', async () => {
+    const onSuccess = vi.fn();
+    const { unmount } = await mergeOptedOut(onSuccess);
+    await screen.findByText('People merged.');
+    unmount();
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(onSuccess).toHaveBeenCalledOnce();
-    expect(onClose).not.toHaveBeenCalled();
+    expect(getFlashes()).toMatchObject([
+      { message: expect.stringMatching(/add or update.*open Synthetic One's profile.*Publish to address book/s), durationMs: 60_000 },
+    ]);
+  });
+
+  it('leaves an enabled way out when the view cannot refresh after such a merge', async () => {
+    await mergeOptedOut(vi.fn().mockRejectedValue(new Error('refresh failed')));
+    await screen.findByText('People merged.');
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Open Synthetic One profile' })).toHaveProperty('disabled', false),
+    );
   });
 
   it('reuses one request ID only for an explicit unchanged transport retry', async () => {

@@ -9,6 +9,7 @@
     Checkbox,
     Modal,
     SegmentedControl,
+    showFlash,
     Spinner,
     type SegmentedControlOption,
   } from '@kenn-io/kit-ui';
@@ -40,8 +41,6 @@
   let confirmed = $state(false);
   let pending = $state(false);
   let completed = $state(false);
-  // A merge held open until the user has read that CardDAV won't republish it.
-  let unpublished = $state<PersonMergeSuccess | null>(null);
   let error = $state<string | null>(null);
   let idempotencyKey = $state<string | null>(null);
   let reloadRequired = $state(false);
@@ -86,14 +85,7 @@
       error = 'People were merged, but the surrounding view could not be refreshed.';
     }
   }
-  function acknowledge(): void {
-    const success = unpublished;
-    if (!success) return;
-    unpublished = null;
-    void finish(success);
-  }
   function requestClose(): void {
-    if (unpublished) return acknowledge();
     if (busy || completed) return;
     onClose();
   }
@@ -204,8 +196,13 @@
           survivor: response.data.person,
           responseETag: isMatchingPersonETag(responseETag, response.data.person.id) ? responseETag : null,
         };
-        if (response.data.carddav_publish_opt_out) unpublished = success;
-        else await finish(success);
+        if (response.data.carddav_publish_opt_out) {
+          showFlash(
+            `CardDAV sync won't add or update the merged person. To publish them, open ${profileName({ person: success.survivor, etag: '' })}'s profile and choose More actions, then Publish to address book.`,
+            { tone: 'info', durationMs: 60_000 },
+          );
+        }
+        await finish(success);
         return;
       }
       confirmed = false;
@@ -229,7 +226,7 @@
   title="Resolve person merge"
   ariaLabel="Resolve person merge"
   closeLabel="Close person merge"
-  closable={unpublished !== null || (!busy && !completed)}
+  closable={!busy && !completed}
   closeOnOverlayClick={!busy && !completed}
   onclose={requestClose}
   maxWidth="min(680px, calc(100vw - 32px))"
@@ -248,7 +245,7 @@
           <Button
             surface="soft"
             label={`Open ${profileName(profile)} profile`}
-            disabled={pending || completed}
+            disabled={pending}
             onclick={() => onOpenProfile(profile.person.id)}
           />
         </article>
@@ -277,21 +274,11 @@
       {#if reloadRequired && pending}<p class="loading" role="status"><span aria-hidden="true"><Spinner size={16} /></span> Reloading profiles…</p>{/if}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       {#if completed}<p role="status">People merged.</p>{/if}
-      {#if unpublished}
-        <p role="status">
-          Sync won't add the merged person back to the CardDAV address book. To add them back, open
-          {profileName({ person: unpublished.survivor, etag: '' })}'s profile and choose More actions, then Publish to address book.
-        </p>
-      {/if}
     </div>
   </div>
 
   {#snippet footer()}
-    {#if unpublished}
-      <Button tone="info" surface="solid" label="Done" onclick={acknowledge} />
-    {:else}
-      <Button surface="soft" label="Cancel" disabled={busy || completed} onclick={requestClose} />
-    {/if}
+    <Button surface="soft" label="Cancel" disabled={busy || completed} onclick={requestClose} />
     {#if !completed}
       {#if reloadRequired && !pending}
         <Button
