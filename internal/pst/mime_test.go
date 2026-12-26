@@ -670,9 +670,14 @@ func TestBuildRFC5322_RecipientTable(t *testing.T) {
 			map[string][]mail.Address{"To": {alice, bob}},
 		},
 		{
-			"missing table name",
-			MessageEntry{to: []mail.Address{alice, {}}, DisplayTo: "ALICE; Bob"},
-			map[string][]mail.Address{"To": {alice, bob}},
+			"all rows blank",
+			MessageEntry{to: []mail.Address{{}, {}}, DisplayTo: "Alice; Bob"},
+			map[string][]mail.Address{"To": {{Name: "Alice", Address: "Alice@pst.invalid"}, bob}},
+		},
+		{
+			"usable row beside blank row",
+			MessageEntry{to: []mail.Address{alice, {}}, DisplayTo: "Alice Smith; Bob"},
+			map[string][]mail.Address{"To": {alice}},
 		},
 		{
 			"independent lists",

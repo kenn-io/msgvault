@@ -371,10 +371,11 @@ func readRecipients(msg *pstlib.Message, entry *MessageEntry) error {
 			case emailAddress:
 				other, err = reader.GetString()
 			}
-			if err != nil && !eris.Is(err, pstlib.ErrPropertyNoData) {
+			if err != nil && !eris.Is(err, pstlib.ErrPropertyNoData) && !eris.Is(err, pstlib.ErrPropertyTypeMismatch) {
 				return err
 			}
 		}
+		kind &= 0x0FFFFFFF // Ignore resend flags in the high bits.
 		if kind >= 1 && kind <= 3 {
 			lists[kind] = append(lists[kind], mail.Address{Name: strings.TrimSpace(name), Address: recipientAddress(smtp, other)})
 		}

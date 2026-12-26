@@ -423,7 +423,6 @@ func formatMailbox(name, address string) string {
 
 func formatDisplayList(display string, recipients []mail.Address) string {
 	cleaned := make([]string, 0, len(recipients))
-	missing := len(recipients) == 0
 	for _, r := range recipients {
 		switch {
 		case r.Address != "":
@@ -433,27 +432,14 @@ func formatDisplayList(display string, recipients []mail.Address) string {
 			cleaned = append(cleaned, formatMailbox(r.Name, r.Address))
 		case r.Name != "":
 			cleaned = append(cleaned, formatNamedParticipant(r.Name))
-		default:
-			missing = true
 		}
 	}
-	if !missing {
-		return strings.Join(cleaned, ", ")
-	}
-	// A blank row has no identity. Keep display names the table didn't supply.
-next:
-	for part := range strings.SplitSeq(display, ";") {
-		p := strings.TrimSpace(part)
-		if p == "" {
-			continue
-		}
-		address := unquoteBareAddress(p)
-		for _, r := range recipients {
-			if strings.EqualFold(p, r.Name) || strings.EqualFold(address, r.Address) {
-				continue next
+	if len(cleaned) == 0 {
+		for part := range strings.SplitSeq(display, ";") {
+			if name := strings.TrimSpace(part); name != "" {
+				cleaned = append(cleaned, formatNamedParticipant(name))
 			}
 		}
-		cleaned = append(cleaned, formatNamedParticipant(p))
 	}
 	return strings.Join(cleaned, ", ")
 }
