@@ -115,6 +115,44 @@ describe('PersonBindingConflictModal', () => {
     );
   });
 
+  it('gives browser steps when a merge is refused for published CardDAV people', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () =>
+      Response.json(
+        { error: 'person_carddav_published', message: 'Republish with msgvault person publish 7.' },
+        { status: 409 },
+      ),
+    );
+    renderModal(fetchFn);
+
+    await selectSurvivor();
+    await fireEvent.click(screen.getByRole('button', { name: 'Merge into selected survivor' }));
+
+    const alert = (await screen.findByRole('alert')).textContent;
+    expect(alert).toMatch(
+      /More actions, then Publish to address book….*turn off the switch.*merge again.*Synthetic One's profile.*turn that switch on/s,
+    );
+    expect(alert).not.toContain('msgvault person publish');
+  });
+
+  it('keeps the publish notice up when the view refresh outlasts the flash timer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { unmount } = await mergeOptedOut(() => new Promise<void>(() => {}));
+    await screen.findByText('People merged.');
+
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(screen.getByRole('dialog').textContent).toContain("CardDAV sync won't add or update the merged person.");
+
+    unmount();
+    expect(getFlashes()).toMatchObject([{ message: expect.stringContaining('turn on the switch') }]);
+  });
+
+  it('keeps the publish notice in the dialog when the view cannot refresh', async () => {
+    await mergeOptedOut(vi.fn().mockRejectedValue(new Error('refresh failed')));
+    await screen.findByRole('alert');
+
+    expect(screen.getByRole('dialog').textContent).toContain("CardDAV sync won't add or update the merged person.");
+  });
+
   it('reuses one request ID only for an explicit unchanged transport retry', async () => {
     const requests: Request[] = [];
     const merged = person(7, 5, [70], 'Synthetic One');
@@ -238,7 +276,7 @@ describe('PersonBindingConflictModal', () => {
 
   it.each([
     { status: 409, error: 'person_merge_idempotency_conflict' },
-    { status: 409, error: 'person_carddav_published' },
+    { status: 409, error: 'person_merge_invalid' },
     { status: 412, error: 'precondition_failed' },
   ])('does not reload or reuse a key for application failure $status/$error', async ({ status, error }) => {
     const requests: Request[] = [];
@@ -697,7 +735,7 @@ describe('PersonBindingConflictModal', () => {
       expect(onClose).not.toHaveBeenCalled();
       expect(rootShortcut).not.toHaveBeenCalled();
 
-      resolveMerge?.(Response.json({ error: 'person_carddav_published', message: 'Unpublish first' }, { status: 409 }));
+      resolveMerge?.(Response.json({ error: 'person_merge_invalid', message: 'Unpublish first' }, { status: 409 }));
       expect((await screen.findByRole('alert')).textContent).toContain('Unpublish first');
       await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
       expect(onClose).toHaveBeenCalledOnce();

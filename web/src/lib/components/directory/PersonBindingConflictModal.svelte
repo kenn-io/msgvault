@@ -44,6 +44,7 @@
   let error = $state<string | null>(null);
   let idempotencyKey = $state<string | null>(null);
   let reloadRequired = $state(false);
+  let publishHint = $state<string | null>(null);
   const busy = $derived(pending && !reloadRequired);
   let requestGeneration = 0;
   let disposed = false;
@@ -64,6 +65,14 @@
     abortController?.abort();
     releaseShortcutScope?.();
   });
+  // The open dialog shows the hint itself, so the timed flash starts only once it closes.
+  onDestroy(() => {
+    if (publishHint) showFlash(publishHint, { tone: 'info', durationMs: 60_000 });
+  });
+  function refusalMessage(refusal: { error?: string; message?: string } | undefined, survivor: Profile): string {
+    if (refusal?.error !== 'person_carddav_published') return refusal?.message ?? 'The people could not be merged.';
+    return `Unpublish these people before merging. For each published one, open the profile, choose More actions, then Publish to address book…, and turn off the switch under CardDAV publication. Then merge again, open ${profileName(survivor)}'s profile, and turn that switch on the same way.`;
+  }
   function profileName(profile: Profile): string {
     return profile.person.display_name?.trim() || `Person ${profile.person.id}`;
   }
@@ -197,10 +206,7 @@
           responseETag: isMatchingPersonETag(responseETag, response.data.person.id) ? responseETag : null,
         };
         if (response.data.carddav_publish_opt_out) {
-          showFlash(
-            `CardDAV sync won't add or update the merged person. To publish them, open ${profileName({ person: success.survivor, etag: '' })}'s profile and choose More actions, then Publish to address book, and turn on the switch under CardDAV publication.`,
-            { tone: 'info', durationMs: 60_000 },
-          );
+          publishHint = `CardDAV sync won't add or update the merged person. To publish them, open ${profileName({ person: success.survivor, etag: '' })}'s profile and choose More actions, then Publish to address book, and turn on the switch under CardDAV publication.`;
         }
         await finish(success);
         return;
@@ -211,7 +217,7 @@
         reloadRequired = true;
         await reloadProfiles(generation, abortController.signal);
       } else {
-        error = response.error?.message ?? 'The people could not be merged.';
+        error = refusalMessage(response.error, survivor);
       }
     } catch (cause) {
       if (disposed || generation !== requestGeneration || abortController.signal.aborted) return;
@@ -274,6 +280,7 @@
       {#if reloadRequired && pending}<p class="loading" role="status"><span aria-hidden="true"><Spinner size={16} /></span> Reloading profiles…</p>{/if}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       {#if completed}<p role="status">People merged.</p>{/if}
+      {#if publishHint}<p role="status">{publishHint}</p>{/if}
     </div>
   </div>
 
