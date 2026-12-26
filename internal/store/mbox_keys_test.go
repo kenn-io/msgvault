@@ -41,7 +41,12 @@ func TestMboxKeyByHash(t *testing.T) {
 		_, err := st.MboxKeyByHash(t.Context(), src.ID, hash)
 		require.Error(t, err)
 	}
-	assert.Equal(t, "mbox-"+a+"-12", store.MboxMessageKey(a, 12))
+	add(src.ID, store.MboxMessageKey(d, 7))
+	got, err := st.MboxKeyByHash(t.Context(), src.ID, d)
+	require.NoError(t, err)
+	assert.Equal(t, store.MboxMessageKey(d, 7), got)
+	assert.False(t, store.MboxKeyCoversBlankLine(got))
+	assert.True(t, store.MboxKeyCoversBlankLine("mbox-"+a+"-12"))
 	if !st.IsPostgreSQL() {
 		return
 	}
@@ -72,7 +77,7 @@ func TestMboxKeyByHash(t *testing.T) {
 	}
 	// Discard prepared statements compiled against the old column collation.
 	st.DB().SetMaxIdleConns(0)
-	got, err := st.MboxKeyByHash(t.Context(), src.ID, a)
+	got, err = st.MboxKeyByHash(t.Context(), src.ID, a)
 	require.NoError(t, err)
 	assert.Equal(t, "mbox-"+a+"-12", got)
 }

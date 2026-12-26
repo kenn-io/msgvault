@@ -1443,7 +1443,7 @@ func (s *Store) hiddenDuplicateBatches(ctx context.Context, q accountIdentityQue
 		if err := rows.Scan(&batch, &raw, &compression); err != nil {
 			return err
 		}
-		hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
+		_, hash, err := mime.NormalizedRawMIMEHashes(raw, compression.String)
 		if err == nil && removed[hash] {
 			batches = append(batches, batch)
 		}
@@ -1467,7 +1467,7 @@ func (s *Store) visibleMessageHashes(ctx context.Context, q contextRowsQuerier, 
 		if err := rows.Scan(&raw, &compression); err != nil {
 			return nil, err
 		}
-		hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
+		_, hash, err := mime.NormalizedRawMIMEHashes(raw, compression.String)
 		if err == nil {
 			hashes[hash] = true
 		}
