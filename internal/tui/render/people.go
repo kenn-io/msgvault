@@ -35,18 +35,26 @@ func CompactIdentifiers(identifiers []query.PersonIdentifier) string {
 	return strings.Join(values, ", ")
 }
 
-// ContactTime preserves midnight UTC because contact summaries don't say
+// ContactDisplayTime preserves midnight UTC because contact summaries don't say
 // whether the first or latest interaction came from an all-day event.
-func ContactTime(value time.Time, zone *time.Location) string {
+func ContactDisplayTime(value time.Time, zone *time.Location) time.Time {
 	if value.Equal(value.Truncate(24 * time.Hour)) {
-		zone = nil
+		return value
 	}
-	return PeopleTime(value, zone)
+	return textutil.InDisplayZone(value, "", zone)
+}
+
+func ContactTime(value time.Time, zone *time.Location) string {
+	return formatPeopleTime(ContactDisplayTime(value, zone))
 }
 
 func PeopleTime(value time.Time, zone *time.Location) string {
+	return formatPeopleTime(textutil.InDisplayZone(value, "", zone))
+}
+
+func formatPeopleTime(value time.Time) string {
 	if value.IsZero() {
 		return "—"
 	}
-	return textutil.InDisplayZone(value, "", zone).Format("2006-01-02 15:04")
+	return value.Format("2006-01-02 15:04")
 }

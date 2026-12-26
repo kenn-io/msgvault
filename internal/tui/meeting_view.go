@@ -154,7 +154,7 @@ func (m Model) meetingListView() string {
 			organizer = meeting.FromEmail
 		}
 		row := indicator + strings.Join([]string{
-			render.PadRight(render.TruncateRunes(textutil.FormatMessageDate(meeting.SentAt, "2006-01-02 15:04"), dateWidth), dateWidth),
+			render.PadRight(render.TruncateRunes(textutil.FormatMessageDate(textutil.InDisplayZone(meeting.SentAt, "", m.displayLocation), "2006-01-02 15:04"), dateWidth), dateWidth),
 			render.Cell(meeting.Subject, titleWidth),
 			render.Cell(organizer, organizerWidth),
 			render.PadRight(render.TruncateRunes(m.meetingSourceLabel(meeting.SourceID), sourceWidth), sourceWidth),
@@ -222,7 +222,7 @@ func (m Model) meetingDetailLines() []string {
 	}
 	lines := []string{
 		"Title: " + textutil.SanitizeTerminal(detail.Subject),
-		"When: " + textutil.FormatMessageDate(detail.SentAt, "Mon, 02 Jan 2006 15:04:05 MST"),
+		"When: " + textutil.FormatMessageDate(textutil.InDisplayZone(detail.SentAt, "", m.displayLocation), "Mon, 02 Jan 2006 15:04:05 MST"),
 	}
 	if detail.RelatedMessageID != nil {
 		lines = append(lines, fmt.Sprintf("Related message: %d", *detail.RelatedMessageID))

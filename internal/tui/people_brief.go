@@ -531,7 +531,7 @@ func (m Model) peopleOverviewBriefLines() []string {
 	brief := m.peopleState.brief
 	lines := make([]string, 0, len(heading)+4)
 	lines = append(lines, heading...)
-	lines = append(lines, " "+peopleBriefVersionLine(brief))
+	lines = append(lines, " "+m.peopleBriefVersionLine(brief))
 	for _, line := range render.WrapText(
 		textutil.SanitizeTerminal(brief.RenderedText), max(m.width-1, 1),
 	) {
@@ -540,8 +540,8 @@ func (m Model) peopleOverviewBriefLines() []string {
 	return append(lines, " Press b for the structured view")
 }
 
-func peopleBriefVersionLine(brief *peoplebrowser.PersonBrief) string {
-	line := "Brief v" + strconv.Itoa(brief.Version) + ", " + formatPeopleBriefDate(brief.GeneratedAt)
+func (m Model) peopleBriefVersionLine(brief *peoplebrowser.PersonBrief) string {
+	line := "Brief v" + strconv.Itoa(brief.Version) + ", " + m.formatPeopleBriefDate(brief.GeneratedAt)
 	if brief.RejectedAt != nil {
 		line += " (rejected)"
 	}
@@ -557,13 +557,13 @@ func (m Model) peopleBriefStructuredLines() []string {
 	if brief == nil {
 		return []string{" No brief to expand"}
 	}
-	header := " " + peopleBriefVersionLine(brief) + " — structured view"
+	header := " " + m.peopleBriefVersionLine(brief) + " — structured view"
 	if brief.DroppedItemCount > 0 {
 		header += " · Dropped items: " + strconv.Itoa(brief.DroppedItemCount)
 	}
 	lines := []string{header}
 	if brief.RejectedAt != nil {
-		rejected := " Rejected " + formatPeopleBriefDate(*brief.RejectedAt)
+		rejected := " Rejected " + m.formatPeopleBriefDate(*brief.RejectedAt)
 		if reason := strings.TrimSpace(brief.RejectedReason); reason != "" {
 			rejected += ": " + textutil.SanitizeTerminal(reason)
 		}
@@ -573,7 +573,7 @@ func (m Model) peopleBriefStructuredLines() []string {
 		return len(item.Evidence) > 0
 	}) {
 		lines = append(lines, "", " Whole brief evidence (item links unavailable)")
-		lines = append(lines, peopleBriefEvidenceLines(brief.Evidence)...)
+		lines = append(lines, m.peopleBriefEvidenceLines(brief.Evidence)...)
 	}
 	for _, section := range []struct {
 		heading string
@@ -611,7 +611,7 @@ func (m Model) peopleBriefSectionLines(
 		if why := strings.TrimSpace(item.Why); why != "" {
 			lines = append(lines, "     why: "+textutil.SanitizeTerminal(why))
 		}
-		lines = append(lines, peopleBriefEvidenceLines(item.Evidence)...)
+		lines = append(lines, m.peopleBriefEvidenceLines(item.Evidence)...)
 	}
 	if len(lines) == 0 {
 		return []string{" - None"}
@@ -627,13 +627,13 @@ func peopleBriefItemText(item peoplebrowser.PersonBriefItem) string {
 	return text
 }
 
-func peopleBriefEvidenceLines(evidence []peoplebrowser.PersonBriefEvidence) []string {
+func (m Model) peopleBriefEvidenceLines(evidence []peoplebrowser.PersonBriefEvidence) []string {
 	if len(evidence) == 0 {
 		return []string{"     no source linked"}
 	}
 	parts := make([]string, 0, len(evidence))
 	for _, reference := range evidence {
-		part := formatPeopleBriefDate(reference.EventTime)
+		part := m.formatPeopleBriefDate(reference.EventTime)
 		if !reference.Supported {
 			part += " (unsupported)"
 		}
@@ -642,9 +642,9 @@ func peopleBriefEvidenceLines(evidence []peoplebrowser.PersonBriefEvidence) []st
 	return []string{"     " + strings.Join(parts, ", ")}
 }
 
-func formatPeopleBriefDate(value time.Time) string {
+func (m Model) formatPeopleBriefDate(value time.Time) string {
 	if value.IsZero() {
 		return "—"
 	}
-	return value.Format(briefDateFormat)
+	return render.ContactDisplayTime(value, m.peopleState.location).Format(briefDateFormat)
 }

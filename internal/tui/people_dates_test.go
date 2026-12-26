@@ -79,3 +79,28 @@ func TestPeopleActivityKeepsAllDayDates(t *testing.T) {
 	assert.Equal(t, " 2026-12-08", lines[4])
 	assert.Contains(t, lines[5], "● 19:00")
 }
+
+func TestPeopleMeetingDatesMatchMeetingsMode(t *testing.T) {
+	m := peopleDateModel(t)
+	at := time.Date(2026, 12, 9, 2, 30, 0, 0, time.UTC)
+	m.meetingState.messages = []query.MessageSummary{{SentAt: at}}
+	m.meetingState.detail = &query.MessageDetail{SentAt: at}
+	assert.Contains(t, m.meetingListView(), "2026-12-08 21:30")
+	assert.Contains(t, m.meetingDetailLines(), "When: Tue, 08 Dec 2026 21:30:00 EST")
+}
+
+func TestPeopleBriefDatesUseDisplayLocation(t *testing.T) {
+	m := peopleDateModel(t)
+	brief := testPersonBrief()
+	at := time.Date(2026, 12, 9, 2, 30, 0, 0, time.UTC)
+	brief.GeneratedAt = at
+	brief.RejectedAt = &at
+	brief.Items[0].Evidence[0].EventTime = at
+	brief.Items[1].Evidence[0].EventTime = time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	m.peopleState.brief = brief
+	lines := m.peopleBriefStructuredLines()
+	assert.Contains(t, lines[0], "Brief v2, 2026-12-08")
+	assert.Contains(t, lines, " Rejected 2026-12-08")
+	assert.Contains(t, lines, "     2026-12-08")
+	assert.Contains(t, lines, "     2026-12-15")
+}
