@@ -1440,7 +1440,7 @@ func TestTextTimelineLabelsTeamsChannelThreadParent(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		body := ""
+		var body string
 		switch {
 		case r.URL.Path == "/me":
 			body = `{"id":"user-0"}`
