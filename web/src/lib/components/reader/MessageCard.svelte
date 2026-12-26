@@ -73,7 +73,6 @@
   const isMail = $derived(isEmailMessageType(message.messageType ?? ''));
   // Mail quotes what it answers in its own body; a chat reply does not.
   const isChatReply = $derived(!isMail && Boolean(message.replyToMessageId));
-  const reactions = $derived(reactionText(message.reactions));
   // A reply's quoted history and signature fold away, so the card shows what was new.
   const reply = $derived(isMail ? splitReply(message.body ?? '') : { fresh: message.body ?? '', folded: '' });
   // The body can be the HTML fallback, so use the snippet when HTML is available.
@@ -156,7 +155,7 @@
             </Disclosure>
           {/if}
         {/if}
-        {#if reactions}<p class="reactions">Reactions: {reactions}</p>{/if}
+        {#if message.reactions?.length}<p class="reactions">Reactions: {reactionText(message.reactions)}</p>{/if}
       </section>
     </div>
 
@@ -187,7 +186,7 @@
   <button
     type="button"
     class="message-card message-card--collapsed"
-    class:message-card--reply={isChatReply}
+    class:message-card--wrap={isChatReply || message.reactions?.length}
     aria-label={isMail ? undefined : `Expand ${message.isDraft ? 'draft ' : ''}message ${message.id} from ${message.sender || 'unknown sender'}`}
     aria-expanded="false"
     data-message-id={message.id}
@@ -201,8 +200,8 @@
       <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
     {/if}
     <span class="collapsed-snippet">{collapsedText}</span>
-    {#if reactions}<span class="reactions">Reactions: {reactions}</span>{/if}
     <time datetime={message.allDayDate || message.sentAt} data-mono>{formatShortDateTime(message.sentAt, message.allDayDate)}</time>
+    {#if message.reactions?.length}<span class="reactions">Reactions: {reactionText(message.reactions)}</span>{/if}
   </button>
 {/if}
 
@@ -285,9 +284,9 @@
 
   .reactions {
     margin: var(--space-2) 0 0;
-    font-size: var(--font-size-sm);
+    color: var(--text-secondary);
+    font-size: 12px;
   }
-  span.reactions { margin: 0; }
 
   .card-body :global(.folded-text) {
     margin-top: var(--space-3);
@@ -302,13 +301,13 @@
     white-space: nowrap;
   }
 
-  /* The quote takes the row's full width, so a phone still shows the question. */
-  .message-card--reply {
+  /* The quote and reactions take full rows, so a phone still shows the question and the message. */
+  .message-card--wrap {
     flex-wrap: wrap;
     row-gap: var(--space-1);
   }
 
-  .message-card--reply :global(.reply-quote) {
+  .message-card--wrap :global(:is(.reply-quote, .reactions)) {
     width: 100%;
     margin-bottom: 0;
   }

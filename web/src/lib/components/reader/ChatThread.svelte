@@ -206,7 +206,7 @@
                     <a class="related" href={`/messages/${linkedID}`}>Linked message {linkedID}</a>
                   {/each}
                 {/if}
-                {#if message.reactions?.length}<span class="reactions">Reactions: {reactionText(message.reactions)}</span>{/if}
+                {#if message.reactions?.length}<p class="reactions">Reactions: {reactionText(message.reactions)}</p>{/if}
                 <time datetime={message.sentAt} data-mono>{clock(message.sentAt, browserTimeZone())}</time>
               </article>
               {#if active}
@@ -359,8 +359,9 @@
   }
 
   .reactions {
-    display: block;
-    margin-top: 4px;
+    margin: 4px 0 0;
+    color: var(--text-secondary);
+    font-size: 12px;
   }
 
   .text {

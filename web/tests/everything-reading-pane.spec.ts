@@ -673,3 +673,43 @@ test('aligns the Kata link with the issue title', async ({ page }) => {
   const linkBox = (await link.boundingBox())!;
   expect(Math.abs(titleLine.y + titleLine.height / 2 - (linkBox.y + linkBox.height / 2))).toBeLessThanOrEqual(1);
 });
+
+for (const [messageType, role] of [['slack', 'message card'], ['whatsapp', 'chat bubble']] as const) {
+  test.describe(`${role} on a touch phone`, () => {
+    test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+    test(`sets reactions apart from the message text`, async ({ page }) => {
+      const messages = [42, 43].map(id => ({
+        ...recordingMessage, id, conversation_id: 7, subject: '', from: 'Ann', to: ['Bo'], message_type: messageType,
+        body: 'Dinner on Friday?', snippet: 'Dinner on Friday?', sent_at: '2026-07-18T12:00:00Z', has_attachments: false, attachments: [],
+        reactions: [{ type: 'emoji', value: '👍' }, { type: 'emoji', value: '👍' }]
+      }));
+      await page.route('**/api/session', route => route.fulfill({ json: { auth_mode: 'loopback', https: false, plain_http_warning: false } }));
+      await page.route('**/api/v1/explore', route => route.fulfill({ json: {
+        rows: [{ ...entry(43), title: 'Weekend plans', message_type: messageType, conversation_id: 7, anchor_message_id: 43 }],
+        total_count: 1, cache_revision: 'fixture', search_provenance: {}
+      } }));
+      await page.route('**/api/v1/conversations/7?*', route => route.fulfill({ json: {
+        id: 7, messages, anchor_id: 43, has_before: false, has_after: false, total: 2
+      } }));
+      await page.goto(`/?explore=${encodeURIComponent(JSON.stringify(exploreURLState()))}`);
+      await page.getByRole('grid', { name: 'Messages results' }).getByText('Weekend plans', { exact: true }).click();
+      const reactions = page.getByText('Reactions: 👍 ×2').last();
+      await expect(reactions).toBeVisible();
+      const style = (element: Element) => [getComputedStyle(element).color, parseFloat(getComputedStyle(element).fontSize)] as const;
+      const text = page.getByText('Dinner on Friday?', { exact: true }).last();
+      const [textColor, textSize] = await text.evaluate(style);
+      const [color, size] = await reactions.evaluate(style);
+      expect(size).toBeLessThan(textSize);
+      expect(color).not.toBe(textColor);
+      if (messageType !== 'slack') return;
+      const row = page.getByRole('button', { name: 'Expand message 42 from Ann' });
+      const snippet = row.getByText('Dinner on Friday?', { exact: true });
+      expect(await snippet.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+      const snippetBox = (await snippet.boundingBox())!;
+      const reactionBox = (await row.getByText('Reactions: 👍 ×2').boundingBox())!;
+      expect(reactionBox.y).toBeGreaterThanOrEqual(snippetBox.y + snippetBox.height);
+      expect(reactionBox.x).toBeCloseTo((await row.locator('.kit-avatar, [class*="avatar"]').first().boundingBox())!.x, 0);
+    });
+  });
+}
