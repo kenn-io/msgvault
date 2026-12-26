@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 )
 
@@ -43,4 +44,17 @@ func (s *Store) ListSourceMessagePresence(ctx context.Context, sourceID int64) (
 		return nil, fmt.Errorf("list source message presence: %w", err)
 	}
 	return out, nil
+}
+
+// StreamDecodedMessageRawContext fetches and decompresses raw message payloads
+// for the given message IDs in batches, invoking fn once per decodable row.
+// Messages with missing or unreadable raw payloads are omitted.
+func (s *Store) StreamDecodedMessageRawContext(ctx context.Context, messageIDs []int64, fn func(messageID int64, raw []byte)) error {
+	return s.StreamMessageRawContext(ctx, messageIDs, func(messageID int64, compressed []byte, compression string) {
+		raw, err := decodeMessageRaw(compressed, sql.NullString{String: compression, Valid: compression != ""})
+		if err != nil {
+			return
+		}
+		fn(messageID, raw)
+	})
 }

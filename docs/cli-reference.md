@@ -7779,12 +7779,17 @@ marked. A real run lists the first 20. To clear a wrong mark before you run
 `msgvault gc`, pass the ID to `msgvault deletion mark --undo --ids`, or run
 again with a complete listing.
 
-Messages without a Message-ID are never marked, and neither are messages whose
-Message-ID is longer than 189 bytes and not in the listing, because notmuch
-lists those under a hash. History kept only in the archive after a source merge
-is neither counted nor marked. The run refuses to mark more than
-`--max-fraction` of the source's live messages, so a truncated listing cannot
-mark everything; a refused run changes nothing.
+With a notmuch listing (every line prefixed with `id:`), messages with no Message-ID, a Message-ID longer than 189 bytes, a
+malformed Message-ID, or non-UTF-8 bytes in the Message-ID header are matched
+using the same IDs and `notmuch-sha1-` hashes that notmuch derives from the raw
+message, so kept mail is preserved and deleted mail is marked. With a plain
+Message-ID listing, long and non-UTF-8 Message-IDs are still matched, while
+messages without a usable Message-ID (or any message whose raw MIME is
+unavailable when needed to derive its listing ID) are skipped rather than
+marked. History kept only in the archive after a source merge is neither counted
+nor marked. The run refuses to mark more than `--max-fraction` of the source's
+live messages, so a truncated listing cannot mark everything; a refused run
+changes nothing.
 
 | Flag | Default | Description |
 |---|---|---|
