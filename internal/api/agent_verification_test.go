@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -62,11 +64,7 @@ func TestAgentVerificationReads(t *testing.T) {
 		require.Len(t, page.Messages, 1)
 		assert.Equal(t, []string{"[verification content masked]"}, page.Messages[0].AttachmentNames)
 	})
-	for _, path := range []string{
-		"/search?q=verification", "/search/fast?q=verification", "/search/deep?q=verification&scope=body", "/cli/search?q=verification&include_snippet=true",
-		"/search/deep?q=verification",
-		"/messages/filter", "/messages", "/messages/changes", "/search/domains?domains=example.test",
-	} {
+	for _, path := range []string{"/messages/filter", "/messages", "/messages/changes", "/search/domains?domains=example.test"} {
 		t.Run(path, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
@@ -78,15 +76,10 @@ func TestAgentVerificationReads(t *testing.T) {
 			var masked map[string]json.RawMessage
 			requirements.NoError(json.Unmarshal(w.Body.Bytes(), &masked))
 			rows := masked["messages"]
-			if strings.HasPrefix(path, "/cli/search?") {
-				rows = masked["results"]
-			}
 			var messages []struct {
-				AttachmentNames   []string `json:"attachment_names"`
-				Subject           string   `json:"subject"`
-				Snippet           string   `json:"snippet"`
-				MatchSnippet      string   `json:"match_snippet"`
-				ConversationTitle string   `json:"conversation_title"`
+				AttachmentNames []string `json:"attachment_names"`
+				Subject         string   `json:"subject"`
+				Snippet         string   `json:"snippet"`
 			}
 			requirements.NoError(json.Unmarshal(rows, &messages))
 			requirements.Len(messages, 1)
@@ -95,10 +88,6 @@ func TestAgentVerificationReads(t *testing.T) {
 			}
 			assertions.Equal("[verification content masked]", messages[0].Subject)
 			assertions.Equal("[verification content masked]", messages[0].Snippet)
-			if strings.HasPrefix(path, "/cli/search?") {
-				assertions.Equal("[verification content masked]", messages[0].MatchSnippet)
-				assertions.Equal("[verification content masked]", messages[0].ConversationTitle)
-			}
 			var messageFields []map[string]json.RawMessage
 			requirements.NoError(json.Unmarshal(rows, &messageFields))
 			for _, field := range []string{"sent_at", "deleted_at", "deleted_from_source_at", "content_changed_at"} {
@@ -107,8 +96,6 @@ func TestAgentVerificationReads(t *testing.T) {
 			messageContent, err := json.Marshal(messageFields[0])
 			requirements.NoError(err)
 			assertions.NotContains(string(messageContent), "4829")
-			assertions.NotContains(string(masked["body_contexts"]), "482913")
-			assertions.NotContains(string(masked["body_contexts"]), "4829")
 			for _, credential := range []string{"owner", revealToken} {
 				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1"+path, nil)
 				req.RemoteAddr = "127.0.0.1:1234"
@@ -122,18 +109,122 @@ func TestAgentVerificationReads(t *testing.T) {
 				assertions.Equal(http.StatusOK, w.Code, w.Body.String())
 				assertions.Contains(w.Body.String(), "482913")
 				assertions.NotContains(w.Body.String(), "[verification content masked]")
-				if strings.HasPrefix(path, "/search?") || strings.HasPrefix(path, "/search/fast?") || strings.HasPrefix(path, "/search/deep?") {
-					var revealed map[string]json.RawMessage
-					requirements.NoError(json.Unmarshal(w.Body.Bytes(), &revealed))
-					for _, field := range []string{"total", "total_count"} {
-						if field == "total" && strings.HasPrefix(path, "/search?") || field == "total_count" && (strings.HasPrefix(path, "/search/fast?") || strings.HasPrefix(path, "/search/deep?")) {
-							assertions.Contains(revealed, field)
-							assertions.Contains(masked, field)
-							assertions.Equal(revealed[field], masked[field], field)
-						}
+			}
+		})
+	}
+}
+
+func TestAgentSearchDoesNotConfirmAHiddenCode(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, code, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "code", "Your verification code is 482913", "Your verification code is 482913")
+	require.NoError(t, err)
+	_, plain, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "plain", "Invoice 482913", "Invoice 482913 is attached")
+	require.NoError(t, err)
+	_, unchecked, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "unchecked", "Receipt 482913", "Receipt 482913 is attached")
+	require.NoError(t, err)
+	sender, err := st.EnsureParticipant("sender@example.test", "", "example.test")
+	require.NoError(t, err)
+	for _, id := range []int64{code, plain, unchecked} {
+		require.NoError(t, st.ReplaceMessageRecipients(id, "from", []int64{sender}, nil))
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO attachments (message_id, filename, storage_path) VALUES (?, 'file-482913.pdf', '')`), id)
+		require.NoError(t, err)
+	}
+	setChangesWatermark(t, st, "2020-01-01 00:00:00.000", code, plain)
+	setChangesWatermark(t, st, "2999-01-01 00:00:00.000", unchecked)
+	_, _, err = st.CheckMessageCodesContext(t.Context(), 10)
+	require.NoError(t, err)
+
+	cfg := &config.Config{HomeDir: t.TempDir(), Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
+	withEngine := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
+	withStore := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Logger: testLogger()})
+	for _, tc := range []struct {
+		srv  *Server
+		path string
+	}{
+		{withStore, "/search?q=4829"}, {withEngine, "/search?q=4829"}, {withEngine, "/search?q=subject:4829"}, {withEngine, "/search?q=filename:4829"},
+		{withEngine, "/search/fast?q=4829"}, {withEngine, "/search/fast?q=from:sender@example.test+-nothing"}, {withEngine, "/aggregates?view_type=senders&search_query=nothing+%7C+4829"}, {withEngine, "/search/fast?q=nothing+%7C+4829"},
+		{withEngine, "/search/deep?q=4829"}, {withEngine, "/search/deep?q=482913&scope=body"}, {withEngine, "/cli/search?q=4829"}, {withEngine, "/cli/search?q=4829&sort=relevance"},
+		{withEngine, "/aggregates?view_type=senders&search_query=4829"}, {withEngine, "/aggregates/sub?view_type=senders&search_query=4829&source_id=" + strconv.FormatInt(source.ID, 10)},
+		{withEngine, "/stats/total?search_query=4829"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			count := func(verificationRead bool) int {
+				t.Helper()
+				permissions := []agentgrant.Permission{agentgrant.PermissionSearchRead, agentgrant.PermissionStatsRead}
+				if verificationRead {
+					permissions = append(permissions, agentgrant.PermissionVerificationRead)
+				}
+				_, token, _, err := tc.srv.agentGrants.Issue("reader", permissions, []agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
+				require.NoError(t, err)
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1"+tc.path, nil)
+				req.Header.Set(apiprotocol.AgentTokenHeader, token)
+				w := httptest.NewRecorder()
+				tc.srv.Router().ServeHTTP(w, req)
+				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				var reply struct {
+					Messages     []json.RawMessage `json:"messages"`
+					Results      []json.RawMessage `json:"results"`
+					Total        *int              `json:"total"`
+					TotalCount   *int              `json:"total_count"`
+					MessageCount *int              `json:"message_count"`
+					Rows         []struct {
+						Count int `json:"count"`
+					} `json:"rows"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &reply))
+				rows := len(reply.Messages) + len(reply.Results)
+				for _, row := range reply.Rows {
+					rows += row.Count
+				}
+				if reply.MessageCount != nil {
+					rows = *reply.MessageCount
+				}
+				for _, total := range []*int{reply.Total, reply.TotalCount} {
+					if total != nil && *total >= 0 {
+						assert.Equal(t, rows, *total, w.Body.String())
 					}
 				}
+				return rows
 			}
+			assert.Equal(t, 3, count(true))
+			assert.Equal(t, 1, count(false), "only the message that was checked and has no code")
+		})
+	}
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(t.Context())
+		assert.NoError(t, errors.Join(withEngine.Shutdown(ctx), withStore.Shutdown(ctx)))
+	})
+}
+
+func TestAgentConversationSearchDoesNotConfirmAHiddenCode(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "code", "Your verification code is 482913", "Your verification code is 482913")
+	require.NoError(t, err)
+	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "plain", "Invoice", "The invoice is attached")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CheckMessageCodes(t.Context(), st))
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: t.TempDir(), Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
+	t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	for _, path := range []string{"/cli/search?q=%s", "/cli/search?q=%s&sort=relevance", "/search/fast?q=%s", "/search/deep?q=%s&scope=body"} {
+		t.Run(path, func(t *testing.T) {
+			found := func(term string, permissions ...agentgrant.Permission) int {
+				t.Helper()
+				_, token, _, err := srv.agentGrants.Issue("reader", append(permissions, agentgrant.PermissionSearchRead), []agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
+				require.NoError(t, err)
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1"+fmt.Sprintf(path, term)+"&group_by=conversation", nil)
+				req.Header.Set(apiprotocol.AgentTokenHeader, token)
+				w := httptest.NewRecorder()
+				srv.Router().ServeHTTP(w, req)
+				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				var reply struct {
+					Conversations []json.RawMessage `json:"conversations"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &reply))
+				return len(reply.Conversations)
+			}
+			assert.Equal(t, 1, found("482913", agentgrant.PermissionVerificationRead))
+			assert.Zero(t, found("482913"), "the match would confirm the code")
+			assert.Equal(t, 1, found("invoice"), "another message of the conversation still matches")
 		})
 	}
 }
@@ -661,6 +752,7 @@ func TestConversationSearchAgentScopeAndMasking(t *testing.T) {
 	source, id, err := testutil.CreateIndexedSourceMessage(ctx, st, "reader@example.test", "code", code, code+" verification verification")
 	require.NoError(t, err)
 	attachSharedContacts(t, st)
+	require.NoError(t, testutil.CheckMessageCodes(ctx, st))
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{HomeDir: t.TempDir(), Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}},
 		Store:  st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger(),
@@ -669,7 +761,10 @@ func TestConversationSearchAgentScopeAndMasking(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(ctx))) })
 	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
 	require.NoError(t, err)
-	for _, path := range []string{"/cli/search?q=verification", "/search/fast?q=verification", "/search/deep?scope=body&q=verification"} {
+	for _, path := range []string{
+		"/cli/search?q=message_type:email", "/search/fast?q=message_type:email",
+		"/cli/search?q=verification", "/search/fast?q=verification+%7C+routine", "/search/deep?scope=body&q=verification",
+	} {
 		t.Run(path, func(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1"+path+"&group_by=conversation", nil)
 			req.Header.Set(apiprotocol.AgentTokenHeader, token)
@@ -683,18 +778,20 @@ func TestConversationSearchAgentScopeAndMasking(t *testing.T) {
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 			require.Len(t, response.Conversations, 1)
 			hit := response.Conversations[0]
-			assert.Equal(t, id, hit.Message.ID)
 			assert.Equal(t, int64(2), hit.MessageCount)
-			assert.Equal(t, verification.Masked, hit.Message.Subject)
-			assert.Equal(t, verification.Masked, hit.Message.Snippet)
-			assert.Equal(t, verification.Masked, hit.Message.MatchSnippet)
-			assert.Equal(t, verification.Masked, hit.Message.ConversationTitle)
 			assert.NotContains(t, w.Body.String(), "482913")
 			assert.Empty(t, hit.Participants)
-			if strings.Contains(path, "scope=body") {
-				require.Len(t, response.Contexts, 1)
-				assert.Equal(t, id, response.Contexts[0].MessageID)
-				assert.Equal(t, []string{verification.Masked}, response.Contexts[0].ContextSnippets)
+			if strings.Contains(path, "message_type:") {
+				assert.Equal(t, id, hit.Message.ID)
+				assert.Equal(t, verification.Masked, hit.Message.Subject)
+				assert.Equal(t, verification.Masked, hit.Message.Snippet)
+				assert.Equal(t, verification.Masked, hit.Message.MatchSnippet)
+				assert.Equal(t, verification.Masked, hit.Message.ConversationTitle)
+				return
+			}
+			assert.Equal(t, "Routine update", hit.Message.Subject, "a search in the text leaves out the message with the code")
+			for _, context := range response.Contexts {
+				assert.NotEqual(t, id, context.MessageID)
 			}
 		})
 	}

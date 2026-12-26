@@ -46,7 +46,10 @@ func WithSourceScope(ctx context.Context, sourceIDs []int64) context.Context {
 // NewServer constructs the API without starting a listener. It registers the
 // same operations as the daemon; configured services determine availability.
 // Use Handler for caller-owned HTTP policy or Router for daemon middleware.
-// Call Shutdown and drain requests before closing the underlying archive.
+// With agent access it also checks messages for sign-in codes in the background.
+// Agents that may not see codes can only search messages that were checked, so
+// the archive must be writable. Call Shutdown and drain requests before closing
+// the underlying archive.
 func NewServer(options ServerOptions) *Server {
 	if options.Config == nil {
 		options.Config = &Config{}
@@ -54,5 +57,7 @@ func NewServer(options ServerOptions) *Server {
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
-	return api.NewServerWithOptions(options)
+	server := api.NewServerWithOptions(options)
+	server.StartMessageCodeChecks()
+	return server
 }

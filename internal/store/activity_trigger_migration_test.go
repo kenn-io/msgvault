@@ -131,7 +131,7 @@ func TestPostgresActivityTriggersInstallAfterCombinedTriggerMigration(t *testing
 	err := st.DB().QueryRowContext(t.Context(), `
 		SELECT EXISTS (
 			SELECT 1 FROM applied_migrations
-			WHERE name = 'message_and_attachment_triggers_v12'
+			WHERE name = 'message_and_attachment_triggers_v13'
 		)
 	`).Scan(&watermarkMigrationApplied)
 	require.NoError(err)

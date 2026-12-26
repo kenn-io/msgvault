@@ -330,6 +330,19 @@ func (q *Query) HasAnyTextTerms() bool {
 	return false
 }
 
+// TestsContent reports whether the query or an alternative matches or excludes
+// messages by their text, subject, or attachment names.
+func (q *Query) TestsContent() bool {
+	if q == nil {
+		return false
+	}
+	if q.HasAnyTextTerms() || len(q.SubjectTerms) > 0 || len(q.Exclude.SubjectTerms) > 0 ||
+		len(q.Filenames) > 0 || len(q.Exclude.Filenames) > 0 {
+		return true
+	}
+	return slices.ContainsFunc(q.Alternatives, (*Query).TestsContent)
+}
+
 // operatorFn handles a parsed operator:value pair by applying it to the query.
 // It returns a non-nil error when the value is invalid for a known operator
 // (e.g. an unparseable date or size); Parse records the error on the Query.

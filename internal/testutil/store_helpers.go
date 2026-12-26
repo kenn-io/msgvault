@@ -337,3 +337,16 @@ func CreateIndexedSourceMessage(ctx context.Context, st *store.Store, identifier
 	}
 	return source, id, nil
 }
+
+// CheckMessageCodes lets agents without verification.read search the messages
+// that st has now.
+func CheckMessageCodes(ctx context.Context, st *store.Store) error {
+	// The check skips changes of the current instant.
+	if _, err := st.DB().ExecContext(ctx, `UPDATE messages SET content_changed_at = '2020-01-01 00:00:00.000'`); err != nil {
+		return fmt.Errorf("date fixture messages: %w", err)
+	}
+	if _, _, err := st.CheckMessageCodesContext(ctx, 1000); err != nil {
+		return fmt.Errorf("check fixture messages: %w", err)
+	}
+	return nil
+}

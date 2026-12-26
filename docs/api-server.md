@@ -4564,13 +4564,21 @@ a binary type that sniffing misses, and they do not detect non-English text
 such as `Tu código es 482913`. Lists and threads classify a message whose body
 exists only in its original MIME using subject, snippet, title, and filenames.
 
-Search rows are masked in place without changing membership or counts.
+Lists mask rows in place without changing membership or counts. A search that
+uses the text, subject, or attachment names of messages leaves a message with
+verification content out of its results, counts, and statistics, so that a match
+cannot confirm a guessed code.
+
+The daemon checks new and changed messages for this in the background while
+agent access is on. Until a message was checked, these searches leave it out as
+well. After an upgrade, or when you turn on agent access, the whole archive is
+checked once, and agents without `verification.read` can miss messages until that
+is done. Your own searches are not affected.
 
 Without `verification.read`, `draft-reply` refuses a parent that contains
 verification content with `not_permitted`, draft reads return only the metadata
 of a draft that contains it in its text or in a text attachment, and
 `draft-edit` refuses to change such a mail draft.
 
-Search can still confirm a withheld value through exact or prefix queries; a
-later slice covers this known limit. Grant `verification.read` only when the
-delegated reader should receive verification content.
+Grant `verification.read` only when the delegated reader should receive
+verification content.

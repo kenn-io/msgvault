@@ -619,7 +619,7 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftParent(ctx context.Context, gra
 			return draftReplyNotPermitted(errors.New("parent content classification is unavailable"))
 		}
 	}
-	if api.HasVerificationContent(parent[0]) {
+	if store.HasVerificationContent(parent[0]) {
 		return draftReplyNotPermitted(errors.New("the message has verification content, which needs verification.read"))
 	}
 	return nil
