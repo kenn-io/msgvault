@@ -265,7 +265,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		labelIDs[pair.name] = lid
 	}
 
-	// Seed the self participant.
+	opts.Me = strings.ToLower(opts.Me)
 	meAddr := mime.Address{Name: "", Email: opts.Me, Domain: Domain}
 	if _, err := st.EnsureParticipantsBatch(ctx, []mime.Address{meAddr}); err != nil {
 		syncErr = err
