@@ -105,6 +105,6 @@
   dd { display: flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-sm); }
   .error { display: grid; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--status-error-ink); border-radius: var(--radius-md); background: var(--status-error-bg); color: var(--status-error-ink); }
   .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-  .consent { flex-basis: 100%; }
+  .consent { flex-basis: 100%; text-wrap: balance; }
   .muted { color: var(--text-muted); font-size: var(--font-size-sm); }
 </style>

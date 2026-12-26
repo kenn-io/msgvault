@@ -192,6 +192,7 @@
     color: var(--text-muted);
     font-size: var(--font-size-xs);
     line-height: 1.45;
+    text-wrap: balance;
   }
 
   @media (max-width: 640px) {
