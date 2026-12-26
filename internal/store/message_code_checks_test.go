@@ -20,7 +20,7 @@ func TestMessageCodeChecksFollowTheMessage(t *testing.T) {
 		drop := []string{`DROP FUNCTION recheck_message_codes CASCADE`}
 		if !st.IsPostgreSQL() {
 			drop = nil
-			for _, name := range []string{"title", "attachments_insert", "attachments_update", "attachments_delete",
+			for _, name := range []string{"subject", "body_insert", "body_update", "title", "attachments_insert", "attachments_update", "attachments_delete",
 				"voice_transcripts_insert", "voice_transcripts_update", "voice_transcripts_delete"} {
 				drop = append(drop, `DROP TRIGGER trg_message_code_checks_`+name)
 			}
@@ -118,6 +118,21 @@ func testMessageCodeChecks(t *testing.T, st *store.Store) {
 			check()
 			assert.Equal(t, []int64{plain, other}, free())
 		})
+	}
+
+	if !st.IsPostgreSQL() {
+		// The clock of SQLite can show the same time for a check and the next change.
+		for name, change := range map[string]string{
+			"body":    `UPDATE message_bodies SET body_text = body_text || '!' WHERE message_id = ?`,
+			"subject": `UPDATE messages SET subject = subject || '!' WHERE id = ?`,
+		} {
+			exec(change, plain)
+			var pending bool
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT content_changed_at IS NULL FROM message_code_checks WHERE message_id = ?`, plain).Scan(&pending))
+			assert.True(t, pending, name)
+			check()
+			require.Equal(t, []int64{plain, other}, free())
+		}
 	}
 
 	exec(`UPDATE archive_metadata SET value = '0|' || value WHERE key = 'message_code_check'`)
