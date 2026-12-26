@@ -62,11 +62,11 @@ func TestBatchGetRecipientsAndLabels_ChunkLargeIDSets(t *testing.T) {
 	require.NoError(err, "EnsureLabel second-chunk")
 	require.NoError(st.LinkMessageLabel(t.Context(), ids[total-1], secondLabelID))
 
-	recipients, err := st.batchGetRecipients(ctx, ids, "to")
+	recipients, err := st.batchGetRecipients(ctx, ids)
 	require.NoError(err, "batchGetRecipients")
-	assert.Equal([]string{"Alice <alice@example.com>"}, recipientDisplays(recipients[ids[0]]),
+	assert.Equal([]string{"Alice <alice@example.com>"}, recipientDisplays(recipients["to"][ids[0]]),
 		"a message hydrated in the first recipient chunk must carry its recipient")
-	assert.Equal([]string{"Bob <bob@example.com>"}, recipientDisplays(recipients[ids[total-1]]),
+	assert.Equal([]string{"Bob <bob@example.com>"}, recipientDisplays(recipients["to"][ids[total-1]]),
 		"a message hydrated in the second recipient chunk must carry its recipient too")
 
 	labels, err := st.batchGetLabels(ctx, ids)
