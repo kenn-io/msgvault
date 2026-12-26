@@ -7,6 +7,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/mattn/go-runewidth"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/tui/render"
 )
@@ -547,6 +548,7 @@ func (m Model) textTimelineView() string {
 	}
 
 	var allLines []chatLine
+	cursorContext := 0
 	for i := range len(m.textState.messages) {
 		msg := m.textState.messages[i]
 
@@ -594,19 +596,11 @@ func (m Model) textTimelineView() string {
 		if len(bodyLines) == 0 {
 			bodyLines = []string{"(no text)"}
 		}
-		if msg.ReplyToMessageID != nil {
-			quote := textReplyLabel(byID, *msg.ReplyToMessageID)
-			bodyLines = append([]string{render.TruncateRunes(quote, bodyWidth-2)}, bodyLines...)
+		context := textContextLines(byID, msg, bodyWidth-2)
+		if i == m.textState.cursor {
+			cursorContext = len(context)
 		}
-		// Reactions go first: the selection scrolls to a message's opening
-		// lines, so anything after a long body can stay off screen.
-		if len(msg.Reactions) > 0 {
-			values := make([]string, len(msg.Reactions))
-			for j, reaction := range msg.Reactions {
-				values[j] = textutil.SanitizeTerminal(reaction.Value)
-			}
-			bodyLines = append(render.WrapText("Reactions: "+strings.Join(values, " "), bodyWidth-2), bodyLines...)
-		}
+		bodyLines = append(context, bodyLines...)
 		for _, wline := range bodyLines {
 			allLines = append(allLines, chatLine{
 				text: wline, msgIdx: i,
@@ -635,7 +629,7 @@ func (m Model) textTimelineView() string {
 	scrollLine := min(cursorLine, m.textState.scrollOffset)
 	// Show the message header plus a few body lines (not just
 	// the header), so long messages don't appear cut off.
-	cursorEndLine := cursorLine + 3
+	cursorEndLine := cursorLine + 3 + cursorContext
 	if cursorEndLine >= scrollLine+visibleLines {
 		scrollLine = cursorEndLine - visibleLines + 1
 	}
@@ -711,6 +705,37 @@ func (m Model) textTimelineView() string {
 		return m.overlayModal(sb.String())
 	}
 	return sb.String()
+}
+
+// textContextLines gives reactions and the reply quote one line each.
+func textContextLines(byID map[int64]query.MessageSummary, msg query.MessageSummary, width int) []string {
+	var lines []string
+	if len(msg.Reactions) > 0 {
+		lines = append(lines, render.TruncateRunes("Reactions: "+textReactions(msg.Reactions), width))
+	}
+	if msg.ReplyToMessageID != nil {
+		lines = append(lines, render.TruncateRunes(textReplyLabel(byID, *msg.ReplyToMessageID), width))
+	}
+	return lines
+}
+
+// textReactions counts repeated reactions, in the order first seen.
+func textReactions(reactions []store.MessageReaction) string {
+	counts := make(map[string]int, len(reactions))
+	var values []string
+	for _, reaction := range reactions {
+		value := textutil.SanitizeTerminal(reaction.Value)
+		if counts[value] == 0 {
+			values = append(values, value)
+		}
+		counts[value]++
+	}
+	for i, value := range values {
+		if n := counts[value]; n > 1 {
+			values[i] = fmt.Sprintf("%s ×%d", value, n)
+		}
+	}
+	return strings.Join(values, " ")
 }
 
 // textSenderName names a message's sender for the timeline.

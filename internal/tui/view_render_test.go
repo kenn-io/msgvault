@@ -1414,3 +1414,44 @@ func TestTextTimelineKeepsLastMessageReactionsOnScreen(t *testing.T) {
 
 	assert.Contains(t, tuitest.StripANSI(model.textTimelineView()), "Reactions: 👎")
 }
+
+func TestTextTimelineKeepsLastMessageTextOnScreen(t *testing.T) {
+	first := int64(1)
+	many := make([]store.MessageReaction, 60)
+	for i := range many {
+		many[i] = store.MessageReaction{Type: "emoji", Value: "👍"}
+	}
+	distinct := make([]store.MessageReaction, 60)
+	for i := range distinct {
+		distinct[i] = store.MessageReaction{Type: "emoji", Value: fmt.Sprintf("r%02d", i)}
+	}
+	tests := []struct {
+		name      string
+		last      query.MessageSummary
+		reactions string
+	}{
+		{"reply with reaction and file", query.MessageSummary{
+			ReplyToMessageID: &first, Reactions: many[:1],
+			HasAttachments: true, AttachmentCount: 1, AttachmentNames: []string{"a.jpg"},
+		}, "Reactions: 👍"},
+		{"repeated reactions", query.MessageSummary{Reactions: many}, "Reactions: 👍 ×60"},
+		{"distinct reactions", query.MessageSummary{Reactions: distinct}, "Reactions: r00 r01"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			model := NewBuilder().WithSize(80, 20).Build()
+			for i := range 13 {
+				model.textState.messages = append(model.textState.messages,
+					query.MessageSummary{ID: int64(i + 1), FromName: "Ann", Snippet: "hi"})
+			}
+			last := tt.last
+			last.ID, last.FromName, last.BodyText = 14, "Bo", "yes cancel it"
+			model.textState.messages = append(model.textState.messages, last)
+			model.textState.cursor = 13
+
+			view := tuitest.StripANSI(model.textTimelineView())
+			assert.Contains(t, view, "yes cancel it")
+			assert.Contains(t, view, tt.reactions)
+		})
+	}
+}
