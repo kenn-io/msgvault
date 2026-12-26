@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -83,7 +82,7 @@ func TestLargeVisualQueryUsesActiveProviderPolicy(t *testing.T) {
 	require.NoError(t, err)
 	kit, err := visual.NewSearchService(&store.Store{}, provider, imageQueryTestBackend{}, true)
 	require.NoError(t, err)
-	server := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: &mockStore{}, Engine: &fileSearchEngine{MockEngine: &querytest.MockEngine{}, result: &query.FileSearchResponse{}}, Logger: testLogger()})
+	server := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: &mockStore{}, Engine: &fileSearchEngine{MockEngine: &querytest.MockEngine{}}, Logger: testLogger()})
 	reached := 0
 	kit.SetScopeCheck(func(context.Context) error { reached++; return errors.New("test scope reached") })
 	server.SetVisualSearch(kit)
