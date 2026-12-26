@@ -1,8 +1,10 @@
 package calcontrol
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -790,6 +792,392 @@ func TestFutureSplitAcrossSkippedMidnight(t *testing.T) {
 			assert.Contains(t, *f.patchInputs[0].Recurrence, "RRULE:FREQ=DAILY;UNTIL=20260905")
 			assert.Equal(t, r.Event.Start, f.input.Start)
 			assert.Equal(t, r.Event.End, f.input.End)
+		})
+	}
+}
+
+func calendarBound(t *testing.T, value, timeZone string) gcal.EventDateTime {
+	t.Helper()
+	if len(value) == len(time.DateOnly) {
+		return gcal.EventDateTime{Date: value}
+	}
+	parsed, err := time.Parse(time.RFC3339, value)
+	require.NoError(t, err)
+	return gcal.EventDateTime{DateTime: parsed, TimeZone: timeZone}
+}
+
+func TestScopeAllAppliesOccurrenceTimesToFirstMeeting(t *testing.T) {
+	type bounds struct{ start, end string }
+	const newYork = "America/New_York"
+	weekly := bounds{"2027-01-04T09:00:00Z", "2027-01-04T10:00:00Z"}
+	march := bounds{"2027-03-15T09:00:00Z", "2027-03-15T10:00:00Z"}
+	weeklyNewYork := bounds{"2027-01-04T09:00:00-05:00", "2027-01-04T10:00:00-05:00"}
+	marchNewYork := bounds{"2027-03-15T09:00:00-04:00", "2027-03-15T10:00:00-04:00"}
+	for _, tc := range []struct {
+		name               string
+		timeZone           string
+		series, occurrence bounds
+		original           string // set when the occurrence was rescheduled
+		occurrenceZone     string // set when it differs from the series time zone
+		requestZone        string // set when the request names a time zone
+		request, want      bounds // an empty want bound keeps the series bound
+	}{
+		{
+			name: "later meeting", timeZone: "UTC", series: weekly, occurrence: march,
+			request: bounds{"2027-03-15T10:00:00Z", "2027-03-15T11:00:00Z"},
+			want:    bounds{"2027-01-04T10:00:00Z", "2027-01-04T11:00:00Z"},
+		},
+		{
+			name: "date of the first meeting", timeZone: "UTC", series: weekly, occurrence: march,
+			request: bounds{"2027-01-04T10:00:00Z", "2027-01-04T11:00:00Z"},
+			want:    bounds{"2027-01-04T10:00:00Z", "2027-01-04T11:00:00Z"},
+		},
+		{
+			name: "local time across a clock change", timeZone: newYork, series: weeklyNewYork, occurrence: marchNewYork,
+			request: bounds{"2027-03-15T10:00:00-04:00", "2027-03-15T11:30:00-04:00"},
+			want:    bounds{"2027-01-04T10:00:00-05:00", "2027-01-04T11:30:00-05:00"},
+		},
+		{
+			name: "date in the series time zone", timeZone: newYork, series: weeklyNewYork, occurrence: marchNewYork,
+			request: bounds{"2027-03-16T00:30:00Z", "2027-03-16T01:30:00Z"},
+			want:    bounds{"2027-01-04T20:30:00-05:00", "2027-01-04T21:30:00-05:00"},
+		},
+		{
+			name: "past midnight", timeZone: "UTC", series: weekly, occurrence: march,
+			request: bounds{"2027-03-15T23:00:00Z", "2027-03-16T01:00:00Z"},
+			want:    bounds{"2027-01-04T23:00:00Z", "2027-01-05T01:00:00Z"},
+		},
+		{
+			name: "start only", timeZone: "UTC", series: weekly, occurrence: march,
+			request: bounds{start: "2027-03-15T09:30:00Z"},
+			want:    bounds{start: "2027-01-04T09:30:00Z"},
+		},
+		{
+			name: "end only", timeZone: newYork, series: weeklyNewYork, occurrence: marchNewYork,
+			request: bounds{end: "2027-03-15T10:30:00-04:00"},
+			want:    bounds{end: "2027-01-04T10:30:00-05:00"},
+		},
+		{
+			name: "end only on the date of the first meeting", timeZone: "UTC", series: weekly, occurrence: march,
+			request: bounds{end: "2027-01-04T10:30:00Z"},
+			want:    bounds{end: "2027-01-04T10:30:00Z"},
+		},
+		{
+			name:       "end only for an overnight daily meeting",
+			timeZone:   "UTC",
+			series:     bounds{"2027-01-04T22:00:00Z", "2027-01-05T01:00:00Z"},
+			occurrence: bounds{"2027-01-05T22:00:00Z", "2027-01-06T01:00:00Z"},
+			request:    bounds{end: "2027-01-05T23:30:00Z"},
+			want:       bounds{end: "2027-01-04T23:30:00Z"},
+		},
+		{
+			name:       "end only on the start date of an overnight first meeting",
+			timeZone:   "UTC",
+			series:     bounds{"2027-01-04T22:00:00Z", "2027-01-05T01:00:00Z"},
+			occurrence: bounds{"2027-01-05T22:00:00Z", "2027-01-06T01:00:00Z"},
+			request:    bounds{end: "2027-01-04T23:00:00Z"},
+			want:       bounds{end: "2027-01-04T23:00:00Z"},
+		},
+		{
+			name:       "all-day end only where the first meeting ends and the next begins",
+			series:     bounds{"2027-01-04", "2027-01-05"},
+			occurrence: bounds{"2027-01-05", "2027-01-06"},
+			request:    bounds{end: "2027-01-05"},
+			want:       bounds{end: "2027-01-05"},
+		},
+		{
+			name:       "all-day end only between the start and end of the first meeting",
+			series:     bounds{"2027-01-04", "2027-01-08"},
+			occurrence: bounds{"2027-01-11", "2027-01-15"},
+			request:    bounds{end: "2027-01-06"},
+			want:       bounds{end: "2027-01-06"},
+		},
+		{
+			name:       "all-day",
+			series:     bounds{"2027-01-04", "2027-01-05"},
+			occurrence: bounds{"2027-03-15", "2027-03-16"},
+			request:    bounds{"2027-03-15", "2027-03-17"},
+			want:       bounds{"2027-01-04", "2027-01-06"},
+		},
+		{
+			name: "timed to all-day", timeZone: "UTC", series: weekly, occurrence: march,
+			request: bounds{"2027-03-15", "2027-03-16"},
+			want:    bounds{"2027-01-04", "2027-01-05"},
+		},
+		{
+			name:       "all-day to timed",
+			timeZone:   newYork,
+			series:     bounds{"2027-01-04", "2027-01-05"},
+			occurrence: bounds{"2027-03-15", "2027-03-16"},
+			request:    bounds{"2027-03-15T10:00:00-04:00", "2027-03-15T11:00:00-04:00"},
+			want:       bounds{"2027-01-04T10:00:00-05:00", "2027-01-04T11:00:00-05:00"},
+		},
+		{
+			name: "rescheduled meeting", timeZone: "UTC", series: weekly,
+			occurrence: bounds{"2027-03-16T14:00:00Z", "2027-03-16T15:00:00Z"}, original: march.start,
+			request: bounds{"2027-03-16T10:00:00Z", "2027-03-16T11:00:00Z"},
+			want:    bounds{"2027-01-04T10:00:00Z", "2027-01-04T11:00:00Z"},
+		},
+		{
+			name: "first meeting to another day", timeZone: "UTC", series: weekly, occurrence: weekly,
+			request: bounds{"2027-01-05T10:00:00Z", "2027-01-05T11:00:00Z"},
+			want:    bounds{"2027-01-05T10:00:00Z", "2027-01-05T11:00:00Z"},
+		},
+		{
+			name:       "second pass through the repeated hour",
+			timeZone:   newYork,
+			series:     bounds{"2027-11-07T01:30:00-05:00", "2027-11-07T02:30:00-05:00"},
+			occurrence: bounds{"2027-11-14T01:30:00-05:00", "2027-11-14T02:30:00-05:00"},
+			request:    bounds{"2027-11-14T01:30:00-05:00", "2027-11-14T02:30:00-05:00"},
+			want:       bounds{"2027-11-07T01:30:00-05:00", "2027-11-07T02:30:00-05:00"},
+		},
+		{
+			name:       "first pass through the repeated hour",
+			timeZone:   newYork,
+			series:     bounds{"2027-11-07T01:30:00-04:00", "2027-11-07T01:30:00-05:00"},
+			occurrence: bounds{"2027-11-14T01:30:00-05:00", "2027-11-14T02:30:00-05:00"},
+			request:    bounds{"2027-11-14T01:45:00-05:00", "2027-11-14T02:45:00-05:00"},
+			want:       bounds{"2027-11-07T01:45:00-04:00", "2027-11-07T01:45:00-05:00"},
+		},
+		{
+			name: "rescheduled meeting with the request in another time zone", timeZone: newYork, series: weeklyNewYork,
+			occurrence: bounds{"2027-03-16T20:00:00-04:00", "2027-03-16T21:00:00-04:00"}, original: marchNewYork.start,
+			requestZone: "UTC",
+			request:     bounds{"2027-03-17T00:30:00Z", "2027-03-17T01:30:00Z"},
+			want:        bounds{"2027-01-05T00:30:00Z", "2027-01-05T01:30:00Z"},
+		},
+		{
+			name: "rescheduled meeting in another time zone", timeZone: newYork, series: weeklyNewYork,
+			occurrence: bounds{"2027-03-17T00:00:00Z", "2027-03-17T01:00:00Z"}, original: marchNewYork.start,
+			occurrenceZone: "UTC",
+			request:        bounds{"2027-03-16T21:00:00-04:00", "2027-03-16T22:00:00-04:00"},
+			want:           bounds{"2027-01-04T21:00:00-05:00", "2027-01-04T22:00:00-05:00"},
+		},
+		{
+			name:        "end only on the date of the first meeting in another time zone",
+			timeZone:    newYork,
+			series:      bounds{"2027-01-04T20:00:00-05:00", "2027-01-04T21:00:00-05:00"},
+			occurrence:  bounds{"2027-03-15T20:00:00-04:00", "2027-03-15T21:00:00-04:00"},
+			requestZone: "UTC",
+			request:     bounds{end: "2027-01-05T02:30:00Z"},
+			want:        bounds{end: "2027-01-05T02:30:00Z"},
+		},
+		{
+			name:        "all-day to timed in another time zone than the calendar",
+			series:      bounds{"2027-01-04", "2027-01-05"},
+			occurrence:  bounds{"2027-03-15", "2027-03-16"},
+			requestZone: "Europe/London",
+			request:     bounds{"2027-03-15T02:00:00Z", "2027-03-15T03:00:00Z"},
+			want:        bounds{"2027-01-04T02:00:00Z", "2027-01-04T03:00:00Z"},
+		},
+		{
+			name:        "winter meeting to another time zone for a series that began in summer",
+			timeZone:    newYork,
+			series:      bounds{"2026-07-06T23:30:00-04:00", "2026-07-07T00:30:00-04:00"},
+			occurrence:  bounds{"2027-01-04T23:30:00-05:00", "2027-01-05T00:30:00-05:00"},
+			requestZone: "UTC",
+			request:     bounds{"2027-01-05T04:30:00Z", "2027-01-05T05:30:00Z"},
+			want:        bounds{"2026-07-06T04:30:00Z", "2026-07-06T05:30:00Z"},
+		},
+		{
+			name:        "summer meeting to another time zone for a series that began in winter",
+			timeZone:    newYork,
+			series:      bounds{"2027-01-04T00:30:00-05:00", "2027-01-04T01:30:00-05:00"},
+			occurrence:  bounds{"2027-07-05T00:30:00-04:00", "2027-07-05T01:30:00-04:00"},
+			requestZone: "UTC",
+			request:     bounds{"2027-07-05T04:30:00Z", "2027-07-05T05:30:00Z"},
+			want:        bounds{"2027-01-05T04:30:00Z", "2027-01-05T05:30:00Z"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, r := fixture(t)
+			f.Calendars[0].TimeZone = newYork
+			original := tc.original
+			if original == "" {
+				original = tc.occurrence.start
+			}
+			occurrenceZone := cmp.Or(tc.occurrenceZone, tc.timeZone)
+			instance := gcal.Event{
+				ID: "instance", RecurringEventID: "series", OriginalStartTime: calendarBound(t, original, tc.timeZone),
+				Start: calendarBound(t, tc.occurrence.start, occurrenceZone), End: calendarBound(t, tc.occurrence.end, occurrenceZone),
+			}
+			f.instances = []gcal.Event{instance}
+			f.EventsByID["team@example.com"] = map[string]gcal.Event{"instance": instance, "series": {
+				ID: "series", Recurrence: []string{"RRULE:FREQ=WEEKLY"},
+				Start: calendarBound(t, tc.series.start, tc.timeZone), End: calendarBound(t, tc.series.end, tc.timeZone),
+			}}
+			r.Action, r.Scope, r.Event = actionUpdate, "all", gcal.EventInput{Summary: new("Renamed")}
+			if tc.request.start != "" {
+				r.Event.Start = new(calendarBound(t, tc.request.start, tc.requestZone))
+			}
+			if tc.request.end != "" {
+				r.Event.End = new(calendarBound(t, tc.request.end, tc.requestZone))
+			}
+			for _, target := range []struct{ eventID, originalStart string }{{eventID: "instance"}, {"series", original}} {
+				r.EventID, r.OriginalStart = target.eventID, target.originalStart
+				_, err := s.Execute(t.Context(), r, nil)
+				require.NoError(t, err)
+				assert.Equal(t, "patch:series", f.calls[len(f.calls)-1])
+				assert.Equal(t, new("Renamed"), f.input.Summary)
+				for _, bound := range []struct {
+					got          *gcal.EventDateTime
+					want, series string
+				}{{f.input.Start, tc.want.start, tc.series.start}, {f.input.End, tc.want.end, tc.series.end}} {
+					want, wantZone := bound.want, cmp.Or(tc.requestZone, tc.timeZone)
+					if want == "" {
+						// Only timed bounds are repeated to give them a time zone.
+						if len(bound.series) == len(time.DateOnly) {
+							assert.Nil(t, bound.got)
+							continue
+						}
+						want, wantZone = bound.series, tc.timeZone
+					}
+					require.NotNil(t, bound.got)
+					if bound.got.IsAllDay() {
+						assert.Equal(t, want, bound.got.Date)
+						assert.True(t, bound.got.DateTime.IsZero())
+					} else {
+						assert.Equal(t, want, bound.got.DateTime.Format(time.RFC3339))
+						assert.Equal(t, wantZone, bound.got.TimeZone)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestScopeAllRefusesUnclearSeriesStart(t *testing.T) {
+	for _, tc := range []struct {
+		name, series, occurrence, start, want string
+	}{
+		{"other date", "2027-01-04T09:00:00-05:00", "2027-03-15T09:00:00-04:00", "2027-03-16T10:00:00-04:00", "use the series event ID"},
+		{"other date in the series time zone", "2027-01-04T09:00:00-05:00", "2027-03-15T09:00:00-04:00", "2027-03-15T01:00:00Z", "use the series event ID"},
+		{"skipped local time", "2027-03-14T09:00:00-04:00", "2027-03-21T09:00:00-04:00", "2027-03-21T02:30:00-04:00", "clock change"},
+		// 04:30 UTC falls on March 13 and 15 in New York, but not on March 14.
+		{"time missing from the first date", "2027-03-14T09:00:00-04:00", "2027-12-05T09:00:00-05:00", "2027-12-06T04:30:00Z", "clock change"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, r := fixture(t)
+			at := func(value string, length time.Duration) gcal.EventDateTime {
+				timeZone := "America/New_York"
+				if strings.HasSuffix(value, "Z") {
+					timeZone = "UTC"
+				}
+				bound := calendarBound(t, value, timeZone)
+				bound.DateTime = bound.DateTime.Add(length)
+				return bound
+			}
+			f.EventsByID["team@example.com"] = map[string]gcal.Event{
+				"series": {ID: "series", Recurrence: []string{"RRULE:FREQ=WEEKLY"}, Start: at(tc.series, 0), End: at(tc.series, time.Hour)},
+				"instance": {
+					ID: "instance", RecurringEventID: "series", OriginalStartTime: at(tc.occurrence, 0),
+					Start: at(tc.occurrence, 0), End: at(tc.occurrence, time.Hour),
+				},
+			}
+			r.Action, r.EventID, r.Scope = actionUpdate, "instance", "all"
+			r.Event = gcal.EventInput{Start: new(at(tc.start, 0)), End: new(at(tc.start, time.Hour))}
+
+			_, err := s.Execute(t.Context(), r, nil)
+			require.ErrorIs(t, err, ErrInvalid)
+			require.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), "2027", "a write-only agent must not learn event dates")
+			assert.Empty(t, f.calls)
+		})
+	}
+}
+
+func TestScopeAllRefusesUnclearSeriesEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name, seriesStart, seriesEnd, occurrenceStart, occurrenceEnd, end string
+	}{
+		{"at the start of the first meeting", "2027-01-04T22:00:00Z", "2027-01-05T01:00:00Z", "2027-01-05T22:00:00Z", "2027-01-06T01:00:00Z", "2027-01-04T22:00:00Z"},
+		{"before the start of the first meeting", "2027-01-04T22:00:00Z", "2027-01-05T01:00:00Z", "2027-01-05T22:00:00Z", "2027-01-06T01:00:00Z", "2027-01-04T21:00:00Z"},
+		{"all-day at the start of the first meeting", "2027-01-04", "2027-01-05", "2027-01-05", "2027-01-06", "2027-01-04"},
+		{"between the first and the selected meeting", "2027-01-04T09:00:00Z", "2027-01-04T10:00:00Z", "2027-03-15T09:00:00Z", "2027-03-15T10:00:00Z", "2027-03-14T10:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, r := fixture(t)
+			bound := func(value string) gcal.EventDateTime { return calendarBound(t, value, "UTC") }
+			f.EventsByID["team@example.com"] = map[string]gcal.Event{
+				"series": {ID: "series", Recurrence: []string{"RRULE:FREQ=DAILY"}, Start: bound(tc.seriesStart), End: bound(tc.seriesEnd)},
+				"instance": {
+					ID: "instance", RecurringEventID: "series", OriginalStartTime: bound(tc.occurrenceStart),
+					Start: bound(tc.occurrenceStart), End: bound(tc.occurrenceEnd),
+				},
+			}
+			r.Action, r.EventID, r.Scope = actionUpdate, "instance", "all"
+			r.Event = gcal.EventInput{End: new(bound(tc.end))}
+
+			_, err := s.Execute(t.Context(), r, nil)
+			require.ErrorIs(t, err, ErrInvalid)
+			assert.NotContains(t, err.Error(), "2027", "a write-only agent must not learn event dates")
+			assert.Empty(t, f.calls)
+		})
+	}
+}
+
+func TestScopeAllKeepsRequestedDateWithoutLaterOccurrence(t *testing.T) {
+	for _, tc := range []struct {
+		name, eventID string
+		recurrence    *[]string
+	}{
+		{name: "series ID", eventID: "series"},
+		{name: "recurrence removed", eventID: "instance", recurrence: &[]string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, r := fixture(t)
+			bound := func(value string) gcal.EventDateTime { return calendarBound(t, value, "UTC") }
+			f.EventsByID["team@example.com"] = map[string]gcal.Event{
+				"series": {ID: "series", Recurrence: []string{"RRULE:FREQ=WEEKLY"}, Start: bound("2027-01-04T09:00:00Z"), End: bound("2027-01-04T10:00:00Z")},
+				"instance": {
+					ID: "instance", RecurringEventID: "series", OriginalStartTime: bound("2027-03-15T09:00:00Z"),
+					Start: bound("2027-03-15T09:00:00Z"), End: bound("2027-03-15T10:00:00Z"),
+				},
+			}
+			r.Action, r.EventID, r.Scope = actionUpdate, tc.eventID, "all"
+			r.Event = gcal.EventInput{Start: new(bound("2027-03-15T10:00:00Z")), End: new(bound("2027-03-15T11:00:00Z")), Recurrence: tc.recurrence}
+
+			_, err := s.Execute(t.Context(), r, nil)
+			require.NoError(t, err)
+			assert.Equal(t, "2027-03-15T10:00:00Z", f.input.Start.DateTime.Format(time.RFC3339))
+			assert.Equal(t, "2027-03-15T11:00:00Z", f.input.End.DateTime.Format(time.RFC3339))
+		})
+	}
+}
+
+func TestScopeAllRetimesSeriesThroughCancelledOccurrence(t *testing.T) {
+	bound := func(value string) *gcal.EventDateTime { return new(calendarBound(t, value, "UTC")) }
+	for _, tc := range []struct {
+		name, wantStart, wantEnd string
+		request                  gcal.EventInput
+	}{
+		{
+			name: "date of the cancelled meeting", request: gcal.EventInput{Start: bound("2027-03-15T10:00:00Z"), End: bound("2027-03-15T11:30:00Z")},
+			wantStart: "2027-01-04T10:00:00Z", wantEnd: "2027-01-04T11:30:00Z",
+		},
+		{
+			name: "date of the first meeting", request: gcal.EventInput{Start: bound("2027-01-04T10:00:00Z"), End: bound("2027-01-04T11:30:00Z")},
+			wantStart: "2027-01-04T10:00:00Z", wantEnd: "2027-01-04T11:30:00Z",
+		},
+		{
+			name: "end only", request: gcal.EventInput{End: bound("2027-03-15T10:30:00Z")},
+			wantStart: "2027-01-04T09:00:00Z", wantEnd: "2027-01-04T10:30:00Z",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, r := fixture(t)
+			f.EventsByID["team@example.com"] = map[string]gcal.Event{
+				"series": {ID: "series", Recurrence: []string{"RRULE:FREQ=WEEKLY"}, Start: *bound("2027-01-04T09:00:00Z"), End: *bound("2027-01-04T10:00:00Z")},
+				// Google guarantees only these fields for a cancelled occurrence.
+				"instance": {ID: "instance", RecurringEventID: "series", Status: gcal.StatusCancelled, OriginalStartTime: *bound("2027-03-15T09:00:00Z")},
+			}
+			r.Action, r.EventID, r.Scope, r.Event = actionUpdate, "instance", "all", tc.request
+
+			_, err := s.Execute(t.Context(), r, nil)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"patch:series"}, f.calls)
+			assert.Equal(t, tc.wantStart, f.input.Start.DateTime.Format(time.RFC3339))
+			assert.Equal(t, tc.wantEnd, f.input.End.DateTime.Format(time.RFC3339))
 		})
 	}
 }

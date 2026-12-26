@@ -3023,7 +3023,7 @@ msgvault calendar conflicts <calendar-id> --account <name|email> --from <start> 
 | `--add-attendee` | Update | Add guest emails while preserving existing guests and RSVP state; cannot combine with `--attendees` |
 | `--rrule` | Create/update | Repeatable RRULE; explicit empty clears recurrence |
 | `--reminder` | Create/update | Repeatable `popup:minutes` or `email:minutes` (0–40320, at most five); `default` or `none` cannot combine with overrides |
-| `--scope` | Update/delete/respond | `single` (default), `all`, or `future`; future supports update/delete only |
+| `--scope` | Update/delete/respond | `single` (default), `all`, or `future`; future supports update/delete only. With `all`, `--from` and `--to` on the date of the selected occurrence [change the time of every meeting](usage/calendar.md#control-events) and keep the first date of the series |
 | `--original-start` | Update/delete/respond | Original occurrence start, RFC3339 or all-day date; required for single on a series ID and future edits |
 | `--destination` | Move | Required calendar ID or configured alias; standalone events only |
 | `--status` | Respond | Required self RSVP: `accepted`, `declined`, or `tentative` |

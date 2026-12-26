@@ -1,6 +1,7 @@
 package calcontrol
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -103,6 +104,168 @@ func (s *Service) occurrencesHaveGuests(ctx context.Context, calendarID, seriesI
 		seen[token] = true
 	}
 	return false, invalid("guest check exceeds 100 pages; edit the series manually")
+}
+
+// seriesPatch returns the patch for a whole-series update. Bounds given for an
+// occurrence, named by its instance ID or original start, are applied to the
+// first meeting. A request that names only the series sets its bounds directly.
+func (s *Service) seriesPatch(ctx context.Context, cal gcal.Calendar, series, selected gcal.Event, r Request) (gcal.EventInput, error) {
+	clearsRecurrence := r.Event.Recurrence != nil && len(*r.Event.Recurrence) == 0
+	if (r.Event.Start == nil && r.Event.End == nil) || clearsRecurrence {
+		return r.Event, nil
+	}
+	if selected.RecurringEventID == "" {
+		if r.OriginalStart == "" {
+			return r.Event, nil
+		}
+		occurrence, err := s.selectScope(ctx, cal, series, Request{Scope: "single", OriginalStart: r.OriginalStart})
+		if err != nil {
+			return gcal.EventInput{}, err
+		}
+		selected = *occurrence
+	}
+	return applyToFirstMeeting(r.Event, series, selected, cal.TimeZone)
+}
+
+// applyToFirstMeeting keeps the date of the first meeting and takes the time of
+// day and the duration from bounds given for a later occurrence. Writing the
+// occurrence's own date to the series would drop every earlier meeting. Errors
+// omit dates because the caller may lack permission to read the event.
+func applyToFirstMeeting(input gcal.EventInput, series, occurrence gcal.Event, calendarTimeZone string) (gcal.EventInput, error) {
+	// Google can omit the current start of a cancelled occurrence.
+	if occurrence.Start.IsZero() {
+		occurrence.Start = occurrence.OriginalStartTime
+	}
+	// Compare all dates in the time zone of the series. An all-day series has
+	// no time zone, so its dates are the ones the request names.
+	timeZone := series.Start.TimeZone
+	if series.Start.IsAllDay() && input.Start != nil {
+		timeZone = cmp.Or(input.Start.TimeZone, timeZone)
+	}
+	first, err := boundIn(series.Start, timeZone, calendarTimeZone)
+	if err != nil {
+		return input, err
+	}
+	selected, err := boundIn(occurrence.Start, timeZone, calendarTimeZone)
+	if err != nil {
+		return input, err
+	}
+	from, start := occurrence.Start, first
+	if input.Start != nil {
+		from = *input.Start
+		requested, err := boundIn(from, timeZone, calendarTimeZone)
+		if err != nil {
+			return input, err
+		}
+		switch requested.Format(time.DateOnly) {
+		case first.Format(time.DateOnly):
+			return input, nil
+		case selected.Format(time.DateOnly):
+		default:
+			original, _ := occurrence.OriginalStartTime.Instant()
+			if original.Equal(first) {
+				return input, nil
+			}
+			return input, invalid("the start of a whole-series update must be on the date of the selected occurrence or of the first meeting; to move the series to another date, use the series event ID")
+		}
+		// The request can set another time zone for the series. Keep its local
+		// time there, and move it by whole days to the date of the first meeting
+		// in the series time zone.
+		local, err := boundIn(from, cmp.Or(from.TimeZone, timeZone), calendarTimeZone)
+		if err != nil {
+			return input, err
+		}
+		days := daysBetween(requested, first)
+		start = local.AddDate(0, 0, days)
+		// A clock change between the two dates can put a time near midnight on
+		// the day before or after the first meeting.
+		start = local.AddDate(0, 0, days+daysBetween(start.In(requested.Location()), first))
+		skipped := start.Format(time.TimeOnly) != local.Format(time.TimeOnly)
+		start = onSameSideOfClockChange(start, first)
+		if skipped || daysBetween(start.In(requested.Location()), first) != 0 {
+			return input, invalid("the clock change on the date of the first meeting skips the new start time")
+		}
+		input.Start = new(boundAt(from, start))
+	}
+	if input.End == nil {
+		return input, nil
+	}
+	if input.Start == nil {
+		// The selected occurrence cannot end by its own start. An end that early,
+		// on a date the first meeting covers, is already the series end.
+		end, err := boundIn(*input.End, timeZone, calendarTimeZone)
+		if err != nil {
+			return input, err
+		}
+		seriesEnd, err := boundIn(series.End, timeZone, calendarTimeZone)
+		if err != nil {
+			return input, err
+		}
+		if !end.After(selected) && daysBetween(first, end) >= 0 && daysBetween(end, seriesEnd) >= 0 {
+			return input, nil
+		}
+	}
+	if err := validateRange(&from, input.End); err != nil {
+		return input, err
+	}
+	fromInstant, _ := from.Instant()
+	endInstant, _ := input.End.Instant()
+	input.End = new(boundAt(*input.End, start.Add(endInstant.Sub(fromInstant))))
+	return input, nil
+}
+
+// daysBetween counts calendar days between two local dates.
+func daysBetween(from, to time.Time) int {
+	date := func(t time.Time) time.Time {
+		year, month, day := t.Date()
+		return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	}
+	return int(date(to).Sub(date(from)) / (24 * time.Hour))
+}
+
+// onSameSideOfClockChange picks between the two instants of a local time that
+// repeats when clocks go back. It keeps the UTC offset in force at reference,
+// because time.Date can return either instant.
+func onSameSideOfClockChange(value, reference time.Time) time.Time {
+	_, offset := value.Zone()
+	_, want := reference.In(value.Location()).Zone()
+	other := value.Add(time.Duration(offset-want) * time.Second)
+	if other.Format(time.DateTime) == value.Format(time.DateTime) {
+		return other
+	}
+	return value
+}
+
+// boundIn returns a bound in the given time zone, falling back to the
+// calendar's. An all-day date is midnight UTC.
+func boundIn(bound gcal.EventDateTime, timeZone, calendarTimeZone string) (time.Time, error) {
+	bound.TimeZone = ""
+	zoned, err := recurrenceTimeZone(&bound, timeZone, calendarTimeZone)
+	if err != nil {
+		return time.Time{}, err
+	}
+	instant, ok := zoned.Instant()
+	if !ok {
+		return time.Time{}, invalid("cannot determine recurring event bounds")
+	}
+	if zoned.IsAllDay() {
+		return instant, nil
+	}
+	loc, err := time.LoadLocation(zoned.TimeZone)
+	if err != nil {
+		return time.Time{}, invalid("invalid series time zone")
+	}
+	return instant.In(loc), nil
+}
+
+// boundAt moves a bound to another time and keeps its type and time zone.
+func boundAt(bound gcal.EventDateTime, value time.Time) gcal.EventDateTime {
+	if bound.IsAllDay() {
+		bound.Date = value.Format(time.DateOnly)
+	} else {
+		bound.DateTime = value
+	}
+	return bound
 }
 
 func parseOriginal(value string, start gcal.EventDateTime) (gcal.EventDateTime, error) {

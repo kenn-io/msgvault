@@ -548,7 +548,7 @@ import (
 // 5.153.0 adds draft status, replies, edits, reactions, and file names to message reads.
 // 5.154.0 adds sort=date|relevance to CLI search.
 // 5.155.0 marks sources retired by a merge in source status and CLI accounts.
-// 6.0.0 returns top-level DuckDB decimals from both SQL query endpoints as JSON numbers.
+// 6.0.0 returns top-level DuckDB decimals from both SQL query endpoints as JSON numbers and keeps the first date of a calendar series retimed through a later occurrence.
 const APISchemaVersion = "6.0.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration

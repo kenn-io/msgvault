@@ -182,6 +182,13 @@ Format `start` and `end` with Google's `dateTime` (RFC3339) or `date`
 (all-day `YYYY-MM-DD`) and an optional `timeZone`; all-day `end` is exclusive.
 Each guest uses `email` plus optional `displayName`, `optional`, and `resource`,
 and the endpoint rejects caller-supplied RSVP state, organizer, and self flags.
+For an `update` with `scope` `all` that names an occurrence by `event_id` or
+`original_start`, `start` and `end` on that occurrence's date change the time and
+length of every meeting, and the series keeps its first date. A `start` on the
+first meeting's date is also accepted. For a later occurrence, any other `start`
+date returns 400. These dates are compared in the time zone of the series, even
+if `start` names another `timeZone`. Without an occurrence, `start` and `end`
+apply to the series as given.
 Reminders take `useDefault` and `overrides`, where each override specifies a
 `method` (`popup` or `email`) and `minutes` from `0` to `40320`.
 
@@ -240,6 +247,9 @@ it is separate from the binary release version. The current schema is **6.0.0**.
 Schema 6.0.0 returns decimal columns from `POST /api/v1/query` and
 `POST /api/v1/query/archive` as JSON numbers instead of objects with `Width`,
 `Scale`, and `Value`. Decimals nested in list or struct columns remain objects.
+
+It also keeps the first date of a calendar series when an `update` with
+`scope: "all"` [names a later occurrence](#calendar-control).
 
 Schema 5.155.0 adds `retired`, which marks a source merged into another source, to two routes:
 
