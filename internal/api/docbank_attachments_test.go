@@ -153,7 +153,7 @@ func TestDocbankAttachmentStatus(t *testing.T) {
 	sched.jobStatuses = []JobStatus{{Name: DocbankAttachmentMirrorJob, LastError: lastError}}
 	var withoutProfile DocbankAttachmentStatus
 	require.NoError(json.Unmarshal(get().Body.Bytes(), &withoutProfile))
-	assert.Empty(withoutProfile.LastError)
+	assert.Equal(lastError, withoutProfile.LastError)
 	assert.Nil(withoutProfile.Processing)
 
 	cfg.Integrations.Docbank.DocumentProfile = "documents"

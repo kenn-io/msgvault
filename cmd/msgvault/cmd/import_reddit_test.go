@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"database/sql"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,10 +13,10 @@ import (
 )
 
 func TestImportRedditRefreshesCacheAfterPartialFailure(t *testing.T) {
-	useRealCacheRebuild(t)
 	assert := assert.New(t)
 	require := require.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
+	refreshes := recordCacheRebuilds(t, cfg)
 	root := t.TempDir()
 	require.NoError(os.WriteFile(filepath.Join(root, "comments.csv"), []byte("id,body,date,media,permalink\n"+
 		"one,lantern comment,2026-05-24 03:19:35 UTC,https://example.com/media.png,/r/example/comments/a/lantern/one\n"+
@@ -34,12 +33,7 @@ func TestImportRedditRefreshesCacheAfterPartialFailure(t *testing.T) {
 	assert.Contains(out.String(), "Unsupported: votes.csv")
 	assert.Regexp(`(?m)^comments\.csv: 3 rows, 1 added, 2 already archived[^\n]*; 2 missing media references$`, out.String())
 	assert.Regexp(`(?m)^posts\.csv:[^\n]*; 0 missing media references$`, out.String())
-	db, err := sql.Open("duckdb", "")
-	require.NoError(err)
-	t.Cleanup(func() { _ = db.Close() })
-	var n int
-	require.NoError(db.QueryRowContext(t.Context(), `SELECT count(*) FROM read_parquet(?, hive_partitioning=true)`, filepath.Join(cfg.AnalyticsDir(), "messages", "**", "*.parquet")).Scan(&n))
-	assert.Equal(2, n)
+	assert.Equal([]int{2}, *refreshes)
 }
 
 func TestImportRedditRejectsClientFilesOnRemote(t *testing.T) {

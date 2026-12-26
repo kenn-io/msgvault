@@ -184,7 +184,9 @@ function Install-msgvault {
         $source = Join-Path $temporaryDirectory $binaryName
 
 
-        $staged = Join-Path $installDirectory ".msgvault-install-$([guid]::NewGuid()).exe"
+        # Windows asks for administrator rights to run some programs with "install",
+        # "setup", or "update" in their file name, so keep those words out.
+        $staged = Join-Path $installDirectory ".msgvault-$([guid]::NewGuid()).exe"
         Copy-Item -LiteralPath $source -Destination $staged
         # Launch directly because short staging names have no .exe suffix.
         $probe = [Diagnostics.ProcessStartInfo]::new($staged, '--help')
@@ -221,7 +223,7 @@ function Install-msgvault {
         $staged = $null
         # Delete old copies. Windows locks one that is still running, so a later install deletes it.
         $backups = Get-ChildItem -LiteralPath $installDirectory -Filter '.msgvault-*.old' -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -cmatch '^\.msgvault-(?:install-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe)\.old$' }
+            Where-Object { $_.Name -cmatch '^\.msgvault-(?:(?:install-)?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe)\.old$' }
         $restart = $false
         foreach ($backup in $backups) {
             Remove-Item -LiteralPath $backup.FullName -Force -ErrorAction SilentlyContinue

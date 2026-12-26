@@ -36,6 +36,7 @@ func TestClientRetriesOn429(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient(srv.URL, beepertest.Token, 1000)
+	c.HTTPClient.Transport = srv.Client().Transport
 	accounts, err := c.ListAccounts(t.Context())
 	require.NoError(err)
 	assert.Empty(accounts)
@@ -80,6 +81,7 @@ func TestClientUnauthorizedMessage(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient(srv.URL, beepertest.Token, 1000)
+	c.HTTPClient.Transport = srv.Client().Transport
 	_, err := c.ListAccounts(t.Context())
 	require.Error(err)
 	assert.Contains(err.Error(), "add-beeper")
@@ -229,6 +231,7 @@ func assetServer(t *testing.T, responses ...assetResponse) (*Client, *atomic.Int
 	}))
 	t.Cleanup(srv.Close)
 	c := NewClient(srv.URL, beepertest.Token, 10000)
+	c.HTTPClient.Transport = srv.Client().Transport
 	c.RetryAfterMax = time.Millisecond
 	return c, &calls
 }
@@ -491,4 +494,31 @@ func TestClientStopsReadingLargeJSON(t *testing.T) {
 			assert.Equal(t, tc.maxRead, int64(len(tc.body)-transport.body.Len()), "bytes read")
 		})
 	}
+}
+
+func TestClientClosedDesktopHint(t *testing.T) {
+	t.Run("refused", func(t *testing.T) {
+		srv := httptest.NewServer(nil)
+		srv.Close()
+		_, err := NewClient(srv.URL, beepertest.Token, 1000).ListAccounts(t.Context())
+		require.ErrorContains(t, err, "is Beeper Desktop running?")
+		var hint interface{ Hint() string }
+		require.ErrorAs(t, err, &hint)
+		assert.Equal(t, "open Beeper Desktop; if it's already open, check [beeper].url in config.toml", hint.Hint())
+	})
+	t.Run("timeout", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				<-r.Context().Done()
+			}))
+			c := NewClient(srv.URL, beepertest.Token, 1000)
+			c.HTTPClient.Transport = srv.Client().Transport
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, err := c.ListAccounts(ctx)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			var hint interface{ Hint() string }
+			assert.NotErrorAs(t, err, &hint)
+		})
+	})
 }

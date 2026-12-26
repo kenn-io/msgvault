@@ -43,9 +43,9 @@ func TestFilenameUnicodePolicy(t *testing.T) {
 		raw, normalized string
 		tokens          []string
 	}{
-		{"CAFÉ.PDF", "café.pdf", []string{"café", "pdf"}},
-		{"CAFE\u0301.PDF", "café.pdf", []string{"café", "pdf"}},
-		{"q\u0301.pdf", "q\u0301.pdf", []string{"q\u0301", "pdf"}},
+		{"CAFÉ.PDF", "cafe.pdf", []string{"cafe", "pdf"}},
+		{"CAFE\u0301.PDF", "cafe.pdf", []string{"cafe", "pdf"}},
+		{"q\u0301.pdf", "q.pdf", []string{"q", "pdf"}},
 		{"\u0301q.pdf", "\u0301q.pdf", []string{"q", "pdf"}},
 		{"किताब.pdf", "किताब.pdf", []string{"किताब", "pdf"}},
 		{"Straße.PDF", "strasse.pdf", []string{"strasse", "pdf"}},
@@ -56,18 +56,11 @@ func TestFilenameUnicodePolicy(t *testing.T) {
 		assert.Equal(tc.normalized, n.Normalized)
 		assert.Equal(tc.tokens, n.Tokens)
 	}
-	q, err := ParseQuery("q.pdf")
+	q, err := ParseQuery("café")
 	require.NoError(err)
-	n, ok := ProjectName("q\u0301.pdf")
+	n, ok := ProjectName("cafe\u0301.pdf")
 	require.True(ok)
 	rank, matched := Match(q, n)
-	assert.True(matched)
-	assert.Equal(Prefix, rank)
-	q, err = ParseQuery("café")
-	require.NoError(err)
-	n, ok = ProjectName("cafe\u0301.pdf")
-	require.True(ok)
-	rank, matched = Match(q, n)
 	assert.True(matched)
 	assert.Equal(TokensExact, rank)
 }

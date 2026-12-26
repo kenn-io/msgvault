@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/evalcmd"
+	"go.kenn.io/msgvault/internal/evalcmd/evaltest"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
@@ -66,7 +68,7 @@ func TestAttachVector_ReportsScopedCorpusSeparatelyFromTheArchive(t *testing.T) 
 	require := require.New(t)
 	assert := assert.New(t)
 	dataDir := t.TempDir()
-	s := seedTwoSourceArchiveIn(t, dataDir, false)
+	s := evaltest.TwoSourceArchive(t, dataDir, false)
 
 	c := evalVectorConfig(t, vector.APIFormatOpenAI, "test-model")
 	c.Data.DataDir = dataDir
@@ -76,17 +78,16 @@ func TestAttachVector_ReportsScopedCorpusSeparatelyFromTheArchive(t *testing.T) 
 
 	seedEmbeddedGeneration(t, dataDir, c.DatabaseDSN(), s, c.Vector, 1, 2)
 
-	ev := &evaluator{ctx: ctx, diag: &runDiagnostics{}}
-	cleanup, err := ev.attachVector(ctx, s)
+	ev, err := openEvalVector(ctx, s)
 	require.NoError(err, "attachVector")
-	defer cleanup()
-	ev.collectCorpusStats(s.DB())
+	defer ev.Close()
+	evalcmd.CollectCorpusStats(ctx, s.DB(), &ev.Provenance)
 
-	assert.EqualValues(3, ev.prov.Messages, "the archive holds three live messages across both sources")
-	assert.EqualValues(2, ev.prov.Conversations, "and two conversations")
-	assert.EqualValues(2, ev.prov.VectorMessages,
+	assert.EqualValues(3, ev.Provenance.Messages, "the archive holds three live messages across both sources")
+	assert.EqualValues(2, ev.Provenance.Conversations, "and two conversations")
+	assert.EqualValues(2, ev.Provenance.VectorMessages,
 		"only source 1's two messages are embedded in the active generation")
-	assert.EqualValues(1, ev.prov.VectorConversations,
+	assert.EqualValues(1, ev.Provenance.VectorConversations,
 		"and only source 1's one conversation")
 }
 
@@ -103,7 +104,7 @@ func TestAttachVector_CorpusScopeFilterExcludesOutOfScopeStampedMessages(t *test
 	require := require.New(t)
 	assert := assert.New(t)
 	dataDir := t.TempDir()
-	s := seedTwoSourceArchiveIn(t, dataDir, false)
+	s := evaltest.TwoSourceArchive(t, dataDir, false)
 
 	c := evalVectorConfig(t, vector.APIFormatOpenAI, "test-model")
 	c.Data.DataDir = dataDir
@@ -113,14 +114,13 @@ func TestAttachVector_CorpusScopeFilterExcludesOutOfScopeStampedMessages(t *test
 
 	seedEmbeddedGeneration(t, dataDir, c.DatabaseDSN(), s, c.Vector, 1, 2, 3)
 
-	ev := &evaluator{ctx: ctx, diag: &runDiagnostics{}}
-	cleanup, err := ev.attachVector(ctx, s)
+	ev, err := openEvalVector(ctx, s)
 	require.NoError(err, "attachVector")
-	defer cleanup()
+	defer ev.Close()
 
-	assert.EqualValues(2, ev.prov.VectorMessages,
+	assert.EqualValues(2, ev.Provenance.VectorMessages,
 		"source 2's stamped-but-out-of-scope message must not count")
-	assert.EqualValues(1, ev.prov.VectorConversations,
+	assert.EqualValues(1, ev.Provenance.VectorConversations,
 		"nor must its conversation")
 }
 
@@ -134,7 +134,7 @@ func TestAttachVector_MatchesArchiveCorpusWhenScopeCoversIt(t *testing.T) {
 	assert := assert.New(t)
 
 	dataDir := t.TempDir()
-	s := seedRankingDivergenceArchiveIn(t, dataDir)
+	s := evaltest.RankingArchive(t, dataDir)
 
 	c := evalVectorConfig(t, vector.APIFormatOpenAI, "test-model")
 	c.Data.DataDir = dataDir
@@ -146,17 +146,16 @@ func TestAttachVector_MatchesArchiveCorpusWhenScopeCoversIt(t *testing.T) {
 	// excluded from both the archive count and the embedded set.
 	seedEmbeddedGeneration(t, dataDir, c.DatabaseDSN(), s, c.Vector, 1, 2)
 
-	ev := &evaluator{ctx: ctx, diag: &runDiagnostics{}}
-	cleanup, err := ev.attachVector(ctx, s)
+	ev, err := openEvalVector(ctx, s)
 	require.NoError(err, "attachVector")
-	defer cleanup()
-	ev.collectCorpusStats(s.DB())
+	defer ev.Close()
+	evalcmd.CollectCorpusStats(ctx, s.DB(), &ev.Provenance)
 
-	require.EqualValues(2, ev.prov.Messages)
-	require.EqualValues(2, ev.prov.Conversations)
-	assert.Equal(ev.prov.Messages, ev.prov.VectorMessages,
+	require.EqualValues(2, ev.Provenance.Messages)
+	require.EqualValues(2, ev.Provenance.Conversations)
+	assert.Equal(ev.Provenance.Messages, ev.Provenance.VectorMessages,
 		"an unscoped generation embeds the whole archive")
-	assert.Equal(ev.prov.Conversations, ev.prov.VectorConversations)
+	assert.Equal(ev.Provenance.Conversations, ev.Provenance.VectorConversations)
 }
 
 // TestAttachVector_CorpusScopeNormalizesMessageTypeCase is the regression for
@@ -170,7 +169,7 @@ func TestAttachVector_CorpusScopeNormalizesMessageTypeCase(t *testing.T) {
 	assert := assert.New(t)
 
 	dataDir := t.TempDir()
-	s := seedRankingDivergenceArchiveIn(t, dataDir)
+	s := evaltest.RankingArchive(t, dataDir)
 
 	c := evalVectorConfig(t, vector.APIFormatOpenAI, "test-model")
 	c.Data.DataDir = dataDir
@@ -180,14 +179,13 @@ func TestAttachVector_CorpusScopeNormalizesMessageTypeCase(t *testing.T) {
 
 	seedEmbeddedGeneration(t, dataDir, c.DatabaseDSN(), s, c.Vector, 1, 2)
 
-	ev := &evaluator{ctx: ctx, diag: &runDiagnostics{}}
-	cleanup, err := ev.attachVector(ctx, s)
+	ev, err := openEvalVector(ctx, s)
 	require.NoError(err, "attachVector")
-	defer cleanup()
+	defer ev.Close()
 
-	assert.EqualValues(2, ev.prov.VectorMessages,
+	assert.EqualValues(2, ev.Provenance.VectorMessages,
 		"an uppercase configured message type must still match the archive's lowercase rows")
-	assert.EqualValues(2, ev.prov.VectorConversations)
+	assert.EqualValues(2, ev.Provenance.VectorConversations)
 }
 
 // TestAttachVector_CorpusIncludesMessagesWithStaleEmbedGenStamp is the
@@ -203,7 +201,7 @@ func TestAttachVector_CorpusIncludesMessagesWithStaleEmbedGenStamp(t *testing.T)
 	assert := assert.New(t)
 
 	dataDir := t.TempDir()
-	s := seedRankingDivergenceArchiveIn(t, dataDir)
+	s := evaltest.RankingArchive(t, dataDir)
 
 	c := evalVectorConfig(t, vector.APIFormatOpenAI, "test-model")
 	c.Data.DataDir = dataDir
@@ -218,12 +216,11 @@ func TestAttachVector_CorpusIncludesMessagesWithStaleEmbedGenStamp(t *testing.T)
 	_, err := s.DB().ExecContext(t.Context(), `UPDATE messages SET embed_gen = NULL WHERE id = 1`)
 	require.NoError(err, "reset embed_gen to simulate a pending re-embed")
 
-	ev := &evaluator{ctx: ctx, diag: &runDiagnostics{}}
-	cleanup, err := ev.attachVector(ctx, s)
+	ev, err := openEvalVector(ctx, s)
 	require.NoError(err, "attachVector")
-	defer cleanup()
+	defer ev.Close()
 
-	assert.EqualValues(2, ev.prov.VectorMessages,
+	assert.EqualValues(2, ev.Provenance.VectorMessages,
 		"message 1's stale embed_gen must not drop it from a corpus its own stale vector is still searchable in")
-	assert.EqualValues(2, ev.prov.VectorConversations)
+	assert.EqualValues(2, ev.Provenance.VectorConversations)
 }

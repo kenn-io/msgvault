@@ -56,6 +56,7 @@ type Message struct {
 	ListID          string
 	AutoSubmitted   string
 	AutoRespond     string
+	XAutoreply      string
 	Precedence      string
 	ListUnsubscribe bool
 	// AuthenticationResults is the topmost header of that name. The receiving
@@ -63,9 +64,11 @@ type Message struct {
 	AuthenticationResults string
 	HasCalendarPart       bool
 	HasReactionPart       bool
+	IsReadReceipt         bool
 	References            []string
 	BodyText              string
 	BodyHTML              string
+	TextParts             []Attachment // text that isn't a named file, in the order it was written
 	CalendarParts         []CalendarPart
 	Attachments           []Attachment
 	Errors                []string // Non-fatal parsing errors
@@ -133,10 +136,12 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 		BodyHTML:        env.HTML,
 		AutoSubmitted:   env.GetHeader("Auto-Submitted"),
 		AutoRespond:     env.GetHeader("X-Autorespond"),
+		XAutoreply:      env.GetHeader("X-Autoreply"),
 		Precedence:      env.GetHeader("Precedence"),
 		ListUnsubscribe: len(env.GetHeaderValues("List-Unsubscribe")) > 0,
 		HasCalendarPart: hasCalendarPart(root),
 		HasReactionPart: hasReactionPart(root),
+		IsReadReceipt:   isReadReceipt(root),
 	}
 
 	if msg.BodyText == "" && msg.BodyHTML != "" {
@@ -167,6 +172,9 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	}
 
 	msg.Attachments = collectAttachments(env)
+	for _, p := range root.DepthMatchAll(func(p *enmime.Part) bool { return isBodyPart(p) || p.Parent == nil && p.FirstChild == nil }) {
+		msg.TextParts = append(msg.TextParts, makeAttachment(p, false))
+	}
 	msg.CalendarParts = calendarParts(root, calendars)
 
 	// Collect any parsing errors
@@ -227,6 +235,7 @@ func salvageHeaders(raw []byte) *Message {
 		ListID:          NormalizeListID(firstHeader(headers, "list-id")),
 		AutoSubmitted:   firstHeader(headers, "auto-submitted"),
 		AutoRespond:     firstHeader(headers, "x-autorespond"),
+		XAutoreply:      firstHeader(headers, "x-autoreply"),
 		Precedence:      firstHeader(headers, "precedence"),
 		ListUnsubscribe: len(headers["list-unsubscribe"]) > 0,
 
@@ -851,6 +860,36 @@ var scriptTagRe = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
 var styleTagRe = regexp.MustCompile(`(?is)<style[^>]*>.*?</style>`)
 var headTagRe = regexp.MustCompile(`(?is)<head[^>]*>.*?</head>`)
 var htmlTagRe = regexp.MustCompile(`<[a-zA-Z/!?]` + tagRest)
+
+// htmlElementRe matches an opening or closing tag of a common message or
+// calendar formatting element. Matching a known element name (rather than
+// any "<...>") keeps ordinary prose containing angle brackets — "a < b", "<3",
+// "see <name> below" — from being mistaken for markup and mangled.
+var htmlElementRe = regexp.MustCompile(`(?i)</?(a|b|i|u|s|p|br|wbr|em|strong|del|mark|sub|sup|small|big|strike|ins|code|pre|span|div|img|ul|ol|li|h[1-6]|blockquote|font|table|tr|td|th|mx-reply)(\s[^<>]*)?/?>`)
+
+// htmlEntityRe matches the named and numeric entities that show up in
+// otherwise tag-free text (e.g. "at 2:15&amp;k?"). A bare "&" is left alone,
+// so plain messages like "Help & About" are never rewritten.
+var htmlEntityRe = regexp.MustCompile(`&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[0-9a-fA-F]+);`)
+
+// HasHTMLTag recognizes common formatting tags without treating prose as HTML.
+func HasHTMLTag(s string) bool { return htmlElementRe.MatchString(s) }
+
+// DecodeEntities decodes text already known to have no HTML tags.
+func DecodeEntities(s string) string {
+	if htmlEntityRe.MatchString(s) {
+		return html.UnescapeString(s)
+	}
+	return s
+}
+
+// VisibleText renders fields that may contain either HTML or plain text.
+func VisibleText(s string) string {
+	if HasHTMLTag(s) {
+		return StripHTML(s)
+	}
+	return DecodeEntities(s)
+}
 
 // StripHTML removes HTML tags, decodes entities, and normalizes whitespace.
 // Block elements are converted to line breaks for readable plain text output.

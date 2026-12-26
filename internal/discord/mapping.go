@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/store"
@@ -200,11 +201,7 @@ func buildMessageMetadata(message *Message) messageMetadata {
 }
 
 func discordSnippet(text string) string {
-	runes := []rune(text)
-	if len(runes) > 100 {
-		return string(runes[:100])
-	}
-	return text
+	return textcut.PrefixRunes(text, 100)
 }
 
 var (

@@ -91,8 +91,10 @@ msgvault loops reopen 4521
 
 `list` prints **Waiting on you** and **Waiting on them** sections, oldest first,
 showing the age, person, subject, and message ID for each loop. It adds a note
-when `--limit` cuts the list, when it cannot read stored messages, or when more
-history remains. The daemon keeps checking in the background and reuses
+when `--limit` cuts the list, when it cannot read stored messages, when more
+history remains, when
+[accounts are behind](usage/open-loops.md#accounts-that-are-behind), or when it
+cannot check that. The daemon keeps checking in the background and reuses
 completed work on later requests, while JSON output sets `coverage_incomplete`.
 If the daemon stops or its background pass times out, a later incomplete request
 starts another pass. When nothing is open, `list` prints `No open loops.` If you
@@ -696,7 +698,8 @@ msgvault draft-reply <message-id> --source-id 42 --body= --json
 A direct reply goes to the parent's Reply-To or From address. If you sent the
 parent and its replies come to you, the draft goes to its To recipients instead,
 without your own addresses. If the To line names nobody else, the reply goes to
-you.
+you. For mail from your address that is in Sent and went to someone else,
+msgvault ignores Reply-To, with or without `--all`.
 
 Pass `--all` to include the parent sender along with the To and Cc recipients.
 msgvault deduplicates them in order, strips your own addresses
@@ -978,7 +981,9 @@ attachments.
 The plain text of these drafts can show formatting as markers: link URLs, `>`
 before quotes, `*` around bold text, and `- ` or `1. ` before list items. Keep
 the markers as they are and change the words around them. New markers don't
-create formatting: `*word*` stays literal text.
+create formatting: `*word*` stays literal text, as does a list-style line added
+above a list that opens the draft. Text added outside the markers of a bold word
+with no other formatting isn't bold.
 
 To delete a paragraph, list item, or other whole line, leave it out of `--body`.
 Its links go with it, and the blank line after it stays unless you leave that
@@ -988,10 +993,11 @@ change words in another, and don't renumber a list you delete from.
 These edits are refused when the draft has formatting:
 
 - Removing a bold word and its markers, such as changing `see you *Monday*` to `see you`.
-- Adding text directly after a bold word that ends a line, including a new
-  paragraph there. You can change the bold word itself.
+- Adding text directly after a bold word that ends a line, when the word has
+  other formatting, such as a font or style.
 - Adding lines in or directly after a list item, including a new list item.
 - Deleting a line whose plain text shows an `[image: ...]` marker.
+- Typing a `*` right after a bold word at the end of a line.
 
 Make those changes in your mail client.
 
@@ -3469,6 +3475,7 @@ msgvault import-imazing-csv ~/Downloads/messages-export \
 | `--me` | (required) | Your phone number or email address |
 | `--timezone` | local IANA zone (required on Windows) | Timezone used for dates that do not include an offset |
 | `--contacts` | — | vCard file used to fill empty participant names |
+| `--no-default-identity` | `false` | Do not auto-confirm the `--me` value as this source's "me" identity |
 
 The importer accepts comma-, tab-, and semicolon-delimited CSV files with named
 iMazing headers and produces deterministic results across reruns. Available
@@ -3789,6 +3796,7 @@ run the import on that host with `--local`.
 | `--limit` | `0` | Limit number of messages (for testing) |
 | `--no-resume` | `false` | Start fresh, ignoring interrupted progress |
 | `--checkpoint-interval` | `200` | Save progress every N messages |
+| `--no-default-identity` | `false` | Do not auto-confirm the `--me` value as this source's "me" identity |
 
 See [Text Messages](/docs/usage/text-messages/) for usage examples.
 
@@ -3812,6 +3820,7 @@ run the import on that host with `--local`.
 | `--mms` | `true` | Import MMS records |
 | `--calls` | `true` | Import call logs |
 | `--attachments` | `true` | Import MMS attachments |
+| `--no-default-identity` | `false` | Do not auto-confirm the phone number as this source's "me" identity |
 
 See [Text Messages](/docs/usage/text-messages/) for usage examples.
 
@@ -4084,11 +4093,12 @@ The archive keeps a membership index of each chat's senders and recipient
 aliases so searches read chat metadata instead of scanning every message.
 Imports and edits queue the chats they change, and the next search applies those
 queued updates first, so the first search after a large import takes longer. A
-small `--limit` bounds output, not that indexing work. If an import or another
-daemon operation holds the archive for more than 10 seconds, the search skips
-the index, reads membership from messages, and leaves the queued updates for a
-later search. That read is slower on large archives. Discovery never reads
-message bodies. Owner credentials are required, and delegated agent grants
+small `--limit` bounds output, not that indexing work. When no updates are
+queued, the search reads the index without waiting for other daemon operations.
+When updates are queued and an import or another daemon operation holds the
+archive past a short wait, the search skips the index, reads membership from
+messages, and leaves the queued updates for a later search. That read is slower
+on large archives. Discovery never reads message bodies. Owner credentials are required, and delegated agent grants
 cannot use discovery. See the [HTTP contract](api-server.md#find-archived-chats)
 for result fields.
 
@@ -7011,7 +7021,7 @@ msgvault show <id> --body-only --strip-quoted
 |---|---|
 | `--json` | Output as JSON; cannot be combined with `--body-only`. |
 | `--body-only` | Print plain body text without metadata or borders; fall back to the stored snippet. |
-| `--strip-quoted` | Remove quoted reply history and conventional signatures; preserve complete URLs and uncertain wrapped headers. |
+| `--strip-quoted` | Remove quoted reply history and conventional signatures from email; preserve complete URLs and uncertain wrapped headers. |
 
 When a message has earlier raw payloads, **Earlier versions** lists the
 replacement time and format of each, oldest first. JSON includes these as
@@ -7026,7 +7036,8 @@ single-line dated `On ... wrote:` headers before quoted lines, and `-- `
 signature blocks, while leaving Outlook `-----Original Message-----` blocks,
 non-English headers, unquoted inline and bottom-posted replies, complete URLs,
 uncertain wrapped headers, and ordinary prose intact. In JSON output, cleaning
-updates `body_text` while keeping the original `body_html`.
+updates `body_text` while keeping the original `body_html`. On newer `main`
+builds, only email is cleaned; chats and other messages stay as written.
 
 On newer `main` builds, text output (including `--body-only`) shows
 `[attachment]` for each inline U+FFFC marker in iMessages with attachments.
@@ -7066,8 +7077,8 @@ HTML writes refresh the flag automatically.
 
 ## show-thread
 
-Read a conversation in chronological order with quoted reply history stripped,
-using any message ID in the conversation as the anchor.
+Read a conversation in chronological order with quoted reply history stripped
+from email, using any message ID in the conversation as the anchor.
 
 ```bash
 msgvault show-thread <message-id> [--limit N] [--offset N] [--json] [--strip-quoted=false]
@@ -7086,7 +7097,8 @@ internal message ID from `search` output. An offset past the end of the thread
 returns an empty page. JSON output includes `conversation_id`, `total`,
 `offset`, `has_more`, and `messages` with cleaned `body_text`. Text and JSON
 share the same `--strip-quoted` behavior; pass `--strip-quoted=false` to keep
-quoted text and signatures. On newer `main` builds, text output replaces
+quoted text and signatures. On newer `main` builds, only email is cleaned;
+chats and other messages stay as written. Text output there also replaces
 each inline iMessage attachment marker with `[attachment]`, just as in
 `show-message`. For iMessage, SMS, or MMS imports with attachments but no
 text, it shows `[attachment]` once. JSON keeps the stored body.

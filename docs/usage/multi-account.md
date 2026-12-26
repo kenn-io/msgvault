@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-15"
+last_edited: "2026-12-22"
 title: Accounts, identities, and collections
 description: How msgvault organizes every source into accounts, tracks which identifiers are "you," and groups accounts into collections for scoped search, stats, and deduplication.
 ---
@@ -205,10 +205,11 @@ Fastmail alias inventory, person promotion, and typed attributes.
 
 New Gmail, IMAP, Microsoft 365, Teams, Slack, Beeper, Matrix, Inline, MBOX,
 EML, EMLX, WhatsApp, Signal, Google Voice, Telegram, LINE, Reddit, X DMs,
-Slackdump, and Discord package sources confirm the source identifier
-automatically by default. When that is
-not correct, pass `--no-default-identity` on supported add or import commands.
-iMessage imports are exempt because iMessage contacts are not self-identifying.
+Slackdump, Discord package, SMS Backup & Restore, Facebook Messenger, and
+iMazing sources confirm the source identifier automatically by default. When
+that is not correct, pass `--no-default-identity` on supported add or import
+commands. iMessage imports are exempt because iMessage contacts are not
+self-identifying.
 
 For older accounts, run the add command with `--no-default-identity` to save
 that choice. Removing the last confirmed identity also saves this choice, so

@@ -107,7 +107,8 @@ func TestImportIdempotencyEditsAndSourceExpiry(t *testing.T) {
 	raw, err := st.GetMessageRaw(id)
 	must.NoError(err)
 	content := meetingcontent.Decode(RawFormat, raw, nil)
-	check.Contains(content.Transcript.Text, "Recovered synthetic discussion")
+	must.Len(content.Transcript.Segments, 1)
+	check.Equal("Recovered synthetic discussion", content.Transcript.Segments[0].Text)
 	check.Equal("hex_rolling", content.Transcript.Reason)
 	must.Len(content.SourceParticipants, 2)
 	check.InDelta(60.333, *content.DurationSeconds, 0.0001)
@@ -156,7 +157,9 @@ func TestImportIdempotencyEditsAndSourceExpiry(t *testing.T) {
 	must.NoError(err)
 	raw, err = st.GetMessageRaw(id)
 	must.NoError(err)
-	check.Contains(meetingcontent.Decode(RawFormat, raw, nil).Transcript.Text, "Synthetic transcript")
+	segments := meetingcontent.Decode(RawFormat, raw, nil).Transcript.Segments
+	must.NotEmpty(segments)
+	check.Contains(segments[0].Text, "Synthetic transcript")
 }
 func TestImportMetadataOnlyAndFilters(t *testing.T) {
 	t.Run("metadata import filters", func(t *testing.T) {

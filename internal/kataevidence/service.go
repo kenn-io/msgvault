@@ -177,10 +177,18 @@ func (s *Service) ResolveAround(ctx context.Context, ref Reference, around int) 
 	result.Evidence.Excerpt, result.Evidence.Passage = excerpt, PassageID(ref, excerpt)
 	result.Evidence.Display = record.Display
 	if around > 0 {
-		result.Before, _ = textutil.RuneSlice(record.Text, max(0, start-around), start)
-		result.After, _ = textutil.RuneSlice(record.Text, end, min(utf8.RuneCountInString(record.Text), end+around))
+		result.Before, result.After = surroundingText(record.Text, start, end, around)
 	}
 	return result, nil
+}
+
+// surroundingText returns up to around runes of text on each side of the cited
+// runes, leaving out a character that an outer edge would split.
+func surroundingText(text string, start, end, around int) (string, string) {
+	from, to, _ := textutil.RuneByteRange(text, start, end)
+	first, _, _ := textutil.RuneByteRange(text, max(0, start-around), end)
+	_, last, _ := textutil.RuneByteRange(text, start, min(utf8.RuneCountInString(text), end+around))
+	return text[min(textutil.NextCharStart(text, first), from):from], text[to:max(textutil.CharStart(text, last), to)]
 }
 
 func selectorRange(sel Selector) (int, int, error) {

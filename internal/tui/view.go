@@ -373,7 +373,7 @@ func (m Model) aggregateTableView() string {
 
 		// Pad key to fixed width first, then highlight — so ANSI codes
 		// don't affect column alignment.
-		key := peopleCell(row.Key, keyWidth)
+		key := render.Cell(row.Key, keyWidth)
 		key = render.HighlightTerms(key, m.searchQuery)
 
 		line := fmt.Sprintf("%s %10s %12s %12s",
@@ -529,7 +529,7 @@ func (m Model) messageListView() string {
 		}
 
 		// Format date
-		date := textutil.FormatMessageDate(msg.SentAt, "2006-01-02 15:04")
+		date := textutil.FormatMessageDate(textutil.InDisplayZone(msg.SentAt, msg.MessageType, m.displayLocation), "2006-01-02 15:04")
 
 		// Format from (rune-aware for international names)
 		// Sanitize untrusted metadata to prevent terminal control-sequence injection.
@@ -683,7 +683,7 @@ func (m Model) detailText() ([]string, string) {
 		"Subject: "+textutil.SanitizeTerminal(msg.Subject),
 		"",
 		// Date
-		"Date: "+textutil.FormatMessageDate(msg.SentAt, "Mon, 02 Jan 2006 15:04:05 MST"),
+		"Date: "+textutil.FormatMessageDate(textutil.InDisplayZone(msg.SentAt, msg.MessageType, m.displayLocation), "Mon, 02 Jan 2006 15:04:05 MST"),
 	)
 
 	if msg.RelatedMessageID != nil {
@@ -998,7 +998,7 @@ func (m Model) threadView() string {
 		}
 
 		// Format date
-		dateStr := textutil.FormatMessageDate(msg.SentAt, "2006-01-02 15:04")
+		dateStr := textutil.FormatMessageDate(textutil.InDisplayZone(msg.SentAt, msg.MessageType, m.displayLocation), "2006-01-02 15:04")
 
 		// Format from/subject with deleted indicator
 		// Sanitize untrusted metadata to prevent terminal control-sequence injection.
@@ -1236,8 +1236,9 @@ func (m Model) inlineSearchLine(modeTag, shortTag string) string {
 	query := max(min(lipgloss.Width(input.Value()), input.Width()), 1)
 	prefix := shortTag + "/" + input.Prompt + "  "
 	// A long query gives up input cells before the error loses its fix.
-	fix := lipgloss.Width(searchErrorTail(m.inlineSearchError, 0))
-	errText := searchErrorTail(m.inlineSearchError, max(line-lipgloss.Width(prefix)-query-1, min(fix, line/2)))
+	message := strings.ReplaceAll(m.inlineSearchError, "\n", "; ")
+	fix := lipgloss.Width(searchErrorTail(message, 0))
+	errText := searchErrorTail(message, max(line-lipgloss.Width(prefix)-query-1, min(fix, line/2)))
 	width := min(line-lipgloss.Width(prefix+errText)-1, query) // keep the error beside the query
 	input.SetWidth(max(width, 1))
 	input.SetCursor(input.Position()) // scroll the narrower input to the cursor
@@ -1271,25 +1272,13 @@ func searchErrorTail(err string, room int) string {
 	return ansi.TruncateLeft(rest, lipgloss.Width(rest)-room+1, "…")
 }
 
-// renderInfoLine renders the info/notification line with optional right-aligned loading spinner.
-// Used on the second-to-last line of table views (before footer).
+// renderInfoLine selects the current animation frame only for active loads.
 func (m Model) renderInfoLine(content string, loading bool) string {
-	// m.styles.stats has Padding(0, 1) which adds 2 characters, so content should be m.width-2
-	contentWidth := max(m.width-2, 1)
-
-	if content == "" && !loading {
-		return m.styles.Stats.Render(strings.Repeat(" ", contentWidth))
-	}
+	var indicator string
 	if loading {
-		indicator := m.spinnerIndicator()
-		currentWidth := lipgloss.Width(content)
-		indicatorWidth := lipgloss.Width(indicator)
-		gap := max(contentWidth-currentWidth-indicatorWidth, 1)
-		// Render spinner with bold style so it's visible (m.styles.stats is faint)
-		styledIndicator := m.styles.Spinner.Render(indicator)
-		content += strings.Repeat(" ", gap) + styledIndicator
+		indicator = m.spinnerIndicator()
 	}
-	return m.styles.Stats.Render(render.PadRight(content, contentWidth))
+	return m.styles.InfoLine(m.width, content, indicator)
 }
 
 // renderNotificationLine renders the notification line for detail/thread views.

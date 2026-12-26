@@ -32,8 +32,10 @@ const daemonConnectionProofTimeout = 5 * time.Second
 // port before it exits, and another user's process can then listen on it. Without
 // the proof, that process would receive the API key.
 //
-// A failed proof looks like a failed dial, because no request was sent.
-func provedDaemonHTTPClient(records func(context.Context) ([]daemon.RuntimeRecord, error)) *http.Client {
+// A failed proof looks like a failed dial, because no request was sent. The
+// record sources are tried in order, each only if none before it proved the
+// connection.
+func provedDaemonHTTPClient(sources ...func(context.Context) ([]daemon.RuntimeRecord, error)) *http.Client {
 	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	return &http.Client{
 		CheckRedirect: localDaemonHTTPClient.CheckRedirect,
@@ -44,7 +46,7 @@ func provedDaemonHTTPClient(records func(context.Context) ([]daemon.RuntimeRecor
 				if err != nil {
 					return nil, fmt.Errorf("connect to local daemon: %w", err)
 				}
-				if err := proveDaemonConnection(ctx, conn, address, records); err != nil {
+				if err := proveDaemonConnection(ctx, conn, address, sources); err != nil {
 					_ = conn.Close()
 					return nil, &net.OpError{Op: "dial", Net: network, Addr: conn.RemoteAddr(), Err: err}
 				}
@@ -54,16 +56,18 @@ func provedDaemonHTTPClient(records func(context.Context) ([]daemon.RuntimeRecor
 	}
 }
 
-// currentDaemonRecords returns the record that a client was made for, and those
-// present at each new connection, so that the client keeps working after the
-// daemon restarts on the same port.
-func currentDaemonRecords(dataDir string, known ...daemon.RuntimeRecord) func(context.Context) ([]daemon.RuntimeRecord, error) {
+// currentDaemonRecords returns the records present at each new connection, so
+// that a client keeps working after the daemon restarts on the same port.
+// Listing them creates a missing data directory. A connection can still be
+// dialing after its command ends, so a client made for one record tries
+// onlyDaemonRecord first.
+func currentDaemonRecords(dataDir string) func(context.Context) ([]daemon.RuntimeRecord, error) {
 	return func(context.Context) ([]daemon.RuntimeRecord, error) {
 		current, err := daemonRuntimeStore(dataDir).List()
 		if err != nil {
 			return nil, fmt.Errorf("list daemon runtimes: %w", err)
 		}
-		return append(current, known...), nil
+		return current, nil
 	}
 }
 
@@ -89,12 +93,8 @@ func (info HTTPStoreInfo) httpClient(cfg *config.Config) *http.Client {
 
 func proveDaemonConnection(
 	ctx context.Context, conn net.Conn, address string,
-	records func(context.Context) ([]daemon.RuntimeRecord, error),
+	sources []func(context.Context) ([]daemon.RuntimeRecord, error),
 ) error {
-	known, err := records(ctx)
-	if err != nil {
-		return fmt.Errorf("read daemon runtime records: %w", err)
-	}
 	challenge, err := daemonauth.NewChallenge()
 	if err != nil {
 		return err
@@ -126,24 +126,30 @@ func proveDaemonConnection(
 		return errDaemonConnectionUnproved
 	}
 	proof := response.Header.Get(api.DaemonIdentityProofHeader)
-	for _, rec := range known {
-		if predatesDaemonIdentityProof(rec) {
-			// Such a daemon gets its token without a proof, so another process
-			// may have it.
-			continue
+	for _, records := range sources {
+		known, err := records(ctx)
+		if err != nil {
+			return fmt.Errorf("read daemon runtime records: %w", err)
 		}
-		rt := daemonRuntimeFromRecord(rec)
-		if net.JoinHostPort(probeHostForDial(rt.Host), strconv.Itoa(rt.Port)) != address || rec.Metadata == nil {
-			continue
-		}
-		if daemonauth.VerifyProof(rec.Metadata[runtimeShutdownToken], challenge, rec.PID, proof) {
-			if !stop() {
-				return ctx.Err()
+		for _, rec := range known {
+			if predatesDaemonIdentityProof(rec) {
+				// Such a daemon gets its token without a proof, so another process
+				// may have it.
+				continue
 			}
-			if err := conn.SetDeadline(time.Time{}); err != nil {
-				return fmt.Errorf("release daemon connection: %w", err)
+			rt := daemonRuntimeFromRecord(rec)
+			if net.JoinHostPort(probeHostForDial(rt.Host), strconv.Itoa(rt.Port)) != address || rec.Metadata == nil {
+				continue
 			}
-			return nil
+			if daemonauth.VerifyProof(rec.Metadata[runtimeShutdownToken], challenge, rec.PID, proof) {
+				if !stop() {
+					return ctx.Err()
+				}
+				if err := conn.SetDeadline(time.Time{}); err != nil {
+					return fmt.Errorf("release daemon connection: %w", err)
+				}
+				return nil
+			}
 		}
 	}
 	return errDaemonConnectionUnproved

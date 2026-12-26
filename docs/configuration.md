@@ -299,6 +299,10 @@ passing check does not grant consent on its own; run
 credential checks are optional developer or operator verification and are never
 CI requirements.
 
+### Shared provider
+
+Another local application can offer a provider through `[people.sweep.shared]` with `label`, `endpoint`, `model`, and either optional `key_env`, the name of an environment variable containing a bearer token, or `key_file`, the absolute path to an owner-only file containing the bearer token. The endpoint must be loopback and support OpenAI chat completions with a strict JSON schema and `max_completion_tokens`. On every upstream provider change, the supplier must use a new endpoint, model, key variable name, or key file path that has never been used before, and revoke the old token, so the person can consent to a new profile. msgvault rereads the offer before each request and stops sending if it is removed or its label, endpoint, model, or key reference changes. A changed offer is a new profile and needs its own check and consent.
+
 ### `[people.sweep]`
 
 Before enabling model-assisted profile maintenance, configure, check, and
@@ -2034,13 +2038,17 @@ requires attachment upload consent and the attachment mirror job.
 The daemon discovers newly stored attachments and restored messages
 automatically, queueing each new file as `sending` without contacting Docbank
 so discovery finishes even while Docbank is unreachable. Uploads then drain the
-queue, retrying folder errors automatically. Temporary I/O or upload errors
-wait at least five minutes before retrying and stay under `sending` in status
-output with their failure reason, while attempts interrupted before recording a
-result show `retrying`. Missing or corrupt bytes fail only that file, and
-restoring a message or updating its attachment makes unavailable files eligible
-again. HTTP 400, 413, 415, or 422 responses and invalid receipts need a
-backfill after you fix the underlying cause.
+queue, retrying folder errors automatically. If Docbank rejects the API key or
+the mirror cannot reach the folder, check `Last error` in status output or the
+daemon log. Both report the error even without a document profile.
+
+Temporary I/O or upload errors wait at least five minutes before retrying and
+stay under `sending` in status output with their failure reason, while
+attempts interrupted before recording a result show `retrying`. Missing or
+corrupt bytes fail only that file, and restoring a message or updating its
+attachment makes unavailable files eligible again. HTTP 400, 413, 415, or 422
+responses and invalid receipts need a backfill after you fix the
+underlying cause.
 
 Purging messages from msgvault leaves mirrored copies and delivery receipts in
 place. To start fresh against a rebuilt Docbank at the same URL, change
@@ -3261,7 +3269,7 @@ batches or two minutes.
 | Key | Default | Description |
 |---|---|---|
 | `schedule` | `17 * * * *` | 5-field cron used by `msgvault serve`. Empty disables the scheduled job. |
-| `timezone` | `UTC` | IANA zone name for day bucketing. If you set it, it also applies to [meeting dates](usage/meetings.md#understand-meeting-time-and-coverage), which otherwise use the computer's time zone. `Local` is rejected because the projection keys replay on the persisted zone name. |
+| `timezone` | `UTC` | IANA zone name for day bucketing. If you set it, it also applies to mail and chat dates in `msgvault search` and the terminal UI, to People dates and the Relationship calendar in the terminal UI, and to [meeting dates](usage/meetings.md#understand-meeting-time-and-coverage). These otherwise use the computer's time zone. In People, timed calendar events use the display time zone. All-day events keep their dates. Plain dates in `before:` and `after:` and the terminal UI's time groups stay in UTC; to search a local date, [add a UTC offset](usage/searching.md#quotes-dates-and-pasted-addresses). `Local` is rejected because the projection keys replay on the persisted zone name. |
 | `max_direct_counterparts` | `25` | Largest conversation still projected as direct activity between its participants. |
 | `batch_size` | `500` | Messages per projection batch. |
 

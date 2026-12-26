@@ -1,3 +1,5 @@
+import type { MessageReaction } from '../api/generated/models';
+
 export type ArchiveSearchMode = 'fts' | 'vector' | 'hybrid';
 
 export type ArchiveFilterValue = string | number | boolean | string[];
@@ -60,6 +62,9 @@ export interface ArchiveMessageDetail extends ArchiveMessageSummary {
   senderParticipantID?: number;
   recipientParticipants?: { display: string; participantID: number }[];
   messageType?: string;
+  replyToMessageId?: number;
+  sourceMessageId?: string;
+  reactions?: MessageReaction[];
   relatedMessageId?: number;
   /** The archive owner sent this message. */
   fromMe?: boolean;
@@ -67,6 +72,8 @@ export interface ArchiveMessageDetail extends ArchiveMessageSummary {
   ownerParticipantID?: number;
   /** The message was not sent. */
   isDraft?: boolean;
+  /** The source no longer has the message; the archive keeps it. */
+  deletedFromSource?: boolean;
   /** The conversation window sent only a snippet; the body loads on demand. */
   bodyOmitted?: boolean;
   linkedMessageIds?: number[];

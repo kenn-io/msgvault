@@ -2,9 +2,7 @@ package cmd
 
 import (
 	"bytes"
-	"database/sql"
 	"io"
-	"path/filepath"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -33,10 +31,10 @@ func TestImportGoogleChatRequiresOwner(t *testing.T) {
 }
 
 func TestImportGoogleChatRefreshesCacheAfterPartialFailure(t *testing.T) {
-	useRealCacheRebuild(t)
 	require := require.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Data.DataDir = t.TempDir()
+	refreshes := recordCacheRebuilds(t, cfg)
 	root := t.TempDir()
 	testutil.WriteFile(t, root, "Groups/DM a/messages.json", []byte(`{"messages":[{"message_id":"a/topic/one","creator":{"email":"owner@example.com"},"text":"committed synthetic text","reactions":[{"emoji":{"unicode":"👍"},"reactor_emails":["peer@example.com"]}],"created_date":"Monday, January 18, 2021 at 1:27:33 PM UTC"}]}`))
 	testutil.WriteFile(t, root, "Groups/Space b/messages.json", []byte(`{"messages":[`))
@@ -48,10 +46,5 @@ func TestImportGoogleChatRefreshesCacheAfterPartialFailure(t *testing.T) {
 	err := runImportGoogleChat(command, []string{root}, googleChatCLIOptions{Me: "owner@example.com"})
 	require.ErrorContains(err, "JSON")
 	assert.Contains(t, out.String(), "Reactions: 1 supplied")
-	db, err := sql.Open("duckdb", "")
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(db.Close()) })
-	var n int
-	require.NoError(db.QueryRowContext(t.Context(), `SELECT count(*) FROM read_parquet(?, hive_partitioning=true)`, filepath.Join(cfg.AnalyticsDir(), "messages", "**", "*.parquet")).Scan(&n))
-	assert.Equal(t, 1, n)
+	assert.Equal(t, []int{1}, *refreshes)
 }

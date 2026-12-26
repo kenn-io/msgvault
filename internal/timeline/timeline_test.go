@@ -184,6 +184,120 @@ func TestTimelinePartialUnicodePersonName(t *testing.T) {
 	assert.Equal(t, elona, ambiguous.Candidates[1].ParticipantID)
 }
 
+func TestTimelineAnchorDailyNotes(t *testing.T) {
+	f, src, _, msg1, msg2, _ := seedTimelineArchive(t)
+	for _, date := range []string{"2026-10-20", "2026-10-21"} {
+		_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
+			LocalDate: date, Body: "Note for " + date, Author: "owner",
+		})
+		require.NoError(t, err)
+	}
+
+	tl, err := timeline.Build(t.Context(), src, timeline.Request{
+		Around: "2026-10-21",
+		Scope:  timeline.Scope{Owner: true},
+	})
+	require.NoError(t, err)
+	var bodies []string
+	var mailIDs []int64
+	for _, entry := range tl.History {
+		if entry.Burst != nil {
+			mailIDs = append(mailIDs, entry.Burst.AnchorMessageID)
+		}
+		if entry.Note != nil {
+			bodies = append(bodies, entry.Note.Body.Text)
+		}
+	}
+	assert.NotEmpty(t, mailIDs)
+	assert.Subset(t, []int64{msg1, msg2}, mailIDs)
+	assert.Equal(t, []string{"Note for 2026-10-21", "Met Alice about Q4 targets"}, bodies)
+}
+
+func TestTimelineAnchorSkippedDate(t *testing.T) {
+	f := storetest.New(t)
+	loc, err := time.LoadLocation("Pacific/Apia")
+	require.NoError(t, err)
+	for _, date := range []string{"2011-12-30", "2011-12-31"} {
+		_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
+			LocalDate: date, Body: date, Author: "owner",
+		})
+		require.NoError(t, err)
+	}
+	tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: loc}, timeline.Request{
+		Around: "2011-12-30", Scope: timeline.Scope{Owner: true},
+	})
+	require.NoError(t, err)
+	require.Len(t, tl.History, 1)
+	require.NotNil(t, tl.History[0].Note)
+	assert.Equal(t, "2011-12-30", tl.History[0].Note.Body.Text)
+
+	// Mail on the 31st brings in both notes, which share the same midnight.
+	at := time.Date(2011, 12, 31, 14, 0, 0, 0, loc)
+	f.NewMessage().WithSourceMessageID("apia-mail").WithSentAt(at).Create(t, f.Store)
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: loc.String()})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+	for range 100 {
+		tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: loc}, timeline.Request{
+			Around: "2011-12-30", Scope: timeline.Scope{Owner: true},
+		})
+		require.NoError(t, err)
+		var bodies []string
+		for _, entry := range tl.History {
+			if entry.Note != nil {
+				bodies = append(bodies, entry.Note.Body.Text)
+			}
+		}
+		require.Equal(t, []string{"2011-12-30", "2011-12-31"}, bodies)
+	}
+}
+
+func TestTimelineAnchorEqualTimeNoteOrder(t *testing.T) {
+	f := storetest.New(t)
+	const day = "2001-01-01"
+	// Backdated notes share midnight. Include IDs on both sides of 10.
+	for i := 1; i <= 10; i++ {
+		_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
+			LocalDate: day, Body: strconv.Itoa(i), Author: "owner",
+		})
+		require.NoError(t, err)
+	}
+	tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store}, timeline.Request{
+		Around: day, Scope: timeline.Scope{Owner: true},
+	})
+	require.NoError(t, err)
+	require.Len(t, tl.History, 10)
+	for i, entry := range tl.History {
+		require.NotNil(t, entry.Note)
+		require.Equal(t, strconv.Itoa(i+1), entry.Note.Body.Text)
+	}
+}
+
+func TestTimelineAnchorEqualTimeMeetingOrder(t *testing.T) {
+	f, src, _, _, msg2, evtRef := seedTimelineArchive(t)
+	// The fixture's meeting starts at 16:00; move its reply to that instant.
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET sent_at = ? WHERE id = ?`),
+		time.Date(2026, 10, 22, 16, 0, 0, 0, time.UTC), msg2)
+	require.NoError(t, err)
+	msgRef := "msg:" + strconv.FormatInt(msg2, 10)
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+	tl, err := timeline.Build(t.Context(), src, timeline.Request{
+		Around: msgRef, Scope: timeline.Scope{Owner: true, AllowCalendar: true},
+	})
+	require.NoError(t, err)
+	var refs []string
+	for _, entry := range tl.History {
+		if entry.Ref == evtRef || entry.Ref == msgRef {
+			refs = append(refs, entry.Ref)
+		}
+	}
+	assert.Equal(t, []string{evtRef, msgRef}, refs)
+}
+
 func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 	f, src, alicePersonID, msg1, msg2, evtRef := seedTimelineArchive(t)
 
@@ -294,11 +408,13 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		assert.Equal(timeline.ModeAnchor, tl.Mode)
 		require.NotNil(tl.Anchor)
 		assert.Equal(msgRef, tl.Anchor.Ref)
-		require.Len(tl.History, 1, "before=0 after=0 must not include surrounding 48h meetings")
-		assert.True(tl.History[0].Anchor)
-		assert.Equal(msgRef, tl.History[0].Ref)
-		require.NotNil(tl.History[0].Message)
-		assert.Equal("Draft attached", tl.History[0].Message.Snippet.Text)
+		require.Len(tl.History, 2, "before=0 after=0 must include only the daily note and anchor, without surrounding meetings")
+		require.NotNil(tl.History[0].Note)
+		assert.Equal("Met Alice about Q4 targets", tl.History[0].Note.Body.Text)
+		assert.True(tl.History[1].Anchor)
+		assert.Equal(msgRef, tl.History[1].Ref)
+		require.NotNil(tl.History[1].Message)
+		assert.Equal("Draft attached", tl.History[1].Message.Snippet.Text)
 		_, err = json.Marshal(tl)
 		require.NoError(err)
 	})
@@ -456,8 +572,10 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope: trScope,
 		})
 		require.NoError(err)
+		assert.Contains(delAnchorTL.OmittedSections, "notes")
 		foundDelAnchor := false
 		for _, e := range delAnchorTL.History {
+			assert.Nil(e.Note)
 			if e.Kind == "meeting" && e.Ref == wantRef {
 				foundDelAnchor = true
 			}
@@ -1096,9 +1214,10 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope:     timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.NoError(err)
-		require.Len(tl.History, 1)
-		require.NotNil(tl.History[0].Meeting)
-		assert.Equal("cancelled", tl.History[0].Meeting.Status)
+		require.Len(tl.History, 2)
+		require.NotNil(tl.History[0].Note)
+		require.NotNil(tl.History[1].Meeting)
+		assert.Equal("cancelled", tl.History[1].Meeting.Status)
 		md := timeline.Markdown(tl)
 		assert.Contains(md, "[meeting cancelled] Cancelled Sync")
 	})
@@ -1559,4 +1678,49 @@ func TestTimelineDateAnchorUsesLocalNoonAcrossDST(t *testing.T) {
 			assert.Equal(t, "12:00", tl.Anchor.Time.In(ny).Format("15:04"))
 		})
 	}
+}
+
+// A long event brings in notes for the day it is listed on, not every day it covers.
+func TestTimelineAnchorLongEventNotes(t *testing.T) {
+	f := storetest.New(t)
+	calSrc, err := f.Store.GetOrCreateSource("gcal", "owner@example.test")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.UpdateSourceSyncConfig(t.Context(), calSrc.ID, `{"calendar_id":"owner@example.test","time_zone":"UTC"}`))
+	_, err = f.Store.PersistMessage(&store.MessagePersistData{
+		Message: &store.Message{
+			SourceID:        calSrc.ID,
+			SourceMessageID: "sabbatical",
+			MessageType:     "calendar_event",
+			SentAt:          sql.NullTime{Time: time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), Valid: true},
+			Subject:         sql.NullString{String: "Sabbatical", Valid: true},
+		},
+		Conversation: &store.ConversationPersistData{
+			SourceConversationID: "sabbatical", ConversationType: "calendar", Title: "Sabbatical",
+		},
+		RawMIME:   []byte(`{"id":"sabbatical","status":"confirmed","start":{"date":"2026-10-20"},"end":{"date":"2027-04-20"}}`),
+		RawFormat: "gcal_json",
+		Metadata:  &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
+	})
+	require.NoError(t, err)
+	for _, date := range []string{"2026-10-20", "2026-10-21", "2026-11-02", "2026-11-03"} {
+		_, err = f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
+			LocalDate: date, Body: date, Author: "owner",
+		})
+		require.NoError(t, err)
+	}
+
+	tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: time.UTC}, timeline.Request{
+		Around: "2026-11-02", Scope: timeline.Scope{Owner: true, AllowCalendar: true},
+	})
+	require.NoError(t, err)
+	var got []string
+	for _, entry := range tl.History {
+		if entry.Meeting != nil {
+			got = append(got, entry.Meeting.Title.Text)
+		}
+		if entry.Note != nil {
+			got = append(got, entry.Note.Body.Text)
+		}
+	}
+	assert.Equal(t, []string{"Sabbatical", "2026-10-20", "2026-11-02"}, got)
 }

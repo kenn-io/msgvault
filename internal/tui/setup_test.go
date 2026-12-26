@@ -240,6 +240,7 @@ func (b *TestModelBuilder) calculatePageSize() int {
 func (b *TestModelBuilder) configureDimensions(m *Model) {
 	m.width = b.width
 	m.height = b.height
+	m.settings.Resize(b.width, b.height)
 	m.pageSize = b.calculatePageSize()
 }
 

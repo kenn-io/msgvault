@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/readermarks"
@@ -29,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/chunkmatch"
 	"go.kenn.io/msgvault/internal/vector/embed"
@@ -596,7 +598,7 @@ func (h *Handlers) SearchMetadata(ctx context.Context, req contract.Request) (*c
 		q.AccountIDs = []int64{*selection.SourceID}
 	}
 
-	var filter query.MessageFilter
+	filter := query.MessageFilter{HideDeletedFromSource: true}
 	selection.ApplyToFilter(&filter)
 
 	if grouped != nil {
@@ -682,6 +684,7 @@ func (h *Handlers) SearchMessageBodies(ctx context.Context, req contract.Request
 	if err := selection.ApplyToQuery(q); err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
+	q.HideDeleted = true
 
 	if len(q.TextTerms) == 0 {
 		return contract.ErrorResult(
@@ -1515,7 +1518,12 @@ func bodyByteSliceRange(body string, start, end int) (text string, adjStart, adj
 	for adjEnd > adjStart {
 		s := body[adjStart:adjEnd]
 		if utf8.ValidString(s) {
-			return s, adjStart, adjEnd
+			// A window too small for one whole character keeps its runes,
+			// so paging still advances.
+			if whole := textcut.PrefixBytes(body[adjStart:], len(s)); whole != "" {
+				s = whole
+			}
+			return s, adjStart, adjStart + len(s)
 		}
 		adjEnd--
 	}
@@ -1546,21 +1554,6 @@ func oneRuneSlice(body string, start int) (text string, adjStart, adjEnd int) {
 func bodyByteSlice(body string, start, end int) string {
 	text, _, _ := bodyByteSliceRange(body, start, end)
 	return text
-}
-
-// contextWindow returns byte offsets [start, end) for a window of up to
-// contextChars bytes centered on a match at pos with byte length termLen.
-func contextWindow(bodyLen, pos, termLen, contextChars int) (start, end int) {
-	start = pos - (contextChars-termLen)/2
-	end = start + contextChars
-	if start < 0 {
-		start = 0
-		end = min(bodyLen, contextChars)
-	} else if end > bodyLen {
-		end = bodyLen
-		start = max(0, end-contextChars)
-	}
-	return start, end
 }
 
 type GetMessageResponse struct {
@@ -1668,11 +1661,12 @@ func (h *Handlers) GetMessage(ctx context.Context, req contract.Request) (*contr
 	if fullBodyRequested {
 		start, end = 0, bodyLen
 	} else if centerAt := contract.IntArg(args, "center_at", -1); centerAt >= 0 {
-		// Center the window on the given byte offset. contextWindow handles
-		// clamping to body boundaries.
-		start, end = contextWindow(bodyLen, centerAt, 0, maxChars)
+		// Center on the whole character at center_at, so a wide one is kept.
+		from := textutil.CharStart(fullBody, min(centerAt, bodyLen-1))
+		start, end, _ = textutil.MatchWindow(fullBody, from, textutil.NextCharStart(fullBody, from+1)-from, maxChars)
 	} else {
-		start = min(contract.IntArg(args, contract.ArgOffset, 0), bodyLen)
+		offset := min(contract.IntArg(args, contract.ArgOffset, 0), bodyLen)
+		start = textutil.WindowStart(fullBody, offset, maxChars)
 		end = min(start+maxChars, bodyLen)
 	}
 
@@ -1930,7 +1924,7 @@ func findTermMatches(ctx context.Context, body, term string, offset, limit int) 
 		}
 		if n := foldPrefixLen(body[pos:], term); n > 0 {
 			if total >= offset && len(page) < limit {
-				start, end := contextWindow(len(body), pos, n, searchContextChars)
+				start, end, _ := textutil.MatchWindow(body, pos, n, searchContextChars)
 				charOffset, matchLine := pos, line
 				page = append(page, searchapi.MessageMatch{
 					CharOffset: &charOffset,

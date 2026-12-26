@@ -2,6 +2,8 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -123,4 +125,37 @@ func TestCopyMergedMessageEvidenceRelayedSender(t *testing.T) {
 	assertions.Equal(author, participant)
 	assertions.Equal("notifications@github.com", address)
 	assertions.True(relayed)
+}
+
+func TestMergeSourcesTransfersAcrossBatchBoundaries(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	var st *Store
+	if IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
+		st = newPGStoreInternal(t)
+	} else {
+		st = openTestStore(t)
+	}
+	st.sourceMergeBatchSizeOverride = 2
+	from, err := st.GetOrCreateSource("beeper", "batch-history")
+	require.NoError(err)
+	into, err := st.GetOrCreateSource("beeper", "batch-live")
+	require.NoError(err)
+	room, err := st.EnsureConversation(t.Context(), from.ID, "!batch:example.test", "Example chat")
+	require.NoError(err)
+	const messages = 5 // Two full batches and a final partial batch.
+	for i := range messages {
+		_, err := st.UpsertMessage(&Message{
+			SourceID: from.ID, ConversationID: room, SourceMessageID: fmt.Sprintf("message-%d", i), MessageType: "beeper",
+		})
+		require.NoError(err)
+	}
+	result, err := st.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID})
+	require.NoError(err)
+	assert.Equal(int64(messages), result.MessagesMoved)
+	var count int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages m
+ WHERE m.source_id = ? AND m.deleted_at IS NULL AND EXISTS (
+ SELECT 1 FROM source_merge_archive_only_messages a WHERE a.message_id = m.id AND a.original_source_message_id LIKE 'message-%')`), into.ID).Scan(&count))
+	assert.Equal(messages, count)
 }

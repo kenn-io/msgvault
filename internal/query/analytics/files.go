@@ -432,7 +432,7 @@ func buildFileConditions(filenameQuery string, mimeFamilies []query.FileMIMEFami
 	conditions := []string{"true"}
 	var args []any
 	if query := strings.TrimSpace(filenameQuery); query != "" {
-		conditions = append(conditions, "contains(lower(filename), lower(?))")
+		conditions = append(conditions, foldedContains("filename"))
 		args = append(args, query)
 	}
 	if len(mimeFamilies) > 0 {
