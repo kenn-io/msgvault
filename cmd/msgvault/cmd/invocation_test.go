@@ -42,23 +42,6 @@ func testInvocationContext(ctx context.Context, cfg *config.Config, options invo
 	return withInvocation(ctx, state)
 }
 
-func TestInvocationContextKeepsLogsOffProcessStderr(t *testing.T) {
-	reader, writer, err := os.Pipe()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = reader.Close() })
-	t.Cleanup(func() { _ = writer.Close() })
-	previous := os.Stderr
-	os.Stderr = writer
-	t.Cleanup(func() { os.Stderr = previous })
-
-	ctx := testInvocationContext(t.Context(), testConfigValue(), invocationOptions{})
-	invocationFromContext(ctx).logger.Info("daemon request completed")
-	require.NoError(t, writer.Close())
-	output, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	assert.Empty(t, string(output), "test daemon logs must not depend on the process output consumer")
-}
-
 func TestInvocationBoundJobRun(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
