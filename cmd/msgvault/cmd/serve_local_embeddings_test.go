@@ -751,7 +751,8 @@ func TestLocalEmbeddingsTurnsOnDisabledBuiltinAfterStartupFailure(t *testing.T) 
 	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
 	require.True(t, f.handle.WaitContext(t.Context()))
 	f.controller.handle = f.handle
-	require.Nil(t, f.handle.vf)
+	require.NotNil(t, f.handle.vf)
+	require.Empty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
 	localEmbeddingEndpoint = endpoint
 	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
@@ -760,6 +761,7 @@ func TestLocalEmbeddingsTurnsOnDisabledBuiltinAfterStartupFailure(t *testing.T) 
 	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 	require.NotNil(t, f.handle.vf)
 	assert.True(t, f.handle.vf.Cfg.Embeddings.LocalOnly)
+	assert.Equal(t, f.endpoint.URL+"/v1", f.handle.vf.Cfg.Embeddings.Endpoint)
 	snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	loaded, err := f.cfg.ReloadConfigFile(snapshot)
@@ -784,7 +786,7 @@ func TestLocalEmbeddingsTurnsOnDisabledBuiltinAfterStartupFailure(t *testing.T) 
 		before := strings.Replace(string(written.Content), "nomic-embed-text", "custom-model", 1)
 		require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), []byte(before), 0o600))
 		require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "requires openai format and a built-in text model at its width")
-		assert.Nil(t, f.handle.vf)
+		assert.Empty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
 		after, err := os.ReadFile(f.cfg.ConfigFilePath())
 		require.NoError(t, err)
 		assert.Equal(t, before, string(after))
@@ -801,7 +803,8 @@ func TestLocalEmbeddingsRetryRespectsDisableDuringDownload(t *testing.T) {
 	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
 	require.True(t, f.handle.WaitContext(t.Context()))
 	f.controller.handle = f.handle
-	require.Nil(t, f.handle.vf)
+	require.NotNil(t, f.handle.vf)
+	require.Empty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
 	localEmbeddingEndpoint = endpoint
 	install := f.controller.install
 	f.controller.install = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
@@ -814,7 +817,7 @@ func TestLocalEmbeddingsRetryRespectsDisableDuringDownload(t *testing.T) {
 	err := f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {})
 	var conflict localEmbeddingsConflictError
 	require.ErrorAs(t, err, &conflict)
-	assert.Nil(t, f.handle.vf)
+	assert.Empty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
 	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	loaded, err := f.cfg.ReloadConfigFile(snapshot)

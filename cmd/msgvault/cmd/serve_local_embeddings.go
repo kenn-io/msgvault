@@ -422,7 +422,10 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 			return c.Start(runtimeCtx, report)
 		}
 	}
-	if retry && live != nil {
+	// A disconnected index can serve keywords, but setup still needs the
+	// saved settings and their conflict check until the model is connected.
+	retryLive := retry && live != nil && (!live.Cfg.Embeddings.LocalOnly || live.Cfg.Embeddings.Endpoint != "")
+	if retryLive {
 		liveConfig := *c.state.cfg
 		liveConfig.Vector = live.Cfg
 		loaded = &liveConfig
@@ -544,6 +547,10 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if err != nil {
 		return err
 	}
+	if live == nil && lane.local && vf.Cfg.Embeddings.Endpoint == "" {
+		_ = vf.Close()
+		return errors.New("local server unavailable")
+	}
 	var activeExists, buildingExists bool
 	if startup {
 		closeNew := func() {
@@ -570,7 +577,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 			return errors.New("An existing search index uses a different model. Turn on search in Settings to rebuild it.") //nolint:revive,staticcheck // Displayed in Settings.
 		}
 	}
-	if !startup && named == nil && (!retry || live == nil) {
+	if !startup && named == nil && !retryLive {
 		if _, err := config.EditConfigTables(loaded.ConfigFilePath(), snapshot.ETag, lane.edits); err != nil {
 			if live == nil {
 				_ = vf.Close()
