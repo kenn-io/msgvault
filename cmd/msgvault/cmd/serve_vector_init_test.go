@@ -728,25 +728,34 @@ func startVisualHTTPServer(t *testing.T, name string, configure func(*visualFeat
 		Config: c, Store: &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler),
 		VectorStatus: api.VectorStatusInitializing,
 	})
-	handle := startVectorInit(testCtx, st, "/tmp/msgvault.db", nil, srv, scheduler.New(nil))
+	sched := scheduler.New(nil)
+	handle := startVectorInit(testCtx, st, "/tmp/msgvault.db", nil, srv, sched)
 	require.True(handle.WaitTimeout(5 * time.Second))
-	t.Cleanup(func() { handle.CloseFeatures(testDiscardLogger()) })
+	t.Cleanup(func() {
+		assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context())))
+		<-sched.Stop().Done()
+		handle.CloseFeatures(testDiscardLogger())
+	})
 	return srv, st
 }
 
 func TestVisualHTTPBuildConsent(t *testing.T) {
 	for _, provider := range []string{"hosted", "built-in"} {
 		t.Run(provider, func(t *testing.T) {
-			var downloaded bool
+			release := make(chan struct{})
 			srv, st := startVisualHTTPServer(t, provider+"-consent", func(vf *visualFeatures) {
 				vf.PolicyFingerprint = "test-policy"
 				if provider == "built-in" {
-					vf.Provider = visual.NewBuiltinProvider(func(_ context.Context, download bool) (string, error) {
+					vf.Provider = visual.NewBuiltinProvider(func(ctx context.Context, download bool) (string, error) {
 						if !download {
 							return "", visual.ErrModelsMissing
 						}
-						downloaded = true
-						return "http://example.test/v1", nil
+						select {
+						case <-release:
+							return "http://example.test/v1", nil
+						case <-ctx.Done():
+							return "", ctx.Err()
+						}
 					}, nil, "visual-status-builtin")
 				}
 			})
@@ -777,8 +786,15 @@ func TestVisualHTTPBuildConsent(t *testing.T) {
 			assert.True(t, status.Local)
 
 			response = serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", `{"consent":false}`)
-			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-			assert.True(t, downloaded)
+			require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+			assert.Contains(t, response.Body.String(), "visual_search_not_ready")
+			assert.Contains(t, response.Body.String(), "Downloading photo models (about 650 MB).")
+			assert.Empty(t, visualOperationRuns(t, st))
+			close(release)
+			require.Eventually(t, func() bool {
+				active, err := st.ActiveVisualGeneration(t.Context())
+				return err == nil && active.Consented && active.ConsentPolicyFingerprint == "test-policy"
+			}, 5*time.Second, 10*time.Millisecond)
 			assert.Len(t, visualOperationRuns(t, st), 1)
 		})
 	}

@@ -108,7 +108,7 @@ type SearchService struct {
 	// serving a generation whose scope drifted (account deleted, recreated,
 	// or remapped) until a restart.
 	scopeCheck func(context.Context) error
-	setup      func(context.Context) (string, error)
+	setup      func(context.Context) error
 }
 
 // DecodeQueryImage validates uploaded bytes with the same detection and
@@ -146,24 +146,21 @@ func (s *SearchService) SetScopeCheck(check func(context.Context) error) {
 }
 
 // SetSetup lets a local search start preparing missing models or an index.
-func (s *SearchService) SetSetup(setup func(context.Context) (string, error)) {
+func (s *SearchService) SetSetup(setup func(context.Context) error) {
 	s.setup = setup
 }
 
-type setupError string
+// SetupError reports progress while local photo search is not ready.
+type SetupError string
 
-func (n setupError) Error() string { return string(n) }
-func (n setupError) Unwrap() error { return ErrSearchNotReady }
+func (n SetupError) Error() string { return string(n) }
+func (n SetupError) Unwrap() error { return ErrSearchNotReady }
 
 func (s *SearchService) notReady(ctx context.Context) error {
 	if s.setup == nil {
 		return ErrSearchNotReady
 	}
-	message, err := s.setup(ctx)
-	if err != nil {
-		return err
-	}
-	return setupError(message)
+	return s.setup(ctx)
 }
 
 func (s *SearchService) embedError(ctx context.Context, err error) error {

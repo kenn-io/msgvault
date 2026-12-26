@@ -272,6 +272,7 @@ Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person 
 Schema 5.137.0 adds optional `reply_to_message_id` to [message details](#get-apiv1messagesid) and `GET /api/v1/cli/message`.
 
 Schema 5.136.0 accepts `{"consent":false}` on `POST /api/v1/multimodal/build` only when the daemon uses the built-in model.
+If the built-in models are missing, the daemon starts downloading them in the background and returns 503 `visual_search_not_ready` with the download size in `message`. Indexing starts after the download.
 For a hosted provider, the daemon returns 400 `visual_consent_required` before starting a build.
 Send `{"consent":true}` only after the user confirms that attachments, and for Voyage part of the message text, may be sent to the provider.
 

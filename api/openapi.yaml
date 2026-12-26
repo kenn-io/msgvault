@@ -30139,7 +30139,7 @@ paths:
           description: Error
       security:
         - apiKey: []
-      summary: Consent and run one bounded visual attachment embedding pass
+      summary: Start photo model setup or run one visual attachment embedding pass
       tags:
         - API
   /api/v1/multimodal/retire:

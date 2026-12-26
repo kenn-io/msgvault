@@ -186,13 +186,29 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 	if err := registerVisualJob(sched, vf.Visual, cfg); err != nil {
 		logger.Error("register multimodal job failed", "error", err)
 	}
+	setup := builtinVisualSetup(apiServer, sched, builtin, logger)
 	searchService, searchErr := visual.NewSearchService(s, vf.Visual.Provider, vf.Visual.Backend,
 		cfg.Vector.Multimodal.ImageQueriesEnabled())
 	if searchErr == nil {
 		searchService.ExpectFingerprint(vf.Visual.Generation.Fingerprint)
 		searchService.SetScopeCheck(vf.Visual.ScopeCheck)
 		if builtin != nil {
-			searchService.SetSetup(builtinVisualSetup(apiServer, sched, vf.Visual, builtin, logger))
+			searchService.SetSetup(func(ctx context.Context) error {
+				generation, err := vf.Visual.Archive.GetVisualGeneration(ctx, vf.Visual.Generation.ID)
+				if err != nil {
+					return err
+				}
+				if generation.State == store.VisualGenerationRetired {
+					return visual.ErrSearchNotReady
+				}
+				if err := setup(ctx); err != nil {
+					return err
+				}
+				if _, err := sched.StartJob("multimodal-attachments", false); err != nil {
+					return err
+				}
+				return visual.SetupError("Indexing photos. Search again once ready.")
+			})
 		}
 	}
 	if searchErr != nil {
@@ -201,15 +217,15 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 		apiServer.SetVisualSearch(searchService)
 	}
 	build := func(runCtx context.Context, scope operations.PassScope) error {
-		return runVisualOperation(runCtx, vf.Visual, scope, func(ctx context.Context) (visual.WorkerResult, error) {
-			if builtin != nil {
-				if _, err := currentVisualGeneration(ctx, vf.Visual); err != nil {
-					return visual.WorkerResult{}, err
-				}
-				if err := builtin.Download(ctx); err != nil {
-					return visual.WorkerResult{}, err
-				}
+		if builtin != nil {
+			if _, err := currentVisualGeneration(runCtx, vf.Visual); err != nil {
+				return err
 			}
+			if err := setup(runCtx); err != nil {
+				return err
+			}
+		}
+		return runVisualOperation(runCtx, vf.Visual, scope, func(ctx context.Context) (visual.WorkerResult, error) {
 			if err := vf.Visual.Archive.ConsentVisualGeneration(
 				ctx, vf.Visual.Generation.ID, vf.Visual.PolicyFingerprint); err != nil {
 				return visual.WorkerResult{}, err
@@ -266,23 +282,12 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 	})
 }
 
-func builtinVisualSetup(server *api.Server, sched *scheduler.Scheduler, vf *visualFeatures, builtin *visual.BuiltinProvider, logger *slog.Logger) func(context.Context) (string, error) {
+// builtinVisualSetup returns nil when the caller can index immediately.
+func builtinVisualSetup(server *api.Server, sched *scheduler.Scheduler, builtin *visual.BuiltinProvider, logger *slog.Logger) func(context.Context) error {
 	var pending atomic.Bool
-	return func(ctx context.Context) (string, error) {
-		generation, err := vf.Archive.GetVisualGeneration(ctx, vf.Generation.ID)
-		if err != nil {
-			return "", err
-		}
-		if generation.State == store.VisualGenerationRetired {
-			return "", visual.ErrSearchNotReady
-		}
-		err = builtin.Connect(ctx)
-		if err == nil {
-			_, err = sched.StartJob("multimodal-attachments", false)
-			return "Indexing photos. Search again once ready.", err
-		}
-		if !errors.Is(err, visual.ErrModelsMissing) {
-			return "", err
+	return func(ctx context.Context) error {
+		if err := builtin.Connect(ctx); !errors.Is(err, visual.ErrModelsMissing) {
+			return err
 		}
 		message := "Downloading photo models (about 650 MB). Search again once ready."
 		if builtin.DownloadFailed() {
@@ -298,9 +303,9 @@ func builtinVisualSetup(server *api.Server, sched *scheduler.Scheduler, vf *visu
 				logger.Error("start photo indexing failed", "error", err)
 			}
 		}) {
-			return "", visual.ErrSearchNotReady
+			return visual.ErrSearchNotReady
 		}
-		return message, nil
+		return visual.SetupError(message)
 	}
 }
 

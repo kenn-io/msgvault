@@ -131,9 +131,9 @@ func TestSearchCursorSurvivesDeletionAndRejectsQueryMismatch(t *testing.T) {
 	requirements.ErrorIs(err, ErrInvalidCursor)
 	assertions.Equal(queriesBeforeMismatch, provider.queries)
 
-	service.SetSetup(func(context.Context) (string, error) {
+	service.SetSetup(func(context.Context) error {
 		assertions.Fail("a stale page must not start setup")
-		return "Indexing photos", nil
+		return ErrSearchNotReady
 	})
 	service.ExpectFingerprint("replacement")
 	_, err = service.Search(t.Context(), SearchQuery{Text: "diagram", Limit: 1, Cursor: first.NextCursor})
