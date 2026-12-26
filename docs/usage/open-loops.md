@@ -52,6 +52,11 @@ Mail accounts come with the command to run. For the others, open
 [Sources](../web-ui.md#sources-and-sync-status) in the Web UI. The note covers
 all scheduled accounts, even when you list one person's loops.
 
+An account is also named when its schedule is on but nothing is in the archive
+yet, for example because macOS denied access to Messages on the first import.
+Sources can't show that account, so its line gives the error from the last
+attempt.
+
 msgvault should be syncing an account when it has an enabled schedule and the
 config doesn't exclude it. These are never named:
 

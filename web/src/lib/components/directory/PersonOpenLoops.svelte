@@ -131,7 +131,7 @@
     <div class="group behind muted">
       <p>Newer messages may be missing from:</p>
       <ul>
-        {#each behind as source (source.source_id)}
+        {#each behind as source (`${source.source_type}:${source.identifier}`)}
           <li><span>{behindLabel(source)}</span><span>{source.hint}</span></li>
         {/each}
       </ul>

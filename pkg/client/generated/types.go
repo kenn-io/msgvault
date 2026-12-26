@@ -8111,14 +8111,18 @@ func (l LocalEmbeddingsStatus) Validate() error {
 type LoopBehindSource struct {
 	DisplayName *string `json:"display_name,omitzero"`
 
-	// Hint What to run or where to look
-	Hint       string `json:"hint" validate:"required"`
+	// Hint What to run or where to look, or why the first sync failed
+	Hint string `json:"hint" validate:"required"`
+
+	// Identifier The account, or the name of its sync job if no account is saved yet
 	Identifier string `json:"identifier" validate:"required"`
 
-	// LastSyncedAt When messages last synced successfully; omitted if they never have
+	// LastSyncedAt When a message sync last completed, or omitted if none has. A partial sync counts, and so does a manual SMS import of calls only.
 	LastSyncedAt *time.Time `json:"last_synced_at,omitempty"`
-	SourceID     int64      `json:"source_id"`
-	SourceType   string     `json:"source_type" validate:"required"`
+
+	// SourceID Omitted until a sync has saved the account in the archive
+	SourceID   *int64 `json:"source_id,omitempty"`
+	SourceType string `json:"source_type" validate:"required"`
 }
 
 func (l LoopBehindSource) Validate() error {

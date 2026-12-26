@@ -8377,21 +8377,22 @@ components:
         display_name:
           type: string
         hint:
-          description: What to run or where to look
+          description: What to run or where to look, or why the first sync failed
           type: string
         identifier:
+          description: The account, or the name of its sync job if no account is saved yet
           type: string
         last_synced_at:
-          description: When messages last synced successfully; omitted if they never have
+          description: When a message sync last completed, or omitted if none has. A partial sync counts, and so does a manual SMS import of calls only.
           format: date-time
           type: string
         source_id:
+          description: Omitted until a sync has saved the account in the archive
           format: int64
           type: integer
         source_type:
           type: string
       required:
-        - source_id
         - source_type
         - identifier
         - hint

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -26,6 +27,7 @@ import (
 	"go.kenn.io/msgvault/internal/deletion"
 	msgexport "go.kenn.io/msgvault/internal/export"
 	imapclient "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/loops/freshness"
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/oauth"
@@ -2255,7 +2257,7 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	schedules, err := s.accountSchedules(r.Context(), sources)
+	schedules, _, err := s.accountSchedules(r.Context())
 	if err != nil {
 		if r.Context().Err() == nil {
 			s.logger.Error("failed to resolve scheduled source", "error", err)
@@ -2290,44 +2292,75 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, SourceStatusResponse{Sources: statuses})
 }
 
-// accountSchedules returns the scheduled accounts that sync each source.
-func (s *Server) accountSchedules(ctx context.Context, sources []*store.Source) (map[int64][]AccountStatus, error) {
-	schedules := make(map[int64][]AccountStatus)
-	if s.scheduler == nil || !slices.ContainsFunc(sources, func(source *store.Source) bool {
-		return s.sourceScheduling(source.SourceType, source.Identifier, sources).kind == sourceScheduleAccount
-	}) {
-		return schedules, nil
+// accountSchedules returns the scheduled accounts that sync each source, and
+// the scheduled accounts that have no source yet.
+func (s *Server) accountSchedules(ctx context.Context) (schedules map[int64][]AccountStatus, missing []AccountStatus, err error) {
+	if s.scheduler == nil {
+		return nil, nil, nil
+	}
+	accounts := s.scheduler.Status()
+	if len(accounts) == 0 {
+		return nil, nil, nil
 	}
 	resolver, ok := s.store.(scheduleSourceResolver)
 	if !ok {
-		return nil, errors.New("store cannot resolve scheduled sources")
+		return nil, nil, errors.New("store cannot resolve scheduled sources")
 	}
-	for _, scheduled := range s.scheduler.Status() {
+	schedules = make(map[int64][]AccountStatus)
+	for _, scheduled := range accounts {
 		matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(ctx, scheduled.Email)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		matches, _ = scheduler.SelectSyncSources(matches, scheduled.Email)
+		matches, retired := scheduler.SelectSyncSources(matches, scheduled.Email)
+		if len(matches) == 0 && !retired {
+			missing = append(missing, scheduled)
+		}
 		for _, match := range matches {
 			schedules[match.ID] = append(schedules[match.ID], scheduled)
 		}
 	}
-	return schedules, nil
+	return schedules, missing, nil
 }
 
-// scheduledSources reports which sources an account or generic job syncs.
-func (s *Server) scheduledSources(ctx context.Context, sources []*store.Source) (map[int64]bool, error) {
-	schedules, err := s.accountSchedules(ctx, sources)
+// scheduledSources reports which sources an account or generic job syncs, and
+// the scheduled ones with no source yet: some importers fail before creating one.
+func (s *Server) scheduledSources(ctx context.Context, sources []*store.Source) (scheduled map[int64]bool, missing []freshness.LoopBehindSource, err error) {
+	schedules, accounts, err := s.accountSchedules(ctx)
 	if err != nil || s.scheduler == nil {
-		return nil, err
+		return nil, nil, err
 	}
-	scheduled := make(map[int64]bool, len(sources))
+	addMissing := func(sourceType, identifier, lastError string) {
+		hint := "Its scheduled sync hasn't saved anything yet."
+		if lastError != "" {
+			// Sources cannot show this account, so its error appears nowhere else.
+			hint = "Its scheduled sync failed: " + lastError
+		}
+		missing = append(missing, freshness.LoopBehindSource{SourceType: sourceType, Identifier: identifier, Hint: hint})
+	}
+	for _, account := range accounts {
+		// The scheduler syncs an account without a source as Gmail.
+		addMissing(sourceTypeGmail, account.Email, account.LastError)
+	}
+	hasSource := make(map[string]bool, len(sources))
+	for _, source := range sources {
+		if job, ok := SchedulerJobNameForSource(source.SourceType, source.Identifier); ok {
+			hasSource[job] = true
+		}
+	}
+	for _, job := range s.scheduler.JobStatus() {
+		if !hasSource[job.Name] {
+			kind, identifier, _ := strings.Cut(job.Name, ":")
+			addMissing(strings.ReplaceAll(kind, "-", "_"), cmp.Or(identifier, job.Name), job.LastError)
+		}
+	}
+	scheduled = make(map[int64]bool, len(sources))
 	for _, source := range sources {
 		scheduling := s.sourceScheduling(source.SourceType, source.Identifier, sources)
 		scheduled[source.ID] = len(schedules[source.ID]) > 0 ||
 			scheduling.kind == sourceScheduleGeneric && s.scheduler.IsJobScheduled(scheduling.jobName)
 	}
-	return scheduled, nil
+	return scheduled, missing, nil
 }
 
 // sourceScheduling restricts the singleton Messages job to its import target

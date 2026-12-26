@@ -4,12 +4,14 @@
 
 export interface LoopBehindSource {
   display_name?: string;
-  /** What to run or where to look */
+  /** What to run or where to look, or why the first sync failed */
   hint: string;
+  /** The account, or the name of its sync job if no account is saved yet */
   identifier: string;
-  /** When messages last synced successfully; omitted if they never have */
+  /** When a message sync last completed, or omitted if none has. A partial sync counts, and so does a manual SMS import of calls only. */
   last_synced_at?: string;
-  source_id: number;
+  /** Omitted until a sync has saved the account in the archive */
+  source_id?: number;
   source_type: string;
   [key: string]: unknown;
 }

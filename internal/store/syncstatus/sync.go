@@ -33,8 +33,9 @@ type Rows interface {
 	Err() error
 }
 
-// LastSourceSyncsContext reports when each source last polled its messages
-// successfully, and omits sources that never have. It follows the same run
+// LastSourceSyncsContext reports when each source last completed a message sync,
+// and omits sources that never have. A manual SMS import of calls only counts,
+// because its run looks the same as a message import. It follows the same run
 // order as source failure alerts.
 // WhatsApp file imports share a source type with live accounts. Label refreshes
 // update existing Gmail messages without fetching missing mail.

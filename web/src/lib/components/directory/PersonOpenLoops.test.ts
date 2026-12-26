@@ -129,6 +129,17 @@ describe("PersonOpenLoops", () => {
         display_name: "team@example.com",
         hint: "Run 'msgvault sync-full --source-id 6'.",
       },
+      // Accounts that are not in the archive yet have no source_id.
+      {
+        source_type: "apple_messages",
+        identifier: "apple-messages",
+        hint: "Its scheduled sync failed: permission denied",
+      },
+      {
+        source_type: "whatsapp",
+        identifier: "+12025550105",
+        hint: "Its scheduled sync hasn't saved anything yet.",
+      },
     ];
     for (const items of [[loop()], []]) {
       const { client } = clientFor(items, false, 0, false, behind);
@@ -143,6 +154,8 @@ describe("PersonOpenLoops", () => {
       expect(screen.getByText("Work · Slack · T0EXAMPLE · never synced")).toBeDefined();
       expect(screen.getByText("Check msgvault's Sources page.")).toBeDefined();
       expect(screen.getByText("team@example.com · IMAP · never synced")).toBeDefined();
+      expect(screen.getByText("Its scheduled sync failed: permission denied")).toBeDefined();
+      expect(screen.getByText("+12025550105 · WhatsApp · never synced")).toBeDefined();
       view.unmount();
     }
   });
