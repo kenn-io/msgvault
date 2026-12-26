@@ -41,6 +41,12 @@ Read a bounded timeline of archived messages, meetings, linked transcripts, open
 loops, person briefs, and daily notes through the selected daemon. Defaults to
 Markdown covering the last two days in `[activity].timezone`. If those days have no conversations, it also includes the latest older conversations.
 
+The timeline labels Google Calendar focus time `[focus time]` and leaves out
+working locations, though `--around evt:<id>` still opens one. A group chat or
+channel shows its name before its people, such as
+`Weekend plan (Ann Lee, Bo Park)`. Other chats show their name only when no
+person is known. JSON output has the name shown as `conversation_title`.
+
 ```bash
 msgvault timeline
 msgvault timeline --date 2026-10-22
@@ -55,7 +61,7 @@ msgvault timeline --around msg:42 --before 5 --after 5
 | `--date YYYY-MM-DD` | One local date. |
 | `--from`, `--to YYYY-MM-DD` | Inclusive local date range (at most 31 days); pass both together. |
 | `--days N` | Days ending today (1–31; default 2 when no other date bound is set). |
-| `--with <ref>` | Relationship view for `person:<id>`, `participant:<id>`, email address, or exact display name. Prints disambiguation candidates to stderr on ambiguous names. |
+| `--with <ref>` | Relationship view for `person:<id>`, `participant:<id>`, email address, or exact display name. Without dates, shows at most about a year of each recurring meeting. Prints disambiguation candidates to stderr on ambiguous names. |
 | `--around <ref>` | Anchor view around `msg:<id>`, `conv:<id>`, `evt:<id>[@occurrence]`, `YYYY-MM-DD`, or RFC3339 timestamp. |
 | `--before N`, `--after N` | Anchor neighbor bursts before and after the target (0–50; default 5). |
 | `--json` | Output compact JSON instead of Markdown. |
@@ -690,7 +696,8 @@ msgvault draft-reply <message-id> --source-id 42 --body= --json
 A direct reply goes to the parent's Reply-To or From address. If you sent the
 parent and its replies come to you, the draft goes to its To recipients instead,
 without your own addresses. If the To line names nobody else, the reply goes to
-you.
+you. For mail from your address that is in Sent and went to someone else,
+msgvault ignores Reply-To, with or without `--all`.
 
 Pass `--all` to include the parent sender along with the To and Cc recipients.
 msgvault deduplicates them in order, strips your own addresses
@@ -972,7 +979,9 @@ attachments.
 The plain text of these drafts can show formatting as markers: link URLs, `>`
 before quotes, `*` around bold text, and `- ` or `1. ` before list items. Keep
 the markers as they are and change the words around them. New markers don't
-create formatting: `*word*` stays literal text.
+create formatting: `*word*` stays literal text, as does a list-style line added
+above a list that opens the draft. Text added outside the markers of a bold word
+with no other formatting isn't bold.
 
 To delete a paragraph, list item, or other whole line, leave it out of `--body`.
 Its links go with it, and the blank line after it stays unless you leave that
@@ -982,10 +991,11 @@ change words in another, and don't renumber a list you delete from.
 These edits are refused when the draft has formatting:
 
 - Removing a bold word and its markers, such as changing `see you *Monday*` to `see you`.
-- Adding text directly after a bold word that ends a line, including a new
-  paragraph there. You can change the bold word itself.
+- Adding text directly after a bold word that ends a line, when the word has
+  other formatting, such as a font or style.
 - Adding lines in or directly after a list item, including a new list item.
 - Deleting a line whose plain text shows an `[image: ...]` marker.
+- Typing a `*` right after a bold word at the end of a line.
 
 Make those changes in your mail client.
 
@@ -3463,6 +3473,7 @@ msgvault import-imazing-csv ~/Downloads/messages-export \
 | `--me` | (required) | Your phone number or email address |
 | `--timezone` | local IANA zone (required on Windows) | Timezone used for dates that do not include an offset |
 | `--contacts` | — | vCard file used to fill empty participant names |
+| `--no-default-identity` | `false` | Do not auto-confirm the `--me` value as this source's "me" identity |
 
 The importer accepts comma-, tab-, and semicolon-delimited CSV files with named
 iMazing headers and produces deterministic results across reruns. Available
@@ -3783,6 +3794,7 @@ run the import on that host with `--local`.
 | `--limit` | `0` | Limit number of messages (for testing) |
 | `--no-resume` | `false` | Start fresh, ignoring interrupted progress |
 | `--checkpoint-interval` | `200` | Save progress every N messages |
+| `--no-default-identity` | `false` | Do not auto-confirm the `--me` value as this source's "me" identity |
 
 See [Text Messages](/docs/usage/text-messages/) for usage examples.
 
@@ -3806,6 +3818,7 @@ run the import on that host with `--local`.
 | `--mms` | `true` | Import MMS records |
 | `--calls` | `true` | Import call logs |
 | `--attachments` | `true` | Import MMS attachments |
+| `--no-default-identity` | `false` | Do not auto-confirm the phone number as this source's "me" identity |
 
 See [Text Messages](/docs/usage/text-messages/) for usage examples.
 
@@ -4078,11 +4091,12 @@ The archive keeps a membership index of each chat's senders and recipient
 aliases so searches read chat metadata instead of scanning every message.
 Imports and edits queue the chats they change, and the next search applies those
 queued updates first, so the first search after a large import takes longer. A
-small `--limit` bounds output, not that indexing work. If an import or another
-daemon operation holds the archive for more than 10 seconds, the search skips
-the index, reads membership from messages, and leaves the queued updates for a
-later search. That read is slower on large archives. Discovery never reads
-message bodies. Owner credentials are required, and delegated agent grants
+small `--limit` bounds output, not that indexing work. When no updates are
+queued, the search reads the index without waiting for other daemon operations.
+When updates are queued and an import or another daemon operation holds the
+archive past a short wait, the search skips the index, reads membership from
+messages, and leaves the queued updates for a later search. That read is slower
+on large archives. Discovery never reads message bodies. Owner credentials are required, and delegated agent grants
 cannot use discovery. See the [HTTP contract](api-server.md#find-archived-chats)
 for result fields.
 
@@ -4114,7 +4128,7 @@ msgvault search <query> [flags]
 | `--source-id N` | Limit results to one source ID from `msgvault account list`; cannot be combined with `--account` or `--collection` (newer `main` builds) |
 | `--collection` | Limit results to all member accounts of a collection |
 | `--message-type` | Limit results to one or more message types, e.g. `email`, `teams`, `discord`, `calendar_event`, `sms`, or an imported type such as `feed_item` |
-| `--include-cold` | Include retained cold conversations; requires `--mode fts` (newer `main` builds). |
+| `--include-cold` | Include retained history from `cold`, `stub` and `skip` rooms; requires `--mode fts` (newer `main` builds). |
 | `--deletion-scope` | Source-deletion scope: `active`, `deleted`, or `any`. Defaults to `active`, or to `[search] default_deletion_scope` from `config.toml` in full-text mode. Non-active scopes require `--mode fts`. |
 | `--mode` | Search mode: `fts` (default), `vector`, or `hybrid`. `vector` and `hybrid` require vector search to be configured. |
 | `--explain` | Include per-signal scores (RRF, BM25, vector) in the output. Only applies to `--mode vector` and `--mode hybrid`. |
@@ -4135,9 +4149,10 @@ Both `search` and `stats` reject an explicitly empty collection with
 `empty_scope` for owners and agents.
 
 Newer `main` builds search full conversations by default. Add `include:cold`
-or `--include-cold` with `--mode fts` to search retained cold text. The option
-applies to every pipe alternative. Vector and hybrid search reject it. Direct
-message and conversation detail requests can still read retained cold text.
+or `--include-cold` with `--mode fts` to search retained text from `cold`,
+`stub` and `skip` rooms. The option applies to every pipe alternative.
+Vector and hybrid search reject it. Direct message and conversation detail
+requests can still read that text.
 
 Without a message-type filter, `search` returns all matching cached message
 types, including meeting transcripts and chats. Ordinary aggregate views and
@@ -5043,15 +5058,16 @@ consented Exa or Sixtyfour policies:
 
 | Command | Purpose |
 |---|---|
+| `person enrichment history [--person <id>] [--limit 20] [--json]` | List past lookups, newest first, with their outcomes and costs |
 | `person enrichment profiles` | List saved policy fingerprints |
-| `person enrichment status [--limit 20]` | Inspect policies, consent, and bounded suppression history |
+| `person enrichment status [--limit 20]` | Show setup problems, consent, requests today, reported cost, and people waiting for each provider, plus recent opt-outs |
 | `person enrichment consent <fingerprint>` | Grant consent for that exact enrichment policy |
 | `person enrichment revoke [fingerprint]` | Revoke an exact policy; `--all` revokes all enrichment policies |
 | `person enrichment run --person <id> --provider <name> --idempotency-key <key>` | Request a lookup for one person |
 | `person enrichment suppress --person <id> --reason <reason>` | Record an opt-out for the person's current identifiers |
 | `person enrichment suppress --provider <name> --identifier-class <class> --reason <reason> < identifier.txt` | Suppress an identifier read from standard input |
 
-`status`, `profiles`, `consent`, `revoke`, and `run` all accept `--json`.
+`history`, `status`, `profiles`, `consent`, `revoke`, and `run` all accept `--json`.
 Suppression reasons are `opt_out` and `data_subject_request`. The two
 suppression forms are mutually exclusive, so `--person` does not accept
 `--provider` or `--identifier-class`.
@@ -7030,6 +7046,12 @@ ID, and JSON output includes it as `reply_to_message_id`. Both are left out when
 no parent is linked or the parent is not visible; see
 [message details](api-server.md#get-apiv1messagesid).
 
+For a calendar event, text output shows `Status`, `Start`, `End`, and `Zone`
+under `Date`, leaving out any the event does not have. JSON output, here and in
+`show-thread --json`, has these details in a `calendar` object. For an all-day
+event, text output shows the last day as `End`, while `calendar.end` is the day
+after it.
+
 Text output adds a `Status` line for an unsent draft (`DRAFT`) or an edited
 message (`edited`), and lists current reactions. JSON output carries `is_draft`,
 `is_edited`, and `reactions`.
@@ -8222,12 +8244,16 @@ msgvault policy reset SOURCE_ID CONVERSATION_ID
 ```
 
 `list` always prints JSON. Saved CLI overrides win over config. `reset` restores
-config or automatic selection. JSON includes effective full/cold tier, roster
+config or automatic selection. JSON includes the effective tier, roster
 count with known/unknown status, last activity, override origin and `staged: false`.
 Set/reset enforce eligibility immediately and request an analytics rebuild when
 automatic rebuilding is enabled. Derived cleanup failures are reported as pending
 for daemon retry. Completion does not mean the cache has finished rebuilding.
-`stub` and `skip` are rejected. No messages are removed.
+
+For Slack, Slackdump, Beeper, Discord and Teams, `TIER` can also be `stub` or
+`skip`. Other sources reject both. Stored history stays. The section linked above
+covers what each tier keeps, the Discord user ID that `stub` needs, and how to
+bring back messages after loosening a tier.
 
 ## import-tiktok
 

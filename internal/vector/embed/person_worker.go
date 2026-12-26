@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
@@ -370,11 +371,10 @@ func (w *PersonWorker) recordRejectedPersons(
 }
 
 func capPersonProviderInput(text string, maxRunes int) string {
-	runes := []rune(text)
-	if maxRunes <= 0 || len(runes) <= maxRunes {
+	if maxRunes <= 0 {
 		return text
 	}
-	return string(runes[:maxRunes])
+	return textcut.PrefixRunes(text, maxRunes)
 }
 
 // GenerationRunner is the message-owned runner contract composed with person

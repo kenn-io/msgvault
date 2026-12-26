@@ -11,7 +11,7 @@ import (
 	"sync"
 
 	"github.com/mattn/go-sqlite3"
-	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/kit/search/textmatch"
 )
 
 // Available reports whether this build includes the SQLite driver.
@@ -31,9 +31,21 @@ const DefaultJournalSizeLimit int64 = 64 << 20
 
 var registerDriverOnce sync.Once
 
+// ApplyTestDiskSync turns off disk syncs on conn after SkipDiskSyncForTests.
+// Otherwise it does nothing.
+func ApplyTestDiskSync(conn *sqlite3.SQLiteConn) error {
+	if !skipDiskSync.Load() {
+		return nil
+	}
+	if _, err := conn.Exec("PRAGMA synchronous = OFF", nil); err != nil {
+		return fmt.Errorf("turn off disk syncs for tests: %w", err)
+	}
+	return nil
+}
+
 // RegisterUnicodeLower installs both deterministic text functions used by metadata search.
 func RegisterUnicodeLower(conn *sqlite3.SQLiteConn) error {
-	if err := conn.RegisterFunc(FoldFunction, textutil.FoldAccents, true); err != nil {
+	if err := conn.RegisterFunc(FoldFunction, textmatch.Fold, true); err != nil {
 		return fmt.Errorf("register %s: %w", FoldFunction, err)
 	}
 	if err := conn.RegisterFunc(UnicodeLowerFunction, strings.ToLower, true); err != nil {
@@ -61,6 +73,9 @@ func DriverName() string {
 	registerDriverOnce.Do(func() {
 		sql.Register(driverName, &sqlite3.SQLiteDriver{
 			ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+				if err := ApplyTestDiskSync(conn); err != nil {
+					return err
+				}
 				if err := setJournalSizeLimit(conn, DefaultJournalSizeLimit); err != nil {
 					return err
 				}

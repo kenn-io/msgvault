@@ -25,6 +25,10 @@ stores embeddings in the same database as the message archive.
 ## Prerequisites
 
 - PostgreSQL 16 is the tested target.
+- `UTF8` encoding with ICU support enables full accent-free matching in search
+  filters, grouped views, and people search; `UTF8` without ICU folds Latin
+  accents only, and non-`UTF8` databases match by case only. Free-text terms
+  in metadata search ignore case but not accents on every PostgreSQL database.
 - The `pgvector` extension must be available if `[vector].enabled = true`.
 - The standalone msgvault database role needs normal DDL privileges so msgvault
   can create its schema on first connection. The [Go library](../guides/embedding.md)

@@ -20,8 +20,9 @@ and Codex the msgvault search, attachment, and analytics workflows.`,
 }
 
 var skillsInstallCmd = &cobra.Command{
-	Use:   "install",
-	Short: "Install msgvault agent skills",
+	Use:     "install",
+	PreRunE: refuseBlankFlags("agent", "dir"),
+	Short:   "Install msgvault agent skills",
 	Long: `Install msgvault agent skills into detected agent skill
 directories (~/.claude/skills and ~/.codex/skills). CLAUDE_CONFIG_DIR
 and CODEX_HOME override those agent directories. Use --dir for an explicit directory.
@@ -48,8 +49,9 @@ unless --force is given.`,
 }
 
 var skillsUninstallCmd = &cobra.Command{
-	Use:   "uninstall",
-	Short: "Remove installed msgvault agent skills",
+	Use:     "uninstall",
+	PreRunE: refuseBlankFlags("agent", "dir"),
+	Short:   "Remove installed msgvault agent skills",
 	Long: `Remove msgvault-* skill directories previously written by
 'msgvault skills install'. Skill files without the msgvault generation
 marker are left untouched.`,

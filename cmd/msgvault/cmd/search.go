@@ -54,7 +54,7 @@ Choose a search mode with --mode fts|vector|hybrid:
 Vector and hybrid require a usable embedding generation and free text.
 
 Search covers full conversations by default. include:cold is equivalent to
---include-cold.
+--include-cold and adds retained history from cold, stub and skip rooms.
 Combine intent queries with after:, newer_than:, from:, or filename: filters.
 Use --explain to see per-signal scores. Date filters restrict candidates before
 ranking.
@@ -91,6 +91,11 @@ Supported operators:
   message_type: Message type filter (sms, mms, whatsapp, teams, email, meeting_transcript)
   received:    Exact confirmed address that received the mail
   account:     Exact confirmed address that received or sent the mail, or owns the calendar event
+
+Tables show mail and chat dates in your display time zone, but plain dates in
+before: and after: mean midnight UTC. To search a local date, use RFC3339 times
+with your UTC offset, for example after:2026-06-30T00:00:00-04:00
+before:2026-07-01T00:00:00-04:00.
 
 Unlike --account, which selects a whole archive source, account: matches only
 messages attributed to that address.
@@ -346,6 +351,9 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 		if searchJSON {
 			return outputConversationSearchJSON(resp.Conversations)
 		}
+		for i, hit := range resp.Conversations {
+			resp.Conversations[i].NewestAt = textutil.InDisplayZone(hit.NewestAt, hit.MessageType, dayLocation(state))
+		}
 		return writeConversationSearchTable(os.Stdout, resp.Conversations)
 	}
 	if searchJSON {
@@ -353,6 +361,9 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 	} else if resultCount == 0 {
 		_, result = fmt.Println("No messages found.")
 	} else {
+		for i, msg := range resp.Results {
+			resp.Results[i].SentAt = textutil.InDisplayZone(msg.SentAt, msg.MessageType, dayLocation(state))
+		}
 		result = outputSearchResultsTable(resp.Results)
 	}
 	return result
@@ -532,7 +543,7 @@ func init() {
 	searchCmd.Flags().Int64Var(&searchSourceID, "source-id", 0, "Limit results to one source ID (see msgvault account list)")
 	searchCmd.MarkFlagsMutuallyExclusive("account", "collection", "source-id")
 	searchCmd.Flags().StringVar(&searchMode, "mode", searchModeFTS, "Search mode: fts|vector|hybrid")
-	searchCmd.Flags().BoolVar(&searchIncludeCold, "include-cold", false, "Include retained cold conversations (--mode fts only)")
+	searchCmd.Flags().BoolVar(&searchIncludeCold, "include-cold", false, "Include retained history from cold, stub and skip rooms (--mode fts only)")
 	searchCmd.Flags().BoolVar(&searchExplain, "explain", false, "Include per-signal scores in output (hybrid/vector modes)")
 	searchCmd.Flags().StringVar(&searchDeletionScope, "deletion-scope", "active",
 		"Source deletion scope: active|deleted|any (FTS mode only; [search] default_deletion_scope sets the FTS default)")

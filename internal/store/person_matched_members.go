@@ -82,15 +82,7 @@ func (s *Store) supportedMember(ctx context.Context, tx *loggedTx, person int64,
 	if err != nil {
 		return false, err
 	}
-	for _, point := range points {
-		match, args := personCreateCuratedMatch(point.kind, point.normalized)
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_contact_points c
-			WHERE `+match+` AND `+savedPoint+` AND c.person_id = ?)`, append(args, person)...).Scan(&connected)
-		if err != nil || connected {
-			return connected, err
-		}
-	}
-	return false, nil
+	return savedByPerson(ctx, tx, person, points)
 }
 
 // releaseUnlinkedMembersTx hands matched members to the address book, and removes

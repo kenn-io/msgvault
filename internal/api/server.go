@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"io"
 	"log/slog"
 	"net"
@@ -24,7 +25,9 @@ import (
 	"github.com/google/uuid"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/telemetry/posthog"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/inlinecache"
 	"go.kenn.io/msgvault/internal/api/readgate"
 	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/apiprotocol"
@@ -44,7 +47,6 @@ import (
 	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/tasklinks"
-	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -344,7 +346,7 @@ type Server struct {
 	visualCoverageSlots       *semaphore.Weighted
 	messageExportSlots        *semaphore.Weighted
 	routeSlotWait             time.Duration
-	idleTracker               *IdleTracker
+	idleTracker               *idletrack.Tracker
 	operationGate             OperationGate
 	archiveUpgradePendingFunc func() bool
 	archiveUpgradeFailedFunc  func() bool
@@ -482,8 +484,8 @@ type Server struct {
 	// resolver and dialer.
 	remoteImages *remoteimage.Fetcher
 	// inlineCache parses each message's raw MIME once and serves every cid: from
-	// that result, collapsing the per-cid fan-out (see inline_cache.go).
-	inlineCache *inlineParseCache
+	// that result, collapsing the per-cid fan-out (see package inlinecache).
+	inlineCache *inlinecache.Cache
 	spaHandler  http.Handler
 	// telemetryCapture serves POST /api/v1/telemetry/events.
 	telemetryCapture http.Handler
@@ -617,7 +619,7 @@ type ServerOptions struct {
 	// and scheduled synchronization.
 	CardDAV               *CardDAVController
 	Logger                *slog.Logger
-	IdleTracker           *IdleTracker
+	IdleTracker           *idletrack.Tracker
 	OperationGate         OperationGate
 	ArchiveUpgradePending func() bool
 	ArchiveUpgradeFailed  func() bool
@@ -765,7 +767,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		syncAlerts:               opts.SyncAlerts,
 		onSourceLifecycleChanged: opts.OnSourceLifecycleChanged,
 		remoteImages:             remoteimage.NewFetcher(),
-		inlineCache:              newInlineParseCache(inlineCacheMaxEntries, inlineCacheMaxBytes),
+		inlineCache:              inlinecache.New(inlinecache.MaxEntries, inlinecache.MaxBytes),
 		spaHandler:               opts.SPAHandler,
 		telemetryCapture:         opts.TelemetryCapture,
 		sessions:                 newSessionStore(defaultSessionTTL),
@@ -1599,7 +1601,7 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 // are authenticated, so its length cannot be left to the caller.
 func loggedPath(r *http.Request) string {
 	const maxBytes = 512
-	if path := textutil.PrefixBytes(r.URL.Path, maxBytes); len(path) < len(r.URL.Path) {
+	if path := textcut.PrefixBytes(r.URL.Path, maxBytes); len(path) < len(r.URL.Path) {
 		return path + "…"
 	}
 	return r.URL.Path

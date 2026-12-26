@@ -271,7 +271,7 @@ func (m Model) textConversationsView() string {
 		source := render.TruncateRunes(conv.SourceType, sourceWidth)
 		source = render.PadRight(source, sourceWidth)
 		msgs := render.FormatCount(conv.MessageCount)
-		lastMsg := textutil.FormatMessageDate(conv.LastMessageAt, "2006-01-02 15:04")
+		lastMsg := textutil.FormatMessageDate(textutil.InDisplayZone(conv.LastMessageAt, "", m.displayLocation), "2006-01-02 15:04")
 
 		line := fmt.Sprintf(
 			"%s  %s %*s  %-*s",
@@ -416,7 +416,7 @@ func (m Model) textAggregateView() string {
 			indicator = m.styles.CursorRow.Render("\u25b6  ")
 		}
 
-		key := peopleCell(row.Key, keyWidth)
+		key := render.Cell(row.Key, keyWidth)
 
 		line := fmt.Sprintf(
 			"%s %*s %*s %*s",
@@ -559,7 +559,7 @@ func (m Model) textTimelineView() string {
 		if msg.IsDraft {
 			from = draftMarker + from
 		}
-		timeStr := textutil.FormatMessageDate(msg.SentAt, "2006-01-02 15:04")
+		timeStr := textutil.FormatMessageDate(textutil.InDisplayZone(msg.SentAt, msg.MessageType, m.displayLocation), "2006-01-02 15:04")
 		if m.textState.globalSearchTimeline {
 			// Global hits span conversations, so name each hit's group
 			// and truncate the label to keep the timestamp visible.
@@ -586,10 +586,19 @@ func (m Model) textTimelineView() string {
 		if body == "" {
 			body = textutil.SanitizeTerminal(msg.Snippet)
 		}
-		if body == "" {
-			body = "(no text)"
+		// Files go first so a long caption can't push them off screen.
+		var bodyLines []string
+		if msg.HasAttachments {
+			// The 2-cell indent is outside bodyWidth; end under the timestamp.
+			bodyLines = []string{render.TruncateRunes(render.AttachmentLabel(msg), bodyWidth-2)}
 		}
-		for _, wline := range render.WrapText(body, bodyWidth) {
+		if body != "" {
+			bodyLines = append(bodyLines, render.WrapText(body, bodyWidth)...)
+		}
+		if len(bodyLines) == 0 {
+			bodyLines = []string{"(no text)"}
+		}
+		for _, wline := range bodyLines {
 			allLines = append(allLines, chatLine{
 				text: wline, msgIdx: i,
 			})

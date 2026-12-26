@@ -4,13 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
-	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // hasMetadataFTS reads the readiness marker on every search, so the engine
@@ -22,7 +24,7 @@ func (e *SQLiteEngine) hasMetadataFTS(ctx context.Context) bool {
 		return false
 	}
 	var version string
-	if err := e.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version); err != nil || version != "3" {
+	if err := e.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version); err != nil || version != strconv.Itoa(store.TextFoldVersion) {
 		return false
 	}
 	e.metadataFTSMu.Lock()
@@ -48,7 +50,7 @@ func metadataTermCandidate(term string) (string, bool) {
 	if !utf8.ValidString(term) || strings.ContainsRune(term, 0) {
 		return "", false
 	}
-	folded := strings.ToLower(term)
+	folded := textmatch.Fold(term)
 	if utf8.RuneCountInString(folded) < 3 {
 		return "", false
 	}
@@ -86,7 +88,7 @@ const metadataCandidateSQL = `m.id IN (
 // through the metadata trigram indexes instead of comparing every row.
 func (e *SQLiteEngine) senderIndex(ctx context.Context) search.SenderIndex {
 	return func(fragment string) (string, string, any, bool) {
-		candidate, ok := metadataTermCandidate(textutil.FoldAccents(fragment))
+		candidate, ok := metadataTermCandidate(fragment)
 		// Folding can drop a leading mark after a Latin letter in the stored address.
 		first, _ := utf8.DecodeRuneInString(fragment)
 		if !ok || unicode.IsMark(first) || !e.hasMetadataFTS(ctx) {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/kit/textcut"
 )
 
 const (
@@ -292,7 +292,7 @@ func validateCardDAVSyncRunFinish(input CardDAVSyncRunFinish) (string, string, e
 	if cardDAVSyncRunMessageUnsafe(code) || cardDAVSyncRunMessageUnsafe(message) {
 		return cardDAVSyncRunRedactedErrorCode, cardDAVSyncRunRedactedError, nil
 	}
-	return code, textutil.PrefixBytes(message, cardDAVSyncRunErrorMessageMax), nil
+	return code, textcut.PrefixBytes(message, cardDAVSyncRunErrorMessageMax), nil
 }
 
 func cardDAVSyncRunMessageUnsafe(message string) bool {

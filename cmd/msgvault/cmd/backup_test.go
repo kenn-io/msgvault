@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/msgvault/internal/backupapp"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
@@ -1241,7 +1242,7 @@ func TestBackupRestoreRebuildsAnalyticsForReplacement(t *testing.T) {
 					assert.Equal(t, want, cachetest.SummaryIDs(result.Messages), term)
 				}
 			}
-			live, mode, _, _, err := prepareDaemonAnalyticsEngine(ctx, cfg, st, startupCacheBuildIntentNone)
+			live, mode, _, _, err := analyticsStartup(ctx).Prepare(ctx, cfg, st, daemonanalytics.IntentNone)
 			require.NoError(t, err)
 			assert.Equal(t, api.AnalyticsModeSQLFallback, mode)
 			checkSearch(live)
@@ -1249,7 +1250,7 @@ func TestBackupRestoreRebuildsAnalyticsForReplacement(t *testing.T) {
 				_, err := cachebuild.Build(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), full)
 				return err
 			})
-			cached, mode, _, err := openDaemonAnalyticsEngine(ctx, cfg, st, startupCacheBuildIntentNone)
+			cached, mode, _, err := analyticsStartup(ctx).Open(ctx, cfg, st, daemonanalytics.IntentNone)
 			require.NoError(t, err)
 			assert.Equal(t, api.AnalyticsModeDuckDB, mode)
 			checkSearch(cached)

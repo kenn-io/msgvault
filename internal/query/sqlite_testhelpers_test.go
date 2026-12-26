@@ -2,6 +2,8 @@ package query
 
 import (
 	"context"
+	"database/sql"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -219,4 +221,18 @@ func newTestEnvWithEmptyBuckets(t *testing.T) *testEnv {
 	})
 
 	return env
+}
+
+// createSQLiteSchema creates the archive schema in one transaction. Outside it,
+// every schema statement waits for the disk.
+func createSQLiteSchema(t *testing.T, db *sql.DB) {
+	t.Helper()
+	schema, err := os.ReadFile("../store/schema.sql")
+	require.NoError(t, err, "read schema")
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(t.Context(), string(schema))
+	require.NoError(t, err, "create schema")
+	require.NoError(t, tx.Commit())
 }

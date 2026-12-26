@@ -10,12 +10,15 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // Register pgx driver for database/sql
+	"go.kenn.io/kit/search/postgres"
+	"go.kenn.io/kit/search/textmatch"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/msgvault/internal/sqldialect"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // PostgreSQLDialect implements Dialect for PostgreSQL.
@@ -45,16 +48,16 @@ func (d *PostgreSQLDialect) UnicodeLowerExpression(expr string) string {
 	return "LOWER(" + expr + ")"
 }
 
-// Translate only accented Latin letters. Normalizing the whole string
-// would also split voiced kana and Hangul syllables into searchable parts.
-var pgAccentTranslation = sync.OnceValue(func() string {
+// FoldExpression calls the msgvault_fold SQL function installed at schema setup.
+func (d *PostgreSQLDialect) FoldExpression(expr string) string {
+	return "msgvault_fold(" + expr + ")"
+}
+
+var pgLatinAccentTranslation = sync.OnceValue(func() string {
 	var from, to strings.Builder
 	for _, span := range unicode.Latin.R16 {
 		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
-			if unicode.ToLower(r) != r {
-				continue
-			}
-			if folded := textutil.FoldAccents(string(r)); folded != string(r) {
+			if folded := textmatch.Fold(string(r)); folded != string(r) && utf8.RuneCountInString(folded) == 1 {
 				from.WriteRune(r)
 				to.WriteString(folded)
 			}
@@ -63,12 +66,32 @@ var pgAccentTranslation = sync.OnceValue(func() string {
 	return "'" + from.String() + "', '" + to.String() + "'"
 })
 
-func (d *PostgreSQLDialect) FoldExpression(expr string) string {
-	folded := "regexp_replace(translate(LOWER(" + expr + "), " + pgAccentTranslation() + "), '([a-zß-ɏ])[\u0300-\u036f]+', '\\1', 'g')"
-	if expr == "?" || strings.HasPrefix(expr, "$") {
-		return folded
+func postgresFoldFunctionSQL(encoding string, hasICU bool) string {
+	var body string
+	switch {
+	case encoding != "UTF8":
+		body = "lower(value)"
+	case hasICU:
+		body = postgres.FoldBody("value")
+	default:
+		folded := "regexp_replace(translate(lower(value), " + pgLatinAccentTranslation() + "), '([a-zß-ɏ])[\u0300-\u036f]+', E'\\\\1', 'g')"
+		body = "CASE WHEN octet_length(value) = char_length(value) THEN lower(value) ELSE " + folded + " END"
 	}
-	return "CASE WHEN octet_length(" + expr + ") = char_length(" + expr + ") THEN LOWER(" + expr + ") ELSE " + folded + " END"
+	return "CREATE OR REPLACE FUNCTION msgvault_fold(value text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE RETURN " + body
+}
+
+// EnsurePostgresFoldFunction installs msgvault_fold(text) on a PostgreSQL
+// database, matching the database encoding and ICU support.
+func EnsurePostgresFoldFunction(ctx context.Context, db *sql.DB) error {
+	var encoding string
+	var hasICU bool
+	if err := db.QueryRowContext(ctx, `SELECT getdatabaseencoding(), EXISTS (SELECT 1 FROM pg_collation WHERE collname = 'und-x-icu')`).Scan(&encoding, &hasICU); err != nil {
+		return fmt.Errorf("inspect PostgreSQL text folding support: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, postgresFoldFunctionSQL(encoding, hasICU)); err != nil {
+		return fmt.Errorf("install PostgreSQL msgvault_fold function: %w", err)
+	}
+	return nil
 }
 
 func (d *PostgreSQLDialect) BlobPrefixSQL(column string) string {
@@ -484,10 +507,10 @@ func pgFTSVector(doc FTSDoc) (string, []any) {
 
 func preparePostgresFTSDoc(doc FTSDoc) (FTSDoc, []string) {
 	prepare := func(s string) string {
-		s = textutil.PrefixBytes(s, maxFTSBodyBytes)
-		s = textutil.PrefixRunes(s, maxFTSBodyChars)
+		s = textcut.PrefixBytes(s, maxFTSBodyBytes)
+		s = textcut.PrefixRunes(s, maxFTSBodyChars)
 		s = sqldialect.CanonicalFTSText(s)
-		return textutil.PrefixBytes(s, maxFTSBodyBytes)
+		return textcut.PrefixBytes(s, maxFTSBodyBytes)
 	}
 	doc.Subject = prepare(doc.Subject)
 	doc.Body = prepare(doc.Body)
@@ -665,6 +688,7 @@ func (d *PostgreSQLDialect) LegacyColumnMigrations() []ColumnMigration {
 		{`ALTER TABLE meeting_details ADD COLUMN IF NOT EXISTS link_key TEXT`, "meeting_details.link_key"},
 		{`ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS ical_uid TEXT NOT NULL DEFAULT ''`, "calendar_events.ical_uid"},
 		{`ALTER TABLE person_fact_decisions ADD COLUMN IF NOT EXISTS outcome TEXT`, "person_fact_decisions.outcome"},
+		{`ALTER TABLE person_fact_evidence ADD COLUMN IF NOT EXISTS cited_message_id BIGINT`, "person_fact_evidence.cited_message_id"},
 		{`ALTER TABLE carddav_sync_runs ADD COLUMN IF NOT EXISTS binding_conflicts BIGINT CHECK (binding_conflicts IS NULL OR binding_conflicts >= 0)`, "carddav_sync_runs.binding_conflicts"},
 		{`ALTER TABLE person_participants ADD COLUMN IF NOT EXISTS match_owned BOOLEAN NOT NULL DEFAULT FALSE`, "person_participants.match_owned"},
 		{`ALTER TABLE person_participants ADD COLUMN IF NOT EXISTS carddav_owned BOOLEAN NOT NULL DEFAULT FALSE`, "person_participants.carddav_owned"},
@@ -2328,7 +2352,7 @@ var exclusiveLockTables = []string{
 	// Scoped writes fence sync_runs first. Source-first sync transactions take
 	// lockSyncMaintenanceGate before their source lock, so maintenance waits
 	// here without holding tables those transactions still need.
-	"sync_runs", "sources", "source_messaging_route_failures", "conversations", "conversation_policy", "participant_contact_observation_conversations", "conversation_policy_people_refresh", "conversation_participants",
+	"sync_runs", "sources", "source_messaging_route_failures", "conversations", "conversation_policy", "participant_contact_observation_conversations", "conversation_policy_people_refresh", "conversation_policy_people_refresh_messages", "conversation_participants",
 	"messages", "provider_mailbox_observations", "message_recipients", "message_labels", "message_bodies", "message_raw", "message_raw_history", "voice_transcripts", "email_calendar_pending",
 	// Recording reconciliation and visual publication transactions take the
 	// sync_runs gate before child writes (including FK checks on messages).

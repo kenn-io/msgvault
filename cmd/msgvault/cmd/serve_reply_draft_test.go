@@ -762,7 +762,8 @@ func TestDelegatedDraftAccessWithholdsSignInCodes(t *testing.T) {
 			}
 			masked, err := run(agentgrant.PermissionMessageRead, api.CLIRunDraftGetCommand, created.DraftID)
 			require.NoError(err)
-			assert.NotContains(masked, "482913")
+			// The random draft ID can contain the code's digits.
+			assert.NotContains(strings.ReplaceAll(masked, created.DraftID, ""), "482913")
 			assert.Contains(masked, created.DraftID)
 			shown, err := run(agentgrant.PermissionVerificationRead, api.CLIRunDraftGetCommand, created.DraftID)
 			require.NoError(err)
@@ -832,6 +833,25 @@ func TestRunCLIReplyDraftPublishesRemoteAndLocalRows(t *testing.T) {
 	requirements.NoError(err)
 	assertions.Contains(string(raw), "In-Reply-To: <parent@example.com>")
 	assertions.Contains(string(raw), "reply body")
+}
+
+func TestDraftReplyFollowsUpOnlyOnSentMail(t *testing.T) {
+	for label, want := range map[string]string{"": "team@example.com", store.LabelSystemRoleSent: "friend@example.com"} {
+		requirements := require.New(t)
+		fixture := newDraftReplyFixture(t)
+		raw := "From: " + testutil.IMAPTestUsername + "\r\nTo: friend@example.com\r\nReply-To: team@example.com\r\n\r\nbody"
+		_, err := fixture.store.DB().ExecContext(t.Context(), fixture.store.Rebind("UPDATE message_raw SET raw_data = ?, compression = 'none' WHERE message_id = ?"), []byte(raw), fixture.parentID)
+		requirements.NoError(err)
+		if label != "" {
+			ids, err := fixture.store.EnsureLabelsBatch(t.Context(), fixture.source.ID, map[string]store.LabelInfo{"Sent": {Name: "Sent", Type: "system", SystemRole: label}})
+			requirements.NoError(err)
+			requirements.NoError(fixture.store.AddMessageLabels(t.Context(), fixture.parentID, []int64{ids["Sent"]}))
+		}
+		events, err := fixture.run(t, fixture.grantedAdapter(), "--body", "reply", "--json")
+		requirements.NoError(err, label)
+		requirements.Len(events, 1)
+		assert.Contains(t, events[0].Data, want, label)
+	}
 }
 
 func TestRunCLIReplyDraftDeniesBeforeConnecting(t *testing.T) {

@@ -2,6 +2,7 @@ package googlechat
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -71,7 +73,50 @@ func (r *exportReader) openMedia(ctx context.Context, group, name string) (file 
 	return file, nil
 }
 
-func mediaWrites(ctx context.Context, st *store.Store, reader *exportReader, group string, messageID int64, m *message, opts ImportOptions, summary *ImportSummary) ([]store.AttachmentWrite, error) {
+// claimExportNames adds every name that record uses to names. It reads each
+// reference separately, since a record that cannot be imported still owns its files.
+func claimExportNames(names map[string]bool, record jsontext.Value) {
+	var m struct {
+		Files []jsontext.Value `json:"attached_files"`
+	}
+	if json.Unmarshal(record, &m) != nil {
+		return
+	}
+	for _, raw := range m.Files {
+		var file struct {
+			Export string `json:"export_name"`
+		}
+		if json.Unmarshal(raw, &file) == nil {
+			names[file.Export] = true
+		}
+	}
+}
+
+// repairName returns the name that holds an archived slot's file in the current
+// export, or false when no match is certain. Takeout numbers colliding names per
+// export, so a name archived for one message can later belong to another.
+// exportNames holds every name the current export uses.
+func repairName(archived, current []attachedFile, index int, exportNames map[string]bool) (string, bool) {
+	att := archived[index]
+	if !exportNames[att.Export] || slices.Equal(archived, current) {
+		return att.Export, true
+	}
+	if att.Original == "" {
+		return "", false // Two absent names do not identify the same file.
+	}
+	sameOriginal := func(files []attachedFile) []attachedFile {
+		return slices.DeleteFunc(slices.Clone(files), func(file attachedFile) bool { return file.Original != att.Original })
+	}
+	match := sameOriginal(current)
+	if len(match) != 1 || len(sameOriginal(archived)) != 1 {
+		return "", false
+	}
+	return match[0].Export, true
+}
+
+// mediaWrites stores the files of m. When repairing an archived message, current
+// and exportNames describe the export being read, whose names may have changed.
+func mediaWrites(ctx context.Context, st *store.Store, reader *exportReader, group string, messageID int64, m *message, current []attachedFile, exportNames map[string]bool, opts ImportOptions, summary *ImportSummary) ([]store.AttachmentWrite, error) {
 	if len(m.Files) == 0 {
 		return nil, nil
 	}
@@ -104,10 +149,11 @@ func mediaWrites(ctx context.Context, st *store.Store, reader *exportReader, gro
 		if write.MIMEType == "" {
 			write.MIMEType = "application/octet-stream"
 		}
-		if !filepath.IsLocal(att.Export) {
+		name, matched := repairName(m.Files, current, index, exportNames)
+		if matched && !filepath.IsLocal(name) {
 			summary.AttachmentsUnsupported++
-		} else if opts.AttachmentsDir != "" {
-			file, err := reader.openMedia(ctx, group, att.Export)
+		} else if matched && opts.AttachmentsDir != "" {
+			file, err := reader.openMedia(ctx, group, name)
 			if err == nil {
 				info, statErr := file.Stat()
 				if statErr != nil {
@@ -128,7 +174,7 @@ func mediaWrites(ctx context.Context, st *store.Store, reader *exportReader, gro
 				}
 				err = errors.Join(err, file.Close())
 				if err != nil {
-					return nil, fmt.Errorf("googlechat: store media %q: %w", att.Export, err)
+					return nil, fmt.Errorf("googlechat: store media %q: %w", name, err)
 				}
 			} else {
 				if ctx.Err() != nil {

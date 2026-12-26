@@ -5,6 +5,7 @@ package pgvector
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/search"
@@ -147,12 +148,9 @@ func buildPGFilterClauses(f vector.Filter, bind func(any) string, eligible searc
 	if f.HasAttachment != nil {
 		clauses = append(clauses, "m.has_attachments = "+bind(*f.HasAttachment))
 	}
-	if f.After != nil {
-		clauses = append(clauses, "m.sent_at >= "+bind(*f.After))
-	}
-	if f.Before != nil {
-		clauses = append(clauses, "m.sent_at < "+bind(*f.Before))
-	}
+	clauses = append(clauses, search.DateConditions(f.After, f.Before, f.TimedAfter, f.TimedBefore, "m.sent_at", true, func(t time.Time) string {
+		return bind(t)
+	})...)
 	if f.LargerThan != nil {
 		clauses = append(clauses, "m.size_estimate > "+bind(*f.LargerThan))
 	}

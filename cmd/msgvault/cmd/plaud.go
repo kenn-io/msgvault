@@ -257,7 +257,7 @@ func validatePlaudOwnerBeforeAuthorization(ctx context.Context, state *invocatio
 }
 
 func newSyncPlaudCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "sync-plaud [identifier]", Short: "Sync Plaud recordings, transcripts, and notes", Long: `Archive Plaud cloud recordings as searchable meetings. Every run checks full
+	cmd := &cobra.Command{Use: "sync-plaud [identifier]", PreRunE: refuseBlankFlags("after"), Short: "Sync Plaud recordings, transcripts, and notes", Long: `Archive Plaud cloud recordings as searchable meetings. Every run checks full
 transcripts, speaker labels and all note tabs for edits. With no identifier,
 all configured accounts are synced. --limit starts with newest recordings and
 rotates through least recently checked records. --after applies locally and implies

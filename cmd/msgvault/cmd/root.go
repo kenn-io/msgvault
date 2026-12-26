@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/cligrammar"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/oauth"
@@ -414,7 +415,7 @@ func executeAndRestart(ctx context.Context, root *cobra.Command) error {
 	err := executeRootContext(ctx, root)
 	if restart, ok := errors.AsType[*restartError](err); ok {
 		args := append([]string(nil), os.Args...)
-		env := withStartupCacheBuildIntent(os.Environ(), startupCacheBuildIntentNone)
+		env := withStartupCacheBuildIntent(os.Environ(), daemonanalytics.IntentNone)
 		env = append(env, restartPortEnv+"="+strconv.Itoa(restart.port))
 		return reexecServe(context.WithoutCancel(ctx), args, env)
 	}
@@ -568,6 +569,10 @@ func silenceUsageInRunE(cmd *cobra.Command) {
 					Hint() string
 				}](err); ok {
 					return err
+				}
+				// A group has no use line of its own to show.
+				if isHelpOnlyGroup(command) {
+					return usageErr(command, err)
 				}
 				return withHint(usageErr(command, err), "usage: "+command.UseLine()+"; "+commandHelpHint(command))
 			}

@@ -1800,7 +1800,7 @@ func (s *Store) UpsertMessageWithInsertStatusContext(ctx context.Context, msg *M
 		}
 		var err error
 		var priorType string
-		id, inserted, priorType, err = upsertMessageWith(q, s.dialect, msg)
+		id, inserted, priorType, err = s.upsertMessageWith(q, msg)
 		if err != nil {
 			return err
 		}
@@ -1843,9 +1843,9 @@ type bodylessMessageJournalState struct {
 	deleted        bool
 }
 
-// upsertMessageWith reports whether the row was newly inserted and, for updates,
-// the prior message_type stored in messages.
-func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string, error) {
+// upsertMessageWith returns the ID, insertion flag, and prior type.
+func (s *Store) upsertMessageWith(q querier, msg *Message) (int64, bool, string, error) {
+	d := s.dialect
 	journalCandidate := isBodylessMessageJournalCandidate(msg)
 	var prior bodylessMessageJournalState
 	if journalCandidate {
@@ -1965,6 +1965,11 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string,
 			if err := markConversationPolicyActivitiesDirtyWith(q, dirtyConvs); err != nil {
 				return 0, false, "", err
 			}
+		}
+	}
+	if prior.conversationID.Valid && prior.conversationID.Int64 != msg.ConversationID {
+		if err := s.recomputeConversationStatsWith(q, "id = ?", prior.conversationID.Int64); err != nil {
+			return 0, false, "", err
 		}
 	}
 	return id, !prior.found, prior.messageType.String, nil
@@ -3305,7 +3310,7 @@ func (s *Store) persistMessageWith(
 		message = &messageCopy
 	}
 
-	messageID, inserted, priorType, err := upsertMessageWith(q, s.dialect, message)
+	messageID, inserted, priorType, err := s.upsertMessageWith(q, message)
 	if err != nil {
 		return 0, fmt.Errorf("upsert message: %w", err)
 	}
@@ -5202,6 +5207,13 @@ func (s *Store) MarkMessagesDeletedBySourceMessageIDBatch(ctx context.Context, s
 	return firstErr
 }
 
+// HasMessagesForSource includes hidden messages and those deleted from the source.
+func (s *Store) HasMessagesForSource(ctx context.Context, sourceID int64) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE source_id = ?)`, sourceID).Scan(&exists)
+	return exists, err
+}
+
 // CountMessagesForSource returns the count of messages for a specific source (account).
 func (s *Store) CountMessagesForSource(sourceID int64) (int64, error) {
 	return s.CountMessagesForSourceContext(context.Background(), sourceID)
@@ -5352,17 +5364,21 @@ func (s *Store) RefreshStoredMessageFTSContext(ctx context.Context, messageID in
 		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
 			return err
 		}
-		if !s.FTS5Available() {
-			return nil
-		}
-		row, err := s.loadDerivedEmailText(q, messageID)
-		if err != nil {
-			return fmt.Errorf("load stored message for search: %w", err)
-		}
-		row.fts.Body = row.body
-		_, err = s.upsertFTSOrUnsearchable(q, row.fts)
-		return err
+		return s.refreshStoredMessageFTS(q, messageID)
 	})
+}
+
+func (s *Store) refreshStoredMessageFTS(q boundQuerier, messageID int64) error {
+	if !s.FTS5Available() {
+		return nil
+	}
+	row, err := s.loadDerivedEmailText(q, messageID)
+	if err != nil {
+		return fmt.Errorf("load stored message for search: %w", err)
+	}
+	row.fts.Body = row.body
+	_, err = s.upsertFTSOrUnsearchable(q, row.fts)
+	return err
 }
 
 // BackfillFTS fills missing search entries from existing message data on SQLite.
@@ -6362,6 +6378,105 @@ func (s *Store) ensureParticipantByPhoneTx(
 	}
 
 	return id, nil
+}
+
+// SplitConversationParticipantContext moves an imported placeholder's archived
+// history to a conversation-specific address, including messages absent on replay.
+func (s *Store) SplitConversationParticipantContext(ctx context.Context, sourceID, convID int64, email string, addr mime.Address) error {
+	return s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncConversationSourceTx(q, convID); err != nil {
+			return err
+		}
+		var oldID int64
+		err := q.QueryRow("SELECT id FROM participants WHERE email_address = ?", email).Scan(&oldID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM messages m WHERE conversation_id = ? AND (
+			sender_id = ? OR EXISTS (SELECT 1 FROM message_recipients WHERE message_id=m.id AND participant_id=?)
+			OR EXISTS (SELECT 1 FROM reactions WHERE message_id=m.id AND participant_id=?)) ORDER BY id`, convID, oldID, oldID, oldID)
+		if err != nil {
+			return err
+		}
+		ids, err := scanInt64Rows(rows)
+		if closeErr := rows.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			var member bool
+			if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM conversation_participants WHERE conversation_id=? AND participant_id=?)`, convID, oldID).Scan(&member); err != nil || !member {
+				return err
+			}
+		}
+		newID, err := ensureParticipantWith(q, s.dialect, addr.Email, addr.Name, addr.Domain, func() error {
+			return s.bumpParticipantDisplayNameRevisionContext(ctx, tx)
+		})
+		if err != nil {
+			return err
+		}
+		if err := repointSplitMembershipWith(q, convID, oldID, newID); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := s.lockMessageForRecipientWrite(q, id); err != nil {
+				return err
+			}
+			if _, err := q.Exec(`UPDATE messages SET sender_id=? WHERE id=? AND sender_id=?`, newID, id, oldID); err != nil {
+				return err
+			}
+			if err := repointSplitRecipientsWith(q, id, oldID, newID, addr.Email); err != nil {
+				return err
+			}
+			if _, err := q.Exec(`DELETE FROM reactions WHERE message_id=? AND participant_id=? AND EXISTS (
+				SELECT 1 FROM reactions r2 WHERE r2.message_id=reactions.message_id AND r2.participant_id=?
+				AND r2.reaction_type=reactions.reaction_type AND r2.reaction_value=reactions.reaction_value)`, id, oldID, newID); err != nil {
+				return err
+			}
+			if _, err := q.Exec(`UPDATE reactions SET participant_id=? WHERE message_id=? AND participant_id=?`, newID, id, oldID); err != nil {
+				return err
+			}
+			if err := refreshMessageAttributionWith(q, id); err != nil {
+				return err
+			}
+			if err := s.refreshStoredMessageFTS(q, id); err != nil {
+				return err
+			}
+		}
+		return s.bumpDerivedDataRevisionContext(ctx, tx)
+	})
+}
+
+// repointSplitMembershipWith moves one chat membership to newID. As in
+// mergeParticipantsTx, it first drops the old row where the new one exists: an
+// older release importing a repaired archive adds the placeholder back.
+func repointSplitMembershipWith(q querier, convID, oldID, newID int64) error {
+	if _, err := q.Exec(`DELETE FROM conversation_participants WHERE conversation_id=? AND participant_id=? AND EXISTS (
+		SELECT 1 FROM conversation_participants c2 WHERE c2.conversation_id=conversation_participants.conversation_id
+		AND c2.participant_id=?)`, convID, oldID, newID); err != nil {
+		return err
+	}
+	_, err := q.Exec(`UPDATE conversation_participants SET participant_id=? WHERE conversation_id=? AND participant_id=?`, newID, convID, oldID)
+	return err
+}
+
+// repointSplitRecipientsWith does the same for one message's recipients. Every
+// moved row takes the new address, so rows collide by recipient type alone.
+func repointSplitRecipientsWith(q querier, messageID, oldID, newID int64, email string) error {
+	if _, err := q.Exec(`DELETE FROM message_recipients WHERE message_id=? AND participant_id=? AND EXISTS (
+		SELECT 1 FROM message_recipients m2 WHERE m2.message_id=message_recipients.message_id
+		AND m2.participant_id=? AND m2.recipient_type=message_recipients.recipient_type)`, messageID, oldID, newID); err != nil {
+		return err
+	}
+	_, err := q.Exec(`UPDATE message_recipients SET participant_id=?, email_address=? WHERE message_id=? AND participant_id=?`, newID, email, messageID, oldID)
+	return err
 }
 
 // MergeParticipants repoints every reference from the old participant to the
@@ -9923,4 +10038,44 @@ func (s *Store) ResolveDeferredMessageRepliesContext(ctx context.Context, source
 			return nil
 		}
 	}
+}
+
+// SetMessageSentContext corrects the delivery state from archived provider metadata.
+func (s *Store) SetMessageSentContext(ctx context.Context, id int64, sent bool) error {
+	_, err := s.db.ExecContext(ctx, s.Rebind("UPDATE messages SET is_sent = ? WHERE id = ?"), sent, id)
+	return err
+}
+
+// SynctechMember is one member of a SyncTech conversation.
+type SynctechMember struct {
+	ConversationID, ParticipantID int64
+	Address, DisplayName, Title   string
+	MemberCount                   int
+}
+
+// SynctechMembers lists the members of every conversation in a source.
+func (s *Store) SynctechMembers(ctx context.Context, sourceID int64) ([]SynctechMember, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT c.id, p.id, COALESCE(NULLIF(p.phone_number, ''), (SELECT MIN(pi.identifier_value)
+				FROM participant_identifiers pi WHERE pi.participant_id = p.id AND pi.identifier_type = 'synctech_sms'), ''),
+			COALESCE(p.display_name, ''), COUNT(*) OVER (PARTITION BY c.id),
+			COALESCE(c.title, '')
+		FROM conversations c
+		JOIN conversation_participants cp ON cp.conversation_id = c.id
+		JOIN participants p ON p.id = cp.participant_id
+		WHERE c.source_id = ?
+		ORDER BY c.id, p.id`, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var members []SynctechMember
+	for rows.Next() {
+		var m SynctechMember
+		if err := rows.Scan(&m.ConversationID, &m.ParticipantID, &m.Address, &m.DisplayName, &m.MemberCount, &m.Title); err != nil {
+			return nil, err
+		}
+		members = append(members, m)
+	}
+	return members, rows.Err()
 }

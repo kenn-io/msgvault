@@ -299,6 +299,10 @@ passing check does not grant consent on its own; run
 credential checks are optional developer or operator verification and are never
 CI requirements.
 
+### Shared provider
+
+Another local application can offer a provider through `[people.sweep.shared]` with `label`, `endpoint`, `model`, and either optional `key_env`, the name of an environment variable containing a bearer token, or `key_file`, the absolute path to an owner-only file containing the bearer token. The endpoint must be loopback and support OpenAI chat completions with a strict JSON schema and `max_completion_tokens`. On every upstream provider change, the supplier must use a new endpoint, model, key variable name, or key file path that has never been used before, and revoke the old token, so the person can consent to a new profile. msgvault rereads the offer before each request and stops sending if it is removed or its label, endpoint, model, or key reference changes. A changed offer is a new profile and needs its own check and consent.
+
 ### `[people.sweep]`
 
 Before enabling model-assisted profile maintenance, configure, check, and
@@ -834,19 +838,45 @@ explicit child `include` can override an excluded parent, and an explicit child
 
 Conversation policy decides how much of a chat room flows into search,
 embeddings, people features and analytics. It uses the provider's archived roster, with the same
-participant-count rules as media policy. Newer `main` builds enforce two tiers:
+participant-count rules as media policy. Newer `main` builds enforce four tiers:
 
 | Tier | Behavior |
 | --- | --- |
 | `full` | Archive text and include it in default search, embeddings, people features and analytics. |
 | `cold` | Archive text, but leave it out of default lexical search, semantic search inputs, Explore, Files, graph, identity suggestions, enrichment and relationship analytics. |
-| `stub` (future) | Keep your own messages, direct replies and explicit mentions of you, plus room metadata. |
-| `skip` (future) | Stop importing room history. |
+| `stub` | Keep your own messages, direct replies and explicit mentions of you, plus room metadata. |
+| `skip` | Stop importing room history. |
 
 Cold text is never deleted. Message and conversation detail requests still read
 it, and lexical search finds it with `--include-cold` or `include:cold`.
 Include-cold never makes cold text eligible for embedding or semantic search.
-`stub` and `skip` settings are rejected until retention and purge support ships.
+
+`stub` and `skip` work for Slack, Slackdump, Beeper, Discord (including data
+packages) and Teams. Other sources, including native `sync-telegram`, reject
+them. Both tiers preserve the roster and existing history. Search retained text
+with `include:cold`.
+
+Slack and Slackdump keep replies under `stub` only when the parent author is
+known to be you, unless the message is yours or mentions you. For older Beeper
+messages without a mention list, a Matrix link to your ID counts as a mention
+outside the quoted reply. Teams reads your ID from Graph and leaves out call
+records in meeting chats under `stub`.
+
+Slack `sync-slack --maintenance` doesn't refresh a kept reply whose parent was
+left out and is more than 30 days old. Run `sync-slack --full` to refresh it.
+
+For Discord sync, run `msgvault identity add --source-id <source-id> <numeric-discord-user-id>`.
+Without a numeric user ID, sync records a channel error for each `stub` room
+and continues with other rooms. After adding your ID, sync again without
+`--full`. Discord keeps replies whose parent it cannot return.
+
+`skip` also stops updates and deletion marks for stored messages.
+A tier set on a single Teams call note doesn't stop sync from updating it; set
+the meeting chat to `skip` instead.
+
+After switching back to `full` or `cold`, run the provider’s sync with
+`--full` or reimport the Slackdump export. For a Discord data package,
+reimport the package. It contains only your own messages.
 
 Automatic classification is off by default. To enable it for Beeper, Slack
 (including Slackdump imports), Discord, or Teams, set that provider's
@@ -3235,7 +3265,7 @@ batches or two minutes.
 | Key | Default | Description |
 |---|---|---|
 | `schedule` | `17 * * * *` | 5-field cron used by `msgvault serve`. Empty disables the scheduled job. |
-| `timezone` | `UTC` | IANA zone name for day bucketing. If you set it, it also applies to [meeting dates](usage/meetings.md#understand-meeting-time-and-coverage), which otherwise use the computer's time zone. `Local` is rejected because the projection keys replay on the persisted zone name. |
+| `timezone` | `UTC` | IANA zone name for day bucketing. If you set it, it also applies to mail and chat dates in `msgvault search` and the terminal UI, and to [meeting dates](usage/meetings.md#understand-meeting-time-and-coverage). These otherwise use the computer's time zone. Calendar events keep their dates. Plain dates in `before:` and `after:` and the terminal UI's time groups stay in UTC; to search a local date, [add a UTC offset](usage/searching.md#quotes-dates-and-pasted-addresses). `Local` is rejected because the projection keys replay on the persisted zone name. |
 | `max_direct_counterparts` | `25` | Largest conversation still projected as direct activity between its participants. |
 | `batch_size` | `500` | Messages per projection batch. |
 

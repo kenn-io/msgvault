@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mmcdole/gofeed"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/store"
@@ -327,7 +328,7 @@ func (r *syncRun) report(ctx context.Context, result FeedResult) {
 	_ = r.scoped.RecordSyncRunItemContext(ctx, store.SyncRunItem{
 		SyncRunID: r.syncID, SourceMessageID: "feed:" + result.URL, Phase: "fetch",
 		Status: store.SyncRunItemStatusError, ErrorKind: "feed_unavailable",
-		ErrorMessage: truncate(result.Err.Error(), maxStoredErrorChars),
+		ErrorMessage: textcut.PrefixRunes(result.Err.Error(), maxStoredErrorChars),
 	})
 }
 
@@ -424,7 +425,7 @@ func (r *syncRun) archive(ctx context.Context, feedURL string, fetched *Fetched)
 			_ = r.scoped.RecordSyncRunItemContext(ctx, store.SyncRunItem{
 				SyncRunID: r.syncID, SourceMessageID: message.ExternalID, Phase: "ingest",
 				Status: store.SyncRunItemStatusSkipped, ErrorKind: kind,
-				ErrorMessage: truncate(reason.Error(), maxStoredErrorChars),
+				ErrorMessage: textcut.PrefixRunes(reason.Error(), maxStoredErrorChars),
 			})
 		}
 		if linkRoom < 0 {
@@ -493,7 +494,7 @@ func (r *syncRun) recordCheck(ctx context.Context, feedURL, title string, valida
 		state.CheckedAt = &now
 		state.LastError = ""
 		if failure != nil {
-			state.LastError = truncate(failure.Error(), maxStoredErrorChars)
+			state.LastError = textcut.PrefixRunes(failure.Error(), maxStoredErrorChars)
 		}
 		if title != "" {
 			state.Title = title

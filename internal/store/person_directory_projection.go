@@ -12,7 +12,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/kit/search/textmatch"
+	"go.kenn.io/kit/textcut"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
@@ -470,7 +471,7 @@ func (s *Store) refreshDirectoryPersonTx(ctx context.Context, tx *loggedTx, pers
 	}
 	orderKey := directoryKey("")
 	if displayName.Valid {
-		name := normalizeDirectoryText(textutil.PrefixBytes(displayName.String, maxDirectoryValueBytes))
+		name := normalizeDirectoryText(textcut.PrefixBytes(displayName.String, maxDirectoryValueBytes))
 		orderKey = directoryOrderKey(name)
 	}
 	if err := s.deleteDirectoryProjectionPersonTx(ctx, tx, personID); err != nil {
@@ -482,9 +483,13 @@ func (s *Store) refreshDirectoryPersonTx(ctx context.Context, tx *loggedTx, pers
 	}
 	tokens := make(map[string]struct{})
 	for _, value := range values {
-		for _, token := range directoryTokens(textutil.FoldAccents(textutil.PrefixBytes(value, maxDirectoryValueBytes))) {
+		for _, token := range directoryTokens(textcut.PrefixBytes(value, maxDirectoryValueBytes)) {
 			// A search is never longer than this, so the rest cannot matter.
-			tokens[textutil.PrefixRunes(token, maxDirectoryQueryRunes)] = struct{}{}
+			// Count code points, as the query limit does.
+			if runes := []rune(token); len(runes) > maxDirectoryQueryRunes {
+				token = string(runes[:maxDirectoryQueryRunes])
+			}
+			tokens[token] = struct{}{}
 		}
 	}
 	for token := range tokens {
@@ -528,7 +533,7 @@ func (s *Store) insertDirectoryFilterValuesTx(ctx context.Context, tx *loggedTx,
 			_ = rows.Close()
 			return fmt.Errorf("scan directory %s filter: %w", kind, err)
 		}
-		keys[directoryKey(normalizeDirectoryText(value))] = struct{}{}
+		keys[directoryKey(directoryFilterText(value))] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -563,8 +568,13 @@ func normalizeDirectoryText(value string) string {
 	return strings.Join(strings.Fields(foldDirectoryText(value)), " ")
 }
 
+// directoryFilterText is the compared form of a category or organization name.
+func directoryFilterText(value string) string {
+	return strings.Join(strings.Fields(textmatch.Fold(value)), " ")
+}
+
 func directoryTokens(value string) []string {
-	value = foldDirectoryText(value)
+	value = textmatch.Fold(value)
 	return strings.FieldsFunc(value, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
 	})

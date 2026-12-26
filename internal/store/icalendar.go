@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -49,6 +50,9 @@ func (p PreparedICS) EventID() string { return p.component.Event.ProviderEventID
 
 // Raw is the iCalendar text retained for the event.
 func (p PreparedICS) Raw() []byte { return p.component.Raw }
+
+// SeriesID returns the explicit series link retained with the raw event.
+func (p PreparedICS) SeriesID() string { return p.meta.SeriesID }
 
 // EditedSeries is the series ID of an edit of one occurrence, or "" for any
 // other event.
@@ -153,6 +157,23 @@ func PrepareCalendarResource(raw []byte, calendarZone string) ([]PreparedICS, er
 	prepared, err := prepareICalendarIn(raw, "", calendarZone, false)
 	for i := range prepared {
 		prepared[i].current = true
+	}
+	// One resource holds a whole series, so an edit under another organizer
+	// still belongs to it. A file or email can't link to another organizer.
+	masters := make(map[string]string)
+	for _, item := range prepared {
+		if c := item.component; c.Event.Kind != calendarExceptionKind {
+			if _, seen := masters[c.UID]; seen {
+				masters[c.UID] = ""
+			} else {
+				masters[c.UID] = c.Event.ProviderEventID
+			}
+		}
+	}
+	for i, item := range prepared {
+		if master := masters[item.component.UID]; master != "" && item.EditedSeries() != "" && master != item.EditedSeries() {
+			prepared[i].meta.SeriesID = master
+		}
 	}
 	return prepared, err
 }
@@ -388,7 +409,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		if series.gained && !exists {
 			familyID = series.id
 		}
-		familyKey, familyExists, err := s.icsFamily(ctx, tx, sourceID, familyID, calevent.ICSMessageID(item.component.OrganizerEmail, item.component.UID, ""))
+		familyKey, familyExists, err := s.icsFamily(ctx, tx, sourceID, familyID, cmp.Or(item.SeriesID(), calevent.ICSMessageID(item.component.OrganizerEmail, item.component.UID, "")))
 		if err != nil {
 			return err
 		}

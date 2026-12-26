@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -99,13 +98,13 @@ type identityRow struct {
 }
 
 // nil error return mirrors writeIdentityJSON so callers can return either
-// uniformly; tabwriter output never fails.
+// uniformly; table output errors are ignored.
 func writeIdentityTable(w io.Writer, rows []identityRow) error {
 	if len(rows) == 0 {
 		_, _ = fmt.Fprintln(w, "No accounts in scope.")
 		return nil
 	}
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	tw := newTableWriter(w)
 	_, _ = fmt.Fprintln(tw, "ACCOUNT\tSOURCE_TYPE\tIDENTIFIER\tSIGNALS\tCONFIRMED")
 	confirmedCount := 0
 	accountCount := 0

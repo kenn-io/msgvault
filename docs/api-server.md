@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-24"
+last_edited: "2026-12-25"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -3076,8 +3076,8 @@ snapshot without making provider calls or changing identities.
 names, current structured names, and display names of explicitly bound
 participants, excluding names that appear only in message headers. Every
 whitespace token must match a literal substring (`%`, `_`, and backslash are
-literal, and SQLite folds ASCII case only). Queries must be 1–256 UTF-8 bytes
-after trimming and at most 16 tokens. Each candidate returns canonical
+literal). Matching ignores letter case and Latin and Greek accents. Queries must
+be 1–256 UTF-8 bytes after trimming and at most 16 tokens. Each candidate returns canonical
 `person_uid`, `person_id`, revision, and `match_kinds`. `ambiguous` reflects
 the whole query even when `limit=1`, and your client must choose a person
 explicitly.
@@ -3248,8 +3248,10 @@ out are still missing: `total`, and `groups` by `cause` (`unreadable`,
 folder, and `remote_images_off` is true when linked images wait on the Archive
 remote images setting. `from_imports` says some remaining messages came from
 MBOX, EML, or Maildir imports, which only importing the same file again retries.
-`from_pst` says some came from a PST import, which settles them only when it
-starts over and skips no folders. `from_syncs` says some came from syncs.
+`from_pst` says some came from a PST import. Only importing the same PST again
+from the start, with no folders skipped, settles them; a later export of the
+mailbox doesn't, even when it adds a complete copy of the message. `from_syncs`
+says some came from syncs.
 `imports_need_attachments` is true when some import omissions miss attachments
 or images, which a re-import saves only without `--no-attachments`.
 
@@ -3685,8 +3687,8 @@ responses include a warning about operations that need the cache along with
 recovery instructions after a failed build. An archive with no messages gets
 no warning.
 
-Grouping, person filters, semantic and hybrid search, per-row exact-match
-counts, bulk actions, **Files**, **People**, and the reader's **Open person**
+Grouping, person filters, date filters with a `timezone` other than `UTC`,
+semantic and hybrid search, per-row exact-match counts, bulk actions, **Files**, **People**, and the reader's **Open person**
 action still require the cache. A live cursor expires when the archive changes
 or the replacement cache publishes; restart pagination after
 `409 archive_revision_changed`.
@@ -3694,6 +3696,11 @@ or the replacement cache publishes; restart pagination after
 ### Participant and domain timelines
 
 `POST /api/v1/participants/{id}/timeline` and `POST /api/v1/domains/{domain}/timeline` omit drafts and unsent items. Participant timelines include events and meetings only when the archive owner participated. These rules apply to every caller, including CLI and MCP clients.
+
+`POST /api/v1/explore` and both timeline routes accept `timezone`, an IANA zone
+such as `America/New_York`. All-day calendar events then match the `after` and
+`before` filters as if they start at midnight in that zone on their own date.
+Other items match by their exact time, with or without `timezone`.
 
 ### Group analytical results
 
@@ -4455,10 +4462,15 @@ download progress, and `error` reports a startup or setup failure for the
 current daemon session.
 
 Call `POST /api/v1/embeddings/local` with no body to turn on local message
-search. If Ollama already serves `granite-embedding:30m`, setup reuses it;
-otherwise, setup downloads the local model when needed, saves the
-message-search configuration, publishes it to the running daemon, and builds
-the message index. Poll `GET` for completion; setup continues after the HTTP
+search. On SQLite, if no provider is configured and another app recorded an
+embedding server for msgvault, setup uses that server and leaves the saved
+settings unchanged. Otherwise, if Ollama already serves `granite-embedding:30m`, setup reuses it;
+if not, setup downloads the local model when needed. Both save the
+message-search configuration. Setup then publishes the provider to the running
+daemon and builds the message index. Setup skips missing optional NVIDIA GPU
+packs. To add them, run `msgvault setup providers --local-embeddings` while no
+local embedding server is running; it shows the download size and asks first.
+Poll `GET` for completion; setup continues after the HTTP
 connection closes. If a saved, enabled provider failed at startup, `POST`
 retries the current saved settings and key. A disabled custom provider stays
 off; Turn on activates a disabled built-in provider and downloads its model when

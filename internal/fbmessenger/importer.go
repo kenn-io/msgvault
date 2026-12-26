@@ -17,8 +17,8 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/mime"
@@ -73,6 +73,8 @@ type ImportOptions struct {
 	CheckpointEvery int
 	// Logger is the slog logger to use; a discard logger is used when nil.
 	Logger *slog.Logger
+	// NoDefaultIdentity skips recording Me as this source's own identity.
+	NoDefaultIdentity bool
 
 	// batchSize is the most messages written in one transaction; zero means
 	// defaultBatchSize.
@@ -181,7 +183,9 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		return nil, fmt.Errorf("fbmessenger: source: %w", err)
 	}
 
-	identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, opts.Me, opts.Me, "account-identifier", logger)
+	if !opts.NoDefaultIdentity {
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, opts.Me, opts.Me, "account-identifier", logger)
+	}
 
 	// Resume only a checkpoint whose worker has stopped. StartSync rejects a
 	// running sync, so a live worker cannot be replaced by this import.
@@ -916,11 +920,7 @@ func nameToEmailsList(m map[string]string, me, skipName string) []string {
 }
 
 func buildSnippet(body string) string {
-	s := strings.TrimSpace(body)
-	if utf8.RuneCountInString(s) > 200 {
-		s = string([]rune(s)[:200])
-	}
-	return s
+	return textcut.PrefixRunes(strings.TrimSpace(body), 200)
 }
 
 // handleAttachment copies an attachment file into content-addressed

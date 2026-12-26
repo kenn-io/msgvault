@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/signalandroid"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // stateFormatVersion versions the sync_cursor JSON state independently of
@@ -337,7 +337,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (s *Import
 				}
 				if media.longTextRepaired {
 					ltText := sql.NullString{String: media.repairedLongText, Valid: media.repairedLongText != ""}
-					ltSnippet := sql.NullString{String: textutil.PrefixRunes(media.repairedLongText, 200), Valid: media.repairedLongText != ""}
+					ltSnippet := sql.NullString{String: textcut.PrefixRunes(media.repairedLongText, 200), Valid: media.repairedLongText != ""}
 					if err := st.RepairMessageBodyContext(ctx, id, ltText, ltSnippet); err != nil {
 						return err
 					}
@@ -391,7 +391,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (s *Import
 					SentAt:          sql.NullTime{Time: p.at, Valid: true},
 					SenderID:        sql.NullInt64{Int64: authorID, Valid: true},
 					IsFromMe:        p.fromMe,
-					Snippet:         sql.NullString{String: textutil.PrefixRunes(body, 200), Valid: body != ""},
+					Snippet:         sql.NullString{String: textcut.PrefixRunes(body, 200), Valid: body != ""},
 					SizeEstimate:    int64(len(body)),
 				},
 				Conversation: &store.ConversationPersistData{

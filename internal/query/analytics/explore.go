@@ -469,12 +469,13 @@ func buildExploreConditionsWithDialect(request query.ExploreRequest, dialect exp
 	// the comparison would coerce the naive-UTC occurred_at column to
 	// TIMESTAMPTZ on every row — a per-row ICU session-timezone conversion
 	// (the relationship index avoids the same measured conversion hazard).
+	occurredAt := request.Context.ViewerTime("message_id", "occurred_at")
 	if request.Context.After != nil {
-		conditions = append(conditions, dialect.dateComparison("occurred_at", ">="))
+		conditions = append(conditions, dialect.dateComparison(occurredAt, ">="))
 		args = append(args, dialect.dateParam(*request.Context.After))
 	}
 	if request.Context.Before != nil {
-		conditions = append(conditions, dialect.dateComparison("occurred_at", "<"))
+		conditions = append(conditions, dialect.dateComparison(occurredAt, "<"))
 		args = append(args, dialect.dateParam(*request.Context.Before))
 	}
 	switch request.Context.Deletion {

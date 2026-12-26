@@ -14,7 +14,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/providercredentials"
-	"go.kenn.io/msgvault/internal/tui"
+	tuisettings "go.kenn.io/msgvault/internal/tui/settings"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -29,7 +29,7 @@ type tuiDaemonSettingsBackend struct {
 	client *daemonclient.Client
 }
 
-var _ tui.SettingsBackend = (*tuiDaemonSettingsBackend)(nil)
+var _ tuisettings.Backend = (*tuiDaemonSettingsBackend)(nil)
 
 // Restart waits match the Web UI: each settings read gets 10 seconds, and the
 // whole wait ends after 2 minutes so a daemon that never returns stops polling.
@@ -102,10 +102,10 @@ type tuiPersonEnrichmentProvider struct {
 	Credential   *tuiSettingsHTTPSecret `json:"credential"`
 }
 
-func (b *tuiDaemonSettingsBackend) LoadSettings(ctx context.Context) (tui.SettingsSnapshot, error) {
+func (b *tuiDaemonSettingsBackend) LoadSettings(ctx context.Context) (tuisettings.Snapshot, error) {
 	document, header, err := b.readSettings(ctx)
 	if err != nil {
-		return tui.SettingsSnapshot{}, err
+		return tuisettings.Snapshot{}, err
 	}
 	credentialETag := header.Get(credentialETagHeader)
 	if credentialETag == "" {
@@ -159,7 +159,7 @@ func (b *tuiDaemonSettingsBackend) RestartDaemon(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("%w after 2 minutes. On the daemon host, run:\nmsgvault daemon status", tui.ErrRestartUnconfirmed)
+			return fmt.Errorf("%w after 2 minutes. On the daemon host, run:\nmsgvault daemon status", tuisettings.ErrRestartUnconfirmed)
 		case <-ticker.C:
 		}
 		if id, err := b.instanceID(ctx); err == nil && id != current {
@@ -180,34 +180,34 @@ func tuiSettingsSnapshot(
 	document tuiSettingsHTTPResponse,
 	etag string,
 	credentialETag string,
-) tui.SettingsSnapshot {
-	snapshot := tui.SettingsSnapshot{
+) tuisettings.Snapshot {
+	snapshot := tuisettings.Snapshot{
 		ETag:           etag,
 		CredentialETag: credentialETag,
 		PendingRestart: document.PendingRestart,
-		Groups:         make([]tui.SettingsGroup, 0, len(document.Groups)),
+		Groups:         make([]tuisettings.Group, 0, len(document.Groups)),
 		Fields: make(
-			[]tui.SettingField,
+			[]tuisettings.Field,
 			0,
 			len(document.Settings)+len(document.PersonEnrichmentProviders),
 		),
 	}
 	for _, group := range document.Groups {
-		snapshot.Groups = append(snapshot.Groups, tui.SettingsGroup{ID: group.ID, Label: group.Label})
+		snapshot.Groups = append(snapshot.Groups, tuisettings.Group{ID: group.ID, Label: group.Label})
 	}
 	for _, field := range document.Settings {
 		shared := field.Inherited && (field.Key == "vector.enabled" || strings.HasPrefix(field.Key, "vector.embeddings."))
-		converted := tui.SettingField{
+		converted := tuisettings.Field{
 			Key:             field.Key,
 			CredentialID:    field.CredentialID,
 			Group:           field.Group,
 			Label:           field.Label,
 			Description:     field.Description,
-			Kind:            tui.SettingKind(field.Kind),
+			Kind:            tuisettings.Kind(field.Kind),
 			Options:         append([]string(nil), field.Options...),
 			ReadOnly:        field.ReadOnly || shared,
 			RestartRequired: field.RestartRequired,
-			Validation: tui.SettingValidation{
+			Validation: tuisettings.Validation{
 				Hint: field.Validation.Hint, Required: field.Validation.Required,
 				Minimum: field.Validation.Minimum, Maximum: field.Validation.Maximum,
 			},
@@ -216,14 +216,14 @@ func tuiSettingsSnapshot(
 			converted.Description = "Managed by the shared search server. " + converted.Description
 		}
 		if field.Value != nil {
-			converted.Value = &tui.SettingValue{
+			converted.Value = &tuisettings.Value{
 				String: field.Value.String, Integer: field.Value.Integer,
 				Number: field.Value.Number, Boolean: field.Value.Boolean,
 				Strings: field.Value.Strings,
 			}
 		}
 		if field.Secret != nil {
-			converted.Secret = &tui.SecretSettingState{
+			converted.Secret = &tuisettings.SecretSettingState{
 				Configured: field.Secret.Configured,
 				Source:     field.Secret.Source,
 				Hint:       field.Secret.Hint,
@@ -239,7 +239,7 @@ func tuiSettingsSnapshot(
 		if provider.Enabled {
 			status = "enabled"
 		}
-		snapshot.Fields = append(snapshot.Fields, tui.SettingField{
+		snapshot.Fields = append(snapshot.Fields, tuisettings.Field{
 			Key:          "people.enrichment.providers." + provider.Name + ".api_key",
 			CredentialID: provider.CredentialID,
 			Group:        "enrichment",
@@ -249,8 +249,8 @@ func tuiSettingsSnapshot(
 				provider.Kind,
 				status,
 			),
-			Kind: tui.SettingKindSecret,
-			Secret: &tui.SecretSettingState{
+			Kind: tuisettings.KindSecret,
+			Secret: &tuisettings.SecretSettingState{
 				Configured: provider.Credential.Configured,
 				Source:     provider.Credential.Source,
 				Hint:       provider.Credential.Hint,
@@ -295,10 +295,10 @@ type tuiCredentialSetBody struct {
 
 func (b *tuiDaemonSettingsBackend) SaveSettings(
 	ctx context.Context,
-	request tui.SettingsSaveRequest,
-) (tui.SettingsSnapshot, error) {
+	request tuisettings.SaveRequest,
+) (tuisettings.Snapshot, error) {
 	if b == nil || b.client == nil {
-		return tui.SettingsSnapshot{}, errors.New("daemon settings client unavailable")
+		return tuisettings.Snapshot{}, errors.New("daemon settings client unavailable")
 	}
 	savedKeys := make([]string, 0, len(request.Updates)+len(request.ConfigSecrets)+len(request.Credentials))
 	configETag := request.ConfigETag
@@ -309,7 +309,7 @@ func (b *tuiDaemonSettingsBackend) SaveSettings(
 			ctx, configETag, request.Updates, request.ConfigSecrets,
 		)
 		if err != nil {
-			return tui.SettingsSnapshot{}, err
+			return tuisettings.Snapshot{}, err
 		}
 		if newETag != "" {
 			configETag = newETag
@@ -329,20 +329,20 @@ func (b *tuiDaemonSettingsBackend) SaveSettings(
 		newETag, err := b.saveProviderCredential(ctx, credentialETag, credential)
 		if err != nil {
 			if len(savedKeys) > 0 {
-				return tui.SettingsSnapshot{}, &tui.SettingsPartialSaveError{
+				return tuisettings.Snapshot{}, &tuisettings.PartialSaveError{
 					SavedKeys: append([]string(nil), savedKeys...), Err: err,
 				}
 			}
-			return tui.SettingsSnapshot{}, err
+			return tuisettings.Snapshot{}, err
 		}
 		if newETag == "" {
 			err := errors.New("credential write returned no concurrency token")
 			if len(savedKeys) > 0 {
-				return tui.SettingsSnapshot{}, &tui.SettingsPartialSaveError{
+				return tuisettings.Snapshot{}, &tuisettings.PartialSaveError{
 					SavedKeys: append([]string(nil), savedKeys...), Err: err,
 				}
 			}
-			return tui.SettingsSnapshot{}, err
+			return tuisettings.Snapshot{}, err
 		}
 		credentialETag = newETag
 		savedKeys = append(savedKeys, credential.Key)
@@ -350,7 +350,7 @@ func (b *tuiDaemonSettingsBackend) SaveSettings(
 
 	snapshot, err := b.LoadSettings(ctx)
 	if err != nil {
-		return tui.SettingsSnapshot{}, &tui.SettingsPartialSaveError{
+		return tuisettings.Snapshot{}, &tuisettings.PartialSaveError{
 			SavedKeys: append([]string(nil), savedKeys...),
 			Err:       fmt.Errorf("settings saved but could not be reloaded: %w", err),
 		}
@@ -369,8 +369,8 @@ func (b *tuiDaemonSettingsBackend) SaveSettings(
 func (b *tuiDaemonSettingsBackend) saveConfigSettings(
 	ctx context.Context,
 	etag string,
-	updates []tui.SettingUpdate,
-	secrets []tui.ConfigSecretUpdate,
+	updates []tuisettings.Update,
+	secrets []tuisettings.ConfigSecretUpdate,
 ) (string, string, error) {
 	payload := tuiSettingsPatchBody{Updates: make([]tuiSettingsPatchUpdate, 0, len(updates)+len(secrets))}
 	for _, update := range updates {
@@ -399,8 +399,8 @@ func (b *tuiDaemonSettingsBackend) saveConfigSettings(
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusPreconditionFailed {
-		return "", "", &tui.SettingsConflictError{
-			Scope: tui.SettingsConflictConfig,
+		return "", "", &tuisettings.ConflictError{
+			Scope: tuisettings.ConflictConfig,
 			Err:   daemonclient.HandleErrorResponse(resp),
 		}
 	}
@@ -410,7 +410,7 @@ func (b *tuiDaemonSettingsBackend) saveConfigSettings(
 	return resp.Header.Get("ETag"), resp.Header.Get(credentialETagHeader), nil
 }
 
-func tuiSettingsHTTPValueFromTUI(value *tui.SettingValue) *tuiSettingsHTTPValue {
+func tuiSettingsHTTPValueFromTUI(value *tuisettings.Value) *tuiSettingsHTTPValue {
 	if value == nil {
 		return nil
 	}
@@ -423,7 +423,7 @@ func tuiSettingsHTTPValueFromTUI(value *tui.SettingValue) *tuiSettingsHTTPValue 
 func (b *tuiDaemonSettingsBackend) saveProviderCredential(
 	ctx context.Context,
 	etag string,
-	update tui.CredentialUpdate,
+	update tuisettings.CredentialUpdate,
 ) (string, error) {
 	provider, err := validateTUICredentialID(update.CredentialID)
 	if err != nil {
@@ -455,8 +455,8 @@ func (b *tuiDaemonSettingsBackend) saveProviderCredential(
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusPreconditionFailed {
-		return "", &tui.SettingsConflictError{
-			Scope: tui.SettingsConflictCredentials,
+		return "", &tuisettings.ConflictError{
+			Scope: tuisettings.ConflictCredentials,
 			Err:   daemonclient.HandleErrorResponse(resp),
 		}
 	}

@@ -14,10 +14,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 )
 
 func TestRestartArgumentsPreserveFlags(t *testing.T) {
-	t.Setenv(daemonStartupCacheBuildEnv, string(startupCacheBuildIntentFull))
+	t.Setenv(daemonStartupCacheBuildEnv, string(daemonanalytics.IntentFull))
 	originalArgs, originalReexec := os.Args, reexecServe
 	t.Cleanup(func() { os.Args, reexecServe = originalArgs, originalReexec })
 	args := []string{"msgvault", "--home", "/example", "serve", "--port", "0"}

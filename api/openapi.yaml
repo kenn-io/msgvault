@@ -1519,6 +1519,8 @@ components:
           type: string
         end_date:
           type: string
+        event_type:
+          type: string
         message_id:
           format: int64
           type: integer
@@ -6062,6 +6064,9 @@ components:
           items:
             $ref: "#/components/schemas/ExploreSort"
           type: array
+        timezone:
+          description: IANA timezone of the after and before filters; all-day calendar events then match by their own date
+          type: string
       type: object
     ExploreHTTPResponse:
       additionalProperties: true
@@ -12382,6 +12387,7 @@ components:
             - openai
             - openrouter
             - venice
+            - shared
           type: string
         retention_posture:
           minLength: 1
@@ -12445,6 +12451,8 @@ components:
           type: string
         source_until:
           type: string
+        supplier_label:
+          type: string
         training_posture:
           type: string
       required:
@@ -12492,6 +12500,10 @@ components:
         running_fingerprint:
           type: string
         running_name:
+          type: string
+        shared_label:
+          type: string
+        shared_model:
           type: string
       required:
         - profiles
@@ -13888,6 +13900,8 @@ components:
         mode:
           type: string
         name:
+          type: string
+        notice:
           type: string
         num_results:
           format: int64
@@ -19297,6 +19311,8 @@ components:
           type: integer
         channel:
           type: string
+        conversation_title:
+          type: string
         first_at:
           format: date-time
           type: string
@@ -19450,6 +19466,8 @@ components:
           type: string
         end_date:
           type: string
+        event_type:
+          type: string
         linked_transcript_ids:
           items:
             format: int64
@@ -19473,6 +19491,8 @@ components:
       additionalProperties: true
       properties:
         channel:
+          type: string
+        conversation_title:
           type: string
         direction:
           type: string

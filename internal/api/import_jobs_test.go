@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -290,7 +291,8 @@ func TestImportJobHoldsIdleWorkLeaseUntilWorkerFinishes(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 		st := newImportJobTestStore()
-		tracker := NewIdleTracker(time.Hour, func() {})
+		fired := make(chan struct{}, 1)
+		tracker := idletrack.New(time.Hour, func() { fired <- struct{}{} })
 		srv := NewServerWithOptions(ServerOptions{
 			Config: &config.Config{}, Store: st, IdleTracker: tracker, Logger: testLogger(),
 		})
@@ -301,17 +303,15 @@ func TestImportJobHoldsIdleWorkLeaseUntilWorkerFinishes(t *testing.T) {
 
 		submitImportJob(t, srv, `{"account":"archive@example.com"}`)
 		<-st.started
-		tracker.mu.Lock()
-		activeWork := tracker.activeWork
-		tracker.mu.Unlock()
-		assert.Equal(1, activeWork)
+		go tracker.Run(t.Context())
+		time.Sleep(2 * time.Hour)
+		synctest.Wait()
+		assert.Empty(fired, "running import must prevent idle shutdown")
 
 		st.finish()
+		time.Sleep(2 * time.Hour)
 		synctest.Wait()
-		tracker.mu.Lock()
-		activeWork = tracker.activeWork
-		tracker.mu.Unlock()
-		assert.Equal(0, activeWork)
+		assert.NotEmpty(fired, "finished import must let the daemon idle out")
 	})
 }
 
