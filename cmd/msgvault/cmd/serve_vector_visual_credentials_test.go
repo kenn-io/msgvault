@@ -15,7 +15,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,10 +30,13 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/docbank/document/voyage/voyagetest"
+	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/parquettest"
+	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
@@ -682,6 +688,82 @@ func builtinWithoutSetup(t *testing.T) (*builtinVisualFixture, *visualFeatures) 
 	vf, err := newVisualRuntime(t.Context(), f.cfg.Vector, f.st, f.backend, f.opener, visualRuntimeCredential{ConnectBuiltin: connect})
 	require.NoError(t, err)
 	return f, vf
+}
+
+func TestBuiltinVisualScheduledOffline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("kennembed.exe cannot be a shell script")
+	}
+	files, err := embedassets.CurrentBundleNativeFiles()
+	if err != nil {
+		t.Skip(err)
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin", embedassets.BundleTag)
+	require.NoError(t, os.MkdirAll(bin, 0o700))
+	for _, name := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("x"), 0o600))
+	}
+	const script = `#!/bin/sh
+if [ "$1" = --data-dir ]; then shift 2; fi
+[ "$1" = --resolve-model ] || exit 1
+echo "$@" >> "$PROBES"
+[ "$3" = --offline ] || exit 3
+case "$2" in
+  nomic-embed-multimodal-v1.5) exit "$PHOTO_EXIT" ;;
+  *) exit "$TEXT_EXIT" ;;
+esac
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "kennembed"), []byte(script), 0o700))
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	oldDir, oldEndpoint, oldTransport := localEmbeddingsDir, localEmbeddingEndpoint, http.DefaultTransport
+	t.Cleanup(func() {
+		localEmbeddingsDir, localEmbeddingEndpoint, http.DefaultTransport = oldDir, oldEndpoint, oldTransport
+	})
+	localEmbeddingsDir = func() (string, error) { return dir, nil }
+	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "http://127.0.0.1:0/v1", nil }
+	http.DefaultTransport = visualCredentialRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		assert.Fail(t, "unexpected download", "%s", r.URL)
+		return nil, errors.New("unexpected download")
+	})
+
+	for _, tc := range []struct {
+		name, textExit, photoExit string
+	}{
+		{"no models", "1", "1"},
+		{"missing photo model", "0", "1"},
+		{"photo resolver error", "0", "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := filepath.Join(t.TempDir(), "probes")
+			t.Setenv("PROBES", log)
+			t.Setenv("TEXT_EXIT", tc.textExit)
+			t.Setenv("PHOTO_EXIT", tc.photoExit)
+			f := newBuiltinVisualFixture(t)
+			f.cfg.Vector.Multimodal.Schedule.Cron = "0 0 1 1 *"
+			vf, err := newVisualRuntime(t.Context(), f.cfg.Vector, f.st, f.backend, f.opener, visualRuntimeCredential{HTTPClient: f.server.Client()})
+			require.NoError(t, err)
+			sched := scheduler.New(nil)
+			t.Cleanup(func() { <-sched.Stop().Done() })
+			require.NoError(t, registerVisualJob(sched, vf, f.cfg))
+			jobErr := sched.TriggerJob("multimodal-attachments")
+			want := "--resolve-model " + embedassets.DefaultTextHFRef + " --offline\n"
+			if tc.textExit == "0" {
+				want += "--resolve-model nomic-embed-multimodal-v1.5 --offline\n"
+			}
+			got, err := os.ReadFile(log)
+			require.NoError(t, err)
+			assert.Equal(t, want, string(got))
+			if tc.photoExit == "2" {
+				var exit *exec.ExitError
+				require.ErrorAs(t, jobErr, &exit)
+				assert.Equal(t, 2, exit.ExitCode())
+				require.NotErrorIs(t, jobErr, visual.ErrModelsMissing)
+			} else {
+				require.NoError(t, jobErr)
+			}
+		})
+	}
 }
 
 func TestBuiltinVisualFirstSearch(t *testing.T) {
