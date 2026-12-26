@@ -97,6 +97,24 @@ func effectiveStatsFilter(opts StatsOptions) *MessageFilter {
 	return &filter
 }
 
+// whatsappChatNamesSQL lists each name once per chat, excluding the account owner.
+// Text exports can have several senders with no phone identifying the owner.
+func whatsappChatNamesSQL(chats, members, participants, nameExpr string) string {
+	return fmt.Sprintf(`
+		SELECT n.conversation_id, string_agg(n.name, ', ' ORDER BY n.name) AS name
+		FROM (
+			SELECT chat.conversation_id, %s AS name
+			FROM (%s) chat
+			JOIN %s cp ON cp.conversation_id = chat.conversation_id
+			JOIN %s p ON p.id = cp.participant_id
+			WHERE COALESCE(p.phone_number, '') = '' OR p.phone_number <> COALESCE(chat.account, '')
+			GROUP BY 1, 2
+		) n
+		WHERE n.name <> ''
+		GROUP BY n.conversation_id
+	`, nameExpr, chats, members, participants)
+}
+
 // participantNameExpr returns the SQL expression for a participant's display
 // label, falling back through display_name → phone_number → email_address → numeric X ID.
 // Used by name-based aggregates and filters so phone-only participants

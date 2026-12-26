@@ -230,6 +230,16 @@ func (e *DuckDBEngine) listConversations(
 		limit = 100
 	}
 
+	convNames := whatsappChatNamesSQL(`
+		SELECT conv.id AS conversation_id, src.account_email AS account
+		FROM conv_stats cs
+		JOIN conv ON conv.id = cs.conversation_id
+		JOIN src ON src.id = cs.source_id
+		WHERE conv.conversation_type = 'direct_chat'
+		  AND COALESCE(conv.title, '') = ''
+		  AND src.source_type = 'whatsapp'
+	`, "cp", "p", participantNameExpr("p"))
+
 	query := fmt.Sprintf(`
 		WITH %s,
 		conv_stats AS (
@@ -244,10 +254,11 @@ func (e *DuckDBEngine) listConversations(
 			FROM msg
 			WHERE %s
 			GROUP BY msg.conversation_id
-		)
+		),
+		conv_names AS (%s)
 		SELECT
 			conv.id,
-			COALESCE(conv.title, '') AS title,
+			COALESCE(NULLIF(conv.title, ''), conv_names.name, '') AS title,
 			COALESCE(src.source_type, '') AS source_type,
 			cs.message_count,
 			cs.participant_count,
@@ -256,9 +267,10 @@ func (e *DuckDBEngine) listConversations(
 		FROM conv_stats cs
 		JOIN conv ON conv.id = cs.conversation_id
 		LEFT JOIN src ON src.id = cs.source_id
+		LEFT JOIN conv_names ON conv_names.conversation_id = conv.id
 		ORDER BY %s
 		LIMIT ? OFFSET ?
-	`, e.parquetCTEs(), where, orderBy)
+	`, e.parquetCTEs(), where, convNames, orderBy)
 
 	args = append(args, limit, filter.Pagination.Offset)
 
