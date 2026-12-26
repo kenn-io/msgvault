@@ -138,7 +138,7 @@ describe('PersonBindingConflictModal', () => {
 
     const alert = (await screen.findByRole('alert')).textContent;
     expect(alert).toMatch(
-      /Unpublish.*More actions → Publish to address book….*then merge.*Publish Synthetic One again/,
+      /Unpublish.*More actions → Publish to address book….*then merge.*Publish Synthetic One afterward/,
     );
     expect(alert).not.toContain('msgvault person publish');
   });

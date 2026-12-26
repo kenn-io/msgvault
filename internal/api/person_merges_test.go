@@ -265,8 +265,7 @@ func TestPersonMergeHTTPPreconditionsAndTypedErrors(t *testing.T) {
 	require.Equal(http.StatusConflict, published.Code, published.Body.String())
 	apiErr := decodeErrorResponse(t, published)
 	assert.Equal("person_carddav_published", apiErr.Error)
-	assert.Contains(apiErr.Message, fmt.Sprintf("msgvault person publish %d", first.ID))
-	assert.Contains(apiErr.Message, "republish")
+	assert.Contains(apiErr.Message, fmt.Sprintf("After the merge, publish the merged profile with msgvault person publish %d", first.ID))
 
 	missingMerge := personMergeAPIRequest(t, srv, http.MethodGet,
 		"/api/v1/person-merges/999999", nil, nil)

@@ -157,7 +157,7 @@ func (s *Server) handleMergePersons(w http.ResponseWriter, r *http.Request) {
 	})
 	if errors.Is(err, store.ErrPersonCardDAVPublished) {
 		writeError(w, http.StatusConflict, "person_carddav_published",
-			fmt.Sprintf("Unpublish the CardDAV profiles before merging. After the merge, republish the merged profile with msgvault person publish %d.", survivorID))
+			fmt.Sprintf("Unpublish the CardDAV profiles before merging. After the merge, publish the merged profile with msgvault person publish %d.", survivorID))
 		return
 	}
 	if err != nil {

@@ -73,7 +73,7 @@
   });
   function refusalMessage(refusal: { error?: string; message?: string } | undefined, survivor: Profile): string {
     if (refusal?.error !== 'person_carddav_published') return refusal?.message ?? 'The people could not be merged.';
-    return `Unpublish these people first (in each profile, More actions → Publish to address book…), then merge. Publish ${profileName(survivor)} again afterward.`;
+    return `Unpublish these people first (in each profile, More actions → Publish to address book…), then merge. Publish ${profileName(survivor)} afterward.`;
   }
   function profileName(profile: Profile): string {
     return profile.person.display_name?.trim() || `Person ${profile.person.id}`;
