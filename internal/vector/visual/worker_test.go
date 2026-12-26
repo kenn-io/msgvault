@@ -151,7 +151,7 @@ func TestBuiltinWorkerStopsAfterFailedReconnect(t *testing.T) {
 	endpoint := server.URL
 	server.Close()
 	attempts := 0
-	provider := NewBuiltinProvider(func(context.Context) (string, error) {
+	provider := NewBuiltinProvider(func(context.Context, bool) (string, error) {
 		attempts++
 		if attempts == 1 {
 			return endpoint, nil

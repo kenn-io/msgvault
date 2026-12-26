@@ -1795,7 +1795,7 @@ func TestLocalEmbeddingsTurnOnPublishesBuiltinVisual(t *testing.T) {
 	setupVectorFeaturesForRun = func(ctx context.Context, st *store.Store, path string, readOnly bool, openers ...visual.StreamOpener) (*vectorFeatures, error) {
 		vf, err := previous(ctx, st, path, readOnly, openers...)
 		if err == nil && vf != nil && vf.Visual != nil {
-			vf.Visual.Provider = visual.NewBuiltinProvider(func(context.Context) (string, error) { return f.endpoint.URL + "/v1", nil }, f.endpoint.Client(), vf.Visual.PolicyFingerprint)
+			vf.Visual.Provider = visual.NewBuiltinProvider(func(context.Context, bool) (string, error) { return f.endpoint.URL + "/v1", nil }, f.endpoint.Client(), vf.Visual.PolicyFingerprint)
 		}
 		return vf, err
 	}

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-24"
+last_edited: "2026-12-26"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -412,10 +412,19 @@ identify people pictured in an image.
 To describe image or video content, or to search with a JPEG, PNG, or WebP
 query image, turn on **Visual search**. With built-in local photo search, text
 descriptions search archived photos on your computer without a hosted account,
-while searching by a query image requires a hosted visual provider. Visual
-search requires the separate
-[visual index](/docs/usage/vector-search/#visual-attachment-search); ordinary
-filename browsing does not use that provider.
+while searching by a query image requires a hosted visual provider, and **Query
+image** appears only with one.
+
+With built-in local photo search, your first image search downloads the photo
+models, about 650 MB, as a line beside the search box says. Until photos are
+indexed, a notice says whether the models are downloading or photos are being
+indexed, and the list shows files that match your other filters. The notice does
+not update by itself; press Enter to search again.
+
+Files shows **Set up** instead of **Visual search** until a hosted provider's
+separate [visual index](/docs/usage/vector-search/#visual-attachment-search) is
+ready, or after you retire a local one. Ordinary filename browsing does not use
+that provider.
 
 On a phone-width window, **Visual search** lives inside **Filter**, and **Clear
 filters** clears the visual query and query image there too.

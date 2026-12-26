@@ -108,6 +108,7 @@ type SearchService struct {
 	// serving a generation whose scope drifted (account deleted, recreated,
 	// or remapped) until a restart.
 	scopeCheck func(context.Context) error
+	setup      func(context.Context) error
 }
 
 // DecodeQueryImage validates uploaded bytes with the same detection and
@@ -144,6 +145,40 @@ func (s *SearchService) SetScopeCheck(check func(context.Context) error) {
 	s.scopeCheck = check
 }
 
+// SetSetup lets a local search start preparing missing models or an index.
+func (s *SearchService) SetSetup(setup func(context.Context) error) {
+	s.setup = setup
+}
+
+// SetupError reports progress while local photo search is not ready.
+type SetupError string
+
+func (n SetupError) Error() string { return string(n) }
+func (n SetupError) Unwrap() error { return ErrSearchNotReady }
+
+// BuildNotReadyCode is the API code for a build that stopped with
+// ErrSearchNotReady: a model download it started is not a failure.
+func BuildNotReadyCode(err error) string {
+	if _, ok := errors.AsType[SetupError](err); ok {
+		return "visual_models_downloading"
+	}
+	return "visual_search_not_ready"
+}
+
+func (s *SearchService) notReady(ctx context.Context) error {
+	if s.setup == nil {
+		return ErrSearchNotReady
+	}
+	return s.setup(ctx)
+}
+
+func (s *SearchService) embedError(ctx context.Context, err error) error {
+	if errors.Is(err, ErrModelsMissing) && s.setup != nil {
+		return s.notReady(ctx)
+	}
+	return fmt.Errorf("embed visual query: %w", err)
+}
+
 // ExpectFingerprint pins the generation the service may search. After a
 // scope or policy change, the previously active generation would otherwise
 // keep serving now-excluded attachments while the replacement build awaits
@@ -152,21 +187,21 @@ func (s *SearchService) ExpectFingerprint(fingerprint string) {
 	s.expectedFingerprint = fingerprint
 }
 
-func (s *SearchService) activeGeneration(ctx context.Context) (store.VisualGeneration, error) {
+func (s *SearchService) activeGeneration(ctx context.Context, continuation bool) (store.VisualGeneration, error) {
 	if s.scopeCheck != nil {
 		if err := s.scopeCheck(ctx); err != nil {
 			return store.VisualGeneration{}, ErrSearchNotReady
 		}
 	}
 	generation, err := s.archive.ActiveVisualGeneration(ctx)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return store.VisualGeneration{}, ErrSearchNotReady
-		}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return store.VisualGeneration{}, err
 	}
-	if s.expectedFingerprint != "" && generation.Fingerprint != s.expectedFingerprint {
-		return store.VisualGeneration{}, ErrSearchNotReady
+	if err != nil || (s.expectedFingerprint != "" && generation.Fingerprint != s.expectedFingerprint) {
+		if continuation {
+			return store.VisualGeneration{}, ErrInvalidCursor
+		}
+		return store.VisualGeneration{}, s.notReady(ctx)
 	}
 	return generation, nil
 }
@@ -196,7 +231,7 @@ func (s *SearchService) QueryVectorForContinuation(ctx context.Context, query Se
 	if _, err := s.validateQueryMode(query); err != nil {
 		return nil, err
 	}
-	generation, err := s.activeGeneration(ctx)
+	generation, err := s.activeGeneration(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +257,7 @@ func (s *SearchService) EmbedQueryVector(ctx context.Context, query SearchQuery)
 	// caller must not pay a hosted embedding either when no generation is
 	// searchable yet or the active one no longer matches the configured
 	// policy.
-	generation, err := s.activeGeneration(ctx)
+	generation, err := s.activeGeneration(ctx, false)
 	if err != nil {
 		return nil, Usage{}, err
 	}
@@ -235,7 +270,7 @@ func (s *SearchService) EmbedQueryVector(ctx context.Context, query SearchQuery)
 	}
 	vector, usage, err := s.provider.EmbedQuery(ctx, QueryInput{Text: query.Text, Image: query.Image})
 	if err != nil {
-		return nil, Usage{}, fmt.Errorf("embed visual query: %w", err)
+		return nil, Usage{}, s.embedError(ctx, err)
 	}
 	s.vectorCache.put(generation.ID, queryHash, vector)
 	if canonical := s.vectorCache.get(generation.ID, queryHash); len(canonical) > 0 {
@@ -264,10 +299,6 @@ func (s *SearchService) Search(ctx context.Context, query SearchQuery) (SearchRe
 			return SearchResponse{}, fmt.Errorf("invalid visual person scope: %w", err)
 		}
 	}
-	generation, err := s.activeGeneration(ctx)
-	if err != nil {
-		return SearchResponse{}, err
-	}
 	queryHash, err := visualSearchQueryHash(query)
 	if err != nil {
 		return SearchResponse{}, err
@@ -275,9 +306,16 @@ func (s *SearchService) Search(ctx context.Context, query SearchQuery) (SearchRe
 	var cursor searchCursor
 	if query.Cursor != "" {
 		cursor, err = decodeSearchCursor(query.Cursor)
-		if err != nil || cursor.GenerationID != generation.ID || cursor.QueryHash != queryHash || cursor.Token == "" {
+		if err != nil || cursor.QueryHash != queryHash || cursor.Token == "" {
 			return SearchResponse{}, ErrInvalidCursor
 		}
+	}
+	generation, err := s.activeGeneration(ctx, query.Cursor != "")
+	if err != nil {
+		return SearchResponse{}, err
+	}
+	if query.Cursor != "" && cursor.GenerationID != generation.ID {
+		return SearchResponse{}, ErrInvalidCursor
 	}
 	vector, usage := query.QueryVector, Usage{}
 	if len(vector) == 0 {
@@ -298,7 +336,7 @@ func (s *SearchService) Search(ctx context.Context, query SearchQuery) (SearchRe
 	if len(vector) == 0 {
 		vector, usage, err = s.provider.EmbedQuery(ctx, QueryInput{Text: query.Text, Image: query.Image})
 		if err != nil {
-			return SearchResponse{}, fmt.Errorf("embed visual query: %w", err)
+			return SearchResponse{}, s.embedError(ctx, err)
 		}
 	}
 	// put is put-if-absent; ranking with the post-put canonical entry means

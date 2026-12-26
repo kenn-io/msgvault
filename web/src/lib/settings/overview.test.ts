@@ -42,7 +42,7 @@ describe('overviewRows', () => {
   it('offers the visual build the server advertises, with its consent line', () => {
     const rows = overviewRows(lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })), undefined, visualStatus);
 
-    expect(row(rows, 'visual_embedding').action).toMatchObject({ kind: 'start', id: 'visual_build', consent: expect.any(String) });
+    expect(row(rows, 'visual_embedding').action).toMatchObject({ kind: 'start', id: 'visual_build', consent: expect.any(String), confirms: true });
   });
 
   it('holds the visual build until the status says where attachments are processed', () => {
@@ -51,10 +51,10 @@ describe('overviewRows', () => {
     expect(row(rows, 'visual_embedding').action).toBeUndefined();
   });
 
-  it('drops the consent line when the built-in model indexes on this computer', () => {
+  it('names the model download, without asking consent, when the built-in model indexes on this computer', () => {
     const rows = overviewRows(lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })), undefined, { ...visualStatus, local: true });
 
-    expect(row(rows, 'visual_embedding').action).toEqual({ kind: 'start', id: 'visual_build', label: 'Build visual index' });
+    expect(row(rows, 'visual_embedding').action).toEqual({ kind: 'start', id: 'visual_build', label: 'Build visual index', consent: 'Downloads any missing photo models (about 650\u00a0MB).', confirms: false });
   });
 
   it('keeps disabled contacts Off and offers only the advertised sync action', () => {

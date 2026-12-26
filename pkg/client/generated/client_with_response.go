@@ -20493,7 +20493,7 @@ func (c *Client) UnlinkMessageTaskWithResponse(ctx context.Context, options *Unl
 	}
 }
 
-// StartVisualAttachmentBuild Consent and run one bounded visual attachment embedding pass
+// StartVisualAttachmentBuild Start photo model setup or run one visual attachment embedding pass
 func (c *Client) StartVisualAttachmentBuildWithResponse(ctx context.Context, options *StartVisualAttachmentBuildRequestOptions, reqEditors ...runtime.RequestEditorFn) (*StartVisualAttachmentBuildResp, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{

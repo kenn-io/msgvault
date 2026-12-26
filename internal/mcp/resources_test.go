@@ -635,14 +635,15 @@ func TestMCPInternalErrorIsolationMapsOnlyKnownDaemonVectorCodes(t *testing.T) {
 
 func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 	tests := []struct {
-		name   string
-		path   string
-		code   string
-		status int
-		tool   string
-		args   map[string]any
-		want   string
-		opts   func(*daemonclient.Client) ServeOptions
+		name    string
+		path    string
+		code    string
+		message string
+		status  int
+		tool    string
+		args    map[string]any
+		want    string
+		opts    func(*daemonclient.Client) ServeOptions
 	}{
 		{
 			name: "body invalid query", path: "/api/v1/search/deep", code: "invalid_query",
@@ -752,8 +753,9 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 		{
 			name: "visual search not ready", path: "/api/v1/search/attachments/visual", code: "visual_search_not_ready",
 			status: http.StatusServiceUnavailable, tool: messages.ToolSearchVisualAttachments,
-			args: map[string]any{"text": "needle"},
-			want: "visual_search_not_ready: visual attachment search is unavailable",
+			args:    map[string]any{"text": "needle"},
+			message: "Downloading photo models (about 650 MB).",
+			want:    "visual_search_not_ready: Downloading photo models (about 650 MB).",
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{Engine: &querytest.MockEngine{}, VisualSearcher: task4DaemonVisualErrorSearcher{client}}
 			},
@@ -764,8 +766,11 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			checks := assert.New(t)
 			must := require.New(t)
-			privateMessage := "daemon-private-" + strings.ReplaceAll(test.name, " ", "-")
-			client := task4DaemonErrorClient(t, test.path, test.code, privateMessage, test.status)
+			message := test.message
+			if message == "" {
+				message = "daemon-private-" + strings.ReplaceAll(test.name, " ", "-")
+			}
+			client := task4DaemonErrorClient(t, test.path, test.code, message, test.status)
 			response, raw := task4RawRequest(
 				t,
 				newMCPHTTPServer(test.opts(client), HTTPOptions{}).Handler,
@@ -777,7 +782,9 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 			must.Empty(response.Error, "response: %s", raw)
 			checks.Equal(true, response.Result["isError"])
 			checks.Contains(raw, test.want)
-			checks.NotContains(raw, privateMessage)
+			if test.message == "" {
+				checks.NotContains(raw, message)
+			}
 		})
 	}
 }

@@ -20,8 +20,10 @@ func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
 		remote  bool
 		builtin bool
 		yes     bool
+		missing bool
 	}{
 		{name: "local builtin", builtin: true},
+		{name: "local builtin downloading", builtin: true, missing: true},
 		{name: "remote hosted", remote: true},
 		{name: "remote hosted confirmed", remote: true, yes: true},
 	} {
@@ -39,6 +41,12 @@ func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
 				body, err := io.ReadAll(r.Body)
 				assert.NoError(t, err)
 				builds = append(builds, string(body))
+				if tc.missing {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = io.WriteString(w, `{"error":"visual_models_downloading","message":"Downloading photo models (about 650 MB). Photos are indexed once the download finishes."}`)
+					return
+				}
 				if !tc.builtin && !tc.yes {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusBadRequest)
@@ -68,7 +76,9 @@ func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
 
 			err := multimodalBuildCmd.RunE(cmd, nil)
 
-			if tc.builtin || tc.yes {
+			if tc.missing {
+				require.ErrorContains(t, err, "Downloading photo models (about 650 MB). Photos are indexed once the download finishes.")
+			} else if tc.builtin || tc.yes {
 				require.NoError(t, err)
 			} else {
 				require.ErrorContains(t, err, "--yes")

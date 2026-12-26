@@ -1100,13 +1100,35 @@ it('requests a built-in visual build without consent and warns if the provider b
     }
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
-  const button = await screen.findByRole('button', { name: 'Build visual index, Visual search' });
+  const description = 'Downloads any missing photo models (about 650\u00a0MB).';
+  const button = await screen.findByRole('button', { name: 'Build visual index, Visual search', description });
   expect(screen.queryByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.')).toBeNull();
-  expect(button.getAttribute('aria-describedby')).toBeNull();
   await fireEvent.click(button);
   await waitFor(() => expect(body).toEqual({ consent: false }));
   await screen.findByText('Your search provider changed. Start again to confirm the upload.');
   await screen.findByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.');
+});
+
+it('says the photo models are downloading after Build visual index', async () => {
+  const message = 'Downloading photo models (about 650 MB). Photos are indexed once the download finishes.';
+  let builds = 0;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
+    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
+    if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local: true });
+    if (request.url.endsWith('/multimodal/build')) return builds++ === 1 ? Response.json(visualStatus) : Response.json({ error: 'visual_models_downloading', message }, { status: 503 });
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Build visual index, Visual search' }));
+  await screen.findByText(message);
+  expect(screen.queryByRole('alert')).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Build visual index, Visual search' }));
+  await vi.waitFor(() => expect(screen.queryByText(message)).toBeNull());
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Build visual index, Visual search' });
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+  await fireEvent.click(button);
+  await screen.findByText(message);
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh feature status' }));
+  await vi.waitFor(() => expect(screen.queryByText(message)).toBeNull());
 });
 
 it('keeps feature rows during refresh and recovers from a later status failure', async () => {
