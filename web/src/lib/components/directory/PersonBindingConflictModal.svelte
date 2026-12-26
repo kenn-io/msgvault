@@ -72,7 +72,7 @@
   });
   function refusalMessage(refusal: { error?: string; message?: string } | undefined, survivor: Profile): string {
     if (refusal?.error !== 'person_carddav_published') return refusal?.message ?? 'The people could not be merged.';
-    return `Unpublish these people before merging. For each published one, open the profile, choose More actions, then Publish to address book…, and turn off the switch under CardDAV publication. Then merge again, open ${profileName(survivor)}'s profile, and turn that switch on the same way.`;
+    return `Unpublish these people first (in each profile, More actions → Publish to address book…), then merge. Publish ${profileName(survivor)} again afterward.`;
   }
   function profileName(profile: Profile): string {
     return profile.person.display_name?.trim() || `Person ${profile.person.id}`;
@@ -206,7 +206,7 @@
           responseETag: isMatchingPersonETag(responseETag, response.data.person.id) ? responseETag : null,
         };
         if (response.data.carddav_publish_opt_out) {
-          publishHint = `CardDAV sync won't add or update the merged person. To publish them, open ${profileName({ person: success.survivor, etag: '' })}'s profile and choose More actions, then Publish to address book…, and turn on the switch under CardDAV publication.`;
+          publishHint = `CardDAV sync will skip ${profileName({ person: success.survivor, etag: '' })} until you publish them: in their profile, More actions → Publish to address book…`;
           flushSync();
         }
         await finish(success);

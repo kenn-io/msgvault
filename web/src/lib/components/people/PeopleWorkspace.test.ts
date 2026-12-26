@@ -593,7 +593,7 @@ it.each(['link', 'merge'])('keeps Details current and its draft mounted after a 
       await fireEvent.click(screen.getByRole('button', { name: 'Merge into selected survivor' }));
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Resolve person merge' })).toBeNull());
       expect(onOpenDirectoryPerson).toHaveBeenCalledWith(7);
-      expect(getFlashes()).toMatchObject([{ message: expect.stringContaining("CardDAV sync won't add or update the merged person.") }]);
+      expect(getFlashes()).toMatchObject([{ message: expect.stringContaining("CardDAV sync will skip Synthetic One until you publish them") }]);
     }
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Merge Synthetic One' })).toBeNull());
     expect(changed).toBe(true);

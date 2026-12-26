@@ -102,7 +102,7 @@ describe('PersonBindingConflictModal', () => {
 
     expect(onSuccess).toHaveBeenCalledOnce();
     expect(getFlashes()).toMatchObject([
-      { message: expect.stringMatching(/add or update.*open Synthetic One's profile.*Publish to address book….*turn on the switch under CardDAV publication/s), durationMs: 2_147_483_647 },
+      { message: expect.stringMatching(/skip Synthetic One until you publish them.*More actions → Publish to address book…/), durationMs: 2_147_483_647 },
     ]);
   });
 
@@ -129,7 +129,7 @@ describe('PersonBindingConflictModal', () => {
 
     const alert = (await screen.findByRole('alert')).textContent;
     expect(alert).toMatch(
-      /More actions, then Publish to address book….*turn off the switch.*merge again.*Synthetic One's profile.*turn that switch on/s,
+      /Unpublish.*More actions → Publish to address book….*then merge.*Publish Synthetic One again/,
     );
     expect(alert).not.toContain('msgvault person publish');
   });
@@ -140,18 +140,18 @@ describe('PersonBindingConflictModal', () => {
     await screen.findByText('People merged.');
 
     await vi.advanceTimersByTimeAsync(61_000);
-    expect(screen.getByRole('dialog').textContent).toContain("CardDAV sync won't add or update the merged person.");
+    expect(screen.getByRole('dialog').textContent).toContain("CardDAV sync will skip Synthetic One until you publish them");
 
     unmount();
     await vi.advanceTimersByTimeAsync(3_600_000);
-    expect(getFlashes()).toMatchObject([{ message: expect.stringContaining('turn on the switch') }]);
+    expect(getFlashes()).toMatchObject([{ message: expect.stringContaining('until you publish them') }]);
   });
 
   it('keeps the publish notice in the dialog when the view cannot refresh', async () => {
     await mergeOptedOut(vi.fn().mockRejectedValue(new Error('refresh failed')));
     await screen.findByRole('alert');
 
-    expect(screen.getByRole('dialog').textContent).toContain("CardDAV sync won't add or update the merged person.");
+    expect(screen.getByRole('dialog').textContent).toContain("CardDAV sync will skip Synthetic One until you publish them");
   });
 
   it('reuses one request ID only for an explicit unchanged transport retry', async () => {
