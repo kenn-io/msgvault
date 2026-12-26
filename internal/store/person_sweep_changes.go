@@ -230,10 +230,11 @@ func (s *Store) appendPersonSweepChangeTx(
 	return nil
 }
 
-// appendPersonSweepMessageInsert is the SQLite production-path equivalent of
-// the PostgreSQL message INSERT trigger. SQLite deliberately has no row
-// trigger on this hot path because even an inert trigger forces a statement
-// journal for every message insert.
+// appendPersonSweepMessageInsert journals one message for its tracked people.
+// On insert it is the SQLite production-path equivalent of the PostgreSQL
+// message INSERT trigger: SQLite deliberately has no row trigger on this hot
+// path because even an inert trigger forces a statement journal for every
+// message insert. Both backends also call it when a saved message becomes sent.
 func appendPersonSweepMessageInsert(q querier, d Dialect, messageID int64) error {
 	var tracking bool
 	if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM person_tracking)`).Scan(&tracking); err != nil {

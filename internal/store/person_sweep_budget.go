@@ -177,11 +177,11 @@ func (s *Store) StartPersonSweepAttempt(
 			INSERT INTO person_sweep_attempts
 				(id, run_id, person_id, lease_fence, mode, status,
 				 cursor_envelope_json, envelope_hash, program_fingerprint,
-				 catalog_fingerprint, provider_fingerprint, started_at)
-			VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)`, input.ID,
+				 catalog_fingerprint, provider_fingerprint, started_at, decision_count, projected_write_count)
+			VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)`, input.ID,
 			input.RunID, input.PersonID, input.LeaseFence, input.Mode, string(envelope),
 			input.EnvelopeHash, program, catalog, provider,
-			s.dialect.TimestampParam(input.StartedAt))
+			s.dialect.TimestampParam(input.StartedAt), input.Recheck.DecisionRowsInserted, input.Recheck.ProjectionRowsWritten)
 		if insertErr != nil {
 			return fmt.Errorf("insert person sweep attempt: %w", insertErr)
 		}
