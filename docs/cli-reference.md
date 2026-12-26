@@ -7772,8 +7772,7 @@ marked. A real run lists the first 20. To clear a wrong mark before you run
 `msgvault gc`, pass the ID to `msgvault deletion mark --undo --ids`, or run
 again with a complete listing.
 
-With a notmuch listing (lines prefixed with `id:` or containing `notmuch-sha1-`
-hashes), messages with no Message-ID, a Message-ID longer than 189 bytes, a
+With a notmuch listing (every line prefixed with `id:`), messages with no Message-ID, a Message-ID longer than 189 bytes, a
 malformed Message-ID, or non-UTF-8 bytes in the Message-ID header are matched
 using the same IDs and `notmuch-sha1-` hashes that notmuch derives from the raw
 message, so kept mail is preserved and deleted mail is marked. With a plain

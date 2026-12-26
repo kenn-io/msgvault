@@ -19,6 +19,7 @@ type rawPresenceIDs struct {
 	notmuchID     string
 	literalID     string
 	decodedHeader string
+	rawHeader     string // as sent, which is how a plain listing has it
 	hasHeader     bool
 }
 
@@ -32,22 +33,7 @@ func (r rawPresenceIDs) matches(listed MessagePresenceListing) bool {
 	if r.decodedHeader != "" && listed.contains(presenceKey(r.decodedHeader)) {
 		return true
 	}
-	return false
-}
-
-// isNotmuchSHA1ID reports whether s has the shape "notmuch-sha1-<40 lowercase hex>".
-func isNotmuchSHA1ID(s string) bool {
-	rest, ok := strings.CutPrefix(s, notmuchSHA1Prefix)
-	if !ok || len(rest) != sha1.Size*2 {
-		return false
-	}
-	for i := range len(rest) {
-		c := rest[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
+	return r.rawHeader != "" && listed.contains(presenceKey(r.rawHeader))
 }
 
 // notmuchCompressedID mirrors _notmuch_message_id_compressed (lib/database.cc)
@@ -97,6 +83,7 @@ func deriveNotmuchIDs(raw []byte) rawPresenceIDs {
 		notmuchID:     notmuchID,
 		literalID:     parsed,
 		decodedHeader: decoded,
+		rawHeader:     string(headerBytes),
 		hasHeader:     true,
 	}
 }
@@ -322,14 +309,10 @@ func scanRFC2047Word(raw []byte, start int) (scannedEncodedWord, int, bool) {
 
 func decodeRFC2047Payload(enc byte, payload []byte) []byte {
 	if enc == 'B' {
-		dst := make([]byte, base64.StdEncoding.DecodedLen(len(payload)))
-		n, err := base64.StdEncoding.Decode(dst, payload)
-		if err != nil {
-			// Match lenient decoding on unpadded base64 payloads.
-			if n2, err2 := base64.RawStdEncoding.Decode(dst, bytes.TrimRight(payload, "=")); err2 == nil {
-				return dst[:n2]
-			}
-		}
+		// Match lenient decoding on unpadded base64 payloads.
+		unpadded := bytes.TrimRight(payload, "=")
+		dst := make([]byte, base64.RawStdEncoding.DecodedLen(len(unpadded)))
+		n, _ := base64.RawStdEncoding.Decode(dst, unpadded)
 		return dst[:n]
 	}
 	out := make([]byte, 0, len(payload))

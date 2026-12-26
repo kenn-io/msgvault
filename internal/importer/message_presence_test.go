@@ -153,6 +153,8 @@ func TestPlanMissingKeepsMailTheListingNamesDifferently(t *testing.T) {
 		{"RFC 2047 encoded word inside brackets", "<=?iso-8859-1?Q?caf=E9?=@example.com>", "id:café@example.com"},
 		{"comment before bracketed ID", "(archive) <wrapped@example.com>", "id:wrapped@example.com"},
 		{"comment after bracketed ID", "<trailing@example.com> (note)", "id:trailing@example.com"},
+		{"run of non-UTF-8 bytes in a long ID", "<" + strings.Repeat("f", 180) + "\xe9\xe9@example.com>", strings.Repeat("f", 180) + "\xe9\xe9@example.com"},
+		{"unpadded base64 word in an over-2600-byte ID", "<=?utf-8?B?YQ?=" + over2600 + ">", testNotmuchSHA1(append([]byte("a"+over2600), 0))},
 		{"empty angle brackets", "<>", "id:<>"},
 		{"single-character bracketed ID", "<x>", "id:<x>"},
 		{"folded long ID with double continuation space", foldedLongRaw, foldedLongHash},
@@ -248,6 +250,14 @@ func TestPlanMissingNotmuchSpecialMessageIDsLifecycle(t *testing.T) {
 	assert.Equal(t, 6, plan.Live)
 	assert.Zero(t, plan.Unverifiable)
 	assert.Empty(t, plan.Missing)
+
+	// A sender can choose an ID that looks like a notmuch hash, so in a plain
+	// listing it says nothing about messages without a Message-ID.
+	planted := readListing("normal@example.com", strings.TrimPrefix(testNotmuchSHA1(nil), "id:"))
+	plan, err = PlanMissingByMessageID(t.Context(), st, src.ID, planted, 1)
+	require.NoError(err)
+	assert.Equal(t, 3, plan.Unverifiable, "no-id, blank-id, and commented have no stored Message-ID")
+	assert.Len(t, plan.Missing, 2)
 
 	// Leaving all five special messages out of a notmuch listing marks every one
 	// of them, even though no notmuch-sha1- entries remain in the listing.

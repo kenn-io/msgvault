@@ -32,8 +32,7 @@ absent are marked deleted at the source: search stops showing them, and
 'msgvault gc' purges them later. A marked message whose Message-ID is listed
 again is unmarked.
 
-When given a notmuch listing (lines prefixed with "id:" or containing
-"notmuch-sha1-" hashes), messages with no Message-ID, a Message-ID longer than
+When given a notmuch listing (every line prefixed with "id:"), messages with no Message-ID, a Message-ID longer than
 189 bytes, a malformed Message-ID, or non-UTF-8 bytes in the Message-ID header
 are matched using the same IDs and hashes notmuch derives from the raw message,
 so kept mail is not marked and deleted mail is. With a plain Message-ID

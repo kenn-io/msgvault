@@ -36,10 +36,10 @@ var ErrTooManyMissing = errors.New("nothing changed")
 // mail store.
 type MessagePresenceListing struct {
 	IDs map[string]struct{}
-	// HasNotmuchIDs reports whether the listing uses notmuch output format
-	// (every non-blank line carries an "id:" prefix, or any entry is a
-	// "notmuch-sha1-<40 hex>" hash). Only such listings can name messages
-	// without a usable Message-ID header.
+	// HasNotmuchIDs reports whether every line has notmuch's "id:" prefix. Only
+	// such a listing can name messages without a usable Message-ID header. An
+	// entry that looks like a notmuch hash proves nothing, because a sender can
+	// choose any Message-ID.
 	HasNotmuchIDs bool
 }
 
@@ -65,7 +65,6 @@ func ReadMessageIDs(r io.Reader) (MessagePresenceListing, error) {
 	scanner.Buffer(make([]byte, 64*1024), 1<<20)
 	nonEmptyLines := 0
 	allIDPrefixed := true
-	hasHash := false
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -78,14 +77,9 @@ func ReadMessageIDs(r io.Reader) (MessagePresenceListing, error) {
 		}
 		if id := presenceKey(trimmed); id != "" {
 			listing.IDs[id] = struct{}{}
-			if isNotmuchSHA1ID(id) {
-				hasHash = true
-			}
 		}
 	}
-	if nonEmptyLines > 0 && (allIDPrefixed || hasHash) {
-		listing.HasNotmuchIDs = true
-	}
+	listing.HasNotmuchIDs = nonEmptyLines > 0 && allIDPrefixed
 	return listing, scanner.Err()
 }
 
