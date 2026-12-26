@@ -285,7 +285,7 @@ func TestCardDAVResourceMoveRewritesProjectionProvenanceBeforeRemoteEdit(t *test
 	assert.True(mapping.OwnsDisplayName)
 }
 
-func TestCardDAVResourceMoveCarriesRelationshipProvenance(t *testing.T) {
+func TestCardDAVResourceMoveCarriesRelationshipAndOrganizationProvenance(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -311,6 +311,19 @@ func TestCardDAVResourceMoveCarriesRelationshipProvenance(t *testing.T) {
 	require.NoError(err)
 	require.NotNil(resolution.Relationship)
 	require.NotNil(resolution.Review)
+	organization, err := st.CreateOrganizationContext(t.Context(), store.OrganizationInput{
+		Name: "Example Company", Kind: store.OrganizationKindCompany,
+	})
+	require.NoError(err)
+	_, err = st.ReplaceOrganizationProfileContext(t.Context(), organization.ID, organization.Revision,
+		store.OrganizationProfileInput{Names: []store.OrganizationNameInput{{
+			Name: "Example", NameKind: store.OrganizationNameKindAlias,
+			Envelope: store.ValueEnvelopeInput{
+				Source: store.ProvenanceCardDAVImport, SourceRef: &sourceRef, SourceResourceUID: &oldHref,
+				VCard: store.VCardIdentity{Property: "ORG"},
+			},
+		}}})
+	require.NoError(err)
 
 	card.PreviousHref, card.Href, card.RemoteETag = oldHref, book.CanonicalURL+"alice-new.vcf", `"two"`
 	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
@@ -328,6 +341,10 @@ func TestCardDAVResourceMoveCarriesRelationshipProvenance(t *testing.T) {
 	require.NoError(err)
 	require.Len(reviews, 1)
 	assert.Equal(&card.Href, reviews[0].SourceResourceUID)
+	profile, err := st.GetOrganizationProfileContext(t.Context(), organization.ID, false)
+	require.NoError(err)
+	require.Len(profile.Names, 1)
+	assert.Equal(&card.Href, profile.Names[0].Envelope.SourceResourceUID)
 }
 
 func TestCardDAVResourceMovePreservesConcurrentLocalEditConflict(t *testing.T) {
