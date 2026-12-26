@@ -680,7 +680,8 @@ for (const [messageType, role] of [['slack', 'message card'], ['whatsapp', 'chat
 
     test(`sets reactions apart from the message text`, async ({ page }) => {
       const messages = [41, 42, 43].map(id => ({
-        ...recordingMessage, id, conversation_id: 7, subject: '', from: id === 41 ? 'Alexandria Montgomery-Williams' : 'Ann Lee <ann.lee@example.com>', to: ['Bo'], message_type: messageType,
+        ...recordingMessage, id, conversation_id: 7, subject: '', from: id === 41 ? 'Alexandria Montgomery-Williams of the Northern Regional Office and Field Operations' : 'Ann Lee <ann.lee@example.com>', to: ['Bo'], message_type: messageType,
+        reply_to_message_id: id === 43 ? 41 : undefined,
         body: 'Dinner on Friday?', snippet: 'Dinner on Friday?', sent_at: '2026-07-18T12:00:00Z', has_attachments: false, attachments: [],
         reactions: [{ type: 'emoji', value: '👍' }, { type: 'emoji', value: '👍' }]
       }));
@@ -702,7 +703,31 @@ for (const [messageType, role] of [['slack', 'message card'], ['whatsapp', 'chat
       const [color, size] = await reactions.evaluate(style);
       expect(size).toBeLessThan(textSize);
       expect(color).not.toBe(textColor);
-      if (messageType !== 'slack') return;
+      // A long quoted sender must leave the quoted text in view.
+      const quotedTextShows = await page.locator('.reply-quote').last().evaluate(element => {
+        const box = element.getBoundingClientRect();
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const start = node.textContent!.indexOf('Dinner');
+          if (start < 0) continue;
+          const range = document.createRange();
+          range.setStart(node, start);
+          range.setEnd(node, start + 'Dinner'.length);
+          const rect = range.getBoundingClientRect();
+          return rect.bottom <= box.bottom && rect.right <= box.right;
+        }
+        return false;
+      });
+      expect(quotedTextShows).toBe(true);
+      if (messageType !== 'slack') {
+        // Reactions sit no farther from the message text than from the time.
+        const bubble = page.getByRole('article', { name: /^Message 43 / });
+        const textBox = (await bubble.getByText('Dinner on Friday?', { exact: true }).last().boundingBox())!;
+        const reactionsBox = (await reactions.boundingBox())!;
+        const timeBox = (await bubble.locator('time').boundingBox())!;
+        expect(reactionsBox.y - (textBox.y + textBox.height)).toBeLessThanOrEqual(timeBox.y - (reactionsBox.y + reactionsBox.height));
+        return;
+      }
       const longRow = page.getByRole('button', { name: /^Alexandria/, expanded: false });
       await expect(longRow.locator('time')).toBeInViewport({ ratio: 1 });
       expect(await longRow.getByText('Dinner on Friday?').evaluate(element => element.clientWidth)).toBeGreaterThan(40);
