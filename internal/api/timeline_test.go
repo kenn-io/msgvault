@@ -159,7 +159,6 @@ func TestTimelineFillsLoopEvidenceAfterBuildError(t *testing.T) {
 	t.Parallel()
 	fx := newTimelineTestServer(t)
 	t.Cleanup(func() { shutdownLoopServer(t, fx.srv) })
-
 	// Relationship timelines read loops before validating the history window.
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?with=alice@example.test&date=invalid", nil)
 	req.Header.Set("X-Api-Key", "owner-key")
@@ -573,39 +572,16 @@ func TestTimelineFillsUncheckedChatEvidence(t *testing.T) {
 	t.Parallel()
 	f := storetest.New(t)
 	sentAt := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
-	source, err := f.Store.GetOrCreateSourceContext(t.Context(), "whatsapp", storetest.OwnerAddress)
-	require.NoError(t, err)
-	require.NoError(t, f.Store.AddAccountIdentity(source.ID, storetest.OwnerAddress, "manual"))
-	owner := f.EnsureParticipant(storetest.OwnerAddress, "Owner", "example.com")
-	friend := f.EnsureParticipant("alice@example.test", "Alice", "example.test")
-	conversation, err := f.Store.EnsureConversationWithType(source.ID, "chat-question", "direct_chat", "Question")
-	require.NoError(t, err)
-	require.NoError(t, f.Store.EnsureConversationParticipant(conversation, owner, "member"))
-	require.NoError(t, f.Store.EnsureConversationParticipant(conversation, friend, "member"))
-	_, err = f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
-		Message: &store.Message{
-			SourceID:        source.ID,
-			ConversationID:  conversation,
-			MessageType:     "whatsapp",
-			SourceMessageID: "chat-q-1",
-			SenderID:        sql.NullInt64{Int64: friend, Valid: true},
-			SentAt:          sql.NullTime{Time: sentAt, Valid: true},
-		},
-		BodyText: sql.NullString{String: "Can you send the contract?", Valid: true},
-	})
-	require.NoError(t, err)
-
+	f.PersistChatQuestion("whatsapp", sentAt, "")
 	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
 	require.NoError(t, err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(t, err)
-
 	cfg := config.NewDefaultConfig()
 	cfg.Data.DataDir = t.TempDir()
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
 	srv.clock = func() time.Time { return sentAt.Add(48 * time.Hour) }
 	t.Cleanup(func() { shutdownLoopServer(t, srv) })
-
 	requestTimeline := func() {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -616,7 +592,6 @@ func TestTimelineFillsUncheckedChatEvidence(t *testing.T) {
 		require.Len(t, tl.OpenLoops, 1)
 		assert.False(t, tl.LoopsIncomplete)
 	}
-
 	srv.importsClosed = true
 	requestTimeline()
 	var saved int
