@@ -102,10 +102,11 @@ func TestImportMessenger_UnmatchedMeWarnsBeforeReimport(t *testing.T) {
 	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
 
 	out := stdout.String()
-	assert.Contains(t, out, "If --me was wrong and this was your first import with it")
-	assert.Contains(t, out, "every message will be saved twice")
-	assert.Contains(t, out, "msgvault remove-account --type facebook_messenger -- 'wrong.name@facebook.messenger'")
-	assert.Contains(t, out, "If --me was right, keep this account")
+	assert.Contains(t, out, `no messages matched --me "wrong.name@facebook.messenger" (slug: "wrong.name")`)
+	assert.Contains(t, out, "creates a second account and saves the same messages twice")
+	assert.Contains(t, out, "If --me was wrong every time you imported into this account")
+	assert.Contains(t, out, "msgvault remove-account, using the same archive as this import")
+	assert.Contains(t, out, "Otherwise, keep this account")
 }
 
 func TestImportMessenger_HTML_EndToEnd(t *testing.T) {

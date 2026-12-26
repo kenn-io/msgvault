@@ -9,7 +9,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/fbmessenger"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 var (
@@ -138,16 +137,16 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 	}
 	if summary.MessagesAdded > 0 && summary.FromMeCount == 0 {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), `
-  Warning: no messages matched --me %q, so none are marked as sent by you.
-  Use your name as the export shows it, in lowercase, without accents, and with dots between words.
-  For example, Jane A. Doe is jane.a.doe@facebook.messenger.
+  Warning: no messages matched --me %q (slug: %q).
+  The --me value must match the slug of your display name in the export.
 
-  If --me was wrong and this was your first import with it, remove this account before importing again.
-  Otherwise every message will be saved twice.
-    msgvault remove-account --type facebook_messenger -- %s
+  Importing again with a different --me creates a second account and saves the same messages twice.
+  If --me was wrong every time you imported into this account, first remove the account with
+  msgvault remove-account, using the same archive as this import. Then import all of its exports
+  again with the correct --me.
 
-  If --me was right, keep this account. The export may not include any messages you sent.
-`, importMessengerMe, shellQuoteBeeperArg(textutil.SanitizeTerminal(importMessengerMe)))
+  Otherwise, keep this account. The export may not include any messages you sent.
+`, importMessengerMe, fbmessenger.Slug(fbmessenger.StripDomain(importMessengerMe)))
 	}
 
 	return rebuildCacheAfterWrite(ctx, dbPath, state)

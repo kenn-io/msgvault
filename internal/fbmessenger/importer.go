@@ -41,6 +41,7 @@ var errLimitReached = errors.New("fbmessenger: import limit reached")
 type fbmessengerCheckpoint struct {
 	MessagesProcessed int64  `json:"messages_processed"`
 	MessagesAdded     int64  `json:"messages_added"`
+	FromMeCount       int64  `json:"from_me_count"`
 	UnreadDates       int    `json:"unread_dates,omitempty"`
 	UnreadDateExample string `json:"unread_date_example,omitempty"`
 	RootDir           string `json:"root_dir"`
@@ -222,6 +223,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 					cp.MessagesUpdated = prev.MessagesUpdated
 					summary.MessagesProcessed = prior.MessagesProcessed
 					summary.MessagesAdded = prior.MessagesAdded
+					summary.FromMeCount = prior.FromMeCount
 					logger.Info("fbmessenger: resuming import",
 						"root", absRoot,
 						"thread_index", startThreadIdx,
@@ -879,6 +881,7 @@ func checkpointAt(threadIdx int, prefixes []string, summary *ImportSummary) fbme
 	return fbmessengerCheckpoint{
 		MessagesProcessed: summary.MessagesProcessed,
 		MessagesAdded:     summary.MessagesAdded,
+		FromMeCount:       summary.FromMeCount,
 		ThreadIndex:       threadIdx,
 		ThreadPrefix:      prefixes[threadIdx],
 		UnreadDates:       summary.UnreadDates,
