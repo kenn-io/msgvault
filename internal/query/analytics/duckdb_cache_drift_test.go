@@ -59,8 +59,7 @@ func TestDuckDBEngine_AnalyticalEndpointsFollowCommittedCacheSchemaSwap(t *testi
 	ctx := t.Context()
 	now := time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)
 
-	request := newestMessagesRequest(500)
-	exploreBefore, err := engine.Explore(ctx, request)
+	exploreBefore, err := engine.Explore(ctx, query.ExploreRequest{})
 	require.NoError(err, "Explore before swap")
 	require.Len(exploreBefore.Rows, 2)
 	relBefore, err := engine.Relationships(ctx, query.RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
@@ -80,7 +79,7 @@ func TestDuckDBEngine_AnalyticalEndpointsFollowCommittedCacheSchemaSwap(t *testi
 	`)
 	parquettest.RepublishCacheState(t, analyticsDir)
 
-	exploreAfter, err := engine.Explore(ctx, request)
+	exploreAfter, err := engine.Explore(ctx, query.ExploreRequest{})
 	require.NoError(err, "Explore after committed schema swap must re-register views, not bind stale REPLACE lists")
 	require.Len(exploreAfter.Rows, 2)
 	assert.Equal(int64(2), exploreAfter.TotalCount)

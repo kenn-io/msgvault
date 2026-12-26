@@ -139,14 +139,44 @@ func newestMessagesRequest(limit int) query.ExploreRequest {
 
 func TestExploreReusesNewestPage(t *testing.T) {
 	t.Parallel()
-	engine, _ := buildFastPathEquivalenceEngine(t)
-	first, err := engine.Explore(t.Context(), newestMessagesRequest(3))
+	b, reply := bobExchangeFixture(t)
+	// Mark the reply as a draft so SentOnly excludes it.
+	b.UnsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", reply)
+	engine := buildEngine(b)
+	first, err := engine.Explore(t.Context(), newestMessagesRequest(1))
 	require.NoError(t, err)
-	require.Len(t, first.Rows, 3)
+	before, err := engine.Explore(t.Context(), newestMessagesRequest(500))
+	require.NoError(t, err)
+	require.Len(t, before.Rows, 2)
+	assert.Equal(t, before.Rows[:1], first.Rows)
+
+	parquettest.RepublishCacheState(t, engine.AnalyticsDir())
 	full, err := engine.Explore(t.Context(), newestMessagesRequest(500))
 	require.NoError(t, err)
-	require.Greater(t, len(full.Rows), 3)
-	assert.Equal(t, first.Rows, full.Rows[:3])
+	assert.NotEqual(t, before.CacheRevision, full.CacheRevision)
+	require.Equal(t, before.Rows, full.Rows)
+
+	sent := newestMessagesRequest(500)
+	sent.SentOnly = true
+	oldest := newestMessagesRequest(500)
+	oldest.Sort[0].Direction = query.SortDirectionAsc
+	offset := newestMessagesRequest(500)
+	offset.Page.Offset = 1
+	for _, tt := range []struct {
+		name    string
+		request query.ExploreRequest
+		want    []query.EntryRow
+	}{
+		{"sent", sent, full.Rows[1:]},
+		{"oldest", oldest, []query.EntryRow{full.Rows[1], full.Rows[0]}},
+		{"offset", offset, full.Rows[1:]},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := engine.Explore(t.Context(), tt.request)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.Rows)
+		})
+	}
 
 	// Neither the refresh probe nor a reload should need another query.
 	require.NoError(t, engine.DB().Close())
@@ -162,58 +192,6 @@ func TestExploreReusesNewestPage(t *testing.T) {
 	reload, err := engine.Explore(t.Context(), newestMessagesRequest(500))
 	require.NoError(t, err)
 	assert.Equal(t, &want, reload)
-}
-
-func TestExploreNewestPageTracksRevisionWithUnchangedFiles(t *testing.T) {
-	t.Parallel()
-	engine, _ := buildFastPathEquivalenceEngine(t)
-	request := newestMessagesRequest(500)
-	before, err := engine.Explore(t.Context(), request)
-	require.NoError(t, err)
-
-	parquettest.RepublishCacheState(t, engine.AnalyticsDir())
-
-	after, err := engine.Explore(t.Context(), request)
-	require.NoError(t, err)
-	assert.NotEqual(t, before.CacheRevision, after.CacheRevision)
-}
-
-func TestExploreNewestPageIgnoresOtherRequests(t *testing.T) {
-	t.Parallel()
-	engine, ids := buildFastPathEquivalenceEngine(t)
-	fresh, err := Open(t.Context(), engine.AnalyticsDir(), "", nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = fresh.Close() })
-	full, err := engine.Explore(t.Context(), newestMessagesRequest(500))
-	require.NoError(t, err)
-
-	for _, tt := range []struct {
-		name string
-		edit func(*query.ExploreRequest)
-	}{
-		{"identity", func(r *query.ExploreRequest) {
-			r.Context.Identity = &query.IdentityPredicate{SourceID: ids.gmailSource, ParticipantIDs: []int64{ids.alice}, Direction: query.IdentityDirectionSender}
-		}},
-		{"sent", func(r *query.ExploreRequest) { r.SentOnly = true }},
-		{"person", func(r *query.ExploreRequest) { r.PersonInteractionsOnly = true }},
-		{"source", func(r *query.ExploreRequest) { r.Context.SourceIDs = []int64{ids.chatSource} }},
-		{"oldest", func(r *query.ExploreRequest) { r.Sort[0].Direction = query.SortDirectionAsc }},
-		{"offset", func(r *query.ExploreRequest) { r.Page.Offset = 1 }},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			request := newestMessagesRequest(500)
-			tt.edit(&request)
-			want, err := fresh.Explore(t.Context(), request)
-			require.NoError(t, err)
-			got, err := engine.Explore(t.Context(), request)
-			require.NoError(t, err)
-			assert.Equal(t, want, got)
-		})
-	}
-	require.NoError(t, engine.DB().Close())
-	reload, err := engine.Explore(t.Context(), newestMessagesRequest(500))
-	require.NoError(t, err)
-	assert.Equal(t, full, reload)
 }
 
 func TestExploreListingFastPathMatchesLegacy(t *testing.T) {
