@@ -35,9 +35,26 @@ func CompactIdentifiers(identifiers []query.PersonIdentifier) string {
 	return strings.Join(values, ", ")
 }
 
-func PeopleTime(value time.Time) string {
+// FormatContactTime labels midnight UTC because contact summaries and briefs
+// don't distinguish all-day events from timed interactions at that instant.
+func FormatContactTime(value time.Time, zone *time.Location, layout string) string {
+	if !value.IsZero() && value.Equal(value.Truncate(24*time.Hour)) {
+		return value.UTC().Format("2006-01-02 MST")
+	}
+	return FormatPeopleTime(value, zone, layout)
+}
+
+func ContactTime(value time.Time, zone *time.Location) string {
+	return FormatContactTime(value, zone, "2006-01-02 15:04")
+}
+
+func PeopleTime(value time.Time, zone *time.Location) string {
+	return FormatPeopleTime(value, zone, "2006-01-02 15:04")
+}
+
+func FormatPeopleTime(value time.Time, zone *time.Location, layout string) string {
 	if value.IsZero() {
 		return "—"
 	}
-	return value.Format("2006-01-02 15:04")
+	return textutil.InDisplayZone(value, "", zone).Format(layout)
 }

@@ -154,7 +154,7 @@ func (m Model) meetingListView() string {
 			organizer = meeting.FromEmail
 		}
 		row := indicator + strings.Join([]string{
-			render.PadRight(render.TruncateRunes(textutil.FormatMessageDate(meeting.SentAt, "2006-01-02 15:04"), dateWidth), dateWidth),
+			render.PadRight(render.TruncateRunes(textutil.FormatMessageDate(textutil.InDisplayZone(meeting.SentAt, "", m.displayLocation), "2006-01-02 15:04"), dateWidth), dateWidth),
 			render.Cell(meeting.Subject, titleWidth),
 			render.Cell(organizer, organizerWidth),
 			render.PadRight(render.TruncateRunes(m.meetingSourceLabel(meeting.SourceID), sourceWidth), sourceWidth),

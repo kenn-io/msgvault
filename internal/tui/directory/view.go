@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"charm.land/lipgloss/v2"
 	"go.kenn.io/msgvault/internal/query"
@@ -15,6 +16,7 @@ const blankIndicator = "   "
 
 // Viewport supplies the shell's current position, theme and animation frame.
 type Viewport struct {
+	Location             *time.Location
 	Width, VisibleRows   int
 	Cursor, ScrollOffset int
 	Title, Spinner       string
@@ -87,7 +89,7 @@ func tableHeader(columns tableColumns) string {
 	return row
 }
 
-func tableRow(person query.PersonSummary, selected bool, columns tableColumns) string {
+func tableRow(person query.PersonSummary, selected bool, columns tableColumns, location *time.Location) string {
 	indicator := blankIndicator
 	if selected {
 		indicator = "▶  "
@@ -97,7 +99,7 @@ func tableRow(person query.PersonSummary, selected bool, columns tableColumns) s
 		row += "  " + render.Cell(render.CompactIdentifiers(person.Identifiers), columns.identifierWidth)
 	}
 	if columns.showLast {
-		row += "  " + render.Cell(render.PeopleTime(person.LastAt), columns.lastWidth)
+		row += "  " + render.Cell(render.ContactTime(person.LastAt, location), columns.lastWidth)
 	}
 	if columns.showCounts {
 		row += "  " + render.Cell(strconv.FormatInt(person.ActivityCount, 10), 8)
@@ -144,7 +146,7 @@ func (m *Model) body(v Viewport) string {
 		if i == v.Cursor {
 			style = v.Styles.CursorRow
 		}
-		row := tableRow(m.Rows[i], i == v.Cursor, columns)
+		row := tableRow(m.Rows[i], i == v.Cursor, columns, v.Location)
 		sb.WriteString(style.Render(render.PadRight(row, max(v.Width, 0))))
 		sb.WriteString("\n")
 		used++
