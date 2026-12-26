@@ -598,7 +598,7 @@ func writePersonMergeResult(cmd *cobra.Command, result *generated.PersonMergeRes
 		result.Person.VcardUID, len(result.ReviewCandidates),
 		result.IdentityRevision, result.CacheState)
 	if result.CarddavPublishOptOut != nil && *result.CarddavPublishOptOut {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "The merged profile is opted out of automatic CardDAV publishing. To publish it, run msgvault person publish %d\n", result.Person.ID)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "CardDAV sync won't add or update the merged person. To publish them, run msgvault person publish %d\n", result.Person.ID)
 	}
 }
 
