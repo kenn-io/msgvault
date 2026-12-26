@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"testing"
 
 	"github.com/duckdb/duckdb-go/v2"
@@ -131,7 +132,9 @@ func TestCanceledTxRunsNothingMore(t *testing.T) {
 		cancel()
 		return nil
 	}))
-	require.ErrorIs(t, <-outcome, sql.ErrTxDone)
+	// Automatic rollback can close the connection before ExecContext enters Raw.
+	err = <-outcome
+	assert.True(t, errors.Is(err, sql.ErrTxDone) || errors.Is(err, sql.ErrConnDone), "unexpected ExecContext error: %v", err)
 	// database/sql may have rolled the transaction back already.
 	if err := tx.Rollback(); err != nil {
 		require.ErrorIs(t, err, sql.ErrTxDone)
