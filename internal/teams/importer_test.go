@@ -116,7 +116,12 @@ func TestImportNamesUntitledChatsWithSignInAlias(t *testing.T) {
 		}
 		switch {
 		case r.URL.Path == "/me/chats":
-			_, _ = io.WriteString(w, `{"value":[{"id":"group","chatType":"group"},{"id":"named","chatType":"group","topic":"Project"}]}`)
+			_, _ = io.WriteString(w, `{"value":[{"id":"group","chatType":"group"},{"id":"named","chatType":"group","topic":"Project"},{"id":"direct","chatType":"oneOnOne"}]}`)
+		case r.URL.Path == "/chats/direct/members":
+			_, _ = io.WriteString(w, `{"value":[
+				{"userId":"user-0","tenantId":"home","displayName":"Me"},
+				{"userId":"guest","tenantId":"external","email":"alias@example.com"}
+			]}`)
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			if onlySelf.Load() {
 				_, _ = io.WriteString(w, `{"value":[{"userId":"user-0","displayName":"Me"}]}`)
@@ -139,9 +144,9 @@ func TestImportNamesUntitledChatsWithSignInAlias(t *testing.T) {
 	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	sum, err := imp.Import(t.Context(), ImportOptions{Email: "alias@example.com"})
 	require.NoError(t, err)
-	titles, err := st.ConversationTitlesBatchContext(t.Context(), sum.SourceID, []string{"group", "named"})
+	titles, err := st.ConversationTitlesBatchContext(t.Context(), sum.SourceID, []string{"group", "named", "direct"})
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"group": "Ana Gomez, Priya Nair, Priya Nair", "named": "Project"}, titles)
+	assert.Equal(t, map[string]string{"group": "Ana Gomez, Priya Nair, Priya Nair", "named": "Project", "direct": ""}, titles)
 
 	onlySelf.Store(true)
 	_, err = imp.Import(t.Context(), ImportOptions{Email: "alias@example.com"})

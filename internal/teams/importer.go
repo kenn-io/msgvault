@@ -454,11 +454,7 @@ func chatMemberTitle(members []ChatMember, self string) string {
 		if m.UserID == self {
 			continue
 		}
-		name := strings.TrimSpace(m.DisplayName)
-		if name == "" {
-			name = strings.TrimSpace(m.Email)
-		}
-		if name != "" {
+		if name := strings.TrimSpace(m.DisplayName); name != "" {
 			names = append(names, name)
 		}
 	}
