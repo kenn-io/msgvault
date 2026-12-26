@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -543,7 +544,8 @@ func (m Model) textTimelineView() string {
 		m.width-6, 20)
 
 	byID := make(map[int64]query.MessageSummary, len(m.textState.messages))
-	for _, msg := range m.textState.messages {
+	// A search narrows the list, so the answered message may only be in the saved one.
+	for _, msg := range slices.Concat(m.textState.unfilteredMessages, m.textState.messages) {
 		byID[msg.ID] = msg
 	}
 
@@ -710,11 +712,12 @@ func (m Model) textTimelineView() string {
 // textContextLines gives reactions and the reply quote one line each.
 func textContextLines(byID map[int64]query.MessageSummary, msg query.MessageSummary, width int) []string {
 	var lines []string
-	if len(msg.Reactions) > 0 {
+	// The Messenger importers already list reactions in the text.
+	if len(msg.Reactions) > 0 && !strings.Contains(msg.BodyText+msg.Snippet, "[reacted: ") {
 		lines = append(lines, render.TruncateRunes("Reactions: "+textReactions(msg.Reactions), width))
 	}
 	if msg.ReplyToMessageID != nil {
-		lines = append(lines, render.TruncateRunes(textReplyLabel(byID, *msg.ReplyToMessageID), width))
+		lines = append(lines, render.TruncateRunes(textReplyLabel(byID, msg), width))
 	}
 	return lines
 }
@@ -749,12 +752,16 @@ func textSenderName(msg query.MessageSummary) string {
 }
 
 // textReplyLabel quotes the answered message when the timeline holds it.
-func textReplyLabel(byID map[int64]query.MessageSummary, id int64) string {
-	target, ok := byID[id]
-	if !ok {
-		return "↳ replying to an earlier message"
+func textReplyLabel(byID map[int64]query.MessageSummary, msg query.MessageSummary) string {
+	verb, missing := "↳ replying to ", "↳ replying to an earlier message"
+	if msg.MessageType == "slack" { // Slack records the thread's first message, not the one answered.
+		verb, missing = "↳ in thread ", "↳ in thread"
 	}
-	label := "↳ replying to " + textSenderName(target)
+	target, ok := byID[*msg.ReplyToMessageID]
+	if !ok {
+		return missing
+	}
+	label := verb + textSenderName(target)
 	text := textutil.SanitizeTerminal(target.Snippet)
 	if text == "" && target.HasAttachments {
 		text = render.AttachmentLabel(target)

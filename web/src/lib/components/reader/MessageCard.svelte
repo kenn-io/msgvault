@@ -132,7 +132,7 @@
 
     <div class="body-reveal">
       <section class="card-body" aria-label="Message body">
-        {#if isChatReply}<ReplyQuote target={replyTarget} />{/if}
+        {#if isChatReply}<ReplyQuote target={replyTarget} thread={message.messageType === 'slack'} />{/if}
         {#if bodyError}
           <div class="body-error">
             <p class="body-state" role="alert">{bodyError}</p>
@@ -188,14 +188,13 @@
   <button
     type="button"
     class="message-card message-card--collapsed"
-    aria-label={isMail ? undefined : `Expand ${message.isDraft ? 'draft ' : ''}message ${message.id} from ${message.sender || 'unknown sender'}${message.deletedFromSource ? ', deleted from source' : ''}`}
     aria-expanded="false"
     data-message-id={message.id}
     onclick={() => onToggle?.(message.id)}
   >
     <IdentityAvatar label={message.sender || '?'} size={24} />
     <span class="collapsed-content">
-      {#if isChatReply}<ReplyQuote target={replyTarget} />{/if}
+      {#if isChatReply}<ReplyQuote target={replyTarget} thread={message.messageType === 'slack'} />{/if}
       <span class="collapsed-line">
         <span class="collapsed-sender">{senderName || 'Unknown sender'}</span>
         {#if message.isDraft}<Chip size="xs" tone="warning">Draft</Chip>{/if}

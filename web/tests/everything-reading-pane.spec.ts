@@ -703,7 +703,7 @@ for (const [messageType, role] of [['slack', 'message card'], ['whatsapp', 'chat
       expect(size).toBeLessThan(textSize);
       expect(color).not.toBe(textColor);
       if (messageType !== 'slack') return;
-      const row = page.getByRole('button', { name: 'Expand message 42 from Ann' });
+      const row = page.getByRole('button', { name: /^Ann\b/, expanded: false });
       const snippet = row.getByText('Dinner on Friday?', { exact: true });
       expect(await snippet.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
       const snippetBox = (await snippet.boundingBox())!;

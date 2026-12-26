@@ -62,8 +62,14 @@ describe('ChatThread', () => {
     ], activeId: 1 });
     const article = (id: number) => screen.getByRole('article', { name: new RegExp(`^Message ${id} from `) });
     expect(within(article(1)).getByText('Reactions: 👎')).toBeTruthy();
-    expect(article(2).textContent).toContain('replying to Alice <+15550100>: Dinner on Friday?');
+    expect(article(2).textContent).toContain('replying to Alice: Dinner on Friday?');
     expect(article(3).textContent).toContain('replying to an earlier message');
+  });
+
+  it('leaves out the reaction line when the imported text already lists them', () => {
+    const reactions = [{ type: 'emoji', value: '👍' }];
+    render(ChatThread, { messages: [bubble(1, { messageType: 'fbmessenger', body: 'Hello\n\n[reacted: 👍 (Ann Lee)]', reactions })], activeId: 1 });
+    expect(screen.queryByText(/^Reactions:/)).toBeNull();
   });
 
   it('counts repeated reactions under a visible label', () => {
@@ -79,7 +85,7 @@ describe('ChatThread', () => {
       bubble(2, { replyToMessageId: 1 }),
     ], activeId: 2 });
     const reply = screen.getByRole('article', { name: /^Message 2 from / });
-    expect(reply.textContent).toContain('replying to Alice <+15550100>');
+    expect(reply.textContent).toContain('replying to Alice');
     expect(reply.textContent).not.toContain('<img');
   });
 

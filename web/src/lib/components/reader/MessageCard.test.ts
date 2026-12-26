@@ -61,9 +61,15 @@ describe('MessageCard', () => {
     expect(screen.queryByText('Deleted from source')).toBeNull();
   });
 
-  it('names a collapsed non-mail message as deleted', () => {
-    render(MessageCard, { message: detail({ messageType: 'linkedin', sender: 'Alice', deletedFromSource: true }), expanded: false });
-    expect(screen.getByRole('button', { name: 'Expand message 42 from Alice, deleted from source' })).toBeTruthy();
+  it('names a collapsed chat row by its quote, text, and reactions', () => {
+    const replyTarget = detail({ id: 1, messageType: 'slack', sender: 'Ann', snippet: 'Dinner on Friday?' });
+    render(MessageCard, {
+      message: detail({ messageType: 'slack', sender: 'Bo', snippet: 'yes', replyToMessageId: 1, isDraft: true, deletedFromSource: true, reactions: [{ type: 'emoji', value: '+1' }] }),
+      replyTarget,
+      expanded: false,
+    });
+    const name = /Dinner on Friday\?.*Bo.*Draft.*yes.*Reactions: \+1.*Deleted from source/s;
+    expect(screen.getByRole('button', { name })).toBeTruthy();
   });
 
   it('links each imported linked message under the header, beside the meeting link', () => {
@@ -109,13 +115,13 @@ describe('MessageCard', () => {
     const reply = detail({ messageType: 'slack', replyToMessageId: 1, reactions: [{ type: 'emoji', value: '👎' }] });
     const replyTarget = detail({ id: 1, sender: 'Ann', snippet: 'Dinner on Friday?' });
     const { container, rerender } = render(MessageCard, { message: reply, replyTarget, expanded: false });
-    expect(container.textContent).toContain('replying to Ann: Dinner on Friday?');
+    expect(container.textContent).toContain('in thread Ann: Dinner on Friday?');
     expect(screen.getByText('Reactions: 👎')).toBeTruthy();
     await rerender({ message: reply, replyTarget, expanded: true });
-    expect(container.textContent).toContain('replying to Ann: Dinner on Friday?');
+    expect(container.textContent).toContain('in thread Ann: Dinner on Friday?');
     expect(screen.getByText('Reactions: 👎')).toBeTruthy();
     await rerender({ message: detail({ messageType: 'email', replyToMessageId: 1 }), replyTarget, expanded: true });
-    expect(container.textContent).not.toContain('replying to');
+    expect(container.textContent).not.toContain('in thread');
   });
 
   it('counts repeated reactions collapsed and expanded', async () => {
@@ -127,14 +133,8 @@ describe('MessageCard', () => {
     expect(screen.getByText('Reactions: like ×2 dislike')).toBeTruthy();
   });
 
-  it('announces a collapsed chat draft', () => {
-    render(MessageCard, { message: detail({ messageType: 'linkedin', sender: 'Alice', isDraft: true }), expanded: false });
-    expect(screen.getByRole('button', { name: 'Expand draft message 42 from Alice' })).toBeTruthy();
-  });
-
-  it('names a collapsed chat card without stripping its sender', () => {
+  it('keeps the sender of a collapsed chat card whole', () => {
     const chat = render(MessageCard, { message: detail({ messageType: 'slack', sender: 'Alice <alice@example.com>' }), expanded: false });
-    expect(chat.getByRole('button', { expanded: false }).getAttribute('aria-label')).toBe('Expand message 42 from Alice <alice@example.com>');
     expect(chat.container.querySelector('.collapsed-sender')?.textContent).toBe('Alice <alice@example.com>');
   });
 

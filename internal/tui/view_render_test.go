@@ -3,6 +3,8 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -12,8 +14,10 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/fbmessenger"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/tui/actions"
 	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
@@ -1401,6 +1405,58 @@ func TestTextTimelineShowsRepliesAndReactions(t *testing.T) {
 	assert.Contains(t, view, "↳ replying to Ann: Dinner on Friday?")
 	assert.Contains(t, view, "Reactions: 👎 👍 ×2")
 	assert.Contains(t, view, "↳ replying to an earlier message")
+}
+
+// Slack stores a thread's first message as the parent, not the one answered.
+func TestTextTimelineLabelsSlackThreadParent(t *testing.T) {
+	first, gone := int64(1), int64(99)
+	model := NewBuilder().WithSize(100, 24).Build()
+	model.textState.messages = []query.MessageSummary{
+		{ID: 1, FromName: "Ann", MessageType: "slack", Snippet: "Dinner on Friday?"},
+		{ID: 2, FromName: "Bo", MessageType: "slack", Snippet: "yes", ReplyToMessageID: &first},
+		{ID: 3, FromName: "Bo", MessageType: "slack", Snippet: "sure", ReplyToMessageID: &gone},
+	}
+
+	view := tuitest.StripANSI(model.textTimelineView())
+	assert.Contains(t, view, "↳ in thread Ann: Dinner on Friday?")
+	assert.NotContains(t, view, "replying to")
+}
+
+// The Messenger importer already writes the reactions into the message text.
+func TestTextTimelineShowsImportedReactionsOnce(t *testing.T) {
+	require := require.New(t)
+	root := t.TempDir()
+	thread := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "ann_1")
+	require.NoError(os.MkdirAll(thread, 0o700))
+	require.NoError(os.WriteFile(filepath.Join(thread, "message_1.json"), []byte(`{
+		"participants": [{"name": "Test User"}, {"name": "Ann Lee"}],
+		"messages": [{"sender_name": "Test User", "timestamp_ms": 1600000000000,
+			"content": "Cancel Saturday?", "type": "Generic",
+			"reactions": [{"reaction": "no", "actor": "Ann Lee"}]}],
+		"title": "Ann Lee", "thread_type": "Regular", "thread_path": "inbox/ann_1"}`), 0o600))
+	st := testutil.NewTestStore(t)
+	_, err := fbmessenger.ImportDYI(t.Context(), st, fbmessenger.ImportOptions{
+		Me: "test.user@facebook.messenger", RootDir: root,
+	})
+	require.NoError(err)
+
+	engine := query.NewSQLiteEngine(st.DB())
+	conversations, err := engine.ListConversations(t.Context(), query.TextFilter{})
+	require.NoError(err)
+	require.Len(conversations, 1)
+	messages, err := engine.ListConversationMessages(t.Context(), conversations[0].ConversationID, query.TextFilter{})
+	require.NoError(err)
+	require.Len(messages, 1)
+	marks, err := st.LoadMessageMarks(t.Context(), []int64{messages[0].ID})
+	require.NoError(err)
+	messages[0].Reactions = marks[messages[0].ID].Reactions
+	require.Len(messages[0].Reactions, 1)
+
+	model := NewBuilder().WithSize(100, 24).Build()
+	model.textState.messages = messages
+	view := tuitest.StripANSI(model.textTimelineView())
+	assert.Contains(t, view, "[reacted: no (Ann Lee)]")
+	assert.NotContains(t, view, "Reactions:")
 }
 
 func TestTextTimelineKeepsLastMessageTextOnScreen(t *testing.T) {
