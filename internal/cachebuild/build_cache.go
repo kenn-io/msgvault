@@ -616,6 +616,36 @@ func BuildFullKeepingMailRecords(
 	}, builderOverrides...)
 }
 
+// RefreshAfterWrite publishes committed changes to a stale local analytics cache.
+func RefreshAfterWrite(
+	ctx context.Context, dbPath string, cfg *config.Config, logger *slog.Logger,
+	build func(context.Context, string, string, ...duckdbutil.BuilderOverrides) (*Result, error),
+) error {
+	// Callers refresh after interrupted writes too. Rows the write already
+	// committed must reach the cache even when its context was cancelled.
+	ctx = context.WithoutCancel(ctx)
+	if store.IsPostgresURL(dbPath) {
+		return nil
+	}
+	analyticsDir := cfg.AnalyticsDir()
+	staleness := NeedsBuildContext(ctx, dbPath, analyticsDir)
+	if !staleness.NeedsBuild {
+		return nil
+	}
+	result, err := build(ctx, dbPath, analyticsDir, AnalyticsBuilderOverrides(cfg.Analytics))
+	if err != nil {
+		return fmt.Errorf("refresh analytics cache: %w", err)
+	}
+	switch {
+	case result.Skipped:
+	case result.IdentityOnly:
+		logger.Info("identity datasets refreshed")
+	default:
+		logger.Info("cache rebuilt", "exported", result.ExportedCount)
+	}
+	return nil
+}
+
 // BuildAuto builds the cache for automatic (staleness-derived) callers.
 // Their fullRebuild decision predates the inter-process build lock, so it is
 // re-evaluated once the lock is held: a build another process finished while
@@ -1805,7 +1835,7 @@ func validateStagedReplacementDatasets(
 // transaction before DuckDB reads the resulting static CSV files.
 type cacheSourceSnapshot struct {
 	duckDB                      *sql.DB
-	duckTx                      *sql.Tx
+	duckTx                      *duckdbutil.Tx
 	sqliteDB                    *sql.DB
 	sqliteTx                    *sql.Tx
 	tmpDir                      string
@@ -1866,7 +1896,7 @@ func openCacheSourceSnapshot(ctx context.Context, duckDB *sql.DB, dbPath string)
 			if _, err := duckDB.ExecContext(ctx, fmt.Sprintf("ATTACH '%s' AS sqlite_db (TYPE sqlite, READ_ONLY)", escapedPath)); err != nil {
 				fmt.Fprintf(os.Stderr, "  sqlite attach failed, using CSV fallback: %v\n", err)
 			} else {
-				duckTx, err := duckDB.BeginTx(ctx, nil)
+				duckTx, err := duckdbutil.BeginTx(ctx, duckDB)
 				if err != nil {
 					return nil, fmt.Errorf("begin DuckDB cache snapshot: %w", err)
 				}
@@ -1981,7 +2011,7 @@ func (s *cacheSourceSnapshot) DuckDB() sqlRunner {
 	if s.duckTx != nil {
 		return s.duckTx
 	}
-	return s.duckDB
+	return duckdbutil.DB{DB: s.duckDB}
 }
 
 // messageSliceRelation lets SQLite use its message indexes before DuckDB

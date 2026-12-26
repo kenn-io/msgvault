@@ -29,7 +29,7 @@ func TestBuildSnapshotRendersGranolaCompatibleBody(t *testing.T) {
 	assert.Equal("meeting:42", snapshot.SourceMessageID)
 	assert.Equal("Weekly planning", snapshot.Title)
 	assert.Equal(`Weekly planning
-When: 2026-07-23 18:00 - 18:30
+When: 2026-07-23 18:00 UTC - 18:30 UTC
 Attendees: Test Attendee
 
 ## Summary
@@ -94,7 +94,7 @@ func TestBuildSnapshotUsesDateFallbackAndOptionalFields(t *testing.T) {
 
 	assert.Equal("Meeting on 2026-07-23", snapshot.Title)
 	assert.Equal(`Meeting on 2026-07-23
-When: 2026-07-23 18:00
+When: 2026-07-23 18:00 UTC
 
 Only a summary.`, snapshot.Body)
 	assert.Nil(snapshot.Organizer)

@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"database/sql"
 	"io"
 	"os"
 	"path/filepath"
@@ -66,10 +65,10 @@ func TestImportDiscordPackageRejectsRemoteClientFiles(t *testing.T) {
 }
 
 func TestImportDiscordPackagePartialFailureReport(t *testing.T) {
-	useRealCacheRebuild(t)
 	require := require.New(t)
 	assert := assert.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
+	refreshes := recordCacheRebuilds(t, cfg)
 	ctx := withStoreResolverConfig(t, cfg)
 	root := t.TempDir()
 	testutil.WriteFile(t, root, "account/user.json", []byte(`{"id":"100000000000000001"}`))
@@ -85,10 +84,5 @@ func TestImportDiscordPackagePartialFailureReport(t *testing.T) {
 	assert.Contains(lines, "Skipped missing ID: 1")
 	assert.Contains(lines, "Skipped empty message: 1")
 	assert.Contains(lines, "Skipped unsupported attachment: 1")
-	db, err := sql.Open("duckdb", "")
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(db.Close()) })
-	var n int
-	require.NoError(db.QueryRowContext(t.Context(), `SELECT count(*) FROM read_parquet(?,hive_partitioning=true)`, filepath.Join(cfg.AnalyticsDir(), "messages", "**", "*.parquet")).Scan(&n))
-	assert.Equal(1, n)
+	assert.Equal([]int{1}, *refreshes)
 }

@@ -122,9 +122,9 @@ func TestShowThreadPaginationAndIdentity(t *testing.T) {
 					}
 					assert.NoError(json.NewEncoder(w).Encode(map[string]any{"conversation_id": 7, "total": 2, "offset": tc.offset, "has_more": tc.offset == 0, "messages": messages}))
 				case "/api/v1/cli/message":
-					body := "Synthetic reply\uFFFC"
+					body, messageType := "Synthetic reply\uFFFC", "imessage"
 					if tc.quotedBody {
-						body = "> old reply"
+						body, messageType = "> old reply", "email"
 					}
 					assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 						"id":              tc.detailID,
@@ -132,7 +132,7 @@ func TestShowThreadPaginationAndIdentity(t *testing.T) {
 						"body_text":       body,
 						"snippet":         "stored preview",
 						"from":            []map[string]any{{"email": "alice@example.com", "name": "Alice"}},
-						"message_type":    "imessage",
+						"message_type":    messageType,
 						"has_attachments": true,
 					}))
 				default:
@@ -208,6 +208,87 @@ func TestShowThreadPaginationAndIdentity(t *testing.T) {
 			} else {
 				assert.Empty(page.Messages)
 			}
+		})
+	}
+}
+
+func TestShowThreadStripsQuotesOnlyFromEmail(t *testing.T) {
+	const (
+		quotedLine = "> 50 guests means we need the big hall"
+		quoteReply = "> dinner at 7?\nyes, book the corner table"
+		signature  = "code below\n-- \nselect 1"
+		email      = "Let us book.\n\nOn Fri, Jun 12, 2026, Bo wrote:\n> old email history\n-- \nAnn"
+	)
+	stored := []struct{ messageType, body string }{
+		{"beeper", quotedLine}, {"whatsapp", quoteReply}, {"slack", signature}, {"email", email}, {"", email},
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"default", nil, []string{quotedLine, quoteReply, signature, "Let us book.", "Let us book."}},
+		{"stripping off", []string{"--strip-quoted=false"}, []string{quotedLine, quoteReply, signature, email, email}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v1/health":
+					assert.NoError(json.NewEncoder(w).Encode(map[string]any{"status": "ok", "api_schema_version": "3.3.0"}))
+				case "/api/v1/cli/message/thread":
+					messages := make([]map[string]any, len(stored))
+					for i := range stored {
+						messages[i] = map[string]any{"id": i + 1}
+					}
+					assert.NoError(json.NewEncoder(w).Encode(map[string]any{"conversation_id": 7, "total": len(stored), "messages": messages}))
+				case "/api/v1/cli/message":
+					id, err := strconv.Atoi(r.URL.Query().Get("id"))
+					assert.NoError(err)
+					message := stored[id-1]
+					assert.NoError(json.NewEncoder(w).Encode(map[string]any{
+						"id": id, "conversation_id": 7, "message_type": message.messageType, "body_text": message.body,
+					}))
+				case "/api/v1/telemetry/events":
+					w.WriteHeader(http.StatusAccepted)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			cfg := &config.Config{}
+			cfg.Remote.URL = srv.URL
+			cfg.Remote.AllowInsecure = true
+			run := func(args ...string) string {
+				root := newTestRootCmd()
+				root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+				root.AddCommand(newShowThreadCmd())
+				root.SetArgs(append([]string{"show-thread", "1"}, args...))
+				var stdout bytes.Buffer
+				root.SetOut(&stdout)
+				require.NoError(root.Execute())
+				return stdout.String()
+			}
+
+			var wantText strings.Builder
+			wantText.WriteString("Thread 7 (5 messages, offset 0)\n")
+			for i, body := range tc.want {
+				wantText.WriteString("\nMessage " + strconv.Itoa(i+1) + " · undated · \n\n" + body + "\n")
+			}
+			assert.Equal(wantText.String(), run(tc.args...))
+
+			var page struct {
+				Messages []struct {
+					BodyText string `json:"body_text"`
+				} `json:"messages"`
+			}
+			require.NoError(json.Unmarshal([]byte(run(append(tc.args, "--json")...)), &page))
+			bodies := make([]string, len(page.Messages))
+			for i, message := range page.Messages {
+				bodies[i] = message.BodyText
+			}
+			assert.Equal(tc.want, bodies)
 		})
 	}
 }

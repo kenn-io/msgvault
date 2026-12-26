@@ -384,12 +384,17 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 	default:
 		orderBy = "last_message_at"
 	}
+	convName := whatsappChatNamesSQL("SELECT c.id AS conversation_id, s.identifier AS account",
+		"conversation_participants", "participants", eligibleParticipantNameExpr("p"))
 	orderBy += " " + sqliteDirection(scope.Filter.SortDirection) + ", c.id DESC"
 	args = append(slices.Clone(args), args...)
 	return fmt.Sprintf(`
 		SELECT
 			c.id,
-			COALESCE(c.title, '') AS title,
+			COALESCE(NULLIF(c.title, ''),
+				CASE WHEN c.conversation_type = 'direct_chat' AND s.source_type = 'whatsapp'
+					THEN (SELECT names.name FROM (%s) names)
+				END, '') AS title,
 			COALESCE(s.source_type, '') AS source_type,
 			COUNT(*) AS message_count,
 			COUNT(DISTINCT COALESCE(m.sender_id, 0)) AS participant_count,
@@ -406,9 +411,9 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 		JOIN messages m ON m.conversation_id = c.id
 		LEFT JOIN sources s ON s.id = m.source_id
 		WHERE %s
-		GROUP BY c.id, c.title, s.source_type
+		GROUP BY c.id, c.title, c.conversation_type, s.source_type, s.identifier
 		ORDER BY %s
-	`, where, where, orderBy), args
+	`, convName, where, where, orderBy), args
 }
 
 // sqliteTimestampLayouts lists the datetime string formats emitted by SQLite
@@ -713,7 +718,7 @@ func (e *SQLiteEngine) TextAggregate(
 	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
 		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"
-		conditions = append(conditions, `(m.subject LIKE ? ESCAPE '\' OR m.snippet LIKE ? ESCAPE '\')`)
+		conditions = append(conditions, "("+foldedContainsExpression(e.dialect, "m.subject")+" OR "+foldedContainsExpression(e.dialect, "m.snippet")+")")
 		args = append(args, likeTerm, likeTerm)
 	}
 
@@ -886,7 +891,7 @@ func (e *SQLiteEngine) GetTextStats(
 	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
 		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"
-		conditions = append(conditions, `(m.subject LIKE ? ESCAPE '\' OR m.snippet LIKE ? ESCAPE '\')`)
+		conditions = append(conditions, "("+foldedContainsExpression(e.dialect, "m.subject")+" OR "+foldedContainsExpression(e.dialect, "m.snippet")+")")
 		args = append(args, likeTerm, likeTerm)
 	}
 

@@ -50,6 +50,9 @@ const (
 	runtimeBackgroundValue          = "true"
 	runtimeStartupCacheBuildOutcome = "startup_cache_build_outcome"
 	daemonProbeTick                 = 250 * time.Millisecond
+	// daemonExitTick is short because it only checks a process or a lock file,
+	// and the user waits for the result.
+	daemonExitTick = 25 * time.Millisecond
 )
 
 // daemonStartupPhaseInitial is published in the runtime record the moment the
@@ -706,9 +709,13 @@ func reportRetainedDaemonVersion(ctx context.Context, w io.Writer, rt *DaemonRun
 }
 
 func daemonRestartCommand(ctx context.Context) string {
+	return daemonRestartCommandFor(ctx, nativeCommandExecutable())
+}
+
+func daemonRestartCommandFor(ctx context.Context, executable string) string {
 	options := optionsFromContext(ctx)
 	args := invocationGlobalArgs(invocationOptions{cfgFile: options.cfgFile, homeDir: options.homeDir})
-	restart, _ := formatNativeCommand(append(args, "daemon", "restart"))
+	restart, _ := formatCommand(executable, append(args, "daemon", "restart"), runtime.GOOS)
 	return restart
 }
 

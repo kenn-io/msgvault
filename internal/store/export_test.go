@@ -480,3 +480,7 @@ func (s *Store) RemoveSource(sourceID int64) error {
 	_, _, err := s.RemoveSourceSerialized(context.Background(), sourceID)
 	return err
 }
+
+// SetScoringCandidatesPerClaimForTest limits the candidates that one judgment
+// claim examines.
+func (s *Store) SetScoringCandidatesPerClaimForTest(n int) { s.scoringCandidatesPerClaim = n }

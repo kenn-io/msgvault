@@ -23,7 +23,7 @@ func TestFilenameCandidatesSeekCoverage(t *testing.T) {
 	f, ids := filenameCandidateFixture(t, names)
 	set := filenameCandidates(t, f.Store, "report.pdf")
 	assert.False(set.CandidateLimitReached)
-	assert.ElementsMatch(ids[:2], set.IDs[:2], "full-name hits precede all other streams")
+	assert.ElementsMatch(ids[:3], set.IDs[:3], "full-name hits, accented ones too, precede all other streams")
 	for _, index := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9} {
 		assert.Contains(set.IDs, ids[index], names[index])
 	}

@@ -575,10 +575,10 @@ func TestSyncWritesTheEventClockIntoTheBody(t *testing.T) {
 	var body string
 	requirements.NoError(ts.st.DB().QueryRowContext(t.Context(), `SELECT b.body_text FROM messages m
 		JOIN message_bodies b ON b.message_id = m.id WHERE m.source_message_id = 'series-1'`).Scan(&body))
-	assert.Contains(t, body, "When: 2027-01-05 09:00 - 2027-01-05 09:30", "the series runs in Eastern time")
+	assert.Contains(t, body, "When: 2027-01-05 09:00 EST - 2027-01-05 09:30 EST", "the series runs in Eastern time")
 	requirements.NoError(ts.st.DB().QueryRowContext(t.Context(), `SELECT b.body_text FROM messages m
 		JOIN message_bodies b ON b.message_id = m.id WHERE m.source_message_id = 'utc-1'`).Scan(&body))
-	assert.Contains(t, body, "When: 2027-01-06 15:00 - 2027-01-06 16:00", "an event created in UTC keeps the UTC clock")
+	assert.Contains(t, body, "When: 2027-01-06 15:00 UTC - 2027-01-06 16:00 UTC", "an event created in UTC keeps the UTC clock")
 }
 
 func TestSyncAttributesEveryOwnedCalendarToTheAccount(t *testing.T) {

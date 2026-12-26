@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 )
 
 func TestDaemonOwnerLockHeldDoesNotCreateMissingDataDir(t *testing.T) {
@@ -248,7 +249,7 @@ func TestServeOwnershipStartupCacheBuildOutcomeUpdatesRuntimeRecord(t *testing.T
 
 	initial := readRecord()
 	require.NoError(
-		owner.SetStartupCacheBuildOutcome(startupCacheBuildOutcomeFailed),
+		owner.SetStartupCacheBuildOutcome(daemonanalytics.OutcomeFailed),
 		"set startup cache build outcome",
 	)
 	updated := readRecord()

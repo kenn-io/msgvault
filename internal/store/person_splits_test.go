@@ -2924,7 +2924,7 @@ func TestSplitPersonMerge_PartialRejectsAcceptedCandidateAcrossBoundary(t *testi
 	assert.Equal(store.IdentityMatchStateRejected, reloaded.State)
 	require.NotNil(reloaded.DecidedBy)
 	assert.Equal("user", *reloaded.DecidedBy)
-	assert.False(linkedPair(t, f.store, selected, retained))
+	assert.False(storetest.LinkedPair(t, f.store, selected, retained))
 }
 
 func TestSplitPersonMerge_PartialReplayExcludesSurvivorJournalRows(t *testing.T) {

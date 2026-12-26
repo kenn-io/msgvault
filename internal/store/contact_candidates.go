@@ -33,7 +33,6 @@ type ContactCandidatePage struct {
 }
 
 // ValidateContactCandidateQuery is shared by the Store, HTTP and MCP readers.
-// SQLite LOWER folds ASCII only; Unicode spelling is otherwise literal.
 func ValidateContactCandidateQuery(q ContactCandidateQuery) error {
 	name := strings.TrimSpace(q.Query)
 	validQuery := utf8.ValidString(q.Query) && len(name) > 0 && len(name) <= 256 && len(strings.Fields(name)) <= 16
@@ -46,26 +45,31 @@ func ValidateContactCandidateQuery(q ContactCandidateQuery) error {
 
 // candidateNameLanes deliberately checks only names. It never promotes a
 // participant, follows a suggestion, or matches a telephone identifier.
-var candidateNameLanes = []string{
-	`LOWER(COALESCE(p.display_name,'')) LIKE LOWER(?) ESCAPE '\'`,
-	`EXISTS (SELECT 1 FROM person_names n WHERE n.person_id=p.id
+func (s *Store) candidateNameLanes() []string {
+	contains := func(expr string) string {
+		return s.dialect.FoldExpression(expr) + ` LIKE ` + s.dialect.FoldExpression("?") + ` ESCAPE '\'`
+	}
+	return []string{
+		contains(`COALESCE(p.display_name,'')`),
+		`EXISTS (SELECT 1 FROM person_names n WHERE n.person_id=p.id
  AND n.active_until IS NULL AND n.superseded_at IS NULL
- AND LOWER(COALESCE(n.formatted,'') || ' ' || COALESCE(n.honorific_prefixes,'')
+ AND ` + contains(`COALESCE(n.formatted,'') || ' ' || COALESCE(n.honorific_prefixes,'')
   || ' ' || COALESCE(n.given_name,'') || ' ' || COALESCE(n.additional_names,'')
   || ' ' || COALESCE(n.family_name,'') || ' ' || COALESCE(n.secondary_surname,'')
   || ' ' || COALESCE(n.honorific_suffixes,'') || ' ' || COALESCE(n.generation,'')
-  || ' ' || COALESCE(n.sort_as,'') || ' ' || n.original_value) LIKE LOWER(?) ESCAPE '\')`,
-	`EXISTS (SELECT 1 FROM person_participants pp JOIN participants member ON member.id=pp.participant_id
- WHERE pp.person_id=p.id AND LOWER(COALESCE(member.display_name,'')) LIKE LOWER(?) ESCAPE '\')`,
+  || ' ' || COALESCE(n.sort_as,'') || ' ' || n.original_value`) + `)`,
+		`EXISTS (SELECT 1 FROM person_participants pp JOIN participants member ON member.id=pp.participant_id
+ WHERE pp.person_id=p.id AND ` + contains(`COALESCE(member.display_name,'')`) + `)`,
+	}
 }
 
-func contactCandidatePredicate(query string) (string, []any) {
+func contactCandidatePredicate(lanes []string, query string) (string, []any) {
 	clauses := []string{}
 	args := []any{}
 	escape := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	for token := range strings.FieldsSeq(strings.TrimSpace(query)) {
-		clauses = append(clauses, "("+strings.Join(candidateNameLanes, " OR ")+")")
-		for range candidateNameLanes {
+		clauses = append(clauses, "("+strings.Join(lanes, " OR ")+")")
+		for range lanes {
 			args = append(args, "%"+escape.Replace(token)+"%")
 		}
 	}
@@ -85,7 +89,8 @@ func (s *Store) FindContactCandidatesContext(
 		limit = 20
 	}
 	page := &ContactCandidatePage{Candidates: []ContactCandidate{}}
-	predicate, args := contactCandidatePredicate(q.Query)
+	lanes := s.candidateNameLanes()
+	predicate, args := contactCandidatePredicate(lanes, q.Query)
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		var err error
 		page.IdentityRevision, err = s.currentIdentityRevisionTxContext(ctx, tx)
@@ -108,7 +113,7 @@ func (s *Store) FindContactCandidatesContext(
 		escape := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 		// Report every lane used by any token, including queries whose tokens
 		// match across different saved, curated and observed names.
-		for _, lane := range candidateNameLanes {
+		for _, lane := range lanes {
 			clauses := []string{}
 			for token := range strings.FieldsSeq(strings.TrimSpace(q.Query)) {
 				clauses = append(clauses, lane)

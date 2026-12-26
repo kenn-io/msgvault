@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -266,7 +267,7 @@ func PreviewConfigTableEdits(snapshot ConfigFile, edits []TableEdit) (ConfigFile
 	if err != nil {
 		return ConfigFile{}, fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
 	}
-	if err := validateEditableCandidate(loaded); err != nil {
+	if err := validateEditableCandidate(snapshot, loaded); err != nil {
 		return ConfigFile{}, fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
 	}
 	return candidateFile, nil
@@ -493,7 +494,11 @@ func editConfigWithMatch(
 	if err != nil {
 		return ConfigFile{}, fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
 	}
-	if err := validateEditableCandidate(loaded); err != nil {
+	previous := before
+	if published != nil {
+		previous = expected // a rollback restores settings that were live
+	}
+	if err := validateEditableCandidate(previous, loaded); err != nil {
 		return ConfigFile{}, fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
 	}
 
@@ -892,9 +897,26 @@ func syncConfigDirectory(path string, open func(string) (syncDirectoryHandle, er
 	return nil
 }
 
-func validateEditableCandidate(cfg *Config) error {
-	if err := cfg.People.Enrichment.Validate(); err != nil {
-		return err
+// validateEditableCandidate lets a file with wrong people-enrichment settings
+// take edits that keep them, turn lookups off, or save a valid enabled provider.
+func validateEditableCandidate(previous ConfigFile, cfg *Config) error {
+	next := cfg.People.Enrichment
+	if invalid := next.Validate(); invalid != nil {
+		loaded, err := LoadClientConfigFile(previous, "")
+		if err != nil {
+			return invalid
+		}
+		old := loaded.People.Enrichment
+		next.Enabled = next.Enabled || old.Enabled
+		next.Providers = slices.Clone(next.Providers)
+		for i, p := range next.Providers {
+			if i < len(old.Providers) && p.Name == old.Providers[i].Name && p.Enabled && p.Validate() == nil {
+				next.Providers[i] = old.Providers[i]
+			}
+		}
+		if !reflect.DeepEqual(next, old) {
+			return invalid
+		}
 	}
 	if cfg.Vector.AnyLaneEnabled() {
 		if err := cfg.Vector.Validate(); err != nil {

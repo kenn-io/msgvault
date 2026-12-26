@@ -141,6 +141,36 @@ func TestTextTimelineSearchUsesConversationFullTextResults(t *testing.T) {
 	assert.Empty(model.textState.messages[0].BodyText)
 }
 
+type replySearchTextEngine struct {
+	meetingModeTextEngine
+
+	hit query.MessageSummary
+}
+
+func (e replySearchTextEngine) ListConversationMessages(
+	context.Context, int64, query.TextFilter,
+) ([]query.MessageSummary, error) {
+	return []query.MessageSummary{e.hit}, nil
+}
+
+func TestTextTimelineSearchQuotesTheAnsweredMessageItFilteredOut(t *testing.T) {
+	require := require.New(t)
+	question := int64(1)
+	hit := query.MessageSummary{ID: 2, FromName: "Bo", Snippet: "yes", ReplyToMessageID: &question}
+	model, _ := newTextTimelineDetailModel(t)
+	model.textEngine = replySearchTextEngine{hit: hit}
+	model.textState.messages = []query.MessageSummary{{ID: question, FromName: "Ann", Snippet: "Dinner on Friday?"}, hit}
+
+	model, _ = sendKey(t, model, key('/'))
+	model.searchInput.SetValue("yes")
+	model, cmd := sendKey(t, model, keyEnter())
+	require.NotNil(cmd)
+	model = sendMsg(t, model, cmd())
+
+	require.Len(model.textState.messages, 1)
+	assert.Contains(t, tuitest.StripANSI(model.textTimelineView()), "↳ replying to Ann: Dinner on Friday?")
+}
+
 func TestTextTimelineClearedSearchRejectsDelayedResponse(t *testing.T) {
 	model, _ := newTextTimelineDetailModel(t)
 	model.textEngine = timelineSearchTextEngine{}

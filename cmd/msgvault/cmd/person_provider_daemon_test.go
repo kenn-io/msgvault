@@ -101,7 +101,7 @@ func TestSavedPersonProviderCheckForwardsExactCredentialThroughDaemon(t *testing
 		}
 		received.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"model":"test-model","choices":[{"message":{"content":"{\"ok\":true}"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+		_, _ = io.WriteString(w, `{"model":"test-model","choices":[{"message":{"content":"{\"claims\":[]}"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
 	}))
 	t.Cleanup(provider.Close)
 	peopleConfig := personProviderTestConfig()
@@ -197,7 +197,7 @@ func TestPersonProviderRealDaemonSyntheticCheckAndRevoke(t *testing.T) {
 		w.Header().Set("X-Request-ID", "req-daemon")
 		_, _ = io.WriteString(w, `{
 			"model":"test-model",
-			"choices":[{"message":{"content":"{\"ok\":true}"}}],
+			"choices":[{"message":{"content":"{\"claims\":[]}"}}],
 			"usage":{"prompt_tokens":9,"completion_tokens":2}
 		}`)
 	}))
@@ -270,7 +270,7 @@ func TestPersonProviderRealDaemonSyntheticCheckAndRevoke(t *testing.T) {
 	require.Len(messages, 2)
 	message, ok := messages[1].(map[string]any)
 	require.True(ok)
-	assert.Equal("Return an object with ok set to true.", message["content"])
+	assert.Equal("Return an object with claims set to an empty array.", message["content"])
 	assert.NotContains(string(mustJSON(t, captured.Body)), "archive")
 	for range 3 {
 		req := <-requestsToDaemon
@@ -307,7 +307,7 @@ func TestPersonProviderStoredCheckKeepsSecretOutOfDaemonMetadata(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"model":"test-model",
-			"choices":[{"message":{"content":"{\"ok\":true}"}}],
+			"choices":[{"message":{"content":"{\"claims\":[]}"}}],
 			"usage":{"prompt_tokens":1,"completion_tokens":1}
 		}`)
 	}))
@@ -372,7 +372,7 @@ func TestPeopleInferenceSettingsWithDaemonStore(t *testing.T) {
 	require := require.New(t)
 	providerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal("/v1/chat/completions", r.URL.Path)
-		_, _ = io.WriteString(w, `{"model":"test-model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}`)
+		_, _ = io.WriteString(w, `{"model":"test-model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}]}`)
 	}))
 	defer providerServer.Close()
 	configured := config.NewDefaultConfig()

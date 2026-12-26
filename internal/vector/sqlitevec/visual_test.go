@@ -100,13 +100,20 @@ func TestVisualBackendRejectsWrongDimension(t *testing.T) {
 
 func publishVisualVectorOwner(t *testing.T, f *storetest.Fixture) (store.VisualGeneration, store.VisualOwner, string) {
 	t.Helper()
+	return publishNamedVisualVectorOwner(t, f, "clip.mp4")
+}
+
+func publishNamedVisualVectorOwner(
+	t *testing.T, f *storetest.Fixture, filename string,
+) (store.VisualGeneration, store.VisualOwner, string) {
+	t.Helper()
 	consumer, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), "visual-backend-test")
 	require.NoError(t, err)
 	require.NoError(t, f.Store.CompleteAttachmentChangeReconciliation(t.Context(), consumer.ConsumerKey, consumer.BaselineSequence))
 	messageID := f.CreateMessage("visual-backend")
 	hash := strings.Repeat("b", 64)
 	require.NoError(t, f.Store.UpsertAttachmentRecord(t.Context(), messageID, store.AttachmentWrite{
-		Filename: "clip.mp4", MIMEType: "application/octet-stream", ContentHash: hash,
+		Filename: filename, MIMEType: "application/octet-stream", ContentHash: hash,
 		StoragePath: hash[:2] + "/" + hash, Size: 10, SourcePartKey: "part:1",
 		Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics,
 	}))
@@ -142,7 +149,7 @@ func TestOpenWithoutTextDimensionSupportsMultimodalOnly(t *testing.T) {
 	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "visual-only", "Visual only")
 	require.NoError(t, err)
 	f := &storetest.Fixture{T: t, Store: st, Source: source, ConvID: conversationID}
-	generation, _, token := publishVisualVectorOwner(t, f)
+	generation, _, token := publishNamedVisualVectorOwner(t, f, "ОТЧЁТ.mp4")
 
 	// A multimodal-only configuration has no text embedding dimension:
 	// Open must still migrate and serve the visual backend.
@@ -168,6 +175,19 @@ func TestOpenWithoutTextDimensionSupportsMultimodalOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	assert.Equal(t, visual.VectorToken(token), hits[0].Token)
+
+	hits, err = visualBackend.Search(t.Context(), visual.SearchRequest{
+		GenerationID: visual.GenerationID(generation.ID), Vector: query, Limit: 10, Filename: "отчет",
+	})
+	require.NoError(t, err)
+	assert.Len(t, hits, 1)
+	for _, wildcard := range []string{"отч_т", "от%т"} {
+		hits, err = visualBackend.Search(t.Context(), visual.SearchRequest{
+			GenerationID: visual.GenerationID(generation.ID), Vector: query, Limit: 10, Filename: wildcard,
+		})
+		require.NoError(t, err)
+		assert.Empty(t, hits, "LIKE wildcard %q must be literal", wildcard)
+	}
 }
 
 func TestVisualSearchWidensPastDeadVectorClusters(t *testing.T) {

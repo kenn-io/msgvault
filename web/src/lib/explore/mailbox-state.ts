@@ -29,11 +29,17 @@ export function mailboxStateLabel(dimension: string, value: string): string {
   );
 }
 
+// A conversation row's flag means only that some message in the chat was deleted.
+export function isDeletedFromSource(row: EntryRow): boolean {
+  return row.deleted_from_source && row.kind !== "conversation";
+}
+
 export function providerMailboxStatus(
   row: EntryRow,
   filters: readonly ExploreFilter[] = [],
 ): string {
   if (
+    row.deleted_from_source ||
     row.kind !== "email" ||
     !["gmail", "imap", "msmail"].includes(row.source_type)
   )

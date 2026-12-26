@@ -11964,6 +11964,7 @@ type PeopleInferenceProfileSetting struct {
 	Selected             bool     `json:"selected"`
 	SourceSince          string   `json:"source_since" validate:"required"`
 	SourceUntil          *string  `json:"source_until,omitzero"`
+	SupplierLabel        *string  `json:"supplier_label,omitzero"`
 	TrainingPosture      string   `json:"training_posture" validate:"required"`
 }
 
@@ -11988,6 +11989,8 @@ type PeopleInferenceSettingsResponse struct {
 	RunningEnabled        bool                            `json:"running_enabled"`
 	RunningFingerprint    *string                         `json:"running_fingerprint,omitzero"`
 	RunningName           *string                         `json:"running_name,omitzero"`
+	SharedLabel           *string                         `json:"shared_label,omitzero"`
+	SharedModel           *string                         `json:"shared_model,omitzero"`
 }
 
 func (p PeopleInferenceSettingsResponse) Validate() error {
@@ -15026,11 +15029,12 @@ func (p PersonMergeRequiredError) Validate() error {
 }
 
 type PersonMergeResult struct {
-	CacheState       PersonMergeResultCacheState  `json:"cache_state" validate:"required"`
-	IdentityRevision int64                        `json:"identity_revision"`
-	Merge            PersonMerge                  `json:"merge"`
-	Person           Person                       `json:"person"`
-	ReviewCandidates []PersonMergeReviewCandidate `json:"review_candidates" validate:"required"`
+	CacheState           PersonMergeResultCacheState  `json:"cache_state" validate:"required"`
+	CarddavPublishOptOut *bool                        `json:"carddav_publish_opt_out,omitempty"`
+	IdentityRevision     int64                        `json:"identity_revision"`
+	Merge                PersonMerge                  `json:"merge"`
+	Person               Person                       `json:"person"`
+	ReviewCandidates     []PersonMergeReviewCandidate `json:"review_candidates" validate:"required"`
 }
 
 func (p PersonMergeResult) Validate() error {

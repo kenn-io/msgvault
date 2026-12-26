@@ -1807,10 +1807,7 @@ func TestSQLiteEngine_SearchMessageTypeEmailIncludesLegacyRows(t *testing.T) {
 
 	db, err := sql.Open("sqlite3", dbPath)
 	require.NoError(err, "open sqlite")
-	schema, err := os.ReadFile("../store/schema.sql")
-	require.NoError(err, "read schema")
-	_, err = db.ExecContext(t.Context(), string(schema))
-	require.NoError(err, "create schema")
+	createSQLiteSchema(t, db)
 	_, err = db.ExecContext(t.Context(), `
 		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'test@example.com');
 		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type, title)
@@ -1906,10 +1903,7 @@ func TestDuckDBOffsetDateBoundsMatchSQLite(t *testing.T) {
 		db, err = sql.Open(sqliteutil.DriverName(), dbPath)
 		require.NoError(err)
 		t.Cleanup(func() { _ = db.Close() })
-		schema, err := os.ReadFile("../store/schema.sql")
-		require.NoError(err)
-		_, err = db.ExecContext(t.Context(), string(schema))
-		require.NoError(err)
+		createSQLiteSchema(t, db)
 		_, err = db.ExecContext(t.Context(), `
 		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'offset@example.com');
 		INSERT INTO participants (id, email_address, display_name, domain)
@@ -2991,7 +2985,7 @@ func TestBuildWhereClause_SearchOperators(t *testing.T) {
 		{
 			name:        "text terms",
 			searchQuery: "hello world",
-			wantClauses: []string{"msg.subject ILIKE"},
+			wantClauses: []string{"msgvault_fold(msg.subject) END LIKE msgvault_fold(?)"},
 		},
 		{
 			name:        "to operator",
@@ -3217,7 +3211,7 @@ func TestBuildSearchConditions_EscapedWildcards(t *testing.T) {
 			query: &search.Query{
 				TextTerms: []string{"100%_off"},
 			},
-			wantClauses: []string{"msg.subject ILIKE"},
+			wantClauses: []string{"msgvault_fold(msg.subject) END LIKE msgvault_fold(?)"},
 			wantInArgs:  []string{"100\\%\\_off"},
 		},
 		{
@@ -3304,9 +3298,9 @@ func TestDuckDBEngine_ConversationIDFilterScopesAggregatesAndStats(t *testing.T)
 	assert.Equal(int64(2), stats.MessageCount, "stats message count")
 }
 
-// TestBuildSearchConditions_UsesILIKENotRegex verifies that the fast search
-// path uses ILIKE (fast on Parquet scans) instead of regexp_matches (slow).
-func TestBuildSearchConditions_UsesILIKENotRegex(t *testing.T) {
+// TestBuildSearchConditions_UsesLIKENotRegex verifies that the fast search
+// path uses LIKE (fast on Parquet scans) instead of regexp_matches (slow).
+func TestBuildSearchConditions_UsesLIKENotRegex(t *testing.T) {
 	t.Parallel()
 	engine := &DuckDBEngine{}
 
@@ -3314,11 +3308,11 @@ func TestBuildSearchConditions_UsesILIKENotRegex(t *testing.T) {
 	conditions, args := engine.buildSearchConditions(q, MessageFilter{})
 	where := strings.Join(conditions, " AND ")
 
-	// Must use ILIKE, not regexp_matches
-	assert.NotContains(t, where, "regexp_matches", "fast search path should use ILIKE, not regexp_matches")
-	assert.Contains(t, where, "ILIKE", "fast search path should contain ILIKE")
+	// Must use LIKE, not regexp_matches
+	assert.NotContains(t, where, "regexp_matches", "fast search path should use LIKE, not regexp_matches")
+	assert.Contains(t, where, "LIKE msgvault_fold(?)", "fast search path should contain LIKE")
 
-	// Args should be ILIKE patterns (%%term%%), not regex patterns
+	// Args should be LIKE patterns (%%term%%), not regex patterns
 	for _, arg := range args {
 		if s, ok := arg.(string); ok {
 			assert.NotContains(t, s, "(?i)", "fast search args should not contain regex patterns")
@@ -3326,17 +3320,17 @@ func TestBuildSearchConditions_UsesILIKENotRegex(t *testing.T) {
 	}
 }
 
-// TestBuildAggregateSearchConditions_UsesILIKENotRegex verifies that the
-// aggregate search path also uses ILIKE instead of regexp_matches.
-func TestBuildAggregateSearchConditions_UsesILIKENotRegex(t *testing.T) {
+// TestBuildAggregateSearchConditions_UsesLIKENotRegex verifies that the
+// aggregate search path also uses LIKE instead of regexp_matches.
+func TestBuildAggregateSearchConditions_UsesLIKENotRegex(t *testing.T) {
 	t.Parallel()
 	engine := &DuckDBEngine{}
 
 	conditions, args := engine.buildAggregateSearchConditions(search.Parse("hello world"))
 	where := strings.Join(conditions, " AND ")
 
-	assert.NotContains(t, where, "regexp_matches", "aggregate search should use ILIKE, not regexp_matches")
-	assert.Contains(t, where, "ILIKE", "aggregate search should contain ILIKE")
+	assert.NotContains(t, where, "regexp_matches", "aggregate search should use LIKE, not regexp_matches")
+	assert.Contains(t, where, "LIKE msgvault_fold(?)", "aggregate search should contain LIKE")
 
 	for _, arg := range args {
 		if s, ok := arg.(string); ok {

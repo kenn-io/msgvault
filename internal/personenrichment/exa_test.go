@@ -244,25 +244,43 @@ func TestExaRejectsUnsafeIdentityProfileURLBeforeDispatch(t *testing.T) {
 }
 
 func TestExaRejectsHistoricalEmploymentAsCurrentCompanyMatch(t *testing.T) {
-	requirements := require.New(t)
-	fixture := exaFixture(t, "exa_people_success.json")
-	requirements.Contains(string(fixture), `"to": null`)
-	fixture = bytes.Replace(fixture, []byte(`"to": null`), []byte(`"to": "2024-01-01"`), 1)
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(fixture)
-	}))
-	defer server.Close()
+	for _, test := range []struct {
+		name, from, to string
+		claims         int
+	}{
+		{"past end date", `"2022-01-01"`, `"2024-01-01"`, 0},
+		{"blank dates", `""`, `""`, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requirements := require.New(t)
+			fixture := exaFixture(t, "exa_people_success.json")
+			requirements.Contains(string(fixture), `"from": "2022-01-01"`)
+			requirements.Contains(string(fixture), `"to": null`)
+			fixture = bytes.Replace(fixture, []byte(`"from": "2022-01-01"`), []byte(`"from": `+test.from), 1)
+			fixture = bytes.Replace(fixture, []byte(`"to": null`), []byte(`"to": `+test.to), 1)
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(fixture)
+			}))
+			defer server.Close()
 
-	provider, err := personenrichment.NewExaProvider(
-		exaConfig(server.URL+"/search", "people", 1), "test-key", server.Client(),
-	)
-	requirements.NoError(err)
-	attempt, err := provider.Start(t.Context(), personenrichment.Request{
-		Identity: personenrichment.Identity{Name: "Test User", CurrentCompany: "Example Labs"},
-		Targets:  exaTypedTargets(t),
-	})
-	assertRejectedLookup(t, attempt.Result, err, 7000)
+			provider, err := personenrichment.NewExaProvider(
+				exaConfig(server.URL+"/search", "people", 1), "test-key", server.Client(),
+			)
+			requirements.NoError(err)
+			attempt, err := provider.Start(t.Context(), personenrichment.Request{
+				Identity: personenrichment.Identity{Name: "Test User", CurrentCompany: "Example Labs"},
+				Targets:  exaTypedTargets(t),
+			})
+			if test.claims == 0 {
+				assertRejectedLookup(t, attempt.Result, err, 7000)
+				return
+			}
+			requirements.NoError(err)
+			requirements.NotNil(attempt.Result)
+			assert.Len(t, attempt.Result.Claims, test.claims)
+		})
+	}
 }
 
 func TestExaDeepModesPreserveGroundingAndBindGeneratedSchema(t *testing.T) {
@@ -479,7 +497,6 @@ func TestExaRejectsInvalidTypedEntitiesAndStructuredOutput(t *testing.T) {
 		{"no results", "deep", []byte(`{"requestId":"test","results":[],"costDollars":{"total":0.007}}`)},
 		{"duplicate entity ID", "people", duplicateTypedEntity(t, typedFixture)},
 		{"non-person entity", "people", bytes.Replace(typedFixture, []byte(`"type": "person"`), []byte(`"type": "company"`), 1)},
-		{"unknown typed property", "people", bytes.Replace(typedFixture, []byte(`"location": "Test City",`), []byte(`"location": "Test City", "response_sentinel": "private",`), 1)},
 		{"unknown structured target", "deep", bytes.Replace(deepFixture, []byte(`"attribute:summary": "Synthetic profile summary",`), []byte(`"attribute:summary": "Synthetic profile summary", "attribute:unknown": "private",`), 1)},
 		{"missing grounding", "deep", exaEmptyDeepGrounding(t, deepFixture)},
 		{"unknown confidence", "deep", bytes.Replace(deepFixture, []byte(`"confidence": "high"`), []byte(`"confidence": "unknown"`), 1)},
@@ -664,24 +681,131 @@ func TestExaRejectsUnsupportedPeopleTargetsAndResultCounts(t *testing.T) {
 	require.ErrorContains(t, err, "can't fill in")
 }
 
-func TestExaPeopleAcceptsProductionNullResearchField(t *testing.T) {
-	fixture := bytes.Replace(exaFixture(t, "exa_people_success.json"),
-		[]byte(`"location": "Test City",`),
-		[]byte(`"location": "Test City", "research": null,`), 1)
+func TestExaIgnoresFieldsItDoesNotUse(t *testing.T) {
+	const location = `"location": "Test City",`
+	for _, test := range []struct {
+		name, old, replacement string
+		micros                 int64
+	}{
+		{"research", location, location + `"research": [{"title": "Synthetic"}],`, 7000},
+		{"fraction of a micro-dollar", `"total": 0.007,`, `"total": 0.0070000001,`, 7001},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := strings.Replace(string(exaFixture(t, "exa_people_success.json")), test.old, test.replacement, 1)
+			attempt := startExaFixture(t, "people", body, exaTypedTargets(t))
+			assert.Len(t, attempt.Result.Claims, 2)
+			assert.Equal(t, test.micros, attempt.Result.Cost.AmountMicros)
+		})
+	}
+}
+
+func TestExaSavesAnswersWithMissingValues(t *testing.T) {
+	const people, deep = "exa_people_success.json", "exa_deep_success.json"
+	typed, synthesized := exaTypedTargets(t), exaDeepTargets(t)
+	scalars := []personfacts.TargetDescriptor{
+		exaAttributeTarget(t, "attribute:score", personfacts.ValueInteger, personfacts.CardinalitySingle),
+		exaAttributeTarget(t, "attribute:active", personfacts.ValueBoolean, personfacts.CardinalitySingle),
+	}
+	for _, test := range []struct {
+		name, mode, fixture string
+		targets             []personfacts.TargetDescriptor
+		edit                func(body string) string
+		claims              int
+	}{
+		{"null location", "people", people, typed, func(body string) string {
+			return strings.Replace(body, `"location": "Test City",`, `"location": null,`, 1)
+		}, 1},
+		{"role without a company", "people", people, typed, func(body string) string {
+			return strings.Replace(body, `"workHistory": [`, `"workHistory": [{"title":"Volunteer","company":null},`, 1)
+		}, 2},
+		{"empty value without grounding", "deep", deep, synthesized, func(body string) string {
+			body = strings.Replace(body, `"Synthetic profile summary"`, `""`, 1)
+			return exaDropFirstGrounding(t, body)
+		}, 1},
+		{"no values", "deep", deep, synthesized, func(body string) string {
+			body = exaReplaceMember(t, body, "content", `{}`)
+			return exaReplaceMember(t, body, "grounding", `[]`)
+		}, 0},
+		{"zero and false", "deep", deep, scalars, func(body string) string {
+			body = exaReplaceMember(t, body, "content", `{"attribute:score":0,"attribute:active":false}`)
+			body = strings.Replace(body, `"field":"attribute:summary"`, `"field":"attribute:score"`, 1)
+			return strings.Replace(body, `"field":"system:employment"`, `"field":"attribute:active"`, 1)
+		}, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := test.edit(string(exaFixture(t, test.fixture)))
+			attempt := startExaFixture(t, test.mode, body, test.targets)
+			assert.Len(t, attempt.Result.Claims, test.claims)
+		})
+	}
+}
+
+// exaDropFirstGrounding removes the summary's grounding entry from the deep fixture.
+func exaDropFirstGrounding(t *testing.T, body string) string {
+	t.Helper()
+	var wire map[string]any
+	require.NoError(t, json.Unmarshal([]byte(body), &wire))
+	output, ok := wire["output"].(map[string]any)
+	require.True(t, ok)
+	grounding, ok := output["grounding"].([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, grounding)
+	output["grounding"] = grounding[1:]
+	encoded, err := json.Marshal(wire)
+	require.NoError(t, err)
+	return string(encoded)
+}
+
+// startExaFixture runs one lookup against a provider that answers with body.
+func startExaFixture(t *testing.T, mode, body string, targets []personfacts.TargetDescriptor) personenrichment.Attempt {
+	t.Helper()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(fixture)
+		_, _ = w.Write([]byte(body))
 	}))
-	defer server.Close()
-	provider, err := personenrichment.NewExaProvider(
-		exaConfig(server.URL+"/search", "people", 1), "test-key", server.Client())
+	t.Cleanup(server.Close)
+	provider, err := personenrichment.NewExaProvider(exaConfig(server.URL, mode, 1), "test-key", server.Client())
 	require.NoError(t, err)
 	attempt, err := provider.Start(t.Context(), personenrichment.Request{
-		Identity: personenrichment.Identity{Name: "Test User", CurrentCompany: "Example Labs"},
-		Targets:  exaTypedTargets(t),
+		Identity: personenrichment.Identity{
+			Name: "Test User", CurrentCompany: "Example Labs",
+			PublicProfileURLs: []string{
+				"https://profiles.example.test/test-user", "https://sources.example.test/test-user",
+			},
+		},
+		Targets: targets,
 	})
 	require.NoError(t, err)
 	require.NoError(t, attempt.Validate())
+	require.NotNil(t, attempt.Result)
+	return attempt
+}
+
+// exaReplaceMember sets every object member named key in a JSON document to value.
+func exaReplaceMember(t *testing.T, body, key, value string) string {
+	t.Helper()
+	var wire any
+	require.NoError(t, json.Unmarshal([]byte(body), &wire))
+	var walk func(any)
+	walk = func(node any) {
+		switch node := node.(type) {
+		case map[string]any:
+			if _, ok := node[key]; ok {
+				node[key] = json.RawMessage(value)
+			}
+			for _, child := range node {
+				walk(child)
+			}
+		case []any:
+			for _, child := range node {
+				walk(child)
+			}
+		}
+	}
+	walk(wire)
+	encoded, err := json.Marshal(wire)
+	require.NoError(t, err)
+	return string(encoded)
 }
 
 func exaConfig(endpoint, mode string, numResults int) personenrichment.ProviderConfig {

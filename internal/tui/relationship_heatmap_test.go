@@ -12,34 +12,34 @@ import (
 
 func TestPeopleOverviewRelationshipStatesAndPositionBeforeNotes(t *testing.T) {
 	assert := assert.New(t)
-	contact := testPerson(7, "Heatmap Person")
+	contact := tuitest.Person(7, "Heatmap Person")
 	contact.Profile = nil
 	model := peopleContentModel(&fakePeopleBackend{}, &contact)
 	model.width = 120
-	model.peopleState.relationshipYear = 2026
-	model.peopleState.relationshipFirstYear = 2018
+	model.peopleState.relationship.Year = 2026
+	model.peopleState.relationship.FirstYear = 2018
 
-	model.peopleState.relationshipLoading = true
+	model.peopleState.relationship.Loading = true
 	loading := strings.Join(model.peopleContactTabLines(), "\n")
 	assert.Contains(loading, "Relationship")
 	assert.Contains(loading, "Loading relationship activity")
 	assert.Less(strings.Index(loading, "Relationship"), strings.Index(loading, "Notes"))
 
-	model.peopleState.relationshipLoading = false
-	model.peopleState.relationshipErr = errors.New("assert.AnError general error for testing")
+	model.peopleState.relationship.Loading = false
+	model.peopleState.relationship.Err = errors.New("assert.AnError general error for testing")
 	failed := strings.Join(model.peopleContactTabLines(), "\n")
 	assert.Contains(failed, "assert.AnError general error for testing")
 	assert.Contains(failed, "r retry")
 
-	model.peopleState.relationshipErr = nil
-	model.peopleState.relationshipCalendar = tuitest.RelationshipCalendar()
+	model.peopleState.relationship.Err = nil
+	model.peopleState.relationship.Calendar = tuitest.RelationshipCalendar()
 	loaded := strings.Join(model.peopleContactTabLines(), "\n")
 	assert.Contains(loaded, "Current 62/100")
 	assert.Contains(loaded, "Peak 87/100 - 2018")
 }
 
 func TestPeopleOverviewHelpIncludesRelationshipYearNavigation(t *testing.T) {
-	contact := testPerson(7, "Help Person")
+	contact := tuitest.Person(7, "Help Person")
 	model := peopleContentModel(&fakePeopleBackend{}, &contact)
 	model.height = 80
 	help := tuitest.StripANSI(model.renderHelpModal())
@@ -50,14 +50,14 @@ func TestPeopleOverviewHelpIncludesRelationshipYearNavigation(t *testing.T) {
 }
 
 func TestPeopleOverviewHeatmapScrollKeepsNotesReachable(t *testing.T) {
-	contact := testPerson(7, "Scrollable Person")
+	contact := tuitest.Person(7, "Scrollable Person")
 	contact.Profile = nil
 	model := peopleContentModel(&fakePeopleBackend{}, &contact)
 	model.width = 70
 	model.height = 24
-	model.peopleState.relationshipYear = 2026
-	model.peopleState.relationshipFirstYear = 2018
-	model.peopleState.relationshipCalendar = tuitest.RelationshipCalendar()
+	model.peopleState.relationship.Year = 2026
+	model.peopleState.relationship.FirstYear = 2018
+	model.peopleState.relationship.Calendar = tuitest.RelationshipCalendar()
 
 	assert.NotContains(t, tuitest.StripANSI(model.renderPeopleView()), "Promote with p to add notes")
 	model, _ = sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnd})

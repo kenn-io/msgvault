@@ -240,7 +240,7 @@ func TestParseStoredMailboxRejectsUnquotableAddress(t *testing.T) {
 
 func TestDraftGetEnvelope(t *testing.T) {
 	raw := string(gmailDraftTestRawWithAttachment("draft@example.test"))
-	raw = "To: \"Lee, Ann\" <ann@example.test>\r\n" + raw
+	raw = "To: \"Lee, Ann\" <ann@example.test>, \"first, last\"@example.test\r\n" + raw
 	var data string
 	emit := func(e api.CLIRunEvent) error { data = e.Data; return nil }
 	intent := draftLifecycleIntent{Operation: api.CLIRunDraftGetCommand, JSON: true}
@@ -252,11 +252,11 @@ func TestDraftGetEnvelope(t *testing.T) {
 	assert.Equal(t, "owner@example.test", result["from"])
 	assert.Equal(t, "Re: Question", result["subject"])
 	assert.Equal(t, []any{"notes.txt"}, result["attachments"])
-	assert.Equal(t, map[string]any{"to": []any{`"Lee, Ann" <ann@example.test>`, "sender@example.test"}, "cc": []any{}, "bcc": []any{}}, result["recipients"])
+	assert.Equal(t, map[string]any{"to": []any{`"Lee, Ann" <ann@example.test>`, `"first, last"@example.test`, "sender@example.test"}, "cc": []any{}, "bcc": []any{}}, result["recipients"])
 
 	intent.JSON = false
 	headers := strings.Join([]string{
-		"from: owner@example.test", `to: "Lee, Ann" <ann@example.test>, sender@example.test`,
+		"from: owner@example.test", `to: "Lee, Ann" <ann@example.test>, "first, last"@example.test, sender@example.test`,
 		"subject: Re: Question", "attachments: notes.txt", "content:",
 	}, "\n")
 	require.NoError(t, emitDraftLifecycleOutput(emit, cliStreamStdout, intent, imapOutput))
