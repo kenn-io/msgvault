@@ -7019,7 +7019,7 @@ msgvault show <id> --body-only --strip-quoted
 |---|---|
 | `--json` | Output as JSON; cannot be combined with `--body-only`. |
 | `--body-only` | Print plain body text without metadata or borders; fall back to the stored snippet. |
-| `--strip-quoted` | Remove quoted reply history and conventional signatures; preserve complete URLs and uncertain wrapped headers. |
+| `--strip-quoted` | Remove quoted reply history and conventional signatures from email; preserve complete URLs and uncertain wrapped headers. |
 
 When a message has earlier raw payloads, **Earlier versions** lists the
 replacement time and format of each, oldest first. JSON includes these as
@@ -7034,7 +7034,8 @@ single-line dated `On ... wrote:` headers before quoted lines, and `-- `
 signature blocks, while leaving Outlook `-----Original Message-----` blocks,
 non-English headers, unquoted inline and bottom-posted replies, complete URLs,
 uncertain wrapped headers, and ordinary prose intact. In JSON output, cleaning
-updates `body_text` while keeping the original `body_html`.
+updates `body_text` while keeping the original `body_html`. On newer `main`
+builds, only email is cleaned; chats and other messages stay as written.
 
 On newer `main` builds, text output (including `--body-only`) shows
 `[attachment]` for each inline U+FFFC marker in iMessages with attachments.
@@ -7074,8 +7075,8 @@ HTML writes refresh the flag automatically.
 
 ## show-thread
 
-Read a conversation in chronological order with quoted reply history stripped,
-using any message ID in the conversation as the anchor.
+Read a conversation in chronological order with quoted reply history stripped
+from email, using any message ID in the conversation as the anchor.
 
 ```bash
 msgvault show-thread <message-id> [--limit N] [--offset N] [--json] [--strip-quoted=false]
@@ -7094,7 +7095,8 @@ internal message ID from `search` output. An offset past the end of the thread
 returns an empty page. JSON output includes `conversation_id`, `total`,
 `offset`, `has_more`, and `messages` with cleaned `body_text`. Text and JSON
 share the same `--strip-quoted` behavior; pass `--strip-quoted=false` to keep
-quoted text and signatures. On newer `main` builds, text output replaces
+quoted text and signatures. On newer `main` builds, only email is cleaned;
+chats and other messages stay as written. Text output there also replaces
 each inline iMessage attachment marker with `[attachment]`, just as in
 `show-message`. For iMessage, SMS, or MMS imports with attachments but no
 text, it shows `[attachment]` once. JSON keeps the stored body.

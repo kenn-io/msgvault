@@ -403,7 +403,7 @@ msgvault show-thread 7
 
 `filename:` matches case-insensitive literal substrings, including `%` and `_`, and searches filenames rather than document contents. Repeating it requires every value to match an attachment on the message.
 
-`show-thread` takes a message ID as the conversation anchor, shows up to 100 archived messages in chronological order, strips quoted history, and reports truncation on stderr. Raise `--limit` up to 500, use `--offset` for later pages, or add `--json` for structured output; see the [CLI reference](../cli-reference.md#show-thread) for the exact contract. The shorter reading view preserves complete URLs and uncertain wrapped headers.
+`show-thread` takes a message ID as the conversation anchor, shows up to 100 archived messages in chronological order, strips quoted history from email, and reports truncation on stderr. Raise `--limit` up to 500, use `--offset` for later pages, or add `--json` for structured output; see the [CLI reference](../cli-reference.md#show-thread) for the exact contract. The shorter reading view preserves complete URLs and uncertain wrapped headers.
 
 ## Semantic and hybrid search
 
