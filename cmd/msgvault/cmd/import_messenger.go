@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/fbmessenger"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 var (
@@ -94,7 +95,8 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 	}
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Importing Facebook Messenger DYI from %s\n", rootDir)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Me: %s\n", importMessengerMe)
+	account := textutil.SanitizeTerminal(importMessengerMe)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Me: %s\n", account)
 	_, _ = fmt.Fprintln(cmd.OutOrStdout())
 
 	summary, err := fbmessenger.ImportDYI(ctx, s, opts)
@@ -142,11 +144,15 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 
   Importing again with a different --me creates a second account and saves the same messages twice.
   If --me was wrong every time you imported into this account, first remove the account with
-  msgvault remove-account, using the same archive as this import. Then import all of its exports
-  again with the correct --me.
+  msgvault remove-account, using the same archive as this import:
+
+    Account: %s
+    Source type: facebook_messenger
+
+  Then import all of its exports again with the correct --me.
 
   Otherwise, keep this account. The export may not include any messages you sent.
-`, importMessengerMe, fbmessenger.Slug(fbmessenger.StripDomain(importMessengerMe)))
+`, importMessengerMe, fbmessenger.Slug(fbmessenger.StripDomain(importMessengerMe)), account)
 	}
 
 	return rebuildCacheAfterWrite(ctx, dbPath, state)
