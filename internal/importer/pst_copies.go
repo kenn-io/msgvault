@@ -87,11 +87,11 @@ func archiveEarlierImages(
 	return errors.Join(err, ctx.Err())
 }
 
-// earlierPstCopy returns compatible copies in visibility order, requiring exact files when saved copies disagree.
+// earlierPstCopy prefers visible copies, then exact files. Disagreeing file sets require an exact match.
 func earlierPstCopy(
 	ctx context.Context, st *store.Store, sourceID int64, archivePrefix string,
 	raw []byte, fallbackDate time.Time,
-) ([]int64, error) {
+) ([]store.PstCopy, error) {
 	rfcID, _, _ := mime.ParseThreadingHeaders(raw)
 	copies, err := st.PstCopiesByMessageIDContext(ctx, sourceID, rfcID, archivePrefix)
 	if err != nil || len(copies) == 0 {
@@ -106,7 +106,7 @@ func earlierPstCopy(
 		return nil, nil
 	}
 	from := parsed.GetFirstFrom().Email
-	ids, exact, files, mixed := []int64{}, []int64{}, [][]mime.Attachment{}, false
+	matches, exact, files, mixed := []store.PstCopy{}, []store.PstCopy{}, [][]mime.Attachment{}, false
 	copies = slices.DeleteFunc(copies, func(c store.PstCopy) bool { return c.SentAt.Time.Unix() != sentAt.Unix() || c.From != from })
 	for _, c := range copies {
 		originals, err := st.GetMessageRawsContext(ctx, []int64{c.ID})
@@ -123,16 +123,16 @@ func earlierPstCopy(
 		hasAll, hasOnly := pstFilesWithin(parsed.Attachments, have), pstFilesWithin(have, parsed.Attachments)
 		if saved.Subject == parsed.Subject && err == nil && originals[c.ID] != nil && slices.EqualFunc(saved.TextParts[:n], parsed.TextParts, func(a, b mime.Attachment) bool { return a.ContentType+a.ContentHash == b.ContentType+b.ContentHash }) && (hasAll || hasOnly) {
 			if hasAll && hasOnly {
-				exact = append(exact, c.ID)
+				exact = append(exact, c)
 			}
 			mixed = mixed || slices.ContainsFunc(files, func(f []mime.Attachment) bool { return !pstFilesWithin(f, have) && !pstFilesWithin(have, f) })
-			ids, files = append(ids, c.ID), append(files, have)
+			matches, files = append(matches, c), append(files, have)
 		}
 	}
-	if mixed { // mixed copies each hold a file the other lacks, so they're different emails
+	if mixed || len(exact) > 0 && exact[0].Hidden == matches[0].Hidden {
 		return exact, nil
 	}
-	return ids, nil
+	return matches, nil
 }
 
 // pstFilesHeld adds to the original's files each row it has no copy left for.

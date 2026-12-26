@@ -19,6 +19,7 @@ type PstCopy struct {
 	ID     int64
 	SentAt sql.NullTime
 	From   string
+	Hidden bool
 }
 
 // PstCopiesByMessageIDContext returns the emails with this Message-ID that PST
@@ -36,10 +37,10 @@ func (s *Store) PstCopiesByMessageIDContext(
 	if !s.IsPostgreSQL() {
 		canonical = []byte(rfcID)
 	}
-	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT id, sent_at, %s FROM messages
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT id, sent_at, %s, deleted_at IS NOT NULL AS hidden FROM messages
 		WHERE %s = ? AND source_id = ? AND message_type = 'email'
 		  AND source_message_id LIKE 'pst-%%' AND source_message_id NOT LIKE ?
-		ORDER BY CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END, id`,
+		ORDER BY hidden, id`,
 		pstCopyFrom, s.dialect.RFC822CanonicalIDExpr("rfc822_message_id")), canonical, sourceID, excludePrefix+"%")
 	if err != nil {
 		return nil, fmt.Errorf("find PST copies: %w", err)
@@ -48,7 +49,7 @@ func (s *Store) PstCopiesByMessageIDContext(
 	var copies []PstCopy
 	for rows.Next() {
 		var c PstCopy
-		if err := rows.Scan(&c.ID, &c.SentAt, &c.From); err != nil {
+		if err := rows.Scan(&c.ID, &c.SentAt, &c.From, &c.Hidden); err != nil {
 			return nil, fmt.Errorf("scan PST copy: %w", err)
 		}
 		copies = append(copies, c)
