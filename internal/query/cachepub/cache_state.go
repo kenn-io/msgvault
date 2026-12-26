@@ -18,37 +18,12 @@ import (
 )
 
 // CacheSchemaVersion is the sole schema compatibility version shared by the
-// cache publisher and analytical readers. Version 15 adds the compact
-// relationship activity, people, domain, and daily read model; version 16
-// adds has_attachments to the relationship activity dataset; version 17 adds
-// the envelope address snapshot (email_address) to message_recipients; version
-// 18 adds participant-directory revision tracking; version 19 exports
-// attachment_metadata for raw attachment queries; version 20 rebuilds
-// relationship activity with message-relative owner attribution; version 21
-// preserves the exact message-relative owner participant in message Parquet;
-// version 22 adds message_type to logical relationship activity and derived
-// meeting_count fields to relationship people and their source rollups;
-// version 23 adds typed search primitives to relationship people for bounded,
-// explainable contact completion without reopening archive tables; version 24
-// adds graph-relative current and annual relationship temperature summaries to
-// the compact relationship people dataset; version 25 adds the scalar list_id
-// message dimension; version 26 adds envelope_address (the header address as
-// recorded, NULL when absent) to message_recipients and makes email_address
-// the resolved recipient address (envelope, else participant), never an empty
-// string. Version 27 adds curated person display names.
-// Version 28 projects RFC Message-ID into every messages cache shard.
-// Version 29 persists compact logical and temperature contributions so
-// incremental builds can update them without rescanning expanded activity.
-// Version 30 stores direct activity edges and expands conversation membership
-// from the current roster when queried.
-// Version 31 adds the message account_address and account_path projection.
-// Version 32 marks merged archive-only messages so deletion preflight counts
-// only messages that can still be deleted from their source.
-// Version 33 flags unsent messages in the relationship activity dataset.
-// Version 34 carries hidden_text_present in message rows.
-// Version 35 excludes unlinked calendar rooms from derived people and domains.
-// Schema bumps force a full rebuild before readers use an older publication,
-// so committed caches never mix shards of different shapes.
+// cache publisher and analytical readers. Schema bumps force a full rebuild
+// before readers use an older publication, so committed caches never mix shards
+// of different shapes.
+//
+// Add a line for each new version. Two branches that take the same number then
+// conflict instead of merging silently.
 // Version 36 rebuilds sender projections for relayed authors.
 // Version 37 retains email invitation edges while marking them as non-activity.
 // Version 38 stores resolved meeting groups and each person's owning transcript for meeting counts.
