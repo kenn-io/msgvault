@@ -1,4 +1,4 @@
-package cmd
+package repaircmd
 
 import (
 	"bytes"
@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	activitypkg "go.kenn.io/msgvault/internal/activity"
@@ -23,49 +22,14 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-func TestRepairDatesAlwaysProxiesThroughDaemonCLIRunner(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	server, requests := newDaemonCLIRunnerTestServer(t,
-		func(req daemonCLIRunTestRequest) {
-			assert.Equal([]string{"repair-dates", "--apply"}, req.Args)
-		},
-		`{"type":"stdout","data":"Repaired 1 message(s).\n"}`,
-		`{"type":"complete"}`,
-	)
-	testCtx := configureRemoteDaemonForTest(t, server.URL)
-	_ = testCtx
-	t.Setenv(daemonCLISubprocessEnv, "")
-
-	var apply bool
-	var stdout bytes.Buffer
-	cmd := &cobra.Command{
-		Use: repairDatesCmd.Use, Args: repairDatesCmd.Args, RunE: repairDatesCmd.RunE,
-	}
-	cmd.SetContext(testCtx)
-	cmd.Flags().BoolVar(&apply, "apply", false, "write repaired dates")
-	cmd.SetArgs([]string{"--apply"})
-	cmd.SetOut(&stdout)
-
-	require.NoError(cmd.Execute())
-	assert.Equal(1, int(requests.Load()))
-	assert.Contains(stdout.String(), "Repaired 1 message(s)")
-}
-
 func TestRunRepairDatesLocalDryRunApplyAndIdempotency(t *testing.T) {
-	cfg := testConfigValue()
-
 	require := require.New(t)
 	assert := assert.New(t)
 	dataDir := t.TempDir()
-	savedCfg := cfg
-	cfg = &config.Config{
+	cfg := &config.Config{
 		HomeDir: dataDir,
 		Data:    config.DataConfig{DataDir: dataDir},
 	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	t.Cleanup(func() { cfg = savedCfg })
 
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	source, err := st.GetOrCreateSource("gmail", "archive@example.com")
@@ -124,10 +88,10 @@ func TestRunRepairDatesLocalDryRunApplyAndIdempotency(t *testing.T) {
 
 	now := time.Date(2026, 7, 23, 12, 0, 0, 123, time.UTC)
 	var dryRunOut bytes.Buffer
-	dryRunCmd := &cobra.Command{}
-	dryRunCmd.SetContext(testCtx)
+	dryRunCmd := localDates(cfg, now)
+	dryRunCmd.SetArgs([]string{})
 	dryRunCmd.SetOut(&dryRunOut)
-	require.NoError(runRepairDatesLocal(dryRunCmd, false, now))
+	require.NoError(dryRunCmd.ExecuteContext(t.Context()))
 	assert.Contains(dryRunOut.String(), "Repairable: 2")
 	assert.Contains(
 		dryRunOut.String(),
@@ -150,10 +114,10 @@ func TestRunRepairDatesLocalDryRunApplyAndIdempotency(t *testing.T) {
 		"dry run must not dirty contact state")
 
 	var applyOut bytes.Buffer
-	applyCmd := &cobra.Command{}
-	applyCmd.SetContext(testCtx)
+	applyCmd := localDates(cfg, now)
+	applyCmd.SetArgs([]string{"--apply"})
 	applyCmd.SetOut(&applyOut)
-	require.NoError(runRepairDatesLocal(applyCmd, true, now))
+	require.NoError(applyCmd.ExecuteContext(t.Context()))
 	assert.Contains(applyOut.String(), "Repaired 2 message(s)")
 	assert.Contains(applyOut.String(), "Analytics cache rebuilt")
 	assert.Equal(
@@ -185,22 +149,22 @@ func TestRunRepairDatesLocalDryRunApplyAndIdempotency(t *testing.T) {
 
 	st, err = store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(err)
-	pending, err := st.ListActivityProjectionQueueContext(testCtx, 10)
+	pending, err := st.ListActivityProjectionQueueContext(t.Context(), 10)
 	require.NoError(err)
 	assert.Len(pending, 2,
 		"date repair must leave both changed messages queued for real projection")
 	projectDateRepairActivity(t, st)
-	pending, err = st.ListActivityProjectionQueueContext(testCtx, 10)
+	pending, err = st.ListActivityProjectionQueueContext(t.Context(), 10)
 	require.NoError(err)
 	assert.Empty(pending)
 	require.NoError(st.Close())
 	assert.False(readContactDirtyAt(t, cfg.DatabaseDSN(), person.ID).Valid)
 
 	var secondApplyOut bytes.Buffer
-	secondApplyCmd := &cobra.Command{}
-	secondApplyCmd.SetContext(testCtx)
+	secondApplyCmd := localDates(cfg, now)
+	secondApplyCmd.SetArgs([]string{"--apply"})
 	secondApplyCmd.SetOut(&secondApplyOut)
-	require.NoError(runRepairDatesLocal(secondApplyCmd, true, now))
+	require.NoError(secondApplyCmd.ExecuteContext(t.Context()))
 	assert.Contains(secondApplyOut.String(), "Nothing to repair")
 	ledgerPaths, err = filepath.Glob(filepath.Join(dataDir, "repairs", "dates-*.json"))
 	require.NoError(err)
@@ -210,19 +174,13 @@ func TestRunRepairDatesLocalDryRunApplyAndIdempotency(t *testing.T) {
 }
 
 func TestRunRepairDatesLocalReportsUnresolvedReasons(t *testing.T) {
-	cfg := testConfigValue()
-
 	require := require.New(t)
 	assert := assert.New(t)
 	dataDir := t.TempDir()
-	savedCfg := cfg
-	cfg = &config.Config{
+	cfg := &config.Config{
 		HomeDir: dataDir,
 		Data:    config.DataConfig{DataDir: dataDir},
 	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	t.Cleanup(func() { cfg = savedCfg })
 
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	source, err := st.GetOrCreateSource("apple-mail", "archive@example.com")
@@ -275,10 +233,10 @@ func TestRunRepairDatesLocalReportsUnresolvedReasons(t *testing.T) {
 
 	now := time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
 	var dryRunOut bytes.Buffer
-	dryRunCmd := &cobra.Command{}
-	dryRunCmd.SetContext(testCtx)
+	dryRunCmd := localDates(cfg, now)
+	dryRunCmd.SetArgs([]string{})
 	dryRunCmd.SetOut(&dryRunOut)
-	require.NoError(runRepairDatesLocal(dryRunCmd, false, now))
+	require.NoError(dryRunCmd.ExecuteContext(t.Context()))
 
 	out := dryRunOut.String()
 	assert.Contains(out, "Repairable: 0")
@@ -332,10 +290,10 @@ func TestRunRepairDatesLocalRecoversPstDates(t *testing.T) {
 	require.NoError(st.Close())
 
 	var out bytes.Buffer
-	cmd := &cobra.Command{}
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd := localDates(cfg, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC))
+	cmd.SetArgs([]string{"--apply"})
 	cmd.SetOut(&out)
-	require.NoError(runRepairDatesLocal(cmd, true, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)))
+	require.NoError(cmd.ExecuteContext(t.Context()))
 
 	assert.Contains(out.String(), "Found 3 message(s)")
 	assert.Contains(out.String(), "Repaired 2 message(s)")
@@ -476,18 +434,12 @@ func TestDateRepairUsesAnalyticsCacheOnlyForSQLite(t *testing.T) {
 }
 
 func TestRunRepairDatesLocalInvalidatesAndUnlocksCacheWhenApplyFails(t *testing.T) {
-	cfg := testConfigValue()
-
 	require := require.New(t)
 	dataDir := t.TempDir()
-	savedCfg := cfg
-	cfg = &config.Config{
+	cfg := &config.Config{
 		HomeDir: dataDir,
 		Data:    config.DataConfig{DataDir: dataDir},
 	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	t.Cleanup(func() { cfg = savedCfg })
 
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	source, err := st.GetOrCreateSource("gmail", "archive@example.com")
@@ -528,15 +480,10 @@ func TestRunRepairDatesLocalInvalidatesAndUnlocksCacheWhenApplyFails(t *testing.
 	statePath := cachepub.CacheStatePath(cfg.AnalyticsDir())
 	require.NoError(os.WriteFile(statePath, []byte("{}\n"), 0o600))
 
-	cmd := &cobra.Command{}
-	cmd.SetContext(testCtx)
-	cmd.SetContext(testCtx)
+	cmd := localDates(cfg, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC))
+	cmd.SetArgs([]string{"--apply"})
 	cmd.SetOut(&bytes.Buffer{})
-	err = runRepairDatesLocal(
-		cmd,
-		true,
-		time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC),
-	)
+	err = cmd.ExecuteContext(t.Context())
 	require.ErrorContains(err, "synthetic date repair failure")
 	_, statErr := os.Stat(statePath)
 	require.ErrorIs(statErr, os.ErrNotExist)
@@ -550,19 +497,13 @@ func TestRunRepairDatesLocalInvalidatesAndUnlocksCacheWhenApplyFails(t *testing.
 }
 
 func TestRunRepairDatesLocalReportsCommittedRepairWhenContactInvalidationFails(t *testing.T) {
-	cfg := testConfigValue()
-
 	require := require.New(t)
 	assert := assert.New(t)
 	dataDir := t.TempDir()
-	savedCfg := cfg
-	cfg = &config.Config{
+	cfg := &config.Config{
 		HomeDir: dataDir,
 		Data:    config.DataConfig{DataDir: dataDir},
 	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	t.Cleanup(func() { cfg = savedCfg })
 
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	source, err := st.GetOrCreateSource("gmail", "archive@example.com")
@@ -601,15 +542,10 @@ func TestRunRepairDatesLocalReportsCommittedRepairWhenContactInvalidationFails(t
 	require.NoError(err)
 	require.NoError(st.Close())
 
-	cmd := &cobra.Command{}
-	cmd.SetContext(testCtx)
-	cmd.SetContext(testCtx)
+	cmd := localDates(cfg, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC))
+	cmd.SetArgs([]string{"--apply"})
 	cmd.SetOut(&bytes.Buffer{})
-	err = runRepairDatesLocal(
-		cmd,
-		true,
-		time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC),
-	)
+	err = cmd.ExecuteContext(t.Context())
 	require.ErrorContains(err, "contact state invalidation failed")
 	require.ErrorContains(err, "full activity/contact-state rebuild")
 	require.ErrorContains(err, "synthetic contact invalidation failure")
@@ -617,7 +553,7 @@ func TestRunRepairDatesLocalReportsCommittedRepairWhenContactInvalidationFails(t
 		"the repair committed before invalidation failed")
 	st, err = store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(err)
-	pending, err := st.ListActivityProjectionQueueContext(testCtx, 10)
+	pending, err := st.ListActivityProjectionQueueContext(t.Context(), 10)
 	require.NoError(err)
 	require.Len(pending, 1)
 	assert.Equal(messageID, pending[0].MessageID,

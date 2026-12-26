@@ -1,4 +1,4 @@
-package cmd
+package repaircmd
 
 import (
 	"errors"
@@ -10,11 +10,11 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func newRepairLabelsCmd() *cobra.Command {
+func (c Commands) Labels() *cobra.Command {
 	var apply bool
 	cmd := &cobra.Command{
 		Use:     "repair-labels [identifier] [--apply]",
-		PreRunE: refuseBlankSelector("identifier"),
+		PreRunE: c.CheckIdentifier,
 		Short:   "Rebuild IMAP message labels from stored mailbox memberships",
 		Long: `Rebuild each IMAP source's message labels from its stored
 imap_message_memberships rows — the same rebuild a full mailbox enumeration
@@ -35,32 +35,31 @@ Examples:
   msgvault repair-labels --apply`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobra(cmd, args)
+			if !c.IsSubprocess() {
+				return c.Proxy(cmd, args)
 			}
 			only := ""
 			if len(args) == 1 {
 				only = strings.TrimSpace(args[0])
 			}
-			return runRepairLabelsLocal(cmd, only, apply)
+			return c.runLabels(cmd, only, apply)
 		},
 	}
 	cmd.Flags().BoolVar(&apply, "apply", false, "write repaired labels to the archive")
 	return cmd
 }
 
-func runRepairLabelsLocal(cmd *cobra.Command, only string, apply bool) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
+func (c Commands) runLabels(cmd *cobra.Command, only string, apply bool) error {
+	rt, err := c.Local(cmd)
+	if err != nil {
+		return err
 	}
-	cfg := state.cfg
 	// A dry run still needs a writable connection: RepairIMAPSourceLabels
 	// plans by writing inside a transaction and rolling it back, the same
 	// idiom the store package uses elsewhere for a dry-run plan (see
 	// errAttributeDryRun) — a read-only connection would reject the writes
 	// outright before rollback ever came into it.
-	st, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
+	st, cleanup, err := rt.OpenWritable(cmd.Context())
 	if err != nil {
 		return fmt.Errorf("open archive for label repair: %w", err)
 	}
@@ -68,7 +67,7 @@ func runRepairLabelsLocal(cmd *cobra.Command, only string, apply bool) error {
 
 	var sources []*store.Source
 	if only == "" {
-		sources, err = st.ListSourcesContext(cmd.Context(), sourceTypeIMAP)
+		sources, err = st.ListSourcesContext(cmd.Context(), "imap")
 		if err != nil {
 			return fmt.Errorf("list IMAP sources: %w", err)
 		}
@@ -79,7 +78,7 @@ func runRepairLabelsLocal(cmd *cobra.Command, only string, apply bool) error {
 		// remove-account and repair-identity do — and fail loudly on no
 		// match instead of silently repairing nothing.
 		source, err := sourceops.ResolveExactOne(st, sourceops.Selector{
-			Account: only, SourceType: sourceTypeIMAP,
+			Account: only, SourceType: "imap",
 		})
 		if err != nil {
 			return err
@@ -128,12 +127,8 @@ func runRepairLabelsLocal(cmd *cobra.Command, only string, apply bool) error {
 	if !apply {
 		return runErr
 	}
-	if cacheErr := rebuildCacheAfterWrite(cmd.Context(), cfg.DatabaseDSN(), state); cacheErr != nil {
+	if cacheErr := rt.Refresh(cmd.Context()); cacheErr != nil {
 		return errors.Join(runErr, cacheErr)
 	}
 	return runErr
-}
-
-func init() {
-	rootCmd.AddCommand(newRepairLabelsCmd())
 }

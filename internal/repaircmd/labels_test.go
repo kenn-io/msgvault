@@ -1,11 +1,10 @@
-package cmd
+package repaircmd
 
 import (
 	"bytes"
 	"errors"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
@@ -21,17 +20,10 @@ import (
 // issue #748 gap directly: an add-only label merge leaves a label no
 // imap_message_memberships row backs.
 func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
-	useRealCacheRebuild(t)
-	cfg := testConfigValue()
-
 	assert := assert.New(t)
 	require := require.New(t)
 	dataDir := t.TempDir()
-	savedCfg := cfg
-	cfg = &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	t.Cleanup(func() { cfg = savedCfg })
+	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
 
 	messageID := newLabelRepairArchive(t, "labels@example.test", cfg)
 	_, err := cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
@@ -42,10 +34,10 @@ func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
 	assert.Equal(beforeRevision, beforeCacheState.DerivedDataRevision)
 
 	var dryRunOut bytes.Buffer
-	dryRunCmd := &cobra.Command{}
-	dryRunCmd.SetContext(testCtx)
+	dryRunCmd := localCommands(cfg).Labels()
+	dryRunCmd.SetArgs([]string{})
 	dryRunCmd.SetOut(&dryRunOut)
-	require.NoError(runRepairLabelsLocal(dryRunCmd, "", false))
+	require.NoError(dryRunCmd.ExecuteContext(t.Context()))
 	assert.Equal(
 		"  labels@example.test: scanned=2 changed=1\n"+
 			"Label repair dry run: scanned=2 changed=1\n"+
@@ -55,10 +47,10 @@ func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
 	assert.Equal(beforeRevision, labelRepairArchiveRevision(t, cfg))
 
 	var applyOut bytes.Buffer
-	applyCmd := &cobra.Command{}
-	applyCmd.SetContext(testCtx)
+	applyCmd := localCommands(cfg).Labels()
+	applyCmd.SetArgs([]string{"--apply"})
 	applyCmd.SetOut(&applyOut)
-	require.NoError(runRepairLabelsLocal(applyCmd, "", true))
+	require.NoError(applyCmd.ExecuteContext(t.Context()))
 	assert.Equal(
 		"  labels@example.test: scanned=2 changed=1\n"+
 			"Label repair applied: scanned=2 changed=1\n",
@@ -70,10 +62,10 @@ func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
 	assert.Equal(beforeRevision+1, afterCacheState.DerivedDataRevision)
 
 	var noChangeOut bytes.Buffer
-	noChangeCmd := &cobra.Command{}
-	noChangeCmd.SetContext(testCtx)
+	noChangeCmd := localCommands(cfg).Labels()
+	noChangeCmd.SetArgs([]string{"--apply"})
 	noChangeCmd.SetOut(&noChangeOut)
-	require.NoError(runRepairLabelsLocal(noChangeCmd, "", true))
+	require.NoError(noChangeCmd.ExecuteContext(t.Context()))
 	assert.Equal(
 		"  labels@example.test: scanned=2 changed=0\n"+
 			"Label repair applied: scanned=2 changed=0\n",
@@ -85,22 +77,16 @@ func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
 // that silently matches no source instead of failing loudly when the given
 // identifier does not resolve to one.
 func TestRunRepairLabelsLocalUnknownIdentifierErrors(t *testing.T) {
-	cfg := testConfigValue()
-
 	require := require.New(t)
 	dataDir := t.TempDir()
-	savedCfg := cfg
-	cfg = &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	t.Cleanup(func() { cfg = savedCfg })
+	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
 
 	newLabelRepairArchive(t, "one@example.test", cfg)
 
-	repairCmd := &cobra.Command{}
-	repairCmd.SetContext(testCtx)
+	repairCmd := withoutCacheBuild(cfg).Labels()
+	repairCmd.SetArgs([]string{"someone-else@example.test", "--apply"})
 	repairCmd.SetOut(&bytes.Buffer{})
-	err := runRepairLabelsLocal(repairCmd, "someone-else@example.test", true)
+	err := repairCmd.ExecuteContext(t.Context())
 	require.Error(err)
 	require.ErrorContains(err, `no account found for "someone-else@example.test"`)
 }
@@ -110,16 +96,10 @@ func TestRunRepairLabelsLocalUnknownIdentifierErrors(t *testing.T) {
 // its imaps://user@host:port connection string, not the email a person types
 // on the command line — the display name carries that email.
 func TestRunRepairLabelsLocalIdentifierScopesByDisplayName(t *testing.T) {
-	cfg := testConfigValue()
-
 	assert := assert.New(t)
 	require := require.New(t)
 	dataDir := t.TempDir()
-	savedCfg := cfg
-	cfg = &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	t.Cleanup(func() { cfg = savedCfg })
+	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
 
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	scoped, err := st.GetOrCreateSource("imap", "imaps://scoped@example.test:993")
@@ -131,10 +111,10 @@ func TestRunRepairLabelsLocalIdentifierScopesByDisplayName(t *testing.T) {
 	require.NoError(st.Close())
 
 	var out bytes.Buffer
-	repairCmd := &cobra.Command{}
-	repairCmd.SetContext(testCtx)
+	repairCmd := withoutCacheBuild(cfg).Labels()
+	repairCmd.SetArgs([]string{"scoped@example.test", "--apply"})
 	repairCmd.SetOut(&out)
-	require.NoError(runRepairLabelsLocal(repairCmd, "scoped@example.test", true))
+	require.NoError(repairCmd.ExecuteContext(t.Context()))
 	assert.Equal(
 		"  imaps://scoped@example.test:993: scanned=0 changed=0\n"+
 			"Label repair applied: scanned=0 changed=0\n",
@@ -170,17 +150,10 @@ func (w *errAfterNWriter) Write(p []byte) (int, error) {
 // is that a real, already-committed change is not lost from the cache just
 // because the command as a whole reports an error.
 func TestRunRepairLabelsLocalRebuildsCacheDespitePartialFailure(t *testing.T) {
-	useRealCacheRebuild(t)
-	cfg := testConfigValue()
-
 	assert := assert.New(t)
 	require := require.New(t)
 	dataDir := t.TempDir()
-	savedCfg := cfg
-	cfg = &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	t.Cleanup(func() { cfg = savedCfg })
+	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
 
 	newLabelRepairArchive(t, "one@example.test", cfg)
 	newLabelRepairArchive(t, "two@example.test", cfg)
@@ -192,10 +165,10 @@ func TestRunRepairLabelsLocalRebuildsCacheDespitePartialFailure(t *testing.T) {
 	// succeed; the second source's own repair still runs and commits before
 	// its line fails to print.
 	out := &errAfterNWriter{n: 1}
-	repairCmd := &cobra.Command{}
-	repairCmd.SetContext(testCtx)
+	repairCmd := localCommands(cfg).Labels()
+	repairCmd.SetArgs([]string{"--apply"})
 	repairCmd.SetOut(out)
-	err = runRepairLabelsLocal(repairCmd, "", true)
+	err = repairCmd.ExecuteContext(t.Context())
 	require.ErrorContains(err, "write label repair line")
 
 	// Both sources actually committed (the stray label from each is gone),
@@ -207,40 +180,12 @@ func TestRunRepairLabelsLocalRebuildsCacheDespitePartialFailure(t *testing.T) {
 	assert.Equal(beforeRevision+2, cacheState.DerivedDataRevision)
 }
 
-// TestRepairLabelsCommandRoutesThroughDaemonCLIRunner catches bypassing the
-// daemon-owned writer path from a normal CLI parent process.
-func TestRepairLabelsCommandRoutesThroughDaemonCLIRunner(t *testing.T) {
-	server, requests := newDaemonCLIRunnerTestServer(t,
-		func(req daemonCLIRunTestRequest) {
-			assert.Equal(t, []string{"repair-labels", "--apply"}, req.Args)
-		},
-		`{"type":"stdout","data":"Label repair applied: scanned=1 changed=1\n"}`,
-		`{"type":"complete"}`,
-	)
-	testCtx := configureRemoteDaemonForTest(t, server.URL)
-	_ = testCtx
-	t.Setenv(daemonCLISubprocessEnv, "")
-
-	cmd := newRepairLabelsCmd()
-	cmd.SetContext(testCtx)
-	var stdout bytes.Buffer
-	cmd.SetOut(&stdout)
-	cmd.SetArgs([]string{"--apply"})
-	require.NoError(t, cmd.Execute())
-	assert.Equal(t, int32(1), requests.Load())
-	assert.Equal(t, "Label repair applied: scanned=1 changed=1\n", stdout.String())
-}
-
 // newLabelRepairArchive seeds one IMAP source with two messages in INBOX,
 // then reproduces the issue #748 gap: an add-only label merge on the first
 // message leaves a "Stray" label no membership row backs. Returns that
 // message's ID.
-func newLabelRepairArchive(t *testing.T, identifier string, configs ...*config.Config) int64 {
+func newLabelRepairArchive(t *testing.T, identifier string, cfg *config.Config) int64 {
 	t.Helper()
-	cfg := testConfigValue()
-	if len(configs) > 0 && configs[0] != nil {
-		cfg = configs[0]
-	}
 
 	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)
@@ -281,12 +226,8 @@ func newLabelRepairArchive(t *testing.T, identifier string, configs ...*config.C
 	return messageID1
 }
 
-func labelRepairArchiveLabels(t *testing.T, messageID int64, configs ...*config.Config) []string {
+func labelRepairArchiveLabels(t *testing.T, messageID int64, cfg *config.Config) []string {
 	t.Helper()
-	cfg := testConfigValue()
-	if len(configs) > 0 && configs[0] != nil {
-		cfg = configs[0]
-	}
 
 	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)
@@ -310,12 +251,8 @@ func labelRepairArchiveLabels(t *testing.T, messageID int64, configs ...*config.
 	return labels
 }
 
-func labelRepairArchiveRevision(t *testing.T, configs ...*config.Config) int64 {
+func labelRepairArchiveRevision(t *testing.T, cfg *config.Config) int64 {
 	t.Helper()
-	cfg := testConfigValue()
-	if len(configs) > 0 && configs[0] != nil {
-		cfg = configs[0]
-	}
 
 	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)

@@ -1,8 +1,7 @@
-package cmd
+package repaircmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 
@@ -10,7 +9,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func newRepairAttachmentRolesCmd() *cobra.Command {
+func (c Commands) AttachmentRoles() *cobra.Command {
 	return &cobra.Command{
 		Use:   "repair-attachment-roles",
 		Short: "Classify older email attachments",
@@ -24,26 +23,26 @@ Changes are written immediately. Interrupted runs resume from saved progress;
 completed runs return at once. The command works entirely offline.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobra(cmd, args)
+			if !c.IsSubprocess() {
+				return c.Proxy(cmd, args)
 			}
-			return runRepairAttachmentRolesLocal(cmd)
+			return c.runAttachmentRoles(cmd)
 		},
 	}
 }
 
-func runRepairAttachmentRolesLocal(cmd *cobra.Command) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
+func (c Commands) runAttachmentRoles(cmd *cobra.Command) error {
+	rt, err := c.Local(cmd)
+	if err != nil {
+		return err
 	}
-	st, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
+	st, cleanup, err := rt.OpenWritable(cmd.Context())
 	if err != nil {
 		return fmt.Errorf("open archive for attachment role repair: %w", err)
 	}
 	defer cleanup()
 
-	summary, err := repairHistoricalAttachmentRoles(cmd.Context(), st, repairLogger(state.logger))
+	summary, err := repairHistoricalAttachmentRoles(cmd.Context(), st, rt.Logger)
 	if err != nil {
 		return err
 	}
@@ -87,8 +86,4 @@ func repairHistoricalAttachmentRoles(
 			return summary, nil
 		}
 	}
-}
-
-func init() {
-	rootCmd.AddCommand(newRepairAttachmentRolesCmd())
 }

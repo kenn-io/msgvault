@@ -1,4 +1,4 @@
-package cmd
+package repaircmd
 
 import (
 	"compress/zlib"
@@ -13,7 +13,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/calsync"
 	"go.kenn.io/msgvault/internal/config"
@@ -23,50 +22,11 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-var repairEncodingCmd = &cobra.Command{
-	Use:   "repair-encoding",
-	Short: "Repair invalid UTF-8 encoding in message text fields",
-	Long: `Scan for messages with invalid UTF-8 and repair them.
-
-This command repairs invalid UTF-8 in:
-- Subject
-- Body text
-- Body HTML
-- Snippet
-- Participant display names, email addresses, and domains
-- Conversation titles and source IDs
-- Label names and attachment filenames
-
-For each invalid field, it:
-1. Re-parses the raw MIME data to extract text with proper charset handling
-2. If re-parsing fails, attempts charset detection (Windows-1252, Latin-1, etc.)
-3. As a last resort, replaces invalid bytes with the replacement character
-
-Invalid RFC 822 Message-ID values are reported and left unchanged because
-replacing bytes could make distinct identifiers collide. Recover their
-original values separately from a verified source. The analytics cache
-exports invalid Message-IDs as NULL.
-
-This is useful after a sync that may have produced invalid UTF-8 due to
-charset detection issues in the MIME parser.`,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if isDaemonCLISubprocess() {
-			return runRepairEncodingLocal(cmd)
-		}
-		return runRepairEncodingHTTP(cmd)
-	},
-}
-
-func runRepairEncodingLocal(cmd *cobra.Command) (runErr error) {
-	ctx := cmd.Context()
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	cfg := state.cfg
-	logger := state.logger
-
-	s, cleanup, err := openWritableStoreAndInitForInvocation(ctx, state)
+// RepairEncoding corrects damaged text and refreshes derived data for committed repairs.
+func (rt Runtime) RepairEncoding(ctx context.Context) (runErr error) {
+	cfg := rt.Config
+	logger := rt.Logger
+	s, cleanup, err := rt.OpenWritable(ctx)
 	if err != nil {
 		return err
 	}
@@ -230,13 +190,6 @@ type repairStats struct {
 	skippedRows   int
 }
 
-func repairLogger(logger *slog.Logger) *slog.Logger {
-	if logger != nil {
-		return logger
-	}
-	return slog.New(slog.DiscardHandler)
-}
-
 // repairEncoding runs all repair passes over s and returns the IDs of
 // messages whose embedding inputs (subject, body_text, or body_html)
 // were modified. Callers reset embed_gen to NULL (via s.ResetEmbedGen) on
@@ -245,7 +198,6 @@ func repairLogger(logger *slog.Logger) *slog.Logger {
 // are NOT included because the embedder doesn't read snippet. On error it
 // still returns the IDs from repair batches that committed before the failure.
 func repairEncoding(ctx context.Context, s *store.Store, logger *slog.Logger) (reembedNeededIDs []int64, err error) {
-	logger = repairLogger(logger)
 	stats := &repairStats{}
 
 	// Repair message text fields
@@ -331,7 +283,6 @@ func repairEncoding(ctx context.Context, s *store.Store, logger *slog.Logger) (r
 var repairEncodingBatchSize = 1000
 
 func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats, logger *slog.Logger) (reembedNeededIDs []int64, err error) {
-	logger = repairLogger(logger)
 	fmt.Println("Scanning messages for invalid UTF-8...")
 
 	db := s.DB()
@@ -563,7 +514,6 @@ func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats
 const participantDisplayNameRepairSQL = "UPDATE participants SET display_name = ? WHERE id = ?"
 
 func repairDisplayNames(ctx context.Context, s *store.Store, stats *repairStats, logger *slog.Logger) error {
-	logger = repairLogger(logger)
 	// Repair display names in both message_recipients and participants tables
 	tables := []struct {
 		name       string
@@ -726,7 +676,6 @@ func repairDisplayNameTable(ctx context.Context, s *store.Store, tableName, quer
 // the final message state. The compare-and-set store update preserves a
 // preview changed after this scan and makes a failed run safe to retry.
 func repairConversationPreviews(ctx context.Context, s *store.Store, stats *repairStats, logger *slog.Logger) error {
-	logger = repairLogger(logger)
 	fmt.Println("Scanning conversations.last_message_preview for invalid UTF-8...")
 
 	type previewRepair struct {
@@ -782,7 +731,6 @@ func repairConversationPreviews(ctx context.Context, s *store.Store, stats *repa
 
 // repairOtherStrings repairs other string fields that could have encoding issues.
 func repairOtherStrings(ctx context.Context, s *store.Store, stats *repairStats, logger *slog.Logger) error {
-	logger = repairLogger(logger)
 	// Tables and columns to repair
 	tables := []struct {
 		name       string
@@ -954,8 +902,4 @@ func (r *byteReader) Read(p []byte) (n int, err error) {
 	n = copy(p, r.data[r.pos:])
 	r.pos += n
 	return n, nil
-}
-
-func init() {
-	rootCmd.AddCommand(repairEncodingCmd)
 }

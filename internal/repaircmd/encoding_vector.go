@@ -1,6 +1,6 @@
 //go:build sqlite_vec || pgvector
 
-package cmd
+package repaircmd
 
 import (
 	"context"

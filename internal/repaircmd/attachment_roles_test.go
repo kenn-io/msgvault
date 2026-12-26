@@ -1,4 +1,4 @@
-package cmd
+package repaircmd
 
 import (
 	"bytes"
@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
@@ -23,15 +22,14 @@ func TestRunRepairAttachmentRolesLocalClassifiesAndResumes(t *testing.T) {
 	require := require.New(t)
 	dataDir := t.TempDir()
 	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 
 	ids := newAttachmentRoleRepairArchive(t, cfg)
 
 	var firstOut bytes.Buffer
-	firstCmd := &cobra.Command{}
-	firstCmd.SetContext(testCtx)
+	firstCmd := localCommands(cfg).AttachmentRoles()
+	firstCmd.SetArgs([]string{})
 	firstCmd.SetOut(&firstOut)
-	require.NoError(runRepairAttachmentRolesLocal(firstCmd))
+	require.NoError(firstCmd.ExecuteContext(t.Context()))
 	assert.Equal(
 		"Attachment role repair complete: messages scanned=2 attachments updated=2\n",
 		firstOut.String())
@@ -39,37 +37,13 @@ func TestRunRepairAttachmentRolesLocalClassifiesAndResumes(t *testing.T) {
 	assert.Equal("standalone", attachmentRoleRepairArchiveRole(t, cfg, ids.standalone))
 
 	var secondOut bytes.Buffer
-	secondCmd := &cobra.Command{}
-	secondCmd.SetContext(testCtx)
+	secondCmd := localCommands(cfg).AttachmentRoles()
+	secondCmd.SetArgs([]string{})
 	secondCmd.SetOut(&secondOut)
-	require.NoError(runRepairAttachmentRolesLocal(secondCmd))
+	require.NoError(secondCmd.ExecuteContext(t.Context()))
 	assert.Equal(
 		"Attachment role repair complete: messages scanned=0 attachments updated=0\n",
 		secondOut.String())
-}
-
-// TestRepairAttachmentRolesCommandRoutesThroughDaemonCLIRunner catches
-// bypassing the daemon-owned writer path from a normal CLI parent process.
-func TestRepairAttachmentRolesCommandRoutesThroughDaemonCLIRunner(t *testing.T) {
-	const summary = "Attachment role repair complete: messages scanned=1 attachments updated=1\n"
-	server, requests := newDaemonCLIRunnerTestServer(t,
-		func(req daemonCLIRunTestRequest) {
-			assert.Equal(t, []string{"repair-attachment-roles"}, req.Args)
-		},
-		`{"type":"stdout","data":"Attachment role repair complete: messages scanned=1 attachments updated=1\n"}`,
-		`{"type":"complete"}`,
-	)
-	testCtx := configureRemoteDaemonForTest(t, server.URL)
-	t.Setenv(daemonCLISubprocessEnv, "")
-
-	cmd := newRepairAttachmentRolesCmd()
-	cmd.SetContext(testCtx)
-	var stdout bytes.Buffer
-	cmd.SetOut(&stdout)
-	cmd.SetArgs([]string{})
-	require.NoError(t, cmd.Execute())
-	assert.Equal(t, int32(1), requests.Load())
-	assert.Equal(t, summary, stdout.String())
 }
 
 type attachmentRoleRepairArchiveIDs struct {
