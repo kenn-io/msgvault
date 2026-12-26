@@ -57,58 +57,49 @@ func saveMessengerState(t *testing.T) func() {
 func TestImportMessenger_JSON_EndToEnd(t *testing.T) {
 	markDaemonCLISubprocessForTest(t)
 
-	require := require.New(t)
-	assert := assert.New(t)
-	tmp := t.TempDir()
-	t.Cleanup(saveMessengerState(t))
-
-	fixture, err := filepath.Abs("../../../internal/fbmessenger/testdata/json_simple")
-	require.NoError(err)
-
-	var stdout bytes.Buffer
-	rootCmd.SetOut(&stdout)
-	rootCmd.SetErr(io.Discard)
-	rootCmd.SetArgs([]string{
-		"--home", tmp,
-		"import-messenger",
-		"--me", "test.user@facebook.messenger",
-		fixture,
-	})
-	require.NoError(rootCmd.ExecuteContext(t.Context()), "import-messenger")
-	assert.Contains(stdout.String(), "Import complete", "stdout missing Import complete")
-	assert.NotContains(stdout.String(), "remove-account")
-
-	st, err := store.Open(filepath.Join(tmp, "msgvault.db"))
-	require.NoError(err, "open store")
-	t.Cleanup(func() { _ = st.Close() })
-
-	var n int
-	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages WHERE message_type='fbmessenger'").Scan(&n))
-	assert.Equal(4, n, "messages")
-	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM participants WHERE email_address='test.user@facebook.messenger'").Scan(&n))
-	assert.Equal(1, n, "self participant count")
-}
-
-func TestImportMessenger_UnmatchedMeWarnsBeforeReimport(t *testing.T) {
-	markDaemonCLISubprocessForTest(t)
-	t.Cleanup(saveMessengerState(t))
 	fixture, err := filepath.Abs("../../../internal/fbmessenger/testdata/json_simple")
 	require.NoError(t, err)
 
-	var stdout bytes.Buffer
-	rootCmd.SetOut(&stdout)
-	rootCmd.SetErr(io.Discard)
-	rootCmd.SetArgs([]string{"--home", t.TempDir(), "import-messenger", "--me", "Wrong.Name@facebook.messenger", fixture})
-	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+	run := func(t *testing.T, home, me string) string {
+		t.Helper()
+		t.Cleanup(saveMessengerState(t))
+		var stdout bytes.Buffer
+		rootCmd.SetOut(&stdout)
+		rootCmd.SetErr(io.Discard)
+		rootCmd.SetArgs([]string{"--home", home, "import-messenger", "--me", me, fixture})
+		require.NoError(t, rootCmd.ExecuteContext(t.Context()), "import-messenger")
+		return stdout.String()
+	}
 
-	out := stdout.String()
-	assert.Contains(t, out, `no messages matched --me "Wrong.Name@facebook.messenger" (slug: "wrong.name")`)
-	assert.Contains(t, out, "creates a second account and saves the same messages twice")
-	assert.Contains(t, out, "If --me was wrong every time you imported into this account")
-	assert.Contains(t, out, "msgvault remove-account, using the same archive as this import")
-	assert.Contains(t, out, "Account: Wrong.Name@facebook.messenger")
-	assert.Contains(t, out, "Source type: facebook_messenger")
-	assert.Contains(t, out, "Otherwise, keep this account")
+	t.Run("matching me", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		tmp := t.TempDir()
+		out := run(t, tmp, "test.user@facebook.messenger")
+		assert.Contains(out, "Import complete", "stdout missing Import complete")
+		assert.NotContains(out, "remove-account")
+
+		st, err := store.Open(filepath.Join(tmp, "msgvault.db"))
+		require.NoError(err, "open store")
+		t.Cleanup(func() { _ = st.Close() })
+
+		var n int
+		require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages WHERE message_type='fbmessenger'").Scan(&n))
+		assert.Equal(4, n, "messages")
+		require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM participants WHERE email_address='test.user@facebook.messenger'").Scan(&n))
+		assert.Equal(1, n, "self participant count")
+	})
+
+	t.Run("unmatched me warns before reimport", func(t *testing.T) {
+		out := run(t, t.TempDir(), "Wrong.Name@facebook.messenger")
+		assert.Contains(t, out, `no messages matched --me "Wrong.Name@facebook.messenger" (slug: "wrong.name")`)
+		assert.Contains(t, out, "creates a second account and saves the same messages twice")
+		assert.Contains(t, out, "If --me was wrong every time you imported into this account")
+		assert.Contains(t, out, "msgvault remove-account, using the same archive as this import")
+		assert.Contains(t, out, "Account: Wrong.Name@facebook.messenger")
+		assert.Contains(t, out, "Source type: facebook_messenger")
+		assert.Contains(t, out, "Otherwise, keep this account")
+	})
 }
 
 func TestImportMessenger_HTML_EndToEnd(t *testing.T) {
