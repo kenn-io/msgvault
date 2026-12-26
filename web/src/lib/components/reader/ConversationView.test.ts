@@ -275,6 +275,24 @@ describe('ConversationView', () => {
     expect(await screen.findByText('Deleted from source')).toBeTruthy();
   });
 
+  it.each([true, false])('refreshes the source deletion mark when loading an omitted body (deleted: %s)', async (deleted) => {
+    const timestamp = '2026-02-01T00:00:00Z';
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      if (new URL((input as Request).url).pathname === '/api/v1/messages/1') {
+        return Response.json({ ...message(1), body_html: '', deleted_at: deleted ? timestamp : undefined });
+      }
+      return Response.json({
+        id: 7, anchor_id: 2, messages: [{ ...omittedMessage(1), deleted_at: deleted ? undefined : timestamp }, message(2)],
+        has_before: false, has_after: false, total: 2
+      });
+    });
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    await fireEvent.click(await screen.findByRole('button', { name: /Preview 1/ }));
+    const card = within(await screen.findByRole('article', { name: 'Message 1' }));
+    await card.findByText('Body 1');
+    expect(Boolean(card.queryByText('Deleted from source'))).toBe(deleted);
+  });
+
   it('passes linked message IDs from the window to the card', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
       id: 7, anchor_id: 1, messages: [{ ...message(1), linked_message_ids: [8] }],
