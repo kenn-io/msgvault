@@ -1546,7 +1546,7 @@ jobs:
       # Merge groups skip the unsharded PostgreSQL job that normally runs these tests.
       - name: Test packages beside the store (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store'
-        run: make test-pg-packages PKGS="./internal/store/savedcontact ./internal/store/storerecords ./internal/store/conversationtest ./internal/store/messagetest" TEST_TIMEOUT=24m
+        run: make test-pg-packages PKGS="./internal/store/savedcontact ./internal/store/storerecords ./internal/store/conversationtest ./internal/store/messagetest ./internal/store/sourcetest" TEST_TIMEOUT=24m
 
       - name: Test store integration with providers and API (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store'
@@ -1624,7 +1624,7 @@ jobs:
         if: ${{ !cancelled() && matrix.name == 'api' && steps.postgres-shards.outcome != 'skipped' }}
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/store-concurrency.json --rerun-fails=2 --rerun-fails-report gotestsum/store-concurrency-reruns.txt
-          --packages "./internal/store ./internal/store/messagetest" -- -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
+          --packages "./internal/store ./internal/store/messagetest ./internal/store/sourcetest" -- -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
 
       - name: Check for test reruns
         if: always()

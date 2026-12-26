@@ -225,6 +225,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/store/messagetest \
 	./internal/store/packcatalog \
 	./internal/store/savedcontact \
+	./internal/store/sourcetest \
 	./internal/store/storerecords \
 	./internal/store/subsetcopy \
 	./internal/store/valuetest \

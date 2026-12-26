@@ -1,9 +1,8 @@
-package store_test
+package sourcetest
 
 import (
 	"database/sql"
 	"fmt"
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func mergeFixtureMessage(t *testing.T, st *store.Store, sourceID int64, chat, providerID, body string, minute int) (int64, int64) {
@@ -1063,7 +1063,7 @@ func TestMergeSourcesReconcilesObservationBackedIdentityMatches(t *testing.T) {
 			providerID := "provider-user-shared"
 			for _, participant := range []int64{left, right} {
 				_, err = st.RecordContactObservationContext(t.Context(), participant, store.ParticipantContactObservationInput{
-					SourceID: &from.ID, ConversationID: new(fullObservationTestRoom(t, st, from.ID)), AddressKind: store.ContactAddressUsername,
+					SourceID: &from.ID, ConversationID: new(storetest.FullObservationRoom(t, st, from.ID)), AddressKind: store.ContactAddressUsername,
 					ServiceSlug: new("slack"), ScopeKind: new("workspace"), ScopeValue: new("T0EXAMPLE"),
 					ProviderUserID: &providerID, OriginalValue: "shared-user",
 					Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
@@ -1072,7 +1072,7 @@ func TestMergeSourcesReconcilesObservationBackedIdentityMatches(t *testing.T) {
 			}
 			destinationProviderID := "different-provider-user"
 			_, err = st.RecordContactObservationContext(t.Context(), left, store.ParticipantContactObservationInput{
-				SourceID: &into.ID, ConversationID: new(fullObservationTestRoom(t, st, into.ID)), AddressKind: store.ContactAddressUsername,
+				SourceID: &into.ID, ConversationID: new(storetest.FullObservationRoom(t, st, into.ID)), AddressKind: store.ContactAddressUsername,
 				ServiceSlug: new("slack"), ScopeKind: new("workspace"), ScopeValue: new("T0EXAMPLE"),
 				ProviderUserID: &destinationProviderID, OriginalValue: "shared-user",
 				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
@@ -1098,7 +1098,7 @@ func TestMergeSourcesReconcilesObservationBackedIdentityMatches(t *testing.T) {
 			}
 			_, _, err = st.AcceptIdentityMatchCandidateContext(t.Context(), candidate.ID, decidedBy, nil)
 			require.NoError(err)
-			require.True(linkedPair(t, st, left, right), "accepted candidate owns the participant link")
+			require.True(storetest.LinkedPair(t, st, left, right), "accepted candidate owns the participant link")
 
 			_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID})
 			require.NoError(err)
@@ -1112,7 +1112,7 @@ func TestMergeSourcesReconcilesObservationBackedIdentityMatches(t *testing.T) {
 			} else {
 				require.ErrorIs(err, store.ErrIdentityMatchNotFound)
 			}
-			assert.Equal(test.wantLink, linkedPair(t, st, left, right))
+			assert.Equal(test.wantLink, storetest.LinkedPair(t, st, left, right))
 			var evidenceCount int
 			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM identity_match_evidence WHERE id = ?`), evidence.ID).Scan(&evidenceCount))
 			assert.Zero(evidenceCount)
