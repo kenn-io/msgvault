@@ -187,18 +187,20 @@
   <button
     type="button"
     class="message-card message-card--collapsed"
+    class:message-card--reply={isChatReply}
     aria-label={isMail ? undefined : `Expand ${message.isDraft ? 'draft ' : ''}message ${message.id} from ${message.sender || 'unknown sender'}`}
     aria-expanded="false"
     data-message-id={message.id}
     onclick={() => onToggle?.(message.id)}
   >
+    {#if isChatReply}<ReplyQuote target={replyTarget} />{/if}
     <IdentityAvatar label={message.sender || '?'} size={24} />
     <span class="collapsed-sender">{senderName || 'Unknown sender'}</span>
     {#if message.isDraft}<Chip size="xs" tone="warning">Draft</Chip>{/if}
     {#if isMail && firstRecipient}
       <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
     {/if}
-    <span class="collapsed-snippet">{#if isChatReply}<ReplyQuote target={replyTarget} />{/if}{collapsedText}</span>
+    <span class="collapsed-snippet">{collapsedText}</span>
     {#if reactions}<span>{reactions}</span>{/if}
     <time datetime={message.allDayDate || message.sentAt} data-mono>{formatShortDateTime(message.sentAt, message.allDayDate)}</time>
   </button>
@@ -299,12 +301,15 @@
     white-space: nowrap;
   }
 
-  /* The quote keeps to one line above the reply's own. */
-  .collapsed-snippet :global(.reply-quote) {
+  /* The quote takes the row's full width, so a phone still shows the question. */
+  .message-card--reply {
+    flex-wrap: wrap;
+    row-gap: var(--space-1);
+  }
+
+  .message-card--reply :global(.reply-quote) {
+    width: 100%;
     margin-bottom: 0;
-    white-space: normal;
-    -webkit-line-clamp: 1;
-    line-clamp: 1;
   }
 
   .message-card time {
