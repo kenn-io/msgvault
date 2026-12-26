@@ -549,7 +549,7 @@ import (
 // 5.153.0 adds draft status, replies, edits, reactions, and file names to message reads.
 // 5.154.0 adds sort=date|relevance to CLI search.
 // 5.155.0 marks sources retired by a merge in source status and CLI accounts.
-const APISchemaVersion = "5.155.0"
+const APISchemaVersion = "5.156.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

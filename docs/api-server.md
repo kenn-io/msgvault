@@ -235,7 +235,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.155.0**.
+it is separate from the binary release version. The current schema is **5.156.0**.
+
+In schema 5.156.0, `me` matches your confirmed identities (also sent messages for `from:me`), while older servers read it as part of a name.
 
 Schema 5.155.0 adds `retired`, which marks a source merged into another source, to two routes:
 
