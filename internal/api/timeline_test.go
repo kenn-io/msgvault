@@ -142,6 +142,7 @@ func newTimelineTestServer(t *testing.T) timelineAPIFixture {
 		Logger:    testLogger(),
 		Scheduler: newMockScheduler(),
 	})
+	t.Cleanup(func() { shutdownLoopServer(t, srv) })
 	srv.agentGrants = reg
 	srv.clock = func() time.Time { return sentAt.Add(time.Hour) }
 	return timelineAPIFixture{
@@ -175,7 +176,6 @@ func TestTimelineFillsLoopEvidenceAfterBuildError(t *testing.T) {
 func TestTimelineContinuesLoopEvidence(t *testing.T) { //nolint:paralleltest // overrides the package-wide evidence budget
 	t.Cleanup(loops.OverrideListEvidenceBudgetForTest(0))
 	fx := newTimelineTestServer(t)
-	t.Cleanup(func() { shutdownLoopServer(t, fx.srv) })
 	read := func(query string) timeline.Timeline {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?"+query, nil)
 		req.Header.Set("X-Api-Key", "owner-key")
@@ -479,12 +479,10 @@ func TestTimelineHTTPEndpoint(t *testing.T) {
 	t.Run("owner timeline stays read-only while operationGate is held", func(t *testing.T) {
 		require, assert := require.New(t), assert.New(t)
 		ctx := t.Context()
-		// Clear any cached loop evidence and install a busy operationGate.
-		_, err := fx.st.DB().ExecContext(ctx, `DELETE FROM loop_message_evidence`)
-		require.NoError(err)
-		prevGate := fx.srv.operationGate
+		// Earlier requests can still be saving evidence in the background.
+		// Use a separate archive and server before blocking this request's writes.
+		fx := newTimelineTestServer(t)
 		fx.srv.operationGate = busyOperationGate{}
-		t.Cleanup(func() { fx.srv.operationGate = prevGate })
 
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/timeline?date=2026-10-22", nil)
 		req.Header.Set("X-Api-Key", "owner-key")

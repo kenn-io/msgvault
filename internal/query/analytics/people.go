@@ -305,23 +305,23 @@ func (e *Engine) searchPeopleLegacy(
 		// unfindable by the identifier it was linked under.
 		matchExpr := `(EXISTS (SELECT 1 FROM canon cq JOIN participants pq ON pq.id = cq.participant_id
 			WHERE cq.canonical_id = person_id
-				AND (contains(lower(COALESCE(pq.display_name, '')), lower(?))
-					OR contains(lower(COALESCE(pq.email_address, '')), lower(?))
-					OR contains(lower(COALESCE(pq.phone_number, '')), lower(?))))
+				AND (` + foldedContains("COALESCE(pq.display_name, '')") + `
+					OR ` + foldedContains("COALESCE(pq.email_address, '')") + `
+					OR ` + foldedContains("COALESCE(pq.phone_number, '')") + `))
 			OR EXISTS (SELECT 1 FROM participant_identifiers pi
 				JOIN canon cq ON cq.participant_id = pi.participant_id
-				WHERE cq.canonical_id = person_id AND (contains(lower(pi.identifier_value), lower(?))
-					OR contains(lower(pi.display_value), lower(?)))))`
+				WHERE cq.canonical_id = person_id AND (` + foldedContains("pi.identifier_value") + `
+					OR ` + foldedContains("pi.display_value") + `)))`
 		if exactID != nil {
-			matchExpr = `(contains(lower(display_name), lower(?))
-			OR contains(lower(email_address), lower(?)) OR contains(lower(phone_number), lower(?))
+			matchExpr = `(` + foldedContains("display_name") + `
+			OR ` + foldedContains("email_address") + ` OR ` + foldedContains("phone_number") + `
 			OR EXISTS (SELECT 1 FROM participant_identifiers pi
-				WHERE pi.participant_id = person_id AND (contains(lower(pi.identifier_value), lower(?))
-					OR contains(lower(pi.display_value), lower(?)))))`
+				WHERE pi.participant_id = person_id AND (` + foldedContains("pi.identifier_value") + `
+					OR ` + foldedContains("pi.display_value") + `)))`
 		}
-		curatedMatch := "contains(lower(COALESCE(person_display_name, '')), lower(?))"
+		curatedMatch := foldedContains("COALESCE(person_display_name, '')")
 		if exactID == nil {
-			curatedMatch = "EXISTS (SELECT 1 FROM read_parquet('" + personDisplayNamesGlob + "') pnq JOIN canon cq2 ON cq2.participant_id = pnq.participant_id WHERE cq2.canonical_id = person_population.person_id AND contains(lower(pnq.display_name), lower(?)))"
+			curatedMatch = "EXISTS (SELECT 1 FROM read_parquet('" + personDisplayNamesGlob + "') pnq JOIN canon cq2 ON cq2.participant_id = pnq.participant_id WHERE cq2.canonical_id = person_population.person_id AND " + foldedContains("pnq.display_name") + ")"
 		}
 		matchExpr = "(" + matchExpr + " OR " + curatedMatch + ")"
 		personWhere = append(personWhere, matchExpr)
@@ -691,4 +691,9 @@ func identitySearchOrder(sort query.SortSpec, labelField, tieField string) (stri
 		return "", fmt.Errorf("%w: unknown identity sort field %q", query.ErrInvalidExploreRequest, sort.Field)
 	}
 	return column + " " + direction + ", " + tieField + " ASC", nil
+}
+
+// foldedContains tests column for a bound substring under the shared text rule.
+func foldedContains(column string) string {
+	return "contains(" + parquetviews.FoldExpression(column) + ", msgvault_fold(?))"
 }

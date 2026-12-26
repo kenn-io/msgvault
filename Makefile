@@ -155,6 +155,8 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/granola \
 	./internal/gvoice \
 	./internal/hex \
+	./internal/identitycmd \
+	./internal/identitycmd/identitytest \
 	./internal/identityops \
 	./internal/imap \
 	./internal/imapsync \
@@ -223,6 +225,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/store/conversationtest \
 	./internal/store/icalendartest \
 	./internal/store/messagetest \
+	./internal/store/sourcetest \
 	./internal/store/packcatalog \
 	./internal/store/savedcontact \
 	./internal/store/storerecords \

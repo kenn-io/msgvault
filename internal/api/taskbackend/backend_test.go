@@ -239,6 +239,8 @@ func TestTaskLinkBackendSurfacesCachePersistenceFailuresWithoutIdentityRelabelin
 		}))
 		t.Cleanup(incompatibleServer.Close)
 		authServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+		// Keep the 401 connection out of the shared pool that other tests close.
+		authServer.Config.SetKeepAlivesEnabled(false)
 		t.Cleanup(authServer.Close)
 		unavailableServer := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 		unavailableEndpoint := unavailableServer.URL
@@ -303,6 +305,8 @@ func TestTaskLinkBackendDegradedStatesUseOnlySafeCache(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 		}))
+		// Keep the 401 connection out of the shared pool that other tests close.
+		server.Config.SetKeepAlivesEnabled(false)
 		t.Cleanup(server.Close)
 		backend := newBackend(t, config.TaskIntegrationConfig{Enabled: true, Endpoint: server.URL, APIKey: "bad-key", DefaultProject: "project"})
 		result := backend.Lookup(t.Context(), identity)

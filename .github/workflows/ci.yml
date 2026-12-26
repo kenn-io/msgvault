@@ -943,6 +943,7 @@ jobs:
             "go.kenn.io/msgvault/internal/deletion"
             "go.kenn.io/msgvault/internal/discord"
             "go.kenn.io/msgvault/internal/evalcmd"
+            "go.kenn.io/msgvault/internal/identitycmd"
             "go.kenn.io/msgvault/internal/imazingcsv"
             "go.kenn.io/msgvault/internal/importer"
             "go.kenn.io/msgvault/internal/matrix"
@@ -1142,7 +1143,7 @@ jobs:
           # two slowest packages each split across 3 runners.
           - { name: cli-1, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 1, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/peoplesweep ./internal/mcp ./internal/matrix ./internal/discord ./internal/omi ./internal/teams ./internal/imazingcsv ./internal/backupapp ./internal/muesli ./internal/rederive ./internal/circleback ./internal/carddav }
           - { name: cli-2, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 2, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/deletion ./internal/beeper ./internal/mediasubmit ./scripts/contextual-retrieval-eval ./internal/chatwoot ./internal/slack }
-          - { name: cli-3, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 3, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/evalcmd ./internal/daemonanalytics ./internal/repaircmd }
+          - { name: cli-3, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 3, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/evalcmd ./internal/daemonanalytics ./internal/repaircmd ./internal/identitycmd }
           - { name: store-1, package: ./internal/store, part: 1, parts: 3, timeout: 30m, job_timeout: 38 }
           - { name: store-2, package: ./internal/store, part: 2, parts: 3, timeout: 30m, job_timeout: 38 }
           - { name: store-3, package: ./internal/store, part: 3, parts: 3, timeout: 30m, job_timeout: 58 }
@@ -1348,7 +1349,7 @@ jobs:
       - name: Test (pgvector-tagged)
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/pgvector.json --rerun-fails=0 --rerun-fails-report gotestsum/pgvector-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/pgvector.json"
-          --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/... ./internal/evalcmd ./internal/daemonanalytics ./internal/repaircmd" --
+          --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/... ./internal/evalcmd ./internal/daemonanalytics ./internal/repaircmd ./internal/identitycmd" --
           -shuffle=on -timeout 82m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1
 
       - name: Check for test reruns
@@ -1546,7 +1547,7 @@ jobs:
       # Merge groups skip the unsharded PostgreSQL job that normally runs these tests.
       - name: Test packages beside the store (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store'
-        run: make test-pg-packages PKGS="./internal/store/savedcontact ./internal/store/storerecords ./internal/store/conversationtest ./internal/store/messagetest" TEST_TIMEOUT=24m
+        run: make test-pg-packages PKGS="./internal/store/savedcontact ./internal/store/storerecords ./internal/store/conversationtest ./internal/store/messagetest ./internal/store/sourcetest" TEST_TIMEOUT=24m
 
       - name: Test store integration with providers and API (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store'
@@ -1624,7 +1625,7 @@ jobs:
         if: ${{ !cancelled() && matrix.name == 'api' && steps.postgres-shards.outcome != 'skipped' }}
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/store-concurrency.json --rerun-fails=2 --rerun-fails-report gotestsum/store-concurrency-reruns.txt
-          --packages "./internal/store ./internal/store/messagetest" -- -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
+          --packages "./internal/store ./internal/store/messagetest ./internal/store/sourcetest" -- -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
 
       - name: Check for test reruns
         if: always()

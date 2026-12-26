@@ -570,7 +570,7 @@ func (e *DuckDBEngine) GetTextStats(
 	if opts.SearchQuery != "" {
 		termPattern := "%" + escapeILIKE(opts.SearchQuery) + "%"
 		conditions = append(conditions,
-			"(msg.subject ILIKE ? ESCAPE '\\' OR msg.snippet ILIKE ? ESCAPE '\\')")
+			"("+foldedLike("msg.subject")+" OR "+foldedLike("msg.snippet")+")")
 		args = append(args, termPattern, termPattern)
 	}
 

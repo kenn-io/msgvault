@@ -156,7 +156,8 @@
                 {:else}
                   <span class="kit-sr-only">{senderName(message)}: </span>
                 {/if}
-                {#if message.isDraft}<span class="draft"><Chip size="xs" tone="warning">Draft</Chip></span>{/if}
+                {#if message.isDraft}<span class="mark"><Chip size="xs" tone="warning">Draft</Chip></span>{/if}
+                {#if message.deletedFromSource}<span class="mark"><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
                 {#if message.replyToMessageId}<ReplyQuote target={byID.get(message.replyToMessageId)} />{/if}
                 {#each photos as attachment (attachment.id)}
                   {@const name = attachment.filename || 'Attachment'}
@@ -350,7 +351,7 @@
 
   /* The chip's tint is translucent: back it with the pane surface, so it matches
    * the email thread's chip on a colored bubble. */
-  .draft {
+  .mark {
     display: flex;
     width: fit-content;
     margin-bottom: 2px;

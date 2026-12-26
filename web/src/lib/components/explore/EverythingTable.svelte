@@ -22,7 +22,7 @@
   } from '../../explore/models';
   import type { LoadFailure } from '../../explore/loader.svelte';
   import { EXPLORE_COLUMNS } from '../../explore/labels';
-  import { providerMailboxStatus } from '../../explore/mailbox-state';
+  import { isDeletedFromSource, providerMailboxStatus } from '../../explore/mailbox-state';
   import { DEFAULT_EXPLORE_COLUMNS, isEmailMessageType } from '../../explore/models';
   import type { ExploreSelectionState } from '../../explore/state.svelte';
   import { rebaseVirtualScroll, RowGeometry, scrollPositionAnchor, tableViewportHeight } from '../../theme/preferences.svelte';
@@ -117,6 +117,13 @@
   let renderedRange = $state<[number, number]>([0, 0]);
   let activeKey = $state<string | null>(untrack(() => focusedKey ?? rows[0]?.key ?? null));
   const visibleColumns = $derived(providedColumns);
+  // The cell carrying the deleted mark: the widest text column still shown. A
+  // phone's excerpt has a line to itself, so the mark there leaves the subject whole.
+  const markColumn = $derived(
+    compact.current && visibleColumns.includes('excerpt')
+      ? 'excerpt'
+      : (['title', 'people', 'excerpt', 'time', 'size', 'attachments', 'kind'] as const).find((column) => visibleColumns.includes(column))
+  );
   const columnCount = $derived((cards ? 1 : visibleColumns.length) + (selection ? 1 : 0));
   // Rows show only once the row height is known and no state replaces them.
   const tableRows = $derived(unavailable || error || rowHeight === undefined ? [] : rows);
@@ -246,6 +253,8 @@
     if (compact.current) return { fill: 1, minWidth: 0 };
     const configured = columnWidths[column];
     if (configured !== undefined) return { width: configured };
+    // A narrow column widens when it has to carry the deleted mark.
+    if (column === markColumn && column !== 'title' && column !== 'people' && column !== 'excerpt') return { fill: 1, minWidth: 200 };
     if (column === 'kind') return { fill: 0.7, minWidth: 86 };
     if (column === 'people') return { fill: 1.2, minWidth: 150 };
     if (column === 'title') return { fill: 1.5, minWidth: 180 };
@@ -584,17 +593,19 @@
               {/if}
             {:else if column === 'title'}
               {#if row.is_draft}
-                <span class="draft-title"><strong>{row.title || '(untitled)'}</strong><Chip size="xs" tone="warning">Draft</Chip></span>
+                <span class="marked-title"><strong>{row.title || '(untitled)'}</strong><Chip size="xs" tone="warning">Draft</Chip></span>
               {:else}
                 <strong>{row.title || '(untitled)'}</strong>
               {/if}
               {@const mailboxStatus = providerMailboxStatus(row, filters)}
               {#if mailboxStatus}<span class="mailbox-status">{mailboxStatus}</span>{/if}
             {:else if column === 'excerpt'}
-              {row.match.strongest_excerpt || row.preview}
-              {#if row.match.lexical_match_count !== undefined}
-                <span class="match-count">{row.match.lexical_match_count} lexical matches</span>
-              {/if}
+              <span>
+                {row.match.strongest_excerpt || row.preview}
+                {#if row.match.lexical_match_count !== undefined}
+                  <span class="match-count">{row.match.lexical_match_count} lexical matches</span>
+                {/if}
+              </span>
             {:else if column === 'time'}
               <time datetime={row.all_day_date || row.occurred_at} data-mono>{formatTime(row.occurred_at, row.all_day_date)}</time>
             {:else if column === 'attachments'}
@@ -606,6 +617,8 @@
             {:else if column === 'size'}
               <span data-mono>{formatBytes(row.attachment_size)}</span>
             {/if}
+            <!-- On its own line on a desktop, so it neither clips the cell's text nor is clipped by it. -->
+            {#if column === markColumn && isDeletedFromSource(row)}<span class="deleted-line"><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
           </td>
         {/each}{/if}
       </tr>
@@ -861,19 +874,34 @@
   }
 
   /* The title gives way first, so a long one never hides the chip. */
-  .draft-title {
+  .marked-title {
     display: flex;
     align-items: center;
     gap: var(--space-2);
   }
 
-  .draft-title strong {
+  .marked-title strong {
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  .draft-title :global(.kit-chip) {
+  .marked-title :global(.kit-chip) {
     flex: none;
+  }
+
+  /* A compact row holds the subject and the mark with equal space above and below. */
+  .data-row td:has(.deleted-line) {
+    line-height: 1.25;
+  }
+
+  .deleted-line {
+    display: flex;
+    margin-bottom: 3px;
+  }
+
+  .deleted-line :global(.kit-chip) {
+    min-height: 14px;
+    padding-block: 0;
   }
 
   .match-count {
@@ -1015,9 +1043,16 @@
       grid-template-areas: 'kind people att time' 'title title title title' 'excerpt excerpt excerpt excerpt';
     }
     .selection-cell { grid-area: kind; z-index: 1; }
-    .data-row:hover .selection-cell ~ .cell--kind, .data-row:focus-within .selection-cell ~ .cell--kind, .everything-table.selection-mode .selection-cell ~ .cell--kind { visibility: hidden; }
+    .data-row:hover .selection-cell ~ .cell--kind :global(.row-kind), .data-row:focus-within .selection-cell ~ .cell--kind :global(.row-kind), .everything-table.selection-mode .selection-cell ~ .cell--kind :global(.row-kind) { visibility: hidden; }
     .data-row .cell--kind { grid-area: kind; justify-self: center; color: var(--artifact-ink); }
     .cell--kind :global(.row-kind__label) { display: none; }
+    /* With Kind the only column, the mark sits beside the checkbox, across the row. */
+    .data-row .cell--kind:has(.deleted-line) { display: flex; grid-column: 1 / -1; justify-self: start; gap: var(--control-gap); }
+    .cell--kind:has(.deleted-line) :global(.row-kind) { width: 16px; }
+    /* A card's height is fixed, so the mark shares the excerpt's line, or the subject's with no excerpt. */
+    .data-row .cell--title:has(.deleted-line), .data-row .cell--excerpt:has(.deleted-line) { display: flex; align-items: center; gap: var(--space-2); }
+    .cell--title:has(.deleted-line) > *, .cell--excerpt:has(.deleted-line) > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .cell--title .deleted-line, .cell--excerpt .deleted-line { flex: none; margin-bottom: 0; }
     .data-row .cell--people { grid-area: people; font-weight: 500; }
     .data-row .cell--time { grid-area: time; font-size: var(--font-size-xs); }
     .cell--attachments { grid-area: att; }

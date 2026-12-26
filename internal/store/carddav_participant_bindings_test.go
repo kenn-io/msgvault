@@ -329,7 +329,7 @@ func TestCardDAVParticipantBindingBeeperIMessageCloudExplicitPhone(t *testing.T)
 	st, account, book := storetest.NewCardDAVStore(t)
 	source, err := st.GetOrCreateSourceContext(ctx, "beeper", "imessage:example")
 	require.NoError(err)
-	observe := cardDAVBeeperObserver(t, st, source, fullObservationTestRoom(t, st, source.ID))
+	observe := cardDAVBeeperObserver(t, st, source, storetest.FullObservationRoom(t, st, source.ID))
 	const phone = "+12025550101"
 	const user = "@_alex_imessagecloud_+12025550100:beeper.com"
 	key := beeperidentity.Fallback(source.Identifier, user)
@@ -621,7 +621,7 @@ func TestCardDAVParticipantBindingCandidateOwnership(t *testing.T) {
 				require.NoError(err)
 				if actor == "system" {
 					assert.Equal(1, result.ParticipantsUnbound)
-					assert.True(linkedPair(t, st, a, b))
+					assert.True(storetest.LinkedPair(t, st, a, b))
 					assert.ElementsMatch([]int64{a, other}, bindingCardPerson(t, st, book, card.Href).ParticipantIDs)
 				} else {
 					assert.Zero(result.ParticipantsUnbound)

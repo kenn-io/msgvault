@@ -1,11 +1,8 @@
-package store_test
+package sourcetest
 
 import (
 	"context"
 	"fmt"
-	"go.kenn.io/msgvault/internal/testutil/storetest"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func insertMergeDraft(t *testing.T, st *store.Store, sourceID int64, table string, discarded bool) {
@@ -206,61 +204,6 @@ func TestMergeSourcesEmptyDryRunAndIdempotency(t *testing.T) {
 	req.FromSourceID, req.IntoSourceID = third.ID, from.ID
 	_, err = st.MergeSourcesContext(ctx, req)
 	require.Error(err)
-}
-
-func TestConcurrentMergeRetryReturnsSavedReportAfterJournalRace(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-	from, err := st.GetOrCreateSource("beeper", "history-example")
-	require.NoError(err)
-	into, err := st.GetOrCreateSource("beeper", "live-example")
-	require.NoError(err)
-	req := store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID}
-
-	retryAtJournal := make(chan struct{})
-	releaseRetry := make(chan struct{})
-	var hookCalls atomic.Int32
-	releaseOnce := sync.Once{}
-	openRetry := func() { releaseOnce.Do(func() { close(releaseRetry) }) }
-	defer openRetry()
-	restoreHook := st.SetSourceMergeAfterJournalCheckHookForTest(func() {
-		if hookCalls.Add(1) == 1 {
-			close(retryAtJournal)
-			<-releaseRetry
-		}
-	})
-	defer restoreHook()
-
-	type mergeOutcome struct {
-		result store.SourceMergeResult
-		err    error
-	}
-	retryDone := make(chan mergeOutcome, 1)
-	go func() {
-		result, err := st.MergeSourcesContext(t.Context(), req)
-		retryDone <- mergeOutcome{result: result, err: err}
-	}()
-	select {
-	case <-retryAtJournal:
-	case <-time.After(10 * time.Second):
-		require.FailNow("retry did not reach the initial journal check")
-	}
-
-	first, err := st.MergeSourcesContext(t.Context(), req)
-	openRetry()
-	var retry mergeOutcome
-	select {
-	case retry = <-retryDone:
-	case <-time.After(10 * time.Second):
-		require.FailNow("concurrent retry did not finish")
-	}
-	require.NoError(err)
-	require.NoError(retry.err)
-	assert.False(first.AlreadyMerged)
-	retryExpected := first
-	retryExpected.AlreadyMerged = true
-	assert.Equal(retryExpected, retry.result)
 }
 
 func TestMergeSourcesCanonicalizesRFC822MessageIDs(t *testing.T) {

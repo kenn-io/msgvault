@@ -48,6 +48,24 @@ describe('MessageCard', () => {
     expect(screen.queryByText('Draft')).toBeNull();
   });
 
+  it('marks a source-deleted message when expanded and collapsed', async () => {
+    const { rerender } = render(MessageCard, { message: detail({ deletedFromSource: true }), expanded: true });
+    // Outside the sender's line, so the name keeps its width.
+    expect(screen.getByText('Deleted from source').closest('.sender-line')).toBeNull();
+    const recipients = document.querySelector('.recipients')!;
+    expect(recipients.compareDocumentPosition(screen.getByText('Deleted from source')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await rerender({ message: detail({ deletedFromSource: true }), expanded: false });
+    // Below the sender's line, so the date keeps its place.
+    expect(screen.getByText('Deleted from source').closest('.collapsed-line')).toBeNull();
+    await rerender({ message: detail(), expanded: false });
+    expect(screen.queryByText('Deleted from source')).toBeNull();
+  });
+
+  it('names a collapsed non-mail message as deleted', () => {
+    render(MessageCard, { message: detail({ messageType: 'linkedin', sender: 'Alice', deletedFromSource: true }), expanded: false });
+    expect(screen.getByRole('button', { name: 'Expand message 42 from Alice, deleted from source' })).toBeTruthy();
+  });
+
   it('links each imported linked message under the header, beside the meeting link', () => {
     render(MessageCard, { message: detail({ relatedMessageId: 5, linkedMessageIds: [8, 9] }), expanded: true });
     const links = screen.getAllByRole('link');
