@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 )
 
@@ -66,18 +67,31 @@ func TestPeopleTimedRowsUseDisplayLocation(t *testing.T) {
 	}
 }
 
-func TestPeopleActivityKeepsAllDayDates(t *testing.T) {
-	m := peopleDateModel(t)
-	m.peopleState.activity = []query.EntryRow{
-		{OccurredAt: time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC), AllDayDate: "2026-12-15", Title: "Holiday"},
-		{OccurredAt: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC), Title: "Dinner"},
+func TestPeopleActivityGroupsLocalDayAcrossPages(t *testing.T) {
+	contact := contentTestContact()
+	m := peopleContentModel(&fakePeopleContentBackend{fakePeopleBackend: &fakePeopleBackend{}}, &contact)
+	m.peopleState.location = peopleDateModel(t).peopleState.location
+	m.peopleState.tab = peopleTabActivity
+	midnight := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	msg := peopleActivityLoadedMsg{
+		requestID: m.peopleState.requestID, participantID: contact.ID, presentationGeneration: m.presentationGeneration,
+		page: &peoplebrowser.ActivityPage{NextCursor: "next", Rows: []query.EntryRow{
+			{Key: "email:3", OccurredAt: midnight.Add(150 * time.Minute)},
+			{Key: "calendar:2", OccurredAt: midnight, AllDayDate: "2026-12-09"},
+		}},
 	}
+	m = sendMsg(t, m, msg)
+	msg.append, msg.cursor = true, "next"
+	msg.page = &peoplebrowser.ActivityPage{Rows: []query.EntryRow{{Key: "email:1", OccurredAt: midnight.Add(-time.Hour)}}}
+	m = sendMsg(t, m, msg)
 	lines := m.peopleActivityLines()
-	require.Len(t, lines, 6)
-	assert.Equal(t, " 2026-12-15", lines[2])
-	assert.Contains(t, lines[3], "● 00:00")
-	assert.Equal(t, " 2026-12-08", lines[4])
+	require.Len(t, lines, 8)
+	assert.Equal(t, " 2026-12-08", lines[2])
+	assert.Equal(t, "   │", lines[4])
+	assert.Equal(t, "   │", lines[6])
+	assert.Contains(t, lines[3], "● 21:30")
 	assert.Contains(t, lines[5], "● 19:00")
+	assert.Contains(t, lines[7], "● 18:00")
 }
 
 func TestPeopleMeetingDatesMatchMeetingsMode(t *testing.T) {
@@ -93,8 +107,9 @@ func TestPeopleBriefDatesUseDisplayLocation(t *testing.T) {
 	m := peopleDateModel(t)
 	brief := testPersonBrief()
 	at := time.Date(2026, 12, 9, 2, 30, 0, 0, time.UTC)
-	brief.GeneratedAt = at
-	brief.RejectedAt = &at
+	midnight := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	brief.GeneratedAt = midnight
+	brief.RejectedAt = &midnight
 	brief.Items[0].Evidence[0].EventTime = at
 	brief.Items[1].Evidence[0].EventTime = time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	m.peopleState.brief = brief

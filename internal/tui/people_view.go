@@ -419,9 +419,6 @@ func (m Model) peopleActivityLines() []string {
 		return []string{" No activity found for this contact"}
 	}
 	displayTime := func(entry query.EntryRow) time.Time {
-		if entry.AllDayDate != "" {
-			return entry.OccurredAt
-		}
 		return textutil.InDisplayZone(entry.OccurredAt, "", m.peopleState.location)
 	}
 	start, end := m.peopleActivityWindow(len(m.peopleState.activity))

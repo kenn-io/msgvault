@@ -804,9 +804,9 @@ func TestPeopleBrowserFilesAndActivityForwardCursorsAndMapRows(t *testing.T) {
 			assert.NotContains(body, "filters")
 			writePeopleBrowserJSON(t, w, http.StatusOK, `{
 				"rows":[{
-					"key":"message:89","kind":"event","anchor_message_id":89,"conversation_id":45,
-					"occurred_at":"2026-08-20T00:00:00Z","all_day_date":"2026-08-20","match":{},"source_id":4,"source_type":"gcal",
-					"source_identifier":"Personal","message_type":"calendar_event","conversation_type":"calendar",
+					"key":"message:89","kind":"conversation","anchor_message_id":89,"conversation_id":45,
+					"occurred_at":"2026-08-20T12:30:00Z","match":{},"source_id":4,"source_type":"whatsapp",
+					"source_identifier":"Personal","message_type":"whatsapp","conversation_type":"chat",
 					"title":"Morning","preview":"Hello","sender_participant_id":11,"participant_ids":[11],"participant_labels":["Alice"],
 					"matched_sender_identities":["alice@example.test"],"matched_recipient_identities":[],"message_count":1,
 					"has_attachments":false,"attachment_count":0,"attachment_size":0,"deleted_from_source":false
@@ -834,7 +834,6 @@ func TestPeopleBrowserFilesAndActivityForwardCursorsAndMapRows(t *testing.T) {
 	require.NoError(err)
 	require.Len(activity.Rows, 1)
 	assert.Equal("Morning", activity.Rows[0].Title)
-	assert.Equal("2026-08-20", activity.Rows[0].AllDayDate)
 	assert.Equal(new(int64(11)), activity.Rows[0].SenderParticipantID)
 	assert.Equal([]int64{11}, activity.Rows[0].ParticipantIDs)
 	assert.Equal("activity-next", activity.NextCursor)

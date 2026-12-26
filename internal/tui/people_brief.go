@@ -633,7 +633,7 @@ func (m Model) peopleBriefEvidenceLines(evidence []peoplebrowser.PersonBriefEvid
 	}
 	parts := make([]string, 0, len(evidence))
 	for _, reference := range evidence {
-		part := m.formatPeopleBriefDate(reference.EventTime)
+		part := render.FormatContactTime(reference.EventTime, m.peopleState.location, briefDateFormat)
 		if !reference.Supported {
 			part += " (unsupported)"
 		}
@@ -643,5 +643,5 @@ func (m Model) peopleBriefEvidenceLines(evidence []peoplebrowser.PersonBriefEvid
 }
 
 func (m Model) formatPeopleBriefDate(value time.Time) string {
-	return render.FormatContactTime(value, m.peopleState.location, briefDateFormat)
+	return render.FormatPeopleTime(value, m.peopleState.location, briefDateFormat)
 }
