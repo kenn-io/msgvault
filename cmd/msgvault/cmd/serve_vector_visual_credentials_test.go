@@ -224,6 +224,12 @@ func TestNewVisualRuntimeUsesStoredCredentialSnapshotAndRejectsRedirectReplay(t 
 		visualRuntimeCredential{APIKey: apiKey, HTTPClient: httpClient},
 	)
 	require.NoError(t, err)
+	_, search := visualSearchFixture(t, cfg, runtime)
+	response := search()
+	require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), visual.ErrSearchNotReady.Error())
+	assert.Empty(t, authorization)
+	assert.Empty(t, visualOperationRuns(t, mainStore))
 	_, _, err = runtime.Provider.EmbedQuery(testCtx, visual.QueryInput{Text: "private query"})
 	require.Error(t, err)
 	assert.Equal(t, "Bearer stored-at-startup", authorization)
@@ -286,7 +292,7 @@ func TestBuiltinVisualRetrySkipsMissingFilesAndActivatesSearch(t *testing.T) {
 	cfg.Vector.Multimodal.Enabled = true
 	cfg.Vector.Multimodal.Provider = "builtin"
 	cfg.Vector.ApplyDefaults()
-	runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), ConnectBuiltin: func(context.Context) (string, error) { return server.URL + "/v1", nil }})
+	runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), ConnectBuiltin: func(context.Context, bool) (string, error) { return server.URL + "/v1", nil }})
 	require.NoError(t, err)
 	builtin, ok := runtime.Provider.(*visual.BuiltinProvider)
 	require.True(t, ok)
@@ -558,7 +564,7 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 	cfg.Vector.Multimodal.Enabled = true
 	cfg.Vector.Multimodal.Provider = "builtin"
 	cfg.Vector.ApplyDefaults()
-	runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), ConnectBuiltin: func(context.Context) (string, error) { return server.URL + "/v1", nil }})
+	runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), ConnectBuiltin: func(context.Context, bool) (string, error) { return server.URL + "/v1", nil }})
 	require.NoError(t, err)
 	builtin, ok := runtime.Provider.(*visual.BuiltinProvider)
 	require.True(t, ok)
@@ -639,7 +645,7 @@ func TestBuiltinVisualOutageDoesNotReplaceGeneration(t *testing.T) {
 			cfg.Vector.Multimodal.Enabled = true
 			cfg.Vector.Multimodal.Provider = "builtin"
 			cfg.Vector.ApplyDefaults()
-			runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), ConnectBuiltin: func(context.Context) (string, error) { return server.URL + "/v1", nil }})
+			runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), ConnectBuiltin: func(context.Context, bool) (string, error) { return server.URL + "/v1", nil }})
 			require.NoError(t, err)
 			builtin, ok := runtime.Provider.(*visual.BuiltinProvider)
 			require.True(t, ok)
@@ -656,6 +662,110 @@ func TestBuiltinVisualOutageDoesNotReplaceGeneration(t *testing.T) {
 			} else {
 				assert.Error(t, err)
 			}
+		})
+	}
+}
+
+func TestBuiltinVisualFirstSearch(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cron      string
+		failFirst bool
+		installed bool
+	}{
+		{name: "no cron"},
+		{name: "cron", cron: "0 0 1 1 *"},
+		{name: "retry", failFirst: true},
+		{name: "installed on schedule", cron: "0 0 1 1 *", installed: true},
+		{name: "installed without schedule", installed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				vec := make([]float32, 768)
+				vec[0] = 1
+				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"index": 0, "embedding": vec}}}))
+			}))
+			t.Cleanup(server.Close)
+			dir := t.TempDir()
+			mainPath := filepath.Join(dir, "msgvault.db")
+			st := testutil.NewSQLiteTestStoreAt(t, mainPath)
+			backend, err := sqlitevec.Open(t.Context(), sqlitevec.Options{Path: filepath.Join(dir, "vectors.db"), MainPath: mainPath, MainDB: st.DB(), Dimension: 1024})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = backend.Close() })
+			source, err := st.GetOrCreateSource("gmail", "photos@example.test")
+			require.NoError(t, err)
+			conversation, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Thread")
+			require.NoError(t, err)
+			id, err := st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: source.ID, SourceMessageID: "photo", MessageType: "email"})
+			require.NoError(t, err)
+			hash := strings.Repeat("aa", 32)
+			opener := kitTestOpener{hash: mediatest.JPEG(4, 4, color.White)}
+			require.NoError(t, st.UpsertAttachmentRecord(t.Context(), id, store.AttachmentWrite{Filename: "beach.jpg", MIMEType: "image/jpeg", StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: int64(len(opener[hash])), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:1"}))
+			cfg := config.NewDefaultConfig()
+			cfg.Vector.Multimodal.Enabled = true
+			cfg.Vector.Multimodal.Provider = "builtin"
+			cfg.Vector.ApplyDefaults()
+			cfg.Vector.Multimodal.Schedule.Cron = tc.cron
+			var downloads atomic.Int32
+			release := make(chan struct{})
+			connect := func(ctx context.Context, download bool) (string, error) {
+				if download {
+					if downloads.Add(1) == 1 && tc.failFirst {
+						return "", errors.New("download failed")
+					}
+					select {
+					case <-ctx.Done():
+						return "", ctx.Err()
+					case <-release:
+					}
+				} else if !tc.installed {
+					return "", visual.ErrModelsMissing
+				}
+				return server.URL + "/v1", nil
+			}
+			vf, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), ConnectBuiltin: connect})
+			require.NoError(t, err)
+			sched, search := visualSearchFixture(t, cfg, vf)
+			notice := func(message string) {
+				t.Helper()
+				response := search()
+				require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+				assert.Contains(t, response.Body.String(), "visual_search_not_ready")
+				assert.Contains(t, response.Body.String(), message)
+			}
+			if tc.cron != "" && !tc.installed {
+				require.NoError(t, sched.TriggerJob("multimodal-attachments"))
+				require.Zero(t, downloads.Load())
+				assert.Empty(t, visualOperationRuns(t, st))
+			}
+			var want int32
+			switch {
+			case tc.installed && tc.cron != "":
+				require.NoError(t, sched.TriggerJob("multimodal-attachments"))
+			case tc.installed:
+				notice("Indexing photos.")
+			default:
+				const downloading = "Downloading photo models (about 650 MB)."
+				notice(downloading)
+				want = 1
+				if tc.failFirst {
+					require.Eventually(t, vf.Provider.(*visual.BuiltinProvider).DownloadFailed, 5*time.Second, time.Millisecond)
+					notice("The last photo model download failed. Trying again (about 650 MB).")
+					want++
+				}
+				require.Eventually(t, func() bool { return downloads.Load() == want }, 5*time.Second, time.Millisecond)
+				notice("about 650 MB")
+				assert.Empty(t, visualOperationRuns(t, st))
+				close(release)
+			}
+			require.Eventually(t, func() bool {
+				gen, err := st.ActiveVisualGeneration(t.Context())
+				return err == nil && gen.Consented
+			}, 5*time.Second, 10*time.Millisecond)
+			response := search()
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.Contains(t, response.Body.String(), "beach.jpg")
+			assert.Equal(t, want, downloads.Load())
 		})
 	}
 }

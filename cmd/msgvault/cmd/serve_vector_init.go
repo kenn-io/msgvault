@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.kenn.io/kit/embedlocal"
@@ -181,11 +182,18 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 		return
 	}
 	cfg, logger := state.cfg, state.logger
+	builtin, _ := vf.Visual.Provider.(*visual.BuiltinProvider)
+	if err := registerVisualJob(sched, vf.Visual, cfg); err != nil {
+		logger.Error("register multimodal job failed", "error", err)
+	}
 	searchService, searchErr := visual.NewSearchService(s, vf.Visual.Provider, vf.Visual.Backend,
 		cfg.Vector.Multimodal.ImageQueriesEnabled())
 	if searchErr == nil {
 		searchService.ExpectFingerprint(vf.Visual.Generation.Fingerprint)
 		searchService.SetScopeCheck(vf.Visual.ScopeCheck)
+		if builtin != nil {
+			searchService.SetSetup(builtinVisualSetup(apiServer, sched, vf.Visual, builtin, logger))
+		}
 	}
 	if searchErr != nil {
 		logger.Error("configure multimodal search failed", "error", searchErr)
@@ -194,6 +202,11 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 	}
 	build := func(runCtx context.Context, scope operations.PassScope) error {
 		return runVisualOperation(runCtx, vf.Visual, scope, func(ctx context.Context) (visual.WorkerResult, error) {
+			if builtin != nil {
+				if err := builtin.Download(ctx); err != nil {
+					return visual.WorkerResult{}, err
+				}
+			}
 			if err := vf.Visual.Archive.ConsentVisualGeneration(
 				ctx, vf.Visual.Generation.ID, vf.Visual.PolicyFingerprint); err != nil {
 				return visual.WorkerResult{}, err
@@ -248,8 +261,46 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 		}
 		return vf.Visual.Backend.DeleteTokens(retireCtx, visualTokens)
 	})
-	if err := registerVisualJob(sched, vf.Visual, cfg); err != nil {
-		logger.Error("register multimodal job failed", "error", err)
+}
+
+func builtinVisualSetup(server *api.Server, sched *scheduler.Scheduler, vf *visualFeatures, builtin *visual.BuiltinProvider, logger *slog.Logger) func(context.Context) (string, error) {
+	var pending atomic.Bool
+	return func(ctx context.Context) (string, error) {
+		generation, err := vf.Archive.GetVisualGeneration(ctx, vf.Generation.ID)
+		if err != nil {
+			return "", err
+		}
+		if generation.State == store.VisualGenerationRetired {
+			return "", visual.ErrSearchNotReady
+		}
+		err = builtin.Connect(ctx)
+		if err == nil {
+			_, err = sched.StartJob("multimodal-attachments", false)
+			return "Indexing photos. Search again once ready.", err
+		}
+		if !errors.Is(err, visual.ErrModelsMissing) {
+			return "", err
+		}
+		message := "Downloading photo models (about 650 MB). Search again once ready."
+		if builtin.DownloadFailed() {
+			message = "The last photo model download failed. Trying again (about 650 MB). Search again once ready."
+		}
+		if pending.CompareAndSwap(false, true) {
+			if !server.StartPhotoDownload(func(ctx context.Context) {
+				defer pending.Store(false)
+				if err := builtin.Download(ctx); err != nil {
+					logger.Error("download photo models failed", "error", err)
+					return
+				}
+				if _, err := sched.StartJob("multimodal-attachments", false); err != nil {
+					logger.Error("start photo indexing failed", "error", err)
+				}
+			}) {
+				pending.Store(false)
+				return "", visual.ErrSearchNotReady
+			}
+		}
+		return message, nil
 	}
 }
 
@@ -472,6 +523,9 @@ func cleanupObsoleteVisualVectors(ctx context.Context, vf *visualFeatures) error
 
 func runBuiltinVisualJob(ctx context.Context, vf *visualFeatures, builtin *visual.BuiltinProvider) error {
 	if err := builtin.Connect(ctx); err != nil {
+		if errors.Is(err, visual.ErrModelsMissing) {
+			return nil
+		}
 		return err
 	}
 	return runVisualOperation(ctx, vf, newOperationPassScope("scheduled:visual", operations.TriggerScheduled), func(ctx context.Context) (visual.WorkerResult, error) {
@@ -517,7 +571,7 @@ func registerVisualJob(sched *scheduler.Scheduler, vf *visualFeatures, cfg *conf
 		sched.SetVisualPostSyncJob(runScheduled)
 	}
 	schedule := cfg.Vector.Multimodal.Schedule.Cron
-	if schedule == "" {
+	if _, builtin := vf.Provider.(*visual.BuiltinProvider); schedule == "" && !builtin {
 		return nil
 	}
 	return sched.AddJob(scheduler.Job{Name: "multimodal-attachments", Schedule: schedule, Preemptible: true, Run: func(ctx context.Context) error {

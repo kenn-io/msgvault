@@ -739,7 +739,9 @@ func TestVisualHTTPBuildConsent(t *testing.T) {
 			srv, st := startVisualHTTPServer(t, provider+"-consent", func(vf *visualFeatures) {
 				vf.PolicyFingerprint = "test-policy"
 				if provider == "built-in" {
-					vf.Provider = visual.NewBuiltinProvider(nil, nil, "visual-status-builtin")
+					builtin := visual.NewBuiltinProvider(func(context.Context) (string, error) { return "", visual.ErrModelsMissing }, nil, "visual-status-builtin")
+					builtin.SetDownload(func(context.Context) (string, error) { return "http://example.test/v1", nil })
+					vf.Provider = builtin
 				}
 			})
 			router := srv.Router()
@@ -1084,5 +1086,60 @@ message_types = ["email"]
 				assert.NotEqual(initial, got)
 			}
 		})
+	}
+}
+
+func TestBuiltinVisualBackgroundSkipsMissingModels(t *testing.T) {
+	cfg := config.NewDefaultConfig()
+	cfg.Vector.Multimodal.Schedule.Cron = "0 0 1 1 *"
+	cfg.Vector.Multimodal.Schedule.RunAfterSync = true
+	st := testutil.NewSQLiteTestStore(t)
+	gen, err := st.EnsureVisualGeneration(t.Context(), store.VisualGenerationSpec{
+		Fingerprint: "missing-models", Model: vector.BuiltinVisualModel, Dimension: 1024,
+	})
+	require.NoError(t, err)
+	probes := make(chan struct{}, 2)
+	provider := visual.NewBuiltinProvider(func(context.Context) (string, error) {
+		probes <- struct{}{}
+		return "", visual.ErrModelsMissing
+	}, nil, gen.Fingerprint)
+	provider.SetDownload(func(context.Context) (string, error) {
+		assert.Fail(t, "background work must not download models")
+		return "", visual.ErrModelsMissing
+	})
+	sched := scheduler.New(func(context.Context, string) error { return nil })
+	stop := sync.OnceFunc(func() { <-sched.Stop().Done() })
+	defer stop()
+	require.NoError(t, registerVisualJob(sched, &visualFeatures{Archive: st, Generation: gen, Provider: provider}, cfg))
+	assert.NoError(t, sched.TriggerJob("multimodal-attachments"))
+	require.NoError(t, sched.AddAccount("sync@example.test", "0 0 1 1 *"))
+	require.NoError(t, sched.TriggerSync("sync@example.test", true))
+	for range 2 {
+		select {
+		case <-probes:
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "expected an offline probe from both cron and sync")
+		}
+	}
+	stop()
+	assert.Empty(t, visualOperationRuns(t, st))
+	gen, err = st.GetVisualGeneration(t.Context(), gen.ID)
+	require.NoError(t, err)
+	assert.False(t, gen.Consented)
+}
+
+func visualSearchFixture(t *testing.T, cfg *config.Config, vf *visualFeatures) (*scheduler.Scheduler, func() *httptest.ResponseRecorder) {
+	t.Helper()
+	sched := scheduler.New(nil)
+	logger := testDiscardLogger()
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: vf.Archive}, Logger: logger})
+	t.Cleanup(func() {
+		assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context())))
+		<-sched.Stop().Done()
+	})
+	publishVisualVectorFeatures(vf.Archive, srv, sched, &vectorFeatures{Visual: vf}, &invocation{cfg: cfg, logger: logger})
+	router := srv.Router()
+	return sched, func() *httptest.ResponseRecorder {
+		return serveVisualOperationRequest(t, router, "/api/v1/search/attachments/visual", `{"text":"beach","limit":10}`)
 	}
 }

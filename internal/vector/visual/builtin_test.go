@@ -158,3 +158,21 @@ func TestBuiltinConnectWaitHonorsCancellation(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 	})
 }
+
+func TestBuiltinConnectDuringDownload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := NewBuiltinProvider(nil, nil, "test")
+		release := make(chan struct{})
+		p.SetDownload(func(context.Context) (string, error) {
+			<-release
+			return "http://example.test/v1", nil
+		})
+		done := make(chan error, 1)
+		go func() { done <- p.Download(t.Context()) }()
+		synctest.Wait()
+		assert.ErrorIs(t, p.Connect(t.Context()), ErrModelsMissing)
+		close(release)
+		require.NoError(t, <-done)
+		assert.NoError(t, p.Connect(t.Context()))
+	})
+}

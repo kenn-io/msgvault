@@ -20,30 +20,59 @@ import (
 	_ "golang.org/x/image/webp" // Register WebP decoding.
 )
 
+var ErrModelsMissing = errors.New("local photo models are not installed")
+
 // BuiltinProvider prepares still images for the local embedding server.
 type BuiltinProvider struct {
 	connect     func(context.Context) (string, error)
+	download    func(context.Context) (string, error)
 	client      *http.Client
 	fingerprint string
-	mu          sync.Mutex
-	provider    *KitProvider
-	connecting  chan struct{}
+
+	mu             sync.Mutex
+	provider       *KitProvider
+	connecting     chan struct{}
+	downloading    bool
+	downloadFailed bool
 }
 
 func NewBuiltinProvider(connect func(context.Context) (string, error), client *http.Client, fingerprint string) *BuiltinProvider {
 	return &BuiltinProvider{connect: connect, client: client, fingerprint: fingerprint}
 }
-func (p *BuiltinProvider) Connect(ctx context.Context) error {
-	_, err := p.getProvider(ctx)
+
+// SetDownload registers the online connector before the provider is shared.
+func (p *BuiltinProvider) SetDownload(download func(context.Context) (string, error)) {
+	p.download = download
+}
+
+func (p *BuiltinProvider) DownloadFailed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.downloadFailed
+}
+
+func (p *BuiltinProvider) Download(ctx context.Context) error {
+	_, err := p.getProvider(ctx, true)
 	return err
 }
-func (p *BuiltinProvider) getProvider(ctx context.Context) (*KitProvider, error) {
+
+func (p *BuiltinProvider) Connect(ctx context.Context) error {
+	_, err := p.getProvider(ctx, false)
+	return err
+}
+
+func (p *BuiltinProvider) getProvider(ctx context.Context, download bool) (*KitProvider, error) {
 	for {
 		p.mu.Lock()
 		if p.provider != nil {
 			provider := p.provider
 			p.mu.Unlock()
 			return provider, nil
+		}
+		// Scheduled passes may hold the archive gate. Never hold it for a download.
+		if p.downloading && !download {
+			p.mu.Unlock()
+			return nil, ErrModelsMissing
 		}
 		if p.connecting != nil {
 			connecting := p.connecting
@@ -56,14 +85,23 @@ func (p *BuiltinProvider) getProvider(ctx context.Context) (*KitProvider, error)
 			}
 		}
 		p.connecting = make(chan struct{})
+		p.downloading = download
+		connect := p.connect
+		if download && p.download != nil {
+			connect = p.download
+		}
 		p.mu.Unlock()
-		endpoint, err := p.connect(ctx)
+		endpoint, err := connect(ctx)
 		var provider *KitProvider
 		if err == nil {
 			provider, err = newKitProvider("kit", endpoint, vector.BuiltinVisualModel, 768, "", p.client, p.fingerprint, 5*time.Minute)
 		}
 		p.mu.Lock()
 		p.provider = provider
+		p.downloading = false
+		if download {
+			p.downloadFailed = err != nil
+		}
 		close(p.connecting)
 		p.connecting = nil
 		p.mu.Unlock()
@@ -117,7 +155,7 @@ func builtinJPEG(input *MediaInput) (*MediaInput, error) {
 	return &out, nil
 }
 func (p *BuiltinProvider) EmbedDocuments(ctx context.Context, docs []DocumentInput) ([]EmbeddingResult, error) {
-	provider, err := p.getProvider(ctx)
+	provider, err := p.getProvider(ctx, false)
 	if err != nil {
 		return nil, providerError(ErrProviderConfiguration, 0, err)
 	}
@@ -142,7 +180,7 @@ func (p *BuiltinProvider) EmbedDocuments(ctx context.Context, docs []DocumentInp
 	return result, nil
 }
 func (p *BuiltinProvider) EmbedQuery(ctx context.Context, query QueryInput) ([]float32, Usage, error) {
-	provider, err := p.getProvider(ctx)
+	provider, err := p.getProvider(ctx, false)
 	if err != nil {
 		return nil, Usage{}, err
 	}

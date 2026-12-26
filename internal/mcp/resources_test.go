@@ -753,7 +753,7 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 			name: "visual search not ready", path: "/api/v1/search/attachments/visual", code: "visual_search_not_ready",
 			status: http.StatusServiceUnavailable, tool: messages.ToolSearchVisualAttachments,
 			args: map[string]any{"text": "needle"},
-			want: "visual_search_not_ready: visual attachment search is unavailable",
+			want: "visual_search_not_ready: Downloading photo models (about 650 MB).",
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{Engine: &querytest.MockEngine{}, VisualSearcher: task4DaemonVisualErrorSearcher{client}}
 			},
@@ -765,7 +765,11 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 			checks := assert.New(t)
 			must := require.New(t)
 			privateMessage := "daemon-private-" + strings.ReplaceAll(test.name, " ", "-")
-			client := task4DaemonErrorClient(t, test.path, test.code, privateMessage, test.status)
+			message := privateMessage
+			if test.code == "visual_search_not_ready" {
+				message = "Downloading photo models (about 650 MB)."
+			}
+			client := task4DaemonErrorClient(t, test.path, test.code, message, test.status)
 			response, raw := task4RawRequest(
 				t,
 				newMCPHTTPServer(test.opts(client), HTTPOptions{}).Handler,

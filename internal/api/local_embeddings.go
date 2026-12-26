@@ -133,3 +133,21 @@ func (s *Server) startLocalEmbeddings(work func(context.Context, func(LocalEmbed
 	}()
 	return status, true
 }
+
+// StartPhotoDownload keeps the daemon awake for setup even after the search returns.
+func (s *Server) StartPhotoDownload(work func(context.Context)) bool {
+	s.importMu.Lock()
+	defer s.importMu.Unlock()
+	if s.importsClosed {
+		return false
+	}
+	finishIdle, ok := s.idleTracker.BeginWork()
+	if !ok {
+		return false
+	}
+	s.importWG.Go(func() {
+		defer finishIdle()
+		work(s.importContext)
+	})
+	return true
+}

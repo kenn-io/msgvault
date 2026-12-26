@@ -690,7 +690,7 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 type visualRuntimeCredential struct {
 	APIKey         string
 	HTTPClient     *http.Client
-	ConnectBuiltin func(context.Context) (string, error)
+	ConnectBuiltin func(context.Context, bool) (string, error)
 }
 
 func newVisualRuntime(
@@ -787,13 +787,21 @@ func newVisualRuntime(
 		PolicyFingerprint() string
 	}
 	if vecCfg.Multimodal.Provider == "builtin" {
-		connect := func(ctx context.Context) (string, error) {
+		connect := func(ctx context.Context, download bool) (string, error) {
 			dir, err := localEmbeddingsDirFor(ctx, "nomic-embed-text")
 			if err != nil {
 				return "", err
 			}
-			installation, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: "nomic-embed-text", SkipGPUPacks: true, Confirm: func(context.Context, int64) (bool, error) { return true, nil }})
+			installation, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: "nomic-embed-text", SkipGPUPacks: true, Confirm: func(context.Context, int64) (bool, error) {
+				if !download {
+					return false, visual.ErrModelsMissing
+				}
+				return true, nil
+			}})
 			if err != nil {
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
 				return "", fmt.Errorf("install local visual server: %w", err)
 			}
 			resolve := func(offline bool) error {
@@ -806,7 +814,20 @@ func newVisualRuntime(
 				return command.Run()
 			}
 			if err := resolve(true); err != nil {
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
+				exit, ok := errors.AsType[*exec.ExitError](err)
+				if !ok || exit.ExitCode() == 2 || !exit.Exited() {
+					return "", fmt.Errorf("resolve local visual model: %w", err)
+				}
+				if !download {
+					return "", fmt.Errorf("%w: %w", visual.ErrModelsMissing, err)
+				}
 				if err := resolve(false); err != nil {
+					if ctx.Err() != nil {
+						return "", ctx.Err()
+					}
 					return "", fmt.Errorf("resolve local visual model: %w", err)
 				}
 			}
@@ -815,7 +836,10 @@ func newVisualRuntime(
 		if credential.ConnectBuiltin != nil {
 			connect = credential.ConnectBuiltin
 		}
-		builtin := visual.NewBuiltinProvider(connect, providerHTTPClientWithoutRedirects(httpClient), fingerprint)
+		builtin := visual.NewBuiltinProvider(func(ctx context.Context) (string, error) {
+			return connect(ctx, false)
+		}, providerHTTPClientWithoutRedirects(httpClient), fingerprint)
+		builtin.SetDownload(func(ctx context.Context) (string, error) { return connect(ctx, true) })
 		mediaPolicy = builtin.VisualPolicy()
 		mediaPolicy.IncludeImages = vecCfg.Multimodal.ImagesEnabled()
 		provider = builtin
