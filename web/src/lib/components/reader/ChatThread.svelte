@@ -135,6 +135,7 @@
               {@const photos = message.attachments.filter(previewable)}
               {@const files = message.attachments.filter((a) => !previewable(a))}
               {@const formatted = active && showFormatted(message)}
+              {@const importedReactions = !formatted && (message.messageType === 'fbmessenger' || message.messageType === 'instagram') && body.includes('[reacted: ') && body.endsWith(')]')}
               {@const named = isGroup && !out && index === 0}
               <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -- the
                    bubble is selectable by click or Enter; links and buttons inside it stay their own targets. -->
@@ -158,7 +159,7 @@
                 {/if}
                 {#if message.isDraft}<span class="mark"><Chip size="xs" tone="warning">Draft</Chip></span>{/if}
                 {#if message.deletedFromSource}<span class="mark"><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
-                {#if message.replyToMessageId}<ReplyQuote target={byID.get(message.replyToMessageId)} />{/if}
+                {#if message.replyToMessageId}<ReplyQuote target={byID.get(message.replyToMessageId)} thread={message.messageType === 'imessage'} />{/if}
                 {#each photos as attachment (attachment.id)}
                   {@const name = attachment.filename || 'Attachment'}
                   <a class="media" href={`/api/v1/files/${attachment.id}/content`} title={name} aria-label={name} target="_blank" rel="noopener noreferrer">
@@ -207,7 +208,7 @@
                     <a class="related" href={`/messages/${linkedID}`}>Linked message {linkedID}</a>
                   {/each}
                 {/if}
-                {#if message.reactions?.length}<p class="reactions">Reactions: {reactionText(message.reactions)}</p>{/if}
+                {#if message.reactions?.length && !importedReactions}<p class="reactions">Reactions: {reactionText(message.reactions)}</p>{/if}
                 <time datetime={message.sentAt} data-mono>{clock(message.sentAt, browserTimeZone())}</time>
               </article>
               {#if active}

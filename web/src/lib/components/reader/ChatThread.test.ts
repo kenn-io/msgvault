@@ -59,11 +59,13 @@ describe('ChatThread', () => {
       bubble(1, { snippet: 'Dinner on Friday?', reactions: [{ type: 'emoji', value: '👎' }] }),
       bubble(2, { replyToMessageId: 1 }),
       bubble(3, { replyToMessageId: 99 }),
+      bubble(4, { messageType: 'imessage', replyToMessageId: 1 }),
     ], activeId: 1 });
     const article = (id: number) => screen.getByRole('article', { name: new RegExp(`^Message ${id} from `) });
     expect(within(article(1)).getByText('Reactions: 👎')).toBeTruthy();
     expect(article(2).textContent).toContain('replying to Alice: Dinner on Friday?');
     expect(article(3).textContent).toContain('replying to an earlier message');
+    expect(article(4).textContent).toContain('in thread Alice: Dinner on Friday?');
   });
 
   it('shows reactions when a preview cuts off the imported reaction list', () => {
@@ -72,6 +74,8 @@ describe('ChatThread', () => {
     render(ChatThread, { messages: [
       bubble(1, { messageType: 'fbmessenger', body: '', snippet: body.slice(0, 200), reactions }),
       bubble(2, { body: 'What does [reacted: mean?', reactions }),
+      bubble(3, { messageType: 'instagram', body, reactions }),
+      bubble(4, { messageType: 'fbmessenger', body: '', snippet: body, reactions }),
     ], activeId: 2 });
     expect(screen.getAllByText('Reactions: 👍')).toHaveLength(2);
   });

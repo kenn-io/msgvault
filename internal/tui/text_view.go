@@ -597,7 +597,7 @@ func (m Model) textTimelineView() string {
 		if len(bodyLines) == 0 {
 			bodyLines = []string{"(no text)"}
 		}
-		context := render.ChatContextLines(byID, msg, bodyWidth-2)
+		context := render.ChatContextLines(byID, msg, body, bodyWidth-2)
 		if i == m.textState.cursor {
 			cursorContext = len(context)
 		}

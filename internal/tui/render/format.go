@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -37,13 +38,13 @@ func AttachmentLabel(msg query.MessageSummary) string {
 }
 
 // ChatContextLines gives reactions and the reply quote one line each.
-func ChatContextLines(byID map[int64]query.MessageSummary, msg query.MessageSummary, width int) []string {
+func ChatContextLines(byID map[int64]query.MessageSummary, msg query.MessageSummary, body string, width int) []string {
 	var lines []string
-	if len(msg.Reactions) > 0 {
+	if len(msg.Reactions) > 0 && !((msg.MessageType == "fbmessenger" || msg.MessageType == "instagram") && strings.Contains(body, "[reacted: ") && strings.HasSuffix(body, ")]")) {
 		lines = append(lines, TruncateRunes("Reactions: "+reactionText(msg.Reactions), width))
 	}
 	if msg.ReplyToMessageID != nil {
-		lines = append(lines, TruncateRunes(chatReplyLabel(byID, msg), width))
+		lines = append(lines, TruncateRunes(chatReplyLabel(byID, msg, width), width))
 	}
 	return lines
 }
@@ -69,32 +70,27 @@ func reactionText(reactions []store.MessageReaction) string {
 
 // ChatSenderName names a message's sender for the timeline.
 func ChatSenderName(msg query.MessageSummary) string {
-	for _, name := range []string{msg.FromName, msg.FromPhone, msg.FromEmail} {
-		if name = textutil.SanitizeTerminal(name); name != "" {
-			return name
-		}
-	}
-	return "Unknown"
+	return cmp.Or(textutil.SanitizeTerminal(msg.FromName), textutil.SanitizeTerminal(msg.FromPhone), textutil.SanitizeTerminal(msg.FromEmail), "Unknown")
 }
 
-func chatReplyLabel(byID map[int64]query.MessageSummary, msg query.MessageSummary) string {
+func chatReplyLabel(byID map[int64]query.MessageSummary, msg query.MessageSummary, width int) string {
 	verb, missing := "↳ replying to ", "↳ replying to an earlier message"
-	if msg.MessageType == "slack" || msg.MessageType == "teams" && strings.HasPrefix(msg.SourceMessageID, "channel:") { // The parent is the thread's first post.
+	if msg.MessageType == "imessage" || msg.MessageType == "slack" || msg.MessageType == "teams" && strings.HasPrefix(msg.SourceMessageID, "channel:") { // The parent is the thread's first post.
 		verb, missing = "↳ in thread ", "↳ in thread"
 	}
 	target, ok := byID[*msg.ReplyToMessageID]
 	if !ok {
 		return missing
 	}
-	label := verb + ChatSenderName(target)
 	text := textutil.SanitizeTerminal(target.Snippet)
 	if text == "" && target.HasAttachments {
 		text = AttachmentLabel(target)
 	}
 	if text == "" {
-		return label
+		return verb + ChatSenderName(target)
 	}
-	return label + ": " + text
+	room := max(width-runewidth.StringWidth(verb)-2, 1)
+	return verb + TruncateRunes(ChatSenderName(target), room-min(room/2, runewidth.StringWidth(text))) + ": " + text
 }
 
 // HighlightTerms applies highlight styling to all occurrences of search terms in text.

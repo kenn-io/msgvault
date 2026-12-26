@@ -679,8 +679,8 @@ for (const [messageType, role] of [['slack', 'message card'], ['whatsapp', 'chat
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
     test(`sets reactions apart from the message text`, async ({ page }) => {
-      const messages = [42, 43].map(id => ({
-        ...recordingMessage, id, conversation_id: 7, subject: '', from: 'Ann Lee <ann.lee@example.com>', to: ['Bo'], message_type: messageType,
+      const messages = [41, 42, 43].map(id => ({
+        ...recordingMessage, id, conversation_id: 7, subject: '', from: id === 41 ? 'Alexandria Montgomery-Williams' : 'Ann Lee <ann.lee@example.com>', to: ['Bo'], message_type: messageType,
         body: 'Dinner on Friday?', snippet: 'Dinner on Friday?', sent_at: '2026-07-18T12:00:00Z', has_attachments: false, attachments: [],
         reactions: [{ type: 'emoji', value: '👍' }, { type: 'emoji', value: '👍' }]
       }));
@@ -690,7 +690,7 @@ for (const [messageType, role] of [['slack', 'message card'], ['whatsapp', 'chat
         total_count: 1, cache_revision: 'fixture', search_provenance: {}
       } }));
       await page.route('**/api/v1/conversations/7?*', route => route.fulfill({ json: {
-        id: 7, messages, anchor_id: 43, has_before: false, has_after: false, total: 2
+        id: 7, messages, anchor_id: 43, has_before: false, has_after: false, total: messages.length
       } }));
       await page.goto(`/?explore=${encodeURIComponent(JSON.stringify(exploreURLState()))}`);
       await page.getByRole('grid', { name: 'Messages results' }).getByText('Weekend plans', { exact: true }).click();
@@ -703,6 +703,9 @@ for (const [messageType, role] of [['slack', 'message card'], ['whatsapp', 'chat
       expect(size).toBeLessThan(textSize);
       expect(color).not.toBe(textColor);
       if (messageType !== 'slack') return;
+      const longRow = page.getByRole('button', { name: /^Alexandria/, expanded: false });
+      await expect(longRow.locator('time')).toBeInViewport({ ratio: 1 });
+      expect(await longRow.getByText('Dinner on Friday?').evaluate(element => element.clientWidth)).toBeGreaterThan(40);
       const row = page.getByRole('button', { name: /^Ann\b/, expanded: false });
       const snippet = row.getByText('Dinner on Friday?', { exact: true });
       expect(await snippet.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
