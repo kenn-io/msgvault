@@ -102,7 +102,7 @@ describe('PersonBindingConflictModal', () => {
 
     expect(onSuccess).toHaveBeenCalledOnce();
     expect(getFlashes()).toMatchObject([
-      { message: expect.stringMatching(/add or update.*open Synthetic One's profile.*Publish to address book.*turn on the switch under CardDAV publication/s), durationMs: 60_000 },
+      { message: expect.stringMatching(/add or update.*open Synthetic One's profile.*Publish to address book….*turn on the switch under CardDAV publication/s), durationMs: 2_147_483_647 },
     ]);
   });
 
@@ -134,7 +134,7 @@ describe('PersonBindingConflictModal', () => {
     expect(alert).not.toContain('msgvault person publish');
   });
 
-  it('keeps the publish notice up when the view refresh outlasts the flash timer', async () => {
+  it('keeps the publish notice up until dismissed, however long the view refresh takes', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { unmount } = await mergeOptedOut(() => new Promise<void>(() => {}));
     await screen.findByText('People merged.');
@@ -143,6 +143,7 @@ describe('PersonBindingConflictModal', () => {
     expect(screen.getByRole('dialog').textContent).toContain("CardDAV sync won't add or update the merged person.");
 
     unmount();
+    await vi.advanceTimersByTimeAsync(3_600_000);
     expect(getFlashes()).toMatchObject([{ message: expect.stringContaining('turn on the switch') }]);
   });
 

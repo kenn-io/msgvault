@@ -65,9 +65,10 @@
     abortController?.abort();
     releaseShortcutScope?.();
   });
-  // The open dialog shows the hint itself, so the timed flash starts only once it closes.
+  // The open dialog shows the hint itself, so the flash appears only once it closes.
+  // It stays until dismissed: the duration is the longest a browser timer allows.
   onDestroy(() => {
-    if (publishHint) showFlash(publishHint, { tone: 'info', durationMs: 60_000 });
+    if (publishHint) showFlash(publishHint, { tone: 'info', durationMs: 2_147_483_647 });
   });
   function refusalMessage(refusal: { error?: string; message?: string } | undefined, survivor: Profile): string {
     if (refusal?.error !== 'person_carddav_published') return refusal?.message ?? 'The people could not be merged.';
@@ -206,7 +207,7 @@
           responseETag: isMatchingPersonETag(responseETag, response.data.person.id) ? responseETag : null,
         };
         if (response.data.carddav_publish_opt_out) {
-          publishHint = `CardDAV sync won't add or update the merged person. To publish them, open ${profileName({ person: success.survivor, etag: '' })}'s profile and choose More actions, then Publish to address book, and turn on the switch under CardDAV publication.`;
+          publishHint = `CardDAV sync won't add or update the merged person. To publish them, open ${profileName({ person: success.survivor, etag: '' })}'s profile and choose More actions, then Publish to address book…, and turn on the switch under CardDAV publication.`;
         }
         await finish(success);
         return;
@@ -334,6 +335,8 @@
     font-size: var(--font-size-sm);
   }
   .feedback {
+    display: grid;
+    gap: var(--space-4);
     min-height: 20px;
   }
   .loading {
