@@ -3,6 +3,10 @@
  */
 import type { Address } from "./address";
 import type { MessageReaction } from "./messageReaction";
+import type { SenderAuthVerdict } from "./senderAuthVerdict";
+import type { ThreadMessageSenderClass } from "./threadMessageSenderClass";
+import type { ThreadMessageSenderClassBasis } from "./threadMessageSenderClassBasis";
+import type { ThreadMessageSenderRelationship } from "./threadMessageSenderRelationship";
 
 export interface ThreadMessage {
   attachment_count: number;
@@ -17,6 +21,13 @@ export interface ThreadMessage {
   is_edited?: boolean;
   reactions?: MessageReaction[];
   reply_to_message_id?: number;
+  sender_auth?: SenderAuthVerdict;
+  /** Authentication-gated sender identity class, derived at read time. */
+  sender_class?: ThreadMessageSenderClass;
+  /** Why sender_class was returned. */
+  sender_class_basis?: ThreadMessageSenderClassBasis;
+  /** Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable. */
+  sender_relationship?: ThreadMessageSenderRelationship;
   /** @nullable */
   sent_at?: string | null;
   source_message_id: string;

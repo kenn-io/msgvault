@@ -40,3 +40,42 @@ func TestRemoteMessageReadsKeepSenderAuth(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteSenderRows(t *testing.T) {
+	row := map[string]any{"id": 42, "sent_at": "2026-11-03T12:00:00Z"}
+	auth := &senderauth.Verdict{Verified: true, DMARC: "pass"}
+	readout := senderclass.ReadoutFor(false, senderclass.AuthPass, senderclass.RelationshipContact)
+	row["sender_auth"] = auth
+	row["sender_class"] = readout.SenderClass
+	row["sender_class_basis"] = readout.SenderClassBasis
+	row["sender_relationship"] = readout.SenderRelationship
+	c := newGeneratedClientAdapterStore(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/messages/42" {
+			writeJSONResponse(t, w, row)
+			return
+		}
+		writeJSONResponse(t, w, map[string]any{"messages": []any{row}, "results": []any{row}})
+	})
+	e := NewEngineAdapter(c)
+	check := func(rows []query.MessageSummary, err error) {
+		t.Helper()
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, auth, rows[0].SenderAuth)
+		assert.Equal(t, readout, rows[0].Readout)
+	}
+	check(e.ListMessages(t.Context(), query.MessageFilter{}))
+	check(e.GetMessageSummariesByIDs(t.Context(), []int64{42}))
+	cli, err := c.GetCLISearch(t.Context(), CLISearchRequest{Query: "glacier"})
+	require.NoError(t, err)
+	check(cli.Results, nil)
+	hybrid, err := c.GetCLIHybridSearch(t.Context(), CLIHybridSearchRequest{Query: "glacier", Mode: "hybrid"})
+	require.NoError(t, err)
+	require.Len(t, hybrid.Results, 1)
+	check([]query.MessageSummary{hybrid.Results[0].Message}, nil)
+	page, err := e.ListThread(t.Context(), query.ThreadQuery{ID: 42})
+	require.NoError(t, err)
+	require.Len(t, page.Messages, 1)
+	assert.Equal(t, auth, page.Messages[0].SenderAuth)
+	assert.Equal(t, readout, page.Messages[0].Readout)
+}

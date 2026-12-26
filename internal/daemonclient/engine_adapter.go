@@ -595,6 +595,8 @@ func senderEmail(email, name, from string) string {
 func querySummaryFromAPIMessage(msg store.APIMessage, recipients *generated.MessageRecipients) query.MessageSummary {
 	to, cc, bcc := messageRecipients(&msg, recipients)
 	return query.MessageSummary{
+		SenderAuth:           msg.SenderAuth,
+		Readout:              msg.Readout,
 		IsDraft:              msg.IsDraft,
 		IsEdited:             msg.IsEdited,
 		Reactions:            msg.Reactions,
@@ -910,6 +912,8 @@ func (e *Engine) GetMessageSummariesByIDs(ctx context.Context, ids []int64) ([]q
 			continue
 		}
 		summary := query.MessageSummary{
+			SenderAuth:           md.SenderAuth,
+			Readout:              md.Readout,
 			IsDraft:              md.IsDraft,
 			IsEdited:             md.IsEdited,
 			Reactions:            md.Reactions,

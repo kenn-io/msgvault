@@ -2630,6 +2630,8 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		releaseSnapshot()
 		r = r.WithContext(store.WithoutReadSnapshotContext(r.Context()))
 	}
+	// Search leaves summary BodyText empty; /cli/message serves full bodies.
+	s.querySenders(r.Context(), results)
 	resp.Results = results
 	if grouped != nil {
 		resp.Conversations = conversationHits(hits, results)
@@ -3713,12 +3715,8 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	from := ""
-	if len(msg.From) == 1 {
-		from = msg.From[0].Email
-	}
-	msg.SenderAuth = s.senderAuth(r.Context(), msg.ID, msg.SourceID, msg.MessageType, from)
-	msg.Readout = s.senderClass(r.Context(), msg.ID, from, msg.SenderAuth)
+	from := soleFromEmail(msg.From)
+	s.fillSenders(r.Context(), []senderRow{{msg.ID, msg.SourceID, msg.MessageType, from, &msg.SenderAuth, &msg.Readout}})
 	if !s.maskMessageDetail(w, r, msg) {
 		return
 	}

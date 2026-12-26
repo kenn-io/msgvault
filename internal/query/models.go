@@ -29,6 +29,9 @@ type AggregateRow struct {
 // MessageSummary represents a message in list views.
 // Contains enough information for display without fetching the full body.
 type MessageSummary struct {
+	senderclass.Readout
+
+	SenderAuth       *senderauth.Verdict     `json:"sender_auth,omitempty"`
 	IsDraft          bool                    `json:"is_draft,omitzero"`
 	IsEdited         bool                    `json:"is_edited,omitzero"`
 	Reactions        []store.MessageReaction `json:"reactions,omitempty"`

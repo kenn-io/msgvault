@@ -129,6 +129,13 @@ func (s *Server) handleCLIMessageThread(w http.ResponseWriter, r *http.Request) 
 	if !s.maskThread(w, r, page.Messages) {
 		return
 	}
+	rows := make([]senderRow, len(page.Messages))
+	for i := range page.Messages {
+		m := &page.Messages[i]
+		from := soleFromEmail(m.From)
+		rows[i] = senderRow{m.ID, page.SourceID, m.MessageType, from, &m.SenderAuth, &m.Readout}
+	}
+	s.fillSenders(r.Context(), rows)
 	writeJSON(w, http.StatusOK, page)
 }
 

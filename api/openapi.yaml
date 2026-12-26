@@ -1251,6 +1251,37 @@ components:
         reply_to_message_id:
           format: int64
           type: integer
+        sender_auth:
+          $ref: "#/components/schemas/SenderAuthVerdict"
+        sender_class:
+          description: Authentication-gated sender identity class, derived at read time.
+          enum:
+            - unverified
+            - verified
+            - known
+            - contact
+            - self
+          type: string
+        sender_class_basis:
+          description: Why sender_class was returned.
+          enum:
+            - source_owned
+            - auth_failed
+            - no_auth_evidence
+            - curated_person
+            - owner_sent_to
+            - dmarc_pass
+            - platform
+            - invalid_relationship
+            - evidence_unavailable
+          type: string
+        sender_relationship:
+          description: Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
+          enum:
+            - contact
+            - known
+            - none
+          type: string
         sent_at:
           format: date-time
           type: string
@@ -7396,6 +7427,37 @@ components:
           type: integer
         score:
           $ref: "#/components/schemas/ScoreBreakdown"
+        sender_auth:
+          $ref: "#/components/schemas/SenderAuthVerdict"
+        sender_class:
+          description: Authentication-gated sender identity class, derived at read time.
+          enum:
+            - unverified
+            - verified
+            - known
+            - contact
+            - self
+          type: string
+        sender_class_basis:
+          description: Why sender_class was returned.
+          enum:
+            - source_owned
+            - auth_failed
+            - no_auth_evidence
+            - curated_person
+            - owner_sent_to
+            - dmarc_pass
+            - platform
+            - invalid_relationship
+            - evidence_unavailable
+          type: string
+        sender_relationship:
+          description: Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
+          enum:
+            - contact
+            - known
+            - none
+          type: string
         sent_at:
           type: string
         size_bytes:
@@ -10103,6 +10165,37 @@ components:
         reply_to_message_id:
           format: int64
           type: integer
+        sender_auth:
+          $ref: "#/components/schemas/SenderAuthVerdict"
+        sender_class:
+          description: Authentication-gated sender identity class, derived at read time.
+          enum:
+            - unverified
+            - verified
+            - known
+            - contact
+            - self
+          type: string
+        sender_class_basis:
+          description: Why sender_class was returned.
+          enum:
+            - source_owned
+            - auth_failed
+            - no_auth_evidence
+            - curated_person
+            - owner_sent_to
+            - dmarc_pass
+            - platform
+            - invalid_relationship
+            - evidence_unavailable
+          type: string
+        sender_relationship:
+          description: Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
+          enum:
+            - contact
+            - known
+            - none
+          type: string
         sent_at:
           type: string
         size_bytes:
@@ -19240,6 +19333,37 @@ components:
         reply_to_message_id:
           format: int64
           type: integer
+        sender_auth:
+          $ref: "#/components/schemas/SenderAuthVerdict"
+        sender_class:
+          description: Authentication-gated sender identity class, derived at read time.
+          enum:
+            - unverified
+            - verified
+            - known
+            - contact
+            - self
+          type: string
+        sender_class_basis:
+          description: Why sender_class was returned.
+          enum:
+            - source_owned
+            - auth_failed
+            - no_auth_evidence
+            - curated_person
+            - owner_sent_to
+            - dmarc_pass
+            - platform
+            - invalid_relationship
+            - evidence_unavailable
+          type: string
+        sender_relationship:
+          description: Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
+          enum:
+            - contact
+            - known
+            - none
+          type: string
         sent_at:
           format: date-time
           type:

@@ -969,36 +969,46 @@ type CLIEmbeddingsPlanResponse struct {
 }
 
 type CLIQueryMessageSummary struct {
-	AttachmentCount      int64             `json:"attachment_count"`
-	AttachmentNames      []string          `json:"attachment_names,omitempty"`
-	Bcc                  []Address         `json:"bcc,omitempty"`
-	BodyText             *string           `json:"body_text,omitzero"`
-	Cc                   []Address         `json:"cc,omitempty"`
-	ConversationID       int64             `json:"conversation_id"`
-	ConversationTitle    *string           `json:"conversation_title,omitzero"`
-	DeletedAt            *time.Time        `json:"deleted_at,omitempty"`
-	FromEmail            string            `json:"from_email" validate:"required"`
-	FromName             string            `json:"from_name" validate:"required"`
-	FromPhone            *string           `json:"from_phone,omitzero"`
-	HasAttachments       bool              `json:"has_attachments"`
-	HiddenTextPresent    bool              `json:"hidden_text_present"`
-	ID                   int64             `json:"id"`
-	IsDraft              *bool             `json:"is_draft,omitempty"`
-	IsEdited             *bool             `json:"is_edited,omitempty"`
-	Labels               []string          `json:"labels" validate:"required"`
-	MatchSnippet         *string           `json:"match_snippet,omitzero"`
-	MessageType          *string           `json:"message_type,omitzero"`
-	Reactions            []MessageReaction `json:"reactions,omitempty"`
-	ReplyToMessageID     *int64            `json:"reply_to_message_id,omitempty"`
-	SentAt               time.Time         `json:"sent_at" validate:"required"`
-	SizeEstimate         int64             `json:"size_estimate"`
-	Snippet              string            `json:"snippet" validate:"required"`
-	SourceConversationID string            `json:"source_conversation_id" validate:"required"`
-	SourceID             *int64            `json:"source_id,omitempty"`
-	SourceMessageID      string            `json:"source_message_id" validate:"required"`
-	Subject              string            `json:"subject" validate:"required"`
-	To                   []Address         `json:"to,omitempty"`
-	WebURL               *string           `json:"web_url,omitzero"`
+	AttachmentCount   int64              `json:"attachment_count"`
+	AttachmentNames   []string           `json:"attachment_names,omitempty"`
+	Bcc               []Address          `json:"bcc,omitempty"`
+	BodyText          *string            `json:"body_text,omitzero"`
+	Cc                []Address          `json:"cc,omitempty"`
+	ConversationID    int64              `json:"conversation_id"`
+	ConversationTitle *string            `json:"conversation_title,omitzero"`
+	DeletedAt         *time.Time         `json:"deleted_at,omitempty"`
+	FromEmail         string             `json:"from_email" validate:"required"`
+	FromName          string             `json:"from_name" validate:"required"`
+	FromPhone         *string            `json:"from_phone,omitzero"`
+	HasAttachments    bool               `json:"has_attachments"`
+	HiddenTextPresent bool               `json:"hidden_text_present"`
+	ID                int64              `json:"id"`
+	IsDraft           *bool              `json:"is_draft,omitempty"`
+	IsEdited          *bool              `json:"is_edited,omitempty"`
+	Labels            []string           `json:"labels" validate:"required"`
+	MatchSnippet      *string            `json:"match_snippet,omitzero"`
+	MessageType       *string            `json:"message_type,omitzero"`
+	Reactions         []MessageReaction  `json:"reactions,omitempty"`
+	ReplyToMessageID  *int64             `json:"reply_to_message_id,omitempty"`
+	SenderAuth        *SenderAuthVerdict `json:"sender_auth,omitempty"`
+
+	// SenderClass Authentication-gated sender identity class, derived at read time.
+	SenderClass *CLIQueryMessageSummarySenderClass `json:"sender_class,omitempty"`
+
+	// SenderClassBasis Why sender_class was returned.
+	SenderClassBasis *CLIQueryMessageSummarySenderClassBasis `json:"sender_class_basis,omitempty"`
+
+	// SenderRelationship Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
+	SenderRelationship   *CLIQueryMessageSummarySenderRelationship `json:"sender_relationship,omitempty"`
+	SentAt               time.Time                                 `json:"sent_at" validate:"required"`
+	SizeEstimate         int64                                     `json:"size_estimate"`
+	Snippet              string                                    `json:"snippet" validate:"required"`
+	SourceConversationID string                                    `json:"source_conversation_id" validate:"required"`
+	SourceID             *int64                                    `json:"source_id,omitempty"`
+	SourceMessageID      string                                    `json:"source_message_id" validate:"required"`
+	Subject              string                                    `json:"subject" validate:"required"`
+	To                   []Address                                 `json:"to,omitempty"`
+	WebURL               *string                                   `json:"web_url,omitzero"`
 }
 
 func (c CLIQueryMessageSummary) Validate() error {
@@ -1030,6 +1040,34 @@ func (c CLIQueryMessageSummary) Validate() error {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("Reactions[%d]", i), err)
+			}
+		}
+	}
+	if c.SenderAuth != nil {
+		if v, ok := any(c.SenderAuth).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderAuth", err)
+			}
+		}
+	}
+	if c.SenderClass != nil {
+		if v, ok := any(c.SenderClass).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderClass", err)
+			}
+		}
+	}
+	if c.SenderClassBasis != nil {
+		if v, ok := any(c.SenderClassBasis).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderClassBasis", err)
+			}
+		}
+	}
+	if c.SenderRelationship != nil {
+		if v, ok := any(c.SenderRelationship).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderRelationship", err)
 			}
 		}
 	}
@@ -7055,13 +7093,23 @@ type HybridSearchItem struct {
 	Recipients        *MessageRecipients  `json:"recipients,omitempty"`
 	ReplyToMessageID  *int64              `json:"reply_to_message_id,omitempty"`
 	Score             *ScoreBreakdown     `json:"score,omitempty"`
-	SentAt            string              `json:"sent_at" validate:"required"`
-	SizeBytes         int64               `json:"size_bytes"`
-	Snippet           string              `json:"snippet" validate:"required"`
-	SourceID          *int64              `json:"source_id,omitempty"`
-	SourceMessageID   *string             `json:"source_message_id,omitzero"`
-	Subject           string              `json:"subject" validate:"required"`
-	To                []string            `json:"to" validate:"required"`
+	SenderAuth        *SenderAuthVerdict  `json:"sender_auth,omitempty"`
+
+	// SenderClass Authentication-gated sender identity class, derived at read time.
+	SenderClass *HybridSearchItemSenderClass `json:"sender_class,omitempty"`
+
+	// SenderClassBasis Why sender_class was returned.
+	SenderClassBasis *HybridSearchItemSenderClassBasis `json:"sender_class_basis,omitempty"`
+
+	// SenderRelationship Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
+	SenderRelationship *HybridSearchItemSenderRelationship `json:"sender_relationship,omitempty"`
+	SentAt             string                              `json:"sent_at" validate:"required"`
+	SizeBytes          int64                               `json:"size_bytes"`
+	Snippet            string                              `json:"snippet" validate:"required"`
+	SourceID           *int64                              `json:"source_id,omitempty"`
+	SourceMessageID    *string                             `json:"source_message_id,omitzero"`
+	Subject            string                              `json:"subject" validate:"required"`
+	To                 []string                            `json:"to" validate:"required"`
 }
 
 func (h HybridSearchItem) Validate() error {
@@ -7094,6 +7142,34 @@ func (h HybridSearchItem) Validate() error {
 		if v, ok := any(h.Score).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append("Score", err)
+			}
+		}
+	}
+	if h.SenderAuth != nil {
+		if v, ok := any(h.SenderAuth).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderAuth", err)
+			}
+		}
+	}
+	if h.SenderClass != nil {
+		if v, ok := any(h.SenderClass).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderClass", err)
+			}
+		}
+	}
+	if h.SenderClassBasis != nil {
+		if v, ok := any(h.SenderClassBasis).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderClassBasis", err)
+			}
+		}
+	}
+	if h.SenderRelationship != nil {
+		if v, ok := any(h.SenderRelationship).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderRelationship", err)
 			}
 		}
 	}
@@ -9768,13 +9844,23 @@ type MessageSummary struct {
 	Reactions         []MessageReaction  `json:"reactions,omitempty"`
 	Recipients        *MessageRecipients `json:"recipients,omitempty"`
 	ReplyToMessageID  *int64             `json:"reply_to_message_id,omitempty"`
-	SentAt            string             `json:"sent_at" validate:"required"`
-	SizeBytes         int64              `json:"size_bytes"`
-	Snippet           string             `json:"snippet" validate:"required"`
-	SourceID          *int64             `json:"source_id,omitempty"`
-	SourceMessageID   *string            `json:"source_message_id,omitzero"`
-	Subject           string             `json:"subject" validate:"required"`
-	To                []string           `json:"to" validate:"required"`
+	SenderAuth        *SenderAuthVerdict `json:"sender_auth,omitempty"`
+
+	// SenderClass Authentication-gated sender identity class, derived at read time.
+	SenderClass *MessageSummarySenderClass `json:"sender_class,omitempty"`
+
+	// SenderClassBasis Why sender_class was returned.
+	SenderClassBasis *MessageSummarySenderClassBasis `json:"sender_class_basis,omitempty"`
+
+	// SenderRelationship Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
+	SenderRelationship *MessageSummarySenderRelationship `json:"sender_relationship,omitempty"`
+	SentAt             string                            `json:"sent_at" validate:"required"`
+	SizeBytes          int64                             `json:"size_bytes"`
+	Snippet            string                            `json:"snippet" validate:"required"`
+	SourceID           *int64                            `json:"source_id,omitempty"`
+	SourceMessageID    *string                           `json:"source_message_id,omitzero"`
+	Subject            string                            `json:"subject" validate:"required"`
+	To                 []string                          `json:"to" validate:"required"`
 }
 
 func (m MessageSummary) Validate() error {
@@ -9793,6 +9879,34 @@ func (m MessageSummary) Validate() error {
 		if v, ok := any(m.Recipients).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append("Recipients", err)
+			}
+		}
+	}
+	if m.SenderAuth != nil {
+		if v, ok := any(m.SenderAuth).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderAuth", err)
+			}
+		}
+	}
+	if m.SenderClass != nil {
+		if v, ok := any(m.SenderClass).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderClass", err)
+			}
+		}
+	}
+	if m.SenderClassBasis != nil {
+		if v, ok := any(m.SenderClassBasis).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderClassBasis", err)
+			}
+		}
+	}
+	if m.SenderRelationship != nil {
+		if v, ok := any(m.SenderRelationship).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderRelationship", err)
 			}
 		}
 	}
@@ -19100,21 +19214,31 @@ func (t TextSearchResponse) Validate() error {
 }
 
 type ThreadMessage struct {
-	AttachmentCount     int64             `json:"attachment_count"`
-	AttachmentNames     []string          `json:"attachment_names,omitempty"`
-	Cc                  []Address         `json:"cc" validate:"required"`
-	DeletedFromSourceAt *time.Time        `json:"deleted_from_source_at,omitempty"`
-	From                []Address         `json:"from" validate:"required"`
-	HasRaw              bool              `json:"has_raw"`
-	ID                  int64             `json:"id"`
-	IsDraft             *bool             `json:"is_draft,omitempty"`
-	IsEdited            *bool             `json:"is_edited,omitempty"`
-	Reactions           []MessageReaction `json:"reactions,omitempty"`
-	ReplyToMessageID    *int64            `json:"reply_to_message_id,omitempty"`
-	SentAt              *time.Time        `json:"sent_at,omitempty"`
-	SourceMessageID     string            `json:"source_message_id" validate:"required"`
-	Subject             string            `json:"subject" validate:"required"`
-	To                  []Address         `json:"to" validate:"required"`
+	AttachmentCount     int64              `json:"attachment_count"`
+	AttachmentNames     []string           `json:"attachment_names,omitempty"`
+	Cc                  []Address          `json:"cc" validate:"required"`
+	DeletedFromSourceAt *time.Time         `json:"deleted_from_source_at,omitempty"`
+	From                []Address          `json:"from" validate:"required"`
+	HasRaw              bool               `json:"has_raw"`
+	ID                  int64              `json:"id"`
+	IsDraft             *bool              `json:"is_draft,omitempty"`
+	IsEdited            *bool              `json:"is_edited,omitempty"`
+	Reactions           []MessageReaction  `json:"reactions,omitempty"`
+	ReplyToMessageID    *int64             `json:"reply_to_message_id,omitempty"`
+	SenderAuth          *SenderAuthVerdict `json:"sender_auth,omitempty"`
+
+	// SenderClass Authentication-gated sender identity class, derived at read time.
+	SenderClass *ThreadMessageSenderClass `json:"sender_class,omitempty"`
+
+	// SenderClassBasis Why sender_class was returned.
+	SenderClassBasis *ThreadMessageSenderClassBasis `json:"sender_class_basis,omitempty"`
+
+	// SenderRelationship Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
+	SenderRelationship *ThreadMessageSenderRelationship `json:"sender_relationship,omitempty"`
+	SentAt             *time.Time                       `json:"sent_at,omitempty"`
+	SourceMessageID    string                           `json:"source_message_id" validate:"required"`
+	Subject            string                           `json:"subject" validate:"required"`
+	To                 []Address                        `json:"to" validate:"required"`
 }
 
 func (t ThreadMessage) Validate() error {
@@ -19143,6 +19267,34 @@ func (t ThreadMessage) Validate() error {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("Reactions[%d]", i), err)
+			}
+		}
+	}
+	if t.SenderAuth != nil {
+		if v, ok := any(t.SenderAuth).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderAuth", err)
+			}
+		}
+	}
+	if t.SenderClass != nil {
+		if v, ok := any(t.SenderClass).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderClass", err)
+			}
+		}
+	}
+	if t.SenderClassBasis != nil {
+		if v, ok := any(t.SenderClassBasis).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderClassBasis", err)
+			}
+		}
+	}
+	if t.SenderRelationship != nil {
+		if v, ok := any(t.SenderRelationship).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SenderRelationship", err)
 			}
 		}
 	}

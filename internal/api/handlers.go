@@ -411,41 +411,42 @@ type MessageRecipients struct {
 
 // MessageSummary represents a message in list responses.
 type MessageSummary struct {
+	senderclass.Readout
+
 	AttachmentNames  []string                `json:"attachment_names,omitzero"`
 	IsDraft          bool                    `json:"is_draft,omitzero"`
 	IsEdited         bool                    `json:"is_edited,omitzero"`
 	Reactions        []store.MessageReaction `json:"reactions,omitempty"`
 	ReplyToMessageID *int64                  `json:"reply_to_message_id,omitempty"`
 
-	Recipients *MessageRecipients `json:"recipients,omitempty" doc:"Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep."`
-
-	ID                int64    `json:"id"`
-	SourceID          int64    `json:"source_id,omitzero"`
-	SourceMessageID   string   `json:"source_message_id,omitempty"`
-	ConversationID    int64    `json:"conversation_id,omitzero"`
-	Subject           string   `json:"subject"`
-	MessageType       string   `json:"message_type,omitempty"`
-	From              string   `json:"from"`
-	FromEmail         string   `json:"from_email,omitempty"`
-	FromName          string   `json:"from_name,omitempty"`
-	FromPhone         string   `json:"from_phone,omitempty"`
-	To                []string `json:"to"`
-	Cc                []string `json:"cc,omitempty"`
-	Bcc               []string `json:"bcc,omitempty"`
-	SentAt            string   `json:"sent_at"`
-	DeletedAt         string   `json:"deleted_at,omitempty"`
-	Snippet           string   `json:"snippet"`
-	Labels            []string `json:"labels"`
-	HasAttach         bool     `json:"has_attachments"`
-	AttachmentCount   *int     `json:"attachment_count,omitzero" nullable:"false"`
-	HiddenTextPresent bool     `json:"hidden_text_present"`
-	SizeBytes         int64    `json:"size_bytes"`
+	Recipients        *MessageRecipients  `json:"recipients,omitempty" doc:"Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep."`
+	SenderAuth        *senderauth.Verdict `json:"sender_auth,omitempty"`
+	ID                int64               `json:"id"`
+	SourceID          int64               `json:"source_id,omitzero"`
+	SourceMessageID   string              `json:"source_message_id,omitempty"`
+	ConversationID    int64               `json:"conversation_id,omitzero"`
+	Subject           string              `json:"subject"`
+	MessageType       string              `json:"message_type,omitempty"`
+	From              string              `json:"from"`
+	FromEmail         string              `json:"from_email,omitempty"`
+	FromName          string              `json:"from_name,omitempty"`
+	FromPhone         string              `json:"from_phone,omitempty"`
+	To                []string            `json:"to"`
+	Cc                []string            `json:"cc,omitempty"`
+	Bcc               []string            `json:"bcc,omitempty"`
+	SentAt            string              `json:"sent_at"`
+	DeletedAt         string              `json:"deleted_at,omitempty"`
+	Snippet           string              `json:"snippet"`
+	Labels            []string            `json:"labels"`
+	HasAttach         bool                `json:"has_attachments"`
+	AttachmentCount   *int                `json:"attachment_count,omitzero" nullable:"false"`
+	HiddenTextPresent bool                `json:"hidden_text_present"`
+	SizeBytes         int64               `json:"size_bytes"`
 }
 
 // MessageDetail represents a full message response.
 type MessageDetail struct {
 	MessageSummary
-	senderclass.Readout
 
 	SourceConversationID string `json:"source_conversation_id,omitempty"`
 
@@ -459,7 +460,6 @@ type MessageDetail struct {
 	RelatedMessageID  *int64                    `json:"related_message_id,omitempty"`
 	ConversationTitle string                    `json:"conversation_title,omitempty" doc:"Conversation title, when available."`
 	TabTitle          string                    `json:"tab_title" doc:"Title suitable for a browser tab; empty when unavailable."`
-	SenderAuth        *senderauth.Verdict       `json:"sender_auth,omitempty"`
 	Calendar          *store.CalendarProjection `json:"calendar,omitempty" doc:"Calendar state for calendar events: status, sequence, start, end, all-day, time zone, and iCal UID. A field is null when the stored event does not carry it; calendar sync does not store a sequence of 0."`
 
 	Body     string  `json:"body"`
@@ -935,6 +935,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	if !s.maskMessageSummaries(w, r, summaries, nil) {
 		return
 	}
+	s.summarySenders(r.Context(), summaries)
 	writeJSON(w, http.StatusOK, MessageListResponse{
 		Total:    total,
 		Page:     page,
@@ -976,8 +977,7 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			detail := messageDetailFromQuery(qMsg)
-			detail.SenderAuth = s.senderAuth(r.Context(), id, qMsg.SourceID, qMsg.MessageType, detail.FromEmail)
-			detail.Readout = s.senderClass(r.Context(), id, detail.FromEmail, detail.SenderAuth)
+			s.fillSenders(r.Context(), []senderRow{detail.senderRow()})
 			detail.BodyHTML = s.archivedRemoteImageHTML(r.Context(), id, detail.BodyHTML)
 			writeJSON(w, http.StatusOK, detail)
 			return
@@ -1036,8 +1036,7 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	for _, att := range msg.Attachments {
 		attachments = append(attachments, attachmentInfoFromStore(att))
 	}
-	detail.SenderAuth = s.senderAuth(r.Context(), id, msg.SourceID, msg.MessageType, msg.FromEmail)
-	detail.Readout = s.senderClass(r.Context(), id, msg.FromEmail, detail.SenderAuth)
+	s.fillSenders(r.Context(), []senderRow{detail.senderRow()})
 	detail.Attachments = attachments
 	detail.BodyHTML = s.archivedRemoteImageHTML(r.Context(), id, detail.BodyHTML)
 
@@ -1470,6 +1469,7 @@ func (s *Server) executeFTSSearch(
 	if !s.maskMessageSummaries(w, r, summaries, nil) {
 		return
 	}
+	s.summarySenders(r.Context(), summaries)
 	writeJSON(w, http.StatusOK, SearchResult{
 		Warnings:       search.LiteralORWarnings(searchText),
 		IndexState:     agentIndexState(r),
@@ -1828,6 +1828,11 @@ func (s *Server) executeHybridSearch(
 			}
 		}
 	}
+	rows := make([]senderRow, len(items))
+	for i := range items {
+		rows[i] = items[i].senderRow()
+	}
+	s.fillSenders(reqCtx, rows)
 	hydrationDuration := time.Since(hydrationStarted)
 
 	writeJSON(w, http.StatusOK, hybridSearchResponse{
@@ -2072,6 +2077,7 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 	if !s.maskMessageSummaries(w, r, messages, nil) {
 		return
 	}
+	s.summarySenders(r.Context(), messages)
 	hydrationDuration := time.Since(hydrationStarted)
 
 	writeJSON(w, http.StatusOK, similarSearchResponse{
@@ -4083,6 +4089,7 @@ func (s *Server) handleFilteredMessages(w http.ResponseWriter, r *http.Request) 
 	if !s.maskMessageSummaries(w, r, summaries, nil) {
 		return
 	}
+	s.summarySenders(r.Context(), summaries)
 	writeJSON(w, http.StatusOK, FilteredMessagesResponse{
 		IndexState:       agentIndexState(r),
 		Count:            len(summaries),
@@ -4830,6 +4837,7 @@ func (s *Server) handleSearchByDomains(w http.ResponseWriter, r *http.Request) {
 	if !s.maskMessageSummaries(w, r, summaries, nil) {
 		return
 	}
+	s.summarySenders(r.Context(), summaries)
 	writeJSON(w, http.StatusOK, FilteredMessagesResponse{
 		Count:    len(summaries),
 		HasMore:  result.HasMore,
@@ -5086,10 +5094,12 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 		if !s.maskSearchResults(w, r, rows, result.Conversations) {
 			return
 		}
+		s.querySenders(r.Context(), rows)
 		conversations = conversationHits(result.Conversations, rows)
 	} else if !s.maskMessageSummaries(w, r, summaries, nil) {
 		return
 	}
+	s.summarySenders(r.Context(), summaries)
 	writeJSON(w, http.StatusOK, SearchFastResponse{
 		Conversations:    conversations,
 		HasMore:          result.HasMore,
@@ -5271,6 +5281,7 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		if !s.maskSearchResults(w, r, messages, hits) {
 			return
 		}
+		s.querySenders(r.Context(), messages)
 		conversations = conversationHits(hits, messages)
 	} else {
 		summaries = make([]MessageSummary, len(messages))
@@ -5293,6 +5304,7 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 	if grouped == nil && !s.maskMessageSummaries(w, r, summaries, bodyContexts) {
 		return
 	}
+	s.summarySenders(r.Context(), summaries)
 	writeJSON(w, http.StatusOK, DeepSearchResponse{
 		Conversations: conversations,
 		Warnings:      warnings,
@@ -5464,6 +5476,7 @@ func (s *Server) handleTextConversationMessages(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	s.querySenders(r.Context(), messages)
 	writeJSON(w, http.StatusOK, TextMessagesResponse{
 		CacheRevision: cacheRevision,
 		Count:         len(messages),
@@ -5535,6 +5548,7 @@ func (s *Server) handleTextSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.querySenders(r.Context(), messages)
 	writeJSON(w, http.StatusOK, TextSearchResponse{
 		AppliedSourceID: sourceID,
 		Count:           len(messages),

@@ -298,8 +298,7 @@ Schema 5.78.0 adds claim kind, freshness status, and the optional latest support
 
 Schema 5.74.0 adds `sender_class`, `sender_class_basis`, and
 `sender_relationship` to message details and `GET /api/v1/cli/message`; see
-[sender class](configuration.md#sender-class). List and search responses omit
-these fields.
+[sender class](configuration.md#sender-class).
 
 Schema 5.66.0 adds SRT and WebVTT subtitle exports for meeting context.
 
@@ -2319,8 +2318,7 @@ Schema 3.42.0 adds an optional `sender_auth` object to message details and
 [receiver pins](configuration.md#sender-authentication). It carries `verified`,
 `domain`, `authserv_id`, `spf`, `dkim`, and `dmarc`, with only `verified`
 always present and empty results setting `verified: false`. Verification covers
-the `From` domain as reported by the pinned receiving server. List and search
-responses omit this field.
+the `From` domain as reported by the pinned receiving server.
 
 ### Message marks
 

@@ -25,6 +25,8 @@ archive you own, without a daemon or network listener. It supports
 `get_message`, `list_messages`, `list_thread`, `search_metadata`,
 `search_message_bodies`, `get_stats`, and `get_attachment`. Your application owns
 member authentication, current permissions, and the MCP transport.
+The embedded reader omits `sender_auth`, `sender_class`, `sender_class_basis`,
+and `sender_relationship`.
 
 Open an archive as shown in [Open an archive](#open-an-archive), then create one
 reader for its lifetime:

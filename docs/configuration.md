@@ -3569,8 +3569,9 @@ and unique across entries, and authentication service IDs must be nonblank with
 no whitespace. Matching is case-insensitive and requires an exact ID. Restart
 the daemon after changing these pins.
 
-Single-message HTTP, CLI JSON, and MCP reads include `sender_auth` for pinned
-email sources, evaluated from the topmost `Authentication-Results` header only.
+For pinned email sources, HTTP and daemon-backed MCP include `sender_auth` in message details,
+list rows, search results, and threads. Single-message CLI JSON also includes
+it. Only the topmost `Authentication-Results` header counts.
 `verified` means the pinned receiver reported `dmarc=pass` for the domain in
 both the archived `From` header and the displayed sender address; it covers the
 sender domain only. Empty results mean either the pinned receiver reported
@@ -3586,7 +3587,7 @@ values also return no result.
 
 ### Sender class
 
-The same single-message reads include `sender_class`, `sender_class_basis`,
+The same reads include `sender_class`, `sender_class_basis`,
 and `sender_relationship`. They combine `sender_auth` with what the archive
 records about the exact `From` address:
 

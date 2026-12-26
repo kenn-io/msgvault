@@ -16,6 +16,8 @@ import (
 
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
+	"go.kenn.io/msgvault/internal/senderauth"
+	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -292,6 +294,9 @@ type ThreadQuery struct {
 
 // ThreadMessage is one archived message in a conversation listing.
 type ThreadMessage struct {
+	senderclass.Readout
+
+	SenderAuth       *senderauth.Verdict     `json:"sender_auth,omitempty"`
 	IsDraft          bool                    `json:"is_draft,omitzero"`
 	IsEdited         bool                    `json:"is_edited,omitzero"`
 	Reactions        []store.MessageReaction `json:"reactions,omitempty"`
