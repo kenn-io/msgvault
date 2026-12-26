@@ -276,7 +276,7 @@
 
   .collapsed-sender {
     flex: none;
-    max-width: 220px;
+    max-width: min(220px, 40%);
     overflow: hidden;
     color: var(--text-primary);
     font-size: var(--font-size-sm);
