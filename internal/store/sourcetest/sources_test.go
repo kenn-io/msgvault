@@ -1,4 +1,4 @@
-package store_test
+package sourcetest
 
 import (
 	"context"
@@ -15,6 +15,212 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
+
+func TestStore_Source_CreateAndGet(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+
+	// Create source
+	source, err := st.GetOrCreateSource("gmail", "test@example.com")
+	require.NoError(err, "GetOrCreateSource()")
+
+	assert.NotZero(source.ID, "source ID should be non-zero")
+	assert.Equal("gmail", source.SourceType, "SourceType")
+	assert.Equal("test@example.com", source.Identifier, "Identifier")
+
+	// Get same source again (should return existing)
+	source2, err := st.GetOrCreateSource("gmail", "test@example.com")
+	require.NoError(err, "GetOrCreateSource() second call")
+
+	assert.Equal(source.ID, source2.ID, "second call ID")
+}
+
+func TestStore_Source_UpdateSyncCursor(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+
+	err := f.Store.UpdateSourceSyncCursor(f.Source.ID, "12345")
+	require.NoError(err, "UpdateSourceSyncCursor()")
+
+	// Verify cursor was updated
+	updated, err := f.Store.GetSourceByIdentifier(t.Context(), "test@example.com")
+	require.NoError(err, "GetSourceByIdentifier()")
+
+	assert.True(updated.SyncCursor.Valid, "SyncCursor should be valid")
+	assert.Equal("12345", updated.SyncCursor.String, "SyncCursor")
+}
+
+func TestStore_Source_UpdateDisplayName(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+
+	err := f.Store.UpdateSourceDisplayName(f.Source.ID, "Work Account")
+	require.NoError(err, "UpdateSourceDisplayName()")
+
+	// Verify display name was updated
+	updated, err := f.Store.GetSourceByIdentifier(t.Context(), "test@example.com")
+	require.NoError(err, "GetSourceByIdentifier()")
+
+	assert.True(updated.DisplayName.Valid, "DisplayName should be valid")
+	assert.Equal("Work Account", updated.DisplayName.String, "DisplayName")
+}
+
+func TestStore_ListSources(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+
+	sources, err := f.Store.ListSources("")
+	require.NoError(err, "ListSources()")
+
+	require.Len(sources, 1)
+	assert.Equal("test@example.com", sources[0].Identifier, "Identifier")
+	assert.Equal(f.Source.ID, sources[0].ID, "ID")
+}
+
+func TestStore_SourceImportItems(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	src, err := f.Store.GetOrCreateSource("synctech_sms", "+15550000001")
+	require.NoError(err, "GetOrCreateSource")
+
+	item := store.SourceImportItem{
+		SourceID:   src.ID,
+		Provider:   "drive",
+		ProviderID: "drive-file-1",
+		Name:       "sms-2024.xml",
+		Checksum:   "abc123",
+		Size:       42,
+		Status:     "imported",
+	}
+	require.NoError(f.Store.UpsertSourceImportItem(t.Context(), item), "UpsertSourceImportItem")
+
+	got, err := f.Store.GetSourceImportItem(src.ID, "drive", "drive-file-1")
+	require.NoError(err, "GetSourceImportItem")
+	require.NotNil(got, "GetSourceImportItem returned nil")
+	assert.Equal("sms-2024.xml", got.Name, "Name")
+	assert.Equal("abc123", got.Checksum, "Checksum")
+	assert.Equal("imported", got.Status, "Status")
+
+	item.Size = 99
+	item.Status = "failed"
+	item.ErrorMessage = sql.NullString{String: "boom", Valid: true}
+	require.NoError(f.Store.UpsertSourceImportItem(t.Context(), item), "UpsertSourceImportItem update")
+	got, err = f.Store.GetSourceImportItem(src.ID, "drive", "drive-file-1")
+	require.NoError(err, "GetSourceImportItem after update")
+	assert.Equal(int64(99), got.Size, "updated Size")
+	assert.Equal("failed", got.Status, "updated Status")
+	assert.Equal("boom", got.ErrorMessage.String, "ErrorMessage")
+
+	checksums, err := f.Store.ListImportedSourceItemChecksums(t.Context(), src.ID, "drive")
+	require.NoError(err, "ListImportedSourceItemChecksums")
+	assert.Empty(checksums["drive-file-1"], "failed item should not be returned as imported")
+	item.Status = "imported"
+	require.NoError(f.Store.UpsertSourceImportItem(t.Context(), item), "UpsertSourceImportItem imported")
+	checksums, err = f.Store.ListImportedSourceItemChecksums(t.Context(), src.ID, "drive")
+	require.NoError(err, "ListImportedSourceItemChecksums imported")
+	assert.Equal("abc123", checksums["drive-file-1"], "imported checksum")
+
+	_, err = f.Store.DB().ExecContext(
+		t.Context(),
+		f.Store.Rebind(`UPDATE source_import_items SET checksum = NULL WHERE source_id = ? AND provider = ? AND provider_id = ?`),
+		src.ID, "drive", "drive-file-1",
+	)
+	require.NoError(err, "set checksum NULL")
+	got, err = f.Store.GetSourceImportItem(src.ID, "drive", "drive-file-1")
+	require.NoError(err, "GetSourceImportItem with NULL checksum")
+	assert.Empty(got.Checksum, "NULL checksum should surface as empty string")
+	checksums, err = f.Store.ListImportedSourceItemChecksums(t.Context(), src.ID, "drive")
+	require.NoError(err, "ListImportedSourceItemChecksums with NULL checksum")
+	assert.Empty(checksums["drive-file-1"], "NULL imported checksum should surface as empty string")
+}
+
+func TestStore_GetSourceByIdentifier_NotFound(t *testing.T) {
+	f := storetest.New(t)
+
+	source, err := f.Store.GetSourceByIdentifier(t.Context(), "nonexistent@example.com")
+	require.ErrorIs(t, err, store.ErrSourceNotFound, "GetSourceByIdentifier()")
+	assert.Nil(t, source, "expected nil source")
+}
+
+func TestStore_CountMessagesForSource(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+
+	// Initially zero
+	count, err := f.Store.CountMessagesForSource(f.Source.ID)
+	require.NoError(err, "CountMessagesForSource()")
+	assert.Equal(int64(0), count, "count")
+
+	// Add messages
+	f.CreateMessages(3)
+
+	count, err = f.Store.CountMessagesForSource(f.Source.ID)
+	require.NoError(err, "CountMessagesForSource()")
+	assert.Equal(int64(3), count, "count")
+
+	// Mark one as deleted - should not be counted
+	err = f.Store.MarkMessageDeleted(f.Source.ID, "msg-0")
+	require.NoError(err, "MarkMessageDeleted")
+
+	count, err = f.Store.CountMessagesForSource(f.Source.ID)
+	require.NoError(err, "CountMessagesForSource() after delete")
+	assert.Equal(int64(2), count, "count after delete")
+}
+
+func TestStore_OAuthAppColumn(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+
+	// Default source should have null oauth_app
+	assert.False(f.Source.OAuthApp.Valid,
+		"new source OAuthApp should be null, got %q", f.Source.OAuthApp.String)
+
+	// Update oauth_app
+	err := f.Store.UpdateSourceOAuthApp(t.Context(), f.Source.ID, sql.NullString{String: "acme", Valid: true})
+	require.NoError(err, "UpdateSourceOAuthApp")
+
+	// Read it back via ListSources
+	sources, err := f.Store.ListSources("")
+	require.NoError(err, "ListSources")
+
+	found := false
+	for _, src := range sources {
+		if src.ID == f.Source.ID {
+			found = true
+			assert.True(src.OAuthApp.Valid, "OAuthApp should be valid")
+			assert.Equal("acme", src.OAuthApp.String, "OAuthApp value")
+		}
+	}
+	assert.True(found, "source not found in ListSources")
+}
+
+func TestStore_OAuthAppColumn_NullRoundTrip(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+
+	// Set to acme
+	err := f.Store.UpdateSourceOAuthApp(t.Context(), f.Source.ID, sql.NullString{String: "acme", Valid: true})
+	require.NoError(err, "UpdateSourceOAuthApp(acme)")
+
+	// Set back to null
+	err = f.Store.UpdateSourceOAuthApp(t.Context(), f.Source.ID, sql.NullString{})
+	require.NoError(err, "UpdateSourceOAuthApp(null)")
+
+	// Verify via GetSourcesByIdentifier
+	sources, err := f.Store.GetSourcesByIdentifier(f.Source.Identifier)
+	require.NoError(err, "GetSourcesByIdentifier")
+
+	require.NotEmpty(sources, "no sources found")
+	assert.False(t, sources[0].OAuthApp.Valid,
+		"OAuthApp should be null after clearing, got %q", sources[0].OAuthApp.String)
+}
 
 func TestStore_GetSourcesByIdentifier(t *testing.T) {
 	require := require.New(t)
@@ -145,7 +351,7 @@ func recordStableProviderObservationPair(
 		_, err := st.RecordContactObservationContext(
 			ctx, participantID, store.ParticipantContactObservationInput{
 				SourceID:       &sourceID,
-				ConversationID: new(fullObservationTestRoom(t, st, sourceID)),
+				ConversationID: new(storetest.FullObservationRoom(t, st, sourceID)),
 				AddressKind:    store.ContactAddressEmail,
 				ProviderUserID: &providerUserID,
 				OriginalValue:  fmt.Sprintf("support-%d-%d@example.org", sourceID, index),
@@ -311,7 +517,7 @@ func TestStore_RemoveSourceRecomputesGeneratedIdentityMatchSupport(t *testing.T)
 				f := storetest.New(t)
 				other, err := f.Store.GetOrCreateSource("beeper", "other-support")
 				require.NoError(err)
-				fullObservationTestRoom(t, f.Store, other.ID)
+				storetest.FullObservationRoom(t, f.Store, other.ID)
 				left := f.EnsureParticipant("remaining-support-left@example.org", "Left", "example.org")
 				right := f.EnsureParticipant("remaining-support-right@example.org", "Right", "example.org")
 				normalized := "provider:remaining-support"
@@ -434,7 +640,7 @@ func TestStore_RemoveSourceRecomputesGeneratedIdentityMatchSupport(t *testing.T)
 				f := storetest.New(t)
 				other, err := f.Store.GetOrCreateSource("beeper", "replacement-support")
 				require.NoError(err)
-				fullObservationTestRoom(t, f.Store, other.ID)
+				storetest.FullObservationRoom(t, f.Store, other.ID)
 				left := f.EnsureParticipant("transfer-left@example.org", "Left", "example.org")
 				right := f.EnsureParticipant("transfer-right@example.org", "Right", "example.org")
 				firstValue := "provider:first-support"
@@ -475,10 +681,10 @@ func TestStore_RemoveSourceRecomputesGeneratedIdentityMatchSupport(t *testing.T)
 					 WHERE participant_a = ? AND participant_b = ?`),
 					min(left, right), max(left, right)).Scan(&owner))
 				assert.Equal(second.ID, owner)
-				assert.True(linkedPair(t, f.Store, left, right))
+				assert.True(storetest.LinkedPair(t, f.Store, left, right))
 
 				require.NoError(test.remove(ctx, f.Store, other.ID))
-				assert.False(linkedPair(t, f.Store, left, right))
+				assert.False(storetest.LinkedPair(t, f.Store, left, right))
 			})
 
 			t.Run("accepted assertion is reapplied after owned edge removal", func(t *testing.T) {
@@ -488,10 +694,10 @@ func TestStore_RemoveSourceRecomputesGeneratedIdentityMatchSupport(t *testing.T)
 				f := storetest.New(t)
 				secondSource, err := f.Store.GetOrCreateSource("beeper", "forest-second")
 				require.NoError(err)
-				fullObservationTestRoom(t, f.Store, secondSource.ID)
+				storetest.FullObservationRoom(t, f.Store, secondSource.ID)
 				thirdSource, err := f.Store.GetOrCreateSource("beeper", "forest-third")
 				require.NoError(err)
-				fullObservationTestRoom(t, f.Store, thirdSource.ID)
+				storetest.FullObservationRoom(t, f.Store, thirdSource.ID)
 				a := f.EnsureParticipant("forest-a@example.org", "A", "example.org")
 				b := f.EnsureParticipant("forest-b@example.org", "B", "example.org")
 				c := f.EnsureParticipant("forest-c@example.org", "C", "example.org")
@@ -518,7 +724,7 @@ func TestStore_RemoveSourceRecomputesGeneratedIdentityMatchSupport(t *testing.T)
 				first := makeAccepted(a, b, "provider:forest-first", f.Source.ID)
 				_ = makeAccepted(a, c, "provider:forest-second", secondSource.ID)
 				crossing := makeAccepted(b, c, "provider:forest-crossing", thirdSource.ID)
-				assert.True(linkedPair(t, f.Store, b, c), "precondition: all three participants linked")
+				assert.True(storetest.LinkedPair(t, f.Store, b, c), "precondition: all three participants linked")
 				var directCrossing int
 				require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
 					`SELECT COUNT(*) FROM participant_links
@@ -530,7 +736,7 @@ func TestStore_RemoveSourceRecomputesGeneratedIdentityMatchSupport(t *testing.T)
 				require.NoError(test.remove(ctx, f.Store, f.Source.ID))
 				_, err = f.Store.GetIdentityMatchCandidateContext(ctx, first.ID)
 				require.ErrorIs(err, store.ErrIdentityMatchNotFound)
-				assert.True(linkedPair(t, f.Store, b, c),
+				assert.True(storetest.LinkedPair(t, f.Store, b, c),
 					"cleanup must reapply an accepted assertion that crosses the split")
 				var owner int64
 				require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
@@ -640,7 +846,7 @@ func TestStore_RemoveUnrelatedSourceKeepsGeneratedUsernameConflict(t *testing.T)
 	ctx := t.Context()
 	supportSource, err := f.Store.GetOrCreateSource("beeper", "username-conflict-support")
 	require.NoError(err)
-	fullObservationTestRoom(t, f.Store, supportSource.ID)
+	storetest.FullObservationRoom(t, f.Store, supportSource.ID)
 	left := f.EnsureParticipant("username-conflict-left@example.org", "Left", "example.org")
 	right := f.EnsureParticipant("username-conflict-right@example.org", "Right", "example.org")
 	service := "slack"
@@ -650,7 +856,7 @@ func TestStore_RemoveUnrelatedSourceKeepsGeneratedUsernameConflict(t *testing.T)
 		result, recordErr := f.Store.RecordContactObservationContext(
 			ctx, participantID, store.ParticipantContactObservationInput{
 				SourceID:       &supportSource.ID,
-				ConversationID: new(fullObservationTestRoom(t, f.Store, supportSource.ID)),
+				ConversationID: new(storetest.FullObservationRoom(t, f.Store, supportSource.ID)),
 				AddressKind:    store.ContactAddressUsername,
 				ServiceSlug:    &service,
 				ScopeKind:      &scopeKind,
@@ -681,7 +887,7 @@ func TestStore_RemoveUnrelatedSourceKeepsSupportedPolymorphicEvidence(t *testing
 	ctx := t.Context()
 	supportSource, err := f.Store.GetOrCreateSource("beeper", "polymorphic-evidence-support")
 	require.NoError(err)
-	fullObservationTestRoom(t, f.Store, supportSource.ID)
+	storetest.FullObservationRoom(t, f.Store, supportSource.ID)
 	left := f.EnsureParticipant("polymorphic-left@example.org", "Left", "example.org")
 	right := f.EnsureParticipant("polymorphic-right@example.org", "Right", "example.org")
 	observation, err := f.Store.RecordContactObservationContext(

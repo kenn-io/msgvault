@@ -1,9 +1,8 @@
-package store_test
+package sourcetest
 
 import (
 	"database/sql"
 	"fmt"
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func mergeFixtureMessage(t *testing.T, st *store.Store, sourceID int64, chat, providerID, body string, minute int) (int64, int64) {
@@ -1063,7 +1063,7 @@ func TestMergeSourcesReconcilesObservationBackedIdentityMatches(t *testing.T) {
 			providerID := "provider-user-shared"
 			for _, participant := range []int64{left, right} {
 				_, err = st.RecordContactObservationContext(t.Context(), participant, store.ParticipantContactObservationInput{
-					SourceID: &from.ID, ConversationID: new(fullObservationTestRoom(t, st, from.ID)), AddressKind: store.ContactAddressUsername,
+					SourceID: &from.ID, ConversationID: new(storetest.FullObservationRoom(t, st, from.ID)), AddressKind: store.ContactAddressUsername,
 					ServiceSlug: new("slack"), ScopeKind: new("workspace"), ScopeValue: new("T0EXAMPLE"),
 					ProviderUserID: &providerID, OriginalValue: "shared-user",
 					Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
@@ -1072,7 +1072,7 @@ func TestMergeSourcesReconcilesObservationBackedIdentityMatches(t *testing.T) {
 			}
 			destinationProviderID := "different-provider-user"
 			_, err = st.RecordContactObservationContext(t.Context(), left, store.ParticipantContactObservationInput{
-				SourceID: &into.ID, ConversationID: new(fullObservationTestRoom(t, st, into.ID)), AddressKind: store.ContactAddressUsername,
+				SourceID: &into.ID, ConversationID: new(storetest.FullObservationRoom(t, st, into.ID)), AddressKind: store.ContactAddressUsername,
 				ServiceSlug: new("slack"), ScopeKind: new("workspace"), ScopeValue: new("T0EXAMPLE"),
 				ProviderUserID: &destinationProviderID, OriginalValue: "shared-user",
 				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
@@ -1098,7 +1098,7 @@ func TestMergeSourcesReconcilesObservationBackedIdentityMatches(t *testing.T) {
 			}
 			_, _, err = st.AcceptIdentityMatchCandidateContext(t.Context(), candidate.ID, decidedBy, nil)
 			require.NoError(err)
-			require.True(linkedPair(t, st, left, right), "accepted candidate owns the participant link")
+			require.True(storetest.LinkedPair(t, st, left, right), "accepted candidate owns the participant link")
 
 			_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID})
 			require.NoError(err)
@@ -1112,7 +1112,7 @@ func TestMergeSourcesReconcilesObservationBackedIdentityMatches(t *testing.T) {
 			} else {
 				require.ErrorIs(err, store.ErrIdentityMatchNotFound)
 			}
-			assert.Equal(test.wantLink, linkedPair(t, st, left, right))
+			assert.Equal(test.wantLink, storetest.LinkedPair(t, st, left, right))
 			var evidenceCount int
 			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM identity_match_evidence WHERE id = ?`), evidence.ID).Scan(&evidenceCount))
 			assert.Zero(evidenceCount)
@@ -1238,25 +1238,4 @@ func TestMergeSourcesDoesNotDuplicateEquivalentKeyedAttachments(t *testing.T) {
 	var auditCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM attachments WHERE message_id = ?`), historical).Scan(&auditCount))
 	assert.Equal(1, auditCount)
-}
-
-func TestMergeSourcesTransfersAcrossBatchBoundaries(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	from, err := st.GetOrCreateSource("beeper", "batch-history")
-	require.NoError(err)
-	into, err := st.GetOrCreateSource("beeper", "batch-live")
-	require.NoError(err)
-	for i := range 205 {
-		mergeFixtureMessage(t, st, from.ID, "!batch:example.test", fmt.Sprintf("message-%d", i), "archived body", i)
-	}
-	result, err := st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID})
-	require.NoError(err)
-	assert.Equal(int64(205), result.MessagesMoved)
-	var count int
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages m
- WHERE m.source_id = ? AND m.deleted_at IS NULL AND EXISTS (
- SELECT 1 FROM source_merge_archive_only_messages a WHERE a.message_id = m.id AND a.original_source_message_id LIKE 'message-%')`), into.ID).Scan(&count))
-	assert.Equal(205, count)
 }

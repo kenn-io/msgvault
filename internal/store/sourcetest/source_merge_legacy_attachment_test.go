@@ -1,4 +1,4 @@
-package store_test
+package sourcetest
 
 import (
 	"go.kenn.io/msgvault/internal/testutil/storetest"
