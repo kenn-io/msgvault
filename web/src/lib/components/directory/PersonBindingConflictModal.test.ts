@@ -82,6 +82,25 @@ describe('PersonBindingConflictModal', () => {
     expect(screen.queryByRole('button', { name: 'Merge into selected survivor' })).toBeNull();
   });
 
+  it('holds a merge that leaves the person off CardDAV open until the user reads how to publish them', async () => {
+    const merged = person(7, 5, [70, 90], 'Synthetic One');
+    const fetchFn = vi.fn<typeof fetch>(async () =>
+      Response.json({ ...mergeResult(merged), carddav_publish_opt_out: true }, { headers: { ETag: '"person-7-r5"' } }),
+    );
+    const { onSuccess, onClose } = renderModal(fetchFn);
+    await selectSurvivor();
+    await fireEvent.click(screen.getByRole('button', { name: 'Merge into selected survivor' }));
+
+    expect(await screen.findByText(/open Synthetic One's profile.*Publish to address book/s)).toBeDefined();
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    expect((screen.getByRole('button', { name: 'Open Synthetic One profile' }) as HTMLButtonElement).disabled).toBe(true);
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(onSuccess).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('reuses one request ID only for an explicit unchanged transport retry', async () => {
     const requests: Request[] = [];
     const merged = person(7, 5, [70], 'Synthetic One');

@@ -40,6 +40,8 @@
   let confirmed = $state(false);
   let pending = $state(false);
   let completed = $state(false);
+  // A merge held open until the user has read that CardDAV won't republish it.
+  let unpublished = $state<PersonMergeSuccess | null>(null);
   let error = $state<string | null>(null);
   let idempotencyKey = $state<string | null>(null);
   let reloadRequired = $state(false);
@@ -77,7 +79,21 @@
     idempotencyKey = null;
     error = null;
   }
+  async function finish(success: PersonMergeSuccess): Promise<void> {
+    try {
+      await onSuccess(success);
+    } catch {
+      error = 'People were merged, but the surrounding view could not be refreshed.';
+    }
+  }
+  function acknowledge(): void {
+    const success = unpublished;
+    if (!success) return;
+    unpublished = null;
+    void finish(success);
+  }
   function requestClose(): void {
+    if (unpublished) return acknowledge();
     if (busy || completed) return;
     onClose();
   }
@@ -183,15 +199,13 @@
       if (response.data) {
         completed = true;
         const responseETag = response.response.headers.get('ETag');
-        try {
-          await onSuccess({
-            result: response.data,
-            survivor: response.data.person,
-            responseETag: isMatchingPersonETag(responseETag, response.data.person.id) ? responseETag : null,
-          });
-        } catch {
-          error = 'People were merged, but the surrounding view could not be refreshed.';
-        }
+        const success: PersonMergeSuccess = {
+          result: response.data,
+          survivor: response.data.person,
+          responseETag: isMatchingPersonETag(responseETag, response.data.person.id) ? responseETag : null,
+        };
+        if (response.data.carddav_publish_opt_out) unpublished = success;
+        else await finish(success);
         return;
       }
       confirmed = false;
@@ -215,7 +229,7 @@
   title="Resolve person merge"
   ariaLabel="Resolve person merge"
   closeLabel="Close person merge"
-  closable={!busy && !completed}
+  closable={unpublished !== null || (!busy && !completed)}
   closeOnOverlayClick={!busy && !completed}
   onclose={requestClose}
   maxWidth="min(680px, calc(100vw - 32px))"
@@ -234,7 +248,7 @@
           <Button
             surface="soft"
             label={`Open ${profileName(profile)} profile`}
-            disabled={pending}
+            disabled={pending || completed}
             onclick={() => onOpenProfile(profile.person.id)}
           />
         </article>
@@ -263,11 +277,21 @@
       {#if reloadRequired && pending}<p class="loading" role="status"><span aria-hidden="true"><Spinner size={16} /></span> Reloading profiles…</p>{/if}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       {#if completed}<p role="status">People merged.</p>{/if}
+      {#if unpublished}
+        <p role="status">
+          Sync won't add the merged person back to the CardDAV address book. To add them back, open
+          {profileName({ person: unpublished.survivor, etag: '' })}'s profile and choose More actions, then Publish to address book.
+        </p>
+      {/if}
     </div>
   </div>
 
   {#snippet footer()}
-    <Button surface="soft" label="Cancel" disabled={busy || completed} onclick={requestClose} />
+    {#if unpublished}
+      <Button tone="info" surface="solid" label="Done" onclick={acknowledge} />
+    {:else}
+      <Button surface="soft" label="Cancel" disabled={busy || completed} onclick={requestClose} />
+    {/if}
     {#if !completed}
       {#if reloadRequired && !pending}
         <Button
