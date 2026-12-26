@@ -1290,6 +1290,33 @@ func TestLocalEmbeddingsStartRespectsExplicitVectorEnabled(t *testing.T) {
 		assert.True(t, saved.Vector.Enabled)
 	})
 
+	t.Run("manual Turn on follows the shared server again", func(t *testing.T) {
+		f := newLocalActivationFixture(t, "")
+		file, err := os.OpenFile(f.cfg.ConfigFilePath(), os.O_APPEND|os.O_WRONLY, 0)
+		require.NoError(t, err)
+		_, err = file.WriteString("\n[vector]\nenabled = false\n")
+		require.NoError(t, errors.Join(err, file.Close()))
+		f.start(t)
+		endpoint, err := localEmbeddingEndpoint(f.ctx, embedlocal.Options{SkipOllama: true})
+		require.NoError(t, err)
+		named := embedlocal.Server{URL: endpoint, Model: "shared-model", Dimensions: 768, Apps: []string{sharedServerApp}}
+		f.controller.serverFor = func(app string) (embedlocal.Server, bool, error) {
+			return named, app == sharedServerApp, nil
+		}
+		f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+
+		require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+
+		require.NotNil(t, f.handle.vf)
+		assert.Equal(t, "shared-model", f.handle.vf.Cfg.Embeddings.Model)
+		assert.Positive(t, f.kitInputs.Load())
+		snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+		require.NoError(t, err)
+		saved, err := f.cfg.ReloadConfigFile(snapshot)
+		require.NoError(t, err)
+		assert.False(t, saved.Vector.ExplicitlyDisabled(), "the next start follows it too")
+	})
+
 	t.Run("explicit true keeps own provider over shared server", func(t *testing.T) {
 		f := newLocalActivationFixture(t, "custom-model")
 		f.start(t)

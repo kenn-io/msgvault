@@ -504,6 +504,18 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 			return errors.New("An existing search index uses a different model. Turn on search in Settings to rebuild it.") //nolint:revive,staticcheck // Displayed in Settings.
 		}
 	}
+	if !startup && named != nil && loaded.Vector.ExplicitlyDisabled() {
+		// The shared server applies while the setting is absent, also after a restart.
+		if _, err := config.EditConfigFile(loaded.ConfigFilePath(), snapshot.ETag, []config.Edit{{Key: "vector.enabled", Remove: true}}); err != nil {
+			if live == nil {
+				_ = vf.Close()
+			}
+			if errors.Is(err, config.ErrConfigConflict) {
+				return localEmbeddingsConflictError{cause: err}
+			}
+			return err
+		}
+	}
 	if !startup && named == nil && (!retry || live == nil) {
 		if _, err := config.EditConfigTables(loaded.ConfigFilePath(), snapshot.ETag, lane.edits); err != nil {
 			if live == nil {
