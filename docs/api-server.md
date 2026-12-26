@@ -2274,6 +2274,8 @@ this feed invalidates them.
 
 Full message details including body and attachment metadata.
 
+Direct reads of a message, attachment, or inline part hidden by [deduplication](usage/deduplication.md) return `404`. An attachment stays available while any visible message uses it. For a hidden numeric `id`, the `GET /api/v1/cli/message` routes return `404` with code `message_hidden` and never try it as a provider message ID. An agent token that cannot read the hidden message is not told it exists.
+
 **Response:**
 
 ```json

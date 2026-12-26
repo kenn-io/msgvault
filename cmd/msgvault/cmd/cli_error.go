@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 )
 
 const (
@@ -40,7 +41,17 @@ func withHint(err error, hint string) error {
 	return &hintedError{err: err, hint: hint}
 }
 
-func notFoundMessageErr(ref string) error {
+func notFoundMessageErr(ref string, cause error) error {
+	if errors.Is(cause, visibility.ErrMessageHidden) {
+		return &cliError{
+			Kind:     cliNotFoundKind,
+			Code:     "message_hidden",
+			Message:  "message " + ref + " is hidden as a duplicate",
+			Hint:     "if deduplication hid this copy, restore it with 'msgvault deduplicate --undo <batch-id>'",
+			ExitCode: 4,
+			Err:      cause,
+		}
+	}
 	return &cliError{
 		Kind:     cliNotFoundKind,
 		Code:     "message_not_found",

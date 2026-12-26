@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 type handlers struct {
@@ -141,17 +142,15 @@ func (h *handlers) getAttachment(ctx context.Context, req contract.Request) (*co
 				return nil, err
 			}
 			snapshot := &download.Snapshot{Data: payload.Data, Attachment: payload}
-			if h.DelegatedOnly {
-				snapshot.Validate = func(ctx context.Context) error {
-					current, err := h.Engine.GetAttachment(ctx, id)
-					if err != nil {
-						return contract.NewInternalError("authorize attachment chunk", err)
-					}
-					if current == nil || current.ContentHash != payload.Metadata.ContentHash {
-						return download.ErrExpired
-					}
-					return nil
+			snapshot.Validate = func(ctx context.Context) error {
+				current, err := h.Engine.GetAttachment(ctx, id)
+				if err != nil {
+					return contract.NewInternalError("authorize attachment chunk", err)
 				}
+				if current == nil || !store.AttachmentContentHashesEqual(current.ContentHash, payload.Metadata.ContentHash) {
+					return download.ErrExpired
+				}
+				return nil
 			}
 			return snapshot, nil
 		})

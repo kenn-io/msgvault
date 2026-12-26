@@ -44,6 +44,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/tasklinks"
@@ -147,6 +148,9 @@ func (s *Server) listMessages(ctx context.Context, offset, limit int, sourceIDs 
 
 // getMessage calls the context-aware store variant when available.
 func (s *Server) getMessage(ctx context.Context, id int64) (*APIMessage, error) {
+	if err := visibility.CheckMessage(ctx, s.store, id); err != nil {
+		return nil, err
+	}
 	if cs, ok := s.store.(CtxMessageStore); ok {
 		return cs.GetMessageContext(ctx, id)
 	}

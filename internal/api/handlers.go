@@ -42,6 +42,7 @@ import (
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/chunkmatch"
@@ -5609,6 +5610,15 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 	cidParam := r.URL.Query().Get("cid")
 	if cidParam == "" {
 		writeError(w, http.StatusBadRequest, "missing_cid", "Missing 'cid' query parameter")
+		return
+	}
+	if err := visibility.CheckMessage(r.Context(), s.store, id); err != nil {
+		if errors.Is(err, store.ErrMessageNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "Message not found")
+		} else {
+			s.logger.Error("failed to check message visibility for inline part", "error", err, "id", id, "cid", cidParam)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
+		}
 		return
 	}
 	if strings.HasPrefix(cidParam, "remote-image:") {

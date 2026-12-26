@@ -233,6 +233,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/store/subsetcopy \
 	./internal/store/syncstatus \
 	./internal/store/valuetest \
+	./internal/store/visibility \
 	./internal/timeline \
 	./internal/sync \
 	./internal/synctechsms \
