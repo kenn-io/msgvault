@@ -638,15 +638,20 @@ func (s *Server) searchFilesWithVisual(
 		return nil, nil, 0, visual.ErrSearchNotReady
 	}
 	candidatePage := query.PageSpec{Limit: filesMaxLimit}
-	var lexical *query.FileSearchResponse
-	if strings.TrimSpace(request.FilenameQuery) != "" {
-		lexicalRequest := request
-		lexicalRequest.Page = candidatePage
-		var err error
-		lexical, err = searcher.SearchFiles(ctx, lexicalRequest)
-		if err != nil {
-			return nil, nil, 0, err
-		}
+	// Validate the filters before embedding can start a download. Without a
+	// filename, keep only the cache revision in case there are no visual hits.
+	lexicalRequest := request
+	lexicalRequest.Page = candidatePage
+	hasFilename := strings.TrimSpace(request.FilenameQuery) != ""
+	if !hasFilename {
+		lexicalRequest.Page.Limit = 1
+	}
+	lexical, err := searcher.SearchFiles(ctx, lexicalRequest)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if !hasFilename {
+		lexical.Files = nil
 	}
 	// Scopes without a native vector-index predicate (participants, labels,
 	// multiple accounts) are applied by the candidate fetch below, so one
@@ -664,17 +669,12 @@ func (s *Server) searchFilesWithVisual(
 		// A cursor page must reuse the exact vector page one ranked with;
 		// a fresh embedding can reorder the fused results and silently
 		// skip or duplicate rows across the offset boundary.
-		var err error
 		queryVector, err = visualService.QueryVectorForContinuation(ctx, visualQuery)
-		if err != nil {
-			return nil, nil, 0, err
-		}
 	} else {
-		var err error
 		queryVector, _, err = visualService.EmbedQueryVector(ctx, visualQuery)
-		if err != nil {
-			return nil, nil, 0, err
-		}
+	}
+	if err != nil {
+		return nil, nil, 0, err
 	}
 	visualQuery.QueryVector = queryVector
 	const maxVisualCandidatePages = 10
@@ -728,34 +728,16 @@ func (s *Server) searchFilesWithVisual(
 		}
 		visualQuery.Cursor = visualResult.NextCursor
 	}
-	// A no-hit visual query still needs the committed cache revision for the
-	// Files cursor contract. Read one hard-filtered row and discard it.
-	if lexical == nil && visualFiles == nil {
-		probe := request
-		probe.FilenameQuery = ""
-		probe.Page = query.PageSpec{Limit: 1}
-		probeResult, probeErr := searcher.SearchFiles(ctx, probe)
-		if probeErr != nil {
-			return nil, nil, 0, probeErr
-		}
-		probeResult.Files = nil
-		probeResult.TotalCount = 0
-		return probeResult, map[int64]FileSearchExplain{}, visualGenerationID, nil
-	}
-	base := lexical
-	if base == nil {
-		base = visualFiles
-	}
-	if lexical != nil && visualFiles != nil && lexical.CacheRevision != visualFiles.CacheRevision {
+	if visualFiles != nil && lexical.CacheRevision != visualFiles.CacheRevision {
 		return nil, nil, 0, errors.New("analytical cache changed during visual file fusion")
 	}
 	fused, explain := fuseFileRanks(lexical, visualFiles, visualRanks)
 	total := len(fused)
 	start := min(request.Page.Offset, total)
 	end := min(start+request.Page.Limit, total)
-	base.Files = fused[start:end]
-	base.TotalCount = int64(total)
-	return base, explain, visualGenerationID, nil
+	lexical.Files = fused[start:end]
+	lexical.TotalCount = int64(total)
+	return lexical, explain, visualGenerationID, nil
 }
 
 func fuseFileRanks(

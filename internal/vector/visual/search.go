@@ -181,20 +181,20 @@ func (s *SearchService) ExpectFingerprint(fingerprint string) {
 	s.expectedFingerprint = fingerprint
 }
 
-func (s *SearchService) activeGeneration(ctx context.Context) (store.VisualGeneration, error) {
+func (s *SearchService) activeGeneration(ctx context.Context, continuation bool) (store.VisualGeneration, error) {
 	if s.scopeCheck != nil {
 		if err := s.scopeCheck(ctx); err != nil {
 			return store.VisualGeneration{}, ErrSearchNotReady
 		}
 	}
 	generation, err := s.archive.ActiveVisualGeneration(ctx)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return store.VisualGeneration{}, s.notReady(ctx)
-		}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return store.VisualGeneration{}, err
 	}
-	if s.expectedFingerprint != "" && generation.Fingerprint != s.expectedFingerprint {
+	if err != nil || (s.expectedFingerprint != "" && generation.Fingerprint != s.expectedFingerprint) {
+		if continuation {
+			return store.VisualGeneration{}, ErrInvalidCursor
+		}
 		return store.VisualGeneration{}, s.notReady(ctx)
 	}
 	return generation, nil
@@ -225,7 +225,7 @@ func (s *SearchService) QueryVectorForContinuation(ctx context.Context, query Se
 	if _, err := s.validateQueryMode(query); err != nil {
 		return nil, err
 	}
-	generation, err := s.activeGeneration(ctx)
+	generation, err := s.activeGeneration(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +251,7 @@ func (s *SearchService) EmbedQueryVector(ctx context.Context, query SearchQuery)
 	// caller must not pay a hosted embedding either when no generation is
 	// searchable yet or the active one no longer matches the configured
 	// policy.
-	generation, err := s.activeGeneration(ctx)
+	generation, err := s.activeGeneration(ctx, false)
 	if err != nil {
 		return nil, Usage{}, err
 	}
@@ -304,7 +304,7 @@ func (s *SearchService) Search(ctx context.Context, query SearchQuery) (SearchRe
 			return SearchResponse{}, ErrInvalidCursor
 		}
 	}
-	generation, err := s.activeGeneration(ctx)
+	generation, err := s.activeGeneration(ctx, query.Cursor != "")
 	if err != nil {
 		return SearchResponse{}, err
 	}

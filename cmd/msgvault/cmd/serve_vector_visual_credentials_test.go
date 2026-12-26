@@ -29,6 +29,8 @@ import (
 	"go.kenn.io/docbank/document/voyage/voyagetest"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
@@ -672,14 +674,20 @@ func TestBuiltinVisualOutageDoesNotReplaceGeneration(t *testing.T) {
 	}
 }
 
-func TestBuiltinVisualInvalidCursorSkipsSetup(t *testing.T) {
+func builtinWithoutSetup(t *testing.T) (*builtinVisualFixture, *visualFeatures) {
+	t.Helper()
 	f := newBuiltinVisualFixture(t)
 	connect := func(context.Context, bool) (string, error) {
-		assert.Fail(t, "invalid cursors must not start setup")
+		assert.Fail(t, "rejected requests must not start photo setup")
 		return "", visual.ErrModelsMissing
 	}
 	vf, err := newVisualRuntime(t.Context(), f.cfg.Vector, f.st, f.backend, f.opener, visualRuntimeCredential{ConnectBuiltin: connect})
 	require.NoError(t, err)
+	return f, vf
+}
+
+func TestBuiltinVisualInvalidCursorSkipsSetup(t *testing.T) {
+	f, vf := builtinWithoutSetup(t)
 	_, search := visualSearchFixture(t, f.cfg, vf)
 	otherQuery := base64.RawURLEncoding.EncodeToString([]byte(`{"generation_id":1,"query_hash":"other","token":"photo"}`))
 	for _, cursor := range []string{"!", otherQuery} {
@@ -771,4 +779,32 @@ func TestBuiltinVisualFirstSearch(t *testing.T) {
 			assert.Equal(t, want, downloads.Load())
 		})
 	}
+}
+
+func TestBuiltinVisualInvalidFilesFiltersSkipSetup(t *testing.T) {
+	f, vf := builtinWithoutSetup(t)
+	dir, cleanup := parquettest.Standard(t).Build()
+	t.Cleanup(cleanup)
+	engine, err := analytics.Open(t.Context(), dir, "", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
+	_, router := visualHTTPFixture(t, f.cfg, vf, engine)
+	for filter, message := range map[string]string{
+		`"sort":{"field":"bogus","direction":"desc"}`: "unknown file sort field",
+		`"mime_families":["bogus"]`:                   "unknown MIME family",
+	} {
+		response := serveVisualOperationRequest(t, router, "/api/v1/files/search", `{"predicate":{},"visual_query":"beach",`+filter+`}`)
+		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		assert.Contains(t, response.Body.String(), message)
+		assert.Contains(t, response.Body.String(), "bogus")
+	}
+}
+
+func TestBuiltinVisualBuildAfterRetireSkipsDownload(t *testing.T) {
+	f, vf := builtinWithoutSetup(t)
+	_, router := visualHTTPFixture(t, f.cfg, vf, nil)
+	require.NoError(t, f.st.RetireVisualGeneration(t.Context(), vf.Generation.ID))
+	response := serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", `{"consent":true}`)
+	require.Equal(t, http.StatusBadGateway, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "restart the daemon")
 }

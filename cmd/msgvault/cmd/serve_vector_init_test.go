@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/operations"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -1133,16 +1134,21 @@ func TestBuiltinVisualBackgroundSkipsMissingModels(t *testing.T) {
 
 func visualSearchFixture(t *testing.T, cfg *config.Config, vf *visualFeatures) (*scheduler.Scheduler, func(string) *httptest.ResponseRecorder) {
 	t.Helper()
+	sched, router := visualHTTPFixture(t, cfg, vf, nil)
+	return sched, func(cursor string) *httptest.ResponseRecorder {
+		return serveVisualOperationRequest(t, router, "/api/v1/search/attachments/visual", fmt.Sprintf(`{"text":"beach","limit":10,"cursor":%q}`, cursor))
+	}
+}
+
+func visualHTTPFixture(t *testing.T, cfg *config.Config, vf *visualFeatures, engine query.Engine) (*scheduler.Scheduler, http.Handler) {
+	t.Helper()
 	sched := scheduler.New(nil)
 	logger := testDiscardLogger()
-	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: vf.Archive}, Logger: logger})
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Engine: engine, Store: &storeAPIAdapter{store: vf.Archive}, Logger: logger})
 	t.Cleanup(func() {
 		assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context())))
 		<-sched.Stop().Done()
 	})
 	publishVisualVectorFeatures(vf.Archive, srv, sched, &vectorFeatures{Visual: vf}, &invocation{cfg: cfg, logger: logger})
-	router := srv.Router()
-	return sched, func(cursor string) *httptest.ResponseRecorder {
-		return serveVisualOperationRequest(t, router, "/api/v1/search/attachments/visual", fmt.Sprintf(`{"text":"beach","limit":10,"cursor":%q}`, cursor))
-	}
+	return sched, srv.Router()
 }

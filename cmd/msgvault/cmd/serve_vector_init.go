@@ -202,13 +202,7 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 	}
 	build := func(runCtx context.Context, scope operations.PassScope) error {
 		return runVisualOperation(runCtx, vf.Visual, scope, func(ctx context.Context) (visual.WorkerResult, error) {
-			if builtin != nil {
-				if err := builtin.Download(ctx); err != nil {
-					return visual.WorkerResult{}, err
-				}
-			}
-			if err := vf.Visual.Archive.ConsentVisualGeneration(
-				ctx, vf.Visual.Generation.ID, vf.Visual.PolicyFingerprint); err != nil {
+			if err := prepareVisualBuild(ctx, vf.Visual, builtin); err != nil {
 				return visual.WorkerResult{}, err
 			}
 			return runVisualOnce(ctx, vf.Visual)
@@ -304,19 +298,39 @@ func builtinVisualSetup(server *api.Server, sched *scheduler.Scheduler, vf *visu
 	}
 }
 
-// requireVisualConsent verifies durable hosted-processing consent AND that it
-// was recorded against the docbank policy fingerprint of the manifest now in
-// force. A re-probed manifest changes the fingerprint and needs new consent.
-func requireVisualConsent(ctx context.Context, vf *visualFeatures) error {
+func prepareVisualBuild(ctx context.Context, vf *visualFeatures, builtin *visual.BuiltinProvider) error {
+	if builtin != nil {
+		if _, err := currentVisualGeneration(ctx, vf); err != nil {
+			return err
+		}
+		if err := builtin.Download(ctx); err != nil {
+			return err
+		}
+	}
+	return vf.Archive.ConsentVisualGeneration(ctx, vf.Generation.ID, vf.PolicyFingerprint)
+}
+
+func currentVisualGeneration(ctx context.Context, vf *visualFeatures) (store.VisualGeneration, error) {
 	generation, err := vf.Archive.GetVisualGeneration(ctx, vf.Generation.ID)
 	if err != nil {
-		return err
+		return store.VisualGeneration{}, err
 	}
 	// A retired generation is never revisited: letting the installed resume
 	// and retry callbacks run against it would repopulate vectors that
 	// activation can never expose and upload media for nothing.
 	if generation.State != store.VisualGenerationBuilding && generation.State != store.VisualGenerationActive {
-		return errors.New("the configured visual generation is retired; restart the daemon to begin a new build")
+		return store.VisualGeneration{}, errors.New("the configured visual generation is retired; restart the daemon to begin a new build")
+	}
+	return generation, nil
+}
+
+// requireVisualConsent verifies durable hosted-processing consent AND that it
+// was recorded against the docbank policy fingerprint of the manifest now in
+// force. A re-probed manifest changes the fingerprint and needs new consent.
+func requireVisualConsent(ctx context.Context, vf *visualFeatures) error {
+	generation, err := currentVisualGeneration(ctx, vf)
+	if err != nil {
+		return err
 	}
 	if !generation.Consented {
 		return errors.New("visual generation requires explicit hosted-processing consent")
