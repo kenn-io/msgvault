@@ -15029,11 +15029,12 @@ func (p PersonMergeRequiredError) Validate() error {
 }
 
 type PersonMergeResult struct {
-	CacheState       PersonMergeResultCacheState  `json:"cache_state" validate:"required"`
-	IdentityRevision int64                        `json:"identity_revision"`
-	Merge            PersonMerge                  `json:"merge"`
-	Person           Person                       `json:"person"`
-	ReviewCandidates []PersonMergeReviewCandidate `json:"review_candidates" validate:"required"`
+	CacheState           PersonMergeResultCacheState  `json:"cache_state" validate:"required"`
+	CarddavPublishOptOut *bool                        `json:"carddav_publish_opt_out,omitempty"`
+	IdentityRevision     int64                        `json:"identity_revision"`
+	Merge                PersonMerge                  `json:"merge"`
+	Person               Person                       `json:"person"`
+	ReviewCandidates     []PersonMergeReviewCandidate `json:"review_candidates" validate:"required"`
 }
 
 func (p PersonMergeResult) Validate() error {

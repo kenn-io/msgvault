@@ -1105,6 +1105,7 @@ func TestStageDeletion(t *testing.T) {
 		want string
 	}{
 		{"whitespace-only query rejected", map[string]any{"query": "   "}, "must provide"},
+		{"unsupported operator", map[string]any{"query": "-in:spam"}, "see label:"},
 		{"query and filters rejected", map[string]any{"query": "from:alice", "from": "alice@example.com"}, "not both"},
 		{"no filters rejected", map[string]any{}, "must provide"},
 		{"invalid account rejected", map[string]any{"account": "unknown-account", "from": "news@example.com"}, "account not found"},

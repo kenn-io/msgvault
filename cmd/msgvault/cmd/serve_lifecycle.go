@@ -704,7 +704,7 @@ func stopDaemonProcess(out io.Writer, dataDir string, rec daemon.RuntimeRecord, 
 			return fmt.Errorf("signal process: %w", err)
 		}
 	}
-	if waitForDaemonExitWithProgress(out, rec, op, grace, daemonProbeTick, recordedDaemonStillPresent) {
+	if waitForDaemonExitWithProgress(out, rec, op, grace, daemonExitTick, recordedDaemonStillPresent) {
 		return nil
 	}
 	_, _ = fmt.Fprintf(out, "msgvault (pid %d) did not exit within %s; force-killing it.\n",
@@ -715,7 +715,7 @@ func stopDaemonProcess(out io.Writer, dataDir string, rec daemon.RuntimeRecord, 
 	if err := killDaemonProcess(process); err != nil {
 		return fmt.Errorf("kill process: %w", err)
 	}
-	if waitForRecordedDaemonExit(rec, grace, daemonProbeTick, recordedDaemonStillPresent) {
+	if waitForRecordedDaemonExit(rec, grace, daemonExitTick, recordedDaemonStillPresent) {
 		return nil
 	}
 	return errors.New("process still alive")
@@ -789,7 +789,7 @@ func stopDaemonByShutdownEndpoint(
 		}
 		return errors.New("daemon shutdown endpoint is unavailable")
 	}
-	if waitForDaemonExitWithProgress(out, rec, op, grace, daemonProbeTick,
+	if waitForDaemonExitWithProgress(out, rec, op, grace, daemonExitTick,
 		func(daemon.RuntimeRecord) bool {
 			ownershipHeld, ownershipErr := daemonOwnerLockHeld(dataDir)
 			return ownershipErr != nil || ownershipHeld

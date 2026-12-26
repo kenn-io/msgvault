@@ -9991,10 +9991,14 @@ func TestHybridSearchAttachmentMetadataJSON(t *testing.T) {
 }
 
 func TestParseAggregateOptionsInvalidSearchValues(t *testing.T) {
-	for _, text := range []string{"alpha | before:invalid", "alpha before:invalid"} {
-		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/aggregates?search_query="+url.QueryEscape(text), nil)
+	for _, tc := range []struct{ text, want string }{
+		{"alpha | before:invalid", "YYYY-MM-DD"},
+		{"alpha before:invalid", "YYYY-MM-DD"},
+		{"alpha is:unread", "see label:"},
+	} {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/aggregates?search_query="+url.QueryEscape(tc.text), nil)
 		_, err := parseAggregateOptions(request)
-		require.ErrorContains(t, err, "YYYY-MM-DD")
+		require.ErrorContains(t, err, tc.want)
 	}
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/text/aggregates?search_query=after:02/05/2026", nil)
 	_, err := parseTextAggregateOptions(r)

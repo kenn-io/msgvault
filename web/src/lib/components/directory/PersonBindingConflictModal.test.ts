@@ -1,5 +1,5 @@
 import { mergeResult, person, requestOf } from '../../directory/entity-fixtures.test-support';
-import { appShortcuts } from '@kenn-io/kit-ui';
+import { appShortcuts, dismissFlash, getFlashes } from '@kenn-io/kit-ui';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +10,7 @@ import PersonBindingConflictModal from './PersonBindingConflictModal.svelte';
 
 afterEach(() => {
   cleanup();
+  dismissFlash();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -80,6 +81,86 @@ describe('PersonBindingConflictModal', () => {
     });
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Merge into selected survivor' })).toBeNull();
+  });
+
+  async function mergeOptedOut(onSuccess: () => void | Promise<void>) {
+    const merged = person(7, 5, [70, 90], 'Synthetic One');
+    const fetchFn = vi.fn<typeof fetch>(async () =>
+      Response.json({ ...mergeResult(merged), carddav_publish_opt_out: true }, { headers: { ETag: '"person-7-r5"' } }),
+    );
+    const rendered = renderModal(fetchFn, { onSuccess });
+    await selectSurvivor();
+    await fireEvent.click(screen.getByRole('button', { name: 'Merge into selected survivor' }));
+    return rendered;
+  }
+
+  it('finishes a merge at once and says how to publish a person CardDAV sync now skips', async () => {
+    const onSuccess = vi.fn();
+    const { unmount } = await mergeOptedOut(onSuccess);
+    await screen.findByText('People merged.');
+    unmount();
+
+    expect(onSuccess).toHaveBeenCalledOnce();
+    expect(getFlashes()).toMatchObject([
+      { message: expect.stringMatching(/skip Synthetic One until you publish them.*More actions → Publish to address book…/), durationMs: 2_147_483_647 },
+    ]);
+  });
+
+  it('shows one publish notice when successive merges keep the same person', async () => {
+    for (let i = 0; i < 2; i++) {
+      const { unmount } = await mergeOptedOut(vi.fn());
+      await screen.findByText('People merged.');
+      unmount();
+    }
+    expect(getFlashes()).toMatchObject([{ message: expect.stringContaining('skip Synthetic One until you publish them') }]);
+  });
+
+  it('leaves an enabled way out when the view cannot refresh after such a merge', async () => {
+    await mergeOptedOut(vi.fn().mockRejectedValue(new Error('refresh failed')));
+    await screen.findByText('People merged.');
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Open Synthetic One profile' })).toHaveProperty('disabled', false),
+    );
+  });
+
+  it('gives browser steps when a merge is refused for published CardDAV people', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () =>
+      Response.json(
+        { error: 'person_carddav_published', message: 'Republish with msgvault person publish 7.' },
+        { status: 409 },
+      ),
+    );
+    renderModal(fetchFn);
+
+    await selectSurvivor();
+    await fireEvent.click(screen.getByRole('button', { name: 'Merge into selected survivor' }));
+
+    const alert = (await screen.findByRole('alert')).textContent;
+    expect(alert).toMatch(
+      /Unpublish.*More actions → Publish to address book….*then merge.*Publish Synthetic One afterward/,
+    );
+    expect(alert).not.toContain('msgvault person publish');
+  });
+
+  it('keeps the publish notice up until dismissed, however long the view refresh takes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { unmount } = await mergeOptedOut(() => new Promise<void>(() => {}));
+    await screen.findByText('People merged.');
+
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(screen.getByRole('dialog').textContent).toContain("CardDAV sync will skip Synthetic One until you publish them");
+
+    unmount();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(getFlashes()).toMatchObject([{ message: expect.stringContaining('until you publish them') }]);
+  });
+
+  it('keeps the publish notice in the dialog when the view cannot refresh', async () => {
+    await mergeOptedOut(vi.fn().mockRejectedValue(new Error('refresh failed')));
+    await screen.findByRole('alert');
+
+    expect(screen.getByRole('dialog').textContent).toContain("CardDAV sync will skip Synthetic One until you publish them");
   });
 
   it('reuses one request ID only for an explicit unchanged transport retry', async () => {
@@ -205,7 +286,7 @@ describe('PersonBindingConflictModal', () => {
 
   it.each([
     { status: 409, error: 'person_merge_idempotency_conflict' },
-    { status: 409, error: 'person_carddav_published' },
+    { status: 409, error: 'person_merge_invalid' },
     { status: 412, error: 'precondition_failed' },
   ])('does not reload or reuse a key for application failure $status/$error', async ({ status, error }) => {
     const requests: Request[] = [];
@@ -664,7 +745,7 @@ describe('PersonBindingConflictModal', () => {
       expect(onClose).not.toHaveBeenCalled();
       expect(rootShortcut).not.toHaveBeenCalled();
 
-      resolveMerge?.(Response.json({ error: 'person_carddav_published', message: 'Unpublish first' }, { status: 409 }));
+      resolveMerge?.(Response.json({ error: 'person_merge_invalid', message: 'Unpublish first' }, { status: 409 }));
       expect((await screen.findByRole('alert')).textContent).toContain('Unpublish first');
       await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
       expect(onClose).toHaveBeenCalledOnce();

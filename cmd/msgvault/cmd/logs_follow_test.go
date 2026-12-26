@@ -15,6 +15,9 @@ import (
 
 func TestFollowLogFileContinuesInNewFile(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		// The follower reads the real file at every tick of the fake clock, so
+		// start it just before midnight UTC.
+		time.Sleep(24*time.Hour - 10*time.Second)
 		dir := t.TempDir()
 		write := func(path, message string) {
 			t.Helper()
@@ -51,7 +54,7 @@ func TestFollowLogFileContinuesInNewFile(t *testing.T) {
 		time.Sleep(2 * time.Second)
 
 		// At midnight UTC the daemon starts a file for the new day.
-		time.Sleep(24 * time.Hour)
+		time.Sleep(10 * time.Second)
 		write(today, "last-of-day")
 		tomorrow := filepath.Join(dir, todaysLogName())
 		require.NotEqual(t, today, tomorrow)

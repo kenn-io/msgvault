@@ -15282,6 +15282,8 @@ components:
             - ready
             - stale
           type: string
+        carddav_publish_opt_out:
+          type: boolean
         identity_revision:
           format: int64
           type: integer

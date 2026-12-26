@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"database/sql"
 	"io"
 	"os"
 	"path/filepath"
@@ -34,11 +33,11 @@ func TestImportInstagramRequiresAccountAndSelfName(t *testing.T) {
 }
 
 func TestImportInstagramEndToEndAndFailedMessageFiles(t *testing.T) {
-	useRealCacheRebuild(t)
 	assert := assert.New(t)
 	require := require.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Data.DataDir = t.TempDir()
+	refreshes := recordCacheRebuilds(t, cfg)
 
 	root := t.TempDir()
 	require.NoError(os.CopyFS(root, os.DirFS(filepath.Join("..", "..", "..", "internal", "fbmessenger", "testdata", "instagram"))))
@@ -67,11 +66,5 @@ func TestImportInstagramEndToEndAndFailedMessageFiles(t *testing.T) {
 	require.NoError(err)
 	assert.Equal("instagram_export", source.SourceType)
 
-	db, err := sql.Open("duckdb", "")
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(db.Close()) })
-	var n int
-	require.NoError(db.QueryRowContext(t.Context(), `SELECT count(*) FROM read_parquet(?,hive_partitioning=true)`,
-		filepath.Join(cfg.AnalyticsDir(), "messages", "**", "*.parquet")).Scan(&n))
-	assert.Equal(6, n)
+	assert.Equal([]int{6}, *refreshes)
 }
