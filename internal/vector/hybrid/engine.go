@@ -59,6 +59,8 @@ type ResultMeta struct {
 	QueryEmbeddingDuration time.Duration
 	RetrievalDuration      time.Duration
 	FailedPhase            string
+	// Warnings says why a hybrid search ran without its vector signal.
+	Warnings []string
 }
 
 // EmbeddingClient embeds free-text queries. The engine uses it once per
@@ -217,43 +219,15 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) ([]vector.FusedH
 	embeddingStarted := time.Now()
 	queryVec, err := e.client.EmbedQuery(ctx, req.FreeText)
 	embeddingDuration := time.Since(embeddingStarted)
+	var warnings []string
 	if err != nil {
-		return nil, ResultMeta{
-			Generation:             active,
-			QueryEmbeddingDuration: embeddingDuration,
-			FailedPhase:            "embedding",
-		}, embedQueryError(err)
+		err = embedQueryError(err)
+		if warnings = e.keywordOnlyWarnings(req, err); warnings == nil {
+			return nil, ResultMeta{Generation: active, QueryEmbeddingDuration: embeddingDuration, FailedPhase: "embedding"}, err
+		}
 	}
 	if req.Mode == ModeVector {
-		retrievalStarted := time.Now()
-		var hits []vector.Hit
-		var searchMeta vector.SearchMetadata
-		if backend, ok := e.backend.(vector.MetadataSearchingBackend); ok {
-			hits, searchMeta, err = backend.SearchWithMetadata(ctx, active.ID, queryVec, req.Limit, req.Filter)
-		} else {
-			hits, err = e.backend.Search(ctx, active.ID, queryVec, req.Limit, req.Filter)
-			searchMeta.PoolSaturated = len(hits) >= req.Limit
-		}
-		retrievalDuration := time.Since(retrievalStarted)
-		if err != nil {
-			return nil, ResultMeta{
-				Generation:             active,
-				Accelerator:            searchMeta.Accelerator,
-				QueryEmbeddingDuration: embeddingDuration,
-				RetrievalDuration:      retrievalDuration,
-				FailedPhase:            "retrieval",
-			}, fmt.Errorf("vector search: %w", err)
-		}
-		fused := vectorHitsToFused(hits)
-		return fused, ResultMeta{
-			Generation:             active,
-			ReturnedCount:          len(fused),
-			PoolSaturated:          searchMeta.PoolSaturated,
-			Accelerator:            searchMeta.Accelerator,
-			QueryVector:            queryVec,
-			QueryEmbeddingDuration: embeddingDuration,
-			RetrievalDuration:      retrievalDuration,
-		}, nil
+		return e.searchVector(ctx, req, active, queryVec, embeddingDuration)
 	}
 
 	// ModeHybrid: prefer FusingBackend.
@@ -290,6 +264,56 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) ([]vector.FusedH
 		ReturnedCount:          len(hits),
 		PoolSaturated:          searchMeta.PoolSaturated,
 		CandidatePoolOmitted:   searchMeta.CandidatePoolOmitted,
+		Accelerator:            searchMeta.Accelerator,
+		QueryVector:            queryVec,
+		QueryEmbeddingDuration: embeddingDuration,
+		RetrievalDuration:      retrievalDuration,
+		Warnings:               warnings,
+	}, nil
+}
+
+// keywordOnlyWarnings lets a hybrid search run on keywords while the built-in
+// model is unavailable. It returns nil when err should fail the search.
+func (e *Engine) keywordOnlyWarnings(req SearchRequest, err error) []string {
+	local, ok := e.client.(interface{ Builtin() bool })
+	if !ok || !local.Builtin() || req.Mode != ModeHybrid || !errors.Is(err, vector.ErrEmbeddingUnavailable) {
+		return nil
+	}
+	if terms, _ := ftsTerms(req.Terms); len(terms) == 0 {
+		return nil
+	}
+	return []string{"The local search model is unavailable and being restored; showing keyword matches only."}
+}
+
+func (e *Engine) searchVector(
+	ctx context.Context, req SearchRequest, active vector.Generation,
+	queryVec []float32, embeddingDuration time.Duration,
+) ([]vector.FusedHit, ResultMeta, error) {
+	retrievalStarted := time.Now()
+	var hits []vector.Hit
+	var searchMeta vector.SearchMetadata
+	var err error
+	if backend, ok := e.backend.(vector.MetadataSearchingBackend); ok {
+		hits, searchMeta, err = backend.SearchWithMetadata(ctx, active.ID, queryVec, req.Limit, req.Filter)
+	} else {
+		hits, err = e.backend.Search(ctx, active.ID, queryVec, req.Limit, req.Filter)
+		searchMeta.PoolSaturated = len(hits) >= req.Limit
+	}
+	retrievalDuration := time.Since(retrievalStarted)
+	if err != nil {
+		return nil, ResultMeta{
+			Generation:             active,
+			Accelerator:            searchMeta.Accelerator,
+			QueryEmbeddingDuration: embeddingDuration,
+			RetrievalDuration:      retrievalDuration,
+			FailedPhase:            "retrieval",
+		}, fmt.Errorf("vector search: %w", err)
+	}
+	fused := vectorHitsToFused(hits)
+	return fused, ResultMeta{
+		Generation:             active,
+		ReturnedCount:          len(fused),
+		PoolSaturated:          searchMeta.PoolSaturated,
 		Accelerator:            searchMeta.Accelerator,
 		QueryVector:            queryVec,
 		QueryEmbeddingDuration: embeddingDuration,

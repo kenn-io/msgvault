@@ -534,6 +534,7 @@ type hybridSearchResponse struct {
 	ScopeLabel            string                  `json:"scope_label,omitempty"`
 	ScopeSourceCount      int                     `json:"scope_source_count,omitzero"`
 	Results               []hybridSearchItem      `json:"results"`
+	Warnings              []string                `json:"warnings,omitempty"`
 }
 
 type hybridSearchTimings struct {
@@ -1860,7 +1861,7 @@ func (s *Server) executeHybridSearch(
 			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
 			HydrationMS:      hydrationDuration.Milliseconds(),
 		},
-		Results: items,
+		Results: items, Warnings: meta.Warnings,
 	})
 	return "", true
 }

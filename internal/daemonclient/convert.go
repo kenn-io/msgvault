@@ -296,7 +296,7 @@ func cliHybridSearchFromGenerated(resp generated.HybridSearchResponse) (*CLIHybr
 		ScopeSourceCount:      intValue(resp.ScopeSourceCount),
 		HasMore:               resp.HasMore,
 		RankingLimitReached:   intValue(resp.RankingLimitReached),
-		CandidateLimitReached: intValue(resp.CandidateLimitReached),
+		CandidateLimitReached: intValue(resp.CandidateLimitReached), Warnings: resp.Warnings,
 	}, nil
 }
 

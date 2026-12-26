@@ -205,7 +205,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	}
 	live := c.liveText()
 	var reconnectErr error
-	if !vectorExplicitlyDisabled(snapshot, loaded.Vector) && disconnected(ctx, live) {
+	if !vectorExplicitlyDisabled(snapshot, loaded.Vector) && c.disconnected(ctx, live) {
 		reconnectErr = c.reconnect(ctx, report, live)
 	}
 	return errors.Join(reconnectErr, c.startText(ctx, report, snapshot, loaded))
@@ -220,7 +220,7 @@ func (c *localEmbeddingsController) liveText() *vectorFeatures {
 	return nil
 }
 
-func disconnected(ctx context.Context, live *vectorFeatures) bool {
+func (c *localEmbeddingsController) disconnected(ctx context.Context, live *vectorFeatures) bool {
 	if live == nil || !live.Cfg.Embeddings.LocalOnly {
 		return false
 	}
@@ -228,7 +228,18 @@ func disconnected(ctx context.Context, live *vectorFeatures) bool {
 		return true
 	}
 	current, err := runningLocalVectorConfig(ctx, live.Cfg)
-	return err != nil || current.Embeddings.Endpoint != live.Cfg.Embeddings.Endpoint
+	return err != nil || current.Embeddings.Endpoint != live.Cfg.Embeddings.Endpoint || c.filesMissing(ctx, live.Cfg.Embeddings.Model)
+}
+
+// filesMissing reports whether the built-in model needs a download. A running
+// server keeps listing a model whose files were deleted.
+func (c *localEmbeddingsController) filesMissing(ctx context.Context, model string) bool {
+	dir, err := localEmbeddingsDirFor(ctx, model)
+	if err != nil {
+		return false
+	}
+	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
+	return err == nil && status.DownloadBytes != 0
 }
 
 // Reconnect only the transport. A setup build could retire an unfinished index.
@@ -344,7 +355,7 @@ func (c *localEmbeddingsController) repairNeeded(ctx context.Context) bool {
 		return true
 	}
 	if live := c.liveText(); live != nil {
-		return disconnected(ctx, live)
+		return c.disconnected(ctx, live)
 	}
 	if store.IsPostgresURL(c.dbPath) || loaded.Vector.TextProviderConfigured() || c.namedServer(ctx) != nil {
 		return false

@@ -34,6 +34,7 @@ type exploreCandidateSnapshot struct {
 	// candidates were chosen. Excluded words are looked up in that index.
 	IndexComplete bool
 	ExpiresAt     time.Time
+	Warnings      []string
 }
 
 type exploreMatchCountEntry struct {

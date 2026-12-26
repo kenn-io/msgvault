@@ -7482,6 +7482,10 @@ components:
         took_ms:
           format: int64
           type: integer
+        warnings:
+          items:
+            type: string
+          type: array
       required:
         - query
         - mode

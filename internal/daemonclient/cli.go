@@ -230,6 +230,7 @@ type CLIHybridSearch struct {
 	HasMore               bool
 	RankingLimitReached   int
 	CandidateLimitReached int
+	Warnings              []string
 }
 
 type CLIHybridSearchTimings struct {

@@ -20,5 +20,6 @@ export interface HybridSearchResponse {
   scope_source_count?: number;
   timings: HybridSearchTimings;
   took_ms: number;
+  warnings?: string[];
   [key: string]: unknown;
 }

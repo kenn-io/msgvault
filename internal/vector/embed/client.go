@@ -70,6 +70,9 @@ type Client struct {
 	batchLimit int
 }
 
+// Builtin reports whether the client targets the locally discovered server.
+func (c *Client) Builtin() bool { return c.cfg.Builtin }
+
 // NewClient constructs a Client, applying defaults for Timeout and MaxRetries.
 func NewClient(cfg Config) *Client {
 	if cfg.Timeout == 0 {

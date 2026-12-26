@@ -1031,7 +1031,7 @@ func (h *Handlers) searchMessageBodiesHybrid(
 		paginatedResponse: newPaginatedResponseNoTotal(page, offset, hasMore),
 		Mode:              mode,
 		PoolSaturated:     meta.PoolSaturated,
-		Accelerator:       meta.Accelerator,
+		Accelerator:       meta.Accelerator, Warnings: meta.Warnings,
 		Generation: searchapi.HybridGeneration{
 			ID:          int64(meta.Generation.ID),
 			Model:       meta.Generation.Model,
@@ -1186,7 +1186,7 @@ func (h *Handlers) searchMessageBodiesHybridViaSearcher(
 		Accelerator:       result.Accelerator,
 		Generation:        result.Generation,
 		TookMS:            tookMS,
-		Timings:           timings,
+		Timings:           timings, Warnings: result.Warnings,
 	})
 }
 
