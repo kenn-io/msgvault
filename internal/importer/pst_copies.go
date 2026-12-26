@@ -87,7 +87,7 @@ func archiveEarlierImages(
 	return errors.Join(err, ctx.Err())
 }
 
-// earlierPstCopy returns every copy of raw other PSTs saved: those with its exact files or else those with more or fewer.
+// earlierPstCopy returns compatible copies in visibility order, requiring exact files when saved copies disagree.
 func earlierPstCopy(
 	ctx context.Context, st *store.Store, sourceID int64, archivePrefix string,
 	raw []byte, fallbackDate time.Time,
@@ -115,13 +115,13 @@ func earlierPstCopy(
 			return nil, fmt.Errorf("read earlier copy: %w", err)
 		}
 		saved, err := mime.ParseWithRecovery(originals[c.ID], "(MIME parse error)")
-		n, headers := len(saved.TextParts), strings.ToLower(strings.SplitN("\n"+string(originals[c.ID]), "\r\n\r\n", 2)[0]) // older versions could leave out the subject
-		for n > 1 && saved.TextParts[n-1].IsInline {                                                                        // older versions left inline text files unnamed, after the body
+		n := len(saved.TextParts)
+		for n > 1 && saved.TextParts[n-1].IsInline { // older versions left inline text files unnamed, after the body
 			n--
 		}
 		have := pstFilesHeld(slices.Concat(saved.Attachments, saved.TextParts[n:]), rows)
 		hasAll, hasOnly := pstFilesWithin(parsed.Attachments, have), pstFilesWithin(have, parsed.Attachments)
-		if (saved.Subject == parsed.Subject || !strings.Contains(headers, "\nsubject:")) && err == nil && originals[c.ID] != nil && slices.EqualFunc(saved.TextParts[:n], parsed.TextParts, func(a, b mime.Attachment) bool { return a.ContentType+a.ContentHash == b.ContentType+b.ContentHash }) && (hasAll || hasOnly) {
+		if saved.Subject == parsed.Subject && err == nil && originals[c.ID] != nil && slices.EqualFunc(saved.TextParts[:n], parsed.TextParts, func(a, b mime.Attachment) bool { return a.ContentType+a.ContentHash == b.ContentType+b.ContentHash }) && (hasAll || hasOnly) {
 			if hasAll && hasOnly {
 				exact = append(exact, c.ID)
 			}
@@ -129,7 +129,7 @@ func earlierPstCopy(
 			ids, files = append(ids, c.ID), append(files, have)
 		}
 	}
-	if mixed || len(exact) > 0 { // mixed copies each hold a file the other lacks, so they're different emails
+	if mixed { // mixed copies each hold a file the other lacks, so they're different emails
 		return exact, nil
 	}
 	return ids, nil

@@ -718,13 +718,12 @@ func TestImportPst_LaterExportReadsOnlyMailSentTheSameSecond(t *testing.T) {
 	require.EqualValues(17, later.MessagesAdded)
 }
 
-func TestImportPst_LaterExportMatchesMailSavedWithoutItsSubject(t *testing.T) {
+func TestImportPst_LaterExportAddsMailWithANewSubject(t *testing.T) {
 	for _, tc := range []struct {
 		name, savedHeader string
-		added             int64
 	}{
-		{name: "left out by an older version", added: 0},
-		{name: "sent empty", savedHeader: "\r\nSubject: ", added: 17},
+		{name: "no header"},
+		{name: "sent empty", savedHeader: "\r\nSubject: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
@@ -735,7 +734,7 @@ func TestImportPst_LaterExportMatchesMailSavedWithoutItsSubject(t *testing.T) {
 			extractPstMessage = func(msg *pstlib.Message, folder string, limit int64) (*pstreader.MessageEntry, error) {
 				entry, err := extract(msg, folder, limit)
 				if err == nil {
-					entry.Subject = "" // older versions didn't fill in a missing Subject header from it
+					entry.Subject = ""
 				}
 				return entry, err
 			}
@@ -749,7 +748,7 @@ func TestImportPst_LaterExportMatchesMailSavedWithoutItsSubject(t *testing.T) {
 			subject = "\r\nSubject: report"
 			later, err := ImportPst(t.Context(), st, laterPstExport(t), opts)
 			require.NoError(err)
-			assert.Equal(t, tc.added, later.MessagesAdded)
+			assert.EqualValues(t, 17, later.MessagesAdded)
 		})
 	}
 }
