@@ -29,7 +29,7 @@ const (
 
 // DecoderVersion invalidates saved inconclusive attachment repair outcomes.
 // Bump it on any msgvault parser change or enmime upgrade; older builds ignore higher versions.
-const DecoderVersion = 4
+const DecoderVersion = 5
 
 var envelopeParser = enmime.NewParser(
 	enmime.DisableTextConversion(true),
@@ -116,6 +116,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	}
 	calendars := restoreDeclaredCharset(raw, root)
 	normalizeMalformedContentTypes(root)
+	restoreBase64Footers(raw, root)
 
 	env, err := envelopeFromPart(root)
 	if err != nil {
