@@ -1,3 +1,7 @@
 ### Bug fixes
 
-- Calendar events and meeting notes now show the time zone on the `When:` line so you can tell when a time is in UTC. Existing entries show the zone when an import or sync rewrites their text.
+- Calendar events and meeting notes now show the time zone on the `When:` line. To refresh existing entries:
+  - For imported `.ics` files, run `msgvault repair-derived --source-type ics`. Importing the same file again skips unchanged events. For CalDAV, run `msgvault repair-derived --source-type caldav`.
+  - For Google Calendar, run `msgvault sync-calendar <account> --full`. Microsoft calendars refresh on the next sync.
+  - For Circleback, Granola, Muesli, and Notion, run the source’s sync command with `--full`. Notion can refresh only the meetings it returns, up to 50.
+  - For the meeting import API, send the meeting again with updated content. An unchanged submission keeps the old text.

@@ -345,7 +345,7 @@ func dedupeParticipants(participants []Participant) []Participant {
 
 func meetingBody(title string, start, end time.Time, attendees []string, summary, notes, transcript string) string {
 	lines := []string{title}
-	when := "When: " + start.UTC().Format("2006-01-02 15:04 MST")
+	when := "When: " + start.Format("2006-01-02 15:04 MST")
 	if !end.IsZero() {
 		when += " - " + end.UTC().Format("15:04 MST")
 	}
