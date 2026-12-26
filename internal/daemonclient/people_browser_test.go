@@ -804,8 +804,8 @@ func TestPeopleBrowserFilesAndActivityForwardCursorsAndMapRows(t *testing.T) {
 			assert.NotContains(body, "filters")
 			writePeopleBrowserJSON(t, w, http.StatusOK, `{
 				"rows":[{
-					"key":"message:89","kind":"message","anchor_message_id":89,"conversation_id":45,
-					"occurred_at":"2026-08-20T00:00:00Z","all_day_date":"2026-08-20","match":{},"source_id":4,"source_type":"calendar",
+					"key":"message:89","kind":"event","anchor_message_id":89,"conversation_id":45,
+					"occurred_at":"2026-08-20T00:00:00Z","all_day_date":"2026-08-20","match":{},"source_id":4,"source_type":"gcal",
 					"source_identifier":"Personal","message_type":"calendar_event","conversation_type":"calendar",
 					"title":"Morning","preview":"Hello","sender_participant_id":11,"participant_ids":[11],"participant_labels":["Alice"],
 					"matched_sender_identities":["alice@example.test"],"matched_recipient_identities":[],"message_count":1,

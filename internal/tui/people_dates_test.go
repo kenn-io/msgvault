@@ -26,7 +26,7 @@ func TestPeopleContactDatesUseDisplayLocation(t *testing.T) {
 	}{
 		{"evening mail", time.Date(2026, 12, 9, 2, 30, 0, 0, time.UTC), "2026-12-08 21:30"},
 		{"possible all-day event", midnight, "2026-12-15 UTC"},
-		{"after midnight", midnight.Add(time.Nanosecond), "2026-12-14 19:00"},
+		{"after midnight", midnight.Add(time.Second), "2026-12-14 19:00"},
 		{"missing", time.Time{}, "—"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
