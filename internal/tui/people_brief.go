@@ -643,8 +643,5 @@ func (m Model) peopleBriefEvidenceLines(evidence []peoplebrowser.PersonBriefEvid
 }
 
 func (m Model) formatPeopleBriefDate(value time.Time) string {
-	if value.IsZero() {
-		return "—"
-	}
-	return render.ContactDisplayTime(value, m.peopleState.location).Format(briefDateFormat)
+	return render.FormatContactTime(value, m.peopleState.location, briefDateFormat)
 }

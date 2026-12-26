@@ -25,7 +25,7 @@ func TestPeopleContactDatesUseDisplayLocation(t *testing.T) {
 		want string
 	}{
 		{"evening mail", time.Date(2026, 12, 9, 2, 30, 0, 0, time.UTC), "2026-12-08 21:30"},
-		{"possible all-day event", midnight, "2026-12-15 00:00"},
+		{"possible all-day event", midnight, "2026-12-15 UTC"},
 		{"after midnight", midnight.Add(time.Nanosecond), "2026-12-14 19:00"},
 		{"missing", time.Time{}, "—"},
 	} {
@@ -102,5 +102,5 @@ func TestPeopleBriefDatesUseDisplayLocation(t *testing.T) {
 	assert.Contains(t, lines[0], "Brief v2, 2026-12-08")
 	assert.Contains(t, lines, " Rejected 2026-12-08")
 	assert.Contains(t, lines, "     2026-12-08")
-	assert.Contains(t, lines, "     2026-12-15")
+	assert.Contains(t, lines, "     2026-12-15 UTC")
 }
