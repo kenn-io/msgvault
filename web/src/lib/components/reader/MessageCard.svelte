@@ -94,10 +94,11 @@
           <span class="sender-line">
             <strong class="sender"><PersonLink name={message.sender || 'Unknown sender'} participantID={message.senderParticipantID} {onOpenPerson} /></strong>
             {#if message.isDraft}<Chip size="xs" tone="warning">Draft</Chip>{/if}
-            {#if message.deletedFromSource}<Chip size="xs" tone="danger">Deleted from source</Chip>{/if}
           </span>
           <time datetime={message.allDayDate || message.sentAt} data-mono>{formatShortDateTime(message.sentAt, message.allDayDate)}</time>
         </span>
+        <!-- On its own line, so it takes no width from the sender on a phone. -->
+        {#if message.deletedFromSource}<span><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
         {#if message.recipients.length > 0}
           <span class="recipients">to {#if message.recipientParticipants}{#each message.recipientParticipants as recipient, index}{#if index > 0}, {/if}<PersonLink name={recipient.display} participantID={recipient.participantID} {onOpenPerson} />{/each}{:else}{message.recipients.join(', ')}{/if}</span>
         {/if}

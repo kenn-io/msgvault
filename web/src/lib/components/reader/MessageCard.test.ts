@@ -50,7 +50,8 @@ describe('MessageCard', () => {
 
   it('marks a source-deleted message when expanded and collapsed', async () => {
     const { rerender } = render(MessageCard, { message: detail({ deletedFromSource: true }), expanded: true });
-    expect(screen.getByText('Deleted from source')).toBeTruthy();
+    // Outside the sender's line, so the name keeps its width.
+    expect(screen.getByText('Deleted from source').closest('.sender-line')).toBeNull();
     await rerender({ message: detail({ deletedFromSource: true }), expanded: false });
     expect(screen.getByText('Deleted from source')).toBeTruthy();
     await rerender({ message: detail(), expanded: false });
