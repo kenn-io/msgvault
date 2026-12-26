@@ -195,28 +195,6 @@ func (cc *chatScope) ownsMessage(m *wire.Message) bool {
 	return messageBelongsToAccount(cc.merged, cc.opts.AccountID, m)
 }
 
-// memberState returns the state of the merged chat that m came from, or nil
-// when this chat's own keep-history boundary covers m. That includes a member
-// Beeper no longer has: it hands over no messages, so none are owed to it.
-func (cc *chatScope) memberState(m *wire.Message) *ChatState {
-	if !cc.merged || m.ChatID == cc.chatID {
-		return nil
-	}
-	member := cc.state.Chats[m.ChatID]
-	if member == nil || (member.Gone && !member.keepsHistory()) {
-		return nil
-	}
-	return member
-}
-
-// memberSkips reports whether a keep-history re-anchor of the merged chat that
-// m came from chose to skip it. Merging the chat must not undo that choice.
-func (cc *chatScope) memberSkips(m *wire.Message) bool {
-	member := cc.memberState(m)
-	return member != nil && member.keepsHistory() && !m.Timestamp.IsZero() &&
-		m.Timestamp.Before(parseReconcileAfter(member.ReconcileAfter))
-}
-
 // Importer ingests Beeper Desktop messages into the msgvault store. One
 // Import run covers one Beeper account (= one msgvault source).
 type Importer struct {
@@ -767,12 +745,12 @@ func (imp *Importer) listMessagesPage(ctx context.Context, opts ImportOptions, c
 	return page, opts.budgetError(ctx, err)
 }
 
-// orderTailsFirst visits merged members with pending messages first, so a merge
-// container is read once, after it has taken those messages over. Chats with new
-// messages on a finished history come next, then chats still backfilling, then
-// quiet chats enumerated only for the tail probe, keeping the listing order
-// within each group. New messages never wait behind a large backfill, and a long
-// probe scan never starves backfills.
+// orderTailsFirst visits unfinished merged members first, so a merge container
+// they reopen is read once, after the reopening. Chats with new messages on a
+// finished history come next, then chats still backfilling, then quiet chats
+// enumerated only for the tail probe, keeping the listing order within each
+// group. New messages never wait behind a large backfill, and a long probe scan
+// never starves backfills.
 func orderTailsFirst(chats []chatVisit, state *SyncState) {
 	slices.SortStableFunc(chats, func(a, b chatVisit) int {
 		return visitRank(a, state) - visitRank(b, state)
@@ -782,7 +760,7 @@ func orderTailsFirst(chats []chatVisit, state *SyncState) {
 func visitRank(v chatVisit, state *SyncState) int {
 	cs := state.Chats[v.ID]
 	switch {
-	case v.MergedIntoChatID != "" && (cs == nil || cs.hasPendingMessages()):
+	case v.MergedIntoChatID != "" && (cs == nil || !cs.Done):
 		return -1
 	case v.tailOnly:
 		return 2
@@ -836,7 +814,7 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 			cs.Gone = false
 		}
 		tailOnly := tailScan && !activityCutoff.IsZero() && !ch.LastActivity.After(activityCutoff)
-		if cs := state.Chats[ch.ID]; cs != nil && cs.hasPendingMessages() {
+		if cs := state.Chats[ch.ID]; cs != nil && (cs.walkUnfinished() || cs.NewerPending) {
 			// Unfinished chats are included independently of activity.
 			tailOnly = false
 		}
@@ -875,7 +853,7 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 		}
 		// Only an unfiltered listing can identify missing completed chats.
 		// Quiet chats are normally absent from activity-filtered listings.
-		if !cs.hasPendingMessages() && !params.LastActivityAfter.IsZero() {
+		if !cs.walkUnfinished() && !cs.NewerPending && !params.LastActivityAfter.IsZero() {
 			continue
 		}
 		// A resumed scan must not spend its budget re-probing chats whose
@@ -1077,11 +1055,16 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *w
 	// Keep routing evidence for the member, but only the merge container
 	// may assign its messages to a conversation.
 	if ch.MergedIntoChatID != "" {
-		// Replies wait while their parents are still to be fetched.
-		imp.flushReplies(ctx, cc, sum)
-		if cs.hasPendingMessages() {
-			state.EnsureChat(ch.MergedIntoChatID).takeOverPending(cs)
+		// Unarchived member messages can predate the container's oldest cursor.
+		if !cs.Done {
+			merged := state.EnsureChat(ch.MergedIntoChatID)
+			merged.Done = false
+			merged.Oldest = ""
+			merged.UnverifiedBackfillCursor = ""
 		}
+		imp.flushReplies(ctx, cc, sum)
+		// The member's own walk ends here, so waiting replies link next time.
+		cs.Done, cs.UnverifiedBackfillCursor = true, ""
 		return 0, true, nil
 	}
 	if membership.known {
@@ -1654,7 +1637,7 @@ func (imp *Importer) probeChatTail(ctx context.Context, cc *chatScope, sum *Impo
 				continue
 			}
 			newItems++
-			if cc.ownsMessage(m) && persistsMessageRow(m) && !cc.memberSkips(m) {
+			if cc.ownsMessage(m) && persistsMessageRow(m) {
 				ids = append(ids, m.ID)
 				candidates = append(candidates, m)
 			}
@@ -1842,7 +1825,7 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 	pages := 0
 	recent := newRecentIDWindow(recentIDWindowPages)
 	startedWithoutPosition := cs.Newest == "" && cs.Oldest == ""
-	keepHistoryWalk := cs.keepsHistory() && !cc.opts.Full
+	keepHistoryWalk := cs.Done && !cc.opts.Full && !cs.ReanchorBackfill && cs.ReconcileAfter != ""
 	var insertFloor time.Time
 	if keepHistoryWalk {
 		insertFloor = parseReconcileAfter(cs.ReconcileAfter)
@@ -1958,14 +1941,13 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 				continue
 			}
 			newItems++
-			// A merged member's messages can be older than the container's boundary.
-			if !insertFloor.IsZero() && !cc.merged && !m.Timestamp.IsZero() && m.Timestamp.Before(insertFloor.Add(-desktop.ArchivedSampleTolerance)) {
+			if !insertFloor.IsZero() && !m.Timestamp.IsZero() && m.Timestamp.Before(insertFloor.Add(-desktop.ArchivedSampleTolerance)) {
 				sawPastInsertFloor = true
 			}
 			if !cc.ownsMessage(m) {
 				continue
 			}
-			if !insertFloor.IsZero() && cc.memberState(m) == nil && persistsMessageRow(m) && !m.Timestamp.IsZero() && m.Timestamp.Before(insertFloor) {
+			if !insertFloor.IsZero() && persistsMessageRow(m) && !m.Timestamp.IsZero() && m.Timestamp.Before(insertFloor) {
 				if _, ok := existing[m.ID]; !ok {
 					if cc.opts.hasInvalidatedMessages {
 						reconnectedID, skipInsert, rerr := imp.tryReconnectInvalidatedMessage(ctx, cc, m, sum)
@@ -2320,9 +2302,6 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *chatSco
 			existing[m.ID] = reconnectedID
 		}
 	}
-	if existing[m.ID] == 0 && cc.memberSkips(m) {
-		return nil
-	}
 	if keep, err := imp.retainMessageAndRoster(ctx, cc, m, existing, sum); err != nil || !keep {
 		return err
 	}
@@ -2455,9 +2434,6 @@ func (imp *Importer) refreshReactionTarget(ctx context.Context, cc *chatScope, m
 			existing[target.ID] = reconnectedID
 			existed = true
 		}
-	}
-	if !existed && cc.memberSkips(target) {
-		return nil
 	}
 	if !existed && !cc.opts.Full && !cc.cs.ReanchorBackfill && cc.cs.ReconcileAfter != "" {
 		if floor := parseReconcileAfter(cc.cs.ReconcileAfter); !floor.IsZero() && target.Timestamp.Before(floor) {

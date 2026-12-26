@@ -80,36 +80,6 @@ func (cs *ChatState) walkUnfinished() bool {
 	return !cs.Done || cs.UnverifiedBackfillCursor != ""
 }
 
-// hasPendingMessages reports whether the next run must visit the chat to fetch
-// messages the last one left behind, however quiet the chat is.
-func (cs *ChatState) hasPendingMessages() bool {
-	return cs.walkUnfinished() || cs.NewerPending
-}
-
-// keepsHistory reports whether the chat was re-anchored with keep-history, so
-// normal syncs skip unarchived messages older than ReconcileAfter. It never
-// saves Oldest; chats re-anchored at a matched message do.
-func (cs *ChatState) keepsHistory() bool {
-	return cs.Done && cs.Oldest == "" && cs.ReconcileAfter != "" && !cs.ReanchorBackfill
-}
-
-// takeOverPending moves the messages that member still has to fetch to cs, the
-// merge container it joined. They can lie anywhere between the container's
-// cursors, so the container walks its history again.
-func (cs *ChatState) takeOverPending(member *ChatState) {
-	if cs.keepsHistory() {
-		// Clearing Done would drop the container's own boundary.
-		cs.UnverifiedBackfillCursor = cs.Newest
-	} else {
-		cs.Done = false
-		cs.Oldest = ""
-		cs.UnverifiedBackfillCursor = ""
-	}
-	member.Done = true
-	member.NewerPending = false
-	member.UnverifiedBackfillCursor = ""
-}
-
 func (cs *ChatState) markUnfinished(messageID string, timestamp time.Time) {
 	if cs.Unfinished == nil {
 		cs.Unfinished = map[string]time.Time{}
