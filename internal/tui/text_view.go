@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -541,21 +542,19 @@ func (m Model) textTimelineView() string {
 		// indent + margin
 		m.width-6, 20)
 
+	byID := make(map[int64]query.MessageSummary, len(m.textState.messages))
+	// A search narrows the list, so the answered message may only be in the saved one.
+	for _, msg := range slices.Concat(m.textState.unfilteredMessages, m.textState.messages) {
+		byID[msg.ID] = msg
+	}
+
 	var allLines []chatLine
+	cursorContext := 0
 	for i := range len(m.textState.messages) {
 		msg := m.textState.messages[i]
 
 		// Sender line: "Name  12:34 PM" or "Name  2026-03-05 12:34"
-		from := textutil.SanitizeTerminal(msg.FromName)
-		if from == "" && msg.FromPhone != "" {
-			from = textutil.SanitizeTerminal(msg.FromPhone)
-		}
-		if from == "" {
-			from = textutil.SanitizeTerminal(msg.FromEmail)
-		}
-		if from == "" {
-			from = "Unknown"
-		}
+		from := render.ChatSenderName(msg)
 		if msg.IsDraft {
 			from = draftMarker + from
 		}
@@ -598,6 +597,11 @@ func (m Model) textTimelineView() string {
 		if len(bodyLines) == 0 {
 			bodyLines = []string{"(no text)"}
 		}
+		context := render.ChatContextLines(byID, msg, bodyWidth-2)
+		if i == m.textState.cursor {
+			cursorContext = len(context)
+		}
+		bodyLines = append(context, bodyLines...)
 		for _, wline := range bodyLines {
 			allLines = append(allLines, chatLine{
 				text: wline, msgIdx: i,
@@ -626,7 +630,7 @@ func (m Model) textTimelineView() string {
 	scrollLine := min(cursorLine, m.textState.scrollOffset)
 	// Show the message header plus a few body lines (not just
 	// the header), so long messages don't appear cut off.
-	cursorEndLine := cursorLine + 3
+	cursorEndLine := cursorLine + min(3+cursorContext, visibleLines-1)
 	if cursorEndLine >= scrollLine+visibleLines {
 		scrollLine = cursorEndLine - visibleLines + 1
 	}

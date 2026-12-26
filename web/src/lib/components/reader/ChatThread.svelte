@@ -13,7 +13,8 @@
   import MessageMenu from './MessageMenu.svelte';
   import MessageRecordings from './MessageRecordings.svelte';
   import PersonLink from './PersonLink.svelte';
-  import { bubbleText, chatRuns, hasHTMLBody, linkify, senderKey } from './chat-thread';
+  import ReplyQuote from './ReplyQuote.svelte';
+  import { bubbleText, chatRuns, hasHTMLBody, linkify, reactionText, senderKey } from './chat-thread';
 
   let {
     messages,
@@ -52,6 +53,7 @@
 
   let tasksRefresh = $state(0);
   const days = $derived(chatRuns(messages));
+  const byID = $derived(new Map(messages.map((message) => [message.id, message])));
   // The owner's own participant IDs, known from the messages they sent.
   const ownerIDs = $derived(new Set(messages.flatMap((message) => (message.ownerParticipantID === undefined ? [] : [message.ownerParticipantID]))));
   // The people in this window: the senders heard from and the recipients of
@@ -133,6 +135,7 @@
               {@const photos = message.attachments.filter(previewable)}
               {@const files = message.attachments.filter((a) => !previewable(a))}
               {@const formatted = active && showFormatted(message)}
+              {@const importedReactions = !formatted && (message.messageType === 'fbmessenger' || message.messageType === 'instagram') && body.includes('[reacted: ') && body.endsWith(')]')}
               {@const named = isGroup && !out && index === 0}
               <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -- the
                    bubble is selectable by click or Enter; links and buttons inside it stay their own targets. -->
@@ -156,6 +159,7 @@
                 {/if}
                 {#if message.isDraft}<span class="mark"><Chip size="xs" tone="warning">Draft</Chip></span>{/if}
                 {#if message.deletedFromSource}<span class="mark"><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
+                {#if message.replyToMessageId}<ReplyQuote target={byID.get(message.replyToMessageId)} thread={message.messageType === 'imessage'} />{/if}
                 {#each photos as attachment (attachment.id)}
                   {@const name = attachment.filename || 'Attachment'}
                   <a class="media" href={`/api/v1/files/${attachment.id}/content`} title={name} aria-label={name} target="_blank" rel="noopener noreferrer">
@@ -204,6 +208,7 @@
                     <a class="related" href={`/messages/${linkedID}`}>Linked message {linkedID}</a>
                   {/each}
                 {/if}
+                {#if message.reactions?.length && !importedReactions}<p class="reactions">Reactions: {reactionText(message.reactions)}</p>{/if}
                 <time datetime={message.sentAt} data-mono>{clock(message.sentAt, browserTimeZone())}</time>
               </article>
               {#if active}
@@ -353,6 +358,12 @@
     margin-bottom: 2px;
     border-radius: 999px;
     background: var(--bg-surface);
+  }
+
+  .reactions {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
   }
 
   .text {
