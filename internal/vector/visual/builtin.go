@@ -82,6 +82,9 @@ func (p *BuiltinProvider) getProvider(ctx context.Context, download bool) (*KitP
 		p.downloading = download
 		p.mu.Unlock()
 		endpoint, err := p.connect(ctx, download)
+		if err != nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
 		var provider *KitProvider
 		if err == nil {
 			provider, err = newKitProvider("kit", endpoint, vector.BuiltinVisualModel, 768, "", p.client, p.fingerprint, 5*time.Minute)

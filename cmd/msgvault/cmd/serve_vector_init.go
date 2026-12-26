@@ -202,7 +202,16 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 	}
 	build := func(runCtx context.Context, scope operations.PassScope) error {
 		return runVisualOperation(runCtx, vf.Visual, scope, func(ctx context.Context) (visual.WorkerResult, error) {
-			if err := prepareVisualBuild(ctx, vf.Visual, builtin); err != nil {
+			if builtin != nil {
+				if _, err := currentVisualGeneration(ctx, vf.Visual); err != nil {
+					return visual.WorkerResult{}, err
+				}
+				if err := builtin.Download(ctx); err != nil {
+					return visual.WorkerResult{}, err
+				}
+			}
+			if err := vf.Visual.Archive.ConsentVisualGeneration(
+				ctx, vf.Visual.Generation.ID, vf.Visual.PolicyFingerprint); err != nil {
 				return visual.WorkerResult{}, err
 			}
 			return runVisualOnce(ctx, vf.Visual)
@@ -279,35 +288,20 @@ func builtinVisualSetup(server *api.Server, sched *scheduler.Scheduler, vf *visu
 		if builtin.DownloadFailed() {
 			message = "The last photo model download failed. Trying again (about 650 MB). Search again once ready."
 		}
-		if pending.CompareAndSwap(false, true) {
-			if !server.StartPhotoDownload(func(ctx context.Context) {
-				defer pending.Store(false)
-				if err := builtin.Download(ctx); err != nil {
-					logger.Error("download photo models failed", "error", err)
-					return
-				}
-				if _, err := sched.StartJob("multimodal-attachments", false); err != nil {
-					logger.Error("start photo indexing failed", "error", err)
-				}
-			}) {
-				pending.Store(false)
-				return "", visual.ErrSearchNotReady
+		if pending.CompareAndSwap(false, true) && !server.StartPhotoDownload(func(ctx context.Context) {
+			defer pending.Store(false)
+			if err := builtin.Download(ctx); err != nil {
+				logger.Error("download photo models failed", "error", err)
+				return
 			}
+			if _, err := sched.StartJob("multimodal-attachments", false); err != nil {
+				logger.Error("start photo indexing failed", "error", err)
+			}
+		}) {
+			return "", visual.ErrSearchNotReady
 		}
 		return message, nil
 	}
-}
-
-func prepareVisualBuild(ctx context.Context, vf *visualFeatures, builtin *visual.BuiltinProvider) error {
-	if builtin != nil {
-		if _, err := currentVisualGeneration(ctx, vf); err != nil {
-			return err
-		}
-		if err := builtin.Download(ctx); err != nil {
-			return err
-		}
-	}
-	return vf.Archive.ConsentVisualGeneration(ctx, vf.Generation.ID, vf.PolicyFingerprint)
 }
 
 func currentVisualGeneration(ctx context.Context, vf *visualFeatures) (store.VisualGeneration, error) {

@@ -799,9 +799,6 @@ func newVisualRuntime(
 				return true, nil
 			}})
 			if err != nil {
-				if ctx.Err() != nil {
-					return "", ctx.Err()
-				}
 				return "", fmt.Errorf("install local visual server: %w", err)
 			}
 			resolve := func(offline bool) error {
@@ -814,9 +811,6 @@ func newVisualRuntime(
 				return command.Run()
 			}
 			if err := resolve(true); err != nil {
-				if ctx.Err() != nil {
-					return "", ctx.Err()
-				}
 				exit, ok := errors.AsType[*exec.ExitError](err)
 				if !ok || exit.ExitCode() == 2 || !exit.Exited() {
 					return "", fmt.Errorf("resolve local visual model: %w", err)
@@ -825,9 +819,6 @@ func newVisualRuntime(
 					return "", fmt.Errorf("%w: %w", visual.ErrModelsMissing, err)
 				}
 				if err := resolve(false); err != nil {
-					if ctx.Err() != nil {
-						return "", ctx.Err()
-					}
 					return "", fmt.Errorf("resolve local visual model: %w", err)
 				}
 			}

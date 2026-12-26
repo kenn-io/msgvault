@@ -415,14 +415,15 @@ while searching by a query image requires a hosted visual provider, and **Query
 image** appears only with one.
 
 With built-in local photo search, your first image search downloads the photo
-models, about 650 MB. Until photos are indexed, a notice says whether the models
-are downloading or photos are being indexed, and the list shows files that match
-your other filters. The notice does not update by itself; press Enter to search
-again.
+models, about 650 MB, as a line beside the search box says. Until photos are
+indexed, a notice says whether the models are downloading or photos are being
+indexed, and the list shows files that match your other filters. The notice does
+not update by itself; press Enter to search again.
 
-With a hosted provider, Files shows **Set up** instead of **Visual search**
-until the separate [visual index](/docs/usage/vector-search/#visual-attachment-search)
-is ready. Ordinary filename browsing does not use that provider.
+Files shows **Set up** instead of **Visual search** until a hosted provider's
+separate [visual index](/docs/usage/vector-search/#visual-attachment-search) is
+ready, or after you retire a local one. Ordinary filename browsing does not use
+that provider.
 
 On a phone-width window, **Visual search** lives inside **Filter**, and **Clear
 filters** clears the visual query and query image there too.

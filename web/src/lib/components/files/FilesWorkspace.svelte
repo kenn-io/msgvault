@@ -488,7 +488,7 @@
       limit: 500,
       ...(filenameQuery ? { filename_query: filenameQuery } : {}),
       ...(hostedVisualSearch && !visualNotice && visualQuery.trim() ? { visual_query: visualQuery.trim() } : {}),
-      ...(hostedVisualSearch && !visualNotice && visualImageBase64 ? { visual_image_base64: visualImageBase64 } : {}),
+      ...(hostedVisualSearch && visualImageBase64 ? { visual_image_base64: visualImageBase64 } : {}),
       ...(effectiveMIMEFamilies.length ? { mime_families: effectiveMIMEFamilies } : {}),
       ...(cursor ? { cursor } : {}),
     };
@@ -554,7 +554,7 @@
       if (cursor) {
         if (isRetryableStatus(response.status)) pageError = message;
         else failPaging(message);
-      } else if (visual?.local && body.visual_query && response.status === 503 && isVisualNotReady(responseError)) {
+      } else if (visual?.local && body.visual_query && new ExploreAPIError(response.status, responseError).code === 'visual_search_not_ready') {
         visualNotice = message;
         visual.downloadUnannounced = false;
         loading = true;
@@ -634,9 +634,6 @@
   }
   function isCacheUnavailable(value: unknown): value is ExploreCacheUnavailable {
     return typeof value === 'object' && value !== null && 'readiness' in value && 'recovery_action' in value;
-  }
-  function isVisualNotReady(value: unknown): boolean {
-    return typeof value === 'object' && value !== null && 'error' in value && value.error === 'visual_search_not_ready';
   }
   function failPaging(message: string): void {
     error = message;

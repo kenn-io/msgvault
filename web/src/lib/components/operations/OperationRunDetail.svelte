@@ -35,7 +35,6 @@
   const stateChip = $derived(operationStateChip(detail.state));
   // An unread status may mean a hosted provider, so only a built-in status drops the warning.
   const warned = $derived(detail.supported_actions.includes('visual_build') && !visualStatus?.local);
-  const buildNote = $derived(warned ? BUILD_VISUAL_CONSENT : VISUAL_MODELS_DOWNLOAD);
 </script>
 
 <section class="detail" aria-label="Operation run detail">
@@ -90,7 +89,7 @@
           onclick={() => onAction(action, action === 'visual_build' && warned)}
         />
       {/each}
-      {#if detail.supported_actions.includes('visual_build')}<p id={consentID} class="muted consent">{buildNote}</p>{/if}
+      {#if detail.supported_actions.includes('visual_build')}<p id={consentID} class="muted consent">{warned ? BUILD_VISUAL_CONSENT : VISUAL_MODELS_DOWNLOAD}</p>{/if}
     </div>
   {/if}
 </section>
@@ -105,6 +104,6 @@
   dd { display: flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-sm); }
   .error { display: grid; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--status-error-ink); border-radius: var(--radius-md); background: var(--status-error-bg); color: var(--status-error-ink); }
   .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-  .consent { flex-basis: 100%; text-wrap: balance; }
+  .consent { flex-basis: 100%; }
   .muted { color: var(--text-muted); font-size: var(--font-size-sm); }
 </style>
