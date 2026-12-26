@@ -101,7 +101,7 @@ Examples:
 			return cacheErr
 		},
 	}
-	cmd.Flags().IntVar(&syncBeeperLimit, "limit", 0, "max messages per chat this run (0 = no limit; limited backfills resume on the next run)")
+	cmd.Flags().IntVar(&syncBeeperLimit, "limit", 0, "max messages per chat this run, checked after each page of about 20 (0 = no limit; limited chats resume on the next run)")
 	cmd.Flags().BoolVar(&syncBeeperFull, "full", false, "ignore stored cursors and re-fetch every message (repairs/backfills existing rows in place)")
 	cmd.Flags().StringArrayVar(&syncBeeperAccounts, "account", nil, "Beeper accountID to sync (repeatable; default: all registered accounts)")
 	cmd.Flags().BoolVar(&syncBeeperNoMedia, "no-media", false, "skip attachment downloads for this run")
