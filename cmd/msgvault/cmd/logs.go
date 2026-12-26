@@ -195,8 +195,15 @@ func logDirFiles(dir string, all bool) ([]string, error) {
 // rotated files (.log.1, .log.2) come before the active .log for the
 // same date. Higher rotation indices are older (.log.5 predates .log.1),
 // so they sort first by inverting the suffix.
+//
+// serve.log has no date. It sorts just before today's files: it can be left
+// over from an earlier background daemon, and when it is current, today's
+// structured log holds the same records.
 func logFileSortKey(path string) string {
 	name := filepath.Base(path)
+	if name == serveLogName {
+		return strings.TrimSuffix(todaysLogName(), ".log")
+	}
 	// msgvault-2026-04-11.log   -> date=2026-04-11 suffix=999 (active, last)
 	// msgvault-2026-04-11.log.5 -> date=2026-04-11 suffix=000 (oldest rotation)
 	// msgvault-2026-04-11.log.1 -> date=2026-04-11 suffix=004 (newest rotation)

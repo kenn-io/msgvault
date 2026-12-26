@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -63,6 +64,29 @@ func TestFindLogFilesNonAllFallbackExcludesNonPatternFiles(t *testing.T) {
 	assert.Contains(files, structured, "structured log must be discovered in the fallback")
 	assert.Contains(files, serveLog, "serve.log must be discovered")
 	assert.NotContains(files, unrelated, "non-all fallback must not surface unrelated files")
+}
+
+func TestFindLogFilesPutsTodaysLogLast(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		serveLog := filepath.Join(t.TempDir(), "serve.log")
+		writeFile(t, serveLog, "banner\n")
+		earlier := filepath.Join(dir, "msgvault-1999-12-31.log")
+		writeFile(t, earlier, "{}\n")
+
+		files, err := findLogFiles(dir, serveLog, true)
+		require.NoError(t, err)
+		assert.Equal(t, []string{earlier, serveLog}, files)
+
+		// --follow reads the last file, and serve.log can be left over from an
+		// earlier background daemon.
+		today := filepath.Join(dir, todaysLogName())
+		writeFile(t, today+".1", "{}\n")
+		writeFile(t, today, "{}\n")
+		files, err = findLogFiles(dir, serveLog, true)
+		require.NoError(t, err)
+		assert.Equal(t, []string{earlier, serveLog, today + ".1", today}, files)
+	})
 }
 
 func TestFindLogFilesServeLogMissing(t *testing.T) {

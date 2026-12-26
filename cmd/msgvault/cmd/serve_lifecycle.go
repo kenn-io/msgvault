@@ -1007,8 +1007,10 @@ var stopBackgroundServeStartupForRun = func(proc *backgroundServeProcess) error 
 	return stopBackgroundServeStartup(proc, backgroundServeStartupCancelGrace)
 }
 
+const serveLogName = "serve.log"
+
 func serveLogPath(dataDir string) string {
-	return filepath.Join(dataDir, "serve.log")
+	return filepath.Join(dataDir, serveLogName)
 }
 
 func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOptions) (*backgroundServeProcess, error) {
