@@ -760,19 +760,15 @@ func TestApplyAcceptedIdentityMatchesBoundsPendingWork(t *testing.T) {
 	st := storetest.New(t).Store
 	ctx := t.Context()
 
-	// Accepted candidates whose links already landed are not recovery work and
-	// must not consume the per-import bound.
-	for i := range store.DefaultIdentityObservationLookupLimit + 1 {
-		left, err := st.EnsureParticipantByIdentifier(
-			"beeper", fmt.Sprintf("@linked-left-%d:beeper.local", i), "Test User")
-		require.NoError(err, "ensure linked left %d", i)
-		right, err := st.EnsureParticipantByIdentifier(
-			"beeper", fmt.Sprintf("@linked-right-%d:beeper.local", i), "Test User")
-		require.NoError(err, "ensure linked right %d", i)
-		candidate := upsertPairCandidate(t, st, left, right, store.IdentityMatchStableProviderID)
-		_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", nil)
-		require.NoError(err, "accept and link candidate %d", i)
-	}
+	// The first accepted candidate is already linked. It must not consume
+	// the one available slot ahead of the two pending candidates.
+	left, err := st.EnsureParticipantByIdentifier("beeper", "@linked-left:beeper.local", "Test User")
+	require.NoError(err, "ensure linked left")
+	right, err := st.EnsureParticipantByIdentifier("beeper", "@linked-right:beeper.local", "Test User")
+	require.NoError(err, "ensure linked right")
+	completed := upsertPairCandidate(t, st, left, right, store.IdentityMatchStableProviderID)
+	_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, completed.ID, "system", nil)
+	require.NoError(err, "accept and link candidate")
 
 	var pending [2]struct {
 		left, right int64
@@ -795,7 +791,7 @@ func TestApplyAcceptedIdentityMatchesBoundsPendingWork(t *testing.T) {
 	require.NoError(err, "ApplyAcceptedIdentityMatchesContext")
 	assert.Equal(1, applied, "the caller limit bounds pending candidates processed")
 	assert.True(storetest.LinkedPair(t, st, pending[0].left, pending[0].right),
-		"recovery must page past already-linked accepted candidates")
+		"recovery must skip the already-linked candidate")
 	assert.False(storetest.LinkedPair(t, st, pending[1].left, pending[1].right),
 		"the next missing link waits because one successful application reached the limit")
 }

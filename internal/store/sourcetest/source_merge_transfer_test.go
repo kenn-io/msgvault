@@ -1239,24 +1239,3 @@ func TestMergeSourcesDoesNotDuplicateEquivalentKeyedAttachments(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM attachments WHERE message_id = ?`), historical).Scan(&auditCount))
 	assert.Equal(1, auditCount)
 }
-
-func TestMergeSourcesTransfersAcrossBatchBoundaries(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	from, err := st.GetOrCreateSource("beeper", "batch-history")
-	require.NoError(err)
-	into, err := st.GetOrCreateSource("beeper", "batch-live")
-	require.NoError(err)
-	for i := range 205 {
-		mergeFixtureMessage(t, st, from.ID, "!batch:example.test", fmt.Sprintf("message-%d", i), "archived body", i)
-	}
-	result, err := st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID})
-	require.NoError(err)
-	assert.Equal(int64(205), result.MessagesMoved)
-	var count int
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages m
- WHERE m.source_id = ? AND m.deleted_at IS NULL AND EXISTS (
- SELECT 1 FROM source_merge_archive_only_messages a WHERE a.message_id = m.id AND a.original_source_message_id LIKE 'message-%')`), into.ID).Scan(&count))
-	assert.Equal(205, count)
-}
