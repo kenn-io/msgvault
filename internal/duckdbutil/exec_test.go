@@ -148,7 +148,19 @@ func TestRolledBackTxFreesTheConnectionAndRunsNothingMore(t *testing.T) {
 	require.NoError(t, err)
 	_, err = tx.ExecContext(t.Context(), "CREATE TABLE undone (n INTEGER)")
 	require.NoError(t, err)
-	require.NoError(t, tx.Rollback())
+	// A statement that waits for the connection while Rollback runs either ends
+	// first and is undone, or does not run.
+	outcome, rolledBack := make(chan error, 1), make(chan error, 1)
+	require.NoError(t, tx.conn.Raw(func(any) error {
+		go func() {
+			_, err := tx.ExecContext(t.Context(), "CREATE TABLE concurrent (n INTEGER)")
+			outcome <- err
+		}()
+		go func() { rolledBack <- tx.Rollback() }()
+		return nil
+	}))
+	require.NoError(t, <-rolledBack)
+	<-outcome
 	_, err = tx.ExecContext(t.Context(), "CREATE TABLE outside (n INTEGER)")
 	require.ErrorIs(t, err, sql.ErrConnDone)
 

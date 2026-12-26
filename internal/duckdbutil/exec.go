@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync/atomic"
 )
 
 // DB runs statements that have no arguments in one step, so DuckDB plans each
@@ -21,7 +22,7 @@ func (db DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Re
 		return nil, err
 	}
 	defer func() { _ = conn.Close() }()
-	return execOnce(ctx, conn, query, nil)
+	return execOnce(ctx, conn, query, func() bool { return false })
 }
 
 // txRunner is what Tx offers of its transaction. It leaves out Commit, which
@@ -44,6 +45,8 @@ type Tx struct {
 	// canceled closes when the context of BeginTx ends. database/sql then rolls
 	// the transaction back, and the connection must run nothing more for it.
 	canceled <-chan struct{}
+	// rolledBack is set before Rollback starts, for a concurrent ExecContext.
+	rolledBack atomic.Bool
 }
 
 // BeginTx starts a transaction on db.
@@ -56,7 +59,7 @@ func BeginTx(ctx context.Context, db *sql.DB) (*Tx, error) {
 	if err != nil {
 		return nil, errors.Join(err, conn.Close())
 	}
-	return &Tx{tx, tx, conn, ctx.Done()}, nil
+	return &Tx{txRunner: tx, tx: tx, conn: conn, canceled: ctx.Done()}, nil
 }
 
 // ExecContext runs query, which can hold several statements.
@@ -64,10 +67,20 @@ func (tx *Tx) ExecContext(ctx context.Context, query string, args ...any) (sql.R
 	if len(args) > 0 {
 		return tx.tx.ExecContext(ctx, query, args...)
 	}
-	return execOnce(ctx, tx.conn, query, tx.canceled)
+	return execOnce(ctx, tx.conn, query, tx.ended)
+}
+
+func (tx *Tx) ended() bool {
+	select {
+	case <-tx.canceled:
+		return true
+	default:
+		return tx.rolledBack.Load()
+	}
 }
 
 // Rollback ends the transaction and returns its connection to the pool.
 func (tx *Tx) Rollback() error {
+	tx.rolledBack.Store(true)
 	return errors.Join(tx.tx.Rollback(), tx.conn.Close())
 }
