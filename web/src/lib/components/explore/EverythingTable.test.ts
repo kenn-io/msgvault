@@ -89,6 +89,17 @@ describe('EverythingTable', () => {
     expect(screen.getByText('Deleted from source').closest('td')?.classList).toContain(cell);
   });
 
+  it('keeps the deleted mark off the subject line on a phone', async () => {
+    const originalMatchMedia = window.matchMedia;
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...originalMatchMedia(query), matches: query === MEDIA.compact }));
+    try {
+      render(EverythingTable, { rows: [row(1, { kind: 'email', deleted_from_source: true })] });
+      await waitFor(() => expect(screen.getByText('Deleted from source').closest('td')?.classList).toContain('cell--excerpt'));
+    } finally {
+      media.mockRestore();
+    }
+  });
+
   it('sorts by the Time header on wide screens and leaves no hidden button on a phone', async () => {
     const onTimeSort = vi.fn();
     const wide = render(EverythingTable, { rows: [row(1)], timeSort: 'asc', onTimeSort });

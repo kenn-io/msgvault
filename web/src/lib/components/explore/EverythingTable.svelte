@@ -117,9 +117,12 @@
   let renderedRange = $state<[number, number]>([0, 0]);
   let activeKey = $state<string | null>(untrack(() => focusedKey ?? rows[0]?.key ?? null));
   const visibleColumns = $derived(providedColumns);
-  // The cell carrying the deleted mark: the widest text column still shown.
+  // The cell carrying the deleted mark: the widest text column still shown. A
+  // phone's excerpt has a line to itself, so the mark there leaves the subject whole.
   const markColumn = $derived(
-    (['title', 'people', 'excerpt', 'time', 'size', 'attachments', 'kind'] as const).find((column) => visibleColumns.includes(column))
+    compact.current && visibleColumns.includes('excerpt')
+      ? 'excerpt'
+      : (['title', 'people', 'excerpt', 'time', 'size', 'attachments', 'kind'] as const).find((column) => visibleColumns.includes(column))
   );
   const columnCount = $derived((cards ? 1 : visibleColumns.length) + (selection ? 1 : 0));
   // Rows show only once the row height is known and no state replaces them.
@@ -597,10 +600,12 @@
               {@const mailboxStatus = providerMailboxStatus(row, filters)}
               {#if mailboxStatus}<span class="mailbox-status">{mailboxStatus}</span>{/if}
             {:else if column === 'excerpt'}
-              {row.match.strongest_excerpt || row.preview}
-              {#if row.match.lexical_match_count !== undefined}
-                <span class="match-count">{row.match.lexical_match_count} lexical matches</span>
-              {/if}
+              <span>
+                {row.match.strongest_excerpt || row.preview}
+                {#if row.match.lexical_match_count !== undefined}
+                  <span class="match-count">{row.match.lexical_match_count} lexical matches</span>
+                {/if}
+              </span>
             {:else if column === 'time'}
               <time datetime={row.all_day_date || row.occurred_at} data-mono>{formatTime(row.occurred_at, row.all_day_date)}</time>
             {:else if column === 'attachments'}
@@ -1044,10 +1049,10 @@
     /* With Kind the only column, the mark sits beside the checkbox, across the row. */
     .data-row .cell--kind:has(.deleted-line) { display: flex; grid-column: 1 / -1; justify-self: start; gap: var(--control-gap); }
     .cell--kind:has(.deleted-line) :global(.row-kind) { width: 16px; }
-    /* A card's height is fixed, so the mark shares the subject's line. */
-    .data-row .cell--title:has(.deleted-line) { display: flex; align-items: center; gap: var(--space-2); }
-    .cell--title:has(.deleted-line) > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-    .cell--title .deleted-line { flex: none; margin-bottom: 0; }
+    /* A card's height is fixed, so the mark shares the excerpt's line, or the subject's with no excerpt. */
+    .data-row .cell--title:has(.deleted-line), .data-row .cell--excerpt:has(.deleted-line) { display: flex; align-items: center; gap: var(--space-2); }
+    .cell--title:has(.deleted-line) > *, .cell--excerpt:has(.deleted-line) > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .cell--title .deleted-line, .cell--excerpt .deleted-line { flex: none; margin-bottom: 0; }
     .data-row .cell--people { grid-area: people; font-weight: 500; }
     .data-row .cell--time { grid-area: time; font-size: var(--font-size-xs); }
     .cell--attachments { grid-area: att; }

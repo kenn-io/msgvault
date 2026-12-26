@@ -186,15 +186,19 @@
     onclick={() => onToggle?.(message.id)}
   >
     <IdentityAvatar label={message.sender || '?'} size={24} />
-    <span class="collapsed-sender">{senderName || 'Unknown sender'}</span>
-    {#if message.isDraft}<Chip size="xs" tone="warning">Draft</Chip>{/if}
-    <!-- Unseen: a visible chip pushes the date off a narrow row. -->
-    {#if message.deletedFromSource}<span class="kit-sr-only">Deleted from source</span>{/if}
-    {#if isMail && firstRecipient}
-      <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
-    {/if}
-    <span class="collapsed-snippet">{collapsedText}</span>
-    <time datetime={message.allDayDate || message.sentAt} data-mono>{formatShortDateTime(message.sentAt, message.allDayDate)}</time>
+    <span class="collapsed-content">
+      <span class="collapsed-line">
+        <span class="collapsed-sender">{senderName || 'Unknown sender'}</span>
+        {#if message.isDraft}<Chip size="xs" tone="warning">Draft</Chip>{/if}
+        {#if isMail && firstRecipient}
+          <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
+        {/if}
+        <span class="collapsed-snippet">{collapsedText}</span>
+        <time datetime={message.allDayDate || message.sentAt} data-mono>{formatShortDateTime(message.sentAt, message.allDayDate)}</time>
+      </span>
+      <!-- On its own line, so the date stays on a narrow row. -->
+      {#if message.deletedFromSource}<span><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
+    </span>
   </button>
 {/if}
 
@@ -222,6 +226,15 @@
 
   .message-card--collapsed:hover {
     background: var(--bg-surface-hover);
+  }
+
+  .collapsed-content { display: grid; min-width: 0; flex: 1; gap: 2px; }
+
+  .collapsed-line {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--space-4);
   }
 
   .body-reveal {
