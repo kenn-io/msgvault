@@ -54,7 +54,7 @@ describe('overviewRows', () => {
   it('names the model download, without asking consent, when the built-in model indexes on this computer', () => {
     const rows = overviewRows(lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })), undefined, { ...visualStatus, local: true });
 
-    expect(row(rows, 'visual_embedding').action).toEqual({ kind: 'start', id: 'visual_build', label: 'Build visual index', consent: 'Downloads any missing photo models (about 650 MB).', confirms: false });
+    expect(row(rows, 'visual_embedding').action).toEqual({ kind: 'start', id: 'visual_build', label: 'Build visual index', consent: 'Downloads any missing photo models (about 650\u00a0MB).', confirms: false });
   });
 
   it('keeps disabled contacts Off and offers only the advertised sync action', () => {

@@ -1100,7 +1100,7 @@ it('requests a built-in visual build without consent and warns if the provider b
     }
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
-  const description = 'Downloads any missing photo models (about 650 MB).';
+  const description = 'Downloads any missing photo models (about 650\u00a0MB).';
   const button = await screen.findByRole('button', { name: 'Build visual index, Visual search', description });
   expect(screen.queryByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.')).toBeNull();
   await fireEvent.click(button);

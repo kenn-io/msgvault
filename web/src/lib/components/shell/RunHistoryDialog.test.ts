@@ -92,7 +92,7 @@ describe('Past runs', () => {
     await tick();
     await vi.waitFor(() => expect(screen.queryByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.') !== null).toBe(warned));
     if (warned) expect(screen.getByRole('button', { name: 'Build visual index', description: 'Sends attachments to your search provider. With Voyage, also sends part of the message text.' })).toBe(button);
-    else expect(screen.getByRole('button', { name: 'Build visual index', description: 'Downloads any missing photo models (about 650 MB).' })).toBe(button);
+    else expect(screen.getByRole('button', { name: 'Build visual index', description: 'Downloads any missing photo models (about 650\u00a0MB).' })).toBe(button);
     await fireEvent.click(button);
     await vi.waitFor(() => expect(body).toEqual({ consent: warned }));
   });
