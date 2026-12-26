@@ -887,7 +887,7 @@ func (e *SQLiteEngine) buildAggregateSearchParts(
 func aggregateSearchKeyCondition(d querydialect.Dialect, groupBy ViewType, recipientAlias, participantAlias, labelAlias string) string {
 	switch groupBy {
 	case ViewRecipients:
-		return "(" + participantAlias + ".email_address IS NOT NULL AND " + store.FullParticipantValueWhere(participantAlias+".id", "'email'", participantAlias+".email_address") + " AND " + foldedContainsExpression(d, eligibleParticipantNameExpr(participantAlias)+" || ' ' || "+eligibleParticipantEmailExpr(participantAlias)) + ")"
+		return foldedContainsExpression(d, eligibleParticipantNameExpr(participantAlias)+" || ' ' || "+eligibleParticipantEmailExpr(participantAlias))
 	case ViewSenderNames, ViewRecipientNames:
 		return foldedContainsExpression(d, eligibleRecipientNameExpr(recipientAlias, participantAlias))
 	case ViewLabels:
@@ -899,22 +899,19 @@ func aggregateSearchKeyCondition(d querydialect.Dialect, groupBy ViewType, recip
 
 func aggregateStatsSearchKeyCondition(groupBy ViewType, keyConditions string) string {
 	switch groupBy {
-	case ViewSenderNames:
+	case ViewSenderNames, ViewRecipients, ViewRecipientNames:
+		scope := "mr_key.recipient_type IN ('to', 'cc', 'bcc')"
+		if groupBy == ViewSenderNames {
+			scope = "mr_key.recipient_type = 'from'"
+		} else if groupBy == ViewRecipients {
+			scope += " AND p_key.email_address IS NOT NULL AND " + store.FullParticipantValueWhere("p_key.id", "'email'", "p_key.email_address")
+		}
 		return fmt.Sprintf(`EXISTS (
 			SELECT 1 FROM message_recipients mr_key
 			JOIN participants p_key ON p_key.id = mr_key.participant_id
 			WHERE mr_key.message_id = m.id
-			  AND mr_key.recipient_type = 'from'
-			  AND (%s)
-		)`, keyConditions)
-	case ViewRecipients, ViewRecipientNames:
-		return fmt.Sprintf(`EXISTS (
-			SELECT 1 FROM message_recipients mr_key
-			JOIN participants p_key ON p_key.id = mr_key.participant_id
-			WHERE mr_key.message_id = m.id
-			  AND mr_key.recipient_type IN ('to', 'cc', 'bcc')
-			  AND (%s)
-		)`, keyConditions)
+			  AND %s AND (%s)
+		)`, scope, keyConditions)
 	case ViewLabels:
 		return fmt.Sprintf(`EXISTS (
 			SELECT 1 FROM message_labels ml_key

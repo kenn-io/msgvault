@@ -609,6 +609,33 @@ func TestViewRecipientsSearchExcludesPhoneOnlyParticipant(t *testing.T) {
 	assert.Equal(t, int64(1), nameStats.MessageCount)
 }
 
+func TestViewRecipientsExcludedNameWithPhoneRecipient(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	msg, err := f.Store.UpsertMessage(&store.Message{
+		ConversationID:  f.ConvID,
+		SourceID:        f.Source.ID,
+		SourceMessageID: "mixed-recipients",
+		MessageType:     "imessage",
+		Subject:         sql.NullString{String: "zz", Valid: true},
+		Snippet:         sql.NullString{String: "zz", Valid: true},
+	})
+	require.NoError(t, err)
+	email := f.EnsureParticipant("x@example.test", "Müller", "example.test")
+	phone, err := f.Store.EnsureParticipantByIdentifier("phone", "+15551234567", "Smith")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.ReplaceMessageRecipients(msg, "to", []int64{email, phone}, []string{"Müller", "Smith"}))
+
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	const search = "message_type:imessage -muller"
+	rows, err := engine.Aggregate(t.Context(), query.ViewRecipients, query.AggregateOptions{SearchQuery: search})
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+	stats, err := engine.GetTotalStats(t.Context(), query.StatsOptions{GroupBy: query.ViewRecipients, SearchQuery: search})
+	require.NoError(t, err)
+	assert.Zero(t, stats.MessageCount)
+}
+
 // ViewRecipients search matches a folded recipient email address independently
 // of its saved display name in both grouped rows and totals.
 func TestViewRecipientsSearchMatchesFoldedEmailAddress(t *testing.T) {
