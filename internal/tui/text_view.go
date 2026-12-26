@@ -541,21 +541,17 @@ func (m Model) textTimelineView() string {
 		// indent + margin
 		m.width-6, 20)
 
+	byID := make(map[int64]query.MessageSummary, len(m.textState.messages))
+	for _, msg := range m.textState.messages {
+		byID[msg.ID] = msg
+	}
+
 	var allLines []chatLine
 	for i := range len(m.textState.messages) {
 		msg := m.textState.messages[i]
 
 		// Sender line: "Name  12:34 PM" or "Name  2026-03-05 12:34"
-		from := textutil.SanitizeTerminal(msg.FromName)
-		if from == "" && msg.FromPhone != "" {
-			from = textutil.SanitizeTerminal(msg.FromPhone)
-		}
-		if from == "" {
-			from = textutil.SanitizeTerminal(msg.FromEmail)
-		}
-		if from == "" {
-			from = "Unknown"
-		}
+		from := textSenderName(msg)
 		if msg.IsDraft {
 			from = draftMarker + from
 		}
@@ -597,6 +593,17 @@ func (m Model) textTimelineView() string {
 		}
 		if len(bodyLines) == 0 {
 			bodyLines = []string{"(no text)"}
+		}
+		if msg.ReplyToMessageID != nil {
+			quote := textReplyLabel(byID, *msg.ReplyToMessageID)
+			bodyLines = append([]string{render.TruncateRunes(quote, bodyWidth-2)}, bodyLines...)
+		}
+		if len(msg.Reactions) > 0 {
+			values := make([]string, len(msg.Reactions))
+			for j, reaction := range msg.Reactions {
+				values[j] = textutil.SanitizeTerminal(reaction.Value)
+			}
+			bodyLines = append(bodyLines, render.WrapText("Reactions: "+strings.Join(values, " "), bodyWidth-2)...)
 		}
 		for _, wline := range bodyLines {
 			allLines = append(allLines, chatLine{
@@ -702,6 +709,36 @@ func (m Model) textTimelineView() string {
 		return m.overlayModal(sb.String())
 	}
 	return sb.String()
+}
+
+// textSenderName names a message's sender for the timeline.
+func textSenderName(msg query.MessageSummary) string {
+	for _, name := range []string{msg.FromName, msg.FromPhone, msg.FromEmail} {
+		if name = textutil.SanitizeTerminal(name); name != "" {
+			return name
+		}
+	}
+	return "Unknown"
+}
+
+// textReplyLabel quotes the answered message when the timeline holds it.
+func textReplyLabel(byID map[int64]query.MessageSummary, id int64) string {
+	target, ok := byID[id]
+	if !ok {
+		return "↳ replying to an earlier message"
+	}
+	label := "↳ replying to " + textSenderName(target)
+	text := textutil.SanitizeTerminal(target.BodyText)
+	if text == "" {
+		text = textutil.SanitizeTerminal(target.Snippet)
+	}
+	if text == "" && target.HasAttachments {
+		text = render.AttachmentLabel(target)
+	}
+	if text != "" {
+		label += ": " + text
+	}
+	return label
 }
 
 // textFooterView renders the footer with keybindings for Texts mode.

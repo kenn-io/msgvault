@@ -506,6 +506,7 @@
           {onOpenMeeting}
           client={apiClient}
           message={archiveDetail(message)}
+          replyTarget={messages.filter((other) => other.id === message.reply_to_message_id).map(archiveDetail)[0]}
           expanded={expanded.has(message.id)}
           showTaskSetup={message.id === taskSetupMessageID}
           anchor={message.id === activeAnchor}

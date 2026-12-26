@@ -13,6 +13,7 @@
   import MessageMenu from './MessageMenu.svelte';
   import MessageRecordings from './MessageRecordings.svelte';
   import PersonLink from './PersonLink.svelte';
+  import ReplyQuote from './ReplyQuote.svelte';
   import { bubbleText, chatRuns, hasHTMLBody, linkify, senderKey } from './chat-thread';
 
   let {
@@ -52,6 +53,7 @@
 
   let tasksRefresh = $state(0);
   const days = $derived(chatRuns(messages));
+  const byID = $derived(new Map(messages.map((message) => [message.id, message])));
   // The owner's own participant IDs, known from the messages they sent.
   const ownerIDs = $derived(new Set(messages.flatMap((message) => (message.ownerParticipantID === undefined ? [] : [message.ownerParticipantID]))));
   // The people in this window: the senders heard from and the recipients of
@@ -155,6 +157,7 @@
                   <span class="kit-sr-only">{senderName(message)}: </span>
                 {/if}
                 {#if message.isDraft}<span class="draft"><Chip size="xs" tone="warning">Draft</Chip></span>{/if}
+                {#if message.replyToMessageId}<ReplyQuote target={byID.get(message.replyToMessageId)} />{/if}
                 {#each photos as attachment (attachment.id)}
                   {@const name = attachment.filename || 'Attachment'}
                   <a class="media" href={`/api/v1/files/${attachment.id}/content`} title={name} aria-label={name} target="_blank" rel="noopener noreferrer">
@@ -202,6 +205,9 @@
                   {#each message.linkedMessageIds ?? [] as linkedID (linkedID)}
                     <a class="related" href={`/messages/${linkedID}`}>Linked message {linkedID}</a>
                   {/each}
+                {/if}
+                {#if message.reactions?.length}
+                  <span class="reactions"><span class="kit-sr-only">Reactions: </span>{message.reactions.map((reaction) => reaction.value).join(' ')}</span>
                 {/if}
                 <time datetime={message.sentAt} data-mono>{clock(message.sentAt, browserTimeZone())}</time>
               </article>
@@ -350,6 +356,17 @@
     display: flex;
     width: fit-content;
     margin-bottom: 2px;
+    border-radius: 999px;
+    background: var(--bg-surface);
+  }
+
+  .reactions {
+    display: block;
+    width: fit-content;
+    max-width: 100%;
+    margin-top: 4px;
+    padding: 0 6px;
+    border: 1px solid var(--border-default);
     border-radius: 999px;
     background: var(--bg-surface);
   }

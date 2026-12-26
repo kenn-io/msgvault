@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/tui/actions"
 	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
@@ -1382,4 +1383,20 @@ func TestTextTimelineMarksDrafts(t *testing.T) {
 	view := tuitest.StripANSI(model.textTimelineView())
 	assert.Contains(t, view, "[DRAFT] Me")
 	assert.NotContains(t, view, "[DRAFT] Ann")
+}
+
+func TestTextTimelineShowsRepliesAndReactions(t *testing.T) {
+	dinner, gone := int64(1), int64(99)
+	model := NewBuilder().WithSize(100, 24).Build()
+	model.textState.messages = []query.MessageSummary{
+		{ID: 1, FromName: "Ann", Snippet: "Dinner on Friday?"},
+		{ID: 2, FromName: "Ann", Snippet: "Cancel Saturday?", Reactions: []store.MessageReaction{{Type: "emoji", Value: "👎"}}},
+		{ID: 3, FromName: "Bo", Snippet: "yes", ReplyToMessageID: &dinner},
+		{ID: 4, FromName: "Bo", Snippet: "sure", ReplyToMessageID: &gone},
+	}
+
+	view := tuitest.StripANSI(model.textTimelineView())
+	assert.Contains(t, view, "↳ replying to Ann: Dinner on Friday?")
+	assert.Contains(t, view, "Reactions: 👎")
+	assert.Contains(t, view, "↳ replying to an earlier message")
 }

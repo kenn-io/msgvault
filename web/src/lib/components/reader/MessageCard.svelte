@@ -17,9 +17,12 @@
   import { freshSnippet, splitReply } from './mail-thread';
   import MessageRecordings from './MessageRecordings.svelte';
   import RelatedCopies from './RelatedCopies.svelte';
+  import ReplyQuote from './ReplyQuote.svelte';
 
   interface Props {
     message: ArchiveMessageDetail;
+    /** The loaded message this one replies to. */
+    replyTarget?: ArchiveMessageDetail;
     expanded: boolean;
     showTaskSetup?: boolean;
     /** The thread's current anchor — announced via aria-current and used by
@@ -44,6 +47,7 @@
 
   let {
     message,
+    replyTarget = undefined,
     expanded,
     showTaskSetup = true,
     anchor = false,
@@ -67,6 +71,9 @@
   const hasRenderableHTML = $derived(hasHTMLBody(message) && !sanitizationFailed);
   const renderAsHTML = $derived(hasRenderableHTML && viewMode === 'html');
   const isMail = $derived(isEmailMessageType(message.messageType ?? ''));
+  // Mail quotes what it answers in its own body; a chat reply does not.
+  const isChatReply = $derived(!isMail && Boolean(message.replyToMessageId));
+  const reactions = $derived((message.reactions ?? []).map((reaction) => reaction.value).join(' '));
   // A reply's quoted history and signature fold away, so the card shows what was new.
   const reply = $derived(isMail ? splitReply(message.body ?? '') : { fresh: message.body ?? '', folded: '' });
   // The body can be the HTML fallback, so use the snippet when HTML is available.
@@ -124,6 +131,7 @@
 
     <div class="body-reveal">
       <section class="card-body" aria-label="Message body">
+        {#if isChatReply}<ReplyQuote target={replyTarget} />{/if}
         {#if bodyError}
           <div class="body-error">
             <p class="body-state" role="alert">{bodyError}</p>
@@ -148,6 +156,7 @@
             </Disclosure>
           {/if}
         {/if}
+        {#if reactions}<p class="reactions"><span class="kit-sr-only">Reactions: </span>{reactions}</p>{/if}
       </section>
     </div>
 
@@ -189,7 +198,8 @@
     {#if isMail && firstRecipient}
       <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
     {/if}
-    <span class="collapsed-snippet">{collapsedText}</span>
+    <span class="collapsed-snippet">{#if isChatReply}<span aria-hidden="true">↳</span> replying to {replyTarget?.sender || 'an earlier message'} · {/if}{collapsedText}</span>
+    {#if reactions}<span>{reactions}</span>{/if}
     <time datetime={message.allDayDate || message.sentAt} data-mono>{formatShortDateTime(message.sentAt, message.allDayDate)}</time>
   </button>
 {/if}
@@ -269,6 +279,11 @@
     font-size: var(--font-size-xs);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .reactions {
+    margin: var(--space-2) 0 0;
+    font-size: var(--font-size-sm);
   }
 
   .card-body :global(.folded-text) {

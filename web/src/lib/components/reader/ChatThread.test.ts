@@ -54,6 +54,18 @@ describe('ChatThread', () => {
     expect(onSelect).toHaveBeenCalledTimes(3);
   });
 
+  it('quotes the message a reply answers and shows reactions', () => {
+    render(ChatThread, { messages: [
+      bubble(1, { snippet: 'Dinner on Friday?', reactions: [{ type: 'emoji', value: '👎' }] }),
+      bubble(2, { replyToMessageId: 1 }),
+      bubble(3, { replyToMessageId: 99 }),
+    ], activeId: 1 });
+    const article = (id: number) => screen.getByRole('article', { name: new RegExp(`^Message ${id} from `) });
+    expect(article(1).textContent).toContain('Reactions:👎');
+    expect(article(2).textContent).toContain('replying to Alice <+15550100>: Dinner on Friday?');
+    expect(article(3).textContent).toContain('replying to an earlier message');
+  });
+
   it('marks an unsent draft in a one-to-one chat', () => {
     render(ChatThread, { messages: [bubble(1), mine(2, { isDraft: true })], activeId: 1 });
     expect(within(screen.getByRole('article', { name: 'Message 2 from You' })).getByText('Draft')).toBeTruthy();
