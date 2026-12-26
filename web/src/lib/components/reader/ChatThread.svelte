@@ -362,13 +362,7 @@
 
   .reactions {
     display: block;
-    width: fit-content;
-    max-width: 100%;
     margin-top: 4px;
-    padding: 0 6px;
-    border: 1px solid var(--border-default);
-    border-radius: 999px;
-    background: var(--bg-surface);
   }
 
   .text {

@@ -755,10 +755,7 @@ func textReplyLabel(byID map[int64]query.MessageSummary, id int64) string {
 		return "↳ replying to an earlier message"
 	}
 	label := "↳ replying to " + textSenderName(target)
-	text := textutil.SanitizeTerminal(target.BodyText)
-	if text == "" {
-		text = textutil.SanitizeTerminal(target.Snippet)
-	}
+	text := textutil.SanitizeTerminal(target.Snippet)
 	if text == "" && target.HasAttachments {
 		text = render.AttachmentLabel(target)
 	}

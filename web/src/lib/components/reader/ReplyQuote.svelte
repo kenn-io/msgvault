@@ -7,7 +7,7 @@
 
   const label = $derived.by(() => {
     if (!target) return 'replying to an earlier message';
-    const name = target.fromMe ? 'You' : target.sender.trim() || 'Unknown sender';
+    const name = target.sender.trim() || 'Unknown sender';
     const text = bubbleText(target.snippet || target.body, target).trim() || target.attachments[0]?.filename;
     return `replying to ${name}${text ? `: ${text}` : ''}`;
   });
@@ -22,7 +22,6 @@
     margin-bottom: 4px;
     padding-left: var(--space-2);
     border-left: 2px solid var(--text-muted);
-    border-radius: 0;
     color: var(--text-secondary);
     font-size: var(--font-size-xs);
     overflow-wrap: anywhere;
