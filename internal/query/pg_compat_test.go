@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 // TestQueryEngine_PostgresPortability exercises the three SQL shapes
@@ -788,6 +789,29 @@ var pipeORAggregateCases = []struct {
 	{query: "message_type:sms subject:receipt | invoice", wantDefault: 2, wantAll: 3, wantSMS: 2},
 	{query: "invoice | account:missing@example.org", wantDefault: 1, wantAll: 2, wantSMS: 1},
 	{query: "invoice | subject:receipt", wantDefault: 1, wantAll: 3, wantSMS: 2},
+}
+
+func TestAggregateByRecipientName_CountsMessageOncePerName(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	reader := f.EnsureParticipant("reader@example.net", "Reader", "example.net")
+	other := f.EnsureParticipant("other@example.net", "Reader", "example.net")
+	first := f.CreateMessage("to-only")
+	second := f.CreateMessage("to-and-cc")
+	require.NoError(t, f.Store.ReplaceMessageRecipients(first, "to", []int64{reader}, []string{"Reader"}))
+	require.NoError(t, f.Store.ReplaceMessageRecipients(second, "to", []int64{reader}, []string{"Reader"}))
+	require.NoError(t, f.Store.ReplaceMessageRecipients(second, "cc", []int64{reader, other}, []string{"Reader", "Reader"}))
+	require.NoError(t, f.Store.UpsertAttachment(t.Context(), second, "file.txt", "text/plain", "file.txt", "", 75))
+
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	rows, err := engine.Aggregate(t.Context(), query.ViewRecipientNames, query.DefaultAggregateOptions())
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "Reader", rows[0].Key)
+	assert.Equal(t, int64(2), rows[0].Count)
+	assert.Equal(t, int64(2000), rows[0].TotalSize)
+	assert.Equal(t, int64(75), rows[0].AttachmentSize)
+	assert.Equal(t, int64(1), rows[0].AttachmentCount)
 }
 
 func TestQueryEngineRelevancePages(t *testing.T) {
