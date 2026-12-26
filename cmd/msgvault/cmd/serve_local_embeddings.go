@@ -353,6 +353,9 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 			return nil
 		}
 	}
+	if !startup && !retry && named == nil && !store.IsPostgresURL(c.dbPath) && !loaded.Vector.TextProviderConfigured() {
+		named = c.namedServer(ctx)
+	}
 	var lane setupLanePlan
 	if retry {
 		lane = setupLanePlan{Action: planActionEnable, local: loaded.Vector.Embeddings.LocalOnly}
@@ -404,7 +407,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		if err != nil {
 			return err
 		}
-		installation, err := c.install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model,
+		installation, err := c.install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, SkipGPUPacks: true,
 			Confirm: func(context.Context, int64) (bool, error) { return true, nil },
 			Progress: func(done, total int64) {
 				if done == 0 {
@@ -501,7 +504,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 			return errors.New("An existing search index uses a different model. Turn on search in Settings to rebuild it.") //nolint:revive,staticcheck // Displayed in Settings.
 		}
 	}
-	if !startup && (!retry || live == nil) {
+	if !startup && named == nil && (!retry || live == nil) {
 		if _, err := config.EditConfigTables(loaded.ConfigFilePath(), snapshot.ETag, lane.edits); err != nil {
 			if live == nil {
 				_ = vf.Close()

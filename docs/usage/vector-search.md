@@ -66,10 +66,12 @@ takes precedence. PostgreSQL archives require an explicit setup.
 
 If another app recorded an embedding server for MsgVault to use, MsgVault uses
 that server in place of the built-in one under the same conditions, and
-**Settings** shows the server's address. When the server or its model changes,
-MsgVault rebuilds the message index at its next start. Setting
-`[vector] enabled = false` in `config.toml` keeps search by meaning off even
-when a shared embedding server lists MsgVault.
+**Settings** shows the server's address. **Turn on** also uses that server when
+a SQLite archive has no provider configured, and leaves your saved settings
+unchanged. When the server or its model changes,
+MsgVault rebuilds the message index at its next start.
+Setting `[vector] enabled = false` in `config.toml` keeps search by meaning off
+even when a shared embedding server lists MsgVault.
 
 The built-in server uses Granite 30M. Existing setups using the standard built-in Nomic recipe migrate automatically at startup. Meaning search continues using Nomic while the Granite index builds. If the build fails, it retries at the next start. Custom built-in recipes and Ollama, OpenAI, Voyage, and named-server setups keep their models.
 
@@ -81,6 +83,10 @@ If Ollama already serves `granite-embedding:30m`, **Turn on** uses it, and an
 existing Ollama configuration stays on Ollama. When you open the Web UI from
 a remote address, the download line names the daemon host. You can also click
 the **Turn on** hint below full-text search results to open **Settings**.
+
+**Turn on** skips missing optional NVIDIA GPU packs. To add them, run
+`msgvault setup providers --local-embeddings` while no local embedding server
+is running. It shows the download size and asks before downloading.
 
 ## Use Nemotron for message search
 

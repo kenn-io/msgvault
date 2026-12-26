@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/kit/search/textmatch"
 )
 
 const (
@@ -76,8 +76,8 @@ func NormalizePeopleCompletionUsernameText(value string) string {
 func PeopleCompletionMatchRank(
 	kind PeopleCompletionKind, queryText, value string,
 ) (int, bool) {
-	queryText = textutil.FoldAccents(NormalizePeopleCompletionText(queryText))
-	value = textutil.FoldAccents(NormalizePeopleCompletionText(value))
+	queryText = textmatch.Fold(NormalizePeopleCompletionText(queryText))
+	value = textmatch.Fold(NormalizePeopleCompletionText(value))
 	if kind == PeopleCompletionUsername {
 		queryText = strings.TrimLeft(queryText, "@")
 		value = strings.TrimLeft(value, "@")

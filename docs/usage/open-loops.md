@@ -82,9 +82,9 @@ These messages neither start nor answer a loop:
   the message they react to, such as `Liked “Can you come on Friday?”` or
   `👍 to “Can you come on Friday?”`. If the person adds their own words after
   the quote, the text counts as a normal message.
-- Automatic replies, including your own out-of-office reply. msgvault recognizes
-  them by the email headers `Auto-Submitted`, `X-Autorespond`, and
-  `Precedence: auto_reply`.
+- Automatic replies, including your own out-of-office reply, and read receipts.
+  msgvault recognizes automatic replies by the email headers `Auto-Submitted`,
+  `X-Autorespond`, `X-Autoreply`, and `Precedence: auto_reply`.
 - Mailing-list and bulk mail, calendar invitations, and mail from no-reply
   addresses.
 - A message with no text of its own and no file, such as a reply that only

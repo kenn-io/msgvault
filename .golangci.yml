@@ -251,11 +251,11 @@ linters:
           # Packages above the limit of 30,000 lines. Lower a ceiling when a package shrinks; do not raise it.
           packagesize:
             ceilings:
-              - go.kenn.io/msgvault/cmd/msgvault/cmd=255500
+              - go.kenn.io/msgvault/cmd/msgvault/cmd=243000
               - go.kenn.io/msgvault/internal/api=144400
               - go.kenn.io/msgvault/internal/store=222000
-              - go.kenn.io/msgvault/internal/store_test=149000
-              - go.kenn.io/msgvault/internal/tui=40900
+              - go.kenn.io/msgvault/internal/store_test=140000
+              - go.kenn.io/msgvault/internal/tui=39700
           benchtest:
             enabled: true
           disable:

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,11 +14,9 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// updateEarlierCopy gives the message an earlier PST archive saved this copy's
-// folder label and, with image archiving on, the remote images it lacks. Its
-// attachments stay as saved, since a later export may have lost or changed them.
+// updateEarlierCopy adds missing files, the folder label, and remote images to the matched email.
 func updateEarlierCopy(
-	ctx context.Context, st *store.Store, messageID, labelID int64,
+	ctx context.Context, st *store.Store, messageID, labelID int64, raw []byte, exported bool,
 	attachmentsDir string, log *slog.Logger, images *remoteimage.Fetcher,
 ) error {
 	if labelID != 0 {
@@ -27,10 +26,51 @@ func updateEarlierCopy(
 			return fmt.Errorf("add folder label: %w", err)
 		}
 	}
+	parsed, _ := mime.ParseWithRecovery(raw, "(MIME parse error)")
+	err := errors.Join(addMissingFiles(context.WithoutCancel(ctx), st, attachmentsDir, messageID, parsed.Attachments, exported), st.RefreshSavedEmailCalendarContext(context.WithoutCancel(ctx), messageID, parsed))
 	if images == nil || attachmentsDir == "" {
-		return nil
+		return err
 	}
-	return archiveEarlierImages(ctx, st, attachmentsDir, messageID, log, images)
+	return errors.Join(err, archiveEarlierImages(ctx, st, attachmentsDir, messageID, log, images))
+}
+
+// addMissingFiles saves the files no row holds, and never rewrites a saved row.
+func addMissingFiles(ctx context.Context, st *store.Store, attachmentsDir string, messageID int64, files []mime.Attachment, exported bool) (errs error) {
+	rows, err := st.MessageMIMEAttachmentsContext(ctx, messageID)
+	if err != nil {
+		return &attachmentCompletionError{fmt.Errorf("list attachments: %w", err)}
+	}
+	saved, files := slices.Clone(rows), slices.Clone(files)
+	for _, sameName := range []bool{true, false} {
+		files = slices.DeleteFunc(files, func(f mime.Attachment) bool {
+			i := slices.IndexFunc(rows, func(r store.AttachmentRef) bool {
+				return r.ContentHash == f.ContentHash && (!sameName || r.Filename == f.Filename)
+			})
+			rows = slices.Delete(rows, max(i, 0), i+1) // each row stands for one file
+			return i >= 0
+		})
+	}
+	for _, f := range files {
+		row, err := prepareAttachment(attachmentsDir, &f, true)
+		if row != nil {
+			for slices.ContainsFunc(saved, func(r store.AttachmentRef) bool { return partKeyTaken(r, row) }) {
+				row.SourcePartKey += ":" + row.ContentHash
+			}
+			row.KeepUnkeyed = true
+			err = st.UpsertAttachmentRecordWithStats(ctx, messageID, *row, exported)
+		}
+		if err != nil {
+			errs = errors.Join(errs, &attachmentCompletionError{fmt.Errorf("add attachment %q: %w", f.Filename, err)}, st.RecomputeMessageAttachmentStatsContext(ctx, messageID))
+		}
+	}
+	return errs
+}
+
+// partKeyTaken also reserves an unkeyed row's bytes, or role repair would give
+// that row the new row's key and merge the two.
+func partKeyTaken(saved store.AttachmentRef, row *store.AttachmentWrite) bool {
+	return saved.SourcePartKey == row.SourcePartKey ||
+		saved.SourcePartKey == "" && saved.ContentHash == row.ContentHash && !strings.HasSuffix(row.SourcePartKey, ":"+row.ContentHash)
 }
 
 // archiveEarlierImages archives the remote images the saved message's own HTML
@@ -47,31 +87,15 @@ func archiveEarlierImages(
 	return errors.Join(err, ctx.Err())
 }
 
-// unsavedPstAttachments returns the source message IDs an earlier import left
-// without their attachments, or may have. Those copies don't count as archived.
-func unsavedPstAttachments(items []store.SyncRunItem) map[string]bool {
-	ids := make(map[string]bool)
-	for _, item := range items {
-		if strings.Contains(item.ErrorKind, "attachment") {
-			ids[strings.TrimSuffix(strings.TrimSuffix(item.SourceMessageID, "#saving"), "#attachments")] = true
-		}
-	}
-	return ids
-}
-
-// earlierPstCopy returns the message another PST archive already saved in this
-// source with raw's Message-ID, date, and From address, or 0. A changed or newer
-// export has new source message IDs, so only these show it's the same mail. It
-// passes over copies in unsaved, or with no files saved when this one has some,
-// unless this one leaves attachments out too.
+// earlierPstCopy prefers visible copies, then exact files. Disagreeing file sets require an exact match.
 func earlierPstCopy(
 	ctx context.Context, st *store.Store, sourceID int64, archivePrefix string,
-	raw []byte, fallbackDate time.Time, leavesOut bool, unsaved map[string]bool,
-) (int64, error) {
+	raw []byte, fallbackDate time.Time,
+) ([]store.PstCopy, error) {
 	rfcID, _, _ := mime.ParseThreadingHeaders(raw)
 	copies, err := st.PstCopiesByMessageIDContext(ctx, sourceID, rfcID, archivePrefix)
 	if err != nil || len(copies) == 0 {
-		return 0, err
+		return nil, err
 	}
 	// Read the ID, date, and sender the way ingestion saves them.
 	parsed, _ := mime.ParseWithRecovery(raw, "(MIME parse error)")
@@ -79,16 +103,61 @@ func earlierPstCopy(
 	sanitizeMessageAddresses(parsed)
 	sentAt, _ := mime.ResolveMessageDate(parsed.Date, parsed.ReceivedDates, fallbackDate, time.Now().UTC())
 	if sentAt.IsZero() || mime.NormalizeMessageID(parsed.MessageID) != rfcID {
-		return 0, nil
+		return nil, nil
 	}
-	var from string
-	if len(parsed.From) > 0 {
-		from = parsed.From[0].Email
-	}
+	from := parsed.GetFirstFrom().Email
+	matches, exact, files, mixed := []store.PstCopy{}, []store.PstCopy{}, [][]mime.Attachment{}, false
+	copies = slices.DeleteFunc(copies, func(c store.PstCopy) bool { return c.SentAt.Time.Unix() != sentAt.Unix() || c.From != from })
 	for _, c := range copies {
-		if c.SentAt.Valid && c.SentAt.Time.Unix() == sentAt.Unix() && c.From == from && (leavesOut || !unsaved[c.SourceMessageID] && (!c.LacksFiles || len(parsed.Attachments) == 0)) {
-			return c.ID, nil
+		originals, err := st.GetMessageRawsContext(ctx, []int64{c.ID})
+		rows, rowsErr := st.MessageMIMEAttachmentsContext(ctx, c.ID)
+		if err := errors.Join(err, rowsErr); err != nil {
+			return nil, fmt.Errorf("read earlier copy: %w", err)
+		}
+		saved, err := mime.ParseWithRecovery(originals[c.ID], "(MIME parse error)")
+		n := len(saved.TextParts)
+		for n > 1 && saved.TextParts[n-1].IsInline { // older versions left inline text files unnamed, after the body
+			n--
+		}
+		have := pstFilesHeld(slices.Concat(saved.Attachments, saved.TextParts[n:]), rows)
+		hasAll, hasOnly := pstFilesWithin(parsed.Attachments, have), pstFilesWithin(have, parsed.Attachments)
+		if saved.Subject == parsed.Subject && err == nil && originals[c.ID] != nil && slices.EqualFunc(saved.TextParts[:n], parsed.TextParts, func(a, b mime.Attachment) bool { return a.ContentType+a.ContentHash == b.ContentType+b.ContentHash }) && (hasAll || hasOnly) {
+			if hasAll && hasOnly {
+				exact = append(exact, c)
+			}
+			mixed = mixed || slices.ContainsFunc(files, func(f []mime.Attachment) bool { return !pstFilesWithin(f, have) && !pstFilesWithin(have, f) })
+			matches, files = append(matches, c), append(files, have)
 		}
 	}
-	return 0, nil
+	if mixed || len(exact) > 0 && exact[0].Hidden == matches[0].Hidden {
+		return exact, nil
+	}
+	return matches, nil
+}
+
+// pstFilesHeld adds to the original's files each row it has no copy left for.
+func pstFilesHeld(original []mime.Attachment, rows []store.AttachmentRef) []mime.Attachment {
+	left, held := pstFileCounts(original), original
+	for _, r := range rows {
+		if left[r.ContentHash]--; left[r.ContentHash] < 0 {
+			held = append(held, mime.Attachment{ContentHash: r.ContentHash})
+		}
+	}
+	return held
+}
+
+func pstFilesWithin(some, all []mime.Attachment) bool {
+	left := pstFileCounts(all)
+	return !slices.ContainsFunc(some, func(a mime.Attachment) bool {
+		left[a.ContentHash]--
+		return left[a.ContentHash] < 0
+	})
+}
+
+func pstFileCounts(files []mime.Attachment) map[string]int {
+	counts := map[string]int{}
+	for _, f := range files {
+		counts[f.ContentHash]++
+	}
+	return counts
 }

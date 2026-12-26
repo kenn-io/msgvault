@@ -85,6 +85,9 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 			att := &attachments[i]
 			ah := make(textproto.MIMEHeader)
 			fname := sanitizeFilename(att.Filename)
+			if fname == "" && att.ContentID != "" && strings.HasPrefix(attachmentContentType(att.MIMEType, ""), "text/") {
+				fname = "attachment" // parsers take unnamed inline text for the body
+			}
 			ah.Set("Content-Type", attachmentContentType(att.MIMEType, fname))
 			disposition := "attachment"
 			if att.ContentID != "" {

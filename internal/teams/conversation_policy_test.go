@@ -58,6 +58,9 @@ func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 			members := []map[string]any{}
 			for i := range count {
 				members = append(members, map[string]any{"id": strconv.Itoa(i), "userId": fmt.Sprintf("user-%d", i), "tenantId": "home", "email": fmt.Sprintf("user-%d@example.test", i)})
+				if signal == "named" && i == 1 {
+					members[i]["displayName"] = "Ana Gomez"
+				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"value": members})
 		case strings.Contains(r.URL.Path, "/messages"):
@@ -712,7 +715,7 @@ func TestStubRetention(t *testing.T) {
 }
 
 func TestSkipRetentionRecovery(t *testing.T) {
-	srv := coldPolicyGraph(t, 2, "")
+	srv := coldPolicyGraph(t, 2, "named")
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
@@ -728,6 +731,9 @@ func TestSkipRetentionRecovery(t *testing.T) {
 	assert.Positive(t, members)
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
 	assert.Zero(t, messages)
+	titles, err := st.ConversationTitlesBatchContext(t.Context(), sum.SourceID, []string{"cold-chat"})
+	require.NoError(t, err)
+	assert.Equal(t, "Ana Gomez", titles["cold-chat"])
 	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sum.SourceID, "cold-chat", conversationpolicy.Full))
 	opts.Full = true
 	_, err = imp.Import(t.Context(), opts)

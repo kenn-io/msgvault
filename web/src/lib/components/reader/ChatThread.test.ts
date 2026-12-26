@@ -54,6 +54,12 @@ describe('ChatThread', () => {
     expect(onSelect).toHaveBeenCalledTimes(3);
   });
 
+  it('marks only the source-deleted bubble', () => {
+    render(ChatThread, { messages: [bubble(1), mine(2, { deletedFromSource: true })], activeId: 1 });
+    expect(within(screen.getByRole('article', { name: 'Message 2 from You' })).getByText('Deleted from source')).toBeTruthy();
+    expect(within(screen.getByRole('article', { name: /^Message 1 from / })).queryByText('Deleted from source')).toBeNull();
+  });
+
   it('marks an unsent draft in a one-to-one chat', () => {
     render(ChatThread, { messages: [bubble(1), mine(2, { isDraft: true })], activeId: 1 });
     expect(within(screen.getByRole('article', { name: 'Message 2 from You' })).getByText('Draft')).toBeTruthy();

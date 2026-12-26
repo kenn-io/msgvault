@@ -36,6 +36,7 @@ import (
 	"go.kenn.io/msgvault/internal/cligrammar"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/discord"
 	"go.kenn.io/msgvault/internal/export"
@@ -67,9 +68,7 @@ import (
 	"go.kenn.io/msgvault/internal/pocket"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/query"
-	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
-	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
@@ -124,10 +123,10 @@ var buildCacheSubprocessForRun = func(ctx context.Context, fullRebuild bool) err
 
 var buildStartupCacheSubprocessForRun = func(
 	ctx context.Context,
-	intent startupCacheBuildIntent,
+	intent daemonanalytics.Intent,
 ) error {
 	mode := buildCacheModeAuto
-	if intent == startupCacheBuildIntentFull {
+	if intent == daemonanalytics.IntentFull {
 		mode = buildCacheModeFull
 	}
 	return buildCacheSubprocessMode(ctx, mode)
@@ -162,7 +161,6 @@ var (
 	prepareServeSchema = func(ctx context.Context, s *store.Store) (func(context.Context) error, error) {
 		return s.PrepareSchemaForDaemonContext(ctx)
 	}
-	prepareServeAnalyticsEngine         = prepareDaemonAnalyticsEngine
 	registerServePersonEnrichmentJob    = registerPersonEnrichmentJob
 	startServeVectorInit                = startVectorInit
 	importDiscordSourceForScheduledRun  = importDiscordSource
@@ -334,7 +332,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
-	var analyticsInit *daemonAnalyticsInitHandle
+	var analyticsInit *daemonanalytics.Handle
 	var vectorInit *vectorInitHandle
 	var mcpInitDone <-chan struct{}
 	var cardDAVReconcileDone <-chan struct{}
@@ -345,7 +343,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			logger.Warn("archive database cleanup skipped", "error", "daemon shutdown did not complete safely")
 			return
 		}
-		if err := closeDaemonStoreAfterInitializers(s, analyticsInit, vectorInit); err != nil {
+		if err := closeDaemonStoreAfterInitializers(s, analyticsInit.Done(), vectorInit); err != nil {
 			logger.Warn("archive database cleanup skipped", "error", err)
 		}
 	}()
@@ -476,10 +474,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	engine, analyticsMode, cacheOutcome, analyticsAsync, engineErr := prepareServeAnalyticsEngine(
+	startup := analyticsStartup(ctx)
+	engine, analyticsMode, cacheOutcome, analyticsAsync, engineErr := startup.Prepare(
 		ctx, cfg, s, startupCacheIntent,
 	)
-	if startupCacheIntent != startupCacheBuildIntentNone && !analyticsAsync {
+	if startupCacheIntent != daemonanalytics.IntentNone && !analyticsAsync {
 		if outcomeErr := ownership.SetStartupCacheBuildOutcome(cacheOutcome); outcomeErr != nil {
 			if engine != nil {
 				_ = engine.Close()
@@ -493,7 +492,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 		return engineErr
 	}
-	engine, analyticsMode, engineErr = prepareUpgradeSQLReader(cfg, s, engine, analyticsMode, finishUpgrade != nil)
+	engine, analyticsMode, engineErr = daemonanalytics.PrepareUpgradeSQLReader(cfg, s, engine, analyticsMode, finishUpgrade != nil)
 	if engineErr != nil {
 		return engineErr
 	}
@@ -1223,7 +1222,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	refreshCacheAfterWrite := func(_ context.Context, label string) error {
 		// The write is already durable. Keep the refresh independent of the
 		// client, but let daemon shutdown stop it before the store closes.
-		return daemonCacheRefreshError(ctx, rebuildCacheAfterScheduledSync(ctx, label))
+		return daemonanalytics.RefreshError(ctx, rebuildCacheAfterScheduledSync(ctx, label))
 	}
 	refreshAfterImport := func(ctx context.Context, label string) error {
 		queueActivityProjection(sched, logger)
@@ -1241,8 +1240,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		},
 		RefreshCache: refreshAfterImport,
 	}).WithLogger(logger)
-	cacheJobs := newCacheBuildJobs(ctx, idleTracker, nil)
-	cacheJobs.logger = logger
+	cacheJobs := daemonanalytics.NewJobs(ctx, idleTracker, logger, runCacheRefresh)
 	storeAdapter := &storeAPIAdapter{
 		store:                  s,
 		operationGate:          operationGate,
@@ -1285,12 +1283,12 @@ func runServe(cmd *cobra.Command, args []string) error {
 			if apiServer == nil {
 				return nil, nil, errors.New("daemon API server unavailable")
 			}
-			return runDaemonSQLQueryWithJobs(requestCtx, cfg, s, apiServer.QueryEngineForRequest(requestCtx), sql, daemonSQLQueryOptions{fresh: fresh}, cacheJobs)
+			return daemonanalytics.RunSQL(requestCtx, cfg, s, apiServer.QueryEngineForRequest(requestCtx), sql, daemonanalytics.QueryOptions{Fresh: fresh}, cacheJobs)
 		},
 		ArchiveSQLQueryRunner: func(requestCtx context.Context, sql string, fresh bool) (*query.QueryResult, *api.CacheBuildAccepted, error) {
-			return runDaemonSQLQueryWithJobs(requestCtx, cfg, s, nil, sql, daemonSQLQueryOptions{fresh: fresh, archiveOnly: true}, cacheJobs)
+			return daemonanalytics.RunSQL(requestCtx, cfg, s, nil, sql, daemonanalytics.QueryOptions{Fresh: fresh, ArchiveOnly: true}, cacheJobs)
 		},
-		CacheBuildStatusReader: cacheJobs.status,
+		CacheBuildStatusReader: cacheJobs.Status,
 		TelegramChats:          newTelegramChats(s, cfg.TokensDir(), daemonTelegramDialogsLister),
 		BackupQuiesce:          daemonBackupQuiesce(cacheRefresher, cacheJobs, cfg.AnalyticsDir(), analyticsInitGate),
 		ShutdownToken:          ownership.shutdownToken,
@@ -1402,7 +1400,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}()
 	}
 	analyticsReady := make(chan struct{})
-	storeAdapter.activateAnalyticsCache = newDaemonAnalyticsCacheActivator(cfg, s, apiServer, analyticsReady, policyReady, &analyticsInit)
+	storeAdapter.activateAnalyticsCache = daemonanalytics.CacheActivator(cfg, s, apiServer, analyticsReady, policyReady, &analyticsInit)
 
 	apiServer.StartAccountAttributionRecovery()
 	if cfg.People.Sweep.Enabled {
@@ -1484,12 +1482,12 @@ func runServe(cmd *cobra.Command, args []string) error {
 			runCardDAVScheduleReconcile(ctx, cardDAVController.ReconcileSchedule, logger)
 		}()
 		if analyticsAsync {
-			analyticsInit = startDaemonAnalyticsInitializer(
-				ctx, cfg, s, startupCacheIntent, apiServer, ownership,
+			analyticsInit = startup.Start(
+				ctx, cfg, s, startupCacheIntent, apiServer, ownership.SetStartupCacheBuildOutcome,
 				afterArchiveUpgrade{ready: policyReady, work: daemonAnalyticsCacheWorkTracker(idleTracker, analyticsInitGate)}, finishUpgrade != nil,
 			)
 		} else {
-			analyticsInit = completedDaemonAnalyticsInitHandle()
+			analyticsInit = daemonanalytics.Completed()
 		}
 		close(analyticsReady)
 		// Wait for the initializer to publish its startup barrier before vector
@@ -1616,7 +1614,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 	}
 	shutdownErr := errors.Join(mcpInitErr, cardDAVReconcileErr, metaWebhooks.Shutdown(shutdownCtx), shutdownServeRuntime(shutdownCtx, cmd.OutOrStdout(), apiServer, serveSchedulers{sched, mediaSched}, operationGate, state.restart.Load() != nil))
-	if !cacheJobs.waitContext(shutdownCtx) {
+	if !cacheJobs.WaitContext(shutdownCtx) {
 		logger.Warn("analytics cache build did not stop within the shutdown drain timeout")
 		shutdownErr = errors.Join(shutdownErr, errors.New("analytics cache build did not stop during shutdown"))
 	}
@@ -1652,7 +1650,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if analyticsInit != nil {
 		analyticsReady := analyticsInit.WaitContext(shutdownCtx)
 		if analyticsReady && resourceCleanupSafe {
-			if err := closeDaemonAnalyticsEngines(apiServer, initialAnalyticsEngine, analyticsInit); err != nil {
+			if err := daemonanalytics.CloseEngines(apiServer, initialAnalyticsEngine, analyticsInit); err != nil {
 				shutdownErr = errors.Join(shutdownErr, err)
 			}
 		} else if !analyticsReady {
@@ -1792,16 +1790,6 @@ func recoverNativeOperationRunsAtStartup(ctx context.Context, st *store.Store, l
 			"person_enrichment", enrichmentRuns)
 	}
 	return nil
-}
-
-func daemonCacheRefreshError(ctx context.Context, err error) error {
-	if err == nil {
-		return nil
-	}
-	if ctx != nil && ctx.Err() != nil {
-		return ctx.Err()
-	}
-	return err
 }
 
 func applyServerRuntimeConfig(options *api.ServerOptions, cfg *config.Config) {
@@ -1962,400 +1950,6 @@ func shutdownServeRuntime(
 	return nil
 }
 
-type daemonSQLQueryOptions struct {
-	fresh       bool
-	archiveOnly bool
-}
-
-// runDaemonSQLQueryWithJobs serves committed data while refresh work runs in
-// the daemon's background job registry. The request never waits for a cache
-// builder; a fresh request or unusable publication receives a job ID instead.
-func runDaemonSQLQueryWithJobs(
-	ctx context.Context, c *config.Config, s *store.Store, engine query.Engine,
-	sqlStr string, options daemonSQLQueryOptions, jobs *cacheBuildJobs,
-) (*query.QueryResult, *api.CacheBuildAccepted, error) {
-	if jobs == nil || c == nil || s == nil {
-		return nil, nil, errors.New("daemon cache refresh unavailable")
-	}
-	if err := readonly.EnsureReadOnly(sqlStr); err != nil {
-		return nil, nil, err
-	}
-	if s.IsPostgreSQL() {
-		if options.archiveOnly {
-			return nil, nil, api.ErrSQLQueryEngineUnavailable
-		}
-		if querier, ok := engine.(query.SQLQuerier); ok {
-			result, err := querier.QuerySQL(ctx, sqlStr)
-			return result, nil, err
-		}
-		return nil, nil, api.ErrSQLQueryEngineUnavailable
-	}
-	staleness, err := cachebuild.NeedsBuildForServing(ctx, c.DatabaseDSN(), c.AnalyticsDir())
-	if err != nil {
-		return nil, nil, fmt.Errorf("inspect analytics cache: %w", err)
-	}
-	if options.fresh {
-		job, err := jobs.acceptAfterWrite(buildCacheModeAuto)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%w: %w", api.ErrCacheBuildUnavailable, err)
-		}
-		return nil, &api.CacheBuildAccepted{
-			Status: job.Status, JobID: job.JobID,
-		}, nil
-	}
-	if staleness.NeedsBuild {
-		if !c.Analytics.AutoBuildCache {
-			if !staleness.HasUsablePublication {
-				return nil, nil, api.ErrSQLQueryEngineUnavailable
-			}
-		} else if !staleness.HasUsablePublication {
-			job, err := jobs.accept(buildCacheModeAuto)
-			if err != nil {
-				return nil, nil, fmt.Errorf("%w: %w", api.ErrCacheBuildUnavailable, err)
-			}
-			return nil, &api.CacheBuildAccepted{
-				Status: job.Status, JobID: job.JobID, Cache: cacheFreshnessFromStaleness(staleness),
-			}, nil
-		}
-		if c.Analytics.AutoBuildCache {
-			if _, deferBuild := cachebuild.ScheduledCacheBuildDelay(staleness, c.Analytics.MinRebuildInterval, time.Now()); !deferBuild {
-				if _, err := jobs.accept(buildCacheModeScheduledAuto); err != nil {
-					return nil, nil, fmt.Errorf("%w: %w", api.ErrCacheBuildUnavailable, err)
-				}
-			}
-		}
-	} else if c.Analytics.AutoBuildCache && staleness.HasUsablePublication {
-		if err := jobs.verifyWhenDue(staleness.PublishedAt, c.Analytics.MinRebuildInterval, time.Now()); err != nil {
-			return nil, nil, fmt.Errorf("%w: %w", api.ErrCacheBuildUnavailable, err)
-		}
-	}
-	// Raw SQL over a SQLite archive must use the committed Parquet views,
-	// even if the aggregate engine is a SQL-capable fallback.
-	current, ok := engine.(*analytics.Engine)
-	var querier query.SQLQuerier = current
-	if options.archiveOnly {
-		duckOptions, err := cachebuild.RequestDuckDBOptions(c)
-		if err != nil {
-			return nil, nil, err
-		}
-		duckOptions.PolicyStore = s
-		duckOptions.ConversationPolicyRevision = s.ConversationPolicyRevision
-		duckEngine, err := query.NewArchiveDuckDBEngine(ctx, c.AnalyticsDir(), duckOptions)
-		if err != nil {
-			if errors.Is(err, cachepub.ErrCacheUnavailable) {
-				return acceptUnavailableCacheQuery(c, jobs, options.fresh)
-			}
-			return nil, nil, fmt.Errorf("open archive SQL engine: %w", err)
-		}
-		defer func() { _ = duckEngine.Close() }()
-		querier = duckEngine
-	} else if !ok {
-		duckEngine, err := cachebuild.OpenRequestDuckDBEngine(ctx, c, s)
-		if err != nil {
-			if errors.Is(err, cachepub.ErrCacheUnavailable) {
-				return acceptUnavailableCacheQuery(c, jobs, options.fresh)
-			}
-			return nil, nil, fmt.Errorf("open DuckDB query engine: %w", err)
-		}
-		defer func() { _ = duckEngine.Close() }()
-		querier = duckEngine
-	}
-	result, err := queryCommittedSQL(ctx, querier, sqlStr, staleness)
-	if err != nil {
-		if errors.Is(err, cachepub.ErrCacheUnavailable) {
-			return acceptUnavailableCacheQuery(c, jobs, options.fresh)
-		}
-		return nil, nil, err
-	}
-	if result.Cache != nil {
-		result.Cache.Building = jobs.active()
-	}
-	return result, nil, nil
-}
-
-func acceptUnavailableCacheQuery(
-	c *config.Config, jobs *cacheBuildJobs, fresh bool,
-) (*query.QueryResult, *api.CacheBuildAccepted, error) {
-	if !fresh && !c.Analytics.AutoBuildCache {
-		return nil, nil, api.ErrSQLQueryEngineUnavailable
-	}
-	job, err := jobs.accept(buildCacheModeAuto)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", api.ErrCacheBuildUnavailable, err)
-	}
-	return nil, &api.CacheBuildAccepted{Status: job.Status, JobID: job.JobID}, nil
-}
-
-func cacheFreshnessFromStaleness(staleness cachebuild.Staleness) *query.CacheFreshness {
-	if !staleness.HasUsablePublication {
-		return nil
-	}
-	return &query.CacheFreshness{
-		Generation: staleness.Generation, PublishedAt: staleness.PublishedAt,
-		StaleReason: staleness.Reason, PendingAdditions: staleness.PendingAdditions, Building: true,
-	}
-}
-
-func queryCommittedSQL(
-	ctx context.Context, querier query.SQLQuerier, sqlStr string, staleness cachebuild.Staleness,
-) (*query.QueryResult, error) {
-	result, err := querier.QuerySQL(ctx, sqlStr)
-	if err != nil || result == nil || result.Cache == nil {
-		return result, err
-	}
-	if result.Cache.Generation != staleness.Generation ||
-		!result.Cache.PublishedAt.Equal(staleness.PublishedAt) {
-		// A publication may have landed between the staleness probe and the
-		// engine's read lock. Keep the engine's actual generation metadata.
-		return result, nil
-	}
-	if staleness.NeedsBuild {
-		result.Cache.StaleReason = staleness.Reason
-		result.Cache.PendingAdditions = staleness.PendingAdditions
-	}
-	return result, nil
-}
-
-// openDaemonAnalyticsEngine picks the daemon's analytics engine once at
-// startup and also returns the api.AnalyticsMode constant describing that
-// choice, which /health reports so clients (the TUI launch notice) can tell
-// cache-backed aggregates from live-SQL fallback.
-func openDaemonAnalyticsEngine(
-	ctx context.Context,
-	c *config.Config,
-	s *store.Store,
-	intent startupCacheBuildIntent,
-) (query.Engine, string, startupCacheBuildOutcome, error) {
-	return openDaemonAnalyticsEngineWithRebuild(ctx, c, s, intent, nil, nil)
-}
-
-func openDaemonAnalyticsEngineWithRebuild(
-	ctx context.Context,
-	c *config.Config,
-	s *store.Store,
-	intent startupCacheBuildIntent,
-	onFullRebuild func(),
-	onProvisional func(query.Engine),
-) (query.Engine, string, startupCacheBuildOutcome, error) {
-	if c == nil || s == nil {
-		return nil, "", startupCacheBuildOutcomeNone,
-			errors.New("daemon analytics engine unavailable")
-	}
-	logger := loggerFromContext(ctx)
-	if s.IsPostgreSQL() {
-		outcome := startupCacheBuildOutcomeNone
-		if intent != startupCacheBuildIntentNone {
-			outcome = startupCacheBuildOutcomeUnconsumed
-		}
-		return query.NewEngine(s.DB(), true), api.AnalyticsModePostgres, outcome, nil
-	}
-
-	engineMode := c.Analytics.Engine
-	if engineMode == "" {
-		engineMode = config.AnalyticsEngineAuto
-	}
-	if engineMode == config.AnalyticsEngineSQL {
-		logger.Info("using live SQL analytics engine",
-			"engine", engineMode)
-		outcome := startupCacheBuildOutcomeNone
-		if intent != startupCacheBuildIntentNone {
-			outcome = startupCacheBuildOutcomeUnconsumed
-		}
-		return newDaemonSQLiteEngine(s), api.AnalyticsModeSQL, outcome, nil
-	}
-
-	dbPath := c.DatabaseDSN()
-	analyticsDir := c.AnalyticsDir()
-	// A clean light check installs the published cache before the archive-wide
-	// hashes run, so the first cache-backed list does not wait for them.
-	light := intent == startupCacheBuildIntentNone && engineMode == config.AnalyticsEngineAuto &&
-		c.Analytics.AutoBuildCache && onProvisional != nil
-	staleness := inspectStartupCacheForRun(ctx, dbPath, analyticsDir, !light)
-	var provisional query.Engine
-	if light {
-		if !staleness.NeedsBuild && staleness.HasUsablePublication {
-			if duckEngine, err := openDaemonDuckDBEngineForRun(ctx, c, s); err == nil {
-				provisional = duckEngine
-				onProvisional(duckEngine)
-			}
-		}
-		// The shared publication lock excludes only publication, so this check
-		// never waits for a builder.
-		staleness = inspectStartupCacheForRun(ctx, dbPath, analyticsDir, true)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, "", startupCacheBuildOutcomeNone, err
-	}
-	outcome := startupCacheBuildOutcomeNone
-	automaticBuild := intent == startupCacheBuildIntentNone &&
-		staleness.NeedsBuild && c.Analytics.AutoBuildCache
-	if automaticBuild {
-		// A restart must not force the full rebuild the post-sync path is
-		// throttling: serve the recent publication and refresh once the
-		// interval has elapsed.
-		if remaining, throttle := cachebuild.ScheduledCacheBuildDelay(
-			staleness, c.Analytics.MinRebuildInterval, scheduledCacheBuildNow(),
-		); throttle {
-			logger.Info("serving existing analytics cache; rebuild deferred by min_rebuild_interval",
-				"published_at", staleness.PublishedAt,
-				"remaining", remaining.String(),
-				"reason", staleness.Reason)
-			if refresher := daemonCacheRefresher; refresher != nil {
-				refresher.RequestAfter(remaining, "startup")
-			}
-			automaticBuild = false
-		}
-	}
-	shouldBuild := intent != startupCacheBuildIntentNone || automaticBuild
-	var automaticBuildErr error
-	if shouldBuild {
-		// Incremental builds keep the brief cache wait. Full builds let auto
-		// mode serve live entries until the replacement cache opens.
-		fullBuild := staleness.FullRebuild
-		reason := staleness.Reason
-		if intent == startupCacheBuildIntentFull {
-			fullBuild = true
-			reason = "explicit full rebuild requested"
-		}
-		logger.Info("daemon startup step",
-			"step", "build_analytics_cache",
-			"reason", reason,
-			"full_rebuild", fullBuild)
-
-		// A provisional cache lacks the changes this build will publish, so
-		// current results come from the live engine until it finishes.
-		if (fullBuild || provisional != nil) && engineMode == config.AnalyticsEngineAuto && onFullRebuild != nil {
-			onFullRebuild()
-		}
-
-		var buildErr error
-		if intent != startupCacheBuildIntentNone {
-			buildErr = buildStartupCacheSubprocessForRun(ctx, intent)
-		} else {
-			buildErr = buildCacheSubprocessForRun(ctx, staleness.FullRebuild)
-		}
-		if err := ctx.Err(); err != nil {
-			if intent != startupCacheBuildIntentNone {
-				outcome = startupCacheBuildOutcomeFailed
-				if engineMode == config.AnalyticsEngineDuckDB {
-					outcome = startupCacheBuildOutcomeFatal
-				}
-			}
-			return nil, "", outcome, err
-		}
-		if buildErr != nil {
-			if intent != startupCacheBuildIntentNone {
-				outcome = startupCacheBuildOutcomeFailed
-			}
-			logger.Warn("daemon startup step failed",
-				"step", "build_analytics_cache",
-				"reason", reason,
-				"full_rebuild", fullBuild,
-				"error", buildErr)
-			if intent != startupCacheBuildIntentNone {
-				if engineMode == config.AnalyticsEngineDuckDB {
-					outcome = startupCacheBuildOutcomeFatal
-					return nil, "", outcome, fmt.Errorf("build analytics cache: %w", buildErr)
-				}
-				return newDaemonSQLiteEngine(s), api.AnalyticsModeSQLFallback, outcome, nil
-			}
-			// A usable publication can still be served below, including a
-			// partial snapshot awaiting a full repair.
-			automaticBuildErr = buildErr
-		} else {
-			logger.Info("daemon startup step complete",
-				"step", "build_analytics_cache",
-				"reason", reason,
-				"full_rebuild", fullBuild)
-		}
-		staleness = inspectStartupCacheForRun(ctx, dbPath, analyticsDir, true)
-		if err := ctx.Err(); err != nil {
-			if intent != startupCacheBuildIntentNone {
-				outcome = startupCacheBuildOutcomeFailed
-				if engineMode == config.AnalyticsEngineDuckDB {
-					outcome = startupCacheBuildOutcomeFatal
-				}
-			}
-			return nil, "", outcome, err
-		}
-	}
-
-	// A stale but usable publication is still served while automatic refresh
-	// is on (the post-sync path throttles rebuilds the same way at runtime),
-	// and always for engine="duckdb", which never falls back to live SQL.
-	servesStale := staleness.HasUsablePublication &&
-		(c.Analytics.AutoBuildCache || engineMode == config.AnalyticsEngineDuckDB)
-	if !staleness.NeedsBuild || servesStale {
-		if err := ctx.Err(); err != nil {
-			return nil, "", outcome, err
-		}
-		duckEngine := provisional
-		var err error
-		if duckEngine == nil {
-			duckEngine, err = openDaemonDuckDBEngineForRun(ctx, c, s)
-		}
-		if err != nil {
-			if intent != startupCacheBuildIntentNone {
-				outcome = startupCacheBuildOutcomeFailed
-			}
-			if engineMode == config.AnalyticsEngineDuckDB {
-				if intent != startupCacheBuildIntentNone {
-					outcome = startupCacheBuildOutcomeFatal
-				}
-				return nil, "", outcome, err
-			}
-			logger.Warn("DuckDB engine failed, falling back to live SQL",
-				"error", err)
-			return newDaemonSQLiteEngine(s), api.AnalyticsModeSQLFallback, outcome, nil
-		}
-		if intent != startupCacheBuildIntentNone {
-			outcome = startupCacheBuildOutcomeFulfilled
-		}
-		if !c.Analytics.AutoBuildCache {
-			logger.Warn(
-				`automatic analytics cache refresh disabled; DuckDB analytics can become stale; engine = "sql" selects live aggregate data`,
-				"auto_build_cache", false,
-				"engine", engineMode,
-			)
-		}
-		return duckEngine, api.AnalyticsModeDuckDB, outcome, nil
-	}
-
-	if err := ctx.Err(); err != nil {
-		return nil, "", outcome, err
-	}
-	if intent != startupCacheBuildIntentNone {
-		outcome = startupCacheBuildOutcomeFailed
-	}
-	if engineMode == config.AnalyticsEngineDuckDB {
-		if intent != startupCacheBuildIntentNone {
-			outcome = startupCacheBuildOutcomeFatal
-		}
-		if automaticBuildErr != nil {
-			return nil, "", outcome, fmt.Errorf("build analytics cache: %w", automaticBuildErr)
-		}
-		reason := staleness.Reason
-		if reason == "" {
-			reason = "analytics cache is missing or incomplete"
-		}
-		return nil, "", outcome,
-			fmt.Errorf("analytics engine=duckdb requires a usable cache: %s", reason)
-	}
-	if staleness.Reason != "" {
-		logger.Info("analytics cache not usable, using live SQL engine",
-			"reason", staleness.Reason,
-			"auto_build_cache", c.Analytics.AutoBuildCache)
-	} else {
-		logger.Info("analytics cache not built - using live SQL engine (run 'msgvault build-cache' for faster aggregates)",
-			"auto_build_cache", c.Analytics.AutoBuildCache)
-	}
-	return newDaemonSQLiteEngine(s), api.AnalyticsModeSQLFallback, outcome, nil
-}
-
-var openDaemonDuckDBEngineForRun = cachebuild.OpenDaemonDuckDBEngine
-
-var inspectStartupCacheForRun = cachebuild.NeedsBuildForStartup
-
 func hasServeOAuthConfig(c *config.Config) bool {
 	if c == nil {
 		return false
@@ -2449,7 +2043,7 @@ type storeAPIAdapter struct {
 	// to read the revision committed by the derived-refresh child.
 	analyticsDir           string
 	activateAnalyticsCache func(context.Context) error
-	cacheJobs              *cacheBuildJobs
+	cacheJobs              *daemonanalytics.Jobs
 	personEnrichmentConfig personenrichment.Config
 	lookupEnv              personenrichment.CredentialLookup
 	lookupProvider         personenrichment.ProviderCredentialLookup
@@ -2672,6 +2266,10 @@ func (a *storeAPIAdapter) DeleteDailyNoteEntryContext(ctx context.Context, id in
 
 func (a *storeAPIAdapter) ConversationExistsContext(ctx context.Context, conversationID int64) (bool, error) {
 	return a.store.ConversationExistsContext(ctx, conversationID)
+}
+
+func (a *storeAPIAdapter) ChatMembersPendingContext(ctx context.Context) (bool, error) {
+	return a.store.ChatMembersPendingContext(ctx)
 }
 
 func (a *storeAPIAdapter) RefreshChatMembersContext(ctx context.Context) error {

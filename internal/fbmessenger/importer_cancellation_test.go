@@ -58,6 +58,10 @@ func TestImportDYI_CancelledWriteDoesNotCheckpointPastThread(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	st := testutil.NewTestStore(t)
 	root := writeMultiThreadFixture(t, 3)
+	// Only the thread completed before cancellation has a message from the owner.
+	writeMessengerFile(t, filepath.Join(root, "your_activity_across_facebook/messages/inbox/thread_00_OK"),
+		`{"participants":[{"name":"Test User"},{"name":"Friend 0"}],"messages":[
+			{"sender_name":"Test User","timestamp_ms":1600000000000,"content":"hello from 0"}],"title":"Friend 0"}`)
 	// The importer always links its own user. Listing that user as well would
 	// link them twice, in an order that decides which write is cancelled.
 	writeMessengerFile(t, filepath.Join(root, "your_activity_across_facebook/messages/inbox/thread_01_OK"),
@@ -101,6 +105,8 @@ func TestImportDYI_CancelledWriteDoesNotCheckpointPastThread(t *testing.T) {
 	slog.SetDefault(previous)
 	summary := importFixture(t, st, root)
 	assert.True(summary.WasResumed)
+	assert.Equal(2, summary.ThreadsProcessed)
+	assert.Equal(int64(1), summary.FromMeCount, "resuming must not warn that --me matched no messages")
 	assert.Equal([]string{"hello from 0", "hello from 1", "hello from 2"}, storedBodies(t, st),
 		"the resumed import must retry the thread whose write was cancelled")
 }
