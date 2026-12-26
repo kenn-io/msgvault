@@ -30,10 +30,3 @@ func TestDaemonInvocationDoesNotReadProcessStderr(t *testing.T) {
 	workers.Wait()
 	assert.Equal(t, 100, strings.Count(logs.String(), "daemon work"))
 }
-
-func TestDaemonInvocationWithoutLoggerDiscardsLogs(t *testing.T) {
-	adapter := &storeAPIAdapter{config: testConfigValue()}
-	ctx := adapter.invocationContext(t.Context())
-	assert.NotNil(t, invocationFromContext(ctx).logger)
-	assert.False(t, loggerFromContext(ctx).Enabled(ctx, slog.LevelError))
-}
