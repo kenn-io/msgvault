@@ -247,7 +247,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 		_, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
 			Message:      &store.Message{SourceID: source.ID, SourceMessageID: key, MessageType: MessageType, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, SenderID: sql.NullInt64{Int64: sender, Valid: sender != 0}, IsFromMe: m.Sender == owner, Snippet: sql.NullString{String: textcut.PrefixRunes(m.Text, 200), Valid: m.Text != ""}, SizeEstimate: int64(len(m.Text))},
 			Conversation: &store.ConversationPersistData{SourceConversationID: rec.Peer, ConversationType: kind, Participants: members, PreserveExistingParticipants: true},
-			RawMIME:      rec.Raw, RawFormat: "x_dm_json", BodyText: sql.NullString{String: m.Text, Valid: m.Text != ""}, Metadata: &sql.NullString{String: string(encoded), Valid: true}, Recipients: recipients, MIMEAttachmentReplacement: replacement, FTS: &store.FTSDoc{Body: m.Text},
+			RawMIME:      rec.Raw, RawFormat: "x_dm_json", BodyText: sql.NullString{String: m.Text, Valid: m.Text != ""}, Metadata: &sql.NullString{String: string(encoded), Valid: true}, Recipients: recipients, MIMEAttachmentReplacement: replacement, IndexStoredFTS: true,
 		})
 		if err != nil {
 			return fmt.Errorf("xarchive: persist message: %w", err)

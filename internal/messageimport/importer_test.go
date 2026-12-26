@@ -247,6 +247,7 @@ func TestImporterMakesMessagesSearchable(t *testing.T) {
 
 	req := validRequest(t)
 	req.Message.URL = "https://changelog.example.net/1.2.0"
+	req.Message.Sender.Name, req.Message.Sender.Phone = "Bobbert", "+12025550142"
 	first, err := importer.Import(t.Context(), req)
 	require.NoError(err)
 
@@ -266,6 +267,9 @@ func TestImporterMakesMessagesSearchable(t *testing.T) {
 		assert.Equal(t, []int64{first.MessageID}, searchIDs(&search.Query{
 			TextTerms: []string{"widgetsync"}, MessageTypes: []string{"feed_item"},
 		}), "%s: type filter", stage)
+		for _, sender := range []string{"Bobbert", "+12025550142"} {
+			assert.Equal(t, []int64{first.MessageID}, searchIDs(&search.Query{TextTerms: []string{sender}}), "%s: sender %s", stage, sender)
+		}
 		assert.Empty(t, searchIDs(&search.Query{
 			TextTerms: []string{"widgetsync"}, MessageTypes: []string{"email"},
 		}), "%s: other type", stage)
@@ -282,6 +286,25 @@ func TestImporterMakesMessagesSearchable(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(t, []int64{first.MessageID}, searchIDs(&search.Query{TextTerms: []string{"gizmocrash"}}))
 	assert.Empty(t, searchIDs(&search.Query{TextTerms: []string{"widgetsync"}}), "the replaced body leaves the index")
+}
+
+func TestImporterSenderSearchFollowsMessageType(t *testing.T) {
+	for messageType, wantName := range map[string]int{
+		"feed_item": 1, "email": 0, "calendar_event": 0, "meeting_transcript": 0,
+	} {
+		t.Run(messageType, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			req := validRequest(t)
+			req.Message.MessageType = messageType
+			req.Message.Sender = MessageImportSender{Name: "Bobbert", Email: "sender@example.org"}
+			_, err := NewImporter(st, Hooks{}).Import(t.Context(), req)
+			require.NoError(t, err)
+			before, after := testutil.SearchAroundFTSRebuild(t, st, "Bobbert", "sender@example.org")
+			assert.Len(t, before["Bobbert"], wantName)
+			assert.Len(t, before["sender@example.org"], 1)
+			assert.Equal(t, before, after)
+		})
+	}
 }
 
 func TestImporterScopesExternalIDsBySource(t *testing.T) {

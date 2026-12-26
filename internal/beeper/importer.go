@@ -2476,7 +2476,7 @@ func (imp *Importer) persistMessage(ctx context.Context, cc *chatScope, m *wire.
 	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, sql.NullString{String: bodyHTML, Valid: bodyHTML != ""}); err != nil {
 		return err
 	}
-	if err := imp.store.UpsertFTSContext(ctx, messageID, "", text, m.SenderName, "", ""); err != nil {
+	if err := imp.store.IndexStoredMessageWithSenderNameContext(ctx, messageID, m.SenderName); err != nil {
 		sum.Errors++
 	}
 	if m.EditedTimestamp != nil && !m.EditedTimestamp.IsZero() {

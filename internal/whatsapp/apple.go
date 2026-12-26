@@ -409,9 +409,6 @@ func (imp *Importer) importApple(
 						pendingPushNames[senderPhone] = pushName
 					}
 				}
-				if sourceMessage.FromMe != 0 {
-					senderPhone = opts.Phone
-				}
 				if senderID.Valid {
 					if err := imp.store.EnsureConversationParticipantContext(
 						ctx,
@@ -434,10 +431,7 @@ func (imp *Importer) importApple(
 					RawMIME:        rawJSON,
 					RawFormat:      appleRawFormat,
 					PreserveLabels: true,
-					FTS: &store.FTSDoc{
-						Body:     sourceMessage.Text.String,
-						FromAddr: senderPhone,
-					},
+					IndexStoredFTS: true,
 				}
 				existing, exists := stored[sourceMessage.StanzaID]
 				if exists && !SameMessage(existing, &message) {
@@ -458,8 +452,8 @@ func (imp *Importer) importApple(
 					}
 				}
 				if exists && existing.Matches(data.Message, data.RawMIME) {
-					unchanged, err := imp.store.MessageContentMatchesContext(
-						ctx, existing.ID, data.BodyText, *data.FTS,
+					unchanged, err := imp.store.StoredMessageContentMatchesContext(
+						ctx, existing.ID, data.BodyText,
 					)
 					if err != nil {
 						return summary, fmt.Errorf("compare stored Apple message: %w", err)
@@ -867,10 +861,17 @@ func ensureAppleParticipant(
 ) (int64, error) {
 	participantID, cached := participantIDs[phone]
 	if !cached || displayName != "" {
+		var named bool
 		var err error
-		participantID, err = s.EnsureParticipantByPhone(ctx, phone, displayName, "whatsapp")
+		participantID, named, err = s.EnsureNamedParticipantByPhone(ctx, phone, displayName, "whatsapp")
 		if err != nil {
 			return 0, fmt.Errorf("ensure Apple participant: %w", err)
+		}
+		if named {
+			// Messages stored before the name was known are indexed without it.
+			if err := s.RefreshPhoneSenderFTSContext(ctx, phone, "whatsapp"); err != nil {
+				return 0, fmt.Errorf("index Apple messages by sender name: %w", err)
+			}
 		}
 	}
 	if strings.TrimSpace(displayName) != "" {

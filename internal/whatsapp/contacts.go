@@ -51,6 +51,11 @@ func ImportContacts(ctx context.Context, s *store.Store, vcfPath string) (matche
 			if updated {
 				matched++
 			}
+			// An interrupted run can save the name without reaching this step,
+			// so a retry refreshes a sender that it did not name itself.
+			if err := s.RefreshPhoneSenderFTSContext(ctx, phone, "whatsapp"); err != nil {
+				errCount++
+			}
 
 			current, old := mobileNumbers(phone)
 			if old == "" || ambiguous[current] || ambiguous[old] {
@@ -72,6 +77,9 @@ func ImportContacts(ctx context.Context, s *store.Store, vcfPath string) (matche
 			}
 			if updated {
 				matched++
+			}
+			if err := s.RefreshPhoneSenderFTSContext(ctx, other, "whatsapp"); err != nil {
+				errCount++
 			}
 		}
 	}

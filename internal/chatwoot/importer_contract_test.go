@@ -143,6 +143,9 @@ func TestImportContractActorsSendersAndRecipients(t *testing.T) {
 		_, matches, err := st.SearchMessages("staffquartz", 0, 10)
 		require.NoError(err)
 		assert.Zero(matches, "staff observations stay outside the sender-address index before and after rebuilding")
+		_, matches, err = st.SearchMessages("Assistant", 0, 10)
+		require.NoError(err)
+		assert.EqualValues(2, matches, "rebuilt: %t", rebuilt)
 	}
 }
 

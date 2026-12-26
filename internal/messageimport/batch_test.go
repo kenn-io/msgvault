@@ -136,31 +136,39 @@ func TestImportFileWritesManyMessagesPerTransaction(t *testing.T) {
 	// More than one transaction's worth. The last ID is repeated while its
 	// first copy is still buffered, and an email-typed message is written
 	// with the chat lines.
-	lines := make([]string, 0, batchSize+4)
-	for i := range batchSize + 2 {
-		lines = append(lines, batchLine("chat-a", fmt.Sprintf("m-%d", i), fmt.Sprintf("line %d", i), ""))
-	}
-	repeated := fmt.Sprintf("m-%d", batchSize+1)
-	lines = append(lines,
+	const repeated = "m-2"
+	mail := strings.Replace(batchLine("chat-a", "mail-1", "an email body", ""), `"chat_line"`, `"email"`, 1)
+	mail = strings.Replace(mail, `{"name": "Example Sender", "id": "sender-1"}`, `{"name": "Mailname", "email": "mail@example.org"}`, 1)
+	lines := strings.Join([]string{
+		batchLine("chat-a", "m-0", "line 0", ""),
+		batchLine("chat-a", "m-1", "line 1", ""),
+		batchLine("chat-a", repeated, "line 2", ""),
 		batchLine("chat-a", repeated, "edited later in the file", ""),
-		strings.Replace(batchLine("chat-a", "mail-1", "an email body", ""), `"chat_line"`, `"email"`, 1),
-	)
+		mail,
+	}, "\n")
+	importFile := func() BatchResult {
+		result, err := NewImporter(st, Hooks{}).ImportFile(t.Context(), strings.NewReader(lines), FileOptions{
+			Skipped:   func(line int, err error) { assert.NoError(err, "line %d", line) },
+			batchSize: 2,
+		})
+		require.NoError(err)
+		return result
+	}
 
-	result, skipped, err := importLines(t, st, lines...)
-	require.NoError(err)
-	assert.Empty(skipped)
-	assert.Equal(BatchResult{Created: batchSize + 3, Updated: 1}, result)
-	assert.Equal(batchSize+3, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+	assert.Equal(BatchResult{Created: 4, Updated: 1}, importFile())
+	assert.Equal(4, countRows(t, st, `SELECT COUNT(*) FROM messages`))
 	assert.Equal(1, countRows(t, st, `
 		SELECT COUNT(*) FROM messages m JOIN message_bodies b ON b.message_id = m.id
 		WHERE m.source_message_id = ? AND b.body_text = ?`, repeated, "edited later in the file"),
 		"the later copy of a repeated ID wins")
-	assert.Equal(batchSize+3, countRows(t, st, `SELECT message_count FROM conversations`))
+	assert.Equal(4, countRows(t, st, `SELECT message_count FROM conversations`))
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Mailname", "mail@example.org")
+	assert.Len(before["mail@example.org"], 1)
+	assert.Empty(before["Mailname"], "email indexes the sender's address only")
+	assert.Equal(before, after)
 
-	result, _, err = importLines(t, st, lines...)
-	require.NoError(err)
 	// The repeated ID is written twice again, as replaying both requests would.
-	assert.Equal(BatchResult{Updated: 2, Unchanged: batchSize + 2}, result)
+	assert.Equal(BatchResult{Updated: 2, Unchanged: 3}, importFile())
 }
 
 func TestImportFileKeepsFileOrderWhenSourceDetailsVary(t *testing.T) {

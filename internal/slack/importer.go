@@ -51,9 +51,14 @@ type convScope struct {
 	// filesHandledExternally lets the offline Slackdump importer preserve the
 	// shared message mapping while replacing file rows from exported bytes.
 	filesHandledExternally bool
-	mediaQueue             *[]pageMedia
-	batchProcessed         *[]string
-	budgetUsed             int
+	// indexStoredRows builds search entries from the saved rows. It suits the
+	// Slackdump importer, which writes one message at a time and may keep saved
+	// recipients that the export omits. API pages leave it unset, because it
+	// disables their PostgreSQL batch writes.
+	indexStoredRows bool
+	mediaQueue      *[]pageMedia
+	batchProcessed  *[]string
+	budgetUsed      int
 	// channelUnreadable is set when a reply fetch finds the conversation
 	// unreadable. A walk that sees it must stop without certifying
 	// coverage, because the threads it queued were dropped unfetched.
@@ -1564,6 +1569,14 @@ func (imp *Importer) prepareSlackMessage(
 			replyLinked = true
 		}
 	}
+	var fts *store.FTSDoc
+	if !cc.indexStoredRows {
+		from, to, err := imp.searchAddresses(ctx, m, senderPID, recipients)
+		if err != nil {
+			return preparedSlackMessage{}, err
+		}
+		fts = &store.FTSDoc{Body: text, FromAddr: from, ToAddrs: to}
+	}
 	return preparedSlackMessage{
 		data: &store.MessagePersistData{
 			Message:        &msg,
@@ -1574,10 +1587,8 @@ func (imp *Importer) prepareSlackMessage(
 			Reactions:      reactions,
 			Edited:         m.Edited != nil,
 			PreserveLabels: true,
-			FTS: &store.FTSDoc{
-				Body:     text,
-				FromAddr: imp.res.displayName(m.User),
-			},
+			FTS:            fts,
+			IndexStoredFTS: cc.indexStoredRows,
 			OnFTSError: func(ftsErr error) error {
 				if errors.Is(ftsErr, context.Canceled) || errors.Is(ftsErr, context.DeadlineExceeded) {
 					return ftsErr
@@ -1621,20 +1632,55 @@ func (imp *Importer) recordProcessedMessage(cc *convScope, smid string, wasExist
 	}
 }
 
+// searchAddresses returns the sender and direct-recipient text that a search
+// index rebuild derives from the stored rows. Addresses come from the resolved
+// participants: the directory also lists ones that a cold room or an identity
+// conflict kept out of the archive.
+func (imp *Importer) searchAddresses(ctx context.Context, m *Message, senderPID int64, recipients []store.RecipientSet) (from, to string, err error) {
+	var toIDs []int64
+	for _, set := range recipients {
+		if set.Type == "to" {
+			toIDs = set.ParticipantIDs
+		}
+	}
+	fields, err := imp.res.searchFields(ctx, append([]int64{senderPID}, toIDs...))
+	if err != nil {
+		return "", "", err
+	}
+	if senderPID != 0 {
+		name := imp.senderName(m)
+		if name == "" {
+			name = fields[senderPID].DisplayName
+		}
+		from = strings.TrimSpace(name + " " + fields[senderPID].SenderAddress)
+	}
+	addresses := make([]string, 0, len(toIDs))
+	for _, id := range toIDs {
+		if address := fields[id].RecipientAddress; address != "" {
+			addresses = append(addresses, address)
+		}
+	}
+	return from, strings.Join(addresses, " "), nil
+}
+
+// senderName returns the directory name, or the name a bot posted under.
+func (imp *Importer) senderName(m *Message) string {
+	if name := imp.res.displayName(m.User); name != "" {
+		return name
+	}
+	return m.Username
+}
+
 // buildMessageRecipients constructs the sender, direct-chat, and mention
 // recipient sets for PersistMessageContext. Newly inserted messages omit empty
 // sets because they have no prior rows to clear.
 func (imp *Importer) buildMessageRecipients(ctx context.Context, room int64, m *Message, senderPID int64, toRecipients []messageRecipient, wasExisting bool) ([]store.RecipientSet, error) {
 	var sets []store.RecipientSet
 	if senderPID != 0 {
-		senderName := imp.res.displayName(m.User)
-		if senderName == "" {
-			senderName = m.Username
-		}
 		sets = append(sets, store.RecipientSet{
 			Type:           "from",
 			ParticipantIDs: []int64{senderPID},
-			DisplayNames:   []string{senderName},
+			DisplayNames:   []string{imp.senderName(m)},
 		})
 	} else if wasExisting {
 		sets = append(sets, store.RecipientSet{Type: "from"})

@@ -726,13 +726,6 @@ func writeThreadToStore(
 			})
 		}
 
-		fromAddr := ""
-		if senderID.Valid {
-			fromAddr = nameToEmail[senderName]
-			if isFromMe {
-				fromAddr = opts.Me
-			}
-		}
 		snippet := buildSnippet(m.Body)
 		data := &store.MessagePersistData{
 			Message: &store.Message{
@@ -752,10 +745,7 @@ func writeThreadToStore(
 			BodyText:       sql.NullString{String: m.Body, Valid: m.Body != ""},
 			Recipients:     recipients,
 			PreserveLabels: true,
-			FTS: &store.FTSDoc{
-				Subject: thread.Title, Body: m.Body, FromAddr: fromAddr,
-				ToAddrs: strings.Join(nameToEmailsList(nameToEmail, opts.Me, senderName), " "),
-			},
+			IndexStoredFTS: true,
 			// The search index can be rebuilt, so losing one entry does not
 			// reject the message.
 			OnFTSError: func(ftsErr error) error {
@@ -908,18 +898,6 @@ func saveFbmessengerCheckpoint(
 	cp.MessagesAdded = summary.MessagesAdded
 	cp.ErrorsCount = int64(summary.Errors)
 	return st.UpdateSyncCheckpoint(syncID, cp)
-}
-
-func nameToEmailsList(m map[string]string, me, skipName string) []string {
-	out := make([]string, 0, len(m)+1)
-	for name, email := range m {
-		if name == skipName {
-			continue
-		}
-		out = append(out, email)
-	}
-	out = append(out, me)
-	return out
 }
 
 func buildSnippet(body string) string {

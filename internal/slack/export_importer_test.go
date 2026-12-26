@@ -96,6 +96,9 @@ func TestImportSlackdumpPersistsSlackSemantics(t *testing.T) {
 	assert.EqualValues(1, total)
 	require.Len(results, 1)
 	assert.Equal(rootSourceID, results[0].SourceMessageID)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "alice@example.com")
+	assert.NotEmpty(before["alice@example.com"])
+	assert.Equal(before, after)
 }
 
 func TestImportSlackdumpNamesListedConversationsWithoutFolder(t *testing.T) {
@@ -241,6 +244,31 @@ func TestImportSlackdumpMarksMissingConversationRosterUnknown(t *testing.T) {
 		SELECT COALESCE(CAST(metadata AS TEXT), '') FROM conversations
 		WHERE source_conversation_id = 'G002'`).Scan(&metadata))
 	assert.JSONEq(t, `{"member_count_unknown":true}`, metadata)
+}
+
+// A later export can lack a group chat's roster. The archive then keeps the
+// recipients it stored before, so searching for them must keep working.
+func TestImportSlackdumpWithoutRosterKeepsRecipientSearch(t *testing.T) {
+	t.Parallel()
+	assert, require := assert.New(t), require.New(t)
+
+	root := copySlackdumpFixture(t)
+	st := testutil.NewTestStore(t)
+	opts := SlackdumpImportOptions{Me: "UALICE"}
+	_, err := ImportSlackdump(t.Context(), st, root, opts)
+	require.NoError(err)
+
+	require.NoError(os.WriteFile(
+		filepath.Join(root, "mpims.json"),
+		[]byte(`[{"id":"G002","name":"mpdm-alice--bob-1","is_group":true,"is_mpim":true,"is_private":true,"is_member":true}]`),
+		0o644,
+	))
+	_, err = ImportSlackdump(t.Context(), st, root, opts)
+	require.NoError(err)
+
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "bob@example.com")
+	assert.Contains(before["bob@example.com"], "G002:1704326400.000004")
+	assert.Equal(before, after)
 }
 
 func TestImportSlackdumpUnknownRosterFailsParticipantPolicyClosed(t *testing.T) {

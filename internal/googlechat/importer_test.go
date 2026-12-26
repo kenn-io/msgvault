@@ -1033,7 +1033,7 @@ func TestImportGoogleChatDoesNotInferRecipientsFromRoster(t *testing.T) {
 				for _, search := range []struct {
 					term string
 					want int
-				}{{"recipientneedle1", 0}, {"recipientneedle2", 0}, {"Bodyneedle", 1}, {"senderneedle", tc.fromCount}} {
+				}{{"recipientneedle1", 0}, {"recipientneedle2", 0}, {"Bodyneedle", 1}, {"senderneedle", tc.fromCount}, {"Example Owner", tc.fromCount}} {
 					_, count, err := st.SearchMessagesContext(t.Context(), search.term, 0, 10)
 					require.NoError(err)
 					assert.EqualValues(search.want, count, "term=%s rebuilt=%t", search.term, rebuilt)

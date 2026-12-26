@@ -11,10 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
@@ -336,4 +338,28 @@ func CreateIndexedSourceMessage(ctx context.Context, st *store.Store, identifier
 		return nil, 0, fmt.Errorf("index fixture message: %w", err)
 	}
 	return source, id, nil
+}
+
+// SearchAroundFTSRebuild returns the source message IDs that a text search for
+// each term finds before and after rebuilding the search index, cold
+// conversations included.
+func SearchAroundFTSRebuild(t *testing.T, st *store.Store, terms ...string) (before, after map[string][]string) {
+	t.Helper()
+	require.True(t, st.FTS5Available(), "full-text search")
+	find := func() map[string][]string {
+		found := make(map[string][]string, len(terms))
+		for _, term := range terms {
+			results, _, err := st.SearchMessagesQueryContext(t.Context(), &search.Query{TextTerms: []string{term}, IncludeCold: true}, 0, 100)
+			require.NoError(t, err)
+			for _, result := range results {
+				found[term] = append(found[term], result.SourceMessageID)
+			}
+			slices.Sort(found[term])
+		}
+		return found
+	}
+	before = find()
+	_, err := st.RebuildFTSContext(t.Context(), nil)
+	require.NoError(t, err)
+	return before, find()
 }

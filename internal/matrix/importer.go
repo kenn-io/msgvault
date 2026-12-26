@@ -1197,7 +1197,7 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, convID int64,
 	}
 	messageID, err := imp.store.PersistMatrixMessageContext(ctx, &store.MessagePersistData{
 		Message: msg, BodyText: sql.NullString{String: body, Valid: body != ""}, RawMIME: raw, RawFormat: rawFormat,
-		FTS: &store.FTSDoc{Body: body}, PreserveLabels: true,
+		IndexStoredFTS: true, PreserveLabels: true,
 	}, matrix)
 	if err != nil {
 		return fmt.Errorf("persist Matrix event %s: %w", evt.ID, err)

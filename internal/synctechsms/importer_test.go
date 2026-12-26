@@ -1083,15 +1083,21 @@ func TestUnknownReplay(t *testing.T) {
 			dir := t.TempDir()
 			writeFile(t, filepath.Join(dir, "backup.xml"), "<smses>"+tc.records+"</smses>")
 			imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true})
+			var ids []int64
 			for replay := range 2 {
 				if replay == 1 {
+					// Earlier imports left the sender out of the search entry.
+					for _, id := range ids {
+						require.NoError(t, f.Store.UpsertFTSContext(ctx, id, "", "hello", "", "", ""))
+					}
 					_, err := f.Store.DB().ExecContext(ctx, f.Store.Rebind("UPDATE conversations SET title=? WHERE id IN (SELECT conversation_id FROM messages)"), tc.storedTitle)
 					require.NoError(t, err)
 					_, err = f.Store.DB().ExecContext(ctx, "UPDATE participants SET display_name='(Unknown)' WHERE phone_number <> '+15550000001'")
 					require.NoError(t, err)
 				}
-				_, err := imp.ImportPath(ctx, dir)
+				summary, err := imp.ImportPath(ctx, dir)
 				require.NoError(t, err)
+				ids = summary.MessageIDs
 				var title, name string
 				require.NoError(t, f.Store.DB().QueryRowContext(ctx, "SELECT c.title, COALESCE(p.display_name,'') FROM conversations c JOIN messages m ON m.conversation_id=c.id JOIN participants p ON p.id=m.sender_id LIMIT 1").Scan(&title, &name))
 				assert.Equal(t, tc.name, name)
@@ -1178,4 +1184,24 @@ func TestImporterMMSMissingFrom(t *testing.T) {
 			require.NoError(t, st.ReplaceMessageRecipientSetContext(ctx, summary.MessageIDs[0], store.RecipientSet{Type: "from", ParticipantIDs: []int64{me}}))
 		}
 	}
+}
+
+func TestImporterPhoneSearchMatchesFTSRebuild(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses count="2">
+  <sms address="+15551234567" date="1717214400000" type="1" body="hello" read="1" status="-1" contact_name="Native Contact" />
+  <sms address="+15551234567" date="1717214460000" type="2" body="hi back" read="1" status="-1" contact_name="Native Contact" />
+</smses>`)
+	writeFile(t, filepath.Join(dir, "calls.xml"), `<calls count="1">
+  <call number="+15557654321" duration="42" date="1717218000000" type="1" presentation="1" contact_name="Call Contact" />
+</calls>`)
+	imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeCalls: true})
+	_, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "+15551234567", "+15557654321", "+15550000001")
+	assert.Len(t, before["+15551234567"], 2, "both directions of the text conversation")
+	assert.Len(t, before["+15557654321"], 1, "the caller")
+	assert.Len(t, before["+15550000001"], 3, "the owner")
+	assert.Equal(t, before, after)
 }

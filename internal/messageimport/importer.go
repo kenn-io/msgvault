@@ -125,10 +125,6 @@ func persist(ctx context.Context, st *store.Store, sourceID int64, snapshot Snap
 // persistData is the stored form of one imported message.
 func persistData(sourceID int64, snapshot Snapshot, senderID int64) *store.MessagePersistData {
 	sender := snapshot.Sender
-	senderAddress := sender.Email
-	if senderAddress == "" {
-		senderAddress = sender.Phone
-	}
 	metadata := sql.NullString{String: string(snapshot.Metadata), Valid: true}
 	return &store.MessagePersistData{
 		Message: &store.Message{
@@ -164,11 +160,7 @@ func persistData(sourceID int64, snapshot Snapshot, senderID int64) *store.Messa
 			EmailAddresses: []string{sender.Email},
 		}},
 		PreserveLabels: true,
-		FTS: &store.FTSDoc{
-			Subject:  snapshot.Title,
-			Body:     snapshot.BodyText,
-			FromAddr: senderAddress,
-		},
+		IndexStoredFTS: true,
 	}
 }
 

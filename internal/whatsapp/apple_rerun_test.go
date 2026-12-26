@@ -76,9 +76,9 @@ func appleSearchIDs(t *testing.T, st *store.Store, query string) []string {
 	return ids
 }
 
-// appleSearchNamesSender reports whether a message's search document carries
-// the sender phone, as an import writes it.
-func appleSearchNamesSender(t *testing.T, st *store.Store, sourceMessageID, body, phone string) bool {
+// appleSearchMatches reports whether a message's search document is exactly
+// this body and sender.
+func appleSearchMatches(t *testing.T, st *store.Store, sourceMessageID, body, sender string) bool {
 	t.Helper()
 	var id int64
 	require.NoError(t, st.DB().QueryRowContext(
@@ -87,7 +87,7 @@ func appleSearchNamesSender(t *testing.T, st *store.Store, sourceMessageID, body
 	).Scan(&id))
 	matches, err := st.MessageContentMatchesContext(
 		t.Context(), id, sql.NullString{String: body, Valid: true},
-		store.FTSDoc{Body: body, FromAddr: phone},
+		store.FTSDoc{Body: body, FromAddr: sender},
 	)
 	require.NoError(t, err)
 	return matches
@@ -244,7 +244,7 @@ func TestImportAppleRerunReattributesLIDSenders(t *testing.T) {
 	conversation, phone = attribution("group-in")
 	assert.Equal("120363000000000000@g.us", conversation)
 	assert.Equal("+15555550103", phone)
-	assert.True(appleSearchNamesSender(t, st, "group-in", "group prototype text", "+15555550103"))
+	assert.True(appleSearchMatches(t, st, "group-in", "group prototype text", "Bob Test +15555550103"))
 
 	third, err := importer.Import(t.Context(), chatDBPath, appleTestOptions())
 	require.NoError(err)
@@ -381,7 +381,7 @@ func TestImportAppleRerunRepairsPartialWrites(t *testing.T) {
 		[]byte("not zlib"), ids["lid-in"],
 	)
 	require.NoError(err)
-	require.False(appleSearchNamesSender(t, st, "group-in", "group prototype text", "+15555550103"))
+	require.False(appleSearchMatches(t, st, "group-in", "group prototype text", "Bob Test +15555550103"))
 	markAppleMessagesUnwritten(t, st)
 
 	summary, err := importer.Import(t.Context(), chatDBPath, appleTestOptions())
@@ -392,7 +392,7 @@ func TestImportAppleRerunRepairsPartialWrites(t *testing.T) {
 	raw, err := st.GetMessageRaw(ids["lid-in"])
 	require.NoError(err)
 	assert.Contains(string(raw), "lid prototype text")
-	assert.True(appleSearchNamesSender(t, st, "group-in", "group prototype text", "+15555550103"))
+	assert.True(appleSearchMatches(t, st, "group-in", "group prototype text", "Bob Test +15555550103"))
 	assert.Equal("direct prototype text", appleBodyText(t, st, "direct-in"))
 
 	again, err := importer.Import(t.Context(), chatDBPath, appleTestOptions())
@@ -474,7 +474,13 @@ func TestImportAppleRerunRefreshesNamesWithoutWrites(t *testing.T) {
 	summary, err := importer.Import(t.Context(), chatDBPath, appleTestOptions())
 	require.NoError(err)
 	assert.Equal(int64(0), summary.MessagesAdded)
-	assert.Empty(rewrittenAppleMessages(t, st))
+	if st.IsPostgreSQL() {
+		// The search entry is a column of the message row there.
+		assert.Equal([]string{"push-name-only"}, rewrittenAppleMessages(t, st))
+	} else {
+		assert.Empty(rewrittenAppleMessages(t, st))
+	}
+	assert.True(appleSearchMatches(t, st, "push-name-only", "sender profile text", "Push Name Only +15555550104"))
 	var name string
 	require.NoError(st.DB().QueryRowContext(
 		t.Context(),
@@ -677,4 +683,54 @@ func TestImportAndroidRejectsDateWindow(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "only supported for Apple")
 	assertStoreCount(t, st.DB(), "messages", 0)
+}
+
+func TestImportAppleNameRefreshReachesOtherSources(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	chatDBPath := createApplePushNameFixture(t)
+	createAppleLIDFixture(t, filepath.Dir(chatDBPath))
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, nil)
+	// Another account archived the same nameless sender first.
+	execAppleFixture(t, chatDBPath, `ALTER TABLE ZWAPROFILEPUSHNAME RENAME TO HIDDENPUSHNAME`)
+	other := appleTestOptions()
+	other.Phone = "+15555550199"
+	_, err := importer.Import(t.Context(), chatDBPath, other)
+	require.NoError(err)
+	require.Empty(appleSearchIDs(t, st, "Push Name Only"))
+
+	execAppleFixture(t, chatDBPath, `ALTER TABLE HIDDENPUSHNAME RENAME TO ZWAPROFILEPUSHNAME`)
+	_, err = importer.Import(t.Context(), chatDBPath, appleTestOptions())
+	require.NoError(err)
+	assert.Equal([]string{"push-name-only", "push-name-only"}, appleSearchIDs(t, st, "Push Name Only"), "one message in each account")
+}
+
+func TestImportAppleRetryIndexesNameSavedByFailedRun(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	chatDBPath := createApplePushNameFixture(t)
+	createAppleLIDFixture(t, filepath.Dir(chatDBPath))
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, nil)
+	execAppleFixture(t, chatDBPath, appleMarkerSchema+`
+		INSERT INTO Z_METADATA VALUES (1, 'store-uuid-a', NULL);
+		DELETE FROM ZWAPROFILEPUSHNAME WHERE Z_PK = 2;
+	`)
+	summary, err := importer.Import(t.Context(), chatDBPath, appleTestOptions())
+	require.NoError(err)
+
+	execAppleFixture(t, chatDBPath, `
+		INSERT INTO ZWAPROFILEPUSHNAME (Z_PK, Z_ENT, Z_OPT, ZJID, ZPUSHNAME)
+		VALUES (2, 1, 1, '15555550104@s.whatsapp.net', 'Push Name Only')
+	`)
+	// The failed run saved the name and stopped before refreshing the index.
+	failed, err := st.StartSync(summary.SourceID, "whatsapp_apple_import")
+	require.NoError(err)
+	_, err = st.EnsureParticipantByPhone(t.Context(), "+15555550104", "Push Name Only", "whatsapp")
+	require.NoError(err)
+	require.NoError(st.FailSync(failed, "interrupted"))
+	require.Empty(appleSearchIDs(t, st, "Push Name Only"))
+
+	_, err = importer.Import(t.Context(), chatDBPath, appleTestOptions())
+	require.NoError(err)
+	assert.Equal([]string{"push-name-only"}, appleSearchIDs(t, st, "Push Name Only"))
 }

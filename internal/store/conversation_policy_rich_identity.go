@@ -337,7 +337,7 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		var insertedEmail bool
 		switch {
 		case input.Phone != "":
-			result.ParticipantID, err = s.ensureParticipantByPhoneTx(ctx, tx, input.Phone, input.DisplayName, input.IdentifierType)
+			result.ParticipantID, _, err = s.ensureParticipantByPhoneTx(ctx, tx, input.Phone, input.DisplayName, input.IdentifierType)
 			result.ByPhone = true
 		case input.Email != "":
 			_, domain, _ := strings.Cut(input.Email, "@")

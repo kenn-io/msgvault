@@ -158,3 +158,20 @@ func TestImportDYI_ShareWithoutTypeReimportUpdatesInPlace(t *testing.T) {
 		assert.Equal(originalID, id, "fts match for %q", term)
 	}
 }
+
+// The sender's address is a hash of the name, and the title names nobody, so
+// only the indexed sender name can match the name.
+func TestImportDYISenderSearchMatchesFTSRebuild(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	writeMessengerFile(t, dir, `{"title":"Weekend","participants":[{"name":"Мария"},{"name":"Bob"}],"messages":[{"sender_name":"Мария","timestamp_ms":1600000000000,"content":"hello"}]}`)
+	_, err := ImportDYI(t.Context(), st, ImportOptions{Me: Address("Test User").Email, RootDir: root, Format: "json", AttachmentsDir: t.TempDir()})
+	require.NoError(err)
+	terms := []string{"Мария", "user.a2f6bcdf@facebook.messenger"}
+	before, after := testutil.SearchAroundFTSRebuild(t, st, terms...)
+	for _, term := range terms {
+		assert.Len(before[term], 1, term)
+	}
+	assert.Equal(before, after)
+}

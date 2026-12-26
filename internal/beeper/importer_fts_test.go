@@ -41,3 +41,38 @@ func TestImportIndexesFTS(t *testing.T) {
 		`SELECT COUNT(*) FROM messages_fts`).Scan(&ftsHits))
 	assert.Equal(43, ftsHits, "every persisted message must be FTS-indexed")
 }
+
+func TestImportSenderSearchMatchesFTSRebuild(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	f := beepertest.New(t)
+	chat := e2eChat()
+	chat.Msgs[0].SenderName = "Nicknamed"
+	f.AddChat(chat)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Nicknamed", "Alice", "+15550100010")
+	assert.Len(before["Nicknamed"], 1)
+	assert.Len(before["Alice"], 43)
+	assert.Len(before["+15550100010"], 43)
+	assert.Equal(before, after)
+}
+
+func TestImportNicknameInsideParticipantNameIsSearchable(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	f := beepertest.New(t)
+	chat := e2eChat()
+	chat.Msgs[0].SenderName = "Ann"
+	f.AddChat(chat)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	_, err := st.EnsureParticipantByPhone(t.Context(), "+15550100010", "JoAnn", "signal")
+	require.NoError(err)
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Ann", "JoAnn")
+	assert.Len(before["Ann"], 1)
+	assert.NotEmpty(before["JoAnn"])
+	assert.Equal(before, after)
+}
