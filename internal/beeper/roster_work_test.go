@@ -9,16 +9,20 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/bridge"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 func TestRosterVerificationRejectsChangedSnapshot(t *testing.T) {
 	t.Run("addition changes again", func(t *testing.T) {
 		assert, require := assert.New(t), require.New(t)
-		f := newFakeBeeper(t)
+		f := beepertest.New(t)
 		chat := budgetTestChat("!verify-addition:example.test", 2, time.Now())
-		f.addChat(chat)
+		f.AddChat(chat)
 		imp, st := newHandlerTestImporter(t, f)
 		t.Cleanup(func() { require.NoError(st.Close()) })
 		sourceID := newBeeperTestSource(t, st, "signal")
@@ -28,14 +32,14 @@ func TestRosterVerificationRejectsChangedSnapshot(t *testing.T) {
 		_, complete, _, err := imp.ensureConversation(t.Context(), 0, sourceID, detail, ImportOptions{AccountID: "signal", rosterState: work}, &ImportSummary{})
 		require.NoError(err)
 		require.True(complete)
-		f.mu.Lock()
+		f.Mu.Lock()
 		chat.Participants = append(chat.Participants, map[string]any{"id": "@signal_joined:example.test"})
-		f.mu.Unlock()
+		f.Mu.Unlock()
 		detail, err = imp.client.GetChat(t.Context(), chat.ID)
 		require.NoError(err)
-		f.mu.Lock()
+		f.Mu.Lock()
 		chat.Participants = append(chat.Participants, map[string]any{"id": "@signal_later:example.test"})
-		f.mu.Unlock()
+		f.Mu.Unlock()
 		_, complete, _, err = imp.ensureConversation(t.Context(), 0, sourceID, detail, ImportOptions{AccountID: "signal", rosterState: work}, &ImportSummary{})
 		require.NoError(err)
 		assert.False(complete)
@@ -50,19 +54,19 @@ func TestRosterVerificationRejectsChangedSnapshot(t *testing.T) {
 	})
 	for _, tc := range []struct {
 		name   string
-		change func(*fakeChat)
+		change func(*beepertest.Chat)
 	}{
-		{"member", func(c *fakeChat) { c.Participants[1]["id"] = "@changed:example.test" }},
-		{"role", func(c *fakeChat) { c.Participants[1]["isAdmin"] = true }},
-		{"identity", func(c *fakeChat) { c.Participants[1]["providerID"] = "changed-native-id" }},
+		{"member", func(c *beepertest.Chat) { c.Participants[1]["id"] = "@changed:example.test" }},
+		{"role", func(c *beepertest.Chat) { c.Participants[1]["isAdmin"] = true }},
+		{"identity", func(c *beepertest.Chat) { c.Participants[1]["providerID"] = "changed-native-id" }},
 		{"failed read", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			chat := budgetTestChat("!verify:example.test", 2, time.Now())
 			chat.Participants = append(chat.Participants, map[string]any{"id": "@signal_departed:example.test"})
-			f.addChat(chat)
+			f.AddChat(chat)
 			imp, st := newHandlerTestImporter(t, f)
 			t.Cleanup(func() { require.NoError(st.Close()) })
 			sourceID := newBeeperTestSource(t, st, "signal")
@@ -74,17 +78,17 @@ func TestRosterVerificationRejectsChangedSnapshot(t *testing.T) {
 			require.True(complete)
 			before := rosterMembers(t, st, sourceID, chat.ID)
 			// The departure needs a removal, which a changed second read must block.
-			f.mu.Lock()
+			f.Mu.Lock()
 			chat.Participants = chat.Participants[:2]
-			f.mu.Unlock()
+			f.Mu.Unlock()
 			detail, err = imp.client.GetChat(t.Context(), chat.ID)
 			require.NoError(err)
 			if tc.change == nil {
-				f.setChatGetFailure(chat.ID, true)
+				f.SetChatGetFailure(chat.ID, true)
 			} else {
-				f.mu.Lock()
+				f.Mu.Lock()
 				tc.change(chat)
-				f.mu.Unlock()
+				f.Mu.Unlock()
 			}
 			sum := &ImportSummary{}
 			_, complete, _, err = imp.ensureConversation(t.Context(), 0, sourceID, detail, ImportOptions{AccountID: "signal", rosterState: work}, sum)
@@ -112,11 +116,11 @@ func TestTruncatedChangedListingDefersRoster(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			chat := budgetTestChat("!changed-listing:example.test", 2, time.Now())
 			chat.Participants = append(chat.Participants, map[string]any{"id": "@signal_hidden_old:example.test"})
 			chat.ParticipantsTruncated = true
-			f.addChat(chat)
+			f.AddChat(chat)
 			imp, st := newHandlerTestImporter(t, f)
 			t.Cleanup(func() { require.NoError(st.Close()) })
 			sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
@@ -125,17 +129,17 @@ func TestTruncatedChangedListingDefersRoster(t *testing.T) {
 			require.True(state.RosterWork.Verified)
 			state.RosterWork.Phase = "matching"
 			state.RosterWork.Next = 1
-			f.mu.Lock()
+			f.Mu.Lock()
 			if tc.hidden {
 				chat.Participants[2] = map[string]any{"id": "@signal_hidden_new:example.test"}
 			} else {
 				chat.Participants[0]["fullName"] = "Changed"
 			}
-			f.mu.Unlock()
-			listing, err := imp.client.SearchChats(t.Context(), SearchChatsParams{AccountID: "signal"})
+			f.Mu.Unlock()
+			listing, err := imp.client.SearchChats(t.Context(), desktop.SearchChatsParams{AccountID: "signal"})
 			require.NoError(err)
 			require.Len(listing.Items, 1)
-			_, complete, _, err := imp.ensureConversation(t.Context(), 0, sum.SourceID, &listing.Items[0], ImportOptions{AccountID: "signal", skipRoster: true, rosterState: state.RosterWork, routeAccount: &Account{AccountID: "signal", Bridge: &AccountBridge{Type: "signal"}, Status: "connected"}}, &ImportSummary{})
+			_, complete, _, err := imp.ensureConversation(t.Context(), 0, sum.SourceID, &listing.Items[0], ImportOptions{AccountID: "signal", skipRoster: true, rosterState: state.RosterWork, routeAccount: &wire.Account{AccountID: "signal", Bridge: &wire.AccountBridge{Type: "signal"}, Status: "connected"}}, &ImportSummary{})
 			require.NoError(err)
 			assert.False(complete)
 			unresolved, err := st.ListUnresolvedConversationIDs(t.Context(), sum.SourceID)
@@ -161,40 +165,40 @@ func TestTruncatedChangedListingDefersRoster(t *testing.T) {
 
 func TestImportVerifiesSmallRosterBeforeReplacement(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat("!small-roster:example.test", 2, time.Now().Add(-time.Hour))
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	detailRequests := func() int {
-		f.mu.Lock()
-		defer f.mu.Unlock()
+		f.Mu.Lock()
+		defer f.Mu.Unlock()
 		n := 0
-		for _, req := range f.reqs {
+		for _, req := range f.Reqs {
 			if strings.HasPrefix(req, "/v1/chats/"+chat.ID+"?") {
 				n++
 			}
 		}
-		f.reqs = nil
+		f.Reqs = nil
 		return n
 	}
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(1, detailRequests(), "the first import verifies the roster")
 	assert.Len(rosterMembers(t, st, sum.SourceID, chat.ID), 2)
-	f.mu.Lock()
+	f.Mu.Lock()
 	chat.Participants[1]["fullName"] = "Ann Renamed"
 	chat.LastActivity = time.Now()
-	chat.Msgs = append(chat.Msgs, fakeMsg{ID: "renamed", SortKey: 99, Timestamp: chat.LastActivity, Text: "new", SenderID: "@signal_ann:beeper.local"})
-	f.mu.Unlock()
+	chat.Msgs = append(chat.Msgs, beepertest.Message{ID: "renamed", SortKey: 99, Timestamp: chat.LastActivity, Text: "new", SenderID: "@signal_ann:beeper.local"})
+	f.Mu.Unlock()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(1, detailRequests(), "a rename is verified before replacement")
-	f.mu.Lock()
+	f.Mu.Lock()
 	chat.Participants = append(chat.Participants, map[string]any{"id": "@signal_joined:example.test", "fullName": "Joined"})
 	chat.LastActivity = time.Now()
-	chat.Msgs = append(chat.Msgs, fakeMsg{ID: "joined", SortKey: 100, Timestamp: chat.LastActivity, Text: "joined", SenderID: "@signal_ann:beeper.local"})
-	f.mu.Unlock()
+	chat.Msgs = append(chat.Msgs, beepertest.Message{ID: "joined", SortKey: 100, Timestamp: chat.LastActivity, Text: "joined", SenderID: "@signal_ann:beeper.local"})
+	f.Mu.Unlock()
 	detailRequests()
 	sum, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true, ShouldStop: func() bool {
 		var members int
@@ -208,7 +212,7 @@ func TestImportVerifiesSmallRosterBeforeReplacement(t *testing.T) {
 
 func TestRosterSignatureIgnoresOrder(t *testing.T) {
 	assert := assert.New(t)
-	ch := &Chat{ID: "room", AccountID: "account", Type: "group", Network: "signal", Participants: ChatParticipants{Total: 2, Items: []Participant{{User{ID: "a"}, false}, {User{ID: "b"}, true}}}}
+	ch := &wire.Chat{ID: "room", AccountID: "account", Type: "group", Network: "signal", Participants: wire.ChatParticipants{Total: 2, Items: []wire.Participant{{ID: "a", IsAdmin: false}, {ID: "b", IsAdmin: true}}}}
 	signature := rosterSignature(ch, "account")
 	ch.Participants.Items[0], ch.Participants.Items[1] = ch.Participants.Items[1], ch.Participants.Items[0]
 	assert.Equal(signature, rosterSignature(ch, "account"))
@@ -218,10 +222,10 @@ func TestRosterSignatureIgnoresOrder(t *testing.T) {
 
 func TestRosterResumeUsesMergedParticipant(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat("!merged-roster:example.test", 2, time.Now())
 	chat.Participants[1]["phoneNumber"] = "+12025550123"
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	sourceID := newBeeperTestSource(t, st, "signal")
@@ -245,10 +249,10 @@ func TestRosterResumeUsesMergedParticipant(t *testing.T) {
 
 func TestRosterResumeResolvesRicherIdentityAndName(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat("!roster-rich:example.test", 2, time.Now().Add(-48*time.Hour))
 	chat.Participants[1]["fullName"] = ""
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
@@ -264,9 +268,9 @@ func TestRosterResumeResolvesRicherIdentityAndName(t *testing.T) {
 		{"email", "updated@example.test"},
 		{"phoneNumber", "+12025550123"},
 	} {
-		f.mu.Lock()
+		f.Mu.Lock()
 		chat.Participants[1][update.key] = update.value
-		f.mu.Unlock()
+		f.Mu.Unlock()
 		detail, err := imp.client.GetChat(t.Context(), chat.ID)
 		require.NoError(err)
 		imp = NewImporter(st, imp.client)
@@ -300,7 +304,7 @@ func TestRosterResumeResolvesRicherIdentityAndName(t *testing.T) {
 func TestReboundMemberRematchesSettledRoster(t *testing.T) {
 	t.Parallel()
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	base := time.Now().Add(-48 * time.Hour)
 	// The phone chat is listed first, so each import rebinds ann before the
 	// username chat is visited.
@@ -308,8 +312,8 @@ func TestReboundMemberRematchesSettledRoster(t *testing.T) {
 	phoneChat.Participants[1]["phoneNumber"] = "+12025550123"
 	usernameChat := budgetTestChat("!rebind-username:example.test", 1, base)
 	usernameChat.Participants[1]["username"] = "annhandle"
-	f.addChat(phoneChat)
-	f.addChat(usernameChat)
+	f.AddChat(phoneChat)
+	f.AddChat(usernameChat)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
@@ -317,11 +321,11 @@ func TestReboundMemberRematchesSettledRoster(t *testing.T) {
 	previous := participantForBeeperUser(t, st, "@signal_ann:beeper.local")
 	require.Equal("annhandle", observationValues(t, st, previous)[store.ContactAddressUsername])
 
-	f.mu.Lock()
+	f.Mu.Lock()
 	phoneChat.Participants[1]["phoneNumber"] = "+12025550199"
-	f.mu.Unlock()
-	for _, chat := range []*fakeChat{phoneChat, usernameChat} {
-		f.appendMsg(chat.ID, fakeMsg{
+	f.Mu.Unlock()
+	for _, chat := range []*beepertest.Chat{phoneChat, usernameChat} {
+		f.AppendMsg(chat.ID, beepertest.Message{
 			ID: chat.ID + "-new", SortKey: 1, Timestamp: time.Now(), Text: "new", SenderID: "@signal_ann:beeper.local",
 		})
 	}
@@ -343,12 +347,12 @@ func TestMessageTurnRecordsAuthoritativeMemberCount(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			chat := budgetTestChat("!member-count:example.test", 1, time.Now().Add(-time.Hour))
 			if tc.initial == 3 {
 				chat.Participants = append(chat.Participants, map[string]any{"id": "@signal_new:beeper.local"})
 			}
-			f.addChat(chat)
+			f.AddChat(chat)
 			imp, st := newHandlerTestImporter(t, f)
 			t.Cleanup(func() { require.NoError(st.Close()) })
 			sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
@@ -363,19 +367,19 @@ func TestMessageTurnRecordsAuthoritativeMemberCount(t *testing.T) {
 			require.NoError(err)
 			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), cursor, run.ID)
 			require.NoError(err)
-			f.mu.Lock()
+			f.Mu.Lock()
 			if tc.current == 3 {
 				chat.Participants = append(chat.Participants, map[string]any{"id": "@signal_new:beeper.local"})
 			} else {
 				chat.Participants = chat.Participants[:2]
 			}
-			f.mu.Unlock()
-			f.appendMsg(chat.ID, fakeMsg{ID: "new-count-message", SortKey: 100, Timestamp: time.Now(), Text: "new", SenderID: "@signal_ann:beeper.local"})
-			f.resetRequests()
+			f.Mu.Unlock()
+			f.AppendMsg(chat.ID, beepertest.Message{ID: "new-count-message", SortKey: 100, Timestamp: time.Now(), Text: "new", SenderID: "@signal_ann:beeper.local"})
+			f.ResetRequests()
 			imp = NewImporter(st, imp.client)
 			_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true, Scheduled: true})
 			require.NoError(err)
-			for _, request := range f.requests() {
+			for _, request := range f.Requests() {
 				require.NotContains(request, "/v1/chats/"+chat.ID+"?", "message turn must defer detail")
 			}
 			var messageID int64
@@ -394,12 +398,12 @@ func TestMessageTurnRecordsAuthoritativeMemberCount(t *testing.T) {
 // resolve such a room's members once more, so a Full room supports them again.
 func TestRosterReplaysOnceForReceiptsSavedBeforeRoomLinks(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat("!upgrade-links:example.test", 2, time.Now())
 	chat.Participants = append(chat.Participants, map[string]any{
 		"id": "@signal_linked:example.test", "fullName": "Synthetic Linked", "phoneNumber": "+12025550190",
 	})
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	opts := ImportOptions{AccountID: "signal", NoMedia: true}
@@ -429,7 +433,7 @@ func TestRosterReplaysOnceForReceiptsSavedBeforeRoomLinks(t *testing.T) {
 	items := detail.Participants.Items
 	bridgePrefix := ""
 	if !detail.Participants.HasMore {
-		bridgePrefix = participantBridgePrefix(items)
+		bridgePrefix = bridge.ParticipantPrefix(items)
 	}
 	provider := rosterProvider(chat.ID)
 	receipts, err := st.BeeperRosterReceiptsContext(t.Context(), sum.SourceID, provider)

@@ -52,10 +52,20 @@ describe('mail-thread', () => {
     expect(splitReply(inline)).toEqual({ fresh: inline, folded: '' });
   });
 
+  it('folds from the last separator when a postscript follows an earlier one', () => {
+    const body = 'Hi.\n\n-- \nPS see you there.\n\n-- \nSam\n\nOn Mon, Bob wrote:\n> When?';
+    expect(splitReply(body)).toEqual({
+      fresh: 'Hi.\n\n-- \nPS see you there.',
+      folded: '-- \nSam\n\nOn Mon, Bob wrote:\n> When?',
+    });
+    expect(splitReply('Hi.\n\n-- \nSam\n\nPS see you there.').folded).toBe('');
+  });
+
   it('gives one line of the new words', () => {
     expect(freshSnippet('Hi Ana,\n\nFriday works.\n\nOn Mon, Ana wrote:\n> When?')).toBe('Hi Ana, Friday works.');
     expect(freshSnippet('My reply.\n\nOn Monday, Ana wrote:\n> Old message\n\n-- \nSam')).toBe('My reply.');
     expect(freshSnippet('a'.repeat(300), 20)).toHaveLength(20);
+    expect(freshSnippet('See the 📄 parser', 10)).toBe('See the…');
     expect(freshSnippet('On Tue, Ana wrote:')).toBe('On Tue, Ana wrote:');
     expect(freshSnippet('> old\nAnswer')).toBe('Answer');
     expect(freshSnippet('El lunes, Ana\nescribió:\n> ¿Cuándo?\n\nEl viernes.')).toBe('El viernes.');

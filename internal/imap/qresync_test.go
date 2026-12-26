@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"slices"
 	"strconv"
@@ -43,8 +44,12 @@ type qresyncServerConfig struct {
 	fetchChanged  []imapv2.UID
 	// fetchModSeq overrides the mod-sequence returned by a plain UID FETCH.
 	// UIDs without an override are unchanged baseline messages.
-	fetchModSeq              map[imapv2.UID]uint64
-	fetchVanished            []imapv2.UID
+	fetchModSeq   map[imapv2.UID]uint64
+	fetchVanished []imapv2.UID
+	// fetchVanishedSet and searchSet are sent as written, so that a test can
+	// name a range that is too large to list.
+	fetchVanishedSet         string
+	searchSet                string
 	filterVanishedByFetchSet bool
 	// dropOnSearchConnection closes the connection with that ID instead of
 	// answering its first UID SEARCH, which is how a coverage search meets a
@@ -170,6 +175,9 @@ func serveQresyncTestConn(
 			// mailbox, which is what the callers of this fixture request.
 			if strings.Contains(upper, "CHANGEDSINCE") {
 				writeVanished(conn, qresyncVanishedForFetch(command, cfg))
+				if cfg.fetchVanishedSet != "" {
+					_, _ = fmt.Fprintf(conn, "* VANISHED (EARLIER) %s\r\n", cfg.fetchVanishedSet)
+				}
 				writeFetchResponses(conn, cfg.fetchChanged, cfg.highestModSeq)
 			} else {
 				for _, uid := range withoutUIDs(cfg.searchUIDs, cfg.omitFromFetch) {
@@ -184,6 +192,11 @@ func serveQresyncTestConn(
 		case strings.HasPrefix(upper, "UID SEARCH"):
 			if connID == cfg.dropOnSearchConnection {
 				return
+			}
+			if cfg.searchSet != "" {
+				_, _ = fmt.Fprintf(conn, "* ESEARCH (TAG %q) UID ALL %s\r\n%s OK UID SEARCH completed\r\n",
+					tag, cfg.searchSet, tag)
+				continue
 			}
 			_, _ = fmt.Fprintf(conn, "* SEARCH%s\r\n%s OK UID SEARCH completed\r\n",
 				formatSearchUIDs(cfg.searchUIDs), tag)
@@ -394,6 +407,61 @@ func TestCaptureQresyncVanishedExpandsStaticUIDRanges(t *testing.T) {
 	client.captureQresyncVanished(vanished, false)
 
 	assert.Equal(t, []imapv2.UID{4, 5, 6}, client.snapshotQresyncCapture().vanished)
+}
+
+func TestExpandUIDs(t *testing.T) {
+	const highest = math.MaxUint32
+	for name, tc := range map[string]struct {
+		set   imapv2.UIDSet
+		want  []imapv2.UID
+		error string
+	}{
+		"ranges":            {imapv2.UIDSet{{Start: 1, Stop: 2}, {Start: 5, Stop: 5}}, []imapv2.UID{1, 2, 5}, ""},
+		"highest UID":       {imapv2.UIDSet{{Start: highest - 1, Stop: highest}}, []imapv2.UID{highest - 1, highest}, ""},
+		"above the limit":   {imapv2.UIDSet{{Start: 1, Stop: 2}, {Start: 5, Stop: 6}}, nil, "more than 3 UIDs"},
+		"every UID":         {imapv2.UIDSet{{Start: 1, Stop: highest}}, nil, "more than 3 UIDs"},
+		"open range":        {imapv2.UIDSet{{Start: 4}}, nil, "open UID range"},
+		"last message only": {imapv2.UIDSet{{}}, nil, "open UID range"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := expandUIDs(tc.set, 3)
+			if tc.error != "" {
+				require.ErrorContains(t, err, tc.error)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestListMessagesRefusesUIDRangeThatIsTooLarge(t *testing.T) {
+	config := qresyncServerConfig{
+		capabilities:  []string{"IMAP4rev1 ENABLE QRESYNC CONDSTORE"},
+		uidValidity:   77,
+		uidNext:       4,
+		highestModSeq: 20,
+		searchUIDs:    []imapv2.UID{1, 2, 3},
+	}
+	t.Run("vanished", func(t *testing.T) {
+		config := config
+		config.fetchVanishedSet = "1:4294967295"
+		addr, server := startQresyncTestServer(t, config)
+		client := newQresyncTestClient(t, addr, map[string]FolderState{
+			"INBOX": {UIDValidity: 77, UIDNext: 4, HighestModSeq: 10, KnownUIDs: []uint32{1, 2, 3}},
+		})
+		assert.Equal(t, []string{"INBOX|1", "INBOX|2", "INBOX|3"}, listQresyncMessages(t, client), "the whole mailbox is listed instead")
+		assert.Contains(t, joinedCommands(server.commandsFor(2)), "UID SEARCH")
+	})
+	t.Run("search", func(t *testing.T) {
+		config := config
+		config.capabilities = []string{"IMAP4rev1"}
+		config.searchSet = "1:4294967295"
+		addr, _ := startQresyncTestServer(t, config)
+		client := newQresyncTestClient(t, addr, nil)
+		assert.Empty(t, listQresyncMessages(t, client))
+		assert.Empty(t, client.ObservedMailboxDeltas(), "a skipped folder must not look like an empty one")
+	})
 }
 
 func TestListMessagesQresyncUIDValidityMismatchResetsWithFullEnumeration(t *testing.T) {

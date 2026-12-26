@@ -7,14 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/export"
 	internalmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/msgraph"
+	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 	"golang.org/x/oauth2"
@@ -38,11 +42,20 @@ type Importer struct {
 	client *Client
 	res    *participantResolver
 	syncID int64
+	// location is the time zone for the date in an untitled meeting's name.
+	location *time.Location
 }
 
 // NewImporter creates an Importer backed by the given store and Graph client.
 func NewImporter(s *store.Store, c *Client) *Importer {
-	return &Importer{store: s, client: c, res: newParticipantResolver(s, c)}
+	return &Importer{store: s, client: c, res: newParticipantResolver(s, c), location: time.Local}
+}
+
+// WithLocation sets the time zone for the date in an untitled meeting's name.
+// The default is the computer's.
+func (imp *Importer) WithLocation(loc *time.Location) *Importer {
+	imp.location = loc
+	return imp
 }
 
 func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {
@@ -107,8 +120,14 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 		if err = imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{PageToken: blob}); err != nil {
 			return sum, err
 		}
+		if err = imp.store.RemoveTeamsFileLinksContext(ctx, src.ID); err != nil {
+			return sum, err
+		}
 	}
 
+	if imp.res.self, err = imp.client.CurrentUserID(ctx); err != nil {
+		return sum, err
+	}
 	if err = imp.syncChats(ctx, src.ID, syncID, opts, state, sum); err != nil {
 		return sum, err
 	}
@@ -273,7 +292,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 			return err
 		}
-		wasFull, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+		retention, err := roomretention.Tier(ctx, imp.store, convID)
 		if err != nil {
 			return err
 		}
@@ -281,6 +300,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		var toRecips []recipientRef
 		if merr == nil {
 			toRecips = make([]recipientRef, 0, len(members))
+			imp.res.noteRoster(members)
 			for _, m := range members {
 				pid, rerr := imp.res.resolveMember(ctx, m, convID)
 				if rerr != nil || pid == 0 {
@@ -303,6 +323,16 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 			ParticipantCount: roster.policyCount(opts.MediaPolicy),
 		}
 
+		if ch.Topic == "" && merr == nil {
+			if title := chatMemberTitle(members, imp.res.self); title != "" {
+				if err := imp.store.SetConversationTitle(ctx, sourceID, convID, title); err != nil {
+					return fmt.Errorf("name chat %s: %w", ch.ID, err)
+				}
+			}
+		}
+		if retention == conversationpolicy.Skip {
+			continue
+		}
 		since := state.ChatCursor(ch.ID)
 		msgs, pageTruncated, fetchErr := imp.client.ListChatMessages(ctx, ch.ID, chatQuerySince(since), opts.Limit)
 		if fetchErr != nil {
@@ -319,6 +349,11 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if since != "" {
 			maxTime, _ = time.Parse(time.RFC3339Nano, since)
 		}
+
+		drop, err := imp.droppedMessages(ctx, retention, sourceID, convID, msgs, func(id string) string { return chatSourceMessageID(ch.ID, id) })
+		if err != nil {
+			return err
+		}
 		var convCount int
 		var persistedIDs []int64
 		for i := range msgs {
@@ -326,6 +361,12 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 				break
 			}
 			gm := &msgs[i]
+			if drop[gm.ID] {
+				if gm.LastModifiedDateTime.After(maxTime) {
+					maxTime = gm.LastModifiedDateTime.UTC()
+				}
+				continue
+			}
 			messageID, added, perr := imp.persistMessage(ctx, convID, sourceID, chatSourceMessageID(ch.ID, gm.ID), gm, chatOpts, sum, toRecips)
 			if added {
 				sum.MessagesAdded++
@@ -366,7 +407,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		// Resolve direct replies after every fetched parent has been persisted;
 		// Graph may return the child first.
 		for i := range msgs {
-			if msgs[i].ReplyToID != "" {
+			if !drop[msgs[i].ID] && msgs[i].ReplyToID != "" {
 				if err := imp.store.SetReplyToContext(ctx, sourceID, chatSourceMessageID(ch.ID, msgs[i].ID), chatSourceMessageID(ch.ID, msgs[i].ReplyToID)); err != nil {
 					return err
 				}
@@ -379,11 +420,10 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if err != nil {
 			return err
 		}
-		if !wasFull && full && merr == nil {
+		if retention != conversationpolicy.Full && full && merr == nil {
 			imp.resolveRosterMembers(ctx, convID, members)
 		}
-		truncated := pageTruncated || (opts.Limit > 0 && convCount < len(msgs))
-		if chatComplete && !truncated && !maxTime.IsZero() {
+		if chatComplete && !pageTruncated && !maxTime.IsZero() {
 			state.SetChatCursor(ch.ID, maxTime.Format(time.RFC3339Nano))
 		}
 		imp.enqueueEmbeddings(ctx, opts, sum, persistedIDs)
@@ -407,8 +447,23 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 	return nil
 }
 
+// The address used to sign in can be an alias of the roster address.
+func chatMemberTitle(members []ChatMember, self string) string {
+	var names []string
+	for _, m := range members {
+		if m.UserID == self {
+			continue
+		}
+		if name := strings.TrimSpace(m.DisplayName); name != "" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return strings.Join(names, ", ")
+}
+
 func chatLabel(ch Chat) string {
-	if topic := strings.TrimSpace(textutil.SanitizeTerminal(ch.Topic)); topic != "" {
+	if topic := strings.TrimSpace(textutil.SanitizeTerminal(ch.Topic)); topic != "" && ch.ID != SelfChatID {
 		return topic
 	}
 	chatType := strings.ReplaceAll(conversationType(ch.ChatType), "_", " ")
@@ -470,7 +525,7 @@ func (imp *Importer) selfChat(ctx context.Context, email string) ([]Chat, []Chat
 		return nil, nil, nil, nil
 	}
 	members, rosterErr := imp.selfChatRoster(ctx, page, email)
-	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne"}}, members, rosterErr, nil
+	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne", Topic: "Notes to self"}}, members, rosterErr, nil
 }
 
 // selfChatRoster finds the self chat's sole member in the first user-authored
@@ -571,7 +626,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 				return err
 			}
-			wasFull, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+			retention, err := roomretention.Tier(ctx, imp.store, convID)
 			if err != nil {
 				return err
 			}
@@ -581,6 +636,9 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				}
 			}
 
+			if retention == conversationpolicy.Skip {
+				continue
+			}
 			prevDelta := state.ChannelDelta(key)
 			var newDelta string
 			channelComplete := true
@@ -755,6 +813,10 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 
 			// Phase 1: persist collected messages, respecting the per-conversation
 			// limit. Track messages with ReplyToID for the linking phase.
+			drop, err := imp.droppedMessages(ctx, retention, sourceID, convID, collected, func(id string) string { return channelSourceMessageID(team.ID, ch.ID, id) })
+			if err != nil {
+				return err
+			}
 			var toLink []ChatMessage
 			convCount := 0
 			var persistedIDs []int64
@@ -768,6 +830,9 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 					break
 				}
 				gm := &collected[i]
+				if drop[gm.ID] {
+					continue
+				}
 				messageID, added, perr := imp.persistMessage(ctx, convID, sourceID, channelSourceMessageID(team.ID, ch.ID, gm.ID), gm, channelOpts, sum, nil)
 				if added {
 					sum.MessagesAdded++
@@ -790,11 +855,21 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			// Phase 2: link replies to their parents. All persisted messages are
 			// now in the store, so SetReplyTo will always find the parent regardless
 			// of the order they appeared in the collected batch.
+			linkFailed := false
 			for i := range toLink {
 				if serr := imp.store.SetReplyToContext(ctx, sourceID,
 					channelSourceMessageID(team.ID, ch.ID, toLink[i].ID),
 					channelSourceMessageID(team.ID, ch.ID, toLink[i].ReplyToID)); serr != nil {
-					sum.Errors++
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					linkFailed = true
+				}
+			}
+			if linkFailed {
+				newDelta = ""
+				if err := imp.recordChannelError(ctx, syncID, key, title, "link reply", errors.New("database could not save the link to the parent message"), opts.Progress, sum); err != nil {
+					return err
 				}
 			}
 			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
@@ -804,11 +879,11 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if err != nil {
 				return err
 			}
-			if !wasFull && full && roster.err == nil {
+			if retention != conversationpolicy.Full && full && roster.err == nil {
 				imp.resolveRosterMembers(ctx, convID, roster.members)
 			}
 
-			// A canceled reply link or auxiliary write only counts as an
+			// A canceled auxiliary write only counts as an
 			// item error. Stop before the delta advances: a checkpoint past
 			// those messages would never re-collect them.
 			if err := ctx.Err(); err != nil {
@@ -967,6 +1042,7 @@ func (imp *Importer) resolveChatRoster(ctx context.Context, chatID string) *memb
 
 func (imp *Importer) resolveRosterMembers(ctx context.Context, convID int64, members []ChatMember) []int64 {
 	ids := make([]int64, 0, len(members))
+	imp.res.noteRoster(members)
 	for _, m := range members {
 		pid, rerr := imp.res.resolveMember(ctx, m, convID)
 		if rerr != nil || pid == 0 {
@@ -1097,6 +1173,13 @@ func (imp *Importer) refreshMembership(
 		return unknownMembership
 	}
 	roster := resolver.forConversation(ctx, ref, sum)
+	if roster.err == nil && imp.res.self == "" {
+		// The members cannot be told apart without knowing the user.
+		if imp.res.self, err = imp.client.CurrentUserID(ctx); err != nil {
+			sum.Errors++
+			roster = &memberRoster{err: err}
+		}
+	}
 	if err := imp.recordRosterOutcome(ctx, ref.ConversationID, roster); err != nil {
 		sum.Errors++
 		return unknownMembership
@@ -1141,11 +1224,6 @@ func (imp *Importer) recordDeletionFailure(ctx context.Context, sum *ImportSumma
 
 // persistMessage returns the internal ID and whether the message is new.
 func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64, sourceMessageID string, gm *ChatMessage, opts ImportOptions, sum *ImportSummary, toRecips []recipientRef) (int64, bool, error) {
-	if gm.DeletedDateTime == nil {
-		if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, sourceMessageID); err != nil {
-			return 0, false, err
-		}
-	}
 	exists, err := imp.store.MigrateSourceMessageID(ctx, sourceID, convID, gm.ID, sourceMessageID)
 	if err != nil {
 		return 0, false, err
@@ -1158,6 +1236,9 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 			return 0, false, errDeletionUnsaved
 		}
 		return 0, false, nil
+	}
+	if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, sourceMessageID); err != nil {
+		return 0, false, err
 	}
 	msg, text, markup := mapMessage(gm, convID, sourceID, sourceMessageID)
 	if gm.From != nil {
@@ -1313,7 +1394,9 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	}
 	// Store attachment[] refs (reference/file/card) that carry a content URL.
 	for _, att := range gm.Attachments {
-		if att.ContentURL == "" {
+		// Senders choose this value. Anything but a web link would look like the
+		// path of an archived file.
+		if !store.IsURLStoragePath(att.ContentURL) {
 			continue
 		}
 		attachmentID := att.ID
@@ -1372,13 +1455,19 @@ func dedupRecipients(ids []int64, names []string) ([]int64, []string) {
 // hostedRe matches absolute hostedContents $value URLs embedded in Teams HTML bodies.
 var hostedRe = regexp.MustCompile(`https?://[^"'\s)]+/hostedContents/[^"'\s)]+/\$value`)
 
+// hostedPathRe matches the Graph path of one inline image, with or without the
+// version segment. Message text is written by other people, so nothing else may
+// be requested with the account's token.
+var hostedPathRe = regexp.MustCompile(`^(/v1\.0)?/(chats/[^/?#%]+|teams/[^/?#%]+/channels/[^/?#%]+)/messages/[^/?#%]+(/replies/[^/?#%]+)?/hostedContents/[^/?#%]+/\$value$`)
+
 // hostedFetchPath rewrites an absolute Graph hostedContents URL to a path
 // relative to baseURL, so the client fetches it against the configured host
 // (production Graph or an httptest server) WITHOUT duplicating baseURL's
 // version segment. The stored URLs are absolute and version-qualified
 // (".../v1.0/chats/.../hostedContents/.../$value"); since the client already
 // prepends baseURL (".../v1.0"), passing u.Path verbatim yields
-// ".../v1.0/v1.0/..." and 404s every fetch. Returns "" if rawURL is unparseable.
+// ".../v1.0/v1.0/..." and 404s every fetch. Returns "" if rawURL is not on
+// that host. Check the path with isHostedImagePath before a request.
 func hostedFetchPath(baseURL, rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -1406,6 +1495,10 @@ func hostedFetchPath(baseURL, rawURL string) string {
 		p += "?" + u.RawQuery
 	}
 	return p
+}
+
+func isHostedImagePath(p string) bool {
+	return hostedPathRe.MatchString(p) && path.Clean(p) == p
 }
 
 // downloadInlineImages scans bodyHTML for Graph hostedContents $value URLs and
@@ -1450,11 +1543,17 @@ func (imp *Importer) downloadInlineImages(ctx context.Context, messageID int64, 
 		fetchPath := hostedFetchPath(imp.client.BaseURL(), raw)
 		if fetchPath == "" {
 			sum.Errors++
-			return false
+			replacementComplete = false
+			continue
 		}
 		sourceAttachmentID := "teams:inline:" + fetchPath
 		if previous, ok := existing[sourceAttachmentID]; ok && previous.ContentHash != "" {
 			refs = append(refs, previous)
+			continue
+		}
+		if !isHostedImagePath(fetchPath) {
+			sum.Errors++
+			replacementComplete = false
 			continue
 		}
 		marker := store.AttachmentRef{
@@ -1544,4 +1643,49 @@ func messageCount(n int) string {
 		return "1 message"
 	}
 	return fmt.Sprintf("%d messages", n)
+}
+
+// Graph can return replies before their roots. Check both the batch and
+// stored roots, including IDs from before room-qualified keys.
+func (imp *Importer) droppedMessages(ctx context.Context, tier conversationpolicy.Tier, sourceID, room int64, msgs []ChatMessage, key func(string) string) (map[string]bool, error) {
+	drop := map[string]bool{}
+	if tier != conversationpolicy.Stub || len(msgs) == 0 {
+		return drop, nil
+	}
+	owners, err := roomretention.OwnerIDs(ctx, imp.store, sourceID, "teams")
+	if err != nil {
+		return nil, err
+	}
+	owners[imp.res.self] = true
+	for id := range owners {
+		owners[store.NormalizeIdentifierForCompare(id)] = true
+	}
+	isOwner := func(id string) bool { return owners[store.NormalizeIdentifierForCompare(id)] }
+	mine := func(set *IdentitySet) bool { return set != nil && set.User != nil && isOwner(set.User.ID) }
+	own := map[string]bool{}
+	var ids []string
+	for i := range msgs {
+		m := &msgs[i]
+		own[m.ID] = mine(m.From)
+		ids = append(ids, m.ID, key(m.ID))
+		if m.ReplyToID != "" {
+			ids = append(ids, m.ReplyToID, key(m.ReplyToID))
+		}
+	}
+	stored, err := roomretention.StoredOwnership(ctx, imp.store, sourceID, room, ids, "teams", isOwner)
+	if err != nil {
+		return nil, err
+	}
+	for i := range msgs {
+		m := &msgs[i]
+		_, legacy := stored[m.ID]
+		_, exists := stored[key(m.ID)]
+		parent := m.ReplyToID
+		if legacy || exists || own[m.ID] || (parent != "" && (own[parent] || stored[parent] || stored[key(parent)])) || isOwner(m.quotedUser()) ||
+			slices.ContainsFunc(m.Mentions, func(mention Mention) bool { return mine(mention.Mentioned) }) {
+			continue
+		}
+		drop[m.ID] = true
+	}
+	return drop, nil
 }

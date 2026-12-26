@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/fileutil"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
 	"go.kenn.io/msgvault/internal/query"
@@ -34,6 +37,10 @@ func publishMCPRecoveryDaemon(t *testing.T, cfg *config.Config, count int) *http
 		assert.Equal(t, cfg.Server.AuthenticationKey(), r.Header.Get("X-Api-Key"))
 		w.Header().Set("Content-Type", "application/json")
 		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"status": "ok", "api_schema_version": api.APISchemaVersion}))
+	})
+	mux.HandleFunc("/api/v1/cli/accounts", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"accounts": []any{}}))
 	})
 	mux.HandleFunc("/api/v1/stats", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -59,7 +66,7 @@ func TestMCPLocalRecoveryUsesCurrentRuntime(t *testing.T) {
 	cfg.Server.DaemonAutoStart = new(false)
 	ctx := withStoreResolverConfig(t, cfg)
 	initial := publishMCPRecoveryDaemon(t, cfg, 1)
-	client, info, err := openMCPHTTPStore(ctx)
+	client, info, err := openMCPHTTPStore(ctx, nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	assertions.Equal(HTTPStoreLocalDaemon, info.Kind)
@@ -105,6 +112,69 @@ func TestMCPHTTPRecoveryUpdatesStatusBackendURL(t *testing.T) {
 	require.ErrorIs(t, mcpCmd.RunE(mcpCmd, nil), stopped)
 }
 
+func TestMCPHTTPStopsWhenTheOwnerReplacedTheKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string
+		ownKey              bool
+		stops               bool
+	}{
+		{"replaced", "old-key", "new-key", false, true},
+		{"first key", "", "new-key", false, true},
+		{"same key", "old-key", "old-key", false, false},
+		{"listener with a key of its own", "old-key", "new-key", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearServerKeyEnvironment(t)
+			cfg := lifecycleTestConfig(t.TempDir())
+			cfg.Server.DaemonAutoStart = new(false)
+			t.Setenv("MSGVAULT_HOME", cfg.HomeDir)
+			writeKey := func(key string) {
+				t.Helper()
+				if key != "" {
+					path := filepath.Join(cfg.Data.DataDir, "tokens", "server-api-key")
+					require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+					require.NoError(t, fileutil.SecureReplaceFile(path, []byte(key), 0o600))
+				}
+				require.NoError(t, cfg.ResolveServerKey())
+				require.Equal(t, key, cfg.Server.AuthenticationKey(), "test setup")
+			}
+			writeKey(tc.before)
+			initial := publishMCPRecoveryDaemon(t, cfg, 1)
+			flags := map[string]string{}
+			if tc.ownKey {
+				t.Setenv("MCP_TEST_INBOUND_KEY", "inbound-key")
+				flags["http-token-env"] = "MCP_TEST_INBOUND_KEY"
+			}
+			setMCPTokenTestFlags(t, flags)
+			mcpHTTPAddr = "127.0.0.1:0"
+			previous := serveMCPHTTPWithOptions
+			t.Cleanup(func() { serveMCPHTTPWithOptions = previous })
+			serveMCPHTTPWithOptions = func(ctx context.Context, opts mcpserver.ServeOptions, _ mcpserver.HTTPOptions) error {
+				initial.Close()
+				writeKey(tc.after)
+				publishMCPRecoveryDaemon(t, cfg, 9)
+				stats, err := opts.Engine.GetTotalStats(ctx, query.StatsOptions{})
+				if !tc.stops {
+					require.NoError(t, err)
+					assert.Equal(t, int64(9), stats.MessageCount)
+					require.NoError(t, ctx.Err())
+					return nil
+				}
+				require.Error(t, err, "a caller with the old key gets nothing from the new daemon")
+				require.Error(t, ctx.Err(), "the listener stops")
+				return nil
+			}
+			mcpCmd.SetContext(withStoreResolverConfig(t, cfg))
+			err := mcpCmd.RunE(mcpCmd, nil)
+			if tc.stops {
+				require.ErrorIs(t, err, errMCPServerKeyChanged)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestMCPLocalRecoveryHonorsDisabledAutostart(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
@@ -112,7 +182,7 @@ func TestMCPLocalRecoveryHonorsDisabledAutostart(t *testing.T) {
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Server.DaemonAutoStart = new(false)
 	initial := publishMCPRecoveryDaemon(t, cfg, 1)
-	client, _, err := openMCPHTTPStore(withStoreResolverConfig(t, cfg))
+	client, _, err := openMCPHTTPStore(withStoreResolverConfig(t, cfg), nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	initial.Close()
@@ -133,7 +203,7 @@ func TestMCPRecoveryLeavesConfiguredRemoteFixed(t *testing.T) {
 	initial := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(initial.Close)
 	cfg.Remote = config.RemoteConfig{URL: initial.URL, AllowInsecure: true}
-	client, info, err := openMCPHTTPStore(withStoreResolverConfig(t, cfg))
+	client, info, err := openMCPHTTPStore(withStoreResolverConfig(t, cfg), nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	assertions.Equal(HTTPStoreConfiguredRemote, info.Kind)
@@ -162,7 +232,7 @@ func TestMCPLocalRecoveryStartsReplacementDaemon(t *testing.T) {
 	initial := publishMCPRecoveryDaemon(t, cfg, 1)
 	ctx := withStoreResolverConfig(t, cfg)
 	invocationFromContext(ctx).options = invocationOptions{cfgFile: path, cfgFileChanged: true}
-	client, _, err := openMCPHTTPStore(ctx)
+	client, _, err := openMCPHTTPStore(ctx, nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	initial.Close()
@@ -240,7 +310,7 @@ func TestMCPStoreFailsFastOnOperationInProgress(t *testing.T) {
 	_, err := daemonRuntimeStore(cfg.Data.DataDir).Write(rt.Record)
 	requirements.NoError(err)
 
-	client, _, err := openMCPHTTPStore(withStoreResolverConfig(t, cfg))
+	client, _, err := openMCPHTTPStore(withStoreResolverConfig(t, cfg), nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 
@@ -250,4 +320,152 @@ func TestMCPStoreFailsFastOnOperationInProgress(t *testing.T) {
 	requirements.True(ok, "expected OperationInProgressError, got %T: %v", err, err)
 	assertions.Equal("msgvault activity has been running for 9m26s", busy.Message)
 	assertions.Equal(1, hits, "MCP client must not retry operation_in_progress")
+}
+
+func mcpUpgradeFixture(t *testing.T) (*config.Config, *daemonOwnerLock, *httptest.Server) {
+	t.Helper()
+	clearServerKeyEnvironment(t)
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = t.TempDir()
+	lock, err := tryAcquireDaemonOwnerLock(cfg.Data.DataDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, lock.Close()) })
+	withTestVersion(t, "v1.0.0")
+	old := publishMCPRecoveryDaemon(t, cfg, 1)
+	withTestVersion(t, "v1.1.0")
+	return cfg, lock, old
+}
+
+func TestMCPConnectsDuringDaemonUpgrade(t *testing.T) {
+	cfg, lock, old := mcpUpgradeFixture(t)
+	stopping, release := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithTimeout(withStoreResolverConfig(t, cfg), 10*time.Second)
+	defer cancel()
+	stubStopDaemonRuntimeForUpgrade(t, func(config.Config, *DaemonRuntime, *slog.Logger) error {
+		close(stopping)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		old.Close()
+		removeDaemonRuntime(cfg.Data.DataDir)
+		return lock.Close()
+	})
+	stubStartServeBackgroundProcess(t, func(*config.Config, backgroundServeStartOptions) (*backgroundServeProcess, error) {
+		return &backgroundServeProcess{PID: os.Getpid(), Wait: make(chan error)}, nil
+	})
+	stubWaitForBackgroundServeReady(t, func(context.Context, string, <-chan error, time.Duration) (*DaemonRuntime, bool, error) {
+		// The replacement restarts before the first tool call reaches it.
+		first := publishMCPRecoveryDaemon(t, cfg, 1)
+		rt := findDaemonRuntime(ctx, cfg.Data.DataDir)
+		publishMCPRecoveryDaemon(t, cfg, 4321)
+		first.Close()
+		return rt, true, nil
+	})
+	cmd := &cobra.Command{Use: "mcp"}
+	cmd.SetContext(ctx)
+	previous := serveMCPStdioWithOptions
+	defer func() { serveMCPStdioWithOptions = previous }()
+	serveMCPStdioWithOptions = func(ctx context.Context, opts mcpserver.ServeOptions) error {
+		session, closeSession := archiveMCPSession(t, opts)
+		defer closeSession()
+		require.Contains(t, mcpDraftToolNames(t, session), "get_stats")
+		select {
+		case <-stopping:
+		case <-ctx.Done():
+			require.NoError(t, ctx.Err())
+		}
+		result := make(chan *sdkmcp.CallToolResult, 1)
+		go func() {
+			r, err := session.CallTool(ctx, &sdkmcp.CallToolParams{Name: "get_stats"})
+			assert.NoError(t, err)
+			result <- r
+		}()
+		close(release)
+		r := <-result
+		require.NotNil(t, r)
+		assert.Contains(t, mcpDraftResultText(t, r), "4321")
+		return nil
+	}
+	require.NoError(t, mcpCmd.RunE(cmd, nil))
+}
+
+func TestMCPDaemonUpgradeFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		disconnect bool
+	}{
+		{"while connected", false},
+		{"after disconnect", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, _ := mcpUpgradeFixture(t)
+			ctx, cancel := context.WithTimeout(withStoreResolverConfig(t, cfg), 10*time.Second)
+			defer cancel()
+			stopping, fail := make(chan struct{}), make(chan struct{})
+			failure := errors.New("cannot stop old daemon")
+			stubStopDaemonRuntimeForUpgrade(t, func(config.Config, *DaemonRuntime, *slog.Logger) error {
+				close(stopping)
+				select {
+				case <-fail:
+					return failure
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+			cmd := &cobra.Command{Use: "mcp"}
+			cmd.SetContext(ctx)
+			previous := serveMCPStdioWithOptions
+			t.Cleanup(func() { serveMCPStdioWithOptions = previous })
+			serveMCPStdioWithOptions = func(ctx context.Context, _ mcpserver.ServeOptions) error {
+				select {
+				case <-stopping:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				if tc.disconnect {
+					defer close(fail)
+					return nil
+				}
+				close(fail)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			err := mcpCmd.RunE(cmd, nil)
+			require.ErrorIs(t, err, failure)
+			assert.ErrorContains(t, err, "open daemon")
+		})
+	}
+}
+
+func TestMCPDaemonUpgradeRequiresOlderOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		setup   func(*testing.T, *config.Config, *daemonOwnerLock)
+		pending bool
+	}{
+		{"probe proves older owner despite start time mismatch", func(t *testing.T, _ *config.Config, _ *daemonOwnerLock) {
+			t.Helper()
+			stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return 1000, true })
+		}, true},
+		{"restart disabled", func(_ *testing.T, cfg *config.Config, _ *daemonOwnerLock) {
+			cfg.Server.DaemonAutoRestart = config.DaemonAutoRestartNever
+		}, false},
+		{"current version", func(t *testing.T, _ *config.Config, _ *daemonOwnerLock) {
+			t.Helper()
+			withTestVersion(t, "v1.0.0")
+		}, false},
+		{"older record without owner lock", func(t *testing.T, _ *config.Config, lock *daemonOwnerLock) {
+			t.Helper()
+			require.NoError(t, lock.Close())
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, lock, _ := mcpUpgradeFixture(t)
+			tc.setup(t, cfg, lock)
+			assert.Equal(t, tc.pending, mcpDaemonUpgradePending(t.Context(), cfg))
+		})
+	}
 }

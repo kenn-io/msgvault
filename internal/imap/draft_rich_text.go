@@ -8,7 +8,9 @@ import (
 	"html"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/aymanbagabas/go-udiff"
@@ -22,7 +24,9 @@ type draftTextSpan struct {
 	value              string
 	block              string
 	layout             bool
+	inList             bool
 	linkAddress        bool
+	boldStart, boldEnd int // outermost tags of a bold word; boldEnd 0 means none
 	nonBreakingSpaces  []int
 	positions          []int
 	edits              []udiff.Edit
@@ -73,6 +77,39 @@ func paragraphBreak(gap, leftBlock, rightBlock string) bool {
 		}
 	}
 	return true
+}
+
+var (
+	draftLeadingInlineEnds    = regexp.MustCompile(`(?i)^(?:\s*</(?:b|strong|i|em|u|s|span|font|a)\s*>)*`)
+	draftTrailingInlineStarts = regexp.MustCompile(`(?i)(?:<(?:b|strong|i|em|u|s|span|font|a)(?:\s[^<>]*)?>\s*)*$`)
+)
+
+// appendDraftBreak adds a layout span for the newlines between the last text
+// span and the text at the end of plain, where before is the HTML preceding that
+// text. Bold markers in plain and inline tags in the HTML stay outside the span.
+func appendDraftBreak(spans []draftTextSpan, before, plain string, from int, block string) []draftTextSpan {
+	gap := strings.TrimLeft(plain[from:], "*")
+	from = len(plain) - len(gap)
+	gap = strings.TrimRight(gap, "*")
+	if len(spans) == 0 || !strings.Contains(gap, "\n") || strings.TrimSpace(gap) != "" {
+		return spans
+	}
+	prev := spans[len(spans)-1]
+	markup := before[prev.htmlEnd:]
+	start := len(draftLeadingInlineEnds.FindString(markup))
+	end := draftTrailingInlineStarts.FindStringIndex(markup)[0]
+	if !paragraphBreak(markup[start:end], prev.block, block) {
+		return spans
+	}
+	return append(spans, draftTextSpan{start: from, end: from + len(gap), htmlStart: prev.htmlEnd + start, htmlEnd: prev.htmlEnd + end, value: gap, layout: true})
+}
+
+// draftDeletesBlankAfter reports whether the deletion covering the text that
+// ends at offset at also removes a blank line after it.
+func draftDeletesBlankAfter(plain string, at int, edits []udiff.Edit) bool {
+	return slices.ContainsFunc(edits, func(e udiff.Edit) bool {
+		return e.Start < at && at <= e.End && strings.Contains(plain[at:e.End], "\n\n")
+	})
 }
 
 // terminalDraftBreak finds a single trailing break without removing its wrappers.
@@ -209,6 +246,29 @@ func (m *draftTextMatcher) match(from int, value string) (int, []int) {
 	return start, positions
 }
 
+// matchItem matches value like match, but starts a new list item's search past
+// its marker, so that text such as "1" isn't found in the marker itself.
+func (m *draftTextMatcher) matchItem(from int, value string, bold, item, inList bool, after string) (int, []int) {
+	skip := 0
+	if item && strings.TrimSpace(value) != "" {
+		rest := "\n" + m.plain[from:]
+		if loc := draftListMarkers.FindStringIndex(rest); loc != nil && draftDecorationOnly(rest[:loc[0]], bold, false) {
+			skip = loc[1] - 2 // Drop the added newline and keep the marker's space.
+		}
+	}
+	offset, positions := m.match(from+skip, value)
+	if skip > 0 && inList && (offset < 0 || !draftDecorationOnly(m.plain[from:from+skip+offset], bold, true)) {
+		line, _, _ := strings.Cut(msgmime.StripHTML(collapseDraftText(draftListTag.Split(after, 2)[0], nil)), "\n") // a list tag also ends the line
+		if len(strings.Fields(line)) > 1 {
+			return m.match(from, value)
+		}
+	}
+	if offset < 0 {
+		return -1, nil
+	}
+	return skip + offset, positions
+}
+
 // Preserve significant inserted spaces in HTML, including at text-node edges.
 func draftHTMLText(value string, before, after byte) string {
 	var out strings.Builder
@@ -229,9 +289,20 @@ func draftHTMLText(value string, before, after byte) string {
 	return out.String()
 }
 
+// Inline tags that enclose nothing, so never nest text.
+var draftVoidTags = []string{"area", "base", "col", "embed", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+
+var draftListTag = regexp.MustCompile(`(?i)</?(?:li|ul|ol)\b`)
+var draftListMarkers = regexp.MustCompile(`\n[ \t]*(?:-|[0-9]+\.) `)
 var draftPlainDecorations = regexp.MustCompile(`(?m)<https?://[^>\s]+>|\[image: [^\]\r\n]*\]|^\s*>+ ?|^-- ?$`)
 
-func draftDecorationOnly(gap string) bool {
+func draftDecorationOnly(gap string, bold, list bool) bool {
+	if bold {
+		gap = strings.ReplaceAll(gap, "*", "")
+	}
+	if list {
+		gap = draftListMarkers.ReplaceAllString("\n"+gap, "\n")
+	}
 	return strings.TrimSpace(draftPlainDecorations.ReplaceAllString(gap, "")) == ""
 }
 
@@ -310,14 +381,17 @@ func isDisplayedLinkAddress(href, text string) bool {
 // Change only text tokens covered by an edit. Unchanged tags, attributes,
 // quotations and entities remain byte-identical in the decoded HTML.
 func editDraftHTML(original, plain, edited string) (string, error) {
-	plain = strings.ReplaceAll(plain, "\r\n", "\n")
+	plain, saved := strings.ReplaceAll(plain, "\r\n", "\n"), edited
 	edited = strings.ReplaceAll(edited, "\r\n", "\n")
 	var spans []draftTextSpan
 	tok := xhtml.NewTokenizer(strings.NewReader(original))
 	plainAt, htmlAt := 0, 0
 	matcher := newDraftTextMatcher(plain)
 	hidden := ""
-	emptyAt := -1
+	listDepth := 0
+	var boldGap, listGap bool
+	emptyAt, firstList := len(original), -1 // firstList: the outermost list opened before any text
+	run, runDepth, runStart := "", 0, 0     // the open inline tags; # in run marks text
 	prevTag := ""
 	afterBodyClose := false
 	type blockFrame struct {
@@ -355,6 +429,16 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			name, hasAttr := tok.TagName()
 			tag := string(name)
 			prevTag = tag
+			if hidden == "" && (tag == "b" || tag == "strong") {
+				boldGap = true
+			}
+			listGap = listGap || (hidden == "" && tag == "li" && kind == xhtml.StartTagToken)
+			if hidden == "" && (tag == "ul" || tag == "ol") && kind == xhtml.StartTagToken {
+				if listDepth == 0 && len(spans) == 0 {
+					firstList = start
+				}
+				listDepth++
+			}
 			if tag == "body" {
 				afterBodyClose = false
 			}
@@ -378,20 +462,35 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if hidden == "" && kind == xhtml.StartTagToken && (tag == "p" || tag == "div") {
 				blockStack = append(blockStack, blockFrame{name: tag, raw: original[start:htmlAt]})
 			}
-			if hidden == "" && emptyAt < 0 && tag == "br" {
+			if hidden == "" && emptyAt == len(original) && tag == "br" {
 				emptyAt = start
 			}
 			if hidden == "" && (tag == "head" || tag == "script" || tag == "style") {
 				hidden = tag
 			}
+			if hidden == "" && !isBlockOrStructuralTag(tag) && !slices.Contains(draftVoidTags, tag) {
+				if runDepth == 0 {
+					runStart, run = start, ""
+				}
+				runDepth++
+			}
+			if runDepth > 0 && len(run) <= len("strong a # ") { // longer can't match
+				run += tag + " "
+			}
 		case xhtml.EndTagToken:
 			name, _ := tok.TagName()
 			tag := string(name)
 			prevTag = tag
+			if hidden == "" && (tag == "b" || tag == "strong") {
+				boldGap = true
+			}
+			if hidden == "" && (tag == "ul" || tag == "ol") && listDepth > 0 {
+				listDepth--
+			}
 			if tag == "body" {
 				afterBodyClose = true
 			}
-			if hidden == "" && emptyAt < 0 {
+			if hidden == "" && emptyAt == len(original) {
 				switch tag {
 				case "span", "b", "strong", "i", "em", "div", "p", "body":
 					emptyAt = start
@@ -412,12 +511,21 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 				}
 				link = nil
 			}
+			if hidden == "" && runDepth > 0 && !isBlockOrStructuralTag(tag) && !slices.Contains(draftVoidTags, tag) {
+				runDepth--
+				if n := len(spans); runDepth == 0 && n > 0 && spans[n-1].htmlStart >= runStart && strings.HasPrefix(run, tag+" ") && slices.Contains([]string{"b # ", "strong # ", "a b # ", "b a # ", "a strong # ", "strong a # "}, run) { // bold alone, or with its own link
+					spans[n-1].boldStart, spans[n-1].boldEnd = runStart, htmlAt
+				}
+			}
 			if tag == hidden {
 				hidden = ""
 			}
 		case xhtml.TextToken:
 			if hidden != "" {
 				continue
+			}
+			if runDepth > 0 && len(run) <= len("strong a # ") { // longer can't match
+				run += "# "
 			}
 			decoded := string(tok.Text())
 			if link != nil {
@@ -438,7 +546,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 					continue
 				}
 			}
-			offset, positions := matcher.match(plainAt, value)
+			offset, positions := matcher.matchItem(plainAt, value, boldGap, listGap, listDepth > 0, original[start:])
 			if offset < 0 {
 				if strings.TrimSpace(value) != "" {
 					return "", errors.New("draft text and HTML alternatives differ")
@@ -446,18 +554,13 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 				continue
 			}
 			at := plainAt + offset
-			if !draftDecorationOnly(plain[plainAt:at]) {
+			if !draftDecorationOnly(plain[plainAt:at], boldGap, listGap) {
 				return "", errors.New("draft text and HTML alternatives differ")
 			}
+			boldGap, listGap = false, false
 			block := currentBlock()
-			if gap := plain[plainAt:at]; len(spans) > 0 && strings.Contains(gap, "\n") && strings.TrimSpace(gap) == "" {
-				prev := spans[len(spans)-1]
-				base := prev.htmlEnd
-				if paragraphBreak(original[base:start], prev.block, block) {
-					spans = append(spans, draftTextSpan{start: plainAt, end: at, htmlStart: base, htmlEnd: start, value: gap, layout: true})
-				}
-			}
-			span := draftTextSpan{start: at, end: at + len(positions) - 1, positions: positions, htmlStart: start, htmlEnd: htmlAt, value: decoded, block: block}
+			spans = appendDraftBreak(spans, original[:start], plain[:at], plainAt, block)
+			span := draftTextSpan{start: at, end: at + len(positions) - 1, positions: positions, htmlStart: start, htmlEnd: htmlAt, value: decoded, block: block, inList: listDepth > 0}
 			if decoded != value {
 				for offset, r := range decoded {
 					if r == '\u00a0' {
@@ -475,7 +578,6 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	// A final explicit <br> represents a real newline; otherwise a terminal
 	// newline may be the MIME serializer's CRLF and has no HTML counterpart.
 	if strings.HasSuffix(plain, "\n") {
-		mapped := false
 		if len(spans) > 0 && plain[plainAt:] == "\n" {
 			base := spans[len(spans)-1].htmlEnd
 			start, end, ok := terminalDraftBreak(original[base:])
@@ -485,27 +587,52 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if ok {
 				spans = append(spans, draftTextSpan{start: plainAt, end: len(plain), htmlStart: base + start, htmlEnd: base + end, value: "\n", layout: true})
 				plainAt = len(plain)
-				mapped = true
 			}
 		}
-		if !mapped && plainAt < len(plain) {
+		if plainAt < len(plain) {
 			plain = strings.TrimSuffix(plain, "\n")
 			edited = strings.TrimSuffix(edited, "\n")
 		}
+	} else if len(edited) < len(plain) {
+		edited = strings.TrimSuffix(edited, "\n")
 	}
-	edits := udiff.Strings(plain, edited)
-	if !draftDecorationOnly(plain[plainAt:]) {
+	edits, deletingLines := draftEdits(plain, edited)
+	if !draftDecorationOnly(plain[plainAt:], boldGap, listGap) {
 		return "", errors.New("draft text and HTML alternatives differ")
 	}
 	if len(edits) == 0 {
 		return original, nil
 	}
-	if plain == "" && emptyAt >= 0 && strings.TrimSpace(msgmime.StripHTML(original)) == "" {
+	if plain == "" && strings.TrimSpace(msgmime.StripHTML(original)) == "" {
 		return original[:emptyAt] + draftHTMLText(edited, 0, 0) + original[emptyAt:], nil
 	}
+	formatting := errors.New("this edit touches formatting; make it in your mail client")
 	delta := 0
 	for _, edit := range edits {
 		i := sort.Search(len(spans), func(i int) bool { return spans[i].end > edit.Start })
+		if deletingLines {
+			if strings.Contains(plain[edit.Start:edit.End], "[image: ") {
+				return "", formatting
+			}
+			// Line deletions can span unmapped separators and formatting markers.
+			removed := false
+			for ; i < len(spans) && spans[i].start < edit.End; i++ {
+				span := &spans[i]
+				if span.layout && !strings.HasPrefix(strings.ToLower(original[span.htmlStart:span.htmlEnd]), "<br") {
+					continue
+				}
+				start, end := max(edit.Start, span.start), min(edit.End, span.end)
+				if span.linkAddress && (start != span.start || end != span.end) {
+					return "", errors.New("edit changes a link address")
+				}
+				span.edits = append(span.edits, udiff.Edit{Start: start - span.start, End: end - span.start})
+				removed = removed || !span.layout
+			}
+			if !removed {
+				return "", formatting
+			}
+			continue
+		}
 		// An insertion at the beginning of a displayed address may extend it,
 		// even when the preceding span is outside the link.
 		if edit.Start == edit.End && i < len(spans) && spans[i].start == edit.Start && spans[i].linkAddress {
@@ -526,6 +653,33 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			}
 		}
 		delta += len(edit.New) - (edit.End - edit.Start)
+		// Words beside a bold word, and lines above an opening list, go outside their tags.
+		if edit.Start == edit.End {
+			// A diff may put " new" ahead of " *" after a list marker; read it as "new " at the marker.
+			if i < len(spans) && spans[i].start == edit.Start+2 && plain[edit.Start:spans[i].start] == " *" && strings.HasPrefix(edit.New, " ") {
+				edit = udiff.Edit{Start: edit.Start + 1, End: edit.Start + 1, New: edit.New[1:] + " "}
+			}
+			at, inList := -1, false
+			if !strings.Contains(edit.New, "*") {
+				if i > 0 && spans[i-1].boldEnd > 0 && !spans[i-1].linkAddress && (i == len(spans) || spans[i].start >= edit.Start) {
+					word := spans[i-1]
+					since := plain[word.end:edit.Start]
+					if strings.Trim(draftPlainDecorations.ReplaceAllString(since, ""), " ") == "*" && !strings.Contains(since, "[image: ") && !strings.HasSuffix(plain[:edit.Start], " ") && !strings.HasPrefix(strings.TrimLeft(plain[edit.Start:], " "), "<http") {
+						at, inList = word.boldEnd, word.inList
+					}
+				}
+				if at < 0 && i < len(spans) && spans[i].boldEnd > 0 && !spans[i].linkAddress && plain[edit.Start] == '*' && spans[i].start == edit.Start+1 && (i == 0 || spans[i-1].layout || spans[i-1].end != edit.Start) {
+					at, inList = spans[i].boldStart, spans[i].inList
+				}
+			}
+			if edit.Start == 0 && firstList >= 0 && len(spans) > 0 && spans[0].inList && strings.HasSuffix(edit.New, "\n") && strings.TrimSpace(draftListMarkers.ReplaceAllString("\n"+strings.ReplaceAll(plain[:spans[0].start], "*", ""), "")) == "" {
+				at, inList = firstList, false
+			}
+			if at >= 0 && (!inList || !strings.Contains(edit.New, "\n")) && strings.Trim(edit.New, " ") != "" && (!strings.HasSuffix(edit.New, " ") || !strings.HasPrefix(plain[edit.Start:], " ")) && (!strings.HasPrefix(edit.New, " ") || !strings.HasSuffix(plain[:edit.Start], " ")) {
+				spans = slices.Insert(spans, i, draftTextSpan{start: edit.Start, end: edit.Start, htmlStart: at, htmlEnd: at, layout: true, edits: []udiff.Edit{{New: edit.New}}})
+				continue
+			}
+		}
 		// An insertion at a boundary inherits the preceding text's style.
 		if edit.Start == edit.End && i > 0 && spans[i-1].end == edit.Start {
 			// A layout span belongs to the boundary, not the following text.
@@ -535,8 +689,8 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		}
 		pos := edit.Start
 		for {
-			if i == len(spans) || spans[i].start > pos {
-				return "", errors.New("the plain and formatted versions differ at this edit")
+			if i == len(spans) || spans[i].start > pos || (edit.Start == edit.End && spans[i].layout && spans[i].start == pos) {
+				return "", formatting
 			}
 			span := &spans[i]
 			if span.linkAddress {
@@ -546,6 +700,9 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			newText := ""
 			if pos == edit.Start {
 				newText = edit.New
+				if span.inList && strings.Contains(newText, "\n") {
+					return "", errors.New("adding lines in or after a list item in a formatted draft is not supported; add it in your mail client")
+				}
 			}
 			span.edits = append(span.edits, udiff.Edit{Start: pos - span.start, End: end - span.start, New: newText})
 			if end == edit.End {
@@ -556,6 +713,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		}
 	}
 	var result strings.Builder
+	marks := make(map[int]bool)
 	last := 0
 	for _, span := range spans {
 		if len(span.edits) == 0 {
@@ -570,6 +728,9 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			result.WriteString(draftHTMLText(value, 'x', 'x'))
 			last = span.htmlEnd
 			continue
+		}
+		if deletingLines && len(span.edits) == 1 && span.edits[0].Start == 0 && span.edits[0].End == span.end-span.start {
+			marks[result.Len()] = draftDeletesBlankAfter(plain, span.end, edits)
 		}
 		pos := 0
 		for _, e := range span.edits {
@@ -595,8 +756,244 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		last = span.htmlEnd
 	}
 	result.WriteString(original[last:])
-	if result.Len() == 0 {
+	cleaned := result.String()
+	if len(marks) > 0 {
+		cleaned = cleanDeletedBlocks(cleaned, marks)
+	}
+	if strings.TrimSpace(cleaned) == "" {
 		return "<div></div>", nil
 	}
-	return result.String(), nil
+	return editDraftHTML(cleaned, saved, saved)
+}
+
+// Match complete lines before a character diff can borrow the next line's prefix.
+func draftEdits(plain, edited string) ([]udiff.Edit, bool) {
+	if len(edited) < len(plain) {
+		lines := udiff.Lines(plain+"\n", edited+"\n")
+		for i := range lines {
+			e := &lines[i]
+			past := max(e.End-len(plain), 0) // A deleted last line takes the break before it.
+			e.Start, e.End = max(e.Start-past, 0), e.End-past
+			if e.New != "" || e.Start >= e.End || strings.TrimSpace(plain[e.Start:e.End]) == "" {
+				return udiff.Strings(plain, edited), false
+			}
+			// Keep the preceding blank line when the following one is identical.
+			for e.End < len(plain) && plain[e.Start] == '\n' && plain[e.End] == '\n' {
+				e.Start, e.End = e.Start+1, e.End+1
+			}
+		}
+		return lines, true
+	}
+	return udiff.Strings(plain, edited), false
+}
+
+// draftBlock is a block element that cleanDeletedBlocks has not closed yet.
+type draftBlock struct {
+	tag                                       string
+	output, inner                             int
+	marked, blank, content, br, afterDeletion bool
+	lostText, skipped                         bool // skipped: an item was removed before the next one
+	inline, split                             bool // split: a block was removed after inline content
+	step, next                                int  // an ordered list's direction and next item number
+	sublists                                  []byte
+}
+
+type draftBlocks struct {
+	stack []draftBlock
+	out   []byte
+}
+
+// open starts a block, where rest is the HTML after its start tag. An ordered
+// list item that follows a removed one keeps its number, so the HTML still
+// matches the plain text.
+func (s *draftBlocks) open(tok *xhtml.Tokenizer, tag, raw, rest string) {
+	attrs := draftAttrs(tok)
+	if list := &s.stack[len(s.stack)-1]; tag == "li" && list.step != 0 {
+		n, err := strconv.Atoi(attrs["value"])
+		if err != nil {
+			n = list.next
+			if list.skipped {
+				raw = raw[:len("<li")] + fmt.Sprintf(` value="%d"`, n) + raw[len("<li"):]
+			}
+		}
+		list.next, list.skipped = n+list.step, false
+	}
+	block := draftBlock{tag: tag, output: len(s.out)}
+	if tag == "ol" {
+		raw, block.step, block.next = draftListStart(attrs, raw, rest)
+	}
+	s.out = append(s.out, raw...)
+	block.inner = len(s.out)
+	s.stack = append(s.stack, block)
+}
+
+func draftAttrs(tok *xhtml.Tokenizer) map[string]string {
+	attrs := map[string]string{}
+	for more := true; more; {
+		var key, value []byte
+		key, value, more = tok.TagAttr()
+		attrs[string(key)] = string(value)
+	}
+	return attrs
+}
+
+// draftListStart returns an ordered list's start tag, direction, and first
+// number. A reversed list's default start counts its items, so it is written out
+// to keep it when an item is removed.
+func draftListStart(attrs map[string]string, raw, rest string) (string, int, int) {
+	step, first := 1, 1
+	if _, reversed := attrs["reversed"]; reversed {
+		step, first = -1, countDraftItems(rest)
+		if _, ok := attrs["start"]; !ok {
+			raw = strings.TrimSuffix(raw, ">") + fmt.Sprintf(` start="%d">`, first)
+		}
+	}
+	if n, err := strconv.Atoi(attrs["start"]); err == nil {
+		first = n
+	}
+	return raw, step, first
+}
+
+// countDraftItems counts the items of the list whose content starts rest.
+func countDraftItems(rest string) int {
+	tok := xhtml.NewTokenizer(strings.NewReader(rest))
+	items, depth := 0, 0
+	for depth >= 0 {
+		kind := tok.Next()
+		if kind == xhtml.ErrorToken {
+			break
+		}
+		if kind != xhtml.StartTagToken && kind != xhtml.EndTagToken {
+			continue
+		}
+		switch name, _ := tok.TagName(); string(name) {
+		case "ol", "ul":
+			if kind == xhtml.StartTagToken {
+				depth++
+			} else {
+				depth--
+			}
+		case "li":
+			if kind == xhtml.StartTagToken && depth == 0 {
+				items++
+			}
+		}
+	}
+	return items
+}
+
+// close ends the innermost block, removing it if the deletion emptied it. A list
+// item that lost its text but holds a sub-list leaves only the sub-list, so no
+// empty bullet remains.
+func (s *draftBlocks) close(endTag string) {
+	child := s.stack[len(s.stack)-1]
+	s.stack = s.stack[:len(s.stack)-1]
+	parent := &s.stack[len(s.stack)-1]
+	parent.marked, parent.blank = parent.marked || child.marked, parent.blank || child.blank
+	subList := parent.tag == "li" && (child.tag == "ul" || child.tag == "ol")
+	if !subList {
+		parent.content = parent.content || child.content || child.sublists != nil
+		parent.lostText = parent.lostText || child.lostText
+	}
+	drop := !child.content && child.sublists == nil && (child.marked || parent.afterDeletion && child.br)
+	parent.afterDeletion = drop && child.blank
+	parent.inline = parent.inline && drop
+	parent.split = parent.inline
+	switch {
+	case drop:
+		s.out = s.out[:child.output]
+	case child.tag == "li" && child.lostText && !child.content && child.sublists != nil:
+		s.out = append(s.out[:child.output], child.sublists...)
+	default:
+		s.out = append(s.out, endTag...)
+		if subList {
+			from, to := child.output, len(s.out)
+			// Bullets move up a level; other lists stay whole to keep their numbers.
+			if child.tag == "ul" && s.stack[len(s.stack)-2].tag == "ul" {
+				from, to = child.inner, len(s.out)-len(endTag)
+			}
+			parent.sublists = append(parent.sublists, s.out[from:to]...)
+		}
+		return
+	}
+	parent.skipped = parent.skipped || child.tag == "li"
+}
+
+// content records visible inline content, first breaking the line if a removed
+// block was all that separated it from earlier content.
+func (s *draftBlocks) content() {
+	top := &s.stack[len(s.stack)-1]
+	if top.split {
+		s.out = append(s.out, "<br>"...)
+	}
+	top.content, top.inline, top.split, top.afterDeletion = true, true, false, false
+}
+
+// tag handles one tag and reports whether it wrote the tag to the output.
+func (s *draftBlocks) tag(tok *xhtml.Tokenizer, kind xhtml.TokenType, raw, rest string) bool {
+	name, _ := tok.TagName()
+	tag := string(name)
+	// A list item without an end tag ends at the next item or the list's end.
+	nextItem := kind == xhtml.StartTagToken && tag == "li"
+	listEnd := kind == xhtml.EndTagToken && (tag == "ul" || tag == "ol")
+	if s.stack[len(s.stack)-1].tag == "li" && (nextItem || listEnd) {
+		s.close("")
+	}
+	top := &s.stack[len(s.stack)-1]
+	switch tag {
+	case "p", "div", "li", "ul", "ol", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6":
+		if kind == xhtml.StartTagToken {
+			s.open(tok, tag, raw, rest)
+			return true
+		}
+		if kind == xhtml.EndTagToken && top.tag == tag {
+			s.close(raw)
+			return true
+		}
+		return false
+	case "img":
+		s.content()
+		return false
+	case "table", "hr":
+		top.content, top.afterDeletion = true, false
+	case "br":
+		top.br = true
+	}
+	if isBlockOrStructuralTag(tag) || tag == "style" {
+		top.inline, top.split = false, false
+	}
+	return false
+}
+
+// Marks are byte offsets where a complete text token disappeared, true when a
+// following blank line was deleted with it. Keep the
+// original bytes of every surviving block, including whitespace and attributes.
+func cleanDeletedBlocks(raw string, marks map[int]bool) string {
+	s := draftBlocks{stack: []draftBlock{{}}}
+	tok := xhtml.NewTokenizer(strings.NewReader(raw))
+	for at := 0; at < len(raw); {
+		if blank, ok := marks[at]; ok {
+			parent := &s.stack[len(s.stack)-1]
+			parent.marked, parent.lostText, parent.blank, parent.afterDeletion = true, true, blank, blank
+		}
+		kind := tok.Next()
+		if kind == xhtml.ErrorToken {
+			return raw
+		}
+		start := at
+		at += len(tok.Raw())
+		switch kind {
+		case xhtml.TextToken:
+			if strings.TrimSpace(string(tok.Text())) != "" {
+				s.content()
+			}
+		case xhtml.StartTagToken, xhtml.EndTagToken, xhtml.SelfClosingTagToken:
+			if s.tag(tok, kind, raw[start:at], raw[at:]) {
+				continue
+			}
+		case xhtml.ErrorToken, xhtml.CommentToken, xhtml.DoctypeToken:
+		}
+		s.out = append(s.out, raw[start:at]...)
+	}
+	return string(s.out)
 }

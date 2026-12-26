@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	personCardCalendarSeriesBudget    = maxCalendarSeries
+	personCardCalendarSeriesBudget    = calendarSeriesCap
 	personCardCalendarReadBudget      = calrecur.RequestReadBudget
 	personCardCalendarExceptionBudget = maxCalendarExceptions
 )
@@ -80,7 +80,7 @@ func (s *Store) ResolveEmailMatchesContext(ctx context.Context, email string) (P
 		if err != nil {
 			return err
 		}
-		matches, err := s.collectPersonContactMatchesTx(ctx, tx, points, formatted)
+		matches, err := s.collectPersonContactMatchesTx(ctx, tx, points, formatted, false)
 		if err != nil {
 			return err
 		}

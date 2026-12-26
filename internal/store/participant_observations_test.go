@@ -774,7 +774,7 @@ func TestObservationMutationReconcilesGeneratedIdentityMatches(t *testing.T) {
 					ctx, candidate.ID, test.decidedBy, nil,
 				)
 				require.NoError(err)
-				assert.True(linkedPair(t, f.Store, left, right))
+				assert.True(storetest.LinkedPair(t, f.Store, left, right))
 
 				correctedProviderID := "provider-after-correction"
 				input.ProviderUserID = &correctedProviderID
@@ -790,7 +790,7 @@ func TestObservationMutationReconcilesGeneratedIdentityMatches(t *testing.T) {
 				} else {
 					require.ErrorIs(err, store.ErrIdentityMatchNotFound)
 				}
-				assert.Equal(test.wantLink, linkedPair(t, f.Store, left, right))
+				assert.Equal(test.wantLink, storetest.LinkedPair(t, f.Store, left, right))
 				var evidenceCount int
 				require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
 					`SELECT COUNT(*) FROM identity_match_evidence WHERE id = ?`),
@@ -885,12 +885,12 @@ func TestObservationMutationReconcilesGeneratedIdentityMatches(t *testing.T) {
 		require.NoError(err)
 		_, _, err = f.Store.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", nil)
 		require.NoError(err)
-		require.True(linkedPair(t, f.Store, absorbed, third))
+		require.True(storetest.LinkedPair(t, f.Store, absorbed, third))
 
 		require.NoError(f.Store.MergeParticipants(absorbed, survivor))
 		_, err = f.Store.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 		require.ErrorIs(err, store.ErrIdentityMatchNotFound)
-		assert.False(linkedPair(t, f.Store, survivor, third))
+		assert.False(storetest.LinkedPair(t, f.Store, survivor, third))
 		var evidenceCount int
 		require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
 			`SELECT COUNT(*) FROM identity_match_evidence WHERE id = ?`),

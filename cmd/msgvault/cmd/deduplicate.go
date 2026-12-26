@@ -31,8 +31,22 @@ const deduplicateCommandName = "deduplicate"
 
 var deduplicateCmd = &cobra.Command{
 	Use:     deduplicateCommandName,
+	PreRunE: refuseBlankFlags("account", "collection", "prefer"),
 	Aliases: []string{"dedup", "dedupe"},
 	Short:   "Find and merge duplicate messages within an account",
+	Args: func(cmd *cobra.Command, args []string) error {
+		err := usageErr(cmd, cobra.NoArgs(cmd, args))
+		if err == nil {
+			return nil
+		}
+		if cmd.Flags().Changed("undo") {
+			return withHint(err, "to undo several runs, repeat --undo <batch-id>")
+		}
+		if cmd.Flags().Changed("account") || cmd.Flags().Changed("collection") {
+			return err
+		}
+		return withHint(err, "to deduplicate one account, use --account <name>")
+	},
 	Long: `Find and merge duplicate messages within a single account
 (for example, the same mbox imported twice, or stored MIME that
 generates two copies of the same RFC822 Message-ID inside one ingest
@@ -158,7 +172,7 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 		for _, batchID := range dedupUndo {
 			restored, stillRunning, err := engine.Undo(cmd.Context(), batchID)
 			// Undo is best-effort: database rows may have been restored
-			// even if cancelling pending manifests failed. Always report
+			// even if cancelling deletion manifests failed. Always report
 			// the restored count and any still-running manifests before
 			// continuing so the user isn't left thinking the undo did
 			// nothing. Errors aggregate across batches so a failure on
@@ -168,7 +182,7 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 			allStillRunning = append(allStillRunning, stillRunning...)
 			if err != nil {
 				fmt.Fprintf(os.Stderr,
-					"\nError cancelling one or more pending manifests "+
+					"\nError cancelling one or more deletion manifests "+
 						"for batch %q:\n  %v\n", batchID, err)
 				undoErrs = append(undoErrs, fmt.Errorf("undo dedup %q: %w", batchID, err))
 			}

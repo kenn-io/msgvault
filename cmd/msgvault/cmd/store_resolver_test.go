@@ -12,20 +12,25 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonauth"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/providercredentials"
+	"go.kenn.io/msgvault/internal/query/querytest"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestOpenHTTPStoreUsesConfiguredRemoteWithoutDaemonAutostart(t *testing.T) {
@@ -409,7 +414,7 @@ func TestOpenHTTPStoreReportsFulfilledStartupCacheBuild(t *testing.T) {
 	dataDir := t.TempDir()
 	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(dataDir))
 	waitCh := make(chan error)
-	var gotIntent startupCacheBuildIntent
+	var gotIntent daemonanalytics.Intent
 	stubStartServeBackgroundProcess(t, func(
 		_ *config.Config,
 		opts backgroundServeStartOptions,
@@ -434,7 +439,7 @@ func TestOpenHTTPStoreReportsFulfilledStartupCacheBuild(t *testing.T) {
 			Service: daemonService,
 			Version: Version,
 			Metadata: map[string]string{
-				runtimeStartupCacheBuildOutcome: string(startupCacheBuildOutcomeFulfilled),
+				runtimeStartupCacheBuildOutcome: string(daemonanalytics.OutcomeFulfilled),
 			},
 		})
 		require.NoError(t, err, "write fresh startup outcome")
@@ -453,15 +458,15 @@ func TestOpenHTTPStoreReportsFulfilledStartupCacheBuild(t *testing.T) {
 	var err error
 	captureStderrDuring(t, func() {
 		st, info, err = openHTTPStoreWithStartupCacheIntent(
-			testCtx, startupCacheBuildIntentDefault,
+			testCtx, daemonanalytics.IntentDefault,
 		)
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 
-	assert.Equal(startupCacheBuildIntentDefault, gotIntent)
+	assert.Equal(daemonanalytics.IntentDefault, gotIntent)
 	assert.True(info.StartedLocalDaemon)
-	assert.Equal(startupCacheBuildOutcomeFulfilled, info.StartupCacheBuildOutcome)
+	assert.Equal(daemonanalytics.OutcomeFulfilled, info.StartupCacheBuildOutcome)
 	assert.Equal(filepath.Join(dataDir, "serve.log"), info.DaemonLogPath)
 }
 
@@ -486,7 +491,7 @@ func TestWaitForStartupCacheBuildOutcomeWaitsAfterHTTPReadiness(t *testing.T) {
 			synctest.Sleep(50 * time.Millisecond)
 			updated := record
 			updated.Metadata = map[string]string{
-				runtimeStartupCacheBuildOutcome: string(startupCacheBuildOutcomeFulfilled),
+				runtimeStartupCacheBuildOutcome: string(daemonanalytics.OutcomeFulfilled),
 			}
 			_, _ = daemonRuntimeStore(dataDir).Write(updated)
 		}()
@@ -496,7 +501,7 @@ func TestWaitForStartupCacheBuildOutcomeWaitsAfterHTTPReadiness(t *testing.T) {
 		)
 		require.NoError(err)
 		require.NotNil(gotRT)
-		assert.Equal(startupCacheBuildOutcomeFulfilled, outcome)
+		assert.Equal(daemonanalytics.OutcomeFulfilled, outcome)
 	})
 }
 
@@ -520,7 +525,7 @@ func TestWaitForStartupCacheBuildOutcomeConsumesFatalResultAfterDaemonExit(t *te
 	require.NoError(err, "claim serve ownership")
 	record := owner.record
 	require.NoError(
-		owner.SetStartupCacheBuildOutcome(startupCacheBuildOutcomeFatal),
+		owner.SetStartupCacheBuildOutcome(daemonanalytics.OutcomeFatal),
 		"publish fatal startup outcome",
 	)
 	require.NoError(owner.Close(), "close serve ownership")
@@ -534,8 +539,8 @@ func TestWaitForStartupCacheBuildOutcomeConsumesFatalResultAfterDaemonExit(t *te
 	require.NoError(err,
 		"durable fatal outcome must win over the process-exit notification")
 	require.NotNil(gotRT)
-	assert.Equal(startupCacheBuildOutcomeFatal, outcome)
-	assert.Equal(startupCacheBuildOutcomeFatal, startupCacheBuildOutcomeFromRuntime(gotRT))
+	assert.Equal(daemonanalytics.OutcomeFatal, outcome)
+	assert.Equal(daemonanalytics.OutcomeFatal, startupCacheBuildOutcomeFromRuntime(gotRT))
 	_, statErr := os.Stat(durableStartupCacheBuildOutcomePath(dataDir, record))
 	assert.ErrorIs(statErr, os.ErrNotExist, "the parent must consume the one-shot result")
 }
@@ -649,7 +654,7 @@ func TestCommandAwareDaemonAutostartCancellationStopsStartedDaemon(t *testing.T)
 	}
 	t.Cleanup(func() { stopBackgroundServeStartupForRun = oldStop })
 
-	st, _, err := openHTTPStoreWithStartupCacheIntent(ctx, startupCacheBuildIntentDefault)
+	st, _, err := openHTTPStoreWithStartupCacheIntent(ctx, daemonanalytics.IntentDefault)
 	if st != nil {
 		t.Cleanup(func() { _ = st.Close() })
 	}
@@ -799,6 +804,7 @@ func TestOpenHTTPStoreUsesServerAPIKeyForLocalDaemon(t *testing.T) {
 			runtimeAPISchemaVersion: api.APISchemaVersion,
 			runtimeAuthFingerprint:  daemonAPIKeyFingerprint(localCfg.Server.APIKey),
 			runtimeCreateTime:       matchingProcessCreateTime(t),
+			runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(
@@ -950,6 +956,7 @@ func TestOpenHTTPStoreRejectsLocalDaemonWithStaleServerAPIKey(t *testing.T) {
 			runtimeAPISchemaVersion: api.APISchemaVersion,
 			runtimeAuthFingerprint:  daemonAPIKeyFingerprint(localCfg.Server.APIKey),
 			runtimeCreateTime:       matchingProcessCreateTime(t),
+			runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(err, "write runtime")
@@ -1060,6 +1067,7 @@ func TestOpenHTTPStoreRejectsLegacyLocalDaemonAfterServerAPIKeyRemoved(t *testin
 			runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
 			runtimeAPISchemaVersion: api.APISchemaVersion,
 			runtimeCreateTime:       matchingProcessCreateTime(t),
+			runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(err, "write runtime")
@@ -1108,6 +1116,7 @@ func TestProbeLocalDaemonAuthDoesNotSendAPIKeyToUnprovenEndpoint(t *testing.T) {
 	}{
 		{name: "unknown create time", createTime: "unreadable"},
 		{name: "mismatched create time", createTime: "1"},
+		{name: "daemon still draining after it closed its port", createTime: matchingProcessCreateTime(t)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var gotAPIKey atomic.Value
@@ -1127,6 +1136,7 @@ func TestProbeLocalDaemonAuthDoesNotSendAPIKeyToUnprovenEndpoint(t *testing.T) {
 			t.Cleanup(server.Close)
 
 			rt := daemonRuntimeForHTTPServer(t, server, daemonAPIKeyFingerprint("configured-api-key"))
+			server.Config.Handler = mux // without the proof that the helper adds
 			rt.Record.Metadata[runtimeCreateTime] = tt.createTime
 			rt.Record.Metadata[runtimeShutdownToken] = "private-runtime-secret"
 			c := lifecycleTestConfig(t.TempDir())
@@ -1134,7 +1144,7 @@ func TestProbeLocalDaemonAuthDoesNotSendAPIKeyToUnprovenEndpoint(t *testing.T) {
 
 			err := probeLocalDaemonAuth(t.Context(), rt, c)
 
-			require.Error(t, err, "unconfirmed process identity requires endpoint proof")
+			require.Error(t, err, "a key needs endpoint proof")
 			assert.Positive(t, proofRequests.Load(), "unconfirmed endpoint is challenged")
 			if got := gotAPIKey.Load(); got != nil {
 				assert.Empty(t, got, "API key must not be transmitted before endpoint possession is proved")
@@ -1187,6 +1197,7 @@ func daemonRuntimeForHTTPServer(t *testing.T, server *httptest.Server, authFinge
 				runtimeAPISchemaVersion: api.APISchemaVersion,
 				runtimeAuthFingerprint:  authFingerprint,
 				runtimeCreateTime:       matchingProcessCreateTime(t),
+				runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 			},
 		},
 		Host: host,
@@ -1287,6 +1298,7 @@ func testOpenHTTPStoreDaemonVersionPolicy(t *testing.T, tt openHTTPStoreDaemonVe
 			runtimeAPIVersion:       strconv.Itoa(apiVersion),
 			runtimeAPISchemaVersion: schemaVersion,
 			runtimeCreateTime:       matchingProcessCreateTime(t),
+			runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(
@@ -1524,4 +1536,60 @@ func captureStderrDuring(t *testing.T, fn func()) string {
 	require.NoError(t, err, "read stderr")
 	require.NoError(t, r.Close(), "close stderr reader")
 	return buf.String()
+}
+
+func TestLocalCommandWorksWhileOthersGuessTheKey(t *testing.T) {
+	const key, token = "hunter2", "runtime-token"
+	dataDir := t.TempDir()
+	cfg := lifecycleTestConfig(dataDir)
+	cfg.Server.APIKey, cfg.Server.RateLimitRPS, cfg.Server.RateLimitBurst = key, 0.001, 2
+	st := testutil.NewTestStore(t)
+	apiServer := api.NewServerWithOptions(api.ServerOptions{
+		Config: cfg, Store: &storeAPIAdapter{store: st}, Engine: &querytest.MockEngine{}, Logger: slog.New(slog.DiscardHandler), ShutdownToken: token,
+	})
+	t.Cleanup(func() { require.NoError(t, apiServer.Shutdown(context.WithoutCancel(t.Context()))) })
+	server := httptest.NewServer(apiServer.Router())
+	t.Cleanup(server.Close)
+	runtime := daemonRuntimeForHTTPServer(t, server, daemonAPIKeyFingerprint(key))
+	runtime.Record.Metadata[runtimeShutdownToken] = token
+	server.Config.Handler = apiServer.Router() // the daemon itself proves its identity
+	for range 3 {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/v1/health", nil)
+		require.NoError(t, err)
+		request.Header.Set("X-Api-Key", "guess")
+		response, err := http.DefaultClient.Do(request)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+	}
+
+	require.NoError(t, probeLocalDaemonAuth(t.Context(), runtime, cfg))
+	client, err := newLocalDaemonClient(t.Context(), cfg, runtime)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	_, err = client.GetStats()
+	require.NoError(t, err)
+	health := fetchDaemonHealthEndpoint(t.Context(), localDaemonHTTPClient, server.URL, key, token, false)
+	require.NotNil(t, health, "the status command keeps its details")
+	recovered, err := daemonclient.New(daemonclient.Config{URL: server.URL, APIKey: key, LocalDaemonToken: token, AllowInsecure: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = recovered.Close() })
+	recovered.EnableLocalDaemonRecovery(func(context.Context) (daemonclient.LocalDaemonEndpoint, error) {
+		return daemonclient.LocalDaemonEndpoint{}, errors.New("unexpected discovery")
+	})
+	_, err = recovered.GetStats()
+	require.NoError(t, err, "a client that can follow a restart still proves itself before one")
+
+	command := &cobra.Command{Use: "serve"}
+	addServeConfigFlags(command)
+	require.NoError(t, installServeMCP(t.Context(), command, apiServer, &invocation{cfg: cfg}))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_stats","arguments":{}}}`))
+	request.RemoteAddr = "192.0.2.7:4321"
+	request.Header.Set("Authorization", "Bearer "+key)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	request.Header.Set("Mcp-Protocol-Version", "2025-11-25")
+	response := httptest.NewRecorder()
+	apiServer.Router().ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), `"result":`)
 }

@@ -379,6 +379,7 @@ func TestLegacyPublicationNameRemovalBeforeAdoptionRequiresConflict(t *testing.T
 			require.NoError(service.PublishPerson(t.Context(), personID))
 			removePublishedScalarNameOwner(t, st, personID, book)
 
+			fixture.body = changeRemoteStructuredName(t, fixture.body, "N:;;;;")
 			fixture.body = bytes.Replace(fixture.body, []byte("FN:Alice Example\r\n"), []byte(tc.replacement), 1)
 			fixture.etag = `"remote-removal"`
 			_, err := service.Sync(t.Context(), SyncOptions{Full: true})

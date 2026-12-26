@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -24,8 +25,8 @@ created if they don't already exist.`,
 		}
 		cfg := state.cfg
 		logger := state.logger
-		dbPath := cfg.DatabaseDSN()
-		logger.Info("initializing database", "path", dbPath)
+		dbLabel := cfg.DatabaseLabel()
+		logger.Info("initializing database", "path", dbLabel)
 
 		s, info, err := OpenHTTPStore(cmd.Context())
 		if err != nil {
@@ -43,17 +44,17 @@ created if they don't already exist.`,
 			_, _ = fmt.Fprint(cmd.ErrOrStderr(), result.Notice)
 		}
 
-		printInitDBStats(cmd.OutOrStdout(), info, dbPath, result.Stats)
+		printInitDBStats(cmd.OutOrStdout(), info, dbLabel, result.Stats)
 
 		return nil
 	},
 }
 
-func printInitDBStats(w io.Writer, info HTTPStoreInfo, dbPath string, stats *store.Stats) {
+func printInitDBStats(w io.Writer, info HTTPStoreInfo, dbLabel string, stats *store.Stats) {
 	if info.Kind == HTTPStoreConfiguredRemote {
 		_, _ = fmt.Fprintf(w, "Remote: %s\n", info.URL)
 	} else {
-		_, _ = fmt.Fprintf(w, "Database: %s\n", dbPath)
+		_, _ = fmt.Fprintf(w, "Database: %s\n", dbLabel)
 	}
 	if stats == nil {
 		stats = &store.Stats{}
@@ -63,7 +64,7 @@ func printInitDBStats(w io.Writer, info HTTPStoreInfo, dbPath string, stats *sto
 	_, _ = fmt.Fprintf(w, "  Attachments: %d\n", stats.AttachmentCount)
 	_, _ = fmt.Fprintf(w, "  Labels:      %d\n", stats.LabelCount)
 	_, _ = fmt.Fprintf(w, "  Sources:     %d\n", stats.SourceCount)
-	_, _ = fmt.Fprintf(w, "  Size:        %.2f MB\n", float64(stats.DatabaseSize)/(1024*1024))
+	_, _ = fmt.Fprintf(w, "  Size:        %s\n", export.FormatBytesLong(stats.DatabaseSize))
 }
 
 func init() {

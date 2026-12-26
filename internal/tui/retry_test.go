@@ -17,6 +17,9 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/contactform"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestErrorBoxRetryReloadsAFailedList(t *testing.T) {
@@ -44,11 +47,11 @@ func TestErrorBoxRetryReloadsAFailedList(t *testing.T) {
 
 	// A filter change reloads the list and its totals; the list fails.
 	statsCmd := model.refreshStats()
-	for _, msg := range runBatchCommand(t, tea.Batch(model.loadMessages(), statsCmd)) {
+	for _, msg := range tuitest.RunBatch(t, tea.Batch(model.loadMessages(), statsCmd)) {
 		model = sendMsg(t, model, msg)
 	}
 	require.Equal(modalError, model.modal)
-	assert.Contains(stripANSI(model.renderErrorModal()), "[r] Retry")
+	assert.Contains(tuitest.StripANSI(model.renderErrorModal()), "[r] Retry")
 
 	dismissed, cmd := sendKey(t, model, keyEnter())
 	assert.Nil(cmd, "other keys dismiss without retrying")
@@ -59,7 +62,7 @@ func TestErrorBoxRetryReloadsAFailedList(t *testing.T) {
 	assert.Equal(modalNone, model.modal)
 	assert.True(model.loading)
 
-	for _, msg := range runBatchCommand(t, cmd) {
+	for _, msg := range tuitest.RunBatch(t, cmd) {
 		model = sendMsg(t, model, msg)
 	}
 	assert.Equal(modalNone, model.modal)
@@ -73,24 +76,24 @@ func TestErrorBoxRetryReloadsAFailedList(t *testing.T) {
 func TestStagingFailureKeepsTheBatchForRetry(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	saver := &captureManifestSaver{err: errors.New("disk full")}
+	saver := &tuitest.CaptureManifestSaver{Err: errors.New("disk full")}
 	model := NewBuilder().Build()
-	model.actions = NewActionControllerWithOptions(&querytest.MockEngine{}, ActionControllerOptions{ManifestSaver: saver})
+	model.actions = actions.NewControllerWithOptions(&querytest.MockEngine{}, actions.Options{ManifestSaver: saver})
 	manifest := deletion.NewManifest("test", []string{"a"})
 	model.pendingManifest = manifest
 	model.modal = modalDeleteConfirm
 
 	model, _ = sendKey(t, model, key('y'))
 	require.Equal(modalDeleteResult, model.modal)
-	assert.Contains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
+	assert.Contains(tuitest.StripANSI(model.renderDeleteResultModal()), "[r] Retry")
 
-	saver.err = nil
+	saver.Err = nil
 	model, _ = sendKey(t, model, key('r'))
 
-	assert.Same(manifest, saver.manifest)
+	assert.Same(manifest, saver.Manifest)
 	assert.Nil(model.pendingManifest)
 	assert.Contains(model.modalResult, "Staged 1 messages")
-	assert.NotContains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
+	assert.NotContains(tuitest.StripANSI(model.renderDeleteResultModal()), "[r] Retry")
 }
 
 func TestPeopleBriefCommandFailureRetriesWithR(t *testing.T) {
@@ -111,12 +114,12 @@ func TestPeopleBriefCommandFailureRetriesWithR(t *testing.T) {
 	model = typePeopleBriefCommand(t, model, "brief reject wrong thread")
 	model, cmd := sendKey(t, model, keyEnter())
 	require.NotNil(cmd)
-	updated, reload := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
+	updated, reload := model.Update(tuitest.CommandMessage[peopleBriefCommandMsg](t, cmd))
 	model = asModel(t, updated)
 	assertions.Equal("Brief failed: daemon unavailable", model.peopleState.briefNotice)
 	assertions.Equal("[r retry]", model.peopleState.briefRetry.hint)
 	require.NotNil(reload, "the failure reloads the brief")
-	failed := sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, reload))
+	failed := sendMsg(t, model, tuitest.CommandMessage[peopleBriefLoadedMsg](t, reload))
 	require.NotNil(failed.peopleState.brief)
 	require.Equal(3, failed.peopleState.brief.Version)
 
@@ -144,7 +147,7 @@ func TestPeopleBriefCommandFailureRetriesWithR(t *testing.T) {
 	assertions.Equal(requestID, model.peopleState.requestID)
 	assertions.True(model.peopleState.briefCommandRunning)
 
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleBriefCommandMsg](t, cmd))
 
 	assertions.Equal([]string{"wrong thread", "wrong thread"}, backend.rejectRequests)
 	assertions.Equal([]int{2, 2}, backend.rejectVersions)
@@ -180,8 +183,8 @@ func TestBriefRejectNeedsABriefOnScreen(t *testing.T) {
 
 	assert.Nil(cmd)
 	assert.Empty(backend.rejectRequests)
-	assert.Equal(peopleOverlayBriefCommand, model.peopleState.form.overlay)
-	assert.Equal("No brief on screen to reject.", model.peopleState.form.notice)
+	assert.Equal(contactform.BriefCommand, model.peopleState.form.Overlay)
+	assert.Equal("No brief on screen to reject.", model.peopleState.form.Notice)
 }
 
 func TestNotesSaveFailureNamesCtrlSAndSkipsRetryForRefusals(t *testing.T) {
@@ -202,17 +205,17 @@ func TestNotesSaveFailureNamesCtrlSAndSkipsRetryForRefusals(t *testing.T) {
 	ctrlS := tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl}
 
 	model, save := sendKey(t, model, ctrlS)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
-	assert.Equal("Save failed: daemon unavailable. Ctrl+S to retry.", model.peopleState.form.notice)
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributeSetMsg](t, save))
+	assert.Equal("Save failed: daemon unavailable. Ctrl+S to retry.", model.peopleState.form.Notice)
 
 	// Signing in again fixes an expired credential, so the same draft can save.
 	model, save = sendKey(t, model, ctrlS)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
-	assert.Contains(model.peopleState.form.notice, "Ctrl+S to retry.")
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributeSetMsg](t, save))
+	assert.Contains(model.peopleState.form.Notice, "Ctrl+S to retry.")
 
 	model, save = sendKey(t, model, ctrlS)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
-	assert.NotContains(model.peopleState.form.notice, "retry")
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributeSetMsg](t, save))
+	assert.NotContains(model.peopleState.form.Notice, "retry")
 	require.Len(backend.setRequests, 3)
 	assert.Equal("x", *backend.setRequests[2].Value.Text)
 }
@@ -237,7 +240,7 @@ func TestNotesSaveFailureWrapsInsideTheTerminal(t *testing.T) {
 				model, _ = sendKey(t, model, key('n'))
 				model, _ = sendKey(t, model, key('x'))
 				model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
-				return sendMsg(t, model, runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
+				return sendMsg(t, model, tuitest.CommandMessage[peopleAttributeSetMsg](t, save))
 			},
 		},
 		{
@@ -247,10 +250,10 @@ func TestNotesSaveFailureWrapsInsideTheTerminal(t *testing.T) {
 				t.Helper()
 				model := peopleAttributesModel(backend)
 				model, _ = sendKey(t, model, key('n'))
-				model.peopleState.form.nameInput.SetValue("Custom field")
-				model.peopleState.form.fieldFocus = peopleFieldFocusSave
+				model.peopleState.form.NameInput.SetValue("Custom field")
+				model.peopleState.form.FieldFocus = contactform.FocusSave
 				model, create := sendKey(t, model, keyEnter())
-				return sendMsg(t, model, runPeopleCommandMessage[peopleFieldCreatedMsg](t, create))
+				return sendMsg(t, model, tuitest.CommandMessage[peopleFieldCreatedMsg](t, create))
 			},
 		},
 	} {
@@ -260,10 +263,10 @@ func TestNotesSaveFailureWrapsInsideTheTerminal(t *testing.T) {
 			})
 			model.width, model.height = 80, 40
 			if tc.key != "" {
-				require.Contains(t, model.peopleState.form.notice, tc.key+" to retry.")
+				require.Contains(t, model.peopleState.form.Notice, tc.key+" to retry.")
 			}
 
-			view := stripANSI(model.View().Content)
+			view := tuitest.StripANSI(model.View().Content)
 			assert.Contains(t, view, "retry.")
 			for line := range strings.SplitSeq(view, "\n") {
 				assert.LessOrEqual(t, lipgloss.Width(line), 80)
@@ -274,12 +277,12 @@ func TestNotesSaveFailureWrapsInsideTheTerminal(t *testing.T) {
 
 func TestRefusedSemanticSearchOffersNoRetry(t *testing.T) {
 	model := NewBuilder().WithLevel(levelMessageList).
-		WithActiveSearch("needle include:cold", searchModeSemantic).Build()
+		WithActiveSearch("needle include:cold", actions.SearchModeSemantic).Build()
 	model.semanticSearch = &recordingSemanticSearcher{
 		err: fmt.Errorf("refused: %w", query.ErrSemanticSearchRefused),
 	}
 
-	loaded := runPeopleCommandMessage[searchResultsMsg](t, model.loadSearch("needle include:cold"))
+	loaded := tuitest.CommandMessage[searchResultsMsg](t, model.loadSearch("needle include:cold"))
 
 	require.Error(t, loaded.err)
 	assert.Nil(t, loaded.retry)
@@ -304,10 +307,10 @@ func TestRetryKeyOnTheOverviewStaysOffWhileItWouldRunTheBriefCommand(t *testing.
 				}
 				model := runPeopleBriefCommandForTest(t, peopleBriefModel(backend, testPersonBrief()), "brief generate")
 				require.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
-				model.peopleState.relationshipErr = errors.New("calendar unavailable")
+				model.peopleState.relationship.Err = errors.New("calendar unavailable")
 				return model
 			},
-			lines:  Model.peopleOverviewRelationshipLines,
+			lines:  Model.peopleContactTabLines,
 			shown:  "calendar unavailable",
 			hidden: "[r retry]",
 			why:    "r would run the brief command, not reload the calendar",
@@ -326,9 +329,9 @@ func TestRetryKeyOnTheOverviewStaysOffWhileItWouldRunTheBriefCommand(t *testing.
 				model = typePeopleBriefCommand(t, model, "brief generate")
 				model, cmd := sendKey(t, model, keyEnter())
 				require.NotNil(t, cmd)
-				updated, reload := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
+				updated, reload := model.Update(tuitest.CommandMessage[peopleBriefCommandMsg](t, cmd))
 				require.NotNil(t, reload)
-				model = sendMsg(t, asModel(t, updated), runPeopleCommandMessage[peopleBriefLoadedMsg](t, reload))
+				model = sendMsg(t, asModel(t, updated), tuitest.CommandMessage[peopleBriefLoadedMsg](t, reload))
 				require.Error(t, model.peopleState.briefErr)
 				require.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
 				return model
@@ -351,7 +354,7 @@ func TestRetryKeyOnTheOverviewStaysOffWhileItWouldRunTheBriefCommand(t *testing.
 				model.peopleState.briefLoaded = false
 				load := model.beginPeopleBriefLoad()
 				require.NotNil(t, load)
-				model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, load))
+				model = sendMsg(t, model, tuitest.CommandMessage[peopleBriefLoadedMsg](t, load))
 				require.Error(t, model.peopleState.briefErr)
 				model, _ = sendKey(t, model, key(':'))
 				model = typePeopleBriefCommand(t, model, "brief generate")
@@ -379,7 +382,7 @@ func TestRetryKeyOnTheOverviewStaysOffWhileItWouldRunTheBriefCommand(t *testing.
 
 func deletionPrepModel(engine query.Engine) Model {
 	model := NewBuilder().WithLevel(levelAggregates).WithViewType(query.ViewSenders).Build()
-	model.actions = NewActionControllerWithOptions(engine, ActionControllerOptions{})
+	model.actions = actions.NewControllerWithOptions(engine, actions.Options{})
 	model.accounts = []query.AccountInfo{{ID: 1, SourceType: "gmail", Identifier: "owner@example.com"}}
 	model.selection.aggregateKeys = map[string]bool{"alice@example.com": true}
 	model.selection.aggregateViewType = query.ViewSenders
@@ -419,22 +422,22 @@ func TestDeletionPreparationRetry(t *testing.T) {
 			if tc.allMatches {
 				model.selection.aggregateKeys = map[string]bool{}
 				updated, cmd := model.stageAllMatchesForDeletion()
-				model = sendMsg(t, asModel(t, updated), runPeopleCommandMessage[deletionPreparedMsg](t, cmd))
+				model = sendMsg(t, asModel(t, updated), tuitest.CommandMessage[deletionPreparedMsg](t, cmd))
 			} else {
 				updated, _ := model.stageForDeletion()
 				model = asModel(t, updated)
 			}
 			require.Equal(modalDeleteResult, model.modal)
 			if tc.refused {
-				assert.NotContains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
+				assert.NotContains(tuitest.StripANSI(model.renderDeleteResultModal()), "[r] Retry")
 				return
 			}
-			assert.Contains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
+			assert.Contains(tuitest.StripANSI(model.renderDeleteResultModal()), "[r] Retry")
 
 			model, cmd := sendKey(t, model, key('r'))
 			if tc.allMatches {
 				require.NotNil(cmd)
-				model = sendMsg(t, model, runPeopleCommandMessage[deletionPreparedMsg](t, cmd))
+				model = sendMsg(t, model, tuitest.CommandMessage[deletionPreparedMsg](t, cmd))
 			}
 
 			assert.Equal(2, calls)
@@ -455,7 +458,7 @@ func TestErrorModalWrapsItsMessageInsideTheTerminal(t *testing.T) {
 		"narrow the query and retry"
 	model.modalRetry = func(*Model) tea.Cmd { return nil }
 
-	box := stripANSI(model.overlayModal(strings.Repeat("\n", 27)))
+	box := tuitest.StripANSI(model.overlayModal(strings.Repeat("\n", 27)))
 	var text strings.Builder
 	for line := range strings.SplitSeq(box, "\n") {
 		assert.LessOrEqual(t, lipgloss.Width(line), 80, line)

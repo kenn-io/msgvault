@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -205,7 +206,7 @@ var ErrSourceMergeParticipant = errors.New("source has preserved merge history")
 func (s *Store) CheckSourceRemovalAllowedContext(ctx context.Context, sourceID int64) error {
 	// Hashing a large account's mail can outlast PostgreSQL's 30s statement limit.
 	return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-		return s.requireSourceRemovalAllowed(ctx, tx, sourceID)
+		return cmp.Or(s.requireSourceRemovalAllowed(ctx, tx, sourceID), s.rejectConflictingSyncOperation(ctx, tx, sourceID, ""))
 	})
 }
 
@@ -384,7 +385,7 @@ func (s *Store) removeSourceSerialized(
 		}
 	}()
 
-	tx := &loggedTx{manualConn: conn, rebind: s.Rebind, attribution: &attributionLockState{exclusive: true}}
+	tx := &loggedTx{manualConn: conn, rebind: s.Rebind, postgres: s.IsPostgreSQL(), attribution: &attributionLockState{exclusive: true}}
 	policyState, err := s.captureSourceConversationPolicyTx(ctx, tx, sourceID)
 	if err != nil {
 		return false, 0, err
@@ -454,6 +455,9 @@ func (s *Store) removeSourceSerialized(
 	if err := s.preservePurgedMeetingDecisionsWith(ctx, conn, `source_id = ?`, sourceID); err != nil {
 		return hadActiveSync, 0, fmt.Errorf("preserve meeting decisions: %w", err)
 	}
+	if err := endSourceDeliveryPolicyTx(ctx, tx, sourceID); err != nil {
+		return hadActiveSync, 0, err
+	}
 	res, err := conn.ExecContext(
 		ctx, s.dialect.Rebind(`DELETE FROM sources WHERE id = ?`), sourceID,
 	)
@@ -477,7 +481,7 @@ func (s *Store) removeSourceSerialized(
 	if err := s.deleteUnsupportedObservationIdentityConflictsContext(ctx, conn); err != nil {
 		return hadActiveSync, 0, err
 	}
-	if err := s.recomputeUnsupportedGeneratedIdentityMatchesConnContext(ctx, conn); err != nil {
+	if err := s.recomputeUnsupportedGeneratedIdentityMatchesTxContext(ctx, tx); err != nil {
 		return hadActiveSync, 0, err
 	}
 	// Analytics caches cannot unpublish exported rows incrementally.
@@ -579,6 +583,9 @@ func (s *Store) removeSourceExec(
 	if err := s.preservePurgedMeetingDecisions(ctx, tx, `source_id = ?`, sourceID); err != nil {
 		return fmt.Errorf("preserve meeting decisions: %w", err)
 	}
+	if err := endSourceDeliveryPolicyTx(ctx, tx, sourceID); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, sourceID)
 	if err != nil {
 		return fmt.Errorf("delete source: %w", err)
@@ -612,7 +619,7 @@ func (s *Store) removeSourceExec(
 type sourceIdentityQuery func(context.Context, string, ...any) (rowsScanner, error)
 type sourceIdentityExec func(context.Context, string, ...any) (sql.Result, error)
 
-// Source IDs can be reused after removal. Clear repair completion and progress
+// Clear repair completion and progress
 // in the removal transaction so a recreated source cannot inherit either.
 func (s *Store) deleteSourceRepairMigrationsContext(ctx context.Context, exec sourceIdentityExec, sourceID int64) error {
 	_, err := exec(ctx, s.Rebind(`DELETE FROM applied_migrations WHERE EXISTS (
@@ -704,47 +711,13 @@ var currentCandidateObservationPairSQL = `EXISTS (
 func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesTxContext(
 	ctx context.Context, tx *loggedTx,
 ) error {
-	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(
-		ctx,
-		func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
-			return tx.QueryContext(ctx, query, args...)
-		},
-		func(ctx context.Context, query string, args ...any) (sql.Result, error) {
-			return tx.ExecContext(ctx, query, args...)
-		},
-		true, 0,
-	)
+	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(ctx, tx, true, 0)
 }
 
 func (s *Store) recomputeUnsupportedCurrentObservationIdentityMatchesTxContext(
 	ctx context.Context, tx *loggedTx, participantID int64,
 ) error {
-	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(
-		ctx,
-		func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
-			return tx.QueryContext(ctx, query, args...)
-		},
-		func(ctx context.Context, query string, args ...any) (sql.Result, error) {
-			return tx.ExecContext(ctx, query, args...)
-		},
-		false, participantID,
-	)
-}
-
-func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesConnContext(
-	ctx context.Context, conn *sql.Conn,
-) error {
-	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(
-		ctx,
-		func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
-			//nolint:rowserrcheck // Ownership transfers to the shared iterator, which checks Err after iteration.
-			return conn.QueryContext(ctx, s.dialect.Rebind(query), args...)
-		},
-		func(ctx context.Context, query string, args ...any) (sql.Result, error) {
-			return conn.ExecContext(ctx, s.dialect.Rebind(query), args...)
-		},
-		true, 0,
-	)
+	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(ctx, tx, false, participantID)
 }
 
 // recomputeUnsupportedGeneratedIdentityMatches removes generated identity
@@ -758,9 +731,13 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesConnContext(
 // email/phone suggestions enter pair cleanup. Source removal still withdraws
 // generated suggestions when their last source support disappears.
 func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
-	ctx context.Context, query sourceIdentityQuery, exec sourceIdentityExec,
+	ctx context.Context, tx *loggedTx,
 	removeRowsWithoutSourceSupport bool, participantID int64,
 ) error {
+	query := func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
+		return tx.QueryContext(ctx, query, args...)
+	}
+	exec := tx.ExecContext
 	var evidenceScope, candidateScope string
 	var scopeArgs []any
 	if participantID != 0 {
@@ -985,10 +962,6 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 		)`
 	}
 
-	type replacementOwner struct {
-		candidateID int64
-		manual      bool
-	}
 	replacements := make(map[linkEdge]replacementOwner)
 	rows, err = query(ctx, `SELECT id, left_id, right_id, decided_by
 		FROM identity_match_candidates
@@ -1025,37 +998,20 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 		return fmt.Errorf("close supported accepted identity matches: %w", err)
 	}
 
+	var people []int64
+	adj := buildAdjacency(originalEdges)
 	identityChanged := false
 	for _, candidate := range unsupported {
 		if candidate.leftKind == IdentityMatchParticipant &&
 			candidate.rightKind == IdentityMatchParticipant {
 			lo, hi := normalizeEdge(candidate.leftID, candidate.rightID)
 			pair := linkEdge{a: lo, b: hi}
-			var result sql.Result
-			if replacement, supported := replacements[pair]; supported && replacement.manual {
-				result, err = exec(ctx, `UPDATE participant_links
-					SET identity_match_candidate_id = NULL
-					WHERE participant_a = ? AND participant_b = ?
-					  AND identity_match_candidate_id = ?`, lo, hi, candidate.id)
-			} else if supported {
-				result, err = exec(ctx, `UPDATE participant_links
-					SET identity_match_candidate_id = ?
-					WHERE participant_a = ? AND participant_b = ?
-					  AND identity_match_candidate_id = ?`,
-					replacement.candidateID, lo, hi, candidate.id)
-			} else {
-				result, err = exec(ctx, `DELETE FROM participant_links
-					WHERE participant_a = ? AND participant_b = ?
-					  AND identity_match_candidate_id = ?`, lo, hi, candidate.id)
-			}
+			changed, owners, err := replaceIdentityMatchLink(ctx, tx, lo, hi, candidate.id, replacements[pair], adj)
 			if err != nil {
 				return fmt.Errorf("withdraw unsupported identity match link %d: %w", candidate.id, err)
 			}
-			changed, err := result.RowsAffected()
-			if err != nil {
-				return fmt.Errorf("count withdrawn identity match link %d: %w", candidate.id, err)
-			}
-			identityChanged = identityChanged || changed > 0
+			people = append(people, owners...)
+			identityChanged = identityChanged || changed
 		}
 		if _, err := exec(ctx,
 			`DELETE FROM identity_match_candidates WHERE id = ?`, candidate.id,
@@ -1095,7 +1051,7 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 		WHERE key = ?`, identityRevisionKey); err != nil {
 		return fmt.Errorf("bump identity revision after source cleanup: %w", err)
 	}
-	return nil
+	return s.releaseMatchedMembersTx(ctx, tx, people...)
 }
 
 // Keep the exact raw-name authority and the matcher's Unicode EqualFold rule.

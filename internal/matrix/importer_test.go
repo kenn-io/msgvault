@@ -1,6 +1,7 @@
 package matrix
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
@@ -938,6 +939,35 @@ func relationsClient(t *testing.T, edits map[id.EventID]string) *mautrix.Client 
 	return client
 }
 
+func TestImporterArchivesEventsPostgresCannotStoreAsSent(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("matrix", "@archive:example.org")
+	require.NoError(err)
+	room, err := st.EnsureConversationWithType(source.ID, "!room:example.org", "group_chat", "Room")
+	require.NoError(err)
+	client, err := mautrix.NewClient("https://example.invalid", id.UserID("@archive:example.org"), "token")
+	require.NoError(err)
+	imp := NewImporter(st, &Runtime{Client: client})
+	// Hashes do not compress, so PostgreSQL cannot fit this in an index entry.
+	var key strings.Builder
+	for i := range 125 {
+		_, _ = fmt.Fprintf(&key, "%x", sha256.Sum256([]byte{byte(i)}))
+	}
+	for _, raw := range []string{
+		`{"type":"m.room.message","event_id":"$message","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"before\u0000after"}}`,
+		`{"type":"m.reaction","event_id":"$nul","sender":"@member:example.org","origin_server_ts":2000,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$message","key":"ok\u0000"}}}`,
+		`{"type":"m.reaction","event_id":"$long","sender":"@member:example.org","origin_server_ts":3000,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$message","key":"` + key.String() + `"}}}`,
+	} {
+		require.NoError(imp.persistEvent(t.Context(), source.ID, room, matrixTestEvent(t, raw), attachmentpolicy.Conversation{}, ImportOptions{}, &ImportSummary{}))
+	}
+	ids, err := st.MessageExistsBatch(source.ID, []string{"$message"})
+	require.NoError(err)
+	reactions, err := st.MessageReactionsBatchContext(t.Context(), []int64{ids["$message"]})
+	require.NoError(err)
+	assert.Len(reactions[ids["$message"]], 2)
+}
+
 func TestImporterReplaysRedactionsAfterReactionsDespiteClockSkew(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1041,6 +1071,7 @@ func TestMessageBodyFormattedText(t *testing.T) {
 	for _, tc := range []struct{ html, want string }{
 		{`<a href="https://matrix.to/#/@bob:example.org">@bob</a> <img data-mx-emoticon alt=":wave:"><pre>  hi</pre>`, "@bob (https://matrix.to/#/@bob:example.org) :wave:\n  hi"},
 		{`thanks <img data-mx-emoticon src="mxc://example.org/id" alt=":blobcat:">`, "thanks :blobcat:"},
+		{"one\u200b\u200ftwo", "one\u200b\u200ftwo"},
 		{`<img alt=':blobcat:' data-mx-emoticon="" />`, ":blobcat:"},
 		{`<img alt="photo">a   <b>word</b>`, "a word"},
 		{`<title><b>x</b></title>`, "x"},
@@ -2029,6 +2060,11 @@ func TestImporterSkipsPollEditWithoutTarget(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), sum.EventsSkipped)
 	assert.Zero(t, sum.MessagesAdded)
+}
+
+func TestJoinedNamePreservesDirectionMarks(t *testing.T) {
+	member := &event.MemberEventContent{Membership: event.MembershipJoin, Displayname: "Ann\u200f\nLee"}
+	assert.Equal(t, "Ann\u200f Lee", joinedName(member))
 }
 
 func TestCurrentMemberWithoutDisplayName(t *testing.T) {

@@ -219,3 +219,22 @@ func TestHTMLHasHiddenTextAttributeBodies(t *testing.T) {
 		})
 	}
 }
+
+func TestHTMLHasHiddenTextStyleWorkLimit(t *testing.T) {
+	previous := maxInlineStyleWork
+	maxInlineStyleWork = 30
+	t.Cleanup(func() { maxInlineStyleWork = previous })
+	for _, tc := range []struct {
+		name, html string
+		want       bool
+	}{
+		{"within limit", `<p style="color:red">One</p><p style="color:blue">Two</p>`, false},
+		{"repeated style is parsed once", strings.Repeat(`<p style="color:red">One</p>`, 9), false},
+		{"many distinct styles", `<p style="color:red">One</p><p style="color:blue">Two</p><p style="color:rosybrown">Three</p>`, true},
+		{"open parentheses cost more", `<p style="color:url(((((">One</p>`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, HTMLHasHiddenText(tc.html))
+		})
+	}
+}

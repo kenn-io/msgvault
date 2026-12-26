@@ -170,12 +170,12 @@ func (p *exaProvider) Start(ctx context.Context, request Request) (Attempt, erro
 	} else {
 		result, err = decodeExaPeopleResult(wire, request, now)
 	}
+	if errors.Is(err, errExaIdentityMismatch) {
+		result = Result{State: ResultComplete, RequestID: wire.RequestID, ProviderVersion: ExaSearchWireSchemaV1}
+		result.Cost, err = exaCost(wire.CostDollars)
+	}
 	if err != nil {
-		class := FailureInvalidOutput
-		if errors.Is(err, errExaIdentityMismatch) {
-			class = FailureIdentityRejected
-		}
-		return Attempt{}, exaFailure(response.StatusCode, class, wire.RequestID, "")
+		return Attempt{}, exaFailure(response.StatusCode, FailureInvalidOutput, wire.RequestID, "")
 	}
 	result.AdapterVersion = ExaAdapterVersionV1
 	result.SchemaVersion = ExaSearchWireSchemaV1
@@ -204,36 +204,24 @@ type exaSearchRequest struct {
 	OutputSchema jsontext.Value `json:"outputSchema,omitzero"`
 }
 
+// The response types name only what the adapter reads; Exa's other fields are
+// ignored.
 type exaSearchResponse struct {
-	RequestID          string            `json:"requestId"`
-	Results            []exaSearchResult `json:"results"`
-	Output             *exaOutput        `json:"output"`
-	ResolvedSearchType string            `json:"resolvedSearchType"`
-	SearchTime         jsontext.Value    `json:"searchTime"`
-	CostDollars        *exaCostDollars   `json:"costDollars"`
+	RequestID   string            `json:"requestId"`
+	Results     []exaSearchResult `json:"results"`
+	Output      *exaOutput        `json:"output"`
+	CostDollars *exaCostDollars   `json:"costDollars"`
 }
 
 type exaCostDollars struct {
-	Total    jsontext.Value            `json:"total"`
-	Search   map[string]jsontext.Value `json:"search"`
-	Contents map[string]jsontext.Value `json:"contents"`
+	Total jsontext.Value `json:"total"`
 }
 
 type exaSearchResult struct {
-	Title           string      `json:"title"`
-	URL             string      `json:"url"`
-	PublishedDate   string      `json:"publishedDate"`
-	Author          any         `json:"author"`
-	ID              any         `json:"id"`
-	Image           any         `json:"image"`
-	Favicon         any         `json:"favicon"`
-	Text            any         `json:"text"`
-	Highlights      any         `json:"highlights"`
-	HighlightScores any         `json:"highlightScores"`
-	Summary         any         `json:"summary"`
-	Subpages        any         `json:"subpages"`
-	Extras          any         `json:"extras"`
-	Entities        []exaEntity `json:"entities"`
+	Title         string      `json:"title"`
+	URL           string      `json:"url"`
+	PublishedDate string      `json:"publishedDate"`
+	Entities      []exaEntity `json:"entities"`
 }
 
 type exaEntity struct {
@@ -248,7 +236,6 @@ type exaPersonProperties struct {
 	FirstName        *string        `json:"firstName"`
 	LastName         *string        `json:"lastName"`
 	Location         *string        `json:"location"`
-	Research         jsontext.Value `json:"research"`
 	WorkHistory      []exaWork      `json:"workHistory"`
 	EducationHistory []exaEducation `json:"educationHistory"`
 }
@@ -262,7 +249,6 @@ type exaWork struct {
 
 type exaEducation struct {
 	Degree      *string         `json:"degree"`
-	Dates       *exaDates       `json:"dates"`
 	Institution *exaNamedEntity `json:"institution"`
 }
 
@@ -272,7 +258,6 @@ type exaDates struct {
 }
 
 type exaNamedEntity struct {
-	ID   *string `json:"id"`
 	Name *string `json:"name"`
 }
 
@@ -359,7 +344,7 @@ func exaPeopleCapabilityForTarget(target personfacts.TargetDescriptor) (exaPeopl
 		return exaCapabilityEmployment, nil
 	}
 	if target.Kind != personfacts.TargetAttribute || target.ValueType != personfacts.ValueText {
-		return "", fmt.Errorf("exa people mode target %q is unsupported", target.Key)
+		return "", fmt.Errorf("search mode \"people\" can't fill in %q; remove the field or change the mode", target.Slug)
 	}
 	key := target.Slug
 	if key == "" {
@@ -377,21 +362,13 @@ func exaPeopleCapabilityForTarget(target personfacts.TargetDescriptor) (exaPeopl
 	case "education", "education_history":
 		return exaCapabilityEducation, nil
 	default:
-		return "", fmt.Errorf("exa people mode target %q is unsupported by the fixed entity schema", target.Key)
+		return "", fmt.Errorf("search mode \"people\" can't fill in %q; remove the field or change the mode", target.Slug)
 	}
 }
 
 func decodeExaResponse(body []byte) (exaSearchResponse, error) {
-	if err := jsonexact.Validate(body, exaSearchResponse{}); err != nil {
-		return exaSearchResponse{}, errors.New("invalid Exa response")
-	}
-	decoder := jsontext.NewDecoder(bytes.NewReader(body), json.RejectUnknownMembers(true), jsonexact.PreserveNumbers)
-
 	var response exaSearchResponse
-	if err := json.UnmarshalDecode(decoder, &response); err != nil {
-		return exaSearchResponse{}, errors.New("invalid Exa response")
-	}
-	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
+	if err := decodeOneExaValue(body, &response); err != nil {
 		return exaSearchResponse{}, errors.New("invalid Exa response")
 	}
 	return response, nil
@@ -413,12 +390,11 @@ func decodeExaPeopleResult(wire exaSearchResponse, request Request, now time.Tim
 			selectedRow = &wire.Results[i]
 		}
 	}
-	if selected == nil || selectedRow == nil || !safeExaOpaqueID(selected.ID) || selected.Version <= 0 {
-		return Result{}, errors.New("missing Exa person identity")
+	if selected == nil {
+		return Result{}, errExaIdentityMismatch
 	}
-	if len(selected.Properties.Research) > 0 &&
-		!bytes.Equal(bytes.TrimSpace(selected.Properties.Research), []byte("null")) {
-		return Result{}, errors.New("unsupported Exa person research payload")
+	if selectedRow == nil || !safeExaOpaqueID(selected.ID) || selected.Version <= 0 {
+		return Result{}, errors.New("missing Exa person identity")
 	}
 	profileURL, err := safeExaPublicURL(selectedRow.URL)
 	if err != nil {
@@ -436,8 +412,11 @@ func decodeExaPeopleResult(wire exaSearchResponse, request Request, now time.Tim
 			return Result{}, err
 		}
 		values, err := exaTypedValues(target, capability, selected.Properties)
-		if err != nil || len(values) == 0 {
-			return Result{}, errors.New("exa typed target value is missing or malformed")
+		if err != nil {
+			return Result{}, errors.New("exa typed target value is malformed")
+		}
+		if len(values) == 0 {
+			continue
 		}
 		targetClaims, err := exaClaims(target, values, ExaTypedUngroundedScore, []Citation{citation})
 		if err != nil {
@@ -469,21 +448,20 @@ func decodeExaDeepResult(wire exaSearchResponse, request Request, now time.Time)
 	if err != nil {
 		return Result{}, err
 	}
-	if wire.Output == nil || len(wire.Output.Content) == 0 {
+	if wire.Output == nil || wire.Output.Content == nil {
 		return Result{}, errors.New("missing Exa synthesized output")
 	}
 	content := wire.Output.Content
-	if len(content) != len(request.Targets) {
-		return Result{}, errors.New("exa synthesized output target coverage mismatch")
-	}
 	byTarget := make(map[string]personfacts.TargetDescriptor, len(request.Targets))
 	for _, target := range request.Targets {
 		if _, duplicate := byTarget[target.Key]; duplicate {
 			return Result{}, errors.New("duplicate requested Exa target")
 		}
 		byTarget[target.Key] = target
-		if _, ok := content[target.Key]; !ok {
-			return Result{}, errors.New("exa synthesized output omitted a requested target")
+	}
+	for key := range content {
+		if _, ok := byTarget[key]; !ok {
+			return Result{}, errors.New("exa synthesized output contains unrequested content")
 		}
 	}
 	grounding := make(map[string]exaGrounding, len(wire.Output.Grounding))
@@ -494,13 +472,7 @@ func decodeExaDeepResult(wire exaSearchResponse, request Request, now time.Time)
 		if _, duplicate := grounding[item.Field]; duplicate {
 			return Result{}, errors.New("exa synthesized output contains duplicate grounding")
 		}
-		if len(item.Citations) == 0 {
-			return Result{}, errors.New("exa synthesized output grounding has no citations")
-		}
 		grounding[item.Field] = item
-	}
-	if len(grounding) != len(request.Targets) {
-		return Result{}, errors.New("exa synthesized output grounding coverage mismatch")
 	}
 
 	claims := make([]personfacts.ProposedClaim, 0, len(request.Targets))
@@ -508,7 +480,17 @@ func decodeExaDeepResult(wire exaSearchResponse, request Request, now time.Time)
 	citationOrder := make([]string, 0)
 	sourceByURL := make(map[string]SourceAttempt)
 	for _, target := range request.Targets {
+		values, err := exaSubmittedValues(target, content[target.Key])
+		if err != nil {
+			return Result{}, errors.New("unsupported Exa synthesized value")
+		}
+		if len(values) == 0 {
+			continue
+		}
 		item := grounding[target.Key]
+		if len(item.Citations) == 0 {
+			return Result{}, errors.New("exa synthesized output grounding has no citations")
+		}
 		score, err := ExaFactConfidence(item.Confidence, true)
 		if err != nil {
 			return Result{}, err
@@ -529,10 +511,6 @@ func decodeExaDeepResult(wire exaSearchResponse, request Request, now time.Time)
 			}
 			citations = append(citations, citation)
 			sourceByURL[canonicalURL] = SourceAttempt{URL: canonicalURL, Outcome: "cited", ObservedAt: now}
-		}
-		values, err := exaSubmittedValues(target, content[target.Key])
-		if err != nil || len(values) == 0 {
-			return Result{}, errors.New("unsupported Exa synthesized value")
 		}
 		targetClaims, err := exaClaims(target, values, score, citations)
 		if err != nil {
@@ -574,7 +552,7 @@ func exaTypedValues(
 ) ([]jsontext.Value, error) {
 	stringValue := func(value *string) ([]jsontext.Value, error) {
 		if value == nil || strings.TrimSpace(*value) == "" {
-			return nil, errors.New("typed string is absent")
+			return nil, nil
 		}
 		encoded, err := json.Marshal(*value, json.Deterministic(true))
 		return []jsontext.Value{encoded}, err
@@ -592,7 +570,7 @@ func exaTypedValues(
 		values := make([]jsontext.Value, 0, len(properties.WorkHistory))
 		for _, work := range properties.WorkHistory {
 			if work.Company == nil || work.Company.Name == nil || strings.TrimSpace(*work.Company.Name) == "" {
-				return nil, errors.New("typed employment has no organization")
+				continue // a role without a company, such as volunteering
 			}
 			value := personfacts.EmploymentValue{
 				Organization: personfacts.OrganizationReference{Name: *work.Company.Name},
@@ -636,7 +614,7 @@ func exaTypedValues(
 				parts = append(parts, strings.TrimSpace(*education.Institution.Name))
 			}
 			if len(parts) == 0 {
-				return nil, errors.New("typed education is empty")
+				continue
 			}
 			encoded, err := json.Marshal(strings.Join(parts, " — "), json.Deterministic(true))
 			if err != nil {
@@ -650,7 +628,17 @@ func exaTypedValues(
 	}
 }
 
+// emptyExaValue reports whether a returned value is absent, null, or blank.
+func emptyExaValue(raw jsontext.Value) bool {
+	var text string
+	return len(raw) == 0 || raw.Kind() == 'n' ||
+		raw.Kind() == '"' && json.Unmarshal(raw, &text) == nil && strings.TrimSpace(text) == ""
+}
+
 func exaSubmittedValues(target personfacts.TargetDescriptor, raw jsontext.Value) ([]jsontext.Value, error) {
+	if emptyExaValue(raw) {
+		return nil, nil
+	}
 	if target.Cardinality == personfacts.CardinalitySingle {
 		return []jsontext.Value{append(jsontext.Value(nil), raw...)}, nil
 	}
@@ -688,7 +676,7 @@ func exaTypedIdentityMatches(
 	companyMatch := false
 	var companyValue string
 	for _, work := range properties.WorkHistory {
-		if work.Dates != nil && work.Dates.To != nil {
+		if work.Dates != nil && strings.TrimSpace(valueOrEmpty(work.Dates.To)) != "" {
 			continue
 		}
 		if work.Company != nil && work.Company.Name != nil &&
@@ -722,6 +710,9 @@ func exaTypedIdentityMatches(
 }
 
 func exaDeepResultIdentityMatch(identity Identity, results []exaSearchResult) ([]IdentityMatch, int, error) {
+	if len(results) == 0 {
+		return nil, 0, errExaIdentityMismatch
+	}
 	if len(results) != 1 {
 		return nil, 0, errors.New("ambiguous Exa synthesized result identity")
 	}
@@ -747,7 +738,7 @@ func exactExaIdentityMatch(class IdentifierClass, left, right string) bool {
 }
 
 func exaPartialDate(raw *string) (personfacts.PartialDateValue, bool, error) {
-	if raw == nil {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
 		return personfacts.PartialDateValue{}, false, nil
 	}
 	value := strings.TrimSpace(*raw)
@@ -787,10 +778,15 @@ func exaCost(value *exaCostDollars) (Cost, error) {
 		return Cost{}, errors.New("invalid Exa cost")
 	}
 	rational.Mul(rational, big.NewRat(1_000_000, 1))
-	if !rational.IsInt() || !rational.Num().IsInt64() {
+	// Round a fraction of a millionth of a dollar up.
+	micros, remainder := new(big.Int).QuoRem(rational.Num(), rational.Denom(), new(big.Int))
+	if remainder.Sign() != 0 {
+		micros.Add(micros, big.NewInt(1))
+	}
+	if !micros.IsInt64() {
 		return Cost{}, errors.New("invalid Exa cost")
 	}
-	return Cost{Currency: "USD", AmountMicros: rational.Num().Int64(), Estimated: true}, nil
+	return Cost{Currency: "USD", AmountMicros: micros.Int64(), Estimated: true}, nil
 }
 
 func exaResponseFreshness(results []exaSearchResult) (time.Time, error) {
@@ -890,7 +886,7 @@ func exaHTTPFailure(response *http.Response) error {
 			requestID = safeExaErrorRequestID(envelope.RequestID)
 		}
 	}
-	class := FailureTerminal
+	class := providerFailureClass(response.StatusCode, FailureTerminal)
 	if response.StatusCode == http.StatusTooManyRequests {
 		class = FailureRateLimited
 	} else if response.StatusCode >= http.StatusInternalServerError {

@@ -110,7 +110,7 @@ func (s *Store) PurgeChannelContext(ctx context.Context, sourceID int64, channel
 	if err := s.rejectConflictingSyncOperation(ctx, conn, sourceID, ""); err != nil {
 		return err
 	}
-	tx := &loggedTx{manualConn: conn, rebind: s.Rebind, attribution: &attributionLockState{exclusive: true}}
+	tx := &loggedTx{manualConn: conn, rebind: s.Rebind, postgres: s.IsPostgreSQL(), attribution: &attributionLockState{exclusive: true}}
 	roomIDs, err := s.purgedConversationRowIDs(ctx, tx.callerTransaction(), purge)
 	if err != nil {
 		return err

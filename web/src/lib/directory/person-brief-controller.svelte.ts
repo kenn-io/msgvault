@@ -581,7 +581,7 @@ function rejectErrorMessage(error: APIErrorBody | undefined, status: number): st
 
 function generateErrorMessage(error: APIErrorBody | undefined, status: number): string {
   if (status === 409 && error?.error === 'person_brief_consent_required') {
-    return 'Brief generation requires active provider consent. Run `msgvault person provider consent` to review the provider disclosure, then rerun it with `--yes` to grant consent; if you changed the provider since the daemon started, also run `msgvault daemon restart`.';
+    return 'Brief generation requires active provider consent. Run `msgvault person provider consent` to review the provider disclosure, then rerun it with `--yes` to grant consent; if you changed the provider since the daemon started, also run `msgvault daemon restart`. If another app supplies the provider and has changed it, add a new profile for it in People settings, check it, grant consent, click Select and enable, then restart the daemon. If the app no longer offers it, choose another provider and follow the same steps.';
   }
   if (status === 409 && error?.error === 'person_brief_not_enrolled') {
     return 'Enroll this person in briefs before generating one.';

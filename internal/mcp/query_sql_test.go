@@ -24,6 +24,8 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
 
@@ -124,7 +126,7 @@ func TestQuerySQLToolConfinesDaemonOwnerCredentialsToArchive(t *testing.T) {
 	t.Cleanup(func() { require.NoError(fixtureDB.Close()) })
 	// View schemas are exercised by query's engine tests. This transport fixture
 	// needs committed Parquet data to query through the native archive boundary.
-	for _, dataset := range query.RequiredParquetDirs {
+	for _, dataset := range cachepub.RequiredParquetDirs {
 		dir := filepath.Join(analyticsDir, dataset)
 		require.NoError(os.MkdirAll(dir, 0o700))
 		path := strings.ReplaceAll(filepath.ToSlash(filepath.Join(dir, "rows.parquet")), "'", "''")
@@ -135,16 +137,16 @@ func TestQuerySQLToolConfinesDaemonOwnerCredentialsToArchive(t *testing.T) {
 		_, err := fixtureDB.ExecContext(t.Context(), "COPY ("+rows+") TO '"+path+"' (FORMAT PARQUET)")
 		require.NoError(err)
 	}
-	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
 	require.NoError(err)
-	state, err := json.Marshal(query.CacheSyncState{
+	state, err := json.Marshal(cachepub.CacheSyncState{
 		LastSyncAt: time.Now().UTC(), PublishedAt: time.Now().UTC(),
-		SchemaVersion: query.CacheSchemaVersion, DatasetFingerprint: fingerprint,
+		SchemaVersion: cachepub.CacheSchemaVersion, DatasetFingerprint: fingerprint,
 	})
 	require.NoError(err)
-	require.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), state, 0o600))
+	require.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
 	options := query.DuckDBOptions{DisableLegacyAnalyticalViews: true}
-	owner, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil, options)
+	owner, err := analytics.Open(t.Context(), analyticsDir, "", nil, options)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(owner.Close()) })
 	archive, err := query.NewArchiveDuckDBEngine(t.Context(), analyticsDir, options)
@@ -233,6 +235,7 @@ func TestQuerySQLToolReportsSafeDaemonFailure(t *testing.T) {
 		{"timed out", "query_timeout", "", "query_timeout: the request exceeded its time limit; narrow the request and retry", http.StatusServiceUnavailable},
 		{"canceled", "query_canceled", "", "query_canceled: the request was canceled before it completed", http.StatusServiceUnavailable},
 		{"rejected", "query_error", "", "query_error: the archive could not run this query; check the supported fields and try again", http.StatusBadRequest},
+		{"too large", "result_too_large", "", "result_too_large: the query result needs more than 256 MiB; add a LIMIT, select fewer columns, or aggregate", http.StatusBadRequest},
 		{"permission", "permission_denied", "", "permission_denied: synthetic confidential detail", http.StatusForbidden},
 		{"scope", "unsupported_agent_scope", "", "unsupported_agent_scope: synthetic confidential detail", http.StatusForbidden},
 		{"unauthorized", "unauthorized", "", "unauthorized: Archive authentication failed", http.StatusUnauthorized},
@@ -269,7 +272,7 @@ func TestQuerySQLToolReportsSafeDaemonFailure(t *testing.T) {
 					assertions.NotContains(fmt.Sprint(result.Error), private)
 					return
 				}
-				if tc.code == "query_error" || tc.code == "rate_limit_exceeded" || tc.code == "engine_unavailable" || tc.code == "cache_build_unavailable" || tc.code == "analytical_cache_unavailable" {
+				if tc.code == "query_error" || tc.code == "result_too_large" || tc.code == "rate_limit_exceeded" || tc.code == "engine_unavailable" || tc.code == "cache_build_unavailable" || tc.code == "analytical_cache_unavailable" {
 					assertions.InDelta(-32603, result.Error["code"], 0)
 					assertions.Equal(strings.TrimPrefix(strings.Split(tc.want, "; retry after")[0], tc.code+": "), result.Error["message"])
 					data, ok := result.Error["data"].(map[string]any)

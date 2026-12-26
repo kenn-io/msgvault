@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -38,15 +39,15 @@ func TestMediaSearchMCPDaemonRoundTrip(t *testing.T) {
 		_, _ = w.Write([]byte(`{"actual_mode":"lexical","degradations":[],"coverage":{"binding_required":false,"scoped_documents":1,"complete_documents":1,"state":"complete"},"pending_occurrences":0,"unavailable_occurrences":0,"attribution_unavailable":0,"partial":false,"truncated":false,"results":[{"message_id":11,"conversation_id":12,"attachment_id":13,"origin":"supplied","excerpt":"quarterly numbers"}]}`))
 	}))
 	t.Cleanup(daemon.Close)
-	client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true})
+	client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true, HTTPClient: daemon.Client()})
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
 	h := &handlers{mediaSearcher: client}
-	response := runTool[generated.MediaSearchResponse](t, ToolSearchMedia, h.searchMedia, map[string]any{"query": "quarterly numbers", "person_id": float64(7), "directions": []any{"from_person"}})
+	response := mcptest.RunTool[generated.MediaSearchResponse](t, ToolSearchMedia, h.searchMedia, map[string]any{"query": "quarterly numbers", "person_id": float64(7), "directions": []any{"from_person"}})
 	require.Len(response.Results, 1)
 	assert.Equal(int64(11), response.Results[0].MessageID)
 	assert.Equal(generated.MediaSearchResultOriginSupplied, response.Results[0].Origin)
-	semantic := runTool[generated.MediaSearchResponse](t, ToolSearchMedia, h.searchMedia, map[string]any{"query": "project decision", "person_id": float64(7), "directions": []any{"from_person"}, "mode": "semantic"})
+	semantic := mcptest.RunTool[generated.MediaSearchResponse](t, ToolSearchMedia, h.searchMedia, map[string]any{"query": "project decision", "person_id": float64(7), "directions": []any{"from_person"}, "mode": "semantic"})
 	assert.Equal("semantic", semantic.ActualMode)
 	require.Len(semantic.Results, 1)
 	assert.Equal(int64(21), semantic.Results[0].MessageID)
@@ -55,8 +56,8 @@ func TestMediaSearchMCPDaemonRoundTrip(t *testing.T) {
 	assert.Empty(semantic.Attachments.Results[0].Excerpt)
 	tools := toolsByName(t, rawListTools(t, ServeOptions{MediaSearcher: client}, false))
 	assert.ElementsMatch([]any{"lexical", "semantic", "hybrid"}, toolInputProperty(t, tools[ToolSearchMedia], "mode")["enum"])
-	delegated := runToolExpectError(t, ToolSearchMedia, h.searchMedia, map[string]any{"query": "words", "limit": float64(101), "directions": []any{"from_person"}})
-	assert.Contains(resultText(t, delegated), "API error (400): invalid media search")
+	delegated := mcptest.RunToolExpectError(t, ToolSearchMedia, h.searchMedia, map[string]any{"query": "words", "limit": float64(101), "directions": []any{"from_person"}})
+	assert.Contains(mcptest.ResultText(t, delegated), "API error (400): invalid media search")
 	assert.True(searchMediaDefinition().availability(capabilitiesFor(ServeOptions{MediaSearcher: client})))
 	assert.False(searchMediaDefinition().availability(capabilitiesFor(ServeOptions{})))
 }
@@ -73,10 +74,10 @@ func TestMediaSearchMCPOperationInProgress(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"operation_in_progress","message":"msgvault activity has been running for 9m26s"}`))
 	}))
 	t.Cleanup(daemon.Close)
-	client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true, BusyWaitLimit: -1})
+	client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true, HTTPClient: daemon.Client(), BusyWaitLimit: -1})
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
 	h := &handlers{mediaSearcher: client}
-	res := runToolExpectError(t, ToolSearchMedia, h.searchMedia, map[string]any{"query": "quarterly numbers"})
-	assert.Equal("operation_in_progress: msgvault activity has been running for 9m26s", resultText(t, res))
+	res := mcptest.RunToolExpectError(t, ToolSearchMedia, h.searchMedia, map[string]any{"query": "quarterly numbers"})
+	assert.Equal("operation_in_progress: msgvault activity has been running for 9m26s; retry later", mcptest.ResultText(t, res))
 }

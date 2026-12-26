@@ -53,6 +53,53 @@ describe('EverythingTable', () => {
     }
   });
 
+  it('marks only the draft row beside its title', () => {
+    render(EverythingTable, { rows: [row(1, { title: 'Sent' }), row(2, { title: 'Unsent', is_draft: true })] });
+    expect(screen.getAllByText('Draft')).toHaveLength(1);
+    expect(screen.getByText('Draft').closest('td')?.textContent).toContain('Unsent');
+  });
+
+  it.each(['table', 'cards'] as const)('marks source-deleted messages in the %s layout, but not a chat with some deleted', (layout) => {
+    render(EverythingTable, {
+      layout,
+      rows: [
+        row(1, { kind: 'email', title: 'Kept' }),
+        row(2, { kind: 'email', title: 'Gone', deleted_from_source: true }),
+        row(3, { kind: 'conversation', message_type: 'whatsapp', title: 'Partly gone', deleted_from_source: true })
+      ]
+    });
+    const marked = screen.getByText('Deleted from source').closest('tr')!;
+    expect(marked.textContent).toContain('Gone');
+    // Its own line, so it takes no width from the subject.
+    if (layout === 'table') expect(screen.getByText('Deleted from source').closest('.deleted-line')?.closest('td')?.classList).toContain('cell--title');
+    if (layout === 'table') {
+      expect(marked.textContent).not.toContain('unknown');
+      expect(screen.getByText('Kept').closest('tr')?.textContent).toContain('Inbox unknown · Read status unknown');
+    }
+  });
+
+  it.each([
+    { columns: ['kind', 'people', 'excerpt', 'time'] as const, cell: 'cell--people' },
+    { columns: ['kind', 'excerpt', 'time'] as const, cell: 'cell--excerpt' },
+    { columns: ['kind', 'time'] as const, cell: 'cell--time' },
+    { columns: ['kind'] as const, cell: 'cell--kind' }
+  ])('keeps the deleted mark in $cell when the title column is hidden', ({ columns, cell }) => {
+    render(EverythingTable, { columns: [...columns], rows: [row(1, { kind: 'email', deleted_from_source: true }), row(2, { kind: 'email' })] });
+    expect(screen.getAllByText('Deleted from source')).toHaveLength(1);
+    expect(screen.getByText('Deleted from source').closest('td')?.classList).toContain(cell);
+  });
+
+  it('keeps the deleted mark off the subject line on a phone', async () => {
+    const originalMatchMedia = window.matchMedia;
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...originalMatchMedia(query), matches: query === MEDIA.compact }));
+    try {
+      render(EverythingTable, { rows: [row(1, { kind: 'email', deleted_from_source: true })] });
+      await waitFor(() => expect(screen.getByText('Deleted from source').closest('td')?.classList).toContain('cell--excerpt'));
+    } finally {
+      media.mockRestore();
+    }
+  });
+
   it('sorts by the Time header on wide screens and leaves no hidden button on a phone', async () => {
     const onTimeSort = vi.fn();
     const wide = render(EverythingTable, { rows: [row(1)], timeSort: 'asc', onTimeSort });
@@ -540,6 +587,11 @@ describe('EverythingTable', () => {
       const text = rendered.container.querySelector('.card time')?.textContent ?? '';
       expect(text).toContain(new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: future.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }).format(future));
       expect(text).toContain(new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(future));
+    });
+
+    it('marks a card whose shown text is an unsent draft', () => {
+      render(EverythingTable, { layout: 'cards', rows: [chat(1), chat(2, { is_draft: true })], selection: new ExploreSelectionState() });
+      expect(screen.getAllByText('Draft')).toHaveLength(1);
     });
 
     it('shows the time of day so same-day cards differ', () => {

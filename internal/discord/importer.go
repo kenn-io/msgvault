@@ -21,7 +21,9 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/rederive"
+	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -85,9 +87,12 @@ type ImportSummary struct {
 type ContainerIssueKind string
 
 const (
+	ContainerIssueOwnerIDMissing ContainerIssueKind = "owner_id_missing"
 	ContainerIssueAPI            ContainerIssueKind = "api"
 	ContainerIssueForbidden      ContainerIssueKind = "forbidden"
 	ContainerIssueUnknownChannel ContainerIssueKind = "unknown_channel"
+	// ContainerIssueHistoryHidden has no status, because Discord reported no error.
+	ContainerIssueHistoryHidden ContainerIssueKind = "history_hidden"
 )
 
 // ContainerIssue is the sanitized access diagnostic for one skipped channel,
@@ -109,6 +114,8 @@ type Importer struct {
 	now      func() time.Time
 	// channelNames holds the current run's guild channel names by ID.
 	channelNames map[string]string
+	owners       map[string]bool
+	retention    conversationpolicy.Tier
 	// resumeLoaded is a test hook run after resume state loads and before
 	// the run starts, where a concurrent purge must not interleave.
 	resumeLoaded func(sourceID int64)
@@ -282,6 +289,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 		return summary, fmt.Errorf("discover Discord catalog: %w", catalogErr)
 	}
 	imp.channelNames = catalog.channelNames
+	imp.owners = nil
 
 	var media *MediaArchiver
 	if opts.AttachmentsDir != "" {
@@ -797,11 +805,41 @@ func (imp *Importer) importContainer(
 	}
 
 	var err error
+	imp.retention, err = roomretention.Tier(ctx, imp.store, conversationID)
+	if err != nil {
+		return err
+	}
 	containerState := state.Containers[container.Channel.ID]
+	finish := func() error {
+		if staged.hasAccessMarkers {
+			if err := imp.clearContainerAccessMarkers(ctx, conversationID); err != nil {
+				return err
+			}
+		}
+		containerState.RetryRequired = false
+		containerState.RepairLower = ""
+		state.Containers[container.Channel.ID] = containerState
+		return nil
+	}
+	if imp.retention == conversationpolicy.Skip {
+		return finish()
+	}
 	// Publish the retry bit before the first remote probe. It survives process
 	// interruption and unclassified transient errors, then clears only after
 	// forward and repair both complete.
 	containerState.RetryRequired = true
+	if imp.retention == conversationpolicy.Stub && imp.owners == nil {
+		identities, err := roomretention.OwnerIDs(ctx, imp.store, sourceID, discordUserIdentifier)
+		if err != nil {
+			return err
+		}
+		imp.owners = map[string]bool{}
+		for identity := range identities {
+			if id, err := ParseSnowflake(identity); err == nil && id != 0 {
+				imp.owners[strconv.FormatUint(id, 10)] = true
+			}
+		}
+	}
 	containerState.RepairLower, err = minimumSnowflake(containerState.RepairLower, repairLower)
 	if err != nil {
 		return fmt.Errorf("pin Discord container repair lower bound: %w", err)
@@ -809,6 +847,13 @@ func (imp *Importer) importContainer(
 	state.Containers[container.Channel.ID] = containerState
 	if err := imp.saveCheckpoint(ctx, syncID, state, summary); err != nil {
 		return err
+	}
+	if imp.retention == conversationpolicy.Stub && len(imp.owners) == 0 {
+		summary.ContainerIssues = append(summary.ContainerIssues, ContainerIssue{
+			ContainerID: container.Channel.ID, Name: container.Channel.Name, Kind: ContainerIssueOwnerIDMissing,
+		})
+		err := fmt.Errorf("stub requires your numeric Discord user ID, run msgvault identity add --source-id %d <numeric-discord-user-id>", sourceID)
+		return imp.recordChannelFailure(ctx, syncID, container.Channel.ID, container.Channel.Name, err, summary)
 	}
 	if !containerState.BackfillComplete {
 		if err := imp.backfill(
@@ -846,15 +891,7 @@ func (imp *Importer) importContainer(
 			syncID, conversationID, container.Channel.ID, container.Channel.Name, err, state, summary,
 		)
 	}
-	if staged.hasAccessMarkers {
-		if err := imp.clearContainerAccessMarkers(ctx, conversationID); err != nil {
-			return err
-		}
-	}
-	containerState.RetryRequired = false
-	containerState.RepairLower = ""
-	state.Containers[container.Channel.ID] = containerState
-	return nil
+	return finish()
 }
 
 func (imp *Importer) backfill(
@@ -1074,6 +1111,11 @@ func (imp *Importer) reconcile(
 			return fmt.Errorf("pin repair head: %w", err)
 		}
 		remoteHead = head[0].ID
+	}
+	if remoteHead == "" && localUpper != "" {
+		if err := imp.confirmEmptyHistory(ctx, containerID, localUpper); err != nil {
+			return err
+		}
 	}
 	upper := localUpper
 	if remoteHead != "" {
@@ -1334,6 +1376,9 @@ func (imp *Importer) recordChannelFailure(ctx context.Context, syncID int64, cha
 }
 
 func newContainerIssue(containerID string, err error) (ContainerIssue, bool) {
+	if errors.Is(err, errDiscordHistoryUnreadable) {
+		return ContainerIssue{ContainerID: containerID, Kind: ContainerIssueHistoryHidden}, true
+	}
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		return ContainerIssue{}, false
@@ -1360,7 +1405,31 @@ func newContainerIssue(containerID string, err error) (ContainerIssue, bool) {
 	return ContainerIssue{}, false
 }
 
+// errDiscordHistoryUnreadable reports a channel that lists no messages although
+// an archived message is still there.
+var errDiscordHistoryUnreadable = errors.New("discord lists no messages, but an archived message still exists")
+
+// confirmEmptyHistory checks that a channel without messages was really emptied.
+// If the bot may see a channel but not read its history, Discord lists no
+// messages and reports no error. A request for one message is refused then.
+func (imp *Importer) confirmEmptyHistory(ctx context.Context, containerID, archivedID string) error {
+	_, err := imp.api.Message(ctx, containerID, archivedID)
+	if err == nil {
+		return errDiscordHistoryUnreadable
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && apiErr.Code == discordUnknownMessage {
+		return nil
+	}
+	return fmt.Errorf("confirm empty Discord history: %w", err)
+}
+
+const discordUnknownMessage = 10008
+
 func containerAccessMarker(err error) (marker, reason string, ok bool) {
+	if errors.Is(err, errDiscordHistoryUnreadable) {
+		return "container_inaccessible_since", "", true
+	}
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		return "", "", false
@@ -1786,6 +1855,7 @@ func (imp *Importer) persistPage(
 	}
 	var existing map[string]int64
 	var downloads []messageDownloads
+	seen := make(map[string]struct{}, len(page))
 	var mediaPending int64
 	err = imp.store.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
 		var err error
@@ -1814,7 +1884,6 @@ func (imp *Importer) persistPage(
 		}
 
 		mediaPolicyRefreshed := false
-		seen := make(map[string]struct{}, len(page))
 		for i := range page {
 			message := &page[i]
 			current := &mapped[i]
@@ -1822,9 +1891,18 @@ func (imp *Importer) persistPage(
 			if _, ok := seen[message.ID]; ok {
 				alreadyProcessed = true
 			}
-			seen[message.ID] = struct{}{}
 			_, existed := existing[message.ID]
 			recipients, senderID, fromLabel, mentionLabels := pageRecipients(current.Recipients, participants)
+			if imp.retention == conversationpolicy.Stub && !existed && !imp.owners[message.Author.ID] {
+				keep := message.Type == 19 && (message.ReferencedMessage == nil || imp.owners[message.ReferencedMessage.Author.ID])
+				for _, mention := range message.Mentions {
+					keep = keep || imp.owners[mention.ID]
+				}
+				if !keep {
+					continue
+				}
+			}
+			seen[message.ID] = struct{}{}
 			if senderID != 0 {
 				current.Message.SenderID = sql.NullInt64{Int64: senderID, Valid: true}
 			}
@@ -1928,13 +2006,13 @@ func (imp *Importer) persistPage(
 	}
 
 	// Count only after the page commits, so a rolled-back page counts nothing.
-	for _, message := range page {
-		if _, counted := summary.processedMessageIDs[message.ID]; counted {
+	for id := range seen {
+		if _, counted := summary.processedMessageIDs[id]; counted {
 			continue
 		}
-		summary.processedMessageIDs[message.ID] = struct{}{}
+		summary.processedMessageIDs[id] = struct{}{}
 		summary.MessagesProcessed++
-		if _, ok := existing[message.ID]; ok {
+		if _, ok := existing[id]; ok {
 			summary.MessagesUpdated++
 		} else {
 			summary.MessagesAdded++

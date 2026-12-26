@@ -8,19 +8,19 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
+	"go.kenn.io/msgvault/internal/textimport"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-var textOwnerPhone = regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`)
-
 // validateTextOptions checks caller assumptions without opening the archive.
 func validateTextOptions(opts TextOptions) (*time.Location, error) {
-	if !textOwnerPhone.MatchString(opts.Phone) {
+	if !textimport.IsE164(opts.Phone) {
 		return nil, errors.New("--phone must be an E.164 number")
 	}
 	if strings.TrimSpace(opts.ChatID) == "" {
@@ -154,6 +154,15 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 	if err != nil {
 		return summary, err
 	}
+	// One store for the whole import keeps opened packs cached between attachments.
+	var blobs *attachmentstore.Store
+	if opts.AttachmentsDir != "" {
+		blobs, err = attachmentstore.New(packcatalog.New(st), opts.AttachmentsDir)
+		if err != nil {
+			return summary, err
+		}
+		defer func() { _ = blobs.Close() }()
+	}
 	var selfID int64
 	participants := make(map[string]int64)
 	for start := 0; start < len(rows); start += 500 {
@@ -233,7 +242,7 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 			if occurrences[i] > 0 {
 				summary.DuplicateAmbiguity++
 			}
-			if err := importTextMedia(ctx, st, root, messageID, row.Body, opts, &summary); err != nil {
+			if err := importTextMedia(ctx, st, blobs, root, messageID, row.Body, opts, &summary); err != nil {
 				return summary, fmt.Errorf("line %d: import media: %w", row.StartLine, err)
 			}
 		}

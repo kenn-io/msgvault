@@ -29,7 +29,7 @@ const (
 
 // DecoderVersion invalidates saved inconclusive attachment repair outcomes.
 // Bump it on any msgvault parser change or enmime upgrade; older builds ignore higher versions.
-const DecoderVersion = 3
+const DecoderVersion = 4
 
 var envelopeParser = enmime.NewParser(
 	enmime.DisableTextConversion(true),
@@ -56,17 +56,23 @@ type Message struct {
 	ListID          string
 	AutoSubmitted   string
 	AutoRespond     string
+	XAutoreply      string
 	Precedence      string
 	ListUnsubscribe bool
-	HasCalendarPart bool
-	HasReactionPart bool
-	References      []string
-	BodyText        string
-	BodyHTML        string
-	CalendarParts   []CalendarPart
-	Attachments     []Attachment
-	Errors          []string // Non-fatal parsing errors
-	Incomplete      bool     // The parser reports that some message content was lost.
+	// AuthenticationResults is the topmost header of that name. The receiving
+	// server adds it, if it adds one at all.
+	AuthenticationResults string
+	HasCalendarPart       bool
+	HasReactionPart       bool
+	IsReadReceipt         bool
+	References            []string
+	BodyText              string
+	BodyHTML              string
+	TextParts             []Attachment // text that isn't a named file, in the order it was written
+	CalendarParts         []CalendarPart
+	Attachments           []Attachment
+	Errors                []string // Non-fatal parsing errors
+	Incomplete            bool     // The parser reports that some message content was lost.
 }
 
 // CalendarPart is decoded calendar evidence from a physical MIME part.
@@ -110,7 +116,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read MIME envelope: Failed to ReadParts: %w", err)
 	}
-	restoreDeclaredUTF8(raw, root)
+	calendars := restoreDeclaredCharset(raw, root)
 	normalizeMalformedContentTypes(root)
 
 	env, err := envelopeFromPart(root)
@@ -130,10 +136,12 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 		BodyHTML:        env.HTML,
 		AutoSubmitted:   env.GetHeader("Auto-Submitted"),
 		AutoRespond:     env.GetHeader("X-Autorespond"),
+		XAutoreply:      env.GetHeader("X-Autoreply"),
 		Precedence:      env.GetHeader("Precedence"),
 		ListUnsubscribe: len(env.GetHeaderValues("List-Unsubscribe")) > 0,
 		HasCalendarPart: hasCalendarPart(root),
 		HasReactionPart: hasReactionPart(root),
+		IsReadReceipt:   isReadReceipt(root),
 	}
 
 	if msg.BodyText == "" && msg.BodyHTML != "" {
@@ -156,6 +164,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	msg.Cc = parseAddressList(env, "Cc")
 	msg.Bcc = parseAddressList(env, "Bcc")
 	msg.ReplyTo = parseAddressList(env, "Reply-To")
+	msg.AuthenticationResults = env.GetHeader("Authentication-Results")
 
 	// Parse References header
 	if refs := env.GetHeader("References"); refs != "" {
@@ -163,7 +172,10 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	}
 
 	msg.Attachments = collectAttachments(env)
-	msg.CalendarParts = calendarParts(root)
+	for _, p := range root.DepthMatchAll(func(p *enmime.Part) bool { return isBodyPart(p) || p.Parent == nil && p.FirstChild == nil }) {
+		msg.TextParts = append(msg.TextParts, makeAttachment(p, false))
+	}
+	msg.CalendarParts = calendarParts(root, calendars)
 
 	// Collect any parsing errors
 	for _, e := range env.Errors {
@@ -223,8 +235,11 @@ func salvageHeaders(raw []byte) *Message {
 		ListID:          NormalizeListID(firstHeader(headers, "list-id")),
 		AutoSubmitted:   firstHeader(headers, "auto-submitted"),
 		AutoRespond:     firstHeader(headers, "x-autorespond"),
+		XAutoreply:      firstHeader(headers, "x-autoreply"),
 		Precedence:      firstHeader(headers, "precedence"),
 		ListUnsubscribe: len(headers["list-unsubscribe"]) > 0,
+
+		AuthenticationResults: firstHeader(headers, "authentication-results"),
 	}
 
 	if dateHeader := firstHeader(headers, "date"); dateHeader != "" {
@@ -587,6 +602,13 @@ func splitAddressTokens(value string) []string {
 // salvage scans a single address token. Email-like text in either region is
 // descriptive text, not a recipient address.
 func stripAddressDecorations(value string) string {
+	text, _ := StripAddressDecorations(value)
+	return strings.ReplaceAll(text, `"`, " ")
+}
+
+// StripAddressDecorations removes comments, leaves one quote mark for each
+// quoted name, and reports whether they were all closed.
+func StripAddressDecorations(value string) (string, bool) {
 	var stripped strings.Builder
 	stripped.Grow(len(value))
 	quoted := false
@@ -622,7 +644,7 @@ func stripAddressDecorations(value string) string {
 		switch r {
 		case '"':
 			quoted = true
-			stripped.WriteByte(' ')
+			stripped.WriteByte('"')
 		case '(':
 			commentDepth = 1
 			stripped.WriteByte(' ')
@@ -631,7 +653,7 @@ func stripAddressDecorations(value string) string {
 		}
 	}
 
-	return stripped.String()
+	return stripped.String(), !quoted && commentDepth == 0
 }
 
 // ExtractDomain extracts the domain from an email address.
@@ -751,22 +773,45 @@ func hasNumericOffset(s string) bool {
 	return numericOffsetRe.MatchString(s)
 }
 
+// rfc5322ZoneOffsets maps the obsolete North American timezone abbreviations
+// defined in RFC 5322 section 4.3 to their fixed UTC offsets in seconds.
+var rfc5322ZoneOffsets = map[string]int{
+	"EDT": -4 * 3600,
+	"EST": -5 * 3600,
+	"CDT": -5 * 3600,
+	"CST": -6 * 3600,
+	"MDT": -6 * 3600,
+	"MST": -7 * 3600,
+	"PDT": -7 * 3600,
+	"PST": -8 * 3600,
+}
+
+// RFC5322ZoneOffset returns the fixed offset in seconds for a US zone in RFC 5322 §4.3.
+func RFC5322ZoneOffset(name string) (int, bool) {
+	offset, ok := rfc5322ZoneOffsets[name]
+	return offset, ok
+}
+
 // toUTC converts a time to UTC. If the original had a numeric offset, perform
-// proper timezone conversion. Otherwise (named timezone only), keep the same
-// local time values but mark them as UTC (since named TZ offsets are unreliable
-// across platforms).
+// proper timezone conversion. For the eight named zones with fixed RFC 5322
+// section 4.3 offsets (EST/EDT/CST/CDT/MST/MDT/PST/PDT), apply those offsets
+// regardless of host timezone. Otherwise (unrecognized named timezone or no
+// zone), keep the same local time values and mark them as UTC.
 func toUTC(t time.Time, numericOffset bool) time.Time {
 	if numericOffset {
 		return t.UTC()
 	}
-	// Named timezone: keep same time values, mark as UTC
-	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+	name, _ := t.Zone()
+	offset, _ := RFC5322ZoneOffset(name)
+	wall := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+	return wall.Add(-time.Duration(offset) * time.Second)
 }
 
 // parseDate attempts to parse a date string in various formats.
 // Returns the time in UTC for consistent storage.
-// Named timezones (like "MST") are treated as UTC since their offsets
-// can't be reliably determined across platforms.
+// Named timezones defined in RFC 5322 section 4.3 (EST, EDT, CST, CDT, MST,
+// MDT, PST, PDT) use their fixed offsets; other named timezones are treated
+// as UTC since their offsets cannot be reliably determined across platforms.
 // parseDate returns the zero time when no known format matches; callers
 // detect failure via the zero value rather than an error.
 func parseDate(s string) time.Time {
@@ -790,9 +835,9 @@ func parseDate(s string) time.Time {
 	}
 
 	// Use ParseInLocation with time.UTC so that named timezone abbreviations
-	// (EST, PST, etc.) are treated as offset 0 rather than resolved against
-	// the local system timezone, which is platform-dependent. Numeric offsets
-	// like -0700 are absolute and unaffected by the reference location.
+	// are never resolved against the local system timezone (which is
+	// platform-dependent). Numeric offsets like -0700 are absolute, and
+	// RFC 5322 section 4.3 named zones are converted explicitly in toUTC.
 	for _, format := range dateFormats {
 		if t, err := time.ParseInLocation(format, s, time.UTC); err == nil {
 			return toUTC(t, hasNumericOffset(s))
@@ -815,6 +860,36 @@ var scriptTagRe = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
 var styleTagRe = regexp.MustCompile(`(?is)<style[^>]*>.*?</style>`)
 var headTagRe = regexp.MustCompile(`(?is)<head[^>]*>.*?</head>`)
 var htmlTagRe = regexp.MustCompile(`<[a-zA-Z/!?]` + tagRest)
+
+// htmlElementRe matches an opening or closing tag of a common message or
+// calendar formatting element. Matching a known element name (rather than
+// any "<...>") keeps ordinary prose containing angle brackets — "a < b", "<3",
+// "see <name> below" — from being mistaken for markup and mangled.
+var htmlElementRe = regexp.MustCompile(`(?i)</?(a|b|i|u|s|p|br|wbr|em|strong|del|mark|sub|sup|small|big|strike|ins|code|pre|span|div|img|ul|ol|li|h[1-6]|blockquote|font|table|tr|td|th|mx-reply)(\s[^<>]*)?/?>`)
+
+// htmlEntityRe matches the named and numeric entities that show up in
+// otherwise tag-free text (e.g. "at 2:15&amp;k?"). A bare "&" is left alone,
+// so plain messages like "Help & About" are never rewritten.
+var htmlEntityRe = regexp.MustCompile(`&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[0-9a-fA-F]+);`)
+
+// HasHTMLTag recognizes common formatting tags without treating prose as HTML.
+func HasHTMLTag(s string) bool { return htmlElementRe.MatchString(s) }
+
+// DecodeEntities decodes text already known to have no HTML tags.
+func DecodeEntities(s string) string {
+	if htmlEntityRe.MatchString(s) {
+		return html.UnescapeString(s)
+	}
+	return s
+}
+
+// VisibleText renders fields that may contain either HTML or plain text.
+func VisibleText(s string) string {
+	if HasHTMLTag(s) {
+		return StripHTML(s)
+	}
+	return DecodeEntities(s)
+}
 
 // StripHTML removes HTML tags, decodes entities, and normalizes whitespace.
 // Block elements are converted to line breaks for readable plain text output.
@@ -919,17 +994,25 @@ func (m *Message) GetFirstFrom() Address {
 	return Address{}
 }
 
+func isCalendarPart(part *enmime.Part) bool {
+	return strings.EqualFold(part.ContentType, "text/calendar") || strings.EqualFold(part.ContentType, "application/ics") || (strings.EqualFold(part.ContentType, "application/octet-stream") && strings.HasSuffix(strings.ToLower(part.FileName), ".ics"))
+}
+
 // calendarParts visits physical parts, excluding attached forwarded messages.
-func calendarParts(root *enmime.Part) []CalendarPart {
+func calendarParts(root *enmime.Part, calendars map[*enmime.Part][]byte) []CalendarPart {
 	var out []CalendarPart
 	var walk func(*enmime.Part)
 	walk = func(part *enmime.Part) {
 		if strings.EqualFold(part.ContentType, "message/rfc822") {
 			return
 		}
-		if strings.EqualFold(part.ContentType, "text/calendar") || strings.EqualFold(part.ContentType, "application/ics") || (strings.EqualFold(part.ContentType, "application/octet-stream") && strings.HasSuffix(strings.ToLower(part.FileName), ".ics")) {
+		if isCalendarPart(part) {
 			_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
-			out = append(out, CalendarPart{Content: part.Content, Method: strings.ToUpper(params["method"])})
+			content, ok := calendars[part]
+			if !ok {
+				content = part.Content
+			}
+			out = append(out, CalendarPart{Content: content, Method: strings.ToUpper(params["method"])})
 		}
 		for child := part.FirstChild; child != nil; child = child.NextSibling {
 			walk(child)

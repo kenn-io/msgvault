@@ -15,7 +15,7 @@ func TestGoogleChatJSONSizeLimit(t *testing.T) {
 	name := filepath.Join(path, "messages.json")
 	f, err := os.Create(name)
 	require.NoError(err)
-	require.NoError(f.Truncate(65 << 20))
+	require.NoError(f.Truncate(65 << 20)) //nolint:kennlint // benchtest: sparse file above the size limit
 	require.NoError(f.Close())
 	root, err := os.OpenRoot(path)
 	require.NoError(err)

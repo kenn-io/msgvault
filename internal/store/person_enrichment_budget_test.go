@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -53,7 +54,7 @@ func newBudgetClaims(t *testing.T, profile personenrichment.ProviderProfile) (*s
 	now := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	store.SetPersonEnrichmentClockForTest(fixture.Store, func() time.Time { return now })
 	run, _, err := fixture.Store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "budget-run", RequestedAt: now,
+		Kind: "scheduled", RequestedBy: "budget-run", RequestedAt: now,
 	})
 	require.NoError(t, err)
 	claims := make([]budgetClaim, 0, 2)
@@ -172,7 +173,7 @@ func TestPersonEnrichmentGuaranteedCostChecksOnlyConfiguredCaps(t *testing.T) {
 			assert.True(t, created)
 			if tt.personCost > 0 {
 				run, _, runErr := st.StartRun(t.Context(), personenrichment.RunStart{
-					Kind: "manual", RequestedBy: "single-person-cap", RequestedAt: time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC),
+					Kind: "scheduled", RequestedBy: "single-person-cap", RequestedAt: time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC),
 				})
 				requirements.NoError(runErr)
 				second := claims[0].start
@@ -205,7 +206,7 @@ func TestPersonEnrichmentPersonDayBudgetContentionUsesProductionReservation(t *t
 	starts := make([]personenrichment.AttemptStart, 0, 2)
 	for i := range 2 {
 		run, _, startErr := fixture.Store.StartRun(t.Context(), personenrichment.RunStart{
-			Kind: "manual", RequestedBy: "person-day-contention-" + string(rune('a'+i)), RequestedAt: now,
+			Kind: "scheduled", RequestedBy: "person-day-contention-" + string(rune('a'+i)), RequestedAt: now,
 		})
 		requirements.NoError(startErr)
 		starts = append(starts, personenrichment.AttemptStart{
@@ -295,6 +296,24 @@ func installTwoPartyPersonEnrichmentBudgetBarrier(st *store.Store) {
 	})
 }
 
+func TestPersonEnrichmentUncappedEstimatedCost(t *testing.T) {
+	ctx := t.Context()
+	st, claims := newBudgetClaims(t, enrichmentBudgetProfile(t, 10, 0, 0, 0))
+	attempt, _, err := st.BeginAttempt(ctx, claims[0].token, claims[0].start)
+	require.NoError(t, err)
+	require.NoError(t, store.CompletePersonEnrichmentAttemptForTest(ctx, st, attempt.Token, store.PersonEnrichmentAttemptCompletion{
+		State: "succeeded", ActualCost: personenrichment.Cost{Currency: "USD", AmountMicros: 400, Estimated: true},
+	}))
+
+	diagnostic, err := st.GetPersonEnrichmentAttemptContext(ctx, attempt.ID)
+	require.NoError(t, err)
+	require.NotNil(t, diagnostic.ActualCostUSDMicros)
+	assert.Equal(t, int64(400), *diagnostic.ActualCostUSDMicros)
+	counters, err := st.GetPersonEnrichmentRunCountersContext(ctx, attempt.RunID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(400), counters.CostChargedUSDMicros)
+}
+
 func TestPersonEnrichmentBudgetRejectsUnsafeGuaranteesAndOnlyReconcilesDown(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -368,4 +387,19 @@ func TestPersonEnrichmentAttemptRejectsRequestHashCollisionAcrossPeople(t *testi
 	assert.Nil(t, got)
 	assert.False(t, created)
 	assert.Equal(t, claims[0].start.PersonID, first.Token.WorkPersonID)
+}
+
+func TestPersonEnrichmentCountersSurviveHugeProviderCharges(t *testing.T) {
+	require := require.New(t)
+	st, claims := newBudgetClaims(t, enrichmentBudgetProfile(t, 10, 0, 0, 0))
+	for _, claim := range claims[:2] {
+		attempt, _, err := st.BeginAttempt(t.Context(), claim.token, claim.start)
+		require.NoError(err)
+		require.NoError(store.CompletePersonEnrichmentAttemptForTest(t.Context(), st, attempt.Token, store.PersonEnrichmentAttemptCompletion{
+			State: "succeeded", ActualCost: personenrichment.Cost{Currency: "USD", AmountMicros: math.MaxInt64},
+		}))
+	}
+	var charged int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT cost_charged_usd_micros FROM person_enrichment_day_counters`).Scan(&charged))
+	assert.Equal(t, int64(2_000_000_000_000), charged)
 }

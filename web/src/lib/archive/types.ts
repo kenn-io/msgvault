@@ -65,6 +65,10 @@ export interface ArchiveMessageDetail extends ArchiveMessageSummary {
   fromMe?: boolean;
   /** The owner's participant, set on messages the owner sent. */
   ownerParticipantID?: number;
+  /** The message was not sent. */
+  isDraft?: boolean;
+  /** The source no longer has the message; the archive keeps it. */
+  deletedFromSource?: boolean;
   /** The conversation window sent only a snippet; the body loads on demand. */
   bodyOmitted?: boolean;
   linkedMessageIds?: number[];

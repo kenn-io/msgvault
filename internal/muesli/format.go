@@ -174,8 +174,9 @@ type meetingMetadata struct {
 
 // ArchiveSnapshot converts the meeting into the canonical archive shape.
 // Muesli records no organizer, so the configured account (the person who
-// recorded the meeting) is the organizer.
-func (m Meeting) ArchiveSnapshot(sourceID int64, identifier, accountEmail string) (meetingarchive.Snapshot, error) {
+// recorded the meeting) is the organizer. loc is the time zone for the date in an
+// untitled meeting's name.
+func (m Meeting) ArchiveSnapshot(sourceID int64, identifier, accountEmail string, loc *time.Location) (meetingarchive.Snapshot, error) {
 	key, err := m.SourceMessageID()
 	if err != nil {
 		return meetingarchive.Snapshot{}, err
@@ -190,7 +191,7 @@ func (m Meeting) ArchiveSnapshot(sourceID int64, identifier, accountEmail string
 
 	title := strings.Join(strings.Fields(m.Title), " ")
 	if title == "" {
-		title = "Meeting on " + started.Format(time.DateOnly)
+		title = "Meeting on " + started.In(loc).Format(time.DateOnly)
 	}
 	notesState := NotesState(m.FormattedNotes)
 	summary := ""
@@ -344,9 +345,9 @@ func dedupeParticipants(participants []Participant) []Participant {
 
 func meetingBody(title string, start, end time.Time, attendees []string, summary, notes, transcript string) string {
 	lines := []string{title}
-	when := "When: " + start.Format("2006-01-02 15:04")
+	when := "When: " + start.Format("2006-01-02 15:04 MST")
 	if !end.IsZero() {
-		when += " - " + end.UTC().Format("15:04")
+		when += " - " + end.UTC().Format("15:04 MST")
 	}
 	lines = append(lines, when)
 	if len(attendees) > 0 {

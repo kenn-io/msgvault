@@ -16,7 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/imessage"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -70,17 +70,9 @@ func TestBuildImessageOptsWiresAttachmentCapture(t *testing.T) {
 	}
 }
 
-// TestImportIMessage_NoAutoDefaultIdentity pins the documented behavior: the
-// apple_messages source uses identifier "local" and the spec explicitly excludes
-// this ingest path from auto-default-identity. After source creation via
-// resolveImessageSource, account_identities must remain empty.
 func TestImportIMessage_NoAutoDefaultIdentity(t *testing.T) {
 	require := require.New(t)
-	// After a successful import, account_identities has zero rows for the
-	// apple_messages source. The source identifier is "local"; we never
-	// auto-write because there's no per-user identifier known at source
-	// creation time. Spec § Auto-default-identity § "Ingest paths that do
-	// not auto-write".
+	// Source creation alone knows only "local". The importer confirms a supplied handle.
 	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "msgvault.db"))
 
 	src, err := resolveImessageSource(s)
@@ -354,6 +346,7 @@ func TestImportImessageCLIRefusesDifferentChatDB(t *testing.T) {
 }
 
 func TestImportImessageNoBuildCacheSkipsCacheRefresh(t *testing.T) {
+	useRealCacheRebuild(t)
 	home := t.TempDir()
 	path, chat := testutil.NewIMessageChatDB(t)
 	_, err := chat.ExecContext(t.Context(), `
@@ -365,9 +358,9 @@ func TestImportImessageNoBuildCacheSkipsCacheRefresh(t *testing.T) {
 
 	runImessageImport(t, home, "--no-attachments", "--no-build-cache", "--db-path", path)
 
-	readiness, err := query.InspectCacheReadiness(filepath.Join(home, "analytics"))
+	readiness, err := cachepub.InspectCacheReadiness(filepath.Join(home, "analytics"))
 	require.NoError(t, err)
-	assert.Equal(t, query.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
+	assert.Equal(t, cachepub.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
 
 	st, err := store.Open(filepath.Join(home, "msgvault.db"))
 	require.NoError(t, err)

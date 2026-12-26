@@ -40,6 +40,8 @@ func TestAgentVerificationReads(t *testing.T) {
 	requirements.NoError(st.ReplaceMessageRecipients(id, "from", []int64{participant}, nil))
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET snippet = ? WHERE id = ?"), "…code is 4829", id)
 	requirements.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO attachments(message_id,filename,mime_type,size,storage_path) VALUES (?,'482913.pdf','application/pdf',10,'synthetic')`), id)
+	requirements.NoError(err)
 	setChangesWatermark(t, st, "2020-01-01 00:00:00.000", id)
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: t.TempDir(), Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
 	// Cleanup runs after t.Context() is canceled.
@@ -49,6 +51,17 @@ func TestAgentVerificationReads(t *testing.T) {
 
 	_, revealToken, _, err := srv.agentGrants.Issue("reveal", []agentgrant.Permission{agentgrant.PermissionSearchRead, agentgrant.PermissionMessageRead, agentgrant.PermissionVerificationRead}, []agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
 	requirements.NoError(err)
+	t.Run("thread", func(t *testing.T) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/cli/message/thread?id=%d", id), nil)
+		req.Header.Set(apiprotocol.AgentTokenHeader, token)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var page query.ThreadPage
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
+		require.Len(t, page.Messages, 1)
+		assert.Equal(t, []string{"[verification content masked]"}, page.Messages[0].AttachmentNames)
+	})
 	for _, path := range []string{
 		"/search?q=verification", "/search/fast?q=verification", "/search/deep?q=verification&scope=body", "/cli/search?q=verification&include_snippet=true",
 		"/search/deep?q=verification",
@@ -69,13 +82,17 @@ func TestAgentVerificationReads(t *testing.T) {
 				rows = masked["results"]
 			}
 			var messages []struct {
-				Subject           string `json:"subject"`
-				Snippet           string `json:"snippet"`
-				MatchSnippet      string `json:"match_snippet"`
-				ConversationTitle string `json:"conversation_title"`
+				AttachmentNames   []string `json:"attachment_names"`
+				Subject           string   `json:"subject"`
+				Snippet           string   `json:"snippet"`
+				MatchSnippet      string   `json:"match_snippet"`
+				ConversationTitle string   `json:"conversation_title"`
 			}
 			requirements.NoError(json.Unmarshal(rows, &messages))
 			requirements.Len(messages, 1)
+			if path == "/messages/filter" {
+				assertions.Equal([]string{"[verification content masked]"}, messages[0].AttachmentNames)
+			}
 			assertions.Equal("[verification content masked]", messages[0].Subject)
 			assertions.Equal("[verification content masked]", messages[0].Snippet)
 			if strings.HasPrefix(path, "/cli/search?") {
@@ -635,4 +652,71 @@ func TestAgentVerificationSharedAttachmentBatches(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 	requireErrorCode(t, w, http.StatusForbidden, "verification_masked")
 	assertions.Equal((total+maxPageSize-1)/maxPageSize, counter.calls, "bodies load one page of parents at a time")
+}
+
+func TestConversationSearchAgentScopeAndMasking(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	const code = "Your verification code is 482913"
+	source, id, err := testutil.CreateIndexedSourceMessage(ctx, st, "reader@example.test", "code", code, code+" verification verification")
+	require.NoError(t, err)
+	attachSharedContacts(t, st)
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{HomeDir: t.TempDir(), Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}},
+		Store:  st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger(),
+	})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(ctx))) })
+	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
+	require.NoError(t, err)
+	for _, path := range []string{"/cli/search?q=verification", "/search/fast?q=verification", "/search/deep?scope=body&q=verification"} {
+		t.Run(path, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1"+path+"&group_by=conversation", nil)
+			req.Header.Set(apiprotocol.AgentTokenHeader, token)
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var response struct {
+				Conversations []ConversationHit   `json:"conversations"`
+				Contexts      []BodySearchContext `json:"body_contexts"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+			require.Len(t, response.Conversations, 1)
+			hit := response.Conversations[0]
+			assert.Equal(t, id, hit.Message.ID)
+			assert.Equal(t, int64(2), hit.MessageCount)
+			assert.Equal(t, verification.Masked, hit.Message.Subject)
+			assert.Equal(t, verification.Masked, hit.Message.Snippet)
+			assert.Equal(t, verification.Masked, hit.Message.MatchSnippet)
+			assert.Equal(t, verification.Masked, hit.Message.ConversationTitle)
+			assert.NotContains(t, w.Body.String(), "482913")
+			assert.Empty(t, hit.Participants)
+			if strings.Contains(path, "scope=body") {
+				require.Len(t, response.Contexts, 1)
+				assert.Equal(t, id, response.Contexts[0].MessageID)
+				assert.Equal(t, []string{verification.Masked}, response.Contexts[0].ContextSnippets)
+			}
+		})
+	}
+}
+
+func attachSharedContacts(t *testing.T, st *store.Store) {
+	t.Helper()
+	ctx := t.Context()
+	_, newer, err := testutil.CreateIndexedSourceMessage(ctx, st, "reader@example.test", "newer", "Routine update", "verification received")
+	require.NoError(t, err)
+	_, outside, err := testutil.CreateIndexedSourceMessage(ctx, st, "outside@example.test", "other", "verification outside", "verification outside")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET message_type = 'slack' WHERE id = ?"), newer)
+	require.NoError(t, err)
+	email, err := st.EnsureParticipant("private@example.test", "", "example.test")
+	require.NoError(t, err)
+	name, err := st.EnsureParticipantByIdentifier("slack", "T1:U1", "Private Name")
+	require.NoError(t, err)
+	for _, id := range []int64{newer, outside} {
+		require.NoError(t, st.ReplaceMessageRecipients(id, "to", []int64{email}, nil))
+		require.NoError(t, st.ReplaceMessageRecipients(id, "cc", []int64{name}, nil))
+	}
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE participants SET display_name = 'Private Name' WHERE id = ?"), name)
+	require.NoError(t, err)
 }

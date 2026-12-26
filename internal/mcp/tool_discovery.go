@@ -9,6 +9,8 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/clisearch"
+
+	"go.kenn.io/msgvault/internal/mcp/contract"
 )
 
 const (
@@ -39,7 +41,7 @@ type toolDiscoveryResponse struct {
 
 var stableToolDiscoveryDefinition = readDefinition(
 	ToolSearchTools,
-	"Find available MCP tools for a task using tool names, descriptions, and input metadata. Does not search archive content or run the matched tools. Use tools/list for complete input schemas.",
+	"Find available MCP tools for a task using tool names, descriptions, and input metadata. Does not search archive content or run the matched tools. Use tools/list for complete input schemas. Live calendar tools are separate from archived events."+calendarWriteGuide,
 	closedObject(map[string]*jsonschema.Schema{
 		"query": {Type: "string", MinLength: new(1), Description: "Task description or tool/input name; 1-512 UTF-8 bytes, with non-whitespace text"},
 		"limit": boundedIntegerSchema("Maximum results (default 5, max 20)", 1, maxToolDiscoveryResults),
@@ -61,13 +63,13 @@ func authorizedOperationCatalog(opts ServeOptions, allowWrites bool) []toolDefin
 	})
 }
 
-func (h *handlers) searchTools(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) searchTools(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	query, _ := args["query"].(string)
 	if len(query) > maxToolDiscoveryQueryBytes || strings.TrimSpace(query) == "" {
-		return toolErrorResult("query must contain 1-512 UTF-8 bytes of non-whitespace text"), nil
+		return contract.ErrorResult("query must contain 1-512 UTF-8 bytes of non-whitespace text"), nil
 	}
-	limit := limitArg(args, "limit", 5)
+	limit := contract.LimitArg(args, "limit", 5)
 	var families *ArchiveFamilies
 	if h.toolDiscovery.discoverFamilies != nil {
 		families = h.toolDiscovery.discoverFamilies(ctx)
@@ -78,14 +80,18 @@ func (h *handlers) searchTools(ctx context.Context, req toolRequest) (*toolResul
 	return discoverTools(definitions, query, limit)
 }
 
-func discoverTools(definitions []toolDefinition, query string, limit int) (*toolResult, error) {
+func discoverTools(definitions []toolDefinition, query string, limit int) (*contract.Result, error) {
 	root := &cobra.Command{Use: "msgvault"}
 	byName := make(map[string]toolDefinition, len(definitions))
+	booking := bookingQuery.MatchString(query)
 	for _, definition := range definitions {
 		// Kit's shipped ranker accepts Cobra metadata. These private descriptors
 		// are never executed and have no links to the CLI or its lifecycle hooks.
-		command := &cobra.Command{Use: definition.name, Short: definition.description, Run: func(*cobra.Command, []string) {}}
-		keywords := []string{definition.name}
+		command := &cobra.Command{Use: definition.name, Aliases: calendarSearchTerms[definition.name], Short: definition.description, Run: func(*cobra.Command, []string) {}}
+		if booking {
+			command.Aliases = append(command.Aliases, bookingSearchTerms[definition.name]...)
+		}
+		keywords := append([]string{definition.name}, command.Aliases...)
 		for name, input := range definition.inputSchema.Properties {
 			keywords = append(keywords, name+" "+input.Description)
 		}
@@ -102,7 +108,7 @@ func discoverTools(definitions []toolDefinition, query string, limit int) (*tool
 		definition := byName[strings.TrimPrefix(match.Command, root.Name()+" ")]
 		response.Results = append(response.Results, discoveryResult(definition))
 	}
-	return jsonResult(response)
+	return contract.JSONResult(response)
 }
 
 func discoveryResult(definition toolDefinition) toolDiscoveryResult {

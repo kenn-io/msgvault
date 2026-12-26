@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,7 +32,7 @@ func applyParticipantBindingCards(t *testing.T, st *store.Store, account store.C
 func TestCardDAVParticipantBindingExactAndIncremental(t *testing.T) {
 	assert := Assert.New(t)
 	require := Require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	email, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
 	require.NoError(err)
 	alias, err := st.EnsureParticipant("alias@example.test", "Alias Example", "example.test")
@@ -93,7 +94,7 @@ func TestCardDAVParticipantBindingPreviewUndoAndLaterArrival(t *testing.T) {
 	t.Run("preview is read only", func(t *testing.T) {
 		assert := Assert.New(t)
 		require := Require.New(t)
-		st, account, book := newCardDAVResourceStore(t)
+		st, account, book := storetest.NewCardDAVStore(t)
 		card := remoteResource(book.CanonicalURL+"alex.vcf", "preview-alex", "Alex Example", "alex@example.test", "one")
 		applyParticipantBindingCards(t, st, account, book, card)
 		person := bindingCardPerson(t, st, book, card.Href)
@@ -120,7 +121,7 @@ func TestCardDAVParticipantBindingPreviewUndoAndLaterArrival(t *testing.T) {
 	t.Run("undo", func(t *testing.T) {
 		assert := Assert.New(t)
 		require := Require.New(t)
-		st, account, book := newCardDAVResourceStore(t)
+		st, account, book := storetest.NewCardDAVStore(t)
 		participant, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
 		require.NoError(err)
 		card := remoteResource(book.CanonicalURL+"alex.vcf", "undo-alex", "Alex Example", "alex@example.test", "one")
@@ -140,7 +141,7 @@ func TestCardDAVParticipantBindingPreviewUndoAndLaterArrival(t *testing.T) {
 	t.Run("later arrival", func(t *testing.T) {
 		assert := Assert.New(t)
 		require := Require.New(t)
-		st, account, book := newCardDAVResourceStore(t)
+		st, account, book := storetest.NewCardDAVStore(t)
 		card := remoteResource(book.CanonicalURL+"alex.vcf", "later-alex", "Alex Example", "alex@example.test", "one")
 		applyParticipantBindingCards(t, st, account, book, card)
 		participant, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
@@ -155,7 +156,7 @@ func TestCardDAVParticipantBindingConflictsNeverSteal(t *testing.T) {
 	t.Run("manual alias after binding", func(t *testing.T) {
 		assert := Assert.New(t)
 		require := Require.New(t)
-		st, account, book := newCardDAVResourceStore(t)
+		st, account, book := storetest.NewCardDAVStore(t)
 		primary, err := st.EnsureParticipant("shared@example.test", "Primary", "example.test")
 		require.NoError(err)
 		alias, err := st.EnsureParticipant("other@example.test", "Other", "example.test")
@@ -190,7 +191,7 @@ func TestCardDAVParticipantBindingCardJoinsArchivedOwner(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			assert := Assert.New(t)
 			require := Require.New(t)
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			var ownerID, otherID int64
 			var err error
 			card := remoteResource(book.CanonicalURL+"shared-holder.vcf", "shared-holder", "Shared", "shared@example.test", "one")
@@ -235,7 +236,7 @@ func TestCardDAVParticipantBindingCardJoinsArchivedOwner(t *testing.T) {
 func TestCardDAVParticipantBindingPrimaryAndAliasHoldersBindIndependently(t *testing.T) {
 	assert := Assert.New(t)
 	require := Require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	absorbed, err := st.EnsureParticipant("absorbed@example.test", "Absorbed", "example.test")
 	require.NoError(err)
 	third, err := st.EnsureParticipant("third@example.test", "Third", "example.test")
@@ -267,7 +268,7 @@ func TestCardDAVParticipantBindingPhoneAdmission(t *testing.T) {
 		t.Run(tc.raw, func(t *testing.T) {
 			assert := Assert.New(t)
 			require := Require.New(t)
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			id, err := st.EnsureParticipantByPhone(t.Context(), tc.phone, "Phone Example", "phone")
 			require.NoError(err)
 			card := remoteResource(book.CanonicalURL+"phone.vcf", "phone-card", "Phone Example", "unmatched@example.test", "one")
@@ -286,7 +287,7 @@ func TestCardDAVParticipantBindingPhoneAdmission(t *testing.T) {
 	}
 	t.Run("scoped beeper identifier", func(t *testing.T) {
 		require := Require.New(t)
-		st, account, book := newCardDAVResourceStore(t)
+		st, account, book := storetest.NewCardDAVStore(t)
 		_, err := st.EnsureParticipantByIdentifier("beeper", "+12025550101", "Alex Example")
 		require.NoError(err)
 		require.NoError(st.ClassifyParticipantIdentifierServiceContext(t.Context(), "beeper", "+12025550101", nil, new("account"), new("example")))
@@ -325,10 +326,10 @@ func TestCardDAVParticipantBindingBeeperIMessageCloudExplicitPhone(t *testing.T)
 	assert := Assert.New(t)
 	require := Require.New(t)
 	ctx := t.Context()
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	source, err := st.GetOrCreateSourceContext(ctx, "beeper", "imessage:example")
 	require.NoError(err)
-	observe := cardDAVBeeperObserver(t, st, source, fullObservationTestRoom(t, st, source.ID))
+	observe := cardDAVBeeperObserver(t, st, source, storetest.FullObservationRoom(t, st, source.ID))
 	const phone = "+12025550101"
 	const user = "@_alex_imessagecloud_+12025550100:beeper.com"
 	key := beeperidentity.Fallback(source.Identifier, user)
@@ -359,7 +360,7 @@ func TestCardDAVParticipantBindingBeeperIMessageCloud(t *testing.T) {
 	assert := Assert.New(t)
 	require := Require.New(t)
 	ctx := t.Context()
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	source, err := st.GetOrCreateSourceContext(ctx, "beeper", "imessage:éxample")
 	require.NoError(err)
 	const roomID = "!synthetic:beeper.com"
@@ -483,7 +484,7 @@ func TestCardDAVParticipantBindingManualPromotionAndLinkConfirmOwnership(t *test
 		t.Run(action, func(t *testing.T) {
 			assert := Assert.New(t)
 			require := Require.New(t)
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			a, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
 			require.NoError(err)
 			b, err := st.EnsureParticipant("alias@example.test", "Alias Example", "example.test")
@@ -521,7 +522,7 @@ func TestCardDAVParticipantBindingEmailIdentifiersAndEncoding(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := Assert.New(t)
 			require := Require.New(t)
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			var id int64
 			var err error
 			switch tc.kind {
@@ -552,7 +553,7 @@ func TestCardDAVParticipantBindingCandidateOwnership(t *testing.T) {
 			t.Run(mode, func(t *testing.T) {
 				assert := Assert.New(t)
 				require := Require.New(t)
-				st, account, book := newCardDAVResourceStore(t)
+				st, account, book := storetest.NewCardDAVStore(t)
 				a, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
 				require.NoError(err)
 				b, err := st.EnsureParticipant("other@example.test", "Other Example", "example.test")
@@ -583,7 +584,7 @@ func TestCardDAVParticipantBindingCandidateOwnership(t *testing.T) {
 			t.Run(actor, func(t *testing.T) {
 				assert := Assert.New(t)
 				require := Require.New(t)
-				st, account, book := newCardDAVResourceStore(t)
+				st, account, book := storetest.NewCardDAVStore(t)
 				a, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
 				require.NoError(err)
 				other, err := st.EnsureParticipant("work@example.test", "Alex Example", "example.test")
@@ -620,7 +621,7 @@ func TestCardDAVParticipantBindingCandidateOwnership(t *testing.T) {
 				require.NoError(err)
 				if actor == "system" {
 					assert.Equal(1, result.ParticipantsUnbound)
-					assert.True(linkedPair(t, st, a, b))
+					assert.True(storetest.LinkedPair(t, st, a, b))
 					assert.ElementsMatch([]int64{a, other}, bindingCardPerson(t, st, book, card.Href).ParticipantIDs)
 				} else {
 					assert.Zero(result.ParticipantsUnbound)
@@ -638,7 +639,7 @@ func TestCardDAVParticipantBindingMergedAliasRemainsClaimed(t *testing.T) {
 	t.Run("email", func(t *testing.T) {
 		assert := Assert.New(t)
 		require := Require.New(t)
-		st, account, book := newCardDAVResourceStore(t)
+		st, account, book := storetest.NewCardDAVStore(t)
 		a, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
 		require.NoError(err)
 		b, err := st.EnsureParticipant("survivor@example.test", "Survivor Example", "example.test")
@@ -667,7 +668,7 @@ func TestCardDAVParticipantBindingMergedAliasRemainsClaimed(t *testing.T) {
 			t.Run(identifierType, func(t *testing.T) {
 				assert := Assert.New(t)
 				require := Require.New(t)
-				st, account, book := newCardDAVResourceStore(t)
+				st, account, book := storetest.NewCardDAVStore(t)
 				absorbed, err := st.EnsureParticipantByPhone(t.Context(), "+12025550101", "Alex Example", identifierType)
 				require.NoError(err)
 				survivor, err := st.EnsureParticipantByPhone(t.Context(), "+12025550102", "Alex Example", "beeper")
@@ -700,7 +701,7 @@ func TestCardDAVParticipantBindingLifecycleCleanup(t *testing.T) {
 		t.Run(test.action+"/tracked="+strconv.FormatBool(test.tracked), func(t *testing.T) {
 			assert := Assert.New(t)
 			require := Require.New(t)
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			id, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
 			require.NoError(err)
 			card := remoteResource(book.CanonicalURL+"lifecycle.vcf", "lifecycle-card", "Alex Example", "alex@example.test", "one")
@@ -774,7 +775,7 @@ func TestCardDAVParticipantBindingLifecycleCleanup(t *testing.T) {
 func TestCardDAVParticipantBindingActiveMergeAllowsIndependentMembership(t *testing.T) {
 	assert := Assert.New(t)
 	require := Require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	a, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
 	require.NoError(err)
 	b, err := st.EnsureParticipant("blair@example.test", "Blair Example", "example.test")
@@ -848,7 +849,7 @@ func TestCardDAVParticipantBindingActiveMergeAllowsIndependentMembership(t *test
 func TestCardDAVParticipantBindingLegacyOwnershipMigration(t *testing.T) {
 	assert := Assert.New(t)
 	require := Require.New(t)
-	st, _, _ := newCardDAVResourceStore(t)
+	st, _, _ := storetest.NewCardDAVStore(t)
 	id, err := st.EnsureParticipant("legacy@example.test", "Legacy Example", "example.test")
 	require.NoError(err)
 	person, _, err := st.CreatePersonFromParticipant(id)
@@ -888,7 +889,7 @@ func TestCardDAVParticipantBindingApplyRollsBackResourceAndMembership(t *testing
 		t.Run(operation, func(t *testing.T) {
 			assert := Assert.New(t)
 			require := Require.New(t)
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			id, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
 			require.NoError(err)
 			card := remoteResource(book.CanonicalURL+"rollback.vcf", "rollback-card", "Alex Example", "alex@example.test", "one")
@@ -921,7 +922,7 @@ func TestCardDAVParticipantBindingCreateCollision(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			require := Require.New(t)
 			assert := Assert.New(t)
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			id, err := st.EnsureParticipant("shared@example.test", "Shared", "example.test")
 			require.NoError(err)
 			if scenario == "recorded conflict" {
@@ -985,7 +986,7 @@ func TestCardDAVParticipantBindingMovedAddressRebinds(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			assert := Assert.New(t)
 			require := Require.New(t)
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			id, err := st.EnsureParticipant("alex@example.test", "Alex", "example.test")
 			require.NoError(err)
 			a := remoteResource(book.CanonicalURL+"a.vcf", "card-a", "A", "alex@example.test", "one")
@@ -1021,7 +1022,7 @@ func TestCardDAVParticipantBindingMovedAddressRebinds(t *testing.T) {
 func TestCardDAVParticipantBindingSkipsUnreadableCard(t *testing.T) {
 	assert := Assert.New(t)
 	require := Require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	goodID, err := st.EnsureParticipant("good@example.test", "Good", "example.test")
 	require.NoError(err)
 	badID, err := st.EnsureParticipant("bad@example.test", "Bad", "example.test")
@@ -1042,7 +1043,7 @@ func TestCardDAVParticipantBindingSkipsUnreadableCard(t *testing.T) {
 func TestCardDAVParticipantBindingReconcilesReadableEmailWithUnreadablePhone(t *testing.T) {
 	assert := Assert.New(t)
 	require := Require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	alex, err := st.EnsureParticipant("alex@example.test", "Alex", "example.test")
 	require.NoError(err)
 	other, err := st.EnsureParticipant("other@example.test", "Other", "example.test")
@@ -1070,7 +1071,7 @@ func TestCardDAVParticipantBindingReconcilesReadableEmailWithUnreadablePhone(t *
 func TestCardDAVParticipantBindingRetainsMatchWhenAddressIsUnreadable(t *testing.T) {
 	assert := Assert.New(t)
 	require := Require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	id, err := st.EnsureParticipant("alex@example.test", "Alex", "example.test")
 	require.NoError(err)
 	card := remoteResource(book.CanonicalURL+"alex.vcf", "alex", "Alex", "alex@example.test", "one")
@@ -1115,11 +1116,27 @@ func recordBindingConflict(t *testing.T, st *store.Store, bookID int64, card sto
 	Require.NoError(t, err)
 }
 
+func TestCardDAVPublicationCreateCleansUpDisputedBindings(t *testing.T) {
+	ctx := t.Context()
+	st, account, book := storetest.NewCardDAVStore(t)
+	id, err := st.EnsureParticipantContext(ctx, "shared@example.test", "Alice", "example.test")
+	Require.NoError(t, err)
+	card := remoteResource(book.CanonicalURL+"alice.vcf", "alice", "Alice", "shared@example.test", "one")
+	applyParticipantBindingCards(t, st, account, book, card)
+	Require.True(t, bindingOwned(t, st, id))
+
+	// The competing create must release the binding before another sync runs.
+	settleCardDAVTestPublication(t, st, book, "shared")
+	owner, err := st.PersonForParticipantsContext(ctx, []int64{id})
+	Require.NoError(t, err)
+	Assert.Nil(t, owner)
+}
+
 func TestCardDAVParticipantBindingDisputedAddresses(t *testing.T) {
 	t.Run("shared address", func(t *testing.T) {
 		require := Require.New(t)
 		assert := Assert.New(t)
-		st, account, book := newCardDAVResourceStore(t)
+		st, account, book := storetest.NewCardDAVStore(t)
 		localOnly, err := st.EnsureParticipant("local@example.test", "Local", "example.test")
 		require.NoError(err)
 		remoteOnly, err := st.EnsureParticipant("remote@example.test", "Remote", "example.test")
@@ -1155,7 +1172,7 @@ func TestCardDAVParticipantBindingDisputedAddresses(t *testing.T) {
 	t.Run("linked addresses", func(t *testing.T) {
 		require := Require.New(t)
 		assert := Assert.New(t)
-		st, account, book := newCardDAVResourceStore(t)
+		st, account, book := storetest.NewCardDAVStore(t)
 		first := remoteResource(book.CanonicalURL+"first.vcf", "first", "First", "first@example.test", "one")
 		second := remoteResource(book.CanonicalURL+"second.vcf", "second", "Second", "second@example.test", "one")
 		applyParticipantBindingCards(t, st, account, book, first, second)
@@ -1204,7 +1221,7 @@ func TestCardDAVParticipantBindingKeepsPendingConflictClaims(t *testing.T) {
 func TestCardDAVParticipantBindingDisputedAddressFindsManualOwner(t *testing.T) {
 	assert := Assert.New(t)
 	require := Require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	supported, err := st.EnsureParticipant("supported@example.test", "Supported", "example.test")
 	require.NoError(err)
 	ownerAlias, err := st.EnsureParticipant("owner@example.test", "Owner", "example.test")
@@ -1243,7 +1260,7 @@ func TestCardDAVParticipantBindingDisputedAddressFindsManualOwner(t *testing.T) 
 func TestCardDAVParticipantBindingIndirectCandidateAfterUndo(t *testing.T) {
 	assert := Assert.New(t)
 	require := Require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	a, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
 	require.NoError(err)
 	b, err := st.EnsureParticipant("blair@example.test", "Blair Example", "example.test")

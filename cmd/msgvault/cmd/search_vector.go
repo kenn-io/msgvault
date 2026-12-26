@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // runHybridSearch executes vector or hybrid search through the configured
@@ -110,6 +111,9 @@ func runHybridSearch(cmd *cobra.Command, queryStr, mode string, explain bool) (r
 			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Hint: "+hint["message"])
 		}
 	}()
+	for i, r := range resp.Results {
+		resp.Results[i].SentAt = textutil.InDisplayZone(r.SentAt, r.Message.MessageType, dayLocation(state))
+	}
 	return outputHybridResultsTable(resp, explain)
 }
 
@@ -140,7 +144,7 @@ func writeHybridResultsTableWidth(out io.Writer, results []daemonclient.CLIHybri
 	if explain {
 		headers = append(headers, "RRF", "BM25", "VEC")
 	}
-	states := searchTableStates(len(results), func(i int) []string { return results[i].Message.Labels })
+	states := searchTableStates(len(results), func(i int) ([]string, bool) { return results[i].Message.Labels, results[i].Message.IsDraft })
 	if states != nil {
 		headers = append(headers, "STATE")
 	}
@@ -196,6 +200,7 @@ func outputHybridResultsJSON(resp *daemonclient.CLIHybridSearch, explain bool) e
 	rows := make([]map[string]any, len(resp.Results))
 	for i, r := range resp.Results {
 		row := map[string]any{
+			"is_draft":            r.Message.IsDraft,
 			"id":                  r.ID,
 			"subject":             r.Subject,
 			"from_email":          r.FromEmail,

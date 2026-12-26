@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -95,7 +94,7 @@ use 'person directory --query <name>' or '--address <address>'.`,
 			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), output, json.Deterministic(true))
 		}
 
-		writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		writer := newTableWriter(cmd.OutOrStdout())
 		_, _ = fmt.Fprintln(writer, "ID\tDISPLAY NAME\tSCORE")
 		for _, result := range output.Results {
 			_, _ = fmt.Fprintf(writer, "%d\t%s\t%.6f\n",

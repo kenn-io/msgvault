@@ -1,6 +1,7 @@
 package imap
 
 import (
+	"net/mail"
 	"strings"
 	"testing"
 	"time"
@@ -51,13 +52,18 @@ func TestBuildReplyDoesNotCopyParentInjectedHeaders(t *testing.T) {
 }
 
 func TestBuildReplyDecodesEncodedParentSubject(t *testing.T) {
-	parent := "From: user@example.com\r\n" +
-		"Subject: =?UTF-8?Q?Caf=C3=A9_notes?=\r\n" +
-		"Message-ID: <parent@example.com>\r\n\r\nbody"
-	draft, err := BuildReply([]byte(parent), "alice@example.com", "body", time.Now(), "reply@example.com")
-	require.NoError(t, err)
-	assert.Equal(t, "Re: Café notes", draft.Parsed.Subject)
-	assert.Contains(t, string(draft.Raw), "Subject: =?UTF-8?")
+	for _, tc := range []struct{ encoded, want string }{
+		{"=?UTF-8?Q?Caf=C3=A9_notes?=", "Re: Café notes"},
+		{"=?windows-1252?Q?RE=3A_Caf=E9?=", "Re: Café"},
+	} {
+		parent := "From: user@example.com\r\n" +
+			"Subject: " + tc.encoded + "\r\n" +
+			"Message-ID: <parent@example.com>\r\n\r\nbody"
+		draft, err := BuildReply([]byte(parent), "alice@example.com", "body", time.Now(), "reply@example.com")
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, draft.Parsed.Subject)
+		assert.Contains(t, string(draft.Raw), "Subject: =?UTF-8?")
+	}
 }
 
 func TestBuildReplyParsesCommentedThreadingHeaders(t *testing.T) {
@@ -186,4 +192,130 @@ func TestBuildReplyRefusesAddressTheArchiveDoesNotRead(t *testing.T) {
 			require.ErrorContains(t, err, "parent has invalid From or Reply-To")
 		})
 	}
+}
+
+func TestReplyAllDamagedHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		value   string
+		invalid bool
+	}{
+		{"", false}, {`"A, B; hidden@example.org" <a@example.org>; wrong@example.org <b@example.org>`, false},
+		{"a@example.org; bad@", true}, {`a@example.org (broken; b@example.org`, true},
+		{"Bob <bob@example.org> Carl <carl@example.org>", true},
+		{"bob@example.org Carl <carl@example.org>", true},
+		{`bob@example.org; "Carl"`, true},
+		{"Alice; Bob <bob@example.org>", true}, {"Doe, bob@example.org", true},
+		{"alice, carol, Bob <bob@example.org>", true},
+		{"broken, <bob@example.org>", true},
+		{"broken,<bob@example.org>", true},
+		{`Smith, Bob <a@example.org>, "b"@example.org`, false},
+		{"a@example.org; wrong@example.org (work) <b@example.org>;", false},
+	} {
+		raw := "From: sender@example.org\r\nTo: " + tc.value + "\r\nCc: \r\n\r\nbody"
+		d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{ReplyAll: true}, time.Now(), "reply@example.org")
+		if tc.invalid {
+			require.ErrorContains(t, err, "original message's To line", tc.value)
+			continue
+		}
+		require.NoError(t, err)
+		if tc.value != "" {
+			require.Len(t, d.Parsed.To, 3)
+			assert.Equal(t, "a@example.org", d.Parsed.To[1].Email)
+			assert.Equal(t, "b@example.org", d.Parsed.To[2].Email)
+		}
+	}
+}
+
+func TestReplyToSentMessage(t *testing.T) {
+	for _, tc := range []struct{ from, to, replyTo, want string }{
+		{"me@example.org", "me@example.org; friend@example.org", "", "friend@example.org"},
+		{"me@example.org", "me@example.org", "", "me@example.org"},
+		{"me@example.org", "<>", "", "me@example.org"},
+		{"me@example.org", "friend@example.org", "Reply-To: me@example.org, me@example.org\r\n", "friend@example.org"},
+		{"me@example.org", "friend@example.org", "Reply-To: team@example.org\r\n", "friend@example.org"},
+		{"Me @ Home <me@example.org>", "friend@example.org", "Reply-To: team@example.org\r\n", "friend@example.org"},
+		{"me@example.org", "me@example.org", "Reply-To: team@example.org\r\n", "team@example.org"},
+		{"me@example.org", "<>", "Reply-To: team@example.org\r\n", "team@example.org"},
+		{"friend@example.org", "me@example.org", "Reply-To: team@example.org\r\n", "team@example.org"},
+		{"me@example.org", "Smith, Bob <bob@example.org>", "", "bob@example.org"},
+		{"me@example.org", "friend@example.org", "Reply-To: <>\r\n", "friend@example.org"},
+		{"me@example.org", "friend@example.org", "Reply-To: Team, Sales <team@example.org>\r\n", "friend@example.org"},
+		{"Smith, Ann <me@example.org>", "friend@example.org", "Reply-To: me@example.org\r\n", "friend@example.org"},
+		{"me@example.org", "Smith, Bob <bob@example.org> (work)", "", "bob@example.org"},
+		{"me@example.org", `Smith, "Bob <x>" <bob@example.org>`, "", "bob@example.org"},
+		{"me@example.org", `Smith, "a@b.org" <bob@example.org>`, "", "bob@example.org"},
+	} {
+		raw := "From: " + tc.from + "\r\nTo: " + tc.to + "\r\n" + tc.replyTo + "\r\nbody"
+		for _, all := range []bool{false, true} {
+			if all && strings.HasPrefix(tc.from, "friend@") {
+				continue
+			}
+			d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{ReplyAll: all, Sent: true}, time.Now(), "reply@example.org")
+			require.NoError(t, err)
+			require.Len(t, d.Parsed.To, 1)
+			assert.Equal(t, tc.want, d.Parsed.To[0].Email)
+		}
+	}
+}
+
+func TestFormMailKeepsReplyTo(t *testing.T) {
+	raw := "From: friend@example.org\r\nTo: me@example.org\r\nReply-To: Smith, Bob <bob@example.org>\r\n\r\nbody"
+	d, err := BuildReply([]byte(raw), "me@example.org", "reply", time.Now(), "reply@example.org")
+	require.NoError(t, err)
+	require.Len(t, d.Parsed.To, 1)
+	assert.Equal(t, "bob@example.org", d.Parsed.To[0].Email)
+}
+
+func TestSurnameRetryLeavesQuotedMailbox(t *testing.T) {
+	for _, tc := range []struct {
+		to   string
+		want []string
+	}{
+		{`Smith, Bob <bob@example.org>, "x, y, z <w>"@example.org`, []string{"bob@example.org", "x, y, z <w>@example.org"}},
+		{`a@example.org ("), "x, y, z <w>"@example.org, Smith, Bob <bob@example.org>`, []string{"a@example.org", "x, y, z <w>@example.org", "bob@example.org"}},
+		{`a@example.org (outer (inner) "), "x, y, z <w>"@example.org, Smith, Bob <bob@example.org>`, nil},
+	} {
+		got, err := HeaderAddresses(mail.Header{"To": {tc.to}}, "To")
+		if tc.want == nil {
+			require.ErrorContains(t, err, "original message's To line", tc.to)
+			continue
+		}
+		require.NoError(t, err, tc.to)
+		require.Len(t, got, len(tc.want), tc.to)
+		for i, want := range tc.want {
+			assert.Equal(t, want, got[i].Address, tc.to)
+		}
+	}
+}
+
+func TestSetSenderNameKeepsAddressCase(t *testing.T) {
+	draft, err := BuildCompose(ComposeOptions{
+		From: "Jane.Doe@Example.com", To: []string{"recipient@example.com"}, Body: "Hello",
+	}, time.Time{}, "new@example.com")
+	require.NoError(t, err)
+	require.NoError(t, draft.SetSenderName("Jane Doe"))
+	require.Contains(t, string(draft.Raw), "\r\nFrom: \"Jane Doe\" <Jane.Doe@Example.com>\r\n")
+}
+
+func TestReplyAllKeepsValidName(t *testing.T) {
+	raw := "From: sender@example.org\r\nTo: Bob <bob@example.org>; wrong@example.org <carl@example.org>\r\n\r\nbody"
+	d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{ReplyAll: true}, time.Now(), "reply@example.org")
+	require.NoError(t, err)
+	require.Len(t, d.Parsed.To, 3)
+	assert.Equal(t, "Bob", d.Parsed.To[1].Name)
+}
+
+func TestReplyToSentMessageWithDamagedToFails(t *testing.T) {
+	raw := "From: me@example.org\r\nTo: friend@example.org, broken\r\nReply-To: team@example.org\r\n\r\nbody"
+	_, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{Sent: true}, time.Now(), "reply@example.org")
+	require.ErrorContains(t, err, "original message's To line")
+}
+
+func TestReplyAllToSentMessageWithCcRecipientIgnoresReplyTo(t *testing.T) {
+	raw := "From: me@example.org\r\nTo: me@example.org\r\nCc: bob@example.org\r\nReply-To: team@example.org\r\n\r\nbody"
+	d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{ReplyAll: true, Sent: true}, time.Now(), "reply@example.org")
+	require.NoError(t, err)
+	assert.Empty(t, d.Parsed.To)
+	require.Len(t, d.Parsed.Cc, 1)
+	assert.Equal(t, "bob@example.org", d.Parsed.Cc[0].Email)
 }

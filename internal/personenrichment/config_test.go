@@ -274,7 +274,7 @@ func TestConfigRejectsUnsafeProviderPolicies(t *testing.T) {
 		{"suppression-only identifier", func(c *personenrichment.ProviderConfig) {
 			c.AllowedIdentifiers = []personenrichment.IdentifierClass{"provider_person_id"}
 		}, "allowed_identifiers"},
-		{"no targets", func(c *personenrichment.ProviderConfig) { c.TargetKeys = nil }, "target_keys"},
+		{"no targets", func(c *personenrichment.ProviderConfig) { c.TargetKeys = nil }, "fields for the provider to fill in"},
 		{"no refresh", func(c *personenrichment.ProviderConfig) { c.RefreshInterval = 0 }, "refresh_interval"},
 		{"no timeout", func(c *personenrichment.ProviderConfig) { c.RequestTimeout = 0 }, "request_timeout"},
 		{"no poll interval", func(c *personenrichment.ProviderConfig) { c.PollInterval = 0 }, "poll_interval"},
@@ -294,7 +294,7 @@ func TestConfigRejectsUnsafeProviderPolicies(t *testing.T) {
 			for i := range c.TargetKeys {
 				c.TargetKeys[i] = fmt.Sprintf("attribute:target-%03d", i)
 			}
-		}, "target_keys"},
+		}, "fields for the provider to fill in"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -309,7 +309,7 @@ func TestConfigRejectsUnsafeProviderPolicies(t *testing.T) {
 	requirements.ErrorContains(sixtyfour.Validate(), "tier")
 	sixtyfour = validProviderConfig(personenrichment.ProviderSixtyfour)
 	sixtyfour.PollEndpoint = ""
-	requirements.ErrorContains(sixtyfour.Validate(), "poll_endpoint")
+	requirements.ErrorContains(sixtyfour.Validate(), "poll endpoint")
 	sixtyfour = validProviderConfig(personenrichment.ProviderSixtyfour)
 	sixtyfour.Mode = "people"
 	requirements.ErrorContains(sixtyfour.Validate(), "mode")
@@ -398,4 +398,13 @@ func validProviderConfig(kind string) personenrichment.ProviderConfig {
 		provider.Tier = "standard"
 	}
 	return provider
+}
+
+func TestEnrichmentInvalidSecretNames(t *testing.T) {
+	provider := validProviderConfig(personenrichment.ProviderExa)
+	provider.APIKeyEnv = "secret-key"
+	require.EqualError(t, provider.Validate(), "api_key_env must be an environment variable name")
+	cfg := personenrichment.Config{SuppressionKeyEnv: "secret-key"}
+	cfg.ApplyDefaults()
+	assert.EqualError(t, cfg.Validate(), "[people.enrichment] suppression_key_env must be an environment variable name")
 }

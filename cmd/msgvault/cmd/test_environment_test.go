@@ -18,11 +18,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/telemetry/posthog"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/chatwoot"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/inline"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -36,9 +39,11 @@ func TestMain(m *testing.M) {
 	if os.Getenv("MSGVAULT_TEST_PLANNER_DB") != "" {
 		runPlannerRefreshChild()
 	}
+	// Commands open throwaway databases with production durability.
+	sqliteutil.SkipDiskSyncForTests()
 	// Port zero cannot reach Beeper Desktop. Explicit fixture URLs still win.
-	newBeeperClient = func(url string, token beeper.TokenFunc, qps float64) *beeper.Client {
-		return beeper.NewClient(cmp.Or(url, "http://127.0.0.1:0"), token, qps)
+	newBeeperClient = func(url string, token desktop.TokenFunc, qps float64) *desktop.Client {
+		return desktop.NewClient(cmp.Or(url, "http://127.0.0.1:0"), token, qps)
 	}
 	// Fixture servers need no provider pacing.
 	newChatwootAPIClient = func(url string, accountID int64, token string) (*chatwoot.Client, error) {
@@ -52,12 +57,29 @@ func TestMain(m *testing.M) {
 	startServeBackgroundProcessForRun = func(*config.Config, backgroundServeStartOptions) (*backgroundServeProcess, error) {
 		return nil, errors.New("test reached the real background daemon launcher; stub it with stubStartServeBackgroundProcess or disable daemon auto-start")
 	}
+	// Refreshing the analytics cache takes most of the time of an import or a
+	// removal. Tests that check the cache call useRealCacheRebuild.
+	buildCacheAfterWrite = func(context.Context, string, string, ...duckdbutil.BuilderOverrides) (*cachebuild.Result, error) {
+		return &cachebuild.Result{Skipped: true}, nil
+	}
+	buildCacheAfterRemoval = func(context.Context, string, string, bool, bool, ...duckdbutil.BuilderOverrides) (*cachebuild.Result, error) {
+		return &cachebuild.Result{Skipped: true}, nil
+	}
 	// Single-route remote stubs omit /api/v1/health. Schema-probe tests re-enable it.
 	remoteAPISchemaCheckEnabled = false
 	os.Exit(testutil.RunWithTempHome(m, func(root, home string) error {
 		localEmbeddingsDir = func() (string, error) { return filepath.Join(home, "embeddings"), nil }
 		return setupCLITestEnvironment(context.Background(), root, home)
 	}))
+}
+
+// useRealCacheRebuild makes writes and account removals in this test refresh the
+// analytics cache. A parallel test must not call it.
+func useRealCacheRebuild(t *testing.T) {
+	t.Helper()
+	afterWrite, afterRemoval := buildCacheAfterWrite, buildCacheAfterRemoval
+	buildCacheAfterWrite, buildCacheAfterRemoval = cachebuild.BuildAuto, cachebuild.BuildLocked
+	t.Cleanup(func() { buildCacheAfterWrite, buildCacheAfterRemoval = afterWrite, afterRemoval })
 }
 
 func setupCLITestEnvironment(ctx context.Context, root, home string) error {
@@ -169,7 +191,7 @@ func TestCLIBeeperDefaultURL(t *testing.T) {
 	require.NoError(t, err)
 	// Only the CLI overrides the default, never the library itself.
 	wantURL = "http://localhost:23373"
-	client := beeper.NewClient("", func(context.Context) (string, error) { return "synthetic", nil }, 0)
+	client := desktop.NewClient("", func(context.Context) (string, error) { return "synthetic", nil }, 0)
 	_, err = client.ListAccounts(t.Context())
 	require.NoError(t, err)
 }

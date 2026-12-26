@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +32,7 @@ func (f personEnrichmentManualWorkerFunc) RunOnce(ctx context.Context, runID int
 }
 
 type personEnrichmentCommandDeps struct {
+	lookupProvider     personenrichment.ProviderCredentialLookup
 	bind               func(context.Context) personEnrichmentCommandDeps
 	config             func() personenrichment.Config
 	openStore          func() (*store.Store, func(), error)
@@ -38,7 +40,7 @@ type personEnrichmentCommandDeps struct {
 	proxyLookupEnv     personenrichment.CredentialLookup
 	isDaemonSubprocess func() bool
 	proxyArgs          func(*cobra.Command, []string, map[string]string) error
-	newManualWorker    func(context.Context, *store.Store, personenrichment.Config) (personEnrichmentScheduleWorker, error)
+	newManualWorker    func(*store.Store, manualEnrichmentWorker) (personEnrichmentScheduleWorker, error)
 	clock              func() time.Time
 }
 
@@ -64,17 +66,9 @@ func defaultPersonEnrichmentCommandDeps(contexts ...context.Context) personEnric
 				}
 				return currentCfg.People.Enrichment
 			}
+			deps.lookupProvider = personEnrichmentProviderCredentialLookup(currentCfg)
 			deps.lookupEnv = func(name string) (string, bool) {
 				return personEnrichmentEnvironmentLookup(currentCfg)(name)
-			}
-			deps.newManualWorker = func(
-				workerCtx context.Context, st *store.Store, enrichmentConfig personenrichment.Config,
-			) (personEnrichmentScheduleWorker, error) {
-				return newPersonEnrichmentCLIWorker(
-					workerCtx, st, enrichmentConfig,
-					personEnrichmentEnvironmentLookup(currentCfg),
-					personEnrichmentProviderCredentialLookup(currentCfg),
-				)
 			}
 			deps.openStore = func() (*store.Store, func(), error) {
 				return openWritableStoreAndInitForInvocation(ctx, state)
@@ -90,21 +84,14 @@ func defaultPersonEnrichmentCommandDeps(contexts ...context.Context) personEnric
 		lookupEnv: func(name string) (string, bool) {
 			return personEnrichmentEnvironmentLookup(nil)(name)
 		},
+		lookupProvider:     personEnrichmentProviderCredentialLookup(nil),
 		proxyLookupEnv:     os.LookupEnv,
 		isDaemonSubprocess: isDaemonCLISubprocess,
 		proxyArgs: func(command *cobra.Command, args []string, env map[string]string) error {
 			return runDaemonCLICommandHTTPWithEnv(command, args, env, false, false)
 		},
-		newManualWorker: func(
-			ctx context.Context, st *store.Store, enrichmentConfig personenrichment.Config,
-		) (personEnrichmentScheduleWorker, error) {
-			return newPersonEnrichmentCLIWorker(
-				ctx, st, enrichmentConfig,
-				personEnrichmentEnvironmentLookup(nil),
-				personEnrichmentProviderCredentialLookup(nil),
-			)
-		},
-		clock: time.Now,
+		newManualWorker: newPersonEnrichmentCLIWorker,
+		clock:           time.Now,
 	}
 }
 
@@ -112,6 +99,7 @@ func newPersonEnrichmentCommand(deps personEnrichmentCommandDeps) *cobra.Command
 	command := &cobra.Command{Use: "enrichment", Short: "Manage external person enrichment"}
 	command.AddCommand(
 		newPersonEnrichmentStatusCommand(deps),
+		newPersonEnrichmentHistoryCommand(deps),
 		newPersonEnrichmentProfilesCommand(deps),
 		newPersonEnrichmentConsentCommand(deps),
 		newPersonEnrichmentRevokeCommand(deps),
@@ -156,16 +144,18 @@ func proxyPersonEnrichmentCommandWithEnv(
 }
 
 type personEnrichmentStatusOutput struct {
-	Profiles     []personenrichment.ProviderProfile  `json:"profiles"`
-	Consents     []store.ProviderConsentStatus       `json:"consents"`
-	Suppressions []store.PersonEnrichmentSuppression `json:"suppressions"`
+	Providers    []store.PersonEnrichmentProviderState `json:"providers"`
+	SetupError   string                                `json:"setup_error,omitempty"`
+	Profiles     []personenrichment.ProviderProfile    `json:"profiles"`
+	Consents     []store.ProviderConsentStatus         `json:"consents"`
+	Suppressions []store.PersonEnrichmentSuppression   `json:"suppressions"`
 }
 
 func newPersonEnrichmentStatusCommand(deps personEnrichmentCommandDeps) *cobra.Command {
 	var limit int
 	var jsonOutput bool
 	command := &cobra.Command{
-		Use: "status", Args: cobra.NoArgs, Short: "Show bounded enrichment policy and privacy status",
+		Use: "status", Args: cobra.NoArgs, Short: "Show provider setup, consent, usage, and opt-outs",
 		RunE: func(command *cobra.Command, args []string) error {
 			if invocationFromContext(command.Context()) != nil && deps.bind != nil {
 				deps = deps.bind(command.Context())
@@ -186,6 +176,10 @@ func newPersonEnrichmentStatusCommand(deps personEnrichmentCommandDeps) *cobra.C
 				return err
 			}
 			output := personEnrichmentStatusOutput{Profiles: profiles}
+			output.Providers, output.SetupError, err = personEnrichmentStates(command.Context(), st, deps.config(), deps.lookupEnv, deps.lookupProvider)
+			if err != nil {
+				return err
+			}
 			for _, profile := range profiles {
 				status, statusErr := st.PersonEnrichmentConsentStatus(command.Context(), profile.Fingerprint)
 				if statusErr != nil {
@@ -200,6 +194,21 @@ func newPersonEnrichmentStatusCommand(deps personEnrichmentCommandDeps) *cobra.C
 			}
 			if jsonOutput {
 				return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), output, json.Deterministic(true))
+			}
+			if output.SetupError != "" {
+				if _, err := fmt.Fprintln(command.OutOrStdout(), output.SetupError); err != nil {
+					return fmt.Errorf("write person enrichment status: %w", err)
+				}
+				output.Providers = nil
+			}
+			for _, state := range output.Providers {
+				var estimated string
+				if state.CostEstimated {
+					estimated = "; Exa amounts are estimates"
+				}
+				if _, err := fmt.Fprintf(command.OutOrStdout(), "%s %s: consent %t, paused %t, requests today %d/%d, reported cost %d millionths of a US dollar (leaves out unreported charges%s), people waiting %d. %s\n", state.Name, state.Fingerprint, state.Consent, state.Paused, state.RequestsToday, state.MaxRequestsPerDay, state.CostUSDMicros, estimated, state.Waiting, state.Notice); err != nil {
+					return fmt.Errorf("write person enrichment status: %w", err)
+				}
 			}
 			_, err = fmt.Fprintf(command.OutOrStdout(), "Profiles: %d\nSuppressions shown: %d\n",
 				len(output.Profiles), len(output.Suppressions))
@@ -386,14 +395,11 @@ func runPersonEnrichmentManual(
 	if !ok {
 		return fmt.Errorf("person enrichment provider %q is not enabled", providerName)
 	}
-	catalog, err := st.BuildPersonFactCatalogContext(command.Context(), true)
+	hasher, profiles, err := preparePersonEnrichment(command.Context(), st, config, deps.lookupEnv)
 	if err != nil {
 		return err
 	}
-	profile, err := provider.Profile(catalog)
-	if err != nil {
-		return err
-	}
+	profile := profiles[provider.Name]
 	if _, err := st.EnsurePersonEnrichmentProfile(command.Context(), profile); err != nil {
 		return err
 	}
@@ -410,7 +416,7 @@ func runPersonEnrichmentManual(
 		return err
 	}
 	if run.State == "running" {
-		worker, err := deps.newManualWorker(command.Context(), st, config)
+		worker, err := deps.newManualWorker(st, manualEnrichmentWorker{provider: provider, profile: profile, hasher: hasher, lookup: deps.lookupProvider, lease: config.LeaseDuration, since: now})
 		if err != nil {
 			return err
 		}
@@ -434,10 +440,39 @@ func runPersonEnrichmentManual(
 	if err != nil {
 		return err
 	}
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), stored, json.Deterministic(true))
+	attempts, err := st.ListPersonEnrichmentAttemptsContext(command.Context(), store.PersonEnrichmentAttemptFilter{
+		RunID: stored.ID, PersonID: personID, ProfileFingerprint: profile.Fingerprint, Limit: 1,
+	})
+	if err != nil {
+		return err
 	}
-	_, err = fmt.Fprintf(command.OutOrStdout(), "Run %d: %s\n", stored.ID, stored.State)
+	output := struct {
+		*store.PersonEnrichmentRun
+
+		Outcome string                `json:"outcome"`
+		Lookup  *enrichmentHistoryRow `json:"lookup,omitempty"`
+	}{PersonEnrichmentRun: stored}
+	if len(attempts) > 0 {
+		row := enrichmentRow(attempts[0], profile)
+		output.Lookup = &row
+		output.Outcome = row.Outcome
+	} else {
+		state, err := enrichmentState(command.Context(), st, profile, deps.lookupProvider)
+		if err != nil {
+			return err
+		}
+		output.Outcome = state.Notice
+		if output.Outcome == "" {
+			output.Outcome = "No lookup recorded for this run"
+		}
+	}
+	if jsonOutput {
+		return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), output, json.Deterministic(true))
+	}
+	if output.Lookup != nil {
+		return output.Lookup.write(command.OutOrStdout())
+	}
+	_, err = fmt.Fprintf(command.OutOrStdout(), "Run %d: %s\n", stored.ID, output.Outcome)
 	if err != nil {
 		return fmt.Errorf("write person enrichment run: %w", err)
 	}
@@ -750,59 +785,225 @@ func personEnrichmentProviderConfig(
 	return personenrichment.ProviderConfig{}, false
 }
 
-func newPersonEnrichmentCLIWorker(
-	ctx context.Context, st *store.Store, config personenrichment.Config,
-	suppressionLookup personenrichment.CredentialLookup,
-	providerLookup personenrichment.ProviderCredentialLookup,
-) (personEnrichmentScheduleWorker, error) {
-	if suppressionLookup == nil || providerLookup == nil {
-		return nil, errors.New("person enrichment worker requires suppression and provider credential lookups")
-	}
-	hasher, err := loadPersonEnrichmentSuppressionHasher(ctx, st, config, suppressionLookup)
-	if err != nil {
-		return nil, err
-	}
-	catalog, err := st.BuildPersonFactCatalogContext(ctx, true)
-	if err != nil {
-		return nil, err
-	}
+type manualEnrichmentWorker struct {
+	provider personenrichment.ProviderConfig
+	profile  personenrichment.ProviderProfile
+	hasher   *personenrichment.SuppressionHasher
+	lookup   personenrichment.ProviderCredentialLookup
+	lease    time.Duration
+	since    time.Time
+}
+
+func newPersonEnrichmentCLIWorker(st *store.Store, setup manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
+	provider := setup.provider
 	factories := make(map[string]personenrichment.ProviderFactory)
-	providerConfigs := make(map[string]personenrichment.ProviderConfig)
-	providerFingerprints := make(map[string]string)
-	for _, configured := range config.Providers {
-		provider := configured
-		if !provider.Enabled {
-			continue
+	switch provider.Kind {
+	case personenrichment.ProviderExa:
+		factories[provider.Name] = func(config personenrichment.ProviderConfig, credential string) (personenrichment.Provider, error) {
+			return personenrichment.NewExaProvider(config, credential, http.DefaultClient)
 		}
-		profile, err := provider.Profile(catalog)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := st.EnsurePersonEnrichmentProfile(ctx, profile); err != nil {
-			return nil, err
-		}
-		providerConfigs[provider.Name] = provider
-		providerFingerprints[provider.Name] = profile.Fingerprint
-		switch provider.Kind {
-		case personenrichment.ProviderExa:
-			factories[provider.Name] = func(config personenrichment.ProviderConfig, credential string) (personenrichment.Provider, error) {
-				return personenrichment.NewExaProvider(config, credential, http.DefaultClient)
-			}
-		case personenrichment.ProviderSixtyfour:
-			factories[provider.Name] = func(config personenrichment.ProviderConfig, credential string) (personenrichment.Provider, error) {
-				return personenrichment.NewSixtyfourProvider(config, credential, http.DefaultClient)
-			}
+	case personenrichment.ProviderSixtyfour:
+		factories[provider.Name] = func(config personenrichment.ProviderConfig, credential string) (personenrichment.Provider, error) {
+			return personenrichment.NewSixtyfourProvider(config, credential, http.DefaultClient)
 		}
 	}
-	gate, err := personenrichment.NewProviderBoundEgressGate(st, st, hasher, providerLookup)
+	gate, err := personenrichment.NewProviderBoundEgressGate(st, st, setup.hasher, setup.lookup)
 	if err != nil {
 		return nil, err
 	}
 	return personenrichment.NewWorker(st, st, *gate, factories, personenrichment.WorkerOptions{
-		Owner: "daemon-person-enrichment-manual", LeaseDuration: config.LeaseDuration,
-		RenewEvery: config.LeaseDuration / 4, Clock: time.Now,
+		PauseSince: setup.since, Owner: "daemon-person-enrichment-manual", LeaseDuration: setup.lease,
+		RenewEvery: setup.lease / 4, Clock: time.Now,
 		Jitter:               func(delay time.Duration) time.Duration { return delay },
-		ProviderConfigs:      providerConfigs,
-		ProviderFingerprints: providerFingerprints,
+		ProviderConfigs:      map[string]personenrichment.ProviderConfig{provider.Name: provider},
+		ProviderFingerprints: map[string]string{provider.Name: setup.profile.Fingerprint},
 	})
+}
+
+func personEnrichmentStates(ctx context.Context, st *store.Store, cfg personenrichment.Config, lookup personenrichment.CredentialLookup, credentials personenrichment.ProviderCredentialLookup) ([]store.PersonEnrichmentProviderState, string, error) {
+	_, profiles, err := preparePersonEnrichment(ctx, st, cfg, lookup)
+	var problem string
+	if err != nil {
+		problem = "No lookups will run after a restart until this is fixed: " + err.Error()
+	}
+	var states []store.PersonEnrichmentProviderState
+	for _, p := range cfg.Providers {
+		if problem != "" {
+			states = append(states, store.PersonEnrichmentProviderState{Name: p.Name, Notice: problem})
+			continue
+		}
+		if profile, ok := profiles[p.Name]; ok {
+			state, err := enrichmentState(ctx, st, profile, credentials)
+			if err != nil {
+				return nil, "", err
+			}
+			states = append(states, state)
+		}
+	}
+	return states, problem, nil
+}
+
+func enrichmentState(ctx context.Context, st *store.Store, profile personenrichment.ProviderProfile, credentials personenrichment.ProviderCredentialLookup) (store.PersonEnrichmentProviderState, error) {
+	state, err := st.PersonEnrichmentProviderStateContext(ctx, profile)
+	if err == nil && state.Notice == "" && credentials != nil {
+		if _, ok, keyErr := credentials(profile); keyErr != nil {
+			state.Notice = "Can't read the API key for " + profile.Name
+		} else if !ok {
+			state.Notice = "Waiting: no API key for " + profile.Name
+		}
+	}
+	return state, err
+}
+
+type enrichmentHistoryRow struct {
+	AttemptID    int64     `json:"attempt_id"`
+	RunID        int64     `json:"run_id"`
+	PersonID     int64     `json:"person_id"`
+	Provider     string    `json:"provider"`
+	CreatedAt    time.Time `json:"created_at"`
+	State        string    `json:"state"`
+	FailureClass *string   `json:"failure_class,omitempty"`
+	Cost         *int64    `json:"actual_cost_usd_micros,omitempty"`
+	Estimated    bool      `json:"cost_estimated,omitzero"`
+	Outcome      string    `json:"outcome"`
+}
+
+func enrichmentRow(a store.PersonEnrichmentAttempt, p personenrichment.ProviderProfile) enrichmentHistoryRow {
+	return enrichmentHistoryRow{
+		AttemptID: a.ID, RunID: a.RunID, PersonID: a.PersonID, Provider: p.Name,
+		CreatedAt: a.CreatedAt, State: a.State, FailureClass: a.FailureClass,
+		Cost: a.ActualCostUSDMicros, Outcome: enrichmentOutcome(a, p),
+		// Without an adapter version no response arrived, so a zero is ours.
+		Estimated: a.ActualCostUSDMicros != nil && a.AdapterVersion != nil && p.Kind == personenrichment.ProviderExa,
+	}
+}
+
+func (row enrichmentHistoryRow) write(w io.Writer) error {
+	cost := "unknown"
+	if row.Cost != nil {
+		cost = fmt.Sprintf("%d millionths of a US dollar", *row.Cost)
+	}
+	if row.Estimated {
+		cost += " (estimate)"
+	}
+	_, err := fmt.Fprintf(w, "Run %d: %s, person %d, provider %s, cost %s. %s\n", row.RunID, row.CreatedAt.Format(time.RFC3339), row.PersonID, row.Provider, cost, row.Outcome)
+	if err != nil {
+		return fmt.Errorf("write person enrichment history: %w", err)
+	}
+	return nil
+}
+
+func enrichmentOutcome(a store.PersonEnrichmentAttempt, p personenrichment.ProviderProfile) string {
+	if a.FailureClass != nil {
+		switch personenrichment.FailureClass(*a.FailureClass) {
+		case "missing_identity":
+			if p.Kind == personenrichment.ProviderSixtyfour {
+				return "Not sent: needs a name and a current company"
+			}
+			people, link := p.Mode == "people", slices.Contains(p.AllowedIdentifiers, personenrichment.IdentifierPublicProfileURL)
+			pair := people && slices.Contains(p.AllowedIdentifiers, personenrichment.IdentifierName) && slices.Contains(p.AllowedIdentifiers, personenrichment.IdentifierCurrentCompany)
+			switch {
+			case link && pair:
+				return "Not sent: needs a profile link, or a name and a current company"
+			case pair:
+				return "Not sent: needs a name and a current company"
+			case link:
+				return "Not sent: needs a profile link"
+			case people:
+				return `Not sent: "Details sent to the provider" must include public_profile_url, or both name and current_company`
+			}
+			return `Not sent: "Details sent to the provider" must include public_profile_url`
+		case personenrichment.FailureCredentialRejected:
+			return "Failed: the provider refused the API key"
+		case personenrichment.FailurePaymentRequired:
+			return "Failed: the provider account is out of credit"
+		case personenrichment.FailurePolicy, personenrichment.FailureProfileUnavailable:
+			return "Stopped: the provider's settings or consent changed"
+		case personenrichment.FailureInvalidOutput:
+			return "Failed: msgvault couldn't use the provider's response"
+		case personenrichment.FailureRateLimited:
+			if a.State == "retry_wait" {
+				return "Waiting to retry: the provider's rate limit was reached"
+			}
+			return "Failed: the provider's rate limit was reached"
+		default: // Report the attempt state below.
+		}
+	}
+	if a.State == "suppressed" {
+		if a.AttemptCount > 0 {
+			return "Nothing saved: this person opted out"
+		}
+		return "Not sent: this person opted out"
+	}
+	if outcome, ok := enrichmentStateOutcomes[a.State]; ok {
+		return outcome
+	}
+	return "Unknown outcome"
+}
+
+var enrichmentStateOutcomes = map[string]string{
+	"succeeded":         "Found",
+	"identity_rejected": "Not saved: the provider didn't return this person",
+	"terminal":          "Failed: the provider didn't answer or returned an error",
+	"uncertain_start":   "No clear answer: the provider may still have accepted and charged for the lookup",
+	"retry_wait":        "Waiting to retry after a temporary problem",
+	"queued":            "Waiting to start",
+	"starting":          "Starting the lookup",
+	"pending":           "Waiting for the provider",
+}
+
+func newPersonEnrichmentHistoryCommand(deps personEnrichmentCommandDeps) *cobra.Command {
+	var filter store.PersonEnrichmentAttemptFilter
+	var jsonOutput bool
+	command := &cobra.Command{Use: "history", Short: "List past lookups with their outcomes and costs", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		ctx := cmd.Context()
+		if invocationFromContext(ctx) != nil && deps.bind != nil {
+			deps = deps.bind(ctx)
+		}
+		if cmd.Flags().Changed("person") && filter.PersonID <= 0 {
+			return errors.New("--person must be a positive person ID")
+		}
+		if filter.Limit < 1 || filter.Limit > 200 {
+			return errors.New("--limit must be between 1 and 200")
+		}
+		if !deps.isDaemonSubprocess() {
+			return proxyPersonEnrichmentCommand(cmd, args, deps)
+		}
+		st, cleanup, err := deps.openStore()
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		attempts, err := st.ListPersonEnrichmentAttemptsContext(ctx, filter)
+		if err != nil {
+			return err
+		}
+		profiles := map[string]personenrichment.ProviderProfile{}
+		rows := make([]enrichmentHistoryRow, 0, len(attempts))
+		for _, a := range attempts {
+			p, ok := profiles[a.ProfileFingerprint]
+			if !ok {
+				p, err = st.LoadProviderProfile(ctx, a.ProfileFingerprint)
+				if err != nil {
+					return err
+				}
+				profiles[a.ProfileFingerprint] = p
+			}
+			row := enrichmentRow(a, p)
+			rows = append(rows, row)
+			if !jsonOutput {
+				if err := row.write(cmd.OutOrStdout()); err != nil {
+					return err
+				}
+			}
+		}
+		if jsonOutput {
+			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), rows, json.Deterministic(true))
+		}
+		return nil
+	}}
+	command.Flags().Int64Var(&filter.PersonID, "person", 0, "Show only this person ID")
+	command.Flags().IntVar(&filter.Limit, "limit", 20, "Maximum lookups to show, newest first (1-200)")
+	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	return command
 }

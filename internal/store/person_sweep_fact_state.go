@@ -18,11 +18,12 @@ const maxPersonSweepFactStateItems = 1000
 
 var _ peoplesweep.AssemblySource = (*Store)(nil)
 
-// LoadPersonFactState returns the complete provider-visible projection and
-// unresolved-claim state for the exact current catalog. All component reads
+// LoadPersonFactState returns the provider-visible projection and
+// unresolved-claim state for the exact current catalog. It leaves out every
+// extracted value and claim without evidence inside scope. All component reads
 // share one snapshot so a packet never combines different ledger revisions.
 func (s *Store) LoadPersonFactState(
-	ctx context.Context, personID int64, catalog personfacts.Catalog,
+	ctx context.Context, personID int64, catalog personfacts.Catalog, scope peoplesweep.FactScope,
 ) (peoplesweep.PersonFactState, error) {
 	if personID <= 0 {
 		return peoplesweep.PersonFactState{}, ErrPersonNotFound
@@ -61,6 +62,13 @@ func (s *Store) LoadPersonFactState(
 				return errors.New("person sweep current projection exceeds the state limit")
 			}
 			for _, value := range current {
+				allowed, err := s.projectionInScopeTx(ctx, tx, personID, value, scope)
+				if err != nil {
+					return fmt.Errorf("check source of person sweep value for target %q: %w", target.Key, err)
+				}
+				if !allowed {
+					continue
+				}
 				effectiveAt := value.ActiveFrom.UTC()
 				state.Current = append(state.Current, peoplesweep.ProjectedValue{
 					TargetKey: target.Key, Value: append(jsontext.Value(nil), value.Normalized.JSON...),
@@ -69,7 +77,7 @@ func (s *Store) LoadPersonFactState(
 			}
 
 			remaining := maxPersonSweepFactStateItems - len(state.Unresolved)
-			claims, err := s.loadPersonSweepUnresolvedClaimsTx(ctx, tx, personID, target, remaining)
+			claims, err := s.loadPersonSweepUnresolvedClaimsTx(ctx, tx, personID, target, remaining, scope)
 			if err != nil {
 				return err
 			}
@@ -102,6 +110,7 @@ func (s *Store) loadPersonSweepUnresolvedClaimsTx(
 	personID int64,
 	target personfacts.TargetDescriptor,
 	limit int,
+	scope peoplesweep.FactScope,
 ) ([]personfacts.Claim, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT `+personFactClaimColumns+`
 		FROM person_fact_claims c
@@ -169,35 +178,82 @@ func (s *Store) loadPersonSweepUnresolvedClaimsTx(
 			return nil, errors.New("unresolved person sweep claim evidence failed identity validation")
 		}
 
-		rows, err := tx.QueryContext(ctx, `SELECT `+personFactEvidenceColumns+` FROM person_fact_evidence e WHERE EXISTS(SELECT 1 FROM person_fact_claim_evidence ce WHERE ce.evidence_id=e.id AND ce.claim_id=?)`, claim.ID)
+		allowed, err := s.claimInScopeTx(ctx, tx, claim.ID, scope)
 		if err != nil {
 			return nil, err
 		}
-		var evidence []personfacts.Evidence
-		for rows.Next() {
-			e, scanErr := scanPersonFactEvidence(rows)
-			if scanErr != nil {
-				err = scanErr
-				break
-			}
-			evidence = append(evidence, e)
-		}
-		if err == nil {
-			err = rows.Err()
-		}
-		_ = rows.Close()
-		if err != nil {
-			return nil, err
-		}
-		if err = s.hydratePersonFactEvidenceStatusTx(ctx, tx, evidence); err != nil {
-			return nil, err
-		}
-		for _, e := range evidence {
-			if e.Supported {
-				eligibleClaims = append(eligibleClaims, *claim)
-				break
-			}
+		if allowed {
+			eligibleClaims = append(eligibleClaims, *claim)
 		}
 	}
 	return eligibleClaims, nil
+}
+
+// projectionInScopeTx reports whether a current value may be disclosed. Every
+// archive claim that shaped it needs supported evidence inside scope, because
+// the value does not record which part of it came from which claim.
+func (s *Store) projectionInScopeTx(
+	ctx context.Context, tx *loggedTx, personID int64, value personfacts.CurrentProjection, scope peoplesweep.FactScope,
+) (bool, error) {
+	// A value the owner declared replaced whatever a claim said before. An
+	// attribute row keeps the value it was created with, but a claim can change
+	// the details of an employment row that enrichment created.
+	if value.Declared || value.External && value.Ref.Kind != personFactProjectionKindEmployment {
+		return true, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT claim_id FROM person_fact_decisions
+		WHERE person_id = ? AND projection_kind = ? AND projection_row_id = ?
+		  AND action = 'applied' AND claim_id IS NOT NULL ORDER BY claim_id`,
+		personID, value.Ref.Kind, value.Ref.RowID)
+	if err != nil {
+		return false, fmt.Errorf("load claims behind person fact value: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var claimIDs []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return false, fmt.Errorf("scan claim behind person fact value: %w", err)
+		}
+		claimIDs = append(claimIDs, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return false, fmt.Errorf("iterate claims behind person fact value: %w", err)
+	}
+	for _, id := range claimIDs {
+		if allowed, err := s.claimInScopeTx(ctx, tx, id, scope); err != nil || !allowed {
+			return false, err
+		}
+	}
+	return len(claimIDs) > 0 || value.External, nil
+}
+
+// claimInScopeTx reports whether one piece of evidence for a claim is both still
+// supported and inside scope.
+func (s *Store) claimInScopeTx(
+	ctx context.Context, tx *loggedTx, claimID int64, scope peoplesweep.FactScope,
+) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT `+personFactEvidenceColumns+` FROM person_fact_evidence e
+		WHERE EXISTS (SELECT 1 FROM person_fact_claim_evidence ce WHERE ce.evidence_id = e.id AND ce.claim_id = ?)`, claimID)
+	if err != nil {
+		return false, fmt.Errorf("load person sweep evidence: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var evidence []personfacts.Evidence
+	for rows.Next() {
+		e, err := scanPersonFactEvidence(rows)
+		if err != nil {
+			return false, err
+		}
+		evidence = append(evidence, e)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return false, fmt.Errorf("iterate person sweep evidence: %w", err)
+	}
+	if err := s.hydratePersonFactEvidenceStatusTx(ctx, tx, evidence); err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(evidence, func(e personfacts.Evidence) bool {
+		return e.Supported && scope.Allows(e.Input)
+	}), nil
 }

@@ -171,7 +171,7 @@ func markConversationPolicyActivitySinceWith(q querier, conversationID, messageI
 	sinceVal := conversationPolicyActivityDirtySincePrefix + token + ":" + strconv.FormatInt(messageID, 10)
 	_, err := q.Exec(`INSERT INTO archive_metadata(key,value)
  SELECT ? || CAST(c.id AS TEXT),? FROM conversations c JOIN sources src ON src.id=c.source_id
- WHERE c.id=? AND src.source_type IN ('beeper','slack','slackdump','discord','teams')
+ WHERE c.id=`+bigintParam+` AND src.source_type IN ('beeper','slack','slackdump','discord','teams')
  ON CONFLICT(key) DO UPDATE SET value=CASE
    WHEN `+dirtyIsTierSQL+` THEN excluded.value
    WHEN `+dirtyIsSinceSQL+` THEN CASE
@@ -559,14 +559,22 @@ func scheduleConversationPolicyMoveCleanupWith(
 			return fmt.Errorf("count invalidated moved message context: %w", err)
 		}
 	}
-	var leftFull bool
+	var leftFull, enteredFull bool
 	if movedConversation {
 		full := `EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND ` + FullConversationWhere("c") + `)`
-		if err := q.QueryRow(`SELECT `+full+` AND NOT `+full, from, to).Scan(&leftFull); err != nil {
+		if err := q.QueryRow(`SELECT `+full+` AND NOT `+full+`, NOT `+full+` AND `+full, from, to, from, to).Scan(&leftFull, &enteredFull); err != nil {
 			return fmt.Errorf("check moved message eligibility: %w", err)
 		}
 	}
-	if !leftFull && invalidated == 0 {
+	// A queued message that moves again wakes the cleanup consumer, which may
+	// have read its room before the move.
+	var queuedMessage bool
+	if movedConversation {
+		if err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM conversation_policy_people_refresh_messages WHERE message_id=?)`, id).Scan(&queuedMessage); err != nil {
+			return fmt.Errorf("check queued moved message: %w", err)
+		}
+	}
+	if !queuedMessage && !leftFull && !enteredFull && invalidated == 0 {
 		return nil
 	}
 	// Advance the policy revision too. Cleanup resets discovery watermarks and
@@ -577,6 +585,23 @@ func scheduleConversationPolicyMoveCleanupWith(
 	if _, err := q.Exec(`INSERT INTO archive_metadata(key,value) VALUES (?,'1')
  ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(archive_metadata.value AS BIGINT)+1 AS TEXT)`, conversationPolicyRevisionKey); err != nil {
 		return fmt.Errorf("advance policy revision for moved message: %w", err)
+	}
+	// Renew queued work even within a tier. A refresh can miss the evidence
+	// while the message is away and see the original room again at deletion.
+	if queuedMessage || leftFull || enteredFull {
+		if _, err := q.Exec(`INSERT INTO conversation_policy_people_refresh_messages(message_id, policy_revision)
+			SELECT ?, CAST(value AS BIGINT) FROM archive_metadata WHERE key=?
+			ON CONFLICT(message_id) DO UPDATE SET policy_revision=excluded.policy_revision`, id, conversationPolicyRevisionKey); err != nil {
+			return fmt.Errorf("queue moved message people refresh: %w", err)
+		}
+		// Fence in-flight enrichment lookups built from the message's old room,
+		// as a tier change does: they check the person's revision at dispatch
+		// and at result commit.
+		if _, err := q.Exec(`UPDATE persons SET revision = revision + 1, updated_at = `+d.Now()+`
+			WHERE id IN (SELECT person_id FROM person_fact_evidence WHERE cited_message_id = ?)
+			AND `+personEnrichmentAuthorizedSQL("persons.id"), id); err != nil {
+			return fmt.Errorf("fence person enrichment for moved message: %w", err)
+		}
 	}
 	if _, err := q.Exec(advanceConversationPolicyCleanupSQL); err != nil {
 		return fmt.Errorf("schedule cleanup for moved message: %w", err)

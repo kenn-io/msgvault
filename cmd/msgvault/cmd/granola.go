@@ -109,8 +109,9 @@ Examples:
 }
 
 var syncGranolaCmd = &cobra.Command{
-	Use:   "sync-granola [identifier]",
-	Short: "Sync Granola meeting notes and transcripts",
+	Use:     "sync-granola [identifier]",
+	PreRunE: refuseBlankFlags("after"),
+	Short:   "Sync Granola meeting notes and transcripts",
 	Long: `Sync meeting notes and transcripts from Granola.
 
 Incremental by default: only notes updated since the last successful run are
@@ -187,7 +188,7 @@ Examples:
 			src := validated.source
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Granola for %s\n\n", src.Identifier)
 
-			imp := granola.NewImporter(s, newGranolaClient(granola.DefaultBaseURL, src.APIKey))
+			imp := granola.NewImporter(s, newGranolaClient(granola.DefaultBaseURL, src.APIKey)).WithLocation(dayLocation(state))
 			sum, err := imp.Import(ctx, granola.ImportOptions{
 				Identifier:   src.Identifier,
 				AccountEmail: validated.accountEmail,
@@ -243,7 +244,7 @@ func runConfiguredGranolaSync(ctx context.Context, st *store.Store, src config.G
 	if err != nil {
 		return recordSyncAttempt(ctx, granola.SourceType, src.Identifier, err)
 	}
-	imp := granola.NewImporter(st, newGranolaClient(granola.DefaultBaseURL, src.APIKey))
+	imp := granola.NewImporter(st, newGranolaClient(granola.DefaultBaseURL, src.APIKey)).WithLocation(dayLocation(invocationFromContext(ctx)))
 	sum, err := imp.Import(ctx, granola.ImportOptions{
 		Identifier:   src.Identifier,
 		AccountEmail: accountEmail,

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -374,7 +373,7 @@ func writePersonSweepHistory(w io.Writer, output personSweepHistoryOutput, jsonO
 	if jsonOutput {
 		return json.MarshalEncode(jsontext.NewEncoder(w), output, json.Deterministic(true))
 	}
-	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	table := newTableWriter(w)
 	_, _ = fmt.Fprintln(table, "TYPE\tSTATUS\tMODE\tPERSON\tFAILURE\tATTEMPTS\tWRITES")
 	for _, run := range output.Runs {
 		_, _ = fmt.Fprintf(table, "run\t%s\t%s\t-\t-\t%d\t%d\n",

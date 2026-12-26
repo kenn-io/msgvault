@@ -127,8 +127,9 @@ Examples:
 }
 
 var syncMuesliCmd = &cobra.Command{
-	Use:   "sync-muesli [identifier]",
-	Short: "Sync meetings from a local Muesli database",
+	Use:     "sync-muesli [identifier]",
+	PreRunE: refuseBlankFlags("after"),
+	Short:   "Sync meetings from a local Muesli database",
 	Long: `Archive completed Muesli meetings: AI notes, typed notes, transcript, and
 participant emails. With no identifier, every configured [[muesli]] source is
 synced.
@@ -169,7 +170,7 @@ Examples:
 				options.Full, options.Limit, options.StartedAfter = syncMuesliFull, syncMuesliLimit, after
 				options.Progress = func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) }
 				options.MeetingID = syncMuesliMeetingID
-				return muesli.NewImporter(st).Import(ctx, options)
+				return muesli.NewImporter(st).WithLocation(dayLocation(state)).Import(ctx, options)
 			}, func(s *muesli.ImportSummary) int64 { return s.MeetingsAdded + s.MeetingsUpdated }, writeMuesliSummary, rebuildMuesliCacheAfterWrite)
 	},
 }
@@ -209,7 +210,7 @@ func runConfiguredMuesliSync(ctx context.Context, st *store.Store, source config
 		options := muesliImportOptions(source)
 		options.AttachmentsDir = attachmentsDir
 		options.AccountEmail, _ = source.EffectiveAccountEmail()
-		return muesli.NewImporter(st).Import(ctx, options)
+		return muesli.NewImporter(st).WithLocation(dayLocation(invocationFromContext(ctx))).Import(ctx, options)
 	}, func(s *muesli.ImportSummary) int64 { return s.MeetingsAdded + s.MeetingsUpdated }, rebuildMuesliCacheAfterScheduledSync)
 }
 

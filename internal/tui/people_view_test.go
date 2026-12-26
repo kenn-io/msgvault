@@ -8,72 +8,12 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
-
-func TestPeopleDirectoryViewShowsIdentityAndActivityColumns(t *testing.T) {
-	assert := assert.New(t)
-	model := peopleModel(&fakePeopleBackend{})
-	model.mode = modePeople
-	model.width = 120
-	model.peopleState.initialized = true
-	model.peopleState.totalCount = 7
-	model.peopleState.rows = []query.PersonSummary{testPerson(1, "Test Person")}
-
-	view := stripANSI(model.renderView())
-
-	assert.Contains(view, "[People]")
-	assert.Contains(view, "People Directory")
-	assert.Contains(view, "Label")
-	assert.Contains(view, "Identifiers")
-	assert.Contains(view, "Last interaction")
-	assert.Contains(view, "Activity")
-	assert.Contains(view, "Files")
-	assert.Contains(view, "▶  Test Person")
-	assert.Contains(view, "person-1@example.test")
-	assert.Contains(view, "2026-08-01 12:30")
-	assert.Contains(view, "10")
-	assert.Contains(view, "1")
-	assert.Contains(view, "1 of 7")
-}
-
-func TestPeopleDirectoryViewKeepsIdentifiersBeforeCountsBelowEightyColumns(t *testing.T) {
-	assert := assert.New(t)
-	model := peopleModel(&fakePeopleBackend{})
-	model.mode = modePeople
-	model.width = 72
-	model.peopleState.initialized = true
-	model.peopleState.rows = []query.PersonSummary{testPerson(1, "Test Person")}
-
-	view := stripANSI(model.renderView())
-
-	assert.Contains(view, "Test Person")
-	assert.Contains(view, "person-1@example.test")
-	assert.NotContains(view, "Activity")
-	assert.NotContains(view, "Files")
-	for line := range strings.SplitSeq(view, "\n") {
-		assert.LessOrEqual(ansi.StringWidth(line), 72, "line must fit narrow terminal: %q", line)
-	}
-}
-
-func TestPeopleDirectoryViewKeepsMarkerAndLabelAtVeryNarrowWidth(t *testing.T) {
-	model := peopleModel(&fakePeopleBackend{})
-	model.mode = modePeople
-	model.width = 36
-	model.peopleState.initialized = true
-	model.peopleState.rows = []query.PersonSummary{testPerson(1, "Test Person")}
-
-	view := stripANSI(model.renderView())
-
-	assert.Contains(t, view, "▶  Test Person")
-	assert.NotContains(t, view, "person-1@example.test")
-	for line := range strings.SplitSeq(view, "\n") {
-		assert.LessOrEqual(t, ansi.StringWidth(line), 36, "line must fit very narrow terminal: %q", line)
-	}
-}
 
 func TestPeopleContactViewShowsHeaderAndSixTabShell(t *testing.T) {
 	assert := assert.New(t)
-	contact := testPerson(2, "Workspace Person")
+	contact := tuitest.Person(2, "Workspace Person")
 	contact.MeetingCount = 4
 	contact.DisplayName = "Observed Name"
 	contact.SourceCounts = []query.SourceCount{{SourceType: "gmail", Count: 3}, {SourceType: "beeper", Count: 7}}
@@ -85,7 +25,7 @@ func TestPeopleContactViewShowsHeaderAndSixTabShell(t *testing.T) {
 	model.peopleState.contact = &contact
 	model.peopleState.participantID = contact.ID
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 
 	assert.Contains(view, "Workspace Person")
 	assert.Contains(view, "curated profile")
@@ -105,7 +45,7 @@ func TestPeopleContactViewShowsHeaderAndSixTabShell(t *testing.T) {
 
 func TestPeopleContactNarrowHeaderRetainsIdentifierAndAllCounts(t *testing.T) {
 	assert := assert.New(t)
-	contact := testPerson(2, "Workspace Person")
+	contact := tuitest.Person(2, "Workspace Person")
 	contact.MeetingCount = 4
 	model := peopleModel(&fakePeopleBackend{})
 	model.mode = modePeople
@@ -113,7 +53,7 @@ func TestPeopleContactNarrowHeaderRetainsIdentifierAndAllCounts(t *testing.T) {
 	model.peopleState.level = peopleLevelContact
 	model.peopleState.contact = &contact
 
-	view := stripANSI(model.peopleHeaderView())
+	view := tuitest.StripANSI(model.peopleHeaderView())
 	assert.Contains(view, "person-2@example.test")
 	assert.Contains(view, "A:20")
 	assert.Contains(view, "M:4")
@@ -130,7 +70,7 @@ func TestDisplayPeopleInboxIdentifierIsRuneSafe(t *testing.T) {
 }
 
 func TestPeopleContactTabShellNamesActiveTab(t *testing.T) {
-	contact := testPerson(3, "Tabbed Person")
+	contact := tuitest.Person(3, "Tabbed Person")
 	for _, tc := range []struct {
 		tab  peopleTab
 		name string
@@ -150,7 +90,7 @@ func TestPeopleContactTabShellNamesActiveTab(t *testing.T) {
 			model.peopleState.contact = &contact
 			model.peopleState.tab = tc.tab
 
-			view := stripANSI(model.renderView())
+			view := tuitest.StripANSI(model.renderView())
 
 			assert.Contains(t, view, "["+tc.name+"]")
 		})
@@ -161,9 +101,9 @@ func TestPeopleDirectoryViewShowsSearchAndExplicitStates(t *testing.T) {
 	t.Run("search", func(t *testing.T) {
 		model := peopleModel(&fakePeopleBackend{})
 		model.mode = modePeople
-		model.peopleState.searchActive = true
-		model.peopleState.searchInput.SetValue("person@example.test")
-		view := stripANSI(model.renderView())
+		model.peopleState.directory.SearchActive = true
+		model.peopleState.directory.SearchInput.SetValue("person@example.test")
+		view := tuitest.StripANSI(model.renderView())
 		assert.Contains(t, view, "Search people:")
 		assert.Contains(t, view, "person@example.test")
 	})
@@ -172,22 +112,22 @@ func TestPeopleDirectoryViewShowsSearchAndExplicitStates(t *testing.T) {
 		model := peopleModel(&fakePeopleBackend{})
 		model.mode = modePeople
 		model.loading = true
-		model.peopleState.directoryLoading = true
-		assert.Contains(t, stripANSI(model.renderView()), "Loading people")
+		model.peopleState.directory.Loading = true
+		assert.Contains(t, tuitest.StripANSI(model.renderView()), "Loading people")
 	})
 
 	t.Run("empty", func(t *testing.T) {
 		model := peopleModel(&fakePeopleBackend{})
 		model.mode = modePeople
-		model.peopleState.initialized = true
-		assert.Contains(t, stripANSI(model.renderView()), "No people found")
+		model.peopleState.directory.Initialized = true
+		assert.Contains(t, tuitest.StripANSI(model.renderView()), "No people found")
 	})
 
 	t.Run("retryable error", func(t *testing.T) {
 		model := peopleModel(&fakePeopleBackend{})
 		model.mode = modePeople
 		model.peopleState.err = errPeopleDirectoryChanged
-		view := stripANSI(model.renderView())
+		view := tuitest.StripANSI(model.renderView())
 		assert.Contains(t, view, "people directory changed")
 		assert.Contains(t, view, "r retry")
 	})
@@ -195,13 +135,13 @@ func TestPeopleDirectoryViewShowsSearchAndExplicitStates(t *testing.T) {
 	t.Run("focused search with partial-row error", func(t *testing.T) {
 		model := peopleModel(&fakePeopleBackend{})
 		model.mode = modePeople
-		model.peopleState.initialized = true
-		model.peopleState.searchQuery = "committed"
-		model.peopleState.rows = []query.PersonSummary{testPerson(1, "Partial Person")}
+		model.peopleState.directory.Initialized = true
+		model.peopleState.directory.SearchQuery = "committed"
+		model.peopleState.directory.Rows = []query.PersonSummary{tuitest.Person(1, "Partial Person")}
 		model.peopleState.err = errPeopleDirectoryChanged
 
 		model, _ = sendKey(t, model, key('/'))
-		view := stripANSI(model.renderView())
+		view := tuitest.StripANSI(model.renderView())
 		assert.Contains(t, view, "Search people:")
 		assert.Contains(t, view, "committed")
 	})
@@ -213,7 +153,7 @@ func TestPeopleHelpDescribesPeopleNavigationWithoutEmailActions(t *testing.T) {
 	model.mode = modePeople
 	model.height = 80
 
-	help := stripANSI(model.renderHelpModal())
+	help := tuitest.StripANSI(model.renderHelpModal())
 
 	assert.Contains(help, "Search names and identifiers")
 	assert.Contains(help, "Cycle Email/Texts/Meetings/People")

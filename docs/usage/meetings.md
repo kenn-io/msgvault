@@ -72,14 +72,15 @@ Automatic matching depends on the source format:
 - Other note formats stay separate unless the owner links them.
 
 To find calendar events that overlap a meeting note, or notes that overlap a
-calendar event, run `msgvault meetings suggest <ref>`. Suggestions rank shared
-attendees, overlap, and title words. You can accept a suggestion with
+calendar event, run `msgvault meetings suggest <ref>`. Suggestions rank by shared
+attendees, then timed events before all-day ones, then overlap, then shared
+title words. You can accept a suggestion with
 `msgvault meetings link <ref> <ref>`. The API and the MCP tool
 `suggest_meeting_links` return the same suggestions.
 
 When a note has no known duration, the search uses a 30-minute window and
-reports the resulting estimated overlap. Known overlaps rank ahead of estimated
-overlaps when attendee counts tie, and title words break ties between estimates.
+reports the resulting estimated overlap. At the overlap step, known overlaps rank
+ahead of estimated ones, and title words break ties between estimates.
 
 In each suggestion, `ref` identifies the calendar event and `member_message_id`
 identifies the meeting note. For a note seed, `ref` is the suggested event; for
@@ -198,6 +199,31 @@ dates use full RFC3339 timestamps. See the [CLI flags](../cli-reference.md#meeti
 [MCP examples](chat.md#meeting-evidence) for the full contracts.
 
 ## Understand meeting time and coverage
+
+Meeting dates use [`[activity] timezone`](../configuration.md#activity) if you set
+it, otherwise the computer's time zone. This applies to:
+
+- `--after`, `--before`, and the `DATE` column in `msgvault meetings actions`,
+  and `--after` and `--before` in `msgvault meetings metrics`. These use the
+  settings of the computer where you run the command.
+- The names of untitled meetings from Granola, Circleback, Muesli, Notion, Omi,
+  Pocket, Plaud, Twenty, Microsoft Teams meeting calls, and the
+  [import API](../api-server.md#post-apiv1importmeeting), such as
+  "Meeting on 2026-12-23". These use the settings of the computer running the
+  daemon. If Granola or Circleback gives a date with no time, the name keeps
+  that date.
+
+`msgvault meetings metrics` groups months in UTC, so a meeting near the start or
+end of a month can be counted in the neighboring month, even one outside
+`--after`/`--before`. For example, in New York a meeting at 8 PM on January 31
+counts in February, even with `--before 2026-02-01`.
+
+Changing the time zone does not rename meetings you already synced. To rename
+them, run the source's sync command with `--full`, such as
+`msgvault sync-granola --full`. For Notion, this only reaches meetings in its
+[recent window](#sync-and-discovery-limit). An untitled meeting from the import API
+keeps its old name if you send it again unchanged. To rename it, send it again with a
+`title`.
 
 Meeting metrics report your meeting count, known and unknown durations, total
 known time, average known duration, and monthly activity. Unknown durations are

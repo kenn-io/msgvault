@@ -368,7 +368,7 @@ func TestPeopleInferenceCheckRejectsKeyChangedDuringRequest(t *testing.T) {
 		case <-r.Context().Done():
 			return
 		}
-		_, err := io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}`)
+		_, err := io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}]}`)
 		assert.NoError(err)
 	}))
 	defer providerServer.Close()
@@ -432,9 +432,9 @@ func TestPeopleInferenceAPICheckConsentAndSelectUsesSyntheticProviderPath(t *tes
 		if !assert.NoError(err) {
 			return
 		}
-		assert.Contains(string(body), "Return an object with ok set to true")
+		assert.Contains(string(body), "Return an object with claims set to an empty array")
 		assert.NotContains(string(body), "archive-private-canary")
-		_, err = io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
+		_, err = io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
 		assert.NoError(err)
 	}))
 	defer providerServer.Close()
@@ -649,4 +649,25 @@ source_since = "2025-01-01"
 request_timeout = "45s"
 `, "ENABLED", status)
 	return strings.ReplaceAll(content, "MODEL", model)
+}
+
+func TestPeopleInferenceCredentialNoneForNonSharedProvider(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, peopleInferenceSettingsConfig("model", true))
+	provider := srv.cfg.People.Sweep.Providers["primary"]
+	provider.Credential = peoplesweep.CredentialNone
+	srv.cfg.People.Sweep.Providers["primary"] = provider
+	response, err := srv.buildPeopleInferenceSettingsResponse(t.Context(), srv.cfg)
+	require.NoError(t, err)
+	require.Len(t, response.Profiles, 1)
+	assert.False(t, response.Profiles[0].CredentialConfigured)
+}
+
+func TestPeopleInferenceExistingProviderMissingEnvironmentCheck(t *testing.T) {
+	t.Setenv("TEST_KEY_ENV_NAME", "")
+	srv, _ := newSettingsTestServer(t, peopleInferenceSettingsConfig("model", true))
+	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: testutil.NewTestStore(t), Logger: srv.logger})
+	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	check := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/primary/check", nil, read.Header().Get("ETag"), "")
+	assert.Equal(t, http.StatusBadGateway, check.Code, check.Body.String())
+	assert.Contains(t, check.Body.String(), "provider_check_failed")
 }

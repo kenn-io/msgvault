@@ -114,6 +114,14 @@ func TestDelegatedDraftLifecycleConcurrentIMAPSync(t *testing.T) {
 			opts := msgsync.DefaultOptions()
 			opts.SourceType = "imap"
 			syncer := msgsync.New(client, fixture.store, opts)
+			// The first finished sync refreshes the planner statistics, which needs
+			// every connection. The sync below runs inside a read that holds one, so
+			// finish another sync first.
+			other, err := fixture.store.GetOrCreateSource("gmail", "other-account@example.test")
+			require.NoError(err)
+			run, err := fixture.store.StartSync(other.ID, "full")
+			require.NoError(err)
+			require.NoError(fixture.store.CompleteSync(run, ""))
 			var synced atomic.Bool
 			if tc.pending {
 				_, err := fixture.store.ClaimIMAPDraftContext(t.Context(), fixture.draft.DraftID, 1, store.IMAPDraftOperationEdit, []byte(original))

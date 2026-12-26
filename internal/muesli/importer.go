@@ -22,10 +22,19 @@ const (
 type Importer struct {
 	store *store.Store
 	now   func() time.Time
+	// location is the time zone for the date in an untitled meeting's name.
+	location *time.Location
 }
 
 func NewImporter(st *store.Store) *Importer {
-	return &Importer{store: st, now: time.Now}
+	return &Importer{store: st, now: time.Now, location: time.Local}
+}
+
+// WithLocation sets the time zone for the date in an untitled meeting's name.
+// The default is the computer's.
+func (imp *Importer) WithLocation(loc *time.Location) *Importer {
+	imp.location = loc
+	return imp
 }
 
 type ImportOptions struct {
@@ -185,7 +194,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		if err := imp.resolveParticipants(ctx, source.ID, &meeting, contacts, opts.PhoneCountryCode, sharedAddresses); err != nil {
 			return sum, err
 		}
-		snapshot, err := meeting.ArchiveSnapshot(source.ID, identifier, opts.AccountEmail)
+		snapshot, err := meeting.ArchiveSnapshot(source.ID, identifier, opts.AccountEmail, imp.location)
 		if err != nil {
 			sum.Errors++
 			meetingErrors = append(meetingErrors, fmt.Errorf("muesli meeting %d: %w", meeting.ID, err))

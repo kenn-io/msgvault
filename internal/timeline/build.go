@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/config"
@@ -329,7 +329,7 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 		dayCounts := make(map[string]int, len(dates))
 		upcomingCount := 0
 		for _, occ := range occPage.Occurrences {
-			if strings.EqualFold(occ.Status, "cancelled") || occ.DeletedFromSource {
+			if omittedOccurrence(occ) {
 				continue
 			}
 			upcomingEligible := includeUpcoming && occurrenceEffectiveTime(occ, loc).After(now)
@@ -443,6 +443,7 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 		if loopRes.Truncated {
 			out.Truncated = true
 		}
+		out.LoopsUnchecked = loopRes.Unchecked
 		if loopRes.CoverageIncomplete {
 			out.LoopsIncomplete = true
 		}
@@ -550,6 +551,7 @@ func buildRelationship(ctx context.Context, src Sources, req Request, loc *time.
 		if loopRes.Truncated {
 			out.Truncated = true
 		}
+		out.LoopsUnchecked = loopRes.Unchecked
 		if loopRes.CoverageIncomplete {
 			out.LoopsIncomplete = true
 		}
@@ -836,7 +838,7 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 			appendCalendarWarnings(out, occPage.Unexpandable)
 			filtered := make([]store.CalendarOccurrence, 0, len(occPage.Occurrences))
 			for _, occ := range occPage.Occurrences {
-				if strings.EqualFold(occ.Status, "cancelled") || occ.DeletedFromSource {
+				if omittedOccurrence(occ) {
 					continue
 				}
 				if anchorEntry != nil && anchorEntry.Kind == "meeting" && occ.Ref == anchorEntry.Ref {
@@ -1017,16 +1019,17 @@ func burstToEntry(b store.TimelineBurst, scope Scope) Entry {
 		Open:       filterOpenTargets(open, scope),
 		HiddenText: b.HiddenText,
 		Burst: &BurstEntry{
-			Channel:         string(b.Channel),
-			People:          people,
-			Inbound:         b.Inbound,
-			Outbound:        b.Outbound,
-			MessageCount:    b.MessageCount,
-			FirstAt:         b.FirstAt,
-			LastAt:          b.LastAt,
-			Subject:         strings.TrimSpace(b.Subject),
-			Snippet:         snippet,
-			AnchorMessageID: b.AnchorMessageID,
+			Channel:           string(b.Channel),
+			ConversationTitle: conversationTitle(b.ConversationType, b.ConversationTitle, people),
+			People:            people,
+			Inbound:           b.Inbound,
+			Outbound:          b.Outbound,
+			MessageCount:      b.MessageCount,
+			FirstAt:           b.FirstAt,
+			LastAt:            b.LastAt,
+			Subject:           strings.TrimSpace(b.Subject),
+			Snippet:           snippet,
+			AnchorMessageID:   b.AnchorMessageID,
 		},
 	}
 }
@@ -1063,11 +1066,12 @@ func messageToEntry(m store.TimelineMessage, scope Scope, anchor bool) Entry {
 		Anchor:     anchor,
 		HiddenText: m.HiddenText,
 		Message: &MessageEntry{
-			Channel:   string(m.Channel),
-			Direction: string(m.Direction),
-			People:    people,
-			Subject:   strings.TrimSpace(m.Subject),
-			Snippet:   snippet,
+			Channel:           string(m.Channel),
+			ConversationTitle: conversationTitle(m.ConversationType, m.ConversationTitle, people),
+			Direction:         string(m.Direction),
+			People:            people,
+			Subject:           strings.TrimSpace(m.Subject),
+			Snippet:           snippet,
 		},
 	}
 }
@@ -1110,6 +1114,7 @@ func meetingToEntry(occ store.CalendarOccurrence, transcriptIDs []int64, scope S
 			StartDate:           startDate,
 			EndDate:             endDate,
 			Status:              occ.Status,
+			EventType:           occ.EventType,
 			Attendees:           attendees,
 			LinkedTranscriptIDs: transcriptIDs,
 		},
@@ -1213,6 +1218,9 @@ func maskBursts(ctx context.Context, src Sources, bursts []store.TimelineBurst) 
 	}
 	for i := range bursts {
 		if withheld[bursts[i].AnchorMessageID] {
+			if bursts[i].ConversationTitle != "" {
+				bursts[i].ConversationTitle = verification.Masked
+			}
 			bursts[i].Subject = verification.Masked
 			bursts[i].Snippet = verification.Masked
 		}
@@ -1229,6 +1237,9 @@ func maskMessage(ctx context.Context, src Sources, msg *store.TimelineMessage) e
 		return fmt.Errorf("%w: %w", ErrVerificationUnavailable, err)
 	}
 	if withheld[msg.ID] {
+		if msg.ConversationTitle != "" {
+			msg.ConversationTitle = verification.Masked
+		}
 		msg.Subject = verification.Masked
 		msg.Snippet = verification.Masked
 	}
@@ -1400,6 +1411,33 @@ func appendCalendarWarnings(out *Timeline, unexpandable []store.CalendarUnexpand
 	}
 }
 
+// conversationTitle returns the chat name that identifies an entry: a group's
+// or channel's, or another chat's when no person is known. Email has none, and
+// neither does a name that only repeats the listed people.
+func conversationTitle(conversationType, title string, people []Person) string {
+	switch strings.ToLower(conversationType) {
+	case "group_chat", "channel":
+	case "direct_chat", "chat":
+		if len(people) > 0 {
+			return ""
+		}
+	default:
+		return ""
+	}
+	name := clipText(title, maxSnippetRunes).Text
+	if len(people) > 0 && name == joinPeople(people) {
+		return ""
+	}
+	return name
+}
+
+// omittedOccurrence reports whether a calendar occurrence is left out of
+// timeline lists: it is off, or it records where the owner works.
+func omittedOccurrence(occ store.CalendarOccurrence) bool {
+	return strings.EqualFold(occ.Status, "cancelled") || occ.DeletedFromSource ||
+		occ.EventType == store.CalendarEventTypeWorkingLocation
+}
+
 func displayFallback(name, address string) string {
 	if trimmed := strings.TrimSpace(name); trimmed != "" {
 		return trimmed
@@ -1413,9 +1451,11 @@ func displayFallback(name, address string) string {
 func clipText(raw string, maxRunes int) UntrustedText {
 	cleaned := strings.ToValidUTF8(raw, "\uFFFD")
 	cleaned = strings.Join(strings.Fields(cleaned), " ")
-	if maxRunes <= 0 || utf8.RuneCountInString(cleaned) <= maxRunes {
+	if maxRunes <= 0 {
 		return UntrustedText{Text: cleaned}
 	}
-	runes := []rune(cleaned)
-	return UntrustedText{Text: string(runes[:maxRunes]) + "…", Truncated: true}
+	if short := textcut.PrefixRunes(cleaned, maxRunes); short != cleaned {
+		return UntrustedText{Text: short + "…", Truncated: true}
+	}
+	return UntrustedText{Text: cleaned}
 }

@@ -63,12 +63,12 @@ SHARDED_TEST_PKGS := ./cmd/msgvault/cmd ./internal/cachebuild ./internal/store .
 TEST_SHARDS ?= 4
 TEST_PROFILE ?= auto
 # Only the automatic SQLite profile adds query and overlaps package jobs.
-SQLITE_SHARDED_TEST_PKGS := $(sort $(SHARDED_TEST_PKGS) ./internal/query)
+SQLITE_SHARDED_TEST_PKGS := $(sort $(SHARDED_TEST_PKGS) ./internal/query ./internal/query/analytics)
 SQLITE_SHARD_TARGETS := $(addprefix test-sqlite-shard/,$(SQLITE_SHARDED_TEST_PKGS))
 # fastgcl builds custom-gcl: golangci-lint with Kit's plugin and a faster engine.
 # .custom-gcl.yml pins the golangci-lint version, and each fastgcl release
 # supports exactly one, so update both together.
-FASTGCL_VERSION := v0.0.3
+FASTGCL_VERSION := v0.0.4
 GOVULNCHECK_VERSION ?= v1.7.0
 HUMA_CHECK_VERSION := v0.48.4
 CI_TOOLS_BIN := $(shell git rev-parse --path-format=absolute --git-path ci-tools/bin)
@@ -115,14 +115,16 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/activity \
 	./internal/agentguide/gen \
 	./internal/api \
+	./internal/api/readgate \
+	./internal/api/taskbackend \
 	./internal/apiimport \
 	./internal/attachmentstore \
 	./internal/attachmentverify \
 	./internal/backupapp \
 	./internal/beeper \
+	./internal/beeper/bridge \
 	./internal/bland \
 	./internal/cachebuild \
-	./internal/cacheops \
 	./internal/calcontrol \
 	./internal/caldav \
 	./internal/callsync \
@@ -133,11 +135,14 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/circleback \
 	./internal/collectionops \
 	./internal/config \
+	./internal/daemonanalytics \
 	./internal/daemonclient \
 	./internal/dedup \
 	./internal/deletion \
 	./internal/discord \
 	./internal/emailpush \
+	./internal/evalcmd \
+	./internal/evalcmd/evaltest \
 	./internal/export \
 	./internal/fakevault \
 	./internal/fbmessenger \
@@ -150,8 +155,11 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/granola \
 	./internal/gvoice \
 	./internal/hex \
+	./internal/identitycmd \
+	./internal/identitycmd/identitytest \
 	./internal/identityops \
 	./internal/imap \
+	./internal/imapsync \
 	./internal/imazingcsv \
 	./internal/imessage \
 	./internal/importer \
@@ -164,7 +172,13 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/loops \
 	./internal/matrix \
 	./internal/mcp \
+	./internal/mcp/download \
+	./internal/mcp/mcptest \
+	./internal/mcp/messages \
+	./internal/mcp/readermarks \
+	./internal/mcp/searchapi \
 	./internal/mcpevents \
+	./internal/mediasubmit \
 	./internal/meetingarchive \
 	./internal/meetingidentity \
 	./internal/meetingimport \
@@ -184,17 +198,23 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/personenrichment \
 	./internal/personenrollment \
 	./internal/personmatchworker \
+	./internal/personscope \
 	./internal/personscope/resolver \
 	./internal/plaud \
 	./internal/pocket \
 	./internal/postgresprofile \
 	./internal/provideridentity \
 	./internal/query \
+	./internal/query/analytics \
+	./internal/query/bodycontext \
 	./internal/query/querytest \
+	./internal/query/querydialect \
 	./internal/recordingref \
 	./internal/reddit \
 	./internal/rederive \
 	./internal/remoteimage \
+	./internal/repaircmd \
+	./internal/roomretention \
 	./internal/savedview \
 	./internal/scheduler \
 	./internal/signalandroid \
@@ -202,7 +222,15 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/conversationtest \
+	./internal/store/icalendartest \
+	./internal/store/messagetest \
+	./internal/store/sourcetest \
 	./internal/store/packcatalog \
+	./internal/store/savedcontact \
+	./internal/store/storerecords \
+	./internal/store/subsetcopy \
+	./internal/store/valuetest \
 	./internal/timeline \
 	./internal/sync \
 	./internal/synctechsms \
@@ -213,12 +241,20 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/testutil \
 	./internal/testutil/brieftest \
 	./internal/testutil/cachetest \
+	./internal/testutil/imaptest \
 	./internal/testutil/storetest \
 	./internal/testutil/msginspect \
 	./internal/textimport \
 	./internal/textutil \
 	./internal/tiktokexport \
 	./internal/tui \
+	./internal/tui/actions \
+	./internal/tui/contactform \
+	./internal/tui/directory \
+	./internal/tui/relationship \
+	./internal/tui/render \
+	./internal/tui/settings \
+	./internal/tui/tuitest \
 	./internal/twenty \
 	./internal/twilio \
 	./internal/update \
@@ -226,6 +262,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/vector/chunkmatch \
 	./internal/vector/embed \
 	./internal/vector/hybrid \
+	./internal/vector/internal/vectortest \
 	./internal/vector/personsearch \
 	./internal/vector/pgvector \
 	./internal/vector/sqlitevec \
@@ -352,6 +389,10 @@ test:
 		echo "Tests: standard package schedule, $(TEST_SHARDS) shards"; \
 		$(MAKE) test-standard; \
 	fi
+
+.PHONY: install-scripts-check
+install-scripts-check:
+	GOOS= GOARCH= go tool kennlint install-scripts -check
 
 .PHONY: test-install
 test-install:
@@ -627,7 +668,7 @@ huma-check:
 # tests also build without CGO; the others' tests need the SQLite driver.
 lint-ci: lint-ci-golangci
 
-lint-ci-golangci: custom-gcl lint-workflow-retries
+lint-ci-golangci: custom-gcl lint-workflow-retries install-scripts-check
 	@mkdir -p "$(GOLANGCI_LINT_TMP)"
 	TMPDIR="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL_BIN)" run ./...
 	CGO_ENABLED=0 TMPDIR="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL_BIN)" run $(NOCGO_LINT_PKGS)
@@ -666,7 +707,7 @@ tidy:
 
 # Run benchmarks (query engine smoke test)
 bench:
-	go test -tags "$(BUILD_TAGS)" -run=^$$ -bench=. -benchtime=1s -count=1 ./internal/query/
+	go test -tags "$(BUILD_TAGS)" -run=^$$ -bench=. -benchtime=1s -count=1 ./internal/query/ ./internal/query/analytics
 
 # Install docs dependencies
 docs-install:

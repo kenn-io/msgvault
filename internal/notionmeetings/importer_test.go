@@ -1462,8 +1462,8 @@ func TestImporterHandlesPendingLoadFailure(t *testing.T) {
 		{name: "service unavailable", err: &APIError{Kind: ErrRateLimited, Status: 503, Code: "service_unavailable"}},
 		{name: "not found", err: &APIError{Kind: ErrProvider, Status: 404, Code: "object_not_found"}, wantErr: true},
 		{name: "unauthorized", err: &APIError{Kind: ErrUnauthorized, Status: 401, Code: "unauthorized"}, permanent: true},
-		{name: "content access", err: &APIError{Kind: ErrReadContent, Status: 403, Code: "restricted_resource"}, permanent: true},
-		{name: "malformed response", err: fmt.Errorf("%w: invalid block", ErrMalformedResponse), permanent: true},
+		{name: "content access", err: &APIError{Kind: ErrReadContent, Status: 403, Code: "restricted_resource"}, wantErr: true},
+		{name: "malformed response", err: fmt.Errorf("%w: invalid block", ErrMalformedResponse), wantErr: true},
 		{name: "context canceled", err: context.Canceled, permanent: true, cancel: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1571,7 +1571,7 @@ func TestImporterArchivesMetadataWhileContentIsPending(t *testing.T) {
 		WHERE m.source_message_id = 'meeting-1'
 	`).Scan(&body))
 	assert.Contains(body, "Weekly planning")
-	assert.Contains(body, "When: 2026-08-29 10:00 - 10:30")
+	assert.Contains(body, "When: 2026-08-29 10:00 UTC - 10:30 UTC")
 	assert.NotContains(body, "Summary:")
 	assert.NotContains(body, "Notes:")
 	assert.NotContains(body, "Transcript:")

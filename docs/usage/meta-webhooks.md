@@ -120,8 +120,11 @@ the post it belongs to.
   including any changes after the failing one.
 - The daemon immediately skips any change it cannot decode, as well as any
   change for a Page or Instagram account with no enabled profile.
-- Every other failure is retried, including a comment or post that is already
-  gone on Meta and a token that may not read it.
+- A change to a comment or post that Meta does not have is retried until two
+  minutes after the delivery arrived. The daemon then skips only that change. The
+  author has usually deleted it.
+- Every other failure is retried, including a token that may not read the comment
+  or post.
 
 Polling does not recover a skipped hide, unhide, or removal. A later sync
 archives a skipped new or edited comment when it reads that comment. Because no

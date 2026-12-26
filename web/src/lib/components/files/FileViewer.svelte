@@ -17,7 +17,7 @@
   import { decodeText, parseDelimited } from './text-preview';
   import { ExploreAPIError } from '../../explore/api';
   import { loadFailureFrom, type LoadFailure } from '../../explore/loader.svelte';
-  import { fileTypeLabel } from '../../explore/labels';
+  import { fallbackExtension, fileTypeLabel } from '../../explore/labels';
   import { isEmailMessageType } from '../../explore/models';
   import { kataReadiness } from '../../kata/kata-ready.svelte';
   import InlineNotice from '../common/InlineNotice.svelte';
@@ -321,7 +321,7 @@
     return isSupportedImageMIME(value.mime_type);
   }
   function isPDF(value: FileMetadata): boolean {
-    return value.mime_type.toLowerCase() === 'application/pdf';
+    return value.mime_type.toLowerCase() === 'application/pdf' || fallbackExtension(value.mime_type, value.filename) === 'pdf';
   }
   function errorMessage(value: unknown): string {
     return value instanceof Error ? value.message : 'File preview failed.';

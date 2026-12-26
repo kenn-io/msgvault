@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button } from '@kenn-io/kit-ui';
+  import { Button, Chip } from '@kenn-io/kit-ui';
   import FileText from '@lucide/svelte/icons/file-text';
 
   import type { APIClient } from '../../api/client';
@@ -154,6 +154,8 @@
                 {:else}
                   <span class="kit-sr-only">{senderName(message)}: </span>
                 {/if}
+                {#if message.isDraft}<span class="mark"><Chip size="xs" tone="warning">Draft</Chip></span>{/if}
+                {#if message.deletedFromSource}<span class="mark"><Chip size="xs" tone="danger">Deleted from source</Chip></span>{/if}
                 {#each photos as attachment (attachment.id)}
                   {@const name = attachment.filename || 'Attachment'}
                   <a class="media" href={`/api/v1/files/${attachment.id}/content`} title={name} aria-label={name} target="_blank" rel="noopener noreferrer">
@@ -341,6 +343,16 @@
     color: var(--text-secondary);
     font-size: 12.5px;
     font-weight: 600;
+  }
+
+  /* The chip's tint is translucent: back it with the pane surface, so it matches
+   * the email thread's chip on a colored bubble. */
+  .mark {
+    display: flex;
+    width: fit-content;
+    margin-bottom: 2px;
+    border-radius: 999px;
+    background: var(--bg-surface);
   }
 
   .text {

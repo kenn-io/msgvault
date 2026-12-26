@@ -166,10 +166,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 	f.cfg, err = config.LoadConfigFile(snapshot, dir)
 	require.NoError(t, err)
 	f.cfg.Server.APIKey = "owner"
-	f.store, err = store.Open(f.cfg.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = f.store.Close() })
-	require.NoError(t, f.store.InitSchema())
+	f.store = testutil.NewSQLiteTestStoreAt(t, f.cfg.DatabaseDSN())
 	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "first", "Orchard", "The orchard has apples.")
 	require.NoError(t, err)
 	f.initDaemon(t)
@@ -559,6 +556,7 @@ func TestLocalEmbeddingsPublishesScheduledBuildWithoutBlockingSyncDuringInstall(
 	require.True(t, ok)
 	install := f.controller.install
 	f.controller.install = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		assert.True(t, opts.SkipGPUPacks)
 		_, _, held := gate.Holder()
 		assert.False(t, held, "installation leaves the archive available to sync")
 		release, ok := gate.BeginLabeledWorkContext(ctx, "scheduled sync")
@@ -1058,14 +1056,15 @@ func stockNomicFixture(t *testing.T) *localActivationFixture {
 func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 	const older, newer = "old-model:768:p1-111111:c1000:e1", "old-model:768:p999999-111111:c1000:e1"
 	for _, tc := range []struct {
-		name                                 string
-		model                                string
-		dimensions                           int
-		listed, choice, configured, matching bool
-		savedBatchSize                       int
-		active, building                     string
-		wantErr                              string
+		name                                         string
+		model                                        string
+		dimensions                                   int
+		listed, choice, configured, matching, turnOn bool
+		savedBatchSize                               int
+		active, building                             string
+		wantErr                                      string
 	}{
+		{name: "turn on", listed: true, turnOn: true},
 		{name: "Nemotron saved batch size", listed: true, model: embedlocal.Nemotron35Embed8BModel, dimensions: 4096, savedBatchSize: 2},
 		{name: "Nemotron reduced width", listed: true, model: embedlocal.Nemotron35Embed8BModel, dimensions: 1024},
 		{name: "listed", listed: true, choice: true},
@@ -1107,7 +1106,20 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			f.controller.serverFor = func(app string) (embedlocal.Server, bool, error) {
 				return named, tc.listed && app == sharedServerApp, nil
 			}
-			f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+			runner := &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+			f.controller.runner = runner
+			if tc.turnOn {
+				f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+					assert.NotNil(t, f.handle.vf)
+					statusReq := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/embeddings/status", nil)
+					statusReq.Header.Set("Authorization", "Bearer owner")
+					statusReq.RemoteAddr = "127.0.0.1:1234"
+					statusResp := httptest.NewRecorder()
+					f.server.Router().ServeHTTP(statusResp, statusReq)
+					assert.Equal(t, http.StatusOK, statusResp.Code, statusResp.Body.String())
+					return runner.RunCLICommand(ctx, req, emit)
+				})
+			}
 			var oldID vector.GenerationID
 			if tc.active != "" || tc.building != "" {
 				require.NoError(t, sqlitevec.RegisterExtension())
@@ -1123,7 +1135,11 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			before, err := os.ReadFile(f.cfg.ConfigFilePath())
 			require.NoError(t, err)
 
-			err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+			if tc.turnOn {
+				err = f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {})
+			} else {
+				err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+			}
 
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
@@ -1295,7 +1311,9 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 		return embedlocal.Status{DownloadBytes: 1}, nil
 	}
 	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return f.endpoint.URL + "/v1", nil }
-	f.controller.install = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
+	var installOpts embedlocal.InstallOptions
+	f.controller.install = func(_ context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		installOpts = opts
 		return embedlocal.Installation{DataDir: dir, Executable: "installed"}, nil
 	}
 	started := make(chan context.Context, 1)
@@ -1331,6 +1349,7 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	}
 	candidate, ok := api.PublishedVectorConfig(buildCtx)
 	require.True(t, ok)
+	assert.True(t, installOpts.SkipGPUPacks)
 	assert.False(t, stopped, "the Nomic server should keep running during the build")
 	assert.Equal(t, embedlocal.Granite30MModel, candidate.Embeddings.Model)
 	assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)

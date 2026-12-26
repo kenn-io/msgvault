@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -584,16 +585,12 @@ func (imp *Importer) persistMessage(ctx context.Context, stored *store.Message, 
 	if strings.TrimSpace(body) == "" && len(message.Media) > 0 {
 		body = "[" + message.Media[0].Role + "]"
 	}
-	preview := []rune(body)
-	if len(preview) > 100 {
-		preview = preview[:100]
-	}
 	stored.MessageType = SourceType
 	stored.SentAt = sql.NullTime{Time: message.SentAt, Valid: true}
 	stored.ReceivedAt = stored.SentAt
 	stored.SenderID = sql.NullInt64{Int64: senderID, Valid: true}
 	stored.IsFromMe = message.SenderID == opts.Account.UserID
-	stored.Snippet = sql.NullString{String: string(preview), Valid: body != ""}
+	stored.Snippet = sql.NullString{String: textcut.PrefixRunes(body, 100), Valid: body != ""}
 	previousAttachments := maps.Clone(attachments)
 	eligible, seen, providerMessageID, evaluate, err := prepareMedia(conversation, message.Media, attachments, opts, sum)
 	if err != nil {

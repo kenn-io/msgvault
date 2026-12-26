@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -221,7 +222,7 @@ func (b *daemonMCPOperations) OperationDisclosure(ctx context.Context, name stri
 		return "", err
 	}
 	if result.IsError {
-		return "", &mcpserver.OperationRefusalError{Code: "source_status_unavailable"}
+		return "", busyOrRefusal(result, "source_status_unavailable")
 	}
 	status, ok := result.Output.(generated.SourceStatusResponse)
 	if !ok {
@@ -274,6 +275,63 @@ func operationFailure(code string, uncertain bool) *mcpserver.OperationResult {
 		Error:                     code,
 		OperationMayHaveCompleted: uncertain,
 	}}
+}
+
+func busyOperationFailure(busy *daemonclient.OperationInProgressError) *mcpserver.OperationResult {
+	result := operationFailure(busy.APIErrorCode(), false)
+	result.Text = busy.Error()
+	return result
+}
+
+func operationContextRefusal(result *mcpserver.OperationResult) *mcpserver.OperationRefusalError {
+	if result != nil {
+		if failure, ok := result.Output.(operationFailureOutput); ok && !failure.OperationMayHaveCompleted {
+			return &mcpserver.OperationRefusalError{Code: failure.Error, Text: result.Text}
+		}
+	}
+	return &mcpserver.OperationRefusalError{Code: operationContextUnavailable}
+}
+
+func busyOrRefusal(result *mcpserver.OperationResult, fallback string) *mcpserver.OperationRefusalError {
+	if refusal := operationContextRefusal(result); refusal.Code == "operation_in_progress" {
+		return refusal
+	}
+	return &mcpserver.OperationRefusalError{Code: fallback}
+}
+
+func decodeOperationFailure(data []byte) (string, *mcpserver.OperationResult) {
+	if busy := daemonclient.OperationInProgressFromBody(data); busy != nil {
+		return busy.APIErrorCode(), busyOperationFailure(busy)
+	}
+	var failure struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(data, &failure) != nil {
+		return "", nil
+	}
+	return failure.Error, nil
+}
+
+func classifyOperationFailure(data []byte, writes bool, classify func(string) bool, uncertainCodes []string) *mcpserver.OperationResult {
+	code, busy := decodeOperationFailure(data)
+	if busy != nil {
+		return busy
+	}
+	if slices.Contains(uncertainCodes, code) {
+		return operationFailure(code, true)
+	}
+	if classify != nil && classify(code) {
+		return operationFailure(code, false)
+	}
+	switch code {
+	case "operation_in_progress", "unauthorized", "not_found", "scheduler_unavailable", "source_not_schedulable", "store_unavailable", "missing_account", "sync_error", "settings_conflict", "settings_edit_rejected", "if_match_required", "person_revision_conflict", "person_profile_not_found", "person_enrichment_dispatch_in_progress", "persons_unavailable", "cache_build_not_found", "cache_build_unavailable", "bad_request", "invalid_participant_id", "participant_not_found", "analytical_cache_unavailable", "query_resource_exhausted", "engine_unavailable":
+		return operationFailure(code, false)
+	case "validation_failed":
+		// Settings credential cleanup can return this after the config commits.
+		return operationFailure(code, writes)
+	default:
+		return operationFailure("operation_refused", writes)
+	}
 }
 
 func invalidOperationResponse(writes bool) *mcpserver.OperationResult {
@@ -345,26 +403,7 @@ func readMCPOperationResponse[T any](ctx context.Context, client *daemonclient.C
 		return operationFailure("operation_response_limit_exceeded", writes), nil
 	}
 	if !slices.Contains(success, response.StatusCode) {
-		var failure struct {
-			Error string `json:"error"`
-		}
-		_ = json.Unmarshal(data, &failure)
-		code := failure.Error
-		if slices.Contains(uncertainCodes, code) {
-			return operationFailure(code, true), nil
-		}
-		if classify != nil && classify(code) {
-			return operationFailure(code, false), nil
-		}
-		switch code {
-		case "unauthorized", "not_found", "scheduler_unavailable", "source_not_schedulable", "store_unavailable", "missing_account", "sync_error", "operation_in_progress", "settings_conflict", "settings_edit_rejected", "if_match_required", "person_revision_conflict", "person_profile_not_found", "person_enrichment_dispatch_in_progress", "persons_unavailable", "cache_build_not_found", "cache_build_unavailable", "bad_request", "invalid_participant_id", "participant_not_found", "analytical_cache_unavailable", "query_resource_exhausted", "engine_unavailable":
-			return operationFailure(code, false), nil
-		case "validation_failed":
-			// Settings credential cleanup can return this after the config commits.
-			return operationFailure(code, writes), nil
-		default:
-			return operationFailure("operation_refused", writes), nil
-		}
+		return classifyOperationFailure(data, writes, classify, uncertainCodes), nil
 	}
 	if response.StatusCode == http.StatusNoContent {
 		return &mcpserver.OperationResult{Output: struct{}{}}, nil
@@ -384,7 +423,7 @@ func readMCPOperationResponse[T any](ctx context.Context, client *daemonclient.C
 }
 
 func readMCPOperationBytes(ctx context.Context, client *daemonclient.Client, method, path string, options runtime.RequestOptions, classify func(string) bool, success ...int) ([]byte, http.Header, *mcpserver.OperationResult, error) {
-	const limit = mcpserver.MaxDownloadBytes
+	const limit = download.MaxBytes
 	writes := method != http.MethodGet
 	response, err := client.DoGeneratedRequestWithContext(ctx, method, path, options)
 	if err != nil {
@@ -402,23 +441,7 @@ func readMCPOperationBytes(ctx context.Context, client *daemonclient.Client, met
 		return nil, nil, operationFailure("operation_response_limit_exceeded", writes), nil
 	}
 	if !slices.Contains(success, response.StatusCode) {
-		var failure struct {
-			Error string `json:"error"`
-		}
-		_ = json.Unmarshal(data, &failure)
-		code := failure.Error
-		if classify != nil && classify(code) {
-			return nil, nil, operationFailure(code, false), nil
-		}
-		switch code {
-		case "unauthorized", "not_found", "scheduler_unavailable", "source_not_schedulable", "store_unavailable", "missing_account", "sync_error", "operation_in_progress", "settings_conflict", "settings_edit_rejected", "if_match_required", "person_revision_conflict", "person_profile_not_found", "person_enrichment_dispatch_in_progress", "persons_unavailable", "cache_build_not_found", "cache_build_unavailable", "bad_request", "invalid_participant_id", "participant_not_found", "analytical_cache_unavailable", "query_resource_exhausted", "engine_unavailable":
-			return nil, nil, operationFailure(code, false), nil
-		case "validation_failed":
-			// Settings credential cleanup can return this after the config commits.
-			return nil, nil, operationFailure(code, writes), nil
-		default:
-			return nil, nil, operationFailure("operation_refused", writes), nil
-		}
+		return nil, nil, classifyOperationFailure(data, writes, classify, nil), nil
 	}
 	return data, response.Header, nil, nil
 }

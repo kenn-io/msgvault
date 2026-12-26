@@ -427,3 +427,20 @@ func TestMeetingActionsWideInstants(t *testing.T) {
 	assertions.Equal(&later, metrics.FirstMeetingAt)
 	assertions.Equal(&later, metrics.LastMeetingAt)
 }
+
+func TestMeetingActionsQueryFoldsAccents(t *testing.T) {
+	requirements := require.New(t)
+	fixture := newMeetingQueryFixture(t)
+
+	_, err := fixture.store.db.ExecContext(t.Context(),
+		`UPDATE meeting_action_items SET title = ?, description = ? WHERE message_id = ? AND ordinal = 0`,
+		"ОТЧЁТ по бюджету", "Überprüfung vorbereiten", fixture.meetingIDs[0])
+	requirements.NoError(err)
+
+	for _, query := range []string{"отчет", "uberprufung"} {
+		page, err := fixture.store.ListMeetingActionsContext(t.Context(), MeetingActionsQuery{Query: query})
+		requirements.NoError(err, query)
+		requirements.Len(page.Rows, 1, query)
+		assert.Equal(t, fixture.meetingIDs[0], page.Rows[0].Meeting.MessageID, query)
+	}
+}

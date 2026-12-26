@@ -74,6 +74,25 @@ func TestPrepareWindowsAndResolveMessage(t *testing.T) {
 	assert.Equal(kataevidence.Unavailable, resolved.State)
 }
 
+func TestResolveAroundKeepsContextCharactersWhole(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	id := f.CreateMessage("evidence-context")
+	// Both 500-code-point edges fall inside the family emoji.
+	const family = "👨‍👩‍👧"
+	text := family + strings.Repeat("a", 497) + "quote" + strings.Repeat("b", 499) + family
+	_, err := f.Store.DB().Exec(f.Store.Rebind("INSERT INTO message_bodies (message_id,body_text) VALUES (?,?)"), id, text)
+	require.NoError(err)
+	svc := kataevidence.New(f.Store)
+	prepared, err := svc.Prepare(t.Context(), []kataevidence.Selector{{Kind: "message", MessageID: id, Quote: "quote"}})
+	require.NoError(err)
+
+	around, err := svc.ResolveAround(t.Context(), prepared[0].Reference, kataevidence.ContextRunes)
+	require.NoError(err)
+	assert.Equal(t, strings.Repeat("a", 497), around.Before)
+	assert.Equal(t, strings.Repeat("b", 499), around.After)
+}
+
 func TestPrepareMessageSelectors(t *testing.T) {
 	f := storetest.New(t)
 	svc := kataevidence.New(f.Store)

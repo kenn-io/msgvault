@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -18,6 +19,9 @@ import (
 
 const graphVersion = "v26.0"
 const maxResponseBytes = 8 << 20
+
+var errResponseTooLarge = errors.New("graph response too large")
+
 const pageLimit = 100
 
 // fieldsParam is Graph's query parameter that selects returned fields.
@@ -39,6 +43,7 @@ func safeObjectID(id string) bool {
 type Client struct {
 	token, origin string
 	http          *http.Client
+	responseBytes int64
 }
 
 func NewClient(token string) (*Client, error) {
@@ -56,7 +61,7 @@ func newClient(token, origin string, h *http.Client) (*Client, error) {
 	clone := *h
 	clone.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("graph redirects are not allowed") }
 	clone.Timeout = 30 * time.Second
-	return &Client{token: token, origin: origin, http: &clone}, nil
+	return &Client{token: token, origin: origin, http: &clone, responseBytes: maxResponseBytes}, nil
 }
 
 // APIError retains no provider text, URLs, request headers or token. Code and
@@ -77,6 +82,13 @@ func (e *APIError) Error() string {
 // objectMissing reports Graph's "object missing" error, which is code 100 with
 // subcode 33 per Meta's error reference. Code 100 alone is any bad parameter.
 func (e *APIError) objectMissing() bool { return e.Code == 100 && e.Subcode == 33 }
+
+// ObjectMissing reports whether err is Graph's answer for an object that does
+// not exist, such as a comment its author deleted.
+func ObjectMissing(err error) bool {
+	apiErr, ok := errors.AsType[*APIError](err)
+	return ok && (apiErr.objectMissing() || apiErr.Code == 0 && apiErr.Status == http.StatusNotFound)
+}
 
 // APIErrorCode lets CLI diagnostics classify a refused provider read without
 // interpreting discarded response bodies or inferring cursor expiry.
@@ -123,12 +135,15 @@ func (c *Client) do(ctx context.Context, method, path string, values url.Values,
 	if resp.StatusCode != http.StatusOK {
 		return readAPIError(resp)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, c.responseBytes+1))
 	if err != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err != nil || len(data) > maxResponseBytes {
-		return errors.New("graph response unreadable or too large")
+	if err != nil {
+		return errors.New("graph response unreadable")
+	}
+	if int64(len(data)) > c.responseBytes {
+		return errResponseTooLarge
 	}
 	var envelope struct {
 		Error jsontext.Value `json:"error"`
@@ -199,7 +214,15 @@ func readObjectPage[T any](ctx context.Context, c *Client, path, after string, q
 			Next string `json:"next"`
 		} `json:"paging"`
 	}
-	if err := c.get(ctx, path, q, &wire); err != nil {
+	err := c.get(ctx, path, q, &wire)
+	// The full text of a page of long posts or messages can exceed the limit.
+	// A smaller page continues from the same cursor.
+	for limit, _ := strconv.Atoi(q.Get("limit")); errors.Is(err, errResponseTooLarge) && limit > 1; {
+		limit /= 2
+		q.Set("limit", strconv.Itoa(limit))
+		err = c.get(ctx, path, q, &wire)
+	}
+	if err != nil {
 		return graphPage[T]{}, err
 	}
 	if wire.Data == nil || len(wire.Data) > pageLimit {
