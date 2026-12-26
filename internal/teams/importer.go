@@ -323,15 +323,15 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 			ParticipantCount: roster.policyCount(opts.MediaPolicy),
 		}
 
-		if retention == conversationpolicy.Skip {
-			continue
-		}
 		if ch.Topic == "" && merr == nil {
 			if title := chatMemberTitle(members, imp.res.self); title != "" {
 				if err := imp.store.SetConversationTitle(ctx, sourceID, convID, title); err != nil {
 					return fmt.Errorf("name chat %s: %w", ch.ID, err)
 				}
 			}
+		}
+		if retention == conversationpolicy.Skip {
+			continue
 		}
 		since := state.ChatCursor(ch.ID)
 		msgs, pageTruncated, fetchErr := imp.client.ListChatMessages(ctx, ch.ID, chatQuerySince(since), opts.Limit)
