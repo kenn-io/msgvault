@@ -769,7 +769,7 @@ func TestSetupGenerationPreservesNewerBuildingPolicy(t *testing.T) {
 	for name, setup := range map[string]bool{"full rebuild": false, "setup": true} {
 		t.Run(name, func(t *testing.T) {
 			backend := openTestBackend(t)
-			original, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4:p2-111111:c100:e1")
+			original, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4:p999999-111111:c100:e1")
 			require.NoError(t, err)
 			opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: setup, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
 			opts.Confirm = func(string) bool { assert.Fail(t, "prompted before refusing newer build"); return false }
@@ -786,7 +786,7 @@ func TestSetupGenerationPreservesNewerBuildingPolicy(t *testing.T) {
 func TestFullRebuildPreservesNewerActiveAndInterruptedBuild(t *testing.T) {
 	ctx := t.Context()
 	backend := openTestBackend(t)
-	active, err := backend.CreateGeneration(ctx, "active", 4, "active:4:p2-111111:c100:e1")
+	active, err := backend.CreateGeneration(ctx, "active", 4, "active:4:p999999-111111:c100:e1")
 	require.NoError(t, err)
 	require.NoError(t, backend.ActivateGeneration(ctx, active, true))
 	old, err := backend.CreateGeneration(ctx, "old", 4, "old:4:p1-111111:c100:e1")
@@ -806,7 +806,7 @@ func TestReviewSwitchRejectsNewerActiveGeneration(t *testing.T) {
 
 func testSwitchRejectsNewerActiveGeneration(t *testing.T, backend vector.Backend) {
 	t.Helper()
-	active, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4:p2-111111:c100:e1")
+	active, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4:p999999-111111:c100:e1")
 	require.NoError(t, err)
 	require.NoError(t, backend.ActivateGeneration(t.Context(), active, true))
 	opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
@@ -1160,7 +1160,7 @@ func TestNewProgressPrinter_DoesNotBypassThrottleAfterInitialTotal(t *testing.T)
 func TestKitMigrationReusesExistingGenerationForIndexAndSearch(t *testing.T) {
 	ctx := t.Context()
 	backend := openTestBackend(t)
-	const fingerprint = "legacy-model:4:p1-111111:c32768:e1"
+	const fingerprint = "legacy-model:4:p2-111111:c32768:e1"
 	cfg := vector.Config{Embeddings: vector.EmbeddingsConfig{Model: "legacy-model", Dimension: 4}}
 	cfg.ApplyDefaults()
 	require.Equal(t, fingerprint, cfg.GenerationFingerprint())
@@ -1226,7 +1226,7 @@ func TestPickEmbedGenerationProtectsNewerActive(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			b := openTestBackend(t)
-			active, err := b.CreateGeneration(ctx, "future", 4, "future:4:p2-111111:c100:e1")
+			active, err := b.CreateGeneration(ctx, "future", 4, "future:4:p999999-111111:c100:e1")
 			require.NoError(t, err)
 			require.NoError(t, b.ActivateGeneration(ctx, active, true))
 			opts := embedGenerationOpts{FullRebuild: mode != "resume", Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}

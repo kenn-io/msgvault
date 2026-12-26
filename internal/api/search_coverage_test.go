@@ -870,7 +870,7 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 		{
 			name: "stale active with newer policy", status: VectorStatusReady,
 			backend: &filteredCoverageBackend{
-				active:      vector.Generation{ID: 9, Fingerprint: "model:2:p2-111111:c100:e1", State: vector.GenerationActive},
+				active:      vector.Generation{ID: 9, Fingerprint: "model:2:p999999-111111:c100:e1", State: vector.GenerationActive},
 				building:    &vector.Generation{ID: 10, Fingerprint: oldCfg.GenerationFingerprint(), State: vector.GenerationBuilding},
 				embeddedIDs: map[int64]struct{}{1: {}, 2: {}, 3: {}},
 			},
@@ -880,7 +880,7 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 		{
 			name: "stale active with newer policy alone", status: VectorStatusReady,
 			backend: &filteredCoverageBackend{
-				active:      vector.Generation{ID: 9, Fingerprint: "model:2:p2-111111:c100:e1", State: vector.GenerationActive},
+				active:      vector.Generation{ID: 9, Fingerprint: "model:2:p999999-111111:c100:e1", State: vector.GenerationActive},
 				embeddedIDs: map[int64]struct{}{1: {}, 2: {}, 3: {}},
 			},
 			wantStatus: SearchCoverageStale,
@@ -889,7 +889,7 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 		{
 			name: "stale active with newer policy and matching build", status: VectorStatusReady,
 			backend: &filteredCoverageBackend{
-				active:      vector.Generation{ID: 9, Fingerprint: "model:2:p2-111111:c100:e1", State: vector.GenerationActive},
+				active:      vector.Generation{ID: 9, Fingerprint: "model:2:p999999-111111:c100:e1", State: vector.GenerationActive},
 				building:    &vector.Generation{ID: 10, Fingerprint: fingerprint, State: vector.GenerationBuilding},
 				embeddedIDs: map[int64]struct{}{1: {}, 2: {}, 3: {}},
 			},
