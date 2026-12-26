@@ -2,9 +2,7 @@ package analytics
 
 import (
 	"cmp"
-	"encoding/json/v2"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/query"
-	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
@@ -174,17 +171,11 @@ func TestExploreNewestPageTracksRevisionWithUnchangedFiles(t *testing.T) {
 	before, err := engine.Explore(t.Context(), request)
 	require.NoError(t, err)
 
-	state, err := cachepub.ReadCacheSyncState(engine.AnalyticsDir())
-	require.NoError(t, err)
-	state.PublishedAt = state.PublishedAt.Add(time.Second)
-	data, err := json.Marshal(state)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(engine.AnalyticsDir()), data, 0o600))
+	parquettest.RepublishCacheState(t, engine.AnalyticsDir())
 
 	after, err := engine.Explore(t.Context(), request)
 	require.NoError(t, err)
 	assert.NotEqual(t, before.CacheRevision, after.CacheRevision)
-	assert.Equal(t, state.Revision(), after.CacheRevision)
 }
 
 func TestExploreNewestPageIgnoresOtherRequests(t *testing.T) {

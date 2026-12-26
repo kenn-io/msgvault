@@ -30,9 +30,8 @@ const maxExploreLimit = 1000
 const maxExploreEntryLimit = 5000
 
 type explorePage struct {
-	fingerprint string
-	limit       int
-	response    query.ExploreResponse
+	limit    int
+	response query.ExploreResponse
 }
 
 // The API fills in draft, identity, and calendar fields on each request.
@@ -81,10 +80,9 @@ func (e *Engine) Explore(ctx context.Context, request query.ExploreRequest) (*qu
 	fastPath := !e.exploreFastPathDisabled
 	firstPage := fastPath && conditions == "true" && request.Search.Mode == query.SearchNone &&
 		request.Page.Offset == 0 && len(request.Sort) == 1 && request.Sort[0].Direction == query.SortDirectionDesc
-	fingerprint := state.DatasetFingerprint
 	if firstPage {
 		page := e.firstPage.Load()
-		if page != nil && page.fingerprint == fingerprint && page.response.CacheRevision == state.Revision() && page.limit >= limit {
+		if page != nil && page.response.CacheRevision == state.Revision() && page.limit >= limit {
 			return copyExplorePage(page.response, limit), nil
 		}
 	}
@@ -136,7 +134,7 @@ func (e *Engine) Explore(ctx context.Context, request query.ExploreRequest) (*qu
 		}
 	}
 	if firstPage {
-		e.firstPage.Store(&explorePage{fingerprint: fingerprint, limit: limit, response: *response})
+		e.firstPage.Store(&explorePage{limit: limit, response: *response})
 		return copyExplorePage(*response, limit), nil
 	}
 	return response, nil
