@@ -122,6 +122,18 @@ For example, `from:zoe` finds Zoë, and `subject:cafe` finds Café.
 | `conversation_id:` | Local conversation ID | `conversation_id:123` |
 | `include:cold` | Include retained history from `cold`, `stub` and `skip` rooms (lexical search only) | `include:cold release` |
 
+Newer `main` builds refuse these Gmail operators instead of searching for them as text:
+
+| Gmail operator | Use instead |
+|---|---|
+| `is:`, `in:`, `category:` | A Gmail label, such as `label:UNREAD`, `label:INBOX`, or `label:CATEGORY_UPDATES` |
+| `older:`, `newer:` | `before:`, `after:` with a date, or `older_than:`, `newer_than:` with an age such as `1y` |
+| `size:` | `larger:` |
+| `deliveredto:` | [`received:`](#find-mail-by-the-address-that-received-it) with a confirmed address |
+| `rfc822msgid:`, `header:` | No equivalent |
+
+To search for the literal text, quote it, as in `"is:unread"` or `-"in:spam"`. In a shell, add single quotes around the query, and put `--` before a leading `-`: `msgvault search '"is:unread"'` or `msgvault search -- '-"in:spam"'`. If the text contains an apostrophe, escape that too. In bash or zsh, write it as `'\''`: `msgvault search '"deliveredto:o'\''neil@example.com"'`.
+
 Bare words and `"quoted phrases"` run a full-text search across message subjects and bodies.
 
 ### Quotes, dates, and pasted addresses

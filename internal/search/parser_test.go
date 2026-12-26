@@ -1,6 +1,7 @@
 package search
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -612,8 +613,11 @@ func TestParse_ValidOperatorValues_NoError(t *testing.T) {
 		"older_than:7d newer_than:1w",
 		"has:attachment",
 		"has:attachments",
-		"subject:",  // empty value: intentional no-op, not an error
-		"label:",    // empty value: intentional no-op, not an error
+		"subject:", // empty value: intentional no-op, not an error
+		"label:",   // empty value: intentional no-op, not an error
+		`"is:unread"`,
+		`-"in:spam"`,
+		`is:" "`,
 		"foo:bar",   // unknown operator: kept as text, not an error
 		"list:name", // supported List-Id filter
 	}
@@ -1088,6 +1092,38 @@ func TestParse_RelativeMonthsClampToMonthEnd(t *testing.T) {
 			assertQueryEqual(t, *got, tt.want)
 		})
 	}
+}
+
+func TestParseUnsupportedOperators(t *testing.T) {
+	for _, tc := range []struct{ input, hint string }{
+		{"is:unread", ", see label:"},
+		{"in:inbox party", ", see label:"},
+		{"-in:spam", ", see label:"},
+		{"category:updates", ", see label:"},
+		{"older:2020", ", see before:/older_than:"},
+		{"newer:2020", ", see after:/newer_than:"},
+		{"size:10", ", see larger:"},
+		{"deliveredto:alice", ", see received:"},
+		{"rfc822msgid:abc", ""},
+		{"header:x", ""},
+		{"IS:unread", ", see label:"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			q := Parse(tc.input)
+			input, negated := strings.CutPrefix(tc.input, "-")
+			op, _, _ := splitOperatorToken(input)
+			require.Error(t, q.Err())
+			assert.True(t, strings.HasSuffix(q.Err().Error(), "; "+op+": not supported"+tc.hint), q.Err())
+			if negated {
+				assert.Equal(t, strings.Fields(input), q.Exclude.TextTerms)
+			} else {
+				assert.Equal(t, strings.Fields(input), q.TextTerms)
+			}
+		})
+	}
+	require.ErrorContains(t, Parse("rfc822msgid:abc").Err(), `quote "rfc822msgid:abc" (in a shell, escape it, quotes included)`)
+	require.ErrorContains(t, Parse("-in:spam").Err(), `quote -"in:spam" (in a shell, escape it, quotes included)`)
+	assert.ErrorContains(t, ParseOR("party | is:unread").Err(), "see label:")
 }
 
 func TestTypographicQuotes(t *testing.T) {
