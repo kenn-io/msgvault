@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
 )
 
@@ -165,7 +166,7 @@ func RegisterViewsWithColumns(ctx context.Context, db *sql.DB, analyticsDir stri
 // createBaseViews creates the raw Parquet-backed views using the
 // pre-computed optional column map so no additional Parquet probes occur.
 func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCols map[string]map[string]bool) error {
-	if _, err := db.ExecContext(ctx, "CREATE OR REPLACE VIEW mailbox_state AS SELECT * FROM read_parquet('"+QuotePath(filepath.Join(analyticsDir, "mailbox_state", "*.parquet"))+"')"); err != nil {
+	if _, err := (duckdbutil.DB{DB: db}).ExecContext(ctx, "CREATE OR REPLACE VIEW mailbox_state AS SELECT * FROM read_parquet('"+QuotePath(filepath.Join(analyticsDir, "mailbox_state", "*.parquet"))+"')"); err != nil {
 		return fmt.Errorf("create mailbox state view: %w", err)
 	}
 	msgGlob := filepath.Join(
@@ -415,7 +416,7 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 			probe = map[string]bool{}
 		}
 		stmt := buildViewSQL(d.def, probe)
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
+		if _, err := (duckdbutil.DB{DB: db}).ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("create view %s: %w", d.def.name, err)
 		}
 	}
@@ -454,7 +455,7 @@ func CreateRelationshipActivityView(ctx context.Context, db *sql.DB, analyticsDi
 			parquet(DatasetParticipantClusters, false),
 			parquet(DatasetOwnerParticipants, false),
 		)
-		if _, err := db.ExecContext(ctx, "CREATE OR REPLACE VIEW relationship_activity_expanded AS SELECT * FROM "+relation); err != nil {
+		if _, err := (duckdbutil.DB{DB: db}).ExecContext(ctx, "CREATE OR REPLACE VIEW relationship_activity_expanded AS SELECT * FROM "+relation); err != nil {
 			return fmt.Errorf("create relationship activity view: %w", err)
 		}
 	}
@@ -531,7 +532,7 @@ func createConvenienceViews(ctx context.Context, db *sql.DB) error {
 		{"analytical_entries", sqlAnalyticalEntries},
 	}
 	for _, v := range views {
-		if _, err := db.ExecContext(ctx, v.sql); err != nil {
+		if _, err := (duckdbutil.DB{DB: db}).ExecContext(ctx, v.sql); err != nil {
 			return fmt.Errorf("create view %s: %w", v.name, err)
 		}
 	}

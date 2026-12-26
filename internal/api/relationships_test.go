@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
@@ -219,7 +220,7 @@ func newRelationshipsDuckDBFixtureForParticipantCount(
 
 	derived, err := identityindex.Build(
 		t.Context(),
-		db,
+		duckdbutil.DB{DB: db},
 		identityindex.BuildOptions{
 			Mode:           identityindex.ModeFull,
 			StagedBaseRoot: analyticsDir,
@@ -260,7 +261,7 @@ func republishRelationshipsFixture(
 
 	derived, err := identityindex.Build(
 		t.Context(),
-		db,
+		duckdbutil.DB{DB: db},
 		identityindex.BuildOptions{
 			Mode:           identityindex.ModeFull,
 			StagedBaseRoot: analyticsDir,

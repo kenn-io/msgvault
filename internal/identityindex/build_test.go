@@ -335,7 +335,7 @@ func TestBuildIncrementalWritesActivityDeltaAndRebuildsCompactPopulation(t *test
 }
 
 func assertIncrementalDatasetsMatchFullBuild(
-	t *testing.T, db *sql.DB, committedRoot, stagedRoot string, effectiveAt time.Time, groups ...string,
+	t *testing.T, db duckdbutil.DB, committedRoot, stagedRoot string, effectiveAt time.Time, groups ...string,
 ) {
 	t.Helper()
 	groupRelation := "(SELECT NULL::BIGINT AS message_id, NULL::BIGINT AS group_id WHERE false)"
@@ -385,7 +385,7 @@ func assertIncrementalDatasetsMatchFullBuild(
 }
 
 func assertIncrementalContributionsMatchFullReduction(
-	t *testing.T, db *sql.DB, committedRoot, stagedRoot string, effectiveAt time.Time, groups ...string,
+	t *testing.T, db duckdbutil.DB, committedRoot, stagedRoot string, effectiveAt time.Time, groups ...string,
 ) {
 	t.Helper()
 	groupRelation := "(SELECT NULL::BIGINT AS message_id, NULL::BIGINT AS group_id WHERE false)"
@@ -526,7 +526,7 @@ func TestBuildIncrementalChatInheritsParticipantlessHistory(t *testing.T) {
 	assertIncrementalContributionsMatchFullReduction(t, db, committedRoot, stagedRoot, effectiveAt)
 }
 
-func setChatRelationshipFixture(t *testing.T, db *sql.DB, root string, messageID int64, year int, fromMe bool) {
+func setChatRelationshipFixture(t *testing.T, db duckdbutil.DB, root string, messageID int64, year int, fromMe bool) {
 	t.Helper()
 	senderID, aliceRole, bobRole := 2, "to", "from"
 	if fromMe {
@@ -551,7 +551,7 @@ func setChatRelationshipFixture(t *testing.T, db *sql.DB, root string, messageID
 		) AS t(message_id, participant_id, recipient_type, display_name)`, messageID, bobRole, messageID, aliceRole))
 }
 
-func setMeetingRelationshipFixture(t *testing.T, db *sql.DB, root string, messageID int64) {
+func setMeetingRelationshipFixture(t *testing.T, db duckdbutil.DB, root string, messageID int64) {
 	t.Helper()
 	messageTable := fmt.Sprintf("meeting_fixture_messages_%d", messageID)
 	_, err := db.ExecContext(t.Context(), `CREATE TEMP TABLE `+messageTable+`
@@ -890,14 +890,17 @@ func TestValidateRejectsPreEpochAnnualTemperature(t *testing.T) {
 	require.ErrorContains(t, err, "invalid relationship temperature summary")
 }
 
-func writeRelationshipBaseFixture(tb testing.TB, empty bool) (string, *sql.DB) {
+func writeRelationshipBaseFixture(tb testing.TB, empty bool) (string, duckdbutil.DB) {
 	tb.Helper()
 	root := tb.TempDir()
-	db, err := duckdbutil.Open(
+	opened, err := duckdbutil.Open(
 		tb.Context(),
 		duckdbutil.BuilderPolicy(filepath.Join(root, "duckdb-tmp")),
 	)
 	require.NoError(tb, err)
+	// Plan each statement once. Planning takes most of the time of these small
+	// builds.
+	db := duckdbutil.DB{DB: opened}
 	tb.Cleanup(func() { require.NoError(tb, db.Close()) })
 
 	where := ""
@@ -963,7 +966,7 @@ func writeRelationshipBaseFixture(tb testing.TB, empty bool) (string, *sql.DB) {
 
 func rewriteRelationshipFixtureIDs(
 	t *testing.T,
-	db *sql.DB,
+	db duckdbutil.DB,
 	root string,
 	messageID, conversationID int64,
 ) {
@@ -1022,7 +1025,7 @@ func (r *relationshipActivityCopyRecorder) ExecContext(
 
 func replaceRelationshipParquet(
 	tb testing.TB,
-	db *sql.DB,
+	db duckdbutil.DB,
 	root, dataset, query string,
 ) {
 	tb.Helper()
@@ -1032,7 +1035,7 @@ func replaceRelationshipParquet(
 
 func writeRelationshipParquet(
 	tb testing.TB,
-	db *sql.DB,
+	db duckdbutil.DB,
 	root, dataset, query string,
 ) {
 	tb.Helper()
@@ -1055,7 +1058,7 @@ func writeRelationshipParquet(
 
 func relationshipParquetCount(
 	t *testing.T,
-	db *sql.DB,
+	db duckdbutil.DB,
 	root, dataset string,
 ) int64 {
 	t.Helper()
