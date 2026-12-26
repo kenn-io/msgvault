@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -63,6 +65,36 @@ func TestFindLogFilesNonAllFallbackExcludesNonPatternFiles(t *testing.T) {
 	assert.Contains(files, structured, "structured log must be discovered in the fallback")
 	assert.Contains(files, serveLog, "serve.log must be discovered")
 	assert.NotContains(files, unrelated, "non-all fallback must not surface unrelated files")
+}
+
+func TestFindLogFilesOrdersServeLogByLastWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		serveLog := filepath.Join(t.TempDir(), "serve.log")
+		writeFile(t, serveLog, "banner\n")
+		now := time.Now()
+		yesterday := filepath.Join(dir, logNameForDay(now.AddDate(0, 0, -1)))
+		today := filepath.Join(dir, todaysLogName())
+		for _, path := range []string{yesterday, today + ".1", today} {
+			writeFile(t, path, "{}\n")
+		}
+
+		// --follow reads the last file: serve.log while a background daemon
+		// writes to it, and today's log once serve.log is a leftover.
+		for _, tc := range []struct {
+			written time.Time
+			want    []string
+		}{
+			{now, []string{yesterday, today + ".1", today, serveLog}},
+			{now.AddDate(0, 0, -1), []string{yesterday, serveLog, today + ".1", today}},
+			{now.AddDate(0, 0, -7), []string{serveLog, yesterday, today + ".1", today}},
+		} {
+			require.NoError(t, os.Chtimes(serveLog, tc.written, tc.written))
+			files, err := findLogFiles(dir, serveLog, true)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, files, "serve.log last written %s", tc.written)
+		}
+	})
 }
 
 func TestFindLogFilesServeLogMissing(t *testing.T) {

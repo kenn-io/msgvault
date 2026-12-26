@@ -195,8 +195,17 @@ func logDirFiles(dir string, all bool) ([]string, error) {
 // rotated files (.log.1, .log.2) come before the active .log for the
 // same date. Higher rotation indices are older (.log.5 predates .log.1),
 // so they sort first by inverting the suffix.
+//
+// serve.log has no date in its name. It sorts after the structured log of the
+// day it was last written, so a running background daemon keeps it last, but
+// one left over from an earlier run doesn't hide newer logs.
 func logFileSortKey(path string) string {
 	name := filepath.Base(path)
+	if name == "serve.log" {
+		if info, err := os.Stat(path); err == nil {
+			return logNameForDay(info.ModTime()) + ".999z"
+		}
+	}
 	// msgvault-2026-04-11.log   -> date=2026-04-11 suffix=999 (active, last)
 	// msgvault-2026-04-11.log.5 -> date=2026-04-11 suffix=000 (oldest rotation)
 	// msgvault-2026-04-11.log.1 -> date=2026-04-11 suffix=004 (newest rotation)
@@ -507,7 +516,11 @@ func nextLogFile(f *os.File, path string) (next, base string) {
 }
 
 func todaysLogName() string {
-	return fmt.Sprintf("msgvault-%s.log", time.Now().UTC().Format("2006-01-02"))
+	return logNameForDay(time.Now())
+}
+
+func logNameForDay(t time.Time) string {
+	return fmt.Sprintf("msgvault-%s.log", t.UTC().Format("2006-01-02"))
 }
 
 // formatLogRecord renders a JSON log record as a compact, human
