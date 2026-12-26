@@ -328,6 +328,7 @@
   });
 
   function refreshFeatureStatus(): void {
+    buildNotice = '';
     statusRevision += 1;
     void operationsController.refreshStatus();
     void loadLocalSearch();

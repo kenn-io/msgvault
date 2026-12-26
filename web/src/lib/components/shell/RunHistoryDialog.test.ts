@@ -84,6 +84,8 @@ describe('Past runs', () => {
     await vi.waitFor(() => expect(onAnnounce).toHaveBeenCalledWith(message.replace(' MB', '\u00a0MB')));
     expect(screen.getByRole('status').textContent).toBe(message.replace(' MB', '\u00a0MB'));
     expect(screen.queryByRole('alert')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await vi.waitFor(() => expect(screen.queryByText(message)).toBeNull());
   });
 
   it.each([

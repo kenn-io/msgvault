@@ -133,6 +133,7 @@ export class OperationsController {
 
   async refresh(): Promise<boolean> {
     if (this.disposed) return false;
+    this.actionNotice = null;
     const results = await Promise.all([
       this.loadPageOne(this.loaded),
       this.selectedRunID ? this.loadDetail(this.selectedRunID) : Promise.resolve(true),
@@ -247,13 +248,14 @@ export class OperationsController {
     let reconcile = false;
     let uncertain = false;
     let outcome: OperationActionOutcome = 'succeeded';
+    let notice: string | null = null;
     try {
       const result = await runOperationAction(action, { ...this.client, signal: request.signal }, confirmed);
       if (!this.ownsAction(request, generation, context)) return 'discarded';
       reconcile = true;
       outcome = result.outcome;
       if (outcome === 'conflict') this.actionConflict = result.message ?? null;
-      else if (outcome === 'pending') this.actionNotice = result.message ?? null;
+      else if (outcome === 'pending') notice = result.message ?? null;
       else this.actionError = result.message ?? null;
     } catch {
       if (this.ownsAction(request, generation, context)) {
@@ -278,6 +280,7 @@ export class OperationsController {
       }
     }
     if (this.ownsAction(request, generation, context)) {
+      this.actionNotice = notice;
       if (this.actionAbort === request) this.actionAbort = undefined;
       this.actionPending = undefined;
       return outcome;
