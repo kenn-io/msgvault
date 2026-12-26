@@ -77,5 +77,5 @@ func TestApplyHighlightPreservesExistingANSISequences(t *testing.T) {
 }
 
 func TestExtractSearchTermsPipeOR(t *testing.T) {
-	assert.Equal(t, []string{"alpha", "gamma"}, extractSearchTerms("alpha | gamma"))
+	assert.Equal(t, []string{"alpha", "gamma"}, extractSearchTerms("from:me alpha | gamma to:me"))
 }

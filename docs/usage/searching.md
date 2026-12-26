@@ -191,6 +191,14 @@ In the TUI account picker and the Web UI's Explore account filter, a source whos
 
 Delivery headers are routing hints rather than proof that you own an address, and attribution never lets msgvault send from it. The [design record](https://github.com/kenn-io/msgvault/blob/main/docs/internal/received-as-identity-design.md) lists the headers and the order msgvault trusts them in.
 
+### Find messages you sent or received
+
+In newer `main` builds, `from:me` finds messages you sent. `to:me`, `cc:me`, and `bcc:me` match your confirmed identities in the corresponding field.
+
+- If messages are missing, confirm your address or phone number with `msgvault identity add`. All four filters check identities from every account. `from:me` also includes messages the source marked as sent by you. If an address was merged into a contact with a different primary email, confirm that primary address too.
+- Like `from:<address>`, `from:me` goes by the From address, which a sender can forge, so a forged message can appear in the results.
+- To find a sender named "Me", use their address or a longer part of their name.
+
 ### Domain search
 
 `from:` matches full email addresses exactly, domains as described below, and other values as literal substrings of the sender's name, address, or phone number. Every repeated `from:` value must match. On SQLite archives with metadata search indexes, sender fragments of at least three Unicode characters use those indexes instead of scanning every sender row; shorter fragments fall back to a full sender scan.

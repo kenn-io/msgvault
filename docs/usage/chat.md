@@ -417,8 +417,8 @@ require daemon API schema 3.9.0 or newer. Upgrade the daemon when the bridge
 requests it.
 
 With optional write flags off, the default stdio `tools/list` response budget
-(including output schemas) is capped in tests at 328,171 bytes for an mbox-only
-archive and 393,171 bytes with every family available.
+(including output schemas) is capped in tests at 335,313 bytes for an mbox-only
+archive and 400,485 bytes with every family available.
 
 ### Claude Desktop configuration
 
@@ -1036,7 +1036,11 @@ Supported operators are `from:`, `to:`, `cc:`, `bcc:`, `subject:`, `label:` (or
 (YYYY-MM-DD), `older_than:`/`newer_than:` (for example `7d`, `2w`, `1m`, `1y`),
 `larger:`/`smaller:` (for example `5M`), and `received:`/`account:` (an exact
 confirmed address). Bare domains on `from:`/`to:` match any address at that
-domain. Different operators are ANDed together. Repeated List-Id operators
+domain. In newer `main` builds, `from:me` matches messages you sent.
+`to:me`, `cc:me`, and `bcc:me` match your confirmed identities in the
+corresponding field. See
+[messages you sent or received](searching.md#find-messages-you-sent-or-received).
+Different operators are ANDed together. Repeated List-Id operators
 require every literal substring, whereas repeated `account:` or `received:`
 values match any of them.
 

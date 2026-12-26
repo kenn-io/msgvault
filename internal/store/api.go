@@ -955,8 +955,14 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	// Operators come last so a condition before them identifies a search
 	// already narrowed by another filter.
 	var operators []searchOperator
+	var fromMe string
 	for _, address := range q.FromAddrs {
-		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
+		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", OwnerParticipantIDsSQL, SenderEligibility)
+		if matching == "" {
+			// Keep lookup operators first so to: can still drive the search.
+			fromMe = condition
+			continue
+		}
 		if !rowIDs {
 			operators = append(operators, searchOperator{condition: len(conditions), matching: matching, args: senderArgs})
 		}
@@ -968,12 +974,11 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.ToAddrs}, {"cc", q.CcAddrs}, {"bcc", q.BccAddrs}} {
 		for _, addr := range group.addrs {
-			match, arg := s.recipientAddressMatch(addr)
+			match, matchArgs := s.recipientAddressMatch(addr)
 			if !rowIDs {
 				operators = append(operators, searchOperator{condition: len(conditions), matching: fmt.Sprintf(`SELECT mr2.message_id FROM message_recipients mr2 INDEXED BY idx_message_recipients_participant
 					WHERE mr2.recipient_type = '%s' AND mr2.participant_id IN
-					(SELECT p2.id FROM participants p2 WHERE %s
-					AND %s)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")), args: []any{arg}})
+					(SELECT p2.id FROM participants p2 WHERE %s)`, group.role, match), args: matchArgs})
 			}
 			conditions = append(conditions, fmt.Sprintf(`EXISTS (
 			SELECT 1 FROM message_recipients mr2
@@ -981,9 +986,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			WHERE mr2.message_id = m.id
 			AND mr2.recipient_type = '%s'
 			AND %s
-			AND %s
-		)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")))
-			args = append(args, arg)
+		)`, group.role, match))
+			args = append(args, matchArgs...)
 		}
 	}
 	labelMatch := `ml2.label_id IN (SELECT l2.id FROM labels l2 WHERE ` + s.dialect.FoldExpression("l2.name") + ` LIKE ` + s.dialect.FoldExpression("?") + ` ESCAPE '\')`
@@ -1008,6 +1012,10 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			AND LOWER(l2.name) = LOWER(?)
 		)`)
 		args = append(args, lbl)
+	}
+
+	if fromMe != "" {
+		conditions = append(conditions, fromMe)
 	}
 
 	// Excluded criteria (-word, -op:value). Placed after positive operators so
@@ -1110,7 +1118,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		args = append(args, q.Exclude.BeforeDate.UTC())
 	}
 	for _, address := range q.Exclude.FromAddrs {
-		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
+		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", OwnerParticipantIDsSQL, SenderEligibility)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}
@@ -1119,16 +1127,15 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.Exclude.ToAddrs}, {"cc", q.Exclude.CcAddrs}, {"bcc", q.Exclude.BccAddrs}} {
 		for _, addr := range group.addrs {
-			match, arg := s.recipientAddressMatch(addr)
+			match, matchArgs := s.recipientAddressMatch(addr)
 			conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
 			SELECT 1 FROM message_recipients mr2
 			JOIN participants p2 ON p2.id = mr2.participant_id
 			WHERE mr2.message_id = m.id
 			AND mr2.recipient_type = '%s'
 			AND %s
-			AND %s
-		)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")))
-			args = append(args, arg)
+		)`, group.role, match))
+			args = append(args, matchArgs...)
 		}
 	}
 	for _, lbl := range q.Exclude.Labels {
@@ -1391,18 +1398,9 @@ func (s *Store) searchMessagesQueryNoFTS(
 	return s.searchMessagesQueryImpl(ctx, q, offset, limit, false)
 }
 
-// recipientAddressMatch compares participant p2's email address with one
-// to:, cc:, or bcc: value. A complete mailbox must match exactly, ignoring
-// case. Match domains and dotted names at address boundaries and other fragments anywhere.
-func (s *Store) recipientAddressMatch(addr string) (string, any) {
-	addr = strings.ToLower(addr)
-	if condition, pattern, ok := search.DottedAddressMatch("p2.email_address", addr, s.dialect.UnicodeLowerExpression); ok {
-		return condition, pattern
-	}
-	if address, err := search.ParseAccountAddress(addr); err == nil {
-		return "LOWER(p2.email_address) = ?", address
-	}
-	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, "%" + escapeLike(addr) + "%"
+// recipientAddressMatch matches one to:, cc:, or bcc: value against p2.
+func (s *Store) recipientAddressMatch(addr string) (string, []any) {
+	return search.RecipientAddressMatch(strings.ToLower(addr), s.dialect.UnicodeLowerExpression, "p2", OwnerParticipantIDsSQL, SenderEligibility)
 }
 
 // escapeLike escapes SQL LIKE special characters (%, _) so they are

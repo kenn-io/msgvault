@@ -6,6 +6,9 @@ import (
 	"go.kenn.io/msgvault/internal/identityindex"
 )
 
+// Me denotes the archive owner in sender and recipient filters.
+const Me = "me"
+
 // SenderDomainCondition matches the recorded domain on an explicit From row.
 // A relayed author's envelope domain needs no participant eligibility.
 func SenderDomainCondition(placeholder string, eligible SenderEligibility) string {
@@ -19,6 +22,28 @@ func SenderDomainCondition(placeholder string, eligible SenderEligibility) strin
 // escapeLike makes SQL LIKE wildcards literal with ESCAPE '\'.
 func escapeLike(value string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
+}
+
+// RecipientAddressMatch matches one to:, cc:, or bcc: value against a participant.
+// Only the literal Me token selects owners. Fold address text after that check.
+func RecipientAddressMatch(value string, lower func(string) string, alias string, owners func() string, eligible SenderEligibility) (string, []any) {
+	if value == Me {
+		return alias + ".id IN (" + owners() + ")", nil
+	}
+	column := alias + ".email_address"
+	value = strings.ToLower(value)
+	condition, pattern, ok := DottedAddressMatch(column, value, lower)
+	if !ok {
+		if address, err := ParseAccountAddress(value); err == nil {
+			condition, pattern = "LOWER("+column+") = ?", address
+		} else {
+			condition, pattern = "LOWER("+column+`) LIKE ? ESCAPE '\'`, "%"+escapeLike(value)+"%"
+		}
+	}
+	if eligible != nil {
+		condition += " AND " + eligible(alias, column, "email")
+	}
+	return condition, []any{pattern}
 }
 
 // DottedAddressMatch matches a whole local part or domain, never a subdomain.
@@ -105,9 +130,14 @@ func senderCondition(operator, pattern string, metadata bool, lower, fold func(s
 type SenderIndex func(fragment string) (recipients, participants string, arg any, ok bool)
 
 // SenderLookup matches one from: value through From rows and direct senders.
-// Both forms bind identical arguments so adaptive search can switch between them.
+// For from:me only the outer condition is available. Otherwise both forms
+// bind identical arguments so adaptive search can switch between them.
 // Callers supply trusted table references and the outer message alias.
-func SenderLookup(value string, lower, fold func(string) string, messages, recipients, participants, alias string, eligible SenderEligibility) (condition, matching string, args []any) {
+func SenderLookup(value string, lower, fold func(string) string, messages, recipients, participants, alias string, owners func() string, eligible SenderEligibility) (condition, matching string, args []any) {
+	if value == Me {
+		matching, args = SenderMatching(value, lower, fold, messages, recipients, participants, owners, nil, eligible)
+		return SenderCondition(value, alias, matching), "", args
+	}
 	operator, pattern, metadata := senderMatch(value)
 	participant, _ := senderCondition(operator, pattern, metadata, lower, fold, eligible)
 	envelope := senderEnvelope(operator, lower)
@@ -117,16 +147,30 @@ func SenderLookup(value string, lower, fold func(string) string, messages, recip
 		condition += ` OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND ` + senderHeader(fold, eligible) + `)`
 	}
 	condition += ` OR EXISTS (SELECT 1 FROM ` + participants + ` p2 WHERE p2.id = ` + alias + `.sender_id AND ` + participant + `)` + ` AND ` + identityindex.RelayAbsentExpr(alias+".id", recipients) + `)`
-	matching, args = SenderMatching(value, lower, fold, messages, recipients, participants, nil, eligible)
+	matching, args = SenderMatching(value, lower, fold, messages, recipients, participants, owners, nil, eligible)
 	return condition, matching, args
 }
 
-// SenderMatching returns the message ids one from: value matches, as a union
+// SenderCondition combines identity matches with the current message's sent mark for me.
+func SenderCondition(value, alias, matching string) string {
+	condition := alias + ".id IN (" + matching + ")"
+	if value == Me {
+		return "(COALESCE(" + alias + ".is_from_me, FALSE) OR " + condition + ")"
+	}
+	return condition
+}
+
+// SenderMatching returns the message ids matching sender identities, as a union
 // for "m.id IN (...)". With a nil index it binds SenderLookup's arguments.
 // A name fragment otherwise compares every From row's envelope address and
 // header name and every participant; an index that serves the fragment
 // restricts those comparisons to its candidates.
-func SenderMatching(value string, lower, fold func(string) string, messages, recipients, participants string, index SenderIndex, eligible SenderEligibility) (matching string, args []any) {
+func SenderMatching(value string, lower, fold func(string) string, messages, recipients, participants string, owners func() string, index SenderIndex, eligible SenderEligibility) (matching string, args []any) {
+	if value == Me {
+		participant := "p2.id IN (" + owners() + ")"
+		matching = senderRows(recipients, participants, "LOWER(mr2.email_address) IN (SELECT LOWER(p2.email_address) FROM "+participants+" p2 WHERE "+participant+")", participant)
+		return senderDirect(matching, nil, messages, recipients, participants, participant, nil)
+	}
 	operator, pattern, metadata := senderMatch(value)
 	participant, participantArgs := senderCondition(operator, pattern, metadata, lower, fold, eligible)
 	envelope := senderEnvelope(operator, lower)
@@ -152,13 +196,18 @@ UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type
 			return senderDirect(matching, args, messages, recipients, participants, participant, participantArgs)
 		}
 	}
-	matching = `SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from' AND mr2.is_relayed AND ` + envelope + ` UNION ` + senderParticipantRows(recipients, participants, participant)
+	matching = senderRows(recipients, participants, envelope, participant)
 	args = append([]any{pattern}, participantArgs...)
 	if metadata {
 		matching += ` UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.recipient_type = 'from' AND ` + senderHeader(fold, eligible)
 		args = append(args, pattern, pattern)
 	}
 	return senderDirect(matching, args, messages, recipients, participants, participant, participantArgs)
+}
+
+// senderRows selects From rows by a relayed row's recorded address, else by participant.
+func senderRows(recipients, participants, envelope, participant string) string {
+	return `SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from' AND mr2.is_relayed AND ` + envelope + ` UNION ` + senderParticipantRows(recipients, participants, participant)
 }
 
 // senderParticipantRows selects the non-relayed From rows of matching participants.

@@ -69,3 +69,25 @@ func TestParticipantFiltersRequireFullValueSupport(t *testing.T) {
 	require.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, "support", "full"))
 	check(shared.ParticipantID)
 }
+
+func TestToMeFilter(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	source, err := st.GetOrCreateSource("gmail", "archive@example.com")
+	require.NoError(t, err)
+	_, err = st.EnsureParticipant("james@example.com", "James Hall", "example.com")
+	require.NoError(t, err)
+	owner, err := st.EnsureParticipant("alex@example.com", "Alex", "example.com")
+	require.NoError(t, err)
+	q := search.Parse("to:me -to:me")
+	f, err := BuildFilter(ctx, st.DB(), st.Rebind, q)
+	require.NoError(t, err)
+	assert.Equal(t, [][]int64{{noMatchSentinel}}, f.ToGroups)
+	assert.Empty(t, f.Exclude.ToGroups)
+
+	require.NoError(t, st.AddAccountIdentityContext(ctx, source.ID, "alex@example.com", "manual"))
+	f, err = BuildFilter(ctx, st.DB(), st.Rebind, q)
+	require.NoError(t, err)
+	assert.Equal(t, [][]int64{{owner}}, f.ToGroups)
+	assert.Equal(t, [][]int64{{owner}}, f.Exclude.ToGroups)
+}

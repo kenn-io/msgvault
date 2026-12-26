@@ -623,7 +623,9 @@ const (
 	searchOperatorDoc = "Supported operators: from:, to:, cc:, bcc:, subject:, label: (or l:), list:, message_type:, conversation_id:, filename: (attachment name substring), has:attachment, " +
 		"before:/after: (YYYY-MM-DD), older_than:/newer_than: (e.g. 7d, 2w, 1m, 1y), larger:/smaller: (e.g. 5M), " +
 		"account:, received: (exact addresses; received: excludes sent mail and calendar events). " +
-		"from: matches full email addresses exactly, domains by suffix, and other values within sender names, addresses, or phone numbers. Bare domains on to: match any address at that domain. Different operators are ANDed; " +
+		"from: matches full email addresses exactly, domains by suffix, and other values within sender names, addresses, or phone numbers. Bare domains on to: match any address at that domain. " +
+		"from:me finds mail the owner sent, to:me/cc:me/bcc:me their confirmed identities by field. " +
+		"Different operators are ANDed; " +
 		"repeated from: values are ANDed; repeated account: or received: values are ORed. " +
 		"Put - before a term or filter to exclude its matches: plan -annual finds messages with plan but without annual. Parentheses do not group terms."
 	searchMetadataOperatorDoc = searchOperatorDoc + " " +

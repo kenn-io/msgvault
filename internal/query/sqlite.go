@@ -2462,8 +2462,12 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 	}
 	if recipientType == "from" {
 		for _, address := range addresses {
-			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", e.senderIndex(ctx), store.SenderEligibility)
-			conditions = append(conditions, "m.id "+membership+" ("+matching+")")
+			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", store.OwnerParticipantIDsSQL, e.senderIndex(ctx), store.SenderEligibility)
+			condition := search.SenderCondition(address, "m", matching)
+			if exclude {
+				condition = "NOT " + condition
+			}
+			conditions = append(conditions, condition)
 			args = append(args, senderArgs...)
 		}
 		return conditions, args
@@ -2472,7 +2476,9 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 	matchArgs := make([]any, 0, len(addresses)*2)
 	for _, address := range addresses {
 		address = strings.ToLower(address)
-		if condition, pattern, ok := search.DottedAddressMatch("p_addr.email_address", address, e.dialect.UnicodeLowerExpression); ok {
+		if address == search.Me {
+			parts = append(parts, "p_addr.id IN ("+store.OwnerParticipantIDsSQL()+")")
+		} else if condition, pattern, ok := search.DottedAddressMatch("p_addr.email_address", address, e.dialect.UnicodeLowerExpression); ok {
 			parts = append(parts, "("+condition+" AND "+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+")")
 			matchArgs = append(matchArgs, pattern)
 		} else {

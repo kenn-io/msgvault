@@ -165,7 +165,7 @@ func buildFilterExclusions(
 		{excl.BccAddrs, &dst.BccGroups},
 	} {
 		for _, a := range gf.addrs {
-			ids, err := resolveParticipantIDs(ctx, db, rebind, []string{a})
+			ids, err := resolveParticipantIDs(ctx, db, rebind, a)
 			if err != nil {
 				return err
 			}
@@ -242,7 +242,7 @@ func ApplyMessageFilter(
 		} else {
 			phoneEligible := store.FullParticipantValueWhere("p.id", "'phone'", "p.phone_number")
 			where := "((p.email_address = ? AND " + emailEligible + ") OR (p.phone_number = ? AND " + phoneEligible + "))"
-			group, err := resolveExactParticipantIDs(ctx, db, rebind,
+			group, err := queryParticipantIDs(ctx, db, rebind,
 				where, structured.Sender, structured.Sender)
 			if err != nil {
 				return err
@@ -251,7 +251,7 @@ func ApplyMessageFilter(
 		}
 	}
 	if structured.Recipient != "" {
-		group, err := resolveExactParticipantIDs(ctx, db, rebind,
+		group, err := queryParticipantIDs(ctx, db, rebind,
 			"p.email_address = ? AND "+emailEligible, structured.Recipient)
 		if err != nil {
 			return err
@@ -339,7 +339,7 @@ func intersectMessageTypes(existing, exact []string) []string {
 	return out
 }
 
-func resolveExactParticipantIDs(
+func queryParticipantIDs(
 	ctx context.Context,
 	db store.SQLReader,
 	rebind func(string) string,
@@ -348,19 +348,19 @@ func resolveExactParticipantIDs(
 ) ([]int64, error) {
 	rows, err := db.QueryContext(ctx, rebind("SELECT p.id FROM participants p WHERE "+where), args...)
 	if err != nil {
-		return nil, fmt.Errorf("query exact participants: %w", err)
+		return nil, fmt.Errorf("query participants: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var ids []int64
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan exact participant id: %w", err)
+			return nil, fmt.Errorf("scan participant id: %w", err)
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate exact participants: %w", err)
+		return nil, fmt.Errorf("iterate participants: %w", err)
 	}
 	return ids, nil
 }
@@ -406,7 +406,7 @@ func noMatchGroup(ids []int64) []int64 {
 func resolveAddressGroups(ctx context.Context, db store.SQLReader, rebind func(string) string, addrs []string) ([][]int64, error) {
 	groups := make([][]int64, 0, len(addrs))
 	for _, a := range addrs {
-		ids, err := resolveParticipantIDs(ctx, db, rebind, []string{a})
+		ids, err := resolveParticipantIDs(ctx, db, rebind, a)
 		if err != nil {
 			return nil, err
 		}
@@ -435,42 +435,10 @@ func resolveLabelGroups(ctx context.Context, db store.SQLReader, rebind func(str
 	return groups, nil
 }
 
-// resolveParticipantIDs matches complete mailboxes exactly and fragments by substring.
-func resolveParticipantIDs(ctx context.Context, db store.SQLReader, rebind func(string) string, addrs []string) ([]int64, error) {
-	if len(addrs) == 0 {
-		return nil, nil
-	}
-	lower := unicodeLower(rebind)
-	parts := make([]string, 0, len(addrs))
-	args := make([]any, 0, len(addrs))
-	for _, a := range addrs {
-		condition, pattern, ok := search.DottedAddressMatch("p.email_address", strings.ToLower(a), lower)
-		if address, err := search.ParseAccountAddress(a); err == nil {
-			condition, pattern = "LOWER(p.email_address) = ?", address
-		} else if !ok {
-			condition, pattern = `LOWER(p.email_address) LIKE ? ESCAPE '\'`, "%"+escapeLike(strings.ToLower(a))+"%"
-		}
-		parts = append(parts, condition)
-		args = append(args, pattern)
-	}
-	q := rebind("SELECT p.id FROM participants p WHERE (" + strings.Join(parts, " OR ") + ") AND " + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address"))
-	rows, err := db.QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, fmt.Errorf("query participants: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan participant id: %w", err)
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate participants: %w", err)
-	}
-	return ids, nil
+// resolveParticipantIDs matches owner identities, complete mailboxes, or fragments.
+func resolveParticipantIDs(ctx context.Context, db store.SQLReader, rebind func(string) string, a string) ([]int64, error) {
+	condition, args := search.RecipientAddressMatch(a, unicodeLower(rebind), "p", store.OwnerParticipantIDsSQL, store.SenderEligibility)
+	return queryParticipantIDs(ctx, db, rebind, condition, args...)
 }
 
 // resolveLabelIDs returns labels whose name contains any of the

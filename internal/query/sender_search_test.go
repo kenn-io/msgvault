@@ -1,11 +1,13 @@
 package query
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -16,8 +18,9 @@ import (
 func TestSenderSearch(t *testing.T) {
 	requirements := require.New(t)
 	env := newTestEnv(t)
+	assert.NotContains(t, explainSearchPlan(t, env, search.Parse("from:me")), "SCAN ms")
 	alex := env.AddParticipant(dbtest.ParticipantOpts{Email: new("alex@example.com"), DisplayName: new("Alex Kim")})
-	bob := env.AddParticipant(dbtest.ParticipantOpts{Email: new("jimbob@example.com"), DisplayName: new("Jim Bob")})
+	bob := env.AddParticipant(dbtest.ParticipantOpts{Email: new("jimbob@example.com"), DisplayName: new("James Bob")})
 	for range 4 {
 		env.AddMessage(dbtest.MessageOpts{FromID: alex})
 	}
@@ -32,7 +35,7 @@ func TestSenderSearch(t *testing.T) {
 	env.AddMessage(dbtest.MessageOpts{FromID: phone})
 	chat := env.AddParticipant(dbtest.ParticipantOpts{Phone: new("+12025550999"), DisplayName: new("Alex Chat")})
 	chatID := env.AddMessage(dbtest.MessageOpts{})
-	_, err := env.DB.ExecContext(t.Context(), `UPDATE messages SET sender_id = ? WHERE id = ?`, chat, chatID)
+	_, err := env.DB.ExecContext(t.Context(), `UPDATE messages SET sender_id = ?, is_from_me = TRUE WHERE id = ?`, chat, chatID)
 	requirements.NoError(err)
 	for _, address := range []string{"root@localhost", "root@localhost.example"} {
 		sender := env.AddParticipant(dbtest.ParticipantOpts{Email: &address})
@@ -40,10 +43,14 @@ func TestSenderSearch(t *testing.T) {
 		_, err := env.DB.ExecContext(t.Context(), `UPDATE messages SET sender_id = ? WHERE id = ?`, sender, id)
 		requirements.NoError(err)
 	}
+	other := env.AddSource(dbtest.SourceOpts{Identifier: "work@example.org"})
+	_, err = env.DB.ExecContext(t.Context(), "INSERT INTO account_identities(source_id, address) VALUES (?, 'alex@example.com')", other)
+	requirements.NoError(err)
 	cases := []struct {
 		input string
 		want  []int64
 	}{
+		{"from:me", []int64{100, 101, 102, 103, chatID}},
 		{"from:alex", []int64{100, 101, 102, 103, 105, 109}},
 		{"from:kim", []int64{100, 101, 102, 103}},
 		{"from:李zoe", []int64{106, 107}}, {"from:élodie", []int64{106, 107}}, {"from:álvaro", []int64{106}},
@@ -93,7 +100,8 @@ func TestDuckDBSenderSearch(t *testing.T) {
 		b.AddFrom(id, sender, name)
 	}
 	chat := b.AddPhoneParticipant("+12025550999", "Alex Chat")
-	b.AddMessage(parquettest.MessageOpt{SenderID: &chat, Subject: "senderfixture"})
+	b.AddMessage(parquettest.MessageOpt{SenderID: &chat, IsFromMe: true, Subject: "senderfixture"})
+	b.AddOwnerParticipant(b.AddSource("work@example.org"), alex)
 	engine := BuildEngine(b)
 	for _, tc := range []struct {
 		input string
@@ -102,6 +110,7 @@ func TestDuckDBSenderSearch(t *testing.T) {
 		{"from:李zoe", []int64{4, 5}}, {"from:élodie", []int64{4, 5}},
 		{"from:álvaro", []int64{4}},
 		{"from:chat", []int64{6}},
+		{"from:me", []int64{1, 6}},
 		{"from:bob@example.com", nil},
 		{"from:example.com", []int64{1, 2}},
 	} {
@@ -169,7 +178,7 @@ func TestRelayedSenderNameSearch(t *testing.T) {
 		term string
 		want []int64
 	}{{"Relay Author", []int64{first, second, third}}, {"New Name", []int64{second}}} {
-		condition, matching, args := search.SenderLookup(tc.term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", nil)
+		condition, matching, args := search.SenderLookup(tc.term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", store.OwnerParticipantIDsSQL, nil)
 		for _, query := range []string{"SELECT m.id FROM messages m WHERE " + condition, matching} {
 			func() {
 				rows, err := env.DB.QueryContext(t.Context(), query, args...)
@@ -291,4 +300,70 @@ func TestDottedAddressSearch(t *testing.T) {
 		assert.ElementsMatch(t, []int64{ids[start-1], ids[start+1]}, []int64{rows[0].ID, rows[1].ID}, op)
 		assert.ElementsMatch(t, []int64{start, start + 2}, []int64{other[0].ID, other[1].ID}, op)
 	}
+}
+
+func TestSearchMessagesQueryMe(t *testing.T) {
+	f := storetest.New(t)
+	st := f.Store
+	ctx := t.Context()
+	owner := f.EnsureParticipant("alex@example.com", "Alex", "example.com")
+	james := f.EnsureParticipant("james.hall@example.com", "James Hall", "example.com")
+	require.NoError(t, st.AddAccountIdentityContext(ctx, f.Source.ID, "alex@example.com", "manual"))
+	sent := f.NewMessage().WithSourceMessageID("sent").WithIsFromMe(true).Create(t, st)
+	received := f.CreateMessage("received")
+	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, sent, "from", []int64{owner}, []string{"Alex"}))
+	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, sent, "to", []int64{james}, []string{"James Hall"}))
+	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, received, "from", []int64{james}, []string{"James Hall"}))
+	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, received, "to", []int64{owner}, []string{"Alex"}))
+	_, err := st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET is_from_me = NULL WHERE id = ?"), received)
+	require.NoError(t, err)
+
+	check := func(query string, want ...int64) {
+		t.Helper()
+		rows, total, err := st.SearchMessagesQuery(search.ParseOR(query), 0, 50)
+		require.NoError(t, err, query)
+		var got []int64
+		for _, row := range rows {
+			got = append(got, row.ID)
+		}
+		assert.EqualValues(t, len(want), total, query)
+		assert.ElementsMatch(t, want, got, query)
+	}
+	check("from:me", sent)
+	check("to:me", received)
+	check("-from:me", received)
+	check("-to:me", sent)
+
+	const phone = "+12025550100"
+	id, err := st.EnsurePhoneParticipantContext(ctx, phone, "Alex")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentityContext(ctx, f.Source.ID, phone, "manual"))
+	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, received, "to", []int64{id}, []string{"Alex"}))
+	check("to:me", received)
+
+	// Both messages are archived here, but only the other account owns the relay.
+	other, err := st.GetOrCreateSourceContext(ctx, "gmail", "work@example.com")
+	require.NoError(t, err)
+	const relay = "relay@example.com"
+	require.NoError(t, st.AddAccountIdentityContext(ctx, other.ID, relay, "manual"))
+	// A relayed From creates no participant; ingest makes one when the address
+	// appears in To, Cc, Bcc or a direct From.
+	_, err = st.EnsureParticipantsBatch(ctx, []mime.Address{{Email: relay, Domain: "example.com"}})
+	require.NoError(t, err)
+	relayed := func(id, address string, author int64) int64 {
+		t.Helper()
+		msg := f.NewMessage().WithSourceMessageID(id).Build()
+		msg.SenderID = sql.NullInt64{Int64: author, Valid: true}
+		messageID, err := st.UpsertMessageContext(ctx, msg)
+		require.NoError(t, err)
+		require.NoError(t, st.ReplaceMessageRecipientSetContext(ctx, messageID,
+			store.RelayedFromRecipient(mime.Address{Email: address}, author)))
+		return messageID
+	}
+	mine := relayed("owned-relay", relay, james)
+	theirs := relayed("unowned-relay", "list@example.com", owner)
+
+	check("from:"+relay, mine)
+	check("from:me", sent, mine)
+	check("-from:me", received, theirs)
 }
