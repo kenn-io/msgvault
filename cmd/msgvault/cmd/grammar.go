@@ -122,12 +122,13 @@ func ensureCommandGrammar(root *cobra.Command) {
 	}
 }
 
-// RefuseExtra leaves Cobra's help command alone, and that command prints a
-// topic's help and drops the words after it.
+// RefuseExtra leaves Cobra's help command alone, and Cobra's help drops words
+// after a topic. Keep that for commands without subcommands, but refuse it
+// for groups, where the word may be a mistyped subcommand.
 func refuseExtraHelpWords(root *cobra.Command) {
 	root.InitDefaultHelpCmd()
 	directCommand(root, "help").Args = func(cmd *cobra.Command, args []string) error {
-		if _, rest, err := cmd.Root().Find(args); err != nil || len(rest) > 0 {
+		if target, rest, err := cmd.Root().Find(args); err != nil || (len(rest) > 0 && target.HasSubCommands()) {
 			err := usageErr(cmd, fmt.Errorf("unknown help topic %q", strings.Join(args, " ")))
 			return withHint(err, "run 'msgvault --help' to list commands")
 		}
@@ -219,8 +220,6 @@ func cloneCommandDefinition(source *cobra.Command, name string) *cobra.Command {
 }
 
 func configureImportGroup() {
-	importCmd.Hidden = false
-	importCmd.Deprecated = ""
 	importCmd.Short = grammarGroups["import"].short
 	importCmd.Long = `Import messages or calendar files from a local export.
 Choose the matching format subcommand below, then run 'msgvault import <format> --help'
@@ -232,15 +231,10 @@ and duplicate handling.`
 	importCmd.Example = `  msgvault import mbox you@example.com ./all-mail.mbox
   msgvault import maildir ./Maildir --identifier you@example.com
   msgvault import whatsapp ./msgstore.db --phone +15551234567`
-	importCmd.Use = "import"
-	importCmd.Flags().VisitAll(func(flag *pflag.Flag) { flag.Hidden = true })
 	if slackdump := directCommand(importCmd, "slackdump"); slackdump != nil {
 		slackdump.SuggestFor = append(slackdump.SuggestFor, "slack")
 	}
 	importCmd.Args = func(cmd *cobra.Command, args []string) error {
-		if cmd.Flags().Changed("type") {
-			return cobra.ExactArgs(1)(cmd, args)
-		}
 		if len(args) > 0 {
 			formats := make([]string, 0, len(cmd.Commands()))
 			for _, child := range cmd.Commands() {
@@ -251,13 +245,6 @@ and duplicate handling.`
 			return usageErr(cmd, fmt.Errorf("unknown import format %q; choose: %s", args[0], strings.Join(formats, ", ")))
 		}
 		return nil
-	}
-	run := importCmd.RunE
-	importCmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if len(args) == 0 {
-			return cmd.Help()
-		}
-		return run(cmd, args)
 	}
 }
 

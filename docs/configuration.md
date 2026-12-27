@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-24"
+last_edited: "2026-12-26"
 title: Configuration
 description: Configuration file reference, environment variables, and file locations.
 ---
@@ -533,7 +533,7 @@ next step. The values it picks are listed in
 |---|---|---|
 | `data_dir` | `~/.msgvault` | Base directory for all data |
 | `export_dir` | `{data_dir}/exports` | Directory for attachment ZIPs, downloads, and files opened from the TUI |
-| `database_url` | `{data_dir}/msgvault.db` | SQLite database path or PostgreSQL DSN |
+| `database_url` | `{data_dir}/msgvault.db` | SQLite database path or PostgreSQL DSN. In a plain path, `~` expands and a relative path resolves against the config directory. `file:` URIs are used as written |
 | `loose_attachments` | `false` | Keep attachments as loose files and reject pack/repack commands instead of creating immutable packs |
 
 msgvault stores attachments in `{data_dir}/attachments/` and OAuth tokens in
@@ -2038,13 +2038,17 @@ requires attachment upload consent and the attachment mirror job.
 The daemon discovers newly stored attachments and restored messages
 automatically, queueing each new file as `sending` without contacting Docbank
 so discovery finishes even while Docbank is unreachable. Uploads then drain the
-queue, retrying folder errors automatically. Temporary I/O or upload errors
-wait at least five minutes before retrying and stay under `sending` in status
-output with their failure reason, while attempts interrupted before recording a
-result show `retrying`. Missing or corrupt bytes fail only that file, and
-restoring a message or updating its attachment makes unavailable files eligible
-again. HTTP 400, 413, 415, or 422 responses and invalid receipts need a
-backfill after you fix the underlying cause.
+queue, retrying folder errors automatically. If Docbank rejects the API key or
+the mirror cannot reach the folder, check `Last error` in status output or the
+daemon log. Both report the error even without a document profile.
+
+Temporary I/O or upload errors wait at least five minutes before retrying and
+stay under `sending` in status output with their failure reason, while
+attempts interrupted before recording a result show `retrying`. Missing or
+corrupt bytes fail only that file, and restoring a message or updating its
+attachment makes unavailable files eligible again. HTTP 400, 413, 415, or 422
+responses and invalid receipts need a backfill after you fix the
+underlying cause.
 
 Purging messages from msgvault leaves mirrored copies and delivery receipts in
 place. To start fresh against a rebuilt Docbank at the same URL, change
@@ -3185,13 +3189,13 @@ consent with `msgvault person provider consent --semantic-embeddings --yes`.
 
 #### `[vector.multimodal]`
 
-When search by meaning is enabled (`[vector] enabled = true`) and `[vector.multimodal]` does not set `enabled`, `provider`, `endpoint`, `model`, `api_key_env`, or `capabilities_file` (while keeping `include_images` on and leaving `include_video` and `include_animated_gifs` off), local photo search (`provider = "builtin"`) starts automatically on Apple Silicon Macs, Linux, and Windows. It downloads about 650 MB of models on first use and indexes JPEG, PNG, and WebP photos on this computer. Set `enabled = false` here to turn local photo search off, or set `provider = "voyage"` and configure its credentials and capability manifest to use Voyage instead.
+When search by meaning is enabled (`[vector] enabled = true`) and `[vector.multimodal]` does not set `enabled`, `provider`, `endpoint`, `model`, `api_key_env`, or `capabilities_file` (while keeping `include_images` on and leaving `include_video` and `include_animated_gifs` off), local photo search (`provider = "builtin"`) is available on Apple Silicon Macs, Linux, and Windows. Your [first image search](usage/vector-search.md#start-local-photo-search) downloads its models, about 650 MB, and then indexes JPEG, PNG, and WebP photos on this computer. Set `enabled = false` here to turn local photo search off, or set `provider = "voyage"` and configure its credentials and capability manifest to use Voyage instead.
 
 Configure the independently consented visual attachment lane. Voyage requires a probe manifest before uploads. Kit supports Vertex and services that implement its embedding API. Both accept JPEG, PNG, WebP, and MP4 video up to 120 seconds and 20 MiB per file. Vertex limits each image dimension to 16,384 pixels and does not extract audio. A Kit service determines its own image dimension limits.
 
 | Key | Default | Description |
 |---|---|---|
-| `enabled` | `true` when search by meaning enables the built-in provider; otherwise `false` | Turn on the visual lane. Set `false` to opt out of automatic local photo search. |
+| `enabled` | `true` when search by meaning enables the built-in provider; otherwise `false` | Turn on the visual lane. Set `false` to turn off local photo search. |
 | `provider` | `builtin` when search by meaning is enabled | `builtin`, `voyage`, `kit`, or `vertex`. |
 | `endpoint` | `https://api.voyageai.com/v1` | Voyage uses its pinned root. Kit and Vertex use the configured API root. Unused by `builtin`. |
 | `api_key_env` | `VOYAGE_API_KEY` | Environment variable holding the key. Kit and `builtin` leave it unset by default. |
@@ -3232,8 +3236,9 @@ as `[vector.embed.scope]`, and `[vector.multimodal.schedule]` accepts the same
 `cron` and `run_after_sync` keys as `[vector.embed.schedule]`. When
 `provider = "builtin"` is enabled and `[vector.multimodal.schedule]` is omitted,
 it inherits `[vector.embed.schedule]` (or defaults to `cron = "*/15 * * * *"`
-and `run_after_sync = true` if that is empty) and records consent automatically
-during its scheduled local build. For hosted providers, running
+and `run_after_sync = true` if that is empty). Scheduled runs never download the
+photo models. Once the models are on this computer, scheduled runs index photos
+and record consent automatically. For hosted providers, running
 `msgvault multimodal build --yes` records consent per generation.
 
 ### `[activity]`
@@ -3265,7 +3270,7 @@ batches or two minutes.
 | Key | Default | Description |
 |---|---|---|
 | `schedule` | `17 * * * *` | 5-field cron used by `msgvault serve`. Empty disables the scheduled job. |
-| `timezone` | `UTC` | IANA zone name for day bucketing. If you set it, it also applies to mail and chat dates in `msgvault search` and the terminal UI, and to [meeting dates](usage/meetings.md#understand-meeting-time-and-coverage). These otherwise use the computer's time zone. Calendar events keep their dates. Plain dates in `before:` and `after:` and the terminal UI's time groups stay in UTC; to search a local date, [add a UTC offset](usage/searching.md#quotes-dates-and-pasted-addresses). `Local` is rejected because the projection keys replay on the persisted zone name. |
+| `timezone` | `UTC` | IANA zone name for day bucketing. If you set it, it also applies to mail and chat dates in `msgvault search` and the terminal UI, to People dates and the Relationship calendar in the terminal UI, and to [meeting dates](usage/meetings.md#understand-meeting-time-and-coverage). These otherwise use the computer's time zone. In People, timed calendar events use the display time zone. All-day events keep their dates. Plain dates in `before:` and `after:` and the terminal UI's time groups stay in UTC; to search a local date, [add a UTC offset](usage/searching.md#quotes-dates-and-pasted-addresses). `Local` is rejected because the projection keys replay on the persisted zone name. |
 | `max_direct_counterparts` | `25` | Largest conversation still projected as direct activity between its participants. |
 | `batch_size` | `500` | Messages per projection batch. |
 

@@ -6,11 +6,16 @@ import (
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector/embed"
 )
 
 // readableMessageBody changes presentation only; the archived body is untouched.
-func readableMessageBody(body string) string {
+// Outside email, ">" and "-- " lines can be the message itself, so they stay.
+func readableMessageBody(messageType, body string) string {
+	if !store.IsEmailMessageType(messageType) {
+		return body
+	}
 	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
 	kept := make([]string, 0, len(lines))
 	for i, line := range lines {
@@ -40,7 +45,7 @@ func searchSnippetText(text string) string {
 
 func readableMessageDetail(message *query.MessageDetail) *query.MessageDetail {
 	display := *message
-	display.BodyText = readableMessageBody(message.BodyText)
+	display.BodyText = readableMessageBody(message.MessageType, message.BodyText)
 	return &display
 }
 
@@ -51,7 +56,7 @@ func messageTextBody(message *query.MessageDetail, stripQuoted bool) (string, bo
 		body = message.Snippet
 	}
 	if stripQuoted {
-		body = readableMessageBody(body)
+		body = readableMessageBody(message.MessageType, body)
 	}
 	// Signal uses the same marker for mentions. An iMessage import can
 	// preserve the source attachment flag even without attachment rows.

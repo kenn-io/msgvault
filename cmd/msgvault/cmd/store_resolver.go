@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
 	apiclient "go.kenn.io/msgvault/pkg/client"
@@ -200,7 +201,7 @@ type HTTPStoreInfo struct {
 	URL                      string
 	StartedLocalDaemon       bool
 	DaemonLogPath            string
-	StartupCacheBuildOutcome startupCacheBuildOutcome
+	StartupCacheBuildOutcome daemonanalytics.Outcome
 
 	// localToken is the private runtime token of the local daemon.
 	localToken string
@@ -233,7 +234,7 @@ func isRemoteModeFor(state *invocation) bool {
 // daemon is discovered or started so SQLite remains owned by one long-lived
 // process.
 func OpenHTTPStore(ctx context.Context) (*daemonclient.Client, HTTPStoreInfo, error) {
-	return openHTTPStoreWithStartupCacheIntent(ctx, startupCacheBuildIntentNone)
+	return openHTTPStoreWithStartupCacheIntent(ctx, daemonanalytics.IntentNone)
 }
 
 // newLocalDaemonClient connects to the local daemon described by rt.
@@ -254,7 +255,7 @@ func newLocalDaemonClient(ctx context.Context, cfg *config.Config, rt *DaemonRun
 
 func openHTTPStoreWithStartupCacheIntent(
 	ctx context.Context,
-	intent startupCacheBuildIntent,
+	intent daemonanalytics.Intent,
 ) (*daemonclient.Client, HTTPStoreInfo, error) {
 	inv := invocationFromContext(ctx)
 	// Agent-delegated mode is checked first: it operates without a local config.
@@ -393,7 +394,7 @@ func verifyRemoteAPISchemaVersion(ctx context.Context, client *daemonclient.Clie
 type localDaemonStartupInfo struct {
 	Started bool
 	LogPath string
-	Outcome startupCacheBuildOutcome
+	Outcome daemonanalytics.Outcome
 }
 
 // A supervisor owns the lifecycle when auto-start is off. Never replace
@@ -408,7 +409,7 @@ func localDaemonRestartPolicy(c *config.Config, configErr error) string {
 func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	ctx context.Context,
 	c *config.Config,
-	intent startupCacheBuildIntent,
+	intent daemonanalytics.Intent,
 ) (*DaemonRuntime, localDaemonStartupInfo, error) {
 	if c == nil {
 		return nil, localDaemonStartupInfo{}, errors.New("nil config")
@@ -526,7 +527,7 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	)
 	if err != nil {
 		startupErr := backgroundServeStartupError(err, proc)
-		if intent != startupCacheBuildIntentNone && ctx.Err() != nil {
+		if intent != daemonanalytics.IntentNone && ctx.Err() != nil {
 			stopErr := stopBackgroundServeStartupForRun(proc)
 			if stopErr != nil {
 				startupErr = errors.Join(startupErr,
@@ -541,7 +542,7 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 			localDaemonAutoStartReadyTimeout, proc.PID, proc.LogPath,
 		)
 	}
-	if intent != startupCacheBuildIntentNone {
+	if intent != daemonanalytics.IntentNone {
 		outcomeTimeout := time.Until(startupDeadline)
 		if outcomeTimeout <= 0 {
 			outcomeTimeout = time.Nanosecond
@@ -563,7 +564,7 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	}
 	stopProgress()
 	stopProgress = func() {}
-	if intent != startupCacheBuildIntentNone {
+	if intent != daemonanalytics.IntentNone {
 		_, _ = fmt.Fprintf(os.Stderr, "Daemon ready after %s.\n",
 			time.Since(startedAt).Round(time.Second))
 	}
@@ -600,7 +601,7 @@ func waitForStartupCacheBuildOutcome(
 	proc *backgroundServeProcess,
 	rt *DaemonRuntime,
 	timeout time.Duration,
-) (*DaemonRuntime, startupCacheBuildOutcome, error) {
+) (*DaemonRuntime, daemonanalytics.Outcome, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -620,9 +621,9 @@ func waitForStartupCacheBuildOutcome(
 		current := refreshDaemonRuntimeRecord(dataDir, rt)
 		current, outcome, outcomeErr := observeStartupCacheBuildOutcome(dataDir, current)
 		if outcomeErr != nil {
-			return nil, startupCacheBuildOutcomeNone, outcomeErr
+			return nil, daemonanalytics.OutcomeNone, outcomeErr
 		}
-		if outcome != startupCacheBuildOutcomeNone {
+		if outcome != daemonanalytics.OutcomeNone {
 			return current, outcome, nil
 		}
 		select {
@@ -630,20 +631,20 @@ func waitForStartupCacheBuildOutcome(
 			current = refreshDaemonRuntimeRecord(dataDir, current)
 			current, outcome, outcomeErr = observeStartupCacheBuildOutcome(dataDir, current)
 			if outcomeErr != nil {
-				return nil, startupCacheBuildOutcomeNone, outcomeErr
+				return nil, daemonanalytics.OutcomeNone, outcomeErr
 			}
-			if outcome != startupCacheBuildOutcomeNone {
+			if outcome != daemonanalytics.OutcomeNone {
 				return current, outcome, nil
 			}
 			if err == nil {
 				err = errors.New("server process exited before startup cache outcome")
 			}
-			return nil, startupCacheBuildOutcomeNone, err
+			return nil, daemonanalytics.OutcomeNone, err
 		case <-ctx.Done():
-			return nil, startupCacheBuildOutcomeNone, ctx.Err()
+			return nil, daemonanalytics.OutcomeNone, ctx.Err()
 		case <-ticker.C:
 		case <-timer.C:
-			return nil, startupCacheBuildOutcomeNone, fmt.Errorf(
+			return nil, daemonanalytics.OutcomeNone, fmt.Errorf(
 				"daemon did not publish startup cache outcome within %s", timeout)
 		}
 	}
@@ -652,19 +653,19 @@ func waitForStartupCacheBuildOutcome(
 func observeStartupCacheBuildOutcome(
 	dataDir string,
 	rt *DaemonRuntime,
-) (*DaemonRuntime, startupCacheBuildOutcome, error) {
-	if outcome := startupCacheBuildOutcomeFromRuntime(rt); outcome != startupCacheBuildOutcomeNone {
-		if outcome == startupCacheBuildOutcomeFatal && rt != nil {
+) (*DaemonRuntime, daemonanalytics.Outcome, error) {
+	if outcome := startupCacheBuildOutcomeFromRuntime(rt); outcome != daemonanalytics.OutcomeNone {
+		if outcome == daemonanalytics.OutcomeFatal && rt != nil {
 			_, _, _ = consumeDurableStartupCacheBuildOutcome(dataDir, rt.Record)
 		}
 		return rt, outcome, nil
 	}
 	if rt == nil {
-		return nil, startupCacheBuildOutcomeNone, nil
+		return nil, daemonanalytics.OutcomeNone, nil
 	}
 	outcome, found, err := consumeDurableStartupCacheBuildOutcome(dataDir, rt.Record)
 	if err != nil || !found {
-		return rt, startupCacheBuildOutcomeNone, err
+		return rt, daemonanalytics.OutcomeNone, err
 	}
 	observed := *rt
 	observed.Record.Metadata = maps.Clone(rt.Record.Metadata)

@@ -3,6 +3,7 @@ package mime
 import (
 	"encoding/base64"
 	"math/rand/v2"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -108,6 +109,65 @@ func TestAutoSubmittedKeywordSyntax(t *testing.T) {
 			requirements.NotNil(msg)
 			assertions.Equal(tt.value, msg.AutoSubmitted)
 			assertions.Equal(tt.want, msg.AutomationSignals().AutoSubmitted)
+		})
+	}
+}
+
+func TestXAutoreplyCountsOnlyAffirmativeValues(t *testing.T) {
+	for _, tt := range []struct {
+		value string
+		want  bool
+	}{
+		{"yes", true},
+		{"YES", true},
+		{"true", true},
+		{"1", true},
+		{" yes ", true},
+		{"no", false},
+		{"No", false},
+		{"false", false},
+		{"0", false},
+		{"", false},
+		{"   ", false},
+	} {
+		t.Run(tt.value, func(t *testing.T) {
+			raw := "From: alex@example.test\nX-Autoreply: " + tt.value + "\n\nI am out of the office until Monday."
+			msg, err := Parse([]byte(raw))
+			require.NoError(t, err)
+			assert.Equal(t, AutomationSignals{AutoSubmitted: tt.want}, msg.AutomationSignals())
+		})
+	}
+}
+
+func TestReadReceiptRequiresTopLevelReport(t *testing.T) {
+	const (
+		text        = "Content-Type: text/plain\r\n\r\nThe venue is confirmed.\r\n"
+		disposition = "Final-Recipient: rfc822; alex@example.test\r\nDisposition: manual-action/MDN-sent-manually; displayed\r\n"
+		receipt     = "Content-Type: message/disposition-notification\r\n\r\n" + disposition
+	)
+	multipart := func(contentType, boundary string, parts ...string) string {
+		delimiter := "--" + boundary + "\r\n"
+		return "Content-Type: " + contentType + "; boundary=" + boundary + "\r\n\r\n" +
+			delimiter + strings.Join(parts, delimiter) + "--" + boundary + "--\r\n"
+	}
+	report := multipart("multipart/report; report-type=disposition-notification", "report", text, receipt)
+	for _, tt := range []struct {
+		name, content string
+		want          bool
+	}{
+		{"manually sent read receipt", report, true},
+		{"different letter case and quoting", multipart(`Multipart/Report; Report-Type="Disposition-Notification"`, "report", text,
+			"Content-Type: Message/Disposition-Notification\r\n\r\n"+disposition), true},
+		{"receipt attached to a reply", multipart("multipart/mixed", "mixed", text, receipt), false},
+		{"whole report nested in a reply", multipart("multipart/mixed", "mixed", text, report), false},
+		{"receipt forwarded as a message", multipart("multipart/mixed", "mixed", text, "Content-Type: message/rfc822\r\n\r\n"+report), false},
+		{"report of another type", multipart("multipart/report; report-type=delivery-status", "report", text, receipt), false},
+		{"report without a disposition part", multipart("multipart/report; report-type=disposition-notification", "report", text), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			msg, err := Parse([]byte("From: alex@example.test\r\nMIME-Version: 1.0\r\n" + tt.content))
+			require.NoError(t, err)
+			assert.Equal(t, AutomationSignals{ReadReceipt: tt.want}, msg.AutomationSignals())
 		})
 	}
 }

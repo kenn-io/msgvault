@@ -209,6 +209,7 @@ var _ ArchiveIdentifier = (*store.Store)(nil)
 // SourceStatusStore defines the source/sync read operations used by the
 // source status endpoint.
 type SourceStatusStore interface {
+	LastSourceSyncsContext(ctx context.Context) (map[int64]time.Time, error)
 	ListSources(sourceType string) ([]*store.Source, error)
 	ListSourcesContext(ctx context.Context, sourceType string) ([]*store.Source, error)
 	GetActiveSyncReadOnly(ctx context.Context, sourceID int64) (*store.SyncRun, error)

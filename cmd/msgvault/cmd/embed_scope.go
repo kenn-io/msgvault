@@ -248,7 +248,7 @@ func resolveLocalVectorConfig(ctx context.Context, cfg vector.Config) (vector.Co
 	}
 	endpoint, err := localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
 	if errors.Is(err, embedlocal.ErrNotFound) {
-		installation, installErr := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, Confirm: func(context.Context, int64) (bool, error) {
+		installation, installErr := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, SkipGPUPacks: true, Confirm: func(context.Context, int64) (bool, error) {
 			if stockBuiltinNomic(cfg.Embeddings) {
 				return true, nil
 			}

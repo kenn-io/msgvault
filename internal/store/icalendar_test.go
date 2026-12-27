@@ -71,7 +71,7 @@ func TestICalendarDeclaredTimeZone(t *testing.T) {
 		requirements.Equal("2027-01-15T14:00:00Z", row.Event.Start.Format(time.RFC3339))
 		var body string
 		requirements.NoError(st.db.QueryRowContext(t.Context(), "SELECT body_text FROM message_bodies WHERE message_id=?", id).Scan(&body))
-		assert.Contains(t, body, "When: 2027-01-15 09:00")
+		assert.Contains(t, body, "When: 2027-01-15 09:00 EST")
 	}
 }
 

@@ -143,6 +143,7 @@ func TestAPIRedirectNeverForwardsCredentials(t *testing.T) {
 	t.Cleanup(server.Close)
 	client, err := NewClientWithCredentials(server.URL, Credentials{Token: "xoxc-synthetic", Cookie: "xoxd-synthetic"})
 	require.NoError(t, err)
+	client.http.Transport = server.Client().Transport
 	_, err = client.AuthTest(t.Context())
 	require.ErrorContains(t, err, "status 307")
 	assert.Zero(t, leaked.Load())
