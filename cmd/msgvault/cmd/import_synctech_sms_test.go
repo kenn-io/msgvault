@@ -54,7 +54,7 @@ func TestImportSynctechSMSCommandRuns(t *testing.T) {
 	require.NoError(t, cmd.Execute(), "Execute")
 	require.NotContains(t, out.String(), "attachments left out")
 	out.Reset()
-	require.NoError(t, os.WriteFile(input, []byte(largeMMSBackup()), 0o600))
+	require.NoError(t, os.WriteFile(input, []byte(largeMMSBackup(synctechsms.DefaultMaxAttachmentBytes+1)), 0o600))
 	require.NoError(t, cmd.Execute())
 	require.Contains(t, out.String(), "Messages with attachments left out for being over 25 MiB: 1")
 }
@@ -164,21 +164,21 @@ func TestSynctechSMSRejectsEmptySourceOwnerPhone(t *testing.T) {
 	require.ErrorContains(err, "--owner-phone must be an E.164 phone number")
 }
 
-func largeMMSBackup() string {
+func largeMMSBackup(size int) string {
 	var xml strings.Builder
 	xml.WriteString(`<smses count="3"><sms address="+15551234567" date="1717214400000" type="1" body="first"/><mms date="1717214460000" msg_box="1" m_id="video"><parts><part ct="video/mp4" cl="video.mp4" data="`)
-	xml.WriteString(base64.StdEncoding.EncodeToString(make([]byte, 26<<20)))
+	xml.WriteString(base64.StdEncoding.EncodeToString(make([]byte, size)))
 	xml.WriteString(`"/></parts><addrs><addr address="+15551234567" type="137"/></addrs></mms>`)
 	xml.WriteString(`<sms address="+15551234567" date="1717214500000" type="1" body="later"/></smses>`)
 	return xml.String()
 }
 
 func TestSynctechLargeMMSBackup(t *testing.T) {
-	backup := largeMMSBackup()
+	backup := largeMMSBackup(2)
 	for _, mode := range []string{"file", "drive"} {
 		t.Run(mode, func(t *testing.T) {
 			st := storetest.New(t).Store
-			opts := synctechsms.ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: t.TempDir(), IncludeSMS: true, IncludeMMS: true, IncludeAttachments: true}
+			opts := synctechsms.ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: t.TempDir(), MaxAttachmentBytes: 1, IncludeSMS: true, IncludeMMS: true, IncludeAttachments: true}
 			imp := synctechsms.NewImporter(st, opts)
 			src, err := st.GetOrCreateSource(synctechsms.SourceType, opts.OwnerPhone)
 			require.NoError(t, err)
@@ -210,7 +210,7 @@ func TestSynctechLargeMMSBackup(t *testing.T) {
 			require.Equal(t, attachmentpolicy.SkipSizeCap, refs[0].SkipReason)
 			require.Equal(t, "video.mp4", refs[0].Filename)
 			require.Equal(t, "video/mp4", refs[0].MimeType)
-			require.Equal(t, 26<<20, refs[0].Size)
+			require.Equal(t, 2, refs[0].Size)
 			require.Empty(t, refs[0].ContentHash)
 			require.Empty(t, refs[0].StoragePath)
 			check := func() {
