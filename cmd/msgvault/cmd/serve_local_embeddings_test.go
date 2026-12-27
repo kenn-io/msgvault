@@ -220,10 +220,7 @@ func TestLocalEmbeddingsEnablesDisabledOrRetriesFailedBuiltin(t *testing.T) {
 			f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
 				return embedlocal.Status{OllamaAvailable: true, DownloadBytes: 290000000}, nil
 			}
-			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-			require.NoError(err)
-			_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": enabled}}, {Path: []string{"vector", "embeddings"}, Values: map[string]any{"local_only": true, "endpoint": ""}}})
-			require.NoError(err)
+			f.editConfig(t, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": enabled}}, {Path: []string{"vector", "embeddings"}, Values: map[string]any{"local_only": true, "endpoint": ""}}})
 			f.cfg.Vector.Enabled = enabled
 			f.cfg.Vector.Embeddings.LocalOnly = true
 			f.cfg.Vector.Embeddings.Endpoint = ""
@@ -360,10 +357,7 @@ func TestLocalEmbeddingsReusesOrReplacesMessageGeneration(t *testing.T) {
 			if model != "" {
 				f.useBuiltin(t)
 				require.NoError(t, f.runner.RunCLICommand(f.ctx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--full-rebuild", "--yes"}}, nil))
-				snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-				require.NoError(t, err)
-				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
-				require.NoError(t, err)
+				f.editConfig(t, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
 				f.cfg.Vector.Enabled = false
 			}
 			f.start(t)
@@ -540,12 +534,19 @@ func TestLocalEmbeddingsSetupFailureKeepsSavedSettings(t *testing.T) {
 	}
 }
 
+func (f *localActivationFixture) editConfig(t *testing.T, edits []config.TableEdit) config.ConfigFile {
+	t.Helper()
+	path := f.cfg.ConfigFilePath()
+	snapshot, err := config.ReadConfigFile(path)
+	require.NoError(t, err)
+	written, err := config.EditConfigTables(path, snapshot.ETag, edits)
+	require.NoError(t, err)
+	return written
+}
+
 func (f *localActivationFixture) useBuiltin(t *testing.T) {
 	t.Helper()
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{"local_only": true, "endpoint": ""}}})
-	require.NoError(t, err)
+	f.editConfig(t, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{"local_only": true, "endpoint": ""}}})
 	f.cfg.Vector.Embeddings.LocalOnly = true
 	f.cfg.Vector.Embeddings.Endpoint = ""
 }
@@ -592,10 +593,7 @@ func TestLocalEmbeddingsActivationAppliesSavedTextSettings(t *testing.T) {
 				require.NoError(err)
 				edit = config.TableEdit{Path: []string{"vector", "embed", "scope"}, Values: map[string]any{"accounts": []string{"archive@example.test"}}}
 			}
-			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-			require.NoError(err)
-			_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{edit})
-			require.NoError(err)
+			f.editConfig(t, []config.TableEdit{edit})
 			require.NoError(f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 			results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 10})
 			require.NoError(err, "activation must publish the same text settings used by its index build")
@@ -695,10 +693,7 @@ func TestLocalEmbeddingsRetriesSavedProviderAfterCredentialRepair(t *testing.T) 
 	status, err := f.controller.Inspect(f.ctx)
 	require.NoError(t, err)
 	assert.Equal(t, "configured", status.Provider)
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	written, err := config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{"model": "pending-model"}}})
-	require.NoError(t, err)
+	written := f.editConfig(t, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{"model": "pending-model"}}})
 	require.ErrorIs(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), providercredentials.ErrOriginMismatch)
 	assert.Nil(t, f.handle.vf)
 	_, err = providercredentials.Delete(f.cfg.TokensDir(), credentials.ETag, providercredentials.VectorEmbeddingsID)
@@ -724,10 +719,7 @@ func TestLocalEmbeddingsRetryRespectsSavedDisable(t *testing.T) {
 	status, err := f.controller.Inspect(f.ctx)
 	require.NoError(t, err)
 	require.NotEmpty(t, status.Error)
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	written, err := config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
-	require.NoError(t, err)
+	written := f.editConfig(t, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
 	_, err = providercredentials.Delete(f.cfg.TokensDir(), credentials.ETag, providercredentials.VectorEmbeddingsID)
 	require.NoError(t, err)
 	require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "configured but disabled")
@@ -747,14 +739,11 @@ func TestLocalEmbeddingsTurnsOnDisabledBuiltinAfterStartupFailure(t *testing.T) 
 	f.controller.handle = f.handle
 	require.Nil(t, f.handle.vf)
 	localEmbeddingEndpoint = endpoint
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
-	require.NoError(t, err)
+	f.editConfig(t, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
 	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 	require.NotNil(t, f.handle.vf)
 	assert.True(t, f.handle.vf.Cfg.Embeddings.LocalOnly)
-	snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	loaded, err := f.cfg.ReloadConfigFile(snapshot)
 	require.NoError(t, err)
@@ -769,10 +758,7 @@ func TestLocalEmbeddingsTurnsOnDisabledBuiltinAfterStartupFailure(t *testing.T) 
 		require.True(t, f.handle.WaitContext(t.Context()))
 		f.controller.handle = f.handle
 		localEmbeddingEndpoint = endpoint
-		snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-		require.NoError(t, err)
-		written, err := config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
-		require.NoError(t, err)
+		written := f.editConfig(t, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
 		before := strings.Replace(string(written.Content), "nomic-embed-text", "custom-model", 1)
 		require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), []byte(before), 0o600))
 		require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "requires openai format and a built-in text model at its width")
@@ -795,10 +781,7 @@ func TestLocalEmbeddingsRetryRespectsDisableDuringDownload(t *testing.T) {
 	localEmbeddingEndpoint = endpoint
 	install := f.controller.install
 	f.controller.install = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
-		snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-		require.NoError(t, err)
-		_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
-		require.NoError(t, err)
+		f.editConfig(t, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
 		return install(ctx, opts)
 	}
 	err := f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {})
@@ -843,10 +826,7 @@ func TestLocalEmbeddingsRetryPreservesRunningProvider(t *testing.T) {
 	f.start(t)
 	active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
 	require.NoError(t, err)
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	written, err := config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{"model": "pending-model"}}})
-	require.NoError(t, err)
+	written := f.editConfig(t, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{"model": "pending-model"}}})
 	f.runner.buildErr = errors.New("build interrupted")
 	require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "build interrupted")
 	assert.Equal(t, "custom-model", f.handle.vf.Cfg.Embeddings.Model)
@@ -1551,15 +1531,11 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := stockNomicFixture(t)
-			path := f.cfg.ConfigFilePath()
-			snapshot, err := config.ReadConfigFile(path)
-			require.NoError(t, err)
 			const endpoint = "http://localhost:11434/v1"
-			saved, err := config.EditConfigTables(path, snapshot.ETag, []config.TableEdit{
+			saved := f.editConfig(t, []config.TableEdit{
 				{Path: []string{"vector", "embeddings"}, Values: map[string]any{"endpoint": endpoint, "local_only": false}},
 				{Path: []string{"vector", "people"}, Values: map[string]any{"enabled": tc.consent != "disabled", "retention_posture": "zero_data_retention", "training_posture": "no_training"}},
 			})
-			require.NoError(t, err)
 			loaded, err := f.cfg.ReloadConfigFile(saved)
 			require.NoError(t, err)
 			participantID, err := f.store.EnsureParticipantByIdentifier("email", "person@example.test", "Synthetic Person")
@@ -1700,10 +1676,7 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 func TestGraniteMigrationLeavesOtherProvidersAlone(t *testing.T) {
 	f := stockNomicFixture(t)
 	f.controller.choice = func() (bool, error) { return true, nil }
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{"query_prefix": "find: "}}})
-	require.NoError(t, err)
+	f.editConfig(t, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{"query_prefix": "find: "}}})
 	before, err := os.ReadFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
@@ -1758,10 +1731,7 @@ func TestGraniteMigrationRollback(t *testing.T) {
 					require.NoError(t, err)
 				}
 				if tc.concurrent {
-					snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-					require.NoError(t, err)
-					_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{"query_prefix": "user query: "}}})
-					require.NoError(t, err)
+					f.editConfig(t, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{"query_prefix": "user query: "}}})
 				}
 				if tc.cancel {
 					cancel()
@@ -1831,10 +1801,8 @@ func TestGraniteMigrationRejectsConcurrentIndexingConfig(t *testing.T) {
 			var saved []byte
 			runner := &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 			f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
-				snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-				require.NoError(t, err)
-				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: tc.path, Values: tc.values}})
-				require.NoError(t, err)
+				f.editConfig(t, []config.TableEdit{{Path: tc.path, Values: tc.values}})
+				var err error
 				saved, err = os.ReadFile(f.cfg.ConfigFilePath())
 				require.NoError(t, err)
 				return runner.RunCLICommand(ctx, req, emit)
