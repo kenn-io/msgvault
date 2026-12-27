@@ -485,3 +485,50 @@ func TestTextImportNoticesAfterContactSave(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, s.Added)
 }
+
+func TestTextImportSenderSearchSurvivesFTSRebuild(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	opts := textOptions()
+	opts.Me = "Orla"
+	_, err := importTextForTest(t.Context(), NewImporter(st, nil),
+		textFile(t, "13/6/26, 10:00 - Bobbert: asters\n13/6/26, 10:01 - Orla: water\n"), opts)
+	require.NoError(t, err)
+	terms := []string{"Bobbert", "Orla", opts.Phone}
+	before, after := testutil.SearchAroundFTSRebuild(t, st, terms...)
+	for _, term := range terms {
+		assert.Len(t, before[term], 1, "%s after import", term)
+	}
+	assert.Equal(t, before, after)
+}
+
+func TestTextImportKeepsOwnerLabelSearchableWhenOwnerIsNamed(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	opts := textOptions()
+	opts.Me = "Orla"
+	_, err := st.EnsureParticipantByPhone(t.Context(), opts.Phone, "Alice", "whatsapp")
+	require.NoError(err)
+	_, err = importTextForTest(t.Context(), NewImporter(st, nil),
+		textFile(t, "13/6/26, 10:00 - Bobbert: asters\n13/6/26, 10:01 - Orla: water\n"), opts)
+	require.NoError(err)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Orla", opts.Phone)
+	assert.Len(before["Orla"], 1)
+	assert.Equal(before["Orla"], before[opts.Phone])
+	assert.Equal(before, after)
+}
+
+func TestTextImportRenamedContactKeepsOriginalSenderSearchable(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	const phone = "+44 7700 900123"
+	old := "13/6/26, 10:00 - " + phone + ": drive\n13/6/26, 10:01 - " + phone + ": station\n"
+	saved := strings.ReplaceAll(old, phone, "Priya") + "13/6/26, 10:02 - Priya: later\n"
+	for _, body := range []string{old, saved} {
+		_, err := importTextForTest(t.Context(), imp, textFile(t, body), textOptions())
+		require.NoError(err)
+	}
+	before, after := testutil.SearchAroundFTSRebuild(t, st, phone)
+	assert.Len(before[phone], 3, "the message sent after the rename joins the original sender")
+	assert.Equal(before, after)
+}
