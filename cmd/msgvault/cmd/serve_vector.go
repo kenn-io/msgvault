@@ -807,6 +807,7 @@ func newVisualRuntime(
 					args = append(args, "--offline")
 				}
 				command := exec.CommandContext(ctx, installation.Executable, args...) //nolint:gosec // executable is installed by embedlocal
+				command.Env = installation.Environ()
 				consolewindow.Hide(command)
 				return command.Run()
 			}
@@ -822,7 +823,7 @@ func newVisualRuntime(
 					return "", fmt.Errorf("resolve local visual model: %w", err)
 				}
 			}
-			return localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: dir, Executable: installation.Executable, Model: "nomic-embed-text", SkipOllama: true})
+			return localVisualEndpoint(ctx, providerHTTPClientWithoutRedirects(httpClient), embedlocal.Options{DataDir: dir, Executable: installation.Executable, Model: "nomic-embed-text", SkipOllama: true})
 		}
 		if credential.ConnectBuiltin != nil {
 			connect = credential.ConnectBuiltin
