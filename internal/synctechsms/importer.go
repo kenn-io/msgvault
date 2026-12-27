@@ -920,11 +920,15 @@ func (i *Importer) attachmentLabel(mms MMS) string {
 			numbers = append(numbers, n.Value)
 		}
 	}
+	phones := strings.Join(numbers, ", ")
+	if mms.Timestamp.IsZero() {
+		return phones
+	}
 	date := mms.Timestamp.UTC().Format(time.DateOnly)
 	if len(numbers) == 0 {
 		return date
 	}
-	return strings.Join(numbers, ", ") + " · " + date
+	return phones + " · " + date
 }
 
 func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sourceMessageID string, mms MMS) (int, error) {

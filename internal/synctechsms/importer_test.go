@@ -1198,16 +1198,18 @@ func TestImporterMMSMissingFrom(t *testing.T) {
 }
 
 func TestImporterLargeMMSLabels(t *testing.T) {
-	for _, tc := range []struct{ name, box, addresses, label string }{
-		{"received", "1", `<addr address="12345" type="137"/>`, "12345 · 2024-06-01"},
-		{"sent", "2", `<addr address="insert-address-token" type="137"/><addr address="+15550000001" type="151"/><addr address="+15551234567" type="151"/><addr address="+15551234568" type="130"/>`, "+15551234567, +15551234568 · 2024-06-01"},
-		{"unknown", "1", `<addr address="+15550000001" type="151"/>`, "2024-06-01"},
-		{"email", "1", `<addr address="person@example.com" type="137"/>`, "2024-06-01"},
+	for _, tc := range []struct{ name, date, box, addresses, label string }{
+		{"received", "1717214460000", "1", `<addr address="12345" type="137"/>`, "12345 · 2024-06-01"},
+		{"sent", "1717214460000", "2", `<addr address="insert-address-token" type="137"/><addr address="+15550000001" type="151"/><addr address="+15551234567" type="151"/><addr address="+15551234568" type="130"/>`, "+15551234567, +15551234568 · 2024-06-01"},
+		{"unknown", "1717214460000", "1", `<addr address="+15550000001" type="151"/>`, "2024-06-01"},
+		{"email", "1717214460000", "1", `<addr address="person@example.com" type="137"/>`, "2024-06-01"},
+		{"no date", "null", "1", `<addr address="12345" type="137"/>`, "12345"},
+		{"no date or number", "0", "1", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := storetest.New(t).Store
 			path := filepath.Join(t.TempDir(), "messages.xml")
-			writeFile(t, path, `<smses><mms date="1717214460000" msg_box="`+tc.box+`" m_id="mixed"><parts><part ct="video/mp4" data="aGVsbG8="/><part ct="image/png" data="YQ=="/></parts><addrs>`+tc.addresses+`</addrs></mms></smses>`)
+			writeFile(t, path, `<smses><mms date="`+tc.date+`" msg_box="`+tc.box+`" m_id="mixed"><parts><part ct="video/mp4" data="aGVsbG8="/><part ct="image/png" data="YQ=="/></parts><addrs>`+tc.addresses+`</addrs></mms></smses>`)
 			imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: t.TempDir(), MaxAttachmentBytes: 1, IncludeMMS: true, IncludeAttachments: true})
 			summary, err := imp.ImportPath(t.Context(), path)
 			require.NoError(t, err)
@@ -1218,7 +1220,11 @@ func TestImporterLargeMMSLabels(t *testing.T) {
 			pending, err := st.SummarizeUnresolved(t.Context(), src.ID)
 			require.NoError(t, err)
 			require.Len(t, pending.Groups, 1)
-			assert.Equal(t, []string{tc.label}, pending.Groups[0].Examples)
+			if tc.label == "" {
+				assert.Empty(t, pending.Groups[0].Examples)
+			} else {
+				assert.Equal(t, []string{tc.label}, pending.Groups[0].Examples)
+			}
 		})
 	}
 }
