@@ -16,8 +16,9 @@ import (
 var _ tuisettings.PeopleInferenceControlBackend = (*Backend)(nil)
 var _ tuisettings.PeopleInferenceBackend = (*Backend)(nil)
 
-// People inference enrollment runs through daemon routes; the TUI does not
-// store Codex credentials or reproduce the daemon's enrollment rules.
+// LoadPeopleInferenceStatus and the other people inference methods run enrollment
+// through daemon routes. The caller does not store Codex credentials or reproduce
+// the daemon's enrollment rules.
 func (b *Backend) LoadPeopleInferenceStatus(ctx context.Context) (tuisettings.PeopleInferenceStatus, error) {
 	client, err := b.peopleInferenceClient()
 	if err != nil {
