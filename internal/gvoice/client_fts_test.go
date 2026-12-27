@@ -54,13 +54,18 @@ func TestImportIndexesMessageBodies(t *testing.T) {
 			if kind == "Text" {
 				return
 			}
+			// The caller keeps the first name, so match the old body text.
+			oldBody := &search.Query{TextTerms: []string{"Received call from " + strings.Repeat("padding ", 20) + token}}
+			ids, _, err = st.SearchMessageIDsQueryContext(t.Context(), oldBody, 10)
+			require.NoError(err)
+			require.Equal([]int64{id}, ids)
 			// Use a fresh parser cache.
 			require.NoError(os.WriteFile(htmlPath, []byte(strings.ReplaceAll(content, token, "replacementmarker")), 0o600))
 			importVoice(t, st, voice, t.TempDir())
 			ids, _, err = st.SearchMessageIDsQueryContext(t.Context(), &search.Query{TextTerms: []string{"replacementmarker"}}, 10)
 			require.NoError(err)
 			assert.Equal([]int64{id}, ids)
-			ids, _, err = st.SearchMessageIDsQueryContext(t.Context(), &search.Query{TextTerms: []string{token}}, 10)
+			ids, _, err = st.SearchMessageIDsQueryContext(t.Context(), oldBody, 10)
 			require.NoError(err)
 			assert.Empty(ids)
 		})

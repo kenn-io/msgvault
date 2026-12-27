@@ -751,7 +751,7 @@ func writeInstagramThread(
 			},
 			BodyText: sql.NullString{String: body, Valid: body != ""},
 			RawMIME:  rawPayload, RawFormat: "instagram_json", Recipients: recipients, PreserveLabels: true,
-			FTS: &store.FTSDoc{Subject: effectiveTitle, Body: body, FromAddr: senderEmail, ToAddrs: strings.Join(toAddrs, " ")},
+			FTS: &store.FTSDoc{Subject: effectiveTitle, Body: body, FromAddr: strings.TrimSpace(senderName + " " + senderEmail), ToAddrs: strings.Join(toAddrs, " ")},
 		})
 		if err != nil {
 			return fmt.Errorf("persist message: %w", err)

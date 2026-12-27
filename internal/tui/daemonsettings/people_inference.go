@@ -1,4 +1,4 @@
-package cmd
+package daemonsettings
 
 import (
 	"context"
@@ -13,12 +13,13 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-var _ tuisettings.PeopleInferenceControlBackend = (*tuiDaemonSettingsBackend)(nil)
-var _ tuisettings.PeopleInferenceBackend = (*tuiDaemonSettingsBackend)(nil)
+var _ tuisettings.PeopleInferenceControlBackend = (*Backend)(nil)
+var _ tuisettings.PeopleInferenceBackend = (*Backend)(nil)
 
-// People inference enrollment runs through daemon routes; the TUI does not
-// store Codex credentials or reproduce the daemon's enrollment rules.
-func (b *tuiDaemonSettingsBackend) LoadPeopleInferenceStatus(ctx context.Context) (tuisettings.PeopleInferenceStatus, error) {
+// LoadPeopleInferenceStatus and the other people inference methods run enrollment
+// through daemon routes. The caller does not store Codex credentials or reproduce
+// the daemon's enrollment rules.
+func (b *Backend) LoadPeopleInferenceStatus(ctx context.Context) (tuisettings.PeopleInferenceStatus, error) {
 	client, err := b.peopleInferenceClient()
 	if err != nil {
 		return tuisettings.PeopleInferenceStatus{}, err
@@ -30,10 +31,10 @@ func (b *tuiDaemonSettingsBackend) LoadPeopleInferenceStatus(ctx context.Context
 	if response.JSON200 == nil {
 		return tuisettings.PeopleInferenceStatus{}, errors.New("load people inference status: empty response")
 	}
-	return tuiPeopleInferenceStatus(response.JSON200), nil
+	return peopleInferenceStatus(response.JSON200), nil
 }
 
-func (b *tuiDaemonSettingsBackend) CheckCodexProfile(
+func (b *Backend) CheckCodexProfile(
 	ctx context.Context, name string,
 ) (tuisettings.PeopleInferenceDisclosure, error) {
 	client, err := b.peopleInferenceClient()
@@ -71,7 +72,7 @@ func (b *tuiDaemonSettingsBackend) CheckCodexProfile(
 	}, nil
 }
 
-func (b *tuiDaemonSettingsBackend) ConsentCodexProfile(
+func (b *Backend) ConsentCodexProfile(
 	ctx context.Context, name, fingerprint string,
 ) error {
 	if fingerprint == "" {
@@ -123,7 +124,7 @@ func (b *tuiDaemonSettingsBackend) ConsentCodexProfile(
 	return errors.New("consent to people inference profile: confirmation was not recorded")
 }
 
-func (b *tuiDaemonSettingsBackend) RevokePeopleInferenceConsent(
+func (b *Backend) RevokePeopleInferenceConsent(
 	ctx context.Context, name, fingerprint string,
 ) (tuisettings.PeopleInferenceStatus, error) {
 	if fingerprint == "" {
@@ -157,13 +158,13 @@ func (b *tuiDaemonSettingsBackend) RevokePeopleInferenceConsent(
 	}
 	for _, latest := range response.JSON200.Profiles {
 		if latest.Name == name && latest.Fingerprint != nil && *latest.Fingerprint == fingerprint && !latest.ConsentActive {
-			return tuiPeopleInferenceStatus(response.JSON200), nil
+			return peopleInferenceStatus(response.JSON200), nil
 		}
 	}
 	return tuisettings.PeopleInferenceStatus{}, errors.New("revoke people inference consent: revocation was not recorded")
 }
 
-func (b *tuiDaemonSettingsBackend) DisablePeopleInference(
+func (b *Backend) DisablePeopleInference(
 	ctx context.Context, fingerprint string,
 ) (tuisettings.PeopleInferenceStatus, error) {
 	if fingerprint == "" {
@@ -194,10 +195,10 @@ func (b *tuiDaemonSettingsBackend) DisablePeopleInference(
 	if response.JSON200 == nil || response.JSON200.ConfiguredEnabled {
 		return tuisettings.PeopleInferenceStatus{}, errors.New("disable people inference: disabled status was not returned")
 	}
-	return tuiPeopleInferenceStatus(response.JSON200), nil
+	return peopleInferenceStatus(response.JSON200), nil
 }
 
-func (b *tuiDaemonSettingsBackend) RemovePeopleInferenceProfile(
+func (b *Backend) RemovePeopleInferenceProfile(
 	ctx context.Context, name, fingerprint string,
 ) (tuisettings.PeopleInferenceStatus, error) {
 	if fingerprint == "" {
@@ -238,10 +239,10 @@ func (b *tuiDaemonSettingsBackend) RemovePeopleInferenceProfile(
 			return tuisettings.PeopleInferenceStatus{}, errors.New("remove people inference profile: profile is still present")
 		}
 	}
-	return tuiPeopleInferenceStatus(response.JSON200), nil
+	return peopleInferenceStatus(response.JSON200), nil
 }
 
-func (b *tuiDaemonSettingsBackend) SelectCodexProfile(ctx context.Context, name string) error {
+func (b *Backend) SelectCodexProfile(ctx context.Context, name string) error {
 	client, err := b.peopleInferenceClient()
 	if err != nil {
 		return err
@@ -273,14 +274,14 @@ func (b *tuiDaemonSettingsBackend) SelectCodexProfile(ctx context.Context, name 
 	return nil
 }
 
-func (b *tuiDaemonSettingsBackend) peopleInferenceClient() (*apiclient.Client, error) {
+func (b *Backend) peopleInferenceClient() (*apiclient.Client, error) {
 	if b == nil || b.client == nil {
 		return nil, errors.New("daemon settings client unavailable")
 	}
 	return b.client.GeneratedClient()
 }
 
-func (b *tuiDaemonSettingsBackend) peopleInferenceETag(ctx context.Context, client *apiclient.Client) (string, error) {
+func (b *Backend) peopleInferenceETag(ctx context.Context, client *apiclient.Client) (string, error) {
 	response, err := client.GetSettingsPeopleInferenceWithResponse(ctx)
 	if err != nil || response == nil || response.StatusCode != http.StatusOK {
 		return "", peopleInferenceHTTPError("load people inference config revision", response, err)
@@ -291,7 +292,7 @@ func (b *tuiDaemonSettingsBackend) peopleInferenceETag(ctx context.Context, clie
 	return response.Headers200.ETag, nil
 }
 
-func (b *tuiDaemonSettingsBackend) peopleInferenceProfileSnapshot(
+func (b *Backend) peopleInferenceProfileSnapshot(
 	ctx context.Context, client *apiclient.Client, name string,
 ) (generated.PeopleInferenceProfileSetting, string, error) {
 	settings, etag, err := b.peopleInferenceSettingsSnapshot(ctx, client)
@@ -306,7 +307,7 @@ func (b *tuiDaemonSettingsBackend) peopleInferenceProfileSnapshot(
 	return generated.PeopleInferenceProfileSetting{}, "", errors.New("people inference profile was not found")
 }
 
-func (b *tuiDaemonSettingsBackend) peopleInferenceSettingsSnapshot(
+func (b *Backend) peopleInferenceSettingsSnapshot(
 	ctx context.Context, client *apiclient.Client,
 ) (*generated.PeopleInferenceSettingsResponse, string, error) {
 	response, err := client.GetSettingsPeopleInferenceWithResponse(ctx)
@@ -351,7 +352,7 @@ func peopleInferenceHTTPError(operation string, response any, err error) error {
 	return fmt.Errorf("%s: %w", operation, daemonclient.APIResponseError(response, err))
 }
 
-func tuiPeopleInferenceStatus(response *generated.PeopleInferenceSettingsResponse) tuisettings.PeopleInferenceStatus {
+func peopleInferenceStatus(response *generated.PeopleInferenceSettingsResponse) tuisettings.PeopleInferenceStatus {
 	status := tuisettings.PeopleInferenceStatus{
 		ProfileCount:      len(response.Profiles),
 		ConfiguredEnabled: response.ConfiguredEnabled, RunningEnabled: response.RunningEnabled,

@@ -475,7 +475,7 @@ func (imp *importer) message(ctx context.Context, kind string, r row) error {
 		Message: message, Conversation: &store.ConversationPersistData{SourceConversationID: thread, ConversationType: convType, Title: title, Participants: members, PreserveExistingParticipants: true, PreserveExistingType: convType != "group_chat"},
 		BodyText: sql.NullString{String: body, Valid: true}, Metadata: &sql.NullString{String: string(metadata), Valid: true},
 		RawMIME: raw, RawFormat: rawFormat, Recipients: recipientSets, LabelIDs: labelIDs, PreserveLabels: label == "",
-		FTS: &store.FTSDoc{Subject: subject, Body: body, FromAddr: sender.Name, ToAddrs: strings.Join(toNames, " ")},
+		IndexStoredFTS: true,
 	})
 	if err != nil {
 		return err

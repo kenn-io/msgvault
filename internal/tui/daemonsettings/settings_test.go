@@ -1,4 +1,4 @@
-package cmd
+package daemonsettings
 
 import (
 	"fmt"
@@ -21,7 +21,7 @@ import (
 	tuisettings "go.kenn.io/msgvault/internal/tui/settings"
 )
 
-func TestTUISettingsBackendLoadsSelfDescribingCatalog(t *testing.T) {
+func TestBackendLoadsSelfDescribingCatalog(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +43,7 @@ func TestTUISettingsBackendLoadsSelfDescribingCatalog(t *testing.T) {
 }`)
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 
 	snapshot, err := backend.LoadSettings(t.Context())
 	requirements.NoError(err)
@@ -64,7 +64,7 @@ func TestTUISettingsBackendLoadsSelfDescribingCatalog(t *testing.T) {
 	assertions.Equal("auto", *field.Value.String)
 }
 
-func TestTUISettingsBackendLocksInheritedSharedSearchFields(t *testing.T) {
+func TestBackendLocksInheritedSharedSearchFields(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"settings":[
@@ -77,7 +77,7 @@ func TestTUISettingsBackendLocksInheritedSharedSearchFields(t *testing.T) {
 		]}`)
 	}))
 	t.Cleanup(server.Close)
-	snapshot, err := newTUISettingsBackend(newTUISettingsDaemonClient(t, server)).LoadSettings(t.Context())
+	snapshot, err := New(newDaemonClient(t, server)).LoadSettings(t.Context())
 	require.NoError(t, err)
 	require.Len(t, snapshot.Fields, 6)
 	for _, field := range snapshot.Fields[:3] {
@@ -89,7 +89,7 @@ func TestTUISettingsBackendLocksInheritedSharedSearchFields(t *testing.T) {
 	}
 }
 
-func TestTUISettingsBackendSeparatesConfigAndCredentialWrites(t *testing.T) {
+func TestBackendSeparatesConfigAndCredentialWrites(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	const (
@@ -129,7 +129,7 @@ func TestTUISettingsBackendSeparatesConfigAndCredentialWrites(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 	value := false
 
 	snapshot, err := backend.SaveSettings(t.Context(), tuisettings.SaveRequest{
@@ -166,7 +166,7 @@ func TestTUISettingsBackendSeparatesConfigAndCredentialWrites(t *testing.T) {
 	assertions.Equal("pro…ret", snapshot.Fields[0].Secret.Hint)
 }
 
-func TestTUISettingsBackendClassifiesStaleCredentialETag(t *testing.T) {
+func TestBackendClassifiesStaleCredentialETag(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodDelete, r.Method)
 		assert.Equal(t, `"credentials-stale"`, r.Header.Get("If-Match"))
@@ -175,7 +175,7 @@ func TestTUISettingsBackendClassifiesStaleCredentialETag(t *testing.T) {
 		_, _ = io.WriteString(w, `{"error":"settings_conflict","message":"The credential store changed"}`)
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 
 	_, err := backend.SaveSettings(t.Context(), tuisettings.SaveRequest{
 		ConfigETag:     `"config-current"`,
@@ -189,7 +189,7 @@ func TestTUISettingsBackendClassifiesStaleCredentialETag(t *testing.T) {
 	assert.Equal(t, tuisettings.ConflictCredentials, conflict.Scope)
 }
 
-func TestTUISettingsBackendUsesDaemonCredentialIDsForNamedProviders(t *testing.T) {
+func TestBackendUsesDaemonCredentialIDsForNamedProviders(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	var credentialPaths []string
@@ -221,7 +221,7 @@ func TestTUISettingsBackendUsesDaemonCredentialIDsForNamedProviders(t *testing.T
 		}
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 	loaded, err := backend.LoadSettings(t.Context())
 	requirements.NoError(err)
 	requirements.Len(loaded.Fields, 2)
@@ -253,7 +253,7 @@ func TestTUISettingsBackendUsesDaemonCredentialIDsForNamedProviders(t *testing.T
 	}, credentialPaths)
 }
 
-func TestTUISettingsBackendWritesEncodedNamedProviderIDThroughRegisteredRouter(t *testing.T) {
+func TestBackendWritesEncodedNamedProviderIDThroughRegisteredRouter(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	const secret = "registered-router-secret-must-not-render"
@@ -271,7 +271,7 @@ enabled = false
 	apiServer := api.NewServer(cfg, nil, nil, slog.New(slog.DiscardHandler))
 	server := httptest.NewServer(apiServer.Router())
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 
 	loaded, err := backend.LoadSettings(t.Context())
 	requirements.NoError(err)
@@ -306,7 +306,7 @@ enabled = false
 	assertions.NotEqual(stored.CredentialETag, cleared.CredentialETag)
 }
 
-func TestTUISettingsBackendMapsValidationMetadataFromRegisteredRouter(t *testing.T) {
+func TestBackendMapsValidationMetadataFromRegisteredRouter(t *testing.T) {
 	requirements := require.New(t)
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.toml")
@@ -316,7 +316,7 @@ func TestTUISettingsBackendMapsValidationMetadataFromRegisteredRouter(t *testing
 	apiServer := api.NewServer(cfg, nil, nil, slog.New(slog.DiscardHandler))
 	server := httptest.NewServer(apiServer.Router())
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 
 	loaded, err := backend.LoadSettings(t.Context())
 	requirements.NoError(err)
@@ -334,7 +334,7 @@ func TestTUISettingsBackendMapsValidationMetadataFromRegisteredRouter(t *testing
 	assert.InDelta(t, float64(10_000), *activityBatch.Validation.Maximum, 0)
 }
 
-func TestTUISettingsBackendReportsPartialSaveWithoutSecretLeak(t *testing.T) {
+func TestBackendReportsPartialSaveWithoutSecretLeak(t *testing.T) {
 	const secret = "partial-provider-secret-must-not-leak"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -351,7 +351,7 @@ func TestTUISettingsBackendReportsPartialSaveWithoutSecretLeak(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 	value := true
 
 	_, err := backend.SaveSettings(t.Context(), tuisettings.SaveRequest{
@@ -371,7 +371,7 @@ func TestTUISettingsBackendReportsPartialSaveWithoutSecretLeak(t *testing.T) {
 	assert.NotContains(t, err.Error(), secret)
 }
 
-func newTUISettingsDaemonClient(t *testing.T, server *httptest.Server) *daemonclient.Client {
+func newDaemonClient(t *testing.T, server *httptest.Server) *daemonclient.Client {
 	t.Helper()
 	client, err := daemonclient.New(daemonclient.Config{
 		URL: server.URL, AllowInsecure: true, HTTPClient: server.Client(),
@@ -383,12 +383,12 @@ func newTUISettingsDaemonClient(t *testing.T, server *httptest.Server) *daemoncl
 
 // restartTestServer answers settings reads with the instance ID instance
 // returns, and restart requests with restart.
-func restartTestServer(t *testing.T, instance func(read int32) string, restart http.HandlerFunc) (*tuiDaemonSettingsBackend, *atomic.Int32, *atomic.Int32) {
+func restartTestServer(t *testing.T, instance func(read int32) string, restart http.HandlerFunc) (*Backend, *atomic.Int32, *atomic.Int32) {
 	t.Helper()
 	for _, setting := range []struct {
 		value *time.Duration
 		test  time.Duration
-	}{{&tuiRestartPollInterval, time.Millisecond}, {&tuiRestartTimeout, 2 * time.Second}} {
+	}{{&restartPollInterval, time.Millisecond}, {&restartTimeout, 2 * time.Second}} {
 		previous := *setting.value
 		*setting.value = setting.test
 		t.Cleanup(func() { *setting.value = previous })
@@ -407,10 +407,10 @@ func restartTestServer(t *testing.T, instance func(read int32) string, restart h
 		}
 	}))
 	t.Cleanup(server.Close)
-	return newTUISettingsBackend(newTUISettingsDaemonClient(t, server)), &reads, &restarts
+	return New(newDaemonClient(t, server)), &reads, &restarts
 }
 
-func TestTUISettingsBackendRestartWaitsForNewInstance(t *testing.T) {
+func TestBackendRestartWaitsForNewInstance(t *testing.T) {
 	// The first read is before the restart; the next is the old daemon
 	// still draining.
 	backend, reads, restarts := restartTestServer(t, func(read int32) string {
@@ -425,7 +425,7 @@ func TestTUISettingsBackendRestartWaitsForNewInstance(t *testing.T) {
 	assert.Equal(t, int32(3), reads.Load())
 }
 
-func TestTUISettingsBackendRestartRefusedReturnsMessage(t *testing.T) {
+func TestBackendRestartRefusedReturnsMessage(t *testing.T) {
 	backend, reads, _ := restartTestServer(t, func(int32) string { return "old" }, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -439,7 +439,7 @@ func TestTUISettingsBackendRestartRefusedReturnsMessage(t *testing.T) {
 	assert.Equal(t, int32(1), reads.Load())
 }
 
-func TestTUISettingsBackendRestartDroppedResponseStillWaits(t *testing.T) {
+func TestBackendRestartDroppedResponseStillWaits(t *testing.T) {
 	// Read 1 is the baseline before the restart request. Read 2 is the first
 	// poll after the dropped response and must still report the old daemon —
 	// the restart hasn't been confirmed yet. Read 3 is when the new daemon
@@ -461,9 +461,9 @@ func TestTUISettingsBackendRestartDroppedResponseStillWaits(t *testing.T) {
 	assert.Equal(t, int32(3), reads.Load())
 }
 
-func TestTUISettingsBackendRestartTimesOut(t *testing.T) {
+func TestBackendRestartTimesOut(t *testing.T) {
 	backend, _, _ := restartTestServer(t, func(int32) string { return "old" }, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })
-	tuiRestartTimeout = 500 * time.Millisecond
+	restartTimeout = 500 * time.Millisecond
 
 	err := backend.RestartDaemon(t.Context())
 

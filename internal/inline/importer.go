@@ -617,7 +617,7 @@ func (imp *Importer) persistMessage(ctx context.Context, stored *store.Message, 
 		RawFormat:      message.RawFormat,
 		PreserveLabels: true,
 		Recipients:     []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{senderID}, DisplayNames: []string{message.SenderName}}},
-		FTS:            &store.FTSDoc{Body: body, FromAddr: message.SenderName},
+		IndexStoredFTS: true,
 		Edited:         !message.EditedAt.IsZero(),
 	}
 	for _, ref := range refsSlice(attachments) {
