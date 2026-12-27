@@ -299,7 +299,9 @@ func TestSearchCmdHybridWarnings(t *testing.T) {
 			out := done()
 			require.NoError(t, err)
 			if asJSON {
-				var response struct{ Warnings []string }
+				var response struct {
+					Warnings []string `json:"warnings"`
+				}
 				require.NoError(t, json.Unmarshal([]byte(out), &response))
 				assert.Equal(t, []string{warning}, response.Warnings)
 			} else {

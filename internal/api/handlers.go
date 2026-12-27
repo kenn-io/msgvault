@@ -1442,25 +1442,8 @@ func (s *Server) executeFTSSearch(
 	offset, page, pageSize int,
 	responseMode, fallbackReason string,
 ) {
-	var (
-		messages []store.APIMessage
-		total    int64
-		err      error
-	)
-	if !parsedQuery.IsEmpty() || parsedQuery.HasOperators() {
-		messages, total, err = s.searchMessages(r.Context(), parsedQuery, offset, pageSize)
-	}
-	if err != nil {
-		s.writeSearchFailure(w, searchText, err)
-		return
-	}
-
-	summaries := make([]MessageSummary, len(messages))
-	for i, m := range messages {
-		summaries[i] = toMessageSummary(m)
-	}
-
-	if !s.maskMessageSummaries(w, r, summaries, nil) {
+	summaries, total, ok := s.searchSummaries(w, r, searchText, parsedQuery, offset, pageSize)
+	if !ok {
 		return
 	}
 	writeJSON(w, http.StatusOK, SearchResult{
@@ -1476,21 +1459,33 @@ func (s *Server) executeFTSSearch(
 	})
 }
 
-func (s *Server) searchMessages(
-	ctx context.Context, parsed *search.Query, offset, limit int,
-) ([]store.APIMessage, int64, error) {
-	if searcher, ok := s.store.(ctxMessageSearcher); ok {
-		return searcher.SearchMessagesQueryContext(ctx, parsed, offset, limit)
+func (s *Server) searchSummaries(
+	w http.ResponseWriter, r *http.Request, text string, parsed *search.Query, offset, limit int,
+) ([]MessageSummary, int64, bool) {
+	var (
+		messages []store.APIMessage
+		total    int64
+		err      error
+	)
+	if !parsed.IsEmpty() || parsed.HasOperators() {
+		if searcher, ok := s.store.(ctxMessageSearcher); ok {
+			messages, total, err = searcher.SearchMessagesQueryContext(r.Context(), parsed, offset, limit)
+		} else {
+			messages, total, err = s.store.SearchMessagesQuery(parsed, offset, limit)
+		}
 	}
-	return s.store.SearchMessagesQuery(parsed, offset, limit)
-}
-
-func (s *Server) writeSearchFailure(w http.ResponseWriter, searchText string, err error) {
-	if s.writeIfContextError(w, err) {
-		return
+	if err != nil {
+		if !s.writeIfContextError(w, err) {
+			s.logger.Error("search failed", "query", text, "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Search failed")
+		}
+		return nil, 0, false
 	}
-	s.logger.Error("search failed", "query", searchText, "error", err)
-	writeError(w, http.StatusInternalServerError, "internal_error", "Search failed")
+	summaries := make([]MessageSummary, len(messages))
+	for i, m := range messages {
+		summaries[i] = toMessageSummary(m)
+	}
+	return summaries, total, s.maskMessageSummaries(w, r, summaries, nil)
 }
 
 func parseSearchQueryRequest(r *http.Request, queryText string) *search.Query {
@@ -1627,16 +1622,8 @@ func (s *Server) answerWithoutTextSearch(
 	}
 	start := time.Now()
 	parsed = query.MergeFilterIntoQuery(parsed, query.MessageFilter{ConversationID: conversationID})
-	messages, total, err := s.searchMessages(r.Context(), parsed, offset, pageSize)
-	if err != nil {
-		s.writeSearchFailure(w, q, err)
-		return
-	}
-	summaries := make([]MessageSummary, len(messages))
-	for i, m := range messages {
-		summaries[i] = toMessageSummary(m)
-	}
-	if !s.maskMessageSummaries(w, r, summaries, nil) {
+	summaries, total, ok := s.searchSummaries(w, r, q, parsed, offset, pageSize)
+	if !ok {
 		return
 	}
 	items := make([]hybridSearchItem, len(summaries))
