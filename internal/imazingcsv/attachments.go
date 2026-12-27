@@ -185,6 +185,7 @@ func matchCSVDirFiles(files []string, plans []*plannedMessage) map[*plannedMessa
 		if plan.row.Attachment == "" {
 			continue
 		}
+		claims[plan.row.Attachment]++ // A row that names a file outright owns it.
 		dated := datedFiles(files, plan.row, oneChat)
 		for _, name := range dated {
 			claims[name]++

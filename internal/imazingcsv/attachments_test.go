@@ -214,6 +214,13 @@ func TestMatchCSVDirFiles(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("exact name beats a dated match", func(t *testing.T) {
+		short := &plannedMessage{row: Row{MessageDate: "2024-06-01 12:00:00", Attachment: "photo.jpg"}}
+		full := &plannedMessage{row: Row{MessageDate: "2024-06-01 12:05:00", Attachment: prefix + "photo.jpg"}}
+		matches := matchCSVDirFiles([]string{prefix + "photo.jpg"}, []*plannedMessage{short, full})
+		assert.Equal(t, map[*plannedMessage]string{full: prefix + "photo.jpg"}, matches)
+	})
 }
 
 func TestMatchCSVDirFilesChatLabel(t *testing.T) {
