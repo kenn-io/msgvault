@@ -32,14 +32,55 @@ func graniteEmbeddings(e vector.EmbeddingsConfig) (vector.EmbeddingsConfig, erro
 	return e, nil
 }
 
+// A user who revoked built-in consent but still uses Ollama must keep
+// searching through Ollama until they explicitly grant consent again.
+func builtinPersonConsentRevoked(ctx context.Context, st personProviderStore, cfg vector.Config) (bool, error) {
+	if cfg.Embeddings.LocalOnly || !stockBuiltinNomic(cfg.Embeddings) {
+		return false, nil
+	}
+	exact, err := cfg.ExactSemanticPersonEmbeddingProfile()
+	if err != nil {
+		return false, nil //nolint:nilerr // An invalid policy cannot have an active grant.
+	}
+	active, err := st.HasActivePersonSemanticEmbeddingConsent(ctx, exact.Fingerprint)
+	if err != nil || !active {
+		return false, err
+	}
+	profiles, err := st.ListPersonSemanticEmbeddingProfiles(ctx)
+	if err != nil {
+		return false, err
+	}
+	revoked := false
+	for _, profile := range profiles {
+		if !profile.LocalOnly || profile.RetentionPosture != exact.RetentionPosture || profile.TrainingPosture != exact.TrainingPosture {
+			continue
+		}
+		status, err := st.GetPersonSemanticEmbeddingConsentStatus(ctx, profile.Fingerprint)
+		if err != nil || status.Active {
+			return false, err
+		}
+		revoked = revoked || status.LastRevoked != nil
+	}
+	return revoked, nil
+}
+
+func carryStartupPersonConsent(ctx context.Context, st personProviderStore, cfg vector.Config) error {
+	revoked, err := builtinPersonConsentRevoked(ctx, st, cfg)
+	if err != nil || revoked {
+		return err
+	}
+	return carryLocalPersonConsent(ctx, st, cfg)
+}
+
 func carryLocalPersonConsent(ctx context.Context, st personProviderStore, cfg vector.Config) error {
-	if !cfg.Embeddings.LocalOnly {
+	if !cfg.Embeddings.LocalOnly && !stockBuiltinNomic(cfg.Embeddings) {
 		return nil
 	}
 	exact, err := cfg.ExactSemanticPersonEmbeddingProfile()
 	if err != nil {
 		return nil //nolint:nilerr // An invalid policy cannot have an active grant.
 	}
+	cfg.Embeddings.LocalOnly = true // Stock Ollama setups move to the built-in model.
 	local, err := cfg.SemanticPersonEmbeddingProfile()
 	if err != nil {
 		return nil //nolint:nilerr // An invalid local profile cannot receive a grant.
@@ -48,10 +89,14 @@ func carryLocalPersonConsent(ctx context.Context, st personProviderStore, cfg ve
 	if err != nil || !active {
 		return err
 	}
-	if _, err := st.EnsurePersonSemanticEmbeddingProfile(ctx, local); err != nil {
+	return grantPersonSemanticConsent(ctx, st, local)
+}
+
+func grantPersonSemanticConsent(ctx context.Context, st personProviderStore, profile vector.SemanticPersonEmbeddingProfile) error {
+	if _, err := st.EnsurePersonSemanticEmbeddingProfile(ctx, profile); err != nil {
 		return err
 	}
-	_, _, err = st.GrantPersonSemanticEmbeddingConsent(ctx, local.Fingerprint, personProviderConsentActor)
+	_, _, err := st.GrantPersonSemanticEmbeddingConsent(ctx, profile.Fingerprint, personProviderConsentActor)
 	return err
 }
 

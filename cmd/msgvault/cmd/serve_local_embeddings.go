@@ -219,12 +219,8 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 			if err := checkNemotronBackend(loaded); err != nil {
 				return err
 			}
-		}
-		if nemotron && !recovery {
-			// An invalid policy cannot have a matching consent; disabled people
-			// search commonly has no retention or training posture configured.
-			profile, profileErr := loaded.Vector.SemanticPersonEmbeddingProfile()
-			if profileErr == nil {
+			// Disabled people search may have no policy.
+			if profile, err := loaded.Vector.SemanticPersonEmbeddingProfile(); !recovery && err == nil {
 				active, err := c.store.HasActivePersonSemanticEmbeddingConsent(ctx, profile.Fingerprint)
 				if err != nil {
 					return fmt.Errorf("check people search consent: %w", err)
@@ -232,6 +228,10 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 				if active {
 					return errNemotronPeopleConsent
 				}
+			}
+		} else if !recovery {
+			if revoked, err := builtinPersonConsentRevoked(ctx, c.store, loaded.Vector); err != nil || revoked {
+				return err
 			}
 		}
 		err := c.migrateTextIndex(ctx, report, snapshot, loaded, marker, recovery)

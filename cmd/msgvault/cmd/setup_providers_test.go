@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +22,7 @@ import (
 	"go.kenn.io/docbank/document/voyage/voyagetest"
 	"go.kenn.io/kit/agentsetup"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -1418,11 +1418,7 @@ func TestSetupProvidersLocalSkipsVoyage(t *testing.T) {
 			f.writeVisualManifest(t, filepath.Join(f.dir, setupVoyageManifestName), voyage.CapabilityQueryText)
 			output, err := f.run(t, "providers", "--local-embeddings")
 			require.NoError(t, err, output)
-			if enabled {
-				assert.Contains(t, output, "msgvault setup providers to finish setting up Voyage picture search")
-			} else {
-				assert.Contains(t, output, "msgvault setup providers to enable Voyage picture search")
-			}
+			assert.Contains(t, output, "msgvault setup providers to set up Voyage picture search")
 			loaded := f.load(t)
 			assert.True(t, loaded.Vector.Embeddings.LocalOnly)
 			assert.Equal(t, enabled, loaded.Vector.Multimodal.Enabled)
@@ -2214,7 +2210,7 @@ func nomicBuiltinConfig(mutate func(*vector.EmbeddingsConfig)) *config.Config {
 }
 
 func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
-	supported := runtime.GOOS != "darwin" || runtime.GOARCH != "amd64"
+	_, bundleErr := embedassets.CurrentBundleAsset()
 	info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
 	require.True(t, ok)
 	for _, tc := range []struct {
@@ -2225,8 +2221,8 @@ func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 	}{
 		{"fresh setup", config.NewDefaultConfig(), false, true},
 		{"enabled stock Nomic", nomicBuiltinConfig(nil), true, false},
-		{"Ollama localhost", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.LocalOnly, e.Endpoint = false, "http://localhost:11434/v1" }), supported, false},
-		{"Ollama IPv4", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.LocalOnly, e.Endpoint = false, "http://127.0.0.1:11434/v1" }), supported, false},
+		{"Ollama localhost", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.LocalOnly, e.Endpoint = false, "http://localhost:11434/v1" }), bundleErr == nil, false},
+		{"Ollama IPv4", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.LocalOnly, e.Endpoint = false, "http://127.0.0.1:11434/v1" }), bundleErr == nil, false},
 		{"custom port", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.LocalOnly, e.Endpoint = false, "http://localhost:11435/v1" }), false, false},
 		{"Ollama prefix", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) {
 			e.LocalOnly, e.Endpoint, e.QueryPrefix = false, "http://localhost:11434/v1", "find: "

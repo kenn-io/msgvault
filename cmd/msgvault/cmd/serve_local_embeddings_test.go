@@ -1531,63 +1531,159 @@ func TestGraniteMigrationPublishesBeforeMarkerCleanup(t *testing.T) {
 }
 
 func TestGraniteMigrationFromOllama(t *testing.T) {
-	t.Run("activation failure", func(t *testing.T) { testGraniteMigrationFromOllama(t, false) })
-	t.Run("interrupted after activation", func(t *testing.T) { testGraniteMigrationFromOllama(t, true) })
-}
-
-func testGraniteMigrationFromOllama(t *testing.T, interrupt bool) {
-	t.Helper()
 	if _, err := embedassets.CurrentBundleAsset(); err != nil {
 		t.Skip("no built-in bundle on this platform")
 	}
-	f := stockNomicFixture(t)
-	path := f.cfg.ConfigFilePath()
-	snapshot, err := config.ReadConfigFile(path)
-	require.NoError(t, err)
-	const endpoint = "http://localhost:11434/v1"
-	saved, err := config.EditConfigTables(path, snapshot.ETag, []config.TableEdit{
-		{Path: []string{"vector", "embeddings"}, Values: map[string]any{"endpoint": endpoint, "local_only": false}},
-		{Path: []string{"vector", "people"}, Values: map[string]any{"enabled": true, "retention_posture": "zero_data_retention", "training_posture": "no_training"}},
-	})
-	require.NoError(t, err)
-	loaded, err := f.cfg.ReloadConfigFile(saved)
-	require.NoError(t, err)
-	profile, err := loaded.Vector.SemanticPersonEmbeddingProfile()
-	require.NoError(t, err)
-	_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, profile)
-	require.NoError(t, err)
-	_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
-	require.NoError(t, err)
-	report := func(api.LocalEmbeddingsStatus) {}
-	if interrupt {
-		f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
-			require.NoError(t, f.runner.RunCLICommand(ctx, req, emit))
-			return errors.New("interrupted after activation")
+	for _, tc := range []struct {
+		name, consent     string
+		interrupt, active bool
+	}{
+		{"activation failure", "before", false, true},
+		{"interrupted after activation", "before", true, true},
+		{"revoked after failure", "revoked", false, false},
+		{"granted during build", "during", false, true},
+		{"never granted", "", false, false},
+		{"built-in revoked", "stay", false, true},
+		{"built-in revoked then granted again", "renew", false, true},
+		{"built-in revoked under other retention", "retention", false, true},
+		{"built-in revoked under other training", "training", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := stockNomicFixture(t)
+			path := f.cfg.ConfigFilePath()
+			snapshot, err := config.ReadConfigFile(path)
+			require.NoError(t, err)
+			const endpoint = "http://localhost:11434/v1"
+			saved, err := config.EditConfigTables(path, snapshot.ETag, []config.TableEdit{
+				{Path: []string{"vector", "embeddings"}, Values: map[string]any{"endpoint": endpoint, "local_only": false}},
+				{Path: []string{"vector", "people"}, Values: map[string]any{"enabled": true, "retention_posture": "zero_data_retention", "training_posture": "no_training"}},
+			})
+			require.NoError(t, err)
+			loaded, err := f.cfg.ReloadConfigFile(saved)
+			require.NoError(t, err)
+			participantID, err := f.store.EnsureParticipantByIdentifier("email", "person@example.test", "Synthetic Person")
+			require.NoError(t, err)
+			person, _, err := f.store.CreatePersonFromParticipantContext(f.ctx, participantID)
+			require.NoError(t, err)
+			deps := localPersonProviderDeps(personProviderTestConfig(), f.store, nil)
+			deps.vectorConfig = func() vector.Config { return loaded.Vector }
+			provider := func(args ...string) {
+				_, err := executePersonProviderCommand(t, deps, append(args, "--semantic-embeddings")...)
+				require.NoError(t, err)
+			}
+			grant := func(profile vector.SemanticPersonEmbeddingProfile, err error) {
+				t.Helper()
+				require.NoError(t, err)
+				_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, profile)
+				require.NoError(t, err)
+				_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
+				require.NoError(t, err)
+			}
+			if tc.consent != "" && tc.consent != "during" {
+				grant(loaded.Vector.SemanticPersonEmbeddingProfile())
+			}
+			report := func(api.LocalEmbeddingsStatus) {}
+			switch tc.consent {
+			case "stay", "renew", "retention", "training":
+				builtin := loaded.Vector
+				builtin.Embeddings.LocalOnly, builtin.Embeddings.Endpoint = true, ""
+				if tc.consent == "retention" {
+					builtin.People.RetentionPosture = "other retention"
+				}
+				if tc.consent == "training" {
+					builtin.People.TrainingPosture = "other training"
+				}
+				legacy, err := builtin.ExactSemanticPersonEmbeddingProfile()
+				grant(legacy, err)
+				_, err = f.store.RevokePersonSemanticEmbeddingConsent(f.ctx, legacy.Fingerprint, "test")
+				require.NoError(t, err)
+			}
+			if tc.consent == "stay" || tc.consent == "renew" {
+				// Keep the stock destination in the consent and route requests to the fixture.
+				transport := http.DefaultTransport
+				http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
+					r := req.Clone(req.Context())
+					r.URL.Host = f.endpoint.Listener.Addr().String()
+					return transport.RoundTrip(r)
+				})
+				t.Cleanup(func() { http.DefaultTransport = transport })
+				f.handle.CloseFeatures(f.state.logger)
+				f.cfg, f.state.cfg = loaded, loaded
+				f.start(t)
+				for range 2 {
+					require.NoError(t, carryStartupPersonConsent(f.ctx, f.store, loaded.Vector))
+					require.NoError(t, f.controller.Start(f.ctx, report))
+					_, current, err := f.controller.settledSettings(f.ctx)
+					require.NoError(t, err)
+					require.Equal(t, endpoint, current.Vector.Embeddings.Endpoint)
+					require.False(t, current.Vector.Embeddings.LocalOnly)
+					profiles, err := f.store.ListPersonSemanticEmbeddingProfiles(f.ctx)
+					require.NoError(t, err)
+					for _, profile := range profiles {
+						if profile.LocalOnly {
+							active, err := f.store.HasActivePersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint)
+							require.NoError(t, err)
+							require.False(t, active)
+						}
+					}
+					people, err := f.handle.vf.PersonSearchEngine.Search(f.ctx, "synthetic person", 5, 0)
+					require.NoError(t, err)
+					require.Len(t, people, 1)
+					assert.Equal(t, person.ID, people[0].Person.ID)
+				}
+				if tc.consent == "stay" {
+					return
+				}
+				provider("consent", "--yes")
+			}
+			require.NoError(t, carryStartupPersonConsent(f.ctx, f.store, loaded.Vector))
+			if tc.consent == "before" || tc.consent == "revoked" {
+				f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+					if tc.interrupt {
+						require.NoError(t, f.runner.RunCLICommand(ctx, req, emit))
+					} else {
+						require.NoError(t, api.BeforeActivation(ctx)(ctx))
+					}
+					return errors.New("migration failed")
+				})
+				require.ErrorContains(t, f.controller.Start(f.ctx, report), "migration failed")
+				if !tc.interrupt {
+					_, restored, err := f.controller.settledSettings(f.ctx)
+					require.NoError(t, err)
+					assert.Equal(t, endpoint, restored.Vector.Embeddings.Endpoint)
+					assert.False(t, restored.Vector.Embeddings.LocalOnly)
+					if tc.consent == "revoked" {
+						provider("revoke")
+					}
+					require.NoError(t, carryStartupPersonConsent(f.ctx, f.store, restored.Vector))
+				}
+			}
+			f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+				if tc.consent == "during" {
+					provider("consent", "--yes")
+				}
+				return f.runner.RunCLICommand(ctx, req, emit)
+			})
+			require.NoError(t, f.controller.Start(f.ctx, report))
+			_, migrated, err := f.controller.settledSettings(f.ctx)
+			require.NoError(t, err)
+			assert.True(t, migrated.Vector.Embeddings.LocalOnly)
+			assert.Empty(t, migrated.Vector.Embeddings.Endpoint)
+			people, err := f.handle.vf.PersonSearchEngine.Search(f.ctx, "synthetic person", 5, 0)
+			if !tc.active {
+				require.ErrorIs(t, err, vector.ErrSemanticPersonEmbeddingConsentRequired)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, people, 1)
+			assert.Equal(t, person.ID, people[0].Person.ID)
+			deps.vectorConfig = func() vector.Config { return migrated.Vector }
+			provider("revoke")
+			require.NoError(t, carryLocalPersonConsent(f.ctx, f.store, loaded.Vector))
+			_, err = f.handle.vf.PersonSearchEngine.Search(f.ctx, "synthetic person", 5, 0)
+			require.ErrorIs(t, err, vector.ErrSemanticPersonEmbeddingConsentRequired)
 		})
-		require.ErrorContains(t, f.controller.Start(f.ctx, report), "interrupted after activation")
-	} else {
-		f.controller.runner = migrationRunnerFunc(func(ctx context.Context, _ api.CLIRunRequest, _ func(api.CLIRunEvent) error) error {
-			require.NoError(t, api.BeforeActivation(ctx)(ctx))
-			return errors.New("activation failed")
-		})
-
-		require.ErrorContains(t, f.controller.Start(f.ctx, report), "activation failed")
-		_, restored, err := f.controller.settledSettings(f.ctx)
-		require.NoError(t, err)
-		assert.Equal(t, "http://localhost:11434/v1", restored.Vector.Embeddings.Endpoint)
-		assert.False(t, restored.Vector.Embeddings.LocalOnly)
 	}
-	f.controller.runner = f.runner
-	require.NoError(t, f.controller.Start(f.ctx, report))
-	_, migrated, err := f.controller.settledSettings(f.ctx)
-	require.NoError(t, err)
-	assert.True(t, migrated.Vector.Embeddings.LocalOnly)
-	assert.Empty(t, migrated.Vector.Embeddings.Endpoint)
-	local, err := migrated.Vector.SemanticPersonEmbeddingProfile()
-	require.NoError(t, err)
-	active, err := f.store.HasActivePersonSemanticEmbeddingConsent(f.ctx, local.Fingerprint)
-	require.NoError(t, err)
-	assert.False(t, active)
 }
 
 func TestGraniteMigrationLeavesOtherProvidersAlone(t *testing.T) {
