@@ -2,7 +2,6 @@ package discord
 
 import (
 	"context"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -327,52 +326,39 @@ func TestDiscoverCatalogSelectsArchiveFailures(t *testing.T) {
 	}
 }
 
-func TestDiscoverCatalogRejectsActiveThreadsWithoutAuthoritativeParents(t *testing.T) {
-	tests := []struct {
-		name       string
-		parentData map[string]any
-	}{
-		{name: "missing parent ID", parentData: map[string]any{}},
-		{name: "unknown parent ID", parentData: map[string]any{"parent_id": "999"}},
-	}
+func TestDiscoverCatalogRejectsActiveThreadWithoutParentID(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/guilds/201/threads/active" {
+			malformed := map[string]any{
+				"id": "451", "guild_id": "201", "type": 11, "name": "malformed",
+				"thread_metadata": map[string]any{"archived": false, "archive_timestamp": "2026-07-19T00:00:00Z"},
+			}
+			writeDiscordJSON(w, http.StatusOK, map[string]any{"threads": []map[string]any{
+				{"id": "450", "guild_id": "201", "parent_id": "301", "type": 11, "name": "valid", "thread_metadata": map[string]any{"archived": false, "archive_timestamp": "2026-07-19T00:00:00Z"}},
+				malformed,
+			}})
+			return
+		}
+		serveMinimalCatalog(w, request)
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(server.URL, "test-token")
+	require.NoError(err)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-				if request.URL.Path == "/guilds/201/threads/active" {
-					malformed := map[string]any{
-						"id": "451", "guild_id": "201", "type": 11, "name": "malformed",
-						"thread_metadata": map[string]any{"archived": false, "archive_timestamp": "2026-07-19T00:00:00Z"},
-					}
-					maps.Copy(malformed, tt.parentData)
-					writeDiscordJSON(w, http.StatusOK, map[string]any{"threads": []map[string]any{
-						{"id": "450", "guild_id": "201", "parent_id": "301", "type": 11, "name": "valid", "thread_metadata": map[string]any{"archived": false, "archive_timestamp": "2026-07-19T00:00:00Z"}},
-						malformed,
-					}})
-					return
-				}
-				serveMinimalCatalog(w, request)
-			}))
-			t.Cleanup(server.Close)
-			client, err := NewClient(server.URL, "test-token")
-			require.NoError(err)
+	result, err := DiscoverCatalog(t.Context(), client, "201", config.DiscordGuildConfig{}, nil, false)
 
-			result, err := DiscoverCatalog(t.Context(), client, "201", config.DiscordGuildConfig{}, nil, false)
-
-			require.Error(err)
-			byID := catalogContainersByID(result.Containers)
-			assert.Contains(byID, "301")
-			assert.Contains(byID, "450", "valid active threads survive a malformed sibling")
-			assert.NotContains(byID, "451")
-			require.Len(result.Issues, 1)
-			assert.Equal(CatalogScopeActiveThreads, result.Issues[0].Scope)
-			assert.Equal(CatalogIssueMalformedPage, result.Issues[0].Kind)
-			assert.True(result.Issues[0].Fatal)
-			require.ErrorIs(result.Issues[0].Err, ErrMalformedCatalog)
-		})
-	}
+	require.Error(err)
+	byID := catalogContainersByID(result.Containers)
+	assert.Contains(byID, "301")
+	assert.Contains(byID, "450", "valid active threads survive a malformed sibling")
+	assert.NotContains(byID, "451")
+	require.Len(result.Issues, 1)
+	assert.Equal(CatalogScopeActiveThreads, result.Issues[0].Scope)
+	assert.Equal(CatalogIssueMalformedPage, result.Issues[0].Kind)
+	assert.True(result.Issues[0].Fatal)
+	require.ErrorIs(result.Issues[0].Err, ErrMalformedCatalog)
 }
 
 func TestDiscoverCatalogRejectsArchivedThreadWithMismatchedEndpointParent(t *testing.T) {

@@ -20,6 +20,7 @@ func TestPublicChannelCatalogExcludesPrivateThreadsAndOtherParents(t *testing.T)
 		{ID: "401", ParentID: "301", Type: channelTypePublicThread},
 		{ID: "402", ParentID: "301", Type: channelTypePrivateThread},
 		{ID: "403", ParentID: "302", Type: channelTypePublicThread},
+		{ID: "406", ParentID: "309", Type: channelTypePublicThread},
 	}
 	var queriedParents []string
 	peer.archiveHook = func(parent string, private bool, _ ArchiveCursor) (ThreadPage, error) {
@@ -30,7 +31,7 @@ func TestPublicChannelCatalogExcludesPrivateThreadsAndOtherParents(t *testing.T)
 			{ID: "405", ParentID: parent, Type: channelTypePrivateThread, ThreadMetadata: &ThreadMetadata{Archived: true, ArchiveTimestamp: time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)}},
 		}}, nil
 	}
-	catalog, err := discoverCatalog(t.Context(), peer, "200", config.DiscordGuildConfig{Include: []string{"301"}}, nil,
+	catalog, err := discoverCatalog(t.Context(), peer, "200", config.DiscordGuildConfig{Include: []string{"301", "309"}}, nil,
 		catalogScan{full: true, publicOnly: true})
 	require.NoError(err)
 	assert.Equal([]string{"301"}, queriedParents)
