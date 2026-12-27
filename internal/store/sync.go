@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store/syncstatus"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -1101,6 +1104,38 @@ func (s *Store) PinSyncHandoffCursorContext(ctx context.Context, syncID int64, c
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		return write(boundQuerier{ctx: ctx, q: tx})
 	})
+}
+
+// ImportError identifies an item left out of a local import.
+type ImportError struct {
+	Name string
+	Err  error
+}
+
+func (f ImportError) Error() string {
+	message := f.Err.Error()
+	if e, ok := errors.AsType[*os.PathError](f.Err); ok {
+		message = strings.Replace(message, e.Error(), e.Err.Error(), 1)
+	} else if e, ok := errors.AsType[*os.LinkError](f.Err); ok {
+		message = strings.Replace(message, e.Error(), e.Err.Error(), 1)
+	}
+	if f.Name == "" {
+		return message
+	}
+	return f.Name + ": " + message
+}
+
+// RecordImportFailuresContext saves display-only failures outside mail retry phases.
+func (s *Store) RecordImportFailuresContext(ctx context.Context, syncID int64, failures []ImportError) error {
+	for _, failure := range failures {
+		if err := s.RecordSyncRunItemContext(ctx, SyncRunItem{
+			SyncRunID: syncID, SourceMessageID: uuid.NewString(), Phase: "import",
+			Status: SyncRunItemStatusError, ErrorKind: "import_error", ErrorMessage: textutil.SanitizeTerminal(failure.Error()),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RecordSyncRunItem records a per-item outcome. Gmail also uses acquisition
