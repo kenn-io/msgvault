@@ -103,3 +103,13 @@ func RegisterFold(ctx context.Context, db *sql.DB) error {
 	}
 	return nil
 }
+
+// DecimalText returns the exact plain-number text of a DECIMAL value scanned
+// from DuckDB. It reports false for any other value.
+func DecimalText(value any) (string, bool) {
+	decimal, ok := value.(duckdb.Decimal)
+	if !ok {
+		return "", false
+	}
+	return decimal.String(), true
+}

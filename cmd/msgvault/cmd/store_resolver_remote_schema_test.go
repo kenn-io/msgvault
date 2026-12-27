@@ -95,13 +95,13 @@ func newerMinorAPISchemaVersion(t *testing.T) string {
 	return fmt.Sprintf("%s.%d.0", parts[0], minor+1)
 }
 
-func TestOpenRemoteStoreSchemaMinorVersions(t *testing.T) {
+func TestOpenRemoteStoreSchemaVersions(t *testing.T) {
 	for _, tc := range []struct {
 		name, version, wantErr string
 	}{
 		{name: "same", version: api.APISchemaVersion},
 		{name: "newer minor", version: newerMinorAPISchemaVersion(t)},
-		{name: "older minor", version: "5.1.0", wantErr: `daemon API schema version "5.1.0" is older than this CLI's`},
+		{name: "previous major", version: "5.155.0", wantErr: `daemon API schema version "5.155.0" is incompatible`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			healthRequests, testCtx := remoteSchemaStub(t, func(w http.ResponseWriter) {
@@ -195,6 +195,13 @@ func TestOpenRemoteStoreSurfacesHealthProbeFailure(t *testing.T) {
 	require.ErrorContains(err, "verify remote daemon API schema version")
 }
 
+func TestAPISchemaCompatibilityWithinOneMajor(t *testing.T) {
+	require.NoError(t, compareAPISchemas("6.4.0", "6.4.0"))
+	require.NoError(t, compareAPISchemas("6.10.0", "6.4.0"))
+	require.ErrorContains(t, compareAPISchemas("6.3.0", "6.4.0"),
+		`daemon API schema version "6.3.0" is older than this CLI's API schema 6.4.0`)
+}
+
 func TestDaemonRuntimeCompatibilityRejectsLegacyRecordWithoutSchemaVersion(t *testing.T) {
 	require := require.New(t)
 
@@ -206,13 +213,9 @@ func TestDaemonRuntimeCompatibilityRejectsLegacyRecordWithoutSchemaVersion(t *te
 	require.ErrorContains(err, "does not report an API schema version")
 	require.ErrorContains(err, "upgrade the daemon")
 
-	previousMajor := &DaemonRuntime{API: daemonAPIVersion, APISchemaVersion: "4.1.0"}
+	previousMajor := &DaemonRuntime{API: daemonAPIVersion, APISchemaVersion: "5.155.0"}
 	require.ErrorContains(daemonRuntimeCompatibilityError(previousMajor),
-		`daemon API schema version "4.1.0" is incompatible`)
-
-	olderMinor := &DaemonRuntime{API: daemonAPIVersion, APISchemaVersion: "5.1.0"}
-	require.ErrorContains(daemonRuntimeCompatibilityError(olderMinor),
-		`daemon API schema version "5.1.0" is older than this CLI's`)
+		`daemon API schema version "5.155.0" is incompatible`)
 
 	newerMinor := &DaemonRuntime{API: daemonAPIVersion, APISchemaVersion: newerMinorAPISchemaVersion(t)}
 	require.NoError(daemonRuntimeCompatibilityError(newerMinor))

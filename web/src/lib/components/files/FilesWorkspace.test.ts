@@ -5,7 +5,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createCaptureClient } from '../../telemetry/capture.test-support';
-import { visualReadinessKey } from '../../search/visual-ready.svelte';
+import { VisualReadiness, visualReadinessKey } from '../../search/visual-ready.svelte';
 import { IntegrationReadiness } from '../../kata/kata-ready.svelte';
 import FilesWorkspace from './FilesWorkspace.svelte';
 import FileViewer from './FileViewer.svelte';
@@ -116,6 +116,56 @@ describe('FilesWorkspace', () => {
     await fireEvent.change(screen.getByLabelText('Query image'), { target: { files: [file] } });
     await waitFor(() => expect(events.filter(event => event.event === 'error_shown')).toEqual([failure, failure]));
   });
+  it('shows ordinary matches and why while the built-in model gets ready, then retries on Enter', async () => {
+    const notice = 'Downloading photo models (about 650 MB). Search again once ready.';
+    const bodies: Array<{ visual_query?: string; cursor?: string }> = [];
+    let ready = false;
+    const client = createAPIClient(async (input) => {
+      const request = input as Request;
+      if (request.url.endsWith('/multimodal/status')) return Response.json({ local: true });
+      const body = JSON.parse(await request.clone().text()) as { visual_query?: string; cursor?: string };
+      bodies.push(body);
+      if (body.visual_query) {
+        if (!ready) return Response.json({ error: 'visual_search_not_ready', message: notice }, { status: 503 });
+        const result = response();
+        return Response.json({ ...result, files: [{ ...result.files[0], filename: 'beach.jpg' }] });
+      }
+      const result = response();
+      if (body.cursor) return Response.json({ ...result, files: [{ ...result.files[0], id: 8, key: 'file:8', filename: 'second.pdf' }], total_count: 2 });
+      return Response.json({ ...result, total_count: 2, next_cursor: 'page-2' });
+    });
+    const readiness = new VisualReadiness(client);
+    render(FilesWorkspace, {
+      props: { client, predicate: { filters: [], presentation: 'table' }, sort: { field: 'occurred_at', direction: 'desc' } },
+      context: new Map([[visualReadinessKey, readiness]])
+    });
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Visual search' }));
+    expect(screen.queryByLabelText('Query image')).toBeNull();
+    expect(screen.queryByText('Visual query')).toBeNull();
+    const download = 'Downloads any missing photo models (about 650 MB).';
+    expect(screen.getByText(download)).toBeDefined();
+    expect(screen.queryByText('The query is sent to the configured visual embedding provider.')).toBeNull();
+
+    const query = screen.getByRole('searchbox', { name: 'Search attachment pixels' });
+    await fireEvent.input(query, { target: { value: 'dog on the beach' } });
+    await fireEvent.keyDown(query, { key: 'Enter' });
+    await screen.findByText(`${notice} Showing files that match your other filters.`);
+    expect(screen.queryByText(download)).toBeNull();
+    await screen.findByText('fixture.pdf');
+
+    const grid = screen.getByRole('grid', { name: 'Files results' });
+    await fireEvent.keyDown(grid, { key: 'PageDown' });
+    await screen.findByText('second.pdf');
+    expect(bodies.at(-1)?.cursor).toBe('page-2');
+    expect(bodies.at(-1)?.visual_query).toBeUndefined();
+
+    ready = true;
+    await fireEvent.keyDown(query, { key: 'Enter' });
+    await screen.findByText('beach.jpg');
+    expect(screen.queryByText(`${notice} Showing files that match your other filters.`)).toBeNull();
+    readiness.dispose();
+  });
+
   async function visualSearchBox() {
     const bodies: string[] = [];
     const client = createAPIClient(async (input) => {

@@ -20089,7 +20089,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.155.0
+  version: 6.0.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -30079,7 +30079,7 @@ paths:
           description: Error
       security:
         - apiKey: []
-      summary: Consent and run one bounded visual attachment embedding pass
+      summary: Start photo model setup or run one visual attachment embedding pass
       tags:
         - API
   /api/v1/multimodal/retire:

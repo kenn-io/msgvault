@@ -8561,7 +8561,7 @@ var errRawNeedsAttributionLock = errors.New("raw write replaces MIME and needs t
 // AttachmentPathsUniqueToSource returns local content and thumbnail paths for
 // blobs referenced by sourceID and by no other source. Sharing is checked
 // across both hash columns: a content blob used as another source's thumbnail
-// (or vice versa) is preserved. Call this before RemoveSource so the cascade
+// (or vice versa) is preserved. Call this before removing the source so the cascade
 // has not run yet.
 func (s *Store) AttachmentPathsUniqueToSource(sourceID int64) ([]string, error) {
 	rows, err := s.db.Query(`

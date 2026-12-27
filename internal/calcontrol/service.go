@@ -244,12 +244,42 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 	}
 	input := r.Event
 	var existing *gcal.Event
+	var selected gcal.Event
 	if r.Action != actionCreate {
 		existing, err = s.Client.GetEvent(ctx, cal.ID, r.EventID)
 		if err != nil {
 			return nil, fmt.Errorf("read event: %w", err)
 		}
-		existing, err = s.selectScope(ctx, cal, *existing, r)
+		selected = *existing
+		existing, err = s.selectScope(ctx, cal, selected, r)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// Check guest permissions before validating times. Validation compares the
+	// request with event dates that the caller may lack permission to read.
+	invite := updates != "none" || (input.Attendees != nil) || len(r.AddAttendees) > 0 || r.Action == "respond"
+	// Deleting, moving, or editing invited events can change invitation state
+	// even when email notifications are suppressed with sendUpdates=none.
+	if existing != nil && hasGuestAttendee(existing.Attendees) {
+		invite = true
+	}
+	// A change to a whole series can also reach single occurrences that were
+	// edited to have guests of their own. The lookup is needed only when those
+	// guests would decide the outcome.
+	if !invite && existing != nil && len(existing.Recurrence) > 0 && r.Scope == "all" &&
+		s.authorize(cal.ID, account, true, true, grant) != nil {
+		if invite, err = s.occurrencesHaveGuests(ctx, cal.ID, existing.ID); err != nil {
+			return nil, err
+		}
+	}
+	if invite {
+		if err := s.authorize(cal.ID, account, true, true, grant); err != nil {
+			return nil, err
+		}
+	}
+	if r.Action == actionUpdate && r.Scope == "all" {
+		input, err = s.seriesPatch(ctx, cal, *existing, selected, r)
 		if err != nil {
 			return nil, err
 		}
@@ -280,26 +310,6 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 					return nil, err
 				}
 			}
-		}
-	}
-	invite := updates != "none" || (input.Attendees != nil) || len(r.AddAttendees) > 0 || r.Action == "respond"
-	// Deleting, moving, or editing invited events can change invitation state
-	// even when email notifications are suppressed with sendUpdates=none.
-	if existing != nil && hasGuestAttendee(existing.Attendees) {
-		invite = true
-	}
-	// A change to a whole series can also reach single occurrences that were
-	// edited to have guests of their own. The lookup is needed only when those
-	// guests would decide the outcome.
-	if !invite && existing != nil && len(existing.Recurrence) > 0 && r.Scope == "all" &&
-		s.authorize(cal.ID, account, true, true, grant) != nil {
-		if invite, err = s.occurrencesHaveGuests(ctx, cal.ID, existing.ID); err != nil {
-			return nil, err
-		}
-	}
-	if invite {
-		if err := s.authorize(cal.ID, account, true, true, grant); err != nil {
-			return nil, err
 		}
 	}
 	if r.Action == actionUpdate && len(r.AddAttendees) > 0 {

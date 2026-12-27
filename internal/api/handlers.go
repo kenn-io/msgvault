@@ -1777,8 +1777,9 @@ func (s *Server) executeHybridSearch(
 		if writeHydrationError(w, err) {
 			return "", true
 		}
-		s.logger.Warn("hydrate hybrid hits failed", "ids", len(hitIDs), "error", err)
-		summaries = nil
+		s.logger.Error("hydrate hybrid hits failed", "ids", len(hitIDs), "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "search failed")
+		return "", true
 	}
 	marked := make([]MessageSummary, len(summaries))
 	for i, m := range summaries {
@@ -2057,8 +2058,9 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 		if s.writeSearchDeadlineOrCancelError(ctx, w, err, "similar_search", "similar", scoped, limit, diag) {
 			return
 		}
-		s.logger.Warn("hydrate similar hits failed", "ids", len(wantIDs), "error", err)
-		summaries = nil
+		s.logger.Error("hydrate similar hits failed", "ids", len(wantIDs), "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "similar search failed")
+		return
 	}
 	byID := make(map[int64]APIMessage, len(summaries))
 	for _, msg := range summaries {
@@ -5665,7 +5667,7 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	part, ok := entry.Parts[cidParam]
+	part, ok := entry.Lookup(cidParam)
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "Inline part not found")
 		return

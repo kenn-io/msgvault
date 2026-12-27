@@ -341,15 +341,16 @@ func writeMeetingActions(command *cobra.Command, page *meetingcontent.ActionsPag
 		if row.Meeting.OccurredAt != nil {
 			date = row.Meeting.OccurredAt.In(days).Format("2006-01-02")
 		}
-		assignee := row.Action.AssigneeEmail
+		assignee := normalizeSearchTableText(row.Action.AssigneeEmail)
 		if assignee == "" {
-			assignee = row.Action.AssigneeName
+			assignee = normalizeSearchTableText(row.Action.AssigneeName)
 		}
 		if assignee == "" {
 			assignee = "-"
 		}
 		if _, err := fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n",
-			row.Meeting.Title, date, row.Action.Status, assignee, row.Action.Title); err != nil {
+			normalizeSearchTableText(row.Meeting.Title), date, row.Action.Status, assignee,
+			normalizeSearchTableText(row.Action.Title)); err != nil {
 			return fmt.Errorf("write meeting actions: %w", err)
 		}
 	}

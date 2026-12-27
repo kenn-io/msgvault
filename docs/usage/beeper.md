@@ -127,7 +127,7 @@ next sync that reads that chat retries it.
 | Flag | Default | Description |
 |---|---|---|
 | `--account` | all registered | Beeper accountID to sync (repeatable) |
-| `--limit` | `0` | Max messages per chat this run (limited backfills resume next run) |
+| `--limit` | `0` | Max messages per chat this run, checked after each page of about 20 (limited chats resume next run) |
 | `--full` | `false` | Ignore stored cursors and re-fetch every message (repairs rows in place) |
 | `--no-media` | `false` | Skip attachment downloads for this run |
 

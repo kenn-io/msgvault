@@ -8429,45 +8429,50 @@ func TestHandleStats_ContextErrorReturns503(t *testing.T) {
 	assert.Equal("query_timeout", resp.Error, "error code")
 }
 
-// TestHandleSearch_HybridHydrationContextErrorReturns503 verifies that a
-// canceled hydration on the hybrid path is surfaced as a structured 503
-// instead of a 200 with missing results.
-func TestHandleSearch_HybridHydrationContextErrorReturns503(t *testing.T) {
+// TestSearchReportsHydrationErrors verifies that hybrid and similar search
+// answer with an error when they cannot read their hits, instead of a 200 with
+// missing results.
+func TestSearchReportsHydrationErrors(t *testing.T) {
 	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-	store := &mockStore{
-		messages: []APIMessage{
-			{ID: 1, Subject: "first", From: "a@x", Snippet: "..."},
-		},
-		summariesErr: context.Canceled,
-	}
-	backend := &fakeVectorBackend{
-		active: &vector.Generation{
-			ID: 1, Model: "fake", Dimension: 4,
-			Fingerprint: "fake:4", State: vector.GenerationActive,
-		},
-		searchHits: []vector.Hit{{MessageID: 1, Score: 0.9, Rank: 1}},
-	}
-	engine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
-		ExpectedFingerprint: "fake:4", RRFK: 60, KPerSignal: 10,
-	})
-	srv := NewServerWithOptions(ServerOptions{
-		Config:       &config.Config{Server: config.ServerConfig{APIPort: 8080}},
-		Store:        store,
-		HybridEngine: engine,
-		Backend:      backend,
-		Logger:       testLogger(),
-	})
+	cfg := vector.Config{Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4}}
+	for _, path := range []string{"/api/v1/search?q=test&mode=vector", "/api/v1/search/similar?message_id=1&limit=2"} {
+		for _, tc := range []struct {
+			err    error
+			status int
+			code   string
+		}{
+			{context.Canceled, http.StatusServiceUnavailable, "query_canceled"},
+			{errors.New("disk I/O error"), http.StatusInternalServerError, "internal_error"},
+		} {
+			t.Run(tc.code+" "+path, func(t *testing.T) {
+				backend := &fakeVectorBackend{
+					active: &vector.Generation{
+						ID: 7, Model: "fake", Dimension: 4,
+						Fingerprint: cfg.GenerationFingerprint(), State: vector.GenerationActive,
+					},
+					loadVec:    []float32{1, 0, 0, 0},
+					searchHits: []vector.Hit{{MessageID: 1, Score: 1, Rank: 1}, {MessageID: 2, Score: 0.9, Rank: 2}},
+				}
+				srv := NewServerWithOptions(ServerOptions{
+					Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+					Store:  &mockStore{messages: []APIMessage{{ID: 1}, {ID: 2}}, summariesErr: tc.err},
+					HybridEngine: hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
+						ExpectedFingerprint: cfg.GenerationFingerprint(), RRFK: 60, KPerSignal: 10,
+					}),
+					VectorCfg: cfg,
+					Backend:   backend,
+					Logger:    testLogger(),
+				})
+				w := httptest.NewRecorder()
+				srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=test&mode=vector", nil)
-	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, req)
-
-	require.Equal(http.StatusServiceUnavailable, w.Code, "status (body: %s)", w.Body.String())
-	var resp ErrorResponse
-	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode")
-	assert.Equal("query_canceled", resp.Error, "error code")
+				require.Equal(t, tc.status, w.Code, w.Body.String())
+				var resp ErrorResponse
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+				assert.Equal(t, tc.code, resp.Error)
+			})
+		}
+	}
 }
 
 type deadlineMarksStore struct{ *mockStore }
@@ -8499,51 +8504,6 @@ func TestHandleSearch_MarksDeadlineReportsHydration(t *testing.T) {
 	assert.Equal(t, "query_timeout", resp.Error)
 	require.NotNil(t, resp.Details)
 	assert.Equal(t, "hydration", resp.Details.Phase)
-}
-
-// TestHandleSimilarSearch_HydrationContextErrorReturns503 verifies the similar
-// search path surfaces a canceled hydration as a structured 503.
-func TestHandleSimilarSearch_HydrationContextErrorReturns503(t *testing.T) {
-	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-	store := &mockStore{
-		messages: []APIMessage{
-			{ID: 1, Subject: "seed", From: "seed@example.com", Snippet: "..."},
-			{ID: 2, Subject: "second", From: "a@example.com", Snippet: "..."},
-		},
-		summariesErr: context.Canceled,
-	}
-	cfg := vector.Config{
-		Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
-	}
-	backend := &fakeVectorBackend{
-		active: &vector.Generation{
-			ID: 7, Model: "fake", Dimension: 4,
-			Fingerprint: cfg.GenerationFingerprint(), State: vector.GenerationActive,
-		},
-		loadVec: []float32{1, 0, 0, 0},
-		searchHits: []vector.Hit{
-			{MessageID: 1, Score: 1, Rank: 1},
-			{MessageID: 2, Score: 0.9, Rank: 2},
-		},
-	}
-	srv := NewServerWithOptions(ServerOptions{
-		Config:    &config.Config{Server: config.ServerConfig{APIPort: 8080}},
-		Store:     store,
-		VectorCfg: cfg,
-		Backend:   backend,
-		Logger:    testLogger(),
-	})
-
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search/similar?message_id=1&limit=2", nil)
-	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, req)
-
-	require.Equal(http.StatusServiceUnavailable, w.Code, "status (body: %s)", w.Body.String())
-	var resp ErrorResponse
-	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode")
-	assert.Equal("query_canceled", resp.Error, "error code")
 }
 
 // TestHandleSearch_HybridPoolSaturatedAlwaysEmitted regression-guards
@@ -8973,6 +8933,80 @@ func TestHandleMessageInline_ImagePNG(t *testing.T) {
 	assert.NotContains(cc, "public", "Cache-Control must not contain 'public'")
 	assert.Equal("inline", w.Header().Get("Content-Disposition"), "Content-Disposition")
 	assert.Equal(imgData, w.Body.Bytes(), "response body")
+}
+
+func TestHandleMessageInline_ReservedCharactersInContentID(t *testing.T) {
+	t.Parallel()
+	for _, cid := range []string{"part1.abc+def@x.example", "part1%20abc@x.example"} {
+		t.Run(cid, func(t *testing.T) {
+			t.Parallel()
+			engine := &querytest.MockEngine{
+				RawMessages: map[int64][]byte{1: rawMIMEWithInlineImage(cid, "image/png", []byte("png"))},
+			}
+			srv := newTestServerWithEngine(t, engine)
+
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, inlineURL(1, cid), nil))
+
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			assert.Equal(t, "png", w.Body.String())
+		})
+	}
+
+	t.Run("percent-encoded header matches unencoded cid fallback", func(t *testing.T) {
+		t.Parallel()
+		engine := &querytest.MockEngine{
+			RawMessages: map[int64][]byte{1: rawMIMEWithInlineImage("part1.abc%2Bdef@x.example", "image/png", []byte("encoded-png"))},
+		}
+		srv := newTestServerWithEngine(t, engine)
+
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, inlineURL(1, "part1.abc+def@x.example"), nil))
+
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.Equal(t, "encoded-png", w.Body.String())
+	})
+
+	t.Run("exact Content-ID takes precedence over decoded fallback", func(t *testing.T) {
+		t.Parallel()
+		raw := []byte(
+			"From: sender@example.org\r\n" +
+				"To: recipient@example.org\r\n" +
+				"Subject: Inline priority\r\n" +
+				"MIME-Version: 1.0\r\n" +
+				"Content-Type: multipart/related; boundary=\"prio-bound\"\r\n" +
+				"\r\n" +
+				"--prio-bound\r\n" +
+				"Content-Type: text/html; charset=utf-8\r\n" +
+				"\r\n" +
+				"<img src=\"cid:part1.abc+def@x.example\"><img src=\"cid:part1.abc%2Bdef@x.example\">\r\n" +
+				"--prio-bound\r\n" +
+				"Content-Type: image/png\r\n" +
+				"Content-Disposition: inline\r\n" +
+				"Content-ID: <part1.abc%2Bdef@x.example>\r\n" +
+				"\r\n" +
+				"encoded-png\r\n" +
+				"--prio-bound\r\n" +
+				"Content-Type: image/png\r\n" +
+				"Content-Disposition: inline\r\n" +
+				"Content-ID: <part1.abc+def@x.example>\r\n" +
+				"\r\n" +
+				"literal-png\r\n" +
+				"--prio-bound--\r\n",
+		)
+		engine := &querytest.MockEngine{RawMessages: map[int64][]byte{1: raw}}
+		srv := newTestServerWithEngine(t, engine)
+
+		wLiteral := httptest.NewRecorder()
+		srv.Router().ServeHTTP(wLiteral, httptest.NewRequestWithContext(t.Context(), http.MethodGet, inlineURL(1, "part1.abc+def@x.example"), nil))
+		require.Equal(t, http.StatusOK, wLiteral.Code, wLiteral.Body.String())
+		assert.Equal(t, "literal-png", wLiteral.Body.String())
+
+		wEncoded := httptest.NewRecorder()
+		srv.Router().ServeHTTP(wEncoded, httptest.NewRequestWithContext(t.Context(), http.MethodGet, inlineURL(1, "part1.abc%2Bdef@x.example"), nil))
+		require.Equal(t, http.StatusOK, wEncoded.Code, wEncoded.Body.String())
+		assert.Equal(t, "encoded-png", wEncoded.Body.String())
+	})
 }
 
 // TestHandleMessageInline_NonInlineSkipped ensures that a part with a matching
