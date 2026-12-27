@@ -196,9 +196,7 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		require := require.New(t)
 		srv, _ := newTestServerWithMockStore(t)
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=auto", nil)
-		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, req)
+		w := doGet(t.Context(), srv, "/api/v1/search?q=invoice&mode=auto")
 
 		require.Equal(http.StatusOK, w.Code, w.Body.String())
 		var resp SearchResult
@@ -217,9 +215,7 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		srv.vectorStatus = VectorStatusReady
 		srv.vectorMu.Unlock()
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=auto", nil)
-		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, req)
+		w := doGet(t.Context(), srv, "/api/v1/search?q=invoice&mode=auto")
 
 		require.Equal(http.StatusOK, w.Code, w.Body.String())
 		var resp SearchResult
@@ -242,9 +238,7 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		// itself returns vector.ErrNotEnabled.
 		changeIndexDuringSearch(t, srv, backend, func(b *fakeVectorBackend) { b.active = nil })
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=auto", nil)
-		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, req)
+		w := doGet(t.Context(), srv, "/api/v1/search?q=invoice&mode=auto")
 
 		require.Equal(http.StatusOK, w.Code, w.Body.String())
 		var resp SearchResult
@@ -261,9 +255,7 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		srv, _ := newTestServerWithMockStore(t)
 		srv.SetVectorInitializing()
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=auto", nil)
-		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, req)
+		w := doGet(t.Context(), srv, "/api/v1/search?q=invoice&mode=auto")
 
 		require.Equal(http.StatusOK, w.Code, w.Body.String())
 		var resp SearchResult
@@ -278,9 +270,7 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		srv, _ := newTestServerWithMockStore(t)
 		srv.SetVectorInitError(errors.New("embedder unreachable"))
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=auto", nil)
-		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, req)
+		w := doGet(t.Context(), srv, "/api/v1/search?q=invoice&mode=auto")
 
 		require.Equal(http.StatusOK, w.Code, w.Body.String())
 		var resp SearchResult
@@ -303,9 +293,7 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 			return "scope drifted", nil
 		})
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=auto", nil)
-		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, req)
+		w := doGet(t.Context(), srv, "/api/v1/search?q=invoice&mode=auto")
 
 		require.Equal(http.StatusOK, w.Code, w.Body.String())
 		var resp SearchResult
@@ -337,9 +325,7 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 			}
 		})
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=auto", nil)
-		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, req)
+		w := doGet(t.Context(), srv, "/api/v1/search?q=invoice&mode=auto")
 
 		require.Equal(http.StatusOK, w.Code, w.Body.String())
 		var resp SearchResult
@@ -373,9 +359,7 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 			}
 		})
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=auto", nil)
-		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, req)
+		w := doGet(t.Context(), srv, "/api/v1/search?q=invoice&mode=auto")
 
 		require.Equal(http.StatusOK, w.Code, w.Body.String())
 		var resp SearchResult
@@ -397,9 +381,7 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		}
 		srv := newReadyAutoSearchServer(t, st, backend, failingEmbedder{err: context.DeadlineExceeded}, vectorCfg)
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=auto", nil)
-		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, req)
+		w := doGet(t.Context(), srv, "/api/v1/search?q=invoice&mode=auto")
 
 		require.Equal(http.StatusOK, w.Code, w.Body.String())
 		var resp SearchResult
@@ -423,9 +405,7 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		var logs bytes.Buffer
 		srv.logger = slog.New(slog.NewTextHandler(&logs, nil))
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=auto", nil)
-		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, req)
+		w := doGet(t.Context(), srv, "/api/v1/search?q=invoice&mode=auto")
 
 		require.Equal(http.StatusOK, w.Code, w.Body.String())
 		var resp SearchResult
@@ -437,16 +417,12 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		assert.Contains(logs.String(), "connection refused", "operators need the embedding failure that caused the fallback")
 
 		// Explicit hybrid has no fallback and still reports the failure.
-		req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=hybrid", nil)
-		w = httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, req)
+		w = doGet(t.Context(), srv, "/api/v1/search?q=invoice&mode=hybrid")
 		requireErrorCode(t, w, http.StatusInternalServerError, "internal_error")
 
 		vectorCfg.Embeddings.LocalOnly = true
 		srv = newReadyAutoSearchServer(t, st, backend, embedder, vectorCfg)
-		req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=vector", nil)
-		w = httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, req)
+		w = doGet(t.Context(), srv, "/api/v1/search?q=invoice&mode=vector")
 		assert.Contains(w.Body.String(), "being restored")
 		requireErrorCode(t, w, http.StatusServiceUnavailable, "embedding_unavailable")
 
