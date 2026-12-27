@@ -1544,6 +1544,7 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 		{"granted during build", "during", false, true},
 		{"never granted", "", false, false},
 		{"built-in revoked", "stay", false, true},
+		{"built-in revoked with people search off", "disabled", false, false},
 		{"built-in revoked then granted again", "renew", false, true},
 		{"built-in revoked under other retention", "retention", false, true},
 		{"built-in revoked under other training", "training", false, true},
@@ -1556,7 +1557,7 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 			const endpoint = "http://localhost:11434/v1"
 			saved, err := config.EditConfigTables(path, snapshot.ETag, []config.TableEdit{
 				{Path: []string{"vector", "embeddings"}, Values: map[string]any{"endpoint": endpoint, "local_only": false}},
-				{Path: []string{"vector", "people"}, Values: map[string]any{"enabled": true, "retention_posture": "zero_data_retention", "training_posture": "no_training"}},
+				{Path: []string{"vector", "people"}, Values: map[string]any{"enabled": tc.consent != "disabled", "retention_posture": "zero_data_retention", "training_posture": "no_training"}},
 			})
 			require.NoError(t, err)
 			loaded, err := f.cfg.ReloadConfigFile(saved)
@@ -1584,7 +1585,7 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 			}
 			report := func(api.LocalEmbeddingsStatus) {}
 			switch tc.consent {
-			case "stay", "renew", "retention", "training":
+			case "stay", "renew", "disabled", "retention", "training":
 				builtin := loaded.Vector
 				builtin.Embeddings.LocalOnly, builtin.Embeddings.Endpoint = true, ""
 				if tc.consent == "retention" {
@@ -1669,6 +1670,16 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, migrated.Vector.Embeddings.LocalOnly)
 			assert.Empty(t, migrated.Vector.Embeddings.Endpoint)
+			if tc.consent == "disabled" {
+				assert.Equal(t, embedlocal.Granite30MModel, migrated.Vector.Embeddings.Model)
+				assert.False(t, migrated.Vector.People.Enabled)
+				profile, err := migrated.Vector.SemanticPersonEmbeddingProfile()
+				require.NoError(t, err)
+				active, err := f.store.HasActivePersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint)
+				require.NoError(t, err)
+				assert.False(t, active)
+				return
+			}
 			people, err := f.handle.vf.PersonSearchEngine.Search(f.ctx, "synthetic person", 5, 0)
 			if !tc.active {
 				require.ErrorIs(t, err, vector.ErrSemanticPersonEmbeddingConsentRequired)

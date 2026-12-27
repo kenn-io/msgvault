@@ -1705,7 +1705,7 @@ func runPersonSemanticProviderConsent(
 // sharesLocalPersonConsent reports whether revoking one of these profiles
 // revokes them all: startup carries consent from stock Ollama to the built-in models.
 func sharesLocalPersonConsent(profile vector.SemanticPersonEmbeddingProfile) bool {
-	return profile.LocalOnly || profile.Model == setupNomicTextModel && stockOllamaEndpoint(strings.TrimSuffix(profile.Destination, "/embeddings"))
+	return profile.LocalOnly || profile.APIKeyEnv == "" && profile.Model == setupNomicTextModel && stockOllamaEndpoint(strings.TrimSuffix(profile.Destination, "/embeddings"))
 }
 
 func runPersonSemanticProviderRevoke(

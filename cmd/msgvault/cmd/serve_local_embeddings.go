@@ -229,7 +229,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 					return errNemotronPeopleConsent
 				}
 			}
-		} else if !recovery {
+		} else if !recovery && loaded.Vector.People.Enabled {
 			if revoked, err := builtinPersonConsentRevoked(ctx, c.store, loaded.Vector); err != nil || revoked {
 				return err
 			}
