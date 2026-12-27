@@ -73,7 +73,7 @@ MsgVault rebuilds the message index at its next start.
 
 The built-in server uses Granite 30M. At startup, MsgVault switches the default Nomic settings to Granite, including Ollama on localhost or 127.0.0.1 at port 11434 unless you use an Intel Mac. Meaning search continues using Nomic while the Granite index builds. If the build fails, it retries at the next start. Custom recipes, other Ollama setups, hosted providers, and named servers keep their models.
 
-When MsgVault moves a default Ollama Nomic setup to Granite, it carries over active people-search consent unless you revoked consent for built-in models. One consent covers all built-in models. Revoking it covers them all. Other embedding servers require their own consent.
+When MsgVault moves an Ollama setup to Granite, people search stops working until you consent for built-in models, unless you already have. After the Granite index is active, run `msgvault person provider consent --semantic-embeddings --yes`. If automatic indexing is off, also run `msgvault embeddings build`. One consent covers all built-in models. Revoking it covers them all. Other embedding servers require their own consent.
 
 The Granite index covers roughly the first 31,000 characters of very long messages. Keyword search can still find text beyond that point.
 
