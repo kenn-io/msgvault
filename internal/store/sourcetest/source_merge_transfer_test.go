@@ -1167,7 +1167,7 @@ func TestRemoveSourcePreservesMergeHistory(t *testing.T) {
 				if serialized {
 					_, _, err = st.RemoveSourceSerialized(ctx, sourceID)
 				} else {
-					err = st.RemoveSource(sourceID)
+					err = testutil.RemoveSource(st, sourceID)
 				}
 				require.ErrorIs(err, store.ErrSourceMergeParticipant)
 				var count int

@@ -252,12 +252,10 @@ func (s *Store) RecordContactObservationContext(
 		return s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, fn)
 	}
 	err = recordTx(ctx, func(tx *loggedTx) error {
-		// Normal source removal takes this source-scoped lock before it
-		// recomputes generated conflicts and deletes the source. An importer for
-		// that source must finish its observation/candidate transaction before
-		// the cleanup snapshot, or start after the source has gone and fail its
-		// foreign key check. Serialized removal gets the same exclusion from its
-		// table locks.
+		// Observation writers for one source take turns on this source-scoped
+		// lock. Source removal is kept out by its table locks: an importer
+		// finishes this transaction before the cleanup reads the rows, or
+		// starts after the source has gone and fails its foreign key check.
 		if input.SourceID != nil {
 			if err := s.lockProfileIdentityKeyTxContext(
 				ctx, tx, "source-contact-observation", *input.SourceID,

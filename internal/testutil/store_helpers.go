@@ -30,6 +30,13 @@ func InsertSourceWithID(t *testing.T, st *store.Store, id int64, kind, identifie
 	require.NoError(t, err)
 }
 
+// RemoveSource removes a source the way production does, for tests that do not
+// need the sync and packed-attachment results.
+func RemoveSource(st *store.Store, sourceID int64) error {
+	_, _, err := st.RemoveSourceSerialized(context.Background(), sourceID)
+	return err
+}
+
 // NewTestStore creates a temporary database for testing.
 // The database is automatically cleaned up when the test completes.
 //
