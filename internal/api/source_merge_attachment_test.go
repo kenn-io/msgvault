@@ -1,4 +1,4 @@
-package api
+package api_test
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	msgexport "go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/query"
@@ -87,8 +90,8 @@ func TestSourceMergePreservesLegacyAttachmentDownloads(t *testing.T) {
 				require.NoError(os.MkdirAll(filepath.Dir(filename), 0o700))
 				require.NoError(os.WriteFile(filename, content, 0o600))
 			}
-			srv := NewServerWithOptions(ServerOptions{
-				Config: cfg, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger(),
+			srv := api.NewServerWithOptions(api.ServerOptions{
+				Config: cfg, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: slog.New(slog.DiscardHandler),
 			})
 			// Cleanup runs after t.Context() is canceled.
 			t.Cleanup(func() { require.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
