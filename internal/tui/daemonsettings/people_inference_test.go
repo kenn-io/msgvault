@@ -206,7 +206,7 @@ func TestPeopleInferenceCheckRejectsChangedFingerprint(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet {
 			w.Header().Set("ETag", `"config-1"`)
-			_, _ = io.WriteString(w, `{"profiles":[{"name":"codex-profile","fingerprint":"fp-new","model":"codex-model"}]}`)
+			_, _ = io.WriteString(w, `{"profiles":[{"name":"codex-profile","fingerprint":"fp-new","model":"codex-model","checked":true}]}`)
 			return
 		}
 		_, _ = io.WriteString(w, `{"ok":true,"fingerprint":"fp-old","model":"codex-model","usage":{}}`)
