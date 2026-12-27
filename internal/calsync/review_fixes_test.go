@@ -678,6 +678,7 @@ func (r *listEventsRecorder) ListEvents(ctx context.Context, calendarID string, 
 // events it does not return stay current.
 func TestFull_PartialReadsLeaveUnreturnedEventsCurrent(t *testing.T) {
 	archive := func(t *testing.T, opts Options) (*Syncer, *store.Store, *gcal.MockAPI, int64) {
+		t.Helper()
 		m := gcal.NewMockAPI()
 		m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
 		m.FullEvents["primary"] = [][]gcal.Event{{timedEvent("e1", "One"), timedEvent("e2", "Two"), timedEvent("e3", "Three")}}
@@ -688,6 +689,7 @@ func TestFull_PartialReadsLeaveUnreturnedEventsCurrent(t *testing.T) {
 		return New(m, st, opts).WithLogger(quietLogger()), st, m, primarySource(t, st).ID
 	}
 	assertCurrent := func(t *testing.T, st *store.Store, sourceID int64, ids ...string) {
+		t.Helper()
 		for _, id := range ids {
 			msg, ok := getMsg(t, st, sourceID, id)
 			require.True(t, ok, id)
