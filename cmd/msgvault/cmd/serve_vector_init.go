@@ -159,7 +159,7 @@ func startVectorInit(
 				apiServer.SetVectorInitError(err)
 				return
 			}
-			digest, marker, err := graniteMigrationDigest(file)
+			digest, marker, err := config.GraniteMigrationDigest(file)
 			if err != nil {
 				apiServer.SetVectorInitError(err)
 				return

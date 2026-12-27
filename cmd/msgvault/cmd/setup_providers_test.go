@@ -1761,7 +1761,7 @@ dimension = 1024
 				text := plan.Lanes[0]
 				assert.Equal(t, planActionEnable, text.Action, text.Reason)
 				assert.Empty(t, text.edits)
-				values := serverRecipeEdit(nemotronRecipe(loaded.Vector.Embeddings, plan.server)).Values
+				values := config.ServerRecipeEdit(nemotronRecipe(loaded.Vector.Embeddings, plan.server)).Values
 				assert.Equal(t, "kit", values["api_format"])
 				assert.Equal(t, tc.model, values["model"])
 				assert.Equal(t, tc.dimensions, values["dimension"])
@@ -1769,7 +1769,7 @@ dimension = 1024
 				assert.Equal(t, tc.query, values["query_prefix"])
 				snapshot, err := config.ReadConfigFile(loaded.ConfigFilePath())
 				require.NoError(t, err)
-				candidate, err := config.PreviewConfigTableEdits(snapshot, []config.TableEdit{serverRecipeEdit(nemotronRecipe(loaded.Vector.Embeddings, plan.server))})
+				candidate, err := config.PreviewConfigTableEdits(snapshot, []config.TableEdit{config.ServerRecipeEdit(nemotronRecipe(loaded.Vector.Embeddings, plan.server))})
 				require.NoError(t, err)
 				next, err := loaded.ReloadConfigFile(candidate)
 				require.NoError(t, err)

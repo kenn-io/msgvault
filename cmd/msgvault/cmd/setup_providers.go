@@ -10,7 +10,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -667,7 +666,7 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 		lane.Reason = "the embedding server named in the shared choice"
 		doc, query := serverTextPrefixes(detection.server.Model)
 		values := map[string]any{
-			"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": kitServerBase(detection.server.URL),
+			"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": config.KitServerBase(detection.server.URL),
 			"api_key_env": "", "model": detection.server.Model, "dimension": detection.server.Dimensions,
 			"document_prefix": doc, "query_prefix": query,
 		}
@@ -712,7 +711,7 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 				lane.Reason += "; search by meaning is unavailable until you rebuild the index"
 			}
 		}
-		values := builtinRecipeEdit(model, dimension, docPrefix, queryPrefix, maxInput).Values
+		values := config.BuiltinRecipeEdit(model, dimension, docPrefix, queryPrefix, maxInput).Values
 		values["api_format"], values["local_only"], values["endpoint"], values["api_key_env"] = "openai", localOnly, endpoint, ""
 		lane.edits = append([]config.TableEdit{vectorEdit, {Path: []string{tomlTableVector, tomlTableEmbeddings}, Values: values}}, setupScheduleEdits(detection.configKeys, "embed")...)
 	}
@@ -1115,7 +1114,7 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 		if err := checkNemotronBackend(loaded); err != nil {
 			return err
 		}
-		options.embeddingServer = kitServerBase(options.embeddingServer)
+		options.embeddingServer = config.KitServerBase(options.embeddingServer)
 		if options.providerID != "" {
 			return errors.New("configure the people provider separately from the Nemotron message preset")
 		}
@@ -1659,16 +1658,6 @@ func serverTextPrefixes(model string) (doc, query string) {
 		return info.DocumentPrefix, info.QueryPrefix
 	}
 	return "", ""
-}
-
-// kitServerBase returns the base Kit's /embed route sits under. A server
-// recorded by its root URL serves /v1/embed; any other path is the base.
-func kitServerBase(server string) string {
-	server = strings.TrimRight(server, "/")
-	if u, err := url.Parse(server); err == nil && u.Path == "" {
-		return server + "/v1"
-	}
-	return server
 }
 
 func serverEmbedURL(server string) string { return strings.TrimRight(server, "/") + "/embed" }

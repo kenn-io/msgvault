@@ -2,16 +2,12 @@ package cmd
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
-	"reflect"
 	"time"
 
-	"github.com/BurntSushi/toml"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
@@ -113,13 +109,13 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 	}
 	var recipe config.TableEdit
 	if server != "" {
-		recipe = serverRecipeEdit(nemotronRecipe(loaded.Vector.Embeddings, server))
+		recipe = config.ServerRecipeEdit(nemotronRecipe(loaded.Vector.Embeddings, server))
 	} else {
 		e, err := graniteEmbeddings(loaded.Vector.Embeddings)
 		if err != nil {
 			return err
 		}
-		recipe = builtinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)
+		recipe = config.BuiltinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)
 		recipe.Values["local_only"], recipe.Values["endpoint"] = true, ""
 	}
 	edits := []config.TableEdit{recipe}
@@ -164,7 +160,7 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 			// A crash between the settings write and activation left startup
 			// holding an unpublished target. Restore the serving recipe before
 			// retrying, so even a failed retry leaves search and its job live.
-			snapshot, err = editGraniteConfig(loaded.ConfigFilePath(), snapshot, []config.TableEdit{previousServerRecipe(marker)}, false)
+			snapshot, err = config.EditGraniteConfig(loaded.ConfigFilePath(), snapshot, []config.TableEdit{config.PreviousServerRecipe(marker)}, false)
 			if err != nil {
 				return err
 			}
@@ -211,10 +207,10 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 		if err := c.publishText(ctx, vf, &state, nil); err != nil {
 			return err
 		}
-		return clearGraniteMigration(loaded.ConfigFilePath(), committed)
+		return config.ClearGraniteMigration(loaded.ConfigFilePath(), committed)
 	}
 	edit := func(context.Context) error {
-		file, err := editGraniteConfig(loaded.ConfigFilePath(), snapshot, edits, true)
+		file, err := config.EditGraniteConfig(loaded.ConfigFilePath(), snapshot, edits, true)
 		if errors.Is(err, config.ErrConfigConflict) {
 			return localEmbeddingsConflictError{cause: err}
 		}
@@ -265,83 +261,8 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 	return finish()
 }
 
-// The marker is saved with the settings, so a restart can distinguish an
-// interrupted migration from a user choosing Granite independently.
-func graniteMigrationDigest(file config.ConfigFile) (string, map[string]any, error) {
-	var data map[string]any
-	if _, err := toml.Decode(string(file.Content), &data); err != nil {
-		return "", nil, fmt.Errorf("decode settings: %w", err)
-	}
-	vec, _ := data["vector"].(map[string]any)
-	marker, ok := vec["granite_migration"].(map[string]any)
-	if vec["granite_migration"] != nil && !ok {
-		return "", nil, errors.New("invalid embedding migration marker")
-	}
-	if marker != nil {
-		if err := validateMigrationMarker(marker); err != nil {
-			return "", nil, err
-		}
-	}
-	embed, _ := vec["embed"].(map[string]any)
-	encoded, err := json.Marshal([]any{vec["embeddings"], vec["preprocess"], embed["scope"]}, json.Deterministic(true))
-	if err != nil {
-		return "", nil, err
-	}
-	return fmt.Sprintf("%x", sha256.Sum256(encoded)), marker, nil
-}
-
-func validateMigrationMarker(marker map[string]any) error {
-	settings, _ := marker["settings"].(string)
-	switch {
-	case marker["version"] == int64(1):
-		if len(marker) != 2 || settings == "" {
-			return errors.New("invalid Granite migration marker")
-		}
-	case marker["version"] == int64(2) && marker["target"] == "nemotron":
-		server, _ := marker["server"].(string)
-		source, _ := marker["archive_scope_digest"].(string)
-		fields := serverRecipeEdit(vector.EmbeddingsConfig{}).Values
-		if len(marker) != 6+len(fields) || settings == "" || len(source) != sha256.Size*2 ||
-			vector.ValidateKitBaseURL(server) != nil || server != kitServerBase(server) ||
-			(marker["state"] != "requested" && marker["state"] != "building") {
-			return errors.New("invalid Nemotron migration marker")
-		}
-		for key, value := range fields {
-			if _, ok := value.(int); ok {
-				value = int64(0) // TOML decodes integers into int64.
-			}
-			if reflect.TypeOf(marker["previous_"+key]) != reflect.TypeOf(value) {
-				return fmt.Errorf("invalid Nemotron migration snapshot field %s", key)
-			}
-		}
-	default:
-		return fmt.Errorf("unsupported Granite migration marker version %v or target", marker["version"])
-	}
-	return nil
-}
-
 func graniteMigrationPending(digest string, marker map[string]any) bool {
 	return marker["settings"] == digest && marker["state"] != "requested"
-}
-
-func clearGraniteMigration(path string, expected config.ConfigFile) error {
-	current, err := config.ReadConfigFile(path)
-	if err != nil {
-		return err
-	}
-	_, expectedMarker, err := graniteMigrationDigest(expected)
-	if err != nil {
-		return err
-	}
-	_, currentMarker, err := graniteMigrationDigest(current)
-	if err != nil {
-		return err
-	}
-	if expectedMarker == nil || !reflect.DeepEqual(currentMarker, expectedMarker) {
-		return config.ErrConfigConflict
-	}
-	_, err = config.EditConfigTables(path, current.ETag, []config.TableEdit{{Path: []string{tomlTableVector, "granite_migration"}, Remove: true}})
-	return err
 }
 
 // graniteEndpoint installs the built-in server unless Granite is already
@@ -402,91 +323,15 @@ func (c *localEmbeddingsController) revertGraniteEdit(ctx context.Context, backe
 		return err
 	}
 	e := saved.Vector.Embeddings
-	recipe := builtinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)
+	recipe := config.BuiltinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)
 	recipe.Values["local_only"], recipe.Values["endpoint"] = e.LocalOnly, e.Endpoint
-	_, marker, err := graniteMigrationDigest(committed)
+	_, marker, err := config.GraniteMigrationDigest(committed)
 	if err != nil {
 		return err
 	}
 	if marker["target"] == "nemotron" {
-		recipe = previousServerRecipe(marker)
+		recipe = config.PreviousServerRecipe(marker)
 	}
-	_, err = editGraniteConfig(saved.ConfigFilePath(), committed, []config.TableEdit{recipe}, false)
+	_, err = config.EditGraniteConfig(saved.ConfigFilePath(), committed, []config.TableEdit{recipe}, false)
 	return err
-}
-
-func previousServerRecipe(marker map[string]any) config.TableEdit {
-	recipe := serverRecipeEdit(vector.EmbeddingsConfig{})
-	for key := range recipe.Values {
-		recipe.Values[key] = marker["previous_"+key]
-	}
-	return recipe
-}
-
-// builtinRecipeEdit sets the recipe fields that select the built-in model.
-func builtinRecipeEdit(model string, dimension int, docPrefix, queryPrefix string, maxInput int) config.TableEdit {
-	return config.TableEdit{Path: []string{tomlTableVector, tomlTableEmbeddings}, Values: map[string]any{
-		"model": model, "dimension": dimension, "document_prefix": docPrefix, "query_prefix": queryPrefix, "max_input_chars": maxInput,
-	}}
-}
-
-func editGraniteConfig(path string, expected config.ConfigFile, edits []config.TableEdit, checkIndexing bool) (config.ConfigFile, error) {
-	current, err := config.ReadConfigFile(path)
-	if err != nil {
-		return current, err
-	}
-	type settings struct {
-		Data struct {
-			DataDir     string `toml:"data_dir"`
-			DatabaseURL string `toml:"database_url"`
-		} `toml:"data"`
-		Vector struct {
-			Enabled    bool           `toml:"enabled"`
-			Backend    string         `toml:"backend"`
-			DBPath     string         `toml:"db_path"`
-			Migration  map[string]any `toml:"granite_migration"`
-			Embeddings map[string]any `toml:"embeddings"`
-			Preprocess map[string]any `toml:"preprocess"`
-			Embed      map[string]any `toml:"embed"`
-			People     map[string]any `toml:"people"`
-		} `toml:"vector"`
-	}
-	var before, now settings
-	if _, err := toml.Decode(string(expected.Content), &before); err != nil {
-		return current, fmt.Errorf("decode expected settings: %w", err)
-	}
-	if _, err := toml.Decode(string(current.Content), &now); err != nil {
-		return current, fmt.Errorf("decode current settings: %w", err)
-	}
-	if before.Vector.Migration["target"] == "nemotron" &&
-		(before.Data != now.Data || before.Vector.Backend != now.Vector.Backend || before.Vector.DBPath != now.Vector.DBPath ||
-			!reflect.DeepEqual(before.Vector.People, now.Vector.People)) {
-		return current, config.ErrConfigConflict
-	}
-	if before.Vector.Enabled != now.Vector.Enabled || !reflect.DeepEqual(before.Vector.Migration, now.Vector.Migration) ||
-		!reflect.DeepEqual(before.Vector.Embeddings, now.Vector.Embeddings) ||
-		(checkIndexing && (!reflect.DeepEqual(before.Vector.Preprocess, now.Vector.Preprocess) || !reflect.DeepEqual(before.Vector.Embed["scope"], now.Vector.Embed["scope"]))) {
-		return current, config.ErrConfigConflict
-	}
-	if checkIndexing || before.Vector.Migration["target"] == "nemotron" {
-		candidate, err := config.PreviewConfigTableEdits(current, edits)
-		if err != nil {
-			return current, err
-		}
-		digest, _, err := graniteMigrationDigest(candidate)
-		if err != nil {
-			return current, err
-		}
-		values := map[string]any{"version": 1, "settings": digest}
-		if before.Vector.Migration["target"] == "nemotron" {
-			values["version"], values["state"] = 2, "building"
-			if !checkIndexing {
-				values["state"] = "requested" // Keep the staged target resumable.
-			}
-		}
-		edits = append(edits, config.TableEdit{Path: []string{tomlTableVector, "granite_migration"}, Values: values})
-	} else {
-		edits = append(edits, config.TableEdit{Path: []string{tomlTableVector, "granite_migration"}, Remove: true})
-	}
-	return config.EditConfigTables(path, current.ETag, edits)
 }

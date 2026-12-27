@@ -1216,7 +1216,7 @@ func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {
 		require.Len(t, plan.Lanes, 1)
 		assert.Equal(t, planActionEnable, plan.Lanes[0].Action)
 		assert.Empty(t, plan.Lanes[0].edits)
-		edit := serverRecipeEdit(nemotronRecipe(f.cfg.Vector.Embeddings, plan.server))
+		edit := config.ServerRecipeEdit(nemotronRecipe(f.cfg.Vector.Embeddings, plan.server))
 		values := edit.Values
 		assert.Equal(t, 4096, values["dimension"])
 		assert.Equal(t, "passage: ", values["document_prefix"])
@@ -1385,7 +1385,7 @@ func TestGraniteMigrationRecoversInterruptedActivation(t *testing.T) {
 			}()
 			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 			require.NoError(t, err)
-			digest, pendingMarker, err := graniteMigrationDigest(snapshot)
+			digest, pendingMarker, err := config.GraniteMigrationDigest(snapshot)
 			require.NoError(t, err)
 			require.True(t, graniteMigrationPending(digest, pendingMarker))
 			if change == "changed settings" {
@@ -1435,7 +1435,7 @@ func TestGraniteMigrationRecoversInterruptedActivation(t *testing.T) {
 			}
 			snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
 			require.NoError(t, err)
-			_, marker, err := graniteMigrationDigest(snapshot)
+			_, marker, err := config.GraniteMigrationDigest(snapshot)
 			require.NoError(t, err)
 			assert.Empty(t, marker)
 		})

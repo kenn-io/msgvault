@@ -203,7 +203,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if err != nil {
 		return err
 	}
-	digest, marker, err := graniteMigrationDigest(snapshot)
+	digest, marker, err := config.GraniteMigrationDigest(snapshot)
 	if err != nil {
 		return err
 	}
@@ -212,7 +212,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if marker != nil && (marker["settings"] != digest || nemotron && !loaded.Vector.Enabled) {
 		// An independent settings change supersedes the request, including
 		// disabling search after an interrupted activation.
-		return clearGraniteMigration(loaded.ConfigFilePath(), snapshot)
+		return config.ClearGraniteMigration(loaded.ConfigFilePath(), snapshot)
 	}
 	if nemotron || loaded.Vector.Enabled && (recovery || stockBuiltinNomic(loaded.Vector.Embeddings)) {
 		if nemotron {
@@ -323,7 +323,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if retry {
 		// Building the live recipe with --setup-if-needed would retire
 		// a paused replacement. Resume the requested migration instead.
-		_, marker, err := graniteMigrationDigest(snapshot)
+		_, marker, err := config.GraniteMigrationDigest(snapshot)
 		if err != nil {
 			return err
 		}
