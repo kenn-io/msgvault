@@ -436,9 +436,6 @@ func importAutoAccounts(
 		grandTotal.AttachmentsRestored += summary.AttachmentsRestored
 		grandTotal.AttachmentsUnresolved += summary.AttachmentsUnresolved
 		grandTotal.Errors += summary.Errors
-		if summary.HardErrors {
-			grandTotal.HardErrors = true
-		}
 	}
 
 	if len(accounts) > 1 {
@@ -453,22 +450,14 @@ func importAutoAccounts(
 		return fmt.Errorf("import completed with %d account error(s)", len(importErrors))
 	}
 
-	if ctx.Err() != nil {
-		return context.Canceled
-	}
-
-	if grandTotal.HardErrors {
-		return fmt.Errorf("import completed with %d errors", grandTotal.Errors)
-	}
-
-	return nil
+	return importResultError(ctx, grandTotal)
 }
 
 func importResultError(ctx context.Context, summary importer.EmlxImportSummary) error {
 	if ctx.Err() != nil {
 		return context.Canceled
 	}
-	if summary.HardErrors {
+	if summary.Errors > 0 {
 		return fmt.Errorf("import completed with %d errors", summary.Errors)
 	}
 	return nil

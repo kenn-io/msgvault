@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-26"
+last_edited: "2026-12-27"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -3133,7 +3133,8 @@ that can cause network requests during email imports.
 
 ## import-mbox
 
-Import a local MBOX archive into msgvault.
+Import a local MBOX archive into msgvault. If a message is unreadable or too
+large, msgvault imports the remaining messages, prints the error count, and exits 1.
 
 ```bash
 msgvault import-mbox <identifier> <export-file>
@@ -3213,6 +3214,10 @@ Messages larger than 128 MiB fail with an error and stay unimported.
 
 Import Apple Mail `.emlx` files into msgvault. You can auto-discover accounts
 from macOS `Accounts4.sqlite` or pass explicit arguments.
+
+If any files fail, msgvault keeps the messages it imported and exits 1.
+Sources shows up to ten failed paths and counts the rest. A resumed import
+checks every file again and counts only errors from that attempt.
 
 ```bash
 # Auto-discover accounts (reads ~/Library/Accounts/Accounts4.sqlite)
@@ -4691,8 +4696,9 @@ msgvault verify <email> [flags]
 Sample verification checks for nonempty raw MIME that can be decoded and parsed.
 Empty, missing, unreadable, or unparseable samples count toward `sample_errors`
 instead of `sample_verified`. Raw MIME coverage counts stored rows without
-certifying their contents. Sample errors show up in the summary and do not by
-themselves cause a nonzero exit status.
+certifying their contents. After printing the report, `verify` exits 1 if any
+sampled copy is missing, empty, or unreadable. Malformed MIME alone doesn't
+change the exit status.
 
 ---
 

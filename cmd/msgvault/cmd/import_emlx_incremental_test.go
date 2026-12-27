@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,8 +11,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/email"
 )
 
@@ -138,4 +142,80 @@ func TestImportEmlxNoBuildCacheSkipsCacheRefresh(t *testing.T) {
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
 	assert.Equal(t, 1, count)
+}
+
+func TestImportEmlxFileErrors(t *testing.T) {
+	for _, mode := range []string{"manual", "auto", "resume"} {
+		t.Run(mode, func(t *testing.T) {
+			r, a := require.New(t), assert.New(t)
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			r.NoError(err)
+			mail := filepath.Join(home, "Mail")
+			const guid = "11111111-2222-3333-4444-555555555555"
+			account := filepath.Join(mail, "V10", guid)
+			mbox := filepath.Join(account, "Inbox.mbox")
+			emlxBudgetWriteFile(t, mbox, "1.emlx", email.NewMessage().Subject("First").Body("Good").Bytes())
+			bad := filepath.Join(mbox, "Messages", "2.emlx")
+			r.NoError(os.WriteFile(bad, nil, 0600))
+			run := emlxBudgetCommand(t, home)
+			args := []string{account, "--identifier", "owner@example.test"}
+			if mode == "auto" {
+				args = []string{mail, "--accounts-db", emlxBudgetAccountsDB(t, home, guid)}
+			}
+			db := filepath.Join(home, "msgvault.db")
+			interrupt := func() {
+				t.Helper()
+				st, err := store.Open(db)
+				r.NoError(err)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				summary, err := importer.ImportEmlxDir(ctx, st, account, importer.EmlxImportOptions{
+					Identifier: "owner@example.test", Logger: slog.New(&cancelOnLogMessageHandler{
+						Handler: slog.DiscardHandler, message: "EMLX file remains pending", cancel: cancel,
+					}),
+				})
+				r.ErrorIs(err, context.Canceled)
+				r.Equal(int64(1), summary.Errors)
+				r.NoError(st.Close())
+			}
+			if mode == "resume" {
+				r.NoError(testutil.NewSQLiteTestStoreAt(t, db).Close())
+				interrupt()
+			}
+			check := func(count int, failures int64) {
+				t.Helper()
+				st, err := store.Open(db)
+				r.NoError(err)
+				defer func() { r.NoError(st.Close()) }()
+				var archived int
+				r.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&archived))
+				a.Equal(count, archived)
+				src, err := st.GetSourceByIdentifier(t.Context(), "owner@example.test")
+				r.NoError(err)
+				latest, err := st.GetLatestSyncContext(t.Context(), src.ID, 0)
+				r.NoError(err)
+				a.Equal(failures, latest.ErrorsCount)
+				items, err := st.ListSyncRunItemsContext(t.Context(), latest.ID, "error", 10)
+				r.NoError(err)
+				r.Len(items, int(failures))
+				if failures > 0 {
+					a.Equal(bad, items[0].SourceMessageID)
+					a.Equal(filepath.Join("Inbox.mbox", "Messages", "2.emlx")+": empty file", items[0].ErrorMessage)
+				}
+				unresolved, err := st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+				r.NoError(err)
+				a.Empty(unresolved)
+			}
+			_, err = run(args...)
+			a.ErrorContains(err, "import completed with 1 errors")
+			check(1, 1)
+			if mode == "resume" {
+				interrupt()
+			}
+			emlxBudgetWriteFile(t, mbox, "2.emlx", email.NewMessage().Subject("Second").Body("Fixed").Bytes())
+			_, err = run(args...)
+			r.NoError(err)
+			check(2, 0)
+		})
+	}
 }

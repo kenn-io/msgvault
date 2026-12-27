@@ -89,6 +89,9 @@ This command:
 3. Checks how many messages have raw MIME data stored
 4. Samples random messages and verifies their raw MIME is nonempty and parses as MIME
 
+The command prints its report, then exits 1 if a sampled copy is missing,
+empty, or unreadable. Malformed MIME alone does not change the exit status.
+
 Examples:
   msgvault verify you@gmail.com
   msgvault verify you@gmail.com --sample 200
@@ -329,6 +332,7 @@ func runVerifyLocal(cmd *cobra.Command, args []string) error {
 	sampleSize := 0
 	sampleVerified := 0
 	sampleErrorCount := 0
+	unreadable := 0
 	sampleInterrupted := false
 	if archiveCount > 0 && verifySampleSize > 0 {
 		actualSampleSize := verifySampleSize
@@ -345,7 +349,7 @@ func runVerifyLocal(cmd *cobra.Command, args []string) error {
 		emitf("Sampling %d messages...\n", len(sampleIDs))
 
 		verified := 0
-		var sampleErrs []string
+		var sampleErrs, parseErrs []string
 
 		for _, msgID := range sampleIDs {
 			// Check context cancellation
@@ -373,13 +377,15 @@ func runVerifyLocal(cmd *cobra.Command, args []string) error {
 			// Verify it can be parsed as MIME
 			_, err = mime.Parse(rawData)
 			if err != nil {
-				sampleErrs = append(sampleErrs, fmt.Sprintf("msg %d: corrupt MIME (%v)", msgID, err))
+				parseErrs = append(parseErrs, fmt.Sprintf("msg %d: corrupt MIME (%v)", msgID, err))
 				continue
 			}
 
 			verified++
 		}
 		sampleVerified = verified
+		unreadable = len(sampleErrs)
+		sampleErrs = append(sampleErrs, parseErrs...)
 		sampleErrorCount = len(sampleErrs)
 
 		if len(sampleErrs) > 0 {
@@ -411,6 +417,9 @@ func runVerifyLocal(cmd *cobra.Command, args []string) error {
 
 	if dbCorrupt {
 		return errors.New("database integrity check failed")
+	}
+	if unreadable > 0 {
+		return fmt.Errorf("%d of %d checked messages have no readable stored copy", unreadable, sampleVerified+sampleErrorCount)
 	}
 
 	return nil

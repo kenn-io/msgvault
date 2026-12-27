@@ -505,3 +505,41 @@ func TestImportMboxCmd_DeletedInThunderbird(t *testing.T) {
 	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
 	assert.Contains(t, stdout.String(), "  Deleted or moved in Thunderbird: 2 messages (not imported)\n")
 }
+
+func TestImportMboxCmd_ReadError(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveImportMboxState(t))
+	path := filepath.Join(t.TempDir(), "export.mbox")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	const start = "From a@example.test Mon Jan 1 00:00:00 2024\nSubject: "
+	_, err = f.WriteString(start + "First\n\nGood\n" + start + "Oversized\n\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Truncate(33<<20))
+	_, err = f.WriteAt([]byte("\n"+start+"Last\n\nAlso good\n"), 33<<20)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	for _, mode := range []string{"complete", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := lifecycleTestConfig(t.TempDir())
+			recordCacheRebuilds(t, cfg)
+			ctx, cancel := context.WithCancel(withStoreResolverConfig(t, cfg))
+			defer cancel()
+			if mode == "cancel" {
+				invocationFromContext(ctx).logger = slog.New(&cancelOnLogMessageHandler{Handler: slog.DiscardHandler, message: "mbox read error", cancel: cancel})
+			}
+			cmd := &cobra.Command{Use: "import-mbox"}
+			cmd.SetContext(ctx)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			err := importMboxCmd.RunE(cmd, []string{"archive@example.test", path})
+			if mode == "cancel" {
+				var interrupted *mailImportInterruptedError
+				require.ErrorAs(t, err, &interrupted)
+				return
+			}
+			require.ErrorContains(t, err, "import completed with 1 errors")
+			assert.Contains(t, out.String(), "Added:          2 messages")
+		})
+	}
+}

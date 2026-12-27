@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-25"
+last_edited: "2026-12-27"
 title: Importing Local Email
 description: Bring local email archives into msgvault, or backfill older Gmail and IMAP messages.
 ---
@@ -498,8 +498,8 @@ added late still gets imported. If a file's attachment or search-index work
 failed earlier, msgvault retries it before trusting its receipt. Removing files
 from Apple Mail's cache leaves their archived messages and labels untouched.
 
-Problems with individual files count as errors without failing the whole run,
-and the next import retries those files. See
+If a file fails, msgvault continues with the others and exits 1.
+The next import retries failed files and counts only errors from that attempt. See
 [import-emlx](../cli-reference.md#import-emlx) for what counts as an error.
 
 To redo every file under the selected directory even when its content already
@@ -555,6 +555,9 @@ Import complete.
 ```
 
 ## Error handling
+
+MBOX and Apple Mail imports exit 1 if the summary reports any errors.
+Keep the original export until you've resolved them.
 
 Check the final error count along with the number of messages added. The
 importers recover usable headers and content from malformed MIME where they
