@@ -77,7 +77,7 @@ func TestWithdrawnMatchReleasesOnlyMembersThatItAdded(t *testing.T) {
 			_, _, err = f.st.AcceptIdentityMatchCandidateContext(t.Context(), candidate.ID, "system", nil)
 			require.NoError(t, err)
 			removeSource(t, f)
-			require.False(t, linkedPair(t, f.st, first, second), "test setup: the cleanup withdrew a link")
+			require.False(t, storetest.LinkedPair(t, f.st, first, second), "test setup: the cleanup withdrew a link")
 		}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -105,7 +105,7 @@ func TestWithdrawnMatchReleasesOnlyMembersThatItAdded(t *testing.T) {
 			before := person.Revision
 
 			tc.change(t, f)
-			assert.Equal(t, tc.linked, linkedPair(t, f.st, f.saved, f.other))
+			assert.Equal(t, tc.linked, storetest.LinkedPair(t, f.st, f.saved, f.other))
 			person, err = f.st.GetPerson(f.person.ID)
 			require.NoError(t, err)
 			if tc.member {

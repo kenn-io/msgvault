@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
@@ -200,10 +201,19 @@ func TestVerifyAnchorsChatChurnVsReinstall(t *testing.T) {
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err, "deleting one anchored chat is churn, not a reinstall")
 
-	// Reinstall: every anchor message and its chat are gone.
+	// Disconnect the account, then reconnect it without its old messages.
 	f.Mu.Lock()
 	f.Chats = nil
 	f.Mu.Unlock()
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.ErrorIs(err, ErrAccountNotConnected)
+	require.Contains(err.Error(), "signal is not connected in Beeper")
+	require.NotContains(err.Error(), "source beeper sync")
+	key := store.BeeperReanchorMarkerKey(src.ID)
+	_, marked, err := st.GetArchiveMarker(t.Context(), key)
+	require.NoError(err)
+	require.False(marked)
+	f.AddAccount(map[string]any{"accountID": "signal", "network": "Signal"})
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.Error(err)
 	require.Contains(err.Error(), "sync-beeper reanchor")
@@ -348,4 +358,27 @@ func TestFullImportRecoversUnreadableProgressAndVerifiesArchive(t *testing.T) {
 			assert.ErrorIs(err, ErrNeedsReanchor, "full sync still verifies the existing archive")
 		})
 	}
+}
+
+func TestImportMissingAnchorsAfterAccountLookupFailure(t *testing.T) {
+	t.Parallel()
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal"}
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	src, err := st.GetOrCreateSource("beeper", "signal")
+	require.NoError(t, err)
+
+	f.Mu.Lock()
+	f.Chats = nil
+	f.Mu.Unlock()
+	f.SetAccountsFailure(true)
+	_, err = imp.Import(t.Context(), opts)
+	require.ErrorIs(t, err, desktop.ErrUnauthorized)
+	_, marked, err := st.GetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(src.ID))
+	require.NoError(t, err)
+	assert.False(t, marked)
 }

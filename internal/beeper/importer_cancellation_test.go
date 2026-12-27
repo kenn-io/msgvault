@@ -516,7 +516,7 @@ func TestIncrementalAuxiliaryWriteCancellationRetriesPage(t *testing.T) {
 			ID: "h0", Timestamp: base, Text: "soon deleted",
 			SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 		}},
-		LastActivity: base,
+		LastActivity: time.Now().Add(-time.Hour).UTC(),
 	}
 	f.AddChat(ch)
 

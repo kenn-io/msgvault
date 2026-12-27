@@ -191,7 +191,9 @@ func TestPrintImessageSummaryPointsAtMessagesRootForCustomDatabase(t *testing.T)
 	importImessageDBPath, importImessageMessagesRoot = "/copy/chat.db", ""
 	done := captureStdout(t)
 	printImessageSummary(summary, time.Now())
-	assert.Contains(done(), "--messages-root")
+	output := done()
+	assert.Contains(output, "--messages-root")
+	assert.Contains(output, "msgvault daemon restart")
 
 	importImessageDBPath, importImessageMessagesRoot = "", ""
 	done = captureStdout(t)

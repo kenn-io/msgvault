@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -179,9 +179,7 @@ func (imp *Importer) importApple(
 	}
 
 	participantIDs := make(map[string]int64)
-	selfParticipantID, err := ensureAppleParticipant(
-		ctx, imp.store, source.ID, opts.Phone, opts.DisplayName, participantIDs, summary,
-	)
+	selfParticipantID, err := ensureAppleSelf(ctx, imp.store, source.ID, opts, participantIDs, summary)
 	if err != nil {
 		return nil, fmt.Errorf("ensure self participant: %w", err)
 	}
@@ -893,6 +891,17 @@ func ensureAppleParticipant(
 	return participantID, nil
 }
 
+func ensureAppleSelf(
+	ctx context.Context, s *store.Store, sourceID int64, opts ImportOptions,
+	participantIDs map[string]int64, summary *ImportSummary,
+) (int64, error) {
+	id, err := ensureAppleParticipant(ctx, s, sourceID, opts.Phone, opts.DisplayName, participantIDs, summary)
+	if err != nil {
+		return 0, err
+	}
+	return observeOwnPhone(ctx, s, sourceID, id, opts.Phone)
+}
+
 // mapAppleMessage derives a stored message from an Apple row. Bump
 // appleChatMarkerVersion when it or isImportableAppleMessage changes, or
 // unchanged chats keep the old derivation.
@@ -967,11 +976,7 @@ func appleMessageSnippet(text sql.NullString) sql.NullString {
 	if !text.Valid || text.String == "" {
 		return sql.NullString{}
 	}
-	snippet := text.String
-	if utf8.RuneCountInString(snippet) > 100 {
-		snippet = string([]rune(snippet)[:100])
-	}
-	return sql.NullString{String: snippet, Valid: true}
+	return sql.NullString{String: textcut.PrefixRunes(text.String, 100), Valid: true}
 }
 
 func isImportableAppleChat(jid string) bool {

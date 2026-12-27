@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/httpretry"
 	"golang.org/x/time/rate"
 )
@@ -344,8 +345,8 @@ func graphQLFailure(errs []graphQLError) error {
 	details := make([]string, 0, len(reported)+1)
 	for _, graphqlErr := range reported {
 		detail := strings.TrimSpace(graphqlErr.Message)
-		if runes := []rune(detail); len(runes) > 200 {
-			detail = string(runes[:200]) + "…"
+		if short := textcut.PrefixRunes(detail, 200); short != detail {
+			detail = short + "…"
 		}
 		if code := graphqlErr.Extensions.Code; code != "" {
 			detail = code + ": " + detail

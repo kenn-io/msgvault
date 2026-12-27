@@ -710,14 +710,11 @@ func TestPersonBriefGenerateHTTPRefusesADisabledLaneAndARefusingProfile(t *testi
 	}{
 		{name: "no active consent", err: peoplesweep.ErrPersonSweepConsentRevoked,
 			code: "person_brief_consent_required", message: "Run `msgvault person provider consent` to review the provider disclosure, then rerun it with `--yes` to grant consent; if you changed the provider since the daemon started, also run `msgvault daemon restart`"},
-		{name: "lane disabled", err: peoplesweep.ErrPersonBriefLaneDisabled,
-			code: "person_brief_lane_disabled"},
-		{name: "policy refuses the packet", err: peoplesweep.ErrPersonBriefPolicyRefused,
-			code: "person_brief_policy_refused"},
-		{name: "profile has no brief lane", err: peoplesweep.ErrPersonBriefNoSupportedLane,
-			code: "person_brief_no_supported_lane"},
-		{name: "another worker holds the lease", err: peoplesweep.ErrPersonBriefBusy,
-			code: "person_brief_busy"},
+		{name: "shared offer withdrawn or changed", err: peoplesweep.ErrSharedOfferUnavailable, code: "person_brief_consent_required"},
+		{name: "lane disabled", err: peoplesweep.ErrPersonBriefLaneDisabled, code: "person_brief_lane_disabled"},
+		{name: "policy refuses the packet", err: peoplesweep.ErrPersonBriefPolicyRefused, code: "person_brief_policy_refused"},
+		{name: "profile has no brief lane", err: peoplesweep.ErrPersonBriefNoSupportedLane, code: "person_brief_no_supported_lane"},
+		{name: "another worker holds the lease", err: peoplesweep.ErrPersonBriefBusy, code: "person_brief_busy"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assertions := assert.New(t)

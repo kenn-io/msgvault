@@ -12,11 +12,11 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/peoplesweep"
-	"go.kenn.io/msgvault/internal/tui"
+	tuisettings "go.kenn.io/msgvault/internal/tui/settings"
 )
 
 type codexEnrollDeps struct {
-	openBackend  func(context.Context) (tui.PeopleInferenceBackend, func(), error)
+	openBackend  func(context.Context) (tuisettings.PeopleInferenceBackend, func(), error)
 	isTerminal   func(*cobra.Command) bool
 	pollInterval time.Duration
 }
@@ -35,7 +35,7 @@ type codexEnrollOptions struct {
 
 func defaultCodexEnrollDeps() codexEnrollDeps {
 	return codexEnrollDeps{
-		openBackend: func(ctx context.Context) (tui.PeopleInferenceBackend, func(), error) {
+		openBackend: func(ctx context.Context) (tuisettings.PeopleInferenceBackend, func(), error) {
 			if !peoplesweep.CodexReleaseAvailable() {
 				return nil, nil, peoplesweep.ErrCodexIsolationUnreleased
 			}
@@ -53,9 +53,10 @@ func defaultCodexEnrollDeps() codexEnrollDeps {
 func newPersonProviderCodexEnrollCommand(deps codexEnrollDeps) *cobra.Command {
 	var options codexEnrollOptions
 	command := &cobra.Command{
-		Use:   "enroll-codex <name>",
-		Short: "Create and select a Codex people provider through the daemon",
-		Args:  exactPersonProviderNameArgs,
+		Use:     "enroll-codex <name>",
+		PreRunE: refuseBlankFlags("source-until"),
+		Short:   "Create and select a Codex people provider through the daemon",
+		Args:    exactPersonProviderNameArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			return runPersonProviderCodexEnroll(command, deps, args[0], options)
 		},
@@ -159,7 +160,7 @@ func runPersonProviderCodexEnroll(
 	if err != nil {
 		return err
 	}
-	profile, err := backend.SaveCodexProfile(ctx, login.SessionID, tui.CodexProfileRequest{
+	profile, err := backend.SaveCodexProfile(ctx, login.SessionID, tuisettings.CodexProfileRequest{
 		Name: name, Model: model, ReasoningEffort: effort,
 		RetentionPosture: strings.TrimSpace(options.retentionPosture),
 		TrainingPosture:  strings.TrimSpace(options.trainingPosture),
@@ -205,7 +206,7 @@ func runPersonProviderCodexEnroll(
 }
 
 func chooseCodexEnrollmentModel(
-	out io.Writer, reader *bufio.Reader, models []tui.CodexModelChoice, modelID, effort string,
+	out io.Writer, reader *bufio.Reader, models []tuisettings.CodexModelChoice, modelID, effort string,
 ) (string, string, error) {
 	if len(models) == 0 {
 		return "", "", errors.New("signed-in Codex account returned no models")

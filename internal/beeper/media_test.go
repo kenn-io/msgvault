@@ -368,6 +368,8 @@ func TestImportMediaFailureLeavesMarkerAndBackfillRepairs(t *testing.T) {
 
 	f := beepertest.New(t)
 	ch := mediaChat()
+	// Keep the original photo outside the next sync's reconciliation window.
+	ch.LastActivity = time.Now().Add(-time.Hour).UTC()
 	ch.Msgs[0].Attachments[0]["transcription"] = map[string]any{"transcription": "pending words"}
 	f.AddChat(ch)
 	// Asset intentionally missing: download fails, message still archives.
@@ -1263,6 +1265,65 @@ func TestBackfillMediaGoneMessageKeepsDownloadedRows(t *testing.T) {
 	assert.EqualValues(0, bsum.MessagesProcessed)
 }
 
+func TestBackfillMediaDeletedMessageKeepsDownloadedRows(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	f := beepertest.New(t)
+	ch := mediaChat()
+	// Two photos on one message: the first downloads, the second stays pending.
+	ch.Msgs[0].Attachments = append(ch.Msgs[0].Attachments, map[string]any{
+		"id": "mxc://beeper.local/photo2", "type": "img", "mimeType": "image/png", "fileName": "second.png",
+	})
+	addFillerMessages(ch, 5)
+	f.AddChat(ch)
+	f.SetAsset("mxc://beeper.local/photo1", []byte("archived bytes"))
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	opts := mediaImportOptions(t)
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(err)
+	require.EqualValues(1, sum.AttachmentsDownloaded)
+	require.EqualValues(1, sum.AttachmentsPending)
+
+	// Beeper still returns a deleted message, but with an empty attachment list.
+	msg := &f.Chat("!media:beeper.local").Msgs[0]
+	msg.IsDeleted = true
+	msg.Attachments = nil
+	bsum, err := imp.BackfillMedia(t.Context(), ImportOptions{
+		AccountID: "signal", AttachmentsDir: opts.AttachmentsDir,
+	})
+	require.NoError(err)
+	assert.EqualValues(0, bsum.Errors)
+	assert.EqualValues(0, bsum.AttachmentsPending)
+
+	var messageID int64
+	var deletedAt sql.NullTime
+	var hasAttachments bool
+	var attachmentCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT id, deleted_from_source_at, has_attachments, attachment_count
+		FROM messages WHERE source_message_id = ?`), "p0").
+		Scan(&messageID, &deletedAt, &hasAttachments, &attachmentCount))
+	assert.True(deletedAt.Valid, "the message must be marked deleted at the source")
+	assert.True(hasAttachments)
+	assert.Equal(1, attachmentCount)
+
+	refs, err := st.MessageBeeperAttachments(t.Context(), messageID)
+	require.NoError(err)
+	assert.Len(refs, 1, "only the pending photo is cleared")
+	assert.NotEmpty(refs["beeper:mxc://beeper.local/photo1"].ContentHash, "the downloaded photo stays archived")
+
+	// The cleared marker must not be revisited by later backfills.
+	bsum, err = imp.BackfillMedia(t.Context(), ImportOptions{
+		AccountID: "signal", AttachmentsDir: opts.AttachmentsDir,
+	})
+	require.NoError(err)
+	assert.EqualValues(0, bsum.MessagesProcessed)
+}
+
 func TestImportMediaUnavailableIsTerminal(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
@@ -1320,6 +1381,8 @@ func TestImportBoundsRepeatedAssetAttemptsAcrossIncrementalAndReconcile(t *testi
 
 	f := beepertest.New(t)
 	ch := mediaChat()
+	// Keep the original photo outside the next sync's reconciliation window.
+	ch.LastActivity = time.Now().Add(-time.Hour).UTC()
 	f.AddChat(ch)
 	imp, _, done := newTestImporter(t, f)
 	defer done()

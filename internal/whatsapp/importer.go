@@ -94,7 +94,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	imp.progress.OnStart()
 
 	// Create participant for the phone owner (self).
-	selfParticipantID, err := imp.store.EnsureParticipantByPhone(ctx, opts.Phone, opts.DisplayName, "whatsapp")
+	selfParticipantID, err := ensureSelf(ctx, imp.store, source.ID, opts)
 	if err != nil {
 		syncErr = err
 		return nil, fmt.Errorf("ensure self participant: %w", err)
@@ -723,4 +723,22 @@ func verifyWhatsAppDB(ctx context.Context, db *sql.DB) error {
 	}
 
 	return nil
+}
+
+func ensureSelf(ctx context.Context, s *store.Store, sourceID int64, opts ImportOptions) (int64, error) {
+	id, err := s.EnsureParticipantByPhone(ctx, opts.Phone, opts.DisplayName, "whatsapp")
+	if err != nil {
+		return 0, err
+	}
+	return observeOwnPhone(ctx, s, sourceID, id, opts.Phone)
+}
+
+func observeOwnPhone(ctx context.Context, s *store.Store, sourceID, participantID int64, phone string) (int64, error) {
+	// The observation holds the standard form, which matching needs when the
+	// number was typed with punctuation. Non-normalizable values stay valid as
+	// account keys without a standard-form observation.
+	if _, err := s.EnsurePhoneParticipantFromSourceContext(ctx, sourceID, phone, ""); err != nil && !errors.Is(err, store.ErrNormalizationRejected) {
+		return 0, err
+	}
+	return participantID, nil
 }

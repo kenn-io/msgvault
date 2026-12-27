@@ -2674,6 +2674,16 @@ func TestGetMessageIDsByRFC822ID(t *testing.T) {
 	t.Parallel()
 	f := storetest.New(t)
 	const header = "scan@example.test"
+	other, err := f.Store.GetOrCreateSource("imap", "other@example.test")
+	require.NoError(t, err)
+	convID, err := f.Store.EnsureConversation(t.Context(), other.ID, "other-thread", "Other Thread")
+	require.NoError(t, err)
+	_, err = f.Store.UpsertMessage(&store.Message{
+		SourceID: other.ID, SourceMessageID: "INBOX|1", ConversationID: convID,
+		MessageType: store.MessageTypeEmail, RFC822MessageID: sql.NullString{String: header, Valid: true},
+	})
+	require.NoError(t, err)
+
 	var want []int64
 	for _, key := range []string{"INBOX|2", "INBOX|1"} {
 		id, err := f.Store.UpsertMessage(&store.Message{
@@ -2711,4 +2721,23 @@ func TestArchivedReactionEventKeepsItsReaction(t *testing.T) {
 	require.NoError(err)
 	require.True(deleted)
 	require.Empty(reactions())
+}
+
+func TestUpsertMessageRecountsPreviousConversation(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("beeper", "signal")
+	require.NoError(t, err)
+	old, err := st.EnsureConversation(t.Context(), src.ID, "old", "Old")
+	require.NoError(t, err)
+	msg := &store.Message{SourceID: src.ID, SourceMessageID: "m1", ConversationID: old, MessageType: "beeper"}
+	_, err = st.UpsertMessageContext(t.Context(), msg)
+	require.NoError(t, err)
+	require.NoError(t, st.RecomputeConversationStats(src.ID))
+	msg.ConversationID, err = st.EnsureConversation(t.Context(), src.ID, "new", "New")
+	require.NoError(t, err)
+	_, err = st.UpsertMessageContext(t.Context(), msg)
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT message_count FROM conversations WHERE id = ?"), old).Scan(&count))
+	assert.Zero(t, count)
 }

@@ -94,14 +94,14 @@ Examples:
 					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", e)
 				}
 				return errors.Join(
-					fmt.Errorf("%d account(s) failed to sync: %s", len(syncErrors), strings.Join(syncErrors, "; ")),
+					fmt.Errorf("%d account(s) failed to sync: %w", len(syncErrors), errors.Join(syncErrors...)),
 					cacheErr,
 				)
 			}
 			return cacheErr
 		},
 	}
-	cmd.Flags().IntVar(&syncBeeperLimit, "limit", 0, "max messages per chat this run (0 = no limit; limited backfills resume on the next run)")
+	cmd.Flags().IntVar(&syncBeeperLimit, "limit", 0, "max messages per chat this run, checked after each page of about 20 (0 = no limit; limited chats resume on the next run)")
 	cmd.Flags().BoolVar(&syncBeeperFull, "full", false, "ignore stored cursors and re-fetch every message (repairs/backfills existing rows in place)")
 	cmd.Flags().StringArrayVar(&syncBeeperAccounts, "account", nil, "Beeper accountID to sync (repeatable; default: all registered accounts)")
 	cmd.Flags().BoolVar(&syncBeeperNoMedia, "no-media", false, "skip attachment downloads for this run")
@@ -112,8 +112,8 @@ Examples:
 
 func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, accountIDs []string, explicitSelection bool,
 	importAccount func(context.Context, string) (*beeper.ImportSummary, error),
-) []string {
-	var syncErrors []string
+) []error {
+	var syncErrors []error
 	for _, accountID := range accountIDs {
 		if ctx.Err() != nil {
 			break
@@ -128,7 +128,7 @@ func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, a
 			_, _ = fmt.Fprintf(out, "  %s paused: re-anchor required; run 'msgvault sync-beeper reanchor --account %s' to preview candidate anchors without deleting archived history (keep any --local, --remote, --home, or --config flags used above)\n",
 				safeAccount, safeAccount)
 			if explicitSelection {
-				syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", accountID, err))
+				syncErrors = append(syncErrors, fmt.Errorf("%s: %w", accountID, err))
 			}
 			continue
 		}
@@ -138,7 +138,7 @@ func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, a
 		}
 		writeBeeperRunFailures(ctx, out, s, sum, accountID, "sync-beeper")
 		if err != nil {
-			syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", accountID, err))
+			syncErrors = append(syncErrors, fmt.Errorf("%s: %w", accountID, err))
 		}
 	}
 	return syncErrors

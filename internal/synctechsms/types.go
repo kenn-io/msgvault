@@ -165,6 +165,8 @@ type ImportOptions struct {
 	IncludeCalls       bool
 	IncludeAttachments bool
 	NoResume           bool
+	// NoDefaultIdentity skips recording OwnerPhone as this source's own identity.
+	NoDefaultIdentity bool
 }
 
 type ImportSummary struct {
@@ -176,5 +178,6 @@ type ImportSummary struct {
 	MMSImported         int
 	CallsImported       int
 	AttachmentsImported int
+	UnpairedSurrogates  int
 	MessageIDs          []int64
 }

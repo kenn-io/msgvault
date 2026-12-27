@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/imessage"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
@@ -73,8 +74,12 @@ Examples:
 	RunE:    runImportImessage,
 }
 
-// validateImessageFlags rejects a bad --max-media-mb before the store opens.
-func validateImessageFlags(cmd *cobra.Command, _ []string) error {
+// validateImessageFlags rejects blank date filters and a bad --max-media-mb
+// before the store opens.
+func validateImessageFlags(cmd *cobra.Command, args []string) error {
+	if err := refuseBlankFlags("after", "before")(cmd, args); err != nil {
+		return err
+	}
 	if importImessageMaxMediaMB < 0 {
 		return usageErr(cmd, errors.New("--max-media-mb must be non-negative"))
 	}
@@ -519,7 +524,7 @@ func printImessageSummary(
 
 // unavailableAttachmentHint names the usual causes of unreadable attachment files.
 func unavailableAttachmentHint() string {
-	return "file missing or unreadable; check Full Disk Access" + messagesRootHint()
+	return "file missing or unreadable" + messagesRootHint() + "; if unreadable " + fileutil.FullDiskAccessHint
 }
 
 // messagesRootHint points at --messages-root when a custom database is read without one.
