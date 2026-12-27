@@ -690,7 +690,7 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 type visualRuntimeCredential struct {
 	APIKey         string
 	HTTPClient     *http.Client
-	ConnectBuiltin func(context.Context) (string, error)
+	ConnectBuiltin func(context.Context, bool) (string, error)
 }
 
 func newVisualRuntime(
@@ -787,12 +787,17 @@ func newVisualRuntime(
 		PolicyFingerprint() string
 	}
 	if vecCfg.Multimodal.Provider == "builtin" {
-		connect := func(ctx context.Context) (string, error) {
+		connect := func(ctx context.Context, download bool) (string, error) {
 			dir, err := localEmbeddingsDirFor(ctx, "nomic-embed-text")
 			if err != nil {
 				return "", err
 			}
-			installation, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: "nomic-embed-text", SkipGPUPacks: true, Confirm: func(context.Context, int64) (bool, error) { return true, nil }})
+			installation, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: "nomic-embed-text", SkipGPUPacks: true, Confirm: func(context.Context, int64) (bool, error) {
+				if !download {
+					return false, visual.ErrModelsMissing
+				}
+				return true, nil
+			}})
 			if err != nil {
 				return "", fmt.Errorf("install local visual server: %w", err)
 			}
@@ -806,6 +811,13 @@ func newVisualRuntime(
 				return command.Run()
 			}
 			if err := resolve(true); err != nil {
+				exit, ok := errors.AsType[*exec.ExitError](err)
+				if !ok || exit.ExitCode() == 2 || !exit.Exited() {
+					return "", fmt.Errorf("resolve local visual model: %w", err)
+				}
+				if !download {
+					return "", fmt.Errorf("%w: %w", visual.ErrModelsMissing, err)
+				}
 				if err := resolve(false); err != nil {
 					return "", fmt.Errorf("resolve local visual model: %w", err)
 				}

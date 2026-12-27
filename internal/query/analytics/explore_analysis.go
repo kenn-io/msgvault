@@ -265,8 +265,7 @@ func (e *Engine) exploreGroups(ctx context.Context, request query.ExploreGroupRe
 
 func canUseExploreGroupTotals(request query.ExploreGroupRequest) bool {
 	return (request.Dimension == "participant" || request.Dimension == "domain") && request.GroupKey == "" &&
-		identityRequestIsUnfiltered(request.Explore) && len(request.Explore.Context.MailingLists) == 0 &&
-		len(request.Explore.Context.AdditionalMailingListGroups) == 0 && !request.Explore.SentOnly && !request.Explore.PersonInteractionsOnly
+		identityRequestIsUnfiltered(request.Explore) && !request.Explore.SentOnly && !request.Explore.PersonInteractionsOnly
 }
 
 func (e *Engine) exploreGroupPeopleSQL(spec groupExpressions, dimension string) string {

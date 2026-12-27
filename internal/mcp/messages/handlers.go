@@ -339,13 +339,11 @@ func TranslateDaemonRequestError(err error) *contract.Result {
 
 	var message string
 	switch coded.APIErrorCode() {
-	case "permission_denied", "unsupported_agent_scope", "invalid_scope", "search_index_incomplete", "mailbox_not_synced", "invalid_meeting_subtitles", "invalid_meeting_format", "context_budget_too_small":
+	case "visual_search_not_ready", "permission_denied", "unsupported_agent_scope", "invalid_scope", "search_index_incomplete", "mailbox_not_synced", "invalid_meeting_subtitles", "invalid_meeting_format", "context_budget_too_small":
 		// These known public diagnostics explain how the caller can repair the request.
 		message = coded.APIErrorCode() + ": " + daemonErrorMessage(err)
 	case "unauthorized":
 		message = "unauthorized: Archive authentication failed"
-	case "visual_search_not_ready":
-		message = "visual_search_not_ready: visual attachment search is unavailable"
 	case "vector_initializing":
 		message = "vector_initializing: vector search is still initializing"
 	case "vector_init_failed":
