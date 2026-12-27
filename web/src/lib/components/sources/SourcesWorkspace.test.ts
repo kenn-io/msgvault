@@ -233,7 +233,7 @@ describe('SourcesWorkspace', () => {
     const first = within(summary).getByText("Couldn't read 2 messages from the file. Import this file again to retry.");
     expect(within(first).getByText('mail.mbox, message 4')).toBeDefined();
     expect(within(summary).getByText("Couldn't import 1 message.")).toBeDefined();
-    expect(screen.getByText('1 item failed')).toBeDefined();
+    expect(screen.getByText('1 failed item listed')).toBeDefined();
   });
   it.each([
     { from: { from_imports: true }, retry: 'import the file again' },
@@ -322,7 +322,17 @@ describe('SourcesWorkspace', () => {
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     expect(await screen.findByRole('region', { name: '1 message not fully imported' })).toBeDefined();
-    expect(screen.getByText('1 item failed')).toBeDefined();
+    expect(screen.getByText('1 failed item listed')).toBeDefined();
+  });
+
+  it('says how many failed items are listed when the run has more errors', async () => {
+    const itemErrors = Array.from({ length: 10 }, (_, index) => ({ source_message_id: `${index}.emlx`, phase: 'ingest', error_kind: 'emlx_file', error_message: `${index}.emlx: empty file`, created_at: '2026-07-19T10:01:00Z' }));
+    const fetchFn = api([source({ source_type: 'apple-mail', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('completed', 3, { errors_count: 11, item_errors: itemErrors }) })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const runs = within(await screen.findByRole('region', { name: 'Runs' }));
+    expect(runs.getByText(/11 errors/)).toBeDefined();
+    expect(runs.getByText('10 failed items listed')).toBeDefined();
   });
 
   it('shows a Discord package skip cause and its recorded example', async () => {
@@ -590,10 +600,10 @@ describe('SourcesWorkspace', () => {
     const runs = within(screen.getByRole('region', { name: 'Runs' }));
     const latestRow = runs.getByText('10 processed · 10 added · 1 error').closest('li')!;
     const previousRow = runs.getByText('4 processed · 4 added').closest('li')!;
-    expect(within(latestRow).getByText('1 item failed')).toBeDefined();
-    await fireEvent.click(within(latestRow).getByText('1 item failed'));
+    expect(within(latestRow).getByText('1 failed item listed')).toBeDefined();
+    await fireEvent.click(within(latestRow).getByText('1 failed item listed'));
     expect(within(latestRow).getByText('Malformed MIME header')).toBeDefined();
-    expect(within(previousRow).queryByText('1 item failed')).toBeNull();
+    expect(within(previousRow).queryByText('1 failed item listed')).toBeNull();
   });
 
   it('explains a failed Discord channel without repeating the count or the backend error', async () => {
