@@ -57,7 +57,6 @@ func TestRunVerifyLocalRawSamples(t *testing.T) {
 			wantErrors: 1,
 			wantError:  "empty raw MIME",
 		},
-		{name: "missing", wantErrors: 1, wantError: "missing raw MIME"},
 		{name: "damaged", raw: []byte("original"), damage: true, wantErrors: 1, wantError: "db error"},
 		{name: "mixed", extraMalformed: 6, wantErrors: 7, wantError: "missing raw MIME"},
 		{
@@ -134,7 +133,9 @@ func TestRunVerifyLocalRawSamples(t *testing.T) {
 				err = runVerifyLocal(command, []string{"verify@example.test"})
 				output = capture()
 				require.EqualError(err, wantFailure)
-				assert.Contains(output, fmt.Sprintf("msg %d: %s", id, tc.wantError))
+				_, details, found := strings.Cut(output, "\n  - msg ")
+				require.True(found, output)
+				assert.True(strings.HasPrefix(details, fmt.Sprintf("%d: %s", id, tc.wantError)), output)
 			}
 		})
 	}

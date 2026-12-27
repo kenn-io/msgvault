@@ -857,7 +857,14 @@ func TestImportEmlxDir_ErrorDetailLimit(t *testing.T) {
 	run, err := st.GetLatestSyncContext(t.Context(), summary.SourceID, 0)
 	r.NoError(err)
 	a.Equal(int64(failures), run.ErrorsCount)
-	count, err := st.CountSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError)
+	items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, failures)
 	r.NoError(err)
-	a.Equal(int64(store.SyncRunItemErrorDisplayLimit), count)
+	r.Len(items, store.SyncRunItemErrorDisplayLimit)
+	first := items[len(items)-1] // Run items are newest first.
+	rel := filepath.Join("Messages", "1.emlx")
+	a.Equal(filepath.Join(root, rel), first.SourceMessageID)
+	a.Equal(rel+": empty file", first.ErrorMessage)
+	unresolved, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	r.NoError(err)
+	a.Empty(unresolved)
 }
