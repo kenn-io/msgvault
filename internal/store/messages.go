@@ -3803,6 +3803,19 @@ func (s *Store) liveFullMessageIDs(ctx context.Context, tx *loggedTx, ids []int6
 	return visible, rows.Err()
 }
 
+// Start from the participant's rows and look up each message by ID. A plain
+// or CROSS JOIN can walk every message when statistics record the table as
+// empty. OFFSET 0 keeps SQLite from turning the EXISTS into a join.
+func recipientSupportQuery(column string) string {
+	return `SELECT NOT EXISTS (
+		SELECT 1 FROM message_recipients r
+		WHERE r.participant_id = ` + bigintParam + ` AND ` + column + ` = ` + textParam + `
+		  AND EXISTS (
+			SELECT 1 FROM messages m WHERE m.id = r.message_id
+			  AND ` + FullMessageWhere("m") + ` AND ` + LiveMessagesWhere("m", true) + `
+			LIMIT 1 OFFSET 0))`
+}
+
 // invalidateRecipientEvidenceTx rebuilds the contexts a recipient change can
 // alter. A room's context shows a participant's name or address only while a
 // live Full message's recipient row carries it, so a row matters only when it
@@ -3819,10 +3832,7 @@ func (s *Store) invalidateRecipientEvidenceTx(ctx context.Context, tx *loggedTx,
 				continue
 			}
 			var unsupported bool
-			if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (
-				SELECT 1 FROM message_recipients r JOIN messages m ON m.id = r.message_id
-				WHERE r.participant_id = `+bigintParam+` AND `+support.column+` = `+textParam+`
-				  AND `+FullMessageWhere("m")+` AND `+LiveMessagesWhere("m", true)+`)`,
+			if err := tx.QueryRowContext(ctx, recipientSupportQuery(support.column),
 				row.participantID, support.value).Scan(&unsupported); err != nil {
 				return err
 			}
