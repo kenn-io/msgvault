@@ -24,6 +24,7 @@ import (
 //
 // Add a line for each new version. Two branches that take the same number then
 // conflict instead of merging silently.
+//
 // Version 36 rebuilds sender projections for relayed authors.
 // Version 37 retains email invitation edges while marking them as non-activity.
 // Version 38 stores resolved meeting groups and each person's owning transcript for meeting counts.

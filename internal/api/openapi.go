@@ -22,7 +22,11 @@ import (
 // breaking change, including a change in what an existing route or field means,
 // takes the next major.
 // Record each bump with a summary in internal/api/testdata/api-version-contracts.
-// See docs/development.md#api-schema-version-maintenance. Do not add entries here.
+// See docs/development.md#api-schema-version-maintenance.
+//
+// Replace the next line with each bump. If two branches take the same version
+// and the schema stays the same, only this line makes Git report a conflict.
+// 6.0.0 returns DuckDB decimals as JSON numbers and keeps the first date of a retimed calendar series.
 const APISchemaVersion = "6.0.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
