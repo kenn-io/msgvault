@@ -26,6 +26,7 @@ type draftTextSpan struct {
 	layout             bool
 	inList             bool
 	linkAddress        bool
+	boldStart, boldEnd int // outermost tags of a bold word; boldEnd 0 means none
 	nonBreakingSpaces  []int
 	positions          []int
 	edits              []udiff.Edit
@@ -247,7 +248,7 @@ func (m *draftTextMatcher) match(from int, value string) (int, []int) {
 
 // matchItem matches value like match, but starts a new list item's search past
 // its marker, so that text such as "1" isn't found in the marker itself.
-func (m *draftTextMatcher) matchItem(from int, value string, bold, item bool) (int, []int) {
+func (m *draftTextMatcher) matchItem(from int, value string, bold, item, inList bool, after string) (int, []int) {
 	skip := 0
 	if item && strings.TrimSpace(value) != "" {
 		rest := "\n" + m.plain[from:]
@@ -256,6 +257,12 @@ func (m *draftTextMatcher) matchItem(from int, value string, bold, item bool) (i
 		}
 	}
 	offset, positions := m.match(from+skip, value)
+	if skip > 0 && inList && (offset < 0 || !draftDecorationOnly(m.plain[from:from+skip+offset], bold, true)) {
+		line, _, _ := strings.Cut(msgmime.StripHTML(collapseDraftText(draftListTag.Split(after, 2)[0], nil)), "\n") // a list tag also ends the line
+		if len(strings.Fields(line)) > 1 {
+			return m.match(from, value)
+		}
+	}
 	if offset < 0 {
 		return -1, nil
 	}
@@ -282,6 +289,10 @@ func draftHTMLText(value string, before, after byte) string {
 	return out.String()
 }
 
+// Inline tags that enclose nothing, so never nest text.
+var draftVoidTags = []string{"area", "base", "col", "embed", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+
+var draftListTag = regexp.MustCompile(`(?i)</?(?:li|ul|ol)\b`)
 var draftListMarkers = regexp.MustCompile(`\n[ \t]*(?:-|[0-9]+\.) `)
 var draftPlainDecorations = regexp.MustCompile(`(?m)<https?://[^>\s]+>|\[image: [^\]\r\n]*\]|^\s*>+ ?|^-- ?$`)
 
@@ -370,7 +381,7 @@ func isDisplayedLinkAddress(href, text string) bool {
 // Change only text tokens covered by an edit. Unchanged tags, attributes,
 // quotations and entities remain byte-identical in the decoded HTML.
 func editDraftHTML(original, plain, edited string) (string, error) {
-	plain = strings.ReplaceAll(plain, "\r\n", "\n")
+	plain, saved := strings.ReplaceAll(plain, "\r\n", "\n"), edited
 	edited = strings.ReplaceAll(edited, "\r\n", "\n")
 	var spans []draftTextSpan
 	tok := xhtml.NewTokenizer(strings.NewReader(original))
@@ -379,7 +390,8 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	hidden := ""
 	listDepth := 0
 	var boldGap, listGap bool
-	emptyAt := len(original)
+	emptyAt, firstList := len(original), -1 // firstList: the outermost list opened before any text
+	run, runDepth, runStart := "", 0, 0     // the open inline tags; # in run marks text
 	prevTag := ""
 	afterBodyClose := false
 	type blockFrame struct {
@@ -422,6 +434,9 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			}
 			listGap = listGap || (hidden == "" && tag == "li" && kind == xhtml.StartTagToken)
 			if hidden == "" && (tag == "ul" || tag == "ol") && kind == xhtml.StartTagToken {
+				if listDepth == 0 && len(spans) == 0 {
+					firstList = start
+				}
 				listDepth++
 			}
 			if tag == "body" {
@@ -452,6 +467,15 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			}
 			if hidden == "" && (tag == "head" || tag == "script" || tag == "style") {
 				hidden = tag
+			}
+			if hidden == "" && !isBlockOrStructuralTag(tag) && !slices.Contains(draftVoidTags, tag) {
+				if runDepth == 0 {
+					runStart, run = start, ""
+				}
+				runDepth++
+			}
+			if runDepth > 0 && len(run) <= len("strong a # ") { // longer can't match
+				run += tag + " "
 			}
 		case xhtml.EndTagToken:
 			name, _ := tok.TagName()
@@ -487,12 +511,21 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 				}
 				link = nil
 			}
+			if hidden == "" && runDepth > 0 && !isBlockOrStructuralTag(tag) && !slices.Contains(draftVoidTags, tag) {
+				runDepth--
+				if n := len(spans); runDepth == 0 && n > 0 && spans[n-1].htmlStart >= runStart && strings.HasPrefix(run, tag+" ") && slices.Contains([]string{"b # ", "strong # ", "a b # ", "b a # ", "a strong # ", "strong a # "}, run) { // bold alone, or with its own link
+					spans[n-1].boldStart, spans[n-1].boldEnd = runStart, htmlAt
+				}
+			}
 			if tag == hidden {
 				hidden = ""
 			}
 		case xhtml.TextToken:
 			if hidden != "" {
 				continue
+			}
+			if runDepth > 0 && len(run) <= len("strong a # ") { // longer can't match
+				run += "# "
 			}
 			decoded := string(tok.Text())
 			if link != nil {
@@ -513,7 +546,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 					continue
 				}
 			}
-			offset, positions := matcher.matchItem(plainAt, value, boldGap, listGap)
+			offset, positions := matcher.matchItem(plainAt, value, boldGap, listGap, listDepth > 0, original[start:])
 			if offset < 0 {
 				if strings.TrimSpace(value) != "" {
 					return "", errors.New("draft text and HTML alternatives differ")
@@ -620,6 +653,33 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			}
 		}
 		delta += len(edit.New) - (edit.End - edit.Start)
+		// Words beside a bold word, and lines above an opening list, go outside their tags.
+		if edit.Start == edit.End {
+			// A diff may put " new" ahead of " *" after a list marker; read it as "new " at the marker.
+			if i < len(spans) && spans[i].start == edit.Start+2 && plain[edit.Start:spans[i].start] == " *" && strings.HasPrefix(edit.New, " ") {
+				edit = udiff.Edit{Start: edit.Start + 1, End: edit.Start + 1, New: edit.New[1:] + " "}
+			}
+			at, inList := -1, false
+			if !strings.Contains(edit.New, "*") {
+				if i > 0 && spans[i-1].boldEnd > 0 && !spans[i-1].linkAddress && (i == len(spans) || spans[i].start >= edit.Start) {
+					word := spans[i-1]
+					since := plain[word.end:edit.Start]
+					if strings.Trim(draftPlainDecorations.ReplaceAllString(since, ""), " ") == "*" && !strings.Contains(since, "[image: ") && !strings.HasSuffix(plain[:edit.Start], " ") && !strings.HasPrefix(strings.TrimLeft(plain[edit.Start:], " "), "<http") {
+						at, inList = word.boldEnd, word.inList
+					}
+				}
+				if at < 0 && i < len(spans) && spans[i].boldEnd > 0 && !spans[i].linkAddress && plain[edit.Start] == '*' && spans[i].start == edit.Start+1 && (i == 0 || spans[i-1].layout || spans[i-1].end != edit.Start) {
+					at, inList = spans[i].boldStart, spans[i].inList
+				}
+			}
+			if edit.Start == 0 && firstList >= 0 && len(spans) > 0 && spans[0].inList && strings.HasSuffix(edit.New, "\n") && strings.TrimSpace(draftListMarkers.ReplaceAllString("\n"+strings.ReplaceAll(plain[:spans[0].start], "*", ""), "")) == "" {
+				at, inList = firstList, false
+			}
+			if at >= 0 && (!inList || !strings.Contains(edit.New, "\n")) && strings.Trim(edit.New, " ") != "" && (!strings.HasSuffix(edit.New, " ") || !strings.HasPrefix(plain[edit.Start:], " ")) && (!strings.HasPrefix(edit.New, " ") || !strings.HasSuffix(plain[:edit.Start], " ")) {
+				spans = slices.Insert(spans, i, draftTextSpan{start: edit.Start, end: edit.Start, htmlStart: at, htmlEnd: at, layout: true, edits: []udiff.Edit{{New: edit.New}}})
+				continue
+			}
+		}
 		// An insertion at a boundary inherits the preceding text's style.
 		if edit.Start == edit.End && i > 0 && spans[i-1].end == edit.Start {
 			// A layout span belongs to the boundary, not the following text.
@@ -703,7 +763,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	if strings.TrimSpace(cleaned) == "" {
 		return "<div></div>", nil
 	}
-	return cleaned, nil
+	return editDraftHTML(cleaned, saved, saved)
 }
 
 // Match complete lines before a character diff can borrow the next line's prefix.

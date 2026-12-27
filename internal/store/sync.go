@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/store/syncstatus"
 )
 
 const (
@@ -27,7 +28,7 @@ const (
 	// SyncTypeWebhook marks a run that applied pushed changes between polling
 	// syncs. It does not cover the source, so it says nothing about whether
 	// polling works.
-	SyncTypeWebhook = "webhook"
+	SyncTypeWebhook = syncstatus.SyncTypeWebhook
 
 	SyncRunItemStatusError    = "error"
 	SyncRunItemStatusSkipped  = "skipped"

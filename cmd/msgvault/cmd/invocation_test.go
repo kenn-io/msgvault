@@ -36,8 +36,8 @@ func testInvocationWithConfig(cfg *config.Config) *invocation {
 func testLoggerValue() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 func testInvocationContext(ctx context.Context, cfg *config.Config, options invocationOptions) context.Context {
-	state := newInvocation()
-	state.cfg = cfg
+	// A stalled CI output pipe must not block daemon requests through logging.
+	state := testInvocationWithConfig(cfg)
 	state.options = options
 	return withInvocation(ctx, state)
 }

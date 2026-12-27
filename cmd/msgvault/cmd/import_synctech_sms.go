@@ -62,6 +62,7 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&opts.NoDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
 	cmd.Flags().StringVar(&opts.OwnerPhone, "owner-phone", "", "Owner phone number in E.164 format")
 	cmd.Flags().BoolVar(&opts.IncludeSMS, "sms", true, "Import SMS records")
 	cmd.Flags().BoolVar(&opts.IncludeMMS, "mms", true, "Import MMS records")

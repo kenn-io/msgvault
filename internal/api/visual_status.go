@@ -170,13 +170,10 @@ func (s *Server) handleVisualRetry(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runVisualOperation(
-	w http.ResponseWriter,
-	r *http.Request,
+	w http.ResponseWriter, r *http.Request,
 	run func(context.Context, operations.PassScope) error,
 	statusFn func(context.Context, bool) (visual.Status, error),
-	action visualOperationAction,
-	target *visualRetryRequest,
-	errorCode string,
+	action visualOperationAction, target *visualRetryRequest, errorCode string,
 ) {
 	if run == nil || statusFn == nil {
 		writeError(w, http.StatusServiceUnavailable, "visual_search_not_ready", "Visual attachment search is not initialized")
@@ -206,6 +203,10 @@ func (s *Server) runVisualOperation(
 		return
 	}
 	if err := run(r.Context(), scope); err != nil {
+		if errors.Is(err, visual.ErrSearchNotReady) {
+			writeError(w, http.StatusServiceUnavailable, visual.BuildNotReadyCode(err), err.Error())
+			return
+		}
 		writeError(w, http.StatusBadGateway, errorCode, err.Error())
 		return
 	}

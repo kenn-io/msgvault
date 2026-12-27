@@ -19,7 +19,6 @@ import (
 	"strings"
 	"time"
 
-	"go.kenn.io/msgvault/internal/jsonexact"
 	"go.kenn.io/msgvault/internal/personfacts"
 )
 
@@ -105,9 +104,22 @@ type sixtyfourPollResponse struct {
 type sixtyfourCompletedResult struct {
 	StructuredData  map[string]jsontext.Value `json:"structured_data"`
 	ConfidenceScore jsontext.Value            `json:"confidence_score"`
-	Findings        *[]jsontext.Value         `json:"findings"`
-	Notes           string                    `json:"notes"`
 	References      map[string]string         `json:"references"`
+	IdentityReview  struct {
+		Fields map[string]jsontext.Value `json:"fields"` // the disputed ones only
+	} `json:"identity_review"`
+}
+
+// dropDisputedAnswers blanks each answer Sixtyfour's identity review questions,
+// so it is neither saved nor used to match the person.
+func (r sixtyfourCompletedResult) dropDisputedAnswers() {
+	for path := range r.IdentityReview.Fields {
+		key, _, _ := strings.Cut(path, ".")
+		key, _, _ = strings.Cut(key, "[")
+		if _, ok := r.StructuredData[key]; ok {
+			r.StructuredData[key] = nil
+		}
+	}
 }
 
 type sixtyfourStructField struct {
@@ -127,8 +139,12 @@ func (p *sixtyfourProvider) Start(ctx context.Context, request Request) (Attempt
 	if err != nil {
 		return Attempt{}, err
 	}
+	// The hash covers the requested targets only, so jobs started before the
+	// identity fields were added keep polling.
 	digest := sha256.Sum256(generatedStruct)
 	schemaHash := hex.EncodeToString(digest[:])
+	fields["name"] = "The individual's full name"
+	fields["company"] = "The company the individual works at"
 	programFingerprint, err := ProgramFingerprint(ProgramDescriptor{
 		HostMappingVersion: HostClaimMappingVersion, AdapterVersion: SixtyfourAdapterVersionV1,
 		WireSchemaVersion: SixtyfourWireSchemaV1, GeneratedSchema: true,
@@ -156,7 +172,7 @@ func (p *sixtyfourProvider) Start(ctx context.Context, request Request) (Attempt
 		return Attempt{}, p.httpFailure(response, true)
 	}
 	var wire sixtyfourStartResponse
-	if err := decodeSixtyfour(response.body, &wire); err != nil || wire.Status != "RUNNING" ||
+	if err := decodeOneExaValue(response.body, &wire); err != nil || wire.Status != "RUNNING" ||
 		!safeExaOpaqueID(wire.TaskID) {
 		return Attempt{}, sixtyfourFailure(response.status, FailureInvalidOutput, "")
 	}
@@ -195,7 +211,7 @@ func (p *sixtyfourProvider) Poll(ctx context.Context, attempt Attempt) (Result, 
 		return Result{}, p.httpFailure(response, false)
 	}
 	var wire sixtyfourPollResponse
-	if err := decodeSixtyfour(response.body, &wire); err != nil ||
+	if err := decodeOneExaValue(response.body, &wire); err != nil ||
 		!validSixtyfourPollEnvelope(wire, attempt.JobID) {
 		return Result{}, sixtyfourFailure(response.status, FailureInvalidOutput, "")
 	}
@@ -366,8 +382,7 @@ func decodeSixtyfourCompleted(
 	charge jsontext.Value,
 	attempt Attempt,
 ) (Result, error) {
-	if len(wire.StructuredData) == 0 || wire.Findings == nil || len(*wire.Findings) != 0 ||
-		!validSixtyfourReferences(wire.References) {
+	if len(wire.StructuredData) == 0 || !validSixtyfourReferences(wire.References) {
 		return Result{}, errors.New("invalid Sixtyfour completed result")
 	}
 	factConfidence, err := parseSixtyfourConfidence(wire.ConfidenceScore)
@@ -381,10 +396,14 @@ func decodeSixtyfourCompleted(
 
 	keys := make([]string, 0, len(attempt.Targets))
 	identityMatches := make([]IdentityMatch, 0, 2)
+	wire.dropDisputedAnswers()
 	for key := range wire.StructuredData {
 		if _, ok := sixtyfourTargetByKey(attempt, key); ok {
 			keys = append(keys, key)
 			continue
+		}
+		if (key == "name" || key == "company") && emptyExaValue(wire.StructuredData[key]) {
+			continue // the person stays unmatched
 		}
 		match, ok := sixtyfourIdentityMatch(key, wire.StructuredData[key], factConfidence)
 		if !ok {
@@ -415,8 +434,11 @@ func decodeSixtyfourCompleted(
 			return Result{}, errors.New("sixtyfour output target is not in the persisted request")
 		}
 		values, valueErr := exaSubmittedValues(target, wire.StructuredData[key])
-		if valueErr != nil || len(values) == 0 {
+		if valueErr != nil {
 			return Result{}, errors.New("unsupported Sixtyfour result value")
+		}
+		if len(values) == 0 {
+			continue
 		}
 		targetClaims, claimErr := sixtyfourClaims(target, values, factConfidence)
 		if claimErr != nil {
@@ -488,8 +510,9 @@ func parseSixtyfourConfidence(value jsontext.Value) (int, error) {
 }
 
 func sixtyfourCost(value jsontext.Value) (Cost, error) {
-	if len(value) == 0 {
-		return Cost{}, errors.New("missing Sixtyfour charge amount")
+	// charge_amount is deprecated; without it the cost is unknown.
+	if len(value) == 0 || value.Kind() == 'n' {
+		return Cost{}, nil
 	}
 	cents, err := strconv.ParseInt(value.String(), 10, 64)
 	if err != nil || cents < 0 || cents > math.MaxInt64/10_000 {
@@ -544,21 +567,6 @@ func (p *sixtyfourProvider) httpFailure(
 		}
 	}
 	return sixtyfourFailure(response.status, class, response.retryAfter)
-}
-
-func decodeSixtyfour(data []byte, destination any) error {
-	if err := jsonexact.Validate(data, destination); err != nil {
-		return errors.New("invalid Sixtyfour response")
-	}
-	decoder := jsontext.NewDecoder(bytes.NewReader(data), json.RejectUnknownMembers(true), jsonexact.PreserveNumbers)
-
-	if err := json.UnmarshalDecode(decoder, destination); err != nil {
-		return errors.New("invalid Sixtyfour response")
-	}
-	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
-		return errors.New("invalid Sixtyfour response")
-	}
-	return nil
 }
 
 func sixtyfourJSONContentType(value string) bool {

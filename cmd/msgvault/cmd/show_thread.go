@@ -27,8 +27,8 @@ func newShowThreadCmd() *cobra.Command {
 		Long: `Show the thread containing an internal message ID or provider message ID.
 Messages appear oldest first, with undated messages last.
 SQLite compares instants to the millisecond, with ties in message-ID order.
-Quoted lines, complete single-line dated reply headers above them, and "-- "
-signatures are removed.
+In email, quoted lines, complete single-line dated reply headers above them, and
+"-- " signatures are removed. Chats and other messages stay as written.
 Inline replies, uncertain wrapped headers, and complete URLs are preserved.
 Only ">" quoting and English "On ... wrote:" headers are recognized; Outlook
 "Original Message" blocks and other languages stay as written.
@@ -121,7 +121,7 @@ Examples:
 	cmd.Flags().IntVar(&limit, "limit", query.ThreadDefaultLimit, "Maximum messages to show (1–500)")
 	cmd.Flags().IntVar(&offset, "offset", 0, "Skip this many chronological messages")
 	cmd.Flags().BoolVar(&asJSON, flagJSON, false, "Output a thread page as JSON")
-	cmd.Flags().BoolVar(&stripQuoted, "strip-quoted", true, "Remove quoted history and conventional signatures")
+	cmd.Flags().BoolVar(&stripQuoted, "strip-quoted", true, "Remove quoted history and conventional signatures from email")
 	return cmd
 }
 

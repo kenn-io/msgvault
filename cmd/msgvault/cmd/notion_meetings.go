@@ -217,8 +217,9 @@ var addNotionMeetingsCmd = &cobra.Command{
 }
 
 var syncNotionMeetingsCmd = &cobra.Command{
-	Use:   "sync-notion-meetings [identifier]",
-	Short: "Sync Notion AI Meeting Notes",
+	Use:     "sync-notion-meetings [identifier]",
+	PreRunE: refuseBlankFlags("after"),
+	Short:   "Sync Notion AI Meeting Notes",
 	Long: `Sync the latest visible Notion AI Meeting Notes into the canonical meeting archive.
 
 Notion currently returns at most 50 attendee-visible meetings and does not

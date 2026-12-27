@@ -91,7 +91,7 @@
   async function runAction(action: OperationAction, confirmed: boolean): Promise<void> {
     const outcome = await controller.runAction(action, confirmed);
     if (outcome === 'succeeded') onAnnounce(actionSuccess[action]);
-    else if (outcome !== 'discarded') onAnnounce(controller.snapshot.actionConflict ?? controller.snapshot.actionError ?? '');
+    else if (outcome !== 'discarded') onAnnounce(controller.snapshot.actionConflict ?? controller.snapshot.actionError ?? controller.snapshot.actionNotice ?? '');
   }
   async function refresh(event: MouseEvent): Promise<void> {
     const button = event.currentTarget as HTMLButtonElement;
@@ -153,6 +153,7 @@
     {#if current.conflict}<p class="error" role="alert">{current.conflict}</p>{#if current.restartRequired}<Button size="sm" label="Restart" onclick={() => void controller.restart()} />{/if}{/if}
     {#if current.actionConflict}<p class="error" role="alert">{current.actionConflict}</p>{/if}
     {#if current.actionError}<p class="error" role="alert">{current.actionError}</p>{/if}
+    {#if current.actionNotice}<p class="muted" role="status">{current.actionNotice}</p>{/if}
   </div>
 </Dialog>
 

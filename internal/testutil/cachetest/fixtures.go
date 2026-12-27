@@ -50,6 +50,22 @@ func Config(dataDir string) *config.Config {
 	}
 }
 
+// SingleMessageStore seeds an archive for tests that publish a cache and then change it.
+func SingleMessageStore(t *testing.T) (*config.Config, *store.Store) {
+	t.Helper()
+	requirements := require.New(t)
+	c, s := OpenAnalyticsStore(t)
+	_, err := s.DB().ExecContext(t.Context(), `
+		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'user@example.com');
+		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
+			VALUES (1, 1, 'thread-1', 'email_thread');
+		INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at)
+			VALUES (1, 1, 'message-1', 1, 'email', '2024-01-01 00:00:00');
+	`)
+	requirements.NoError(err)
+	return c, s
+}
+
 func PolicyFixture(t *testing.T) (*config.Config, *store.Store) {
 	t.Helper()
 	c, s := OpenAnalyticsStore(t)

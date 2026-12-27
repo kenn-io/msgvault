@@ -39,7 +39,7 @@ func TestMediaSearchMCPDaemonRoundTrip(t *testing.T) {
 		_, _ = w.Write([]byte(`{"actual_mode":"lexical","degradations":[],"coverage":{"binding_required":false,"scoped_documents":1,"complete_documents":1,"state":"complete"},"pending_occurrences":0,"unavailable_occurrences":0,"attribution_unavailable":0,"partial":false,"truncated":false,"results":[{"message_id":11,"conversation_id":12,"attachment_id":13,"origin":"supplied","excerpt":"quarterly numbers"}]}`))
 	}))
 	t.Cleanup(daemon.Close)
-	client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true})
+	client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true, HTTPClient: daemon.Client()})
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
 	h := &handlers{mediaSearcher: client}
@@ -74,7 +74,7 @@ func TestMediaSearchMCPOperationInProgress(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"operation_in_progress","message":"msgvault activity has been running for 9m26s"}`))
 	}))
 	t.Cleanup(daemon.Close)
-	client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true, BusyWaitLimit: -1})
+	client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true, HTTPClient: daemon.Client(), BusyWaitLimit: -1})
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
 	h := &handlers{mediaSearcher: client}

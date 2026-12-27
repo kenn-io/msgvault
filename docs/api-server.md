@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-24"
+last_edited: "2026-12-25"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -182,6 +182,13 @@ Format `start` and `end` with Google's `dateTime` (RFC3339) or `date`
 (all-day `YYYY-MM-DD`) and an optional `timeZone`; all-day `end` is exclusive.
 Each guest uses `email` plus optional `displayName`, `optional`, and `resource`,
 and the endpoint rejects caller-supplied RSVP state, organizer, and self flags.
+For an `update` with `scope` `all` that names an occurrence by `event_id` or
+`original_start`, `start` and `end` on that occurrence's date change the time and
+length of every meeting, and the series keeps its first date. A `start` on the
+first meeting's date is also accepted. For a later occurrence, any other `start`
+date returns 400. These dates are compared in the time zone of the series, even
+if `start` names another `timeZone`. Without an occurrence, `start` and `end`
+apply to the series as given.
 Reminders take `useDefault` and `overrides`, where each override specifies a
 `method` (`popup` or `email`) and `minutes` from `0` to `40320`.
 
@@ -235,7 +242,14 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.155.0**.
+it is separate from the binary release version. The current schema is **6.0.0**.
+
+Schema 6.0.0 returns decimal columns from `POST /api/v1/query` and
+`POST /api/v1/query/archive` as JSON numbers instead of objects with `Width`,
+`Scale`, and `Value`. Decimals nested in list or struct columns remain objects.
+
+It also keeps the first date of a calendar series when an `update` with
+`scope: "all"` [names a later occurrence](#calendar-control).
 
 Schema 5.155.0 adds `retired`, which marks a source merged into another source, to two routes:
 
@@ -272,6 +286,7 @@ Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person 
 Schema 5.137.0 adds optional `reply_to_message_id` to [message details](#get-apiv1messagesid) and `GET /api/v1/cli/message`.
 
 Schema 5.136.0 accepts `{"consent":false}` on `POST /api/v1/multimodal/build` only when the daemon uses the built-in model.
+If the built-in models are missing, the daemon starts downloading them in the background and returns 503 `visual_models_downloading` with the download size in `message`. Indexing starts after the download.
 For a hosted provider, the daemon returns 400 `visual_consent_required` before starting a build.
 Send `{"consent":true}` only after the user confirms that attachments, and for Voyage part of the message text, may be sent to the provider.
 
@@ -2453,10 +2468,11 @@ When `document_profile` is configured and the worker is running, the status
 response adds `processing` with `profile`, `waiting`, `requested`, `extracted`,
 and `outcomes` counts keyed by Docbank failure or refusal code. Counts reflect
 the profile fingerprint last read by the worker, and `waiting` counts files
-covered by attachment search. For a running worker, `last_error` shows its most
-recent blocking error, including missing consent or a missing profile. Because
-status reads saved job outcomes from the archive, it makes no live Docbank
-request.
+covered by attachment search.
+
+For a running worker, `last_error` reports the latest blocking error, such as
+a rejected API key or missing processing consent. Folder errors appear even
+without a document profile. Checking status makes no live Docbank request.
 
 Call `POST /api/v1/integrations/docbank/attachments/backfill` to reset
 discovery and requeue failed deliveries as sending intents with attempts reset
@@ -2497,6 +2513,8 @@ for what counts as a loop.
 | `truncated` | More loops are open than `limit` returned. |
 | `coverage_incomplete` | The request stopped before checking all history, because it read 1,000 new messages or ran out of time. Items come only from conversations checked in full. Call again to continue; saved results carry over. |
 | `skipped_unparseable` | Stored emails that couldn't be parsed. A reply in one of them may have answered a listed loop. |
+| `behind_sources` | [Accounts that are behind](usage/open-loops.md#accounts-that-are-behind), or `[]`. `person_id` doesn't narrow it. Each has `source_type`, `identifier`, `hint` (what to run or where to look, or why the first sync failed), and, when known, `source_id`, `display_name`, and `last_synced_at`. `source_id` is omitted for a scheduled account that isn't in the archive yet; `identifier` is then the account or the name of its sync job. `last_synced_at` is when a message sync last completed, even a partial one or a manual `import-synctech-sms` of calls only, and is omitted if none has. |
+| `behind_sources_unknown` | The daemon couldn't read sync times or schedules. `behind_sources` is then `[]`, but accounts may still be behind. The daemon log has the error. |
 
 A list doesn't wait for backups or syncs. While one is running, the list still
 answers, but saves nothing new for the next request. A smaller `limit` doesn't
@@ -3076,8 +3094,8 @@ snapshot without making provider calls or changing identities.
 names, current structured names, and display names of explicitly bound
 participants, excluding names that appear only in message headers. Every
 whitespace token must match a literal substring (`%`, `_`, and backslash are
-literal, and SQLite folds ASCII case only). Queries must be 1–256 UTF-8 bytes
-after trimming and at most 16 tokens. Each candidate returns canonical
+literal). Matching ignores letter case and Latin and Greek accents. Queries must
+be 1–256 UTF-8 bytes after trimming and at most 16 tokens. Each candidate returns canonical
 `person_uid`, `person_id`, revision, and `match_kinds`. `ambiguous` reflects
 the whole query even when `limit=1`, and your client must choose a person
 explicitly.
@@ -3248,8 +3266,10 @@ out are still missing: `total`, and `groups` by `cause` (`unreadable`,
 folder, and `remote_images_off` is true when linked images wait on the Archive
 remote images setting. `from_imports` says some remaining messages came from
 MBOX, EML, or Maildir imports, which only importing the same file again retries.
-`from_pst` says some came from a PST import, which settles them only when it
-starts over and skips no folders. `from_syncs` says some came from syncs.
+`from_pst` says some came from a PST import. Only importing the same PST again
+from the start, with no folders skipped, settles them; a later export of the
+mailbox doesn't, even when it adds the missing attachments. `from_syncs`
+says some came from syncs.
 `imports_need_attachments` is true when some import omissions miss attachments
 or images, which a re-import saves only without `--no-attachments`.
 
@@ -4460,10 +4480,15 @@ download progress, and `error` reports a startup or setup failure for the
 current daemon session.
 
 Call `POST /api/v1/embeddings/local` with no body to turn on local message
-search. If Ollama already serves `granite-embedding:30m`, setup reuses it;
-otherwise, setup downloads the local model when needed, saves the
-message-search configuration, publishes it to the running daemon, and builds
-the message index. Poll `GET` for completion; setup continues after the HTTP
+search. On SQLite, if no provider is configured and another app recorded an
+embedding server for msgvault, setup uses that server and leaves the saved
+settings unchanged. Otherwise, if Ollama already serves `granite-embedding:30m`, setup reuses it;
+if not, setup downloads the local model when needed. Both save the
+message-search configuration. Setup then publishes the provider to the running
+daemon and builds the message index. Setup skips missing optional NVIDIA GPU
+packs. To add them, run `msgvault setup providers --local-embeddings` while no
+local embedding server is running; it shows the download size and asks first.
+Poll `GET` for completion; setup continues after the HTTP
 connection closes. If a saved, enabled provider failed at startup, `POST`
 retries the current saved settings and key. A disabled custom provider stays
 off; Turn on activates a disabled built-in provider and downloads its model when

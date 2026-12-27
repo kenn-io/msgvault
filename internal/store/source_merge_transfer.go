@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,8 +83,11 @@ func (s *Store) applySourceMergePlan(ctx context.Context, tx *loggedTx, from, in
 	}
 	// Batch the ordinary row transfer and provenance writes. The values table
 	// keeps provider IDs and hidden-survivor decisions in the same transaction.
-	for start := 0; start < len(plan.messages); start += 100 {
-		batch := plan.messages[start:min(start+100, len(plan.messages))]
+	batchSize := 100
+	if s.sourceMergeBatchSizeOverride > 0 {
+		batchSize = s.sourceMergeBatchSizeOverride
+	}
+	for batch := range slices.Chunk(plan.messages, batchSize) {
 		values := make([]string, 0, len(batch))
 		args := make([]any, 0, len(batch)*6)
 		for _, m := range batch {
