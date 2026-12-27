@@ -459,15 +459,19 @@ func TestIdentityMatchJudgmentWithdrawalPreservesPriorProviderFailures(t *testin
 
 // Ending an unclaimable suffix must not hide eligible work below its cursor.
 func TestIdentityMatchJudgmentWrapsBeforeReportingDone(t *testing.T) {
-	for _, count := range []int{3, 258, 260} {
+	// TestIdentityMatchJudgmentBoundedScanCompletesAndRescoresChangedInput
+	// covers the real budget.
+	const budget = 4
+	for _, count := range []int{3, 2*budget + 2, 2*budget + 4} {
 		for _, eligibility := range []string{"changed_evidence", "expired_backoff", "expired_lease"} {
-			if eligibility == "changed_evidence" && count != 258 {
-				continue // The fuzz seeds cover counts 3 and 260.
+			if eligibility == "changed_evidence" && count != 2*budget+2 {
+				continue // The fuzz seeds cover the other counts.
 			}
 			t.Run(fmt.Sprintf("%d/%s", count, eligibility), func(t *testing.T) {
 				assert := assert.New(t)
 				require := require.New(t)
 				st := storetest.New(t).Store
+				st.SetScoringCandidatesPerClaimForTest(budget)
 				ids := createScoringCandidates(t, st, count)
 				for i := range count {
 					lease, err := st.ClaimNextIdentityMatchJudgmentContext(t.Context(), "worker", time.Hour)
@@ -538,11 +542,13 @@ func TestIdentityMatchJudgmentWrapsBeforeReportingDone(t *testing.T) {
 }
 
 func TestIdentityMatchJudgmentFullSweepPersistsAcrossReopen(t *testing.T) {
-	for _, count := range []int{128, 129, 256} {
+	const budget = 4
+	for _, count := range []int{budget, budget + 1, 2 * budget} {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			st := storetest.New(t).Store
+			st.SetScoringCandidatesPerClaimForTest(budget)
 			var firstID int64
 			for i := range count {
 				id := createScoringCandidate(t, st, fmt.Sprintf("boundary-%d", i))
@@ -559,7 +565,7 @@ func TestIdentityMatchJudgmentFullSweepPersistsAcrossReopen(t *testing.T) {
 			for sweep := range 2 {
 				lease, err := st.ClaimNextIdentityMatchJudgmentContext(t.Context(), "worker", time.Minute)
 				assert.Nil(lease)
-				if count > 128 {
+				if count > budget {
 					require.ErrorIs(err, store.ErrIdentityMatchJudgmentScanIncomplete)
 					var cursor int64
 					var started bool
@@ -570,6 +576,7 @@ func TestIdentityMatchJudgmentFullSweepPersistsAcrossReopen(t *testing.T) {
 					require.NoError(openErr)
 					t.Cleanup(func() { _ = reopened.Close() })
 					st = reopened
+					st.SetScoringCandidatesPerClaimForTest(budget)
 					if sweep == 1 {
 						_, err = st.AddIdentityMatchEvidenceContext(t.Context(), firstID, store.IdentityMatchEvidenceInput{
 							EvidenceKind: "email", Source: store.ProvenanceArchiveObservation,
@@ -586,7 +593,7 @@ func TestIdentityMatchJudgmentFullSweepPersistsAcrossReopen(t *testing.T) {
 				assert.Zero(cursor)
 				assert.False(started)
 			}
-			if count > 128 {
+			if count > budget {
 				lease, err := st.ClaimNextIdentityMatchJudgmentContext(t.Context(), "worker", time.Minute)
 				require.NoError(err)
 				require.NotNil(lease)

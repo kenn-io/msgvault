@@ -545,9 +545,18 @@ func (s *Store) MboxKeyByHash(ctx context.Context, sourceID int64, hash string) 
 
 func mboxKeyPrefix(hash string) string { return "mbox-" + hash }
 
+// MboxKeySuffix ends keys and saving markers whose hash covers only the message.
+// Without it, the hash also covers the blank line that ends the entry in the file.
+const MboxKeySuffix = "-m"
+
 // MboxMessageKey returns the source key for a message in an MBOX file.
 func MboxMessageKey(hash string, seq int64) string {
-	return fmt.Sprintf("%s-%d", mboxKeyPrefix(hash), seq)
+	return fmt.Sprintf("%s-%d%s", mboxKeyPrefix(hash), seq, MboxKeySuffix)
+}
+
+// MboxKeyCoversBlankLine reports whether an earlier version wrote the key.
+func MboxKeyCoversBlankLine(key string) bool {
+	return key != "" && !strings.HasSuffix(key, MboxKeySuffix)
 }
 
 // MessageExistsBatch checks which message IDs already exist in the database.
@@ -744,18 +753,27 @@ func (s *Store) ListArchivedMessagesRawPageContext(
 func (s *Store) MessageContentMatchesContext(
 	ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc,
 ) (bool, error) {
-	return s.messageContentMatches(ctx, messageID, bodyText, doc, false)
+	return s.messageContentMatches(ctx, messageID, bodyText, &doc, false)
+}
+
+// StoredMessageContentMatchesContext is MessageContentMatchesContext for
+// messages written with IndexStoredFTS: the search document must be the one
+// built from the stored rows.
+func (s *Store) StoredMessageContentMatchesContext(
+	ctx context.Context, messageID int64, bodyText sql.NullString,
+) (bool, error) {
+	return s.messageContentMatches(ctx, messageID, bodyText, nil, false)
 }
 
 // TolerantMessageContentMatchesContext accepts omitted empty bodies and rebuilt search documents.
 func (s *Store) TolerantMessageContentMatchesContext(
 	ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc,
 ) (bool, error) {
-	return s.messageContentMatches(ctx, messageID, bodyText, doc, true)
+	return s.messageContentMatches(ctx, messageID, bodyText, &doc, true)
 }
 
 func (s *Store) messageContentMatches(
-	ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc, tolerant bool,
+	ctx context.Context, messageID int64, bodyText sql.NullString, doc *FTSDoc, tolerant bool,
 ) (bool, error) {
 	var storedText, storedHTML sql.NullString
 	err := s.db.QueryRowContext(ctx,
@@ -780,23 +798,25 @@ func (s *Store) messageContentMatches(
 		return true, nil
 	}
 	q := boundQuerier{ctx: ctx, q: s.db}
-	doc.MessageID = messageID
-	matches, err := s.dialect.FTSMatches(q, doc)
-	if s.dialect.IsFTSValueTooLargeError(err) {
-		return ftsMessageUnsearchable(q, messageID)
-	}
-	if err != nil {
-		return false, fmt.Errorf("compare search document: %w", err)
-	}
-	if matches || !tolerant {
-		return matches, nil
+	if doc != nil {
+		doc.MessageID = messageID
+		matches, err := s.dialect.FTSMatches(q, *doc)
+		if s.dialect.IsFTSValueTooLargeError(err) {
+			return ftsMessageUnsearchable(q, messageID)
+		}
+		if err != nil {
+			return false, fmt.Errorf("compare search document: %w", err)
+		}
+		if matches || !tolerant {
+			return matches, nil
+		}
 	}
 	derived, err := s.loadDerivedEmailText(q, messageID)
 	if err != nil {
 		return false, err
 	}
 	derived.fts.Body = bodyText.String
-	matches, err = s.dialect.FTSMatches(q, derived.fts)
+	matches, err := s.dialect.FTSMatches(q, derived.fts)
 	if s.dialect.IsFTSValueTooLargeError(err) {
 		return ftsMessageUnsearchable(q, messageID)
 	}
@@ -1262,14 +1282,17 @@ func (s *Store) GetMessageIDByRFC822ID(ctx context.Context, sourceID int64, rfc8
 	return ids[0], nil
 }
 
-// GetMessageIDsByRFC822ID returns current rows in archive order, including reused IDs.
-func (s *Store) GetMessageIDsByRFC822ID(ctx context.Context, sourceID int64, rfc822ID string) ([]int64, error) {
-	return s.queryIDs(ctx, nil, `SELECT id FROM messages
-		 WHERE source_id = ? AND rfc822_message_id = ?
+// Unary plus keeps SQLite on the Message-ID index before the archive has statistics.
+const messageIDsByRFC822IDQuery = `SELECT id FROM messages
+		 WHERE +source_id = ? AND rfc822_message_id = ?
 		   AND NOT EXISTS (
 		     SELECT 1 FROM source_merge_archive_only_messages am
 		     WHERE am.message_id = messages.id
-		   ) ORDER BY id`, sourceID, rfc822ID)
+		   ) ORDER BY id`
+
+// GetMessageIDsByRFC822ID returns current rows in archive order, including reused IDs.
+func (s *Store) GetMessageIDsByRFC822ID(ctx context.Context, sourceID int64, rfc822ID string) ([]int64, error) {
+	return s.queryIDs(ctx, nil, messageIDsByRFC822IDQuery, sourceID, rfc822ID)
 }
 
 // RFC822MessageIDsContext returns the Message-IDs of current email copies.
@@ -3210,7 +3233,7 @@ func (s *Store) persistMessageWithParticipantsTx(
 		if participant.IdentifierType != "" {
 			participantID, err = s.ensureParticipantByIdentifierTx(ctx, tx, participant.IdentifierType, participant.IdentifierValue, participant.DisplayName)
 		} else if participant.EmailAddress == "" {
-			participantID, err = s.ensureParticipantByPhoneTx(
+			participantID, _, err = s.ensureParticipantByPhoneTx(
 				ctx, tx, participant.PhoneNumber, participant.DisplayName, PhoneIdentifierType,
 			)
 		} else {
@@ -3803,6 +3826,19 @@ func (s *Store) liveFullMessageIDs(ctx context.Context, tx *loggedTx, ids []int6
 	return visible, rows.Err()
 }
 
+// Start from the participant's rows and look up each message by ID. A plain
+// or CROSS JOIN can walk every message when statistics record the table as
+// empty. OFFSET 0 keeps SQLite from turning the EXISTS into a join.
+func recipientSupportQuery(column string) string {
+	return `SELECT NOT EXISTS (
+		SELECT 1 FROM message_recipients r
+		WHERE r.participant_id = ` + bigintParam + ` AND ` + column + ` = ` + textParam + `
+		  AND EXISTS (
+			SELECT 1 FROM messages m WHERE m.id = r.message_id
+			  AND ` + FullMessageWhere("m") + ` AND ` + LiveMessagesWhere("m", true) + `
+			LIMIT 1 OFFSET 0))`
+}
+
 // invalidateRecipientEvidenceTx rebuilds the contexts a recipient change can
 // alter. A room's context shows a participant's name or address only while a
 // live Full message's recipient row carries it, so a row matters only when it
@@ -3819,10 +3855,7 @@ func (s *Store) invalidateRecipientEvidenceTx(ctx context.Context, tx *loggedTx,
 				continue
 			}
 			var unsupported bool
-			if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (
-				SELECT 1 FROM message_recipients r JOIN messages m ON m.id = r.message_id
-				WHERE r.participant_id = `+bigintParam+` AND `+support.column+` = `+textParam+`
-				  AND `+FullMessageWhere("m")+` AND `+LiveMessagesWhere("m", true)+`)`,
+			if err := tx.QueryRowContext(ctx, recipientSupportQuery(support.column),
 				row.participantID, support.value).Scan(&unsupported); err != nil {
 				return err
 			}
@@ -4741,8 +4774,17 @@ func (s *Store) ReplaceMessageTextContext(ctx context.Context, messageID int64, 
 		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
 			return err
 		}
+		var fts FTSDoc
+		if s.FTS5Available() {
+			row, err := s.loadDerivedEmailText(q, messageID)
+			if err != nil {
+				return fmt.Errorf("load stored message for search: %w", err)
+			}
+			row.fts.Body = body
+			fts = row.fts
+		}
 		if err := s.updateMessageDerivedText(q, messageID, sql.NullString{String: body, Valid: body != ""}, sql.NullString{},
-			sql.NullString{String: snippet, Valid: snippet != ""}, FTSDoc{MessageID: messageID, Body: body}, s.dialect.FTSUpsert); err != nil {
+			sql.NullString{String: snippet, Valid: snippet != ""}, fts, s.dialect.FTSUpsert); err != nil {
 			return err
 		}
 		if err := setMessageEditedStateWith(q, messageID, edited); err != nil {
@@ -5334,6 +5376,12 @@ func (s *Store) UpsertFTSContext(ctx context.Context, messageID int64, subject, 
 // while FTSMatches builds the expected vector. This entry does not use the
 // savepoint/terminal policy of PersistMessageContext; callers own any warning.
 func (s *Store) IndexStoredMessageContext(ctx context.Context, messageID int64) error {
+	return s.IndexStoredMessageWithSenderNameContext(ctx, messageID, "")
+}
+
+// IndexStoredMessageWithSenderNameContext is IndexStoredMessageContext for a
+// message whose sender name is kept only in its provider payload.
+func (s *Store) IndexStoredMessageWithSenderNameContext(ctx context.Context, messageID int64, senderName string) error {
 	return s.withSyncMessageWriteContext(ctx, messageID, func(q querier) error {
 		if !s.FTS5Available() {
 			return nil
@@ -5343,6 +5391,7 @@ func (s *Store) IndexStoredMessageContext(ctx context.Context, messageID int64) 
 			return fmt.Errorf("load stored message for search: %w", err)
 		}
 		row.fts.Body = row.body
+		row.fts.FromAddr = ftsSenderWithName(senderName, row.fts.FromAddr)
 		matches, err := s.dialect.FTSMatches(q, row.fts)
 		if err != nil {
 			return fmt.Errorf("compare stored search entry: %w", err)
@@ -5360,21 +5409,86 @@ func (s *Store) IndexStoredMessageContext(ctx context.Context, messageID int64) 
 // marker while other errors propagate.
 func (s *Store) RefreshStoredMessageFTSContext(ctx context.Context, messageID int64) error {
 	return s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
-		q := boundQuerier{ctx: ctx, q: tx}
-		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
-			return err
+		return s.refreshStoredMessageFTSTx(boundQuerier{ctx: ctx, q: tx}, messageID, false)
+	})
+}
+
+func (s *Store) refreshStoredMessageFTSTx(q querier, messageID int64, skipCurrent bool) error {
+	if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
+		return err
+	}
+	if !s.FTS5Available() {
+		return nil
+	}
+	row, err := s.loadDerivedEmailText(q, messageID)
+	if err != nil {
+		return fmt.Errorf("load stored message for search: %w", err)
+	}
+	row.fts.Body = row.body
+	// Comparing an oversized document would abort a PostgreSQL transaction.
+	if skipCurrent && (!s.IsPostgreSQL() || !ftsDocMayOverflowPG(row.fts)) {
+		current, err := s.dialect.FTSMatches(q, row.fts)
+		if err != nil {
+			return fmt.Errorf("compare stored search entry: %w", err)
 		}
-		if !s.FTS5Available() {
+		if current {
 			return nil
 		}
-		row, err := s.loadDerivedEmailText(q, messageID)
+	}
+	_, err = s.upsertFTSOrUnsearchable(q, row.fts)
+	return err
+}
+
+// senderFTSRefreshPageSize bounds the messages RefreshPhoneSenderFTSContext
+// reindexes in one transaction.
+const senderFTSRefreshPageSize = 500
+
+// RefreshPhoneSenderFTSContext refreshes the search entries of messageType
+// messages sent by phone, for a sender name learned after they were indexed.
+// Each page commits on its own, so a long history holds no long write lock.
+// Current entries are left alone, so a caller can repeat an interrupted run.
+func (s *Store) RefreshPhoneSenderFTSContext(ctx context.Context, phone, messageType string) error {
+	return s.refreshPhoneSenderFTSPages(ctx, phone, messageType, senderFTSRefreshPageSize)
+}
+
+func (s *Store) refreshPhoneSenderFTSPages(ctx context.Context, phone, messageType string, pageSize int) error {
+	if !s.FTS5Available() {
+		return nil
+	}
+	// A sender's name applies in every source, and an entry only repeats stored
+	// rows, so a sync that owns one source still refreshes the others.
+	s = s.withoutSyncScope()
+	var afterID int64
+	for {
+		var ids []int64
+		err := s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
+			rows, err := tx.QueryContext(ctx, `
+				SELECT id FROM messages
+				WHERE sender_id = (SELECT id FROM participants WHERE phone_number = ?) AND message_type = ? AND id > ?
+				ORDER BY id LIMIT ?`, phone, messageType, afterID, pageSize)
+			if err != nil {
+				return fmt.Errorf("find messages from sender: %w", err)
+			}
+			ids, err = scanInt64Rows(rows)
+			if err := errors.Join(err, rows.Close()); err != nil {
+				return fmt.Errorf("find messages from sender: %w", err)
+			}
+			q := boundQuerier{ctx: ctx, q: tx}
+			for _, id := range ids {
+				if err := s.refreshStoredMessageFTSTx(q, id, true); err != nil {
+					return fmt.Errorf("index message %d: %w", id, err)
+				}
+			}
+			return nil
+		})
 		if err != nil {
-			return fmt.Errorf("load stored message for search: %w", err)
+			return err
 		}
-		row.fts.Body = row.body
-		_, err = s.upsertFTSOrUnsearchable(q, row.fts)
-		return err
-	})
+		if len(ids) < pageSize {
+			return nil
+		}
+		afterID = ids[len(ids)-1]
+	}
 }
 
 // BackfillFTS fills missing search entries from existing message data on SQLite.
@@ -5604,8 +5718,10 @@ func (s *Store) backfillFTSBatchContext(
 		if err != nil {
 			return err
 		}
-		affected, err = result.RowsAffected()
-		return err
+		if affected, err = result.RowsAffected(); err != nil || affected == 0 {
+			return err
+		}
+		return s.indexSQLiteBeeperSenders(ctx, tx, fromID, toID)
 	})
 	return affected, err
 }
@@ -6154,16 +6270,23 @@ func ensureConversationWithTypePolicy(
 // Also creates a participant_identifiers row with the given identifierType
 // (e.g., "whatsapp", "imessage", "google_voice").
 func (s *Store) EnsureParticipantByPhone(ctx context.Context, phone, displayName, identifierType string) (int64, error) {
-	var id int64
-	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
+	id, _, err := s.EnsureNamedParticipantByPhone(ctx, phone, displayName, identifierType)
+	return id, err
+}
+
+// EnsureNamedParticipantByPhone is EnsureParticipantByPhone for callers that
+// indexed messages before they knew the sender's name. named reports that an
+// existing participant without a name took displayName.
+func (s *Store) EnsureNamedParticipantByPhone(ctx context.Context, phone, displayName, identifierType string) (id int64, named bool, err error) {
+	err = s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
 		var err error
-		id, err = s.ensureParticipantByPhoneTx(ctx, tx, phone, displayName, identifierType)
+		id, named, err = s.ensureParticipantByPhoneTx(ctx, tx, phone, displayName, identifierType)
 		return err
 	})
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return id, nil
+	return id, named, nil
 }
 
 // EnsurePhoneParticipantContext gets or creates a participant for an E.164
@@ -6172,7 +6295,7 @@ func (s *Store) EnsurePhoneParticipantContext(ctx context.Context, phone, displa
 	var id int64
 	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
 		var err error
-		id, err = s.ensureParticipantByPhoneTx(ctx, tx, phone, displayName, PhoneIdentifierType)
+		id, _, err = s.ensureParticipantByPhoneTx(ctx, tx, phone, displayName, PhoneIdentifierType)
 		return err
 	})
 	if err != nil {
@@ -6201,16 +6324,17 @@ func (s *Store) EnsurePhoneParticipantFromSourceContext(ctx context.Context, sou
 }
 
 // ensureParticipantByPhoneTx is EnsureParticipantByPhone inside a caller's
-// transaction. The caller holds the identity-mutation lock.
+// transaction. It also reports whether an existing participant without a name
+// took displayName. The caller holds the identity-mutation lock.
 func (s *Store) ensureParticipantByPhoneTx(
 	ctx context.Context, tx *loggedTx, phone, displayName, identifierType string,
-) (int64, error) {
+) (int64, bool, error) {
 	if phone == "" {
-		return 0, errors.New("phone number is required")
+		return 0, false, errors.New("phone number is required")
 	}
 	if !strings.HasPrefix(phone, "+") {
 		// Name the rule, not the number: errors reach logs and API responses.
-		return 0, errors.New("phone number must be in E.164 format (starting with +)")
+		return 0, false, errors.New("phone number must be in E.164 format (starting with +)")
 	}
 
 	// The conflict target mirrors the partial unique index on
@@ -6220,8 +6344,8 @@ func (s *Store) ensureParticipantByPhoneTx(
 	// from an existing participant; a guarded UPDATE then reports whether an
 	// existing blank display name was really filled.
 	var id int64
+	displayNameChanged := false
 	err := func() error {
-		displayNameChanged := false
 		now := s.dialect.Now()
 		for range 3 {
 			insertResult, err := tx.ExecContext(ctx, fmt.Sprintf(`
@@ -6370,10 +6494,109 @@ func (s *Store) ensureParticipantByPhoneTx(
 		return finish(result)
 	}()
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 
-	return id, nil
+	return id, displayNameChanged, nil
+}
+
+// SplitConversationParticipantContext moves an imported placeholder's archived
+// history to a conversation-specific address, including messages absent on replay.
+func (s *Store) SplitConversationParticipantContext(ctx context.Context, sourceID, convID int64, email string, addr mime.Address) error {
+	return s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncConversationSourceTx(q, convID); err != nil {
+			return err
+		}
+		var oldID int64
+		err := q.QueryRow("SELECT id FROM participants WHERE email_address = ?", email).Scan(&oldID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM messages m WHERE conversation_id = ? AND (
+			sender_id = ? OR EXISTS (SELECT 1 FROM message_recipients WHERE message_id=m.id AND participant_id=?)
+			OR EXISTS (SELECT 1 FROM reactions WHERE message_id=m.id AND participant_id=?)) ORDER BY id`, convID, oldID, oldID, oldID)
+		if err != nil {
+			return err
+		}
+		ids, err := scanInt64Rows(rows)
+		if closeErr := rows.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			var member bool
+			if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM conversation_participants WHERE conversation_id=? AND participant_id=?)`, convID, oldID).Scan(&member); err != nil || !member {
+				return err
+			}
+		}
+		newID, err := ensureParticipantWith(q, s.dialect, addr.Email, addr.Name, addr.Domain, func() error {
+			return s.bumpParticipantDisplayNameRevisionContext(ctx, tx)
+		})
+		if err != nil {
+			return err
+		}
+		if err := repointSplitMembershipWith(q, convID, oldID, newID); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := s.lockMessageForRecipientWrite(q, id); err != nil {
+				return err
+			}
+			if _, err := q.Exec(`UPDATE messages SET sender_id=? WHERE id=? AND sender_id=?`, newID, id, oldID); err != nil {
+				return err
+			}
+			if err := repointSplitRecipientsWith(q, id, oldID, newID, addr.Email); err != nil {
+				return err
+			}
+			if _, err := q.Exec(`DELETE FROM reactions WHERE message_id=? AND participant_id=? AND EXISTS (
+				SELECT 1 FROM reactions r2 WHERE r2.message_id=reactions.message_id AND r2.participant_id=?
+				AND r2.reaction_type=reactions.reaction_type AND r2.reaction_value=reactions.reaction_value)`, id, oldID, newID); err != nil {
+				return err
+			}
+			if _, err := q.Exec(`UPDATE reactions SET participant_id=? WHERE message_id=? AND participant_id=?`, newID, id, oldID); err != nil {
+				return err
+			}
+			if err := refreshMessageAttributionWith(q, id); err != nil {
+				return err
+			}
+			if err := s.refreshStoredMessageFTSTx(q, id, false); err != nil {
+				return err
+			}
+		}
+		return s.bumpDerivedDataRevisionContext(ctx, tx)
+	})
+}
+
+// repointSplitMembershipWith moves one chat membership to newID. As in
+// mergeParticipantsTx, it first drops the old row where the new one exists: an
+// older release importing a repaired archive adds the placeholder back.
+func repointSplitMembershipWith(q querier, convID, oldID, newID int64) error {
+	if _, err := q.Exec(`DELETE FROM conversation_participants WHERE conversation_id=? AND participant_id=? AND EXISTS (
+		SELECT 1 FROM conversation_participants c2 WHERE c2.conversation_id=conversation_participants.conversation_id
+		AND c2.participant_id=?)`, convID, oldID, newID); err != nil {
+		return err
+	}
+	_, err := q.Exec(`UPDATE conversation_participants SET participant_id=? WHERE conversation_id=? AND participant_id=?`, newID, convID, oldID)
+	return err
+}
+
+// repointSplitRecipientsWith does the same for one message's recipients. Every
+// moved row takes the new address, so rows collide by recipient type alone.
+func repointSplitRecipientsWith(q querier, messageID, oldID, newID int64, email string) error {
+	if _, err := q.Exec(`DELETE FROM message_recipients WHERE message_id=? AND participant_id=? AND EXISTS (
+		SELECT 1 FROM message_recipients m2 WHERE m2.message_id=message_recipients.message_id
+		AND m2.participant_id=? AND m2.recipient_type=message_recipients.recipient_type)`, messageID, oldID, newID); err != nil {
+		return err
+	}
+	_, err := q.Exec(`UPDATE message_recipients SET participant_id=?, email_address=? WHERE message_id=? AND participant_id=?`, newID, email, messageID, oldID)
+	return err
 }
 
 // MergeParticipants repoints every reference from the old participant to the
@@ -8458,7 +8681,7 @@ var errRawNeedsAttributionLock = errors.New("raw write replaces MIME and needs t
 // AttachmentPathsUniqueToSource returns local content and thumbnail paths for
 // blobs referenced by sourceID and by no other source. Sharing is checked
 // across both hash columns: a content blob used as another source's thumbnail
-// (or vice versa) is preserved. Call this before RemoveSource so the cascade
+// (or vice versa) is preserved. Call this before removing the source so the cascade
 // has not run yet.
 func (s *Store) AttachmentPathsUniqueToSource(sourceID int64) ([]string, error) {
 	rows, err := s.db.Query(`
@@ -9144,13 +9367,22 @@ func (s *Store) ScanArchivedRawMessagesForConversation(
 // provider payload. A body, snippet, or FTS failure rolls the whole update
 // back, so callers can safely retry every derived field together.
 // It uses the direct FTS writer: overflow is an error, unlike email repair.
+// fts.FromAddr is the payload's sender name; the stored sender is added to it.
 func (s *Store) UpdateMessageDerivedText(
 	ctx context.Context,
 	messageID int64, bodyText, bodyHTML, snippet sql.NullString, fts FTSDoc,
 ) error {
 	fts.MessageID = messageID
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		return s.updateMessageDerivedText(boundQuerier{ctx: ctx, q: tx}, messageID, bodyText, bodyHTML, snippet, fts, s.dialect.FTSUpsert)
+		q := boundQuerier{ctx: ctx, q: tx}
+		if s.FTS5Available() {
+			row, err := s.loadDerivedEmailText(q, messageID)
+			if err != nil {
+				return fmt.Errorf("load stored message for search: %w", err)
+			}
+			fts.FromAddr = ftsSenderWithName(fts.FromAddr, row.fts.FromAddr)
+		}
+		return s.updateMessageDerivedText(q, messageID, bodyText, bodyHTML, snippet, fts, s.dialect.FTSUpsert)
 	})
 }
 
@@ -9289,6 +9521,82 @@ func (s *Store) backfillPostgresFTS(ctx context.Context, tx *loggedTx, query str
 	return affected, nil
 }
 
+// ParticipantFTSFields are the participant values storedFTSEnvelopeSQL reads
+// for a chat message whose recipient rows carry no address of their own.
+type ParticipantFTSFields struct {
+	DisplayName      string
+	SenderAddress    string
+	RecipientAddress string
+}
+
+// ParticipantFTSFieldsContext returns the search fields of the given
+// participants, for importers that build an FTSDoc before the rows exist.
+func (s *Store) ParticipantFTSFieldsContext(ctx context.Context, participantIDs []int64) (map[int64]ParticipantFTSFields, error) {
+	fields := make(map[int64]ParticipantFTSFields, len(participantIDs))
+	err := queryInChunksContext(ctx, s.db, participantIDs, nil, `
+		SELECT p.id, COALESCE(p.display_name, ''),
+			TRIM(COALESCE(p.phone_number, '') || ' ' || COALESCE(p.email_address, '')),
+			COALESCE(p.email_address, p.phone_number, '')
+		FROM participants p WHERE p.id IN (%s)`,
+		func(rows *loggedRows) error {
+			var id int64
+			var f ParticipantFTSFields
+			if err := rows.Scan(&id, &f.DisplayName, &f.SenderAddress, &f.RecipientAddress); err != nil {
+				return err
+			}
+			fields[id] = f
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("read participant search fields: %w", err)
+	}
+	return fields, nil
+}
+
+// ftsSenderWithName adds a provider's name for the sender to the stored one.
+// It compares whole words, as search does: "JoAnn" does not cover "Ann".
+func ftsSenderWithName(name, stored string) string {
+	words := func(text string) string { return " " + strings.Join(strings.Fields(text), " ") + " " }
+	if strings.TrimSpace(name) == "" || strings.Contains(words(stored), words(name)) {
+		return stored
+	}
+	return strings.TrimSpace(name + " " + stored)
+}
+
+// indexSQLiteBeeperSenders adds the names kept only in Beeper payloads to the
+// entries a SQLite backfill batch just wrote. PostgreSQL reads them inline.
+func (s *Store) indexSQLiteBeeperSenders(ctx context.Context, tx *loggedTx, fromID, toID int64) error {
+	rows, err := tx.QueryContext(ctx, `SELECT r.message_id, r.raw_data, r.compression, f.from_addr
+		FROM message_raw r JOIN messages_fts f ON f.rowid = r.message_id
+		WHERE r.message_id >= ? AND r.message_id < ? AND r.raw_format = 'beeper_json'`, fromID, toID)
+	if err != nil {
+		return fmt.Errorf("load Beeper senders: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	senders := make(map[int64]string)
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		var compression sql.NullString
+		var stored string
+		if err := rows.Scan(&id, &raw, &compression, &stored); err != nil {
+			return fmt.Errorf("read Beeper sender: %w", err)
+		}
+		if sender := beeperFTSSender(raw, compression, stored); sender != stored {
+			senders[id] = sender
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("load Beeper senders: %w", err)
+	}
+	for id, sender := range senders {
+		if _, err := tx.ExecContext(ctx, `UPDATE messages_fts SET from_addr = ? WHERE rowid = ?`, sender, id); err != nil {
+			return fmt.Errorf("index Beeper sender: %w", err)
+		}
+	}
+	return nil
+}
+
 func beeperFTSSender(raw []byte, compression sql.NullString, fallback string) string {
 	if len(raw) == 0 {
 		return fallback
@@ -9303,7 +9611,7 @@ func beeperFTSSender(raw []byte, compression sql.NullString, fallback string) st
 	if json.Unmarshal(decoded, &message) != nil {
 		return fallback
 	}
-	return message.SenderName
+	return ftsSenderWithName(message.SenderName, fallback)
 }
 
 // derivedEmailText is a retained email's stored text and the search document

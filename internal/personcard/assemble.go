@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -135,10 +136,7 @@ func cleanText(s string, maxRunes int) string {
 	s = strings.TrimSpace(textutil.SanitizeTerminal(strings.ToValidUTF8(s, "\uFFFD")))
 	s = strings.Join(strings.Fields(s), " ")
 	if maxRunes > 0 {
-		runes := []rune(s)
-		if len(runes) > maxRunes {
-			return string(runes[:maxRunes])
-		}
+		return textcut.PrefixRunes(s, maxRunes)
 	}
 	return s
 }

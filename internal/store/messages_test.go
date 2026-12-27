@@ -2674,6 +2674,16 @@ func TestGetMessageIDsByRFC822ID(t *testing.T) {
 	t.Parallel()
 	f := storetest.New(t)
 	const header = "scan@example.test"
+	other, err := f.Store.GetOrCreateSource("imap", "other@example.test")
+	require.NoError(t, err)
+	convID, err := f.Store.EnsureConversation(t.Context(), other.ID, "other-thread", "Other Thread")
+	require.NoError(t, err)
+	_, err = f.Store.UpsertMessage(&store.Message{
+		SourceID: other.ID, SourceMessageID: "INBOX|1", ConversationID: convID,
+		MessageType: store.MessageTypeEmail, RFC822MessageID: sql.NullString{String: header, Valid: true},
+	})
+	require.NoError(t, err)
+
 	var want []int64
 	for _, key := range []string{"INBOX|2", "INBOX|1"} {
 		id, err := f.Store.UpsertMessage(&store.Message{

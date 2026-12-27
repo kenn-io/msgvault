@@ -127,6 +127,7 @@ func TestClientRetriesRateLimitAndReportsNotFound(t *testing.T) {
 	defer srv.Close()
 	c, err := NewClient(srv.URL, 9, "token")
 	require.NoError(t, err)
+	c.api.Transport = srv.Client().Transport
 	c.limiter = rate.NewLimiter(rate.Inf, 1)
 	_, err = c.ListInboxes(t.Context())
 	require.ErrorIs(t, err, ErrNotFound, "deleted conversations retire their saved work")

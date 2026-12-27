@@ -7,7 +7,6 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -69,15 +68,11 @@ func writeMeetingRecord(out io.Writer, record store.MeetingRecord) error {
 			return fmt.Errorf("write meeting links: %w", err)
 		}
 	} else {
-		writer := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-		if _, err := fmt.Fprintln(writer, "EVENT\tSTART\tEND\tSTATUS\tTITLE"); err != nil {
-			return fmt.Errorf("write meeting links: %w", err)
-		}
+		writer := newTableWriter(out)
+		_, _ = fmt.Fprintln(writer, "EVENT\tSTART\tEND\tSTATUS\tTITLE")
 		for _, link := range record.Links {
 			status := calendarOccurrenceStatus(store.CalendarOccurrence{Status: link.Status, DeletedFromSource: link.DeletedFromSource})
-			if _, err := fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\n", link.Ref, meetingTimeText(link.Start), meetingTimeText(link.End), status, normalizeSearchTableText(link.Subject)); err != nil {
-				return fmt.Errorf("write meeting links: %w", err)
-			}
+			_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\n", link.Ref, meetingTimeText(link.Start), meetingTimeText(link.End), status, normalizeSearchTableText(link.Subject))
 		}
 		if err := writer.Flush(); err != nil {
 			return fmt.Errorf("write meeting links: %w", err)

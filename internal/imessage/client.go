@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sqliteutil"
@@ -101,7 +102,7 @@ func NewClient(ctx context.Context, dbPath string, opts ...ClientOption) (*Clien
 	db, err := openChatDB(ctx, dbPath)
 	if err != nil {
 		if errors.Is(err, os.ErrPermission) || sqliteutil.IsSQLitePermissionError(err) {
-			return nil, fmt.Errorf("open chat.db: %w (check Full Disk Access permissions)", err)
+			return nil, fmt.Errorf("open chat.db: %w; %s", err, fileutil.FullDiskAccessHint)
 		}
 		return nil, fmt.Errorf("open chat.db: %w", err)
 	}
@@ -129,6 +130,9 @@ func NewClient(ctx context.Context, dbPath string, opts ...ClientOption) (*Clien
 		}
 		if err != nil {
 			_ = db.Close()
+			if errors.Is(err, os.ErrPermission) {
+				return nil, fmt.Errorf("messages root %q: %w; %s", c.messagesRoot, err, fileutil.FullDiskAccessHint)
+			}
 			return nil, fmt.Errorf("messages root %q: %w", c.messagesRoot, err)
 		}
 	}

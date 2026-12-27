@@ -33,15 +33,20 @@ func seedMetadataSearch(t *testing.T, db *sql.DB) {
 	t.Helper()
 	schema, err := os.ReadFile("../store/schema.sql")
 	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), string(schema))
+	// One transaction: outside it, every schema statement waits for the disk.
+	tx, err := db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO sources (id,source_type,identifier) VALUES (1,'gmail','reader@example.test');
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(t.Context(), string(schema))
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(), `INSERT INTO sources (id,source_type,identifier) VALUES (1,'gmail','reader@example.test');
  INSERT INTO conversations (id,source_id,source_conversation_id,conversation_type) VALUES (1,1,'thread','email_thread');
  INSERT INTO messages (id,conversation_id,source_id,source_message_id,message_type,sent_at,subject,snippet) VALUES
  (1,1,1,'one','email','2024-01-01','first note','preview'),
  (2,1,1,'two','email','2024-01-02','second note','preview'),
  (3,1,1,'three','email','2024-01-03','third note','preview');`)
 	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
 }
 
 // metadataDaemon serves engine over HTTP.
@@ -310,14 +315,19 @@ func TestSearchMetadataSenderSearchRoundTrip(t *testing.T) {
 
 func TestKeywordSearchAttachmentCountsThroughDaemon(t *testing.T) {
 	f := storetest.New(t)
+	sentAt := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+	body := sql.NullString{String: "Seaglass sample.", Valid: true}
 	want := make(map[int64]int)
 	for _, count := range []int{2, 0} {
-		id := f.NewMessage().WithSubject("Seaglass").WithAttachmentCount(count).Create(t, f.Store)
+		id := f.NewMessage().WithSentAt(sentAt).WithSubject("Seaglass").WithAttachmentCount(count).Create(t, f.Store)
 		want[id] = count
-		require.NoError(t, f.Store.UpsertMessageBody(id, sql.NullString{String: "Seaglass sample.", Valid: true}, sql.NullString{}))
+		require.NoError(t, f.Store.UpsertMessageBody(id, body, sql.NullString{}))
 	}
+	deleted := f.NewMessage().WithSourceMessageID("deleted").WithSubject("Seaglass").WithSentAt(sentAt.Add(time.Hour)).Create(t, f.Store)
+	require.NoError(t, f.Store.UpsertMessageBody(deleted, body, sql.NullString{}))
 	_, err := f.Store.BackfillFTS(nil)
 	require.NoError(t, err)
+	require.NoError(t, f.Store.MarkMessageDeletedContext(t.Context(), f.Source.ID, "deleted"))
 	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
 	h := newTestHandlers(metadataDaemonWithPeer(t, engine, nil, nil, "", f.Store))
 	for _, tc := range []struct {
@@ -328,7 +338,11 @@ func TestKeywordSearchAttachmentCountsThroughDaemon(t *testing.T) {
 		{messages.ToolSearchMessageBodies, h.SearchMessageBodies},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, tc.name, tc.handler, map[string]any{"query": "seaglass"})
+			result := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, tc.name, tc.handler, map[string]any{"query": "seaglass", "limit": float64(len(want))})
+			assert.False(t, result.HasMore)
+			grouped := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, tc.name, tc.handler, map[string]any{"query": "seaglass", "group_by": "conversation"})
+			require.Len(t, grouped.Data, 1)
+			assert.Contains(t, want, grouped.Data[0].ID)
 			require.Len(t, result.Data, len(want))
 			counts := make(map[int64]int)
 			for _, hit := range result.Data {

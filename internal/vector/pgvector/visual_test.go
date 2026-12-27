@@ -71,6 +71,17 @@ func TestVisualBackendStoresSearchesAndDeletesActivePublication(t *testing.T) {
 	assertions.Equal(visual.VectorToken("visual-token-1"), hits[0].Token)
 	assertions.InDelta(1, hits[0].Score, 1e-6)
 
+	_, err = db.ExecContext(t.Context(), `UPDATE attachments SET filename = 'ОТЧЁТ.png' WHERE id = 11`)
+	requirements.NoError(err)
+	found, err := visualBackend.Search(ctx, visual.SearchRequest{GenerationID: 7, Vector: vector, Limit: 10, Filename: "отчет"})
+	requirements.NoError(err)
+	assertions.Len(found, 1)
+	for _, wildcard := range []string{"отч_т", "от%т"} {
+		hits, err := visualBackend.Search(ctx, visual.SearchRequest{GenerationID: 7, Vector: vector, Limit: 10, Filename: wildcard})
+		requirements.NoError(err)
+		assertions.Empty(hits, "LIKE wildcard %q must be literal", wildcard)
+	}
+
 	personRequest := visual.SearchRequest{
 		GenerationID: 7, Vector: vector, Limit: 10,
 		Person: &personscope.Scope{

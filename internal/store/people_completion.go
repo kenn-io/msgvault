@@ -52,11 +52,11 @@ func (s *Store) CompletePersonProfilesContext(
 			           NULLIF(TRIM(COALESCE(n.given_name, '') || ' ' || COALESCE(n.family_name, '')), ''),
 			           NULLIF(TRIM(n.original_value), '')
 			       ) AS value,
-			       LOWER(COALESCE(
+			       COALESCE(
 			           NULLIF(TRIM(n.formatted), ''),
 			           NULLIF(TRIM(COALESCE(n.given_name, '') || ' ' || COALESCE(n.family_name, '')), ''),
 			           NULLIF(TRIM(n.original_value), '')
-			       )) AS match_value,
+			       ) AS match_value,
 			       CAST(n.name_kind AS TEXT) AS source
 			FROM person_names n
 			JOIN persons p ON p.id = n.person_id
@@ -66,7 +66,7 @@ func (s *Store) CompletePersonProfilesContext(
 			UNION ALL
 			SELECT b.participant_id, p.display_name,
 			       CAST(cp.address_kind AS TEXT), cp.original_value,
-			       LOWER(cp.normalized_value), COALESCE(cs.slug, 'profile')
+			       cp.normalized_value, COALESCE(cs.slug, 'profile')
 			FROM person_contact_points cp
 			JOIN persons p ON p.id = cp.person_id
 			JOIN bindings b ON b.person_id = p.id
@@ -75,7 +75,7 @@ func (s *Store) CompletePersonProfilesContext(
 			  AND cp.address_kind IN ('email', 'phone', 'username', 'impp')
 			UNION ALL
 			SELECT b.participant_id, p.display_name, 'organization', o.name,
-			       LOWER(o.name_normalized), 'profile'
+			       o.name_normalized, 'profile'
 			FROM employments e
 			JOIN persons p ON p.id = e.person_id
 			JOIN bindings b ON b.person_id = p.id
@@ -84,7 +84,7 @@ func (s *Store) CompletePersonProfilesContext(
 			  AND o.merged_into_id IS NULL AND o.retired_at IS NULL
 			UNION ALL
 			SELECT b.participant_id, p.display_name, 'title', e.title,
-			       LOWER(e.title_normalized), 'profile'
+			       e.title_normalized, 'profile'
 			FROM employments e
 			JOIN persons p ON p.id = e.person_id
 			JOIN bindings b ON b.person_id = p.id
@@ -94,7 +94,7 @@ func (s *Store) CompletePersonProfilesContext(
 			  AND o.merged_into_id IS NULL AND o.retired_at IS NULL
 			UNION ALL
 			SELECT b.participant_id, p.display_name, 'role', e.role,
-			       LOWER(TRIM(e.role)), 'profile'
+			       TRIM(e.role), 'profile'
 			FROM employments e
 			JOIN persons p ON p.id = e.person_id
 			JOIN bindings b ON b.person_id = p.id
@@ -103,7 +103,10 @@ func (s *Store) CompletePersonProfilesContext(
 			  AND TRIM(e.role) != ''
 			  AND o.merged_into_id IS NULL AND o.retired_at IS NULL
 		), primitives AS (
-			SELECT raw_primitives.*, `+s.dialect.FoldExpression("match_value")+` AS folded
+			SELECT participant_id, profile_label, kind, value, source,
+			       -- A Turkish or Azeri PostgreSQL database lowercases I to a dotless ı.
+			       LOWER(REPLACE(match_value, 'I', 'i')) AS match_value,
+			       `+s.dialect.FoldExpression("match_value")+` AS folded
 			FROM raw_primitives
 		), params AS (
 			SELECT `+s.dialect.FoldExpression("?")+` AS query_text, `+s.dialect.FoldExpression("?")+` AS query_text_like,

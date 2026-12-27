@@ -48,11 +48,20 @@ func (s *Store) refreshCommittedEmailCalendar(ctx context.Context, id int64, raw
 	if item.RawDecodeError != nil {
 		return item.RawDecodeError
 	}
-	if !bytes.Equal(item.RawData, raw) {
+	if raw != nil && !bytes.Equal(item.RawData, raw) {
 		return nil
 	}
 	_, err = s.RefreshArchivedEmailCalendarContext(ctx, sourceID, item, parsed)
 	return err
+}
+
+// RefreshSavedEmailCalendarContext derives invitations from another copy of a
+// saved email, which may hold ones the saved MIME lacks.
+func (s *Store) RefreshSavedEmailCalendarContext(ctx context.Context, id int64, parsed *mime.Message) error {
+	if len(parsed.CalendarParts) == 0 {
+		return nil
+	}
+	return s.refreshCommittedEmailCalendar(ctx, id, nil, parsed)
 }
 
 // upsertEmailRaw records an invitation derive in the raw write transaction.

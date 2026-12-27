@@ -2,7 +2,6 @@ package identityindex
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/duckdbutil"
 )
 
 func TestRelationshipActivityMatchesLegacyRowSet(t *testing.T) {
@@ -284,7 +284,7 @@ func BenchmarkBuildIncrementalAppend(b *testing.B) {
 	}
 }
 
-func writeIncrementalAppendFixture(tb testing.TB, committed, appended, members int64) (string, string, *sql.DB) {
+func writeIncrementalAppendFixture(tb testing.TB, committed, appended, members int64) (string, string, duckdbutil.DB) {
 	tb.Helper()
 	committedRoot, db := writeRelationshipBaseFixture(tb, true)
 	opts := syntheticRelationshipFanOutOptions{
@@ -564,7 +564,7 @@ func BenchmarkBuildManyChatConversations(b *testing.B) {
 
 // writeManyChatConversations spreads messages round-robin over direct chats
 // of 50 members, each message from one member to two others.
-func writeManyChatConversations(tb testing.TB, db *sql.DB, root string, conversations, messages int64) {
+func writeManyChatConversations(tb testing.TB, db duckdbutil.DB, root string, conversations, messages int64) {
 	tb.Helper()
 	writeSyntheticRelationshipFanOut(tb, db, root, syntheticRelationshipFanOutOptions{
 		firstMessageID: 1, messageCount: messages, memberCount: 50, conversationCount: conversations,
@@ -603,7 +603,7 @@ func BenchmarkBuildRelationshipActivityAvoids100MillionEdgeExpansion(b *testing.
 	}
 }
 
-func writeRelationshipEquivalenceFixture(t *testing.T) (string, *sql.DB) {
+func writeRelationshipEquivalenceFixture(t *testing.T) (string, duckdbutil.DB) {
 	t.Helper()
 	root, db := writeRelationshipBaseFixture(t, true)
 	replaceRelationshipParquet(t, db, root, "messages", `
@@ -704,7 +704,7 @@ type syntheticRelationshipFanOutOptions struct {
 
 func writeSyntheticRelationshipFanOut(
 	tb testing.TB,
-	db *sql.DB,
+	db duckdbutil.DB,
 	root string,
 	opts syntheticRelationshipFanOutOptions,
 ) {
@@ -784,7 +784,7 @@ func writeSyntheticRelationshipFanOut(
 		WHERE false`)
 }
 
-func writeRelationshipYearScopeFixture(t *testing.T, db *sql.DB, root string) {
+func writeRelationshipYearScopeFixture(t *testing.T, db duckdbutil.DB, root string) {
 	t.Helper()
 	const (
 		offYearMessages     = 200_000
@@ -895,7 +895,7 @@ func writeRelationshipYearScopeFixture(t *testing.T, db *sql.DB, root string) {
 		WHERE false`)
 }
 
-func setRelationshipTestMemoryLimit(ctx context.Context, db *sql.DB, limit string) error {
+func setRelationshipTestMemoryLimit(ctx context.Context, db duckdbutil.DB, limit string) error {
 	_, err := db.ExecContext(ctx, "SET memory_limit = '"+limit+"'")
 	return err
 }

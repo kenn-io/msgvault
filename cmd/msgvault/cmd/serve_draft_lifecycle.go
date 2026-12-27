@@ -1479,9 +1479,9 @@ func readDraftEnvelope(raw string) draftEnvelope {
 		}
 		values := make([]string, len(list))
 		for i, addr := range list {
-			values[i] = addr.Address
+			values[i] = draftMailbox(addr.Address)
 			if addr.Name != "" {
-				values[i] = fmt.Sprintf("%q <%s>", addr.Name, addr.Address)
+				values[i] = fmt.Sprintf("%q <%s>", addr.Name, values[i])
 			}
 		}
 		return values

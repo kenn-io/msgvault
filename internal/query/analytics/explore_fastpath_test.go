@@ -130,6 +130,70 @@ func runExploreBothPaths(t *testing.T, engine *Engine, request query.ExploreRequ
 	return fast, legacy
 }
 
+func newestMessagesRequest(limit int) query.ExploreRequest {
+	return query.ExploreRequest{
+		Sort: []query.SortSpec{{Field: "sent_at", Direction: query.SortDirectionDesc}},
+		Page: query.PageSpec{Limit: limit},
+	}
+}
+
+func TestExploreReusesNewestPage(t *testing.T) {
+	t.Parallel()
+	b, reply := bobExchangeFixture(t)
+	// Mark the reply as a draft so SentOnly excludes it.
+	b.UnsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", reply)
+	engine := buildEngine(b)
+	first, err := engine.Explore(t.Context(), newestMessagesRequest(1))
+	require.NoError(t, err)
+	before, err := engine.Explore(t.Context(), newestMessagesRequest(500))
+	require.NoError(t, err)
+	require.Len(t, before.Rows, 2)
+	assert.Equal(t, before.Rows[:1], first.Rows)
+
+	parquettest.RepublishCacheState(t, engine.AnalyticsDir())
+	full, err := engine.Explore(t.Context(), newestMessagesRequest(500))
+	require.NoError(t, err)
+	assert.NotEqual(t, before.CacheRevision, full.CacheRevision)
+	require.Equal(t, before.Rows, full.Rows)
+
+	sent := newestMessagesRequest(500)
+	sent.SentOnly = true
+	oldest := newestMessagesRequest(500)
+	oldest.Sort[0].Direction = query.SortDirectionAsc
+	offset := newestMessagesRequest(500)
+	offset.Page.Offset = 1
+	for _, tt := range []struct {
+		name    string
+		request query.ExploreRequest
+		want    []query.EntryRow
+	}{
+		{"sent", sent, full.Rows[1:]},
+		{"oldest", oldest, []query.EntryRow{full.Rows[1], full.Rows[0]}},
+		{"offset", offset, full.Rows[1:]},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := engine.Explore(t.Context(), tt.request)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.Rows)
+		})
+	}
+
+	// Neither the refresh probe nor a reload should need another query.
+	require.NoError(t, engine.DB().Close())
+	probe, err := engine.Explore(t.Context(), newestMessagesRequest(1))
+	require.NoError(t, err)
+	require.Equal(t, full.Rows[:1], probe.Rows)
+	assert.Equal(t, full.TotalCount, probe.TotalCount)
+	want := *full
+	want.Rows = slices.Clone(full.Rows)
+	probe.Rows[0].IsDraft = true
+	full.Rows[0].MatchedSenderIdentities = []string{"owner@example.com"}
+
+	reload, err := engine.Explore(t.Context(), newestMessagesRequest(500))
+	require.NoError(t, err)
+	assert.Equal(t, &want, reload)
+}
+
 func TestExploreListingFastPathMatchesLegacy(t *testing.T) {
 	t.Parallel()
 	engine, ids := buildFastPathEquivalenceEngine(t)
