@@ -807,6 +807,7 @@ func newVisualRuntime(
 					args = append(args, "--offline")
 				}
 				command := exec.CommandContext(ctx, installation.Executable, args...) //nolint:gosec // executable is installed by embedlocal
+				command.Env = installation.Environ()
 				consolewindow.Hide(command)
 				return command.Run()
 			}
