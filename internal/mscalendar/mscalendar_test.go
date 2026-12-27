@@ -397,7 +397,7 @@ func TestSyncKeepsARemovedCalendarRemoved(t *testing.T) {
 	requirements.NoError(err)
 	for _, src := range sources {
 		if sourceCalendarID(src) == "cal-other" {
-			requirements.NoError(ts.st.RemoveSource(src.ID))
+			requirements.NoError(testutil.RemoveSource(ts.st, src.ID))
 		}
 	}
 

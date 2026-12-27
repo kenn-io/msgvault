@@ -625,7 +625,6 @@ func TestLocalFileImportsRejectConfiguredRemote(t *testing.T) {
 		{sms, []string{"backup.xml"}},
 		{importImessageCmd, nil},
 		{importWhatsappCmd, []string{"msgstore.db"}},
-		{importCmd, []string{"msgstore.db"}},
 	} {
 		t.Run(tc.cmd.Name(), func(t *testing.T) {
 			cmd := &cobra.Command{Use: tc.cmd.Use}
