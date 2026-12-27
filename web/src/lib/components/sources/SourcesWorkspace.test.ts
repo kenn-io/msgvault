@@ -109,6 +109,16 @@ describe('SourcesWorkspace', () => {
       expect((screen.getByLabelText('Email address') as HTMLInputElement).value).toBe('reader@example.com');
     });
 
+    it('shows an import that completed with errors as an error notice', async () => {
+      const fetchFn = api([], (url) => {
+        if (url.pathname === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Import complete (with errors).\\nResult: added=3 with_errors=true file=a.mbox\\n"}\n{"type":"stderr","data":"Error: import completed with 2 errors\\n"}\n{"type":"failed","error":"exit status 1"}\n');
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport();
+      const notice = await screen.findByRole('alert');
+      within(notice).getByText('Added 3 new messages from “a.mbox”. The importer reported errors. See Details.');
+    });
+
     it.each([
       { cause: 'walk folders: unreadable root folder', events: '{"type":"stderr","data":"Error: walk folders: unreadable root folder\\n"}\n{"type":"failed","error":"exit status 1"}\n' },
       { cause: 'signal: killed', events: '{"type":"error","error":"signal: killed"}\n' },
