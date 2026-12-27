@@ -1106,13 +1106,13 @@ func (s *Store) PinSyncHandoffCursorContext(ctx context.Context, syncID int64, c
 	})
 }
 
-// ImportFailure identifies an item left out of a local import.
-type ImportFailure struct {
+// ImportError identifies an item left out of a local import.
+type ImportError struct {
 	Name string
 	Err  error
 }
 
-func (f ImportFailure) Error() string {
+func (f ImportError) Error() string {
 	message := f.Err.Error()
 	if e, ok := errors.AsType[*os.PathError](f.Err); ok {
 		message = strings.Replace(message, e.Error(), e.Err.Error(), 1)
@@ -1126,7 +1126,7 @@ func (f ImportFailure) Error() string {
 }
 
 // RecordImportFailuresContext saves display-only failures outside mail retry phases.
-func (s *Store) RecordImportFailuresContext(ctx context.Context, syncID int64, failures []ImportFailure) error {
+func (s *Store) RecordImportFailuresContext(ctx context.Context, syncID int64, failures []ImportError) error {
 	for _, failure := range failures {
 		if err := s.RecordSyncRunItemContext(ctx, SyncRunItem{
 			SyncRunID: syncID, SourceMessageID: uuid.NewString(), Phase: "import",

@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -53,7 +54,7 @@ func importTextMedia(ctx context.Context, st *store.Store, blobs *attachmentstor
 			continue
 		}
 		report := func(err error) {
-			summary.failures = append(summary.failures, store.ImportFailure{Name: ref, Err: err})
+			summary.failures = append(summary.failures, store.ImportError{Name: ref, Err: err})
 		}
 		// Export paths are portable relative names; deny Windows drives/backslashes
 		// as well as POSIX traversal, before opening anything under the supplied root.
@@ -115,12 +116,9 @@ func importTextMedia(ctx context.Context, st *store.Store, blobs *attachmentstor
 			continue
 		}
 		info, err = f.Stat()
-		if err == nil && !info.Mode().IsRegular() {
-			err = fileutil.ErrNotRegularFile
-		}
-		if err != nil {
+		if err != nil || !info.Mode().IsRegular() {
 			_ = f.Close()
-			report(err)
+			report(cmp.Or(err, fileutil.ErrNotRegularFile))
 			summary.MediaSkipped++
 			continue
 		}
@@ -144,8 +142,11 @@ func importTextMedia(ctx context.Context, st *store.Store, blobs *attachmentstor
 			summary.MediaOversized++
 			continue
 		}
-		if err := errors.Join(err, closeErr); err != nil {
+		if err != nil {
 			return err
+		}
+		if closeErr != nil {
+			return closeErr
 		}
 		mimeType := mime.TypeByExtension(path.Ext(ref))
 		if mimeType == "" {

@@ -355,7 +355,7 @@ func (r *run) scanAttachmentFiles(dir string) (map[int64]string, error) {
 			ambiguous[id] = true
 			r.summary.Errors++
 			err := fmt.Errorf("multiple attachment files match %s and %s; export the backup into an empty directory", previous, entry.Name())
-			r.summary.failures = append(r.summary.failures, store.ImportFailure{Err: err})
+			r.summary.failures = append(r.summary.failures, store.ImportError{Err: err})
 			r.imp.progress.OnError(err)
 			continue
 		}

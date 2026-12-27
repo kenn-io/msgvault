@@ -532,7 +532,7 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 	conversationID, err := r.imp.store.EnsureConversationWithTypeContext(ctx, r.sourceID, sourceConvID, convType, title)
 	if err != nil {
 		r.summary.Errors++
-		r.summary.failures = append(r.summary.failures, store.ImportFailure{Name: sourceConvID, Err: err})
+		r.summary.failures = append(r.summary.failures, store.ImportError{Name: sourceConvID, Err: err})
 		r.imp.progress.OnError(fmt.Errorf("ensure conversation %s: %w", sourceConvID, err))
 		return nil
 	}
@@ -543,19 +543,21 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 	}
 	r.imp.progress.OnChatStart(sourceConvID, progressTitle, 0)
 
-	memberCtx := ctx
 	members := []int64{r.selfRecipientID}
 	if convType == "group_chat" {
 		groupMembers, err := fetchGroupMembers(ctx, r.db, chat.GroupID)
 		if err != nil {
 			r.summary.Errors++
-			r.summary.failures = append(r.summary.failures, store.ImportFailure{Name: progressTitle, Err: err})
+			r.summary.failures = append(r.summary.failures, store.ImportError{Name: progressTitle, Err: err})
 			r.imp.progress.OnError(fmt.Errorf("members of %s: %w", progressTitle, err))
 			return nil
 		}
 		members = append(members, groupMembers...)
 	} else {
 		members = append(members, thread.RecipientID)
+	}
+	memberCtx := ctx
+	if convType == "direct_chat" {
 		// Finish recording the two cached direct-chat members even if ctx was
 		// just canceled so the newly ensured conversation is not left empty.
 		memberCtx = context.WithoutCancel(ctx)
@@ -579,7 +581,7 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 		messages, err := fetchMessages(ctx, r.db, r.schema, thread.ID, afterRowID, r.opts.BatchSize)
 		if err != nil {
 			r.summary.Errors++
-			r.summary.failures = append(r.summary.failures, store.ImportFailure{Name: progressTitle, Err: err})
+			r.summary.failures = append(r.summary.failures, store.ImportError{Name: progressTitle, Err: err})
 			r.imp.progress.OnError(fmt.Errorf("messages in %s: %w", progressTitle, err))
 			break
 		}
@@ -946,7 +948,7 @@ func (r *run) writeMessage(
 				}
 				if err != nil {
 					r.summary.Errors++
-					r.summary.failures = append(r.summary.failures, store.ImportFailure{Name: cmp.Or(a.FileName, name), Err: err})
+					r.summary.failures = append(r.summary.failures, store.ImportError{Name: cmp.Or(a.FileName, name), Err: err})
 					r.imp.progress.OnError(fmt.Errorf("read long text: %w", err))
 				}
 			}
@@ -1364,7 +1366,7 @@ func (r *run) prepareAttachments(ctx context.Context, attachments []sigAttachmen
 		storagePath, contentHash, size, err := r.storeAttachment(ctx, filepath.Join(r.opts.AttachmentFilesDir, name))
 		if err != nil {
 			r.summary.Errors++
-			r.summary.failures = append(r.summary.failures, store.ImportFailure{Name: cmp.Or(a.FileName, name), Err: err})
+			r.summary.failures = append(r.summary.failures, store.ImportError{Name: cmp.Or(a.FileName, name), Err: err})
 			r.imp.progress.OnError(fmt.Errorf("store %s: %w", name, err))
 		}
 		if err != nil || storagePath == "" {

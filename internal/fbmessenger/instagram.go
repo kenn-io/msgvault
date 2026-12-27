@@ -65,7 +65,7 @@ type InstagramImportSummary struct {
 	ThreadsSkipped, MessagesProcessed, MessagesAdded, MessagesSkipped int64
 	RecordsUnsupported, FromMeCount, FilesSkipped                     int64
 	FailedFiles                                                       []FailedFile
-	leftOut                                                           []store.ImportFailure
+	leftOut                                                           []store.ImportError
 	LimitReached, Incomplete                                          bool
 }
 
@@ -178,7 +178,7 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 			retErr = errors.Join(retErr, err)
 		}
 		for _, file := range summary.FailedFiles {
-			summary.leftOut = append(summary.leftOut, store.ImportFailure{Name: file.Path, Err: file.Err})
+			summary.leftOut = append(summary.leftOut, store.ImportError{Name: file.Path, Err: file.Err})
 		}
 		retErr = errors.Join(retErr, st.RecordImportFailuresContext(cleanup, syncID, summary.leftOut))
 		checkpoint := &store.Checkpoint{
@@ -223,7 +223,7 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 				summary.LimitReached = true
 				break
 			}
-			summary.leftOut = append(summary.leftOut, store.ImportFailure{Name: threadName, Err: err})
+			summary.leftOut = append(summary.leftOut, store.ImportError{Name: threadName, Err: err})
 			summary.ThreadsSkipped++
 			summary.Errors++
 			summary.Incomplete = true
@@ -261,7 +261,7 @@ func discoverInstagramThreads(root *os.Root, folder string, summary *InstagramIm
 			_ = sub.Close()
 		}
 		if err != nil {
-			summary.leftOut = append(summary.leftOut, store.ImportFailure{Name: relDir, Err: err})
+			summary.leftOut = append(summary.leftOut, store.ImportError{Name: relDir, Err: err})
 			skipped++
 			continue
 		}
@@ -273,7 +273,7 @@ func discoverInstagramThreads(root *os.Root, folder string, summary *InstagramIm
 			if _, ok := instagramShardNumber(f.Name()); ok {
 				hasJSON = true
 			} else if strings.HasPrefix(f.Name(), "message_") {
-				summary.leftOut = append(summary.leftOut, store.ImportFailure{Name: path.Join(relDir, f.Name()), Err: errors.New("expected message_<N>.json")})
+				summary.leftOut = append(summary.leftOut, store.ImportError{Name: path.Join(relDir, f.Name()), Err: errors.New("expected message_<N>.json")})
 				skipped++
 			}
 		}
@@ -416,7 +416,7 @@ func parseInstagramThread(ctx context.Context, root *os.Root, relDir string, sum
 			msg, rejected := buildInstagramMessage(item)
 			if rejected > 0 {
 				for range rejected {
-					summary.leftOut = append(summary.leftOut, store.ImportFailure{Name: relPath, Err: errors.New("attachment has no path")})
+					summary.leftOut = append(summary.leftOut, store.ImportError{Name: relPath, Err: errors.New("attachment has no path")})
 				}
 				summary.MediaRejected += rejected
 				summary.Incomplete = true
@@ -885,7 +885,7 @@ func writeInstagramAttachments(ctx context.Context, st *store.Store, root *os.Ro
 			summary.MediaMissing++
 			summary.Incomplete = true
 		} else if openErr != nil {
-			summary.leftOut = append(summary.leftOut, store.ImportFailure{Name: att.URI, Err: openErr})
+			summary.leftOut = append(summary.leftOut, store.ImportError{Name: att.URI, Err: openErr})
 			summary.MediaRejected++
 			summary.Incomplete = true
 		} else if attachmentsDir != "" {
@@ -898,7 +898,7 @@ func writeInstagramAttachments(ctx context.Context, st *store.Store, root *os.Ro
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				summary.leftOut = append(summary.leftOut, store.ImportFailure{Name: att.URI, Err: storeErr})
+				summary.leftOut = append(summary.leftOut, store.ImportError{Name: att.URI, Err: storeErr})
 				summary.MediaRejected++
 				summary.Incomplete = true
 			} else {

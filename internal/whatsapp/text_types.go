@@ -22,7 +22,7 @@ type TextInput struct {
 
 // TextSummary counts evidence in this file, not the chat's lifetime history.
 type TextSummary struct {
-	failures                                                              []store.ImportFailure
+	failures                                                              []store.ImportError
 	SourceID                                                              int64
 	Records, Notices, Added, Unchanged, FromMe, DuplicateAmbiguity        int
 	MediaStored, MediaMissing, MediaOmitted, MediaSkipped, MediaOversized int

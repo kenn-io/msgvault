@@ -95,15 +95,8 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	defer func() {
 		// Save the group last so it stays visible even on a canceled run.
 		if unknownReactions > 0 {
-			reactions, chats := "reactions", "chats"
-			if unknownReactions == 1 {
-				reactions = "reaction"
-			}
-			if len(unknownChats) == 1 {
-				chats = "chat"
-			}
-			message := fmt.Errorf("%d %s in %d %s from members whose number isn't in the backup", unknownReactions, reactions, len(unknownChats), chats)
-			summary.failures = append(summary.failures, store.ImportFailure{Err: message})
+			message := fmt.Errorf("%d reactions in %d chats from members whose number isn't in the backup", unknownReactions, len(unknownChats))
+			summary.failures = append(summary.failures, store.ImportError{Err: message})
 		}
 		if err := imp.store.RecordImportFailuresContext(context.WithoutCancel(ctx), syncID, summary.failures); err != nil {
 			retErr = errors.Join(retErr, err)
@@ -173,7 +166,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 		conversationID, err := imp.store.EnsureConversationWithTypeContext(ctx, source.ID, sourceConvID, convType, title)
 		if err != nil {
 			summary.Errors++
-			summary.failures = append(summary.failures, store.ImportFailure{Name: sourceConvID, Err: err})
+			summary.failures = append(summary.failures, store.ImportError{Name: sourceConvID, Err: err})
 			imp.progress.OnError(fmt.Errorf("ensure conversation %s: %w", sourceConvID, err))
 			continue
 		}
@@ -252,7 +245,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			messages, err := fetchMessages(ctx, waDB, chat.RowID, afterID, remaining)
 			if err != nil {
 				summary.Errors++
-				summary.failures = append(summary.failures, store.ImportFailure{Name: sourceConvID, Err: err})
+				summary.failures = append(summary.failures, store.ImportError{Name: sourceConvID, Err: err})
 				imp.progress.OnError(fmt.Errorf("fetch messages for chat %s after %d: %w", sourceConvID, afterID, err))
 				break
 			}
@@ -277,7 +270,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			mediaMap, err := fetchMedia(ctx, waDB, msgRowIDs)
 			if err != nil {
 				summary.Errors++
-				summary.failures = append(summary.failures, store.ImportFailure{Name: sourceConvID, Err: err})
+				summary.failures = append(summary.failures, store.ImportError{Name: sourceConvID, Err: err})
 				imp.progress.OnError(fmt.Errorf("fetch media: %w", err))
 				mediaMap = make(map[int64]waMedia)
 			}
@@ -285,7 +278,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			reactionMap, err := fetchReactions(ctx, waDB, msgRowIDs)
 			if err != nil {
 				summary.Errors++
-				summary.failures = append(summary.failures, store.ImportFailure{Name: sourceConvID, Err: err})
+				summary.failures = append(summary.failures, store.ImportError{Name: sourceConvID, Err: err})
 				imp.progress.OnError(fmt.Errorf("fetch reactions: %w", err))
 				reactionMap = make(map[int64][]waReaction)
 			}
@@ -438,7 +431,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 						updated, err := imp.storeMedia(ctx, messageID, write, inserted)
 						if err != nil {
 							summary.Errors++
-							summary.failures = append(summary.failures, store.ImportFailure{Name: write.Filename, Err: err})
+							summary.failures = append(summary.failures, store.ImportError{Name: write.Filename, Err: err})
 							imp.progress.OnError(fmt.Errorf("upsert attachment for message %s: %w", waMsg.KeyID, err))
 						}
 						recount = !inserted && !updated
@@ -568,7 +561,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	// written before a cancel stay committed, so refresh them even when the
 	// import is stopping.
 	if err := imp.store.RecomputeConversationStatsContext(context.WithoutCancel(ctx), source.ID); err != nil {
-		summary.Errors++
 		imp.progress.OnError(fmt.Errorf("recompute conversation stats: %w", err))
 	}
 	// A cancel during the last chat's queries or writes ends its loops as
@@ -611,7 +603,7 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 	var file *os.File
 	var info os.FileInfo
 	report := func(err error) {
-		failure := store.ImportFailure{Name: relPath, Err: err}
+		failure := store.ImportError{Name: relPath, Err: err}
 		summary.Errors++
 		summary.failures = append(summary.failures, failure)
 		imp.progress.OnError(failure)
