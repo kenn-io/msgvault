@@ -23,7 +23,7 @@ func filenameIntersectionFixture(t *testing.T) (*storetest.Fixture, []int64, int
 	require.NoError(err)
 	after := time.Date(2026, 2, 2, 0, 0, 0, 0, time.UTC)
 	before := time.Date(2026, 2, 5, 0, 0, 0, 0, time.UTC)
-	mimes := []any{"image/png", "APPLICATION/PDF", "audio/mpeg", "video/mp4", "text/plain", "application/msword", "application/zip", "application/octet-stream", nil, "application/pdf", "application/pdf"}
+	mimes := []any{"image/png", "APPLICATION/PDF", "audio/mpeg", "video/mp4", "text/plain", "application/msword", "application/zip", "application/x-unknown", nil, "application/pdf", "application/pdf"}
 	accounts := []any{"alpha@example.test", "beta@example.test", nil, "beta@example.test", "alpha@example.test", "alpha@example.test", nil, "beta@example.test", nil, "alpha@example.test", "alpha@example.test"}
 	var ids []int64
 	for i, mime := range mimes {

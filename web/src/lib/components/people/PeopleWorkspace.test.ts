@@ -1,3 +1,4 @@
+import { dismissFlash, getFlashes } from '@kenn-io/kit-ui';
 import { directoryPerson, mergeResult, person as profile } from '../../directory/entity-fixtures.test-support';
 import { DirectoryReviewController } from '../../directory/review-controller.svelte';
 import { emptyProfile } from '../../directory/profile-fixtures.test-support';
@@ -556,7 +557,7 @@ it.each(['link', 'merge'])('keeps Details current and its draft mounted after a 
     },
     '/api/v1/people/7/brief-enrollment': () => Response.json({ person_id: 7, enrolled: merged, enabled_at: merged ? when : null, actor: 'api' }),
     '/api/v1/people/7/brief': () => Response.json({ error: 'person_brief_not_found', message: 'Person brief not found' }, { status: 404 }),
-    '/api/v1/people/7/merge': () => { merged = true; changed = true; return Response.json(mergeResult(survivor), { headers: { ETag: '"person-7-r5"' } }); },
+    '/api/v1/people/7/merge': () => { merged = true; changed = true; return Response.json({ ...mergeResult(survivor), carddav_publish_opt_out: true }, { headers: { ETag: '"person-7-r5"' } }); },
   });
   const state = new ExploreState(null);
   state.commitNavigation({ workspace: 'relationships', relationshipSaved: true, relationshipTarget: 'cluster:1' });
@@ -585,12 +586,14 @@ it.each(['link', 'merge'])('keeps Details current and its draft mounted after a 
     await fireEvent.mouseDown(await screen.findByRole('option', { name: /Bob Example/ }));
     await fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
     if (operation === 'merge') {
+      onTestFinished(() => dismissFlash());
       await screen.findByRole('dialog', { name: 'Resolve person merge' });
       await fireEvent.click(screen.getByRole('radio', { name: 'Synthetic One (Person 7)' }));
       await fireEvent.click(screen.getByRole('checkbox', { name: /I understand this consolidates both profiles/ }));
       await fireEvent.click(screen.getByRole('button', { name: 'Merge into selected survivor' }));
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Resolve person merge' })).toBeNull());
       expect(onOpenDirectoryPerson).toHaveBeenCalledWith(7);
+      expect(getFlashes()).toMatchObject([{ message: expect.stringContaining("CardDAV sync will skip Synthetic One until you publish them") }]);
     }
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Merge Synthetic One' })).toBeNull());
     expect(changed).toBe(true);

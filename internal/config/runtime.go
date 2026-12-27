@@ -441,6 +441,10 @@ func (s *ServerConfig) shouldAutoMintKey() bool {
 	return !s.IsLoopback() && !s.AllowInsecure && !s.HasCredentialSource() && s.AuthenticationKey() == ""
 }
 
+// KeyFromEnvironment reports whether the key comes from the environment instead
+// of the configuration. SelectRemote makes the selected table's own key win.
+func (r RemoteConfig) KeyFromEnvironment() bool { return r.credential.sources != nil }
+
 // AuthenticationKey returns the effective remote key.
 func (r RemoteConfig) AuthenticationKey() string {
 	if r.credential.resolved {

@@ -1348,6 +1348,7 @@ func (p *personFactAttributeProjector) loadCurrent(
 			Normalized: *normalized, ActiveFrom: value.ActiveFrom,
 			ActiveUntil: value.ActiveUntil, TransactionTime: value.CreatedAt,
 			Declared: value.Source.IsDeclared(),
+			External: value.Source.isExternal(),
 		})
 	}
 	return current, nil
@@ -1404,6 +1405,7 @@ func (p *personFactEmploymentProjector) loadCurrent(
 			Ref:        personfacts.ProjectionRef{Kind: personFactProjectionKindEmployment, RowID: employment.ID},
 			Normalized: *normalized, ActiveFrom: personFactEmploymentActiveFrom(employment),
 			TransactionTime: employment.UpdatedAt.UTC(), Declared: employment.Source.IsDeclared(),
+			External: employment.Source.isExternal(),
 		})
 	}
 	return current, nil

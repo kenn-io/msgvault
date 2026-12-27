@@ -78,6 +78,20 @@ title, 1,000 for the address, and 10,000 for the note. The new person receives a
 stable ID and a new vCard UID with no message participants, and all supplied
 details are stored as user-curated data.
 
+When a sync or import completes, msgvault attaches each unsaved contact whose
+email or phone you saved on exactly one person, so their messages appear on that
+profile. This includes contacts already in your archive. A number saved for
+WhatsApp, Signal, iMessage, or SMS matches any sender with that number, Beeper
+iMessage senders included. If attaching fails, the sync
+or import still succeeds, msgvault logs a warning, and the next successful
+sync or import tries again.
+
+Removing or correcting a saved email or phone detaches the contacts it matched,
+unless another email or phone you saved on that person still matches them or a
+linked contact. Contacts you promoted or linked yourself stay, as do those an
+address-book card matches and all contacts in a group where you unlinked any.
+Saving the same email or phone on a second person later detaches nothing.
+
 Creation refuses any email or phone already on a current person profile or an
 observed participant cluster, and the error identifies the match. Use that saved
 person instead, or run `msgvault person promote <participant-id>` for an
@@ -114,8 +128,9 @@ Both conflicts exit with an error. Text-mode ambiguity errors give a summary;
 [person creation conflict details](../api-server.md#person-creation-conflicts)
 for both response shapes.
 
-Without `--publish`, the new person stays in your archive. Add `--publish` to
-send the profile to your configured
+Without `--publish`, the new person is saved only in your archive. If your write
+target uses [the `all` policy](people-carddav.md#publish-everyone-on-sync), the
+next sync can publish them. Add `--publish` to send the profile now to your
 [CardDAV write target](people-carddav.md#sync-and-publish-selected-people). If
 publication fails, the person stays saved, and the command prints their ID along
 with instructions to retry publication or review the preview.
@@ -311,6 +326,10 @@ msgvault person set-display-name 7 "Alex Example"
 You can edit or clear this saved name with `set-display-name`, and repeating
 promotion returns the same profile while preserving an edited or cleared name.
 
+If the contact isn't on a profile yet but has an email or phone you saved on
+exactly one person, and none of its others match someone else, promotion attaches
+it to that person and keeps their name instead of creating a second profile.
+
 To see which linked email addresses and phone numbers will appear on a new
 address-book card, run `msgvault person publish 7 --preview`. See
 [CardDAV publication](people-carddav.md#sync-and-publish-selected-people).
@@ -328,7 +347,10 @@ See [how meetings connect to people](/docs/usage/meetings/#how-meetings-connect-
 
 Linking another cluster into a promoted one expands that profile's participant
 bindings, whereas linking two clusters that already belong to different profiles
-reports a conflict instead of silently merging curated data. Unlinking evidence
+reports a conflict instead of silently merging curated data. If msgvault itself
+made the link and later withdraws it, for example because you removed the account
+that supported it, the contact that the link added leaves the profile again.
+Contacts that you linked or confirmed stay. Unlinking evidence yourself
 does not move or delete profile bindings. After you unlink an address from a
 saved person, both rows in **People** show **Shared profile**, and a profile
 change made on one appears on the other.
@@ -379,6 +401,10 @@ msgvault person directory --last-contact-after 2026-06-01 --last-contact-before 
 
 `--query` runs the Directory's lexical search over current curated names,
 contact points, and organizations, and works without semantic search.
+Search without Latin or Greek accents: `zoe` finds Zoë, and `nunez` finds Núñez.
+`strasse` also finds Straße.
+For Chinese, Japanese, and Korean names, you can also match part of a name, such as `小龙` in 李小龙.
+With `--sort name`, Émilie sorts under E and Øyvind under O.
 `--address` matches a literal, case-insensitive substring of addresses and
 identifiers on the person's currently bound participants or current curated
 contact points, with `%`, `_`, and backslash treated as ordinary characters.
@@ -636,7 +662,12 @@ schema 0.21.0 or later.
 ## Configure provider-backed person sweeps
 
 [Profile automation](/docs/usage/people-automation/) maintains facts for people
-you choose to track. Follow that guide to check and consent to a provider,
+you choose to track. Set `contact_frequency` and `personality` by hand. Sweeps
+no longer extract either field, even when you allow sensitive attributes. If
+you edit or delete the source message, a value an earlier sweep wrote can
+still be withdrawn or replaced by an earlier one.
+
+Follow that guide to check and consent to a provider,
 change its policy, recover stale consent after an upgrade, and inspect or pin
 automatic facts. [External enrichment](/docs/usage/people-enrichment/) has a
 separate setup for looking up public information.

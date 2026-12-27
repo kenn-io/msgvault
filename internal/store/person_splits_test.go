@@ -306,10 +306,40 @@ func TestSplitPersonMerge_ExactReversal(t *testing.T) {
 	require.NoError(err)
 	require.Len(relationships, 1)
 	assert.Equal(result.SourcePerson.ID, relationships[0].CounterpartPersonID)
-	alias, err := f.store.ResolveRetiredPersonUIDContext(ctx, f.absorbedUID)
+	alias, err := f.store.GetPersonByUIDContext(ctx, f.absorbedUID)
 	require.NoError(err)
-	require.NotNil(alias.SurvivingPersonID)
-	assert.Equal(result.NewPerson.ID, *alias.SurvivingPersonID)
+	assert.Equal(result.NewPerson.ID, alias.ID)
+}
+
+func TestSplitPersonMerge_CardDAVConflictBaseline(t *testing.T) {
+	ctx := t.Context()
+	st, _, book, card := seededCardDAVConflictMapping(t)
+	survivor := mustPromotedPerson(ctx, t, st, "local@example.test", "Local")
+	absorbed, err := st.GetPersonContext(ctx, *card.PersonID)
+	require.NoError(t, err)
+	merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
+		ExpectedSurvivorRevision: survivor.Revision,
+		ExpectedAbsorbedRevision: absorbed.Revision,
+		IdempotencyKey:           "merge-before-conflict", Actor: "test",
+	})
+	require.NoError(t, err)
+	baseline, err := st.GetCardDAVResourceContext(ctx, book.ID, card.Href)
+	require.NoError(t, err)
+	require.NotEqual(t, card.LocalHash, baseline.LocalHash)
+	_, err = st.RecordCardDAVConflictContext(ctx, conflictCapture(baseline))
+	require.NoError(t, err)
+
+	split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: survivor.ID, MergeID: merged.Merge.ID,
+		ExpectedSourceRevision: merged.Person.Revision,
+		IdempotencyKey:         "split-after-conflict", Actor: "test",
+	})
+	require.NoError(t, err)
+	assert.True(t, split.ExactReversal)
+	after, err := st.GetCardDAVResourceContext(ctx, book.ID, card.Href)
+	require.NoError(t, err)
+	assert.Equal(t, baseline.LocalHash, after.LocalHash)
 }
 
 func TestSplitPersonMerge_ZeroParticipantProfile(t *testing.T) {
@@ -326,7 +356,7 @@ func TestSplitPersonMerge_ZeroParticipantProfile(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			ctx := t.Context()
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			remote := remoteResource(
 				book.CanonicalURL+test.name+".vcf",
 				"zero-participant-"+test.name,
@@ -378,6 +408,7 @@ func TestSplitPersonMerge_ZeroParticipantProfile(t *testing.T) {
 			resource, err = st.GetCardDAVResourceContext(ctx, book.ID, remote.Href)
 			require.NoError(err)
 			require.NotNil(resource.PersonID)
+			assert.Equal(mustPersonSnapshot(t, st, *resource.PersonID).Fingerprint, resource.LocalHash)
 			if test.wantResourceOnSource {
 				assert.Equal(split.SourcePerson.ID, *resource.PersonID)
 			} else {
@@ -1455,10 +1486,9 @@ func TestSplitPersonMerge_LaterMergeIsPartialAfterEarlierSurvivorLineageSplit(t 
 	require.NoError(err)
 	require.Len(thirdProfile.Names, 1)
 	assert.Equal(thirdName.Envelope.ID, thirdProfile.Names[0].Envelope.ID)
-	alias, err := st.ResolveRetiredPersonUIDContext(ctx, thirdUID)
+	alias, err := st.GetPersonByUIDContext(ctx, thirdUID)
 	require.NoError(err)
-	require.NotNil(alias.SurvivingPersonID)
-	assert.Equal(laterSplit.NewPerson.ID, *alias.SurvivingPersonID)
+	assert.Equal(laterSplit.NewPerson.ID, alias.ID)
 	var nameOwner int64
 	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT person_id
 		FROM person_names WHERE id = ?`), secondName.Envelope.ID).Scan(&nameOwner))
@@ -2853,10 +2883,9 @@ func TestSplitPersonMerge_Partial(t *testing.T) {
 	newProfile, err := f.store.GetPersonProfileContext(ctx, result.NewPerson.ID)
 	require.NoError(err)
 	assert.Empty(newProfile.Names)
-	alias, err := f.store.ResolveRetiredPersonUIDContext(ctx, f.absorbedUID)
+	alias, err := f.store.GetPersonByUIDContext(ctx, f.absorbedUID)
 	require.NoError(err)
-	require.NotNil(alias.SurvivingPersonID)
-	assert.Equal(result.SourcePerson.ID, *alias.SurvivingPersonID)
+	assert.Equal(result.SourcePerson.ID, alias.ID)
 }
 
 func TestSplitPersonMerge_PartialRejectsAcceptedCandidateAcrossBoundary(t *testing.T) {
@@ -2892,7 +2921,7 @@ func TestSplitPersonMerge_PartialRejectsAcceptedCandidateAcrossBoundary(t *testi
 	assert.Equal(store.IdentityMatchStateRejected, reloaded.State)
 	require.NotNil(reloaded.DecidedBy)
 	assert.Equal("user", *reloaded.DecidedBy)
-	assert.False(linkedPair(t, f.store, selected, retained))
+	assert.False(storetest.LinkedPair(t, f.store, selected, retained))
 }
 
 func TestSplitPersonMerge_PartialReplayExcludesSurvivorJournalRows(t *testing.T) {

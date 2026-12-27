@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/export"
 )
 
 type exportAttachmentsHTTPTestFixture struct {
@@ -273,4 +274,17 @@ func exportAttachmentsHTTPDaemon(
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server, messageRequests, attachmentRequests
+}
+
+func TestPrintExportAttachmentsResultSanitizesNames(t *testing.T) {
+	result := export.DirExportResult{
+		Files:  []export.ExportedFile{{Path: "photo\u202egnp.exe"}},
+		Errors: []string{"missing: report\u202efdp.exe"},
+	}
+	done := captureStderr(t)
+	err := printExportAttachmentsResult(result, 2, "out")
+	output := done()
+	require.Error(t, err)
+	assert.Contains(t, output, "photognp.exe")
+	assert.Contains(t, output, "error: missing: reportfdp.exe")
 }

@@ -1,6 +1,7 @@
 package query_test
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -9,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/bodycontext"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -40,7 +43,7 @@ func TestSearchFast_MetadataOnly(t *testing.T) {
 
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
-		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 
 	tests := []struct {
@@ -98,7 +101,7 @@ func TestSearchFastWithStats_MetadataPredicateConsistency(t *testing.T) {
 
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
-		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 
 	tests := []struct {
@@ -318,7 +321,7 @@ func TestSearchMessageBodies_PostgreSQLRejectsStaleLayout(t *testing.T) {
 		t.Context(),
 		&search.Query{TextTerms: []string{"stalecheck"}}, 50, 0)
 	require.Error(err, "stale body search must fail closed")
-	require.ErrorIs(err, query.ErrMessageBodySearchIndexStale)
+	require.ErrorIs(err, bodycontext.ErrIndexStale)
 	assert.Contains(err.Error(), "rebuild-fts")
 	assert.Contains(err.Error(), "backfill")
 }
@@ -348,7 +351,7 @@ func TestSearchMessageBodies_RejectsCanonicalBodyIndexMismatch(t *testing.T) {
 		t.Context(),
 		&search.Query{TextTerms: []string{"oldneedle"}}, 50, 0)
 	require.Error(err, "body/index mismatch must fail closed")
-	require.ErrorIs(err, query.ErrMessageBodySearchIndexStale)
+	require.ErrorIs(err, bodycontext.ErrIndexStale)
 }
 
 func TestSearchMessageBodies_ValidatesTermsBeyondSnippetCap(t *testing.T) {
@@ -376,7 +379,7 @@ func TestSearchMessageBodies_ValidatesTermsBeyondSnippetCap(t *testing.T) {
 		TextTerms: []string{"one", "two", "three", "four", "five", "six"},
 	}, 50, 0)
 	require.Error(err, "a non-rendered query group must not hide a stale hit")
-	require.ErrorIs(err, query.ErrMessageBodySearchIndexStale)
+	require.ErrorIs(err, bodycontext.ErrIndexStale)
 }
 
 func TestSearchMessageBodies_SQLiteOversizedBodyDoesNotPoisonFollowingHit(t *testing.T) {
@@ -442,7 +445,7 @@ func TestSearchMessageBodies_LimitedHitDoesNotMaskAnotherStaleHit(t *testing.T) 
 		t.Context(),
 		&search.Query{TextTerms: []string{"needle marker"}}, 50, 0)
 	require.Error(err, "a limited valid hit must not excuse a separate stale hit")
-	require.ErrorIs(err, query.ErrMessageBodySearchIndexStale)
+	require.ErrorIs(err, bodycontext.ErrIndexStale)
 }
 
 func TestSearchMessageBodies_PhraseGrouping(t *testing.T) {
@@ -733,7 +736,7 @@ func TestRelatedMessageIncomingScope(t *testing.T) {
 		_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{Message: &store.Message{SourceID: source.ID, ConversationID: msg.ConversationID, SourceMessageID: msg.SourceMessageID, MessageType: "email", Subject: sql.NullString{String: msg.Subject, Valid: true}}, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{participant}, EmailAddresses: []string{tc.address}}}})
 		requirements.NoError(err)
 	}
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET message_type = ?, metadata = ? WHERE id = ?"), "chatwoot", fmt.Sprintf(`{"meeting_message_id":%d}`, target), allowed)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET message_type = ?, metadata = ?, reply_to_message_id = ? WHERE id = ?"), "chatwoot", fmt.Sprintf(`{"meeting_message_id":%d}`, target), target, allowed)
 	requirements.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET message_type = ? WHERE id = ?"), "meeting_transcript", target)
 	requirements.NoError(err)
@@ -743,6 +746,10 @@ func TestRelatedMessageIncomingScope(t *testing.T) {
 		message, err := engine.GetMessage(ctx, allowed)
 		requirements.NoError(err)
 		requirements.Equal(want, message.RelatedMessageID)
+		requirements.Equal(want, message.ReplyToMessageID)
+		detail, err := st.GetMessageContext(ctx, allowed)
+		requirements.NoError(err)
+		requirements.Equal(want, detail.ReplyToMessageID)
 	}
 	checkRelated(nil)
 	participant, err := st.EnsureParticipant("codes@example.test", "", "example.test")
@@ -752,4 +759,56 @@ func TestRelatedMessageIncomingScope(t *testing.T) {
 	_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{Message: &store.Message{SourceID: source.ID, ConversationID: msg.ConversationID, SourceMessageID: msg.SourceMessageID, MessageType: "meeting_transcript", Subject: sql.NullString{String: msg.Subject, Valid: true}}, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{participant}, EmailAddresses: []string{"codes@example.test"}}}})
 	requirements.NoError(err)
 	checkRelated(&target)
+}
+
+func TestReplyParentVisibility(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	create := func(owner, id string) (*store.Source, int64) {
+		t.Helper()
+		source, message, err := testutil.CreateIndexedSourceMessage(ctx, st, owner, id, id, "")
+		require.NoError(t, err)
+		return source, message
+	}
+	const owner = "owner@example.test"
+	source, child := create(owner, "child")
+	_, parent := create(owner, "parent")
+	otherSource, other := create("other@example.test", "other")
+	_, deleted := create(owner, "deleted")
+	_, duplicate := create(owner, "duplicate")
+	require.NoError(t, st.MarkMessageDeletedContext(ctx, source.ID, "deleted"))
+	_, err := st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?"), duplicate)
+	require.NoError(t, err)
+	limited := sourcescope.WithSourceIDs(ctx, []int64{source.ID})
+	both := sourcescope.WithSourceIDs(ctx, []int64{source.ID, otherSource.ID})
+	senderLimited := sourcescope.WithIncomingSenders(both, map[int64][]string{
+		source.ID:      nil,
+		otherSource.ID: {"codes@example.test"},
+	})
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	for _, tc := range []struct {
+		name         string
+		ctx          context.Context
+		parent, want *int64
+	}{
+		{"no parent", ctx, nil, nil},
+		{"same source", limited, &parent, &parent},
+		{"deleted from source", ctx, &deleted, &deleted},
+		{"duplicate", ctx, &duplicate, nil},
+		{"other source unrestricted", ctx, &other, &other},
+		{"both sources allowed", both, &other, &other},
+		{"child source only", limited, &other, nil},
+		{"parent sender outside scope", senderLimited, &other, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET reply_to_message_id = ? WHERE id = ?"), tc.parent, child)
+			require.NoError(t, err)
+			detail, err := st.GetMessageContext(tc.ctx, child)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, detail.ReplyToMessageID, "store")
+			message, err := engine.GetMessage(tc.ctx, child)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, message.ReplyToMessageID, "query")
+		})
+	}
 }

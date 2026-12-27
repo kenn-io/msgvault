@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,7 +100,7 @@ func (emptyFreshnessContext) RetrievePersonSweepContext(
 type emptyProjectionSource struct{ peoplesweep.AssemblySource }
 
 func (emptyProjectionSource) LoadPersonFactState(
-	context.Context, int64, personfacts.Catalog,
+	context.Context, int64, personfacts.Catalog, peoplesweep.FactScope,
 ) (peoplesweep.PersonFactState, error) {
 	return peoplesweep.PersonFactState{}, nil
 }
@@ -126,6 +127,23 @@ func packetFromRequest(t *testing.T, request peoplesweep.StructuredRequest) peop
 	require.NotNil(t, wire.CurrentProjection, "wire packet must carry current_projection")
 	return peoplesweep.EvidencePacket{CurrentProjection: wire.CurrentProjection}
 }
+
+// currentLocations reads the profile itself, so it also sees a value that
+// LoadPersonFactState would leave out.
+func currentLocations(t *testing.T, f personSweepJournalFixture) []string {
+	t.Helper()
+	values, err := f.store.ListPersonAttributeValuesContext(t.Context(), f.alicePersonID, store.PersonAttributeQuery{DefinitionSlug: "location"})
+	require.NoError(t, err)
+	var locations []string
+	for _, value := range values {
+		if value.Value.Text != nil {
+			locations = append(locations, *value.Value.Text)
+		}
+	}
+	return locations
+}
+
+var conversationFactScope = peoplesweep.FactScope{Sources: []peoplesweep.SourceClass{peoplesweep.SourceConversationText}}
 
 func projectedValues(t *testing.T, projection []peoplesweep.ProjectedValue) []string {
 	t.Helper()
@@ -197,7 +215,7 @@ func newProjectionFreshnessSweep(t *testing.T) (personSweepJournalFixture, peopl
 		WorkerID: "freshness-worker"}
 	runFreshnessSweep(t, worker, f.alicePersonID)
 	require.Len(t, runner.requests, 1)
-	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
+	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog, conversationFactScope)
 	require.NoError(t, err)
 	require.Contains(t, projectedValues(t, state.Current), "Lisbon", "first real sweep must project the seeded claim")
 	return f, worker, catalog
@@ -251,7 +269,7 @@ func TestPersonSweepEvidenceAlignmentAcceptsPortableTimestampPrecision(t *testin
 func TestPersonSweepProviderPacketExcludesValueRetractedThisRun(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	f, worker, catalog := newProjectionFreshnessSweep(t)
+	f, worker, _ := newProjectionFreshnessSweep(t)
 	require.NoError(f.store.MarkMessageDeletedBySourceMessageID(t.Context(), f.sourceID, false, "M1"))
 	messageID := f.insertMessage(t, "M2", "chat", f.aliceID, worker.Clock().Add(-time.Minute))
 	addSweepBody(t, f, messageID, "I started a new project")
@@ -262,9 +280,7 @@ func TestPersonSweepProviderPacketExcludesValueRetractedThisRun(t *testing.T) {
 	assertFreshnessAttemptCounts(t, f, result.People[0].AttemptID, 1, 1)
 	require.Len(runner.requests, 1)
 	assert.NotContains(projectedValues(t, packetFromRequest(t, runner.requests[0]).CurrentProjection), "Lisbon")
-	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
-	require.NoError(err)
-	assert.NotContains(projectedValues(t, state.Current), "Lisbon")
+	assert.NotContains(currentLocations(t, f), "Lisbon")
 }
 
 func TestPersonSweepRetractionRunsBeforeEvidencePacketSizeValidation(t *testing.T) {
@@ -456,9 +472,7 @@ func TestPersonSweepDeletionOnlyRunMakesNoProviderCall(t *testing.T) {
 		AND program_fingerprint = ? AND catalog_fingerprint = ?`), f.alicePersonID,
 		peoplesweep.SourceConversationText, peoplesweep.ProgramFingerprint(), catalog.Fingerprint).Scan(&sequence))
 	assert.Equal(through, sequence)
-	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
-	require.NoError(err)
-	assert.NotContains(projectedValues(t, state.Current), "Lisbon")
+	assert.NotContains(currentLocations(t, f), "Lisbon")
 }
 
 func TestPersonSweepDeletionAndBriefWithoutExtractionCommitsOneGeneration(t *testing.T) {
@@ -493,9 +507,9 @@ type leaseLosingFreshnessSource struct {
 }
 
 func (s leaseLosingFreshnessSource) LoadPersonFactState(
-	ctx context.Context, personID int64, catalog personfacts.Catalog,
+	ctx context.Context, personID int64, catalog personfacts.Catalog, scope peoplesweep.FactScope,
 ) (peoplesweep.PersonFactState, error) {
-	state, err := s.AssemblySource.LoadPersonFactState(ctx, personID, catalog)
+	state, err := s.AssemblySource.LoadPersonFactState(ctx, personID, catalog, scope)
 	if err != nil {
 		return state, err
 	}
@@ -594,9 +608,7 @@ func TestPersonSweepTwoPhaseApplyLeaseLossAbortsBeforeProvider(t *testing.T) {
 	assert.Equal(1, statuses)
 	assert.Equal(1, events)
 	assert.Equal(before, freshnessCursorSequence(t, f, catalog), "status phase must not advance cursors")
-	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
-	require.NoError(err)
-	assert.NotContains(projectedValues(t, state.Current), "Lisbon")
+	assert.NotContains(currentLocations(t, f), "Lisbon")
 	var owner string
 	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
 		SELECT lease_owner FROM person_sweep_work WHERE person_id = ?`), f.alicePersonID).Scan(&owner))
@@ -718,9 +730,7 @@ func TestPersonSweepRetractionWithProviderCallCommitsTwoGenerations(t *testing.T
 					PersonID: f.alicePersonID, DefinitionSlug: "location",
 				})
 				require.NoError(err)
-				state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
-				require.NoError(err)
-				require.NotContains(projectedValues(t, state.Current), "Lisbon")
+				require.NotContains(currentLocations(t, f), "Lisbon")
 			}
 			through := addFreshnessRetractionAndMessage(t, f, worker.Clock())
 			runner := emptyFreshnessRunner()
@@ -788,7 +798,7 @@ func TestPersonSweepTwoPhaseApplyStaleFenceCommitsNothing(t *testing.T) {
 	assert.Zero(statuses)
 	assert.Zero(events)
 	assert.Equal(before, freshnessCursorSequence(t, f, catalog))
-	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
+	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog, conversationFactScope)
 	require.NoError(err)
 	assert.Contains(projectedValues(t, state.Current), "Lisbon")
 }
@@ -916,4 +926,144 @@ func assertFreshnessAttemptCounts(t *testing.T, f personSweepJournalFixture, att
 	assert.Equal(t, decisions, gotDecisions)
 	assert.Equal(t, writes, gotWrites)
 	assert.Equal(t, writes, runWrites)
+}
+
+func TestPersonFactStateLeavesOutValuesOutsideProfileScope(t *testing.T) {
+	f, _, catalog := newProjectionFreshnessSweep(t)
+	var eventTime time.Time
+	require.NoError(t, f.store.DB().QueryRowContext(t.Context(),
+		`SELECT event_time FROM person_fact_evidence LIMIT 1`).Scan(&eventTime))
+	hourBefore, nextDay := eventTime.Add(-time.Hour), eventTime.Add(24*time.Hour)
+	for _, tc := range []struct {
+		name  string
+		scope peoplesweep.FactScope
+		want  bool
+	}{
+		{"allowed source and date", peoplesweep.FactScope{Sources: conversationFactScope.Sources, After: &hourBefore, Before: &nextDay}, true},
+		{"other source", peoplesweep.FactScope{Sources: []peoplesweep.SourceClass{peoplesweep.SourceMeetingText}}, false},
+		{"after the source", peoplesweep.FactScope{Sources: conversationFactScope.Sources, After: &nextDay}, false},
+		{"before the source", peoplesweep.FactScope{Sources: conversationFactScope.Sources, Before: &hourBefore}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog, tc.scope)
+			require.NoError(t, err)
+			if tc.want {
+				assert.Contains(t, projectedValues(t, state.Current), "Lisbon")
+			} else {
+				assert.NotContains(t, projectedValues(t, state.Current), "Lisbon")
+			}
+		})
+	}
+}
+
+func TestPersonFactStateNeedsPermittedSupportForEveryClaim(t *testing.T) {
+	copyRow := func(t *testing.T, f personSweepJournalFixture, table, columns, values string, args ...any) {
+		t.Helper()
+		_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+			`INSERT INTO `+table+` (`+columns+`) SELECT `+values+` FROM `+table), args...)
+		require.NoError(t, err)
+	}
+	addMeetingEvidence := func(t *testing.T, f personSweepJournalFixture) {
+		t.Helper()
+		// The same archived message, as if it were a meeting.
+		var ref string
+		require.NoError(t, f.store.DB().QueryRowContext(t.Context(), `SELECT source_ref FROM person_fact_evidence`).Scan(&ref))
+		decoded, err := peoplesweep.DecodePersonSweepEvidenceRef(ref)
+		require.NoError(t, err)
+		decoded.SourceLane = peoplesweep.SourceMeetingText
+		ref, err = peoplesweep.EncodePersonSweepEvidenceRef(decoded)
+		require.NoError(t, err)
+		const kept = `person_id, source_class, directness, authority, source_version, event_time, recorded_time, identity_score`
+		copyRow(t, f, "person_fact_evidence", "evidence_key, source_ref, "+kept, "'meeting', ?, "+kept, ref)
+	}
+	exec := func(t *testing.T, f personSweepJournalFixture, query string, args ...any) {
+		t.Helper()
+		_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(query), args...)
+		require.NoError(t, err)
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T, personSweepJournalFixture)
+	}{
+		{"permitted evidence withdrawn, meeting evidence remains", func(t *testing.T, f personSweepJournalFixture) {
+			t.Helper()
+			addMeetingEvidence(t, f)
+			exec(t, f, `INSERT INTO person_fact_claim_evidence (claim_id, evidence_id)
+				SELECT c.id, e.id FROM person_fact_claims c, person_fact_evidence e WHERE e.evidence_key = 'meeting'`)
+			exec(t, f, `INSERT INTO person_fact_evidence_status_events
+				(person_id, generation_id, evidence_id, evidence_key, source_version, supported, reason)
+				SELECT e.person_id, (SELECT MAX(id) FROM person_fact_generations), e.id, e.evidence_key, e.source_version, ?, 'source-deleted'
+				FROM person_fact_evidence e WHERE e.evidence_key <> 'meeting'`, false)
+		}},
+		{"value also shaped by a meeting", func(t *testing.T, f personSweepJournalFixture) {
+			t.Helper()
+			addMeetingEvidence(t, f)
+			const claim = `person_id, generation_id, target_kind, target_key, target_revision, relation,
+				submitted_value_json, normalized_value_json, value_fingerprint, origin, confidence_json`
+			copyRow(t, f, "person_fact_claims", "claim_key, "+claim, "'meeting', "+claim)
+			exec(t, f, `INSERT INTO person_fact_claim_evidence (claim_id, evidence_id)
+				SELECT c.id, e.id FROM person_fact_claims c, person_fact_evidence e
+				WHERE c.claim_key = 'meeting' AND e.evidence_key = 'meeting'`)
+			const decision = `person_id, resolution_id, action, reason, score_json, projection_kind, projection_row_id`
+			exec(t, f, `INSERT INTO person_fact_decisions (decision_key, claim_id, `+decision+`)
+				SELECT 'meeting', (SELECT id FROM person_fact_claims WHERE claim_key = 'meeting'), `+decision+`
+				FROM person_fact_decisions WHERE action = 'applied'`)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _, catalog := newProjectionFreshnessSweep(t)
+			tc.setup(t, f)
+			for _, scope := range []struct {
+				sources []peoplesweep.SourceClass
+				want    bool
+			}{
+				{[]peoplesweep.SourceClass{peoplesweep.SourceConversationText}, false},
+				{[]peoplesweep.SourceClass{peoplesweep.SourceConversationText, peoplesweep.SourceMeetingText}, true},
+			} {
+				state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog, peoplesweep.FactScope{Sources: scope.sources})
+				require.NoError(t, err)
+				assert.Equal(t, scope.want, slices.Contains(projectedValues(t, state.Current), "Lisbon"), "%v", scope.sources)
+			}
+		})
+	}
+}
+
+func TestPersonFactStateKeepsEnrichmentValues(t *testing.T) {
+	f, _, catalog := newProjectionFreshnessSweep(t)
+	_, err := f.store.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{
+		PersonID: f.alicePersonID, DefinitionSlug: "location",
+		Value:  store.AttributeValue{Type: store.AttributeValueText, Text: new("Porto")},
+		Source: store.ProvenanceEnrichment,
+	})
+	require.NoError(t, err)
+	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog, peoplesweep.FactScope{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Porto"}, projectedValues(t, state.Current))
+}
+
+func TestPersonFactStateKeepsEmploymentTheOwnerCorrected(t *testing.T) {
+	f, _, catalog := newProjectionFreshnessSweep(t)
+	organization, err := f.store.CreateOrganizationContext(t.Context(), store.OrganizationInput{Name: "Example Labs", Kind: store.OrganizationKindCompany})
+	require.NoError(t, err)
+	input := store.EmploymentInput{PersonID: f.alicePersonID, OrganizationID: organization.ID, Title: new("Analyst"), Source: store.ProvenanceExtraction}
+	employment, err := f.store.AddEmploymentContext(t.Context(), input)
+	require.NoError(t, err)
+	// The claim that located the person also stands in for one that shaped the job.
+	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`INSERT INTO person_fact_decisions
+		(person_id, resolution_id, claim_id, decision_key, action, reason, score_json, projection_kind, projection_row_id)
+		SELECT person_id, resolution_id, claim_id, 'job', action, reason, score_json, 'employment', ?
+		FROM person_fact_decisions WHERE action = 'applied'`), employment.ID)
+	require.NoError(t, err)
+	employmentSent := func() bool {
+		state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog,
+			peoplesweep.FactScope{Sources: []peoplesweep.SourceClass{peoplesweep.SourceMeetingText}})
+		require.NoError(t, err)
+		return len(state.Current) > 0
+	}
+	assert.False(t, employmentSent(), "the extracted job came from a source outside the limits")
+
+	input.Title, input.Source = new("Director"), store.ProvenanceUser
+	_, err = f.store.UpdateEmploymentContext(t.Context(), employment.ID, employment.Revision, input)
+	require.NoError(t, err)
+	assert.True(t, employmentSent(), "the owner's own correction is not archive content")
 }

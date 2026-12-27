@@ -112,7 +112,9 @@ func (s *Store) meetingRowsForKey(ctx context.Context, key meetingLinkKey, budge
 	}
 	at, err := time.Parse(layout, key[3])
 	if err != nil {
-		return nil, fmt.Errorf("parse meeting occurrence time: %w", err)
+		// An older version could save a time past year 9999. No calendar event
+		// matches it, and it must not fail the lookup of all other meetings.
+		return nil, nil //nolint:nilerr // see above
 	}
 	window, args := calendarExceptionWindow(s.dialect, at.Add(-calendarCandidateMargin), at.Add(time.Second+calendarCandidateMargin))
 	return s.meetingEventRows(ctx, `e.ical_uid = ? AND (e.kind <> 'exception' OR (`+window+`))`, append([]any{key[2]}, args...), budget)

@@ -367,7 +367,7 @@ func (s *Store) restoreConfirmedMembershipsTx(ctx context.Context, tx *loggedTx,
 	if err := extendActivePersonMergeLineageTx(ctx, tx, personID, lo, hi, edges, false); err != nil {
 		return false, err
 	}
-	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, false)
+	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, personMemberOwner{})
 	if err != nil || !changed {
 		return changed, err
 	}
@@ -398,9 +398,20 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 		return 0, false, fmt.Errorf("link participants: ids must be distinct positive IDs (got %d, %d): %w",
 			a, b, ErrInvalidParticipantID)
 	}
-	lo, hi := normalizeEdge(a, b)
-
 	err = s.withTxContext(ctx, func(tx *loggedTx) error {
+		var linkErr error
+		revision, linked, linkErr = s.linkParticipantsTx(ctx, tx, a, b, ownerCandidateID, false, guard, afterLink)
+		return linkErr
+	})
+	return revision, linked, err
+}
+
+func (s *Store) linkParticipantsTx(
+	ctx context.Context, tx *loggedTx, a, b, ownerCandidateID int64, automatic bool,
+	guard, afterLink func(context.Context, *loggedTx) error,
+) (revision int64, linked bool, err error) {
+	lo, hi := normalizeEdge(a, b)
+	err = func() error {
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
@@ -409,7 +420,7 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 				return err
 			}
 		}
-		confirmMembership := ownerCandidateID == 0
+		confirmMembership := !automatic
 		if ownerCandidateID != 0 {
 			var decidedBy string
 			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(decided_by, 'system') FROM identity_match_candidates WHERE id = ?`, ownerCandidateID).Scan(&decidedBy); err != nil {
@@ -431,7 +442,7 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 			return err
 		}
 		if confirmMembership && personID != 0 {
-			if err := confirmCardDAVParticipantBindingsTx(ctx, tx, personID, unionMembers); err != nil {
+			if err := confirmPersonMembersTx(ctx, tx, personID, unionMembers); err != nil {
 				return err
 			}
 		}
@@ -539,7 +550,7 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 				if err != nil {
 					return err
 				}
-				changed, err = s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, owned)
+				changed, err = s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, personMemberOwner{cardDAV: owned, match: true})
 			}
 			if err != nil {
 				return err
@@ -572,7 +583,7 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 			err = afterLink(ctx, tx)
 		}
 		return err
-	})
+	}()
 	return revision, linked, err
 }
 
@@ -788,6 +799,10 @@ func (s *Store) UnlinkParticipants(a, b int64) (int64, error) {
 		}
 		if n == 0 {
 			revision, err = s.currentIdentityRevisionTx(tx)
+			return err
+		}
+		// Unlinking evidence does not change who belongs to a saved person.
+		if err := confirmMatchedMembersTx(context.Background(), tx, affectedMembers); err != nil {
 			return err
 		}
 		if err := s.rejectAcceptedIdentityMatchesAcrossUnlinkTx(

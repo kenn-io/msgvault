@@ -121,6 +121,11 @@ func (s *Server) handleCLIMessageThread(w http.ResponseWriter, r *http.Request) 
 		s.writeOriginalExportError(w, "list thread", err)
 		return
 	}
+	for _, msg := range page.Messages {
+		if s.refuseCalendarEvent(w, r, msg.MessageType) {
+			return
+		}
+	}
 	if !s.maskThread(w, r, page.Messages) {
 		return
 	}

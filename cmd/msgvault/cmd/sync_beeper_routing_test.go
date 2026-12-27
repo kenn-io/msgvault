@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telemetry"
@@ -120,7 +121,7 @@ func TestOpenBeeperImporterExplainsFilteredAccountsWithoutBlamingHistoryOnly(t *
 	assert := assert.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Beeper.ExcludeAccounts = []string{"signal"}
-	require.NoError(beeper.SaveToken(cfg.TokensDir(), "synthetic-token"))
+	require.NoError(desktop.SaveToken(cfg.TokensDir(), "synthetic-token"))
 
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	_, err := st.GetOrCreateSource(sourceTypeBeeper, "signal")

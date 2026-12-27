@@ -277,7 +277,7 @@ func TestSystemAcceptedLinkedIdentityMatchCanBeRejectedAndUnlinked(t *testing.T)
 	assert.Equal(store.IdentityMatchStateRejected, reloaded.State)
 	assert.Equal("user", *reloaded.DecidedBy)
 	assert.NotEqual(accepted.Notes, reloaded.Notes)
-	assert.False(linkedPair(t, st, left, right),
+	assert.False(storetest.LinkedPair(t, st, left, right),
 		"rejecting an automated match must remove its direct participant link")
 }
 
@@ -308,7 +308,7 @@ func TestManualLinkConfirmationDetachesSystemCandidateOwnership(t *testing.T) {
 	_, err = st.DecideIdentityMatchCandidateContext(
 		ctx, candidate.ID, store.IdentityMatchStateRejected, "user", nil)
 	require.NoError(err, "reject candidate after manual confirmation")
-	assert.True(linkedPair(t, st, left, right),
+	assert.True(storetest.LinkedPair(t, st, left, right),
 		"rejecting the old automated explanation must preserve the confirmed link")
 }
 
@@ -350,12 +350,12 @@ func TestRejectingOwnedSystemMatchTransfersEdgeToAnotherAcceptedCandidate(t *tes
 		 WHERE participant_a = ? AND participant_b = ?`),
 		minInt64(left, right), maxInt64(left, right)).Scan(&owner))
 	assert.Equal(second.ID, owner, "the other accepted candidate must inherit ownership")
-	assert.True(linkedPair(t, st, left, right))
+	assert.True(storetest.LinkedPair(t, st, left, right))
 
 	_, err = st.DecideIdentityMatchCandidateContext(
 		ctx, second.ID, store.IdentityMatchStateRejected, "user", nil)
 	require.NoError(err, "reject final supporting candidate")
-	assert.False(linkedPair(t, st, left, right),
+	assert.False(storetest.LinkedPair(t, st, left, right),
 		"the edge can be removed once no accepted candidate supports it")
 }
 
@@ -386,7 +386,7 @@ func TestRejectingOwnedSystemMatchReappliesAcceptedCrossComponentCandidate(t *te
 		ctx, ab.ID, store.IdentityMatchStateRejected, "user", nil,
 	)
 	require.NoError(err)
-	assert.True(linkedPair(t, st, a, b),
+	assert.True(storetest.LinkedPair(t, st, a, b),
 		"the remaining accepted B-C assertion must reconnect the split")
 
 	var owner int64
@@ -400,9 +400,9 @@ func TestRejectingOwnedSystemMatchReappliesAcceptedCrossComponentCandidate(t *te
 		ctx, bc.ID, store.IdentityMatchStateRejected, "user", nil,
 	)
 	require.NoError(err)
-	assert.False(linkedPair(t, st, a, b),
+	assert.False(storetest.LinkedPair(t, st, a, b),
 		"the reapplied assertion must retain ownership for later rejection")
-	assert.True(linkedPair(t, st, a, c))
+	assert.True(storetest.LinkedPair(t, st, a, c))
 }
 
 func minInt64(a, b int64) int64 {
@@ -442,7 +442,7 @@ func TestRejectingSystemMatchPreservesPreexistingManualLink(t *testing.T) {
 	reloaded, err := st.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	require.NoError(err, "reload candidate")
 	assert.Equal(store.IdentityMatchStateRejected, reloaded.State)
-	assert.True(linkedPair(t, st, left, right),
+	assert.True(storetest.LinkedPair(t, st, left, right),
 		"rejecting an automated explanation must not remove a pre-existing manual edge")
 }
 
@@ -482,7 +482,7 @@ func TestRejectingSystemMatchRemovesItsOwnedEdgeAfterParticipantMerge(t *testing
 	_, err = st.DecideIdentityMatchCandidateContext(
 		ctx, candidate.ID, store.IdentityMatchStateRejected, "user", nil)
 	require.NoError(err, "user rejection")
-	assert.False(linkedPair(t, st, survivor, other),
+	assert.False(storetest.LinkedPair(t, st, survivor, other),
 		"rejection must remove the owned edge after endpoint rewrite")
 }
 
@@ -509,7 +509,7 @@ func TestUserAcceptedIdentityMatchRemainsProtectedFromRejection(t *testing.T) {
 	require.NoError(err, "reload candidate")
 	assert.Equal(store.IdentityMatchStateAccepted, reloaded.State)
 	assert.Equal(accepted.DecidedBy, reloaded.DecidedBy)
-	assert.True(linkedPair(t, st, left, right),
+	assert.True(storetest.LinkedPair(t, st, left, right),
 		"a user-accepted link must remain protected")
 }
 
@@ -537,7 +537,7 @@ func TestRejectedSystemMatchCannotBeReplayedBySystem(t *testing.T) {
 	reloaded, err := st.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	require.NoError(err, "reload candidate")
 	assert.Equal(store.IdentityMatchStateRejected, reloaded.State)
-	assert.False(linkedPair(t, st, left, right))
+	assert.False(storetest.LinkedPair(t, st, left, right))
 }
 
 func TestAppliedIdentityMatchCannotBecomeConflict(t *testing.T) {
@@ -568,7 +568,7 @@ func TestAppliedIdentityMatchCannotBecomeConflict(t *testing.T) {
 	assert.Equal(store.IdentityMatchStateAccepted, reloaded.State)
 	assert.Equal(accepted.DecidedBy, reloaded.DecidedBy)
 	assert.Equal(accepted.Notes, reloaded.Notes)
-	assert.True(linkedPair(t, st, left, right))
+	assert.True(storetest.LinkedPair(t, st, left, right))
 }
 
 func TestUpsertIdentityMatchCandidateRejectsDecisionStates(t *testing.T) {
@@ -815,4 +815,30 @@ func TestDeletePersonRemovesCandidatesForDeletedProfileEndpoints(t *testing.T) {
 	var remaining int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM identity_match_candidates`).Scan(&remaining))
 	assert.Zero(remaining, "deleted person and contact-point endpoints must not dangle")
+}
+
+func TestPhoneCandidateSystemAcceptance(t *testing.T) {
+	for _, source := range []store.Provenance{store.ProvenanceVCardImport, store.ProvenanceArchiveObservation} {
+		t.Run(string(source), func(t *testing.T) {
+			ctx := t.Context()
+			st := storetest.New(t).Store
+			left, err := st.EnsureParticipantByPhone(ctx, "+525512345678", "", "imessage")
+			require.NoError(t, err)
+			right, err := st.EnsureParticipantByPhone(ctx, "+5215512345678", "", "whatsapp")
+			require.NoError(t, err)
+			candidate, _, err := st.UpsertIdentityMatchCandidateContext(ctx, store.IdentityMatchCandidateInput{
+				LeftKind: store.IdentityMatchParticipant, LeftID: left,
+				RightKind: store.IdentityMatchParticipant, RightID: right,
+				Basis: store.IdentityMatchPhone, NormalizedValue: new("+525512345678"),
+				State: store.IdentityMatchStateCandidate, Source: source,
+			})
+			require.NoError(t, err)
+			_, err = st.DecideIdentityMatchCandidateContext(ctx, candidate.ID, store.IdentityMatchStateAccepted, "system", nil)
+			if source == store.ProvenanceVCardImport {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, store.ErrIdentityMatchNotAcceptable)
+			}
+		})
+	}
 }

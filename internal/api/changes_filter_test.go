@@ -55,7 +55,7 @@ func TestChangesFilterMatchesAllDimensions(t *testing.T) {
 		{"other sender", store.ChangedMessage{SenderID: 12, SourceID: 1, ConversationID: 8}, false},
 		{"other source", store.ChangedMessage{SenderID: 10, SourceID: 3, ConversationID: 8}, false},
 		{"other conversation", store.ChangedMessage{SenderID: 10, SourceID: 1, ConversationID: 9}, false},
-		{"outgoing", store.ChangedMessage{SenderID: 10, SourceID: 1, ConversationID: 8, IsFromMe: true}, false},
+		{"outgoing", store.ChangedMessage{SenderID: 10, SourceID: 1, ConversationID: 8, SentByOwner: true}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, f.matches(tc.row)) })
 	}
@@ -132,6 +132,11 @@ func TestChangesPersonMatchesLinkedSenders(t *testing.T) {
 	requirements.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET is_from_me = ? WHERE id = ?"), true, ids[1])
 	requirements.NoError(err)
+	var sourceID int64
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT source_id FROM messages WHERE id = ?"), ids[1]).Scan(&sourceID))
+	sent, err := st.EnsureLabel(t.Context(), sourceID, "SENT", "Sent", "system")
+	requirements.NoError(err)
+	requirements.NoError(st.LinkMessageLabel(t.Context(), ids[1], sent))
 	setChangesWatermark(t, st, "2020-01-01 00:00:00.000", ids...)
 	page := getChangesPage(t, srv, fmt.Sprintf("/api/v1/messages/changes?person_id=%d", person.ID))
 	requirements.Len(page.Messages, 3)

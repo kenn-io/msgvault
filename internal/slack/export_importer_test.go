@@ -96,6 +96,9 @@ func TestImportSlackdumpPersistsSlackSemantics(t *testing.T) {
 	assert.EqualValues(1, total)
 	require.Len(results, 1)
 	assert.Equal(rootSourceID, results[0].SourceMessageID)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "alice@example.com")
+	assert.NotEmpty(before["alice@example.com"])
+	assert.Equal(before, after)
 }
 
 func TestImportSlackdumpNamesListedConversationsWithoutFolder(t *testing.T) {
@@ -241,6 +244,31 @@ func TestImportSlackdumpMarksMissingConversationRosterUnknown(t *testing.T) {
 		SELECT COALESCE(CAST(metadata AS TEXT), '') FROM conversations
 		WHERE source_conversation_id = 'G002'`).Scan(&metadata))
 	assert.JSONEq(t, `{"member_count_unknown":true}`, metadata)
+}
+
+// A later export can lack a group chat's roster. The archive then keeps the
+// recipients it stored before, so searching for them must keep working.
+func TestImportSlackdumpWithoutRosterKeepsRecipientSearch(t *testing.T) {
+	t.Parallel()
+	assert, require := assert.New(t), require.New(t)
+
+	root := copySlackdumpFixture(t)
+	st := testutil.NewTestStore(t)
+	opts := SlackdumpImportOptions{Me: "UALICE"}
+	_, err := ImportSlackdump(t.Context(), st, root, opts)
+	require.NoError(err)
+
+	require.NoError(os.WriteFile(
+		filepath.Join(root, "mpims.json"),
+		[]byte(`[{"id":"G002","name":"mpdm-alice--bob-1","is_group":true,"is_mpim":true,"is_private":true,"is_member":true}]`),
+		0o644,
+	))
+	_, err = ImportSlackdump(t.Context(), st, root, opts)
+	require.NoError(err)
+
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "bob@example.com")
+	assert.Contains(before["bob@example.com"], "G002:1704326400.000004")
+	assert.Equal(before, after)
 }
 
 func TestImportSlackdumpUnknownRosterFailsParticipantPolicyClosed(t *testing.T) {
@@ -708,7 +736,7 @@ func assertSlackdumpConversation(t *testing.T, st *store.Store, sourceConversati
 // the participant that owns it. When one message mentions the other user and
 // then that one, now under a new email, the second resolution merges the
 // first mention's participant away. The message must save only the survivor.
-func TestImportSlackdumpMentionsFollowMergeOfEarlierMention(t *testing.T) {
+func TestImportSlackdumpKeepsUsersApartWhenAnEmailMoves(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
@@ -743,9 +771,11 @@ func TestImportSlackdumpMentionsFollowMergeOfEarlierMention(t *testing.T) {
 	_, err = ImportSlackdump(t.Context(), st, root, SlackdumpImportOptions{Me: "UALICE"})
 	requirements.NoError(err)
 
-	survivor, _, err := st.ParticipantByIdentifier(participantIdentifierType, "T_TEST:UBOB")
+	bob, _, err := st.ParticipantByIdentifier(participantIdentifierType, "T_TEST:UBOB")
 	requirements.NoError(err)
-	requirements.NotEqual(shared, survivor, "the later mention merged the shared participant away")
+	carol, _, err := st.ParticipantByIdentifier(participantIdentifierType, "T_TEST:UCAROL")
+	requirements.NoError(err)
+	assertions.Equal(shared, carol, "the address belongs to Carol now")
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT mr.participant_id FROM message_recipients mr
 		JOIN messages m ON m.id = mr.message_id WHERE mr.recipient_type = 'mention' ORDER BY mr.participant_id`)
 	requirements.NoError(err)
@@ -757,5 +787,6 @@ func TestImportSlackdumpMentionsFollowMergeOfEarlierMention(t *testing.T) {
 		mentions = append(mentions, id)
 	}
 	requirements.NoError(rows.Err())
-	assertions.Equal([]int64{survivor}, mentions)
+	assertions.ElementsMatch([]int64{carol, bob}, mentions)
+	assertions.NotEqual(carol, bob)
 }

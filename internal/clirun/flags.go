@@ -3,6 +3,8 @@ package clirun
 import (
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 
 	"github.com/spf13/pflag"
 )
@@ -19,6 +21,37 @@ func AddLoggingFlags(flags *pflag.FlagSet) {
 	flags.Int64("log-sql-slow-ms", 0,
 		"threshold in ms above which a SQL query is logged as slow "+
 			"(default 100; 0 uses the default)")
+}
+
+// daemonFlags are the root flags that the daemon sets for the commands it runs.
+// They choose its configuration, home directory, and log file.
+var daemonFlags = []string{"config", "home", "local", "remote", "log-file", "no-log-file"}
+
+// DaemonFlagIn returns the first argument that gives a flag only the daemon may
+// set, or "". The subprocess keeps the last value of a repeated flag, so one in
+// the request would replace the daemon's own. It reads past "--", because "--"
+// can also be the value of the flag before it.
+func DaemonFlagIn(args []string) string {
+	for _, arg := range args {
+		name, isFlag := strings.CutPrefix(arg, "--")
+		name, _, _ = strings.Cut(name, "=")
+		if isFlag && slices.Contains(daemonFlags, name) {
+			return "--" + name
+		}
+	}
+	return ""
+}
+
+// InlineCLIPathFlag names the program that add-inline runs on the daemon host.
+const InlineCLIPathFlag = "cli-path"
+
+// NeedsOwnerProof reports whether args choose a program for the daemon to run.
+// Reaching a daemon without an API key does not prove who sent the request.
+func NeedsOwnerProof(args []string) bool {
+	return slices.ContainsFunc(args, func(arg string) bool {
+		name, _, _ := strings.Cut(arg, "=")
+		return name == "--"+InlineCLIPathFlag
+	})
 }
 
 // IsLoggingFlag reports whether name is a flag AddLoggingFlags declares.

@@ -70,6 +70,10 @@ func absoluteURLs(source, base string, maxBytes int) string {
 			return source
 		}
 	}
+	// Text and closing tags after the last rewritten tag count as well.
+	if out.Len() > maxBytes {
+		return source
+	}
 	return out.String()
 }
 

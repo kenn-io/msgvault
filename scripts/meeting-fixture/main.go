@@ -143,6 +143,7 @@ func importChatwoot(ctx context.Context, st *store.Store, attachmentsDir string)
 	neighbor := chatwootapi.Message(200, 1767225500, contact)
 	neighbor["content"] = "Could we discuss the next delivery?"
 	fixture := chatwootapi.New(3, []map[string]any{neighbor, message}, time.Now)
+	fixture.Channel = "Channel::Email"
 	fixture.Contact = contact
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/recording.wav" {

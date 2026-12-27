@@ -34,12 +34,6 @@ func validateSafePublicSettingsEndpoints(cfg *config.Config) error {
 		cfg.Vector.Embeddings.Endpoint,
 		cfg.Vector.Multimodal.Endpoint,
 	}
-	for _, provider := range cfg.People.Enrichment.Providers {
-		if !provider.Enabled {
-			continue
-		}
-		endpoints = append(endpoints, provider.Endpoint, provider.PollEndpoint)
-	}
 	for _, endpoint := range endpoints {
 		if strings.TrimSpace(endpoint) == "" {
 			continue

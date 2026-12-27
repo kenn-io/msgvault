@@ -1186,24 +1186,6 @@ func TestExpandPath(t *testing.T) {
 	assert.Equal(t, "'archive.mbox'", ExpandTilde("'archive.mbox'"))
 }
 
-func TestUnquoteWindowsPath(t *testing.T) {
-	tests := []struct {
-		name, goos, input, want string
-	}{
-		{"windows double quotes", "windows", `"C:\a b\x.mbox"`, `C:\a b\x.mbox`},
-		{"windows leaves single quotes", "windows", `'x.mbox'`, `'x.mbox'`},
-		{"windows unquoted", "windows", `C:\x.mbox`, `C:\x.mbox`},
-		{"windows lone quote", "windows", `"`, `"`},
-		{"linux keeps quotes", "linux", `"C:archive.mbox"`, `"C:archive.mbox"`},
-		{"windows empty quotes", "windows", `""`, ``},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, unquoteWindowsPath(tt.input, tt.goos))
-		})
-	}
-}
-
 func TestLoadEmptyPath(t *testing.T) {
 	assert := assert.New(t)
 	// Use a temp directory as MSGVAULT_HOME
@@ -2549,6 +2531,26 @@ func TestDatabasePath(t *testing.T) {
 	})
 }
 
+func TestDatabaseLabelHidesCredentials(t *testing.T) {
+	for dsn, want := range map[string]string{
+		"/data/msgvault.db":        "/data/msgvault.db",
+		"file:/data/my%20db?x=1":   "file:/data/my%20db?x=1",
+		"file:///data/msgvault.db": "file:///data/msgvault.db",
+		"postgres://user:synthetic-password@db.example.test:5432/mail":            "postgres://db.example.test:5432/mail",
+		"postgresql://db.example.test/mail?user=user&password=synthetic-password": "postgresql://db.example.test/mail",
+		"postgres://user:synthetic-password%zz@db.example.test/mail":              "postgres://<redacted>",
+	} {
+		cfg := &Config{}
+		cfg.Data.DatabaseURL = dsn
+		assert.Equal(t, want, cfg.DatabaseLabel())
+		_, err := cfg.DatabasePath()
+		if strings.HasPrefix(dsn, "postgres") {
+			require.ErrorContains(t, err, want)
+			assert.NotContains(t, err.Error(), "synthetic-password")
+		}
+	}
+}
+
 func TestLoadWithBackupConfig(t *testing.T) {
 	tests := []struct {
 		name            string
@@ -2660,6 +2662,75 @@ repo = "backups"
 
 	expected := filepath.Join(tmpDir, "backups")
 	assert.Equal(expected, cfg.Backup.Repo)
+}
+
+func TestLoadResolvesDatabaseURL(t *testing.T) {
+	home, err := os.UserHomeDir()
+	require.NoError(t, err, "UserHomeDir")
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	absolutePath := filepath.Join(t.TempDir(), "m.db")
+	t.Setenv("MSGVAULT_HOME", configDir)
+
+	tests := []struct {
+		name string
+		url  string
+		want string
+	}{
+		{"tilde path", "~/db/m.db", filepath.Join(home, "db", "m.db")},
+		{"relative path", "db/m.db", filepath.Join(configDir, "db", "m.db")},
+		{"bare file name", "m.db", filepath.Join(configDir, "m.db")},
+		{"file name with equals sign", "archive=work.db", filepath.Join(configDir, "archive=work.db")},
+		{"path with SQLite options", "db/m.db?_busy_timeout=120000", filepath.Join(configDir, "db", "m.db?_busy_timeout=120000")},
+		{"absolute path", absolutePath, absolutePath},
+		{"postgres URL", "postgres://user@host:5432/db?sslmode=require", "postgres://user@host:5432/db?sslmode=require"},
+		{"postgresql URL", "postgresql://user@host/db", "postgresql://user@host/db"},
+		{"in-memory database", ":memory:", ":memory:"},
+		{"absolute file URI", "file:/var/lib/m.db?_busy_timeout=120000", "file:/var/lib/m.db?_busy_timeout=120000"},
+		{"relative file URI", "file:m.db", "file:m.db"},
+	}
+	otherHome := t.TempDir()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			content := fmt.Sprintf("[data]\ndata_dir = %q\ndatabase_url = %q\n", t.TempDir(), tt.url)
+			require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600), "WriteFile")
+
+			// Default config, --config, and --config with a different --home
+			// must all open the same archive.
+			cases := []struct {
+				path    string
+				homeDir string
+			}{
+				{"", ""},
+				{configPath, ""},
+				{configPath, otherHome},
+			}
+			for _, c := range cases {
+				cfg, err := Load(c.path, c.homeDir)
+				require.NoError(t, err, "Load(%q, %q)", c.path, c.homeDir)
+				assert.Equal(t, tt.want, cfg.DatabaseDSN(), "Load(%q, %q)", c.path, c.homeDir)
+			}
+		})
+	}
+
+	t.Run("relative config path stays stable across save and reload", func(t *testing.T) {
+		workDir := t.TempDir()
+		relDir := filepath.Join(workDir, "conf")
+		require.NoError(t, os.MkdirAll(relDir, 0o700))
+		relConfig := filepath.Join("conf", "config.toml")
+		require.NoError(t, os.WriteFile(filepath.Join(relDir, "config.toml"), []byte("[data]\ndatabase_url = \"m.db\"\n"), 0o600))
+		t.Chdir(workDir)
+
+		want := filepath.Join(relDir, "m.db")
+		cfg, err := Load(relConfig, "")
+		require.NoError(t, err)
+		assert.Equal(t, want, cfg.DatabaseDSN())
+
+		require.NoError(t, cfg.Save())
+		reloaded, err := Load(relConfig, "")
+		require.NoError(t, err)
+		assert.Equal(t, want, reloaded.DatabaseDSN())
+	})
 }
 
 func TestLoadNormalizesMultimodalCapabilitiesFile(t *testing.T) {

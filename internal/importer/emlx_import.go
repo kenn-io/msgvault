@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"time"
 
 	"go.kenn.io/msgvault/internal/emlx"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/remoteimage"
@@ -261,6 +263,9 @@ func (r *emlxRun) resumeCounters(ctx context.Context, st *store.Store, sourceID 
 }
 
 func reportDiscoveryErrors(run *emlxRun, err error) {
+	if errors.Is(err, os.ErrPermission) {
+		run.log.Warn(fileutil.FullDiskAccessHint)
+	}
 	discoveryErr, ok := errors.AsType[*emlx.DiscoveryError](err)
 	if !ok {
 		run.reportSoft("partial mailbox discovery", err)

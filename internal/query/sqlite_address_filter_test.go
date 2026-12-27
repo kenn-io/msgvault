@@ -154,7 +154,7 @@ func TestSearchCommonWordPreservesPages(t *testing.T) {
 			q := search.Parse("visibility")
 			q.DeletionScope = scope
 			conditions, args, ftsJoin := env.Engine.buildSearchQueryParts(env.Ctx, q)
-			want, err := env.Engine.executeSearchQuery(env.Ctx, conditions, args, ftsJoin, 4000, 0)
+			want, err := env.Engine.executeSearchQuery(env.Ctx, conditions, args, ftsJoin, 4000, 0, MessageSorting{})
 			require.NoError(err)
 			require.NotEmpty(want)
 			var pages []MessageSummary

@@ -217,14 +217,15 @@ func TestGetPersonCardResolutionAndFormats(t *testing.T) {
 	disagreeA := mustPart("disagree-a@example.com", "Disagree A")
 	pDisagreeA, _, err := st.CreatePersonFromParticipantContext(ctx, disagreeA)
 	require.NoError(t, err)
+	// B exists first; promoting it after A's address is saved would attach it to A.
+	disagreeB := mustPart("disagree@example.com", "Disagree B")
+	pDisagreeB, _, err := st.CreatePersonFromParticipantContext(ctx, disagreeB)
+	require.NoError(t, err)
 	_, err = st.AddPersonContactPointContext(ctx, pDisagreeA.ID, store.PersonContactPointInput{
 		AddressKind:   store.ContactAddressEmail,
 		OriginalValue: "disagree@example.com",
 		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
-	require.NoError(t, err)
-	disagreeB := mustPart("disagree@example.com", "Disagree B")
-	pDisagreeB, _, err := st.CreatePersonFromParticipantContext(ctx, disagreeB)
 	require.NoError(t, err)
 
 	rec = getCard("/api/v1/people/email:disagree@example.com/card")
@@ -290,6 +291,25 @@ func TestGetPersonCardResolutionAndFormats(t *testing.T) {
 	assert.Equal(t, obsOnlyPerson.ID, obsInviteRes.Card.Person.PersonID)
 	assert.Equal(t, 1, obsInviteRes.Card.Meetings.Count)
 	assert.NotContains(t, obsInviteRes.Gaps, "no_recent_meetings")
+
+	// An address that also belongs to somebody else says nothing about invitations.
+	claimant := mustPart("claimant@example.org", "Claimant")
+	claimantPerson, _, err := st.CreatePersonFromParticipantContext(ctx, claimant)
+	require.NoError(t, err)
+	_, err = st.RecordContactObservationContext(ctx, claimant, store.ParticipantContactObservationInput{
+		AddressKind:   store.ContactAddressEmail,
+		OriginalValue: "promoted@example.com",
+		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+	})
+	require.NoError(t, err)
+	for id, want := range map[int64]int{claimantPerson.ID: 0, promotedPerson.ID: 1} {
+		rec = getCard(fmt.Sprintf("/api/v1/people/person:%d/card", id))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var claimed personcard.PersonCardResult
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &claimed))
+		require.NotNil(t, claimed.Card)
+		assert.Equal(t, want, claimed.Card.Meetings.Count)
+	}
 
 	// Missing durable person ID returns 404.
 	rec = getCard("/api/v1/people/person:999999/card")

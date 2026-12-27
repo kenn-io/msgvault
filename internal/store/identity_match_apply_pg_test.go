@@ -126,7 +126,7 @@ func TestPostgreSQLSystemAcceptanceCannotOverwriteConcurrentRejection(t *testing
 	reloaded, err := st.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	requirements.NoError(err, "reload candidate")
 	assertions.Equal(store.IdentityMatchStateRejected, reloaded.State)
-	assertions.False(linkedPair(t, st, left, right),
+	assertions.False(storetest.LinkedPair(t, st, left, right),
 		"a concurrent system acceptance must not leave a rejected identity edge")
 }
 
@@ -243,7 +243,7 @@ func TestPostgreSQLAcceptedMatchApplicationRechecksStateAfterLock(t *testing.T) 
 	reloaded, err := st.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	requirements.NoError(err, "reload candidate")
 	assertions.Equal(store.IdentityMatchStateConflict, reloaded.State)
-	assertions.False(linkedPair(t, st, left, right),
+	assertions.False(storetest.LinkedPair(t, st, left, right),
 		"a stale accepted snapshot must not create a link after conflict commits")
 }
 
@@ -358,7 +358,7 @@ func TestPostgreSQLAppliedMatchBlocksConcurrentConflictDecision(t *testing.T) {
 	reloaded, err := st.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	requirements.NoError(err, "reload candidate")
 	assertions.Equal(store.IdentityMatchStateAccepted, reloaded.State)
-	assertions.True(linkedPair(t, st, left, right))
+	assertions.True(storetest.LinkedPair(t, st, left, right))
 }
 
 func TestPostgreSQLAcceptedMatchApplicationSurvivesParticipantMerge(t *testing.T) {
@@ -544,7 +544,7 @@ func testPostgreSQLAcceptedApplicationDuringParticipantMerge(
 	requirements.NoError(err, "reload rewritten candidate")
 	assertions.Equal(survivor, reloaded.LeftID)
 	assertions.Equal(other, reloaded.RightID)
-	assertions.True(linkedPair(t, st, survivor, other),
+	assertions.True(storetest.LinkedPair(t, st, survivor, other),
 		"recovery must apply the rewritten accepted candidate endpoints")
 }
 

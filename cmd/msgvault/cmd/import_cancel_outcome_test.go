@@ -36,11 +36,13 @@ func TestMailImportCancellationOutcomes(t *testing.T) {
 				cancel()
 				command := &cobra.Command{Use: "import-" + tc.name}
 				command.SetContext(ctx)
-				command.SetOut(io.Discard)
+				var out bytes.Buffer
+				command.SetOut(&out)
 				command.SetErr(io.Discard)
 				err := tc.command.RunE(command, []string{"archive@example.com", filepath.Join(t.TempDir(), "archive."+tc.name)})
 				var interrupted *mailImportInterruptedError
 				require.ErrorAs(t, err, &interrupted)
+				require.Equal(t, "Import interrupted. Run again to resume.\n", out.String())
 			})
 			tmp := t.TempDir()
 			cfg := lifecycleTestConfig(tmp)
@@ -82,11 +84,12 @@ func TestMailImportMixedCancellationAndFailureExit(t *testing.T) {
 		err         error
 		cancelRoot  bool
 		interrupted bool
+		wantStderr  string
 	}{
-		{"request", fmt.Errorf("request failed: %w", &url.Error{Op: "Post", URL: "http://127.0.0.1/api/v1/cli/run", Err: context.Canceled}), true, true},
-		{"stream", fmt.Errorf("decode CLI run stream: %w", context.Canceled), true, true},
-		{"mixed", errors.Join(context.Canceled, errors.New("disk full")), true, false},
-		{"interrupted", &mailImportInterruptedError{}, false, true},
+		{"request", fmt.Errorf("request failed: %w", &url.Error{Op: "Post", URL: "http://127.0.0.1/api/v1/cli/run", Err: context.Canceled}), true, true, "Error: Interrupted\n"},
+		{"stream", fmt.Errorf("decode CLI run stream: %w", context.Canceled), true, true, "Error: Interrupted\n"},
+		{"mixed", errors.Join(context.Canceled, errors.New("disk full")), true, false, "disk full"},
+		{"interrupted", &mailImportInterruptedError{}, false, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := newTestRootCmd()
@@ -105,11 +108,11 @@ func TestMailImportMixedCancellationAndFailureExit(t *testing.T) {
 			err := executeRootContext(ctx, root)
 			require.Error(t, err)
 			if tc.interrupted {
-				require.Equal(t, "Error: Interrupted\n", stderr.String())
+				require.Equal(t, tc.wantStderr, stderr.String())
 				require.ErrorIs(t, err, context.Canceled)
 				require.Equal(t, ExitCodeInterrupted, ExitCode(err))
 			} else {
-				require.Contains(t, stderr.String(), "disk full")
+				require.Contains(t, stderr.String(), tc.wantStderr)
 				require.NotEqual(t, ExitCodeInterrupted, ExitCode(err))
 			}
 		})

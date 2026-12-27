@@ -673,3 +673,79 @@ test('aligns the Kata link with the issue title', async ({ page }) => {
   const linkBox = (await link.boundingBox())!;
   expect(Math.abs(titleLine.y + titleLine.height / 2 - (linkBox.y + linkBox.height / 2))).toBeLessThanOrEqual(1);
 });
+
+for (const [messageType, role] of [['slack', 'message card'], ['whatsapp', 'chat bubble']] as const) {
+  test.describe(`${role} on a touch phone`, () => {
+    test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+    test(`sets reactions apart from the message text`, async ({ page }) => {
+      const messages = [41, 42, 43].map(id => ({
+        ...recordingMessage, id, conversation_id: 7, subject: '', from: id === 41 ? 'Alexandria Montgomery-Williams of the Northern Regional Office and Field Operations' : 'Ann Lee <ann.lee@example.com>', to: ['Bo'], message_type: messageType,
+        reply_to_message_id: id > 41 ? 41 : undefined,
+        body: 'Dinner on Friday?', snippet: id === 41 ? 'Dinner on Friday? The usual place by the station, or somewhere quieter' : 'Dinner on Friday?', sent_at: '2026-07-18T12:00:00Z', has_attachments: false, attachments: [],
+        reactions: [{ type: 'emoji', value: '👍' }, { type: 'emoji', value: '👍' }]
+      }));
+      await page.route('**/api/session', route => route.fulfill({ json: { auth_mode: 'loopback', https: false, plain_http_warning: false } }));
+      await page.route('**/api/v1/explore', route => route.fulfill({ json: {
+        rows: [{ ...entry(43), title: 'Weekend plans', message_type: messageType, conversation_id: 7, anchor_message_id: 43 }],
+        total_count: 1, cache_revision: 'fixture', search_provenance: {}
+      } }));
+      await page.route('**/api/v1/conversations/7?*', route => route.fulfill({ json: {
+        id: 7, messages, anchor_id: 43, has_before: false, has_after: false, total: messages.length
+      } }));
+      await page.goto(`/?explore=${encodeURIComponent(JSON.stringify(exploreURLState()))}`);
+      await page.getByRole('grid', { name: 'Messages results' }).getByText('Weekend plans', { exact: true }).click();
+      const reactions = page.getByText('Reactions: 👍 ×2').last();
+      await expect(reactions).toBeVisible();
+      const style = (element: Element) => [getComputedStyle(element).color, parseFloat(getComputedStyle(element).fontSize)] as const;
+      const text = page.getByText('Dinner on Friday?', { exact: true }).last();
+      const [textColor, textSize] = await text.evaluate(style);
+      const [color, size] = await reactions.evaluate(style);
+      expect(size).toBeLessThan(textSize);
+      expect(color).not.toBe(textColor);
+      // A long quoted sender must leave the quoted text in view.
+      const quotedTextShows = await page.locator('.reply-quote').last().evaluate(element => {
+        const box = element.getBoundingClientRect();
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const start = node.textContent!.indexOf('Dinner');
+          if (start < 0) continue;
+          const range = document.createRange();
+          range.setStart(node, start);
+          range.setEnd(node, start + 'Dinner'.length);
+          const rect = range.getBoundingClientRect();
+          return rect.bottom <= box.bottom && rect.right <= box.right;
+        }
+        return false;
+      });
+      expect(quotedTextShows).toBe(true);
+      if (messageType !== 'slack') {
+        // Reactions sit no farther from the message text than from the time.
+        const bubble = page.getByRole('article', { name: /^Message 43 / });
+        const textBox = (await bubble.getByText('Dinner on Friday?', { exact: true }).last().boundingBox())!;
+        const reactionsBox = (await reactions.boundingBox())!;
+        const timeBox = (await bubble.locator('time').boundingBox())!;
+        expect(reactionsBox.y - (textBox.y + textBox.height)).toBeLessThanOrEqual(timeBox.y - (reactionsBox.y + reactionsBox.height));
+        return;
+      }
+      const longRow = page.getByRole('button', { name: /^Alexandria/, expanded: false });
+      await expect(longRow.locator('time')).toBeInViewport({ ratio: 1 });
+      expect(await longRow.getByText('Dinner on Friday?').evaluate(element => element.clientWidth)).toBeGreaterThan(40);
+      const row = page.getByRole('button', { name: /^Ann\b/, expanded: false });
+      const snippet = row.getByText('Dinner on Friday?', { exact: true });
+      expect(await snippet.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+      const snippetBox = (await snippet.boundingBox())!;
+      const reactionBox = (await row.getByText('Reactions: 👍 ×2').boundingBox())!;
+      expect(reactionBox.y).toBeGreaterThanOrEqual(snippetBox.y + snippetBox.height);
+      const sender = row.getByText('Ann Lee', { exact: true });
+      expect(await sender.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+      await expect(row.locator('time')).toBeInViewport({ ratio: 1 });
+      // A long quote is cut with "…" inside the row rather than widening it.
+      const quoteWho = row.getByText(/in thread Alexandria/);
+      await expect(quoteWho).toBeInViewport({ ratio: 1 });
+      expect(await quoteWho.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
+      expect(reactionBox.x).toBeCloseTo((await sender.boundingBox())!.x, 0);
+      expect((await row.getByText('Reactions: 👍 ×2').evaluate(style))[0]).toBe((await row.locator('time').evaluate(style))[0]);
+    });
+  });
+}

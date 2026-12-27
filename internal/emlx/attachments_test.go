@@ -479,9 +479,9 @@ func TestReadAttachment_FileChangesAfterSizeCheck(t *testing.T) {
 		t.Run(fmt.Sprintf("replace=%t", replace), func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			dir := t.TempDir()
+			dir := filepath.Join(t.TempDir(), "Attachments", "1")
 			partDir := filepath.Join(dir, "2")
-			require.NoError(os.Mkdir(partDir, 0700))
+			require.NoError(os.MkdirAll(partDir, 0700))
 			path := filepath.Join(partDir, "notes.txt")
 			require.NoError(os.WriteFile(path, []byte("note"), 0600))
 			resolved, size, err := resolveAttachment(dir, "2", "notes.txt")
@@ -497,13 +497,13 @@ func TestReadAttachment_FileChangesAfterSizeCheck(t *testing.T) {
 			} else {
 				require.NoError(os.WriteFile(path, larger, 0600))
 			}
-			content, err := readAttachment(resolved, 8)
+			content, err := readAttachment(dir, resolved, 8)
 			require.NoError(err)
 			require.Len(content, 9, "read only the budget plus one overflow byte")
 			assert.Equal(bytes.Repeat([]byte("x"), 9), content, "read only the budget plus one overflow byte")
 
 			require.NoError(os.WriteFile(path, []byte("12345678"), 0600))
-			content, err = readAttachment(resolved, 8)
+			content, err = readAttachment(dir, resolved, 8)
 			require.NoError(err)
 			assert.Equal([]byte("12345678"), content, "an attachment that fits is read in full")
 		})

@@ -544,7 +544,7 @@ func TestPersonEnrichmentSuppressionFencesLeasedAttemptBeforeDispatch(t *testing
 	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, start)
 	require.NoError(err)
 
-	require.NoError(f.store.InsertPersonEnrichmentSuppressionsContext(t.Context(),
+	require.NoError(f.store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
 		[]store.PersonEnrichmentSuppressionInput{{
 			ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
 			NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID,
@@ -601,7 +601,7 @@ func TestPersonEnrichmentSuppressionSerializesAttemptCreation(t *testing.T) {
 	requireChannelSignal(t, beginRechecked, "begin did not recheck suppressions")
 	suppressionDone := make(chan error, 1)
 	go func() {
-		suppressionDone <- f.store.InsertPersonEnrichmentSuppressionsContext(t.Context(),
+		suppressionDone <- f.store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
 			[]store.PersonEnrichmentSuppressionInput{{
 				ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
 				NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID,
@@ -642,7 +642,7 @@ func TestPersonEnrichmentBeginAttemptRechecksCheckedIdentifierSuppression(t *tes
 	digest := hasher.Digest(f.profile.ProviderNamespace,
 		personenrichment.SuppressionEmail, personenrichment.EmailNormalizationV1,
 		"work-person@example.com")
-	require.NoError(f.store.InsertPersonEnrichmentSuppressionsContext(t.Context(),
+	require.NoError(f.store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
 		[]store.PersonEnrichmentSuppressionInput{{
 			ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
 			NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID,
@@ -1298,7 +1298,7 @@ func TestPersonEnrichmentWorkReleasePreservesManualTrigger(t *testing.T) {
 	require := require.New(t)
 	f := newEnrichmentWorkFixture(t)
 	run, _, err := f.store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "manual-release", RequestedAt: f.now,
+		Kind: "scheduled", RequestedBy: "manual-release", RequestedAt: f.now,
 	})
 	require.NoError(err)
 	require.NoError(f.store.PutPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkInput{

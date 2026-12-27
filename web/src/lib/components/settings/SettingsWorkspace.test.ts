@@ -96,7 +96,7 @@ function fixture(doc: ReturnType<typeof settingsDoc> = settingsDoc(), extra?: (r
     seen.push({ method: request.method, path, query: new URL(request.url).search, ifMatch: request.headers.get('If-Match'), body });
     const custom = await extra?.(request);
     if (custom) return custom;
-    if (path === '/api/v1/person-fact-targets') return Response.json({ targets: [] });
+    if (path === '/api/v1/person-fact-targets') return Response.json({ targets: [{ key: '2068efb0-9808-498b-ac3a-8e0a87d4513a', universal_id: '2068efb0-9808-498b-ac3a-8e0a87d4513a', kind: 'attribute', slug: 'location', sensitive: false, description: 'Location' }] });
     if (path === '/api/v1/settings' && request.method === 'GET') {
       return Response.json(doc, { headers: { ETag: `"s${etag}"`, 'Credential-ETag': '"credential-a"' } });
     }
@@ -1100,13 +1100,35 @@ it('requests a built-in visual build without consent and warns if the provider b
     }
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
-  const button = await screen.findByRole('button', { name: 'Build visual index, Visual search' });
+  const description = 'Downloads any missing photo models (about 650\u00a0MB).';
+  const button = await screen.findByRole('button', { name: 'Build visual index, Visual search', description });
   expect(screen.queryByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.')).toBeNull();
-  expect(button.getAttribute('aria-describedby')).toBeNull();
   await fireEvent.click(button);
   await waitFor(() => expect(body).toEqual({ consent: false }));
   await screen.findByText('Your search provider changed. Start again to confirm the upload.');
   await screen.findByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.');
+});
+
+it('says the photo models are downloading after Build visual index', async () => {
+  const message = 'Downloading photo models (about 650 MB). Photos are indexed once the download finishes.';
+  let builds = 0;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
+    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
+    if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local: true });
+    if (request.url.endsWith('/multimodal/build')) return builds++ === 1 ? Response.json(visualStatus) : Response.json({ error: 'visual_models_downloading', message }, { status: 503 });
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Build visual index, Visual search' }));
+  await screen.findByText(message);
+  expect(screen.queryByRole('alert')).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Build visual index, Visual search' }));
+  await vi.waitFor(() => expect(screen.queryByText(message)).toBeNull());
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Build visual index, Visual search' });
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+  await fireEvent.click(button);
+  await screen.findByText(message);
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh feature status' }));
+  await vi.waitFor(() => expect(screen.queryByText(message)).toBeNull());
 });
 
 it('keeps feature rows during refresh and recovers from a later status failure', async () => {
@@ -1275,7 +1297,7 @@ it.each([
     await screen.findByRole('article', { name: 'exa-primary' });
     const writes = seen.filter(request => request.method === 'PUT');
     expect(writes.map(request => request.ifMatch)).toEqual(['"s1"', '"s2"']);
-    expect(writes[1].body).toMatchObject({ kind: 'exa', enabled: false, endpoint: 'https://api.exa.ai/search', mode: 'people', num_results: 1, allowed_identifiers: ['public_profile_url'], target_keys: ['attribute:location'], allow_sensitive_targets: false, retention_posture: '', training_posture: '', refresh_interval: '720h', request_timeout: '1m', max_retries: 5, max_requests_per_run: 10, max_requests_per_day: 100 });
+    expect(writes[1].body).toMatchObject({ kind: 'exa', enabled: false, endpoint: 'https://api.exa.ai/search', mode: 'people', num_results: 1, allowed_identifiers: ['public_profile_url'], target_keys: ['2068efb0-9808-498b-ac3a-8e0a87d4513a'], allow_sensitive_targets: false, retention_posture: '', training_posture: '', refresh_interval: '720h', request_timeout: '1m', max_retries: 5, max_requests_per_run: 10, max_requests_per_day: 100 });
     expect(writes[1].body).not.toHaveProperty('api_key_env');
     expect(writes[1].body).not.toHaveProperty('max_cost_usd_micros_per_day');
   }
@@ -1978,4 +2000,54 @@ it('drops a Telegram chat selection when a reload changes the chat lists', async
   await excludeBookClubAndSave();
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull());
   expect(screen.getByRole('radio', { name: 'Only selected chats' })).toHaveProperty('checked', true);
+});
+
+it('shows duplicate-provider notices on both cards', async () => {
+  const provider = { ...primaryProvider, notice: 'Duplicate provider name' };
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ person_enrichment_providers: [provider, { ...provider }] }));
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  expect(await screen.findAllByText('Duplicate provider name')).toHaveLength(2);
+});
+
+it('saves provider fields by key and clears unavailable fields', async () => {
+  const doc = settingsDoc({ person_enrichment_providers: [{ ...primaryProvider, notice: 'Check fields', target_keys: ['no-description'] }] });
+  const { client, operationsController, onStatusChange, seen } = fixture(doc, request => {
+    // The field still exists, but without a description it isn't a target.
+    if (new URL(request.url).pathname === '/api/v1/attribute-definitions') return Response.json({ definitions: [
+      { id: 41, universal_id: 'no-description', slug: 'favorite_color', label: 'Favorite color', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 0, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true },
+    ] });
+    return undefined;
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  await screen.findByText('Check fields');
+  await fireEvent.click(await screen.findByRole('checkbox', { name: 'Unavailable field' }));
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'Location' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Save primary provider' }));
+  await waitFor(() => expect(seen.find(r => r.method === 'PUT')?.body).toMatchObject({ target_keys: ['2068efb0-9808-498b-ac3a-8e0a87d4513a'] }));
+});
+
+it('refreshes the provider notice after saving an API key', async () => {
+  const provider = { ...primaryProvider, enabled: true, notice: 'Lookups are waiting for an API key.' };
+  const doc = settingsDoc({ person_enrichment_providers: [provider] });
+  const { client, operationsController, onStatusChange } = fixture(doc, request => {
+    if (request.method === 'PUT' && request.url.includes('/provider-credentials/')) {
+      provider.credential = { configured: true, source: 'stored' };
+      provider.notice = 'Needs consent.';
+    }
+    return undefined;
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  await screen.findByText('Lookups are waiting for an API key.');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add API key for primary' }));
+  await fireEvent.input(screen.getByLabelText('New API key for primary'), { target: { value: 'synthetic-key' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Save API key for primary' }));
+  await screen.findByText('Needs consent.');
+});
+
+it('offers no API key for a provider that has no key state', async () => {
+  const doc = settingsDoc({ person_enrichment_providers: [{ ...primaryProvider, credential: undefined }] });
+  const { client, operationsController, onStatusChange } = fixture(doc);
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  await screen.findByRole('article', { name: 'primary' });
+  expect(screen.queryByRole('button', { name: 'Add API key for primary' })).toBeNull();
 });

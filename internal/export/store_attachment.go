@@ -411,7 +411,12 @@ func StoreAttachmentFromPath(ctx context.Context, attachmentsDir, srcPath string
 		return "", "", 0, err
 	}
 	defer func() { _ = f.Close() }()
+	return StoreAttachmentFromFile(ctx, attachmentsDir, f, maxSize)
+}
 
+// StoreAttachmentFromFile is StoreAttachmentFromPath for a source that is open.
+func StoreAttachmentFromFile(ctx context.Context, attachmentsDir string, f *os.File, maxSize int64) (string, string, int64, error) {
+	srcPath := f.Name()
 	baseDir, err := prepareStorageDir(attachmentsDir)
 	if err != nil {
 		return "", "", 0, err

@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
@@ -358,8 +359,8 @@ func TestMCPGetPersonProfileErrorsAndValidation(t *testing.T) {
 	assert.Zero(backend.profilePersonID, "validation must not call the backend")
 
 	plain := &handlers{peopleBackend: &recordingPeopleBackend{}}
-	result, err := plain.getPersonProfile(t.Context(), toolRequest{arguments: map[string]any{"person_id": float64(7)}})
+	result, err := plain.getPersonProfile(t.Context(), contract.Request{Arguments: map[string]any{"person_id": float64(7)}})
 	assert.Nil(result)
-	var internal *internalError
+	var internal *contract.InternalError
 	require.ErrorAs(t, err, &internal, "a backend without profile reads fails loudly instead of guessing")
 }

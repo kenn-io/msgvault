@@ -23,7 +23,7 @@ func OpenReadOnlyDatabase(ctx context.Context, path string, requiredTables ...st
 	if err != nil {
 		return nil, fmt.Errorf("resolve database path: %w", err)
 	}
-	db, err := sql.Open("sqlite3", dsn)
+	db, err := sql.Open(ImportDriverName(), dsn)
 	if err != nil {
 		return nil, err
 	}

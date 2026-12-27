@@ -20,7 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -82,6 +82,7 @@ func TestConfiguredRemoteImageFetcherDefaultsOff(t *testing.T) {
 }
 
 func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
+	useRealCacheRebuild(t)
 	assert, require := assert.New(t), require.New(t)
 	configuration := lifecycleTestConfig(t.TempDir())
 	testCtx := withStoreResolverConfig(t, configuration)
@@ -129,7 +130,7 @@ func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
 	require.Same(configuration, invocationFromCommand(command).cfg)
 	require.NoError(command.ExecuteContext(testCtx))
 
-	engine, err := query.NewDuckDBEngine(t.Context(), configuration.AnalyticsDir(), "", nil)
+	engine, err := analytics.Open(t.Context(), configuration.AnalyticsDir(), "", nil)
 	require.NoError(err)
 	result, queryErr := engine.QuerySQL(testCtx, `
 		SELECT m.attachment_count, m.has_attachments, COUNT(a.attachment_id)

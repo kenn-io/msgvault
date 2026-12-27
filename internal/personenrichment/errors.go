@@ -16,6 +16,8 @@ const (
 	FailureTransient          FailureClass = "transient"
 	FailureInvalidOutput      FailureClass = "invalid_output"
 	FailureIdentityRejected   FailureClass = "identity_rejected"
+	FailureCredentialRejected FailureClass = "credential_rejected" // #nosec G101 -- failure class, not a credential
+	FailurePaymentRequired    FailureClass = "payment_required"
 	FailureTerminal           FailureClass = "terminal"
 	FailureUncertainStart     FailureClass = "uncertain_start"
 )
@@ -61,4 +63,14 @@ func (e *ProviderError) Error() string {
 
 func (e *ProviderError) Retryable() bool {
 	return e != nil && (e.Class == FailureRateLimited || e.Class == FailureTransient)
+}
+
+func providerFailureClass(status int, fallback FailureClass) FailureClass {
+	switch status {
+	case 401:
+		return FailureCredentialRejected
+	case 402:
+		return FailurePaymentRequired
+	}
+	return fallback
 }

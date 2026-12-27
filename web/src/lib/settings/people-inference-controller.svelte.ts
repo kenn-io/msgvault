@@ -216,6 +216,8 @@ export class PeopleInferenceController {
 
 export function credentialStatus(profile: PeopleInferenceProfileSetting): string {
   if (profile.protocol === 'codex_app_server') return 'Codex is unavailable in this release';
+  if (profile.credential_source === 'none') return 'No key needed';
+  if (profile.credential_source === 'file') return profile.credential_configured ? 'Key file ready' : 'Key file missing or not owner-only';
   if (profile.credential_source === 'env') {
     const variable = profile.credential_env || 'the provider variable';
     return profile.credential_configured ? `Environment ${variable} ready` : `Set ${variable} on daemon host`;

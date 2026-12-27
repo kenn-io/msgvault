@@ -3,6 +3,7 @@ package teams
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"go.kenn.io/msgvault/internal/msgraph"
 )
@@ -120,6 +121,18 @@ func (c *Client) GetUser(ctx context.Context, id string) (*GraphUser, error) {
 		return nil, err
 	}
 	return &u, nil
+}
+
+// CurrentUserID returns the object ID of the signed-in user.
+func (c *Client) CurrentUserID(ctx context.Context) (string, error) {
+	var u GraphUser
+	if err := c.GetJSON(ctx, "/me?$select=id", &u); err != nil {
+		return "", fmt.Errorf("read signed-in user: %w", err)
+	}
+	if u.ID == "" {
+		return "", errors.New("read signed-in user: response has no ID")
+	}
+	return u.ID, nil
 }
 
 // ListChatMembers returns all members of the given chat.

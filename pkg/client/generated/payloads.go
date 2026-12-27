@@ -50,6 +50,8 @@ type MergeCLIAccountsBody = MergeRequest
 
 type PlanCLIAddCalendarBody = CLIAddCalendarPlanRequest
 
+type RenameCLICollectionBody = RenameRequest
+
 type CreateCLICollectionBody = CreateRequest
 
 type RemoveCLICollectionSourcesBody = SourcesRequest

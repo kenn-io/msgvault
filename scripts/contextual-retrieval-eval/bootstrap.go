@@ -12,8 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/vector/embed"
 )
 
@@ -264,14 +264,7 @@ func executeEvaluation(ctx context.Context, cfg runConfig) (evaluationRun, error
 func buildPoolSources(sources []SourceDocument) map[string]poolSource {
 	poolSources := make(map[string]poolSource, len(sources))
 	for _, source := range sources {
-		excerpt := strings.Join(source.StructuredChunks, "\n")
-		if len(excerpt) > 4096 {
-			cut := 4096
-			for cut > 0 && !utf8.RuneStart(excerpt[cut]) {
-				cut--
-			}
-			excerpt = excerpt[:cut]
-		}
+		excerpt := textcut.PrefixBytes(strings.Join(source.StructuredChunks, "\n"), 4096)
 		chunkID := source.ID
 		if len(source.StructuredChunkIDs) > 0 {
 			chunkID = source.StructuredChunkIDs[0]

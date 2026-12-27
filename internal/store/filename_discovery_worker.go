@@ -418,6 +418,11 @@ func (s *Store) filenameReplayTx(ctx context.Context, tx *loggedTx, state *filen
 	return processed, !exhausted, nil
 }
 
+// maxFilenameTypoBytes bounds the rows that let one attachment's name match a
+// misspelled query. It fits any ordinary name. A longer one can still be found
+// by exact words and prefixes.
+const maxFilenameTypoBytes = 32 << 10
+
 func (s *Store) filenameApplyBatchTx(ctx context.Context, tx *loggedTx, state *filenameDiscoveryState, updates []filenameProjectionUpdate) error {
 	if len(updates) == 0 {
 		return nil
@@ -505,6 +510,7 @@ func (s *Store) filenameApplyBatchTx(ctx context.Context, tx *loggedTx, state *f
 		if !entry.valid {
 			continue
 		}
+		typoRoom := maxFilenameTypoBytes
 		for _, token := range entry.name.Tokens {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -516,7 +522,10 @@ func (s *Store) filenameApplyBatchTx(ctx context.Context, tx *loggedTx, state *f
 					return err
 				}
 			}
-			if utf8.RuneCountInString(token) < 4 {
+			// Each key is about as long as the token, and there is one for each
+			// of its characters.
+			runes := utf8.RuneCountInString(token)
+			if typoRoom -= 2 * runes * len(key); runes < 4 || typoRoom < 0 {
 				continue
 			}
 			for _, deletion := range filenamediscovery.DeleteKeys(token) {

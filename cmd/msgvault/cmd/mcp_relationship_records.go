@@ -328,7 +328,7 @@ func (b *daemonMCPOperations) relationshipDisclosure(ctx context.Context, name s
 			return "", true, err
 		}
 		if result == nil || result.IsError {
-			return "", true, relationshipContextRefusal(result)
+			return "", true, operationContextRefusal(result)
 		}
 		if result.ETag != input.ETag {
 			return "", true, &mcpserver.OperationRefusalError{Code: "relationship_revision_conflict"}
@@ -380,11 +380,11 @@ func (b *daemonMCPOperations) relationshipParties(ctx context.Context, input rel
 			return nil, err
 		}
 		if failure != nil {
-			return nil, relationshipContextRefusal(failure)
+			return nil, operationContextRefusal(failure)
 		}
 		var types generated.RelationshipTypesResponse
 		if err := json.Unmarshal(data, &types); err != nil {
-			return nil, relationshipContextRefusal(nil)
+			return nil, operationContextRefusal(nil)
 		}
 		index := slices.IndexFunc(types.RelationshipTypes, func(t generated.RelationshipType) bool { return t.Slug == input.RelationshipTypeSlug })
 		if index < 0 {
@@ -396,7 +396,7 @@ func (b *daemonMCPOperations) relationshipParties(ctx context.Context, input rel
 		if !relationshipType.IsCanonical && relationshipType.InverseTypeID != nil {
 			inverse := slices.IndexFunc(types.RelationshipTypes, func(t generated.RelationshipType) bool { return t.ID == *relationshipType.InverseTypeID })
 			if inverse < 0 {
-				return nil, relationshipContextRefusal(nil)
+				return nil, operationContextRefusal(nil)
 			}
 			relationshipType = types.RelationshipTypes[inverse]
 			sourceID, targetID = targetID, sourceID
@@ -423,7 +423,7 @@ func (b *daemonMCPOperations) relationshipParty(ctx context.Context, personID in
 		return relationshipParty{}, err
 	}
 	if result == nil || result.IsError {
-		return relationshipParty{}, relationshipContextRefusal(result)
+		return relationshipParty{}, operationContextRefusal(result)
 	}
 	person, _ := result.Output.(generated.Person)
 	name := "unnamed person"
@@ -438,12 +438,3 @@ const relationshipReviewStatusQuery = "status"
 
 // serverBusyCode is the daemon's refusal code when it cannot take more work.
 const serverBusyCode = "server_busy"
-
-func relationshipContextRefusal(result *mcpserver.OperationResult) error {
-	if result != nil {
-		if failure, ok := result.Output.(operationFailureOutput); ok {
-			return &mcpserver.OperationRefusalError{Code: failure.Error}
-		}
-	}
-	return &mcpserver.OperationRefusalError{Code: operationContextUnavailable}
-}
