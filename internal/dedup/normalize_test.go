@@ -2,9 +2,11 @@ package dedup
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 )
 
@@ -92,6 +94,84 @@ func TestNormalizeRawMIME_DeterministicOutput(t *testing.T) {
 	hash1 := msgmime.ContentHash(raw1)
 	hash2 := msgmime.ContentHash(raw2)
 	assert.Equal(t, hash1, hash2, "same message with different transport headers produced different hashes")
+}
+
+func contentHashes(t *testing.T, raw string) (exact, group string) {
+	t.Helper()
+	exact, group, err := msgmime.NormalizedRawMIMEHashes([]byte(raw), "")
+	require.NoError(t, err)
+	assert.Equal(t, msgmime.ContentHash([]byte(raw)), exact)
+	return exact, group
+}
+
+func TestContentHashGroup_IgnoresLineBreaksAtEnd(t *testing.T) {
+	const message = "From: a@example.com\nSubject: Note\n\nFirst\n\nLast"
+	exact, group := contentHashes(t, message+"\n")
+	for _, end := range []string{"", "\n\n", "\n\n\n", "\r\n\r\n"} {
+		otherExact, otherGroup := contentHashes(t, message+end)
+		assert.NotEqual(t, exact, otherExact, "exact hash of message ending in %q", end)
+		assert.Equal(t, group, otherGroup, "group of message ending in %q", end)
+	}
+	for _, other := range []string{
+		"From: a@example.com\nSubject: Note\n\nFirst\nLast\n",
+		"From: a@example.com\nSubject: Note\n\nFirst\n\nLast \n",
+		"From: a@example.com\nSubject: Note\n\n\nFirst\n\nLast\n",
+	} {
+		_, otherGroup := contentHashes(t, other)
+		assert.NotEqual(t, group, otherGroup, "message %q", other)
+	}
+}
+
+// A blank line at the end may join two messages in one group only when the
+// parser reads the same attachments from both.
+func TestContentHashGroup_KeepsLineBreaksOfAttachments(t *testing.T) {
+	const record = "Content-Type: text/plain\nContent-Disposition: attachment; filename=record.txt\n\nRecord\n"
+	for _, tc := range []struct {
+		name, message string
+		sameGroup     bool
+	}{
+		{"text", "Content-Type: Text/Plain; charset=utf-8\nContent-Disposition: inline\n\nRecord\n", true},
+		{"HTML", "Content-Type: text/html\n\n<p>Record</p>\n", true},
+		{"attached text", record, false},
+		{"other type", "Content-Type: text/csv\n\nRecord\n", false},
+		{"attached message", "Content-Type: message/rfc822\n\nSubject: Record\n\nRecord\n", false},
+		{"base64", "Content-Type: application/pdf\nContent-Transfer-Encoding: BASE64\n\nUmVjb3Jk\n", true},
+		{"closed multipart", "Content-Type: multipart/mixed;\n boundary=\"b\"\n\n--b\n" + record + "--b--\n", true},
+		{"closed multipart with white space", "Content-Type: multipart/mixed; boundary=b\n\n--b\n" + record + "--b-- \t\n", true},
+		{"closed multipart after a similar line", "Content-Type: multipart/mixed; boundary=b\n\n--b\n" + record + "--b--suffix\n--b--\n", true},
+		{"multipart cut short", "Content-Type: multipart/mixed; boundary=b\n\n--b\n" + record, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, eol := range []string{"\n", "\r\n"} {
+				message := strings.ReplaceAll(tc.message, "\n", eol)
+				first, _ := msgmime.ParseWithRecovery([]byte(message), "")
+				second, _ := msgmime.ParseWithRecovery([]byte(message+eol), "")
+				if tc.sameGroup {
+					assert.Equal(t, first.Attachments, second.Attachments)
+				} else if assert.Len(t, second.Attachments, len(first.Attachments)) && assert.NotEmpty(t, first.Attachments) {
+					assert.NotEqual(t, first.Attachments[0].Content, second.Attachments[0].Content)
+				}
+
+				exact, group := contentHashes(t, message)
+				otherExact, otherGroup := contentHashes(t, message+eol)
+				assert.NotEqual(t, exact, otherExact)
+				assert.Equal(t, tc.sameGroup, group == otherGroup, "same group")
+			}
+		})
+	}
+
+	// Our parser ends the attachment at these lines, but strict mail readers
+	// keep them in it, together with the line breaks at the end.
+	for _, line := range []string{"--b--suffix", "--b-- suffix"} {
+		t.Run("multipart cut short after "+line, func(t *testing.T) {
+			for _, eol := range []string{"\n", "\r\n"} {
+				message := strings.ReplaceAll("Content-Type: multipart/mixed; boundary=b\n\n--b\n"+record+line+"\n", "\n", eol)
+				_, group := contentHashes(t, message)
+				_, otherGroup := contentHashes(t, message+eol)
+				assert.NotEqual(t, group, otherGroup)
+			}
+		})
+	}
 }
 
 func TestContentHashConflictsWithMessageIDGroup(t *testing.T) {

@@ -77,18 +77,6 @@ func (s *Store) AddPersonDateContext(
 	return result, err
 }
 
-func (s *Store) ListPersonDatesContext(
-	ctx context.Context, personID int64, currentOnly bool,
-) ([]PersonDate, error) {
-	var dates []PersonDate
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		var err error
-		dates, err = s.listPersonDatesTx(ctx, tx, personID, currentOnly)
-		return err
-	})
-	return dates, err
-}
-
 func (s *Store) SupersedePersonDateContext(
 	ctx context.Context, personID, dateID int64, activeUntil *time.Time,
 ) error {

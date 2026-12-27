@@ -88,6 +88,25 @@ func OnlyErrorsOf(err, target error) bool {
 	return errors.Is(err, target)
 }
 
+// messageSenderID returns the participant saved as a message's sender.
+func messageSenderID(ctx context.Context, st *store.Store, parsed *mime.Message,
+	participants map[string]int64, relayType, relayValue string,
+) (sql.NullInt64, error) {
+	if relayType != "" {
+		id, err := st.EnsureParticipantByIdentifierContext(ctx, relayType, relayValue, strings.TrimSpace(parsed.From[0].Name))
+		if err != nil {
+			return sql.NullInt64{}, fmt.Errorf("ensure relay author: %w", err)
+		}
+		return sql.NullInt64{Int64: id, Valid: true}, nil
+	}
+	if len(parsed.From) > 0 && parsed.From[0].Email != "" {
+		if id, ok := participants[parsed.From[0].Email]; ok {
+			return sql.NullInt64{Int64: id, Valid: true}, nil
+		}
+	}
+	return sql.NullInt64{}, nil
+}
+
 // failureKind returns kind, extended with the content an earlier failure
 // of the same item left missing, so the item keeps needing that content
 // through later failures of other kinds. For example, an image failure
@@ -200,19 +219,9 @@ func prepareRawMessage(ctx context.Context, st *store.Store,
 		return nil, nil, fmt.Errorf("ensure participants: %w", err)
 	}
 
-	var senderID sql.NullInt64
-	if relayType != "" {
-		id, err := st.EnsureParticipantByIdentifierContext(ctx, relayType, relayValue, strings.TrimSpace(parsed.From[0].Name))
-		if err != nil {
-			return nil, nil, fmt.Errorf("ensure relay author: %w", err)
-		}
-		senderID = sql.NullInt64{Int64: id, Valid: true}
-	}
-
-	if relayType == "" && len(parsed.From) > 0 && parsed.From[0].Email != "" {
-		if id, ok := participantMap[parsed.From[0].Email]; ok {
-			senderID = sql.NullInt64{Int64: id, Valid: true}
-		}
+	senderID, err := messageSenderID(ctx, st, parsed, participantMap, relayType, relayValue)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	isFromMe := isOwnerAuthored(parsed, identifier)
@@ -349,6 +358,18 @@ func warnImageFailures(ctx context.Context, log *slog.Logger, messageID int64, f
 	}
 }
 
+// archiveSavedImages archives a saved message's remote images and returns an
+// error if trying again could save more. An image that can never be saved does
+// not keep the message unfinished.
+func archiveSavedImages(ctx context.Context, st *store.Store, attachmentsDir string, messageID int64, bodyHTML string, log *slog.Logger, images *remoteimage.Fetcher) error {
+	result := images.Archive(ctx, st, attachmentsDir, messageID, bodyHTML)
+	warnImageFailures(ctx, log, messageID, result.Errors)
+	if !result.Retry {
+		return nil
+	}
+	return &remoteImageCompletionError{fmt.Errorf("archive remote images: %w", errors.Join(result.Errors...))}
+}
+
 func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, attachmentsDir string, messageID int64, parsed *mime.Message, subject, bodyText, bodyHTML string, log *slog.Logger, images *remoteimage.Fetcher, strict, requireImages bool) error {
 	var completionErr error
 	incomplete := func(err error) {
@@ -405,12 +426,10 @@ func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, 
 	}
 
 	if images != nil {
-		result := images.Archive(ctx, st, attachmentsDir, messageID, bodyHTML)
-		warnImageFailures(ctx, log, messageID, result.Errors)
+		err := archiveSavedImages(ctx, st, attachmentsDir, messageID, bodyHTML, log, images)
 		// Without attachment storage, images are opted out along with attachments.
-		// An image that can never be saved does not keep the message unfinished.
-		if requireImages && attachmentsDir != "" && result.Retry {
-			incomplete(&remoteImageCompletionError{fmt.Errorf("archive remote images: %w", errors.Join(result.Errors...))})
+		if requireImages && attachmentsDir != "" {
+			incomplete(err)
 		}
 	}
 

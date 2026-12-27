@@ -65,6 +65,7 @@ describe('mail-thread', () => {
     expect(freshSnippet('Hi Ana,\n\nFriday works.\n\nOn Mon, Ana wrote:\n> When?')).toBe('Hi Ana, Friday works.');
     expect(freshSnippet('My reply.\n\nOn Monday, Ana wrote:\n> Old message\n\n-- \nSam')).toBe('My reply.');
     expect(freshSnippet('a'.repeat(300), 20)).toHaveLength(20);
+    expect(freshSnippet('See the 📄 parser', 10)).toBe('See the…');
     expect(freshSnippet('On Tue, Ana wrote:')).toBe('On Tue, Ana wrote:');
     expect(freshSnippet('> old\nAnswer')).toBe('Answer');
     expect(freshSnippet('El lunes, Ana\nescribió:\n> ¿Cuándo?\n\nEl viernes.')).toBe('El viernes.');

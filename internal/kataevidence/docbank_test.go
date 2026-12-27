@@ -281,6 +281,23 @@ func TestDocbankGeneratedTranscriptProvenance(t *testing.T) {
 	require.ErrorIs(err, kataevidence.ErrUnavailable)
 }
 
+func TestDocbankResolveAroundKeepsContextCharactersWhole(t *testing.T) {
+	require := require.New(t)
+	docbank := newFakeDocbank()
+	// Both 500-code-point edges fall inside the family emoji.
+	const family = "👨‍👩‍👧"
+	docbank.text = []rune(family + strings.Repeat("a", 497) + "quote" + strings.Repeat("b", 499) + family)
+	svc := kataevidence.New(nil).WithDocbank(kataevidence.NewDocbankReader(docbank, docbank, func(context.Context) (string, error) { return "destination", nil }, docbank.MediaRevision))
+	start := len([]rune(family)) + 497
+	prepared, err := svc.Prepare(t.Context(), []kataevidence.Selector{{Kind: "docbank_rendition", MessageID: 4, AttachmentID: 9, StartRune: &start, MaxChars: new(5)}})
+	require.NoError(err)
+
+	around, err := svc.ResolveAround(t.Context(), prepared[0].Reference, kataevidence.ContextRunes)
+	require.NoError(err)
+	assert.Equal(t, strings.Repeat("a", 497), around.Before)
+	assert.Equal(t, strings.Repeat("b", 499), around.After)
+}
+
 func TestDocbankWindowsPageAndResolve(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

@@ -167,7 +167,7 @@ func TestMergeParticipantsPreservesAppliedAcceptedCandidate(t *testing.T) {
 		t.Context(), survivorCandidate.ID, store.IdentityMatchStateRejected,
 		"user", new("rejected duplicate"))
 	requirements.NoError(err, "reject survivor candidate")
-	requirements.True(linkedPair(t, st, absorbed, third),
+	requirements.True(storetest.LinkedPair(t, st, absorbed, third),
 		"precondition: accepted candidate created the participant link")
 
 	requirements.NoError(st.MergeParticipants(absorbed, survivor))
@@ -181,7 +181,7 @@ func TestMergeParticipantsPreservesAppliedAcceptedCandidate(t *testing.T) {
 		"candidate state must agree with the retained participant link")
 	assertions.Equal(accepted.DecidedBy, merged.DecidedBy)
 	assertions.Equal(accepted.Notes, merged.Notes)
-	assertions.True(linkedPair(t, st, survivor, third),
+	assertions.True(storetest.LinkedPair(t, st, survivor, third),
 		"participant merge must retain the applied identity relation")
 }
 
@@ -264,7 +264,7 @@ func TestMergeParticipantsTransfersCollapsedSystemMatchOwnership(t *testing.T) {
 		t.Context(), merged.ID, store.IdentityMatchStateRejected, "user", nil,
 	)
 	require.NoError(err)
-	assert.False(linkedPair(t, st, survivor, third))
+	assert.False(storetest.LinkedPair(t, st, survivor, third))
 }
 
 func TestMergeParticipantsPreservesManualSupportWhenEdgesCollapse(t *testing.T) {
@@ -299,7 +299,7 @@ func TestMergeParticipantsPreservesManualSupportWhenEdgesCollapse(t *testing.T) 
 		t.Context(), candidate.ID, store.IdentityMatchStateRejected, "user", nil,
 	)
 	require.NoError(err)
-	assert.True(linkedPair(t, st, survivor, third),
+	assert.True(storetest.LinkedPair(t, st, survivor, third),
 		"rejecting the automated explanation must preserve manual support")
 }
 
@@ -345,14 +345,14 @@ func TestMergeParticipantsRetainsDeterministicOwnerForCollapsedAutomatedEdges(t 
 		t.Context(), owner, store.IdentityMatchStateRejected, "user", nil,
 	)
 	require.NoError(err)
-	assert.True(linkedPair(t, st, survivor, third),
+	assert.True(storetest.LinkedPair(t, st, survivor, third),
 		"the other accepted candidate must take ownership")
 	remainingOwner := maxInt64(first.ID, second.ID)
 	_, err = st.DecideIdentityMatchCandidateContext(
 		t.Context(), remainingOwner, store.IdentityMatchStateRejected, "user", nil,
 	)
 	require.NoError(err)
-	assert.False(linkedPair(t, st, survivor, third),
+	assert.False(storetest.LinkedPair(t, st, survivor, third),
 		"rejecting every automated contribution must remove the link")
 }
 
@@ -382,14 +382,14 @@ func TestMergeParticipantsPreservesAutomatedChainEdgeProvenance(t *testing.T) {
 	require.NotNil(tailCandidate)
 
 	require.NoError(st.MergeParticipants(c, b))
-	assert.True(linkedPair(t, st, a, d),
+	assert.True(storetest.LinkedPair(t, st, a, d),
 		"contracting the middle of the chain must preserve the cluster")
 
 	_, err := st.DecideIdentityMatchCandidateContext(
 		t.Context(), tailCandidate.ID, store.IdentityMatchStateRejected, "user", nil,
 	)
 	require.NoError(err)
-	assert.False(linkedPair(t, st, a, d),
+	assert.False(storetest.LinkedPair(t, st, a, d),
 		"rejecting the surviving tail contribution must detach the tail")
 }
 
@@ -414,7 +414,7 @@ func TestMergeParticipantsPreservesAcceptedCandidateLinkedByContraction(t *testi
 		t.Context(), survivorCandidate.ID, store.IdentityMatchStateAccepted,
 		"user", new("confirmed survivor candidate"))
 	requirements.NoError(err, "accept survivor candidate without applying it")
-	requirements.False(linkedPair(t, st, survivor, third),
+	requirements.False(storetest.LinkedPair(t, st, survivor, third),
 		"precondition: the survivor pair is linked only after contraction")
 
 	requirements.NoError(st.MergeParticipants(absorbed, survivor))
@@ -428,7 +428,7 @@ func TestMergeParticipantsPreservesAcceptedCandidateLinkedByContraction(t *testi
 		"post-merge connectivity must preserve the accepted decision")
 	assertions.Equal(accepted.DecidedBy, merged.DecidedBy)
 	assertions.Equal(accepted.Notes, merged.Notes)
-	assertions.True(linkedPair(t, st, survivor, third))
+	assertions.True(storetest.LinkedPair(t, st, survivor, third))
 }
 
 func TestMergeParticipantsCarriesConfidenceProvenanceFromDuplicate(t *testing.T) {

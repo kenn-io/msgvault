@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -76,8 +77,7 @@ func TestListPersonUIDsIncludesCanonicalAndRetiredAliases(t *testing.T) {
 	participantID := f.EnsureParticipant("person@example.test", "person", "example.test")
 	person, _, err := f.Store.CreatePersonFromParticipant(participantID)
 	require.NoError(err)
-	_, err = f.Store.RetirePersonUIDAliasContext(t.Context(), "retired-person-uid", &person.ID, "test")
-	require.NoError(err)
+	testutil.InsertPersonUIDAlias(t, f.Store, "retired-person-uid", &person.ID, "test")
 
 	uids, err := f.Store.ListPersonUIDsContext(t.Context(), person.ID)
 	require.NoError(err)

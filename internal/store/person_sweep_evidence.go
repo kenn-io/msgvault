@@ -15,12 +15,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/senderauth"
-	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
 
@@ -466,7 +466,7 @@ func (s *Store) hydratePersonSweepMessageSet(
 			continue
 		}
 		fullHash := sweepSHA256(text)
-		excerpt := textutil.PrefixRunes(text, personfacts.MaxEvidenceExcerptRunes)
+		excerpt := textcut.PrefixRunes(text, personfacts.MaxEvidenceExcerptRunes)
 		item := peoplesweep.EvidenceItem{
 			Ref: peoplesweep.EvidenceRef{SourceLane: lane, SourceID: row.sourceID, MessageID: row.id,
 				SourceMessageID: row.sourceMessageID, SpanEnd: utf8.RuneCountInString(excerpt)},

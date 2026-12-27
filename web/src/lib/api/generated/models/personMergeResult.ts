@@ -8,6 +8,7 @@ import type { PersonMergeReviewCandidate } from "./personMergeReviewCandidate";
 
 export interface PersonMergeResult {
   cache_state: PersonMergeResultCacheState;
+  carddav_publish_opt_out?: boolean;
   identity_revision: number;
   merge: PersonMerge;
   person: Person;

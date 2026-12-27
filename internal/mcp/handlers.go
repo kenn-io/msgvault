@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/export"
@@ -360,9 +361,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req contract.Request) (*co
 		}
 		skipped = matched - len(targets)
 		description = "query: " + queryStr
-		if len(description) > 50 {
-			description = description[:50]
-		}
+		description = textcut.PrefixBytes(description, 50)
 	} else {
 		// Structured filter
 		filter := query.MessageFilter{
@@ -410,9 +409,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req contract.Request) (*co
 			parts = append(parts, "before:"+beforeDate.Format("2006-01-02"))
 		}
 		description = "filter: " + strings.Join(parts, " ")
-		if len(description) > 50 {
-			description = description[:50]
-		}
+		description = textcut.PrefixBytes(description, 50)
 	}
 
 	if len(targets) == 0 {

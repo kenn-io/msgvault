@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+	"go.kenn.io/kit/textcut"
 )
 
 // SQLLogOptions controls the store-level SQL logging behaviour.
@@ -650,10 +651,10 @@ func normalizeStmt(q string, maxChars int) string {
 	// Refuse the head+tail split if the budget can't carry both
 	// ends meaningfully; fall back to head-only truncation.
 	if maxChars <= len(sep)+8 {
-		return string(runes[:maxChars]) + "..."
+		return textcut.PrefixRunes(s, maxChars) + "..."
 	}
 	budget := maxChars - len(sep)
 	headLen := budget * 6 / 10
 	tailLen := budget - headLen
-	return string(runes[:headLen]) + sep + string(runes[len(runes)-tailLen:])
+	return textcut.PrefixRunes(s, headLen) + sep + string(runes[len(runes)-tailLen:])
 }

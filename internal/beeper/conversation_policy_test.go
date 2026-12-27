@@ -679,6 +679,7 @@ func TestLegacyStubMention(t *testing.T) {
 	const link = `<a href="https://matrix.to/#/@me:example.test">Me</a>`
 	assert.True(t, cc.directlyInvolvesOwner(&wire.Message{Text: link}))
 	assert.True(t, cc.directlyInvolvesOwner(&wire.Message{Text: "<a href='https://matrix.to/#/@me:example.test'>Me</a>"}))
+	assert.True(t, cc.directlyInvolvesOwner(&wire.Message{Text: "<p> one <p> " + link}))
 	assert.False(t, cc.directlyInvolvesOwner(&wire.Message{Text: `<a data-href="https://matrix.to/#/@me:example.test">Me</a>`}))
 	assert.False(t, cc.directlyInvolvesOwner(&wire.Message{Text: link, Mentions: []string{}}))
 	assert.False(t, cc.directlyInvolvesOwner(&wire.Message{Text: "<mx-reply>" + link + "</mx-reply>hello"}))

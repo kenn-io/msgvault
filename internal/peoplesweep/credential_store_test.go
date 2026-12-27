@@ -468,3 +468,30 @@ func credentialTestProfile(
 	require.NoError(t, err)
 	return profile
 }
+
+func TestSharedFileCredentialRejectsUnsafeFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix file modes")
+	}
+	path := filepath.Join(t.TempDir(), "key")
+	config := validConfig()
+	mutateActiveProvider(&config, func(provider *peoplesweep.ProviderConfig) {
+		provider.PresetID = "shared"
+		provider.SupplierLabel = "App"
+		provider.Endpoint = "http://127.0.0.1:8080/v1"
+		provider.Auth = peoplesweep.AuthBearer
+		provider.Credential = peoplesweep.CredentialFile
+		provider.CredentialEnv = ""
+		provider.CredentialFile = path
+	})
+	profile, err := config.Profile()
+	require.NoError(t, err)
+	resolver := peoplesweep.NewCredentialResolver(nil, nil)
+	require.NoError(t, os.WriteFile(path, []byte("secret\n"), 0o644))
+	_, err = resolver.Resolve(config.Provider.Name, profile)
+	require.Error(t, err)
+	require.NoError(t, os.Chmod(path, 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("one\ntwo\n"), 0o600))
+	_, err = resolver.Resolve(config.Provider.Name, profile)
+	require.Error(t, err)
+}

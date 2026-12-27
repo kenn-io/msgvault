@@ -155,10 +155,11 @@ func TestRecipientEnvelopeInvalidatesSharedParticipantContext(t *testing.T) {
 	require.NoError(t, err)
 	sequence := latestEmbeddingChangeSequence(t, s)
 	require.NoError(t, s.ReplaceMessageRecipientsContext(t.Context(), envelope, "to", []int64{participant}, []string{"Shared"}))
-	changes := embeddingChangesAfter(t, s, sequence)
-	assert.True(t, slices.ContainsFunc(changes, func(change store.EmbeddingChange) bool {
+	rebuildsTarget := func(change store.EmbeddingChange) bool {
 		return change.Kind == store.EmbeddingChangeConversationParticipant && change.NewConversationID.Valid && change.NewConversationID.Int64 == target
-	}), "the shared room needs a rebuild after its participant's envelope changes")
+	}
+	changes := embeddingChangesAfter(t, s, sequence)
+	assert.True(t, slices.ContainsFunc(changes, rebuildsTarget), "the shared room needs a rebuild after its participant's envelope changes")
 	var generation sql.NullInt64
 	require.NoError(t, s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embed_gen FROM messages WHERE id=?`), message).Scan(&generation))
 	assert.False(t, generation.Valid, "the previous context must be invalidated")
@@ -168,11 +169,17 @@ func TestRecipientEnvelopeInvalidatesSharedParticipantContext(t *testing.T) {
 	sequence = latestEmbeddingChangeSequence(t, s)
 	require.NoError(t, s.ReplaceMessageRecipientsContext(t.Context(), duplicate, "to", []int64{participant}, []string{"Shared"}))
 	changes = embeddingChangesAfter(t, s, sequence)
-	assert.False(t, slices.ContainsFunc(changes, func(change store.EmbeddingChange) bool {
-		return change.Kind == store.EmbeddingChangeConversationParticipant && change.NewConversationID.Valid && change.NewConversationID.Int64 == target
-	}), "duplicate support should not schedule a rebuild")
+	assert.False(t, slices.ContainsFunc(changes, rebuildsTarget), "duplicate support should not schedule a rebuild")
 	require.NoError(t, s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embed_gen FROM messages WHERE id=?`), message).Scan(&generation))
 	assert.True(t, generation.Valid, "duplicate support should not invalidate context")
+
+	require.NoError(t, s.MarkMessagesDeletedBatch(t.Context(), source.ID, []string{"envelope", "duplicate-envelope"}))
+	replacement, err := s.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: changed, SourceMessageID: "replacement-envelope", MessageType: "beeper"})
+	require.NoError(t, err)
+	sequence = latestEmbeddingChangeSequence(t, s)
+	require.NoError(t, s.ReplaceMessageRecipientsContext(t.Context(), replacement, "to", []int64{participant}, []string{"Shared"}))
+	changes = embeddingChangesAfter(t, s, sequence)
+	assert.True(t, slices.ContainsFunc(changes, rebuildsTarget), "deleted messages should not count as support for the name")
 }
 
 func TestRecipientEnvelopeKeepsBodylessRoomStamped(t *testing.T) {

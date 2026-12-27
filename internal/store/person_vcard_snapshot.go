@@ -82,26 +82,18 @@ type PersonVCardAcceptedReview struct {
 }
 
 // VCardProjectionConflictError reports that semantic input changed after a
-// caller rendered an envelope from a snapshot.
+// caller rendered an envelope from a snapshot. It does not say what changed:
+// the transaction that would have read the new state is the one the backend
+// aborted.
 type VCardProjectionConflictError struct {
 	PersonID int64
 	Expected string
-	Actual   string
 }
 
 func (e *VCardProjectionConflictError) Error() string {
-	// A conflict caught by the projection row lock knows that semantic input
-	// changed but not what it changed to: the transaction that would have
-	// read the new state is the one the backend aborted.
-	if e.Actual == "" {
-		return fmt.Sprintf(
-			"%s: person %d changed concurrently with a commit rendered from fingerprint %q",
-			ErrVCardProjectionConflict, e.PersonID, e.Expected,
-		)
-	}
 	return fmt.Sprintf(
-		"%s: person %d fingerprint changed from %q to %q",
-		ErrVCardProjectionConflict, e.PersonID, e.Expected, e.Actual,
+		"%s: person %d changed concurrently with a commit rendered from fingerprint %q",
+		ErrVCardProjectionConflict, e.PersonID, e.Expected,
 	)
 }
 
@@ -131,26 +123,6 @@ func (s *Store) LoadCardDAVPersonSnapshotContext(
 		return err
 	})
 	return snapshot, err
-}
-
-func (s *Store) recheckPersonVCardProjectionTx(
-	ctx context.Context, tx *loggedTx,
-	personID int64, expectedFingerprint string,
-) error {
-	if expectedFingerprint == "" {
-		return fmt.Errorf("%w: projection fingerprint is required", ErrVCardResourceInvalid)
-	}
-	current, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID, 0, "")
-	if err != nil {
-		return err
-	}
-	if current.Fingerprint != expectedFingerprint {
-		return &VCardProjectionConflictError{
-			PersonID: personID, Expected: expectedFingerprint,
-			Actual: current.Fingerprint,
-		}
-	}
-	return nil
 }
 
 func (s *Store) loadPersonVCardSnapshotTx(

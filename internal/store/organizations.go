@@ -593,12 +593,13 @@ func (s *Store) organizationWhere(filter OrganizationFilter) (string, []any) {
 			// SQLite stores offsets in timestamp text, so compare instants.
 			activeFrom = "julianday(alias.active_from) <= julianday(?)"
 		}
-		conditions = append(conditions, `(name_normalized LIKE ? ESCAPE '\' OR EXISTS (
+		pattern := s.dialect.FoldExpression("?")
+		conditions = append(conditions, `(`+s.dialect.FoldExpression("name_normalized")+` LIKE `+pattern+` ESCAPE '\' OR EXISTS (
 			SELECT 1 FROM organization_names alias
 			WHERE alias.organization_id = organizations.id
 			AND alias.active_until IS NULL AND alias.superseded_at IS NULL
 			AND (alias.active_from IS NULL OR `+activeFrom+`)
-			AND alias.name_normalized LIKE ? ESCAPE '\'))`)
+			AND `+s.dialect.FoldExpression("alias.name_normalized")+` LIKE `+pattern+` ESCAPE '\'))`)
 		args = append(args, query+"%", time.Now().UTC(), query+"%")
 	}
 	if len(conditions) == 0 {

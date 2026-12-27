@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/httpretry"
 	"go.kenn.io/msgvault/internal/personfacts"
 )
@@ -227,11 +228,13 @@ func (w *Worker) processWithLeaseRenewal(ctx context.Context, lease WorkLease) e
 		}
 	}()
 
-	processErr := w.processLease(leaseContext, lease, tokens)
+	// Losing the lease stops attempts and provider calls, never a write releasing it.
+	lease.held = leaseContext
+	processErr := w.processLease(ctx, lease, tokens)
 	cancel()
 	renewErr := <-renewDone
-	if renewErr != nil {
-		return renewErr
+	if processErr != nil && renewErr != nil {
+		return errors.Join(processErr, renewErr)
 	}
 	return processErr
 }
@@ -239,6 +242,13 @@ func (w *Worker) processWithLeaseRenewal(ctx context.Context, lease WorkLease) e
 func (w *Worker) processLease(
 	ctx context.Context, lease WorkLease, tokens *leaseTokenState,
 ) error {
+	// An uncertain start is settled before any read that could put it back in
+	// line for another paid lookup.
+	if active := lease.ActiveAttempt; active != nil &&
+		(active.State == "uncertain_start" || active.State == "starting") {
+		return w.work.MarkUncertainStart(ctx, lease.Token,
+			safeFailure(FailureUncertainStart, 0, active.RequestID, "start outcome is uncertain"))
+	}
 	profile, err := w.work.LoadProviderProfile(ctx, lease.ProfileFingerprint)
 	if err != nil {
 		return w.releaseRetry(ctx, lease, nil, safeFailure(FailureTransient, 0, "", "profile unavailable"))
@@ -354,7 +364,7 @@ func (w *Worker) beginAndStart(
 		return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "policy")
 	}
 	attempt, _, err := tokens.Begin(func(token LeaseToken) (*DurableAttempt, bool, error) {
-		return w.work.BeginAttempt(ctx, token, AttemptStart{
+		return w.work.BeginAttempt(lease.held, token, AttemptStart{
 			RunID: lease.RunID, PersonID: lease.PersonID, ProfileFingerprint: lease.ProfileFingerprint,
 			PayloadHash: hashes.PayloadHash, RequestHash: hashes.RequestHash,
 			PersonRevision: input.PersonRevision, Trigger: lease.Trigger,
@@ -430,7 +440,7 @@ func (w *Worker) resumeAttempt(
 				safeFailure(FailureTerminal, 0, "", "retry limit reached"))
 		}
 		attempt, _, err := tokens.Begin(func(token LeaseToken) (*DurableAttempt, bool, error) {
-			return w.work.BeginAttempt(ctx, token, AttemptStart{
+			return w.work.BeginAttempt(lease.held, token, AttemptStart{
 				RunID: lease.RunID, PersonID: lease.PersonID, ProfileFingerprint: lease.ProfileFingerprint,
 				PayloadHash: hashes.PayloadHash, RequestHash: hashes.RequestHash,
 				PersonRevision: input.PersonRevision, Trigger: lease.Trigger,
@@ -451,9 +461,6 @@ func (w *Worker) resumeAttempt(
 				safeFailure(FailureUncertainStart, 0, active.RequestID, "jobless start cannot be replayed"))
 		}
 		return w.pollAttempt(ctx, lease, request, profile, config, provider, knownIDs)
-	case "uncertain_start", "starting":
-		return w.work.MarkUncertainStart(ctx, lease.Token,
-			safeFailure(FailureUncertainStart, 0, active.RequestID, "start outcome is uncertain"))
 	default:
 		return w.work.MarkTerminal(ctx, lease.Token,
 			safeFailure(FailureInvalidOutput, 0, active.RequestID, "invalid durable attempt state"))
@@ -476,7 +483,7 @@ func (w *Worker) startAttempt(
 	provider Provider,
 	knownIDs []string,
 ) error {
-	if err := w.work.AuthorizeAttemptDispatch(ctx, lease.Token); err != nil {
+	if err := w.work.AuthorizeAttemptDispatch(lease.held, lease.Token); err != nil {
 		if errors.Is(err, ErrSuppressed) {
 			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureSuppressed, 0, "", "enrichment suppressed before dispatch"))
@@ -487,11 +494,11 @@ func (w *Worker) startAttempt(
 		}
 		return fmt.Errorf("authorize person enrichment dispatch: %w", err)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, config.RequestTimeout)
+	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)
 	started, err := provider.Start(callCtx, request)
 	cancel()
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if lease.held.Err() != nil {
+		return lease.held.Err()
 	}
 	if err != nil {
 		return w.persistProviderFailure(ctx, lease, config, err, true)
@@ -587,7 +594,7 @@ func (w *Worker) pollAttempt(
 		GeneratedSchemaHash: active.GeneratedSchemaHash,
 		ProgramFingerprint:  active.ProgramFingerprint, Targets: cloneDurableAttemptTargets(active.Targets),
 	}
-	if err := w.work.AuthorizeAttemptPoll(ctx, lease.Token); err != nil {
+	if err := w.work.AuthorizeAttemptPoll(lease.held, lease.Token); err != nil {
 		switch {
 		case errors.Is(err, ErrSuppressed):
 			return w.work.MarkTerminal(ctx, lease.Token,
@@ -599,11 +606,11 @@ func (w *Worker) pollAttempt(
 			return fmt.Errorf("authorize person enrichment poll: %w", err)
 		}
 	}
-	callCtx, cancel := context.WithTimeout(ctx, config.RequestTimeout)
+	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)
 	result, err := provider.Poll(callCtx, pollInput)
 	cancel()
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if lease.held.Err() != nil {
+		return lease.held.Err()
 	}
 	if err != nil {
 		return w.persistProviderFailure(ctx, lease, config, err, false)
@@ -821,12 +828,8 @@ func activeAttemptCount(lease WorkLease) int64 {
 }
 
 func safeFailure(class FailureClass, status int, requestID, message string) SafeFailure {
-	if len(requestID) > 512 {
-		requestID = requestID[:512]
-	}
-	if len(message) > 512 {
-		message = message[:512]
-	}
+	requestID = textcut.PrefixBytes(requestID, 512)
+	message = textcut.PrefixBytes(message, 512)
 	return SafeFailure{
 		Class: class, HTTPStatus: status,
 		ProviderRequestID: requestID, Message: message,

@@ -12,9 +12,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 var (
@@ -576,15 +578,11 @@ func (e *Reader) loadBodyContextChunks(
 }
 
 func validBodyContextPrefix(raw []byte, scanBytes int) (string, bool, error) {
-	cut := min(len(raw), scanBytes)
-	for cut > 0 && cut < len(raw) && !utf8.RuneStart(raw[cut]) {
-		cut--
-	}
-	prefix := raw[:cut]
-	if !utf8.Valid(prefix) {
+	prefix := textcut.PrefixBytes(string(raw), scanBytes)
+	if !utf8.ValidString(prefix) {
 		return "", false, errors.New("stored body prefix is not valid UTF-8")
 	}
-	return string(prefix), len(raw) > cut, nil
+	return prefix, len(raw) > len(prefix), nil
 }
 
 func (e *Reader) canonicalBodyContextMatches(
@@ -1053,7 +1051,7 @@ func (e *Reader) validatePostgresBodyContextCandidates(
 }
 
 func bodyContextSpanInSnippet(body string, first []bodyContextSpan, span bodyContextSpan) bool {
-	start, end := bodyContextWindow(len(body), first[0].start, min(first[0].end-first[0].start, SnippetBytes), SnippetBytes)
+	start, end, _ := textutil.MatchWindow(body, first[0].start, first[0].end-first[0].start, SnippetBytes)
 	return span.start >= start && span.end <= end
 }
 
@@ -1144,9 +1142,8 @@ func bodyContextSnippets(body string, spans []bodyContextSpan) ([]string, bool) 
 			matchLen = SnippetBytes
 			truncated = true
 		}
-		start, end := bodyContextWindow(
-			len(body), span.start, matchLen, SnippetBytes,
-		)
+		start, end, moved := textutil.MatchWindow(body, span.start, matchLen, SnippetBytes)
+		truncated = truncated || moved
 		candidate := bodyContextSpan{start: start, end: end}
 		if len(merged) > 0 {
 			last := &merged[len(merged)-1]
@@ -1173,28 +1170,12 @@ func bodyContextSnippets(body string, spans []bodyContextSpan) ([]string, bool) 
 	return snippets, truncated
 }
 
-func bodyContextWindow(bodyLen, pos, matchLen, contextBytes int) (start, end int) {
-	start = pos - (contextBytes-matchLen)/2
-	end = start + contextBytes
-	if start < 0 {
-		start = 0
-		end = min(bodyLen, contextBytes)
-	} else if end > bodyLen {
-		end = bodyLen
-		start = max(0, end-contextBytes)
-	}
-	return start, end
-}
-
 func bodyContextByteSlice(body string, start, end int) (string, bool) {
 	start = max(0, min(start, len(body)))
 	end = max(start, min(end, len(body)))
 	originalStart, originalEnd := start, end
-	for start < end && !utf8.RuneStart(body[start]) {
-		start++
-	}
-	for end > start && end < len(body) && !utf8.RuneStart(body[end]) {
-		end--
-	}
-	return body[start:end], start != originalStart || end != originalEnd
+	length := end - start
+	start = textutil.WindowStart(body, start, length)
+	snippet := textcut.PrefixBytes(body[start:], length)
+	return snippet, start != originalStart || start+len(snippet) != originalEnd
 }

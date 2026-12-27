@@ -21,6 +21,7 @@ import (
 
 	"github.com/jhillyerd/enmime/v2"
 	_ "github.com/mattn/go-sqlite3"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
@@ -284,7 +285,7 @@ func truncate(s string, maxLen int) string {
 	s = strings.ReplaceAll(s, "\n", "\\n")
 	s = strings.ReplaceAll(s, "\r", "\\r")
 	if len(s) > maxLen {
-		return s[:maxLen] + "..."
+		return textcut.PrefixBytes(s, maxLen) + "..."
 	}
 	return s
 }

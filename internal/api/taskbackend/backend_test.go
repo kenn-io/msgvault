@@ -239,10 +239,14 @@ func TestTaskLinkBackendSurfacesCachePersistenceFailuresWithoutIdentityRelabelin
 		}))
 		t.Cleanup(incompatibleServer.Close)
 		authServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+		// Keep the 401 connection out of the shared pool that other tests close.
+		authServer.Config.SetKeepAlivesEnabled(false)
 		t.Cleanup(authServer.Close)
-		unavailableServer := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-		unavailableEndpoint := unavailableServer.URL
-		unavailableServer.Close()
+		// Keep the port reserved so parallel tests cannot replace this unavailable service.
+		unavailableServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		t.Cleanup(unavailableServer.Close)
 
 		for _, test := range []struct {
 			name     string
@@ -254,7 +258,7 @@ func TestTaskLinkBackendSurfacesCachePersistenceFailuresWithoutIdentityRelabelin
 			{name: "wrong project", endpoint: wrongProjectServer.URL, state: tasklinks.StateWrongProject, reason: "wrong_project"},
 			{name: "incompatible", endpoint: incompatibleServer.URL, state: tasklinks.StateIncompatible, reason: "incompatible"},
 			{name: "authentication required", endpoint: authServer.URL, state: tasklinks.StateAuthenticationRequired, reason: "authentication_required", redacted: true},
-			{name: "unavailable", endpoint: unavailableEndpoint, state: tasklinks.StateUnavailable, reason: tasklinks.ReasonUnavailable},
+			{name: "unavailable", endpoint: unavailableServer.URL, state: tasklinks.StateUnavailable, reason: tasklinks.ReasonUnavailable},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				assertions := assert.New(t)
@@ -303,6 +307,8 @@ func TestTaskLinkBackendDegradedStatesUseOnlySafeCache(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 		}))
+		// Keep the 401 connection out of the shared pool that other tests close.
+		server.Config.SetKeepAlivesEnabled(false)
 		t.Cleanup(server.Close)
 		backend := newBackend(t, config.TaskIntegrationConfig{Enabled: true, Endpoint: server.URL, APIKey: "bad-key", DefaultProject: "project"})
 		result := backend.Lookup(t.Context(), identity)

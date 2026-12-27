@@ -380,7 +380,8 @@ describe('OperationsController', () => {
       detailLoading: false,
       actionPending: null,
       actionConflict: null,
-      actionError: null
+      actionError: null,
+      actionNotice: null
     });
     controller.destroy();
   });

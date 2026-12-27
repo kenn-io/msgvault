@@ -13,8 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"unicode"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"golang.org/x/text/cases"
 
 	"go.kenn.io/msgvault/internal/fileutil"
@@ -274,11 +274,7 @@ func shortenFilename(name string) string {
 	if len(ext) > 20 {
 		ext = "" // a dot inside the text, not a file type
 	}
-	end := maxAttachmentNameBytes - len(ext)
-	for !utf8.RuneStart(name[end]) {
-		end--
-	}
-	return name[:end] + ext
+	return textcut.PrefixBytes(name, maxAttachmentNameBytes-len(ext)) + ext
 }
 
 // StoragePath returns the content-addressed file path for an attachment:

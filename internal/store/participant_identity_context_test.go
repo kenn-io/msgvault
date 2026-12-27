@@ -260,7 +260,7 @@ func TestChatProfileNewEmail(t *testing.T) {
 			ctx := t.Context()
 			source, err := st.GetOrCreateSource("slack", "T1:UME")
 			require.NoError(err)
-			room := fullObservationTestRoom(t, st, source.ID)
+			room := storetest.FullObservationRoom(t, st, source.ID)
 			resolve := func(id, email string) store.ConversationParticipantResolution {
 				result, err := st.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{
 					IdentifierType: "slack", IdentifierValue: id, Email: email,
@@ -279,7 +279,7 @@ func TestChatProfileNewEmail(t *testing.T) {
 			case "different apps":
 				teams, err := st.GetOrCreateSource("teams", "tenant")
 				require.NoError(err)
-				teamsRoom := fullObservationTestRoom(t, st, teams.ID)
+				teamsRoom := storetest.FullObservationRoom(t, st, teams.ID)
 				other, err := st.ResolveConversationParticipantContext(ctx, teamsRoom, store.ConversationParticipantIdentity{
 					IdentifierType: "teams", IdentifierValue: "tenant:dana", Email: oldEmail,
 				})
@@ -347,7 +347,7 @@ func TestChatProfileBeeperEmail(t *testing.T) {
 	ctx := t.Context()
 	source, err := st.GetOrCreateSource("beeper", "account")
 	require.NoError(err)
-	room := fullObservationTestRoom(t, st, source.ID)
+	room := storetest.FullObservationRoom(t, st, source.ID)
 	resolve := func(user, email string) int64 {
 		result, err := st.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{
 			IdentifierType: "beeper", IdentifierValue: beeperidentity.Fallback(source.Identifier, user), Email: email,
@@ -389,7 +389,7 @@ func TestChatProfileNewEmailObservedBySameCardDAVPerson(t *testing.T) {
 	ctx := t.Context()
 	source, err := st.GetOrCreateSource("slack", "T1:UME")
 	require.NoError(err)
-	room := fullObservationTestRoom(t, st, source.ID)
+	room := storetest.FullObservationRoom(t, st, source.ID)
 	resolve := func(email string) int64 {
 		result, err := st.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{
 			IdentifierType: "slack", IdentifierValue: "T1:UDANA", Email: email,
