@@ -83,8 +83,8 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	imp = &scoped
 	var unknownReactions int
 	unknownChats := make(map[int64]struct{})
-	checkpoint := func() {
-		_ = imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+	checkpoint := func() error {
+		return imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
 			MessagesProcessed: summary.MessagesProcessed,
 			MessagesAdded:     summary.MessagesAdded,
 			ErrorsCount:       summary.Errors,
@@ -101,7 +101,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 		if err := imp.store.RecordImportFailuresContext(context.WithoutCancel(ctx), syncID, summary.failures); err != nil {
 			retErr = errors.Join(retErr, err)
 		}
-		checkpoint()
+		retErr = errors.Join(retErr, checkpoint())
 		if retErr != nil {
 			_ = imp.store.FailSync(syncID, retErr.Error())
 		} else {
@@ -537,7 +537,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 			// Update sync run progress counters (for monitoring, not resume).
 			// Resume is not implemented yet — re-running is safe due to upsert dedup.
-			checkpoint()
+			_ = checkpoint()
 
 			imp.progress.OnProgress(summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesSkipped)
 

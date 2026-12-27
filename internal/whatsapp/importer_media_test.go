@@ -609,6 +609,23 @@ func TestImportUnreadableChatRows(t *testing.T) {
 	assert.Contains(t, details, "15555550101@s.whatsapp.net: scan reaction:")
 }
 
+func TestImportCannotSaveFinalCounts(t *testing.T) {
+	path, opts := createStoredMediaFixture(t)
+	opts.MaxMediaFileSize = 1
+	st := testutil.NewSQLiteTestStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `
+		CREATE TRIGGER reject_counts BEFORE UPDATE OF errors_count ON sync_runs
+		WHEN NEW.errors_count > 0
+		BEGIN SELECT RAISE(ABORT, 'counts rejected'); END;`)
+	require.NoError(t, err)
+	summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+	require.ErrorContains(t, err, "counts rejected")
+	run, err := st.GetLatestSync(summary.SourceID)
+	require.NoError(t, err)
+	require.NotNil(t, run)
+	assert.Equal(t, store.SyncStatusFailed, run.Status)
+}
+
 func TestImportCannotRecordFailures(t *testing.T) {
 	path, opts := createStoredMediaFixture(t)
 	opts.MaxMediaFileSize = 1

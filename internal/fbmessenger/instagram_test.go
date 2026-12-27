@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -803,8 +804,11 @@ func TestImportInstagramFailedCopyKeepsMessages(t *testing.T) {
 	instagramTestShard(t, root, "circle", record, instagramTestRecord("later", 1730500001123))
 	file := filepath.Join(root, "photo.jpg")
 	require.NoError(t, os.WriteFile(file, []byte("photo"), 0600))
-	summary, err := ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: root, Account: "example", SelfName: "Nova Example", AttachmentsDir: file})
+	var logs strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	summary, err := ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: root, Account: "example", SelfName: "Nova Example", AttachmentsDir: file, Logger: logger})
 	require.NoError(t, err)
+	assert.Contains(t, logs.String(), `level=WARN msg="instagram: store media failed" uri=photo.jpg err=`)
 	assert.EqualValues(t, 2, summary.MessagesAdded)
 	assert.Zero(t, summary.AttachmentsStored)
 	count, items := testutil.LatestImportErrors(t, st, summary.SourceID)

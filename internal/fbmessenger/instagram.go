@@ -118,9 +118,8 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 	start := time.Now()
 	summary = &InstagramImportSummary{}
 	defer func() { summary.Duration = time.Since(start) }()
-	logger := opts.Logger
-	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
 	}
 	if opts.Limit < 0 {
 		return summary, errors.New("instagram: --limit must be non-negative")
@@ -227,7 +226,7 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 			summary.ThreadsSkipped++
 			summary.Errors++
 			summary.Incomplete = true
-			logger.Warn("instagram: thread failed", "thread", threadName, "err", err)
+			opts.Logger.Warn("instagram: thread failed", "thread", threadName, "err", err)
 		}
 	}
 	return summary, nil
@@ -773,7 +772,7 @@ func writeInstagramThread(
 			existingIDs[srcMsgID] = true
 			summary.MessagesAdded++
 		}
-		if err := writeInstagramAttachments(ctx, st, root, messageID, m.Attachments, opts.AttachmentsDir, summary); err != nil {
+		if err := writeInstagramAttachments(ctx, st, root, messageID, m.Attachments, opts, summary); err != nil {
 			return err
 		}
 		if err := writeInstagramReactions(ctx, st, account, thread.key, messageID, m.SentAt, newReactions, summary); err != nil {
@@ -858,7 +857,7 @@ func withInstagramFTSTitlePending(meta sql.NullString, pending bool) (sql.NullSt
 	return sql.NullString{String: string(raw), Valid: true}, nil
 }
 
-func writeInstagramAttachments(ctx context.Context, st *store.Store, root *os.Root, messageID int64, atts []Attachment, attachmentsDir string, summary *InstagramImportSummary) error {
+func writeInstagramAttachments(ctx context.Context, st *store.Store, root *os.Root, messageID int64, atts []Attachment, opts InstagramImportOptions, summary *InstagramImportSummary) error {
 	if len(atts) == 0 {
 		return nil
 	}
@@ -888,9 +887,9 @@ func writeInstagramAttachments(ctx context.Context, st *store.Store, root *os.Ro
 			summary.leftOut = append(summary.leftOut, store.ImportError{Name: att.URI, Err: openErr})
 			summary.MediaRejected++
 			summary.Incomplete = true
-		} else if attachmentsDir != "" {
+		} else if opts.AttachmentsDir != "" {
 			var storeErr error
-			write.StoragePath, write.ContentHash, write.Size, storeErr = export.StoreAttachmentStream(ctx, attachmentsDir, f, 0)
+			write.StoragePath, write.ContentHash, write.Size, storeErr = export.StoreAttachmentStream(ctx, opts.AttachmentsDir, f, 0)
 			if closeErr := f.Close(); storeErr == nil && closeErr != nil {
 				storeErr = closeErr
 			}
@@ -898,6 +897,7 @@ func writeInstagramAttachments(ctx context.Context, st *store.Store, root *os.Ro
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
+				opts.Logger.Warn("instagram: store media failed", "uri", att.URI, "err", storeErr)
 				summary.leftOut = append(summary.leftOut, store.ImportError{Name: att.URI, Err: storeErr})
 				summary.MediaRejected++
 				summary.Incomplete = true
