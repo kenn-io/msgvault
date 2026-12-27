@@ -653,6 +653,37 @@ func TestImporterSkipsEquivalentRawJSON(t *testing.T) {
 }
 
 func TestImporterRestoresAttachments(t *testing.T) {
+	t.Run("missing video keeps size warning until saved", func(t *testing.T) {
+		f := storetest.New(t)
+		dir := t.TempDir()
+		path := filepath.Join(dir, "messages.xml")
+		const backup = `<smses><mms date="1717214460000" msg_box="2" m_id="one"><parts><part ct="image/png" data="YQ==" /><part ct="video/mp4" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`
+		imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: filepath.Join(dir, "attachments"), IncludeMMS: true, IncludeAttachments: true, MaxAttachmentBytes: 1})
+		writeFile(t, path, backup)
+		summary, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		require.Equal(t, 1, summary.AttachmentsTooLarge)
+		src, err := f.Store.GetSourceByTypeAndIdentifier(t.Context(), SourceType, imp.opts.OwnerPhone)
+		require.NoError(t, err)
+
+		imp.opts.MaxAttachmentBytes = 0
+		writeFile(t, path, strings.Replace(backup, "aGVsbG8=", "null", 1))
+		for range 2 { // Import the changed backup, then repeat it unchanged.
+			_, err = imp.ImportPath(t.Context(), dir)
+			require.NoError(t, err)
+			items, err := f.Store.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Equal(t, store.SynctechAttachmentsTooLarge, items[0].ErrorKind)
+		}
+
+		writeFile(t, path, backup)
+		_, err = imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		items, err := f.Store.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+		require.NoError(t, err)
+		assert.Empty(t, items)
+	})
 	t.Run("loose file corrupted", func(t *testing.T) {
 		f := storetest.New(t)
 		dir := t.TempDir()

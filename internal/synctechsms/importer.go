@@ -366,7 +366,7 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 				batch.summary.AttachmentsTooLarge++
 			}
 		} else if unchanged {
-			if err := i.resolveLargeAttachments(ctx, msgID); err != nil {
+			if err := i.resolveLargeAttachments(ctx, sourceID, msgID); err != nil {
 				return nil, isNew, err
 			}
 		}
@@ -949,9 +949,14 @@ func (i *Importer) attachmentLabel(mms MMS) string {
 	return strings.Join(numbers, ", ") + " · " + date
 }
 
-func (i *Importer) resolveLargeAttachments(ctx context.Context, id string) error {
+func (i *Importer) resolveLargeAttachments(ctx context.Context, sourceID int64, id string) error {
 	if !i.unresolvedLarge[id] {
 		return nil
+	}
+	// A later backup can omit the bytes of a previously skipped part.
+	skipped, err := i.store.HasSizeSkippedAttachment(ctx, sourceID, id)
+	if err != nil || skipped {
+		return err
 	}
 	if err := i.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
 		SyncRunID: i.syncID, SourceMessageID: id, Phase: "ingest", Status: store.SyncRunItemStatusResolved,
@@ -1042,7 +1047,7 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 		count++
 	}
 	if !oversized {
-		return count, i.resolveLargeAttachments(ctx, sourceMessageID)
+		return count, i.resolveLargeAttachments(ctx, sourceID, sourceMessageID)
 	}
 	return count, nil
 }

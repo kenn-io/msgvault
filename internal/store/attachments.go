@@ -57,6 +57,18 @@ func (s *Store) MessageIMessageAttachmentsContext(ctx context.Context, messageID
 	return s.messageProviderAttachmentsContext(ctx, messageID, "imessage:")
 }
 
+// HasSizeSkippedAttachment reports whether a message still has a file skipped for size.
+func (s *Store) HasSizeSkippedAttachment(ctx context.Context, sourceID int64, sourceMessageID string) (bool, error) {
+	var skipped bool
+	err := s.db.QueryRowContext(ctx, s.Rebind(`
+		SELECT EXISTS (
+			SELECT 1 FROM messages m JOIN attachments a ON a.message_id = m.id
+			WHERE m.source_id = ? AND m.source_message_id = ?
+			  AND a.attachment_state = ? AND a.attachment_skip_reason = ?
+		)`), sourceID, sourceMessageID, attachmentpolicy.StateSkipped, attachmentpolicy.SkipSizeCap).Scan(&skipped)
+	return skipped, err
+}
+
 // MessageMIMEAttachmentsContext returns a message's MIME attachment rows in
 // row order, including pending and skipped occurrences.
 func (s *Store) MessageMIMEAttachmentsContext(ctx context.Context, messageID int64) ([]AttachmentRef, error) {
