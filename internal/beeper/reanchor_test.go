@@ -2922,6 +2922,9 @@ func TestReanchorKeepHistorySkipsOlderMessagesBehindDeepEventOnlyHead(t *testing
 	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.MessagesAdded, "only the genuinely newer message after keep-history should be imported")
+	sum, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(err)
+	assert.Equal(int64(0), sum.MessagesAdded, "later syncs must keep skipping the older history")
 
 	var skippedCount, newCount int
 	require.NoError(st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE source_message_id = 'old-skip'`).Scan(&skippedCount))
