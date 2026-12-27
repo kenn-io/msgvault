@@ -52,6 +52,7 @@ func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, so
 		return summary, fmt.Errorf("create staging directory: %w", err)
 	}
 	imp := NewImporter(st, i.opts)
+	imp.syncID = syncID
 	var importErr error
 	for _, file := range selected {
 		fileSummary, err := imp.importDriveFile(ctx, client, sourceID, file, stagingDir)
@@ -62,6 +63,7 @@ func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, so
 		summary.MMSImported += fileSummary.MMSImported
 		summary.CallsImported += fileSummary.CallsImported
 		summary.AttachmentsImported += fileSummary.AttachmentsImported
+		summary.AttachmentsTooLarge += fileSummary.AttachmentsTooLarge
 		summary.MessageIDs = append(summary.MessageIDs, fileSummary.MessageIDs...)
 		if err != nil {
 			importErr = err

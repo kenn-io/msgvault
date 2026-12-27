@@ -1184,10 +1184,10 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 		args = append(args, status)
 	}
 	if status == SyncRunItemStatusError {
-		// Recognize the synthetic marker text without hiding genuine
-		// failures, even if a later attempt repaired the files.
-		// A PST import's pending save ("#saving") is no failure once it settles.
-		query += ` AND NOT (
+		// Hide settled synthetic markers and PST "#saving" entries, not genuine
+		// failures, even if repaired. A saved SyncTech message with a file left
+		// out isn't a failure either; Sources lists it as unresolved.
+		query += ` AND COALESCE(error_kind, '') <> '` + SynctechAttachmentsTooLarge + `' AND NOT (
 			(COALESCE(error_kind, '') IN ('attachment_error', 'remote_image_error', 'attachment_remote_image_error')
 			  AND COALESCE(error_message, '') = ?
 			  OR source_message_id LIKE '%#saving')
