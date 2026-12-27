@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Clearing the system cache no longer removes search models installed by the built-in local server with default settings.
+- After you update every app that uses the built-in local search server and restart your computer, clearing the system cache no longer removes its search models (with default settings).
