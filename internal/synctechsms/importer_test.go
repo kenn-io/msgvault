@@ -1201,6 +1201,7 @@ func TestImporterLargeMMSLabels(t *testing.T) {
 	for _, tc := range []struct{ name, date, box, addresses, label string }{
 		{"received", "1717214460000", "1", `<addr address="12345" type="137"/>`, "12345 · 2024-06-01"},
 		{"sent", "1717214460000", "2", `<addr address="insert-address-token" type="137"/><addr address="+15550000001" type="151"/><addr address="+15551234567" type="151"/><addr address="+15551234568" type="130"/>`, "+15551234567, +15551234568 · 2024-06-01"},
+		{"repeated recipient", "1717214460000", "2", `<addr address="+15551234567" type="151"/><addr address="+1 (555) 123-4567" type="151"/>`, "+15551234567 · 2024-06-01"},
 		{"unknown", "1717214460000", "1", `<addr address="+15550000001" type="151"/>`, "2024-06-01"},
 		{"email", "1717214460000", "1", `<addr address="person@example.com" type="137"/>`, "2024-06-01"},
 		{"no date", "null", "1", `<addr address="12345" type="137"/>`, "12345"},

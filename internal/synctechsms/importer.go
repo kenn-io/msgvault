@@ -913,7 +913,7 @@ func (i *Importer) attachmentLabel(mms MMS) string {
 			continue
 		}
 		n := textimport.NormalizeAddress(addr.Address)
-		if n.Value == "" || (sent && n.Value == owner) {
+		if n.Value == "" || (sent && n.Value == owner) || slices.Contains(numbers, n.Value) {
 			continue
 		}
 		if n.Kind == textimport.AddressPhone || strings.Trim(n.Value, "0123456789") == "" {
