@@ -187,21 +187,25 @@ func MessageHTML(m *wire.Message) string {
 // The archived raw JSON (raw_format = beeper_json) keeps the original HTML, so
 // this conversion is never lossy for the archive itself.
 func plainText(s string) string {
-	s = mxReplyFallbackRe.ReplaceAllString(s, "")
-	var text string
-	switch {
-	case isHTML(s):
-		text = htmlToText(s)
-	case mime.HasHTMLTag(s):
+	if text := mxReplyFallbackRe.ReplaceAllString(s, ""); mime.HasHTMLTag(text) && !isHTML(text) {
 		// The text was not escaped, so its entities were typed as well.
-		text = s
-	default:
-		text = mime.DecodeEntities(s)
+		return textutil.StripImportControls(text)
 	}
-	return textutil.StripImportControls(text)
+	return textWithoutTags(s)
 }
 
-func htmlToText(s string) string { return mime.HTMLBodyText(mime.PreserveTextLines(s)) }
+// textWithoutTags renders a message's text without any HTML tag, even one that
+// isHTML takes for typed text. Use it to look for a link in a message: isHTML
+// can only guess, and a wrong guess must not hide the link.
+func textWithoutTags(s string) string {
+	s = mxReplyFallbackRe.ReplaceAllString(s, "")
+	if mime.HasHTMLTag(s) {
+		s = mime.HTMLBodyText(mime.PreserveTextLines(s))
+	} else {
+		s = mime.DecodeEntities(s)
+	}
+	return textutil.StripImportControls(s)
+}
 
 // typeImage is the Beeper message type for a photo — including the link
 // previews that arrive typed as images rather than as the media they preview.
@@ -270,7 +274,7 @@ func sharedLink(m *wire.Message) string {
 	if len(m.Attachments) == 0 {
 		return ""
 	}
-	text := strings.TrimSpace(plainText(m.Text))
+	text := strings.TrimSpace(textWithoutTags(m.Text))
 	if !urlOnlyRe.MatchString(text) {
 		return ""
 	}

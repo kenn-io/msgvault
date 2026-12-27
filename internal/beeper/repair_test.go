@@ -577,7 +577,8 @@ func TestSyncRunsCurrentRepairAfterV2WasApplied(t *testing.T) {
 
 // TestSyncRepairsTypedTagsAfterV8 covers an archive that v8 already repaired:
 // the next sync must restore the words v8 dropped from typed text, and keep
-// what v8 stored for HTML that leaves out optional end tags.
+// what v8 stored for HTML that leaves out optional end tags. A link preview
+// stays one even when its text could be typed or HTML.
 func TestSyncRepairsTypedTagsAfterV8(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
@@ -591,9 +592,16 @@ func TestSyncRepairsTypedTagsAfterV8(t *testing.T) {
 	ch := shareAndHTMLChat()
 	ch.Msgs[0].Text = typed
 	ch.Msgs[1].Text = share
+	bare := ch.Msgs[1]
+	bare.ID, bare.SortKey, bare.Timestamp = "bare1", 4, ch.LastActivity.Add(time.Minute)
+	bare.Text = "<p>https://example.org/post"
+	bare.Attachments = []map[string]any{{"id": "mxc://x/bare1", "type": wire.AttachmentTypeImage, "mimeType": "image/jpeg"}}
+	ch.Msgs = append(ch.Msgs, bare)
+	ch.LastActivity = bare.Timestamp
 	f.AddChat(ch)
 	f.SetAsset("mxc://x/share1", []byte("share-preview-bytes"))
 	f.SetAsset("mxc://x/photo1", []byte("photo-bytes"))
+	f.SetAsset("mxc://x/bare1", []byte("bare-preview-bytes"))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -607,21 +615,24 @@ func TestSyncRepairsTypedTagsAfterV8(t *testing.T) {
 			WHERE m.source_message_id = ?`), sourceMessageID).Scan(&body, &snippet, &html))
 		return body, snippet, html
 	}
+	assertPreview := func(sourceMessageID, wantMetadata string) {
+		var metadata, role string
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+			SELECT COALESCE(CAST(a.attachment_metadata AS TEXT), '{}'), a.attachment_role
+			FROM attachments a JOIN messages m ON m.id = a.message_id
+			WHERE m.source_message_id = ?`), sourceMessageID).Scan(&metadata, &role))
+		assert.JSONEq(wantMetadata, metadata, sourceMessageID)
+		assert.Equal("preview", role, sourceMessageID)
+	}
 	assertShare := func() {
 		body, _, html := stored("share1")
 		assert.Equal("https://www.instagram.com/p/ABC/", body)
 		assert.Equal(share, html)
-		var metadata, role string
-		require.NoError(st.DB().QueryRowContext(t.Context(), `
-			SELECT COALESCE(CAST(a.attachment_metadata AS TEXT), ''), a.attachment_role
-			FROM attachments a JOIN messages m ON m.id = a.message_id
-			WHERE m.source_message_id = 'share1'`).Scan(&metadata, &role))
-		assert.JSONEq(`{"shared_url":"https://www.instagram.com/p/ABC/"}`, metadata)
-		assert.Equal("preview", role)
+		assertPreview("share1", `{"shared_url":"https://www.instagram.com/p/ABC/"}`)
 	}
 	assertShare()
 
-	// Put back the row and the ledger entry that v8 wrote.
+	// Put back the rows and the ledger entry that v8 wrote.
 	const v8Body = "put it inside a\nand a , not a\n\ntag"
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_bodies SET body_text = ?, body_html = ?
 		WHERE message_id = (SELECT id FROM messages WHERE source_message_id = 'html1')`), v8Body, typed)
@@ -629,6 +640,12 @@ func TestSyncRepairsTypedTagsAfterV8(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET snippet = ?
 		WHERE source_message_id = 'html1'`), v8Body)
 	require.NoError(err)
+	const bareMetadata = `{"shared_url":"https://example.org/post"}`
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE attachments
+		SET attachment_metadata = ?, attachment_role = 'preview', role_source = 'importer_semantics'
+		WHERE source_attachment_id = ?`), bareMetadata, wire.AttachmentID("mxc://x/bare1"))
+	require.NoError(err)
+	assertPreview("bare1", bareMetadata)
 	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name LIKE 'rederive:beeper:signal:%'`)
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO applied_migrations (name) VALUES ('rederive:beeper:signal:v8')`)
@@ -643,6 +660,7 @@ func TestSyncRepairsTypedTagsAfterV8(t *testing.T) {
 	assert.Equal(typed, snippet)
 	assert.Empty(html, "typed text has no HTML copy")
 	assertShare()
+	assertPreview("bare1", bareMetadata)
 
 	sum, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)

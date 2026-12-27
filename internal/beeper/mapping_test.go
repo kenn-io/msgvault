@@ -279,6 +279,26 @@ func TestSharedLink(t *testing.T) {
 			wire.Message{Type: typeImage, Text: `<p><a href="https://www.instagram.com/p/ABC/">https://www.instagram.com/p/ABC/</a>`, Attachments: att},
 			"https://www.instagram.com/p/ABC/",
 		},
+		{
+			"bare url in a paragraph without an end tag",
+			wire.Message{Type: typeImage, Text: "<p>https://example.org/post", Attachments: att},
+			"https://example.org/post",
+		},
+		{
+			"bare url before a paragraph without an end tag",
+			wire.Message{Type: typeImage, Text: "https://example.org/post<p>", Attachments: att},
+			"https://example.org/post",
+		},
+		{
+			"commentary in a paragraph without an end tag",
+			wire.Message{Type: typeImage, Text: "<p>look at this https://example.org/post", Attachments: att},
+			"",
+		},
+		{
+			"url in a sentence about a tag",
+			wire.Message{Type: typeImage, Text: "put https://example.org/post inside a <p> tag", Attachments: att},
+			"",
+		},
 		{"photo with no text is not a share", wire.Message{Type: typeImage, Attachments: att}, ""},
 		{
 			"url with commentary is the sender's own message",
