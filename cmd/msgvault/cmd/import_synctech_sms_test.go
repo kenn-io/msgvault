@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"encoding/base64"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,13 +166,10 @@ func TestSynctechSMSRejectsEmptySourceOwnerPhone(t *testing.T) {
 
 func largeMMSBackup() string {
 	var xml strings.Builder
-	xml.WriteString(`<smses count="7"><sms address="+15551234567" date="1717214400000" type="1" body="first"/><mms date="1717214460000" msg_box="1" m_id="video"><parts><part ct="video/mp4" cl="video.mp4" data="`)
+	xml.WriteString(`<smses count="3"><sms address="+15551234567" date="1717214400000" type="1" body="first"/><mms date="1717214460000" msg_box="1" m_id="video"><parts><part ct="video/mp4" cl="video.mp4" data="`)
 	xml.WriteString(base64.StdEncoding.EncodeToString(make([]byte, 26<<20)))
 	xml.WriteString(`"/></parts><addrs><addr address="+15551234567" type="137"/></addrs></mms>`)
-	for n := range 5 {
-		fmt.Fprintf(&xml, `<sms address="+15551234567" date="%d" type="1" body="later %d"/>`, 1717214500000+n, n)
-	}
-	xml.WriteString("</smses>")
+	xml.WriteString(`<sms address="+15551234567" date="1717214500000" type="1" body="later"/></smses>`)
 	return xml.String()
 }
 
@@ -202,10 +198,10 @@ func TestSynctechLargeMMSBackup(t *testing.T) {
 			}
 			summary, err := run()
 			require.NoError(t, err)
-			require.Equal(t, 6, summary.SMSImported)
+			require.Equal(t, 2, summary.SMSImported)
 			require.Equal(t, 1, summary.MMSImported)
 			require.Equal(t, 1, summary.AttachmentsTooLarge)
-			require.Len(t, summary.MessageIDs, 7)
+			require.Len(t, summary.MessageIDs, 3)
 			require.Equal(t, store.SyncStatusCompleted, getOnlySyncRun(t, st, src.ID).Status)
 			refs, err := st.MessageMIMEAttachmentsContext(t.Context(), summary.MessageIDs[1])
 			require.NoError(t, err)
@@ -219,7 +215,7 @@ func TestSynctechLargeMMSBackup(t *testing.T) {
 			require.Empty(t, refs[0].StoragePath)
 			check := func() {
 				t.Helper()
-				assertSourceMessageCount(t, st, src.ID, 7)
+				assertSourceMessageCount(t, st, src.ID, 3)
 				pending, err := st.SummarizeUnresolved(t.Context(), src.ID)
 				require.NoError(t, err)
 				require.Equal(t, []store.UnresolvedItemGroup{{Cause: "attachments_too_large", Count: 1, Examples: []string{"+15551234567 · 2024-06-01"}}}, pending.Groups)

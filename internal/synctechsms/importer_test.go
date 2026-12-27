@@ -1197,7 +1197,7 @@ func TestImporterMMSMissingFrom(t *testing.T) {
 	}
 }
 
-func TestImporterLargeMMSLabelsAndRepair(t *testing.T) {
+func TestImporterLargeMMSLabels(t *testing.T) {
 	for _, tc := range []struct{ name, box, addresses, label string }{
 		{"received", "1", `<addr address="12345" type="137"/>`, "12345 · 2024-06-01"},
 		{"sent", "2", `<addr address="insert-address-token" type="137"/><addr address="+15550000001" type="151"/><addr address="+15551234567" type="151"/><addr address="+15551234568" type="130"/>`, "+15551234567, +15551234568 · 2024-06-01"},
@@ -1219,16 +1219,6 @@ func TestImporterLargeMMSLabelsAndRepair(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, pending.Groups, 1)
 			assert.Equal(t, []string{tc.label}, pending.Groups[0].Examples)
-			if tc.name == "received" {
-				_, err = st.DB().ExecContext(t.Context(), "DELETE FROM attachments WHERE attachment_skip_reason = 'size_cap'")
-				require.NoError(t, err)
-				summary, err = imp.ImportPath(t.Context(), path)
-				require.NoError(t, err)
-				require.Len(t, summary.MessageIDs, 1)
-				refs, err := st.MessageMIMEAttachmentsContext(t.Context(), summary.MessageIDs[0])
-				require.NoError(t, err)
-				assert.Len(t, refs, 2)
-			}
 		})
 	}
 }
@@ -1279,12 +1269,14 @@ func TestImporterInterruptedSizeWarning(t *testing.T) {
 	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
-
-	writeFile(t, path, strings.Replace(backup, "aGVsbG8=", "null", 1))
-	_, err = imp.ImportPath(t.Context(), path)
-	require.NoError(t, err)
-	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
 	assert.Equal(t, store.SynctechAttachmentsTooLarge, items[0].ErrorKind)
+
+	_, err = st.DB().ExecContext(t.Context(), "DROP TRIGGER reject_skip")
+	require.NoError(t, err)
+	summary, err := imp.ImportPath(t.Context(), path)
+	require.NoError(t, err)
+	require.Len(t, summary.MessageIDs, 1)
+	refs, err := st.MessageMIMEAttachmentsContext(t.Context(), summary.MessageIDs[0])
+	require.NoError(t, err)
+	assert.Len(t, refs, 2)
 }

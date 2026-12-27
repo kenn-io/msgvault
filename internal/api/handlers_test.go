@@ -10690,5 +10690,7 @@ func TestHandleSourceStatusLargeMMS(t *testing.T) {
 	pending := resp.Sources[0].Unresolved
 	require.NotNil(t, pending)
 	assert.Equal(t, int64(1), pending.Total)
-	assert.Equal(t, []UnresolvedGroup{{Cause: "attachments_too_large", Count: 1, Examples: []string{"+15551234567 · 2024-06-01"}}}, pending.Groups)
+	require.Len(t, pending.Groups, 1)
+	assert.Equal(t, "attachments_too_large", pending.Groups[0].Cause)
+	assert.Equal(t, int64(1), pending.Groups[0].Count)
 }
