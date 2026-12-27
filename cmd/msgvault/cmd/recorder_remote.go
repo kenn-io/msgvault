@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/hex"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/meetingimport"
 )
@@ -77,7 +78,7 @@ func runRecorderClientSync[S recorderCommandSource](cmd *cobra.Command, sources 
 		return err
 	}
 	var failures []error
-	var acknowledged, sent []S
+	var acknowledged, sent, scanned []S
 	fatal := false
 	for _, source := range sources {
 		sourceID, uploaded, err := run.scan(cmd.Context(), source)
@@ -88,11 +89,15 @@ func runRecorderClientSync[S recorderCommandSource](cmd *cobra.Command, sources 
 		}
 		if err != nil {
 			failures = append(failures, err)
+			if _, missing := errors.AsType[*hex.MissingMeetingsDirError](err); missing {
+				continue
+			}
 			if !meetingimport.OnlyRecordErrors(err, run.recordErrors...) {
 				fatal = true
 				break
 			}
 		}
+		scanned = append(scanned, source)
 	}
 	if err := cmd.Context().Err(); err != nil {
 		return errors.Join(errors.Join(failures...), err)
@@ -100,10 +105,11 @@ func runRecorderClientSync[S recorderCommandSource](cmd *cobra.Command, sources 
 	if force {
 		// A failed or unanswered upload may still have committed, so a source
 		// that sent anything stays a candidate after the daemon acknowledged
-		// none. A run that sent nothing and failed committed nothing.
+		// none. A run that sent nothing and failed committed nothing, and a
+		// source whose folder is missing has nothing to refresh.
 		candidates := slices.Concat(acknowledged, sent)
 		if len(candidates) == 0 && !fatal {
-			candidates = sources
+			candidates = scanned
 		}
 		if err := requestRecorderBuildCache(cmd.Context(), candidates, run.refresh); err != nil {
 			failures = append(failures, err)
@@ -210,6 +216,9 @@ func recorderWatchFailureReason(kind string, err error, recordErrors []error, to
 		default:
 			return fmt.Sprintf("daemon request failed (HTTP %d)", apiErr.Status)
 		}
+	}
+	if missing, ok := errors.AsType[*hex.MissingMeetingsDirError](err); ok {
+		return missing.Error()
 	}
 	if meetingimport.OnlyRecordErrors(err, recordErrors...) {
 		if errors.Is(err, meetingarchive.ErrRecordingTooLarge) {
