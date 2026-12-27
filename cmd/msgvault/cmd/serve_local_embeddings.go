@@ -357,10 +357,11 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		named = c.namedServer(ctx)
 	}
 	var lane setupLanePlan
+	var configKeys toml.MetaData
 	if retry {
 		lane = setupLanePlan{Action: planActionEnable, local: loaded.Vector.Embeddings.LocalOnly}
 	} else {
-		configKeys, err := toml.Decode(string(snapshot.Content), &map[string]any{})
+		configKeys, err = toml.Decode(string(snapshot.Content), &map[string]any{})
 		if err != nil {
 			return fmt.Errorf("read local search settings: %w", err)
 		}
@@ -504,27 +505,30 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 			return errors.New("An existing search index uses a different model. Turn on search in Settings to rebuild it.") //nolint:revive,staticcheck // Displayed in Settings.
 		}
 	}
-	if !startup && named != nil && loaded.Vector.ExplicitlyDisabled() {
-		// The shared server applies while the setting is absent, also after a restart.
-		if _, err := config.EditConfigFile(loaded.ConfigFilePath(), snapshot.ETag, []config.Edit{{Key: "vector.enabled", Remove: true}}); err != nil {
-			if live == nil {
-				_ = vf.Close()
+	if !startup && (!retry || live == nil) {
+		var editErr error
+		if named != nil {
+			if loaded.Vector.ExplicitlyDisabled() {
+				// The shared server applies while the setting is absent, also after a restart.
+				var removes []config.Edit
+				for _, key := range configKeys.Keys() {
+					if len(key) == 2 && strings.EqualFold(key[0], tomlTableVector) && strings.EqualFold(key[1], "enabled") {
+						removes = append(removes, config.Edit{Key: key[0] + "." + key[1], Remove: true})
+					}
+				}
+				_, editErr = config.EditConfigFile(loaded.ConfigFilePath(), snapshot.ETag, removes)
 			}
-			if errors.Is(err, config.ErrConfigConflict) {
-				return localEmbeddingsConflictError{cause: err}
-			}
-			return err
+		} else {
+			_, editErr = config.EditConfigTables(loaded.ConfigFilePath(), snapshot.ETag, lane.edits)
 		}
-	}
-	if !startup && named == nil && (!retry || live == nil) {
-		if _, err := config.EditConfigTables(loaded.ConfigFilePath(), snapshot.ETag, lane.edits); err != nil {
+		if editErr != nil {
 			if live == nil {
 				_ = vf.Close()
 			}
-			if errors.Is(err, config.ErrConfigConflict) {
-				return localEmbeddingsConflictError{cause: err}
+			if errors.Is(editErr, config.ErrConfigConflict) {
+				return localEmbeddingsConflictError{cause: editErr}
 			}
-			return err
+			return editErr
 		}
 	}
 	publicationErr := c.publishText(nextCtx, vf, &state, named)

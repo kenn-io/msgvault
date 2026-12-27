@@ -1206,192 +1206,107 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 }
 
 func TestLocalEmbeddingsStartRespectsExplicitVectorEnabled(t *testing.T) {
-	t.Run("explicit false beats shared server and built-in choice", func(t *testing.T) {
-		for _, tc := range []struct {
-			name, vectorLine string
-			prepend          bool
-			useNamedServer   bool
-		}{
-			{name: "table false with shared server", vectorLine: "\n[vector]\nenabled = false\n", useNamedServer: true},
-			{name: "dotted false with shared server", vectorLine: "vector.enabled = false\n", prepend: true, useNamedServer: true},
-			{name: "table false with shared built-in choice", vectorLine: "\n[vector]\nenabled = false\n"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				f := newLocalActivationFixture(t, "")
-				existing, err := os.ReadFile(f.cfg.ConfigFilePath())
-				require.NoError(t, err)
-				updated := string(existing) + tc.vectorLine
-				if tc.prepend {
-					updated = tc.vectorLine + string(existing)
-				}
-				require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), []byte(updated), 0o600))
-				snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-				require.NoError(t, err)
-				f.cfg, err = f.cfg.ReloadConfigFile(snapshot)
-				require.NoError(t, err)
-				f.state.cfg = f.cfg
-				f.start(t)
-
+	patchConfig := func(t *testing.T, f *localActivationFixture, snippet string, prepend bool) {
+		t.Helper()
+		existing, err := os.ReadFile(f.cfg.ConfigFilePath())
+		require.NoError(t, err)
+		if prepend {
+			existing = append([]byte(snippet), existing...)
+		} else {
+			existing = append(existing, snippet...)
+		}
+		require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), existing, 0o600))
+	}
+	for _, tc := range []struct {
+		name, model, snippet, wantModel                           string
+		prepend, listed, raceSet, removeFile, manual, wantEnabled bool
+		wantShared                                                bool
+	}{
+		{name: "table false with shared server", snippet: "\n[vector]\nenabled = false\n", listed: true},
+		{name: "mixed-case false with shared server", snippet: "\n[vector]\nEnabled = false\n", listed: true},
+		{name: "dotted false with shared server", snippet: "vector.enabled = false\n", prepend: true, listed: true},
+		{name: "table false with shared built-in choice", snippet: "\n[vector]\nenabled = false\n"},
+		{name: "concurrent false during shared lookup", snippet: "\n[vector]\nenabled = false\n", listed: true, raceSet: true},
+		{name: "manual Turn on builtin after explicit false", snippet: "\n[vector]\nenabled = false\n", manual: true, wantEnabled: true},
+		{name: "manual Turn on shared server after explicit false", snippet: "\n[vector]\nenabled = false\n", listed: true, manual: true, wantEnabled: true, wantShared: true, wantModel: "shared-model"},
+		{name: "manual Turn on shared server after mixed-case false", snippet: "\n[vector]\nEnabled = false\n", listed: true, manual: true, wantEnabled: true, wantShared: true, wantModel: "shared-model"},
+		{name: "explicit true keeps own provider", model: "custom-model", listed: true, wantEnabled: true, wantModel: "custom-model"},
+		{name: "unset vector table follows shared server", snippet: "\n[vector]\nbackend = \"sqlite-vec\"\n", listed: true, wantEnabled: true, wantShared: true, wantModel: "shared-model"},
+		{name: "missing config file follows shared server", listed: true, removeFile: true, wantEnabled: true, wantShared: true, wantModel: "shared-model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			f := newLocalActivationFixture(t, tc.model)
+			if tc.removeFile {
+				require.NoError(os.Remove(f.cfg.ConfigFilePath()))
+				f.controller.openers = []visual.StreamOpener{vectorInitVisualOpener{}}
+			} else if tc.snippet != "" && !tc.raceSet {
+				patchConfig(t, f, tc.snippet, tc.prepend)
+			}
+			f.start(t)
+			if !tc.manual || tc.listed {
 				endpoint, err := localEmbeddingEndpoint(f.ctx, embedlocal.Options{SkipOllama: true})
-				require.NoError(t, err)
+				require.NoError(err)
 				named := embedlocal.Server{URL: endpoint, Model: "shared-model", Dimensions: 768, Apps: []string{sharedServerApp}}
 				f.controller.serverFor = func(app string) (embedlocal.Server, bool, error) {
-					return named, tc.useNamedServer && app == sharedServerApp, nil
+					if tc.raceSet {
+						patchConfig(t, f, tc.snippet, false)
+					}
+					return named, tc.listed && app == sharedServerApp, nil
 				}
 				f.controller.choice = func() (bool, error) { return true, nil }
-				f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
-					return embedlocal.Status{}, nil
-				}
+				f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) { return embedlocal.Status{}, nil }
 				f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
-
-				before, err := os.ReadFile(f.cfg.ConfigFilePath())
-				require.NoError(t, err)
-
-				require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-				assert.Nil(t, f.handle.vf)
-				assert.Zero(t, f.inputs.Load())
-				assert.Zero(t, f.kitInputs.Load())
-
+			}
+			before, _ := os.ReadFile(f.cfg.ConfigFilePath())
+			run := f.controller.Start
+			if tc.manual {
+				run = f.controller.Enable
+			}
+			require.NoError(run(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+			if !tc.wantEnabled {
+				assert.Nil(f.handle.vf)
+				assert.Zero(f.inputs.Load())
 				status, err := f.controller.Inspect(f.ctx)
-				require.NoError(t, err)
-				assert.False(t, status.Enabled)
-				assert.Empty(t, status.Server)
-
+				require.NoError(err)
+				assert.False(status.Enabled)
+				assert.Empty(status.Server)
 				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=orchard&mode=vector", nil)
 				req.Header.Set("Authorization", "Bearer owner")
 				req.RemoteAddr = "127.0.0.1:1234"
 				rec := httptest.NewRecorder()
 				f.server.Router().ServeHTTP(rec, req)
-				assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
-				assert.Contains(t, rec.Body.String(), "vector_not_enabled")
-
-				after, err := os.ReadFile(f.cfg.ConfigFilePath())
-				require.NoError(t, err)
-				assert.Equal(t, before, after)
-			})
-		}
-	})
-
-	t.Run("explicit false still allows manual Turn on", func(t *testing.T) {
-		f := newLocalActivationFixture(t, "")
-		file, err := os.OpenFile(f.cfg.ConfigFilePath(), os.O_APPEND|os.O_WRONLY, 0)
-		require.NoError(t, err)
-		_, err = file.WriteString("\n[vector]\nenabled = false\n")
-		require.NoError(t, errors.Join(err, file.Close()))
-		f.start(t)
-
-		require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-		require.NotNil(t, f.handle.vf)
-		assert.True(t, f.handle.vf.Cfg.Enabled)
-		snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-		require.NoError(t, err)
-		saved, err := f.cfg.ReloadConfigFile(snapshot)
-		require.NoError(t, err)
-		assert.True(t, saved.Vector.Enabled)
-	})
-
-	t.Run("manual Turn on follows the shared server again", func(t *testing.T) {
-		f := newLocalActivationFixture(t, "")
-		file, err := os.OpenFile(f.cfg.ConfigFilePath(), os.O_APPEND|os.O_WRONLY, 0)
-		require.NoError(t, err)
-		_, err = file.WriteString("\n[vector]\nenabled = false\n")
-		require.NoError(t, errors.Join(err, file.Close()))
-		f.start(t)
-		endpoint, err := localEmbeddingEndpoint(f.ctx, embedlocal.Options{SkipOllama: true})
-		require.NoError(t, err)
-		named := embedlocal.Server{URL: endpoint, Model: "shared-model", Dimensions: 768, Apps: []string{sharedServerApp}}
-		f.controller.serverFor = func(app string) (embedlocal.Server, bool, error) {
-			return named, app == sharedServerApp, nil
-		}
-		f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
-
-		require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-
-		require.NotNil(t, f.handle.vf)
-		assert.Equal(t, "shared-model", f.handle.vf.Cfg.Embeddings.Model)
-		assert.Positive(t, f.kitInputs.Load())
-		snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-		require.NoError(t, err)
-		saved, err := f.cfg.ReloadConfigFile(snapshot)
-		require.NoError(t, err)
-		assert.False(t, saved.Vector.ExplicitlyDisabled(), "the next start follows it too")
-	})
-
-	t.Run("explicit true keeps own provider over shared server", func(t *testing.T) {
-		f := newLocalActivationFixture(t, "custom-model")
-		f.start(t)
-		named := embedlocal.Server{URL: "http://127.0.0.1:4600/v1", Model: "shared-model", Dimensions: 768, Apps: []string{sharedServerApp}}
-		f.controller.serverFor = func(app string) (embedlocal.Server, bool, error) {
-			return named, app == sharedServerApp, nil
-		}
-		f.controller.choice = func() (bool, error) { return true, nil }
-
-		require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-		require.NotNil(t, f.handle.vf)
-		assert.Equal(t, "custom-model", f.handle.vf.Cfg.Embeddings.Model)
-		assert.Equal(t, vector.APIFormatOpenAI, f.handle.vf.Cfg.Embeddings.EffectiveAPIFormat())
-		assert.Zero(t, f.kitInputs.Load())
-	})
-
-	t.Run("unset enabled still follows shared server", func(t *testing.T) {
-		for _, tc := range []struct {
-			name        string
-			extraConfig string
-			removeFile  bool
-		}{
-			{name: "vector table without enabled", extraConfig: "\n[vector]\nbackend = \"sqlite-vec\"\n"},
-			{name: "missing config file", removeFile: true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				f := newLocalActivationFixture(t, "")
-				if tc.removeFile {
-					require.NoError(t, os.Remove(f.cfg.ConfigFilePath()))
-					f.controller.openers = []visual.StreamOpener{vectorInitVisualOpener{}}
-				} else if tc.extraConfig != "" {
-					file, err := os.OpenFile(f.cfg.ConfigFilePath(), os.O_APPEND|os.O_WRONLY, 0)
-					require.NoError(t, err)
-					_, err = file.WriteString(tc.extraConfig)
-					require.NoError(t, errors.Join(err, file.Close()))
+				assert.Equal(http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+				assert.Contains(rec.Body.String(), "vector_not_enabled")
+				if !tc.raceSet {
+					after, err := os.ReadFile(f.cfg.ConfigFilePath())
+					require.NoError(err)
+					assert.Equal(before, after)
 				}
-				f.start(t)
-
-				endpoint, err := localEmbeddingEndpoint(f.ctx, embedlocal.Options{SkipOllama: true})
-				require.NoError(t, err)
-				named := embedlocal.Server{URL: endpoint, Model: "shared-model", Dimensions: 768, Apps: []string{sharedServerApp}}
-				f.controller.serverFor = func(app string) (embedlocal.Server, bool, error) {
-					return named, app == sharedServerApp, nil
-				}
-				f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
-
-				require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-				require.NotNil(t, f.handle.vf)
-				assert.Equal(t, "shared-model", f.handle.vf.Cfg.Embeddings.Model)
-				assert.Equal(t, vector.APIFormatKit, f.handle.vf.Cfg.Embeddings.EffectiveAPIFormat())
-				assert.Positive(t, f.kitInputs.Load())
-			})
-		}
-	})
-
-	t.Run("concurrent explicit false during shared lookup stops activation", func(t *testing.T) {
-		f := newLocalActivationFixture(t, "")
-		f.start(t)
-
-		endpoint, err := localEmbeddingEndpoint(f.ctx, embedlocal.Options{SkipOllama: true})
-		require.NoError(t, err)
-		named := embedlocal.Server{URL: endpoint, Model: "shared-model", Dimensions: 768, Apps: []string{sharedServerApp}}
-		f.controller.serverFor = func(app string) (embedlocal.Server, bool, error) {
-			file, openErr := os.OpenFile(f.cfg.ConfigFilePath(), os.O_APPEND|os.O_WRONLY, 0)
-			require.NoError(t, openErr)
-			_, writeErr := file.WriteString("\n[vector]\nenabled = false\n")
-			require.NoError(t, errors.Join(writeErr, file.Close()))
-			return named, app == sharedServerApp, nil
-		}
-		f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
-
-		require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-		assert.Nil(t, f.handle.vf)
-		assert.Zero(t, f.inputs.Load())
-	})
+				return
+			}
+			require.NotNil(f.handle.vf)
+			assert.True(f.handle.vf.Cfg.Enabled)
+			if tc.wantModel != "" {
+				assert.Equal(tc.wantModel, f.handle.vf.Cfg.Embeddings.Model)
+			}
+			if tc.wantShared {
+				assert.Equal(vector.APIFormatKit, f.handle.vf.Cfg.Embeddings.EffectiveAPIFormat())
+				assert.Positive(f.kitInputs.Load())
+			} else if tc.model != "" {
+				assert.Equal(vector.APIFormatOpenAI, f.handle.vf.Cfg.Embeddings.EffectiveAPIFormat())
+				assert.Zero(f.kitInputs.Load())
+			}
+			if tc.manual {
+				snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+				require.NoError(err)
+				saved, err := f.cfg.ReloadConfigFile(snapshot)
+				require.NoError(err)
+				assert.False(saved.Vector.ExplicitlyDisabled(), "the next start follows it too")
+				assert.Equal(!tc.wantShared, saved.Vector.Enabled)
+			}
+		})
+	}
 }
 
 func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {

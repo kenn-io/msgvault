@@ -2262,8 +2262,12 @@ func TestLoadVectorEnabledPresence(t *testing.T) {
 		{name: "vector table without enabled", content: "[vector]\nbackend = \"sqlite-vec\"\n"},
 		{name: "multimodal disabled leaves vector enabled unset", content: "[vector.multimodal]\nenabled = false\n"},
 		{name: "explicit false", content: "[vector]\nenabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "mixed-case false", content: "[vector]\nEnabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "mixed-case table and key false", content: "[Vector]\nEnabled = false\n", wantSet: true, wantExplicitly: true},
 		{name: "dotted explicit false", content: "vector.enabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "dotted mixed-case false", content: "Vector.Enabled = false\n", wantSet: true, wantExplicitly: true},
 		{name: "explicit true", content: "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = \"test-model\"\ndimension = 384\n", wantEnabled: true, wantSet: true},
+		{name: "mixed-case true", content: "[vector]\nEnabled = true\n[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = \"test-model\"\ndimension = 384\n", wantEnabled: true, wantSet: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

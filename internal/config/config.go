@@ -1280,6 +1280,27 @@ func loadConfigFileLenient(snapshot ConfigFile, homeDir string, overrides *Runti
 	return decodeConfig(cfg, decodePath, true, homeDir != "", snapshot.Content, overrides)
 }
 
+// tomlKeyDefinedFold reports whether metadata defines a key matching path
+// case-insensitively, matching BurntSushi/toml's struct field decoding.
+func tomlKeyDefinedFold(metadata toml.MetaData, path ...string) bool {
+	for _, key := range metadata.Keys() {
+		if len(key) != len(path) {
+			continue
+		}
+		match := true
+		for i := range path {
+			if !strings.EqualFold(key[i], path[i]) {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
 func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content []byte, overrides *RuntimeOverrides) (*Config, error) {
 	cfg.configPath = path
 
@@ -1315,7 +1336,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		}
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
-	cfg.Vector.EnabledSet = metadata.IsDefined("vector", "enabled")
+	cfg.Vector.EnabledSet = tomlKeyDefinedFold(metadata, "vector", "enabled")
 	cfg.MultimodalConfigured = metadata.IsDefined("vector", "multimodal")
 	activityTimezoneSet := cfg.Activity.Timezone != ""
 	if cfg.Vector.Enabled && !metadata.IsDefined("vector", "multimodal", "provider") &&

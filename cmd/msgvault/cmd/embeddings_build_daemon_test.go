@@ -497,7 +497,7 @@ func TestManagedEmbeddingsStreamsWorkerWarnings(t *testing.T) {
 }
 
 func TestManagedEmbeddingsBuildUsesSavedRecipeAndRunningArchive(t *testing.T) {
-	for _, scenario := range []string{"saved provider", "published builtin", "explicitly disabled"} {
+	for _, scenario := range []string{"saved provider", "published builtin", "explicitly disabled", "explicitly disabled mixed case"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			cfg := config.NewDefaultConfig()
@@ -536,11 +536,13 @@ func TestManagedEmbeddingsBuildUsesSavedRecipeAndRunningArchive(t *testing.T) {
 				localEmbeddingsDir = func() (string, error) { return filepath.Join(dir, "embeddings"), nil }
 				t.Cleanup(func() { localEmbeddingEndpoint, localEmbeddingsDir = endpoint, oldDir })
 				// Omit [vector] enabled so the saved file leaves text search unset.
-				content := fmt.Sprintf("[data]\ndata_dir = %q\n[vector.preprocess]\nstrip_quotes = false\n", dir)
-				require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte(content), 0o600))
-			case "explicitly disabled":
-				content := fmt.Sprintf("[data]\ndata_dir = %q\n[vector]\nenabled = false\n", dir)
-				require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte(content), 0o600))
+				require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte(fmt.Sprintf("[data]\ndata_dir = %q\n[vector.preprocess]\nstrip_quotes = false\n", dir)), 0o600))
+			case "explicitly disabled", "explicitly disabled mixed case":
+				key := "enabled"
+				if scenario == "explicitly disabled mixed case" {
+					key = "Enabled"
+				}
+				require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte(fmt.Sprintf("[data]\ndata_dir = %q\n[vector]\n%s = false\n", dir, key)), 0o600))
 			default:
 				require.NoError(t, saved.Save())
 			}
@@ -558,7 +560,7 @@ func TestManagedEmbeddingsBuildUsesSavedRecipeAndRunningArchive(t *testing.T) {
 			t.Cleanup(func() { _ = server.Shutdown(context.WithoutCancel(t.Context())) })
 			ctx := server.WithPublishedVectorConfig(t.Context())
 			err = adapter.RunCLICommand(ctx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--full-rebuild", "--yes"}, Env: map[string]string{"TEST_EMBEDDING_KEY": "synthetic-key"}}, nil)
-			if scenario == "explicitly disabled" {
+			if strings.HasPrefix(scenario, "explicitly disabled") {
 				require.ErrorContains(t, err, "vector search not enabled")
 				assert.Empty(t, inputs)
 				return
