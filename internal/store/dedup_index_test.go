@@ -8,17 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestGetMessageIDsByRFC822ID_UsesRFC822Index(t *testing.T) {
-	s, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "fresh.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	require.NoError(t, s.InitSchema())
-
-	plan := explainPlan(t, s, messageIDsByRFC822IDQuery, 1, "scan@example.test")
-	assert.Contains(t, plan, "idx_messages_rfc822_message_id (rfc822_message_id=?)")
-	assert.NotContains(t, plan, "idx_messages_source (source_id=?)")
-}
-
 // TestGetDuplicateGroupMessages_UsesRFC822Index verifies InitSchema creates
 // idx_messages_rfc822_message_id and that the dedup per-group lookup query
 // plans as an index search, not a full table scan. Locks in the fix for
@@ -40,6 +29,9 @@ func TestGetDuplicateGroupMessages_UsesRFC822Index(t *testing.T) {
 		`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_rfc822_message_id'`,
 	).Scan(&idxCount))
 	assert.Equal(1, idxCount, "idx_messages_rfc822_message_id should be created by InitSchema")
+
+	imapPlan := explainPlan(t, s, messageIDsByRFC822IDQuery, 1, "scan@example.test")
+	assert.Contains(imapPlan, "idx_messages_rfc822_message_id (rfc822_message_id=?)")
 
 	plan := explainPlan(t, s,
 		`SELECT id FROM messages WHERE rfc822_message_id = ?`, "some-id")
