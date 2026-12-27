@@ -204,6 +204,16 @@ describe('SourcesWorkspace', () => {
       await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
       expect(screen.queryByText('Added 3 new messages from “a.mbox”.')).toBeNull();
     });
+
+    it('still says what was added when the importer exits with errors', async () => {
+      const fetchFn = api([], (url) => {
+        if (url.pathname === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Import complete (with errors).\\nResult: added=2 with_errors=true file=a.mbox\\n  Errors:         1\\n"}\n{"type":"stderr","data":"Error: import completed with 1 errors\\n"}\n{"type":"error","error":"msgvault: cli subprocess exited non-zero"}\n');
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport();
+      await screen.findByText('import completed with 1 errors');
+      screen.getByText('Added 2 new messages from “a.mbox”. The importer reported errors. See Details.');
+    });
   });
 
   it('refreshes source status after restarting the first schedule', async () => {
