@@ -6899,8 +6899,9 @@ to scope document search to a person. See
 [Docbank configuration](https://msgvault.io/docs/configuration/#search-document-text-through-docbank).
 
 Passing `--local-embeddings` switches text search to the shared local server
-even when Ollama is running. Setup prompts once before downloading missing model
-and runtime files, or accepts that download automatically with `--yes`.
+even when Ollama is running. Setup shows the size of missing model, runtime,
+and optional NVIDIA files and downloads them without asking. Without `--yes`,
+it leaves Voyage picture search alone. Run `msgvault setup providers` to enable it.
 `--dry-run` leaves downloads and configuration untouched. A matching Nomic
 message recipe keeps its index, while a different model requires
 `msgvault embeddings build --full-rebuild --yes`.

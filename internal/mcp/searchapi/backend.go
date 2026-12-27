@@ -92,6 +92,7 @@ type HybridSearchResult struct {
 	HasMore       bool
 	TookMS        int64
 	Timings       HybridSearchTimings
+	Warnings      []string
 }
 
 type HybridSearchTimings struct {

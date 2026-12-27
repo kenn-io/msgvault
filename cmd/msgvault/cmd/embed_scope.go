@@ -233,11 +233,19 @@ var localEmbeddingsDir = embedlocal.DefaultDir
 
 var localEmbeddingEndpoint = embedlocal.Endpoint
 
-var errLocalEmbeddingDownloadRequired = errors.New("local embedding download required")
+var installLocalEmbeddings = embedlocal.Install
 
-// resolveLocalVectorConfig resolves transport without changing message identity.
-// Only setup can approve downloads; runtime reuses an installed server.
+// Keep the text index open while the setup job restores a missing server.
+func runningLocalVectorConfig(ctx context.Context, cfg vector.Config) (vector.Config, error) {
+	return localVectorConfig(ctx, cfg, false)
+}
+
+// Commands without a setup job restore missing files themselves.
 func resolveLocalVectorConfig(ctx context.Context, cfg vector.Config) (vector.Config, error) {
+	return localVectorConfig(ctx, cfg, true)
+}
+
+func localVectorConfig(ctx context.Context, cfg vector.Config, install bool) (vector.Config, error) {
 	if !cfg.Enabled || !cfg.Embeddings.LocalOnly {
 		return cfg, nil
 	}
@@ -247,16 +255,14 @@ func resolveLocalVectorConfig(ctx context.Context, cfg vector.Config) (vector.Co
 		return vector.Config{}, fmt.Errorf("local embedding directory: %w", err)
 	}
 	endpoint, err := localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
+	if err != nil && !install {
+		cfg.Embeddings.Endpoint = ""
+		return cfg, nil
+	}
 	if errors.Is(err, embedlocal.ErrNotFound) {
-		installation, installErr := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, SkipGPUPacks: true, Confirm: func(context.Context, int64) (bool, error) {
-			if stockBuiltinNomic(cfg.Embeddings) {
-				return true, nil
-			}
-			return false, errLocalEmbeddingDownloadRequired
-		}})
-		if errors.Is(installErr, errLocalEmbeddingDownloadRequired) {
-			return vector.Config{}, errors.New("local embeddings need setup: run msgvault setup providers --local-embeddings")
-		}
+		installation, installErr := installLocalEmbeddings(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, SkipGPUPacks: true,
+			Confirm: func(context.Context, int64) (bool, error) { return true, nil },
+		})
 		if installErr != nil {
 			return vector.Config{}, fmt.Errorf("install local embeddings: %w", installErr)
 		}

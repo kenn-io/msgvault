@@ -1520,6 +1520,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 		apiServer.SetLocalEmbeddings(localController)
 		apiServer.StartLocalEmbeddings(localController.Start)
+		go localController.watch(ctx)
 		if eventsService != nil && eventsService.Enabled() {
 			mcpEventsDone := make(chan struct{})
 			go func() {

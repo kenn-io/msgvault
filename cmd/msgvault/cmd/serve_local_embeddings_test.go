@@ -93,6 +93,10 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 	f := &localActivationFixture{ollamaTags: model != ""}
 	dir := t.TempDir()
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == daemon.DefaultPingPath {
+			daemon.NewPingHandler(daemon.PingHandlerOptions{Service: embedlocal.Service, Version: "1"}).ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path == "/api/tags" {
 			if !f.ollamaTags {
 				http.NotFound(w, r)
@@ -144,6 +148,11 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 	}))
 	t.Cleanup(endpoint.Close)
 	f.endpoint = endpoint
+	oldInstall := installLocalEmbeddings
+	installLocalEmbeddings = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		return embedlocal.Installation{}, errors.New("download interrupted")
+	}
+	t.Cleanup(func() { installLocalEmbeddings = oldInstall })
 	oldEndpoint, oldDir := localEmbeddingEndpoint, localEmbeddingsDir
 	localEmbeddingEndpoint = func(_ context.Context, opts embedlocal.Options) (string, error) {
 		if !opts.SkipOllama && !f.ollamaTags {
@@ -235,12 +244,8 @@ func TestLocalEmbeddingsEnablesDisabledOrRetriesFailedBuiltin(t *testing.T) {
 			status, err := f.controller.Inspect(f.ctx)
 			require.NoError(err)
 			require.Equal("builtin", status.Provider)
-			require.False(status.Enabled, "missing model files must leave Turn on available")
-			if enabled {
-				assert.NotEmpty(status.Error)
-			} else {
-				assert.Empty(status.Error)
-			}
+			require.Equal(enabled, status.Enabled)
+			assert.Empty(status.Error)
 			before, err := os.ReadFile(f.cfg.ConfigFilePath())
 			require.NoError(err)
 			localEmbeddingEndpoint = fixtureEndpoint
@@ -740,11 +745,14 @@ func TestLocalEmbeddingsTurnsOnDisabledBuiltinAfterStartupFailure(t *testing.T) 
 	f := newLocalActivationFixture(t, "nomic-embed-text")
 	f.useBuiltin(t)
 	endpoint := localEmbeddingEndpoint
-	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "", embedlocal.ErrNotFound }
+	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) {
+		return "", errors.New("server lookup failed")
+	}
 	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
 	require.True(t, f.handle.WaitContext(t.Context()))
 	f.controller.handle = f.handle
-	require.Nil(t, f.handle.vf)
+	require.NotNil(t, f.handle.vf)
+	require.Empty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
 	localEmbeddingEndpoint = endpoint
 	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
@@ -753,6 +761,7 @@ func TestLocalEmbeddingsTurnsOnDisabledBuiltinAfterStartupFailure(t *testing.T) 
 	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 	require.NotNil(t, f.handle.vf)
 	assert.True(t, f.handle.vf.Cfg.Embeddings.LocalOnly)
+	assert.Equal(t, f.endpoint.URL+"/v1", f.handle.vf.Cfg.Embeddings.Endpoint)
 	snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	loaded, err := f.cfg.ReloadConfigFile(snapshot)
@@ -763,7 +772,9 @@ func TestLocalEmbeddingsTurnsOnDisabledBuiltinAfterStartupFailure(t *testing.T) 
 		f := newLocalActivationFixture(t, "nomic-embed-text")
 		f.useBuiltin(t)
 		endpoint := localEmbeddingEndpoint
-		localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "", embedlocal.ErrNotFound }
+		localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) {
+			return "", errors.New("server lookup failed")
+		}
 		f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
 		require.True(t, f.handle.WaitContext(t.Context()))
 		f.controller.handle = f.handle
@@ -775,7 +786,7 @@ func TestLocalEmbeddingsTurnsOnDisabledBuiltinAfterStartupFailure(t *testing.T) 
 		before := strings.Replace(string(written.Content), "nomic-embed-text", "custom-model", 1)
 		require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), []byte(before), 0o600))
 		require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "requires openai format and a built-in text model at its width")
-		assert.Nil(t, f.handle.vf)
+		assert.Empty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
 		after, err := os.ReadFile(f.cfg.ConfigFilePath())
 		require.NoError(t, err)
 		assert.Equal(t, before, string(after))
@@ -786,11 +797,14 @@ func TestLocalEmbeddingsRetryRespectsDisableDuringDownload(t *testing.T) {
 	f := newLocalActivationFixture(t, "nomic-embed-text")
 	f.useBuiltin(t)
 	endpoint := localEmbeddingEndpoint
-	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "", embedlocal.ErrNotFound }
+	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) {
+		return "", errors.New("server lookup failed")
+	}
 	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
 	require.True(t, f.handle.WaitContext(t.Context()))
 	f.controller.handle = f.handle
-	require.Nil(t, f.handle.vf)
+	require.NotNil(t, f.handle.vf)
+	require.Empty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
 	localEmbeddingEndpoint = endpoint
 	install := f.controller.install
 	f.controller.install = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
@@ -803,7 +817,7 @@ func TestLocalEmbeddingsRetryRespectsDisableDuringDownload(t *testing.T) {
 	err := f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {})
 	var conflict localEmbeddingsConflictError
 	require.ErrorAs(t, err, &conflict)
-	assert.Nil(t, f.handle.vf)
+	assert.Empty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
 	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	loaded, err := f.cfg.ReloadConfigFile(snapshot)
@@ -905,16 +919,277 @@ func startupTestFingerprint(t *testing.T, f *localActivationFixture, named *embe
 	return next.Vector.GenerationFingerprint()
 }
 
+func TestLocalEmbeddingsRestoreGranite(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.start(t)
+	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	<-f.scheduler.Stop().Done()
+	require.NoError(t, f.server.Shutdown(f.ctx))
+	f.handle.CloseFeatures(f.state.logger)
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	f.cfg, err = f.cfg.ReloadConfigFile(snapshot)
+	require.NoError(t, err)
+	f.cfg.Server.APIKey = "owner"
+	f.initDaemon(t)
+	endpoint := localEmbeddingEndpoint
+	missing := true
+	localEmbeddingEndpoint = func(ctx context.Context, opts embedlocal.Options) (string, error) {
+		if missing {
+			return "", embedlocal.ErrNotFound
+		}
+		return endpoint(ctx, opts)
+	}
+	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+	require.True(t, f.handle.WaitContext(t.Context()))
+	f.controller.handle = f.handle
+	require.NotNil(t, f.handle.vf)
+	require.Empty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
+	for _, mode := range []string{"auto", "vector", "hybrid"} {
+		t.Run(mode, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(f.ctx, http.MethodGet, "/api/v1/search?q=orchard&mode="+mode, nil)
+			req.Header.Set("Authorization", "Bearer owner")
+			req.RemoteAddr = "127.0.0.1:1234"
+			w := httptest.NewRecorder()
+			f.server.Router().ServeHTTP(w, req)
+			if mode != "vector" {
+				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				assert.Contains(t, w.Body.String(), "Orchard")
+				if mode == "hybrid" {
+					var body struct {
+						Warnings []string `json:"warnings"`
+					}
+					require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+					assert.Contains(t, strings.Join(body.Warnings, " "), "being restored")
+				} else {
+					var body api.SearchResult
+					require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+					assert.Equal(t, "fts", body.Mode)
+					assert.Equal(t, "embedding_unavailable", body.FallbackReason)
+				}
+			} else {
+				require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+			}
+		})
+	}
+	filesMissing := false
+	f.controller.inspect = func(_ context.Context, opts embedlocal.Options) (embedlocal.Status, error) {
+		if filesMissing {
+			assert.True(t, opts.SkipOllama)
+			assert.Equal(t, embedlocal.Granite30MModel, opts.Model)
+			return embedlocal.Status{DownloadBytes: 290000000}, nil
+		}
+		return embedlocal.Status{}, nil
+	}
+	f.controller.install = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		release, ok := f.controller.gate.BeginWorkContext(ctx)
+		require.True(t, ok)
+		release()
+		assert.Equal(t, embedlocal.Granite30MModel, opts.Model)
+		assert.True(t, opts.SkipGPUPacks)
+		missing, filesMissing = false, false
+		return embedlocal.Installation{Executable: "restored"}, nil
+	}
+	require.True(t, f.controller.repairNeeded(f.ctx))
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	assert.False(t, f.controller.repairNeeded(f.ctx))
+	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
+	require.NoError(t, err)
+	assert.NotEmpty(t, results)
+
+	t.Run("files deleted while server stays up", func(t *testing.T) {
+		filesMissing = true
+		require.True(t, f.controller.repairNeeded(f.ctx))
+		require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+		assert.False(t, filesMissing)
+	})
+
+	building, err := f.handle.vf.Backend.CreateGeneration(f.ctx, "other", 384, "unfinished")
+	require.NoError(t, err)
+	moved := httptest.NewServer(f.endpoint.Config.Handler)
+	t.Cleanup(moved.Close)
+	f.endpoint.Close()
+	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return moved.URL + "/v1", nil }
+	f.controller.install = installLocalEmbeddings
+	require.ErrorContains(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), "download interrupted")
+	f.controller.install = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		return embedlocal.Installation{}, nil
+	}
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	assert.Equal(t, moved.URL+"/v1", f.handle.vf.Cfg.Embeddings.Endpoint)
+	assert.Empty(t, f.runner.calls)
+	pending, err := f.handle.vf.Backend.BuildingGeneration(f.ctx)
+	require.NoError(t, err)
+	require.NotNil(t, pending)
+	assert.Equal(t, building, pending.ID)
+}
+
+func TestLocalEmbeddingsFollowDownload(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	_, err = config.EditConfigFile(f.cfg.ConfigFilePath(), file.ETag, []config.Edit{{Key: "vector.enabled", Remove: true}})
+	require.NoError(t, err)
+	f.editSettings(t, config.TableEdit{Path: []string{"vector", "multimodal"}, Values: map[string]any{"enabled": true, "provider": "builtin"}})
+	f.cfg.Server.APIKey = "owner"
+	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler, vectorInitVisualOpener{})
+	require.True(t, f.handle.WaitContext(f.ctx))
+	_, detail := f.server.VectorStatus()
+	require.NotNil(t, f.handle.vf, detail)
+	require.NotNil(t, f.handle.vf.Visual)
+	f.controller.handle = f.handle
+	f.controller.choice = func() (bool, error) { return true, nil }
+	f.server.SetLocalEmbeddings(f.controller)
+	install := f.controller.install
+	started, resume := make(chan struct{}), make(chan struct{})
+	f.controller.install = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		opts.Progress(0, 10)
+		close(started)
+		select {
+		case <-resume:
+			return embedlocal.Installation{}, errors.New("offline")
+		case <-ctx.Done():
+			return embedlocal.Installation{}, ctx.Err()
+		}
+	}
+	done := make(chan error, 1)
+	f.server.StartLocalEmbeddings(func(ctx context.Context, report func(api.LocalEmbeddingsStatus)) error {
+		err := f.controller.Start(ctx, report)
+		done <- err
+		return err
+	})
+	select {
+	case <-started:
+	case err := <-done:
+		require.FailNow(t, "download did not start", "%v", err)
+	}
+	release, ok := f.controller.gate.BeginWorkContext(f.ctx)
+	require.True(t, ok)
+	release()
+	req := httptest.NewRequestWithContext(f.ctx, http.MethodGet, "/api/v1/search?q=orchard&mode=vector", nil)
+	req.Header.Set("Authorization", "Bearer owner")
+	req.RemoteAddr = "127.0.0.1:1234"
+	w := httptest.NewRecorder()
+	f.server.Router().ServeHTTP(w, req)
+	req.URL.RawQuery = "q=orchard&mode=hybrid"
+	keyword := httptest.NewRecorder()
+	f.server.Router().ServeHTTP(keyword, req)
+	close(resume)
+	require.ErrorContains(t, <-done, "offline")
+	t.Run("hybrid", func(t *testing.T) {
+		require.Equal(t, http.StatusOK, keyword.Code, keyword.Body.String())
+		var body struct {
+			Results []api.MessageSummary `json:"results"`
+		}
+		require.NoError(t, json.Unmarshal(keyword.Body.Bytes(), &body))
+		require.Len(t, body.Results, 1)
+		assert.Equal(t, "Orchard", body.Results[0].Subject)
+	})
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	assert.Contains(t, w.Body.String(), "vector_initializing")
+	assert.Contains(t, w.Body.String(), "downloading")
+	require.True(t, f.controller.repairNeeded(f.ctx))
+	f.controller.install = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+		require.NoError(t, err)
+		_, err = config.EditConfigFile(f.cfg.ConfigFilePath(), file.ETag, []config.Edit{{Key: "vector.enabled", Value: false}})
+		require.NoError(t, err)
+		return install(ctx, opts)
+	}
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	assert.False(t, f.handle.vf.Cfg.Enabled)
+	assert.False(t, f.controller.repairNeeded(f.ctx))
+}
+
+func TestNomicRepairFailureStillMigrates(t *testing.T) {
+	f := stockNomicFixture(t)
+	endpoint := localEmbeddingEndpoint
+	localEmbeddingEndpoint = func(ctx context.Context, opts embedlocal.Options) (string, error) {
+		if opts.Model == setupNomicTextModel {
+			return "", embedlocal.ErrNotFound
+		}
+		return endpoint(ctx, opts)
+	}
+	install := f.controller.install
+	f.controller.install = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		if opts.Model == setupNomicTextModel {
+			return embedlocal.Installation{}, errors.New("missing Nomic")
+		}
+		return install(ctx, opts)
+	}
+	require.ErrorContains(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), "missing Nomic")
+	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+}
+
+func TestLocalEmbeddingsWatch(t *testing.T) {
+	for _, disable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disable=%t", disable), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newLocalActivationFixture(t, setupNomicTextModel)
+				f.endpoint.Close() // A real listener prevents the virtual clock from advancing.
+				f.useBuiltin(t)
+				endpoint := localEmbeddingEndpoint
+				localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "", embedlocal.ErrNotFound }
+				f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+				require.True(t, f.handle.WaitContext(f.ctx))
+				require.NotNil(t, f.handle.vf)
+				f.controller.handle = f.handle
+				f.server.SetLocalEmbeddings(f.controller)
+				f.controller.runner = migrationRunnerFunc(func(context.Context, api.CLIRunRequest, func(api.CLIRunEvent) error) error { return nil })
+				f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) { return embedlocal.Status{}, nil }
+				f.controller.install = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
+					f.installs++
+					if f.installs == 3 {
+						localEmbeddingEndpoint = endpoint
+						return embedlocal.Installation{Executable: "restored"}, nil
+					}
+					return embedlocal.Installation{}, errors.New("disk full")
+				}
+				ctx, cancel := context.WithCancel(f.ctx)
+				defer cancel()
+				go f.controller.watch(ctx)
+				synctest.Wait()
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				require.Equal(t, 1, f.installs)
+				if disable {
+					snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+					require.NoError(t, err)
+					_, err = config.EditConfigFile(f.cfg.ConfigFilePath(), snapshot.ETag, []config.Edit{{Key: "vector.enabled", Value: false}})
+					require.NoError(t, err)
+				}
+				for minute := 0; minute < 7 && f.installs < 3; minute++ {
+					time.Sleep(time.Minute)
+					synctest.Wait()
+				}
+				if disable {
+					assert.Equal(t, 1, f.installs)
+					assert.Empty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
+					return
+				}
+				require.NotNil(t, f.handle.vf)
+				require.NotEmpty(t, f.handle.vf.Cfg.Embeddings.Endpoint)
+				assert.Equal(t, 3, f.installs)
+				localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "", embedlocal.ErrNotFound }
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				assert.Equal(t, 4, f.installs)
+			})
+		})
+	}
+}
+
 func TestLocalEmbeddingsStart(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                        string
-		choice, missing, configured, wantBuild                      bool
+		choice, missing, disabled, configured, wantBuild            bool
 		active, building, activeMismatch, buildingMismatch, resumes bool
 		detail                                                      string
 	}{
-		{name: "installed and chosen", choice: true, wantBuild: true},
+		{name: "late choice after failed download", wantBuild: true},
 		{name: "no choice"},
-		{name: "missing files", choice: true, missing: true},
+		{name: "disabled missing", choice: true, disabled: true, missing: true},
+		{name: "missing files", choice: true, missing: true, wantBuild: true},
 		{name: "configured provider", choice: true, configured: true},
 		{name: "matching unfinished", choice: true, building: true, resumes: true},
 		{name: "matching active and incompatible unfinished", choice: true, active: true, building: true, buildingMismatch: true},
@@ -925,6 +1200,21 @@ func TestLocalEmbeddingsStart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLocalActivationFixture(t, "")
+			if !tc.disabled {
+				snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+				require.NoError(t, err)
+				_, err = config.EditConfigFile(f.cfg.ConfigFilePath(), snapshot.ETag, []config.Edit{{Key: "vector.enabled", Remove: true}})
+				require.NoError(t, err)
+			}
+			if tc.missing {
+				endpoint := localEmbeddingEndpoint
+				localEmbeddingEndpoint = func(ctx context.Context, opts embedlocal.Options) (string, error) {
+					if f.installs == 0 {
+						return "", embedlocal.ErrNotFound
+					}
+					return endpoint(ctx, opts)
+				}
+			}
 			if tc.configured || tc.active || tc.building {
 				file, err := os.OpenFile(f.cfg.ConfigFilePath(), os.O_APPEND|os.O_WRONLY, 0)
 				require.NoError(t, err)
@@ -973,6 +1263,16 @@ func TestLocalEmbeddingsStart(t *testing.T) {
 			}
 			f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 			switch tc.name {
+			case "late choice after failed download":
+				require.Nil(t, f.handle.vf)
+				require.False(t, f.controller.repairNeeded(f.ctx))
+				tc.choice = true
+				require.True(t, f.controller.repairNeeded(f.ctx))
+				install := f.controller.install
+				f.controller.install = installLocalEmbeddings
+				require.ErrorContains(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), "download interrupted")
+				require.True(t, f.controller.repairNeeded(f.ctx))
+				f.controller.install = install
 			case "initialization":
 				f.server.SetVectorInitError(errors.New(tc.detail))
 			case "transport":
@@ -1017,6 +1317,7 @@ func TestLocalEmbeddingsStart(t *testing.T) {
 					assert.Positive(t, f.inputs.Load())
 				} else if tc.wantBuild {
 					require.NotNil(t, f.handle.vf)
+					assert.True(t, f.handle.vf.Cfg.Enabled)
 					active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
 					require.NoError(t, err)
 					assert.Equal(t, f.handle.vf.Cfg.GenerationFingerprint(), active.Fingerprint)
@@ -1028,7 +1329,11 @@ func TestLocalEmbeddingsStart(t *testing.T) {
 			after, err := os.ReadFile(f.cfg.ConfigFilePath())
 			require.NoError(t, err)
 			assert.Equal(t, before, after)
-			assert.Zero(t, f.installs)
+			if tc.disabled || !tc.choice || tc.configured {
+				assert.Zero(t, f.installs)
+			} else if tc.wantBuild {
+				assert.Equal(t, 1, f.installs)
+			}
 		})
 	}
 }
@@ -1050,6 +1355,9 @@ func stockNomicFixture(t *testing.T) *localActivationFixture {
 	require.NoError(t, err)
 	f.state.cfg = f.cfg
 	f.start(t)
+	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
+		return embedlocal.Status{}, nil
+	}
 	return f
 }
 
@@ -1295,9 +1603,7 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	dir, err := localEmbeddingsDir()
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(dir, 0700))
-	ping := httptest.NewServer(daemon.NewPingHandler(daemon.PingHandlerOptions{Service: embedlocal.Service, Version: "1"}))
-	t.Cleanup(ping.Close)
-	ep, err := daemon.ParseEndpoint(ping.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+	ep, err := daemon.ParseEndpoint(f.endpoint.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
 	require.NoError(t, err)
 	_, err = (daemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(daemon.NewRuntimeRecord(embedlocal.Service, "1", ep))
 	require.NoError(t, err)
@@ -1459,6 +1765,75 @@ func TestGraniteMigrationRecoversInterruptedActivation(t *testing.T) {
 			assert.Empty(t, marker)
 		})
 	}
+}
+
+func TestGraniteMigrationFromOllama(t *testing.T) {
+	f := stockNomicFixture(t)
+	path := f.cfg.ConfigFilePath()
+	snapshot, err := config.ReadConfigFile(path)
+	require.NoError(t, err)
+	const endpoint = "http://localhost:11434/v1"
+	saved, err := config.EditConfigTables(path, snapshot.ETag, []config.TableEdit{
+		{Path: []string{"vector", "embeddings"}, Values: map[string]any{"endpoint": endpoint, "local_only": false}},
+		{Path: []string{"vector", "people"}, Values: map[string]any{"enabled": true, "retention_posture": "zero_data_retention", "training_posture": "no_training"}},
+	})
+	require.NoError(t, err)
+	loaded, err := f.cfg.ReloadConfigFile(saved)
+	require.NoError(t, err)
+	if !stockBuiltinNomic(loaded.Vector.Embeddings) {
+		t.Skip("no built-in bundle on this platform")
+	}
+	profile, err := loaded.Vector.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, profile)
+	require.NoError(t, err)
+	_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
+	require.NoError(t, err)
+	f.controller.runner = migrationRunnerFunc(func(ctx context.Context, _ api.CLIRunRequest, _ func(api.CLIRunEvent) error) error {
+		require.NoError(t, api.BeforeActivation(ctx)(ctx))
+		return errors.New("activation failed")
+	})
+	report := func(api.LocalEmbeddingsStatus) {}
+	require.ErrorContains(t, f.controller.Start(f.ctx, report), "activation failed")
+	_, restored, err := f.controller.settledSettings(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, endpoint, restored.Vector.Embeddings.Endpoint)
+	assert.False(t, restored.Vector.Embeddings.LocalOnly)
+	f.controller.runner = f.runner
+	require.NoError(t, f.controller.Start(f.ctx, report))
+	_, migrated, err := f.controller.settledSettings(f.ctx)
+	require.NoError(t, err)
+	assert.True(t, migrated.Vector.Embeddings.LocalOnly)
+	assert.Empty(t, migrated.Vector.Embeddings.Endpoint)
+	local, err := migrated.Vector.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	active, err := f.store.HasActivePersonSemanticEmbeddingConsent(f.ctx, local.Fingerprint)
+	require.NoError(t, err)
+	assert.True(t, active)
+
+	// The index activated, but the old settings were restored from a backup.
+	<-f.scheduler.Stop().Done()
+	require.NoError(t, f.server.Shutdown(f.ctx))
+	f.handle.CloseFeatures(f.state.logger)
+	require.NoError(t, os.WriteFile(path, saved.Content, 0o600))
+	f.cfg = loaded
+	f.initDaemon(t)
+	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+	require.True(t, f.handle.WaitContext(f.ctx))
+	f.controller.handle = f.handle
+	lookup := localEmbeddingEndpoint
+	installs := f.installs
+	localEmbeddingEndpoint = func(ctx context.Context, opts embedlocal.Options) (string, error) {
+		if f.installs == installs {
+			return "", embedlocal.ErrNotFound
+		}
+		return lookup(ctx, opts)
+	}
+	require.NoError(t, f.controller.Start(f.ctx, report))
+	assert.Equal(t, installs+1, f.installs)
+	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
+	require.NoError(t, err)
+	assert.NotEmpty(t, results)
 }
 
 func TestGraniteMigrationRefusesNewerIndex(t *testing.T) {

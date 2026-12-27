@@ -279,6 +279,38 @@ func TestSearchCmd_HybridModeUsesConfiguredRemoteHTTP(t *testing.T) {
 	assert.Contains(out, `"accelerator": "vec1_ivf_opq"`, "accelerator path")
 }
 
+func TestSearchCmdHybridWarnings(t *testing.T) {
+	const warning = "Showing keyword matches only."
+	srv := vectorSearchHTTPDaemon(t, func(w http.ResponseWriter, _ *http.Request) {
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"results": []any{}, "warnings": []string{warning}}))
+	})
+	for _, asJSON := range []bool{false, true} {
+		t.Run("json="+strconv.FormatBool(asJSON), func(t *testing.T) {
+			ctx, restore := configureVectorSearchHTTPTest(t, t.TempDir(), false, srv.URL)
+			defer restore()
+			root := newTestRootCmd()
+			root.SetContext(ctx)
+			root.AddCommand(searchCmd)
+			root.SetArgs([]string{"search", "--mode", "hybrid", "--json=" + strconv.FormatBool(asJSON), "lunch"})
+			var stderr bytes.Buffer
+			root.SetErr(&stderr)
+			done := captureStdout(t)
+			err := root.Execute()
+			out := done()
+			require.NoError(t, err)
+			if asJSON {
+				var response struct {
+					Warnings []string `json:"warnings"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(out), &response))
+				assert.Equal(t, []string{warning}, response.Warnings)
+			} else {
+				assert.Contains(t, stderr.String(), "Warning: "+warning)
+			}
+		})
+	}
+}
+
 // A configured non-active deletion scope must not reach the vector and hybrid
 // paths, which reject any scope but active.
 func TestSearchCmd_ConfiguredDeletionScopeKeepsSemanticModesActive(t *testing.T) {

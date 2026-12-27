@@ -534,6 +534,7 @@ type hybridSearchResponse struct {
 	ScopeLabel            string                  `json:"scope_label,omitempty"`
 	ScopeSourceCount      int                     `json:"scope_source_count,omitzero"`
 	Results               []hybridSearchItem      `json:"results"`
+	Warnings              []string                `json:"warnings,omitempty"`
 }
 
 type hybridSearchTimings struct {
@@ -1441,33 +1442,8 @@ func (s *Server) executeFTSSearch(
 	offset, page, pageSize int,
 	responseMode, fallbackReason string,
 ) {
-	var (
-		messages []store.APIMessage
-		total    int64
-		err      error
-	)
-	if !parsedQuery.IsEmpty() || parsedQuery.HasOperators() {
-		if searcher, ok := s.store.(ctxMessageSearcher); ok {
-			messages, total, err = searcher.SearchMessagesQueryContext(r.Context(), parsedQuery, offset, pageSize)
-		} else {
-			messages, total, err = s.store.SearchMessagesQuery(parsedQuery, offset, pageSize)
-		}
-	}
-	if err != nil {
-		if s.writeIfContextError(w, err) {
-			return
-		}
-		s.logger.Error("search failed", "query", searchText, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Search failed")
-		return
-	}
-
-	summaries := make([]MessageSummary, len(messages))
-	for i, m := range messages {
-		summaries[i] = toMessageSummary(m)
-	}
-
-	if !s.maskMessageSummaries(w, r, summaries, nil) {
+	summaries, total, ok := s.searchSummaries(w, r, searchText, parsedQuery, offset, pageSize)
+	if !ok {
 		return
 	}
 	writeJSON(w, http.StatusOK, SearchResult{
@@ -1481,6 +1457,35 @@ func (s *Server) executeFTSSearch(
 		PageSize:       pageSize,
 		Messages:       summaries,
 	})
+}
+
+func (s *Server) searchSummaries(
+	w http.ResponseWriter, r *http.Request, text string, parsed *search.Query, offset, limit int,
+) ([]MessageSummary, int64, bool) {
+	var (
+		messages []store.APIMessage
+		total    int64
+		err      error
+	)
+	if !parsed.IsEmpty() || parsed.HasOperators() {
+		if searcher, ok := s.store.(ctxMessageSearcher); ok {
+			messages, total, err = searcher.SearchMessagesQueryContext(r.Context(), parsed, offset, limit)
+		} else {
+			messages, total, err = s.store.SearchMessagesQuery(parsed, offset, limit)
+		}
+	}
+	if err != nil {
+		if !s.writeIfContextError(w, err) {
+			s.logger.Error("search failed", "query", text, "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Search failed")
+		}
+		return nil, 0, false
+	}
+	summaries := make([]MessageSummary, len(messages))
+	for i, m := range messages {
+		summaries[i] = toMessageSummary(m)
+	}
+	return summaries, total, s.maskMessageSummaries(w, r, summaries, nil)
 }
 
 func parseSearchQueryRequest(r *http.Request, queryText string) *search.Query {
@@ -1556,6 +1561,10 @@ func autoFallbackFilterMessage(param, fallbackReason string, scopeErr error) str
 // from silently widening the result set. Agent grants never reach mode=auto.
 var autoFallbackRejectedFilterParamNames = append(slices.Clone(semanticSearchStructuredFilterParamNames), "source_ids")
 
+func writeLocalModelUnavailable(w http.ResponseWriter) {
+	writeError(w, http.StatusServiceUnavailable, "embedding_unavailable", "the local search model is unavailable and being restored")
+}
+
 // handleHybridSearch runs vector or hybrid search via the configured
 // hybrid engine. Returns 503 when the engine is not configured or the
 // index is stale/building; otherwise returns RRF-ranked hits hydrated
@@ -1569,7 +1578,7 @@ func (s *Server) handleHybridSearch(
 ) {
 	hybridEngine, backend, vectorCfg := s.vectorComponents()
 	if hybridEngine == nil {
-		s.writeVectorUnavailable(w)
+		s.answerWithoutTextSearch(w, r, q, parsed, structuredFilter.ConversationID, mode, offset, pageSize, scope)
 		return
 	}
 	ctx := r.Context()
@@ -1597,6 +1606,41 @@ func (s *Server) handleHybridSearch(
 		mode, explain, offset, pageSize, includeMatches, minScore,
 		scope, start, false,
 	)
+}
+
+// answerWithoutTextSearch answers a hybrid search with keyword matches while
+// the local model downloads. It reports vector search unavailable for any other
+// request, including one with a filter that word search cannot apply.
+func (s *Server) answerWithoutTextSearch(
+	w http.ResponseWriter, r *http.Request, q string, parsed *search.Query,
+	conversationID *int64, mode string, offset, pageSize int, scope cliScope,
+) {
+	_, filtered := firstPresentQueryParam(r, autoFallbackRejectedFilterParamNames)
+	if mode != exploreSearchModeHybrid || filtered || len(parsed.TextTerms) == 0 || !s.downloadingTextModel() {
+		s.writeVectorUnavailable(w)
+		return
+	}
+	start := time.Now()
+	parsed = query.MergeFilterIntoQuery(parsed, query.MessageFilter{ConversationID: conversationID})
+	summaries, total, ok := s.searchSummaries(w, r, q, parsed, offset, pageSize)
+	if !ok {
+		return
+	}
+	items := make([]hybridSearchItem, len(summaries))
+	for i, summary := range summaries {
+		items[i] = hybridSearchItem{MessageSummary: summary}
+	}
+	writeJSON(w, http.StatusOK, hybridSearchResponse{
+		Query:            q,
+		Mode:             mode,
+		Returned:         len(items),
+		HasMore:          int64(offset+len(items)) < total,
+		ScopeLabel:       scope.displayName(),
+		ScopeSourceCount: len(scope.sourceIDs()),
+		TookMS:           time.Since(start).Milliseconds(),
+		Results:          items,
+		Warnings:         []string{"The local search model is downloading and being restored; showing keyword matches only."},
+	})
 }
 
 // buildHybridFilter resolves the vector filter for a hybrid query and writes an
@@ -1683,13 +1727,12 @@ func (s *Server) executeHybridSearch(
 
 	scoped := !filter.IsEmpty()
 	hits, meta, err := hybridEngine.Search(searchCtx, req)
+	if err == nil && allowFallback && len(meta.Warnings) > 0 {
+		return "embedding_unavailable", false
+	}
 	if err != nil {
-		phase := meta.FailedPhase
-		if phase == "" {
-			phase = "retrieval"
-		}
 		diag := SearchPhaseDiagnostics{
-			Phase:            phase,
+			Phase:            cmp.Or(meta.FailedPhase, "retrieval"),
 			Accelerator:      meta.Accelerator,
 			TookMS:           time.Since(start).Milliseconds(),
 			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
@@ -1714,6 +1757,8 @@ func (s *Server) executeHybridSearch(
 		case errors.Is(err, vector.ErrNotEnabled):
 			writeError(w, http.StatusServiceUnavailable, "vector_not_enabled",
 				"vector search is not configured")
+		case vectorCfg.Embeddings.LocalOnly && errors.Is(err, vector.ErrEmbeddingUnavailable):
+			writeLocalModelUnavailable(w)
 		case errors.Is(err, vector.ErrIndexStale):
 			s.writeIndexStale(reqCtx, w, err)
 		case errors.Is(err, vector.ErrIndexBuilding):
@@ -1854,7 +1899,7 @@ func (s *Server) executeHybridSearch(
 			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
 			HydrationMS:      hydrationDuration.Milliseconds(),
 		},
-		Results: items,
+		Results: items, Warnings: meta.Warnings,
 	})
 	return "", true
 }

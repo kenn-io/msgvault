@@ -543,11 +543,17 @@ func TestNemotronDocbankFileHit(t *testing.T) {
 }
 
 func TestNemotronRecoveryPreservesRotatedKey(t *testing.T) {
-	for _, phase := range []string{"disabled", "before activation", "retry fails", "after activation"} {
+	for _, phase := range []string{"disabled", "before activation", "retry fails", "missing built-in", "after activation"} {
 		t.Run(phase, func(t *testing.T) {
 			f := newLocalActivationFixture(t, "previous")
 			f.editSettings(t, config.TableEdit{Path: []string{"vector", "embed", "schedule"}, Values: map[string]any{"cron": setupEmbedCron}})
-			putTextCredential(t, f.cfg, f.endpoint.URL)
+			if phase == "missing built-in" {
+				f.editSettings(t, config.TableEdit{Path: []string{"vector", "embeddings"}, Values: map[string]any{
+					"model": setupNomicTextModel, "local_only": true, "endpoint": "",
+				}})
+			} else {
+				putTextCredential(t, f.cfg, f.endpoint.URL)
+			}
 			f.start(t)
 			requestNemotron(t, f, f.endpoint.URL)
 			dir := f.cfg.TokensDir()
@@ -585,6 +591,15 @@ func TestNemotronRecoveryPreservesRotatedKey(t *testing.T) {
 			f.controller.handle = f.handle
 			require.True(t, f.handle.WaitContext(f.ctx))
 			assert.False(t, f.scheduler.IsJobScheduled(jobctx.ScheduledEmbeddingLabel))
+			if phase == "missing built-in" {
+				localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "", embedlocal.ErrNotFound }
+				require.ErrorContains(t, start(), "cannot switch a built-in provider with a stored embedding key")
+				published, ok := api.PublishedVectorConfig(f.server.WithPublishedVectorConfig(f.ctx))
+				require.True(t, ok)
+				assert.Equal(t, setupNomicTextModel, published.Embeddings.Model)
+				assert.Empty(t, published.Embeddings.Endpoint)
+				return
+			}
 			if phase == "retry fails" {
 				f.runner.buildErr = errors.New("server unavailable")
 				require.ErrorIs(t, start(), f.runner.buildErr)

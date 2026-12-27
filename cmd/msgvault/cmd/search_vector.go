@@ -106,6 +106,11 @@ func runHybridSearch(cmd *cobra.Command, queryStr, mode string, explain bool) (r
 	if searchJSON {
 		return outputHybridResultsJSON(resp, explain)
 	}
+	for _, warning := range resp.Warnings {
+		if _, err := fmt.Fprintln(cmd.ErrOrStderr(), "Warning:", warning); err != nil {
+			return fmt.Errorf("write search warning: %w", err)
+		}
+	}
 	defer func() {
 		for _, hint := range semanticMoreResultsHints(resp) {
 			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Hint: "+hint["message"])
@@ -246,6 +251,9 @@ func outputHybridResultsJSON(resp *daemonclient.CLIHybridSearch, explain bool) e
 		"took_ms":        resp.TookMS,
 		"timings":        resp.Timings,
 		"results":        rows,
+	}
+	if len(resp.Warnings) > 0 {
+		output["warnings"] = resp.Warnings
 	}
 	if resp.Accelerator != "" {
 		output["accelerator"] = resp.Accelerator

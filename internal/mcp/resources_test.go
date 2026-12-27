@@ -635,14 +635,15 @@ func TestMCPInternalErrorIsolationMapsOnlyKnownDaemonVectorCodes(t *testing.T) {
 
 func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 	tests := []struct {
-		name   string
-		path   string
-		code   string
-		status int
-		tool   string
-		args   map[string]any
-		want   string
-		opts   func(*daemonclient.Client) ServeOptions
+		name          string
+		publicMessage string
+		path          string
+		code          string
+		status        int
+		tool          string
+		args          map[string]any
+		want          string
+		opts          func(*daemonclient.Client) ServeOptions
 	}{
 		{
 			name: "body invalid query", path: "/api/v1/search/deep", code: "invalid_query",
@@ -689,10 +690,19 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 			},
 		},
 		{
-			name: "hybrid vector initializing", path: "/api/v1/search", code: "vector_initializing",
+			name: "model downloading", path: "/api/v1/search", code: "vector_initializing",
 			status: http.StatusServiceUnavailable, tool: messages.ToolSemanticSearchMessages,
-			args: map[string]any{"query": "needle", "mode": messages.SearchModeHybrid},
-			want: "vector_initializing: vector search is still initializing",
+			args:          map[string]any{"query": "needle", "mode": messages.SearchModeHybrid},
+			publicMessage: "the local search model is downloading",
+			opts: func(client *daemonclient.Client) ServeOptions {
+				return ServeOptions{Engine: &querytest.MockEngine{}, HybridSearcher: task4DaemonHybridErrorSearcher{client}}
+			},
+		},
+		{
+			name: "model unavailable", path: "/api/v1/search", code: "embedding_unavailable",
+			status: http.StatusServiceUnavailable, tool: messages.ToolSemanticSearchMessages,
+			args:          map[string]any{"query": "needle", "mode": messages.SearchModeHybrid},
+			publicMessage: "the local search model is unavailable and being restored",
 			opts: func(client *daemonclient.Client) ServeOptions {
 				return ServeOptions{Engine: &querytest.MockEngine{}, HybridSearcher: task4DaemonHybridErrorSearcher{client}}
 			},
@@ -765,7 +775,12 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 			checks := assert.New(t)
 			must := require.New(t)
 			privateMessage := "daemon-private-" + strings.ReplaceAll(test.name, " ", "-")
-			client := task4DaemonErrorClient(t, test.path, test.code, privateMessage, test.status)
+			message := privateMessage
+			if test.publicMessage != "" {
+				message = test.publicMessage
+				test.want = test.code + ": " + message
+			}
+			client := task4DaemonErrorClient(t, test.path, test.code, message, test.status)
 			response, raw := task4RawRequest(
 				t,
 				newMCPHTTPServer(test.opts(client), HTTPOptions{}).Handler,

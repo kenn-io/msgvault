@@ -471,7 +471,7 @@ func (s daemonMCPHybridSearcher) SearchHybrid(
 			Dimension:   resp.Generation.Dimension,
 			Fingerprint: resp.Generation.Fingerprint,
 			State:       resp.Generation.State,
-		},
+		}, Warnings: resp.Warnings,
 	}, nil
 }
 

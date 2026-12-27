@@ -7135,6 +7135,7 @@ type HybridSearchResponse struct {
 	ScopeSourceCount      *int64                  `json:"scope_source_count,omitempty"`
 	Timings               HybridSearchTimings     `json:"timings"`
 	TookMs                int64                   `json:"took_ms"`
+	Warnings              []string                `json:"warnings,omitempty"`
 }
 
 func (h HybridSearchResponse) Validate() error {

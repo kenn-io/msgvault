@@ -493,11 +493,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	response.CandidatePoolSaturated = searchSpec.CandidatePoolSaturated
-	if snapshotID != "" && s.exploreState != nil {
-		if snapshot, found := s.exploreState.snapshot(snapshotID, exploreSnapshotRequestHash(prepared.request)); found {
-			response.CandidatePoolSaturated = response.CandidatePoolSaturated || snapshot.PoolSaturated
-		}
-	}
+	s.addExploreSnapshotState(&response, snapshotID, prepared.request)
 	if (prepared.query.Search.Mode == query.SearchNone || prepared.query.Search.Mode == query.SearchFullText) && !response.CandidatePoolSaturated {
 		response.TotalCount = &result.TotalCount
 	}
@@ -512,6 +508,17 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		})
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+// addExploreSnapshotState copies what the candidate search reported onto a page.
+func (s *Server) addExploreSnapshotState(response *ExploreHTTPResponse, snapshotID string, request ExploreHTTPRequest) {
+	if snapshotID == "" || s.exploreState == nil {
+		return
+	}
+	if snapshot, found := s.exploreState.snapshot(snapshotID, exploreSnapshotRequestHash(request)); found {
+		response.CandidatePoolSaturated = response.CandidatePoolSaturated || snapshot.PoolSaturated
+		response.Warnings = append(response.Warnings, snapshot.Warnings...)
+	}
 }
 
 func (s *Server) hydrateExploreAllDayDates(ctx context.Context, rows []query.EntryRow) error {
@@ -1736,8 +1743,8 @@ func (s *Server) resolveExploreVectorSearch(
 		return spec, request.CandidateSnapshotID, true
 	}
 	hybridEngine, _, _ := s.vectorComponents()
-	if hybridEngine == nil {
-		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
+	if hybridEngine == nil && (request.SearchMode != exploreSearchModeHybrid || !s.downloadingTextModel()) {
+		s.writeVectorUnavailable(w)
 		return query.SearchSpec{}, "", false
 	}
 	exploreCtx, err := request.exploreContext()
@@ -1761,12 +1768,12 @@ func (s *Server) resolveExploreVectorSearch(
 		// context to active-only, so the lexical branch must resolve the
 		// same population instead of the requested (possibly unrestricted)
 		// scope. deletion:deleted never reaches here — it was rejected above.
-		lexicalSpec, _, ok = s.resolveExploreSearch(ctx, w, ExploreHTTPRequest{
+		lexicalSpec, _, ok = s.resolveExploreSearchWith(ctx, w, ExploreHTTPRequest{
 			Query: search.Format(parsed), SearchMode: exploreSearchModeFullText,
 			Filters: withActiveDeletionFilter(request.Filters), Timezone: request.Timezone,
-		})
-		if !ok {
-			return query.SearchSpec{}, "", false
+		}, requireIndex && hybridEngine == nil)
+		if !ok || hybridEngine == nil {
+			return lexicalSpec, "", ok
 		}
 	}
 	// Mirror the lexical resolver's pushdown semantics: request source and
@@ -1838,7 +1845,7 @@ func (s *Server) resolveExploreVectorSearch(
 	snapshotID := state.issueSnapshot(exploreCandidateSnapshot{
 		RequestHash: requestHash, IDs: ids, LexicalIDs: lexicalSpec.CandidateMessageIDs, Hits: snapshotHits,
 		Generation: int64(meta.Generation.ID), LexicalRevision: lexicalRevision, PoolSaturated: poolSaturated,
-		IndexComplete: indexIntact(),
+		IndexComplete: indexIntact(), Warnings: meta.Warnings,
 	})
 	generation := int64(meta.Generation.ID)
 	spec := query.SearchSpec{Mode: query.SearchSemantic, Query: request.Query, CandidateMessageIDs: ids, VectorGeneration: &generation, CandidatePoolSaturated: poolSaturated}
@@ -2067,7 +2074,10 @@ func (s *Server) enrichExploreSemanticRows(rows []query.EntryRow, request Explor
 }
 
 func (s *Server) writeExploreVectorError(ctx context.Context, w http.ResponseWriter, err error) {
+	_, _, cfg := s.vectorComponents()
 	switch {
+	case cfg.Embeddings.LocalOnly && errors.Is(err, vector.ErrEmbeddingUnavailable):
+		writeLocalModelUnavailable(w)
 	case errors.Is(err, vector.ErrNotEnabled):
 		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
 	case errors.Is(err, vector.ErrIndexStale):

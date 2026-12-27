@@ -545,10 +545,20 @@ func (s *Server) vectorComponents() (*hybrid.Engine, vector.Backend, vector.Conf
 	return s.hybridEngine, s.backend, s.vectorCfg
 }
 
+func (s *Server) downloadingTextModel() bool {
+	s.importMu.Lock()
+	defer s.importMu.Unlock()
+	return s.localSetup.Phase == "downloading"
+}
+
 func (s *Server) vectorSearchState() (*hybrid.Engine, vector.Backend, vector.Config, VectorStatus) {
 	s.vectorMu.RLock()
-	defer s.vectorMu.RUnlock()
-	return s.hybridEngine, s.backend, s.vectorCfg, s.vectorStatus
+	engine, backend, cfg, status := s.hybridEngine, s.backend, s.vectorCfg, s.vectorStatus
+	s.vectorMu.RUnlock()
+	if engine == nil && s.downloadingTextModel() {
+		status = VectorStatusInitializing
+	}
+	return engine, backend, cfg, status
 }
 
 func vectorUnavailableFallbackReason(status VectorStatus) string {
@@ -574,6 +584,10 @@ func (s *Server) personSearchComponent() PersonSearchEngine {
 // right now: still initializing (daemon background migration), failed to
 // initialize, or simply not enabled.
 func (s *Server) writeVectorUnavailable(w http.ResponseWriter) {
+	if engine, _, _ := s.vectorComponents(); engine == nil && s.downloadingTextModel() {
+		writeError(w, http.StatusServiceUnavailable, "vector_initializing", "the local search model is downloading; retry shortly")
+		return
+	}
 	status, errMsg := s.VectorStatus()
 	switch status {
 	case VectorStatusInitializing:
