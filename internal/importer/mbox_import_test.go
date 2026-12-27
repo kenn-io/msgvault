@@ -1070,7 +1070,11 @@ func TestImportMbox_RecognizesMailArchivedWithEntryBlankLine(t *testing.T) {
 			t.Run(fmt.Sprintf("%s %q", tc.name, eol), func(t *testing.T) {
 				require, assert := require.New(t), assert.New(t)
 				st := testutil.NewTestStore(t)
-				path := filepath.Join(t.TempDir(), "export.mbox")
+				// The importer names a file by its resolved path, and macOS
+				// temporary directories are behind a symlink.
+				dir, err := filepath.EvalSymlinks(t.TempDir())
+				require.NoError(err)
+				path := filepath.Join(dir, "export.mbox")
 				src, err := st.GetOrCreateSource("mbox", "me@example.com")
 				require.NoError(err)
 				var oldConversation int64
