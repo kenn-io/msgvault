@@ -358,8 +358,11 @@ jobs:
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.73.1
 
-      - name: Install SQLite development headers
-        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev
+      # Most test programs contain all of DuckDB, so linking takes much of the time.
+      # mold's libexec directory holds an `ld`, which gcc finds through the PATH.
+      # The other Linux test jobs do the same.
+      - name: Install SQLite development headers and linker
+        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev mold && echo /usr/libexec/mold >> "$GITHUB_PATH"
 
       # Go's test cache keys repo files by mtime.
       # Checkout rewrites them, so derive stable times from file contents.
@@ -492,7 +495,7 @@ jobs:
           echo "MSGVAULT_API_CONTRACT_BASE=$BASE_SHA" >> "$GITHUB_ENV"
 
       - name: Install test dependencies
-        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap
+        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap mold && echo /usr/libexec/mold >> "$GITHUB_PATH"
 
       # Without pwsh the PowerShell argument tests skip. GitHub-hosted images
       # include it; the merge queue's Namespace image only has its apt source.
@@ -1290,7 +1293,7 @@ jobs:
           exit 1
 
       - name: Install test dependencies
-        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap
+        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap mold && echo /usr/libexec/mold >> "$GITHUB_PATH"
 
       - name: Enable pgvector extension
         run: |
@@ -1377,8 +1380,8 @@ jobs:
         id: postgres
         run: *start-postgres
 
-      - name: Install SQLite development headers
-        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev
+      - name: Install SQLite development headers and linker
+        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev mold && echo /usr/libexec/mold >> "$GITHUB_PATH"
 
       - *stable-mtimes
 
@@ -1462,7 +1465,7 @@ jobs:
         run: *set-api-contract-base
 
       - name: Install test dependencies
-        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap
+        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap mold && echo /usr/libexec/mold >> "$GITHUB_PATH"
 
       - name: Stabilize tracked file times
         if: ${{ matrix.name == 'pg_extra' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
