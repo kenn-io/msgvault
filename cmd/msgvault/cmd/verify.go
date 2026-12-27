@@ -419,7 +419,11 @@ func runVerifyLocal(cmd *cobra.Command, args []string) error {
 		return errors.New("database integrity check failed")
 	}
 	if unreadable > 0 {
-		return fmt.Errorf("%d of %d checked messages have no readable stored copy", unreadable, sampleVerified+sampleErrorCount)
+		checked := sampleVerified + sampleErrorCount
+		if checked == 1 {
+			return errors.New("1 checked message has no readable stored copy")
+		}
+		return fmt.Errorf("%d of %d checked messages %s no readable stored copy", unreadable, checked, plural(int64(unreadable), "has", "have"))
 	}
 
 	return nil

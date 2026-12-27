@@ -447,7 +447,7 @@ func importAutoAccounts(
 		for _, e := range importErrors {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error: %v\n", e)
 		}
-		return fmt.Errorf("import completed with %d account error(s)", len(importErrors))
+		return fmt.Errorf("import completed with %d account %s", len(importErrors), plural(int64(len(importErrors)), "error", "errors"))
 	}
 
 	return importResultError(ctx, grandTotal)
@@ -458,7 +458,7 @@ func importResultError(ctx context.Context, summary importer.EmlxImportSummary) 
 		return context.Canceled
 	}
 	if summary.Errors > 0 {
-		return fmt.Errorf("import completed with %d errors", summary.Errors)
+		return fmt.Errorf("import completed with %d %s", summary.Errors, plural(summary.Errors, "error", "errors"))
 	}
 	return nil
 }

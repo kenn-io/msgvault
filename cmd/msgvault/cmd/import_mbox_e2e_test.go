@@ -214,7 +214,7 @@ func TestImportMboxCmd_AttachmentFailureIsReported(t *testing.T) {
 		"--checkpoint-interval", "1",
 	})
 
-	require.ErrorContains(t, rootCmd.ExecuteContext(t.Context()), "import completed with 1 errors")
+	require.EqualError(t, rootCmd.ExecuteContext(t.Context()), "import completed with 1 error")
 	assert.Contains(t, stdout.String(), "Import complete (with errors).\nResult: added=0 with_errors=true file=export.mbox\n")
 }
 
@@ -540,7 +540,7 @@ func TestImportMboxCmd_CheckpointError(t *testing.T) {
 				require.ErrorAs(t, err, &interrupted)
 				return
 			}
-			require.ErrorContains(t, err, "import completed with 1 errors")
+			require.EqualError(t, err, "import completed with 1 error")
 			assert.Contains(t, out.String(), "Added:          2 messages")
 		})
 	}

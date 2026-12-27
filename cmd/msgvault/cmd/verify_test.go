@@ -117,7 +117,10 @@ func TestRunVerifyLocalRawSamples(t *testing.T) {
 			capture := captureStdout(t)
 			err = runVerifyLocal(command, []string{"verify@example.test"})
 			output := capture()
-			wantFailure := fmt.Sprintf("1 of %d checked messages have no readable stored copy", 1+tc.extraMalformed)
+			wantFailure := "1 checked message has no readable stored copy"
+			if tc.extraMalformed > 0 {
+				wantFailure = "1 of 7 checked messages has no readable stored copy"
+			}
 			if tc.wantError != "" {
 				require.EqualError(err, wantFailure)
 			} else {
