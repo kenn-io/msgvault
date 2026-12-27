@@ -2494,6 +2494,38 @@ func TestImporterCSVWithoutMessageColumns(t *testing.T) {
 	}
 }
 
+func TestImporterStopsOnAttachedChatExport(t *testing.T) {
+	for _, file := range []string{"other.csv", "2024-06-01 12 00 00 - Ally - other.csv"} {
+		t.Run(file, func(t *testing.T) {
+			root := t.TempDir()
+			chat := filepath.Join(root, "Alice")
+			require.NoError(t, os.Mkdir(chat, 0o700))
+			writeTestCSV(t, filepath.Join(chat, "Messages - Alice.csv"), [][]string{
+				{"Alice", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "export", "other.csv", "text/csv"},
+			})
+			attached := filepath.Join(chat, file)
+			writeTestCSV(t, attached, [][]string{
+				{"Bob", "2024-05-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "not mine", "", ""},
+			})
+
+			st := testutil.NewTestStore(t)
+			importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC", AttachmentsDir: t.TempDir()})
+			_, err := importer.ImportPath(t.Context(), chat)
+			moved := filepath.Join(root, "attachments", "other.csv")
+			require.ErrorContains(t, err, file+" is a chat export")
+			require.ErrorContains(t, err, moved)
+
+			// Following the error's advice imports the file as an attachment.
+			require.NoError(t, os.Mkdir(filepath.Dir(moved), 0o700))
+			require.NoError(t, os.Rename(attached, moved))
+			result, err := importer.ImportPath(t.Context(), chat)
+			require.NoError(t, err)
+			assert.Equal(t, 1, result.Messages)
+			assert.Equal(t, 1, result.AttachmentsStored)
+		})
+	}
+}
+
 func TestImporterKeepsTypeOfUnreadableConvertedAttachment(t *testing.T) {
 	root := newTestExport(t, [][]string{
 		{"Alice", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "photo", "IMG_0001.heic", "image/heic"},

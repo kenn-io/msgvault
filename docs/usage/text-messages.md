@@ -515,8 +515,12 @@ message CSV must include `Chat Session`, `Message Date`, `Service`, and `Type`
 columns. msgvault also imports any other standard iMazing columns present. If a
 CSV file lacks the required columns, the import stops with an error unless its
 filename matches a message attachment under the same rules as other files
-beside the CSV. A CSV file that has the required columns is always imported as
-a chat, even if a message names it as an attachment.
+beside the CSV.
+
+A CSV file that has the required columns is imported as a chat. If a message in
+another CSV file names it as an attachment, it can be a chat export that someone
+sent, so the import stops before it saves any messages. Move the file to the
+`attachments/` path in the error message to import it as an attachment.
 
 If you pass the export root or its `csv/` folder, msgvault looks in the
 export's `attachments/` folder first, then beside the CSV files. If you pass
