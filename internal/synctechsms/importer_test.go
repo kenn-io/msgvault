@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -265,14 +266,12 @@ func TestImporterReturnsMMSMessageIDWhenAttachmentImportFails(t *testing.T) {
 
 	imp := NewImporter(f.Store, ImportOptions{
 		OwnerPhone:         "+15550000001",
-		AttachmentsDir:     filepath.Join(dir, "attachments"),
-		MaxAttachmentBytes: 1,
 		IncludeMMS:         true,
 		IncludeAttachments: true,
 	})
 	summary, err := imp.ImportPath(t.Context(), dir)
 	require.Error(err, "ImportPath")
-	assert.Contains(err.Error(), "exceeds maximum size", "ImportPath error")
+	assert.Contains(err.Error(), "attachments directory is required", "ImportPath error")
 
 	assertMessageCount(t, f.Store, 1)
 	require.Len(summary.MessageIDs, 1, "summary message IDs")
@@ -537,8 +536,8 @@ func TestImporterMMSRecipientFallback(t *testing.T) {
 		to, cc, bcc     []string
 	}{
 		{name: "no recipient", to: []string{"Me <+15550000001>"}},
-		{name: "cc only", recipient: `<addr address="+15550000003" type="130" />`, cc: []string{"+15550000003"}},
-		{name: "bcc only", recipient: `<addr address="+15550000003" type="129" />`, bcc: []string{"+15550000003"}},
+		{name: "cc only", to: []string{"Me <+15550000001>"}, recipient: `<addr address="+15550000003" type="130" />`, cc: []string{"+15550000003"}},
+		{name: "bcc only", to: []string{"Me <+15550000001>"}, recipient: `<addr address="+15550000003" type="129" />`, bcc: []string{"+15550000003"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := storetest.New(t).Store
@@ -654,6 +653,30 @@ func TestImporterSkipsEquivalentRawJSON(t *testing.T) {
 }
 
 func TestImporterRestoresAttachments(t *testing.T) {
+	t.Run("missing video keeps size warning", func(t *testing.T) {
+		f := storetest.New(t)
+		dir := t.TempDir()
+		path := filepath.Join(dir, "messages.xml")
+		const backup = `<smses><mms date="1717214460000" msg_box="2" m_id="one"><parts><part ct="image/png" data="YQ==" /><part ct="video/mp4" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`
+		imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: filepath.Join(dir, "attachments"), IncludeMMS: true, IncludeAttachments: true, MaxAttachmentBytes: 1})
+		writeFile(t, path, backup)
+		summary, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		require.Equal(t, 1, summary.AttachmentsTooLarge)
+		src, err := f.Store.GetSourceByTypeAndIdentifier(t.Context(), SourceType, imp.opts.OwnerPhone)
+		require.NoError(t, err)
+
+		imp.opts.MaxAttachmentBytes = 0
+		writeFile(t, path, strings.Replace(backup, "aGVsbG8=", "null", 1))
+		for range 2 { // Import the changed backup, then repeat it unchanged.
+			_, err = imp.ImportPath(t.Context(), dir)
+			require.NoError(t, err)
+			items, err := f.Store.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Equal(t, store.SynctechAttachmentsTooLarge, items[0].ErrorKind)
+		}
+	})
 	t.Run("loose file corrupted", func(t *testing.T) {
 		f := storetest.New(t)
 		dir := t.TempDir()
@@ -676,12 +699,7 @@ func TestImporterRestoresAttachments(t *testing.T) {
 		_, err := imp.ImportPath(t.Context(), dir)
 		require.NoError(t, err)
 		imp.opts.IncludeAttachments = true
-		imp.opts.MaxAttachmentBytes = 1
 		summary, err := imp.ImportPath(t.Context(), dir)
-		require.ErrorContains(t, err, "exceeds maximum size")
-		assert.Zero(t, summary.MMSImported)
-		imp.opts.MaxAttachmentBytes = 0
-		summary, err = imp.ImportPath(t.Context(), dir)
 		require.NoError(t, err)
 		assert.Zero(t, summary.MMSImported)
 		assert.Equal(t, 2, summary.AttachmentsImported)
@@ -1082,15 +1100,21 @@ func TestUnknownReplay(t *testing.T) {
 			dir := t.TempDir()
 			writeFile(t, filepath.Join(dir, "backup.xml"), "<smses>"+tc.records+"</smses>")
 			imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true})
+			var ids []int64
 			for replay := range 2 {
 				if replay == 1 {
+					// Earlier imports left the sender out of the search entry.
+					for _, id := range ids {
+						require.NoError(t, f.Store.UpsertFTSContext(ctx, id, "", "hello", "", "", ""))
+					}
 					_, err := f.Store.DB().ExecContext(ctx, f.Store.Rebind("UPDATE conversations SET title=? WHERE id IN (SELECT conversation_id FROM messages)"), tc.storedTitle)
 					require.NoError(t, err)
 					_, err = f.Store.DB().ExecContext(ctx, "UPDATE participants SET display_name='(Unknown)' WHERE phone_number <> '+15550000001'")
 					require.NoError(t, err)
 				}
-				_, err := imp.ImportPath(ctx, dir)
+				summary, err := imp.ImportPath(ctx, dir)
 				require.NoError(t, err)
+				ids = summary.MessageIDs
 				var title, name string
 				require.NoError(t, f.Store.DB().QueryRowContext(ctx, "SELECT c.title, COALESCE(p.display_name,'') FROM conversations c JOIN messages m ON m.conversation_id=c.id JOIN participants p ON p.id=m.sender_id LIMIT 1").Scan(&title, &name))
 				assert.Equal(t, tc.name, name)
@@ -1122,4 +1146,170 @@ func TestUnknownPartialImport(t *testing.T) {
 	var title string
 	require.NoError(t, f.Store.DB().QueryRowContext(ctx, "SELECT c.title FROM conversations c JOIN messages m ON m.conversation_id=c.id").Scan(&title))
 	assert.Equal(t, "72345", title)
+}
+
+func TestImporterMMSChatTypes(t *testing.T) {
+	st := storetest.New(t).Store
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses>
+ <mms date="1717214460000" msg_box="2" m_id="direct"><addrs><addr address="+15550000002" type="151"/></addrs></mms>
+ <mms date="1717214460000" msg_box="2" m_id="group"><addrs><addr address="+15550000002" type="151"/><addr address="+15550000003" type="151"/></addrs></mms>
+ </smses>`)
+	imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true})
+	for pass := range 3 {
+		_, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		assertMessageCount(t, st, 2)
+		var groups int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM conversations WHERE conversation_type='group_chat'`).Scan(&groups))
+		assert.Equal(t, 1, groups)
+		assertConversationCount(t, st, 2)
+		if pass == 0 {
+			_, err = st.DB().ExecContext(t.Context(), `UPDATE conversations SET conversation_type='direct_chat' WHERE conversation_type='group_chat'`)
+			require.NoError(t, err)
+		}
+	}
+}
+
+func TestImporterMMSMissingFrom(t *testing.T) {
+	const owner = "+15550000001"
+	ctx := t.Context()
+	st := storetest.New(t).Store
+	path := filepath.Join(t.TempDir(), "messages.xml")
+	writeFile(t, path, `<smses><mms date="1717214460000" msg_box="1" address="+15550000002"><addrs><addr address="+15550000001" type="151"/></addrs></mms></smses>`)
+	imp := NewImporter(st, ImportOptions{OwnerPhone: owner, IncludeMMS: true})
+	for pass := range 3 {
+		summary, err := imp.ImportPath(ctx, path)
+		require.NoError(t, err)
+		assertMessageCount(t, st, 1)
+		var noSender, mine bool
+		var senders int
+		require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT sender_id IS NULL, is_from_me,
+(SELECT COUNT(*) FROM message_recipients WHERE recipient_type='from') FROM messages`).Scan(&noSender, &mine, &senders))
+		assert.True(t, noSender)
+		assert.False(t, mine)
+		assert.Zero(t, senders)
+		if pass == 0 {
+			require.Len(t, summary.MessageIDs, 1)
+			me, err := imp.participantID(ctx, owner, "Me")
+			require.NoError(t, err)
+			// Older imports keyed a senderless MMS under the owner.
+			meKey := strconv.FormatInt(me, 10)
+			oldKey := stableID("mms", "", time.UnixMilli(1717214460000).UTC().String(), meKey, meKey)
+			_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET sender_id=?, source_message_id=?"), me, oldKey)
+			require.NoError(t, err)
+			require.NoError(t, st.ReplaceMessageRecipientSetContext(ctx, summary.MessageIDs[0], store.RecipientSet{Type: "from", ParticipantIDs: []int64{me}}))
+		}
+	}
+}
+
+func TestImporterLargeMMSLabels(t *testing.T) {
+	for _, tc := range []struct{ name, date, box, addresses, label string }{
+		{"received", "1717214460000", "1", `<addr address="12345" type="137"/>`, "12345 · 2024-06-01"},
+		{"sent", "1717214460000", "2", `<addr address="insert-address-token" type="137"/><addr address="+15550000001" type="151"/><addr address="+15551234567" type="151"/><addr address="+15551234568" type="130"/>`, "+15551234567, +15551234568 · 2024-06-01"},
+		{"repeated recipient", "1717214460000", "2", `<addr address="+15551234567" type="151"/><addr address="+1 (555) 123-4567" type="151"/>`, "+15551234567 · 2024-06-01"},
+		{"unknown", "1717214460000", "1", `<addr address="+15550000001" type="151"/>`, "2024-06-01"},
+		{"email", "1717214460000", "1", `<addr address="person@example.com" type="137"/>`, "2024-06-01"},
+		{"no date", "null", "1", `<addr address="12345" type="137"/>`, "12345"},
+		{"no date or number", "0", "1", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := storetest.New(t).Store
+			path := filepath.Join(t.TempDir(), "messages.xml")
+			writeFile(t, path, `<smses><mms date="`+tc.date+`" msg_box="`+tc.box+`" m_id="mixed"><parts><part ct="video/mp4" data="aGVsbG8="/><part ct="image/png" data="YQ=="/></parts><addrs>`+tc.addresses+`</addrs></mms></smses>`)
+			imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: t.TempDir(), MaxAttachmentBytes: 1, IncludeMMS: true, IncludeAttachments: true})
+			summary, err := imp.ImportPath(t.Context(), path)
+			require.NoError(t, err)
+			assert.Equal(t, 1, summary.AttachmentsImported)
+			require.Len(t, summary.MessageIDs, 1)
+			src, err := st.GetMessageSourceContext(t.Context(), summary.MessageIDs[0])
+			require.NoError(t, err)
+			pending, err := st.SummarizeUnresolved(t.Context(), src.ID)
+			require.NoError(t, err)
+			require.Len(t, pending.Groups, 1)
+			if tc.label == "" {
+				assert.Empty(t, pending.Groups[0].Examples)
+			} else {
+				assert.Equal(t, []string{tc.label}, pending.Groups[0].Examples)
+			}
+		})
+	}
+}
+
+func TestImporterOversizedDraftReplacement(t *testing.T) {
+	st := storetest.New(t).Store
+	path := filepath.Join(t.TempDir(), "draft.xml")
+	const draft = `<smses><mms date="1717214460000" msg_box="3" m_id="draft"><parts><part ct="image/png" data="YQ=="/></parts><addrs><addr address="+15551234567" type="151"/></addrs></mms></smses>`
+	imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: t.TempDir(), MaxAttachmentBytes: 1, IncludeMMS: true, IncludeAttachments: true})
+	writeFile(t, path, draft)
+	first, err := imp.ImportPath(t.Context(), path)
+	require.NoError(t, err)
+	require.Len(t, first.MessageIDs, 1)
+	saved, err := st.MessageMIMEAttachmentsContext(t.Context(), first.MessageIDs[0])
+	require.NoError(t, err)
+	require.Len(t, saved, 1)
+	require.NotEmpty(t, saved[0].ContentHash)
+
+	writeFile(t, path, strings.Replace(draft, `image/png" data="YQ==`, `video/mp4" data="aGVsbG8=`, 1))
+	for range 2 {
+		summary, err := imp.ImportPath(t.Context(), path)
+		require.NoError(t, err)
+		require.Equal(t, 1, summary.AttachmentsTooLarge)
+		refs, err := st.MessageMIMEAttachmentsContext(t.Context(), first.MessageIDs[0])
+		require.NoError(t, err)
+		require.Len(t, refs, 2)
+		assert.Equal(t, saved[0], refs[0])
+		assert.Equal(t, "video/mp4", refs[1].MimeType)
+		assert.Equal(t, "size_cap", string(refs[1].SkipReason))
+	}
+}
+
+func TestImporterInterruptedSizeWarning(t *testing.T) {
+	st := storetest.New(t).Store
+	if st.IsPostgreSQL() {
+		t.Skip("SQLite trigger injection")
+	}
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_skip BEFORE INSERT ON attachments WHEN NEW.attachment_skip_reason = 'size_cap' BEGIN SELECT RAISE(ABORT, 'interrupted skip'); END`)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "messages.xml")
+	const backup = `<smses><mms date="1717214460000" msg_box="2" m_id="one"><parts><part ct="image/png" data="YQ==" /><part ct="video/mp4" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`
+	imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: t.TempDir(), MaxAttachmentBytes: 1, IncludeMMS: true, IncludeAttachments: true})
+	writeFile(t, path, backup)
+	_, err = imp.ImportPath(t.Context(), path)
+	require.ErrorContains(t, err, "interrupted skip")
+	src, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, imp.opts.OwnerPhone)
+	require.NoError(t, err)
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, store.SynctechAttachmentsTooLarge, items[0].ErrorKind)
+
+	_, err = st.DB().ExecContext(t.Context(), "DROP TRIGGER reject_skip")
+	require.NoError(t, err)
+	summary, err := imp.ImportPath(t.Context(), path)
+	require.NoError(t, err)
+	require.Len(t, summary.MessageIDs, 1)
+	refs, err := st.MessageMIMEAttachmentsContext(t.Context(), summary.MessageIDs[0])
+	require.NoError(t, err)
+	assert.Len(t, refs, 2)
+}
+
+func TestImporterPhoneSearchMatchesFTSRebuild(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses count="2">
+  <sms address="+15551234567" date="1717214400000" type="1" body="hello" read="1" status="-1" contact_name="Native Contact" />
+  <sms address="+15551234567" date="1717214460000" type="2" body="hi back" read="1" status="-1" contact_name="Native Contact" />
+</smses>`)
+	writeFile(t, filepath.Join(dir, "calls.xml"), `<calls count="1">
+  <call number="+15557654321" duration="42" date="1717218000000" type="1" presentation="1" contact_name="Call Contact" />
+</calls>`)
+	imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeCalls: true})
+	_, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "+15551234567", "+15557654321", "+15550000001")
+	assert.Len(t, before["+15551234567"], 2, "both directions of the text conversation")
+	assert.Len(t, before["+15557654321"], 1, "the caller")
+	assert.Len(t, before["+15550000001"], 3, "the owner")
+	assert.Equal(t, before, after)
 }

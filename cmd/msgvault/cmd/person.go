@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -598,6 +597,9 @@ func writePersonMergeResult(cmd *cobra.Command, result *generated.PersonMergeRes
 		result.Merge.AbsorbedRevisionBefore, result.Merge.AbsorbedVcardUID,
 		result.Person.VcardUID, len(result.ReviewCandidates),
 		result.IdentityRevision, result.CacheState)
+	if result.CarddavPublishOptOut != nil && *result.CarddavPublishOptOut {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "CardDAV sync won't add or update the merged person. To publish them, run msgvault person publish %d\n", result.Person.ID)
+	}
 }
 
 func writePersonSplitResult(cmd *cobra.Command, result *generated.PersonSplitResult) {
@@ -614,7 +616,7 @@ func writePersonSplitResult(cmd *cobra.Command, result *generated.PersonSplitRes
 }
 
 func writePersonMergeHistory(cmd *cobra.Command, history []generated.PersonMergeSummary) error {
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	w := newTableWriter(cmd.OutOrStdout())
 	_, _ = fmt.Fprintln(w, "MERGE\tSURVIVOR\tABSORBED\tCURRENT\tSPLITS\tPENDING\tROWS")
 	for _, summary := range history {
 		current := "-"

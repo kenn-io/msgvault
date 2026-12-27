@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // runHybridSearch executes vector or hybrid search through the configured
@@ -110,6 +111,9 @@ func runHybridSearch(cmd *cobra.Command, queryStr, mode string, explain bool) (r
 			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Hint: "+hint["message"])
 		}
 	}()
+	for i, r := range resp.Results {
+		resp.Results[i].SentAt = textutil.InDisplayZone(r.SentAt, r.Message.MessageType, dayLocation(state))
+	}
 	return outputHybridResultsTable(resp, explain)
 }
 

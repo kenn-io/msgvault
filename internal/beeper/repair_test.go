@@ -575,6 +575,98 @@ func TestSyncRunsCurrentRepairAfterV2WasApplied(t *testing.T) {
 	assert.Zero(ftsHits, "the parent fallback must not remain searchable as reply text")
 }
 
+// TestSyncRepairsTypedTagsAfterV8 covers an archive that v8 already repaired:
+// the next sync must restore the words v8 dropped from typed text, and keep
+// what v8 stored for HTML that leaves out optional end tags. A link preview
+// stays one even when its text could be typed or HTML.
+func TestSyncRepairsTypedTagsAfterV8(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	const (
+		typed = "put it inside a <div> and a <span>, not a <p> tag"
+		share = `<p><a href="https://www.instagram.com/p/ABC/">https://www.instagram.com/p/ABC/</a>`
+	)
+	f := beepertest.New(t)
+	ch := shareAndHTMLChat()
+	ch.Msgs[0].Text = typed
+	ch.Msgs[1].Text = share
+	bare := ch.Msgs[1]
+	bare.ID, bare.SortKey, bare.Timestamp = "bare1", 4, ch.LastActivity.Add(time.Minute)
+	bare.Text = "<p>https://example.org/post"
+	bare.Attachments = []map[string]any{{"id": "mxc://x/bare1", "type": wire.AttachmentTypeImage, "mimeType": "image/jpeg"}}
+	ch.Msgs = append(ch.Msgs, bare)
+	ch.LastActivity = bare.Timestamp
+	f.AddChat(ch)
+	f.SetAsset("mxc://x/share1", []byte("share-preview-bytes"))
+	f.SetAsset("mxc://x/photo1", []byte("photo-bytes"))
+	f.SetAsset("mxc://x/bare1", []byte("bare-preview-bytes"))
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", AttachmentsDir: t.TempDir()})
+	require.NoError(err)
+
+	stored := func(sourceMessageID string) (body, snippet, html string) {
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+			SELECT b.body_text, COALESCE(m.snippet, ''), COALESCE(b.body_html, '')
+			FROM messages m JOIN message_bodies b ON b.message_id = m.id
+			WHERE m.source_message_id = ?`), sourceMessageID).Scan(&body, &snippet, &html))
+		return body, snippet, html
+	}
+	assertPreview := func(sourceMessageID, wantMetadata string) {
+		var metadata, role string
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+			SELECT COALESCE(CAST(a.attachment_metadata AS TEXT), '{}'), a.attachment_role
+			FROM attachments a JOIN messages m ON m.id = a.message_id
+			WHERE m.source_message_id = ?`), sourceMessageID).Scan(&metadata, &role))
+		assert.JSONEq(wantMetadata, metadata, sourceMessageID)
+		assert.Equal("preview", role, sourceMessageID)
+	}
+	assertShare := func() {
+		body, _, html := stored("share1")
+		assert.Equal("https://www.instagram.com/p/ABC/", body)
+		assert.Equal(share, html)
+		assertPreview("share1", `{"shared_url":"https://www.instagram.com/p/ABC/"}`)
+	}
+	assertShare()
+
+	// Put back the rows and the ledger entry that v8 wrote.
+	const v8Body = "put it inside a\nand a , not a\n\ntag"
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_bodies SET body_text = ?, body_html = ?
+		WHERE message_id = (SELECT id FROM messages WHERE source_message_id = 'html1')`), v8Body, typed)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET snippet = ?
+		WHERE source_message_id = 'html1'`), v8Body)
+	require.NoError(err)
+	const bareMetadata = `{"shared_url":"https://example.org/post"}`
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE attachments
+		SET attachment_metadata = ?, attachment_role = 'preview', role_source = 'importer_semantics'
+		WHERE source_attachment_id = ?`), bareMetadata, wire.AttachmentID("mxc://x/bare1"))
+	require.NoError(err)
+	assertPreview("bare1", bareMetadata)
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name LIKE 'rederive:beeper:signal:%'`)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO applied_migrations (name) VALUES ('rederive:beeper:signal:v8')`)
+	require.NoError(err)
+
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	assert.Zero(sum.Errors)
+	assert.Equal(int64(1), sum.BodiesRepaired, "only the typed text was stale")
+	body, snippet, html := stored("html1")
+	assert.Equal(typed, body)
+	assert.Equal(typed, snippet)
+	assert.Empty(html, "typed text has no HTML copy")
+	assertShare()
+	assertPreview("bare1", bareMetadata)
+
+	sum, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	assert.Zero(sum.BodiesRepaired, "the repair runs once")
+}
+
 // beeperSourceID returns the archive's single Beeper source row.
 func beeperSourceID(t *testing.T, st *store.Store) int64 {
 	t.Helper()

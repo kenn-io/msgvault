@@ -13,8 +13,9 @@ import (
 
 func newBackfillSlackMediaCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "backfill-slack-media [team-id]",
-		Short: "Retry pending Slack file downloads",
+		Use:     "backfill-slack-media [team-id]",
+		PreRunE: refuseBlankSelector("team ID"),
+		Short:   "Retry pending Slack file downloads",
 		Long: `Retry eligible Slack file downloads.
 
 This command retries unfinished downloads and policy exclusions that are now

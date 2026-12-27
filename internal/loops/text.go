@@ -66,7 +66,7 @@ func classify(body string, signals mime.AutomationSignals, attachment, unreadabl
 		Empty:           text == "",
 		Acknowledgement: reaction || isAcknowledgementOnly(text),
 		Asks:            !reaction && asks(text),
-		Automated:       signals.AutoSubmitted || signals.CalendarPart || signals.ReplyToNoReply || signals.PrecedenceBulk || signals.ListID || signals.ListUnsubscribe,
+		Automated:       signals.AutoSubmitted || signals.CalendarPart || signals.ReadReceipt || signals.ReplyToNoReply || signals.PrecedenceBulk || signals.ListID || signals.ListUnsubscribe,
 		Attachment:      attachment, Unreadable: unreadable,
 	}
 }

@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -225,7 +225,7 @@ func importNetwork(ctx context.Context, st *store.Store, network string, files [
 					chat.Participants = append(chat.Participants, store.ConversationParticipantRef{ParticipantID: item.to, Role: "member"})
 					recipients = append(recipients, store.RecipientSet{Type: "to", ParticipantIDs: []int64{item.to}, DisplayNames: []string{item.toName}})
 				}
-				snippet := textutil.PrefixRunes(line.Text, 200)
+				snippet := textcut.PrefixRunes(line.Text, 200)
 				batch = append(batch, &store.MessagePersistData{
 					Message: &store.Message{
 						SourceID: source.ID, SourceMessageID: line.ID, MessageType: MessageType,
@@ -235,10 +235,10 @@ func importNetwork(ctx context.Context, st *store.Store, network string, files [
 						IdentityDerivedIsFromMe: item.fromMe,
 						Snippet:                 sql.NullString{String: snippet, Valid: true}, SizeEstimate: int64(len(line.Text)),
 					},
-					Conversation: &chat,
-					BodyText:     sql.NullString{String: line.Text, Valid: true},
-					Recipients:   recipients,
-					FTS:          &store.FTSDoc{Body: line.Text},
+					Conversation:   &chat,
+					BodyText:       sql.NullString{String: line.Text, Valid: true},
+					Recipients:     recipients,
+					IndexStoredFTS: true,
 				})
 			}
 			if len(batch) > 0 {

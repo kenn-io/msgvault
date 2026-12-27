@@ -326,7 +326,7 @@ func StoreAttachmentFromPathVerified(ctx context.Context, attachmentsDir, srcPat
 		MaxBytes:     maxSize,
 	})
 	if writeErr != nil {
-		return "", contentHash, size, fmt.Errorf("store attachment source %q: %w", srcPath, writeErr)
+		return "", contentHash, size, fmt.Errorf("store attachment source: %w", writeErr)
 	}
 	recordLooseBlobCreated(baseDir, result.Created)
 	return path.Join(expectedHash[:2], expectedHash), expectedHash, size, nil
@@ -381,7 +381,7 @@ func OpenAttachmentSource(srcPath string, maxSize int64) (*os.File, error) {
 		return nil, &os.PathError{Op: "open attachment source", Path: srcPath, Err: errors.New("not a regular file")}
 	}
 	if maxSize > 0 && linfo.Size() > maxSize {
-		return nil, fmt.Errorf("attachment source %q is %d bytes (max %d)", srcPath, linfo.Size(), maxSize)
+		return nil, &os.PathError{Op: "open attachment source", Path: srcPath, Err: fmt.Errorf("%d bytes (max %d)", linfo.Size(), maxSize)}
 	}
 
 	return os.Open(srcPath)
@@ -453,7 +453,7 @@ func StoreAttachmentFromFile(ctx context.Context, attachmentsDir string, f *os.F
 		size = result.Size
 	}
 	if writeErr != nil {
-		return "", contentHash, size, fmt.Errorf("store attachment source %q: %w", srcPath, writeErr)
+		return "", contentHash, size, fmt.Errorf("store attachment source: %w", writeErr)
 	}
 	recordLooseBlobCreated(baseDir, result.Created)
 	return path.Join(contentHash[:2], contentHash), contentHash, size, nil

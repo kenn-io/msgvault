@@ -101,9 +101,6 @@ export class DirectoryReviewController {
   get hasNextPage(): boolean {
     return this.moreRows;
   }
-  get apiClient(): APIClient {
-    return this.client;
-  }
   isDecisionPending(candidateID: number): boolean {
     return this.pendingDecisions.has(candidateID);
   }
@@ -210,22 +207,6 @@ export class DirectoryReviewController {
     const context = this.reviewContextSnapshot();
     const result = await this.settleDecision();
     if (this.isReviewContextCurrent(context)) await this.loadIdentityPage(targetOffset - (result?.ok ? hiddenRows : 0));
-  }
-  async acceptIdentity(
-    candidateID: number,
-    notes?: string,
-    context = this.reviewContextSnapshot(),
-    reviewToken?: string,
-  ): Promise<IdentityDecisionResult> {
-    return this.decideIdentity(candidateID, 'accept', notes, context, reviewToken);
-  }
-  async rejectIdentity(
-    candidateID: number,
-    notes?: string,
-    context = this.reviewContextSnapshot(),
-    reviewToken?: string,
-  ): Promise<IdentityDecisionResult> {
-    return this.decideIdentity(candidateID, 'reject', notes, context, reviewToken);
   }
   async completePersonMerge(
     candidateID: number,
@@ -400,7 +381,7 @@ export class DirectoryReviewController {
       if (response.data) {
         const decidedCandidate = response.data.candidate;
         this.decisionDrafts.delete(candidateID);
-        if (this.ownsDecisionContext(context)) {
+        if (this.isReviewContextCurrent(context)) {
           this.rows = this.rows.map(row => row.id === candidateID ? decidedCandidate : row);
           this.status = `Identity match ${decidedCandidate.state}.`;
         }
@@ -445,9 +426,6 @@ export class DirectoryReviewController {
   }
   private ownsDecision(candidateID: number, abort: AbortController): boolean {
     return !this.disposed && !abort.signal.aborted && this.decisionRequests.get(candidateID) === abort;
-  }
-  private ownsDecisionContext(context: DirectoryReviewContextSnapshot): boolean {
-    return this.isReviewContextCurrent(context);
   }
   private retainPageFailure(targetOffset: number, message: string): void {
     this.retryOffset = targetOffset;

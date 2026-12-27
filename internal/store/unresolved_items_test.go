@@ -354,6 +354,10 @@ func TestSummarizeUnresolvedCountsPendingPstSaveAsItsMessage(t *testing.T) {
 		{"mbox marker alone", "import-mbox", "mail.mbox, message 1", []store.SyncRunItem{
 			{SourceMessageID: "mbox:/mail.mbox#1#" + hash + "#saving", ErrorKind: "mbox_ingest"},
 		}, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseSave, Count: 1, Examples: []string{"mail.mbox, message 1"}}}},
+		{"mbox failure and marker for the message alone", "import-mbox", "mail.mbox, message 1", []store.SyncRunItem{
+			{SourceMessageID: "mbox:/mail.mbox#1", ErrorKind: "mbox_attachment"},
+			{SourceMessageID: "mbox:/mail.mbox#1#" + hash + store.MboxKeySuffix + "#saving", ErrorKind: "mbox_ingest"},
+		}, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{"mail.mbox, message 1"}}}},
 		{"directory failure and marker", "import-eml", "/mail/a.eml", []store.SyncRunItem{
 			{SourceMessageID: "/mail/a.eml", ErrorKind: "directory_attachment"},
 			{SourceMessageID: "/mail/a.eml#saving", ErrorKind: "directory_ingest_error+attachment"},

@@ -493,7 +493,7 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	embeddingStatusOp.Responses["400"] = errorResponseFor(apiV1)
 	embeddingStatusOp.Responses["503"] = errorResponseFor(apiV1)
 	registerRawHumaRoute(apiV1, embeddingStatusOp, withServer((*Server).handleEmbeddingStatus))
-	registerAPIV1RawHumaJSONRouteWithRequest[visualBuildRequest, visual.Status](apiV1, "startVisualAttachmentBuild", http.MethodPost, "/multimodal/build", "Consent and run one bounded visual attachment embedding pass", withServer((*Server).handleVisualBuild))
+	registerAPIV1RawHumaJSONRouteWithRequest[visualBuildRequest, visual.Status](apiV1, "startVisualAttachmentBuild", http.MethodPost, "/multimodal/build", "Start photo model setup or run one visual attachment embedding pass", withServer((*Server).handleVisualBuild))
 	registerAPIV1RawHumaJSONRoute[visual.Status](apiV1, "resumeVisualAttachmentBuild", http.MethodPost, "/multimodal/run", "Resume one bounded visual attachment embedding pass", withServer((*Server).handleVisualRun))
 	registerAPIV1RawHumaJSONRouteWithRequest[visualRetryRequest, visual.Status](apiV1, "retryVisualAttachmentOwner", http.MethodPost, "/multimodal/retry", "Retry one visual attachment owner", withServer((*Server).handleVisualRetry))
 	retireVisualOp := withAPIKeySecurity(huma.Operation{OperationID: "retireVisualAttachmentGeneration", Method: http.MethodPost, Path: "/multimodal/retire", Tags: []string{"Search"}, Summary: "Retire the visual attachment generation", Responses: rawHumaResponses(http.StatusNoContent)})

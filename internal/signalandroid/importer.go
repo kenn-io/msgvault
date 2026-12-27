@@ -1,6 +1,7 @@
 package signalandroid
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -14,12 +15,12 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const reactionTypeEmoji = "emoji"
@@ -149,6 +150,7 @@ func (imp *Importer) Import(ctx context.Context, dbPath string, opts ImportOptio
 		if err := r.imp.store.RecomputeConversationStatsContext(finalCtx, source.ID); err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("recompute conversation stats: %w", err))
 		}
+		retErr = errors.Join(retErr, scoped.store.RecordImportFailuresContext(finalCtx, syncID, r.summary.failures))
 		if err := r.checkpoint(); err != nil {
 			retErr = errors.Join(retErr, err)
 		}
@@ -530,6 +532,7 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 	conversationID, err := r.imp.store.EnsureConversationWithTypeContext(ctx, r.sourceID, sourceConvID, convType, title)
 	if err != nil {
 		r.summary.Errors++
+		r.summary.failures = append(r.summary.failures, store.ImportError{Name: sourceConvID, Err: err})
 		r.imp.progress.OnError(fmt.Errorf("ensure conversation %s: %w", sourceConvID, err))
 		return nil
 	}
@@ -545,6 +548,7 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 		groupMembers, err := fetchGroupMembers(ctx, r.db, chat.GroupID)
 		if err != nil {
 			r.summary.Errors++
+			r.summary.failures = append(r.summary.failures, store.ImportError{Name: progressTitle, Err: err})
 			r.imp.progress.OnError(fmt.Errorf("members of %s: %w", progressTitle, err))
 			return nil
 		}
@@ -577,6 +581,7 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 		messages, err := fetchMessages(ctx, r.db, r.schema, thread.ID, afterRowID, r.opts.BatchSize)
 		if err != nil {
 			r.summary.Errors++
+			r.summary.failures = append(r.summary.failures, store.ImportError{Name: progressTitle, Err: err})
 			r.imp.progress.OnError(fmt.Errorf("messages in %s: %w", progressTitle, err))
 			break
 		}
@@ -943,6 +948,7 @@ func (r *run) writeMessage(
 				}
 				if err != nil {
 					r.summary.Errors++
+					r.summary.failures = append(r.summary.failures, store.ImportError{Name: cmp.Or(a.FileName, name), Err: err})
 					r.imp.progress.OnError(fmt.Errorf("read long text: %w", err))
 				}
 			}
@@ -980,7 +986,7 @@ func (r *run) writeMessage(
 		ReceivedAt:      millisTime(m.DateReceived),
 		SenderID:        senderID,
 		IsFromMe:        isOutgoing(m.Type),
-		Snippet:         sql.NullString{String: textutil.PrefixRunes(body, snippetRunes), Valid: body != ""},
+		Snippet:         sql.NullString{String: textcut.PrefixRunes(body, snippetRunes), Valid: body != ""},
 		// Signal marks a message sent only once the server accepted it;
 		// outbox, sending and failed messages did not leave the phone.
 		IsSent:                  sql.NullBool{Bool: isSent(m.Type), Valid: true},
@@ -1360,6 +1366,7 @@ func (r *run) prepareAttachments(ctx context.Context, attachments []sigAttachmen
 		storagePath, contentHash, size, err := r.storeAttachment(ctx, filepath.Join(r.opts.AttachmentFilesDir, name))
 		if err != nil {
 			r.summary.Errors++
+			r.summary.failures = append(r.summary.failures, store.ImportError{Name: cmp.Or(a.FileName, name), Err: err})
 			r.imp.progress.OnError(fmt.Errorf("store %s: %w", name, err))
 		}
 		if err != nil || storagePath == "" {

@@ -1459,14 +1459,22 @@ func TestObservedAddressesDeduplicateWithinMember(t *testing.T) {
 	}
 }
 
-func TestSearchPeopleLatinAccents(t *testing.T) {
+func TestSearchPeopleAndFilesFoldText(t *testing.T) {
 	t.Parallel()
 	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "gmail")
-	person := b.AddParticipant("name@example.test", "example.test", "李Zoë")
-	b.AddFrom(b.AddMessage(parquettest.MessageOpt{SourceID: source}), person, "")
-	page, err := buildEngine(b).SearchPeople(t.Context(), query.PersonSearchRequest{Query: "李zoe", Page: query.PageSpec{Limit: 10}})
+	person := b.AddParticipant("name@example.test", "example.test", "ОТЧЁТ")
+	message := b.AddMessage(parquettest.MessageOpt{SourceID: source})
+	b.AddFrom(message, person, "")
+	b.AddAttachment(message, 1, "ОТЧЁТ.pdf")
+	engine := buildEngine(b)
+
+	people, err := engine.SearchPeople(t.Context(), query.PersonSearchRequest{Query: "отчет", Page: query.PageSpec{Limit: 10}})
 	require.NoError(t, err)
-	require.Len(t, page.Rows, 1)
-	assert.Equal(t, person, page.Rows[0].ID)
+	assert.Len(t, people.Rows, 1, "people")
+	files, err := engine.SearchFiles(t.Context(), query.FileSearchRequest{
+		FilenameQuery: "отчет", Sort: query.SortSpec{Field: "filename", Direction: "asc"}, Page: query.PageSpec{Limit: 10},
+	})
+	require.NoError(t, err)
+	assert.Len(t, files.Files, 1, "files")
 }

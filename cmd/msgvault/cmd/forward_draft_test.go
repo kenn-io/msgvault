@@ -77,6 +77,33 @@ func TestPrepareIMAPDraftAttachmentWritesKeepsOccurrences(t *testing.T) {
 	assertions.Equal(hash, writes[1].ContentHash)
 }
 
+func TestPrepareIMAPDraftAttachmentWritesMatchesDecodedContentIDRows(t *testing.T) {
+	requirements := require.New(t)
+	content := []byte("png")
+	digest := sha256.Sum256(content)
+	hash := hex.EncodeToString(digest[:])
+	draft, err := imaplib.BuildForward(imaplib.ForwardOptions{
+		From: "sender@example.test", To: []string{"recipient@example.test"}, Subject: "Original",
+		Attachments: []imaplib.ForwardAttachment{{
+			Filename: "logo.png", ContentType: "image/png", ContentID: "part1.abc+def@x.example",
+			Disposition: "inline", IsInline: true, Content: content,
+		}},
+	}, time.Now(), "forward@example.test")
+	requirements.NoError(err)
+	ref := store.AttachmentRef{
+		Filename: "logo.png", ContentHash: hash, SourcePartKey: "mime:2",
+		ContentID: "part1.abc def@x.example", State: attachmentpolicy.StateStored,
+	}
+	writes, err := prepareIMAPDraftAttachmentWrites(t.Context(), draft.Parsed, []store.AttachmentRef{ref})
+	requirements.NoError(err)
+	requirements.Len(writes, 1)
+	assert.Equal(t, "part1.abc+def@x.example", writes[0].ContentID)
+
+	ref.ContentID = "other@x.example"
+	_, err = prepareIMAPDraftAttachmentWrites(t.Context(), draft.Parsed, []store.AttachmentRef{ref})
+	requirements.Error(err, "a different Content-ID must not match")
+}
+
 func TestDraftRequiredFlagGroups(t *testing.T) {
 	for _, tc := range []struct {
 		cmd  *cobra.Command

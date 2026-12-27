@@ -56,12 +56,16 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 			cmd.Printf("Imported %d SMS, %d MMS, %d calls, %d attachments from %d files\n",
 				summary.SMSImported, summary.MMSImported, summary.CallsImported,
 				summary.AttachmentsImported, summary.FilesImported)
+			if summary.AttachmentsTooLarge > 0 {
+				cmd.Printf("Messages with attachments left out for being over %d MiB: %d\n", synctechsms.DefaultMaxAttachmentBytes>>20, summary.AttachmentsTooLarge)
+			}
 			if summary.UnpairedSurrogates > 0 {
 				cmd.Printf("Characters already broken in the scanned backup files (usually emoji): %d\n", summary.UnpairedSurrogates)
 			}
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&opts.NoDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
 	cmd.Flags().StringVar(&opts.OwnerPhone, "owner-phone", "", "Owner phone number in E.164 format")
 	cmd.Flags().BoolVar(&opts.IncludeSMS, "sms", true, "Import SMS records")
 	cmd.Flags().BoolVar(&opts.IncludeMMS, "mms", true, "Import MMS records")

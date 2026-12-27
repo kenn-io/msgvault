@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/search"
 	apiclient "go.kenn.io/msgvault/pkg/client"
@@ -72,7 +73,7 @@ func runStageDeleteFromQuery(cmd *cobra.Command, queryText string) error {
 
 	// Default cache intent: a daemon this command has to spawn builds its
 	// analytical cache before Explore runs, instead of answering 503.
-	store, _, err := openHTTPStoreWithStartupCacheIntent(cmd.Context(), startupCacheBuildIntentDefault)
+	store, _, err := openHTTPStoreWithStartupCacheIntent(cmd.Context(), daemonanalytics.IntentDefault)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}

@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 )
@@ -124,8 +125,5 @@ func snippet(content meetingcontent.Content) string {
 		}
 		text = strings.TrimSpace(opening.String())
 	}
-	if runes := []rune(text); len(runes) > limit {
-		return string(runes[:limit])
-	}
-	return text
+	return textcut.PrefixRunes(text, limit)
 }

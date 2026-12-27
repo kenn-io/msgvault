@@ -36,6 +36,7 @@ func TestClientRetriesOn429(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient(srv.URL, beepertest.Token, 1000)
+	c.HTTPClient.Transport = srv.Client().Transport
 	accounts, err := c.ListAccounts(t.Context())
 	require.NoError(err)
 	assert.Empty(accounts)
@@ -80,6 +81,7 @@ func TestClientUnauthorizedMessage(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient(srv.URL, beepertest.Token, 1000)
+	c.HTTPClient.Transport = srv.Client().Transport
 	_, err := c.ListAccounts(t.Context())
 	require.Error(err)
 	assert.Contains(err.Error(), "add-beeper")
@@ -229,6 +231,7 @@ func assetServer(t *testing.T, responses ...assetResponse) (*Client, *atomic.Int
 	}))
 	t.Cleanup(srv.Close)
 	c := NewClient(srv.URL, beepertest.Token, 10000)
+	c.HTTPClient.Transport = srv.Client().Transport
 	c.RetryAfterMax = time.Millisecond
 	return c, &calls
 }

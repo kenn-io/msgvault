@@ -54,6 +54,9 @@ func RegisterExtension() error {
 				if _, err := conn.Exec(`PRAGMA foreign_keys = ON`, nil); err != nil {
 					return fmt.Errorf("enable foreign_keys: %w", err)
 				}
+				if err := sqliteutil.ApplyTestDiskSync(conn); err != nil {
+					return err
+				}
 				return sqliteutil.RegisterUnicodeLower(conn)
 			},
 		})
