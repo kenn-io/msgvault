@@ -21,6 +21,21 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
+// LatestImportErrors returns the total and the messages visible on Sources.
+func LatestImportErrors(t *testing.T, st *store.Store, sourceID int64) (int64, []string) {
+	t.Helper()
+	run, err := st.GetLatestSync(sourceID)
+	require.NoError(t, err)
+	require.NotNil(t, run)
+	items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, store.SyncRunItemErrorDisplayLimit)
+	require.NoError(t, err)
+	var messages []string
+	for _, item := range items {
+		messages = append(messages, item.ErrorMessage)
+	}
+	return run.ErrorsCount, messages
+}
+
 // InsertSourceWithID simulates an older archive reusing a removed source's ID.
 func InsertSourceWithID(t *testing.T, st *store.Store, id int64, kind, identifier string) {
 	t.Helper()

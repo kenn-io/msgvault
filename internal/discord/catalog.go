@@ -173,10 +173,10 @@ func discoverCatalog(
 				fatalErrors = append(fatalErrors, malformedErr)
 				continue
 			}
-			if _, ok := parents[thread.ParentID]; !ok {
-				malformedErr := fmt.Errorf("%w: active thread %s has unknown parent %s", ErrMalformedCatalog, thread.ID, thread.ParentID)
-				result.Issues = append(result.Issues, newCatalogIssue(CatalogScopeActiveThreads, guildID, thread.ParentID, malformedErr))
-				fatalErrors = append(fatalErrors, malformedErr)
+			// Discord can list an active thread and leave its parent out of the channel list.
+			// Filters need only the parent's ID, and an unreadable thread is skipped
+			// on its own. Public collection cannot confirm that such a parent is public.
+			if _, listed := parents[thread.ParentID]; !listed && publicOnly {
 				continue
 			}
 			if err := recordCatalogThreadParent(threadParents, thread.ID, thread.ParentID); err != nil {

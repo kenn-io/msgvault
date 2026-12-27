@@ -222,10 +222,19 @@ func TestTextImportMediaCompletion(t *testing.T) {
 	stored, err := os.ReadFile(filepath.Join(opts.AttachmentsDir, storagePath))
 	require.NoError(err)
 	assert.Equal("fictional pressed flower", string(stored))
+	media := opts.MediaDir
 	opts.MediaDir = ""
 	s, err = importTextForTest(t.Context(), imp, p, opts)
 	require.NoError(err)
 	assert.Equal(1, s.MediaStored)
+	require.NoError(os.Remove(filepath.Join(opts.AttachmentsDir, storagePath)))
+	opts.MediaDir = media
+	s, err = importTextForTest(t.Context(), imp, p, opts)
+	require.NoError(err)
+	assert.Equal(1, s.MediaMissing)
+	count, items := testutil.LatestImportErrors(t, st, s.SourceID)
+	assert.EqualValues(1, count)
+	assert.Equal([]string{"flower.txt: differs from the archived file, which is missing"}, items)
 }
 
 func TestTextImportIPhoneDocument(t *testing.T) {
@@ -261,18 +270,30 @@ func TestTextImportMediaContainment(t *testing.T) {
 	require.NoError(os.WriteFile(outside, []byte("fictional"), 0600))
 	require.NoError(os.Symlink(outside, filepath.Join(opts.MediaDir, "escape.txt")))
 	require.NoError(os.Mkdir(filepath.Join(opts.MediaDir, "directory"), 0700))
+	require.NoError(os.WriteFile(filepath.Join(opts.MediaDir, "photo.jpg"), []byte("photo"), 0600))
 	text := "13/6/26, 10:00 - Mira: <attached: ../outside.txt>\n13/6/26, 10:01 - Mira: <attached: dir\\outside.txt>\n13/6/26, 10:02 - Mira: <attached: escape.txt>\n13/6/26, 10:03 - Mira: <attached: directory>\n"
+	text += "13/6/26, 10:04 - Mira: <attached: photo.jpg>\n13/6/26, 10:05 - Mira: <attached: absent.jpg>\n"
 	s, err := importTextForTest(t.Context(), imp, textFile(t, text), opts)
 	require.NoError(err)
 	assert.Equal(4, s.MediaSkipped)
-	assert.Zero(textCount(t, st, "attachments"))
+	assert.Equal(1, s.MediaMissing)
+	assert.Equal(1, s.MediaStored)
+	count, items := testutil.LatestImportErrors(t, st, s.SourceID)
+	assert.EqualValues(4, count)
+	require.Len(items, 4)
+	assert.Contains(items, "../outside.txt: invalid export path")
+	assert.Contains(items, "directory: not a regular file")
+	assert.Equal(1, textCount(t, st, "attachments"))
 	large, err := os.Create(filepath.Join(opts.MediaDir, "large.txt"))
 	require.NoError(err)
 	require.NoError(large.Truncate((100 << 20) + 1)) //nolint:kennlint // benchtest: sparse file above the size limit
 	require.NoError(large.Close())
-	s, err = importTextForTest(t.Context(), imp, textFile(t, "13/6/26, 10:04 - Mira: large.txt (file attached)"), opts)
+	s, err = importTextForTest(t.Context(), imp, textFile(t, "13/6/26, 10:06 - Mira: large.txt (file attached)"), opts)
 	require.NoError(err)
 	assert.Equal(1, s.MediaOversized)
+	count, items = testutil.LatestImportErrors(t, st, s.SourceID)
+	assert.EqualValues(1, count)
+	assert.Equal([]string{"large.txt: exceeds 100 MiB"}, items)
 }
 
 func TestTextImportPartialCancelAndRetry(t *testing.T) {
@@ -318,11 +339,16 @@ func TestTextImportPartialAttachmentFailureAndRetry(t *testing.T) {
 	imp := NewImporter(st, nil)
 	opts := textOptions()
 	opts.MediaDir = t.TempDir()
-	opts.AttachmentsDir = t.TempDir()
 	require.NoError(os.WriteFile(filepath.Join(opts.MediaDir, "note.txt"), []byte("fictional"), 0600))
-	_, err := st.DB().ExecContext(t.Context(), "CREATE TRIGGER reject_text_attachment BEFORE INSERT ON attachments BEGIN SELECT RAISE(FAIL, 'synthetic attachment failure'); END")
-	require.NoError(err)
 	p := textFile(t, "13/6/26, 10:00 - Mira: <attached: note.txt>")
+	opts.AttachmentsDir = filepath.Join(t.TempDir(), "blocked")
+	require.NoError(os.WriteFile(opts.AttachmentsDir, nil, 0600))
+	_, err := importTextForTest(t.Context(), imp, p, opts)
+	require.ErrorContains(err, "create attachments dir")
+
+	opts.AttachmentsDir = t.TempDir()
+	_, err = st.DB().ExecContext(t.Context(), "CREATE TRIGGER reject_text_attachment BEFORE INSERT ON attachments BEGIN SELECT RAISE(FAIL, 'synthetic attachment failure'); END")
+	require.NoError(err)
 	_, err = importTextForTest(t.Context(), imp, p, opts)
 	require.ErrorContains(err, "synthetic attachment failure")
 	assert.Equal(1, textCount(t, st, "messages"))
