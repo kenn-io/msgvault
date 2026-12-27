@@ -1,4 +1,4 @@
-package cmd
+package daemonsettings
 
 import (
 	"encoding/json"
@@ -13,7 +13,7 @@ import (
 	tuisettings "go.kenn.io/msgvault/internal/tui/settings"
 )
 
-func TestTUICodexAdapterUsesGeneratedLoginAndProfileRoutes(t *testing.T) {
+func TestCodexAdapterUsesGeneratedLoginAndProfileRoutes(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	var calls []string
@@ -62,7 +62,7 @@ func TestTUICodexAdapterUsesGeneratedLoginAndProfileRoutes(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 
 	login, err := backend.StartCodexLogin(t.Context(), "codex-custom")
 	require.NoError(err)
@@ -99,7 +99,7 @@ func TestTUICodexAdapterUsesGeneratedLoginAndProfileRoutes(t *testing.T) {
 	}, calls)
 }
 
-func TestTUICodexProfileSaveReportsConfigConflict(t *testing.T) {
+func TestCodexProfileSaveReportsConfigConflict(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -118,7 +118,7 @@ func TestTUICodexProfileSaveReportsConfigConflict(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 	_, err := backend.SaveCodexProfile(t.Context(), "session-1", tuisettings.CodexProfileRequest{
 		Name: "codex-custom", Model: "codex-model-a", ReasoningEffort: "low",
 		RetentionPosture: "operator assertion", TrainingPosture: "operator assertion",
@@ -130,7 +130,7 @@ func TestTUICodexProfileSaveReportsConfigConflict(t *testing.T) {
 	assert.Equal(tuisettings.ConflictConfig, conflict.Scope)
 }
 
-func TestTUIPeopleInferenceBackendUsesGeneratedStatusRoute(t *testing.T) {
+func TestPeopleInferenceUsesGeneratedStatusRoute(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	var calls []string
@@ -146,7 +146,7 @@ func TestTUIPeopleInferenceBackendUsesGeneratedStatusRoute(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 
 	status, err := backend.LoadPeopleInferenceStatus(t.Context())
 	require.NoError(err)
@@ -162,7 +162,7 @@ func TestTUIPeopleInferenceBackendUsesGeneratedStatusRoute(t *testing.T) {
 	assert.Equal([]string{"GET /api/v1/settings/people-inference"}, calls)
 }
 
-func TestTUIPeopleInferenceBackendCheckUsesExactProfile(t *testing.T) {
+func TestPeopleInferenceCheckUsesExactProfile(t *testing.T) {
 	require := require.New(t)
 
 	assert := assert.New(t)
@@ -182,7 +182,7 @@ func TestTUIPeopleInferenceBackendCheckUsesExactProfile(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 
 	disclosure, err := backend.CheckCodexProfile(t.Context(), "codex-profile")
 	require.NoError(err)
@@ -198,7 +198,7 @@ func TestTUIPeopleInferenceBackendCheckUsesExactProfile(t *testing.T) {
 	}, calls)
 }
 
-func TestTUIPeopleInferenceBackendCheckRejectsChangedFingerprint(t *testing.T) {
+func TestPeopleInferenceCheckRejectsChangedFingerprint(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -206,20 +206,20 @@ func TestTUIPeopleInferenceBackendCheckRejectsChangedFingerprint(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet {
 			w.Header().Set("ETag", `"config-1"`)
-			_, _ = io.WriteString(w, `{"profiles":[{"name":"codex-profile","fingerprint":"fp-new","model":"codex-model"}]}`)
+			_, _ = io.WriteString(w, `{"profiles":[{"name":"codex-profile","fingerprint":"fp-new","model":"codex-model","checked":true}]}`)
 			return
 		}
 		_, _ = io.WriteString(w, `{"ok":true,"fingerprint":"fp-old","model":"codex-model","usage":{}}`)
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 
 	_, err := backend.CheckCodexProfile(t.Context(), "codex-profile")
 	require.Error(err)
 	assert.Contains(err.Error(), "changed")
 }
 
-func TestTUIPeopleInferenceBackendConsentSendsExactConfirmation(t *testing.T) {
+func TestPeopleInferenceConsentSendsExactConfirmation(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -245,7 +245,7 @@ func TestTUIPeopleInferenceBackendConsentSendsExactConfirmation(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 
 	require.NoError(backend.ConsentCodexProfile(t.Context(), "codex-profile", "fp-1"))
 	assert.Equal([]string{
@@ -254,7 +254,7 @@ func TestTUIPeopleInferenceBackendConsentSendsExactConfirmation(t *testing.T) {
 	}, calls)
 }
 
-func TestTUIPeopleInferenceBackendConsentRejectsStaleFingerprint(t *testing.T) {
+func TestPeopleInferenceConsentRejectsStaleFingerprint(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -266,7 +266,7 @@ func TestTUIPeopleInferenceBackendConsentRejectsStaleFingerprint(t *testing.T) {
 		_, _ = io.WriteString(w, `{"profiles":[{"name":"codex-profile","fingerprint":"fp-new","checked":true}]}`)
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 
 	err := backend.ConsentCodexProfile(t.Context(), "codex-profile", "fp-old")
 	require.Error(err)
@@ -274,7 +274,7 @@ func TestTUIPeopleInferenceBackendConsentRejectsStaleFingerprint(t *testing.T) {
 	assert.Equal([]string{"GET /api/v1/settings/people-inference"}, calls)
 }
 
-func TestTUIPeopleInferenceBackendRevokeUsesExactFingerprint(t *testing.T) {
+func TestPeopleInferenceRevokeUsesExactFingerprint(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -294,7 +294,7 @@ func TestTUIPeopleInferenceBackendRevokeUsesExactFingerprint(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 
 	status, err := backend.RevokePeopleInferenceConsent(t.Context(), "codex-profile", "fp-1")
 	require.NoError(err)
@@ -305,7 +305,7 @@ func TestTUIPeopleInferenceBackendRevokeUsesExactFingerprint(t *testing.T) {
 	}, calls)
 }
 
-func TestTUIPeopleInferenceBackendDisableUsesExactFingerprint(t *testing.T) {
+func TestPeopleInferenceDisableUsesExactFingerprint(t *testing.T) {
 	require := require.New(t)
 
 	assert := assert.New(t)
@@ -325,7 +325,7 @@ func TestTUIPeopleInferenceBackendDisableUsesExactFingerprint(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 
 	status, err := backend.DisablePeopleInference(t.Context(), "fp-1")
 	require.NoError(err)
@@ -337,7 +337,7 @@ func TestTUIPeopleInferenceBackendDisableUsesExactFingerprint(t *testing.T) {
 	}, calls)
 }
 
-func TestTUIPeopleInferenceBackendRemoveUsesExactFingerprint(t *testing.T) {
+func TestPeopleInferenceRemoveUsesExactFingerprint(t *testing.T) {
 	require := require.New(t)
 
 	assert := assert.New(t)
@@ -357,7 +357,7 @@ func TestTUIPeopleInferenceBackendRemoveUsesExactFingerprint(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 
 	status, err := backend.RemovePeopleInferenceProfile(t.Context(), "router", "fp-router")
 	require.NoError(err)
@@ -369,7 +369,7 @@ func TestTUIPeopleInferenceBackendRemoveUsesExactFingerprint(t *testing.T) {
 	}, calls)
 }
 
-func TestTUIPeopleInferenceBackendRemoveRejectsChangedFingerprint(t *testing.T) {
+func TestPeopleInferenceRemoveRejectsChangedFingerprint(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -381,7 +381,7 @@ func TestTUIPeopleInferenceBackendRemoveRejectsChangedFingerprint(t *testing.T) 
 		_, _ = io.WriteString(w, `{"profiles":[{"name":"router","fingerprint":"fp-new"}],"configured_enabled":false}`)
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 
 	_, err := backend.RemovePeopleInferenceProfile(t.Context(), "router", "fp-old")
 	require.Error(err)
@@ -389,7 +389,7 @@ func TestTUIPeopleInferenceBackendRemoveRejectsChangedFingerprint(t *testing.T) 
 	assert.Equal([]string{"GET /api/v1/settings/people-inference"}, calls)
 }
 
-func TestTUIPeopleInferenceBackendRemoveReportsConflict(t *testing.T) {
+func TestPeopleInferenceRemoveReportsConflict(t *testing.T) {
 	for _, status := range []int{http.StatusConflict, http.StatusPreconditionFailed} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			assert := assert.New(t)
@@ -406,7 +406,7 @@ func TestTUIPeopleInferenceBackendRemoveReportsConflict(t *testing.T) {
 				_, _ = io.WriteString(w, `{"error":"provider_in_use"}`)
 			}))
 			t.Cleanup(server.Close)
-			backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+			backend := New(newDaemonClient(t, server))
 
 			_, err := backend.RemovePeopleInferenceProfile(t.Context(), "router", "fp-router")
 			require.Error(err)
@@ -421,7 +421,7 @@ func TestTUIPeopleInferenceBackendRemoveReportsConflict(t *testing.T) {
 	}
 }
 
-func TestTUIPeopleInferenceBackendRevokeAndDisableRejectStaleFingerprint(t *testing.T) {
+func TestPeopleInferenceRevokeAndDisableRejectStaleFingerprint(t *testing.T) {
 	for _, operation := range []string{"revoke", "disable"} {
 		t.Run(operation, func(t *testing.T) {
 			assert := assert.New(t)
@@ -435,7 +435,7 @@ func TestTUIPeopleInferenceBackendRevokeAndDisableRejectStaleFingerprint(t *test
 				_, _ = io.WriteString(w, `{"profiles":[{"name":"codex-profile","fingerprint":"fp-new"}],"configured_fingerprint":"fp-new","configured_enabled":true}`)
 			}))
 			t.Cleanup(server.Close)
-			backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+			backend := New(newDaemonClient(t, server))
 			var err error
 			if operation == "revoke" {
 				_, err = backend.RevokePeopleInferenceConsent(t.Context(), "codex-profile", "fp-old")
@@ -449,7 +449,7 @@ func TestTUIPeopleInferenceBackendRevokeAndDisableRejectStaleFingerprint(t *test
 	}
 }
 
-func TestTUIPeopleInferenceBackendRevokeAndDisablePreserveConfigConflict(t *testing.T) {
+func TestPeopleInferenceRevokeAndDisablePreserveConfigConflict(t *testing.T) {
 	for _, operation := range []string{"revoke", "disable"} {
 		t.Run(operation, func(t *testing.T) {
 			assert := assert.New(t)
@@ -467,7 +467,7 @@ func TestTUIPeopleInferenceBackendRevokeAndDisablePreserveConfigConflict(t *test
 				_, _ = io.WriteString(w, `{"error":"settings_conflict"}`)
 			}))
 			t.Cleanup(server.Close)
-			backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+			backend := New(newDaemonClient(t, server))
 			var err error
 			if operation == "revoke" {
 				_, err = backend.RevokePeopleInferenceConsent(t.Context(), "codex-profile", "fp-1")
@@ -481,7 +481,7 @@ func TestTUIPeopleInferenceBackendRevokeAndDisablePreserveConfigConflict(t *test
 	}
 }
 
-func TestTUIPeopleInferenceBackendCheckAndConsentConflicts(t *testing.T) {
+func TestPeopleInferenceCheckAndConsentConflicts(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		operation string
@@ -512,7 +512,7 @@ func TestTUIPeopleInferenceBackendCheckAndConsentConflicts(t *testing.T) {
 				_, _ = io.WriteString(w, test.body)
 			}))
 			t.Cleanup(server.Close)
-			backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+			backend := New(newDaemonClient(t, server))
 			var err error
 			if test.operation == "check" {
 				_, err = backend.CheckCodexProfile(t.Context(), "codex-profile")
@@ -531,7 +531,7 @@ func TestTUIPeopleInferenceBackendCheckAndConsentConflicts(t *testing.T) {
 	}
 }
 
-func TestTUIPeopleInferenceBackendSelectPreservesConfigConflict(t *testing.T) {
+func TestPeopleInferenceSelectPreservesConfigConflict(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -556,7 +556,7 @@ func TestTUIPeopleInferenceBackendSelectPreservesConfigConflict(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 
 	err := backend.SelectCodexProfile(t.Context(), "codex-profile")
 	var conflict *tuisettings.ConflictError
@@ -564,7 +564,7 @@ func TestTUIPeopleInferenceBackendSelectPreservesConfigConflict(t *testing.T) {
 	assert.Equal(tuisettings.ConflictConfig, conflict.Scope)
 }
 
-func TestTUIPeopleInferenceBackendSelectReportsDaemonGate(t *testing.T) {
+func TestPeopleInferenceSelectReportsDaemonGate(t *testing.T) {
 	for _, test := range []struct {
 		code string
 		want string
@@ -587,7 +587,7 @@ func TestTUIPeopleInferenceBackendSelectReportsDaemonGate(t *testing.T) {
 				_, _ = io.WriteString(w, `{"error":"`+test.code+`"}`)
 			}))
 			t.Cleanup(server.Close)
-			backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+			backend := New(newDaemonClient(t, server))
 
 			err := backend.SelectCodexProfile(t.Context(), "codex-profile")
 			require.Error(err)
@@ -596,7 +596,7 @@ func TestTUIPeopleInferenceBackendSelectReportsDaemonGate(t *testing.T) {
 	}
 }
 
-func TestTUIPeopleInferenceBackendRejectsServerFailure(t *testing.T) {
+func TestPeopleInferenceRejectsServerFailure(t *testing.T) {
 	for _, operation := range []string{"status", "select"} {
 		t.Run(operation, func(t *testing.T) {
 			assert := assert.New(t)
@@ -613,7 +613,7 @@ func TestTUIPeopleInferenceBackendRejectsServerFailure(t *testing.T) {
 				_, _ = io.WriteString(w, `{"error":"settings_read_failed","message":"people inference configuration is unavailable"}`)
 			}))
 			t.Cleanup(server.Close)
-			backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+			backend := New(newDaemonClient(t, server))
 			var err error
 			switch operation {
 			case "status":
@@ -628,7 +628,7 @@ func TestTUIPeopleInferenceBackendRejectsServerFailure(t *testing.T) {
 	}
 }
 
-func TestTUICodexAdapterReportsLoginFailure(t *testing.T) {
+func TestCodexAdapterReportsLoginFailure(t *testing.T) {
 	for _, state := range []string{"failed", "cancelled"} {
 		t.Run(state, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -636,7 +636,7 @@ func TestTUICodexAdapterReportsLoginFailure(t *testing.T) {
 				_, _ = io.WriteString(w, `{"state":"`+state+`"}`)
 			}))
 			t.Cleanup(server.Close)
-			backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+			backend := New(newDaemonClient(t, server))
 			poll, err := backend.PollCodexLogin(t.Context(), "session-1")
 			require.ErrorContains(t, err, state)
 			assert.True(t, poll.Failed)
@@ -644,14 +644,14 @@ func TestTUICodexAdapterReportsLoginFailure(t *testing.T) {
 	}
 }
 
-func TestTUICodexAdapterStopsPollingMissingSession(t *testing.T) {
+func TestCodexAdapterStopsPollingMissingSession(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"error":"codex_login_not_found","message":"Codex device login was not found"}`)
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	backend := New(newDaemonClient(t, server))
 	poll, err := backend.PollCodexLogin(t.Context(), "session-1")
 	require.ErrorContains(t, err, "Codex device login was not found")
 	assert.True(t, poll.Failed)

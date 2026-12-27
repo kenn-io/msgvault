@@ -11,10 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
@@ -361,4 +363,28 @@ func PersonUIDAliasExists(t *testing.T, st *store.Store, retiredUID string) bool
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT EXISTS (SELECT 1 FROM person_uid_aliases WHERE retired_uid = ?)`), retiredUID).Scan(&exists))
 	return exists
+}
+
+// SearchAroundFTSRebuild returns the source message IDs that a text search for
+// each term finds before and after rebuilding the search index, cold
+// conversations included.
+func SearchAroundFTSRebuild(t *testing.T, st *store.Store, terms ...string) (before, after map[string][]string) {
+	t.Helper()
+	require.True(t, st.FTS5Available(), "full-text search")
+	find := func() map[string][]string {
+		found := make(map[string][]string, len(terms))
+		for _, term := range terms {
+			results, _, err := st.SearchMessagesQueryContext(t.Context(), &search.Query{TextTerms: []string{term}, IncludeCold: true}, 0, 100)
+			require.NoError(t, err)
+			for _, result := range results {
+				found[term] = append(found[term], result.SourceMessageID)
+			}
+			slices.Sort(found[term])
+		}
+		return found
+	}
+	before = find()
+	_, err := st.RebuildFTSContext(t.Context(), nil)
+	require.NoError(t, err)
+	return before, find()
 }

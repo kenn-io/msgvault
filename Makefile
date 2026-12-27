@@ -41,7 +41,7 @@ TEST_TIMEOUT := 60m
 # which gotestsum otherwise shows only for failed packages.
 # Usage: $(call gotestsum,<suite>,<packages>,<go test flags>)
 gotestsum = go tool gotestsum --format pkgname-and-test-fails --format-icons text \
-	--jsonfile gotestsum/$(1).json --rerun-fails=0 --rerun-fails-report gotestsum/$(1)-reruns.txt \
+	--jsonfile gotestsum/$(1).json --rerun-fails=0 \
 	--post-run-command "sed -n /-test.shuffle/p gotestsum/$(1).json" \
 	--packages "$(2)" -- -shuffle=on $(3)
 
@@ -252,6 +252,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/tui \
 	./internal/tui/actions \
 	./internal/tui/contactform \
+	./internal/tui/daemonsettings \
 	./internal/tui/directory \
 	./internal/tui/relationship \
 	./internal/tui/render \

@@ -153,9 +153,11 @@ func TestImportInstagramFixtureAndReplay(t *testing.T) {
 		assert.Equal(int64(1), total, term)
 	}
 
-	// Rebuilding FTS preserves conversation-title search for Instagram messages.
-	_, err = st.RebuildFTSContext(t.Context(), nil)
-	require.NoError(err)
+	// Rebuilding FTS preserves sender and conversation-title search for Instagram messages.
+	// Lumen is in no conversation title, so only the sender entry can match.
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Lumen Example")
+	assert.NotEmpty(before["Lumen Example"])
+	assert.Equal(before, after)
 	_, total, err := st.SearchMessagesQueryContext(t.Context(), &search.Query{TextTerms: []string{"circle"}}, 0, 10)
 	require.NoError(err)
 	assert.Equal(int64(1), total)
