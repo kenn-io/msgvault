@@ -1407,7 +1407,7 @@ func (r *imapMembershipResolver) resolveIdentity(ctx context.Context, observatio
 			for _, candidate := range imapRFC822MessageIDCandidates(observation.RFC822MessageID) {
 				if err := captureIMAPMembershipMessageIDs(ctx, r.tx, ids, `
 					SELECT id FROM messages
-					WHERE +source_id = ? AND rfc822_message_id = ?
+					WHERE source_id = ? AND rfc822_message_id = ?
 					  AND NOT EXISTS (
 						SELECT 1 FROM source_merge_archive_only_messages marker
 						WHERE marker.message_id = messages.id
@@ -1430,7 +1430,7 @@ func (r *imapMembershipResolver) resolveIdentity(ctx context.Context, observatio
 			for _, candidate := range imapRFC822MessageIDCandidates(observation.RFC822MessageID) {
 				err := r.tx.QueryRowContext(ctx, `
 				SELECT id FROM messages
-				WHERE +source_id = ? AND rfc822_message_id = ?
+				WHERE source_id = ? AND rfc822_message_id = ?
 				  AND NOT EXISTS (
 					SELECT 1 FROM source_merge_archive_only_messages marker
 					WHERE marker.message_id = messages.id
