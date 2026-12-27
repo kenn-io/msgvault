@@ -198,9 +198,6 @@ func TestFTSBackfillRetainsImportedTerms(t *testing.T) {
 		{"beeper", "beepersnapshot"},
 		{"google_chat", "saved@example.test"},
 	} {
-		if tc.kind == "beeper" && !f.Store.IsPostgreSQL() {
-			continue
-		}
 		t.Run(tc.kind, func(t *testing.T) {
 			require := require.New(t)
 			id := f.CreateMessage(tc.kind)
@@ -254,6 +251,40 @@ func TestFTSBackfillRetainsImportedTerms(t *testing.T) {
 			if tc.kind == "discord" {
 				assertFTSContains(t, f.Store, "discordmention", 1)
 			}
+		})
+	}
+}
+
+// Email, calendar events and meetings keep an address-only sender, so a
+// rebuild matches what their importers write.
+func TestStoreRebuildFTSIndexesChatSenderNameAndAddress(t *testing.T) {
+	for _, tc := range []struct {
+		messageType, savedName string
+		wantSaved, wantCurrent int
+	}{
+		{"whatsapp", "", 0, 1},
+		{"bookmark", "savedalias", 1, 0},
+		{"calendar_event", "savedalias", 0, 0},
+		{"meeting_transcript", "savedalias", 0, 0},
+		{"email", "savedalias", 0, 0},
+	} {
+		t.Run(tc.messageType, func(t *testing.T) {
+			f := storetest.New(t)
+			if !f.Store.FTS5Available() {
+				t.Skip("FTS unavailable")
+			}
+			pid := f.EnsureParticipant("sender@example.test", "currentname", "example.test")
+			id := f.CreateMessage(tc.messageType)
+			_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = ?, sender_id = ? WHERE id = ?`), tc.messageType, pid, id)
+			require.NoError(t, err)
+			if tc.savedName != "" {
+				require.NoError(t, f.Store.ReplaceMessageRecipients(id, "from", []int64{pid}, []string{tc.savedName}))
+			}
+			_, err = f.Store.RebuildFTSContext(t.Context(), nil)
+			require.NoError(t, err)
+			assertFTSContains(t, f.Store, "savedalias", tc.wantSaved)
+			assertFTSContains(t, f.Store, "currentname", tc.wantCurrent)
+			assertFTSContains(t, f.Store, "sender@example.test", 1)
 		})
 	}
 }

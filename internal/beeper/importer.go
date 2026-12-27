@@ -2501,7 +2501,7 @@ func (imp *Importer) persistMessage(ctx context.Context, cc *chatScope, m *wire.
 	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, sql.NullString{String: bodyHTML, Valid: bodyHTML != ""}); err != nil {
 		return err
 	}
-	if err := imp.store.UpsertFTSContext(ctx, messageID, "", text, m.SenderName, "", ""); err != nil {
+	if err := imp.store.IndexStoredMessageWithSenderNameContext(ctx, messageID, m.SenderName); err != nil {
 		sum.Errors++
 	}
 	if m.EditedTimestamp != nil && !m.EditedTimestamp.IsZero() {
@@ -3217,7 +3217,7 @@ func (cc *chatScope) directlyInvolvesOwner(m *wire.Message) bool {
 		return slices.ContainsFunc(m.Mentions, func(id string) bool { return cc.self[id] })
 	}
 	// Legacy messages omit mentions and can quote the parent's links.
-	text := plainText(m.Text)
+	text := textWithoutTags(m.Text)
 	for id := range cc.self {
 		if strings.Contains(text, "(https://matrix.to/#/"+id+")") {
 			return true

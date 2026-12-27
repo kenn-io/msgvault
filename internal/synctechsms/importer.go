@@ -508,7 +508,7 @@ func textSnapshot(msg *store.Message, recipients []store.RecipientSet, raw any) 
 	return &store.MessagePersistData{
 		Message: msg, BodyText: msg.Snippet, RawMIME: rawJSON, RawFormat: RawFormat,
 		Recipients: recipients, PreserveLabels: true,
-		FTS: &store.FTSDoc{Subject: msg.Subject.String, Body: msg.Snippet.String},
+		IndexStoredFTS: true,
 		OnFTSError: func(err error) error {
 			slog.Warn("failed to update Synctech message FTS index", "source_message_id", msg.SourceMessageID, "message_type", msg.MessageType, "error", err)
 			return nil

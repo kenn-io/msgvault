@@ -14,7 +14,9 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/tui/daemonsettings"
 	tuisettings "go.kenn.io/msgvault/internal/tui/settings"
 )
 
@@ -145,7 +147,10 @@ func testPersonProviderCodexEnrollDaemonJourney(t *testing.T, consentAnswer stri
 		}
 	}))
 	t.Cleanup(server.Close)
-	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
+	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true, HTTPClient: server.Client()})
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(client.Close()) })
+	backend := daemonsettings.New(client)
 	command := newPersonProviderCodexEnrollCommand(codexEnrollDeps{
 		isTerminal: func(*cobra.Command) bool { return true },
 		openBackend: func(context.Context) (tuisettings.PeopleInferenceBackend, func(), error) {
@@ -162,7 +167,7 @@ func testPersonProviderCodexEnrollDaemonJourney(t *testing.T, consentAnswer stri
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetErr(&bytes.Buffer{})
-	err := command.Execute()
+	err = command.Execute()
 	if wantSelected {
 		require.NoError(err)
 	} else {
