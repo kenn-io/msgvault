@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -31,7 +32,12 @@ func (s *Store) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Qu
 	// Semantic hits are not filtered by room policy here; re-filtering would
 	// leave a returned hit without its attachments.
 	// Attachment rows can lag the authoritative stored count while sync is writing them.
-	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, COALESCE(m.attachment_count, 0), a.id IS NOT NULL, COALESCE(a.filename, '')
+	var db chunkQuerier = s.db
+	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == s.DB() && snapshot.tx != nil {
+		// Explore binds a caller-owned transaction without a dialect.
+		db = &loggedTx{Tx: snapshot.tx.Tx, manualConn: snapshot.tx.manualConn, rebind: s.Rebind, postgres: s.IsPostgreSQL()}
+	}
+	err := queryInChunksContext(ctx, db, ids, nil, `SELECT m.id, COALESCE(m.attachment_count, 0), a.id IS NOT NULL, COALESCE(a.filename, '')
 		FROM messages m LEFT JOIN attachments a ON a.message_id = m.id
 		WHERE m.id IN (%s) ORDER BY m.id, a.id`, func(rows *loggedRows) error {
 		var id int64
@@ -72,7 +78,7 @@ func (s *Store) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Qu
 		return result, nil
 	}
 	minID, maxID := slices.Min(ids), slices.Max(ids)
-	err = queryInChunksContext(ctx, s.db, ids, []any{expression, minID, maxID}, searchMetadataSnippetSQL, func(rows *loggedRows) error {
+	err = queryInChunksContext(ctx, db, ids, []any{expression, minID, maxID}, searchMetadataSnippetSQL, func(rows *loggedRows) error {
 		var id int64
 		var excerpt string
 		if err := rows.Scan(&id, &excerpt); err != nil {
@@ -125,9 +131,9 @@ func preferSnippetProse(text string) string {
 }
 
 func boundedMatchSnippet(text string) string {
-	runes := []rune(preferSnippetProse(text))
+	text = preferSnippetProse(text)
 	start := 0
-	for i, r := range runes {
+	for i, r := range []rune(text) {
 		if r == 1 {
 			if i > 80 {
 				start = max(0, i-4)
@@ -136,15 +142,17 @@ func boundedMatchSnippet(text string) string {
 		}
 	}
 	if start > 0 {
-		runes = append([]rune{'…'}, runes[start:]...)
+		// Forward, so a long character can't push the match out of the excerpt.
+		from, _, _ := textutil.RuneByteRange(text, start, start+1)
+		text = "…" + text[textutil.NextCharStart(text, from):]
 	}
 	cleaned := strings.Map(func(r rune) rune {
 		if r == 1 || r == 2 {
 			return -1
 		}
 		return r
-	}, string(runes))
-	if short := textutil.PrefixRunes(cleaned, 160); short != cleaned {
+	}, text)
+	if short := textcut.PrefixRunes(cleaned, 160); short != cleaned {
 		return short + "…"
 	}
 	return cleaned

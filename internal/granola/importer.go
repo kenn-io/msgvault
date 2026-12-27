@@ -18,11 +18,20 @@ import (
 type Importer struct {
 	store  *store.Store
 	client *Client
+	// location is the time zone for the date in an untitled note's name.
+	location *time.Location
 }
 
 // NewImporter creates an Importer backed by the given store and API client.
 func NewImporter(s *store.Store, c *Client) *Importer {
-	return &Importer{store: s, client: c}
+	return &Importer{store: s, client: c, location: time.Local}
+}
+
+// WithLocation sets the time zone for the date in an untitled note's name.
+// The default is the computer's.
+func (imp *Importer) WithLocation(loc *time.Location) *Importer {
+	imp.location = loc
+	return imp
 }
 
 // ImportOptions controls a sync run.
@@ -269,7 +278,7 @@ func (imp *Importer) forEachNote(
 				continue
 			}
 			onIngested(note)
-			progress(fmt.Sprintf("imported %q (%s)", noteTitle(note), ns.ID))
+			progress(fmt.Sprintf("imported %q (%s)", noteTitle(note, imp.location), ns.ID))
 		}
 		if !page.HasMore {
 			return nil
@@ -327,14 +336,14 @@ func (imp *Importer) ingestNote(
 	for _, a := range attendees(n) {
 		people = append(people, meetingarchive.Person{Name: a.Name, Email: a.Email})
 	}
-	body := buildBody(n)
+	body := buildBody(n, imp.location)
 	return archiver.Upsert(ctx, meetingarchive.Snapshot{
 		SourceID:             sourceID,
 		AccountEmail:         opts.AccountEmail,
 		SourceMessageID:      n.ID,
 		SourceConversationID: "meeting:" + n.ID,
-		Title:                noteTitle(n),
-		StartedAt:            noteStartTime(n).UTC(),
+		Title:                noteTitle(n, imp.location),
+		StartedAt:            noteStartIn(n, imp.location).UTC(),
 		Body:                 body,
 		Snippet:              meetingarchive.Snippet(body),
 		Metadata:             metaJSON,

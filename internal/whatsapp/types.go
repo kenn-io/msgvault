@@ -146,6 +146,7 @@ type ImportSummary struct {
 	AttachmentsFound  int64
 	MediaCopied       int64
 	MediaMissing      int64
+	MediaOversized    int64
 	Participants      int64
 	Errors            int64
 }

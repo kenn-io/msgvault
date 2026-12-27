@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -66,7 +65,7 @@ var relationshipTypeListCmd = &cobra.Command{
 		if personJSON {
 			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.RelationshipTypes, json.Deterministic(true))
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		w := newTableWriter(cmd.OutOrStdout())
 		_, _ = fmt.Fprintln(w, "ID\tSLUG\tFORWARD\tREVERSE\tSYMMETRIC\tVCARD TYPE\tOWNER\tREVISION")
 		for _, relationshipType := range resp.JSON200.RelationshipTypes {
 			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%t\t%s\t%s\t%d\n",
@@ -274,7 +273,7 @@ var personRelationshipListCmd = &cobra.Command{
 		if personJSON {
 			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.Relationships, json.Deterministic(true))
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		w := newTableWriter(cmd.OutOrStdout())
 		_, _ = fmt.Fprintln(w, "ID\tCOUNTERPART\tIS\tDIRECTION\tFROM\tUNTIL\tSTATUS")
 		for _, view := range resp.JSON200.Relationships {
 			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
@@ -446,7 +445,7 @@ var personRelationshipReviewsCmd = &cobra.Command{
 		if personJSON {
 			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.Reviews, json.Deterministic(true))
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		w := newTableWriter(cmd.OutOrStdout())
 		_, _ = fmt.Fprintln(w, "ID\tPERSON\tRELATED VALUE\tTYPE\tKIND\tMATCHED\tSTATUS")
 		for _, review := range resp.JSON200.Reviews {
 			matched := "-"

@@ -2,8 +2,12 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
@@ -47,11 +51,7 @@ func (s *Store) eraseAndFindDeletedMessageEvidence(ctx context.Context, q Conver
 	if err != nil || len(citations) == 0 {
 		return nil, err
 	}
-	messageIDs := make([]int64, 0, len(citations))
-	for id := range citations {
-		messageIDs = append(messageIDs, id)
-	}
-	slices.Sort(messageIDs)
+	messageIDs := slices.Sorted(maps.Keys(citations))
 	var erase, affected []int64
 	for chunk := range slices.Chunk(messageIDs, personFactEvidenceEraseChunk) {
 		live, err := s.liveCitedMessages(ctx, q, chunk)
@@ -62,7 +62,11 @@ func (s *Store) eraseAndFindDeletedMessageEvidence(ctx context.Context, q Conver
 			for _, citation := range citations[messageID] {
 				// A numeric ID alone is not enough: SQLite reuses the highest
 				// row ID after it is deleted, so a later import can hold it.
-				if !slices.Contains(live[messageID], citation.cited) {
+				matched, err := s.matchesCitation(ctx, q, messageID, live[messageID], citation.cited)
+				if err != nil {
+					return nil, err
+				}
+				if !matched {
 					erase = append(erase, citation.evidenceID)
 					if sourceID == 0 || citation.cited.sourceID == sourceID {
 						affected = append(affected, citation.evidenceID)
@@ -114,6 +118,62 @@ func (s *Store) archiveEvidenceCitations(
 		return nil, fmt.Errorf("iterate archive person fact evidence: %w", err)
 	}
 	return citations, nil
+}
+
+func (s *Store) liveCitation(ctx context.Context, q SQLReader, ref peoplesweep.EvidenceRef) (bool, error) {
+	live, err := s.liveCitedMessages(ctx, q, []int64{ref.MessageID})
+	if err != nil {
+		return false, err
+	}
+	return s.matchesCitation(ctx, q, ref.MessageID, live[ref.MessageID], citedMessage{sourceID: ref.SourceID, sourceMessageID: ref.SourceMessageID})
+}
+
+func (s *Store) matchesCitation(ctx context.Context, q SQLReader, messageID int64, coords []citedMessage, cited citedMessage) (bool, error) {
+	if slices.Contains(coords, cited) {
+		return true, nil
+	}
+	// A second merge replaces the intermediate archive ID. Only accept
+	// citations on the path from the recorded original to the current source.
+	if len(coords) != 2 {
+		return false, nil
+	}
+	current, original := coords[0], coords[1]
+	chain, err := s.sourceMergeChainTx(ctx, q, original.sourceID)
+	if err != nil {
+		return false, err
+	}
+	i := slices.Index(chain, cited.sourceID)
+	if i <= 0 || i >= slices.Index(chain, current.sourceID) {
+		return false, nil
+	}
+	archiveID := fmt.Sprintf("msgvault-archive:%d:%d", chain[i-1], messageID)
+	id := cited.sourceMessageID
+	for strings.HasSuffix(id, ":archive") {
+		id = strings.TrimSuffix(id, ":archive")
+	}
+	return cited.sourceMessageID == original.sourceMessageID || id == archiveID, nil
+}
+
+// sourceMergeChainTx returns the source and every source it was merged into,
+// directly or through others.
+func (s *Store) sourceMergeChainTx(ctx context.Context, q SQLReader, source int64) ([]int64, error) {
+	chain := []int64{source}
+	for current := source; len(chain) < 64; {
+		var next int64
+		err := q.QueryRowContext(ctx, s.dialect.Rebind(`SELECT into_source_id FROM source_merges WHERE from_source_id=?`), current).Scan(&next)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(chain, next) {
+			break
+		}
+		chain = append(chain, next)
+		current = next
+	}
+	return chain, nil
 }
 
 // liveCitedMessages returns the coordinates each existing message answers to:
@@ -196,12 +256,11 @@ func (s *Store) checkCitedMessageTx(
 	if err != nil {
 		return nil //nolint:nilerr // A ref that does not decode cites no message to check.
 	}
-	live, err := s.liveCitedMessages(ctx, tx.callerTransaction(), []int64{ref.MessageID})
+	matched, err := s.liveCitation(ctx, tx.callerTransaction(), ref)
 	if err != nil {
 		return err
 	}
-	cited := citedMessage{sourceID: ref.SourceID, sourceMessageID: ref.SourceMessageID}
-	if !slices.Contains(live[ref.MessageID], cited) {
+	if !matched {
 		return fmt.Errorf("person fact evidence cites deleted message %d", ref.MessageID)
 	}
 	return nil
@@ -238,11 +297,7 @@ func (s *Store) findDeletedEvidenceIndices(
 	if len(byMessage) == 0 {
 		return nil, nil
 	}
-	messageIDs := make([]int64, 0, len(byMessage))
-	for id := range byMessage {
-		messageIDs = append(messageIDs, id)
-	}
-	slices.Sort(messageIDs)
+	messageIDs := slices.Sorted(maps.Keys(byMessage))
 	var deleted []int
 	for chunk := range slices.Chunk(messageIDs, personFactEvidenceEraseChunk) {
 		live, err := s.liveCitedMessages(ctx, q, chunk)
@@ -251,7 +306,11 @@ func (s *Store) findDeletedEvidenceIndices(
 		}
 		for _, messageID := range chunk {
 			for _, check := range byMessage[messageID] {
-				if !slices.Contains(live[messageID], check.cited) {
+				matched, err := s.matchesCitation(ctx, q, messageID, live[messageID], check.cited)
+				if err != nil {
+					return nil, err
+				}
+				if !matched {
 					deleted = append(deleted, check.index)
 				}
 			}

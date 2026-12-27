@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -383,12 +384,17 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 	default:
 		orderBy = "last_message_at"
 	}
+	convName := whatsappChatNamesSQL("SELECT c.id AS conversation_id, s.identifier AS account",
+		"conversation_participants", "participants", eligibleParticipantNameExpr("p"))
 	orderBy += " " + sqliteDirection(scope.Filter.SortDirection) + ", c.id DESC"
 	args = append(slices.Clone(args), args...)
 	return fmt.Sprintf(`
 		SELECT
 			c.id,
-			COALESCE(c.title, '') AS title,
+			COALESCE(NULLIF(c.title, ''),
+				CASE WHEN c.conversation_type = 'direct_chat' AND s.source_type = 'whatsapp'
+					THEN (SELECT names.name FROM (%s) names)
+				END, '') AS title,
 			COALESCE(s.source_type, '') AS source_type,
 			COUNT(*) AS message_count,
 			COUNT(DISTINCT COALESCE(m.sender_id, 0)) AS participant_count,
@@ -405,9 +411,9 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 		JOIN messages m ON m.conversation_id = c.id
 		LEFT JOIN sources s ON s.id = m.source_id
 		WHERE %s
-		GROUP BY c.id, c.title, s.source_type
+		GROUP BY c.id, c.title, c.conversation_type, s.source_type, s.identifier
 		ORDER BY %s
-	`, where, where, orderBy), args
+	`, convName, where, where, orderBy), args
 }
 
 // sqliteTimestampLayouts lists the datetime string formats emitted by SQLite
@@ -483,7 +489,7 @@ func sqliteTextParticipantCondition(conversation string, participantIDs []int64)
 
 // buildSQLiteTextFilterConditions builds WHERE conditions from a TextFilter.
 // All conditions use the m. prefix for the messages table.
-func buildSQLiteTextFilterConditions(d Dialect, filter TextFilter) (string, []any) {
+func buildSQLiteTextFilterConditions(d querydialect.Dialect, filter TextFilter) (string, []any) {
 	conditions := []string{textMsgTypeFilter(), store.LiveMessagesWhere("m", false)}
 	var args []any
 
@@ -640,7 +646,7 @@ func eligibleTextContactExpr(alias string) string {
 
 // textAggSQLiteDimension returns the dimension definition for a text aggregate view.
 func textAggSQLiteDimension(
-	d Dialect, view TextViewType, granularity TimeGranularity,
+	d querydialect.Dialect, view TextViewType, granularity TimeGranularity,
 ) (aggDimension, error) {
 	switch view {
 	case TextViewContacts:
@@ -706,24 +712,13 @@ func (e *SQLiteEngine) TextAggregate(
 		return nil, err
 	}
 
-	conditions := []string{textMsgTypeFilter(), store.LiveMessagesWhere("m", false), store.FullMessageWhere("m")}
-	var args []any
-
-	if opts.SourceID != nil {
-		conditions = append(conditions, "m.source_id = ?")
-		args = append(args, *opts.SourceID)
-	}
-	if opts.After != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", ">="))
-		args = append(args, e.dialect.DateParam(*opts.After))
-	}
-	if opts.Before != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", "<"))
-		args = append(args, e.dialect.DateParam(*opts.Before))
-	}
+	filter := opts.Drill.Filter()
+	filter.SourceID, filter.After, filter.Before = opts.SourceID, opts.After, opts.Before
+	where, args := buildSQLiteTextFilterConditions(e.dialect, filter)
+	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
 		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"
-		conditions = append(conditions, `(m.subject LIKE ? ESCAPE '\' OR m.snippet LIKE ? ESCAPE '\')`)
+		conditions = append(conditions, "("+foldedContainsExpression(e.dialect, "m.subject")+" OR "+foldedContainsExpression(e.dialect, "m.snippet")+")")
 		args = append(args, likeTerm, likeTerm)
 	}
 
@@ -847,7 +842,7 @@ func sqliteFTSTextSearch(
 			COALESCE(m.size_estimate, 0) AS size_estimate,
 			COALESCE(m.has_attachments, 0) AS has_attachments,
 			m.hidden_text_present,
-			0 AS attachment_count,
+			COALESCE(m.attachment_count, 0) AS attachment_count,
 			m.deleted_from_source_at,
 			COALESCE(m.message_type, '') AS message_type,
 			COALESCE(c.title, '') AS conv_title
@@ -890,16 +885,13 @@ func (e *SQLiteEngine) GetTextStats(
 ) (*TotalStats, error) {
 	stats := &TotalStats{}
 
-	conditions := []string{textMsgTypeFilter(), store.LiveMessagesWhere("m", false), store.FullMessageWhere("m")}
-	var args []any
-
-	if opts.SourceID != nil {
-		conditions = append(conditions, "m.source_id = ?")
-		args = append(args, *opts.SourceID)
-	}
+	filter := opts.Drill.Filter()
+	filter.SourceID = opts.SourceID
+	where, args := buildSQLiteTextFilterConditions(e.dialect, filter)
+	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
 		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"
-		conditions = append(conditions, `(m.subject LIKE ? ESCAPE '\' OR m.snippet LIKE ? ESCAPE '\')`)
+		conditions = append(conditions, "("+foldedContainsExpression(e.dialect, "m.subject")+" OR "+foldedContainsExpression(e.dialect, "m.snippet")+")")
 		args = append(args, likeTerm, likeTerm)
 	}
 

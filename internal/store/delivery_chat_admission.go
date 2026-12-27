@@ -7,20 +7,21 @@ import (
 )
 
 // WithChatDeliveryAdmissionContext admits one send to an archived provider
-// chat, then invokes attempt once with no lock held. Chats have no
-// address-level policy, so the chat must be an archive-verified direct route
-// to exactly one person and that person's person-wide default must be
-// send_allowed (approved for person_all_routes). A missing chat, group chat,
-// unbound or self-only roster, stale route evidence, draft_only person, or chat
-// that was archived after the approval is refused with draft_required; denial
-// never calls attempt.
-func (s *Store) WithChatDeliveryAdmissionContext(ctx context.Context, sourceID int64, chatID string, attempt func(context.Context) error) error {
-	return s.admitDelivery(ctx, attempt, func(tx *loggedTx) ([]DeliveryPolicyState, *DeliveryAdmissionError, error) {
+// chat. Only an archive-verified direct route to one person may use
+// the person default or inherit the account rule.
+func (s *Store) WithChatDeliveryAdmissionContext(ctx context.Context, sourceID int64, chatID string, attempt func(context.Context) error) ([]DeliveryPolicyState, error) {
+	return s.admitDelivery(ctx, sourceID, attempt, func(tx *loggedTx, cache *deliveryHolderCache) ([]DeliveryPolicyState, *DeliveryAdmissionError, error) {
 		uid, conversationID, reason, err := s.chatDeliveryPersonTx(ctx, tx, sourceID, chatID)
-		if err != nil || reason != "" {
-			return nil, deliveryBlocked(ctx, reason, nil, nil), err
+		if err != nil {
+			return nil, nil, err
 		}
-		state, _, err := s.deliveryStateTx(ctx, tx, DeliveryPolicyQuery{PersonUID: uid}, false, false, nil)
+		if reason != "" {
+			if cache.source.Reason == "source_off" {
+				return []DeliveryPolicyState{*cache.source}, deliveryBlocked(ctx, cache.source.Reason, nil, nil), nil
+			}
+			return nil, deliveryBlocked(ctx, reason, nil, nil), nil
+		}
+		state, _, err := s.deliveryStateTx(ctx, tx, DeliveryPolicyQuery{PersonUID: uid}, false, false, cache)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -28,12 +29,16 @@ func (s *Store) WithChatDeliveryAdmissionContext(ctx context.Context, sourceID i
 		if state.EffectivePolicy != DeliverySendAllowed {
 			return states, deliveryBlocked(ctx, state.Reason, nil, nil), nil
 		}
+		if state.InheritanceSource != "person_default" {
+			return states, nil, nil
+		}
 		later, err := s.chatsAfterDeliveryApprovalTx(ctx, tx, uid, "c.id = ?", conversationID)
 		if err != nil {
 			return nil, nil, err
 		}
 		if later {
-			return states, deliveryBlocked(ctx, "approval_predates_chat", nil, nil), nil
+			states[0].EffectivePolicy, states[0].Reason = DeliveryDraftOnly, "approval_predates_chat"
+			return states, deliveryBlocked(ctx, states[0].Reason, nil, nil), nil
 		}
 		return states, nil, nil
 	})

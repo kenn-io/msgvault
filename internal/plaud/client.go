@@ -14,6 +14,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.kenn.io/kit/textcut"
 	"golang.org/x/time/rate"
 )
 
@@ -171,12 +172,12 @@ func (s *Session) call(ctx context.Context, name string, args map[string]any) (*
 				}
 			}
 			err = errors.New("tool returned an error")
-			message := []rune(strings.TrimSpace(strings.Join(messages, "\n")))
-			if len(message) > 1024 {
-				message = append(message[:1024], '…')
+			message := strings.TrimSpace(strings.Join(messages, "\n"))
+			if short := textcut.PrefixRunes(message, 1024); short != message {
+				message = short + "…"
 			}
-			if len(message) > 0 {
-				err = fmt.Errorf("%w: %s", err, string(message))
+			if message != "" {
+				err = fmt.Errorf("%w: %s", err, message)
 			}
 		}
 		if err == nil {

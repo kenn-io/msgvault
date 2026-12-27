@@ -1051,6 +1051,33 @@ func TestGeneratedNonStreamingBusyRetryHonorsCeiling(t *testing.T) {
 	})
 }
 
+func TestRunCLICommandDisconnectsOnStalledCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, interrupt := context.WithCancel(t.Context())
+		defer interrupt()
+		httpClient := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/api/v1/cli/run" {
+					interrupt()
+				}
+				select {
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				case <-time.After(time.Minute):
+					return nil, errors.New("daemon stalled")
+				}
+			}),
+		}
+		c, err := New(Config{URL: "http://127.0.0.1:8080", APIKey: "key", AllowInsecure: true, HTTPClient: httpClient})
+		require.NoError(t, err)
+
+		start := time.Now()
+		err = c.RunCLICommand(ctx, CLIRunRequest{Args: []string{"import-mbox"}, DrainOnCancel: true}, nil)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, 5*time.Second, time.Since(start))
+	})
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -1082,7 +1109,13 @@ func TestGeneratedNonStreamingBusyRetryDisabledWithNegativeLimit(t *testing.T) {
 	require.True(ok, "expected OperationInProgressError, got %T: %v", err, err)
 	assert.Equal("msgvault activity has been running for 9m26s", busy.Message)
 	assert.Equal(int64(1), hits.Load(), "fails immediately without retrying")
-	assert.Equal("daemon request failed (503, operation_in_progress)", SafeMCPError(err).Error())
+	assert.Equal("daemon busy: msgvault activity has been running for 9m26s; retry later", SafeMCPError(err).Error())
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err = c.RunCLICommand(ctx, CLIRunRequest{Args: []string{"embeddings", "list"}}, nil)
+	require.ErrorAs(err, &busy)
+	assert.Equal(int64(2), hits.Load())
 }
 
 type boundaryErrorReader struct {

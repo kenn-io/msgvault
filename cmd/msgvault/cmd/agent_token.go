@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -186,7 +185,7 @@ func printAgentTokenList(cmd *cobra.Command, tokens []generated.AgentTokenView) 
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No agent tokens.")
 		return
 	}
-	tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	tw := newTableWriter(cmd.OutOrStdout())
 	_, _ = fmt.Fprintln(tw, "ID\tLABEL\tPERMISSIONS\tSOURCES\tCREATED\tEXPIRES")
 	for _, t := range tokens {
 		sourceParts := make([]string, len(t.Sources))

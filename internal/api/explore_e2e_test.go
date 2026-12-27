@@ -17,8 +17,13 @@ import (
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/calsync"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -72,7 +77,7 @@ func TestExploreHTTPUsesCommittedDuckDBReadModel(t *testing.T) {
 func TestExploreResourceLimitExplainsRecovery(t *testing.T) {
 	t.Parallel()
 	_, analyticsDir := newExploreDuckDBFixtureWithDir(t)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil, query.DuckDBOptions{
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil, query.DuckDBOptions{
 		MemoryLimit: "1MB",
 	})
 	require.NoError(t, err)
@@ -213,7 +218,7 @@ func TestExplorePreflightPinsRevisionAndExcludesCompletePredicate(t *testing.T) 
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	engine := &rawExploreEngine{DuckDBEngine: newExploreDuckDBFixture(t)}
+	engine := &rawExploreEngine{Engine: newExploreDuckDBFixture(t)}
 	srv := newTestServerWithEngine(t, engine)
 	explore := postExploreJSON(t, srv, "/api/v1/explore", `{"filters":[{"dimension":"source","values":["1"]}],"limit":10}`)
 	requirements.Equal(http.StatusOK, explore.Code, explore.Body.String())
@@ -845,7 +850,7 @@ func TestExploreHydrationUsesEmptyArraysForRowsWithoutAnchors(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	base := newExploreDuckDBFixture(t)
-	engine := &anchorlessExploreEngine{DuckDBEngine: base}
+	engine := &anchorlessExploreEngine{Engine: base}
 	srv := newTestServerWithEngine(t, engine)
 
 	response := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
@@ -862,11 +867,11 @@ func TestExploreHydrationUsesEmptyArraysForRowsWithoutAnchors(t *testing.T) {
 }
 
 type anchorlessExploreEngine struct {
-	*query.DuckDBEngine
+	*analytics.Engine
 }
 
 func (e *anchorlessExploreEngine) Explore(ctx context.Context, request query.ExploreRequest) (*query.ExploreResponse, error) {
-	result, err := e.DuckDBEngine.Explore(ctx, request)
+	result, err := e.Engine.Explore(ctx, request)
 	if err == nil && len(result.Rows) > 0 {
 		result.Rows[0].AnchorMessageID = nil
 	}
@@ -1049,14 +1054,14 @@ func postExploreJSON(t *testing.T, srv *Server, path, body string) *httptest.Res
 	return response
 }
 
-func newExploreDuckDBFixture(t *testing.T) *query.DuckDBEngine {
+func newExploreDuckDBFixture(t *testing.T) *analytics.Engine {
 	t.Helper()
 	engine, _ := newExploreDuckDBFixtureWithDir(t)
 	return engine
 }
 
 type rawExploreEngine struct {
-	*query.DuckDBEngine
+	*analytics.Engine
 
 	rawRequests []int64
 }
@@ -1077,7 +1082,7 @@ const exploreFixtureDefaultMessages = `(1::BIGINT, 1::BIGINT, 'm1', 101::BIGINT,
 
 const exploreFixtureDefaultRecipients = `(1::BIGINT, 1::BIGINT, 'from', 'Alice'), (2::BIGINT, 1::BIGINT, 'from', 'Alice'), (3::BIGINT, 1::BIGINT, 'from', 'Alice'), (3::BIGINT, 2::BIGINT, 'to', 'Bob')`
 
-func newExploreDuckDBFixtureWithDir(t *testing.T) (*query.DuckDBEngine, string) {
+func newExploreDuckDBFixtureWithDir(t *testing.T) (*analytics.Engine, string) {
 	t.Helper()
 	return newExploreDuckDBFixtureWithMessages(t, exploreFixtureDefaultMessages, 3)
 }
@@ -1088,14 +1093,14 @@ func newExploreDuckDBFixtureWithDir(t *testing.T) (*query.DuckDBEngine, string) 
 // while sharing the surrounding sources/participants/attachments tables.
 func newExploreDuckDBFixtureWithMessages(
 	t *testing.T, messageValues string, lastMessageID int64,
-) (*query.DuckDBEngine, string) {
+) (*analytics.Engine, string) {
 	t.Helper()
 	return newExploreDuckDBFixtureWithMessagesAndRecipients(
 		t, messageValues, exploreFixtureDefaultRecipients, lastMessageID,
 	)
 }
 
-func newExploreDuckDBFixtureWithRecipients(t *testing.T, recipientValues string) *query.DuckDBEngine {
+func newExploreDuckDBFixtureWithRecipients(t *testing.T, recipientValues string) *analytics.Engine {
 	t.Helper()
 	engine, _ := newExploreDuckDBFixtureWithMessagesAndRecipients(
 		t, exploreFixtureDefaultMessages, recipientValues, 3,
@@ -1105,7 +1110,7 @@ func newExploreDuckDBFixtureWithRecipients(t *testing.T, recipientValues string)
 
 func newExploreDuckDBFixtureWithMessagesAndRecipients(
 	tb testing.TB, messageValues, recipientValues string, lastMessageID int64,
-) (*query.DuckDBEngine, string) {
+) (*analytics.Engine, string) {
 	tb.Helper()
 	return newExploreDuckDBFixtureWithClusters(tb, messageValues, recipientValues, "", lastMessageID, identityCacheFixtureOptions{})
 }
@@ -1115,7 +1120,7 @@ func newExploreDuckDBFixtureWithMessagesAndRecipients(
 func newExploreDuckDBFixtureWithClusters(
 	tb testing.TB, messageValues, recipientValues, clusterValues string, lastMessageID int64,
 	options identityCacheFixtureOptions,
-) (*query.DuckDBEngine, string) {
+) (*analytics.Engine, string) {
 	tb.Helper()
 	clusters, noClusters := clusterValues, clusterValues == ""
 	if options.sources == "" {
@@ -1167,17 +1172,17 @@ func newExploreDuckDBFixtureWithClusters(
 		}
 		ensureIdentityCacheFixtureDatasets(tb, db, analyticsDir, options)
 	})
-	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
 	require.NoError(tb, err)
-	state, err := json.Marshal(query.CacheSyncState{
+	state, err := json.Marshal(cachepub.CacheSyncState{
 		LastMessageID: lastMessageID, LastSyncAt: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC),
-		SchemaVersion: query.CacheSchemaVersion, PublishedAt: time.Date(2026, 7, 18, 12, 1, 0, 0, time.UTC),
+		SchemaVersion: cachepub.CacheSchemaVersion, PublishedAt: time.Date(2026, 7, 18, 12, 1, 0, 0, time.UTC),
 		DatasetFingerprint: fingerprint,
 	})
 	require.NoError(tb, err)
-	require.NoError(tb, os.WriteFile(query.CacheStatePath(analyticsDir), state, 0o600))
+	require.NoError(tb, os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
 
-	engine, err := query.NewDuckDBEngine(tb.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(tb.Context(), analyticsDir, "", nil)
 	require.NoError(tb, err)
 	tb.Cleanup(func() { require.NoError(tb, engine.Close()) })
 	return engine, analyticsDir
@@ -1232,4 +1237,149 @@ func TestExploreConversationsPresentation(t *testing.T) {
 	var groupPage ExploreGroupsHTTPResponse
 	require.NoError(t, json.Unmarshal(groups.Body.Bytes(), &groupPage))
 	require.NotEmpty(t, groupPage.NextCursor)
+}
+
+func TestRelationshipCalendarAllDayDates(t *testing.T) {
+	r := require.New(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "msgvault.db")
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	mock := gcal.NewMockAPI()
+	mock.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	midnight := time.Date(2024, 4, 3, 0, 0, 0, 0, time.UTC)
+	events := []gcal.Event{
+		{ID: "retreat", Start: gcal.EventDateTime{Date: "2018-11-04"}, End: gcal.EventDateTime{Date: "2018-11-05"}},
+		{ID: "offsite", Start: gcal.EventDateTime{Date: "2024-04-01"}, End: gcal.EventDateTime{Date: "2024-04-02"}},
+		{ID: "newyear", Start: gcal.EventDateTime{Date: "2024-01-01"}, End: gcal.EventDateTime{Date: "2024-01-02"}},
+		{ID: "timed", Start: gcal.EventDateTime{DateTime: midnight}, End: gcal.EventDateTime{DateTime: midnight.Add(time.Hour)}},
+	}
+	for i := range events {
+		events[i].Status = gcal.StatusConfirmed
+		events[i].Summary = events[i].ID
+		events[i].Organizer = gcal.Person{Email: "owner@example.com"}
+		events[i].Attendees = []gcal.Attendee{{Email: "guest@example.com"}}
+	}
+	mock.FullEvents["primary"] = [][]gcal.Event{events}
+	mock.FullSyncToken["primary"] = "T1"
+	_, err := calsync.New(mock, st, calsync.Options{AccountEmail: "owner@example.com"}).Full(t.Context())
+	r.NoError(err)
+	id, err := st.EnsureParticipant("guest@example.com", "", "example.com")
+	r.NoError(err)
+	cache := filepath.Join(dir, "analytics")
+	_, err = cachebuild.Build(t.Context(), path, cache, false)
+	r.NoError(err)
+	engine, err := analytics.Open(t.Context(), cache, "", st.DB(), query.DuckDBOptions{PolicyStore: st})
+	r.NoError(err)
+	defer func() { _ = engine.Close() }()
+	var offsite int64
+	r.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages WHERE subject = 'offsite'").Scan(&offsite))
+	backend := &fakeFusingBackend{
+		fakeVectorBackend: &fakeVectorBackend{active: &vector.Generation{ID: 7, Model: "test", Dimension: 2, Fingerprint: "test:2", State: vector.GenerationActive}},
+		fusedHits:         []vector.FusedHit{{MessageID: offsite, RRFScore: .9, VectorScore: .9}},
+	}
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+		Store:  st, Engine: engine, Backend: backend,
+		HybridEngine: hybrid.NewEngine(backend, nil, realEmbedder{dim: 2}, hybrid.Config{ExpectedFingerprint: "test:2"}), Logger: testLogger(),
+	})
+	timelinePath := fmt.Sprintf("/api/v1/participants/%d/timeline", id)
+	invalid := postExploreJSON(t, srv, timelinePath, `{"timezone":"Nowhere/Special"}`)
+	assert.Equal(t, http.StatusBadRequest, invalid.Code, invalid.Body.String())
+	// São Paulo skipped midnight when daylight saving time began.
+	response := postExploreJSON(t, srv, timelinePath, `{
+		"timezone":"America/Sao_Paulo","query":"retreat","search_mode":"full_text",
+		"filters":[
+			{"dimension":"after","values":["2018-11-04T01:00:00-02:00"]},
+			{"dimension":"before","values":["2018-11-05T00:00:00-02:00"]}
+		]
+	}`)
+	r.Equal(http.StatusOK, response.Code, response.Body.String())
+	var retreat ExploreHTTPResponse
+	r.NoError(json.Unmarshal(response.Body.Bytes(), &retreat))
+	r.Len(retreat.Rows, 1)
+	assert.Equal(t, "retreat", retreat.Rows[0].Title)
+	t.Run("partial day", func(t *testing.T) {
+		srv.lexicalCandidateCap = 1
+		defer func() { srv.lexicalCandidateCap = 0 }()
+		res := postExploreJSON(t, srv, timelinePath, `{
+			"timezone":"America/New_York","query":"offsite | timed","search_mode":"full_text",
+			"filters":[{"dimension":"after","values":["2024-04-01T12:00:00-04:00"]}]
+		}`)
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		var result ExploreHTTPResponse
+		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &result))
+		assert.False(t, result.CandidatePoolSaturated)
+		require.Len(t, result.Rows, 1)
+		assert.Equal(t, "timed", result.Rows[0].Title)
+	})
+
+	for _, zone := range []string{"America/New_York", "UTC", "Asia/Tokyo"} {
+		cal, err := engine.RelationshipCalendar(t.Context(), query.RelationshipCalendarRequest{CanonicalID: id, Year: 2024, Timezone: zone})
+		r.NoError(err)
+		var dates []string
+		for _, day := range cal.Days {
+			if day.Meetings > 0 {
+				dates = append(dates, day.Date)
+			}
+		}
+		timed := "2024-04-03"
+		if zone == "America/New_York" {
+			timed = "2024-04-02"
+		}
+		assert.Equal(t, []string{"2024-01-01", "2024-04-01", timed}, dates, zone)
+
+		// Listing a day returns what the calendar marked on it.
+		location, err := time.LoadLocation(zone)
+		r.NoError(err)
+		list := func(date, mode string, hour int) []string {
+			start, err := time.ParseInLocation(time.DateOnly, date, location)
+			r.NoError(err)
+			end := start.AddDate(0, 0, 1)
+			if hour != 0 {
+				start = start.Add(time.Duration(hour) * time.Hour)
+				end = start.Add(time.Hour)
+			}
+			request := ExploreHTTPRequest{Timezone: zone, Filters: []ExploreFilter{
+				{Dimension: "after", Values: []string{start.Format(time.RFC3339)}},
+				{Dimension: "before", Values: []string{end.Format(time.RFC3339)}},
+			}}
+			if mode != "" {
+				request.Query = "offsite"
+				request.SearchMode = mode
+			}
+			data, err := json.Marshal(request)
+			r.NoError(err)
+			response := postExploreJSON(t, srv, timelinePath, string(data))
+			r.Equal(http.StatusOK, response.Code, response.Body.String())
+			var result ExploreHTTPResponse
+			r.NoError(json.Unmarshal(response.Body.Bytes(), &result))
+			if mode == "hybrid" {
+				snapshot, ok := srv.exploreState.snapshot(result.CandidateSnapshotID, exploreSnapshotRequestHash(request))
+				r.True(ok)
+				assert.Equal(t, []int64{offsite}, snapshot.LexicalIDs)
+				request.Timezone = "Europe/London"
+				_, ok = srv.exploreState.snapshot(result.CandidateSnapshotID, exploreSnapshotRequestHash(request))
+				assert.False(t, ok)
+			}
+			var titles []string
+			for _, row := range result.Rows {
+				titles = append(titles, row.Title)
+				if row.Title == "offsite" {
+					r.NotNil(row.AnchorMessageID)
+					r.Equal(offsite, *row.AnchorMessageID)
+				}
+			}
+			return titles
+		}
+		listed := func(date string) []string { return list(date, "", 0) }
+		for _, mode := range []string{"full_text", "hybrid"} {
+			assert.Equal(t, []string{"offsite"}, list("2024-04-01", mode, 0), zone, mode)
+		}
+		assert.Empty(t, list("2024-04-01", "", 15), zone)
+		assert.Equal(t, []string{"newyear"}, listed("2024-01-01"), zone)
+		assert.Equal(t, []string{"offsite"}, listed("2024-04-01"), zone)
+		assert.Equal(t, []string{"timed"}, listed(timed), zone)
+		assert.Empty(t, listed("2024-03-31"), zone)
+		assert.Empty(t, listed("2023-12-31"), zone)
+	}
 }

@@ -13,6 +13,7 @@
   import { Card, Disclosure, SettingsLayout, Toggle, Button, IconButton, EmptyState, type SettingsCategory } from '@kenn-io/kit-ui';
   import { getContext, onMount, onDestroy, tick, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
+  import { sentenceCase } from '../../explore/labels';
   import type {
     EmbeddingStatus,
     LocalEmbeddingsStatus,
@@ -147,6 +148,7 @@
   }
   let error = $state('');
   let buildError = $state('');
+  let buildNotice = $state('');
   // The start action whose build failed, so its button offers Retry while the error shows.
   let buildFailedID = $state('');
   let activeCategory = $state(untrack(() => category));
@@ -263,6 +265,17 @@
   const incompleteDrafts = $derived(Object.entries(drafts).filter(([key, value]) => isIncompleteNumber(find(key), value)).length);
   const features = $derived(overviewRows(lanes, embeddingStatus, visualStatus, coverage));
 
+  let peopleCatalog = $state<PeopleCatalogSettings>();
+  const catalog = $derived(peopleCatalog?.providerCatalog());
+  const fieldsError = $derived(catalog?.error ?? '');
+  const fieldsReady = $derived(!!catalog && !catalog.loading && !fieldsError);
+  const locationKey = $derived(catalog?.targets.find(t => t.universal_id === '2068efb0-9808-498b-ac3a-8e0a87d4513a' && !t.sensitive)?.key ?? '');
+  const fields = $derived.by(() => {
+    if (!catalog) return [];
+    const labels = new Map(catalog.definitions.map(d => [d.slug, d.label]));
+    return catalog.targets.map(t => ({ key: t.key, label: t.kind === 'employment' ? 'Work' : labels.get(t.slug) || t.description || sentenceCase(t.slug), sensitive: t.sensitive })).sort((a, b) => a.label.localeCompare(b.label));
+  });
+
   onMount(() => {
     void loadSettings(false);
     void loadLocalSearch();
@@ -315,6 +328,7 @@
   });
 
   function refreshFeatureStatus(): void {
+    buildNotice = '';
     statusRevision += 1;
     void operationsController.refreshStatus();
     void loadLocalSearch();
@@ -324,6 +338,7 @@
     if (building[id]) return;
     building[id] = true;
     buildError = '';
+    buildNotice = '';
     buildFailedID = '';
     try {
       const operation = run();
@@ -357,8 +372,9 @@
   function startFeature(action: Extract<OverviewAction, { kind: 'start' }>): void {
     void build(action.id, async () => {
       if (action.id === 'messages') return createExploreAPI(client).runCoverageAction('build_index', coverage?.status ?? 'unavailable');
-      const result = await runOperationAction(action.id, client, Boolean(action.consent));
-      if (result.outcome !== 'succeeded') throw new Error(result.message);
+      const result = await runOperationAction(action.id, client, action.confirms);
+      if (result.outcome === 'pending') buildNotice = result.message ?? '';
+      else if (result.outcome !== 'succeeded') throw new Error(result.message);
     });
   }
   // Retries a failed local search build by finishing or topping up the index, as setup does.
@@ -781,6 +797,7 @@
           {/if}
           {#if error}<p class="notice notice--error" role="alert">{error}</p>{/if}
           {#if buildError && (activeId === 'overview' || (activeId === 'search' && searchTabRow && buildFailedID === 'messages'))}<p class="notice notice--error" role="alert">{buildError}</p>{/if}
+          {#if buildNotice && activeId === 'overview'}<InlineNotice tone="info" message={buildNotice} />{/if}
           {#if pendingRestart || inference.status?.pending_restart}
             <div class="restart-notice"><InlineNotice tone="warning" message={unsaved ? 'Restart pending. Save or discard your unsaved changes first, because restarting reloads Settings.' : restarting ? "Restarting msgvault… This page reconnects when it's back. If it doesn't, start msgvault again on its computer." : restartError || 'Restart pending.'} actions={restarting || unsaved ? undefined : [{ label: restartError ? 'Retry' : 'Restart now', onclick: () => void restartDaemon() }]} /></div>
           {/if}
@@ -819,9 +836,16 @@
             {#if activeId === 'people_catalog'}
               <section class="block" aria-label="Providers">
                 <h3>Providers</h3>
+                {#if fieldsError}
+                  <InlineNotice message="Couldn't load the fields." actionLabel="Retry" onaction={() => void peopleCatalog?.reloadFields()} details={fieldsError} />
+                {:else if !fieldsReady}
+                  <p class="fields-status" role="status">Loading fields…</p>
+                {/if}
                 <div class="provider-list">
-                  {#each providers as provider (provider.name)}
+                  {#each providers as provider, index (provider.name + ":" + index)}
                     <PersonEnrichmentProviderCard
+                      {fields}
+                      {fieldsReady}
                       {client}
                       {provider}
                       configETag={etag}
@@ -830,13 +854,18 @@
                       {credentialETag}
                       onSaved={providerSaved}
                       onConfigConflict={() => loadSettings(true)}
-                      onCredentialSaved={credentialSaved}
+                      onCredentialSaved={(response, nextETag) => {
+                        credentialSaved(response, nextETag);
+                        void loadSettings(true);
+                      }}
                       onCredentialConflict={() => loadSettings(true)}
                     />
                   {/each}
                   <div class="provider-add">
                     {#each ['exa', 'sixtyfour'] as kind (kind)}
                       <PersonEnrichmentProviderCreator
+                        {locationKey}
+                        {fieldsReady}
                         {client}
                         kind={kind as ProviderSetting['kind']}
                         existingNames={providers.map((provider) => provider.name)}
@@ -851,7 +880,10 @@
                 </div>
               </section>
               <PeopleInferenceSettings {client} controller={inference} {configSaving} bind:this={peopleInference} />
-              <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={saved => peopleInference?.refreshFields(saved)} />
+              <PeopleCatalogSettings bind:this={peopleCatalog} {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={saved => {
+                peopleInference?.refreshFields(saved);
+                void loadSettings(true);
+              }} />
             {/if}
 
             {#if layout.advanced.length > 0 || layout.config.length > 0}
@@ -1170,6 +1202,12 @@
   .provider-list {
     display: grid;
     gap: var(--field-gap);
+  }
+  .fields-status {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--type-meta-size);
+    line-height: var(--type-meta-line);
   }
   .provider-add {
     display: flex;

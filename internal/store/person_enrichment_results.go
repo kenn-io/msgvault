@@ -1215,10 +1215,10 @@ func (s *Store) recheckPersonEnrichmentCatalogTx(
 		if actual.Sensitive && !profile.AllowSensitiveTargets {
 			return personenrichment.ClaimPolicyRejected, nil
 		}
-		if !reflect.DeepEqual(actual, target) {
+		if !profile.MatchesTarget(target, actual) {
 			return "", fmt.Errorf("%w: target descriptor", errPersonEnrichmentResultEnvelopeChanged)
 		}
-		current = append(current, actual)
+		current = append(current, target)
 	}
 	fingerprint, err := personfacts.CatalogFingerprint(current)
 	if err != nil {

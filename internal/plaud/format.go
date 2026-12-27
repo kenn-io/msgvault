@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 )
@@ -92,7 +93,16 @@ func (e *evidence) preserve(old evidence) {
 	}
 }
 
-func (e *evidence) snapshot(sourceID int64, email string) (meetingarchive.Snapshot, error) {
+// title is the recording's name, or a dated one when it has none. The dated
+// name stays out of the evidence so a later real name replaces it.
+func (e *evidence) title(loc *time.Location) string {
+	if strings.TrimSpace(e.Title) != "" {
+		return e.Title
+	}
+	return meetingarchive.UntitledName(e.StartedAt, loc)
+}
+
+func (e *evidence) snapshot(sourceID int64, email string, loc *time.Location) (meetingarchive.Snapshot, error) {
 	var summary, notes, body strings.Builder
 	seen := map[string]bool{}
 	e.Speakers = []meetingcontent.Participant{}
@@ -140,19 +150,15 @@ func (e *evidence) snapshot(sourceID int64, email string) (meetingarchive.Snapsh
 	if err != nil {
 		return meetingarchive.Snapshot{}, err
 	}
-	snippet := []rune(strings.TrimSpace(body.String()))
-	if len(snippet) > 200 {
-		snippet = snippet[:200]
-	}
 	return meetingarchive.Snapshot{
 		SourceID:             sourceID,
 		AccountEmail:         email,
 		SourceMessageID:      e.FileID,
 		SourceConversationID: e.FileID,
-		Title:                e.Title,
+		Title:                e.title(loc),
 		StartedAt:            e.StartedAt,
 		Body:                 body.String(),
-		Snippet:              string(snippet),
+		Snippet:              textcut.PrefixRunes(strings.TrimSpace(body.String()), 200),
 		Metadata:             metadata,
 		Raw:                  raw,
 		RawFormat:            "plaud_json",

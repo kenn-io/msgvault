@@ -13,6 +13,9 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 func TestArchiveDuckDBEngineCanceledStartupCleansOwnedSpill(t *testing.T) {
@@ -33,12 +36,12 @@ func TestArchiveDuckDBEngineCanceledStartupCleansOwnedSpill(t *testing.T) {
 func TestArchiveDuckDBEngineStartupHonorsDeadlineDuringPublication(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
-	builder := NewTestDataBuilder(t)
+	builder := parquettest.NewBuilder(t)
 	builder.AddSource("owner@example.com")
-	builder.AddMessage(MessageOpt{Subject: "Published message"})
+	builder.AddMessage(parquettest.MessageOpt{Subject: "Published message"})
 	dir, cleanup := builder.Build()
 	t.Cleanup(cleanup)
-	publicationLock := flock.New(CacheBuildLockPath(dir))
+	publicationLock := flock.New(cachepub.CacheBuildLockPath(dir))
 	requirements.NoError(publicationLock.Lock())
 	spillDir := filepath.Join(t.TempDir(), "spill")
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the held publication lock keeps startup waiting
@@ -82,10 +85,10 @@ func TestArchiveDuckDBEngineRestrictsSQLToAnalytics(t *testing.T) {
 		require.Error(t, err)
 	})
 
-	builder := NewTestDataBuilder(t)
+	builder := parquettest.NewBuilder(t)
 	source := builder.AddSource("owner@example.com")
 	sender := builder.AddParticipant("sender@example.com", "example.com", "Sender")
-	message := builder.AddMessage(MessageOpt{Subject: "Published message", SourceID: source})
+	message := builder.AddMessage(parquettest.MessageOpt{Subject: "Published message", SourceID: source})
 	builder.AddFrom(message, sender, "Sender")
 	dir, cleanup := builder.Build()
 	t.Cleanup(cleanup)
@@ -102,7 +105,7 @@ func TestArchiveDuckDBEngineRestrictsSQLToAnalytics(t *testing.T) {
 
 	for _, reader := range []string{"read_text", "read_blob", "read_csv_auto"} {
 		t.Run(reader, func(t *testing.T) {
-			_, err := engine.QuerySQL(t.Context(), fmt.Sprintf("SELECT * FROM %s('%s')", reader, escapePath(outside)))
+			_, err := engine.QuerySQL(t.Context(), fmt.Sprintf("SELECT * FROM %s('%s')", reader, parquettest.EscapePath(outside)))
 			require.ErrorContains(t, err, "Permission Error")
 		})
 	}
@@ -117,7 +120,7 @@ func TestArchiveDuckDBEngineRestrictsSQLToAnalytics(t *testing.T) {
 			if target != outside {
 				link = filepath.Join(link, filepath.Base(outside))
 			}
-			_, err = engine.QuerySQL(t.Context(), fmt.Sprintf("SELECT content FROM read_text('%s')", escapePath(link)))
+			_, err = engine.QuerySQL(t.Context(), fmt.Sprintf("SELECT content FROM read_text('%s')", parquettest.EscapePath(link)))
 			require.ErrorContains(t, err, "Permission Error")
 		}
 	})
@@ -131,7 +134,7 @@ func TestArchiveDuckDBEngineRestrictsSQLToAnalytics(t *testing.T) {
 		owner, err := NewDuckDBEngine(t.Context(), dir, "", nil)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, owner.Close()) })
-		result, err := owner.QuerySQL(t.Context(), fmt.Sprintf("SELECT content FROM read_text('%s')", escapePath(outside)))
+		result, err := owner.QuerySQL(t.Context(), fmt.Sprintf("SELECT content FROM read_text('%s')", parquettest.EscapePath(outside)))
 		require.NoError(t, err)
 		assert.Equal(t, [][]any{{"synthetic outside content"}}, result.Rows)
 	})
@@ -141,9 +144,9 @@ func TestArchiveDuckDBEngineFollowsPublication(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	builder := NewTestDataBuilder(t)
+	builder := parquettest.NewBuilder(t)
 	builder.AddSource("owner@example.com")
-	builder.AddMessage(MessageOpt{Subject: "Original publication"})
+	builder.AddMessage(parquettest.MessageOpt{Subject: "Original publication"})
 	dir, cleanup := builder.Build()
 	t.Cleanup(cleanup)
 	engine, err := NewArchiveDuckDBEngine(t.Context(), dir)
@@ -163,20 +166,20 @@ func TestArchiveDuckDBEngineFollowsPublication(t *testing.T) {
 	replacement := filepath.Join(t.TempDir(), "replacement.parquet")
 	_, err = writer.db.ExecContext(t.Context(), fmt.Sprintf(
 		"COPY (SELECT * EXCLUDE (message_type) REPLACE ('New publication' AS subject) FROM read_parquet('%s')) TO '%s' (FORMAT PARQUET)",
-		escapePath(files[0]), escapePath(replacement)))
+		parquettest.EscapePath(files[0]), parquettest.EscapePath(replacement)))
 	requirements.NoError(err)
-	publicationLock := flock.New(CacheBuildLockPath(dir))
+	publicationLock := flock.New(cachepub.CacheBuildLockPath(dir))
 	requirements.NoError(publicationLock.Lock())
 	t.Cleanup(func() { requirements.NoError(publicationLock.Unlock()) })
 	requirements.NoError(os.Rename(replacement, files[0]))
-	state, err := ReadCacheSyncState(dir)
+	state, err := cachepub.ReadCacheSyncState(dir)
 	requirements.NoError(err)
-	state.DatasetFingerprint, err = CacheDatasetFingerprint(dir)
+	state.DatasetFingerprint, err = cachepub.CacheDatasetFingerprint(dir)
 	requirements.NoError(err)
 	state.PublishedAt = state.PublishedAt.Add(time.Second)
 	marker, err := json.Marshal(state)
 	requirements.NoError(err)
-	requirements.NoError(os.WriteFile(CacheStatePath(dir), marker, 0o600))
+	requirements.NoError(os.WriteFile(cachepub.CacheStatePath(dir), marker, 0o600))
 	requirements.NoError(publicationLock.Unlock())
 
 	// Keep the real DuckDB connection occupied until the refreshed schema

@@ -10,6 +10,7 @@ import (
 
 	"github.com/mmcdole/gofeed"
 	"github.com/mmcdole/gofeed/extensions"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/mime"
 	"golang.org/x/net/html"
@@ -91,10 +92,10 @@ func itemMessage(
 		MessageType: MessageType,
 		Conversation: messageimport.MessageImportConversation{
 			ExternalID: conversationKey(feedURL),
-			Title:      truncate(feedTitle(feedURL, feed), maxTitleChars),
+			Title:      textcut.PrefixRunes(feedTitle(feedURL, feed), maxTitleChars),
 		},
 		Sender:   sender,
-		Title:    truncate(title, maxTitleChars),
+		Title:    textcut.PrefixRunes(title, maxTitleChars),
 		URL:      link,
 		SentAt:   sentAt.UTC().Format(time.RFC3339Nano),
 		Metadata: itemMetadata(item, documentURL, linkRoom),
@@ -169,7 +170,7 @@ func itemSender(feedURL, documentURL string, feed *gofeed.Feed, item *gofeed.Ite
 		author = firstAuthor(feed.Authors)
 	}
 	if author != nil {
-		name := truncate(strings.TrimSpace(author.Name), maxSenderNameChars)
+		name := textcut.PrefixRunes(strings.TrimSpace(author.Name), maxSenderNameChars)
 		if authorURL := resolveURL(documentURL, author.URL); authorURL != "" {
 			return messageimport.MessageImportSender{Name: name, URL: authorURL}
 		}
@@ -178,7 +179,7 @@ func itemSender(feedURL, documentURL string, feed *gofeed.Feed, item *gofeed.Ite
 		}
 	}
 	return messageimport.MessageImportSender{
-		Name: truncate(feedTitle(feedURL, feed), maxSenderNameChars),
+		Name: textcut.PrefixRunes(feedTitle(feedURL, feed), maxSenderNameChars),
 		URL:  siteURL(documentURL, feed),
 	}
 }
@@ -286,13 +287,6 @@ func resolveURL(base, ref string) string {
 		return ""
 	}
 	return resolved
-}
-
-func truncate(value string, maxChars int) string {
-	if utf8.RuneCountInString(value) <= maxChars {
-		return value
-	}
-	return string([]rune(value)[:maxChars])
 }
 
 func hashParts(parts ...string) string {

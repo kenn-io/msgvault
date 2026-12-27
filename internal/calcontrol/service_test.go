@@ -668,3 +668,46 @@ func TestSeriesWithGuestsInOneOccurrenceNeedsInvitePermission(t *testing.T) {
 		})
 	}
 }
+
+func TestSeriesTimesStayHiddenWithoutInvitePermission(t *testing.T) {
+	guests := []gcal.Attendee{{Email: "person@example.com", Organizer: true}, {Email: "guest@example.com"}}
+	at := func(hour int) gcal.EventDateTime {
+		return gcal.EventDateTime{DateTime: time.Date(2027, 3, 15, hour, 0, 0, 0, time.UTC), TimeZone: "UTC"}
+	}
+	for _, tc := range []struct {
+		name                         string
+		seriesGuests, instanceGuests []gcal.Attendee
+	}{
+		{name: "guests of the series", seriesGuests: guests, instanceGuests: guests},
+		{name: "guests of one occurrence", instanceGuests: guests},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, r := fixture(t)
+			instance := gcal.Event{
+				ID: "instance", RecurringEventID: "series", Attendees: tc.instanceGuests,
+				OriginalStartTime: at(9), Start: at(14), End: at(15),
+			}
+			first := at(9)
+			first.DateTime = first.DateTime.AddDate(0, 0, -70)
+			firstEnd := first
+			firstEnd.DateTime = first.DateTime.Add(time.Hour)
+			f.instances = []gcal.Event{instance}
+			f.EventsByID["team@example.com"] = map[string]gcal.Event{"instance": instance, "series": {
+				ID: "series", Recurrence: []string{"RRULE:FREQ=WEEKLY"}, Attendees: tc.seriesGuests, Start: first, End: firstEnd,
+			}}
+			grant := &agentgrant.Grant{
+				Permissions: []agentgrant.Permission{agentgrant.PermissionCalendarWrite},
+				Sources:     []agentgrant.SourceRef{{Type: gcal.SourceType, Identifier: "person@example.com/team@example.com"}},
+			}
+			r.Action, r.EventID, r.Scope, r.DryRun = actionUpdate, "instance", "all", true
+			var messages []string
+			for _, hour := range []int{13, 16} { // before and after the rescheduled start
+				r.Event = gcal.EventInput{End: new(at(hour))}
+				_, err := s.Execute(t.Context(), r, grant)
+				require.ErrorIs(t, err, ErrDenied)
+				messages = append(messages, err.Error())
+			}
+			assert.Equal(t, messages[0], messages[1])
+		})
+	}
+}

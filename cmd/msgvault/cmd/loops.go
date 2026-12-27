@@ -8,11 +8,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/tui/termtext"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/loops"
+	"go.kenn.io/msgvault/internal/loops/freshness"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -214,7 +215,7 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 	if len(result.Items) == 0 {
 		var sb strings.Builder
 		sb.WriteString("No open loops.\n")
-		writeLoopWarnings(&sb, result.SkippedUnparseable, result.CoverageIncomplete)
+		freshness.WriteWarnings(&sb, result, now, loopAge)
 		if _, err := io.WriteString(w, sb.String()); err != nil {
 			return fmt.Errorf("write loops: %w", err)
 		}
@@ -228,8 +229,8 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 			subject: loopSubject(item),
 			id:      strconv.FormatInt(item.AnchorMessageID, 10),
 		}
-		ageWidth, withWidth = max(ageWidth, utf8.RuneCountInString(row.age)), max(withWidth, utf8.RuneCountInString(row.with))
-		subjectWidth = max(subjectWidth, utf8.RuneCountInString(row.subject))
+		ageWidth, withWidth = max(ageWidth, termtext.DisplayWidth(row.age)), max(withWidth, termtext.DisplayWidth(row.with))
+		subjectWidth = max(subjectWidth, termtext.DisplayWidth(row.subject))
 		for i := range sections {
 			if string(item.Kind) == sections[i].kind {
 				sections[i].rows = append(sections[i].rows, row)
@@ -237,16 +238,13 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 		}
 	}
 	var sb strings.Builder
-	pad := func(s string, width int) string {
-		return s + strings.Repeat(" ", width-utf8.RuneCountInString(s))
-	}
 	for _, section := range sections {
 		if len(section.rows) == 0 {
 			continue
 		}
 		sb.WriteString(section.title + "\n")
 		for _, row := range section.rows {
-			fmt.Fprintf(&sb, "  %s   %s   %s   %s\n", pad(row.age, ageWidth), pad(row.with, withWidth), pad(row.subject, subjectWidth), row.id)
+			fmt.Fprintf(&sb, "  %s   %s   %s   %s\n", padRight(row.age, ageWidth), padRight(row.with, withWidth), padRight(row.subject, subjectWidth), row.id)
 		}
 	}
 	var notes strings.Builder
@@ -257,7 +255,7 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 			fmt.Fprintf(&notes, "Showing the oldest %d; more loops remain.\n", limit)
 		}
 	}
-	writeLoopWarnings(&notes, result.SkippedUnparseable, result.CoverageIncomplete)
+	freshness.WriteWarnings(&notes, result, now, loopAge)
 	if notes.Len() > 0 {
 		sb.WriteString("\n" + notes.String())
 	}
@@ -265,19 +263,6 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 		return fmt.Errorf("write loops: %w", err)
 	}
 	return nil
-}
-
-// writeLoopWarnings reports unreadable originals and incomplete archive scans.
-func writeLoopWarnings(sb *strings.Builder, skipped int64, incomplete bool) {
-	switch {
-	case skipped == 1:
-		sb.WriteString("1 stored message could not be read, so a reply in it may have settled a loop.\n")
-	case skipped > 1:
-		fmt.Fprintf(sb, "%d stored messages could not be read, so a reply in one may have settled a loop.\n", skipped)
-	}
-	if incomplete {
-		fmt.Fprint(sb, "More history remains. Run the list again to continue checking.\n")
-	}
 }
 
 func loopAge(d time.Duration) string {

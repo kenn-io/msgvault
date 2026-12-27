@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
 // TestCollectStatsWaitsForCacheBuildLock pins that stats collection
@@ -25,7 +25,7 @@ func TestCollectStatsWaitsForCacheBuildLock(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(os.MkdirAll(filepath.Join(dir, tableMessages), 0o755), "create messages dir")
 
-	build := flock.New(query.CacheBuildLockPath(dir))
+	build := flock.New(cachepub.CacheBuildLockPath(dir))
 	locked, err := build.TryLock()
 	require.NoError(err, "acquire exclusive build lock")
 	require.True(locked, "acquire exclusive build lock")
@@ -75,7 +75,7 @@ func TestCollectStatsClassifiesCacheReadiness(t *testing.T) {
 	t.Run("malformed state", func(t *testing.T) {
 		require := require.New(t)
 		dir := writeCacheStatsFixture(t)
-		require.NoError(os.WriteFile(query.CacheStatePath(dir), []byte("{"), 0o600))
+		require.NoError(os.WriteFile(cachepub.CacheStatePath(dir), []byte("{"), 0o600))
 
 		stats, err := CollectStats(t.Context(), dir)
 		require.NoError(err)
@@ -94,7 +94,7 @@ func TestCollectStatsClassifiesCacheReadiness(t *testing.T) {
 
 	t.Run("stale schema", func(t *testing.T) {
 		dir := writeCacheStatsFixture(t)
-		state, err := query.ReadCacheSyncState(dir)
+		state, err := cachepub.ReadCacheSyncState(dir)
 		require.NoError(t, err)
 		state.SchemaVersion--
 		writeCacheStatsState(t, dir, state)
@@ -120,9 +120,9 @@ func TestCollectStatsUsesCommittedMarkerWithoutScanningParquet(t *testing.T) {
 	broken := filepath.Join(dir, "messages", "year=2024", "data.parquet")
 	requirementsForTest.NoError(os.WriteFile(broken, []byte("not parquet"), 0o600))
 
-	state, err := query.ReadCacheSyncState(dir)
+	state, err := cachepub.ReadCacheSyncState(dir)
 	requirementsForTest.NoError(err)
-	state.DatasetFingerprint, err = query.CacheDatasetFingerprint(dir)
+	state.DatasetFingerprint, err = cachepub.CacheDatasetFingerprint(dir)
 	requirementsForTest.NoError(err)
 	writeCacheStatsState(t, dir, state)
 
@@ -165,7 +165,7 @@ func writeCacheStatsFixture(t *testing.T) string {
 		_, err := db.ExecContext(t.Context(), "COPY ("+selectSQL+") TO '"+path+"' (FORMAT PARQUET)")
 		requirementsForTest.NoError(err, "write %s fixture", dataset)
 	}
-	for _, dataset := range query.RequiredParquetDirs {
+	for _, dataset := range cachepub.RequiredParquetDirs {
 		if _, exists := datasets[dataset]; exists {
 			continue
 		}
@@ -176,14 +176,14 @@ func writeCacheStatsFixture(t *testing.T) string {
 		requirementsForTest.NoError(err, "write %s fixture", dataset)
 	}
 
-	fingerprint, err := query.CacheDatasetFingerprint(dir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(dir)
 	requirementsForTest.NoError(err)
 	minYear := int64(2024)
 	maxYear := int64(2024)
-	writeCacheStatsState(t, dir, query.CacheSyncState{
+	writeCacheStatsState(t, dir, cachepub.CacheSyncState{
 		LastMessageID:      7,
 		LastSyncAt:         time.Date(2026, time.July, 15, 12, 0, 0, 0, time.UTC),
-		SchemaVersion:      query.CacheSchemaVersion,
+		SchemaVersion:      cachepub.CacheSchemaVersion,
 		PublishedAt:        time.Date(2026, time.July, 15, 12, 1, 0, 0, time.UTC),
 		DatasetFingerprint: fingerprint,
 		Stats: identityindex.CacheStatsSummary{
@@ -200,9 +200,9 @@ func writeCacheStatsFixture(t *testing.T) string {
 	return dir
 }
 
-func writeCacheStatsState(t *testing.T, dir string, state query.CacheSyncState) {
+func writeCacheStatsState(t *testing.T, dir string, state cachepub.CacheSyncState) {
 	t.Helper()
 	stateData, err := json.Marshal(state)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(query.CacheStatePath(dir), stateData, 0o600))
+	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(dir), stateData, 0o600))
 }

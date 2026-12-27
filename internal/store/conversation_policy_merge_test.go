@@ -37,6 +37,9 @@ func TestMergeSourcesKeepsExcludedConversations(t *testing.T) {
 		{"joined, saved", true, shared, cold, "", "cold"},
 		{"joined to an included one", true, shared, cold, full, "cold"},
 		{"included, joined to an excluded one", true, shared, full, cold, "cold"},
+		{"skip joined to a cold one", true, shared, conversationpolicy.Skip, cold, "skip"},
+		{"cold joined to a skip one", true, shared, cold, conversationpolicy.Skip, "skip"},
+		{"cold joined to a stub one", true, shared, cold, conversationpolicy.Stub, "stub"},
 		{"neither", true, shared, "", "", "full"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

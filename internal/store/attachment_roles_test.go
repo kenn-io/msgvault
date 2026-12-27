@@ -86,8 +86,9 @@ func TestUpsertAttachmentRecordDropsImpossibleDimensions(t *testing.T) {
 	width, height, duration := read()
 	assert.Equal(t, []sql.NullInt64{largest, {}, {}}, []sql.NullInt64{width, height, duration})
 
-	require.NoError(f.Store.UpdateAttachmentMediaMetadataContext(t.Context(), messageID, strings.Repeat("ab", 32), "video",
-		sql.NullInt64{Int64: 1 << 40, Valid: true}, largest, sql.NullInt64{Int64: -1, Valid: true}))
+	require.NoError(f.Store.UpdateAttachmentMediaMetadataContext(t.Context(), messageID, store.AttachmentWrite{
+		SourcePartKey: "clip", MediaType: "video", Width: 1 << 40, Height: largest.Int64, DurationMS: -1,
+	}))
 	width, height, duration = read()
 	assert.Equal(t, []sql.NullInt64{{}, largest, {}}, []sql.NullInt64{width, height, duration})
 }

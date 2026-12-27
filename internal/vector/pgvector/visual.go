@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/filemeta"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -137,10 +138,15 @@ func (b *VisualBackend) Search(ctx context.Context, request visual.SearchRequest
 		args = append(args, request.MessageID)
 	}
 	if request.Filename != "" {
-		query += fmt.Sprintf(` AND LOWER(COALESCE(a.filename, '')) LIKE '%%' || LOWER($%d) || '%%'`, len(args)+1)
-		args = append(args, request.Filename)
+		dialect := &store.PostgreSQLDialect{}
+		query += ` AND ` + dialect.FoldExpression("COALESCE(a.filename, '')") + ` LIKE ` +
+			dialect.FoldExpression("$"+strconv.Itoa(len(args)+1)) + ` ESCAPE '\'`
+		args = append(args, "%"+escapeLikeSubject(request.Filename)+"%")
 	}
-	if request.MIMEPrefix != "" {
+	if request.MIMEPrefix == "image/" || request.MIMEPrefix == "video/" {
+		query += " AND " + filemeta.MIMEFamilySQL("a.mime_type", "a.filename") + " = $" + strconv.Itoa(len(args)+1)
+		args = append(args, strings.TrimSuffix(request.MIMEPrefix, "/"))
+	} else if request.MIMEPrefix != "" {
 		query += fmt.Sprintf(` AND LOWER(COALESCE(a.mime_type, '')) LIKE LOWER($%d) || '%%'`, len(args)+1)
 		args = append(args, request.MIMEPrefix)
 	}

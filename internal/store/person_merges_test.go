@@ -53,10 +53,7 @@ func TestMergePersons_RootsAndBindings(t *testing.T) {
 	)
 	require.NoError(err)
 	seedFullProfile(t, f.Store, absorbed.ID)
-	_, err = f.Store.RetirePersonUIDAliasContext(
-		t.Context(), "older-absorbed-alias", &absorbed.ID, "test",
-	)
-	require.NoError(err)
+	testutil.InsertPersonUIDAlias(t, f.Store, "older-absorbed-alias", &absorbed.ID, "test")
 	absorbed, err = f.Store.GetPersonContext(t.Context(), absorbed.ID)
 	require.NoError(err)
 
@@ -81,10 +78,9 @@ func TestMergePersons_RootsAndBindings(t *testing.T) {
 
 	_, err = f.Store.GetPersonContext(t.Context(), absorbed.ID)
 	require.ErrorIs(err, store.ErrPersonNotFound)
-	alias, err := f.Store.ResolveRetiredPersonUIDContext(t.Context(), absorbedUID)
+	alias, err := f.Store.GetPersonByUIDContext(t.Context(), absorbedUID)
 	require.NoError(err)
-	require.NotNil(alias.SurvivingPersonID)
-	assert.Equal(survivor.ID, *alias.SurvivingPersonID)
+	assert.Equal(survivor.ID, alias.ID)
 
 	profile, err := f.Store.GetPersonProfileContext(t.Context(), survivor.ID)
 	require.NoError(err)
@@ -110,12 +106,9 @@ func TestMergePersons_RootsAndBindings(t *testing.T) {
 	})
 	require.Error(err)
 	require.ErrorIs(err, store.ErrVCardResourceWriteConflict)
-	olderAlias, err := f.Store.ResolveRetiredPersonUIDContext(
-		t.Context(), "older-absorbed-alias",
-	)
+	olderAlias, err := f.Store.GetPersonByUIDContext(t.Context(), "older-absorbed-alias")
 	require.NoError(err)
-	require.NotNil(olderAlias.SurvivingPersonID)
-	assert.Equal(survivor.ID, *olderAlias.SurvivingPersonID)
+	assert.Equal(survivor.ID, olderAlias.ID)
 	var (
 		aliasOriginalID  sql.NullInt64
 		aliasOriginalKey string
@@ -158,13 +151,14 @@ func TestMergePersons_RootsAndBindings(t *testing.T) {
 }
 
 func TestMergePersons_CardDAVState(t *testing.T) {
-	t.Run("resource binding follows exact split", func(t *testing.T) {
+	t.Run("inherited card preserves opt-out warning and follows exact split", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		ctx := t.Context()
-		st, _, book := newCardDAVResourceStore(t)
+		st, _, book := storetest.NewCardDAVStore(t)
 		survivor := mustPromotedPerson(t.Context(), t, st, "carddav-merge-survivor@example.com", "Survivor")
 		absorbed := mustPromotedPerson(t.Context(), t, st, "carddav-merge-absorbed@example.com", "Absorbed")
+		require.NoError(st.OptOutUnpublishedCardDAVPersonContext(ctx, book.ID, survivor.ID))
 
 		var resourceID int64
 		require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`INSERT INTO carddav_resources (
@@ -182,6 +176,7 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 			IdempotencyKey:           "carddav-resource-merge", Actor: "test",
 		})
 		require.NoError(err)
+		assert.True(merged.CardDAVPublishOptOut)
 		var ownerID int64
 		var ownsDisplayName bool
 		require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(
@@ -202,10 +197,39 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 		assert.True(ownsDisplayName)
 	})
 
+	t.Run("opt-out follows merge and exact split", func(t *testing.T) {
+		ctx := t.Context()
+		var bookID int64
+		f := newPersonSplitFixtureWithAbsorbedSetup(t, func(st *store.Store, absorbed *store.Person) {
+			_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, cardDAVRoleDiscovery())
+			require.NoError(t, err)
+			bookID = books[0].ID
+			require.NoError(t, st.OptOutUnpublishedCardDAVPersonContext(ctx, bookID, absorbed.ID))
+		})
+		checkOptOut := func(id int64) {
+			t.Helper()
+			var count int
+			require.NoError(t, f.store.DB().QueryRowContext(ctx, f.store.Rebind(`SELECT COUNT(*) FROM carddav_publication_optouts
+				WHERE address_book_id = ? AND person_id = ?`), bookID, id).Scan(&count))
+			assert.Equal(t, 1, count)
+		}
+		assert.True(t, f.merge.CardDAVPublishOptOut)
+		checkOptOut(f.survivor.ID)
+		split, err := f.store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: f.survivor.ID, MergeID: f.merge.Merge.ID,
+			ParticipantIDs:         f.absorbedParticipants,
+			ExpectedSourceRevision: f.survivor.Revision,
+			IdempotencyKey:         "carddav-opt-out-split", Actor: "test",
+		})
+		require.NoError(t, err)
+		checkOptOut(f.survivor.ID)
+		checkOptOut(split.NewPerson.ID)
+	})
+
 	t.Run("publication blocks merge", func(t *testing.T) {
 		require := require.New(t)
 		ctx := t.Context()
-		st, _, _ := newCardDAVResourceStore(t)
+		st, _, _ := storetest.NewCardDAVStore(t)
 		survivor := mustPromotedPerson(t.Context(), t, st, "carddav-published-survivor@example.com", "Survivor")
 		absorbed := mustPromotedPerson(t.Context(), t, st, "carddav-published-absorbed@example.com", "Absorbed")
 		_, err := st.DB().ExecContext(ctx, st.Rebind(
@@ -696,8 +720,7 @@ func TestMergePersons_RevisionConflictChangesNothing(t *testing.T) {
 	unchangedAbsorbed, err := f.Store.GetPersonContext(t.Context(), absorbed.ID)
 	require.NoError(err)
 	assert.Equal([]int64{absorbedParticipant}, unchangedAbsorbed.ParticipantIDs)
-	_, err = f.Store.ResolveRetiredPersonUIDContext(t.Context(), absorbed.VCardUID)
-	require.ErrorIs(err, store.ErrPersonUIDAliasNotFound)
+	assert.False(testutil.PersonUIDAliasExists(t, f.Store, absorbed.VCardUID))
 }
 
 func TestMergePersons_Facts(t *testing.T) {
@@ -1849,9 +1872,7 @@ func TestPersonMergeRollbackStages(t *testing.T) {
 				})
 				require.NoError(err)
 			case "alias":
-				_, err := st.RetirePersonUIDAliasContext(
-					ctx, key+"-retired-uid", &absorbed.ID, "test")
-				require.NoError(err)
+				testutil.InsertPersonUIDAlias(t, st, key+"-retired-uid", &absorbed.ID, "test")
 			}
 			var err error
 			survivor, err = st.GetPersonContext(ctx, survivor.ID)
@@ -1956,10 +1977,7 @@ func TestMergePersons_ErrorHygiene(t *testing.T) {
 		absorbed, _, err := st.CreatePersonFromParticipant(absorbedParticipant)
 		require.NoError(err)
 		privateUID := "private-retired-person-uid"
-		_, err = st.RetirePersonUIDAliasContext(
-			t.Context(), privateUID, &absorbed.ID, "test",
-		)
-		require.NoError(err)
+		testutil.InsertPersonUIDAlias(t, st, privateUID, &absorbed.ID, "test")
 		absorbed, err = st.GetPersonContext(t.Context(), absorbed.ID)
 		require.NoError(err)
 		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_person_merge_row

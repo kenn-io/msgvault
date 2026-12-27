@@ -56,10 +56,10 @@ func TestNativeProfileProjectionEndToEndPreservesResidueAndVersionViews(t *testi
 	require.NoError(err)
 	prepared, err := ProjectPersonEnvelope(*snapshot, created.ResourceEnvelope)
 	require.NoError(err)
-	committed, err := st.CommitVCardResourceEnvelopeContext(
-		ctx, "address-book", "alice-source", created.Revision,
-		snapshot.Fingerprint, prepared,
-	)
+	committed, err := st.PutVCardResourceEnvelopeContext(ctx, store.VCardResourceEnvelopeInput{
+		PersonID: person.ID, ExpectedRevision: &created.Revision,
+		ProjectionFingerprint: snapshot.Fingerprint, Envelope: prepared,
+	})
 	require.NoError(err)
 	assert.Equal(raw, committed.OriginalRawBytes)
 	assert.Contains(string(committed.StoredBody),
@@ -85,11 +85,11 @@ func TestNativeProfileProjectionEndToEndPreservesResidueAndVersionViews(t *testi
 	assert.Contains(string(v4), "SOCIALPROFILE:https://social.example/alice")
 }
 
-// TestNativeProfileProjectionOfUnchangedSnapshotIsANoOpCommit pins the
+// TestNativeProfileProjectionOfUnchangedSnapshotIsANoOpWrite pins the
 // idempotence of re-projection: rendering the same semantic snapshot over an
 // envelope it already produced must change nothing a reader can see — not the
 // body, not the render revision, and not the store revision or ETag.
-func TestNativeProfileProjectionOfUnchangedSnapshotIsANoOpCommit(t *testing.T) {
+func TestNativeProfileProjectionOfUnchangedSnapshotIsANoOpWrite(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -121,19 +121,19 @@ func TestNativeProfileProjectionOfUnchangedSnapshotIsANoOpCommit(t *testing.T) {
 
 	prepared, err := ProjectPersonEnvelope(*snapshot, created.ResourceEnvelope)
 	require.NoError(err)
-	first, err := st.CommitVCardResourceEnvelopeContext(
-		ctx, "address-book", "alice-source", created.Revision,
-		snapshot.Fingerprint, prepared,
-	)
+	first, err := st.PutVCardResourceEnvelopeContext(ctx, store.VCardResourceEnvelopeInput{
+		PersonID: person.ID, ExpectedRevision: &created.Revision,
+		ProjectionFingerprint: snapshot.Fingerprint, Envelope: prepared,
+	})
 	require.NoError(err)
 	assert.Contains(string(first.StoredBody), "FN:Alice Example")
 
 	again, err := ProjectPersonEnvelope(*snapshot, first.ResourceEnvelope)
 	require.NoError(err)
-	second, err := st.CommitVCardResourceEnvelopeContext(
-		ctx, "address-book", "alice-source", first.Revision,
-		snapshot.Fingerprint, again,
-	)
+	second, err := st.PutVCardResourceEnvelopeContext(ctx, store.VCardResourceEnvelopeInput{
+		PersonID: person.ID, ExpectedRevision: &first.Revision,
+		ProjectionFingerprint: snapshot.Fingerprint, Envelope: again,
+	})
 	require.NoError(err)
 	assert.Equal(first.Revision, second.Revision)
 	assert.Equal(first.RenderMetadata.Revision, second.RenderMetadata.Revision)

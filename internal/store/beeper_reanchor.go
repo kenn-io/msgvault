@@ -7,7 +7,12 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/syncstatus"
 )
+
+// ReanchorBaselineMarker identifies cursor repairs that fetched no messages.
+const ReanchorBaselineMarker = syncstatus.ReanchorBaselineMarker
 
 // ErrSyncAlreadyRunning reports that a source cannot be modified while a sync
 // run for that source is still active.
@@ -801,11 +806,11 @@ func (s *Store) ApplyBeeperReanchor(
 			INSERT INTO sync_runs (
 				source_id, sync_type, started_at, completed_at, status,
 				messages_processed, messages_added, messages_updated, errors_count,
-				cursor_after
+				cursor_after, request_fingerprint
 			)
-			VALUES (?, 'beeper', %s, %s, 'completed', 0, 0, ?, 0, ?)
+			VALUES (?, 'beeper', %s, %s, 'completed', 0, 0, ?, 0, ?, ?)
 			RETURNING id
-		`, now, now), sourceID, result.RekeyedCount, req.SyncStateJSON).Scan(&syncRunID); err != nil {
+		`, now, now), sourceID, result.RekeyedCount, req.SyncStateJSON, ReanchorBaselineMarker).Scan(&syncRunID); err != nil {
 			return fmt.Errorf("record beeper re-anchor sync baseline: %w", err)
 		}
 		result.SyncRunID = syncRunID

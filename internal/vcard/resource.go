@@ -77,6 +77,9 @@ type PropertyOccurrence struct {
 	Classification HandlingStrategy `json:"classification"`
 	// GeneratedFullName identifies a renderer-owned fallback, not an imported FN.
 	GeneratedFullName bool `json:"generated_full_name,omitzero"`
+	// GeneratedName identifies an N that the renderer derived for vCard 3.0.
+	// Rendering replaces it, so it follows a renamed person.
+	GeneratedName bool `json:"generated_name,omitzero"`
 }
 
 // PropertyEdit replaces or removes exactly one property occurrence. A zero
@@ -273,7 +276,7 @@ func applyPropertyEdits(
 		occurrence.Property = mergeEditedProperty(
 			occurrence.Property, cloneProperty(edit.Property), edit.OwnedParameters,
 		)
-		occurrence.GeneratedFullName = false
+		occurrence.GeneratedFullName, occurrence.GeneratedName = false, false
 		occurrence.Classification = classifyProperty(edit.Property)
 		properties = append(properties, occurrence)
 	}
@@ -432,9 +435,11 @@ func validatePropertyEncoding(property Property, version Version) error {
 
 func (e ResourceEnvelope) cardForRender(version Version) (Card, error) {
 	sourceVersion := e.RenderMetadata.StoredVersion
-	properties := make([]Property, 0, len(e.PropertyTree)+1)
+	properties := make([]Property, 0, len(e.PropertyTree)+2)
 	for _, occurrence := range e.PropertyTree {
-		if occurrence.GeneratedFullName {
+		// Without PHONETIC, which vCard 3.0 lacks, a pronunciation would read
+		// as the name.
+		if occurrence.GeneratedFullName || occurrence.GeneratedName || version == Version30 && isPronunciation(occurrence.Property) {
 			continue
 		}
 		property := cloneProperty(occurrence.Property)
@@ -449,15 +454,63 @@ func (e ResourceEnvelope) cardForRender(version Version) (Card, error) {
 			properties = append(properties, property)
 		}
 	}
+	// The properties hold decoded values here, and no derived FN yet.
+	fullName := firstFullName(properties)
 	properties, err := ensureRenderedFullName(properties, version)
 	if err != nil {
 		return Card{}, err
+	}
+	if version == Version30 && !slices.ContainsFunc(properties, isStructuredName) {
+		// RFC 2426 §3.1.2 requires N, and iCloud refuses a card without it.
+		name, err := NewProperty("", "N", givenNameOnly(fullName))
+		if err != nil {
+			return Card{}, err
+		}
+		properties = append(properties, name)
 	}
 	properties, err = placeVersionProperty(properties, version)
 	if err != nil {
 		return Card{}, err
 	}
 	return Card{Properties: properties}, nil
+}
+
+func isStructuredName(property Property) bool {
+	return strings.EqualFold(property.Name, "N") && !isPronunciation(property)
+}
+
+func isPronunciation(property Property) bool {
+	return strings.EqualFold(property.Name, "N") && len(property.ParametersNamed("PHONETIC")) > 0
+}
+
+// ownFullName returns the first non-empty FN that the card carries itself,
+// rather than one the renderer derived.
+func ownFullName(tree []PropertyOccurrence) string {
+	properties := make([]Property, 0, len(tree))
+	for _, occurrence := range tree {
+		if !occurrence.GeneratedFullName {
+			properties = append(properties, occurrence.Property)
+		}
+	}
+	return firstFullName(properties)
+}
+
+func firstFullName(properties []Property) string {
+	for _, property := range properties {
+		if !strings.EqualFold(property.Name, "FN") {
+			continue
+		}
+		if value, err := UnescapeText(property.RawValue); err == nil && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+// givenNameOnly is the N value for a card with only a full name. All of it
+// goes in the given name, since nothing says how to split it.
+func givenNameOnly(fullName string) string {
+	return JoinStructuredText([]string{"", fullName, "", "", ""})
 }
 
 // placeVersionProperty adds a missing VERSION and, for vCard 4.0, moves it to
@@ -670,7 +723,7 @@ func ResidueWithMappings(
 	}
 	residue := make([]PropertyOccurrence, 0)
 	for _, property := range properties {
-		if property.GeneratedFullName {
+		if property.GeneratedFullName || property.GeneratedName {
 			continue
 		}
 		if kind, ok := mapped[property.Identity.Key()]; ok {
@@ -949,10 +1002,13 @@ func reconcilePropertyTree(stable, wire []PropertyOccurrence) []PropertyOccurren
 		return !occurrence.GeneratedFullName && strings.EqualFold(occurrence.Property.Name, "FN") &&
 			strings.TrimSpace(occurrence.Property.RawValue) != ""
 	})
+	generatedName := !slices.ContainsFunc(stable, func(occurrence PropertyOccurrence) bool {
+		return !occurrence.GeneratedName && isStructuredName(occurrence.Property)
+	})
 	used := make([]bool, len(stable))
 	for index, occurrence := range stable {
 		// An explicit FN replaces the generated fallback and keeps its own owner.
-		used[index] = occurrence.GeneratedFullName && !generatedFullName
+		used[index] = occurrence.GeneratedFullName && !generatedFullName || occurrence.GeneratedName && !generatedName
 	}
 	nextOrdinal := nextPropertyOrdinal(stable)
 	reconciled := make([]PropertyOccurrence, 0, len(wire))
@@ -967,6 +1023,7 @@ func reconcilePropertyTree(stable, wire []PropertyOccurrence) []PropertyOccurren
 		candidate := clonePropertyOccurrence(wireOccurrence)
 		candidate.GeneratedFullName = generatedFullName && strings.EqualFold(candidate.Property.Name, "FN") &&
 			strings.TrimSpace(candidate.Property.RawValue) != ""
+		candidate.GeneratedName = generatedName && isStructuredName(candidate.Property)
 		if match >= 0 {
 			used[match] = true
 			candidate.Identity.Ordinal = stable[match].Identity.Ordinal
@@ -1020,9 +1077,10 @@ func sameParameterSyntax(left, right Parameter) bool {
 
 // sameRenderedIdentity compares the wire identity two properties currently
 // carry (group, PROP-ID, PID, ALTID), not the identity recorded when they
-// were parsed: an edit may have changed those parameters since.
+// were parsed: an edit may have changed those parameters since. A name never
+// takes over the identity of a pronunciation the target version omits.
 func sameRenderedIdentity(left, right Property) bool {
-	return strings.EqualFold(left.Name, right.Name) &&
+	return strings.EqualFold(left.Name, right.Name) && isPronunciation(left) == isPronunciation(right) &&
 		propertyIdentity(0, left).sameWireIdentity(propertyIdentity(0, right))
 }
 

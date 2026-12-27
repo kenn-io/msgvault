@@ -30,8 +30,9 @@ func newSyncTelegramCmdWithDeps(syncAccount telegramAccountSyncer) *cobra.Comman
 	var afterFlag string
 	var flags telegramSyncFlags
 	cmd := &cobra.Command{
-		Use:   "sync-telegram",
-		Short: "Sync messages from Telegram accounts added with add-telegram",
+		Use:     "sync-telegram",
+		PreRunE: refuseBlankFlags("account", "after"),
+		Short:   "Sync messages from Telegram accounts added with add-telegram",
 		Long: `Download new messages from Telegram accounts added with add-telegram.
 
 The first sync of a chat reads its whole history, or the messages after

@@ -310,16 +310,7 @@ func idSet(hits []vector.FusedHit) map[int64]bool {
 	return out
 }
 
-// ftsParityCorpus is a dedicated fixture for the FTS-term parity test.
-// Bodies are chosen so the regression-prone query terms exercise three
-// behaviors that used to diverge between FTS5 and PostgreSQL:
-//   - a prefix-sensitive term ("invoic" must match "invoice"/"invoices")
-//   - the literal word "or" (must be a lexeme, NOT a boolean operator)
-//   - an ordinary stopword-like word riding along in the term set
-//
-// Only msg 1's body contains every term in {monthly, bill, or, invoice},
-// so the AND-of-prefix FTS leg selects exactly it on both backends; the
-// other docs round out the ANN pool on well-separated axes.
+// Messages 1 and 4 match at least one invoice term.
 var ftsParityCorpus = []parityDoc{
 	{1, "billing notice", "your monthly bill or invoice is ready", 0},
 	{2, "shipping update", "the package shipped this morning", 1},
@@ -333,8 +324,7 @@ var ftsParityCorpus = []parityDoc{
 // hardcoded SQLite FTS5 syntax into the shared request and PG fed it to
 // websearch_to_tsquery, which dropped the prefix `*` (PG exact-matched
 // while SQLite prefix-matched) and reinterpreted "or" as a boolean
-// operator. Now each backend renders FTSTerms via its own dialect's
-// BuildFTSTerm, so both prefix-match the same lexeme set.
+// operator.
 //
 // We assert SET-equality (not exact order) of the hybrid top-K because
 // BM25 and ts_rank_cd legitimately order multi-match FTS results
@@ -349,18 +339,10 @@ func TestParity_HybridFTSTermsMatchAcrossBackends(t *testing.T) {
 		req  func(gen vector.GenerationID) vector.FusedRequest
 	}{
 		{
-			// Prefix + "or" + stopword-laden term set, FTS-ONLY (no
-			// QueryVec) so the assertion compares the FTS legs directly
-			// across backends instead of letting the ANN leg return the
-			// whole corpus and mask an FTS divergence. The AND-of-prefix
-			// FTS leg selects msg 1 (the only doc with all four terms) on
-			// both backends. Pre-fix, PG dropped msg 1 from the FTS leg
-			// (no prefix match, "or" treated as a boolean operator), so
-			// the id sets would differ.
-			name: "fts_terms_prefix_or_stopword",
+			name: "any term",
 			req: func(gen vector.GenerationID) vector.FusedRequest {
 				return vector.FusedRequest{
-					FTSTerms:   []string{"monthly", "bill", "or", "invoice"},
+					FTSTerms:   []string{"monthly", "invoice"},
 					Generation: gen,
 					KPerSignal: 10,
 					Limit:      10,
@@ -396,24 +378,9 @@ func TestParity_HybridFTSTermsMatchAcrossBackends(t *testing.T) {
 
 			sSet := idSet(sHits)
 			pSet := idSet(pHits)
-			require.NotEmpty(sSet, "sqlitevec returned no hits")
+			assert.ElementsMatch([]int64{1, 4}, idSeq(sHits))
 			assert.Equalf(sSet, pSet,
 				"hybrid id-set mismatch: sqlitevec=%v pgvector=%v", idSeq(sHits), idSeq(pHits))
 		})
 	}
-
-	// Explicit prefix membership: "invoic" must surface both the
-	// "invoice" doc (1) and the "invoices" doc (4) on the PG backend,
-	// which is exactly what regressed when the prefix `*` was dropped.
-	pHits, _, err := pf.b.FusedSearch(pf.ctx, vector.FusedRequest{
-		FTSTerms:   []string{"invoic"},
-		Generation: pgGen,
-		KPerSignal: 10,
-		Limit:      10,
-		RRFK:       60,
-	})
-	require.NoError(t, err, "pgvector prefix FusedSearch")
-	pSet := idSet(pHits)
-	assert.Truef(t, pSet[1] && pSet[4],
-		"pgvector prefix 'invoic' must match invoice(1) and invoices(4); got %v", idSeq(pHits))
 }

@@ -236,18 +236,6 @@ func (s *Store) AddPersonAddressContext(
 	return result, err
 }
 
-func (s *Store) ListPersonAddressesContext(
-	ctx context.Context, personID int64, currentOnly bool,
-) ([]PersonAddress, error) {
-	var addresses []PersonAddress
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		var err error
-		addresses, err = s.listPersonAddressesTx(ctx, tx, personID, currentOnly)
-		return err
-	})
-	return addresses, err
-}
-
 func (s *Store) SupersedePersonAddressContext(
 	ctx context.Context, personID, addressID int64, activeUntil *time.Time,
 ) error {

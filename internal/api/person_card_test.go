@@ -217,14 +217,15 @@ func TestGetPersonCardResolutionAndFormats(t *testing.T) {
 	disagreeA := mustPart("disagree-a@example.com", "Disagree A")
 	pDisagreeA, _, err := st.CreatePersonFromParticipantContext(ctx, disagreeA)
 	require.NoError(t, err)
+	// B exists first; promoting it after A's address is saved would attach it to A.
+	disagreeB := mustPart("disagree@example.com", "Disagree B")
+	pDisagreeB, _, err := st.CreatePersonFromParticipantContext(ctx, disagreeB)
+	require.NoError(t, err)
 	_, err = st.AddPersonContactPointContext(ctx, pDisagreeA.ID, store.PersonContactPointInput{
 		AddressKind:   store.ContactAddressEmail,
 		OriginalValue: "disagree@example.com",
 		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
-	require.NoError(t, err)
-	disagreeB := mustPart("disagree@example.com", "Disagree B")
-	pDisagreeB, _, err := st.CreatePersonFromParticipantContext(ctx, disagreeB)
 	require.NoError(t, err)
 
 	rec = getCard("/api/v1/people/email:disagree@example.com/card")

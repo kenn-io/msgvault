@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -202,7 +201,7 @@ func writeEmbeddingBatches(out io.Writer, d vector.EmbeddingDiagnostics) error {
 			return fmt.Errorf("write embedding status: %w", err)
 		}
 	}
-	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	w := newTableWriter(out)
 	// Write errors surface from Flush.
 	_, _ = fmt.Fprintln(w, "BATCH\tPHASE\tATTEMPTED\tCOMPLETED\tCHARS\tPROVIDER ms\tREQUEST ms\t"+
 		"DB WRITE ms\tELAPSED ms\tREQUESTS\tRETRIES\t429s")

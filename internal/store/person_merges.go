@@ -193,11 +193,12 @@ type PersonSplitResult struct {
 // PersonMergeResult is the committed survivor and its durable operation
 // record. ReviewCandidates is empty unless single-cardinality facts conflicted.
 type PersonMergeResult struct {
-	Person           Person                       `json:"person"`
-	Merge            PersonMerge                  `json:"merge"`
-	ReviewCandidates []PersonMergeReviewCandidate `json:"review_candidates"`
-	IdentityRevision int64                        `json:"identity_revision"`
-	CacheState       string                       `json:"cache_state" enum:"ready,stale"`
+	CardDAVPublishOptOut bool                         `json:"carddav_publish_opt_out,omitzero"`
+	Person               Person                       `json:"person"`
+	Merge                PersonMerge                  `json:"merge"`
+	ReviewCandidates     []PersonMergeReviewCandidate `json:"review_candidates"`
+	IdentityRevision     int64                        `json:"identity_revision"`
+	CacheState           string                       `json:"cache_state" enum:"ready,stale"`
 }
 
 type PersonMergeParticipant struct {
@@ -443,6 +444,9 @@ func (s *Store) mergePersonsOnce(
 			`UPDATE person_participants SET person_id = ? WHERE person_id = ?`,
 			survivor.ID, absorbed.ID); err != nil {
 			return fmt.Errorf("rebind absorbed person participants: %w", err)
+		}
+		if err := copyCardDAVPublishOptOutsTx(ctx, tx, absorbed.ID, survivor.ID); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE carddav_resources SET person_id = ?, owns_display_name = FALSE WHERE person_id = ?`,
@@ -2343,8 +2347,17 @@ func (s *Store) personMergeResultTx(
 	if err != nil {
 		return nil, err
 	}
+	var optedOut bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM carddav_publication_optouts o
+		JOIN carddav_address_books b ON b.id = o.address_book_id
+		WHERE o.person_id = ? AND b.is_write_target = TRUE
+	)`, person.ID).Scan(&optedOut); err != nil {
+		return nil, fmt.Errorf("read merged person's CardDAV opt-out: %w", err)
+	}
 	return &PersonMergeResult{
-		Person: *person, Merge: *merge, ReviewCandidates: candidates,
+		CardDAVPublishOptOut: optedOut,
+		Person:               *person, Merge: *merge, ReviewCandidates: candidates,
 	}, nil
 }
 

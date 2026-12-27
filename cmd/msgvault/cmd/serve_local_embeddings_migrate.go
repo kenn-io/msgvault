@@ -308,7 +308,7 @@ func (c *localEmbeddingsController) graniteEndpoint(ctx context.Context, report 
 	if alreadyActive {
 		return localEmbeddingEndpoint(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
 	}
-	installation, err := c.install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model,
+	installation, err := c.install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, SkipGPUPacks: true,
 		Confirm: func(context.Context, int64) (bool, error) { return true, nil },
 		Progress: func(done, total int64) {
 			if done > 0 {

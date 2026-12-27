@@ -656,6 +656,19 @@ func (s *Store) MergeDuplicates(
 				return fmt.Errorf("count hidden duplicates: %w", err)
 			}
 			hidden += n
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO message_raw_history (message_id, raw_data, raw_format, compression, replaced_at)
+				SELECT ?, d.raw_data, d.raw_format, d.compression, d.replaced_at
+				FROM message_raw_history d
+				WHERE d.message_id = ? AND NOT EXISTS (
+					SELECT 1 FROM message_raw_history s
+					WHERE s.message_id = ? AND s.replaced_at = d.replaced_at
+					  AND s.raw_format = d.raw_format AND s.raw_data = d.raw_data
+					  AND s.compression IS NOT DISTINCT FROM d.compression
+				)
+				ORDER BY d.id`, survivorID, dupID, survivorID); err != nil {
+				return fmt.Errorf("copy raw history from %d: %w", dupID, err)
+			}
 		}
 		if err := s.journalDedupChange(ctx, tx, hidden); err != nil {
 			return err
@@ -1430,7 +1443,7 @@ func (s *Store) hiddenDuplicateBatches(ctx context.Context, q accountIdentityQue
 		if err := rows.Scan(&batch, &raw, &compression); err != nil {
 			return err
 		}
-		hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
+		_, hash, err := mime.NormalizedRawMIMEHashes(raw, compression.String)
 		if err == nil && removed[hash] {
 			batches = append(batches, batch)
 		}
@@ -1454,7 +1467,7 @@ func (s *Store) visibleMessageHashes(ctx context.Context, q contextRowsQuerier, 
 		if err := rows.Scan(&raw, &compression); err != nil {
 			return nil, err
 		}
-		hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
+		_, hash, err := mime.NormalizedRawMIMEHashes(raw, compression.String)
 		if err == nil {
 			hashes[hash] = true
 		}

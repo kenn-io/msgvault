@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/apiprotocol"
+	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
@@ -26,6 +27,78 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
+
+type optOutSyncRemote struct{ puts int }
+
+func (*optOutSyncRemote) Discover(context.Context, string) (carddav.Discovery, error) {
+	return carddav.Discovery{}, nil
+}
+func (*optOutSyncRemote) Pull(context.Context, store.CardDAVAddressBook, string, *carddav.Budget) (store.CardDAVSyncPlan, error) {
+	return store.CardDAVSyncPlan{ReplaceAll: true}, nil
+}
+func (*optOutSyncRemote) Get(_ context.Context, href string) (store.CardDAVRemoteResource, bool, error) {
+	return store.CardDAVRemoteResource{Href: href}, true, nil
+}
+func (r *optOutSyncRemote) Put(context.Context, string, []byte, string, bool) error {
+	r.puts++
+	return nil
+}
+func (*optOutSyncRemote) Delete(context.Context, string, string) error { return nil }
+func (*optOutSyncRemote) CreateHref(book, uid string) (string, error)  { return book + uid, nil }
+func (*optOutSyncRemote) Limits() (time.Duration, int64)               { return time.Minute, 1 << 20 }
+
+func TestCardDAVMCPOptOutBeforeFirstPublication(t *testing.T) {
+	ctx := t.Context()
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	cfg.CardDAV = config.CardDAVConfig{BaseURL: "https://contacts.example/dav", Username: "synthetic@example.com"}
+	st := testutil.NewSQLiteTestStore(t)
+	account, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, store.CardDAVDiscoveryInput{
+		BaseURL: cfg.CardDAV.BaseURL, Username: cfg.CardDAV.Username,
+		PrincipalURL: "https://contacts.example/principal/", HomeURL: "https://contacts.example/books/",
+		Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://contacts.example/books/one/", DisplayName: "One", CanCreate: new(true)}, {CanonicalURL: "https://contacts.example/books/two/", DisplayName: "Two", CanCreate: new(true)}},
+	})
+	require.NoError(t, err)
+	require.Len(t, books, 2)
+	roles := store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, PublishPolicy: "all"}
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, roles, nil))
+	require.NoError(t, carddav.SaveCredential(cfg.TokensDir(), carddav.Credential{BaseURL: cfg.CardDAV.BaseURL, Username: cfg.CardDAV.Username, Password: cfg.CardDAV.Username + "-synthetic-secret", ConnectionGeneration: account.ConnectionGeneration}))
+	controller, err := api.NewCardDAVController(cfg, st, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	fixture := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, CardDAV: controller, Logger: slog.New(slog.DiscardHandler)})
+	server := httptest.NewServer(fixture.Router())
+	t.Cleanup(server.Close)
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		require.NoError(t, fixture.Shutdown(cleanup))
+	})
+	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true})
+	require.NoError(t, err)
+	caps, err := client.MCPCapabilities(ctx)
+	require.NoError(t, err)
+	backend := newDaemonMCPOperations(client, caps)
+	person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Synthetic Person", Source: store.ProvenanceUser})
+	require.NoError(t, err)
+	session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilyCardDAV}, &sdkmcp.ClientOptions{ElicitationHandler: func(_ context.Context, _ *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
+		return &sdkmcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+	}})
+	call := func() *sdkmcp.CallToolResult {
+		result, callErr := session.CallTool(ctx, &sdkmcp.CallToolParams{Name: "unpublish_carddav_person", Arguments: map[string]any{"person_id": person.ID}})
+		require.NoError(t, callErr)
+		return result
+	}
+	result := call()
+	require.False(t, result.IsError, "%v", result.Content)
+	remote := &optOutSyncRemote{}
+	svc := carddav.NewRemoteService(st, remote).ForConnection("default", account.ConnectionGeneration)
+	_, err = svc.Sync(ctx, carddav.SyncOptions{})
+	require.NoError(t, err)
+	assert.Zero(t, remote.puts)
+	_, err = st.GetCardDAVPublicationContext(ctx, person.ID)
+	assert.ErrorIs(t, err, store.ErrCardDAVPublicationNotFound)
+}
 
 func cardDAVOperationFixture(t *testing.T, observe ...func(*http.Request, []byte)) (*daemonMCPOperations, int64, *store.Store) {
 	t.Helper()

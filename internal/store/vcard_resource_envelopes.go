@@ -19,8 +19,6 @@ var (
 	ErrVCardResourceIdentityExists = errors.New("vCard resource identity already exists")
 	ErrVCardResourceWriteConflict  = errors.New("vCard resource envelope write conflict")
 	ErrVCardProjectionConflict     = errors.New("vCard semantic projection changed")
-	ErrPersonUIDAliasNotFound      = errors.New("person UID alias not found")
-	ErrPersonUIDAliasInvalid       = errors.New("invalid person UID alias")
 )
 
 // VCardResourceWriteConflictError reports that another writer changed a
@@ -63,33 +61,11 @@ type VCardResourceEnvelopeInput struct {
 	Envelope              vcard.ResourceEnvelope
 }
 
-// PersonUIDAlias is a retired canonical UID. Source-resource lookup never
-// consults this namespace.
-type PersonUIDAlias struct {
-	RetiredUID        string    `json:"retired_uid"`
-	SurvivingPersonID *int64    `json:"surviving_person_id,omitzero" nullable:"false"`
-	Reason            string    `json:"reason"`
-	CreatedAt         time.Time `json:"created_at"`
-}
-
 // PutVCardResourceEnvelopeContext inserts a resource or replaces its complete
 // envelope with optimistic concurrency. Updates never replace the original raw
 // bytes captured by the first insert.
 func (s *Store) PutVCardResourceEnvelopeContext(
 	ctx context.Context, input VCardResourceEnvelopeInput,
-) (*VCardResourceEnvelopeRecord, error) {
-	return s.putVCardResourceEnvelopeContext(ctx, input, "")
-}
-
-// putVCardResourceEnvelopeContext is the shared write body. An
-// expectedProjectionFingerprint selects the projection-serialized mode: the
-// repeatable-read transaction, the row lock, and the recheck. Only the semantic
-// commit path supplies one, and it requires one; the empty value here means the
-// caller is writing bytes it did not render from a snapshot, which nothing can
-// be stale against.
-func (s *Store) putVCardResourceEnvelopeContext(
-	ctx context.Context, input VCardResourceEnvelopeInput,
-	expectedProjectionFingerprint string,
 ) (*VCardResourceEnvelopeRecord, error) {
 	if input.PersonID <= 0 {
 		return nil, fmt.Errorf("%w: person ID must be positive", ErrVCardResourceInvalid)
@@ -102,49 +78,22 @@ func (s *Store) putVCardResourceEnvelopeContext(
 		return nil, err
 	}
 
-	runTx := s.withTxContext
-	if expectedProjectionFingerprint != "" {
-		runTx = func(ctx context.Context, fn func(tx *loggedTx) error) error {
-			return s.withTxOptionsContext(ctx, &sql.TxOptions{
-				Isolation: sql.LevelRepeatableRead,
-			}, fn)
-		}
-	}
 	// Read-then-write: on SQLite an unrelated write that commits between
 	// this transaction's reads and its first write fails it with SQLITE_BUSY
-	// rather than waiting, and the retry starts over from the reads. The
-	// projection-serialized mode is the exception: it takes the writer lock
-	// first (lockPersonVCardProjectionTx) so a busy neighbour cannot starve
-	// it, and the retry there covers PostgreSQL deadlocks and identity races.
+	// rather than waiting, and the retry starts over from the reads.
 	return retryContendedWrite(ctx, s, "write vCard resource envelope",
 		func() (*VCardResourceEnvelopeRecord, error) {
-			return s.writeVCardResourceEnvelopeOnce(
-				ctx, runTx, input, envelope, expectedProjectionFingerprint,
-			)
+			return s.writeVCardResourceEnvelopeOnce(ctx, input, envelope)
 		})
 }
 
 func (s *Store) writeVCardResourceEnvelopeOnce(
 	ctx context.Context,
-	runTx func(context.Context, func(tx *loggedTx) error) error,
 	input VCardResourceEnvelopeInput,
 	envelope vcard.ResourceEnvelope,
-	expectedProjectionFingerprint string,
 ) (*VCardResourceEnvelopeRecord, error) {
 	var result *VCardResourceEnvelopeRecord
-	err := runTx(ctx, func(tx *loggedTx) error {
-		// The projection row lock has to come before every other statement:
-		// on PostgreSQL it is what stops a semantic write from committing
-		// inside this transaction's snapshot window, and holding it from the
-		// first statement leaves no gap the recheck below cannot see. See
-		// person_vcard_projection_revision.go.
-		if expectedProjectionFingerprint != "" {
-			if err := s.lockPersonVCardProjectionTx(
-				ctx, tx, input.PersonID, expectedProjectionFingerprint,
-			); err != nil {
-				return err
-			}
-		}
+	err := s.withTxContext(ctx, func(tx *loggedTx) error {
 		canonicalUID, err := vcardCanonicalUIDTx(ctx, tx, input.PersonID)
 		if err != nil {
 			return err
@@ -157,13 +106,6 @@ func (s *Store) writeVCardResourceEnvelopeOnce(
 			)
 		}
 		envelope.CanonicalPersonUID = canonicalUID
-		if expectedProjectionFingerprint != "" {
-			if err := s.recheckPersonVCardProjectionTx(
-				ctx, tx, input.PersonID, expectedProjectionFingerprint,
-			); err != nil {
-				return err
-			}
-		}
 
 		current, err := s.findVCardResourceEnvelopeTx(
 			ctx, tx, envelope.SourceRef, envelope.SourceResourceUID,
@@ -298,56 +240,6 @@ func (s *Store) updateVCardResourceEnvelopeTx(
 	return s.getVCardResourceEnvelopeTx(ctx, tx, current.ID)
 }
 
-// CommitVCardResourceEnvelopeContext persists a fully prepared envelope. It is
-// the semantic render path and intentionally accepts no body-only update.
-//
-// The projection fingerprint is required, not optional. It is the only thing
-// tying a render to the semantic state it was made from, and it is what arms
-// both halves of the guarantee this path exists to give: the projection row
-// lock and the recheck inside the commit transaction. A commit without one
-// would take neither, so a profile write landing between render and commit
-// would be projected over silently. Writes that carry no render need none of
-// this and stay separate operations — PutVCardResourceEnvelopeContext for the
-// initial capture and whole-envelope replacement, and
-// RewriteVCardResourceSourceUIDContext for identity-only metadata — so no
-// unguarded write reaches the semantic entry point.
-func (s *Store) CommitVCardResourceEnvelopeContext(
-	ctx context.Context,
-	sourceRef, sourceUID string,
-	expectedRevision int64,
-	projectionFingerprint string,
-	prepared vcard.ResourceEnvelope,
-) (*VCardResourceEnvelopeRecord, error) {
-	if strings.TrimSpace(projectionFingerprint) == "" {
-		return nil, fmt.Errorf(
-			"%w: semantic commits require a projection fingerprint",
-			ErrVCardResourceInvalid,
-		)
-	}
-	current, err := s.GetVCardResourceEnvelopeContext(ctx, sourceRef, sourceUID)
-	if err != nil {
-		return nil, err
-	}
-	if prepared.SourceRef != sourceRef ||
-		prepared.SourceResourceUID != sourceUID {
-		return nil, fmt.Errorf(
-			"%w: prepared envelope source identity changed",
-			ErrVCardResourceInvalid,
-		)
-	}
-	if prepared.RenderMetadata.StoredVersion != vcard.Version40 ||
-		prepared.RenderMetadata.RenderRequired {
-		return nil, fmt.Errorf(
-			"%w: semantic commits require a prepared canonical vCard 4 envelope",
-			ErrVCardResourceInvalid,
-		)
-	}
-	return s.putVCardResourceEnvelopeContext(ctx, VCardResourceEnvelopeInput{
-		PersonID: current.PersonID, ExpectedRevision: &expectedRevision,
-		ProjectionFingerprint: projectionFingerprint, Envelope: prepared,
-	}, projectionFingerprint)
-}
-
 // GetVCardResourceEnvelopeContext loads one resource by its source identity.
 func (s *Store) GetVCardResourceEnvelopeContext(
 	ctx context.Context, sourceRef, sourceUID string,
@@ -403,87 +295,6 @@ func (s *Store) RenderVCardResourceViewContext(
 		return nil, err
 	}
 	return record.RenderView(version)
-}
-
-func (s *Store) RetirePersonUIDAliasContext(
-	ctx context.Context,
-	retiredUID string,
-	survivingPersonID *int64,
-	reason string,
-) (*PersonUIDAlias, error) {
-	retiredUID = strings.TrimSpace(retiredUID)
-	reason = strings.TrimSpace(reason)
-	if retiredUID == "" || reason == "" {
-		return nil, fmt.Errorf(
-			"%w: retired UID and reason are required", ErrPersonUIDAliasInvalid,
-		)
-	}
-	return retryContendedWrite(ctx, s, "retire person UID alias",
-		func() (*PersonUIDAlias, error) {
-			return s.retirePersonUIDAliasOnce(ctx, retiredUID, survivingPersonID, reason)
-		})
-}
-
-func (s *Store) retirePersonUIDAliasOnce(
-	ctx context.Context,
-	retiredUID string,
-	survivingPersonID *int64,
-	reason string,
-) (*PersonUIDAlias, error) {
-	var alias *PersonUIDAlias
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		var exists bool
-		if err := tx.QueryRowContext(ctx,
-			`SELECT EXISTS (SELECT 1 FROM persons WHERE vcard_uid = ?)`,
-			retiredUID,
-		).Scan(&exists); err != nil {
-			return fmt.Errorf("check retired person UID: %w", err)
-		}
-		if exists {
-			return fmt.Errorf("%w: UID is still canonical", ErrPersonUIDAliasInvalid)
-		}
-		if survivingPersonID != nil {
-			if err := tx.QueryRowContext(ctx,
-				`SELECT EXISTS (SELECT 1 FROM persons WHERE id = ?)`,
-				*survivingPersonID,
-			).Scan(&exists); err != nil {
-				return fmt.Errorf("check surviving person: %w", err)
-			}
-			if !exists {
-				return ErrPersonNotFound
-			}
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO person_uid_aliases (
-			retired_uid, surviving_person_id, reason, created_at
-		) VALUES (?, ?, ?, `+s.dialect.Now()+`)`,
-			retiredUID, nullableVCardInt64(survivingPersonID), reason,
-		)
-		if err != nil {
-			if s.dialect.IsConflictError(err) {
-				return fmt.Errorf("%w: %s", ErrPersonUIDAliasInvalid, retiredUID)
-			}
-			return fmt.Errorf("insert person UID alias: %w", err)
-		}
-		alias, err = s.getPersonUIDAliasTx(ctx, tx, retiredUID)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return alias, nil
-}
-
-func (s *Store) ResolveRetiredPersonUIDContext(
-	ctx context.Context, retiredUID string,
-) (*PersonUIDAlias, error) {
-	alias, err := s.getPersonUIDAliasTx(ctx, nil, retiredUID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrPersonUIDAliasNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("resolve retired person UID: %w", err)
-	}
-	return alias, nil
 }
 
 func prepareVCardEnvelope(
@@ -748,31 +559,6 @@ func (s *Store) scanVCardResourceEnvelope(
 	}
 	record.ResourceEnvelope = validated
 	return &record, nil
-}
-
-func (s *Store) getPersonUIDAliasTx(
-	ctx context.Context, tx *loggedTx, retiredUID string,
-) (*PersonUIDAlias, error) {
-	var queryer contextStatementQuerier = s.db
-	if tx != nil {
-		queryer = tx
-	}
-	var alias PersonUIDAlias
-	var surviving sql.NullInt64
-	err := queryer.QueryRowContext(ctx, `SELECT
-		retired_uid, surviving_person_id, reason, created_at
-		FROM person_uid_aliases WHERE retired_uid = ?`,
-		retiredUID,
-	).Scan(
-		&alias.RetiredUID, &surviving, &alias.Reason, &alias.CreatedAt,
-	)
-	if err != nil {
-		return nil, err
-	}
-	if surviving.Valid {
-		alias.SurvivingPersonID = &surviving.Int64
-	}
-	return &alias, nil
 }
 
 func nullableVCardString(value string) any {

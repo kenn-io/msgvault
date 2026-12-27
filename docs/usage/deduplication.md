@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-24
+last_edited: "2026-12-25"
 title: Deduplication
 description: Find and merge duplicate messages across accounts and collections with a reversible, five-rung safety ladder that never deletes anything by default.
 ---
@@ -13,7 +13,7 @@ Over time, an archive gathers overlapping sources such as a current Gmail sync, 
 Detection runs in two passes:
 
 1. **Message-ID pass.** msgvault groups messages by their RFC 822 `Message-ID` header, so each distinct ID forms one duplicate group. This pass is the default and works reliably for email. Different emails can share an ID, because the sender chooses it and some scanners use one ID for everything. msgvault keeps such emails apart, as described below.
-2. **Content-hash pass.** When you pass `--content-hash`, msgvault also groups messages by a normalized hash of their raw MIME content. This catches duplicates whose `Message-ID` headers were stripped or rewritten in transit, as well as messages that never had a `Message-ID`.
+2. **Content-hash pass.** When you pass `--content-hash`, msgvault also groups messages by a normalized hash of their raw MIME content. This catches duplicates whose `Message-ID` headers were stripped or rewritten in transit, as well as messages that never had a `Message-ID`. Some mail files add line breaks at the end of a message, so those do not count unless they can belong to an attachment.
 
 Messages with the same `Message-ID` count as copies of one email unless their content contradicts:
 
@@ -76,6 +76,13 @@ even when normalized MIME hashes differ.
 
 The survivor inherits the union of labels from the copies it replaces, and
 backfills raw MIME from a non-survivor if it was missing the original payload.
+When msgvault hides an ordinary duplicate, it also copies the duplicate's
+earlier raw versions to the survivor, skipping any the survivor already has.
+The hidden copy keeps its own, and `--undo` leaves the copied versions on the
+survivor. If a copy it would hide is kept only in the archive after an
+`account merge` and has earlier versions, msgvault skips the whole group.
+In [Beeper chat deduplication](#duplicate-beeper-chats-after-an-account-merge),
+a duplicate with earlier versions stays visible for review.
 
 ```mermaid
 flowchart TD
@@ -182,7 +189,7 @@ Every dedup-related command sits on one of five rungs, from 00 through 04. Rung 
 - **Rung 01, scan.** `deduplicate --dry-run` reports the duplicate groups it found, the proposed survivor for each, and the reason. It modifies nothing.
 - **Rung 02, hide.** `deduplicate` applies the scan, hides pruned copies from normal reads while keeping them on disk, and prints a batch ID. Run `--undo <batch-id>` to restore them.
 - **Rung 03, local hard delete.** `delete-deduped` permanently removes hidden rows from your local archive to reclaim disk space. It acts on named batches with `--batch` and refuses to touch rows it did not hide. All selected batches commit as one transaction, so cancellation rolls the entire selection back. `--all-hidden` purges every hidden row and always prompts for confirmation. Undo cannot recover purged rows.
-- **Rung 04, remote delete.** This rung has two parts, stage and execute, and only staging is dedup-specific. To stage, run `deduplicate --delete-dups-from-source-server`; it writes pending deletion manifests only for Gmail duplicates whose loser and survivor share a source and have matching normalized raw MIME. A group spanning two sources or lacking content equivalence stages nothing. To execute, run `delete-staged`, the generic executor for any staged deletion manifest (not only dedup). It acts on the source server, retains archived content, and records source-deletion state. Inspect pending batches first with `delete-staged --list`, then target one batch with `delete-staged <batch-id>`. Execution requires durable `[deletion] remote_enabled = true` consent in the invoking CLI config, or `MSGVAULT_ENABLE_REMOTE_DELETE=1` for one command. The same-source and content-equivalence restrictions live in the staging step, not in `delete-staged`. See [Deleting Email](/docs/usage/deletion/) for how remote deletion works.
+- **Rung 04, remote delete.** This rung has two parts, stage and execute, and only staging is dedup-specific. To stage, run `deduplicate --delete-dups-from-source-server`; it writes pending deletion manifests only for Gmail duplicates whose loser and survivor share a source and have matching normalized raw MIME, including line breaks at the end. A group spanning two sources or lacking content equivalence stages nothing. To execute, run `delete-staged`, the generic executor for any staged deletion manifest (not only dedup). It acts on the source server, retains archived content, and records source-deletion state. Inspect pending batches first with `delete-staged --list`, then target one batch with `delete-staged <batch-id>`. Execution requires durable `[deletion] remote_enabled = true` consent in the invoking CLI config, or `MSGVAULT_ENABLE_REMOTE_DELETE=1` for one command. The same-source and content-equivalence restrictions live in the staging step, not in `delete-staged`. See [Deleting Email](/docs/usage/deletion/) for how remote deletion works.
 
 !!! note "What \"hidden\" means"
     A hidden copy is excluded from search, the Web UI, the TUI, vector and hybrid retrieval, the API, MCP responses, exports, and stats, while still living on disk. Every read path applies the same visibility rule, so a hidden duplicate cannot leak back into results through one backend.
@@ -267,7 +274,7 @@ See [Deleting Email](/docs/usage/deletion/) for the full workflow.
 
 ## What undo restores
 
-`deduplicate --undo <batch-id>` restores the rows that batch hid and cancels any pending remote-deletion manifest the batch staged that has not yet executed. If you pass several `--undo` flags, msgvault undoes those batches in order. You cannot combine `--undo` with `--account`, `--collection`, or `--dry-run`.
+`deduplicate --undo <batch-id>` restores the rows that batch hid and cancels any remote-deletion manifest the batch staged that is pending or has failed messages left to retry. If you pass several `--undo` flags, msgvault undoes those batches in order. You cannot combine `--undo` with `--account`, `--collection`, or `--dry-run`.
 
 Undo is not full time travel. It does not:
 

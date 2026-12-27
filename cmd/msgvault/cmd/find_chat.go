@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/store"
@@ -51,7 +50,7 @@ Results are candidates: read the messages before linking identities.`,
 			if asJSON {
 				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), page, json.Deterministic(true))
 			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			writer := newTableWriter(cmd.OutOrStdout())
 			_, _ = fmt.Fprintln(writer, "CONVERSATION\tMESSAGE\tSOURCE\tNETWORK\tPROVIDER CHAT\tMATCH\tTITLE\tMATCHED")
 			clean := func(value string) string { return strings.ReplaceAll(textutil.SanitizeTerminal(value), "\t", "\\t") }
 			for _, result := range page.Results {

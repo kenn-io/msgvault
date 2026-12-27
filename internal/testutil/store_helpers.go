@@ -1,21 +1,43 @@
 package testutil
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
+
+// InsertSourceWithID simulates an older archive reusing a removed source's ID.
+func InsertSourceWithID(t *testing.T, st *store.Store, id int64, kind, identifier string) {
+	t.Helper()
+	override := ""
+	if st.IsPostgreSQL() {
+		override = " OVERRIDING SYSTEM VALUE"
+	}
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind("INSERT INTO sources (id, source_type, identifier)"+override+" VALUES (?, ?, ?)"), id, kind, identifier)
+	require.NoError(t, err)
+}
+
+// RemoveSource removes a source the way production does, for tests that do not
+// need the sync and packed-attachment results.
+func RemoveSource(st *store.Store, sourceID int64) error {
+	_, _, err := st.RemoveSourceSerialized(context.Background(), sourceID)
+	return err
+}
 
 // NewTestStore creates a temporary database for testing.
 // The database is automatically cleaned up when the test completes.
@@ -34,6 +56,27 @@ func NewTestStore(t *testing.T) *store.Store {
 	}
 
 	return NewSQLiteTestStore(t)
+}
+
+// ReorderRawRow changes the JSON key order without changing any CSV fields.
+func ReorderRawRow(t *testing.T, st *store.Store) {
+	t.Helper()
+	ctx := t.Context()
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT MIN(message_id) FROM message_raw").Scan(&id))
+	raw, err := st.GetMessageRawContext(ctx, id)
+	require.NoError(t, err)
+	dec := jsontext.NewDecoder(bytes.NewReader(raw))
+	_, err = dec.ReadToken() // {
+	require.NoError(t, err)
+	_, err = dec.ReadToken() // first key
+	require.NoError(t, err)
+	require.NoError(t, dec.SkipValue())
+	end := dec.InputOffset()
+	require.Equal(t, byte(','), raw[end])
+	reordered := fmt.Sprintf("{%s,%s}", raw[end+1:len(raw)-1], raw[1:end])
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE message_raw SET raw_data = ?, compression = NULL WHERE message_id = ?"), []byte(reordered), id)
+	require.NoError(t, err)
 }
 
 // HoldConversationPolicyFence holds the archive's conversation policy fence in
@@ -302,4 +345,46 @@ func CreateIndexedSourceMessage(ctx context.Context, st *store.Store, identifier
 		return nil, 0, fmt.Errorf("index fixture message: %w", err)
 	}
 	return source, id, nil
+}
+
+// InsertPersonUIDAlias records a retired person UID without a merge or delete.
+func InsertPersonUIDAlias(t *testing.T, st *store.Store, retiredUID string, survivingPersonID *int64, reason string) {
+	t.Helper()
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO person_uid_aliases
+		(retired_uid, surviving_person_id, reason) VALUES (?, ?, ?)`), retiredUID, survivingPersonID, reason)
+	require.NoError(t, err)
+}
+
+// PersonUIDAliasExists reports whether the archive stores an alias for a
+// retired person UID, including one without a surviving person.
+func PersonUIDAliasExists(t *testing.T, st *store.Store, retiredUID string) bool {
+	t.Helper()
+	var exists bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT EXISTS (SELECT 1 FROM person_uid_aliases WHERE retired_uid = ?)`), retiredUID).Scan(&exists))
+	return exists
+}
+
+// SearchAroundFTSRebuild returns the source message IDs that a text search for
+// each term finds before and after rebuilding the search index, cold
+// conversations included.
+func SearchAroundFTSRebuild(t *testing.T, st *store.Store, terms ...string) (before, after map[string][]string) {
+	t.Helper()
+	require.True(t, st.FTS5Available(), "full-text search")
+	find := func() map[string][]string {
+		found := make(map[string][]string, len(terms))
+		for _, term := range terms {
+			results, _, err := st.SearchMessagesQueryContext(t.Context(), &search.Query{TextTerms: []string{term}, IncludeCold: true}, 0, 100)
+			require.NoError(t, err)
+			for _, result := range results {
+				found[term] = append(found[term], result.SourceMessageID)
+			}
+			slices.Sort(found[term])
+		}
+		return found
+	}
+	before = find()
+	_, err := st.RebuildFTSContext(t.Context(), nil)
+	require.NoError(t, err)
+	return before, find()
 }

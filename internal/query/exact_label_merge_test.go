@@ -5,18 +5,19 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/search"
 )
 
 func TestMergedLabelFilterMatchesExactLabel_DuckDB(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("owner@example.com")
-	work := b.AddMessage(MessageOpt{Subject: "Plan Work"})
-	workshop := b.AddMessage(MessageOpt{Subject: "Plan Workshop"})
+	work := b.AddMessage(parquettest.MessageOpt{Subject: "Plan Work"})
+	workshop := b.AddMessage(parquettest.MessageOpt{Subject: "Plan Workshop"})
 	b.AddMessageLabel(work, b.AddLabel("Work"))
 	b.AddMessageLabel(workshop, b.AddLabel("Workshop"))
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	merged := MergeFilterIntoQuery(search.Parse("subject:Plan"), MessageFilter{Label: "work"})
 	typed := search.Parse("subject:Plan label:Work")

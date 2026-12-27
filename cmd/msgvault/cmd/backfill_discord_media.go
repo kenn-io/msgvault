@@ -60,8 +60,9 @@ const (
 func newBackfillDiscordMediaLocalCmd(deps discordCommandDeps) *cobra.Command {
 	opts := backfillDiscordMediaOptions{}
 	cmd := &cobra.Command{
-		Use:   "backfill-discord-media [guild-id-or-name]",
-		Short: "Retry pending Discord attachment downloads",
+		Use:     "backfill-discord-media [guild-id-or-name]",
+		PreRunE: refuseBlankSelector("guild"),
+		Short:   "Retry pending Discord attachment downloads",
 		Long: `Refresh Discord message attachment metadata and retry pending media.
 
 By default, every archived message with Discord attachments is scanned; already

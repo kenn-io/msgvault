@@ -3,6 +3,7 @@ package store_test
 import (
 	"crypto/sha256"
 	"database/sql"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"sort"
 	"testing"
 	"time"
@@ -570,8 +571,8 @@ func TestApplyIMAPMailboxDeltas_PreservesMergedLabels(t *testing.T) {
 	destination, err := f.store.GetOrCreateSource("imap", "destination@example.test")
 	require.NoError(t, err)
 	recipients := []string{"recipient@example.test"}
-	historyID := emailMergeFixtureMessage(t, f.store, f.source.ID, "history", recipients, true)
-	liveID := emailMergeFixtureMessage(t, f.store, destination.ID, "live", recipients, true)
+	historyID := storetest.EmailMergeMessage(t, f.store, f.source.ID, "history", recipients, true)
+	liveID := storetest.EmailMergeMessage(t, f.store, destination.ID, "live", recipients, true)
 	historyLabel, err := f.store.EnsureLabel(t.Context(), f.source.ID, "Old folder", "Old folder", "user")
 	require.NoError(t, err)
 	require.NoError(t, f.store.ReplaceMessageLabels(historyID, []int64{historyLabel}))
