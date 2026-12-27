@@ -10674,21 +10674,21 @@ func TestConversationSearchUnavailable(t *testing.T) {
 func TestHandleSourceStatusLargeMMS(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
-	source, err := st.GetOrCreateSource("synctech_sms", "+15550000001")
+	path := filepath.Join(t.TempDir(), "messages.xml")
+	require.NoError(t, os.WriteFile(path, []byte(`<smses><mms date="1717214460000" msg_box="2" m_id="large"><parts><part ct="video/mp4" data="aGVsbG8="/></parts><addrs><addr address="+15551234567" type="151"/></addrs></mms></smses>`), 0o600))
+	imp := synctechsms.NewImporter(st, synctechsms.ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: t.TempDir(), MaxAttachmentBytes: 1, IncludeMMS: true, IncludeAttachments: true})
+	_, err := imp.ImportPath(t.Context(), path)
 	require.NoError(t, err)
-	run, err := st.StartSync(source.ID, "synctech-sms")
-	require.NoError(t, err)
-	const label = "+15551234567 · 2024-06-01"
-	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "m1", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: store.SynctechAttachmentsTooLarge, ErrorMessage: label}))
-	require.NoError(t, st.CompleteSync(run, ""))
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
 	require.Equal(t, http.StatusOK, w.Code)
 	var resp SourceStatusResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
 	require.Len(t, resp.Sources, 1)
+	require.NotNil(t, resp.Sources[0].LatestSync)
+	assert.Empty(t, resp.Sources[0].LatestSync.ItemErrors, "a saved message is not a failed item")
 	pending := resp.Sources[0].Unresolved
 	require.NotNil(t, pending)
 	assert.Equal(t, int64(1), pending.Total)
-	assert.Equal(t, []UnresolvedGroup{{Cause: "attachments_too_large", Count: 1, Examples: []string{label}}}, pending.Groups)
+	assert.Equal(t, []UnresolvedGroup{{Cause: "attachments_too_large", Count: 1, Examples: []string{"+15551234567 · 2024-06-01"}}}, pending.Groups)
 }
