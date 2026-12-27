@@ -36,6 +36,9 @@ func TestImporterMessagesConversationsAndIdentity(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(Summary{Files: 1, Conversations: 1, Messages: 3, Participants: 3}, summary)
 	assert.Equal(store.DirectionInbound, testutil.MessageDirection(t, st, "hello from Alice"))
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Alice +15550000002")
+	assert.NotEmpty(before["Alice +15550000002"])
+	assert.Equal(before, after)
 
 	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "+15550000001")
 	require.NoError(err)

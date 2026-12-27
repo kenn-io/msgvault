@@ -243,6 +243,33 @@ func TestImportDownloadsAttachment(t *testing.T) {
 	assert.JSONEq(`{"source_transcript":{"provider":"beeper","text":"stored words"}}`, keptMetadata)
 }
 
+// TestImportClassifiesPreviewOfUnclosedParagraph covers a link preview whose
+// text could be typed or HTML. The preview must be recognized either way.
+func TestImportClassifiesPreviewOfUnclosedParagraph(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	f := beepertest.New(t)
+	ch := mediaChat()
+	ch.Msgs[0].Text = "<p>https://example.org/post"
+	f.AddChat(ch)
+	f.SetAsset("mxc://beeper.local/photo1", []byte("preview bytes"))
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	_, err := imp.Import(t.Context(), mediaImportOptions(t))
+	require.NoError(err)
+
+	var metadata, role string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COALESCE(CAST(a.attachment_metadata AS TEXT), '{}'), a.attachment_role
+		FROM attachments a JOIN messages m ON m.id = a.message_id
+		WHERE m.source_message_id = ?`), "p0").Scan(&metadata, &role))
+	assert.JSONEq(`{"shared_url":"https://example.org/post"}`, metadata)
+	assert.Equal("preview", role)
+}
+
 func TestSetBeeperAttachmentRoleUsesSourceSemantics(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

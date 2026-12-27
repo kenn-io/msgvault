@@ -1,4 +1,6 @@
-package cmd
+// Package daemonsettings reads and changes settings through the daemon's HTTP
+// API for the terminal UI and the Codex enrollment command.
+package daemonsettings
 
 import (
 	"context"
@@ -20,60 +22,62 @@ import (
 )
 
 const (
-	tuiSettingsPath             = "/api/v1/settings"
-	tuiSettingsCredentialPrefix = "/api/v1/settings/provider-credentials/" // #nosec G101 -- HTTP route, not a credential.
-	credentialETagHeader        = "Credential-Etag"                        // #nosec G101 -- concurrency header, not a credential.
+	settingsPath             = "/api/v1/settings"
+	settingsCredentialPrefix = "/api/v1/settings/provider-credentials/" // #nosec G101 -- HTTP route, not a credential.
+	credentialETagHeader     = "Credential-Etag"                        // #nosec G101 -- concurrency header, not a credential.
 )
 
-type tuiDaemonSettingsBackend struct {
+// Backend implements the settings screen's backends with daemon requests.
+type Backend struct {
 	client *daemonclient.Client
 }
 
-var _ tuisettings.Backend = (*tuiDaemonSettingsBackend)(nil)
+var _ tuisettings.Backend = (*Backend)(nil)
 
 // Restart waits match the Web UI: each settings read gets 10 seconds, and the
 // whole wait ends after 2 minutes so a daemon that never returns stops polling.
 var (
-	tuiRestartTimeout      = 2 * time.Minute
-	tuiRestartReadTimeout  = 10 * time.Second
-	tuiRestartPollInterval = time.Second
+	restartTimeout      = 2 * time.Minute
+	restartReadTimeout  = 10 * time.Second
+	restartPollInterval = time.Second
 )
 
-func newTUISettingsBackend(client *daemonclient.Client) *tuiDaemonSettingsBackend {
-	return &tuiDaemonSettingsBackend{client: client}
+// New returns a Backend that uses client.
+func New(client *daemonclient.Client) *Backend {
+	return &Backend{client: client}
 }
 
-type tuiSettingsHTTPResponse struct {
-	Groups                    []tuiSettingsHTTPGroup        `json:"groups"`
-	Settings                  []tuiSettingsHTTPField        `json:"settings"`
-	PersonEnrichmentProviders []tuiPersonEnrichmentProvider `json:"person_enrichment_providers"`
-	CredentialETag            string                        `json:"credential_etag"`
-	PendingRestart            bool                          `json:"pending_restart"`
-	InstanceID                string                        `json:"instance_id"`
+type settingsHTTPResponse struct {
+	Groups                    []settingsHTTPGroup        `json:"groups"`
+	Settings                  []settingsHTTPField        `json:"settings"`
+	PersonEnrichmentProviders []personEnrichmentProvider `json:"person_enrichment_providers"`
+	CredentialETag            string                     `json:"credential_etag"`
+	PendingRestart            bool                       `json:"pending_restart"`
+	InstanceID                string                     `json:"instance_id"`
 }
 
-type tuiSettingsHTTPGroup struct {
+type settingsHTTPGroup struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 }
 
-type tuiSettingsHTTPField struct {
-	Key             string                    `json:"key"`
-	CredentialID    string                    `json:"credential_id"`
-	Group           string                    `json:"group"`
-	Label           string                    `json:"label"`
-	Description     string                    `json:"description"`
-	Kind            string                    `json:"kind"`
-	Value           *tuiSettingsHTTPValue     `json:"value"`
-	Secret          *tuiSettingsHTTPSecret    `json:"secret"`
-	Options         []string                  `json:"options"`
-	ReadOnly        bool                      `json:"read_only"`
-	Inherited       bool                      `json:"inherited"`
-	RestartRequired bool                      `json:"restart_required"`
-	Validation      tuiSettingsHTTPValidation `json:"validation"`
+type settingsHTTPField struct {
+	Key             string                 `json:"key"`
+	CredentialID    string                 `json:"credential_id"`
+	Group           string                 `json:"group"`
+	Label           string                 `json:"label"`
+	Description     string                 `json:"description"`
+	Kind            string                 `json:"kind"`
+	Value           *settingsHTTPValue     `json:"value"`
+	Secret          *settingsHTTPSecret    `json:"secret"`
+	Options         []string               `json:"options"`
+	ReadOnly        bool                   `json:"read_only"`
+	Inherited       bool                   `json:"inherited"`
+	RestartRequired bool                   `json:"restart_required"`
+	Validation      settingsHTTPValidation `json:"validation"`
 }
 
-type tuiSettingsHTTPValue struct {
+type settingsHTTPValue struct {
 	String  *string   `json:"string,omitzero"`
 	Integer *int      `json:"integer,omitzero"`
 	Number  *float64  `json:"number,omitzero"`
@@ -81,28 +85,28 @@ type tuiSettingsHTTPValue struct {
 	Strings *[]string `json:"strings,omitzero"`
 }
 
-type tuiSettingsHTTPSecret struct {
+type settingsHTTPSecret struct {
 	Configured bool   `json:"configured"`
 	Source     string `json:"source"`
 	Hint       string `json:"hint"`
 }
 
-type tuiSettingsHTTPValidation struct {
+type settingsHTTPValidation struct {
 	Hint     string   `json:"hint"`
 	Required bool     `json:"required"`
 	Minimum  *float64 `json:"minimum"`
 	Maximum  *float64 `json:"maximum"`
 }
 
-type tuiPersonEnrichmentProvider struct {
-	Name         string                 `json:"name"`
-	Kind         string                 `json:"kind"`
-	Enabled      bool                   `json:"enabled"`
-	CredentialID string                 `json:"credential_id"`
-	Credential   *tuiSettingsHTTPSecret `json:"credential"`
+type personEnrichmentProvider struct {
+	Name         string              `json:"name"`
+	Kind         string              `json:"kind"`
+	Enabled      bool                `json:"enabled"`
+	CredentialID string              `json:"credential_id"`
+	Credential   *settingsHTTPSecret `json:"credential"`
 }
 
-func (b *tuiDaemonSettingsBackend) LoadSettings(ctx context.Context) (tuisettings.Snapshot, error) {
+func (b *Backend) LoadSettings(ctx context.Context) (tuisettings.Snapshot, error) {
 	document, header, err := b.readSettings(ctx)
 	if err != nil {
 		return tuisettings.Snapshot{}, err
@@ -111,15 +115,15 @@ func (b *tuiDaemonSettingsBackend) LoadSettings(ctx context.Context) (tuisetting
 	if credentialETag == "" {
 		credentialETag = document.CredentialETag
 	}
-	return tuiSettingsSnapshot(document, header.Get("ETag"), credentialETag), nil
+	return settingsSnapshot(document, header.Get("ETag"), credentialETag), nil
 }
 
-func (b *tuiDaemonSettingsBackend) readSettings(ctx context.Context) (tuiSettingsHTTPResponse, http.Header, error) {
-	var document tuiSettingsHTTPResponse
+func (b *Backend) readSettings(ctx context.Context) (settingsHTTPResponse, http.Header, error) {
+	var document settingsHTTPResponse
 	if b == nil || b.client == nil {
 		return document, nil, errors.New("daemon settings client unavailable")
 	}
-	resp, err := b.client.DoGeneratedRequestWithContext(ctx, http.MethodGet, tuiSettingsPath, nil)
+	resp, err := b.client.DoGeneratedRequestWithContext(ctx, http.MethodGet, settingsPath, nil)
 	if err != nil {
 		return document, nil, fmt.Errorf("load settings: %w", err)
 	}
@@ -139,8 +143,8 @@ func (b *tuiDaemonSettingsBackend) readSettings(ctx context.Context) (tuiSetting
 
 // RestartDaemon asks the daemon to restart and returns once a new daemon
 // process answers.
-func (b *tuiDaemonSettingsBackend) RestartDaemon(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, tuiRestartTimeout)
+func (b *Backend) RestartDaemon(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, restartTimeout)
 	defer cancel()
 	current, err := b.instanceID(ctx)
 	if err != nil {
@@ -154,7 +158,7 @@ func (b *tuiDaemonSettingsBackend) RestartDaemon(ctx context.Context) error {
 	if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok {
 		return fmt.Errorf("msgvault couldn't restart: %s", apiErr.Message)
 	}
-	ticker := time.NewTicker(tuiRestartPollInterval)
+	ticker := time.NewTicker(restartPollInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -169,15 +173,15 @@ func (b *tuiDaemonSettingsBackend) RestartDaemon(ctx context.Context) error {
 }
 
 // instanceID reads the opaque ID that changes with each daemon process.
-func (b *tuiDaemonSettingsBackend) instanceID(ctx context.Context) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, tuiRestartReadTimeout)
+func (b *Backend) instanceID(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, restartReadTimeout)
 	defer cancel()
 	document, _, err := b.readSettings(ctx)
 	return document.InstanceID, err
 }
 
-func tuiSettingsSnapshot(
-	document tuiSettingsHTTPResponse,
+func settingsSnapshot(
+	document settingsHTTPResponse,
 	etag string,
 	credentialETag string,
 ) tuisettings.Snapshot {
@@ -260,40 +264,40 @@ func tuiSettingsSnapshot(
 	return snapshot
 }
 
-type tuiSettingsRequestOptions struct {
+type settingsRequestOptions struct {
 	body    any
 	headers map[string]string
 }
 
-func (o *tuiSettingsRequestOptions) GetPathParams() (map[string]any, error) {
+func (o *settingsRequestOptions) GetPathParams() (map[string]any, error) {
 	return map[string]any{}, nil
 }
-func (o *tuiSettingsRequestOptions) GetQuery() (map[string]any, error) {
+func (o *settingsRequestOptions) GetQuery() (map[string]any, error) {
 	return map[string]any{}, nil
 }
-func (o *tuiSettingsRequestOptions) GetBody() any                          { return o.body }
-func (o *tuiSettingsRequestOptions) GetHeader() (map[string]string, error) { return o.headers, nil }
+func (o *settingsRequestOptions) GetBody() any                          { return o.body }
+func (o *settingsRequestOptions) GetHeader() (map[string]string, error) { return o.headers, nil }
 
-type tuiSettingsPatchBody struct {
-	Updates []tuiSettingsPatchUpdate `json:"updates"`
+type settingsPatchBody struct {
+	Updates []settingsPatchUpdate `json:"updates"`
 }
 
-type tuiSettingsPatchUpdate struct {
-	Key    string                      `json:"key"`
-	Value  *tuiSettingsHTTPValue       `json:"value,omitzero"`
-	Secret *tuiSettingsPatchSecretBody `json:"secret,omitzero"`
+type settingsPatchUpdate struct {
+	Key    string                   `json:"key"`
+	Value  *settingsHTTPValue       `json:"value,omitzero"`
+	Secret *settingsPatchSecretBody `json:"secret,omitzero"`
 }
 
-type tuiSettingsPatchSecretBody struct {
+type settingsPatchSecretBody struct {
 	Action string `json:"action"`
 	Value  string `json:"value,omitempty"`
 }
 
-type tuiCredentialSetBody struct {
+type credentialSetBody struct {
 	Value string `json:"value"`
 }
 
-func (b *tuiDaemonSettingsBackend) SaveSettings(
+func (b *Backend) SaveSettings(
 	ctx context.Context,
 	request tuisettings.SaveRequest,
 ) (tuisettings.Snapshot, error) {
@@ -366,22 +370,22 @@ func (b *tuiDaemonSettingsBackend) SaveSettings(
 	return snapshot, nil
 }
 
-func (b *tuiDaemonSettingsBackend) saveConfigSettings(
+func (b *Backend) saveConfigSettings(
 	ctx context.Context,
 	etag string,
 	updates []tuisettings.Update,
 	secrets []tuisettings.ConfigSecretUpdate,
 ) (string, string, error) {
-	payload := tuiSettingsPatchBody{Updates: make([]tuiSettingsPatchUpdate, 0, len(updates)+len(secrets))}
+	payload := settingsPatchBody{Updates: make([]settingsPatchUpdate, 0, len(updates)+len(secrets))}
 	for _, update := range updates {
-		payload.Updates = append(payload.Updates, tuiSettingsPatchUpdate{
-			Key: update.Key, Value: tuiSettingsHTTPValueFromTUI(update.Value),
+		payload.Updates = append(payload.Updates, settingsPatchUpdate{
+			Key: update.Key, Value: newSettingsHTTPValue(update.Value),
 		})
 	}
 	for _, update := range secrets {
-		payload.Updates = append(payload.Updates, tuiSettingsPatchUpdate{
+		payload.Updates = append(payload.Updates, settingsPatchUpdate{
 			Key: update.Key,
-			Secret: &tuiSettingsPatchSecretBody{
+			Secret: &settingsPatchSecretBody{
 				Action: update.Action, Value: update.Value,
 			},
 		})
@@ -389,8 +393,8 @@ func (b *tuiDaemonSettingsBackend) saveConfigSettings(
 	resp, err := b.client.DoGeneratedRequestWithContext(
 		ctx,
 		http.MethodPatch,
-		tuiSettingsPath,
-		&tuiSettingsRequestOptions{
+		settingsPath,
+		&settingsRequestOptions{
 			body: payload, headers: map[string]string{"If-Match": etag},
 		},
 	)
@@ -410,27 +414,27 @@ func (b *tuiDaemonSettingsBackend) saveConfigSettings(
 	return resp.Header.Get("ETag"), resp.Header.Get(credentialETagHeader), nil
 }
 
-func tuiSettingsHTTPValueFromTUI(value *tuisettings.Value) *tuiSettingsHTTPValue {
+func newSettingsHTTPValue(value *tuisettings.Value) *settingsHTTPValue {
 	if value == nil {
 		return nil
 	}
-	return &tuiSettingsHTTPValue{
+	return &settingsHTTPValue{
 		String: value.String, Integer: value.Integer, Number: value.Number,
 		Boolean: value.Boolean, Strings: value.Strings,
 	}
 }
 
-func (b *tuiDaemonSettingsBackend) saveProviderCredential(
+func (b *Backend) saveProviderCredential(
 	ctx context.Context,
 	etag string,
 	update tuisettings.CredentialUpdate,
 ) (string, error) {
-	provider, err := validateTUICredentialID(update.CredentialID)
+	provider, err := validateCredentialID(update.CredentialID)
 	if err != nil {
 		return "", err
 	}
 	method := http.MethodPut
-	var body any = tuiCredentialSetBody{Value: update.Value}
+	var body any = credentialSetBody{Value: update.Value}
 	switch update.Action {
 	case "set":
 		if update.Value == "" {
@@ -445,8 +449,8 @@ func (b *tuiDaemonSettingsBackend) saveProviderCredential(
 	resp, err := b.client.DoGeneratedRequestWithContext(
 		ctx,
 		method,
-		tuiSettingsCredentialPrefix+url.PathEscape(provider),
-		&tuiSettingsRequestOptions{
+		settingsCredentialPrefix+url.PathEscape(provider),
+		&settingsRequestOptions{
 			body: body, headers: map[string]string{"If-Match": etag},
 		},
 	)
@@ -466,7 +470,7 @@ func (b *tuiDaemonSettingsBackend) saveProviderCredential(
 	return resp.Header.Get("ETag"), nil
 }
 
-func validateTUICredentialID(id string) (string, error) {
+func validateCredentialID(id string) (string, error) {
 	if id == "" {
 		return "", errors.New("provider credential ID is required")
 	}

@@ -19,7 +19,7 @@ function initLightbox() {
   }
 
   document
-    .querySelectorAll('[data-lightbox], .hero-html')
+    .querySelectorAll('[data-lightbox]')
     .forEach(function (el) {
       var img = el.querySelector('img');
       if (!img || el.dataset.lightboxBound) return;

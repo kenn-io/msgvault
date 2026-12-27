@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1041,6 +1042,278 @@ func TestImportMbox_ReorderedExportAddsNoDuplicates(t *testing.T) {
 	assert.Equal(t, int64(1), importFile().MessagesAdded)
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
 	assert.Equal(t, 3, count)
+}
+
+// Earlier versions archived the blank line that ends an mbox entry, so their
+// keys and saving markers hash it too.
+func TestImportMbox_RecognizesMailArchivedWithEntryBlankLine(t *testing.T) {
+	const separator = "From a@example.com Mon Jan 1 12:00:00 2024"
+	for _, eol := range []string{"\n", "\r\n"} {
+		message := strings.ReplaceAll("From: a@example.com\nSubject: Old\n\nOld mail.\n", "\n", eol)
+		sum := sha256.Sum256([]byte(message + eol))
+		oldHash := hex.EncodeToString(sum[:])
+		oldKey := "mbox-" + oldHash + "-1"
+		entry := separator + eol + message + eol
+		newEntry := separator + eol + "Subject: New" + eol + eol + "New mail." + eol + eol
+		for _, tc := range []struct {
+			name                    string
+			archived, raw, marker   bool
+			failed                  bool
+			added, updated, skipped int64
+		}{
+			{name: "archived", archived: true, raw: true, added: 1, skipped: 2},
+			{name: "archived in a file with a failure", archived: true, raw: true, failed: true, added: 1, updated: 2},
+			{name: "archived without raw MIME", archived: true, added: 1, updated: 1, skipped: 1},
+			{name: "interrupted while saving", archived: true, raw: true, marker: true, added: 1, updated: 1, skipped: 1},
+			{name: "interrupted before saving", marker: true, added: 2, skipped: 1},
+		} {
+			t.Run(fmt.Sprintf("%s %q", tc.name, eol), func(t *testing.T) {
+				require, assert := require.New(t), assert.New(t)
+				st := testutil.NewTestStore(t)
+				path := filepath.Join(t.TempDir(), "export.mbox")
+				src, err := st.GetOrCreateSource("mbox", "me@example.com")
+				require.NoError(err)
+				var oldConversation int64
+				if tc.archived {
+					require.NoError(ingestRawEmail(t.Context(), st, src.ID, "me@example.com", "", nil, oldKey, oldHash,
+						&mbox.Message{FromLine: separator, Raw: []byte(message + eol)}, slog.New(slog.DiscardHandler)))
+					require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT conversation_id FROM messages`).Scan(&oldConversation))
+				}
+				if tc.archived && !tc.raw {
+					_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_raw`)
+					require.NoError(err)
+				}
+				if tc.marker {
+					run, err := st.StartSync(src.ID, "import-mbox")
+					require.NoError(err)
+					require.NoError(st.RecordSyncRunItem(store.SyncRunItem{
+						SyncRunID: run, SourceMessageID: `mbox:"old.mbox"#1#` + oldHash + "#saving",
+						Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "mbox_ingest",
+					}))
+					require.NoError(st.FailSync(run, "interrupted"))
+				}
+				if tc.failed {
+					run, err := st.StartSync(src.ID, "import-mbox")
+					require.NoError(err)
+					require.NoError(st.RecordSyncRunItem(store.SyncRunItem{
+						SyncRunID: run, SourceMessageID: "mbox:" + strconv.Quote(path) + "#1",
+						Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "mbox_ingest",
+					}))
+					require.NoError(st.FailSync(run, "failed"))
+				}
+				importFile := func() *MboxImportSummary {
+					t.Helper()
+					summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
+					require.NoError(err)
+					require.Zero(summary.Errors)
+					return summary
+				}
+
+				// The old mail is listed twice, after mail that is new.
+				require.NoError(os.WriteFile(path, []byte(newEntry+entry+entry), 0o600))
+				summary := importFile()
+				assert.Equal(tc.added, summary.MessagesAdded, "added")
+				assert.Equal(tc.updated, summary.MessagesUpdated, "updated")
+				assert.Equal(tc.skipped, summary.MessagesSkipped, "skipped")
+
+				var count int
+				require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+				assert.Equal(2, count)
+				if tc.archived {
+					var key string
+					var conversation int64
+					require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT source_message_id, conversation_id FROM messages WHERE subject = 'Old'`).Scan(&key, &conversation))
+					assert.Equal(oldKey, key)
+					assert.Equal(oldConversation, conversation)
+				}
+				// Archived mail keeps its bytes. Other mail leaves out the blank line.
+				oldRaw := message
+				if tc.archived {
+					oldRaw += eol
+				}
+				newRaw := "Subject: New" + eol + eol + "New mail." + eol
+				assert.ElementsMatch([]string{newRaw, oldRaw}, archivedRawMessages(t, st))
+				unresolved, err := st.SummarizeUnresolved(t.Context(), src.ID)
+				require.NoError(err)
+				assert.Zero(unresolved.Messages)
+
+				summary = importFile()
+				assert.Zero(summary.MessagesAdded, "added by a second import")
+				assert.EqualValues(3, summary.MessagesSkipped, "skipped by a second import")
+			})
+		}
+	}
+}
+
+// The bytes of the second message equal the first one plus its entry's blank
+// line, which is how earlier versions archived the first one.
+func TestImportMbox_MessagesThatDifferInLastBlankLineAreBothArchived(t *testing.T) {
+	const separator = "From a@example.com Mon Jan 1 12:00:00 2024\n"
+	const first = "Subject: Same\n\nSame mail.\n"
+	const second = first + "\n"
+	for _, tc := range []struct {
+		name  string
+		files [][]string
+	}{
+		{"first then second", [][]string{{first, second}}},
+		{"second then first", [][]string{{second, first}}},
+		{"first then second in another file", [][]string{{first}, {second}}},
+		{"second then first in another file", [][]string{{second}, {first}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			var added int64
+			// Importing everything again must add nothing.
+			for _, messages := range append(tc.files, tc.files...) {
+				path := filepath.Join(t.TempDir(), "mail.mbox")
+				require.NoError(t, os.WriteFile(path, []byte(separator+strings.Join(messages, "\n"+separator)+"\n"), 0o600))
+				summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
+				require.NoError(t, err)
+				added += summary.MessagesAdded
+			}
+			assert.EqualValues(t, 2, added)
+			assert.ElementsMatch(t, []string{first, second}, archivedRawMessages(t, st))
+		})
+	}
+}
+
+// An earlier version left a saving marker, whose hash covers the entry's blank
+// line. It must last until the message has its attachment.
+func TestImportMbox_OldSavingMarkerStaysUntilMessageIsComplete(t *testing.T) {
+	const separator = "From a@example.com Mon Jan 1 12:00:00 2024\n"
+	message := strings.TrimRight(string(email.NewMessage().From("a@example.com").To("b@example.com").Subject("Files").
+		Body("body").WithAttachment("a.txt", "text/plain", []byte("attachment")).Bytes()), "\n") + "\n"
+	setup := func(t *testing.T, oldRaw string) (st *store.Store, sourceID int64, importFile func(raw, attachmentsDir string) *MboxImportSummary) {
+		t.Helper()
+		st, dir := testutil.NewTestStore(t), t.TempDir()
+		src, err := st.GetOrCreateSource("mbox", "me@example.com")
+		require.NoError(t, err)
+		run, err := st.StartSync(src.ID, "import-mbox")
+		require.NoError(t, err)
+		require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{
+			SyncRunID: run, SourceMessageID: fmt.Sprintf(`mbox:"old.mbox"#1#%x#saving`, sha256.Sum256([]byte(oldRaw))),
+			Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "mbox_ingest+attachment",
+		}))
+		require.NoError(t, st.FailSync(run, "interrupted"))
+		return st, src.ID, func(raw, attachmentsDir string) *MboxImportSummary {
+			t.Helper()
+			path := filepath.Join(dir, "export.mbox")
+			require.NoError(t, os.WriteFile(path, []byte(separator+raw), 0o600))
+			summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com", AttachmentsDir: attachmentsDir})
+			require.NoError(t, err)
+			return summary
+		}
+	}
+	assertState := func(t *testing.T, st *store.Store, sourceID, unresolved, attachments int64) {
+		t.Helper()
+		summary, err := st.SummarizeUnresolved(t.Context(), sourceID)
+		require.NoError(t, err)
+		assert.Equal(t, unresolved, summary.Messages, "unresolved")
+		var count int64
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&count))
+		assert.Equal(t, attachments, count, "attachments")
+	}
+
+	for _, tc := range []struct{ name, oldRaw, raw string }{
+		{"entry with a blank line", message + "\n", message + "\n"},
+		{"last entry without a blank line", message, message},
+		{"last entry that got a blank line later", message, message + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, sourceID, importFile := setup(t, tc.oldRaw)
+			blocked := filepath.Join(t.TempDir(), "blocked")
+			require.NoError(t, os.WriteFile(blocked, []byte("not a directory"), 0o600))
+			// The first retry saves the message but not its attachment.
+			require.Positive(t, importFile(tc.raw, blocked).Errors)
+			require.Equal(t, []string{message}, archivedRawMessages(t, st))
+			assertState(t, st, sourceID, 1, 0)
+
+			summary := importFile(tc.raw, t.TempDir())
+			assert.Zero(t, summary.Errors)
+			assert.EqualValues(t, 1, summary.MessagesUpdated)
+			assertState(t, st, sourceID, 0, 1)
+		})
+	}
+
+	t.Run("a newer copy does not replace the incomplete one", func(t *testing.T) {
+		st, sourceID, importFile := setup(t, message+"\n")
+		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(message+"\n")))
+		require.NoError(t, ingestRawEmail(t.Context(), st, sourceID, "me@example.com", "", nil, "mbox-"+hash+"-1", hash,
+			&mbox.Message{FromLine: separator, Raw: []byte(message + "\n")}, slog.New(slog.DiscardHandler)))
+		_, err := st.DB().ExecContext(t.Context(), `DELETE FROM attachments`)
+		require.NoError(t, err)
+
+		attachmentsDir := t.TempDir()
+		require.EqualValues(t, 1, importFile(message, attachmentsDir).MessagesAdded)
+		assertState(t, st, sourceID, 1, 1)
+		require.EqualValues(t, 1, importFile(message+"\n", attachmentsDir).MessagesUpdated)
+		assertState(t, st, sourceID, 0, 2)
+		assert.ElementsMatch(t, []string{message, message + "\n"}, archivedRawMessages(t, st))
+	})
+}
+
+// The failed message equals the other one plus its entry's blank line, so
+// their hashes match where an earlier version hashed that line too.
+func TestImportMbox_SavingAnotherMessageKeepsPendingSave(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	st, dir := testutil.NewTestStore(t), t.TempDir()
+	const separator = "From a@example.com Mon Jan 1 12:00:00 2024\n"
+	const saved = "Subject: Same\n\nSame mail.\n"
+	const failed = saved + "\n"
+	importMessage := func(name, message string, ingest func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error) int64 {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		require.NoError(os.WriteFile(path, []byte(separator+message+"\n"), 0o600))
+		summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com", NoResume: true, IngestFunc: ingest})
+		require.NoError(err)
+		unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+		require.NoError(err)
+		return unresolved.Messages
+	}
+
+	assert.EqualValues(1, importMessage("failed.mbox", failed, func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+		return errors.New("disk full")
+	}))
+	assert.EqualValues(1, importMessage("saved.mbox", saved, nil), "after saving the other message")
+	require.Equal([]string{saved}, archivedRawMessages(t, st))
+	assert.Zero(importMessage("failed.mbox", failed, nil), "after saving the failed message")
+	assert.ElementsMatch([]string{saved, failed}, archivedRawMessages(t, st))
+}
+
+func archivedRawMessages(t *testing.T, st *store.Store) []string {
+	t.Helper()
+	rows, err := st.DB().QueryContext(t.Context(), `SELECT id FROM messages`)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	raws, err := st.GetMessageRawsContext(t.Context(), ids)
+	require.NoError(t, err)
+	var messages []string
+	for _, raw := range raws {
+		messages = append(messages, string(raw))
+	}
+	return messages
+}
+
+// A mail program adds the blank line after the last entry only when it appends
+// the next message.
+func TestImportMbox_AppendingAfterLastEntryAddsOnlyNewMail(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "mail.mbox")
+	const first = "From a@example.com Mon Jan 1 12:00:00 2024\nSubject: First\n\nFirst mail.\n"
+	const second = "From a@example.com Mon Jan 1 12:00:01 2024\nSubject: Second\n\nSecond mail.\n"
+	for _, data := range []string{first, first + "\n" + second} {
+		require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+		summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, summary.MessagesAdded)
+	}
 }
 
 func TestImportMbox_UnresolvedFailuresSettleOnRerun(t *testing.T) {

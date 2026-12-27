@@ -356,7 +356,8 @@ func (m *Message) persistData(sourceID int64, key string) *store.MessagePersistD
 		BodyText:  sql.NullString{String: m.Text, Valid: m.Text != ""},
 		RawMIME:   m.RawPayload,
 		RawFormat: m.RawFormat,
-		FTS:       &store.FTSDoc{Body: m.Text},
+		// An edit keeps the archived sender, whatever the export now says.
+		IndexStoredFTS: true,
 	}
 }
 

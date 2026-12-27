@@ -1855,6 +1855,36 @@ func TestImporterRetriesFailedRepairWithOriginalIntervalAfterWindowAdvances(t *t
 	assert.False(completedState.Containers["300"].RetryRequired)
 }
 
+func TestImporterKeepsActiveThreadsOfAChannelTheGuildDoesNotList(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewSQLiteTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "general"))
+	api.active = []Channel{
+		{ID: "400", GuildID: "200", ParentID: "309", Type: channelTypePublicThread, Name: "readable"},
+		{ID: "401", GuildID: "200", ParentID: "309", Type: channelTypePublicThread, Name: "unreadable"},
+		{ID: "402", GuildID: "200", ParentID: "310", Type: channelTypePublicThread, Name: "excluded"},
+	}
+	api.messages["300"] = []Message{importerTestMessage("500", "300", "in the channel")}
+	api.messages["400"] = []Message{importerTestMessage("501", "400", "in the thread")}
+	api.messageHook = func(channelID string, _ MessageQuery) ([]Message, error, bool) {
+		if channelID == "401" {
+			return nil, &APIError{StatusCode: http.StatusForbidden, Code: 50001}, true
+		}
+		return nil, nil, false
+	}
+
+	summary, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{
+		GuildID: "200", GuildConfig: config.DiscordGuildConfig{Exclude: []string{"310"}},
+	})
+
+	require.NoError(err)
+	assert.EqualValues(2, summary.MessagesAdded)
+	assert.Empty(api.channelQueries("402"))
+	require.Len(summary.ContainerIssues, 1)
+	assert.Equal("401", summary.ContainerIssues[0].ContainerID)
+}
+
 func TestImporterPreviouslyStoredContainerFiltersUseArchivedParentMetadata(t *testing.T) {
 	topLevelMetadata := `{"guild_id":"200","discord_channel_type":0}`
 	threadMetadata := `{"guild_id":"200","parent_channel_id":"250","discord_channel_type":11,"thread":{"archived":true}}`

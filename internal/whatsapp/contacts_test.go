@@ -1,12 +1,14 @@
 package whatsapp
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -181,4 +183,79 @@ func TestImportContactsLegacyMobilePreservesSeparatePeople(t *testing.T) {
 	members, err := st.ClusterMembers(old)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{old}, members)
+}
+
+func TestImportContactsMakesSendersSearchableByName(t *testing.T) {
+	t.Run("first run", func(t *testing.T) { testContactsNameSearch(t, false, 1) })
+	t.Run("retry after an interrupted run", func(t *testing.T) { testContactsNameSearch(t, true, 0) })
+}
+
+func testContactsNameSearch(t *testing.T, interrupted bool, wantMatched int) {
+	t.Helper()
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	opts := DefaultOptions()
+	opts.Phone = "+12025550123"
+	_, err := NewImporter(st, nil).Import(t.Context(), createGroupParticipantsImportFixture(t, nil), opts)
+	require.NoError(err)
+	var phone string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT p.phone_number FROM messages m
+		JOIN participants p ON p.id = m.sender_id WHERE NOT m.is_from_me ORDER BY m.id LIMIT 1`).Scan(&phone))
+	vcf := filepath.Join(t.TempDir(), "contacts.vcf")
+	require.NoError(os.WriteFile(vcf, []byte("BEGIN:VCARD\nVERSION:3.0\nFN:Bobbert\nTEL:"+phone+"\nEND:VCARD\n"), 0o600))
+	if interrupted {
+		// The earlier run saved the name but did not refresh the search index.
+		named, err := st.UpdateParticipantDisplayNameByPhone(t.Context(), phone, "Bobbert")
+		require.NoError(err)
+		require.True(named)
+	}
+	matched, _, err := ImportContacts(t.Context(), st, vcf)
+	require.NoError(err)
+	require.Equal(wantMatched, matched)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Bobbert", phone)
+	assert.NotEmpty(before["Bobbert"])
+	assert.Equal(before["Bobbert"], before[phone])
+	assert.Equal(before, after)
+}
+
+// WhatsApp can keep the older spelling of a mobile number, so the file names a
+// sender without listing the number their messages are saved under.
+func TestImportContactsMakesLegacyMobileSenderSearchableByName(t *testing.T) {
+	const oldMexico = "+5215512345678"
+	for _, tc := range []struct {
+		name        string
+		interrupted bool
+		wantMatched int
+	}{{"first run", false, 1}, {"retry after an interrupted run", true, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSource("whatsapp", "+12025550123")
+			require.NoError(err)
+			sender, err := st.EnsureParticipantByPhone(t.Context(), oldMexico, "", "whatsapp")
+			require.NoError(err)
+			_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{
+				Message:        &store.Message{SourceID: source.ID, SourceMessageID: "old-spelling", MessageType: "whatsapp", SenderID: sql.NullInt64{Int64: sender, Valid: true}},
+				Conversation:   &store.ConversationPersistData{SourceConversationID: "chat", ConversationType: "direct_chat"},
+				BodyText:       sql.NullString{String: "hello", Valid: true},
+				IndexStoredFTS: true,
+			})
+			require.NoError(err)
+			if tc.interrupted {
+				// The earlier run saved the name but did not refresh the search index.
+				named, err := st.UpdateParticipantDisplayNameByPhone(t.Context(), oldMexico, "Bobbert")
+				require.NoError(err)
+				require.True(named)
+			}
+			vcf := filepath.Join(t.TempDir(), "contacts.vcf")
+			require.NoError(os.WriteFile(vcf, []byte("BEGIN:VCARD\nVERSION:3.0\nFN:Bobbert\nTEL:+525512345678\nEND:VCARD\n"), 0o600))
+			matched, _, err := ImportContacts(t.Context(), st, vcf)
+			require.NoError(err)
+			require.Equal(tc.wantMatched, matched)
+			before, after := testutil.SearchAroundFTSRebuild(t, st, "Bobbert", oldMexico)
+			assert.Equal([]string{"old-spelling"}, before["Bobbert"])
+			assert.Equal(before["Bobbert"], before[oldMexico])
+			assert.Equal(before, after)
+		})
+	}
 }

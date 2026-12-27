@@ -1,6 +1,10 @@
 package whatsapp
 
-import "time"
+import (
+	"time"
+
+	"go.kenn.io/msgvault/internal/store"
+)
 
 // TextOptions supplies interpretations absent from a per-chat TXT export.
 type TextOptions struct {
@@ -18,6 +22,7 @@ type TextInput struct {
 
 // TextSummary counts evidence in this file, not the chat's lifetime history.
 type TextSummary struct {
+	failures                                                              []store.ImportError
 	SourceID                                                              int64
 	Records, Notices, Added, Unchanged, FromMe, DuplicateAmbiguity        int
 	MediaStored, MediaMissing, MediaOmitted, MediaSkipped, MediaOversized int
