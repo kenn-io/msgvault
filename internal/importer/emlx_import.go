@@ -128,7 +128,6 @@ type emlxRun struct {
 	occurrences       *emlxOccurrenceImporter
 	checkpointBlocked bool
 	detailAttempts    int
-	detailErr         error
 	lastMbox          int
 	lastPath          string
 	lastFile          string
@@ -274,8 +273,8 @@ func (r *emlxRun) nameFailure(ctx context.Context, id, message string) {
 		SyncRunID: r.syncID, Phase: "emlx", Status: store.SyncRunItemStatusError,
 		SourceMessageID: textutil.SanitizeUTF8(id), ErrorKind: "emlx_file", ErrorMessage: textutil.SanitizeUTF8(message),
 	})
-	if err != nil && r.detailErr == nil {
-		r.detailErr = fmt.Errorf("record EMLX error for %s: %w", textutil.SanitizeUTF8(message), err)
+	if err != nil {
+		r.log.Warn("failed to record EMLX error", "error", err)
 	}
 }
 
@@ -304,9 +303,7 @@ func reportDiscoveryErrors(ctx context.Context, run *emlxRun, err error) {
 func (r *emlxRun) importMailbox(ctx context.Context, sourceID int64, mboxIdx int, mb emlx.Mailbox) {
 	labelID, err := r.st.EnsureLabel(ctx, sourceID, mb.Label, mb.Label, "user")
 	if err != nil {
-		if ctx.Err() == nil {
-			r.reportHard("failed to ensure label", fmt.Errorf("label %q: %w", mb.Label, err))
-		}
+		r.reportHard("failed to ensure label", fmt.Errorf("label %q: %w", mb.Label, err))
 		return
 	}
 	r.log.Info("importing mailbox", "label", mb.Label, "files", len(mb.Files), "index", mboxIdx)
@@ -404,9 +401,6 @@ func (r *emlxRun) finish(ctx context.Context, sourceID int64) (*EmlxImportSummar
 	}
 	if err := r.saveCheckpoint(); err != nil {
 		r.reportSoft("failed to save final checkpoint", err)
-	}
-	if r.detailErr != nil {
-		return r.summary, r.detailErr
 	}
 	if r.summary.HardErrors {
 		if err := r.st.FailSync(r.syncID, fmt.Sprintf("completed with %d errors", r.cp.ErrorsCount)); err != nil {

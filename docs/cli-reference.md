@@ -3216,8 +3216,6 @@ Import Apple Mail `.emlx` files into msgvault. You can auto-discover accounts
 from macOS `Accounts4.sqlite` or pass explicit arguments.
 
 If any files fail, msgvault keeps the messages it imported and exits 1.
-Sources shows up to ten failed paths and counts the rest. A resumed import
-checks every file again and counts only errors from that attempt.
 
 ```bash
 # Auto-discover accounts (reads ~/Library/Accounts/Accounts4.sqlite)

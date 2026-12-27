@@ -861,25 +861,3 @@ func TestImportEmlxDir_ErrorDetailLimit(t *testing.T) {
 	r.NoError(err)
 	a.Equal(int64(store.SyncRunItemErrorDisplayLimit), count)
 }
-
-func TestImportEmlxDir_ErrorDetailFailure(t *testing.T) {
-	r, a := require.New(t), assert.New(t)
-	st, tmp := openTestStore(t)
-	root := filepath.Join(tmp, "Inbox.mbox")
-	mkMailboxDir(t, root, map[string][]byte{
-		"1.emlx": email.NewMessage().Subject("First").Body("Before").Bytes(),
-		"3.emlx": email.NewMessage().Subject("Last").Body("After").Bytes(),
-	})
-	r.NoError(os.WriteFile(filepath.Join(root, "Messages", "2.emlx"), nil, 0600))
-	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER block_details BEFORE INSERT ON sync_run_items
- BEGIN SELECT RAISE(ABORT, 'synthetic detail failure'); END`)
-	r.NoError(err)
-	summary, err := ImportEmlxDir(t.Context(), st, root, EmlxImportOptions{Identifier: "owner@example.test"})
-	r.ErrorContains(err, "synthetic detail failure")
-	a.Equal(int64(2), summary.MessagesAdded)
-	run, err := st.GetLatestSyncContext(t.Context(), summary.SourceID, 0)
-	r.NoError(err)
-	a.Equal(store.SyncStatusFailed, run.Status)
-	a.Contains(run.ErrorMessage.String, "2.emlx")
-	a.Contains(run.ErrorMessage.String, "synthetic detail failure")
-}

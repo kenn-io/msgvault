@@ -50,8 +50,7 @@ use these read-only commands:
   [rebuilding the search index](../cli-reference.md#rebuild-fts).
 
 After printing the report, `verify` exits 1 if any sampled message has a missing,
-empty, or unreadable stored copy. If the copy is readable but its MIME is
-malformed, the report counts a sample error without changing the exit status.
+empty, or unreadable stored copy.
 
 ## Flags
 
