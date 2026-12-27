@@ -326,7 +326,6 @@ var attachmentFileName = regexp.MustCompile(`^Attachment_(\d+)_(-?\d+)\.bin$`)
 func (r *run) scanAttachmentFiles(dir string) (map[int64]string, error) {
 	files := make(map[int64]string)
 	ambiguous := make(map[int64]bool)
-	nonRegular := make(map[int64]string)
 	if dir == "" {
 		return files, nil
 	}
@@ -335,16 +334,15 @@ func (r *run) scanAttachmentFiles(dir string) (map[int64]string, error) {
 		return nil, fmt.Errorf("read attachment directory: %w", err)
 	}
 	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
 		match := attachmentFileName.FindStringSubmatch(entry.Name())
 		if match == nil {
 			continue
 		}
 		id, err := strconv.ParseInt(match[1], 10, 64)
 		if err != nil {
-			continue
-		}
-		if !entry.Type().IsRegular() {
-			nonRegular[id] = entry.Name()
 			continue
 		}
 		if ambiguous[id] {
@@ -360,12 +358,6 @@ func (r *run) scanAttachmentFiles(dir string) (map[int64]string, error) {
 			continue
 		}
 		files[id] = entry.Name()
-	}
-	// Let OpenAttachmentSource report a non-regular entry only when no file matched.
-	for id, name := range nonRegular {
-		if files[id] == "" && !ambiguous[id] {
-			files[id] = name
-		}
 	}
 	return files, nil
 }

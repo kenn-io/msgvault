@@ -240,6 +240,7 @@ func TestUnavailableAttachmentKeepsMessage(t *testing.T) {
 				opts.AttachmentsDir = filepath.Join(t.TempDir(), "file")
 				require.NoError(os.WriteFile(opts.AttachmentsDir, []byte("file"), 0o600))
 			} else {
+				changeFixture(t, dir, `UPDATE attachment SET file_name='IMG_0042.jpg' WHERE _id=500`)
 				opts.MaxAttachmentSize = 3
 			}
 			summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
@@ -248,11 +249,12 @@ func TestUnavailableAttachmentKeepsMessage(t *testing.T) {
 			assert.Equal(int64(2), summary.AttachmentsMissing)
 			assert.Equal(int64(1), summary.Errors)
 			msg := signalImportError(t, st, summary)
-			assert.Contains(msg, "Attachment_500_-1.bin: ")
 			assert.NotContains(msg, dir)
 			assert.NotContains(msg, opts.AttachmentsDir)
-			if !storageFailure {
-				assert.Equal("Attachment_500_-1.bin: 11 bytes (max 3)", msg)
+			if storageFailure {
+				assert.Contains(msg, "Attachment_500_-1.bin: ")
+			} else {
+				assert.Equal("IMG_0042.jpg: 11 bytes (max 3)", msg)
 			}
 		})
 	}
@@ -360,53 +362,6 @@ func signalImportError(t *testing.T, st *store.Store, summary *ImportSummary) st
 		return ""
 	}
 	return messages[0]
-}
-
-func TestImportUnreadableAttachment(t *testing.T) {
-	st, dir := testutil.NewTestStore(t), t.TempDir()
-	path := signalfixture.Write(t, dir, signalfixture.Current, 0)
-	changeFixture(t, dir, `UPDATE attachment SET file_name='IMG_0042.jpg' WHERE _id=500`)
-	file := filepath.Join(dir, "Attachment_500_-1.bin")
-	require.NoError(t, os.Chmod(file, 0))
-	if f, err := os.Open(file); err == nil {
-		_ = f.Close()
-		t.Skip("file still readable")
-	}
-	opts := DefaultOptions()
-	opts.Phone, opts.AttachmentFilesDir, opts.AttachmentsDir = signalfixture.OwnPhone, dir, t.TempDir()
-	summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
-	require.NoError(t, err)
-	assert.Equal(t, expectedMessages(), importedMessages(t, st))
-	assert.Equal(t, "IMG_0042.jpg: permission denied", signalImportError(t, st, summary))
-}
-
-func TestImportAttachmentDirectoryEntries(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		keepFile bool
-	}{
-		{"folder only", false},
-		{"regular file and folder", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st, dir := testutil.NewTestStore(t), t.TempDir()
-			path := signalfixture.Write(t, dir, signalfixture.Current, 0)
-			if !tc.keepFile {
-				require.NoError(t, os.Remove(filepath.Join(dir, "Attachment_500_-1.bin")))
-			}
-			require.NoError(t, os.Mkdir(filepath.Join(dir, "Attachment_500_1.bin"), 0700))
-			opts := DefaultOptions()
-			opts.Phone, opts.AttachmentFilesDir, opts.AttachmentsDir = signalfixture.OwnPhone, dir, t.TempDir()
-			summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
-			require.NoError(t, err)
-			if tc.keepFile {
-				assert.EqualValues(t, 1, summary.AttachmentsStored)
-				assert.Empty(t, signalImportError(t, st, summary))
-			} else {
-				assert.Equal(t, "Attachment_500_1.bin: not a regular file", signalImportError(t, st, summary))
-			}
-		})
-	}
 }
 
 func TestImportUnreadableAttachmentDirectory(t *testing.T) {

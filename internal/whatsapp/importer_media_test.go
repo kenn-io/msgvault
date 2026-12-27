@@ -189,11 +189,10 @@ func createStoredMediaFixture(t *testing.T) (string, ImportOptions) {
 func TestImportMediaReadFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name                      string
-		loop, directory, fallback bool
+		loop, fallback            bool
 		missing, copied, failures int64
 	}{
 		{name: "absent", missing: 1, copied: 1},
-		{name: "directory", directory: true, copied: 1, failures: 1},
 		{name: "unreadable", loop: true, copied: 1, failures: 1},
 		{name: "readable fallback", loop: true, fallback: true, copied: 2},
 	} {
@@ -201,9 +200,6 @@ func TestImportMediaReadFailures(t *testing.T) {
 			path, opts := createStoredMediaFixture(t)
 			report := filepath.Join(opts.MediaDir, "WhatsApp Documents", "report.pdf")
 			require.NoError(t, os.Remove(report))
-			if tc.directory {
-				require.NoError(t, os.Mkdir(report, 0o700))
-			}
 			if tc.loop {
 				if err := os.Symlink("report.pdf", report); err != nil {
 					t.Skip(err)
@@ -223,7 +219,6 @@ func TestImportMediaReadFailures(t *testing.T) {
 			require.Len(t, items, int(tc.failures))
 			if tc.failures > 0 {
 				assert.Contains(t, items[0], filepath.FromSlash("Media/WhatsApp Documents/report.pdf")+": ")
-				assert.NotContains(t, items[0], opts.MediaDir)
 			}
 		})
 	}

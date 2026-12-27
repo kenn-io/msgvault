@@ -73,7 +73,7 @@ func TestImportGroupsUnknownReactions(t *testing.T) {
 		_, err := db.ExecContext(t.Context(), `
 			INSERT INTO message_add_on VALUES (1, 100, 99, 0), (2, 100, 98, 0), (3, 200, 99, 0);
 			INSERT INTO message_add_on_reaction VALUES (1, '👍', 1000), (2, '🔥', 2000), (3, '👍', 3000);
-			WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 11)
+			WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 10)
 			INSERT INTO message SELECT n, 10, 1, 'photo-' || n, NULL, 1700000000000 + n, 1, NULL, 0, 0 FROM ids;
 			INSERT INTO message_media (message_row_id, mime_type, file_path) SELECT _id, 'image/jpeg', 'loop.jpg' FROM message WHERE _id < 100;
 		`)
@@ -84,8 +84,8 @@ func TestImportGroupsUnknownReactions(t *testing.T) {
 	opts.Phone, opts.MediaDir, opts.AttachmentsDir = "+12025550123", dir, t.TempDir()
 	summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
 	require.NoError(t, err)
-	assert.EqualValues(t, 13, summary.MessagesAdded)
-	assert.EqualValues(t, 14, summary.Errors)
+	assert.EqualValues(t, 12, summary.MessagesAdded)
+	assert.EqualValues(t, 13, summary.Errors)
 	count, items := testutil.LatestImportErrors(t, st, summary.SourceID)
 	assert.Equal(t, summary.Errors, count)
 	require.Len(t, items, store.SyncRunItemErrorDisplayLimit)

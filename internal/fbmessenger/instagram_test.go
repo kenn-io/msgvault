@@ -222,6 +222,9 @@ func TestImportInstagramMediaRecoveryAndContainment(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(1, summary.MediaMissing)
 	assert.Equal(rejected, summary.MediaRejected)
+	count, items := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.EqualValues(rejected, count)
+	assert.Len(items, rejected)
 	assert.Equal(1, summary.AttachmentsStored)
 
 	// Supplying the missing media later fills the slot without modifying already-stored media.
@@ -791,19 +794,6 @@ func TestImportInstagramDeletedAccounts(t *testing.T) {
 	assert.Zero(t, replay.Errors)
 	assert.Zero(t, replay.MessagesAdded)
 	check()
-}
-
-func TestImportInstagramAbsentPhoto(t *testing.T) {
-	st, root := testutil.NewTestStore(t), t.TempDir()
-	record := instagramTestRecord("photo", 1730500000123)
-	record["photos"] = []map[string]string{{"uri": "absent.jpg"}}
-	instagramTestShard(t, root, "circle", record)
-	summary, err := ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: root, Account: "example", SelfName: "Nova Example"})
-	require.NoError(t, err)
-	assert.Equal(t, 1, summary.MediaMissing)
-	count, messages := testutil.LatestImportErrors(t, st, summary.SourceID)
-	assert.Zero(t, count)
-	assert.Empty(t, messages)
 }
 
 func TestImportInstagramFailedCopyKeepsMessages(t *testing.T) {
