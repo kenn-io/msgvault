@@ -707,7 +707,7 @@ func TestBuiltinVisualScheduledOffline(t *testing.T) {
 	const script = `#!/bin/sh
 if [ "$1" = --data-dir ]; then shift 2; fi
 [ "$1" = --resolve-model ] || exit 1
-echo "$@" >> "$PROBES"
+printf '%s|%s\n' "$LLAMA_CACHE" "$*" >> "$PROBES"
 [ "$3" = --offline ] || exit 3
 case "$2" in
   nomic-embed-multimodal-v1.5) exit "$PHOTO_EXIT" ;;
@@ -716,10 +716,9 @@ esac
 `
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "kennembed"), []byte(script), 0o700))
 	t.Setenv("LLAMA_ARG_OFFLINE", "")
-	t.Setenv("LLAMA_CACHE", "")
-	t.Setenv("HF_HUB_CACHE", "")
-	t.Setenv("HUGGINGFACE_HUB_CACHE", "")
-	t.Setenv("HF_HOME", "")
+	for _, key := range []string{"LLAMA_CACHE", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME"} {
+		t.Setenv(key, "")
+	}
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	oldDir, oldEndpoint, oldTransport := localEmbeddingsDir, localEmbeddingEndpoint, http.DefaultTransport
 	t.Cleanup(func() {
@@ -734,12 +733,21 @@ esac
 
 	for _, tc := range []struct {
 		name, textExit, photoExit string
+		explicitCache             bool
 	}{
-		{"no models", "1", "1"},
-		{"missing photo model", "0", "1"},
-		{"photo resolver error", "0", "2"},
+		{"no models", "1", "1", false},
+		{"missing photo model", "0", "1", false},
+		{"photo resolver error", "0", "2", false},
+		{"explicit cache/no models", "1", "1", true},
+		{"explicit cache/missing photo model", "0", "1", true},
+		{"explicit cache/photo resolver error", "0", "2", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			cache := filepath.Join(dir, "hf")
+			if tc.explicitCache {
+				cache = filepath.Join(t.TempDir(), "models")
+				t.Setenv("LLAMA_CACHE", cache)
+			}
 			log := filepath.Join(t.TempDir(), "probes")
 			t.Setenv("PROBES", log)
 			t.Setenv("TEXT_EXIT", tc.textExit)
@@ -752,11 +760,14 @@ esac
 			t.Cleanup(func() { <-sched.Stop().Done() })
 			require.NoError(t, registerVisualJob(sched, vf, f.cfg))
 			jobErr := sched.TriggerJob("multimodal-attachments")
-			want := "--resolve-model " + embedassets.DefaultTextHFRef + " --offline\n"
-			if tc.textExit == "1" {
-				want += want // Retry in the legacy cache.
-			} else {
-				want += "--resolve-model nomic-embed-multimodal-v1.5 --offline\n"
+			textProbe := "--resolve-model " + embedassets.DefaultTextHFRef + " --offline\n"
+			want := cache + "|" + textProbe
+			if tc.textExit != "0" && !tc.explicitCache {
+				// Kit also checks the inherited cache for existing models.
+				want += "|" + textProbe
+			}
+			if tc.textExit == "0" {
+				want += cache + "|--resolve-model nomic-embed-multimodal-v1.5 --offline\n"
 			}
 			got, err := os.ReadFile(log)
 			require.NoError(t, err)
