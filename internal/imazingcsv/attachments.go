@@ -145,6 +145,8 @@ func convertedAttachmentName(name string) string {
 	return dir + textcut.PrefixRunes(stem, 40) + ext
 }
 
+const datedNameSeparator = " - "
+
 // datedFiles returns the sorted files that carry the name iMazing gives a
 // row's attachment beside the CSV: "<message date> - <chat label> - <name>".
 //
@@ -153,8 +155,13 @@ func convertedAttachmentName(name string) string {
 // chat, and every other label must equal Chat Session. A file that fails this
 // may belong to another chat or to a longer attachment name.
 func datedFiles(files []string, row Row, oneChat bool) []string {
-	const separator = " - "
-	prefix := strings.ReplaceAll(row.MessageDate, ":", " ") + separator
+	return datedFilesWithLabel(files, row, func(label string) bool {
+		return label == row.ChatSession || oneChat && !strings.Contains(label, datedNameSeparator)
+	})
+}
+
+func datedFilesWithLabel(files []string, row Row, fits func(label string) bool) []string {
+	prefix := strings.ReplaceAll(row.MessageDate, ":", " ") + datedNameSeparator
 	start, _ := slices.BinarySearch(files, prefix)
 	for _, name := range []string{row.Attachment, convertedAttachmentName(row.Attachment)} {
 		var matches []string
@@ -163,8 +170,7 @@ func datedFiles(files []string, row Row, oneChat bool) []string {
 			if !ok {
 				break
 			}
-			label, ok := strings.CutSuffix(rest, separator+name)
-			if ok && (label == row.ChatSession || oneChat && !strings.Contains(label, separator)) {
+			if label, ok := strings.CutSuffix(rest, datedNameSeparator+name); ok && fits(label) {
 				matches = append(matches, file)
 			}
 		}

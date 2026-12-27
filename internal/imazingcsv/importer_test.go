@@ -2495,7 +2495,11 @@ func TestImporterCSVWithoutMessageColumns(t *testing.T) {
 }
 
 func TestImporterStopsOnAttachedChatExport(t *testing.T) {
-	for _, file := range []string{"other.csv", "2024-06-01 12 00 00 - Ally - other.csv"} {
+	for _, file := range []string{
+		"other.csv",
+		"2024-06-01 12 00 00 - Ally - other.csv",
+		"2024-06-01 12 00 00 - Ally - Work - other.csv",
+	} {
 		t.Run(file, func(t *testing.T) {
 			root := t.TempDir()
 			chat := filepath.Join(root, "Alice")

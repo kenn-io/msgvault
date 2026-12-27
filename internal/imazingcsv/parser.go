@@ -153,8 +153,8 @@ func checkAttachedChats(layout Layout, rows []Row) error {
 		if row.Attachment == "" {
 			continue
 		}
-		// A dated name says enough here, whatever its chat label is.
-		matches := datedFiles(names, row, true)
+		// This only stops the import, so a dated name counts with any chat label.
+		matches := datedFilesWithLabel(names, row, func(string) bool { return true })
 		if _, exact := slices.BinarySearch(names, row.Attachment); exact {
 			matches = append(matches, row.Attachment)
 		}
