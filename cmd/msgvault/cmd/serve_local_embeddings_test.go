@@ -1529,6 +1529,51 @@ func TestGraniteMigrationPublishesBeforeMarkerCleanup(t *testing.T) {
 	require.NotEmpty(t, results)
 }
 
+func TestGraniteMigrationFromOllama(t *testing.T) {
+	f := stockNomicFixture(t)
+	path := f.cfg.ConfigFilePath()
+	snapshot, err := config.ReadConfigFile(path)
+	require.NoError(t, err)
+	const endpoint = "http://localhost:11434/v1"
+	saved, err := config.EditConfigTables(path, snapshot.ETag, []config.TableEdit{
+		{Path: []string{"vector", "embeddings"}, Values: map[string]any{"endpoint": endpoint, "local_only": false}},
+		{Path: []string{"vector", "people"}, Values: map[string]any{"enabled": true, "retention_posture": "zero_data_retention", "training_posture": "no_training"}},
+	})
+	require.NoError(t, err)
+	loaded, err := f.cfg.ReloadConfigFile(saved)
+	require.NoError(t, err)
+	if !stockBuiltinNomic(loaded.Vector.Embeddings) {
+		t.Skip("no built-in bundle on this platform")
+	}
+	profile, err := loaded.Vector.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, profile)
+	require.NoError(t, err)
+	_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
+	require.NoError(t, err)
+	f.controller.runner = migrationRunnerFunc(func(ctx context.Context, _ api.CLIRunRequest, _ func(api.CLIRunEvent) error) error {
+		require.NoError(t, api.BeforeActivation(ctx)(ctx))
+		return errors.New("activation failed")
+	})
+	report := func(api.LocalEmbeddingsStatus) {}
+	require.ErrorContains(t, f.controller.Start(f.ctx, report), "activation failed")
+	_, restored, err := f.controller.settledSettings(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, endpoint, restored.Vector.Embeddings.Endpoint)
+	assert.False(t, restored.Vector.Embeddings.LocalOnly)
+	f.controller.runner = f.runner
+	require.NoError(t, f.controller.Start(f.ctx, report))
+	_, migrated, err := f.controller.settledSettings(f.ctx)
+	require.NoError(t, err)
+	assert.True(t, migrated.Vector.Embeddings.LocalOnly)
+	assert.Empty(t, migrated.Vector.Embeddings.Endpoint)
+	local, err := migrated.Vector.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	active, err := f.store.HasActivePersonSemanticEmbeddingConsent(f.ctx, local.Fingerprint)
+	require.NoError(t, err)
+	assert.True(t, active)
+}
+
 func TestGraniteMigrationLeavesOtherProvidersAlone(t *testing.T) {
 	f := stockNomicFixture(t)
 	f.controller.choice = func() (bool, error) { return true, nil }

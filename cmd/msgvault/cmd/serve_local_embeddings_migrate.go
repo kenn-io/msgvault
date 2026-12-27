@@ -36,11 +36,15 @@ func carryLocalPersonConsent(ctx context.Context, st personProviderStore, cfg ve
 	if !cfg.Embeddings.LocalOnly {
 		return nil
 	}
-	exact, err := cfg.ExactSemanticPersonEmbeddingProfile()
+	return carryPersonConsent(ctx, st, cfg, cfg)
+}
+
+func carryPersonConsent(ctx context.Context, st personProviderStore, from, to vector.Config) error {
+	exact, err := from.ExactSemanticPersonEmbeddingProfile()
 	if err != nil {
 		return nil //nolint:nilerr // An invalid policy cannot have an active grant.
 	}
-	local, err := cfg.SemanticPersonEmbeddingProfile()
+	local, err := to.SemanticPersonEmbeddingProfile()
 	if err != nil {
 		return nil //nolint:nilerr // An invalid local profile cannot receive a grant.
 	}
@@ -75,6 +79,7 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 			return err
 		}
 		recipe = builtinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)
+		recipe.Values["local_only"], recipe.Values["endpoint"] = true, ""
 	}
 	edits := []config.TableEdit{recipe}
 	candidate, err := config.PreviewConfigTableEdits(snapshot, edits)
@@ -147,6 +152,11 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 			return err
 		}
 	} else {
+		if !loaded.Vector.Embeddings.LocalOnly && stockBuiltinNomic(loaded.Vector.Embeddings) {
+			if err := carryPersonConsent(ctx, c.store, loaded.Vector, next.Vector); err != nil {
+				return fmt.Errorf("carry people search consent: %w", err)
+			}
+		}
 		vecCfg.Embeddings.Endpoint, err = c.graniteEndpoint(ctx, report, embedlocal.Granite30MModel, alreadyActive)
 		if err != nil {
 			return err
@@ -357,6 +367,7 @@ func (c *localEmbeddingsController) revertGraniteEdit(ctx context.Context, backe
 	}
 	e := saved.Vector.Embeddings
 	recipe := builtinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)
+	recipe.Values["local_only"], recipe.Values["endpoint"] = e.LocalOnly, e.Endpoint
 	_, marker, err := graniteMigrationDigest(committed)
 	if err != nil {
 		return err

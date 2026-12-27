@@ -4487,7 +4487,7 @@ if not, setup downloads the local model when needed. Both save the
 message-search configuration. Setup then publishes the provider to the running
 daemon and builds the message index. Setup skips missing optional NVIDIA GPU
 packs. To add them, run `msgvault setup providers --local-embeddings` while no
-local embedding server is running; it shows the download size and asks first.
+local embedding server is running; it shows the download size and proceeds without asking.
 Poll `GET` for completion; setup continues after the HTTP
 connection closes. If a saved, enabled provider failed at startup, `POST`
 retries the current saved settings and key. A disabled custom provider stays
