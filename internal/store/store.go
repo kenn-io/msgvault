@@ -102,6 +102,10 @@ type Store struct {
 	// meetingChoiceBatch is a test seam for the endpoints that one meeting choice
 	// lookup reads. Zero uses meetingChoiceBatchSize.
 	meetingChoiceBatch int
+
+	// scoringCandidatesPerClaim is a test seam for the candidates that one
+	// judgment claim examines. Zero uses maxScoringCandidatesPerClaim.
+	scoringCandidatesPerClaim int
 	// Test-only seams into migration, backfill, and transaction paths, nil in
 	// production and settable only from test files. They belong to the
 	// Store rather than the package because more than one Store can be

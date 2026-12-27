@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -451,17 +452,11 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 			out.LoopsSkippedUnparseable = loopRes.SkippedUnparseable
 		}
 		for _, d := range dates {
-			notes, err := src.Store.ListDailyNoteEntriesContext(ctx, d, maxNotesPerDay+1, 0)
+			notes, err := dailyNoteEntries(ctx, src, d, loc, out)
 			if err != nil {
 				return err
 			}
-			if len(notes) > maxNotesPerDay {
-				out.Truncated = true
-				notes = notes[:maxNotesPerDay]
-			}
-			for _, n := range notes {
-				notesByDay[d] = append(notesByDay[d], noteToEntry(n, loc))
-			}
+			notesByDay[d] = notes
 		}
 	} else {
 		out.OmittedSections = append(out.OmittedSections, "open_loops", "notes")
@@ -476,6 +471,22 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 		out.Days = append(out.Days, Day{Date: d, Meetings: m, Bursts: b, Notes: n})
 	}
 	return nil
+}
+
+func dailyNoteEntries(ctx context.Context, src Sources, date string, loc *time.Location, out *Timeline) ([]Entry, error) {
+	notes, err := src.Store.ListDailyNoteEntriesContext(ctx, date, maxNotesPerDay+1, 0)
+	if err != nil {
+		return nil, err
+	}
+	if len(notes) > maxNotesPerDay {
+		out.Truncated = true
+		notes = notes[:maxNotesPerDay]
+	}
+	var entries []Entry
+	for _, n := range notes {
+		entries = append(entries, noteToEntry(n, loc))
+	}
+	return entries, nil
 }
 
 func buildRelationship(ctx context.Context, src Sources, req Request, loc *time.Location, now time.Time, out *Timeline) error {
@@ -970,6 +981,18 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		}
 		return cmp.Compare(a.Ref, b.Ref)
 	})
+	if req.Scope.Owner {
+		dates := map[string]bool{cmp.Or(ref.date, anchorDate): true}
+		for _, e := range entries {
+			dates[EntryLocalDate(e, loc)] = true
+		}
+		entries, err = appendNotesByTime(ctx, src, entries, dates, loc, out)
+		if err != nil {
+			return err
+		}
+	} else {
+		out.OmittedSections = append(out.OmittedSections, "notes")
+	}
 	out.History = entries
 	if len(entries) > 0 {
 		out.Window = Window{
@@ -980,6 +1003,23 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		out.Window = Window{From: anchorDate, To: anchorDate}
 	}
 	return nil
+}
+
+// appendNotesByTime adds the daily notes for dates to entries and orders the
+// result by time. The sort is stable, so entries at the same time keep their
+// order and come before notes.
+func appendNotesByTime(ctx context.Context, src Sources, entries []Entry, dates map[string]bool, loc *time.Location, out *Timeline) ([]Entry, error) {
+	for _, date := range slices.Sorted(maps.Keys(dates)) {
+		notes, err := dailyNoteEntries(ctx, src, date, loc, out)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, notes...)
+	}
+	slices.SortStableFunc(entries, func(a, b Entry) int {
+		return entryEffectiveTime(a, loc).Compare(entryEffectiveTime(b, loc))
+	})
+	return entries, nil
 }
 
 func burstToEntry(b store.TimelineBurst, scope Scope) Entry {

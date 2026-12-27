@@ -424,6 +424,9 @@
       allDayDate: allDayDate(message.calendar),
       snippet: message.snippet,
       messageType: message.message_type,
+      replyToMessageId: message.reply_to_message_id,
+      sourceMessageId: message.source_message_id,
+      reactions: message.reactions,
       relatedMessageId: message.related_message_id,
       fromMe: message.is_from_me,
       isDraft: message.is_draft,
@@ -505,6 +508,7 @@
           {onOpenMeeting}
           client={apiClient}
           message={archiveDetail(message)}
+          replyTarget={messages.filter((other) => other.id === message.reply_to_message_id).map(archiveDetail)[0]}
           expanded={expanded.has(message.id)}
           showTaskSetup={message.id === taskSetupMessageID}
           anchor={message.id === activeAnchor}

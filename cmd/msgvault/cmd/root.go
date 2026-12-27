@@ -54,7 +54,7 @@ func newRootCommand() *cobra.Command {
 
 			// Help-only groups and command discovery read no runtime state,
 			// so they need neither config nor the delegated capability gate.
-			if isHelpOnlyGroup(cmd) || isCLIDiscoveryCommand(cmd) || (cmd == importCmd && len(args) == 0) {
+			if isHelpOnlyGroup(cmd) || isCLIDiscoveryCommand(cmd) || cmd == importCmd {
 				cmd.SilenceUsage = true
 				return nil
 			}

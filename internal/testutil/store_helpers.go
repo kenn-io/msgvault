@@ -30,6 +30,13 @@ func InsertSourceWithID(t *testing.T, st *store.Store, id int64, kind, identifie
 	require.NoError(t, err)
 }
 
+// RemoveSource removes a source the way production does, for tests that do not
+// need the sync and packed-attachment results.
+func RemoveSource(st *store.Store, sourceID int64) error {
+	_, _, err := st.RemoveSourceSerialized(context.Background(), sourceID)
+	return err
+}
+
 // NewTestStore creates a temporary database for testing.
 // The database is automatically cleaned up when the test completes.
 //
@@ -336,4 +343,22 @@ func CreateIndexedSourceMessage(ctx context.Context, st *store.Store, identifier
 		return nil, 0, fmt.Errorf("index fixture message: %w", err)
 	}
 	return source, id, nil
+}
+
+// InsertPersonUIDAlias records a retired person UID without a merge or delete.
+func InsertPersonUIDAlias(t *testing.T, st *store.Store, retiredUID string, survivingPersonID *int64, reason string) {
+	t.Helper()
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO person_uid_aliases
+		(retired_uid, surviving_person_id, reason) VALUES (?, ?, ?)`), retiredUID, survivingPersonID, reason)
+	require.NoError(t, err)
+}
+
+// PersonUIDAliasExists reports whether the archive stores an alias for a
+// retired person UID, including one without a surviving person.
+func PersonUIDAliasExists(t *testing.T, st *store.Store, retiredUID string) bool {
+	t.Helper()
+	var exists bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT EXISTS (SELECT 1 FROM person_uid_aliases WHERE retired_uid = ?)`), retiredUID).Scan(&exists))
+	return exists
 }

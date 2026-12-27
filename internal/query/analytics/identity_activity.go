@@ -22,6 +22,8 @@ func identityRequestIsUnfiltered(request query.ExploreRequest) bool {
 		len(context.Domains) == 0 &&
 		len(context.AdditionalParticipantGroups) == 0 &&
 		len(context.AdditionalDomainGroups) == 0 &&
+		len(context.MailingLists) == 0 &&
+		len(context.AdditionalMailingListGroups) == 0 &&
 		len(context.MessageTypes) == 0 &&
 		len(context.Kinds) == 0 &&
 		len(context.InboxStates) == 0 && len(context.ReadStates) == 0 &&
@@ -383,6 +385,23 @@ func buildIdentityFactConditions(request query.ExploreRequest) (string, []any) {
 	}
 	for _, group := range request.Context.AdditionalDomainGroups {
 		appendIdentityDomainGroup(group)
+	}
+	// The activity view has no List-Id, so read it from the messages.
+	appendMailingListGroup := func(values []string) {
+		if len(values) == 0 {
+			return
+		}
+		parts := make([]string, len(values))
+		for index, value := range values {
+			parts[index] = "LOWER(list_m.list_id) = LOWER(?)"
+			args = append(args, value)
+		}
+		conditions = append(conditions, "f.message_id IN (SELECT list_m.id FROM messages list_m WHERE "+
+			strings.Join(parts, " OR ")+")")
+	}
+	appendMailingListGroup(request.Context.MailingLists)
+	for _, group := range request.Context.AdditionalMailingListGroups {
+		appendMailingListGroup(group)
 	}
 
 	if condition, conditionArgs := query.DuckDBMessageTypeCondition("f", request.Context.MessageTypes); condition != "" {

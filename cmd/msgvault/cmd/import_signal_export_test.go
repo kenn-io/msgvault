@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"database/sql"
 	"io"
 	"os"
 	"path/filepath"
@@ -16,11 +15,11 @@ import (
 )
 
 func TestImportSignalExportReportsPartialImport(t *testing.T) {
-	useRealCacheRebuild(t)
 	assert := assert.New(t)
 	require := require.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Data.DataDir = t.TempDir()
+	refreshes := recordCacheRebuilds(t, cfg)
 	ctx := withStoreResolverConfig(t, cfg)
 	root := t.TempDir()
 	// Omit files/ so the fixture attachment is reported as missing.
@@ -37,12 +36,7 @@ func TestImportSignalExportReportsPartialImport(t *testing.T) {
 	require.ErrorContains(err, "line 12")
 	assert.Contains(out.String(), "Missing media missing: 1")
 	assert.Contains(out.String(), "Import failed. Re-run to continue. Committed messages are preserved.")
-	db, err := sql.Open("duckdb", "")
-	require.NoError(err)
-	t.Cleanup(func() { _ = db.Close() })
-	var n int
-	require.NoError(db.QueryRowContext(t.Context(), `SELECT count(*) FROM read_parquet(?, hive_partitioning=true)`, filepath.Join(cfg.AnalyticsDir(), "messages", "**", "*.parquet")).Scan(&n))
-	assert.Equal(3, n)
+	assert.Equal([]int{3}, *refreshes)
 }
 
 func TestImportSignalExportRefusesRemoteClientFiles(t *testing.T) {

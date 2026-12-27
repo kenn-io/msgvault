@@ -54,6 +54,49 @@ describe('ChatThread', () => {
     expect(onSelect).toHaveBeenCalledTimes(3);
   });
 
+  it('quotes the message a reply answers and shows reactions', () => {
+    render(ChatThread, { messages: [
+      bubble(1, { snippet: 'Dinner on Friday?', reactions: [{ type: 'emoji', value: '👎' }] }),
+      bubble(2, { replyToMessageId: 1 }),
+      bubble(3, { replyToMessageId: 99 }),
+      bubble(4, { messageType: 'imessage', replyToMessageId: 1 }),
+    ], activeId: 1 });
+    const article = (id: number) => screen.getByRole('article', { name: new RegExp(`^Message ${id} from `) });
+    expect(within(article(1)).getByText('Reactions: 👎')).toBeTruthy();
+    expect(article(2).textContent).toContain('replying to Alice: Dinner on Friday?');
+    expect(article(3).textContent).toContain('replying to an earlier message');
+    expect(article(4).textContent).toContain('in thread Alice: Dinner on Friday?');
+  });
+
+  it('shows reactions when a preview cuts off the imported reaction list', () => {
+    const body = 'a'.repeat(185) + '\n\n[reacted: 👍 (Ann Lee)]';
+    const reactions = [{ type: 'emoji', value: '👍' }];
+    render(ChatThread, { messages: [
+      bubble(1, { messageType: 'fbmessenger', body: '', snippet: body.slice(0, 200), reactions }),
+      bubble(2, { body: 'What does [reacted: mean?', reactions }),
+      bubble(3, { messageType: 'instagram', body, reactions }),
+      bubble(4, { messageType: 'fbmessenger', body: '', snippet: body, reactions }),
+    ], activeId: 2 });
+    expect(screen.getAllByText('Reactions: 👍')).toHaveLength(2);
+  });
+
+  it('counts repeated reactions under a visible label', () => {
+    const reactions = ['like', 'dislike', 'like'].map((value) => ({ type: 'emoji', value }));
+    render(ChatThread, { messages: [bubble(1, { reactions })], activeId: 1 });
+    expect(screen.getByText('Reactions: like ×2 dislike')).toBeTruthy();
+  });
+
+  it('never quotes the HTML of a message without a text preview', () => {
+    const html = '<p><img src="cid:x"></p>';
+    render(ChatThread, { messages: [
+      bubble(1, { messageType: 'teams', snippet: '', body: html, bodyHtml: html }),
+      bubble(2, { replyToMessageId: 1 }),
+    ], activeId: 2 });
+    const reply = screen.getByRole('article', { name: /^Message 2 from / });
+    expect(reply.textContent).toContain('replying to Alice');
+    expect(reply.textContent).not.toContain('<img');
+  });
+
   it('marks only the source-deleted bubble', () => {
     render(ChatThread, { messages: [bubble(1), mine(2, { deletedFromSource: true })], activeId: 1 });
     expect(within(screen.getByRole('article', { name: 'Message 2 from You' })).getByText('Deleted from source')).toBeTruthy();

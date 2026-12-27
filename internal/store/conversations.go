@@ -312,6 +312,7 @@ func (s *Store) GetConversationWindowContext(
 	bodySizes := make([]int64, 0, before+after+1)
 	for rows.Next() {
 		var message APIMessage
+		var sender messageSender
 		var sentAt, deletedAt nullableTimestamp
 		var isFromMe sql.NullBool
 		var metadata, originalDate sql.NullString
@@ -325,10 +326,10 @@ func (s *Store) GetConversationWindowContext(
 			&message.SourceConversationID, &message.ConversationTitle, &message.ConversationType,
 			&message.Subject,
 			&message.MessageType,
-			&message.From,
-			&message.FromEmail,
-			&message.FromName,
-			&message.FromPhone,
+			&sender.email,
+			&sender.name,
+			&sender.identifier,
+			&sender.phone,
 			&message.FromParticipantID,
 			&hasIdentityLink,
 			&sentAt,
@@ -343,6 +344,7 @@ func (s *Store) GetConversationWindowContext(
 		); err != nil {
 			return nil, fmt.Errorf("scan conversation message: %w", err)
 		}
+		sender.setOn(&message)
 		if !hasIdentityLink && calevent.IsRoomAttendee(message.FromEmail, false) {
 			message.FromParticipantID = 0
 		}

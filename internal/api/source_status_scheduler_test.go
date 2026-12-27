@@ -67,3 +67,38 @@ func TestHandleSourceStatusReportsQueuedAccountSync(t *testing.T) {
 	assert.False(status.SchedulerPending)
 	assert.Nil(status.SchedulerStartedAt)
 }
+
+func TestInlineAccountRemovedFromConfigIsNotScheduled(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, configured, reason string
+		scheduled                bool
+		triggerCode              int
+	}{
+		{"configured", "api.inline.chat:user:42", "", true, http.StatusAccepted},
+		{"removed", "api.inline.chat:user:43", "sync_not_configured", false, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert := assert.New(t)
+			const identifier = "api.inline.chat:user:42"
+			st := testutil.NewTestStore(t)
+			_, err := st.GetOrCreateSource("inline", identifier)
+			require.NoError(t, err)
+			sched := newMockScheduler()
+			sched.scheduledJobs = map[string]bool{InlineJobName: true}
+			sched.jobStatuses = []JobStatus{{Name: InlineJobName, Schedule: "*/5 * * * *"}}
+			cfg := &config.Config{Server: config.ServerConfig{APIPort: 8080}}
+			cfg.Inline.Accounts = []config.InlineAccount{{Identifier: tc.configured}}
+			srv := NewServer(cfg, st, sched, testLogger())
+
+			status := sourceStatusFor(t, srv)
+			assert.Equal(tc.scheduled, status.Scheduled)
+			assert.Equal(tc.scheduled, status.CanSync)
+			assert.Equal(tc.reason, status.SyncUnavailableReason)
+
+			response := servePOSTTestRequest(t.Context(), srv, "/api/v1/sync/"+identifier+"?source_type=inline")
+			assert.Equal(tc.triggerCode, response.Code, response.Body.String())
+		})
+	}
+}

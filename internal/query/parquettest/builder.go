@@ -21,6 +21,7 @@ import (
 	_ "github.com/duckdb/duckdb-go/v2" // Register the DuckDB driver for synthetic Parquet writes.
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
@@ -976,7 +977,7 @@ func (b *TableBuilder) buildTemplate() (fstest.MapFS, identityindex.BuildResult)
 	tmpDir := b.createTempDirs()
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", fixtureDSN)
 	require.NoError(b.t, err, "open duckdb")
 	defer func() { _ = db.Close() }()
 	b.writeParquetFiles(db, tmpDir)
@@ -999,10 +1000,11 @@ func (b *TableBuilder) buildTemplate() (fstest.MapFS, identityindex.BuildResult)
 		UnsentMessages: b.unsentMessages,
 		MeetingGroups:  b.meetingGroups,
 	}
+	planOnce := duckdbutil.DB{DB: db}
 	if b.RelationshipIndex {
-		derived, err = identityindex.Build(b.t.Context(), db, options)
+		derived, err = identityindex.Build(b.t.Context(), planOnce, options)
 	} else {
-		err = identityindex.BuildActivity(b.t.Context(), db, options)
+		err = identityindex.BuildActivity(b.t.Context(), planOnce, options)
 		require.NoError(b.t, os.CopyFS(tmpDir, unreadableRelationshipIndex(b.t)), "add unreadable relationship index")
 	}
 	require.NoError(b.t, err, "derive identity fixture datasets")
@@ -1038,6 +1040,10 @@ var unreadableIndex struct {
 	files fstest.MapFS
 }
 
+// fixtureDSN limits DuckDB to one thread. Fixtures hold a few rows, and more
+// threads cost more to coordinate than they save.
+const fixtureDSN = "?threads=1&async_threads=1"
+
 // unreadableRelationshipIndex returns the datasets that BuildActivity leaves
 // out. The engine needs the files and their schemas, so each keeps its Parquet
 // footer, but its data is overwritten. A query that reads a row fails, which
@@ -1054,7 +1060,7 @@ func unreadableRelationshipIndex(tb testing.TB) fstest.MapFS {
 	dir, cleanup := b.Build()
 	defer cleanup()
 
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", fixtureDSN)
 	require.NoError(tb, err)
 	defer func() { _ = db.Close() }()
 	files := fstest.MapFS{}

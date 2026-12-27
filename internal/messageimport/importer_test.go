@@ -411,7 +411,7 @@ func TestImporterSenderNameSupportGoesWithItsSource(t *testing.T) {
 
 	var sourceID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_id FROM messages WHERE id = ?`), result.MessageID).Scan(&sourceID))
-	require.NoError(st.RemoveSource(sourceID))
+	require.NoError(testutil.RemoveSource(st, sourceID))
 	assert.False(nameEligible(), "deleting the source removes the name's only support")
 }
 
@@ -542,7 +542,7 @@ func TestImporterSenderPhoneSupportGoesWithItsSource(t *testing.T) {
 
 	var sourceID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_id FROM messages WHERE id = ?`), result.MessageID).Scan(&sourceID))
-	require.NoError(st.RemoveSource(sourceID))
+	require.NoError(testutil.RemoveSource(st, sourceID))
 	assert.False(phoneSupported(), "deleting the source removes the number's only support")
 }
 

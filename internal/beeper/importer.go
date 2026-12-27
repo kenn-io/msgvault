@@ -780,7 +780,8 @@ func (imp *Importer) markChatGone(ctx context.Context, sourceID int64, chatID st
 
 // enumerateChats lists the chats this run must visit: every chat active in
 // the discovery overlap or reconciliation window (all chats on first/full
-// runs), plus any chat whose backfill is unfinished even without new activity.
+// runs), plus any chat whose backfill is unfinished or whose newer messages a
+// limited run left behind, even without new activity.
 // After an unfiltered listing, it also probes missing completed chats.
 func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64, opts ImportOptions, state *SyncState, reconcileCutoff time.Time, tailScan bool, sum *ImportSummary) ([]chatVisit, error) {
 	params := desktop.SearchChatsParams{AccountID: opts.AccountID}
@@ -813,8 +814,8 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 			cs.Gone = false
 		}
 		tailOnly := tailScan && !activityCutoff.IsZero() && !ch.LastActivity.After(activityCutoff)
-		if cs := state.Chats[ch.ID]; cs != nil && !cs.Done {
-			// Unfinished backfills are included independently of activity.
+		if cs := state.Chats[ch.ID]; cs != nil && (cs.walkUnfinished() || cs.NewerPending) {
+			// Unfinished chats are included independently of activity.
 			tailOnly = false
 		}
 		chats = append(chats, chatVisit{Chat: ch, tailOnly: tailOnly})
@@ -852,7 +853,7 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 		}
 		// Only an unfiltered listing can identify missing completed chats.
 		// Quiet chats are normally absent from activity-filtered listings.
-		if cs.Done && !params.LastActivityAfter.IsZero() {
+		if !cs.walkUnfinished() && !cs.NewerPending && !params.LastActivityAfter.IsZero() {
 			continue
 		}
 		// A resumed scan must not spend its budget re-probing chats whose
@@ -914,7 +915,6 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 			}
 			cs.Done = true
 			cs.OldestUncertain = false
-			cs.UnverifiedBackfillCursor = ""
 			imp.recordItem(syncID, chatID, "fetch", store.SyncRunItemStatusSkipped, "beeper_chat_gone", gerr)
 			continue
 		}
@@ -1063,7 +1063,8 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *w
 			merged.UnverifiedBackfillCursor = ""
 		}
 		imp.flushReplies(ctx, cc, sum)
-		cs.Done = true
+		// The member's own walk ends here, so waiting replies link next time.
+		cs.Done, cs.UnverifiedBackfillCursor = true, ""
 		return 0, true, nil
 	}
 	if membership.known {
@@ -1144,18 +1145,24 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *w
 
 	// A chat that was empty when backfilled has Done set but no incremental
 	// cursor; re-walk it from scratch (cheap) so its first messages are seen.
-	// An unfinished chat that already has a Newest cursor (resumed backfill or
-	// re-anchored unfinished chat) fetches newer messages and refreshes
-	// archived replies before continuing older history.
+	// An unfinished walk that already has a Newest cursor (resumed backfill,
+	// resumed keep-history walk, or re-anchored unfinished chat) fetches newer
+	// messages and refreshes archived replies before continuing older history.
 	fetchErrsBefore := sum.FetchErrors
+	// A keep-history walk continues before the recheck of recent messages, which
+	// can use up a run's limit every time and would then hold the walk back.
+	resumesKeepHistory := cs.Done && cs.walkUnfinished()
 	if cs.Newest != "" {
 		err = imp.incrementalChat(ctx, cc, sum)
-		if err == nil && !sum.Stopped && !cc.limitReached() && (cs.Done || sum.FetchErrors == fetchErrsBefore) {
+		if err == nil && !sum.Stopped && !cc.limitReached() && !resumesKeepHistory && (cs.Done || sum.FetchErrors == fetchErrsBefore) {
 			err = imp.reconcileChat(ctx, cc, reconcileCutoff, sum)
 		}
 	}
-	if (!cs.Done || cs.Newest == "") && err == nil && !sum.Stopped && !cc.limitReached() && sum.FetchErrors == fetchErrsBefore {
+	if (cs.walkUnfinished() || cs.Newest == "") && err == nil && !sum.Stopped && !cc.limitReached() && sum.FetchErrors == fetchErrsBefore {
 		err = imp.backfillChat(ctx, cc, state, sum)
+		if resumesKeepHistory && err == nil && !sum.Stopped && !cc.limitReached() && sum.FetchErrors == fetchErrsBefore {
+			err = imp.reconcileChat(ctx, cc, reconcileCutoff, sum)
+		}
 	}
 	if err != nil {
 		return sum.MessagesProcessed - before, tailProbeComplete, err
@@ -1828,6 +1835,12 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 	if walkCursor == "" {
 		walkCursor = cs.UnverifiedBackfillCursor
 	}
+	if cs.Newest == "" {
+		// Nothing covers the chat's newest messages until this walk finishes a
+		// page read from the head. A walk that resumes lower down never does, so
+		// a later run must come back for what arrived in the meantime.
+		cs.NewerPending = true
+	}
 	var prevPageItems []wire.Message
 	var peekedPage *wire.ListMessagesOutput
 	hadPrevPage := false
@@ -1842,9 +1855,6 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
-		}
-		if cc.limitReached() {
-			return nil
 		}
 		cursor, direction := walkCursor, "before"
 		if cursor == "" {
@@ -1872,7 +1882,9 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 			deferredNewest = page.NewestCursor
 		}
 		deferUnverifiableCursors := startedWithoutPosition && cc.opts.hasAnyInvalidatedMessages && len(state.Anchors) == 0
-		if !deferUnverifiableCursors {
+		// A keep-history walk stays Done, so saving Newest before the page's
+		// resume point would hide the messages it has not reached yet.
+		if !deferUnverifiableCursors && !keepHistoryWalk {
 			cs.UnverifiedBackfillCursor = ""
 			if cs.Newest == "" && deferredNewest != "" {
 				cs.Newest = deferredNewest
@@ -1882,11 +1894,19 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 		// history (observed stuck true): exhaustion is signalled by an empty
 		// page with null cursors.
 		if len(page.Items) == 0 {
+			if cursor == "" {
+				cs.NewerPending = false
+			}
 			cs.Done = true
 			cs.ReanchorBackfill = false
 			cs.OldestUncertain = false
 			cs.UnverifiedBackfillCursor = ""
 			return nil
+		}
+		// A chat that was empty when it finished is Done until its first
+		// messages arrive. Reopen it so a walk that stops early can resume.
+		if !keepHistoryWalk {
+			cs.Done = false
 		}
 		// Near the beginning of history the live API degenerates: it re-serves
 		// the oldest messages under a synthetic decrementing cursor, still with
@@ -1972,9 +1992,14 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 		cc.chargeBudget(newItems)
 		recent.add(pageIDs)
 		armAnchorFromPage(state, cc.chatID, cc.merged, cc.opts.AccountID, page.Items)
+		if cursor == "" {
+			cs.NewerPending = false
+		}
 		deferUnverifiableCursors = startedWithoutPosition && cc.opts.hasAnyInvalidatedMessages && len(state.Anchors) == 0
 		if !deferUnverifiableCursors {
-			cs.UnverifiedBackfillCursor = ""
+			if !keepHistoryWalk {
+				cs.UnverifiedBackfillCursor = ""
+			}
 			if cs.Newest == "" && deferredNewest != "" {
 				cs.Newest = deferredNewest
 			}
@@ -1992,9 +2017,9 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 		}
 		if page.OldestCursor != "" {
 			walkCursor = page.OldestCursor
-			if deferUnverifiableCursors {
+			if deferUnverifiableCursors || keepHistoryWalk {
 				cs.UnverifiedBackfillCursor = page.OldestCursor
-			} else if !keepHistoryWalk {
+			} else {
 				cs.Oldest = page.OldestCursor
 			}
 		}
@@ -2010,11 +2035,11 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 			return nil
 		}
 		if cc.limitReached() {
-			return nil // resumable: Done stays false
+			return nil // resumable: walkUnfinished stays true
 		}
 		if cc.opts.stopRequested() {
 			sum.Stopped = true
-			return nil // resumable: Done stays false
+			return nil // resumable: walkUnfinished stays true
 		}
 		if page.OldestCursor == "" {
 			// Defensive: hasMore without a cursor would loop on the same page.
@@ -2049,6 +2074,7 @@ func (imp *Importer) incrementalChat(ctx context.Context, cc *chatScope, sum *Im
 		// An empty page (null cursors) marks the head; hasMore is not a
 		// reliable signal on the live API.
 		if len(page.Items) == 0 {
+			cs.NewerPending = false
 			return nil
 		}
 		cc.rememberParents(page.Items)
@@ -2099,18 +2125,17 @@ func (imp *Importer) incrementalChat(ctx context.Context, cc *chatScope, sum *Im
 		// (same misbehavior the backfill defends against): stop rather than
 		// spin forever.
 		if page.NewestCursor == "" || page.NewestCursor == cursor {
+			cs.NewerPending = false
 			return nil
 		}
 		cursor = page.NewestCursor
 		cs.Newest = cursor
+		cs.NewerPending = page.HasMore
 		if cc.opts.stopRequested() {
 			sum.Stopped = true
 			return nil
 		}
-		if cc.limitReached() {
-			return nil
-		}
-		if !page.HasMore {
+		if cc.limitReached() || !page.HasMore {
 			return nil
 		}
 	}
@@ -2984,14 +3009,15 @@ func (imp *Importer) persistReactions(ctx context.Context, convID, messageID int
 	return nil
 }
 
-// flushReplies links the chat's buffered reply pairs once the chat is Done.
+// flushReplies links the chat's buffered reply pairs once no history walk is
+// unfinished.
 // Pairs link parents by lookup, so until the backfill has archived the parents
 // they ride along in the checkpointed chat state. SetReplyTo is idempotent;
 // pairs whose parents are beyond locally-available history resolve to NULL. A
 // canceled write keeps every pair buffered; other failed writes stay buffered
 // for retry.
 func (imp *Importer) flushReplies(ctx context.Context, cc *chatScope, sum *ImportSummary) {
-	if !cc.cs.Done || len(cc.cs.PendingReplies) == 0 {
+	if cc.cs.walkUnfinished() || len(cc.cs.PendingReplies) == 0 {
 		return
 	}
 	deduped := make([][2]string, 0, len(cc.cs.PendingReplies))
