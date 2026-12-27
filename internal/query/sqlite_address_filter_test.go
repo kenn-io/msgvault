@@ -262,14 +262,14 @@ func TestSearchChecksCommonSenderOnNarrowHits(t *testing.T) {
 	assert.Contains(t, plan, "UNION", plan)
 
 	// One message below the limit, recorded both as From rows and as direct senders.
-	rare := env.AddParticipant(dbtest.ParticipantOpts{Email: new("zelda@example.com"), DisplayName: new("Zelda Quinn")})
+	rare := env.AddParticipant(dbtest.ParticipantOpts{Email: new("zelda@quinn.example"), DisplayName: new("Zelda Quinn")})
 	env.AddMessage(dbtest.MessageOpts{Subject: "Routine", FromID: rare, SentAt: "2019-01-01"})
 	wantRare := env.AddMessage(dbtest.MessageOpts{Subject: "Meeting", FromID: rare, SentAt: "2026-12-23"})
 	_, err := env.DB.ExecContext(env.Ctx, `UPDATE messages SET sender_id = ? WHERE id IN (SELECT message_id FROM message_recipients WHERE participant_id = ?)`, rare, rare)
 	require.NoError(t, err)
 	env.EnableFTS()
 	env.Engine.senderCandidateLimitOverride = limit
-	for _, text := range []string{"from:zelda meeting after:2026-12-23", "from:zelda@example.com meeting after:2026-12-23", "from:zelda after:2026-12-23", "from:morgan from:zelda meeting after:2026-12-23"} {
+	for _, text := range []string{"from:zelda meeting after:2026-12-23", "from:zelda@quinn.example meeting after:2026-12-23", "from:zelda after:2026-12-23", "from:morgan from:zelda meeting after:2026-12-23"} {
 		q := search.Parse(text)
 		var ids []int64
 		if len(q.FromAddrs) == 1 {
@@ -280,11 +280,13 @@ func TestSearchChecksCommonSenderOnNarrowHits(t *testing.T) {
 		assert.Contains(t, plan, "UNION", text+"\n"+plan)
 		assert.NotRegexp(t, `(?m)^SCAN m(?: |$)`, plan, plan)
 	}
-	// No index serves two letters, so counting this sender would scan every sender row.
-	short := search.Parse("from:qu meeting after:2026-12-23")
-	assertMessageIDs(t, env.MustSearch(short, 3, 0), []int64{wantRare})
-	plan = explainSearchPlan(t, env, short)
-	assert.NotContains(t, plan, "UNION", plan)
+	// No index serves two letters or a domain, so counting these senders would scan every sender row.
+	for _, text := range []string{"from:qu meeting after:2026-12-23", "from:@quinn.example meeting after:2026-12-23"} {
+		q := search.Parse(text)
+		assertMessageIDs(t, env.MustSearch(q, 3, 0), []int64{wantRare})
+		plan := explainSearchPlan(t, env, q)
+		assert.NotContains(t, plan, "UNION", text+"\n"+plan)
+	}
 
 	// The same word is common in subjects but absent from bodies.
 	q := search.Parse("from:morgan meeting")

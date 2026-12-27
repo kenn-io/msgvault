@@ -2470,13 +2470,16 @@ const senderCandidateLimit = 2048
 
 // frequentSenders reports whether no from: value is known to match few messages.
 // Starting from a rare sender's messages is fast, while counting a common word's
-// matches is not. A fragment that no index serves is not counted, because its
-// lookup reads every sender row whether the sender is rare or not.
+// matches is not. A domain, or a fragment that no index serves, is not counted,
+// because its lookup reads every sender row whether the sender is rare or not.
 func (e *SQLiteEngine) frequentSenders(ctx context.Context, addresses []string) bool {
 	if _, ok := e.dialect.(querydialect.SQLite); !ok {
 		return false
 	}
 	for _, address := range addresses {
+		if strings.HasPrefix(strings.TrimSpace(address), "@") {
+			continue
+		}
 		indexed := true
 		matching, args := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", func(fragment string) (recipients, participants string, arg any, ok bool) {
 			recipients, participants, arg, indexed = e.senderIndex(ctx)(fragment)
