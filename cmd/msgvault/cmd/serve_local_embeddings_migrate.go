@@ -52,6 +52,13 @@ func carryPersonConsent(ctx context.Context, st personProviderStore, from, to ve
 	if err != nil || !active {
 		return err
 	}
+	if !from.Embeddings.LocalOnly {
+		// A retry after publication failed must not undo a built-in revocation.
+		status, err := st.GetPersonSemanticEmbeddingConsentStatus(ctx, local.Fingerprint)
+		if err != nil || status.Active || status.LastRevoked != nil {
+			return err
+		}
+	}
 	if _, err := st.EnsurePersonSemanticEmbeddingProfile(ctx, local); err != nil {
 		return err
 	}
@@ -167,8 +174,14 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 	}
 	edited, committed := false, config.ConfigFile{}
 	finish := func() error {
-		if server == "" && !loaded.Vector.Embeddings.LocalOnly && stockBuiltinNomic(loaded.Vector.Embeddings) {
-			if err := carryPersonConsent(ctx, c.store, loaded.Vector, next.Vector); err != nil {
+		source := loaded.Vector
+		// After an interrupted activation the saved recipe already names Granite.
+		// Reconstruct the original policy and check its live grant on every retry.
+		if endpoint, ok := marker["ollama_endpoint"].(string); ok {
+			source.Embeddings.LocalOnly, source.Embeddings.Endpoint, source.Embeddings.Model = false, endpoint, setupNomicTextModel
+		}
+		if server == "" && !source.Embeddings.LocalOnly {
+			if err := carryPersonConsent(ctx, c.store, source, next.Vector); err != nil {
 				return fmt.Errorf("carry people search consent: %w", err)
 			}
 		}
@@ -258,7 +271,8 @@ func validateMigrationMarker(marker map[string]any) error {
 	settings, _ := marker["settings"].(string)
 	switch {
 	case marker["version"] == int64(1):
-		if len(marker) != 2 || settings == "" {
+		endpoint, _ := marker["ollama_endpoint"].(string)
+		if settings == "" || len(marker) != 2 && !(len(marker) == 3 && stockOllamaEndpoint(endpoint)) {
 			return errors.New("invalid Granite migration marker")
 		}
 	case marker["version"] == int64(2) && marker["target"] == "nemotron":
@@ -442,6 +456,9 @@ func editGraniteConfig(path string, expected config.ConfigFile, edits []config.T
 			return current, err
 		}
 		values := map[string]any{"version": 1, "settings": digest}
+		if endpoint, _ := before.Vector.Embeddings["endpoint"].(string); before.Vector.Migration == nil && stockOllamaEndpoint(endpoint) {
+			values["ollama_endpoint"] = endpoint
+		}
 		if before.Vector.Migration["target"] == "nemotron" {
 			values["version"], values["state"] = 2, "building"
 			if !checkIndexing {

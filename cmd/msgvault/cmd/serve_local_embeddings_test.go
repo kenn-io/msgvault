@@ -1530,11 +1530,14 @@ func TestGraniteMigrationPublishesBeforeMarkerCleanup(t *testing.T) {
 }
 
 func TestGraniteMigrationFromOllama(t *testing.T) {
-	t.Run("keep consent", func(t *testing.T) { testGraniteMigrationFromOllama(t, false) })
-	t.Run("revoke before retry", func(t *testing.T) { testGraniteMigrationFromOllama(t, true) })
+	t.Run("keep consent", func(t *testing.T) { testGraniteMigrationFromOllama(t, "", false) })
+	t.Run("revoke before retry", func(t *testing.T) { testGraniteMigrationFromOllama(t, "ollama", false) })
+	t.Run("interrupted after activation", func(t *testing.T) { testGraniteMigrationFromOllama(t, "", true) })
+	t.Run("revoked during interruption", func(t *testing.T) { testGraniteMigrationFromOllama(t, "ollama", true) })
+	t.Run("built-in consent revoked before retry", func(t *testing.T) { testGraniteMigrationFromOllama(t, "builtin", true) })
 }
 
-func testGraniteMigrationFromOllama(t *testing.T, revoke bool) {
+func testGraniteMigrationFromOllama(t *testing.T, revoke string, interrupt bool) {
 	f := stockNomicFixture(t)
 	path := f.cfg.ConfigFilePath()
 	snapshot, err := config.ReadConfigFile(path)
@@ -1556,17 +1559,36 @@ func testGraniteMigrationFromOllama(t *testing.T, revoke bool) {
 	require.NoError(t, err)
 	_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
-	f.controller.runner = migrationRunnerFunc(func(ctx context.Context, _ api.CLIRunRequest, _ func(api.CLIRunEvent) error) error {
-		require.NoError(t, api.BeforeActivation(ctx)(ctx))
-		return errors.New("activation failed")
-	})
 	report := func(api.LocalEmbeddingsStatus) {}
-	require.ErrorContains(t, f.controller.Start(f.ctx, report), "activation failed")
-	_, restored, err := f.controller.settledSettings(f.ctx)
-	require.NoError(t, err)
-	assert.Equal(t, endpoint, restored.Vector.Embeddings.Endpoint)
-	assert.False(t, restored.Vector.Embeddings.LocalOnly)
-	if revoke {
+	if interrupt {
+		f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+			require.NoError(t, f.runner.RunCLICommand(ctx, req, emit))
+			return errors.New("interrupted after activation")
+		})
+		require.ErrorContains(t, f.controller.Start(f.ctx, report), "interrupted after activation")
+	} else {
+		f.controller.runner = migrationRunnerFunc(func(ctx context.Context, _ api.CLIRunRequest, _ func(api.CLIRunEvent) error) error {
+			require.NoError(t, api.BeforeActivation(ctx)(ctx))
+			return errors.New("activation failed")
+		})
+
+		require.ErrorContains(t, f.controller.Start(f.ctx, report), "activation failed")
+		_, restored, err := f.controller.settledSettings(f.ctx)
+		require.NoError(t, err)
+		assert.Equal(t, endpoint, restored.Vector.Embeddings.Endpoint)
+		assert.False(t, restored.Vector.Embeddings.LocalOnly)
+	}
+	if revoke == "builtin" {
+		_, current, err := f.controller.settledSettings(f.ctx)
+		require.NoError(t, err)
+		profile, err = current.Vector.SemanticPersonEmbeddingProfile()
+		require.NoError(t, err)
+		_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, profile)
+		require.NoError(t, err)
+		_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
+		require.NoError(t, err)
+	}
+	if revoke != "" {
 		revoked, err := f.store.RevokePersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
 		require.NoError(t, err)
 		require.True(t, revoked)
@@ -1581,7 +1603,7 @@ func testGraniteMigrationFromOllama(t *testing.T, revoke bool) {
 	require.NoError(t, err)
 	active, err := f.store.HasActivePersonSemanticEmbeddingConsent(f.ctx, local.Fingerprint)
 	require.NoError(t, err)
-	assert.Equal(t, !revoke, active)
+	assert.Equal(t, revoke == "", active)
 }
 
 func TestGraniteMigrationLeavesOtherProvidersAlone(t *testing.T) {

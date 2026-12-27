@@ -578,6 +578,10 @@ func setupScheduleEdits(keys toml.MetaData, lane string) []config.TableEdit {
 	return []config.TableEdit{{Path: path, Values: values}}
 }
 
+func stockOllamaEndpoint(endpoint string) bool {
+	return endpoint == "http://localhost:11434/v1" || endpoint == "http://127.0.0.1:11434/v1"
+}
+
 // stockBuiltinNomic reports whether the local server config is exactly what
 // setup wrote before Granite 30M became the default. Any other value is a recipe
 // someone chose.
@@ -587,7 +591,7 @@ func stockBuiltinNomic(e vector.EmbeddingsConfig) bool {
 			return false
 		}
 	} else {
-		if e.Endpoint != "http://localhost:11434/v1" && e.Endpoint != "http://127.0.0.1:11434/v1" {
+		if !stockOllamaEndpoint(e.Endpoint) {
 			return false
 		}
 		if _, err := embedassets.CurrentBundleAsset(); err != nil {
