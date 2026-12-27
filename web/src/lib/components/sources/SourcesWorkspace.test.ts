@@ -100,9 +100,9 @@ describe('SourcesWorkspace', () => {
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
       await screen.findByRole('button', { name: 'Details for Archive' });
-      screen.getByText('bad message');
       screen.getByText('Added 3 new messages from “a.mbox”. The importer reported errors. See Details.');
-      screen.getByText(/Added: +3 messages/);
+      expect(screen.queryByText('exit status 1')).toBeNull();
+      expect(screen.getByText(/Added: +3 messages[^]*Error: bad message/).closest('details')?.open).toBe(false);
       expect(screen.queryByLabelText('File location')).toBeNull();
       await fireEvent.click(screen.getByRole('button', { name: 'Add source…' }));
       expect((await screen.findByLabelText('File location') as HTMLInputElement).value).toBe('/mail/a.mbox');

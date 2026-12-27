@@ -19,7 +19,7 @@
   import AddSourceDialog from './AddSourceDialog.svelte';
   import type { CommandSourceKind } from '../../sources/add-source';
   import { mailFileImport } from '../../sources/mail-file-import.svelte';
-  import { importSummary } from '../../sources/mail-file';
+  import { importReportedErrors, importSummary } from '../../sources/mail-file';
   import ContactPanel from './ContactPanel.svelte';
   import ReconnectGmailDialog from './ReconnectGmailDialog.svelte';
   import SourcePanel from './SourcePanel.svelte';
@@ -455,7 +455,8 @@
   {:else if mailFileImport.state === 'running'}<InlineNotice tone="info" message={`Importing ${mailFileImport.fileName}… a large file can take a while`} actionLabel="Cancel" onaction={() => void mailFileImport.cancel(client)} />
   {:else if mailFileImport.state === 'stopping'}<InlineNotice tone="info" message={`Stopping ${mailFileImport.fileName}…`} actions={[{ label: 'Cancel', onclick: () => {}, disabled: true }]} />
   {:else if mailFileImport.state === 'done'}<InlineNotice tone="info" message={importSummary(mailFileImport.output)!} details={importDetails} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()} />
-  {:else if mailFileImport.state === 'failed'}<InlineNotice message={mailFileImport.error} details={mailFileImport.details} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()}>{@const summary = importSummary(mailFileImport.output)}{#if summary}<p class="import-summary">{summary}</p>{/if}{#if mailFileImport.output.trim()}<pre class="import-output">{mailFileImport.output.trimEnd()}</pre>{/if}</InlineNotice>
+  {:else if mailFileImport.state === 'failed' && importReportedErrors(mailFileImport.output)}<InlineNotice message={importSummary(mailFileImport.output)!} details={importDetails} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()} />
+  {:else if mailFileImport.state === 'failed'}<InlineNotice message={mailFileImport.error} details={mailFileImport.details} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()}>{#if mailFileImport.output.trim()}<pre class="import-output">{mailFileImport.output.trimEnd()}</pre>{/if}</InlineNotice>
   {:else if mailFileImport.state === 'stopped'}<InlineNotice tone="info" message={`Stopped importing ${mailFileImport.fileName}. Import it again to resume.`} details={importDetails} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()} />{/if}
   {#if initialLoading}<p class="muted" role="status">Loading…</p>
   {:else if sources.length === 0 && contacts.length === 0}
@@ -637,9 +638,6 @@
     flex-direction: column;
     gap: var(--section-gap);
     padding: var(--space-5) var(--page-gutter) var(--space-4);
-  }
-  .import-summary {
-    margin: 0;
   }
   /* The importer pads its summary into columns, so it keeps a fixed-width font. */
   .import-output {
