@@ -94,3 +94,21 @@ func TestImportGroupsUnknownReactions(t *testing.T) {
 		assert.Contains(t, item, "loop.jpg: ")
 	}
 }
+
+func TestImportSingleUnknownReactionWording(t *testing.T) {
+	path := createGroupParticipantsImportFixture(t, func(db *sql.DB) {
+		createReactionTables(t, db)
+		_, err := db.ExecContext(t.Context(), `
+			INSERT INTO message_add_on VALUES (1, 100, 99, 0);
+			INSERT INTO message_add_on_reaction VALUES (1, '👍', 1000);
+		`)
+		require.NoError(t, err)
+	})
+	st := testutil.NewTestStore(t)
+	opts := DefaultOptions()
+	opts.Phone = "+12025550123"
+	summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+	require.NoError(t, err)
+	_, items := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.Equal(t, []string{"1 reaction in 1 chat from members whose number isn't in the backup"}, items)
+}

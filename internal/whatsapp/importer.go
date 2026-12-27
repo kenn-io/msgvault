@@ -95,7 +95,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	defer func() {
 		// Save the group last so it stays visible even on a canceled run.
 		if unknownReactions > 0 {
-			message := fmt.Errorf("%d reactions in %d chats from members whose number isn't in the backup", unknownReactions, len(unknownChats))
+			message := fmt.Errorf("%s in %s from members whose number isn't in the backup", countOf(unknownReactions, "reaction"), countOf(len(unknownChats), "chat"))
 			summary.failures = append(summary.failures, store.ImportError{Err: message})
 		}
 		if err := imp.store.RecordImportFailuresContext(context.WithoutCancel(ctx), syncID, summary.failures); err != nil {
@@ -767,4 +767,11 @@ func observeOwnPhone(ctx context.Context, s *store.Store, sourceID, participantI
 		return 0, err
 	}
 	return participantID, nil
+}
+
+func countOf(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
+	}
+	return fmt.Sprintf("%d %s", n, noun)
 }
