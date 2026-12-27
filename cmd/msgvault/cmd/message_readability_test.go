@@ -15,7 +15,7 @@ import (
 
 func TestReadableMessageBody(t *testing.T) {
 	for _, tc := range messagebody.ReadableCases {
-		t.Run(tc.Name, func(t *testing.T) { assert.Equal(t, tc.Want, readableMessageBody(tc.Body)) })
+		t.Run(tc.Name, func(t *testing.T) { assert.Equal(t, tc.Want, readableMessageBody("email", tc.Body)) })
 	}
 }
 
@@ -31,6 +31,24 @@ func TestMessageBodyOnlyOutput(t *testing.T) {
 	got := done()
 	require.NoError(err)
 	assert.Equal("Current reply\n", got)
+}
+
+func TestShowMessageStripQuotedKeepsChatText(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	savedBodyOnly, savedStrip := showMessageBodyOnly, showMessageStripQuoted
+	t.Cleanup(func() { showMessageBodyOnly, showMessageStripQuoted = savedBodyOnly, savedStrip })
+	showMessageBodyOnly, showMessageStripQuoted = true, true
+	const body = "> 50 guests means we need the big hall"
+	msg := &query.MessageDetail{MessageType: "whatsapp", BodyText: body}
+
+	var text, encoded bytes.Buffer
+	require.NoError(outputMessageText(&text, msg))
+	assert.Equal(body+"\n", text.String())
+	require.NoError(outputMessageJSON(&encoded, msg))
+	var fields map[string]any
+	require.NoError(json.Unmarshal(encoded.Bytes(), &fields))
+	assert.Equal(body, fields["body_text"])
 }
 
 func TestMessageInlineAttachmentMarkers(t *testing.T) {

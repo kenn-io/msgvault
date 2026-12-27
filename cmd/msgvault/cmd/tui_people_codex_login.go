@@ -5,64 +5,64 @@ import (
 	"errors"
 	"net/http"
 
-	"go.kenn.io/msgvault/internal/tui"
+	tuisettings "go.kenn.io/msgvault/internal/tui/settings"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-func (b *tuiDaemonSettingsBackend) StartCodexLogin(ctx context.Context, name string) (tui.CodexDeviceLogin, error) {
+func (b *tuiDaemonSettingsBackend) StartCodexLogin(ctx context.Context, name string) (tuisettings.CodexDeviceLogin, error) {
 	if name == "" {
-		return tui.CodexDeviceLogin{}, errors.New("codex profile name is required")
+		return tuisettings.CodexDeviceLogin{}, errors.New("codex profile name is required")
 	}
 	client, err := b.peopleInferenceClient()
 	if err != nil {
-		return tui.CodexDeviceLogin{}, err
+		return tuisettings.CodexDeviceLogin{}, err
 	}
 	response, err := client.StartSettingsPeopleCodexLoginWithResponse(ctx,
 		&generated.StartSettingsPeopleCodexLoginRequestOptions{
 			Body: &generated.PeopleCodexLoginRequest{Name: name},
 		})
 	if err != nil || response == nil || response.StatusCode != http.StatusOK {
-		return tui.CodexDeviceLogin{}, peopleInferenceHTTPError("start Codex device login", response, err)
+		return tuisettings.CodexDeviceLogin{}, peopleInferenceHTTPError("start Codex device login", response, err)
 	}
 	if response.JSON200 == nil || response.JSON200.SessionID == "" ||
 		response.JSON200.VerificationURL == "" || response.JSON200.UserCode == "" ||
 		response.JSON200.LocalDeadline.IsZero() {
-		return tui.CodexDeviceLogin{}, errors.New("start Codex device login: incomplete response")
+		return tuisettings.CodexDeviceLogin{}, errors.New("start Codex device login: incomplete response")
 	}
-	return tui.CodexDeviceLogin{
+	return tuisettings.CodexDeviceLogin{
 		SessionID: response.JSON200.SessionID,
 		URL:       response.JSON200.VerificationURL, Code: response.JSON200.UserCode,
 		Deadline: response.JSON200.LocalDeadline,
 	}, nil
 }
 
-func (b *tuiDaemonSettingsBackend) PollCodexLogin(ctx context.Context, session string) (tui.CodexLoginPoll, error) {
+func (b *tuiDaemonSettingsBackend) PollCodexLogin(ctx context.Context, session string) (tuisettings.CodexLoginPoll, error) {
 	client, err := b.peopleInferenceClient()
 	if err != nil {
-		return tui.CodexLoginPoll{}, err
+		return tuisettings.CodexLoginPoll{}, err
 	}
 	response, err := client.GetSettingsPeopleCodexLoginWithResponse(ctx,
 		&generated.GetSettingsPeopleCodexLoginRequestOptions{
 			PathParams: &generated.GetSettingsPeopleCodexLoginPath{ID: session},
 		})
 	if err != nil || response == nil || response.StatusCode != http.StatusOK {
-		return tui.CodexLoginPoll{Failed: response != nil && response.StatusCode == http.StatusNotFound},
+		return tuisettings.CodexLoginPoll{Failed: response != nil && response.StatusCode == http.StatusNotFound},
 			peopleInferenceHTTPError("poll Codex device login", response, err)
 	}
 	if response.JSON200 == nil {
-		return tui.CodexLoginPoll{}, errors.New("poll Codex device login: empty response")
+		return tuisettings.CodexLoginPoll{}, errors.New("poll Codex device login: empty response")
 	}
 	switch response.JSON200.State {
 	case "complete":
-		return tui.CodexLoginPoll{Complete: true}, nil
+		return tuisettings.CodexLoginPoll{Complete: true}, nil
 	case "pending":
-		return tui.CodexLoginPoll{}, nil
+		return tuisettings.CodexLoginPoll{}, nil
 	case "failed":
-		return tui.CodexLoginPoll{Failed: true}, errors.New("codex device login failed")
+		return tuisettings.CodexLoginPoll{Failed: true}, errors.New("codex device login failed")
 	case "cancelled":
-		return tui.CodexLoginPoll{Failed: true}, errors.New("codex device login was cancelled")
+		return tuisettings.CodexLoginPoll{Failed: true}, errors.New("codex device login was cancelled")
 	default:
-		return tui.CodexLoginPoll{Failed: true}, errors.New("codex device login returned an unknown state")
+		return tuisettings.CodexLoginPoll{Failed: true}, errors.New("codex device login returned an unknown state")
 	}
 }
 
@@ -84,7 +84,7 @@ func (b *tuiDaemonSettingsBackend) CancelCodexLogin(ctx context.Context, session
 	return nil
 }
 
-func (b *tuiDaemonSettingsBackend) ListCodexModels(ctx context.Context, session string) ([]tui.CodexModelChoice, error) {
+func (b *tuiDaemonSettingsBackend) ListCodexModels(ctx context.Context, session string) ([]tuisettings.CodexModelChoice, error) {
 	client, err := b.peopleInferenceClient()
 	if err != nil {
 		return nil, err
@@ -99,10 +99,10 @@ func (b *tuiDaemonSettingsBackend) ListCodexModels(ctx context.Context, session 
 	if response.JSON200 == nil {
 		return nil, errors.New("list Codex models: empty response")
 	}
-	models := make([]tui.CodexModelChoice, 0, len(response.JSON200.Models))
+	models := make([]tuisettings.CodexModelChoice, 0, len(response.JSON200.Models))
 	for _, model := range response.JSON200.Models {
 		if model.ID != "" {
-			models = append(models, tui.CodexModelChoice{
+			models = append(models, tuisettings.CodexModelChoice{
 				ID: model.ID, DefaultReasoningEffort: model.DefaultReasoningEffort,
 				ReasoningEfforts: append([]string(nil), model.SupportedEfforts...),
 			})
@@ -112,7 +112,7 @@ func (b *tuiDaemonSettingsBackend) ListCodexModels(ctx context.Context, session 
 }
 
 func (b *tuiDaemonSettingsBackend) SaveCodexProfile(
-	ctx context.Context, session string, request tui.CodexProfileRequest,
+	ctx context.Context, session string, request tuisettings.CodexProfileRequest,
 ) (string, error) {
 	client, err := b.peopleInferenceClient()
 	if err != nil {
@@ -138,7 +138,7 @@ func (b *tuiDaemonSettingsBackend) SaveCodexProfile(
 			Body:       &body,
 		})
 	if response != nil && response.StatusCode == http.StatusPreconditionFailed {
-		return "", &tui.SettingsConflictError{Scope: tui.SettingsConflictConfig,
+		return "", &tuisettings.ConflictError{Scope: tuisettings.ConflictConfig,
 			Err: peopleInferenceHTTPError("save Codex profile", response, err)}
 	}
 	if err != nil || response == nil || response.StatusCode != http.StatusOK {

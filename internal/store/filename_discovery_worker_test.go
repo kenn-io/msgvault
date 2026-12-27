@@ -645,3 +645,25 @@ func TestFilenameDiscoveryAttachmentLifecycleAllRoles(t *testing.T) {
 	assert.Zero(filenameEntries(t, f.Store, ready.Generation), "true cascade deletion removes all occurrences")
 	assert.Zero(batch.Status.Skipped)
 }
+
+func TestFilenameDiscoveryLimitsTypoRows(t *testing.T) {
+	f := storetest.New(t)
+	message := f.CreateMessage("filename-limits")
+	words := make([]string, 8)
+	for i := range words {
+		words[i] = strings.Repeat(string(rune('a'+i))+"z", 31)
+	}
+	require.NoError(t, f.Store.UpsertAttachmentRecord(t.Context(), message, store.AttachmentWrite{
+		Filename: strings.Join(words, " "), MIMEType: "application/pdf", Size: 1,
+		ContentHash: strings.Repeat("c", 64), StoragePath: "cc/" + strings.Repeat("c", 64),
+		Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:long",
+	}))
+	ready := filenameReady(t, f.Store)
+	count := func(table string) (rows int) {
+		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
+			`SELECT COUNT(*) FROM `+table+` WHERE generation = ?`), ready.Generation).Scan(&rows))
+		return rows
+	}
+	assert.Equal(t, 8, count("filename_discovery_tokens"), "every word stays searchable")
+	assert.Equal(t, 2*62, count("filename_discovery_deletes"), "misspellings match only the first words")
+}

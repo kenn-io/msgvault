@@ -992,6 +992,79 @@ oauth_app = "personal"
 	require.Truef(src.Backend == "drive" && src.OwnerPhone == "+15550000001" && src.FolderID == "drive-folder-id" && src.GoogleAccount == "user@example.com" && src.StableAfter == "10m", "source mismatch: %#v", src)
 }
 
+func TestAddSynctechSMSSourcePreservesDisabledAccountSchedule(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	const original = `[[accounts]]
+email = "disabled@example.com"
+enabled = false
+schedule = "@hourly"
+`
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	source := SynctechSMSSource{Name: "new", Backend: "drive", OwnerPhone: "+15550000002", FolderID: "new-folder", GoogleAccount: "user@example.com", IncludeSMS: true}
+	require.NoError(t, AddSynctechSMSSource(path, source))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(string(got), original))
+	require.Contains(t, string(got), "[[synctech_sms.sources]]")
+}
+
+func TestAddSynctechSMSSourceRejectsInlineSources(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	const original = `[synctech_sms]
+sources = [{name="old", backend="drive", owner_phone="+15550000001", folder_id="old-folder", google_account="user@example.com", include_sms=true}]
+`
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	source := SynctechSMSSource{Name: "new", Backend: "drive", OwnerPhone: "+15550000002", FolderID: "new-folder", GoogleAccount: "user@example.com", IncludeSMS: true}
+	err := AddSynctechSMSSource(path, source)
+	require.ErrorIs(t, err, ErrAmbiguousConfigTarget)
+	require.ErrorContains(t, err, "synctech_sms sources must use array tables")
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, original, string(got))
+}
+
+func TestAddSynctechSMSSourcePreservesEmptyListComments(t *testing.T) {
+	for _, original := range []string{
+		"[synctech_sms]\nsources = [] # note",
+		"synctech_sms = { sources = [] } # note",
+		"[synctech_sms]\nsources = [\n  # { name = \"old\" },\n] # note",
+		"synctech_sms = { sources = [\n  # { name = \"old\" },\n] } # note",
+	} {
+		t.Run(original, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+			source := SynctechSMSSource{Name: "new", Backend: "drive", OwnerPhone: "+15550000002", FolderID: "new-folder", GoogleAccount: "user@example.com", IncludeSMS: true}
+			require.NoError(t, AddSynctechSMSSource(path, source))
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Contains(t, string(data), "# note")
+			if strings.Contains(original, "old") {
+				require.Contains(t, string(data), `# { name = "old" },`)
+			}
+		})
+	}
+}
+
+func TestAddSynctechSMSSourceEmptyList(t *testing.T) {
+	for _, original := range []string{"[synctech_sms]\nsources = []", "synctech_sms = { sources = [] }"} {
+		t.Run(original, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+			require.NoError(t, os.Chmod(path, 0o644))
+			source := SynctechSMSSource{Name: "new", Backend: "drive", OwnerPhone: "+15550000002", FolderID: "new-folder", GoogleAccount: "user@example.com", IncludeSMS: true}
+			require.NoError(t, AddSynctechSMSSource(path, source))
+			cfg, err := Load(path, "")
+			require.NoError(t, err)
+			require.NotNil(t, cfg.GetSynctechSMSSource("new"))
+			if runtime.GOOS != "windows" {
+				info, err := os.Stat(path)
+				require.NoError(t, err)
+				require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+			}
+		})
+	}
+}
+
 func TestSynctechSMSScheduledSources(t *testing.T) {
 	cfg := NewDefaultConfig()
 	cfg.SynctechSMS.Sources = []SynctechSMSSource{
@@ -1111,24 +1184,6 @@ func TestExpandPath(t *testing.T) {
 	// Windows allows quotes in file names, so an import path must keep them.
 	// expandPath strips them there, so this calls ExpandTilde directly.
 	assert.Equal(t, "'archive.mbox'", ExpandTilde("'archive.mbox'"))
-}
-
-func TestUnquoteWindowsPath(t *testing.T) {
-	tests := []struct {
-		name, goos, input, want string
-	}{
-		{"windows double quotes", "windows", `"C:\a b\x.mbox"`, `C:\a b\x.mbox`},
-		{"windows leaves single quotes", "windows", `'x.mbox'`, `'x.mbox'`},
-		{"windows unquoted", "windows", `C:\x.mbox`, `C:\x.mbox`},
-		{"windows lone quote", "windows", `"`, `"`},
-		{"linux keeps quotes", "linux", `"C:archive.mbox"`, `"C:archive.mbox"`},
-		{"windows empty quotes", "windows", `""`, ``},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, unquoteWindowsPath(tt.input, tt.goos))
-		})
-	}
 }
 
 func TestLoadEmptyPath(t *testing.T) {
@@ -2445,6 +2500,26 @@ func TestDatabasePath(t *testing.T) {
 	})
 }
 
+func TestDatabaseLabelHidesCredentials(t *testing.T) {
+	for dsn, want := range map[string]string{
+		"/data/msgvault.db":        "/data/msgvault.db",
+		"file:/data/my%20db?x=1":   "file:/data/my%20db?x=1",
+		"file:///data/msgvault.db": "file:///data/msgvault.db",
+		"postgres://user:synthetic-password@db.example.test:5432/mail":            "postgres://db.example.test:5432/mail",
+		"postgresql://db.example.test/mail?user=user&password=synthetic-password": "postgresql://db.example.test/mail",
+		"postgres://user:synthetic-password%zz@db.example.test/mail":              "postgres://<redacted>",
+	} {
+		cfg := &Config{}
+		cfg.Data.DatabaseURL = dsn
+		assert.Equal(t, want, cfg.DatabaseLabel())
+		_, err := cfg.DatabasePath()
+		if strings.HasPrefix(dsn, "postgres") {
+			require.ErrorContains(t, err, want)
+			assert.NotContains(t, err.Error(), "synthetic-password")
+		}
+	}
+}
+
 func TestLoadWithBackupConfig(t *testing.T) {
 	tests := []struct {
 		name            string
@@ -2556,6 +2631,75 @@ repo = "backups"
 
 	expected := filepath.Join(tmpDir, "backups")
 	assert.Equal(expected, cfg.Backup.Repo)
+}
+
+func TestLoadResolvesDatabaseURL(t *testing.T) {
+	home, err := os.UserHomeDir()
+	require.NoError(t, err, "UserHomeDir")
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	absolutePath := filepath.Join(t.TempDir(), "m.db")
+	t.Setenv("MSGVAULT_HOME", configDir)
+
+	tests := []struct {
+		name string
+		url  string
+		want string
+	}{
+		{"tilde path", "~/db/m.db", filepath.Join(home, "db", "m.db")},
+		{"relative path", "db/m.db", filepath.Join(configDir, "db", "m.db")},
+		{"bare file name", "m.db", filepath.Join(configDir, "m.db")},
+		{"file name with equals sign", "archive=work.db", filepath.Join(configDir, "archive=work.db")},
+		{"path with SQLite options", "db/m.db?_busy_timeout=120000", filepath.Join(configDir, "db", "m.db?_busy_timeout=120000")},
+		{"absolute path", absolutePath, absolutePath},
+		{"postgres URL", "postgres://user@host:5432/db?sslmode=require", "postgres://user@host:5432/db?sslmode=require"},
+		{"postgresql URL", "postgresql://user@host/db", "postgresql://user@host/db"},
+		{"in-memory database", ":memory:", ":memory:"},
+		{"absolute file URI", "file:/var/lib/m.db?_busy_timeout=120000", "file:/var/lib/m.db?_busy_timeout=120000"},
+		{"relative file URI", "file:m.db", "file:m.db"},
+	}
+	otherHome := t.TempDir()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			content := fmt.Sprintf("[data]\ndata_dir = %q\ndatabase_url = %q\n", t.TempDir(), tt.url)
+			require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600), "WriteFile")
+
+			// Default config, --config, and --config with a different --home
+			// must all open the same archive.
+			cases := []struct {
+				path    string
+				homeDir string
+			}{
+				{"", ""},
+				{configPath, ""},
+				{configPath, otherHome},
+			}
+			for _, c := range cases {
+				cfg, err := Load(c.path, c.homeDir)
+				require.NoError(t, err, "Load(%q, %q)", c.path, c.homeDir)
+				assert.Equal(t, tt.want, cfg.DatabaseDSN(), "Load(%q, %q)", c.path, c.homeDir)
+			}
+		})
+	}
+
+	t.Run("relative config path stays stable across save and reload", func(t *testing.T) {
+		workDir := t.TempDir()
+		relDir := filepath.Join(workDir, "conf")
+		require.NoError(t, os.MkdirAll(relDir, 0o700))
+		relConfig := filepath.Join("conf", "config.toml")
+		require.NoError(t, os.WriteFile(filepath.Join(relDir, "config.toml"), []byte("[data]\ndatabase_url = \"m.db\"\n"), 0o600))
+		t.Chdir(workDir)
+
+		want := filepath.Join(relDir, "m.db")
+		cfg, err := Load(relConfig, "")
+		require.NoError(t, err)
+		assert.Equal(t, want, cfg.DatabaseDSN())
+
+		require.NoError(t, cfg.Save())
+		reloaded, err := Load(relConfig, "")
+		require.NoError(t, err)
+		assert.Equal(t, want, reloaded.DatabaseDSN())
+	})
 }
 
 func TestLoadNormalizesMultimodalCapabilitiesFile(t *testing.T) {

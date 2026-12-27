@@ -69,6 +69,18 @@ const createAPIClient = (fetchFn: typeof fetch) => createCaptureClient(async (in
 const NOT_OBSERVED = "The sync was requested, but it hasn't started yet.";
 
 describe('SourcesWorkspace', () => {
+  it('hides retired sources but keeps imports and history-only sources', async () => {
+    const fetchFn = api([
+      source({ id: 1, display_name: 'Old bridge', retired: true, sync_unavailable_reason: 'source_not_schedulable' }),
+      source({ id: 2, display_name: 'Import', source_type: 'mbox', sync_unavailable_reason: 'source_not_schedulable' }),
+      source({ id: 3, display_name: 'History', source_type: 'beeper', sync_unavailable_reason: 'history_only' }),
+    ]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await screen.findByRole('button', { name: 'Details for Import' });
+    screen.getByRole('button', { name: 'Details for History' });
+    expect(screen.queryByRole('button', { name: 'Details for Old bridge' })).toBeNull();
+  });
+
   describe('mail file import', () => {
     async function startImport(path = '/mail/a.mbox') {
       await fireEvent.input(await screen.findByLabelText('File location'), { target: { value: path } });
@@ -345,6 +357,21 @@ describe('SourcesWorkspace', () => {
     const runs = within(await screen.findByRole('region', { name: 'Runs' }));
     expect(runs.getByText('Failed')).toBeDefined();
     expect(runs.getByText('Partial')).toBeDefined();
+  });
+
+  it('says how to resume a cancelled mail file import', async () => {
+    const imported = (id: number, type: string, status: string, name: string) => source({
+      id, source_type: type, identifier: `reader${id}@example.com`, display_name: name, latest_sync: run(status, 5)
+    });
+    render(SourcesWorkspace, { client: createAPIClient(api([
+      imported(1, 'mbox', 'cancelled', 'Takeout'), imported(2, 'pst', 'cancelled', 'old.pst'),
+      imported(3, 'gmail', 'cancelled', 'Mail'), imported(4, 'mbox', 'completed', 'Done'),
+    ])) });
+    await screen.findByRole('button', { name: 'Details for Takeout' });
+    expect(screen.getAllByText(/^To resume,/).map(line => line.textContent)).toEqual([
+      'To resume, import the cancelled file again with reader1@example.com.',
+      'To resume, import the cancelled file again with reader2@example.com.',
+    ]);
   });
 
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {

@@ -24,9 +24,10 @@ var (
 
 func newSyncMatrixCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "sync-matrix",
-		Short: "Sync joined rooms from Matrix",
-		Args:  cobra.NoArgs,
+		Use:     "sync-matrix",
+		PreRunE: refuseBlankFlags("account"),
+		Short:   "Sync joined rooms from Matrix",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			state := invocationFromCommand(cmd)
 			if state == nil || state.cfg == nil {

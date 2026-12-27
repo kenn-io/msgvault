@@ -31,7 +31,7 @@ func messageAttachmentFlags(t *testing.T, st *store.Store, messageID int64) (boo
 // Not parallel: it replaces the process-wide slog default and SQL log options.
 func TestBackfillInlineMediaCancelAfterReplaceRefreshesFlags(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1.0/chats/19:x@thread.v2/messages/m1/hostedContents/1/$value" {
 			w.Header().Set("Content-Type", "image/png")
 			_, _ = w.Write([]byte("PNGDATA"))
@@ -86,7 +86,7 @@ func TestImportCancelAfterInlineImageRefreshesFlags(t *testing.T) {
 	defer cancel()
 
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -146,7 +146,7 @@ func TestImportCancelAfterInlineImageRefreshesFlags(t *testing.T) {
 func TestImportCancelAfterInlineImageCommitRefreshesFlags(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}

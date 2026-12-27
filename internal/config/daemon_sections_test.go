@@ -18,6 +18,8 @@ func writeDaemonSectionConfig(t *testing.T, content string) string {
 
 func TestInvalidDaemonSectionsAreRecordedForClientsAndRejectedElsewhere(t *testing.T) { //nolint:paralleltest // environment overrides are process-wide
 	for _, tc := range []struct{ name, content, mention string }{
+		{"account schedule", "[[accounts]]\nemail = 'me@example.com'\nenabled = true\nschedule = '@hourly'\n", `schedule "@hourly" for account "me@example.com"`},
+		{"empty cron field", "[[accounts]]\nemail = 'me@example.com'\nenabled = true\nschedule = ', * * * *'\n", "lists no values"},
 		{"server", "[server]\napi_port = 70000\n", "api_port"},
 		{"web", "[web]\ntheme = 'neon'\n", "[web] theme"},
 		{"kata", "[integrations.kata]\nendpoint = '://invalid'\n", "[integrations.kata]"},
@@ -61,6 +63,22 @@ func TestInvalidDaemonSectionsAreRecordedForClientsAndRejectedElsewhere(t *testi
 	require.ErrorContains(lenient.DaemonConfigError(), "[integrations.kata]")
 	_, err = lenient.ReloadConfigFile(snapshot)
 	require.ErrorContains(err, "[integrations.kata]")
+}
+
+func TestLoadSkipsInactiveAccountSchedules(t *testing.T) {
+	t.Parallel()
+	path := writeDaemonSectionConfig(t, `[[accounts]]
+email = "disabled@example.com"
+enabled = false
+schedule = "@hourly"
+
+[[accounts]]
+email = "manual@example.com"
+enabled = true
+schedule = ""
+`)
+	_, err := Load(path, "")
+	require.NoError(t, err)
 }
 
 func TestClientLoadStaysStrictOutsideDaemonSections(t *testing.T) {

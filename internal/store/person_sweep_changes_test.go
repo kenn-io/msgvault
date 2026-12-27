@@ -73,6 +73,22 @@ func personSweepChangesAfter(
 	return changes
 }
 
+func TestPersonSweepJournalStartsWithFirstFollow(t *testing.T) {
+	f := newPersonSweepJournalFixture(t, false, false)
+	now := time.Now().UTC()
+	before := latestPersonSweepSequence(t, f.store)
+	f.insertMessage(t, "before-follow", "chat", f.aliceID, now)
+	assert.Equal(t, before, latestPersonSweepSequence(t, f.store))
+
+	_, err := f.store.SetPersonTrackingContext(t.Context(), f.alicePersonID, true)
+	require.NoError(t, err)
+	afterFollow := latestPersonSweepSequence(t, f.store)
+	id := f.insertMessage(t, "after-follow", "chat", f.aliceID, now)
+	changes := personSweepChangesAfter(t, f.store, f.alicePersonID, afterFollow)
+	require.Len(t, changes, 1)
+	assert.Equal(t, id, changes[0].MessageID)
+}
+
 func TestPersonSweepJournalCapturesLateOldMessage(t *testing.T) {
 	checks := assert.New(t)
 	f := newPersonSweepJournalFixture(t, true, false)

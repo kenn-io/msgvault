@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go.kenn.io/msgvault/internal/store"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -95,7 +96,7 @@ func TestContactReviewSurvivesDuplicateAttendees(t *testing.T) {
 	people := dedupeParticipants(m.Participants)
 	require.Len(people, 1)
 	assert.Equal([]string{"+16045550100"}, people[0].ContactReviewPhones)
-	snapshot, err := m.ArchiveSnapshot(1, "mac", "you@example.com")
+	snapshot, err := m.ArchiveSnapshot(1, "mac", "you@example.com", time.UTC)
 	require.NoError(err)
 	assert.NotContains(string(snapshot.Raw), "calendar:synthetic")
 	assert.Contains(string(snapshot.Raw), "contact_review_phones")

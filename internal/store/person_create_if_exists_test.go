@@ -292,7 +292,11 @@ func TestCreateIfExistsCuratedObservedOverlap(t *testing.T) {
 			participantID, err = f.Store.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
 			require.NoError(err)
 			if scenario == "bound to another person" {
-				other, _, err := f.Store.CreatePersonFromParticipantContext(t.Context(), participantID)
+				// Promotion would attach the participant to the saved person.
+				other, err := f.Store.CreateStandalonePersonContext(t.Context(), store.PersonCreateInput{Name: "Alex Other"})
+				require.NoError(err)
+				_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
+					`INSERT INTO person_participants (person_id, participant_id) VALUES (?, ?)`), other.ID, participantID)
 				require.NoError(err)
 				otherPersonID = other.ID
 			}

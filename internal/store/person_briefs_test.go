@@ -137,33 +137,6 @@ func TestPersonBriefEnrollmentIsIdempotentAndReversible(t *testing.T) {
 	assert.Equal(brief.ID, readable.ID, "unenrolling must leave existing versions readable")
 }
 
-func TestPersonBriefEnrollmentListIsBoundedAndAscending(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f := newPersonBriefFixture(t, "list")
-	_, err := f.store.SetPersonBriefEnrollmentContext(t.Context(), f.personID, true, "owner", false)
-	require.NoError(err)
-	second, err := f.store.EnsureParticipant("bob@example.com", "Bob", "example.com")
-	require.NoError(err)
-	bob, _, err := f.store.CreatePersonFromParticipant(second)
-	require.NoError(err)
-	_, err = f.store.SetPersonBriefEnrollmentContext(t.Context(), bob.ID, true, "owner", true)
-	require.NoError(err)
-
-	page, err := f.store.ListPersonBriefEnrollmentsContext(t.Context(), 0, 1)
-	require.NoError(err)
-	require.Len(page, 1)
-	assert.Equal(min(f.personID, bob.ID), page[0].PersonID)
-
-	rest, err := f.store.ListPersonBriefEnrollmentsContext(t.Context(), page[0].PersonID, 10)
-	require.NoError(err)
-	require.Len(rest, 1)
-	assert.Equal(max(f.personID, bob.ID), rest[0].PersonID)
-
-	_, err = f.store.ListPersonBriefEnrollmentsContext(t.Context(), 0, 0)
-	assert.Error(err, "an unbounded listing must be refused")
-}
-
 func TestPersonBriefVersionsAreImmutableAndSupersede(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

@@ -52,11 +52,11 @@ func (s *Store) CompletePersonProfilesContext(
 			           NULLIF(TRIM(COALESCE(n.given_name, '') || ' ' || COALESCE(n.family_name, '')), ''),
 			           NULLIF(TRIM(n.original_value), '')
 			       ) AS value,
-			       LOWER(COALESCE(
+			       COALESCE(
 			           NULLIF(TRIM(n.formatted), ''),
 			           NULLIF(TRIM(COALESCE(n.given_name, '') || ' ' || COALESCE(n.family_name, '')), ''),
 			           NULLIF(TRIM(n.original_value), '')
-			       )) AS match_value,
+			       ) AS match_value,
 			       CAST(n.name_kind AS TEXT) AS source
 			FROM person_names n
 			JOIN persons p ON p.id = n.person_id
@@ -66,7 +66,7 @@ func (s *Store) CompletePersonProfilesContext(
 			UNION ALL
 			SELECT b.participant_id, p.display_name,
 			       CAST(cp.address_kind AS TEXT), cp.original_value,
-			       LOWER(cp.normalized_value), COALESCE(cs.slug, 'profile')
+			       cp.normalized_value, COALESCE(cs.slug, 'profile')
 			FROM person_contact_points cp
 			JOIN persons p ON p.id = cp.person_id
 			JOIN bindings b ON b.person_id = p.id
@@ -75,7 +75,7 @@ func (s *Store) CompletePersonProfilesContext(
 			  AND cp.address_kind IN ('email', 'phone', 'username', 'impp')
 			UNION ALL
 			SELECT b.participant_id, p.display_name, 'organization', o.name,
-			       LOWER(o.name_normalized), 'profile'
+			       o.name_normalized, 'profile'
 			FROM employments e
 			JOIN persons p ON p.id = e.person_id
 			JOIN bindings b ON b.person_id = p.id
@@ -84,7 +84,7 @@ func (s *Store) CompletePersonProfilesContext(
 			  AND o.merged_into_id IS NULL AND o.retired_at IS NULL
 			UNION ALL
 			SELECT b.participant_id, p.display_name, 'title', e.title,
-			       LOWER(e.title_normalized), 'profile'
+			       e.title_normalized, 'profile'
 			FROM employments e
 			JOIN persons p ON p.id = e.person_id
 			JOIN bindings b ON b.person_id = p.id
@@ -94,7 +94,7 @@ func (s *Store) CompletePersonProfilesContext(
 			  AND o.merged_into_id IS NULL AND o.retired_at IS NULL
 			UNION ALL
 			SELECT b.participant_id, p.display_name, 'role', e.role,
-			       LOWER(TRIM(e.role)), 'profile'
+			       TRIM(e.role), 'profile'
 			FROM employments e
 			JOIN persons p ON p.id = e.person_id
 			JOIN bindings b ON b.person_id = p.id
@@ -102,9 +102,15 @@ func (s *Store) CompletePersonProfilesContext(
 			WHERE `+currentEmployment+` AND e.role IS NOT NULL
 			  AND TRIM(e.role) != ''
 			  AND o.merged_into_id IS NULL AND o.retired_at IS NULL
+		), primitives AS (
+			SELECT participant_id, profile_label, kind, value, source,
+			       -- A Turkish or Azeri PostgreSQL database lowercases I to a dotless ı.
+			       LOWER(REPLACE(match_value, 'I', 'i')) AS match_value,
+			       `+s.dialect.FoldExpression("match_value")+` AS folded
+			FROM raw_primitives
 		), params AS (
-			SELECT ? AS query_text, ? AS query_text_like,
-			       ? AS query_username, ? AS query_username_like,
+			SELECT `+s.dialect.FoldExpression("?")+` AS query_text, `+s.dialect.FoldExpression("?")+` AS query_text_like,
+			       `+s.dialect.FoldExpression("?")+` AS query_username, `+s.dialect.FoldExpression("?")+` AS query_username_like,
 			       ? AS query_digits
 		), candidates AS (
 			SELECT participant_id,
@@ -117,25 +123,25 @@ func (s *Store) CompletePersonProfilesContext(
 			                    WHEN REPLACE(match_value, '+', '') LIKE query_digits || '%' THEN 1
 			                    ELSE 2 END
 			           WHEN kind = 'username' THEN
-			               CASE WHEN match_value = query_username THEN 0
-			                    WHEN match_value LIKE query_username_like || '%' ESCAPE '\' THEN 1
+			               CASE WHEN folded = query_username THEN 0
+			                    WHEN folded LIKE query_username_like || '%' ESCAPE '\' THEN 1
 			                    ELSE 2 END
-			           ELSE CASE WHEN match_value = query_text THEN 0
-			                     WHEN match_value LIKE query_text_like || '%' ESCAPE '\' THEN 1
+			           ELSE CASE WHEN folded = query_text THEN 0
+			                     WHEN folded LIKE query_text_like || '%' ESCAPE '\' THEN 1
 			                     ELSE 2 END
 			       END AS match_rank,
 			       CASE kind WHEN 'name' THEN 0
 			                 WHEN 'phone' THEN 1 WHEN 'email' THEN 1
 			                 WHEN 'username' THEN 1 WHEN 'impp' THEN 1
 			                 ELSE 2 END AS kind_rank
-			FROM raw_primitives, params
+			FROM primitives, params
 			WHERE value IS NOT NULL AND TRIM(value) != '' AND (
 				(kind = 'phone' AND query_digits != ''
 				 AND REPLACE(match_value, '+', '') LIKE '%' || query_digits || '%')
 				OR (kind = 'username' AND query_username != ''
-				 AND match_value LIKE '%' || query_username_like || '%' ESCAPE '\')
+				 AND folded LIKE '%' || query_username_like || '%' ESCAPE '\')
 				OR (kind NOT IN ('phone', 'username')
-				 AND match_value LIKE '%' || query_text_like || '%' ESCAPE '\')
+				 AND folded LIKE '%' || query_text_like || '%' ESCAPE '\')
 			)
 		), deduplicated AS (
 			SELECT *, ROW_NUMBER() OVER (

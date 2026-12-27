@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/render"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 // =============================================================================
@@ -429,14 +431,14 @@ func TestDetailNavigationFromThreadView(t *testing.T) {
 // not change what a phrase or address matches, even when it spans screen lines.
 // The email's own line breaks still end a match.
 func TestDetailFindAcrossWrappedLines(t *testing.T) {
-	forceColorProfile(t)
+	tuitest.ForceColorProfile(t)
 	address := "https://example.com/reports/quarterly/regional-results-summary?ref=newsletter"
 	body := "Please bring the signed renewal agreement to the meeting on Friday morning.\n" +
 		"The full figures are at " + address + " for review.\n" +
 		"We will sign the renewal agreement after lunch."
-	open, closing, ok := strings.Cut(highlightStyle.Render("\x00"), "\x00")
+	open, closing, ok := strings.Cut(render.HighlightStyle.Render("\x00"), "\x00")
 	require.True(t, ok)
-	currentOpen, _, ok := strings.Cut(currentMatchStyle.Render("\x00"), "\x00")
+	currentOpen, _, ok := strings.Cut(render.CurrentMatchStyle.Render("\x00"), "\x00")
 	require.True(t, ok)
 	styled := func(view, open string) string {
 		var sb strings.Builder
@@ -444,7 +446,7 @@ func TestDetailFindAcrossWrappedLines(t *testing.T) {
 			text, _, _ := strings.Cut(part, closing)
 			sb.WriteString(text)
 		}
-		return strings.ReplaceAll(stripANSI(sb.String()), " ", "")
+		return strings.ReplaceAll(tuitest.StripANSI(sb.String()), " ", "")
 	}
 	tests := []struct {
 		query string
@@ -475,10 +477,10 @@ func TestDetailFindAcrossWrappedLines(t *testing.T) {
 					assert.Equal(index, model.detailSearchMatchIndex)
 					assert.Equal(strings.ReplaceAll(tt.query, " ", ""),
 						styled(model.messageDetailView(), currentOpen))
-					assert.Contains(stripANSI(model.messageDetailView()),
+					assert.Contains(tuitest.StripANSI(model.messageDetailView()),
 						fmt.Sprintf("[%d/%d]", index+1, tt.count))
 					var marked strings.Builder
-					for line := range strings.SplitSeq(stripANSI(model.messageDetailView()), "\n") {
+					for line := range strings.SplitSeq(tuitest.StripANSI(model.messageDetailView()), "\n") {
 						if rest, found := strings.CutPrefix(line, "▶ "); found {
 							marked.WriteString(strings.TrimRight(rest, " "))
 						}
@@ -503,14 +505,14 @@ func TestDetailFindSpacesDroppedAtWrap(t *testing.T) {
 		return len(model.detailFindMatches(" "))
 	}
 	assert.Equal(t, count(100), count(24))
-	assert.Equal(t, highlightStyle.Render("ab"), applyIntervals("ab", []highlightInterval{{0, 3}}, -1))
+	assert.Equal(t, render.HighlightStyle.Render("ab"), render.ApplyIntervals("ab", []render.HighlightInterval{{Start: 0, End: 3}}, -1))
 }
 
 // Two matches on one screen line are separate n/N stops, so the current one has
 // its own style.
 func TestDetailFindStylesCurrentMatch(t *testing.T) {
 	assert := assert.New(t)
-	currentOpen, _, ok := strings.Cut(currentMatchStyle.Render("\x00"), "\x00")
+	currentOpen, _, ok := strings.Cut(render.CurrentMatchStyle.Render("\x00"), "\x00")
 	require.True(t, ok)
 	model := NewBuilder().
 		WithDetail(&query.MessageDetail{ID: 1, Subject: "Plan", BodyText: "budget and budget"}).
@@ -523,7 +525,7 @@ func TestDetailFindStylesCurrentMatch(t *testing.T) {
 	leftOfCurrent := func() string {
 		for line := range strings.SplitSeq(model.messageDetailView(), "\n") {
 			if left, _, found := strings.Cut(line, currentOpen); found {
-				return stripANSI(left)
+				return tuitest.StripANSI(left)
 			}
 		}
 		return ""
@@ -548,9 +550,9 @@ func TestDetailFindLeadingSpaceAtWrap(t *testing.T) {
 
 	lines := model.buildDetailLines()
 	require.Len(t, model.detailSearchMatches, 1)
-	assert.Equal("budget", stripANSI(lines[model.detailSearchMatches[0]]))
+	assert.Equal("budget", tuitest.StripANSI(lines[model.detailSearchMatches[0]]))
 	var marked []string
-	for line := range strings.SplitSeq(stripANSI(model.messageDetailView()), "\n") {
+	for line := range strings.SplitSeq(tuitest.StripANSI(model.messageDetailView()), "\n") {
 		if rest, found := strings.CutPrefix(line, "▶ "); found {
 			marked = append(marked, strings.TrimSpace(rest))
 		}

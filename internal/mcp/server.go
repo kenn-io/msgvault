@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -26,6 +27,10 @@ import (
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/download"
+	"go.kenn.io/msgvault/internal/mcp/messages"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/savedview"
@@ -45,27 +50,14 @@ const (
 	ToolDraftDelete               = "draft_delete"
 	ToolDraftRecover              = "draft_recover"
 	ToolDraftSendAs               = "draft_send_as"
-	ToolSearchMessages            = "search_messages"
 	ToolQuerySQL                  = "query_sql"
-	ToolSearchMetadata            = "search_metadata"
-	ToolSearchMessageBodies       = "search_message_bodies"
-	ToolSemanticSearchMessages    = "semantic_search_messages"
-	ToolGetMessage                = "get_message"
 	ToolGetMessageRecords         = "get_message_records"
 	ToolGetAttachment             = "get_attachment"
 	ToolExportAttachment          = "export_attachment"
 	ToolExportEML                 = "export_eml"
 	ToolListThread                = "list_thread"
-	ToolListMessages              = "list_messages"
 	ToolListChanges               = "list_changes"
-	ToolGetStats                  = "get_stats"
-	ToolAggregate                 = "aggregate"
 	ToolStageDeletion             = "stage_deletion"
-	ToolSearchByDomains           = "search_by_domains"
-	ToolFindSimilarMessages       = "find_similar_messages"
-	ToolSearchVisualAttachments   = "search_visual_attachments"
-	ToolSearchInMessage           = "search_in_message"
-	ToolSearchPersonFiles         = "search_person_files"
 	ToolSearchPeople              = "search_people"
 	ToolListDirectoryPeople       = "list_directory_people"
 	ToolSearchSemanticPeople      = "search_semantic_people"
@@ -113,13 +105,6 @@ const (
 	ToolListIdentityJudgments     = "list_identity_judgments"
 )
 
-// search_message_bodies/search_in_message mode values (wire format).
-const (
-	searchModeKeyword = "keyword"
-	searchModeVector  = "vector"
-	searchModeHybrid  = "hybrid"
-)
-
 // ToolGetEmbeddingStatus names the message embedding diagnostics tool.
 const ToolGetEmbeddingStatus = "get_embeddings_status"
 
@@ -139,16 +124,16 @@ type ServeOptions struct {
 	// OperationWriteFamilies is empty unless the operator opts into a family.
 	OperationWriteFamilies []OperationFamily
 	legacyHTTP             bool
-	downloads              *downloadCache
+	downloads              *download.Cache
 	Engine                 query.Engine
 	AttachmentsDir         string
 	AttachmentReader       AttachmentReader
 	ManifestSaver          DeletionManifestSaver
-	HybridSearcher         HybridSearcher
-	SimilarSearcher        SimilarSearcher
+	HybridSearcher         searchapi.HybridSearcher
+	SimilarSearcher        searchapi.SimilarSearcher
 	DataDir                string
 	MediaSearcher          MediaSearcher
-	PersonFileSearcher     PersonFileSearcher
+	PersonFileSearcher     searchapi.PersonFileSearcher
 	PeopleBackend          peoplebrowser.Backend
 	DirectoryBackend       peoplebrowser.DirectoryLister
 	SemanticPeopleBackend  peoplebrowser.SemanticPeopleSearcher
@@ -196,7 +181,7 @@ type ServeOptions struct {
 	// Backend is optional. When nil, find_similar_messages rejects all
 	// calls with a vector_not_enabled error.
 	Backend        vector.Backend
-	VisualSearcher VisualSearcher
+	VisualSearcher searchapi.VisualSearcher
 	// SavedViews exposes persistent reusable Explore definitions. Leave it nil
 	// when the embedder has no durable Saved View store; the Saved View tools
 	// are then omitted from the catalog.
@@ -253,12 +238,12 @@ type HTTPOptions struct {
 }
 
 func officialToolHandler(
-	handler func(context.Context, toolRequest) (*toolResult, error),
-	confirmationConfigs ...confirmationConfig,
+	handler func(context.Context, contract.Request) (*contract.Result, error),
+	confirmationConfigs ...contract.ConfirmationConfig,
 ) sdkmcp.ToolHandlerFor[map[string]any, any] {
-	confirmation := confirmationConfig{manager: newConfirmationChallenges()}
+	confirmation := contract.ConfirmationConfig{Manager: contract.NewConfirmationChallenges()}
 	if len(confirmationConfigs) > 0 {
-		if confirmationConfigs[0].manager != nil {
+		if confirmationConfigs[0].Manager != nil {
 			confirmation = confirmationConfigs[0]
 		}
 	}
@@ -274,15 +259,15 @@ func officialToolHandler(
 				requestState = request.Params.RequestState
 			}
 		}
-		result, err := handler(ctx, toolRequest{
-			arguments: arguments, session: session, inputResponses: inputResponses,
-			toolName: toolName, requestState: requestState, confirmations: confirmation.manager,
-			confirmationSessionKey:        confirmation.sessionKey,
-			requireConfirmationSessionKey: confirmation.requireSessionKey,
+		result, err := handler(ctx, contract.Request{
+			Arguments: arguments, Session: session, InputResponses: inputResponses,
+			ToolName: toolName, RequestState: requestState, Confirmations: confirmation.Manager,
+			ConfirmationSessionKey:        confirmation.SessionKey,
+			RequireConfirmationSessionKey: confirmation.RequireSessionKey,
 		})
 		if err != nil {
-			if required, ok := errors.AsType[*confirmationRequiredError](err); ok {
-				state, issueErr := confirmation.manager.issue(session, confirmation.sessionKey, toolName, arguments, required.params.Message)
+			if required, ok := errors.AsType[*contract.ConfirmationRequiredError](err); ok {
+				state, issueErr := confirmation.Manager.Issue(session, confirmation.SessionKey, toolName, arguments, required.Params.Message)
 				if issueErr != nil {
 					//nolint:nilerr // Return a generic tool error without exposing challenge-generation details.
 					return &sdkmcp.CallToolResult{
@@ -291,11 +276,11 @@ func officialToolHandler(
 					}, nil, nil
 				}
 				return &sdkmcp.CallToolResult{
-					InputRequests: sdkmcp.InputRequestMap{"confirm": required.params},
+					InputRequests: sdkmcp.InputRequestMap{"confirm": required.Params},
 					RequestState:  state,
 				}, nil, nil
 			}
-			result = translateDaemonRequestError(err)
+			result = messages.TranslateDaemonRequestError(err)
 			if result == nil {
 				if toolName == ToolQuerySQL {
 					if sqlErr := mapArchiveSQLFailure(err); sqlErr != nil {
@@ -313,25 +298,25 @@ func officialToolHandler(
 			}
 		}
 
-		wireResult := &sdkmcp.CallToolResult{IsError: result.isError}
-		if result.inputRequests != nil {
-			wireResult.InputRequests = result.inputRequests
-			wireResult.RequestState = result.requestState
+		wireResult := &sdkmcp.CallToolResult{IsError: result.IsError}
+		if result.InputRequests != nil {
+			wireResult.InputRequests = result.InputRequests
+			wireResult.RequestState = result.RequestState
 			return wireResult, nil, nil
 		}
-		if result.isError {
-			wireResult.Content = []sdkmcp.Content{&sdkmcp.TextContent{Text: result.text}}
-			if len(result.structuredContent) > 0 {
+		if result.IsError {
+			wireResult.Content = []sdkmcp.Content{&sdkmcp.TextContent{Text: result.Text}}
+			if len(result.StructuredContent) > 0 {
 				// SDK v1.9 ignores typed output for tool errors. Preserve partial
 				// results and conflict details explicitly on the error result.
-				wireResult.StructuredContent = result.structuredContent
+				wireResult.StructuredContent = result.StructuredContent
 				return wireResult, nil, nil
 			}
 			return wireResult, nil, nil
 		}
 
-		if resource := result.embeddedResource; resource != nil {
-			blob, err := base64.StdEncoding.DecodeString(resource.blob)
+		if resource := result.EmbeddedResource; resource != nil {
+			blob, err := base64.StdEncoding.DecodeString(resource.Blob)
 			if err != nil {
 				slog.Error("MCP embedded resource has invalid base64", "error", err)
 				return nil, nil, &jsonrpc.Error{
@@ -340,26 +325,26 @@ func officialToolHandler(
 				}
 			}
 			wireResult.Content = []sdkmcp.Content{
-				&sdkmcp.TextContent{Text: result.text},
+				&sdkmcp.TextContent{Text: result.Text},
 				&sdkmcp.EmbeddedResource{Resource: &sdkmcp.ResourceContents{
-					URI:      resource.uri,
-					MIMEType: resource.mimeType,
+					URI:      resource.URI,
+					MIMEType: resource.MIMEType,
 					Blob:     blob,
 				}},
 			}
 		}
-		if len(result.structuredContent) == 0 {
+		if len(result.StructuredContent) == 0 {
 			slog.Error("MCP successful tool result has no structured content")
 			return nil, nil, &jsonrpc.Error{
 				Code:    jsonrpc.CodeInternalError,
 				Message: "internal server error",
 			}
 		}
-		return wireResult, result.structuredContent, nil
+		return wireResult, result.StructuredContent, nil
 	}
 }
 
-func exactAttributeToolHandler(definition operationalDefinition, backend OperationBackend, downloads *downloadCache, confirmation confirmationConfig) sdkmcp.ToolHandler {
+func exactAttributeToolHandler(definition operationalDefinition, backend OperationBackend, downloads *download.Cache, confirmation contract.ConfirmationConfig) sdkmcp.ToolHandler {
 	handler := officialToolHandler(definition.bind(backend, downloads), confirmation)
 	schema, err := definition.definition.inputSchema.Resolve(nil)
 	if err != nil {
@@ -391,12 +376,26 @@ func exactAttributeToolHandler(definition operationalDefinition, backend Operati
 	}
 }
 
+// maxAttributeNumberBytes is far longer than any number an attribute can hold.
+const maxAttributeNumberBytes = 1000
+
 func attributeValidationValue(value any) any {
 	switch value := value.(type) {
 	case jsontext.Value:
+		if len(value) > maxAttributeNumberBytes {
+			return string(value) // no attribute takes text here, so this is refused
+		}
 		n, err := strconv.ParseFloat(string(value), 64)
 		if err != nil {
 			return math.Copysign(math.MaxFloat64, n)
+		}
+		if n == 0 {
+			// Working out 1e-999999 exactly takes a number with a million digits.
+			mantissa, _, _ := strings.Cut(strings.ToLower(string(value)), "e")
+			if strings.ContainsAny(mantissa, "123456789") {
+				return math.Copysign(math.SmallestNonzeroFloat64, n)
+			}
+			return n
 		}
 		if rational, ok := new(big.Rat).SetString(string(value)); ok && !rational.IsInt() && math.Trunc(n) == n {
 			direction := math.Inf(1)
@@ -435,6 +434,8 @@ func mapArchiveSQLFailure(err error) error {
 	switch {
 	case apiErr.Status == http.StatusBadRequest && apiErr.Code == "query_error":
 		message = "the archive could not run this query; check the supported fields and try again"
+	case apiErr.Status == http.StatusBadRequest && apiErr.Code == "result_too_large":
+		message = query.ErrSQLResultTooLarge.Error()
 	case apiErr.Status == http.StatusTooManyRequests && apiErr.Code == "rate_limit_exceeded":
 		message = "too many archive requests; try again later"
 	case apiErr.Status == http.StatusServiceUnavailable && apiErr.Code == "engine_unavailable":
@@ -461,8 +462,8 @@ func mapInternalError(err error) error {
 			Message: local.Error(),
 		}
 	}
-	if privateErr, ok := errors.AsType[*internalError](err); ok {
-		slog.Error("MCP operation failed", "operation", privateErr.operation, "error", privateErr.cause)
+	if privateErr, ok := errors.AsType[*contract.InternalError](err); ok {
+		slog.Error("MCP operation failed", "operation", privateErr.Operation, "error", privateErr.Cause)
 	} else {
 		slog.Error("MCP operation failed with unclassified error", "error", err)
 	}
@@ -500,10 +501,10 @@ func newMCPServerWithPolicy(
 	opts ServeOptions,
 	allowWrites bool,
 	policy *invocationPolicy,
-	confirmationConfigs ...confirmationConfig,
+	confirmationConfigs ...contract.ConfirmationConfig,
 ) *sdkmcp.Server {
-	confirmation := confirmationConfig{manager: newConfirmationChallenges()}
-	if len(confirmationConfigs) > 0 && confirmationConfigs[0].manager != nil {
+	confirmation := contract.ConfirmationConfig{Manager: contract.NewConfirmationChallenges()}
+	if len(confirmationConfigs) > 0 && confirmationConfigs[0].Manager != nil {
 		confirmation = confirmationConfigs[0]
 	}
 	capabilities := &sdkmcp.ServerCapabilities{Tools: &sdkmcp.ToolCapabilities{}}
@@ -536,31 +537,31 @@ func newMCPServerWithPolicy(
 	bundledSkills().Register(s)
 
 	if opts.downloads == nil {
-		opts.downloads = &downloadCache{}
+		opts.downloads = &download.Cache{}
 	}
 	h := &handlers{
+		DelegatedOnly:        opts.DelegatedOnly,
+		Engine:               opts.Engine,
+		HybridSearcher:       opts.HybridSearcher,
+		SimilarSearcher:      opts.SimilarSearcher,
+		PersonFileSearcher:   opts.PersonFileSearcher,
+		HybridEngine:         opts.HybridEngine,
+		VectorCfg:            opts.VectorCfg,
+		Backend:              opts.Backend,
+		VisualSearcher:       opts.VisualSearcher,
 		embeddingStatus:      opts.EmbeddingStatus,
-		delegatedOnly:        opts.DelegatedOnly,
 		sensitiveConfirm:     opts.ConfirmSensitiveDrafts,
 		downloads:            opts.downloads,
-		engine:               opts.Engine,
 		archiveSQLQuerier:    opts.ArchiveSQLQuerier,
 		attachmentsDir:       opts.AttachmentsDir,
 		attachmentReader:     opts.AttachmentReader,
 		manifestSaver:        opts.ManifestSaver,
-		hybridSearcher:       opts.HybridSearcher,
-		similarSearcher:      opts.SimilarSearcher,
 		dataDir:              opts.DataDir,
 		mediaSearcher:        opts.MediaSearcher,
-		personFileSearcher:   opts.PersonFileSearcher,
 		peopleBackend:        opts.PeopleBackend,
 		directoryBackend:     opts.DirectoryBackend,
 		semanticPeople:       opts.SemanticPeopleBackend,
 		organizationBackend:  opts.OrganizationBackend,
-		hybridEngine:         opts.HybridEngine,
-		vectorCfg:            opts.VectorCfg,
-		backend:              opts.Backend,
-		visualSearcher:       opts.VisualSearcher,
 		savedViews:           opts.SavedViews,
 		meetings:             opts.Meetings,
 		calendar:             opts.Calendar,
@@ -633,8 +634,8 @@ func ServeWithOptions(ctx context.Context, opts ServeOptions) error {
 
 // ServeTransport creates an MCP server from opts and serves it on transport.
 func ServeTransport(ctx context.Context, opts ServeOptions, transport sdkmcp.Transport) error {
-	opts.downloads = &downloadCache{}
-	defer opts.downloads.close()
+	opts.downloads = &download.Cache{}
+	defer opts.downloads.Close()
 	if opts.DiscoverFamilies != nil {
 		opts.Families = opts.DiscoverFamilies(ctx)
 	}
@@ -656,8 +657,8 @@ func ServeHTTPWithOptions(ctx context.Context, opts ServeOptions, httpOpts HTTPO
 		}
 		defer func() { result = errors.Join(result, cleanup()) }()
 	}
-	opts.downloads = &downloadCache{}
-	defer opts.downloads.close()
+	opts.downloads = &download.Cache{}
+	defer opts.downloads.Close()
 	stdlibServer := newMCPHTTPServer(opts, httpOpts)
 	fmt.Fprintf(os.Stderr, "Starting MCP server on %s\n", httpOpts.Addr)
 
@@ -711,10 +712,10 @@ func NewHTTPHandler(opts ServeOptions, httpOpts HTTPOptions) (http.Handler, func
 
 func newHTTPHandlerWithPolicy(opts ServeOptions, httpOpts HTTPOptions, policy *invocationPolicy, daemonAuthenticated bool) (http.Handler, func()) {
 	if opts.downloads == nil {
-		opts.downloads = &downloadCache{}
+		opts.downloads = &download.Cache{}
 	}
-	confirmations := newConfirmationChallenges()
-	closeHandler := func() { opts.downloads.close(); confirmations.close() }
+	confirmations := contract.NewConfirmationChallenges()
+	closeHandler := func() { opts.downloads.Close(); confirmations.Close() }
 	// HTTP is stateless: bind confirmations to this listener's authenticated
 	// principal, not the retired Mcp-Session-Id header. The challenge store is
 	// private to this listener, including when it intentionally has no API key.
@@ -734,8 +735,8 @@ func newHTTPHandlerWithPolicy(opts ServeOptions, httpOpts HTTPOptions, policy *i
 				requestOpts.AllowCardDAVWrites = false
 				requestOpts.AllowCalendarWrites = false
 			}
-			server := newMCPServerWithPolicy(requestOpts, httpOpts.AllowWrites, policy, confirmationConfig{
-				manager: confirmations, sessionKey: confirmationKey, requireSessionKey: true,
+			server := newMCPServerWithPolicy(requestOpts, httpOpts.AllowWrites, policy, contract.ConfirmationConfig{
+				Manager: confirmations, SessionKey: confirmationKey, RequireSessionKey: true,
 			})
 			server.AddReceivingMiddleware(
 				requestCancellationMiddleware(r.Context()),
@@ -808,13 +809,13 @@ func bearerAuthHandler(apiKey string, next http.Handler) http.Handler {
 // agentToolPermission names the grant permission the daemon requires for a tool.
 func agentToolPermission(name string) (agentgrant.Permission, bool) {
 	switch name {
-	case ToolSearchMessages, ToolSearchMetadata, ToolSearchMessageBodies, ToolListMessages, ToolAggregate, ToolSearchByDomains, ToolListChanges:
+	case messages.ToolSearchMessages, messages.ToolSearchMetadata, messages.ToolSearchMessageBodies, messages.ToolListMessages, messages.ToolAggregate, messages.ToolSearchByDomains, ToolListChanges:
 		return agentgrant.PermissionSearchRead, true
-	case ToolGetMessage, ToolGetMessageRecords, ToolListThread, ToolSearchInMessage, ToolGetMeetingRecord, ToolSuggestMeetingLinks, ToolTimeline:
+	case messages.ToolGetMessage, ToolGetMessageRecords, ToolListThread, messages.ToolSearchInMessage, ToolGetMeetingRecord, ToolSuggestMeetingLinks, ToolTimeline:
 		return agentgrant.PermissionMessageRead, true
 	case ToolGetAttachment:
 		return agentgrant.PermissionAttachmentRead, true
-	case ToolGetStats:
+	case messages.ToolGetStats:
 		return agentgrant.PermissionStatsRead, true
 	case ToolArchiveMessage:
 		return agentgrant.PermissionMessageArchive, true

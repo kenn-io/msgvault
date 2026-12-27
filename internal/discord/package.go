@@ -14,8 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // PackageSummary describes actual committed snapshots, including partial runs.
@@ -132,6 +134,13 @@ func ImportPackage(ctx context.Context, st *store.Store, directory string) (summ
 			return summary, err
 		}
 		summary.Channels++
+		retention, err := roomretention.Tier(ctx, st, conversationID)
+		if err != nil {
+			return summary, err
+		}
+		if retention == conversationpolicy.Skip {
+			continue
+		}
 		err = reader.transcript(ctx, folder, func(record packageRecord) error {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -194,7 +203,7 @@ func ImportPackage(ctx context.Context, st *store.Store, directory string) (summ
 			}
 			_, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
 				SyncRunItem: resolution,
-				Message:     &store.Message{SourceID: source.ID, ConversationID: conversationID, SourceMessageID: record.ID, MessageType: "discord", SenderID: sql.NullInt64{Int64: sender, Valid: true}, IsFromMe: true, SentAt: sent, Snippet: sql.NullString{String: textutil.PrefixRunes(record.Contents, 200), Valid: record.Contents != ""}, SizeEstimate: int64(len(record.Contents))},
+				Message:     &store.Message{SourceID: source.ID, ConversationID: conversationID, SourceMessageID: record.ID, MessageType: "discord", SenderID: sql.NullInt64{Int64: sender, Valid: true}, IsFromMe: true, SentAt: sent, Snippet: sql.NullString{String: textcut.PrefixRunes(record.Contents, 200), Valid: record.Contents != ""}, SizeEstimate: int64(len(record.Contents))},
 				BodyText:    sql.NullString{String: record.Contents, Valid: true}, Metadata: &sql.NullString{String: string(messageMeta), Valid: true}, RawMIME: record.Raw, RawFormat: "discord_package_" + record.Format,
 				Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender}}, {Type: "to", ParticipantIDs: to}}, MIMEAttachmentReplacement: &writes, FTS: &store.FTSDoc{Body: record.Contents}, PreserveLabels: true,
 			})

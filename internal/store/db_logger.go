@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+	"go.kenn.io/kit/textcut"
 )
 
 // SQLLogOptions controls the store-level SQL logging behaviour.
@@ -111,6 +112,8 @@ type loggedDB struct {
 	*sql.DB
 
 	rebind func(string) string
+	// postgres makes every bound text value storable by PostgreSQL.
+	postgres bool
 }
 
 func newLoggedDB(db *sql.DB, rebind func(string) string) *loggedDB {
@@ -118,6 +121,18 @@ func newLoggedDB(db *sql.DB, rebind func(string) string) *loggedDB {
 		rebind = identityRebind
 	}
 	return &loggedDB{DB: db, rebind: rebind}
+}
+
+func newPostgresLoggedDB(db *sql.DB, rebind func(string) string) *loggedDB {
+	return &loggedDB{DB: db, rebind: rebind, postgres: true}
+}
+
+func (d *loggedDB) bind(query string, args []any) (string, []any) {
+	query = d.rebind(query)
+	if d.postgres && len(args) > 0 {
+		args = cleanPostgresArgs(query, args)
+	}
+	return query, args
 }
 
 func identityRebind(q string) string { return q }
@@ -140,7 +155,7 @@ func (d *loggedDB) Query(
 func (d *loggedDB) QueryContext(
 	ctx context.Context, query string, args ...any,
 ) (*loggedRows, error) {
-	query = d.rebind(query)
+	query, args = d.bind(query, args)
 	reqID := RequestIDFromContext(ctx)
 	start := time.Now()
 	rows, err := ReadDBContext(ctx, d.DB).QueryContext(ctx, query, args...) //nolint:rowserrcheck // caller owns rows.Err
@@ -169,7 +184,7 @@ func (d *loggedDB) QueryRow(
 func (d *loggedDB) QueryRowContext(
 	ctx context.Context, query string, args ...any,
 ) *sql.Row {
-	query = d.rebind(query)
+	query, args = d.bind(query, args)
 	start := time.Now()
 	row := ReadDBContext(ctx, d.DB).QueryRowContext(ctx, query, args...)
 	logStmtWith("queryrow", RequestIDFromContext(ctx), query, args, nil, time.Since(start))
@@ -188,7 +203,7 @@ func (d *loggedDB) Exec(
 func (d *loggedDB) ExecContext(
 	ctx context.Context, query string, args ...any,
 ) (sql.Result, error) {
-	query = d.rebind(query)
+	query, args = d.bind(query, args)
 	start := time.Now()
 	var executor contextQuerier = d.DB
 	if tx := writableSnapshot(ctx, d.DB); tx != nil {
@@ -224,7 +239,7 @@ func (d *loggedDB) BeginTx(
 	if err != nil {
 		return nil, err
 	}
-	return &loggedTx{Tx: tx, rebind: d.rebind, ctx: ctx}, nil
+	return &loggedTx{Tx: tx, rebind: d.rebind, postgres: d.postgres, ctx: ctx}, nil
 }
 
 // BeginManualTx opens a transaction on a checked-out *sql.Conn so PostgreSQL
@@ -242,6 +257,7 @@ func (d *loggedDB) BeginManualTx(ctx context.Context) (*loggedTx, error) {
 		manualConn:     conn,
 		ownsManualConn: true,
 		rebind:         d.rebind,
+		postgres:       d.postgres,
 		ctx:            ctx,
 	}, nil
 }
@@ -257,7 +273,8 @@ type loggedTx struct {
 	manualConn     *sql.Conn
 	ownsManualConn bool
 
-	rebind func(string) string
+	rebind   func(string) string
+	postgres bool
 	// ctx is the context BeginTx received; Commit does its own database work
 	// under it.
 	ctx context.Context
@@ -316,6 +333,10 @@ func (t *loggedTx) withPGXConn(fn func(*pgx.Conn) error) error {
 	})
 }
 
+func (t *loggedTx) bind(query string, args []any) (string, []any) {
+	return (&loggedDB{rebind: t.rebind, postgres: t.postgres}).bind(query, args)
+}
+
 // Exec rebinds before delegating. Transaction-scoped queries are
 // not individually logged — the per-tx duration from Store.withTx
 // gives enough signal.
@@ -329,7 +350,8 @@ func (t *loggedTx) Exec(
 func (t *loggedTx) ExecContext(
 	ctx context.Context, query string, args ...any,
 ) (sql.Result, error) {
-	return t.callerTransaction().ExecContext(ctx, t.rebind(query), args...)
+	query, args = t.bind(query, args)
+	return t.callerTransaction().ExecContext(ctx, query, args...)
 }
 
 // Query rebinds and returns *loggedRows so transactional
@@ -346,7 +368,7 @@ func (t *loggedTx) Query(
 func (t *loggedTx) QueryContext(
 	ctx context.Context, query string, args ...any,
 ) (*loggedRows, error) {
-	query = t.rebind(query)
+	query, args = t.bind(query, args)
 	reqID := RequestIDFromContext(ctx)
 	start := time.Now()
 	rows, err := t.callerTransaction().QueryContext(ctx, query, args...) //nolint:rowserrcheck // caller owns rows.Err
@@ -374,7 +396,8 @@ func (t *loggedTx) QueryRow(
 func (t *loggedTx) QueryRowContext(
 	ctx context.Context, query string, args ...any,
 ) *sql.Row {
-	return t.callerTransaction().QueryRowContext(ctx, t.rebind(query), args...)
+	query, args = t.bind(query, args)
+	return t.callerTransaction().QueryRowContext(ctx, query, args...)
 }
 
 // loggedRows wraps *sql.Rows so the timing log emitted for a
@@ -510,9 +533,7 @@ func logStmtWith(
 	switch {
 	case err != nil:
 		attrs = append(attrs, "error", err.Error())
-		if isBenignMigrationError(err) {
-			// Expected during idempotent migrations; don't
-			// spam WARN in the per-run log for every startup.
+		if errors.Is(err, context.Canceled) || isBenignMigrationError(err) {
 			slog.Debug("sql benign error", attrs...)
 		} else {
 			attrs = append(attrs, "args_shape", formatArgsShape(args))
@@ -630,10 +651,10 @@ func normalizeStmt(q string, maxChars int) string {
 	// Refuse the head+tail split if the budget can't carry both
 	// ends meaningfully; fall back to head-only truncation.
 	if maxChars <= len(sep)+8 {
-		return string(runes[:maxChars]) + "..."
+		return textcut.PrefixRunes(s, maxChars) + "..."
 	}
 	budget := maxChars - len(sep)
 	headLen := budget * 6 / 10
 	tailLen := budget - headLen
-	return string(runes[:headLen]) + sep + string(runes[len(runes)-tailLen:])
+	return textcut.PrefixRunes(s, headLen) + sep + string(runes[len(runes)-tailLen:])
 }

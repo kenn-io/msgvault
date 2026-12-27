@@ -93,7 +93,7 @@ func TestRepairMessageCommandRunsProductionRepairAndPrintsStableResult(t *testin
 	mock.Profile = &gmail.Profile{EmailAddress: fixture.Source.Identifier}
 	mock.AddMessage("gmail-42", testemail.NewMessage().
 		From("alice@example.com").To("bob@example.com").
-		Subject("Repaired subject").Body("Repaired body").Bytes(), []string{"INBOX"})
+		Subject("Repaired \u202esubject").Body("Repaired body").Bytes(), []string{"INBOX"})
 	command := newRepairMessageCmd(repairMessageCommandDeps{
 		isDaemonSubprocess: func() bool { return true },
 		openWritableStore: func() (*store.Store, func(), error) {
@@ -124,7 +124,7 @@ func TestRepairMessageCommandRunsProductionRepairAndPrintsStableResult(t *testin
 		t.Context(),
 		fixture.Store.Rebind(`SELECT subject FROM messages WHERE id = ?`), messageID,
 	).Scan(&subject))
-	assert.Equal("Repaired subject", subject)
+	assert.Equal("Repaired \u202esubject", subject)
 }
 
 func TestRepairMessageCommandPropagatesCacheRefreshFailure(t *testing.T) {

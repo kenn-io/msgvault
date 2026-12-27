@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/taskclient"
 )
 
@@ -81,14 +81,7 @@ func snapshot(value string) string {
 		}
 		return r
 	}, strings.TrimSpace(value))
-	if len(value) <= MaxSnapshotFieldBytes {
-		return value
-	}
-	value = value[:MaxSnapshotFieldBytes]
-	for !utf8.ValidString(value) {
-		value = value[:len(value)-1]
-	}
-	return value
+	return textcut.PrefixBytes(value, MaxSnapshotFieldBytes)
 }
 
 func Resolve(links []MailLink, identity MessageIdentity) []Match {

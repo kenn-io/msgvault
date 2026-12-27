@@ -11,9 +11,9 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"go.kenn.io/kit/packstore"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/contentverify"
@@ -413,13 +413,5 @@ func boundedError(err error) string {
 	// Storage errors can contain arbitrary path bytes. Keep the reason valid
 	// UTF-8 so JSON encoding cannot discard the report and its resume cursor.
 	message := strings.ToValidUTF8(fmt.Sprintf("read or close could not establish integrity: %v", err), "\uFFFD")
-	if len(message) <= maxReasonBytes {
-		return message
-	}
-	end := maxReasonBytes
-	// Preserve the byte budget without cutting through a multibyte character.
-	for !utf8.RuneStart(message[end]) {
-		end--
-	}
-	return message[:end]
+	return textcut.PrefixBytes(message, maxReasonBytes)
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -45,7 +44,7 @@ func newPersonAgendaCommand() *cobra.Command {
 			if jsonOutput {
 				return writeJSONOutput(cmd, result)
 			}
-			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			writer := newTableWriter(cmd.OutOrStdout())
 			_, _ = fmt.Fprintln(writer, "LIST\tREF\tSTATE\tPRIORITY\tTITLE")
 			for _, item := range result.Items {
 				priority := "-"

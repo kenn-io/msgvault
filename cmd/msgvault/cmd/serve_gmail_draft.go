@@ -93,14 +93,14 @@ func defaultGmailDraftClientFactory(ctx context.Context, source *store.Source) (
 	return draftClient, nil
 }
 
-func validateGmailSendAs(entries []gmail.SendAs, from string) error {
+func validateGmailSendAs(entries []gmail.SendAs, from string) (gmail.SendAs, error) {
 	for _, entry := range entries {
 		if store.EqualIdentifier(entry.Email, from) &&
 			(entry.Primary || strings.EqualFold(entry.VerificationStatus, "accepted")) {
-			return nil
+			return entry, nil
 		}
 	}
-	return draftReplyError("invalid_from", errors.New("--from is not a primary or accepted Gmail send-as identity"))
+	return gmail.SendAs{}, draftReplyError("invalid_from", errors.New("--from is not a primary or accepted Gmail send-as identity"))
 }
 
 type gmailDraftReplyOutput struct {
@@ -171,8 +171,22 @@ func (a *storeAPIAdapter) runGmailReplyDraft(
 	if err != nil {
 		return draftReplyError(gmailReadErrorCode(err), err)
 	}
-	if err := validateGmailSendAs(sendAs, reply.Parsed.From[0].Email); err != nil {
+	sender := reply.Parsed.From[0]
+	entry, err := validateGmailSendAs(sendAs, sender.Email)
+	if err != nil {
 		return err
+	}
+	if sender.Name == "" {
+		name := strings.TrimSpace(entry.DisplayName)
+		if name == "" {
+			name, err = sentDisplayName(ctx, a.store, target.source.ID, sender.Email)
+			if err != nil {
+				return draftReplyError("draft_read_failed", err)
+			}
+		}
+		if err := reply.SetSenderName(name); err != nil {
+			return draftReplyError("invalid_from", err)
+		}
 	}
 	// Only a reply joins an existing thread; compose and forward start one.
 	var threadID string
@@ -560,6 +574,7 @@ type gmailDraftLifecycleObservation struct {
 }
 
 type gmailDraftLifecycleOutput struct {
+	draftEnvelope
 	draftRecipientAdvisory
 
 	Status                           string                          `json:"status"`
@@ -676,10 +691,13 @@ func emitGmailDraftLifecycleOutput(
 		return nil
 	}
 	appendDraftLint(&output.draftRecipientAdvisory, intent.lint)
-	if intent.MetadataOnly {
+	if intent.withholdsContent(output.RawMIME, output.CandidateContent) {
 		output.Content = ""
 		output.RawMIME = ""
 		output.CandidateContent = ""
+	}
+	if intent.Operation == api.CLIRunDraftGetCommand && output.RawMIME != "" {
+		output.draftEnvelope = readDraftEnvelope(output.RawMIME)
 	}
 	if intent.JSON {
 		data, err := jsonv2.Marshal(output)
@@ -695,6 +713,7 @@ func emitGmailDraftLifecycleOutput(
 	fmt.Fprintf(&data, "status: %s\n", textutil.SanitizeTerminal(output.Status))
 	fmt.Fprintf(&data, "receipt (revision %d): %s\n", output.Revision,
 		textutil.SanitizeTerminal(formatGmailDraftLifecycleReceipt(output.Receipt)))
+	output.writeText(&data)
 	fmt.Fprintf(&data, "content:\n%s\n",
 		strings.TrimRight(textutil.SanitizeTerminalMultiline(output.Content), "\n"))
 	if output.PendingOperation != "" {
@@ -943,6 +962,7 @@ func (a *storeAPIAdapter) runDelegatedGmailDraftLifecycle(
 		return err
 	}
 	intent.MetadataOnly = !canReadContent
+	intent.WithholdVerification = !grant.HasPermission(agentgrant.PermissionVerificationRead)
 	return a.runCLIGmailDraftLifecycle(ctx, intent, draft, grant, emit)
 }
 

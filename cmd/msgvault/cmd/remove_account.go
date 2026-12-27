@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/circleback"
 	"go.kenn.io/msgvault/internal/config"
@@ -40,6 +40,9 @@ const (
 // removeAccountAfterCascadeHook pauses tests after the database mutation and
 // before the cache rebuild.
 var removeAccountAfterCascadeHook func()
+
+// buildCacheAfterRemoval is replaced in tests that do not check the cache.
+var buildCacheAfterRemoval = cachebuild.BuildLocked
 
 // removeAccountBeforeDiscordLifecycleLockHook lets tests observe that store
 // initialization has finished before the Discord credential lifecycle lock is
@@ -360,7 +363,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			removeAccountAfterCascadeHook()
 		}
 		fmt.Println("\nRebuilding analytics cache...")
-		_, refreshErr := cachebuild.BuildLocked(
+		_, refreshErr := buildCacheAfterRemoval(
 			cmd.Context(),
 			cfg.DatabaseDSN(),
 			cfg.AnalyticsDir(),
@@ -482,7 +485,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 				"Warning: could not check remaining beeper sources: %v\n", lerr,
 			)
 		} else if len(remaining) == 0 {
-			if err := beeper.DeleteToken(cfg.TokensDir()); err != nil {
+			if err := desktop.DeleteToken(cfg.TokensDir()); err != nil {
 				fmt.Fprintf(os.Stderr,
 					"Warning: could not remove Beeper token: %v\n", err,
 				)

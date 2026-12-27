@@ -25,6 +25,7 @@ func saveMessengerState(t *testing.T) func() {
 
 	prevCfg := cfg
 	prevLogger := logger
+	prevNoDefaultIdentity := importMessengerNoDefaultIdentity
 	prevMe := importMessengerMe
 	prevFormat := importMessengerFormat
 	prevLimit := importMessengerLimit
@@ -38,6 +39,7 @@ func saveMessengerState(t *testing.T) func() {
 	return func() {
 		cfg = prevCfg
 		logger = prevLogger
+		importMessengerNoDefaultIdentity = prevNoDefaultIdentity
 		importMessengerMe = prevMe
 		importMessengerFormat = prevFormat
 		importMessengerLimit = prevLimit
@@ -55,35 +57,46 @@ func saveMessengerState(t *testing.T) func() {
 func TestImportMessenger_JSON_EndToEnd(t *testing.T) {
 	markDaemonCLISubprocessForTest(t)
 
-	require := require.New(t)
-	assert := assert.New(t)
-	tmp := t.TempDir()
-	t.Cleanup(saveMessengerState(t))
-
 	fixture, err := filepath.Abs("../../../internal/fbmessenger/testdata/json_simple")
-	require.NoError(err)
+	require.NoError(t, err)
 
-	var stdout bytes.Buffer
-	rootCmd.SetOut(&stdout)
-	rootCmd.SetErr(io.Discard)
-	rootCmd.SetArgs([]string{
-		"--home", tmp,
-		"import-messenger",
-		"--me", "test.user@facebook.messenger",
-		fixture,
+	run := func(t *testing.T, home, me string) string {
+		t.Helper()
+		t.Cleanup(saveMessengerState(t))
+		var stdout bytes.Buffer
+		rootCmd.SetOut(&stdout)
+		rootCmd.SetErr(io.Discard)
+		rootCmd.SetArgs([]string{"--home", home, "import-messenger", "--me", me, fixture})
+		require.NoError(t, rootCmd.ExecuteContext(t.Context()), "import-messenger")
+		return stdout.String()
+	}
+
+	t.Run("matching me", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		tmp := t.TempDir()
+		out := run(t, tmp, "Test.User@facebook.messenger")
+		assert.Contains(out, "Import complete", "stdout missing Import complete")
+		assert.NotContains(out, "account remove")
+
+		st, err := store.Open(filepath.Join(tmp, "msgvault.db"))
+		require.NoError(err, "open store")
+		t.Cleanup(func() { _ = st.Close() })
+
+		var n int
+		require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages WHERE message_type='fbmessenger'").Scan(&n))
+		assert.Equal(4, n, "messages")
+		require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM participants WHERE LOWER(email_address)='test.user@facebook.messenger'").Scan(&n))
+		assert.Equal(1, n, "self participant count")
 	})
-	require.NoError(rootCmd.ExecuteContext(t.Context()), "import-messenger")
-	assert.Contains(stdout.String(), "Import complete", "stdout missing Import complete")
 
-	st, err := store.Open(filepath.Join(tmp, "msgvault.db"))
-	require.NoError(err, "open store")
-	t.Cleanup(func() { _ = st.Close() })
-
-	var n int
-	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages WHERE message_type='fbmessenger'").Scan(&n))
-	assert.Equal(4, n, "messages")
-	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM participants WHERE email_address='test.user@facebook.messenger'").Scan(&n))
-	assert.Equal(1, n, "self participant count")
+	t.Run("unmatched me warns before reimport", func(t *testing.T) {
+		out := run(t, t.TempDir(), "Wrong.Name@facebook.messenger")
+		assert.Contains(t, out, `no messages matched --me "Wrong.Name@facebook.messenger" (slug: "wrong.name")`)
+		assert.Contains(t, out, "'msgvault account remove --source-id <ID>' before importing")
+		assert.Contains(t, out, "both with this import's --home, --config, or --local flags")
+		assert.Contains(t, out, "Keep the account if --me is right")
+	})
 }
 
 func TestImportMessenger_HTML_EndToEnd(t *testing.T) {
@@ -164,7 +177,7 @@ func TestImportMessenger_FailuresSuggestRetry(t *testing.T) {
 	}
 }
 
-func TestImportMessengerRunsPostSourceMigrationWithoutMessengerIdentity(t *testing.T) {
+func TestImportMessengerRunsPostSourceMigrationWithMessengerIdentity(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	tmp := t.TempDir()
@@ -209,7 +222,8 @@ func TestImportMessengerRunsPostSourceMigrationWithoutMessengerIdentity(t *testi
 	assert.Equal("facebook_messenger", messengerSources[0].SourceType, "messenger source type")
 	messengerIDs, err := st.ListAccountIdentities(messengerSources[0].ID)
 	require.NoError(err, "ListAccountIdentities messenger")
-	assert.Empty(messengerIDs, "legacy email identities must not be written to the Messenger source")
+	require.Len(messengerIDs, 1)
+	assert.Equal(importMessengerMe, messengerIDs[0].Address, "only the Messenger handle belongs on this source")
 }
 
 func TestImportMessenger_MissingDir(t *testing.T) {

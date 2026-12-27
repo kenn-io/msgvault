@@ -123,6 +123,7 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 		}
 		if cycle == 1 && !overridden {
 			testServeRestartRejectsInvalidConfig(t, configPath, config, address, replaced)
+			config = strings.Replace(config, "[analytics]", invalidEnrichment+"\n[analytics]", 1)
 			require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
 		}
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, address+"/api/v1/daemon/restart", nil)
@@ -166,26 +167,22 @@ max_requests_per_day = 100`
 
 func testServeRestartRejectsInvalidConfig(t *testing.T, configPath, config, address string, replaced <-chan restartInvocation) {
 	t.Helper()
-	rejected := []struct{ name, old, updated, want, key string }{
-		{"port", "bind_addr = '127.0.0.1'", fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", freeTCPPort(t)), "server.api_port changed", ""},
-		{"bind", "bind_addr = '127.0.0.1'", "bind_addr = '0.0.0.0'", "server.bind_addr changed", ""},
-		{"server key", "api_key = 'test-restart-api-key'", "api_key_file = 'missing-key'", "server API key", ""},
-		{"log level", "[analytics]", "[log]\nlevel = 'loud'\n[analytics]", "invalid log level", ""},
-		{"sweep", "[people.sweep]\nenabled = false", invalidSweep, "invalid cron expression", ""},
-		{"activity", "[analytics]", "[activity]\nschedule = '0 2 * * ,'\n[analytics]", "invalid cron expression", ""},
-		{"enrichment schedule", "[analytics]", strings.Replace(invalidEnrichment, "enabled = true", "enabled = true\nschedule = '0 2 * * ,'", 1) + "\n[analytics]", "invalid cron expression", "01234567890123456789012345678901"},
-		{"vector", "[vector]\nenabled = false", "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = 'http://localhost:11434/v1/embeddings'\nmodel = 'test-model'\ndimension = 768", "without vector support", ""},
-		{"default CardDAV", "[analytics]", "[carddav]\nenabled = true\nschedule = '0 2 * * ,'\n[analytics]", "invalid cron expression", ""},
-		{"named CardDAV", "[analytics]", "[carddav_connections.work]\nenabled = true\nschedule = '0 2 * * ,'\n[analytics]", "invalid cron expression", ""},
-		{"short suppression key", "[analytics]", invalidEnrichment + "\n[analytics]", "at least 32 bytes", "short"},
-		{"unknown enrichment target", "[analytics]", invalidEnrichment + "\n[analytics]", "not present in catalog", "01234567890123456789012345678901"},
+	rejected := []struct{ name, old, updated, want string }{
+		{"port", "bind_addr = '127.0.0.1'", fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", freeTCPPort(t)), "server.api_port changed"},
+		{"bind", "bind_addr = '127.0.0.1'", "bind_addr = '0.0.0.0'", "server.bind_addr changed"},
+		{"server key", "api_key = 'test-restart-api-key'", "api_key_file = 'missing-key'", "server API key"},
+		{"log level", "[analytics]", "[log]\nlevel = 'loud'\n[analytics]", "invalid log level"},
+		{"sweep", "[people.sweep]\nenabled = false", invalidSweep, "invalid cron expression"},
+		{"activity", "[analytics]", "[activity]\nschedule = '0 2 * * ,'\n[analytics]", "invalid cron expression"},
+		{"vector", "[vector]\nenabled = false", "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = 'http://localhost:11434/v1/embeddings'\nmodel = 'test-model'\ndimension = 768", "without vector support"},
+		{"default CardDAV", "[analytics]", "[carddav]\nenabled = true\nschedule = '0 2 * * ,'\n[analytics]", "invalid cron expression"},
+		{"named CardDAV", "[analytics]", "[carddav_connections.work]\nenabled = true\nschedule = '0 2 * * ,'\n[analytics]", "invalid cron expression"},
 	}
 	for _, change := range rejected {
 		name := change.name
 		if name == "vector" && pgvector.Available() {
 			continue
 		}
-		t.Setenv("TEST_RESTART_SUPPRESSION_KEY", change.key)
 		updated := strings.Replace(config, change.old, change.updated, 1)
 		if name == "vector" {
 			updated = strings.Replace(updated, "[server]", "database_url = 'postgres://user:pass@localhost/example'\n[server]", 1)

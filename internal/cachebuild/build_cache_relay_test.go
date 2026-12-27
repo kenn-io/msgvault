@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/query"
+	queryanalytics "go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -40,8 +42,9 @@ func TestBuildCacheRelayedAuthors(t *testing.T) {
 	requirements.NoError(st.Close())
 	_, err = Build(t.Context(), path, analytics, false)
 	requirements.NoError(err)
-	engine, err := query.NewArchiveDuckDBEngine(t.Context(), analytics)
+	archive, err := query.NewArchiveDuckDBEngine(t.Context(), analytics)
 	requirements.NoError(err)
+	engine := &queryanalytics.Engine{DuckDBEngine: archive}
 	t.Cleanup(func() { _ = engine.Close() })
 	ids := make(map[int64]bool)
 	for _, login := range []string{"alice", "build[bot]"} {
@@ -76,7 +79,7 @@ func TestRefreshRelatedCacheStatsRelayedSender(t *testing.T) {
 		INSERT INTO sqlite_db.participants VALUES (1, 'author@example.test', 'example.test'), (2, 'other@example.test', 'example.test');
 		INSERT INTO sqlite_db.message_recipients VALUES (1, 1, 'from', 'relay@relay.test', true), (2, 2, 'from', 'old@old.test', false)`)
 	requirements.NoError(err)
-	state := query.CacheSyncState{LastMessageID: 2}
+	state := cachepub.CacheSyncState{LastMessageID: 2}
 	requirements.NoError(refreshRelatedCacheStats(t.Context(), db, &state, relatedChangeKinds{recipients: true}))
 	assertions.Equal(int64(2), state.Stats.UniqueSenders)
 	assertions.Equal(int64(2), state.Stats.UniqueDomains)

@@ -31,18 +31,19 @@ type RunSavedViewRequest struct {
 // presentation select. Exactly one of rows, groups, or files is populated,
 // named by result_kind.
 type RunSavedViewResponse struct {
-	SavedView              SavedView               `json:"saved_view"`
-	ResultKind             string                  `json:"result_kind" enum:"entries,groups,files"`
-	Rows                   []query.EntryRow        `json:"rows,omitempty"`
-	Groups                 []query.ExploreGroupRow `json:"groups,omitempty"`
-	Files                  []query.ExploreFileFact `json:"files,omitempty"`
-	TotalCount             *int64                  `json:"total_count,omitzero" nullable:"false"`
-	NextCursor             string                  `json:"next_cursor,omitempty"`
-	CacheRevision          string                  `json:"cache_revision"`
-	SearchProvenance       query.SearchProvenance  `json:"search_provenance"`
-	CandidateSnapshotID    string                  `json:"candidate_snapshot_id,omitempty"`
-	CandidatePoolSaturated bool                    `json:"candidate_pool_saturated,omitzero"`
-	SearchDeletionScope    string                  `json:"search_deletion_scope,omitempty"`
+	SavedView              SavedView                   `json:"saved_view"`
+	ResultKind             string                      `json:"result_kind" enum:"entries,groups,files"`
+	Rows                   []query.EntryRow            `json:"rows,omitempty"`
+	Groups                 []query.ExploreGroupRow     `json:"groups,omitempty"`
+	Files                  []query.ExploreFileFact     `json:"files,omitempty"`
+	ScopeCounts            []query.SavedViewScopeCount `json:"scope_counts,omitempty"`
+	TotalCount             *int64                      `json:"total_count,omitzero" nullable:"false"`
+	NextCursor             string                      `json:"next_cursor,omitempty"`
+	CacheRevision          string                      `json:"cache_revision"`
+	SearchProvenance       query.SearchProvenance      `json:"search_provenance"`
+	CandidateSnapshotID    string                      `json:"candidate_snapshot_id,omitempty"`
+	CandidatePoolSaturated bool                        `json:"candidate_pool_saturated,omitzero"`
+	SearchDeletionScope    string                      `json:"search_deletion_scope,omitempty"`
 }
 
 func registerRunSavedViewRoute(api huma.API) {
@@ -83,7 +84,8 @@ func (s *Server) handleRunSavedView(w http.ResponseWriter, r *http.Request) {
 		s.writeSavedViewError(w, err)
 		return
 	}
-	prepared, err := prepareSavedView(*view)
+	var sources savedViewSources
+	prepared, err := sources.prepare(r.Context(), s.savedViewStore, *view)
 	if err != nil {
 		s.writeSavedViewError(w, err)
 		return
@@ -167,11 +169,12 @@ func (s *Server) runSavedViewEntries(
 	predicate.Limit = request.Limit
 	predicate.Cursor = request.Cursor
 	var result ExploreHTTPResponse
-	if !s.dispatchSavedViewExplore(w, r, s.handleExplore, predicate, &result) {
+	counts, ok := s.dispatchSavedViewExplore(w, r, s.handleExplore, predicate, &result)
+	if !ok {
 		return RunSavedViewResponse{}, false
 	}
 	return RunSavedViewResponse{
-		ResultKind: string(savedview.ResultEntries), Rows: result.Rows, TotalCount: result.TotalCount,
+		ScopeCounts: counts, ResultKind: string(savedview.ResultEntries), Rows: result.Rows, TotalCount: result.TotalCount,
 		NextCursor: result.NextCursor, CacheRevision: result.CacheRevision,
 		SearchProvenance: result.SearchProvenance, CandidateSnapshotID: result.CandidateSnapshotID,
 		CandidatePoolSaturated: result.CandidatePoolSaturated, SearchDeletionScope: result.SearchDeletionScope,
@@ -191,12 +194,13 @@ func (s *Server) runSavedViewGroups(
 		body.Sort = []ExploreGroupSort{{Field: "key", Direction: "desc"}}
 	}
 	var result ExploreGroupsHTTPResponse
-	if !s.dispatchSavedViewExplore(w, r, s.handleExploreGroups, body, &result) {
+	counts, ok := s.dispatchSavedViewExplore(w, r, s.handleExploreGroups, body, &result)
+	if !ok {
 		return RunSavedViewResponse{}, false
 	}
 	total := result.TotalCount
 	return RunSavedViewResponse{
-		ResultKind: string(savedview.ResultGroups), Groups: result.Rows, TotalCount: &total,
+		ScopeCounts: counts, ResultKind: string(savedview.ResultGroups), Groups: result.Rows, TotalCount: &total,
 		NextCursor: result.NextCursor, CacheRevision: result.CacheRevision,
 		SearchProvenance: result.SearchProvenance, CandidateSnapshotID: result.CandidateSnapshotID,
 		SearchDeletionScope: result.SearchDeletionScope,
@@ -208,12 +212,13 @@ func (s *Server) runSavedViewFiles(
 ) (RunSavedViewResponse, bool) {
 	body := ExploreFilesHTTPRequest{Predicate: predicate, Cursor: request.Cursor, Limit: request.Limit}
 	var result ExploreFilesHTTPResponse
-	if !s.dispatchSavedViewExplore(w, r, s.handleExploreFiles, body, &result) {
+	counts, ok := s.dispatchSavedViewExplore(w, r, s.handleExploreFiles, body, &result)
+	if !ok {
 		return RunSavedViewResponse{}, false
 	}
 	total := result.TotalCount
 	return RunSavedViewResponse{
-		ResultKind: string(savedview.ResultFiles), Files: result.Files, TotalCount: &total,
+		ScopeCounts: counts, ResultKind: string(savedview.ResultFiles), Files: result.Files, TotalCount: &total,
 		NextCursor: result.NextCursor, CacheRevision: result.CacheRevision,
 		SearchProvenance: result.SearchProvenance, CandidateSnapshotID: result.CandidateSnapshotID,
 		SearchDeletionScope: result.SearchDeletionScope,
@@ -226,11 +231,11 @@ func (s *Server) runSavedViewFiles(
 // the same error contract as the Explore endpoint it executed.
 func (s *Server) dispatchSavedViewExplore(
 	w http.ResponseWriter, r *http.Request, handler http.HandlerFunc, body any, result any,
-) bool {
+) ([]query.SavedViewScopeCount, bool) {
 	encoded, err := json.Marshal(body, json.Deterministic(true))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "saved_view_run_failed", "Saved View request could not be encoded")
-		return false
+		return nil, false
 	}
 	internal := r.Clone(r.Context())
 	internal.Body = io.NopCloser(bytes.NewReader(encoded))
@@ -239,21 +244,33 @@ func (s *Server) dispatchSavedViewExplore(
 	handler(capture, internal)
 	if capture.status != http.StatusOK {
 		copyCapturedResponse(w, capture)
-		return false
+		return nil, false
 	}
 	if err := json.Unmarshal(capture.body.Bytes(), result); err != nil {
 		writeError(w, http.StatusInternalServerError, "saved_view_run_failed", "Saved View result could not be decoded")
-		return false
+		return nil, false
 	}
-	return true
+	return capture.scopeCounts, true
+}
+
+// Only a saved-view dispatch needs counts. Collect them alongside the
+// resolved query so they share its search candidates and live snapshot.
+func savedViewScopeCollector(w http.ResponseWriter, cursor string, search query.SearchSpec) func([]query.SavedViewScopeCount) {
+	capture, ok := w.(*capturedResponse)
+	if !ok || cursor != "" || search.CandidatePoolSaturated ||
+		(search.Mode != query.SearchNone && search.Mode != query.SearchFullText) {
+		return nil
+	}
+	return func(counts []query.SavedViewScopeCount) { capture.scopeCounts = counts }
 }
 
 // capturedResponse buffers one handler response so the Saved View run can
 // wrap a success payload or relay an error verbatim.
 type capturedResponse struct {
-	header http.Header
-	status int
-	body   bytes.Buffer
+	header      http.Header
+	status      int
+	body        bytes.Buffer
+	scopeCounts []query.SavedViewScopeCount
 }
 
 func (c *capturedResponse) Header() http.Header { return c.header }

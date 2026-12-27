@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -109,6 +110,21 @@ func TestSeededRelationshipTypeOrientationAndSymmetry(t *testing.T) {
 	assert.True(spouse.IsSymmetric)
 	assert.Equal(spouse.ForwardLabel, spouse.ReverseLabel)
 	assert.Nil(spouse.InverseTypeID, "a symmetric type is its own inverse")
+}
+
+func TestEnsureSeededRelationshipTypesNeedsNoWriterWhenCurrent(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewSQLiteTestStore(t)
+
+	writer, err := st.DB().BeginTx(t.Context(), nil)
+	require.NoError(err)
+	defer func() { require.NoError(writer.Rollback()) }()
+	_, err = writer.ExecContext(t.Context(), "UPDATE relationship_types SET revision = revision WHERE slug = 'parent'")
+	require.NoError(err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	require.NoError(st.EnsureSeededRelationshipTypesContext(ctx))
 }
 
 func TestEnsureSeededRelationshipTypesIsIdempotentAndPreservesLabelEdits(t *testing.T) {
@@ -403,6 +419,9 @@ func TestEnsureSeededRelationshipTypesRepairsInverseDriftWithRevision(t *testing
 	corrupted, err := f.Store.GetRelationshipTypeContext(ctx, parent.ID)
 	require.NoError(err)
 	require.Nil(corrupted.InverseTypeID)
+	person := createEnvelopePerson(t, f.Store, "alice@example.com")
+	before, err := f.Store.LoadPersonVCardSnapshotContext(ctx, person.ID)
+	require.NoError(err)
 
 	require.NoError(f.Store.EnsureSeededRelationshipTypes())
 
@@ -412,6 +431,9 @@ func TestEnsureSeededRelationshipTypesRepairsInverseDriftWithRevision(t *testing
 	assert.Equal(child.ID, *repaired.InverseTypeID)
 	assert.Equal(corrupted.Revision+1, repaired.Revision)
 	assert.NotEqual(corrupted.UpdatedAt, repaired.UpdatedAt)
+	after, err := f.Store.LoadPersonVCardSnapshotContext(ctx, person.ID)
+	require.NoError(err)
+	assert.Equal(before.ProjectionRevision+1, after.ProjectionRevision)
 
 	require.NoError(f.Store.EnsureSeededRelationshipTypes())
 	settled, err := f.Store.GetRelationshipTypeContext(ctx, parent.ID)

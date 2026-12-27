@@ -104,3 +104,84 @@ kind = "exa"
 		})
 	}
 }
+
+func TestEditConfigRejectsOnlyAddedEnrichmentProblems(t *testing.T) {
+	requirements := require.New(t)
+	path := filepath.Join(t.TempDir(), "config.toml")
+	broken := func(name string) string {
+		return `[[people.enrichment.providers]]
+name = "` + name + `"
+kind = "exa"
+enabled = true
+allowed_identifiers = ["name"]
+target_keys = ["attribute:bio"]
+retention_posture = "zero_retention"
+training_posture = "no_training"
+refresh_interval = "24h"
+max_requests_per_run = 20
+max_requests_per_day = 0
+`
+	}
+	requirements.NoError(os.WriteFile(path, []byte(broken("a")+broken("b")), 0o600))
+	before, err := ReadConfigFile(path)
+	requirements.NoError(err)
+
+	unrelated, err := EditConfigFile(path, before.ETag, []Edit{{Key: "sync.rate_limit_qps", Value: 3}})
+	requirements.NoError(err)
+
+	_, err = EditConfigFile(path, unrelated.ETag, []Edit{{Key: "people.enrichment.enabled", Value: true}})
+	requirements.ErrorIs(err, ErrInvalidConfigCandidate)
+	requirements.ErrorContains(err, "max_requests_per_day")
+
+	loaded, err := LoadConfigFile(unrelated, "")
+	requirements.NoError(err)
+	for key, value := range map[string]any{"schedule": "bad", "batch_size": -1} {
+		_, err = EditConfigFile(path, unrelated.ETag, []Edit{{Key: "people.enrichment." + key, Value: value}})
+		requirements.ErrorContains(err, key)
+	}
+	reserved := loaded.People.Enrichment.Providers[1]
+	reserved.Name, reserved.Enabled = "suppression", false
+	_, err = EditPersonEnrichmentProvider(path, unrelated.ETag, "suppression", reserved)
+	requirements.ErrorIs(err, ErrInvalidConfigCandidate)
+
+	stillBroken := loaded.People.Enrichment.Providers[1]
+	stillBroken.MaxRequestsPerDay = -1
+	_, err = EditPersonEnrichmentProvider(path, unrelated.ETag, "b", stillBroken)
+	requirements.ErrorIs(err, ErrInvalidConfigCandidate)
+
+	repaired := loaded.People.Enrichment.Providers[0]
+	repaired.MaxRequestsPerDay = 100
+	written, err := EditPersonEnrichmentProvider(path, unrelated.ETag, "a", repaired)
+	requirements.NoError(err)
+
+	// Rolling the repair back restores the broken settings.
+	_, err = RestoreConfigFile(path, written, unrelated)
+	requirements.NoError(err)
+}
+
+func TestEditPersonEnrichmentProviderKeepsOneEnabledWithoutSuppressionKey(t *testing.T) {
+	requirements := require.New(t)
+	path := filepath.Join(t.TempDir(), "config.toml")
+	requirements.NoError(os.WriteFile(path, []byte(`[people.enrichment]
+enabled = true
+
+[[people.enrichment.providers]]
+name = "a"
+kind = "exa"
+enabled = true
+allowed_identifiers = ["name"]
+target_keys = ["attribute:bio"]
+`), 0o600))
+	before, err := ReadConfigFile(path)
+	requirements.NoError(err)
+
+	loaded, err := LoadConfigFile(before, "")
+	requirements.NoError(err)
+	off := loaded.People.Enrichment.Providers[0]
+	off.Enabled = false
+	_, err = EditPersonEnrichmentProvider(path, before.ETag, "a", off)
+	requirements.ErrorIs(err, ErrInvalidConfigCandidate)
+
+	_, err = EditConfigFile(path, before.ETag, []Edit{{Key: "people.enrichment.enabled", Value: false}})
+	requirements.NoError(err)
+}

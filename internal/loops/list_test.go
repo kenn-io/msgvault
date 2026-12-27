@@ -219,6 +219,70 @@ func TestListRecomputesNonbreakingSpaceRequestCachedAsAStatement(t *testing.T) {
 	assert.Equal(t, id, result.Loops[0].Anchor.ID)
 }
 
+func TestListAutomaticReplyKeepsRequestOpen(t *testing.T) {
+	const (
+		notice       = "I am out of the office until Monday."
+		displayed    = "Your message was displayed."
+		reportHeader = "MIME-Version: 1.0\r\nContent-Type: multipart/report; report-type=disposition-notification; boundary=part\r\n"
+		mixedHeader  = "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=part\r\n"
+		receiptPart  = "--part\r\nContent-Type: message/disposition-notification\r\n\r\n" +
+			"Final-Recipient: rfc822; " + alex + "\r\n" +
+			"Disposition: manual-action/MDN-sent-manually; displayed\r\n--part--"
+	)
+	withReceipt := func(text string) string {
+		return "--part\r\nContent-Type: text/plain\r\n\r\n" + text + "\r\n" + receiptPart
+	}
+	for _, tc := range []struct {
+		name, header, body string
+		content            string // MIME content, when it differs from body
+		oldEvidence        bool
+		settles            bool
+	}{
+		{name: "X-Autoreply", header: "X-Autoreply: yes\r\n", body: notice},
+		{name: "X-Autoreply cached as a reply", header: "X-Autoreply: yes\r\n", body: notice, oldEvidence: true},
+		{name: "X-Autoreply denied", header: "X-Autoreply: no\r\n", body: "I will send it on Monday.", settles: true},
+		{name: "read receipt", header: reportHeader, body: displayed, content: withReceipt(displayed)},
+		{name: "read receipt cached as a reply", header: reportHeader, body: displayed, content: withReceipt(displayed), oldEvidence: true},
+		{name: "human reply with a receipt attached", header: mixedHeader, body: "I will send it on Monday.", content: withReceipt("I will send it on Monday."), settles: true},
+		{name: "human reply", body: "I will send it on Monday.", settles: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			f := storetest.New(t)
+			request := f.PersistEmail(storetest.EmailSpec{Thread: "proposal", From: me, To: []string{alex}, Subject: "Proposal", Body: "Can you send the revised proposal?", SentAt: ago(5 * day)})
+			before := list(t, f, loops.Options{})
+			require.Len(before.Loops, 1)
+			require.Equal(request, before.Loops[0].Anchor.ID)
+
+			content := tc.content
+			if content == "" {
+				content = tc.body
+			}
+			reply := f.PersistEmail(storetest.EmailSpec{Thread: "proposal", From: alex, To: []string{me}, Subject: "Re: Proposal", Body: tc.body, SentAt: ago(4 * day),
+				Raw: "From: " + alex + "\r\nTo: " + me + "\r\n" + tc.header + "Subject: Re: Proposal\r\n\r\n" + content + "\r\n"})
+
+			// MIME evidence version 5 ignored X-Autoreply and read receipts. A
+			// list must replace those retained facts instead of reusing them.
+			if tc.oldEvidence {
+				const previousVersion = loops.EvidenceRuleVersionForTest<<20 | preprocess.LoopEvidenceTextVersion<<10 | 5
+				_, token, hit, err := f.Store.LoopMessageEvidenceContext(t.Context(), reply, previousVersion)
+				require.NoError(err)
+				require.False(hit)
+				require.NoError(f.Store.SaveLoopMessageEvidenceContext(t.Context(), reply, previousVersion, token, store.LoopMessageEvidence{}))
+			}
+
+			after := list(t, f, loops.Options{})
+			if tc.settles {
+				require.Empty(after.Loops)
+				return
+			}
+			require.Len(after.Loops, 1)
+			assert.Equal(t, request, after.Loops[0].Anchor.ID)
+			assert.Equal(t, loops.AwaitingReply, after.Loops[0].Kind)
+		})
+	}
+}
+
 func TestListUsesStoredMIMEForAttachmentOnlyRepliesWithoutAttachmentRows(t *testing.T) {
 	const pdfOriginal = "MIME-Version: 1.0\r\n" +
 		"Content-Type: multipart/mixed; boundary=proof\r\n\r\n" +
@@ -582,6 +646,14 @@ func TestDoneAcceptsWhatListShows(t *testing.T) {
 	}
 }
 
+func TestWarmChecksNoReplyMail(t *testing.T) {
+	f := storetest.New(t)
+	f.PersistEmail(storetest.EmailSpec{From: "no-reply@example.test", To: []string{me}, Body: "Receipt.", SentAt: ago(5 * day)})
+	assert.True(t, list(t, f, loops.Options{}).Unchecked)
+	require.NoError(t, loops.Warm(t.Context(), f.Store, 0))
+	assert.False(t, list(t, f, loops.Options{}).Unchecked)
+}
+
 func TestListCountsUnreadableOriginals(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -755,7 +827,7 @@ func TestColdListIncludesOldestEligibleLoopBeforeEvidenceCap(t *testing.T) {
 	assert.Equal(oldest, result.Loops[0].Anchor.ID, "the first partial response must include the oldest eligible question")
 }
 
-func addChatQuestion(t *testing.T, f *storetest.Fixture, id, kind string, outgoing bool, metadata string) int64 {
+func addChatQuestion(t *testing.T, f *storetest.Fixture, id string, outgoing bool, metadata string) int64 {
 	t.Helper()
 	require := require.New(t)
 
@@ -773,7 +845,7 @@ func addChatQuestion(t *testing.T, f *storetest.Fixture, id, kind string, outgoi
 	}
 	message, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
 		Message: &store.Message{
-			SourceID: f.Source.ID, ConversationID: chat, MessageType: kind, SourceMessageID: id,
+			SourceID: f.Source.ID, ConversationID: chat, MessageType: "telegram", SourceMessageID: id,
 			SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: ago(5 * day), Valid: true},
 		},
 		BodyText: sql.NullString{String: "Can you send me your bank details today?", Valid: true},
@@ -787,7 +859,7 @@ func TestListChatDoesNotReadMIMEOriginal(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := storetest.New(t)
-	question := addChatQuestion(t, f, "chat-question", "whatsapp", false, "{}")
+	question, _ := f.PersistChatQuestion("whatsapp", ago(5*day), "")
 	counted := &countingStore{Store: f.Store}
 
 	result, err := loops.List(t.Context(), counted, loops.Options{}, now)
@@ -823,9 +895,33 @@ func TestListIgnoresAutomaticRepliesAndReactions(t *testing.T) {
 	}
 }
 
+func TestListChatDeletionMarker(t *testing.T) {
+	for _, provider := range []string{"whatsapp", "slack"} {
+		t.Run(provider, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			f := storetest.New(t)
+			question, reply := f.PersistChatQuestion(provider, ago(5*day), "You deleted this message.")
+			// Version 5 counted the deletion notice as a substantive reply.
+			const previousVersion = 5<<20 | preprocess.LoopEvidenceTextVersion<<10 | mime.AutomationEvidenceVersion
+			_, token, _, err := f.Store.LoopMessageEvidenceContext(t.Context(), reply, previousVersion)
+			require.NoError(err)
+			require.NoError(f.Store.SaveLoopMessageEvidenceContext(t.Context(), reply, previousVersion, token, store.LoopMessageEvidence{}))
+			result, err := loops.List(t.Context(), f.Store, loops.Options{}, now)
+			require.NoError(err)
+			if provider == "slack" {
+				assert.Empty(result.Loops)
+				return
+			}
+			require.Len(result.Loops, 1)
+			assert.Equal(question, result.Loops[0].Anchor.ID)
+		})
+	}
+}
+
 func TestListPriorImportedTelegramHistory(t *testing.T) {
 	f := storetest.New(t)
-	id := addChatQuestion(t, f, "imported", "telegram", false, `{"forwarded_from":"Ann"}`)
+	id := addChatQuestion(t, f, "imported", false, `{"forwarded_from":"Ann"}`)
 	msg := tg.Message{ID: 1, PeerID: &tg.PeerUser{UserID: 2}, Message: "Can you send me your bank details today?"}
 	msg.SetFwdFrom(tg.MessageFwdHeader{Imported: true, FromName: "Ann"})
 	var buf bin.Buffer
@@ -841,9 +937,9 @@ func TestListIgnoresForwardedTelegramQuestions(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
 	const forwarded = `{"forwarded_from":"Channel"}`
-	addChatQuestion(t, f, "incoming", "telegram", false, forwarded)
-	addChatQuestion(t, f, "outgoing", "telegram", true, forwarded)
-	direct := addChatQuestion(t, f, "direct", "telegram", false, "{}")
+	addChatQuestion(t, f, "incoming", false, forwarded)
+	addChatQuestion(t, f, "outgoing", true, forwarded)
+	direct := addChatQuestion(t, f, "direct", false, "{}")
 
 	result := list(t, f, loops.Options{})
 	require.Len(result.Loops, 1)

@@ -68,3 +68,8 @@ func TestSafeMCPErrorHidesUnknownDaemonCodeAndMessage(t *testing.T) {
 	require.Error(t, err)
 	require.EqualError(t, err, "daemon request failed (400)")
 }
+
+func TestSafeMCPErrorHidesUntranslatedTaskRejection(t *testing.T) {
+	err := SafeMCPError(&APIError{Status: 422, Code: "task_request_rejected", Message: "private detail"})
+	require.EqualError(t, err, "daemon request failed (422)")
+}

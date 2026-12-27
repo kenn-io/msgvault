@@ -72,6 +72,9 @@ const (
 	// maxBaseExpansionBytes bounds what resolving a document's URLs against
 	// its xml:base may cost while gofeed parses it.
 	maxBaseExpansionBytes = 8 * DefaultMaxFeedBytes
+	// maxElementDepth is far deeper than any real feed. gofeed calls itself for
+	// each nested element, and running out of stack ends the whole daemon.
+	maxElementDepth = 1000
 )
 
 // baseResolvedAttributes are the attributes gofeed resolves against
@@ -82,8 +85,9 @@ var baseResolvedAttributes = map[string]bool{
 	"scheme": true, "src": true, "uri": true, "usemap": true,
 }
 
-// checkBaseExpansion refuses a document whose xml:base would make gofeed
-// allocate more than maxBaseExpansionBytes. While it parses, before any
+// checkFeedDocument refuses a document that is nested too deeply, or whose
+// xml:base would make gofeed allocate more than maxBaseExpansionBytes. While
+// it parses, before any
 // limit of ours applies, gofeed resolves against the xml:base in scope each
 // URI attribute, each URI element's text, and each URL attribute of HTML in
 // an element's text. A long base and many short references can turn a small
@@ -91,7 +95,7 @@ var baseResolvedAttributes = map[string]bool{
 // at most as long as its base and its reference together, and each '<' in
 // an element's text starts at most one HTML tag, which resolves at most one
 // URL per attribute name.
-func checkBaseExpansion(body []byte) error {
+func checkFeedDocument(body []byte) error {
 	d := newFeedDecoder(body)
 	bases := []int{0} // per open element, the length bound of its xml:base
 	total := int64(0)
@@ -110,7 +114,9 @@ func checkBaseExpansion(body []byte) error {
 					base += len(attr.Value)
 				}
 			}
-			bases = append(bases, base)
+			if bases = append(bases, base); len(bases) > maxElementDepth {
+				return fmt.Errorf("%w: elements are nested more than %d deep", ErrFeedTooLarge, maxElementDepth)
+			}
 			if base == 0 {
 				continue
 			}

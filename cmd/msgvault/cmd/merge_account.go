@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/accountops"
@@ -50,6 +51,15 @@ func newMergeAccountCmd() *cobra.Command {
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Source %d into %d: %d messages moved, %d duplicates hidden, %d ambiguous matches preserved (dry-run: %t, already merged: %t)\n", result.FromSourceID, result.IntoSourceID, result.MessagesMoved, result.DuplicatesHidden, result.AmbiguousMatches, result.DryRun, result.AlreadyMerged)
 			if err != nil {
 				return fmt.Errorf("write merge report: %w", err)
+			}
+			if len(result.AgentTokensEnded) > 0 {
+				notice := "Ended agent tokens that would have gained the merged messages: %s. Issue new ones to allow that.\n"
+				if result.DryRun {
+					notice = "The merge will end these agent tokens, because it would give them more messages: %s\n"
+				}
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), notice, textutil.SanitizeTerminal(strings.Join(result.AgentTokensEnded, ", "))); err != nil {
+					return fmt.Errorf("write merge report: %w", err)
+				}
 			}
 			if !result.DryRun && !result.AlreadyMerged && result.MessagesMoved > 0 {
 				client, lookupErr := st.GeneratedClient()

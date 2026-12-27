@@ -139,6 +139,7 @@ func (m *Model) loadTextConversationPages(through int) tea.Cmd {
 			complete = complete && len(convs) == fetched
 			stats, _ := te.GetTextStats(ctx, query.TextStatsOptions{
 				SourceID: filter.SourceID,
+				Drill:    filter.Drill(),
 			})
 			return textConversationsLoadedMsg{
 				conversations: convs, stats: stats, complete: complete,
@@ -176,6 +177,7 @@ func (m *Model) loadTextAggregate() tea.Cmd {
 				SortField:     filter.SortField,
 				SortDirection: filter.SortDirection,
 				Limit:         defaultAggregateLimit,
+				Drill:         filter.Drill(),
 			}
 			rows, err := te.TextAggregate(ctx, vt, opts)
 			if err != nil {
@@ -186,6 +188,7 @@ func (m *Model) loadTextAggregate() tea.Cmd {
 			}
 			stats, _ := te.GetTextStats(ctx, query.TextStatsOptions{
 				SourceID: filter.SourceID,
+				Drill:    filter.Drill(),
 			})
 			return textAggregateLoadedMsg{
 				rows: rows, stats: stats, requestID: requestID,

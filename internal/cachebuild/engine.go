@@ -8,22 +8,23 @@ import (
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func OpenDaemonDuckDBEngine(ctx context.Context, c *config.Config, s *store.Store) (*query.DuckDBEngine, error) {
+func OpenDaemonDuckDBEngine(ctx context.Context, c *config.Config, s *store.Store) (*analytics.Engine, error) {
 	return openDuckDBEngineWithOptions(ctx, c, s, daemonDuckDBOptions)
 }
 
 // OpenRequestDuckDBEngine opens a temporary engine for one SQL request.
-func OpenRequestDuckDBEngine(ctx context.Context, c *config.Config, s *store.Store) (*query.DuckDBEngine, error) {
+func OpenRequestDuckDBEngine(ctx context.Context, c *config.Config, s *store.Store) (*analytics.Engine, error) {
 	return openDuckDBEngineWithOptions(ctx, c, s, RequestDuckDBOptions)
 }
 
 func openDuckDBEngineWithOptions(
 	ctx context.Context, c *config.Config, s *store.Store,
 	engineOptions func(*config.Config) (query.DuckDBOptions, error),
-) (*query.DuckDBEngine, error) {
+) (*analytics.Engine, error) {
 	if c == nil || s == nil {
 		return nil, errors.New("daemon DuckDB engine unavailable")
 	}
@@ -33,7 +34,7 @@ func openDuckDBEngineWithOptions(
 	}
 	options.PolicyStore = s
 	options.ConversationPolicyRevision = s.ConversationPolicyRevision
-	return query.NewDuckDBEngine(ctx, c.AnalyticsDir(), c.DatabaseDSN(), s.DB(), options)
+	return analytics.Open(ctx, c.AnalyticsDir(), c.DatabaseDSN(), s.DB(), options)
 }
 
 func daemonDuckDBOptions(c *config.Config) (query.DuckDBOptions, error) {

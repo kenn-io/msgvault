@@ -14,7 +14,9 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/netguard"
 	"go.kenn.io/msgvault/internal/oauth"
+	apiclient "go.kenn.io/msgvault/pkg/client"
 )
 
 var (
@@ -207,7 +209,13 @@ func (e *tokenExporter) addAccount(ctx context.Context, baseURL, apiKey, email s
 }
 
 func runExportToken(cmd *cobra.Command, args []string) error {
-	return runExportTokenWithClient(cmd, args, &http.Client{Timeout: 30 * time.Second})
+	return runExportTokenWithClient(cmd, args, &http.Client{Timeout: 30 * time.Second, CheckRedirect: apiclient.RefuseRedirect})
+}
+
+func sameServer(a, b string) bool {
+	left, leftErr := url.Parse(a)
+	right, rightErr := url.Parse(b)
+	return leftErr == nil && rightErr == nil && netguard.SameOrigin(left, right)
 }
 
 func runExportTokenWithClient(cmd *cobra.Command, args []string, client *http.Client) error {
@@ -229,6 +237,14 @@ func runExportTokenWithClient(cmd *cobra.Command, args []string, client *http.Cl
 	helperRemote := len(cfg.Remote.CredentialProvider) > 0
 	if helperRemote && (exportTokenTo == "" || exportTokenAPIKey == "") {
 		return errors.New("the remote uses a credential_provider, which cannot upload tokens; pass --to and --api-key for the server's owner key")
+	}
+	// Another server must not receive the configured remote's key.
+	otherServer := exportTokenTo != "" && cfg.Remote.URL != "" && !sameServer(exportTokenTo, cfg.Remote.URL)
+	if otherServer && exportTokenAPIKey == "" && !cfg.Remote.KeyFromEnvironment() {
+		if state.options.remoteName != "" {
+			return errors.New("--to names a different server from the selected remote; pass its key with --api-key")
+		}
+		return errors.New("--to names a different server from [remote] url; pass its key with --api-key or MSGVAULT_REMOTE_API_KEY")
 	}
 	apiKey := exportTokenAPIKey
 	persistInlineKey := apiKey != ""
@@ -258,7 +274,7 @@ func runExportTokenWithClient(cmd *cobra.Command, args []string, client *http.Cl
 		stderr:        os.Stderr,
 	}
 
-	allowInsecure := cfg.Remote.AllowInsecure
+	allowInsecure := cfg.Remote.AllowInsecure && !otherServer
 	if cmd.Flags().Changed("allow-insecure") {
 		allowInsecure = exportAllowInsecure
 	}

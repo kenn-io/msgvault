@@ -156,7 +156,7 @@ func (s *Store) FilenameSuggestionRowsContext(ctx context.Context, ids []int64, 
 	}
 	conditions, scopeArgs := s.filenameScopeConditions(scope)
 	args = append(args, scopeArgs...)
-	mime := filemeta.MIMEFamilySQL("a.mime_type")
+	mime := filemeta.MIMEFamilySQL("a.mime_type", "a.filename")
 	roots := `FROM attachments a JOIN messages m ON m.id=a.message_id JOIN conversations c ON c.id=m.conversation_id`
 	if s.IsPostgreSQL() {
 		values := make([]string, len(ids))
@@ -292,7 +292,7 @@ func (s *Store) filenameScopeConditions(scope FilenameSuggestionScope) ([]string
 		args = append(args, scope.Before.UTC())
 	}
 	if len(scope.MIMEFamilies) > 0 {
-		conditions = append(conditions, "("+filemeta.MIMEFamilySQL("a.mime_type")+") IN ("+placeholders(len(scope.MIMEFamilies))+")")
+		conditions = append(conditions, "("+filemeta.MIMEFamilySQL("a.mime_type", "a.filename")+") IN ("+placeholders(len(scope.MIMEFamilies))+")")
 		for _, family := range scope.MIMEFamilies {
 			args = append(args, family)
 		}

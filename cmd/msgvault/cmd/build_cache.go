@@ -20,6 +20,8 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/cacheops"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
+	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -114,9 +116,9 @@ func requestedBuildCacheMode(full, auto, derived, scheduledAuto bool) (buildCach
 }
 
 func runBuildCacheHTTP(cmd *cobra.Command, fullRebuild bool) error {
-	intent := startupCacheBuildIntentDefault
+	intent := daemonanalytics.IntentDefault
 	if fullRebuild {
-		intent = startupCacheBuildIntentFull
+		intent = daemonanalytics.IntentFull
 	}
 	st, info, err := openHTTPStoreWithStartupCacheIntent(cmd.Context(), intent)
 	if err != nil {
@@ -125,26 +127,26 @@ func runBuildCacheHTTP(cmd *cobra.Command, fullRebuild bool) error {
 	defer func() { _ = st.Close() }()
 	if info.StartedLocalDaemon {
 		switch info.StartupCacheBuildOutcome {
-		case startupCacheBuildOutcomeFulfilled:
+		case daemonanalytics.OutcomeFulfilled:
 			_, writeErr := fmt.Fprintln(cmd.OutOrStdout(),
 				"Cache build complete. The daemon is running and using the analytics cache.")
 			if writeErr != nil {
 				return fmt.Errorf("write build-cache completion: %w", writeErr)
 			}
 			return nil
-		case startupCacheBuildOutcomeFailed:
+		case daemonanalytics.OutcomeFailed:
 			return fmt.Errorf(
 				"analytics cache build failed during daemon startup; "+
 					"the daemon is running with live SQL\nLogs: %s",
 				info.DaemonLogPath,
 			)
-		case startupCacheBuildOutcomeFatal:
+		case daemonanalytics.OutcomeFatal:
 			return fmt.Errorf(
 				"analytics cache build failed during required DuckDB initialization; "+
 					"the daemon is shutting down\nLogs: %s",
 				info.DaemonLogPath,
 			)
-		case startupCacheBuildOutcomeNone, startupCacheBuildOutcomeUnconsumed:
+		case daemonanalytics.OutcomeNone, daemonanalytics.OutcomeUnconsumed:
 		}
 	}
 
@@ -357,10 +359,10 @@ func printCacheStats(out io.Writer, errOut io.Writer, stats *cacheops.CacheStats
 				return err
 			}
 		}
-		if err := writeCacheStatsLine(out, "  Total size:        %.1f MB\n", float64(stats.TotalSizeBytes)/1024/1024); err != nil {
+		if err := writeCacheStatsLine(out, "  Total size:        %s\n", export.FormatBytesLong(stats.TotalSizeBytes)); err != nil {
 			return err
 		}
-		if err := writeCacheStatsLine(out, "  Attachment size:   %.1f MB\n", float64(stats.AttachmentSizeBytes)/1024/1024); err != nil {
+		if err := writeCacheStatsLine(out, "  Attachment size:   %s\n", export.FormatBytesLong(stats.AttachmentSizeBytes)); err != nil {
 			return err
 		}
 		if stats.LastSyncAt != nil {
@@ -388,38 +390,17 @@ func writeCacheStatsLine(w io.Writer, format string, args ...any) error {
 	return nil
 }
 
+// buildCacheAfterWrite is replaced in tests that do not check the cache.
+var buildCacheAfterWrite = cachebuild.BuildAuto
+
 // rebuildCacheAfterWrite refreshes the SQLite-backed analytics cache after a
 // write operation. Cache maintenance is part of the operation result: SQLite
 // remains authoritative, but callers must surface any refresh failure.
 func rebuildCacheAfterWrite(ctx context.Context, dbPath string, state *invocation) error {
-	// Callers refresh after interrupted writes too. Rows the write already
-	// committed must reach the cache even when its context was cancelled.
-	ctx = context.WithoutCancel(ctx)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	cfg := state.cfg
-	logger := repairLogger(state.logger)
-	if store.IsPostgresURL(dbPath) {
-		return nil
-	}
-	analyticsDir := cfg.AnalyticsDir()
-	staleness := cachebuild.NeedsBuildContext(ctx, dbPath, analyticsDir)
-	if !staleness.NeedsBuild {
-		return nil
-	}
-	result, err := cachebuild.BuildAuto(ctx, dbPath, analyticsDir, cachebuild.AnalyticsBuilderOverrides(cfg.Analytics))
-	if err != nil {
-		return fmt.Errorf("refresh analytics cache: %w", err)
-	}
-	switch {
-	case result.Skipped:
-	case result.IdentityOnly:
-		logger.Info("identity datasets refreshed")
-	default:
-		logger.Info("cache rebuilt", "exported", result.ExportedCount)
-	}
-	return nil
+	return cachebuild.RefreshAfterWrite(ctx, dbPath, state.cfg, repairLogger(state.logger), buildCacheAfterWrite)
 }
 
 // rebuildCacheAfterManualSync applies the same minimum interval as scheduled
@@ -493,6 +474,13 @@ func buildCacheSubprocess(ctx context.Context, fullRebuild, auto bool) error {
 		mode = buildCacheModeFull
 	}
 	return buildCacheSubprocessMode(ctx, mode)
+}
+
+func runCacheRefresh(ctx context.Context, mode daemonanalytics.RefreshMode) error {
+	if mode == daemonanalytics.RefreshScheduled {
+		return buildCacheSubprocessMode(ctx, buildCacheModeScheduledAuto)
+	}
+	return buildCacheSubprocessMode(ctx, buildCacheModeAuto)
 }
 
 func buildCacheSubprocessMode(ctx context.Context, mode buildCacheMode) error {

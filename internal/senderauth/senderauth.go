@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/textproto"
+	"regexp"
 	"strings"
 
 	"github.com/emersion/go-msgauth/authres"
@@ -48,6 +49,17 @@ func VerifiedMailbox(block []byte, trusted []string, displayedFrom string) bool 
 	local, _, _ := strings.CutLast(from, "@")
 	displayed, _, _ := strings.CutLast(displayedFrom, "@")
 	return local != "" && strings.EqualFold(local, displayed)
+}
+
+var dmarcFailed = regexp.MustCompile(`(?i)(?:^|[;\s])dmarc\s*=\s*fail(?:[;\s]|$)`)
+
+// Failed reports whether the topmost Authentication-Results header says that the
+// domain of the From address did not send the message. It needs no pinned
+// receiver, because a sender has no reason to add such a result. The opposite
+// answer proves nothing.
+func Failed(results string) bool {
+	cleaned, ok := cleanResults(results)
+	return ok && dmarcFailed.MatchString(cleaned)
 }
 
 func readHeaders(block []byte) (textproto.MIMEHeader, error) {

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -180,20 +181,20 @@ func (a *storeAPIAdapter) queueCacheRefreshAfterWrite(force, skip, bypassInterva
 	if !force && !cfg.Analytics.AutoBuildCache {
 		return nil
 	}
-	if a.cacheJobs.ctx.Err() != nil {
-		return nil //nolint:nilerr // Shutdown must not turn a completed sync into a failure.
+	if a.cacheJobs.Stopped() {
+		return nil // Shutdown must not turn a completed sync into a failure.
 	}
 	if store.IsPostgresURL(cfg.DatabaseDSN()) {
 		return nil
 	}
-	mode := buildCacheModeScheduledAuto
+	mode := daemonanalytics.RefreshScheduled
 	if force || bypassInterval {
-		mode = buildCacheModeAuto
+		mode = daemonanalytics.RefreshAuto
 	}
-	job, err := a.cacheJobs.acceptAfterWrite(mode)
+	job, err := a.cacheJobs.AcceptAfterWrite(mode)
 	if err != nil {
-		if a.cacheJobs.ctx.Err() != nil {
-			return nil //nolint:nilerr // Shutdown must not turn a completed sync into a failure.
+		if a.cacheJobs.Stopped() {
+			return nil // Shutdown must not turn a completed sync into a failure.
 		}
 		return fmt.Errorf("queue analytics cache build after sync: %w", err)
 	}

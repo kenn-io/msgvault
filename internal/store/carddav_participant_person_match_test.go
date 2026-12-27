@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"strings"
 	"testing"
 
@@ -95,7 +96,7 @@ func TestCardDAVImportBindsCardToPersonHoldingAddressAsParticipant(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			participant := tc.hold(t, st)
 			archived, _, err := st.CreatePersonFromParticipant(participant)
 			require.NoError(err)
@@ -149,7 +150,7 @@ func archivedPhonePerson(t *testing.T, st *store.Store, displayName *string) *st
 func TestCardDAVImportKeepsExistingPersonName(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	archived := archivedPhonePerson(t, st, new("Alex Local"))
 	card := phoneCard(book, "named-card", "+12025550100")
 
@@ -170,7 +171,7 @@ func TestCardDAVImportKeepsExistingPersonName(t *testing.T) {
 func TestCardDAVLookupOnlyCardDoesNotNameExistingPerson(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_address_books
 		SET is_write_target = FALSE, is_subscribed = FALSE, is_lookup_source = TRUE WHERE id = ?`), book.ID)
 	require.NoError(err)
@@ -193,7 +194,7 @@ func TestCardDAVAdoptedNameOwnership(t *testing.T) {
 	t.Run("card removal keeps adopted name", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
-		st, account, book := newCardDAVResourceStore(t)
+		st, account, book := storetest.NewCardDAVStore(t)
 		archived := archivedPhonePerson(t, st, nil)
 		card := phoneCard(book, "adopted-card", "+12025550100")
 		applyParticipantBindingCards(t, st, account, book, card)
@@ -215,7 +216,7 @@ func TestCardDAVAdoptedNameOwnership(t *testing.T) {
 	t.Run("local rename takes ownership", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
-		st, account, book := newCardDAVResourceStore(t)
+		st, account, book := storetest.NewCardDAVStore(t)
 		archived := archivedPhonePerson(t, st, nil)
 		card := phoneCard(book, "renamed-card", "+12025550100")
 		applyParticipantBindingCards(t, st, account, book, card)
@@ -234,7 +235,7 @@ func TestCardDAVAdoptedNameOwnership(t *testing.T) {
 func TestCardDAVImportMatchingTwoParticipantPeopleCreatesReviewCandidates(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	first, err := st.EnsureParticipantByPhone(t.Context(), "+12025550100", "", "imessage")
 	require.NoError(err)
 	second, err := st.EnsureParticipant("other@example.test", "", "example.test")
@@ -270,7 +271,7 @@ func TestCardDAVImportMatchingTwoParticipantPeopleCreatesReviewCandidates(t *tes
 func TestCardDAVImportIgnoresParticipantPersonAlreadyHoldingAnotherCard(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	first := phoneCard(book, "first-card", "+12025550100")
 	applyParticipantBindingCards(t, st, account, book, first)
 	_, err := st.EnsureParticipantByPhone(t.Context(), "+12025550100", "", "imessage")
@@ -289,7 +290,7 @@ func TestCardDAVImportIgnoresParticipantPersonAlreadyHoldingAnotherCard(t *testi
 func TestCardDAVImportBindsOnlyFirstCardInPlanToParticipantPerson(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	participant, err := st.EnsureParticipantByPhone(t.Context(), "+12025550100", "", "imessage")
 	require.NoError(err)
 	archived, _, err := st.CreatePersonFromParticipant(participant)
@@ -310,7 +311,7 @@ func TestCardDAVImportBindsOnlyFirstCardInPlanToParticipantPerson(t *testing.T) 
 func TestCardDAVImportKeepsRejectedParticipantPersonExcluded(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	for phone, alias := range map[string]string{"+12025550100": "whatsapp", "+12025550101": "google_voice"} {
 		id, err := st.EnsureParticipantByPhone(t.Context(), phone, "", "imessage")
 		require.NoError(err)
@@ -352,7 +353,7 @@ func TestCardDAVAcceptedCandidateNamesUnnamedArchivedPerson(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			for phone, alias := range map[string]string{"+12025550100": "whatsapp", "+12025550101": "google_voice"} {
 				id, err := st.EnsureParticipantByPhone(t.Context(), phone, "", "imessage")
 				require.NoError(err)
@@ -404,7 +405,7 @@ func TestCardDAVAcceptRejectsCandidateWithStaleParticipantEvidence(t *testing.T)
 		t.Run(change, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			people := map[string]int64{}
 			for phone, alias := range map[string]string{"+12025550100": "whatsapp", "+12025550101": "google_voice"} {
 				id, err := st.EnsureParticipantByPhone(t.Context(), phone, "", "imessage")
@@ -457,7 +458,7 @@ func TestCardDAVAcceptRejectsCandidateWithStaleParticipantEvidence(t *testing.T)
 func TestCardDAVImportContactPointAndParticipantPeopleAreAmbiguous(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	var curatedID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`INSERT INTO persons (vcard_uid) VALUES (?) RETURNING id`), "curated-uid").Scan(&curatedID))
@@ -489,7 +490,7 @@ func TestCardDAVImportContactPointAndParticipantPeopleAreAmbiguous(t *testing.T)
 func TestCardDAVAdoptionDecodesLegacyContactValues(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	participant, err := st.EnsureParticipant("alex@example.test", "", "example.test")
 	require.NoError(err)
 	archived, _, err := st.CreatePersonFromParticipant(participant)

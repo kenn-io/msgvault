@@ -12,16 +12,12 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/query"
 )
 
 const attachmentResourceTemplate = "msgvault://attachment/{id}"
-
-type attachmentPayload struct {
-	metadata *query.AttachmentInfo
-	mimeType string
-	data     []byte
-}
 
 type attachmentUnavailableError struct {
 	message string
@@ -37,7 +33,7 @@ type attachmentService struct {
 
 func (h *handlers) attachmentService() attachmentService {
 	return attachmentService{
-		engine:         h.engine,
+		engine:         h.Engine,
 		attachmentsDir: h.attachmentsDir,
 		reader:         h.attachmentReader,
 	}
@@ -61,7 +57,7 @@ func parseAttachmentResourceURI(rawURI string) (int64, error) {
 		return 0, errors.New("invalid attachment resource ID")
 	}
 	id, err := strconv.ParseInt(segment, 10, 64)
-	if err != nil || id < 1 || id > int64(maxJSONSafeInteger) {
+	if err != nil || id < 1 || id > int64(contract.MaxJSONSafeInteger) {
 		return 0, errors.New("invalid attachment resource ID")
 	}
 	if rawURI != attachmentResourceURI(id) {
@@ -70,14 +66,14 @@ func parseAttachmentResourceURI(rawURI string) (int64, error) {
 	return id, nil
 }
 
-func (s attachmentService) load(ctx context.Context, id int64) (*attachmentPayload, error) {
+func (s attachmentService) load(ctx context.Context, id int64) (*download.Attachment, error) {
 	return s.loadBounded(ctx, id, maxAttachmentSize)
 }
 
-func (s attachmentService) loadBounded(ctx context.Context, id, maxBytes int64) (*attachmentPayload, error) {
+func (s attachmentService) loadBounded(ctx context.Context, id, maxBytes int64) (*download.Attachment, error) {
 	attachment, err := s.engine.GetAttachment(ctx, id)
 	if err != nil {
-		return nil, newInternalError("look up attachment", err)
+		return nil, contract.NewInternalError("look up attachment", err)
 	}
 	if attachment == nil {
 		return nil, &attachmentUnavailableError{message: "attachment not found"}
@@ -99,7 +95,7 @@ func (s attachmentService) loadBounded(ctx context.Context, id, maxBytes int64) 
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
-	return &attachmentPayload{metadata: attachment, mimeType: mimeType, data: data}, nil
+	return &download.Attachment{Metadata: attachment, MIMEType: mimeType, Data: data}, nil
 }
 
 func (s attachmentService) read(ctx context.Context, contentHash string, maxBytes int64) ([]byte, error) {
@@ -112,7 +108,7 @@ func (s attachmentService) read(ctx context.Context, contentHash string, maxByte
 			if errors.Is(err, os.ErrNotExist) {
 				return nil, &attachmentUnavailableError{message: "attachment file not available"}
 			}
-			return nil, newInternalError("read attachment", err)
+			return nil, contract.NewInternalError("read attachment", err)
 		}
 		if int64(len(data)) > maxBytes {
 			return nil, &attachmentUnavailableError{message: fmt.Sprintf(
@@ -131,13 +127,13 @@ func (s attachmentService) read(ctx context.Context, contentHash string, maxByte
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, &attachmentUnavailableError{message: "attachment file not available"}
 		}
-		return nil, newInternalError("open attachment", err)
+		return nil, contract.NewInternalError("open attachment", err)
 	}
 	defer func() { _ = file.Close() }()
 
 	info, err := file.Stat()
 	if err != nil {
-		return nil, newInternalError("stat attachment", err)
+		return nil, contract.NewInternalError("stat attachment", err)
 	}
 	if info.Size() > maxBytes {
 		return nil, &attachmentUnavailableError{message: fmt.Sprintf(
@@ -146,7 +142,7 @@ func (s attachmentService) read(ctx context.Context, contentHash string, maxByte
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
 	if err != nil {
-		return nil, newInternalError("read attachment", err)
+		return nil, contract.NewInternalError("read attachment", err)
 	}
 	if int64(len(data)) > maxBytes {
 		return nil, &attachmentUnavailableError{message: fmt.Sprintf(
@@ -178,8 +174,8 @@ func registerAttachmentResources(server *sdkmcp.Server, h *handlers) {
 		return &sdkmcp.ReadResourceResult{Contents: []*sdkmcp.ResourceContents{
 			{
 				URI:      rawURI,
-				MIMEType: payload.mimeType,
-				Blob:     payload.data,
+				MIMEType: payload.MIMEType,
+				Blob:     payload.Data,
 			},
 		}}, nil
 	})

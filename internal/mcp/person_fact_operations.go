@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -47,11 +48,11 @@ func personFactOperationalDefinitions() []operationalDefinition {
 		"Pin or unpin an active non-sensitive person fact target. Person must be tracked. Requires confirmation.",
 		OperationFamilyPersonFacts,
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgPersonID: safeIDSchema("Durable person ID"),
-			"kind":          {Type: "string", Enum: []any{"attribute", "employment"}},
-			"key":           {Type: "string", Description: "Active target key", MinLength: new(1)},
-			"pinned":        booleanSchema("Desired pin state"),
-		}, toolArgPersonID, "kind", "key", "pinned"),
+			contract.ArgPersonID: safeIDSchema("Durable person ID"),
+			"kind":               {Type: "string", Enum: []any{"attribute", "employment"}},
+			"key":                {Type: "string", Description: "Active target key", MinLength: new(1)},
+			"pinned":             booleanSchema("Desired pin state"),
+		}, contract.ArgPersonID, "kind", "key", "pinned"),
 		personFactPinWriteOutputSchema(),
 		true,
 	)
@@ -61,9 +62,9 @@ func personFactOperationalDefinitions() []operationalDefinition {
 		"Replace a person's tracking state. No revision guard. Requires confirmation.",
 		OperationFamilyPersonFacts,
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgPersonID: safeIDSchema("Durable person ID"),
-			"tracked":       booleanSchema("Desired tracking state"),
-		}, toolArgPersonID, "tracked"),
+			contract.ArgPersonID: safeIDSchema("Durable person ID"),
+			"tracked":            booleanSchema("Desired tracking state"),
+		}, contract.ArgPersonID, "tracked"),
 		outputSchemaFor[generated.PersonTracking](),
 		true,
 	)
@@ -75,13 +76,13 @@ func personFactOperationalDefinitions() []operationalDefinition {
 			"List non-sensitive person fact claims, optionally with evidence and decisions for a target. Sensitive or retired targets require the CLI.",
 			OperationFamilyPersonFacts,
 			closedObject(map[string]*jsonschema.Schema{
-				toolArgPersonID:     safeIDSchema("Durable person ID"),
-				"target":            {Type: "string", Description: "Exact target as kind:key:revision from a claim", MinLength: new(1)},
-				toolArgLimit:        boundedIntegerSchema("Max rows per list (default 50)", 1, 200),
-				"offset":            nonNegativeIntegerSchema("Zero-based offset per list", 0),
-				"include_evidence":  booleanSchema("Include evidence page; requires target"),
-				"include_decisions": booleanSchema("Include decisions page; requires target"),
-			}, toolArgPersonID),
+				contract.ArgPersonID: safeIDSchema("Durable person ID"),
+				"target":             {Type: "string", Description: "Exact target as kind:key:revision from a claim", MinLength: new(1)},
+				contract.ArgLimit:    boundedIntegerSchema("Max rows per list (default 50)", 1, 200),
+				"offset":             nonNegativeIntegerSchema("Zero-based offset per list", 0),
+				"include_evidence":   booleanSchema("Include evidence page; requires target"),
+				"include_decisions":  booleanSchema("Include decisions page; requires target"),
+			}, contract.ArgPersonID),
 			personFactClaimsOutputSchema(),
 			false,
 		),
@@ -90,8 +91,8 @@ func personFactOperationalDefinitions() []operationalDefinition {
 			"List effective non-sensitive person fact pins.",
 			OperationFamilyPersonFacts,
 			closedObject(map[string]*jsonschema.Schema{
-				toolArgPersonID: safeIDSchema("Durable person ID"),
-			}, toolArgPersonID),
+				contract.ArgPersonID: safeIDSchema("Durable person ID"),
+			}, contract.ArgPersonID),
 			outputSchemaFor[generated.PersonFactPinsResponse](),
 			false,
 		),

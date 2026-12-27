@@ -93,11 +93,13 @@ func TestImportExport(t *testing.T) {
 			var body string
 			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies WHERE message_id = (SELECT id FROM messages WHERE source_message_id LIKE 'comment:%')`).Scan(&body))
 			assert.Equal("A \"quoted\" reply\nNext line", body)
+			testutil.ReorderRawRow(t, st)
 			again, err := Import(t.Context(), st, path, opts)
 			require.NoError(err)
 			assert.Zero(again.MessagesAdded)
 			assert.Equal(int64(4), again.MessagesUpdated)
 			assert.Equal(4, count(t, st, "SELECT COUNT(*) FROM messages"))
+			assert.Zero(count(t, st, "SELECT COUNT(*) FROM message_raw_history"))
 			opts.IncludeDrafts = true
 			withDrafts, err := Import(t.Context(), st, path, opts)
 			require.NoError(err)

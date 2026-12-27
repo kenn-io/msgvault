@@ -15,6 +15,10 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/messages"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
@@ -54,6 +58,11 @@ func TestCollectionScopesFilterRealMessageReads(t *testing.T) {
 	require.NoError(err)
 	second := storetest.NewMessage(other.ID, convID).WithSourceMessageID("other").WithSubject("collection fixture").Create(t, f.Store)
 	e := &collectionTestEngine{Engine: query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()), collections: []query.CollectionScope{{Name: "one", SourceIDs: []int64{f.Source.ID}}, {Name: "empty", SourceIDs: []int64{}}, {Name: "both", SourceIDs: []int64{f.Source.ID, other.ID}}}}
+	local := newTestHandlers(e.Engine)
+	_, err = local.ResolveReadSelection(t.Context(), "", map[string]any{"source_id": float64(other.ID)})
+	require.NoError(err)
+	_, err = local.ResolveReadSelection(t.Context(), "", map[string]any{"source_id": float64(99999)})
+	require.ErrorContains(err, "source not found: 99999")
 	h := newTestHandlers(e)
 	for _, tc := range []struct {
 		name string
@@ -61,13 +70,13 @@ func TestCollectionScopesFilterRealMessageReads(t *testing.T) {
 	}{{"one", []int64{first}}, {"empty", nil}, {"both", []int64{first, second}}} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
-			got := runTool[listMessagesResponse](t, ToolListMessages, h.listMessages, map[string]any{"collection": tc.name})
+			got := mcptest.RunTool[messages.ListMessagesResponse](t, messages.ToolListMessages, h.ListMessages, map[string]any{"collection": tc.name})
 			ids := make([]int64, 0, len(got.Data))
 			for _, m := range got.Data {
 				ids = append(ids, m.ID)
 			}
 			assert.ElementsMatch(tc.want, ids)
-			found := runTool[paginatedSearchMessages](t, ToolSearchMetadata, h.searchMetadata, map[string]any{"query": "subject:collection", "collection": tc.name})
+			found := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, messages.ToolSearchMetadata, h.SearchMetadata, map[string]any{"query": "subject:collection", "collection": tc.name})
 			ids = ids[:0]
 			for _, m := range found.Data {
 				ids = append(ids, m.ID)
@@ -75,31 +84,31 @@ func TestCollectionScopesFilterRealMessageReads(t *testing.T) {
 			assert.ElementsMatch(tc.want, ids)
 		})
 	}
-	_, err = h.resolveReadSelection(t.Context(), "account", map[string]any{"collection": "one"})
+	_, err = h.ResolveReadSelection(t.Context(), "account", map[string]any{"collection": "one"})
 	require.ErrorContains(err, "mutually exclusive")
-	_, err = h.resolveReadSelection(t.Context(), "", map[string]any{"collection": ""})
+	_, err = h.ResolveReadSelection(t.Context(), "", map[string]any{"collection": ""})
 	require.ErrorContains(err, "collection name is required")
-	_, err = h.resolveReadSelection(t.Context(), "", map[string]any{"collection": "missing"})
+	_, err = h.ResolveReadSelection(t.Context(), "", map[string]any{"collection": "missing"})
 	require.ErrorContains(err, "collection not found")
 	for _, tc := range []struct {
 		id         int64
 		collection string
 		denied     bool
 	}{{first, "one", false}, {second, "one", true}, {first, "empty", true}} {
-		got := callToolDirect(t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(tc.id), "collection": tc.collection})
-		assertions.Equal(tc.denied, got.isError)
+		got := mcptest.CallToolDirect(t, messages.ToolGetMessage, h.GetMessage, map[string]any{"id": float64(tc.id), "collection": tc.collection})
+		assertions.Equal(tc.denied, got.IsError)
 		if tc.denied {
-			assertions.Contains(resultText(t, got), "message not found")
+			assertions.Contains(mcptest.ResultText(t, got), "message not found")
 		}
 	}
-	body := runToolExpectError(t, ToolSearchMessageBodies, h.searchMessageBodies, map[string]any{"query": "fixture", "collection": "both"})
-	assertions.Contains(resultText(t, body), "collection contains multiple sources")
-	unscoped := runTool[aggregateResponse](t, ToolAggregate, h.aggregate, map[string]any{"group_by": "time"})
+	body := mcptest.RunToolExpectError(t, messages.ToolSearchMessageBodies, h.SearchMessageBodies, map[string]any{"query": "fixture", "collection": "both"})
+	assertions.Contains(mcptest.ResultText(t, body), "collection contains multiple sources")
+	unscoped := mcptest.RunTool[messages.AggregateResponse](t, messages.ToolAggregate, h.Aggregate, map[string]any{"group_by": "time"})
 	assertions.NotEmpty(unscoped.Data)
-	empty := runTool[aggregateResponse](t, ToolAggregate, h.aggregate, map[string]any{"group_by": "time", "collection": "empty"})
+	empty := mcptest.RunTool[messages.AggregateResponse](t, messages.ToolAggregate, h.Aggregate, map[string]any{"group_by": "time", "collection": "empty"})
 	assertions.Empty(empty.Data)
 	assertions.Zero(e.listCalls)
-	listed := runTool[messageCollectionsResponse](t, ToolListMessageCollections, h.listMessageCollections, map[string]any{})
+	listed := mcptest.RunTool[messageCollectionsResponse](t, ToolListMessageCollections, h.listMessageCollections, map[string]any{})
 	assertions.ElementsMatch([]messageCollection{
 		{Name: "one", SourceIDs: []int64{f.Source.ID}},
 		{Name: "empty", SourceIDs: []int64{}},
@@ -109,8 +118,8 @@ func TestCollectionScopesFilterRealMessageReads(t *testing.T) {
 
 func TestCollectionCatalogAvailability(t *testing.T) {
 	e := &collectionTestEngine{Engine: query.NewSQLiteEngine(nil), collections: []query.CollectionScope{{Name: "empty", SourceIDs: []int64{}}}}
-	searcher := hybridSearcherFunc(func(context.Context, HybridSearchRequest) (*HybridSearchResult, error) {
-		return &HybridSearchResult{}, nil
+	searcher := mcptest.HybridSearcherFunc(func(context.Context, searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
+		return &searchapi.HybridSearchResult{}, nil
 	})
 	for _, tc := range []struct {
 		name      string
@@ -132,9 +141,9 @@ func TestCollectionCatalogAvailability(t *testing.T) {
 			} else {
 				assert.NotContains(tools, ToolListMessageCollections)
 			}
-			names := []string{ToolAggregate, ToolGetMessage, ToolListMessages, ToolSearchMessageBodies, ToolSearchMessages, ToolSearchMetadata}
+			names := []string{messages.ToolAggregate, messages.ToolGetMessage, messages.ToolListMessages, messages.ToolSearchMessageBodies, messages.ToolSearchMessages, messages.ToolSearchMetadata}
 			if !tc.delegated {
-				names = append(names, ToolSemanticSearchMessages)
+				names = append(names, messages.ToolSemanticSearchMessages)
 			}
 			for _, name := range names {
 				require.Contains(tools, name)
@@ -154,20 +163,20 @@ func TestSemanticCollectionForwardedToHybridSearcher(t *testing.T) {
 	e := &collectionTestEngine{Engine: &querytest.MockEngine{}, collections: []query.CollectionScope{{Name: "empty", SourceIDs: []int64{}}, {Name: "many", SourceIDs: []int64{42, 43}}}}
 	h := newTestHandlers(e)
 	calls := 0
-	h.hybridSearcher = hybridSearcherFunc(func(_ context.Context, req HybridSearchRequest) (*HybridSearchResult, error) {
+	h.HybridSearcher = mcptest.HybridSearcherFunc(func(_ context.Context, req searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 		require.Less(calls, 3)
 		assert.Equal([]string{"many", "many", "empty"}[calls], req.Collection)
 		calls++
-		return &HybridSearchResult{}, nil
+		return &searchapi.HybridSearchResult{}, nil
 	})
-	runTool[searchMessageBodiesResponse](t, ToolSemanticSearchMessages, h.semanticSearchMessages, map[string]any{"query": "fixture", "collection": "many"})
-	runTool[searchMessageBodiesResponse](t, ToolSearchMessages, h.searchMessages, map[string]any{"query": "fixture", "mode": "hybrid", "collection": "many"})
-	runTool[searchMessageBodiesResponse](t, ToolSemanticSearchMessages, h.semanticSearchMessages, map[string]any{"query": "fixture", "collection": "empty"})
+	mcptest.RunTool[messages.SearchMessageBodiesResponse](t, messages.ToolSemanticSearchMessages, h.SemanticSearchMessages, map[string]any{"query": "fixture", "collection": "many"})
+	mcptest.RunTool[messages.SearchMessageBodiesResponse](t, messages.ToolSearchMessages, h.SearchMessages, map[string]any{"query": "fixture", "mode": "hybrid", "collection": "many"})
+	mcptest.RunTool[messages.SearchMessageBodiesResponse](t, messages.ToolSemanticSearchMessages, h.SemanticSearchMessages, map[string]any{"query": "fixture", "collection": "empty"})
 	assert.Equal(3, calls)
-	result, err := h.semanticSearchMessages(t.Context(), toolRequest{arguments: map[string]any{"query": "subject:fixture", "collection": "empty"}})
+	result, err := h.SemanticSearchMessages(t.Context(), contract.Request{Arguments: map[string]any{"query": "subject:fixture", "collection": "empty"}})
 	require.NoError(err)
-	assert.True(result.isError)
-	assert.Contains(resultText(t, result), "missing_free_text")
+	assert.True(result.IsError)
+	assert.Contains(mcptest.ResultText(t, result), "missing_free_text")
 	assert.Equal(3, calls)
 }
 
@@ -215,6 +224,25 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 		require.NoError(json.Unmarshal(raw, dst), name)
 	}
 
+	for _, name := range []string{messages.ToolSearchMetadata, messages.ToolSearchMessages, messages.ToolListMessages} {
+		args := map[string]any{"source_id": second.ID}
+		if name != messages.ToolListMessages {
+			args["query"] = "subject:alpine"
+		}
+		var page mcptest.PaginatedSearchMessages
+		callJSON(name, args, &page)
+		require.Len(page.Data, 1, name)
+		assert.Equal(secondID, page.Data[0].ID, name)
+	}
+	var body messages.SearchMessageBodiesResponse
+	callJSON(messages.ToolSearchMessageBodies, map[string]any{"query": "alpine", "source_id": second.ID}, &body)
+	require.Len(body.Data, 1)
+	assert.Equal(secondID, body.Data[0].ID)
+	var counts messages.AggregateResponse
+	callJSON(messages.ToolAggregate, map[string]any{"group_by": "time", "source_id": second.ID}, &counts)
+	require.Len(counts.Data, 1)
+	assert.Equal(int64(1), counts.Data[0].Count)
+
 	var listed messageCollectionsResponse
 	callJSON(ToolListMessageCollections, map[string]any{}, &listed)
 	assert.ElementsMatch([]messageCollection{
@@ -231,24 +259,24 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 		{"empty", nil},
 		{"both", []int64{firstID, secondID}},
 	} {
-		var listResp listMessagesResponse
-		callJSON(ToolListMessages, map[string]any{"collection": tc.collection}, &listResp)
+		var listResp messages.ListMessagesResponse
+		callJSON(messages.ToolListMessages, map[string]any{"collection": tc.collection}, &listResp)
 		listIDs := make([]int64, 0, len(listResp.Data))
 		for _, m := range listResp.Data {
 			listIDs = append(listIDs, m.ID)
 		}
 		assert.ElementsMatch(tc.want, listIDs, "list_messages %s", tc.collection)
 
-		var searchResp paginatedSearchMessages
-		callJSON(ToolSearchMetadata, map[string]any{"query": "subject:alpine", "collection": tc.collection}, &searchResp)
+		var searchResp mcptest.PaginatedSearchMessages
+		callJSON(messages.ToolSearchMetadata, map[string]any{"query": "subject:alpine", "collection": tc.collection}, &searchResp)
 		searchIDs := make([]int64, 0, len(searchResp.Data))
 		for _, m := range searchResp.Data {
 			searchIDs = append(searchIDs, m.ID)
 		}
 		assert.ElementsMatch(tc.want, searchIDs, "search_metadata %s", tc.collection)
 
-		var aggResp aggregateResponse
-		callJSON(ToolAggregate, map[string]any{"group_by": "time", "collection": tc.collection}, &aggResp)
+		var aggResp messages.AggregateResponse
+		callJSON(messages.ToolAggregate, map[string]any{"group_by": "time", "collection": tc.collection}, &aggResp)
 		if len(tc.want) == 0 {
 			assert.Empty(aggResp.Data, "aggregate %s", tc.collection)
 		} else {
@@ -264,8 +292,8 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 		{"selected", []int64{firstID}},
 		{"empty", nil},
 	} {
-		var bodyResp searchMessageBodiesResponse
-		callJSON(ToolSearchMessageBodies, map[string]any{"query": "alpine", "collection": tc.collection}, &bodyResp)
+		var bodyResp messages.SearchMessageBodiesResponse
+		callJSON(messages.ToolSearchMessageBodies, map[string]any{"query": "alpine", "collection": tc.collection}, &bodyResp)
 		bodyIDs := make([]int64, 0, len(bodyResp.Data))
 		for _, m := range bodyResp.Data {
 			bodyIDs = append(bodyIDs, m.ID)
@@ -284,7 +312,11 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 		return text.Text
 	}
 
-	assert.Contains(callErrorText(session, ToolSearchMessageBodies, map[string]any{"query": "alpine", "collection": "both"}), "collection contains multiple sources")
+	assert.Contains(callErrorText(session, messages.ToolListMessages, map[string]any{"source_id": 99999}), "source not found: 99999")
+	for _, key := range []string{"account", "collection"} {
+		assert.Contains(callErrorText(session, messages.ToolListMessages, map[string]any{"source_id": second.ID, key: "selected"}), "mutually exclusive")
+	}
+	assert.Contains(callErrorText(session, messages.ToolSearchMessageBodies, map[string]any{"query": "alpine", "collection": "both"}), "collection contains multiple sources")
 
 	for _, tc := range []struct {
 		id         int64
@@ -296,15 +328,55 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 		{firstID, "empty", true},
 	} {
 		got, callErr := session.CallTool(t.Context(), &sdkmcp.CallToolParams{
-			Name:      ToolGetMessage,
+			Name:      messages.ToolGetMessage,
 			Arguments: map[string]any{"id": tc.id, "collection": tc.collection},
 		})
 		require.NoError(callErr)
 		assert.Equal(tc.denied, got.IsError, "get_message %d %s", tc.id, tc.collection)
 	}
 
-	assert.Contains(callErrorText(session, ToolListMessages, map[string]any{"collection": store.DefaultCollectionName}), "collection not found")
+	assert.Contains(callErrorText(session, messages.ToolListMessages, map[string]any{"collection": store.DefaultCollectionName}), "collection not found")
 
 	olderSession := task5ConnectClient(t, ServeOptions{Engine: engine, CollectionScopesAvailable: false}, false)
-	assert.Contains(callErrorText(olderSession, ToolListMessages, map[string]any{"collection": "selected"}), "collection")
+	assert.Contains(callErrorText(olderSession, messages.ToolListMessages, map[string]any{"collection": "selected"}), "collection")
+}
+
+func TestStageDeletionSourceID(t *testing.T) {
+	f := storetest.New(t)
+	other, err := f.Store.GetOrCreateSource("msmail", f.Source.Identifier)
+	require.NoError(t, err)
+	conv, err := f.Store.EnsureConversation(t.Context(), other.ID, "other", "Other")
+	require.NoError(t, err)
+	sent := time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
+	f.NewMessage().WithSourceMessageID("chosen").WithSentAt(sent).Create(t, f.Store)
+	storetest.NewMessage(other.ID, conv).WithSourceMessageID("other").WithSentAt(sent).Create(t, f.Store)
+
+	saver := &captureDeletionManifestSaver{}
+	session := task5ConnectClient(t, ServeOptions{Engine: query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()), ManifestSaver: saver, DataDir: t.TempDir()}, true)
+	for _, tc := range []struct {
+		args    map[string]any
+		wantErr string
+	}{
+		{map[string]any{"after": "2024-01-01", "account": f.Source.Identifier}, "stage_deletion"},
+		{map[string]any{"after": "2024-01-01", "account": f.Source.Identifier, "source_id": f.Source.ID}, "mutually exclusive"},
+		{map[string]any{"after": "2024-01-01", "source_id": 99999}, "source not found"},
+		{map[string]any{"after": "2024-01-01", "source_id": f.Source.ID}, ""},
+		{map[string]any{"query": "after:2024-01-01", "source_id": f.Source.ID}, ""},
+	} {
+		saver.manifest = nil
+		res, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolStageDeletion, Arguments: tc.args})
+		require.NoError(t, err)
+		if tc.wantErr != "" {
+			require.True(t, res.IsError)
+			require.NotEmpty(t, res.Content)
+			text, ok := res.Content[0].(*sdkmcp.TextContent)
+			require.True(t, ok, "expected text error content")
+			assert.Contains(t, text.Text, tc.wantErr)
+			assert.Nil(t, saver.manifest)
+			continue
+		}
+		require.False(t, res.IsError, "%v", res.Content)
+		require.NotNil(t, saver.manifest)
+		assert.Equal(t, []string{"chosen"}, saver.manifest.GmailIDs)
+	}
 }

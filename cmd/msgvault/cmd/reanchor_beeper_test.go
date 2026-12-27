@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -91,7 +92,7 @@ func TestRunBeeperSyncAccountsReportsPausedReanchorState(t *testing.T) {
 		})
 	require.Len(explicitErrs, 1, "explicit --account targeting a paused source returns an actionable error")
 	assert.Contains(explicitOut.String(), "signal paused: re-anchor required")
-	assert.Contains(explicitErrs[0], "sync-beeper reanchor --account signal")
+	assert.ErrorContains(explicitErrs[0], "reanchor --account signal")
 }
 
 func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
@@ -150,7 +151,7 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Beeper.URL = server.URL
-	require.NoError(beeper.SaveToken(cfg.TokensDir(), "synthetic-token"))
+	require.NoError(desktop.SaveToken(cfg.TokensDir(), "synthetic-token"))
 
 	// Seed an initial archive with old-1, then reassign its live ID to live-1.
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())

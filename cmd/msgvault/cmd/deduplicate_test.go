@@ -717,7 +717,7 @@ func TestDeduplicatePlanFingerprintChangesWhenRemoteDeletionTargetsChange(t *tes
 	require.NoError(err, "fingerprint confirmed plan")
 
 	changedRaw := []byte("Message-ID: <remote-target-change@example.test>\r\n" +
-		"From: sender@example.test\r\nSubject: Different message\r\n\r\nDifferent body")
+		"From: sender@example.test\r\nSubject: Different message\r\n\r\nSame body with a footer")
 	require.NoError(f.Store.UpsertMessageRaw(messageIDs[1], changedRaw), "change duplicate raw MIME")
 	changedReport, err := engine.Scan(t.Context())
 	require.NoError(err, "rescan changed plan")

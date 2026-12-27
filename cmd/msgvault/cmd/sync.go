@@ -13,6 +13,7 @@ import (
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
@@ -33,6 +34,7 @@ var syncRecoverExpiredHistory bool
 
 var syncIncrementalCmd = &cobra.Command{
 	Use:     "sync [email]",
+	PreRunE: refuseBlankSelector("account", "skip-folder"),
 	Aliases: []string{"sync-incremental"},
 	Short:   "Sync new mail from Gmail, IMAP, and Microsoft accounts",
 	Long: `Fetch new and changed mail for email accounts. Gmail uses the History API
@@ -56,6 +58,9 @@ Accounts configured to stop require --recover-expired-history to recover.`,
   msgvault sync you@example.com   # Sync specific account`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := validateSyncFolders(cmd); err != nil {
+			return err
+		}
 		if isDaemonCLISubprocess() {
 			return runSyncIncrementalLocal(cmd, args)
 		}
@@ -369,7 +374,7 @@ func runIncrementalSync(ctx context.Context, s *store.Store, getOAuthMgr func(ct
 	fmt.Printf("  Duration:      %s\n", summary.Duration.Round(time.Second))
 	fmt.Printf("  Changes:       %d processed, %d added\n",
 		summary.MessagesFound, summary.MessagesAdded)
-	fmt.Printf("  Downloaded:    %.2f MB\n", float64(summary.BytesDownloaded)/(1024*1024))
+	fmt.Printf("  Downloaded:    %s\n", export.FormatBytesLong(summary.BytesDownloaded))
 	if summary.Errors > 0 {
 		fmt.Printf("  Errors:        %d\n", summary.Errors)
 	}

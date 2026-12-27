@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -15,7 +16,7 @@ var beeperServiceNetworks = map[string]string{
 	"slackgo":   "slack",
 }
 
-func routeEvidenceFor(ch *Chat, opts ImportOptions) store.MessagingRouteEvidence {
+func routeEvidenceFor(ch *wire.Chat, opts ImportOptions) store.MessagingRouteEvidence {
 	e := store.MessagingRouteEvidence{
 		ChatID: ch.ID, AccountID: ch.AccountID, ProviderType: ch.Type, NetworkLabel: ch.Network,
 		ObservedAt: time.Now().UTC(), ParticipantIDs: []int64{}, SelfParticipantIDs: []int64{},
@@ -43,7 +44,7 @@ func routeEvidenceFor(ch *Chat, opts ImportOptions) store.MessagingRouteEvidence
 
 // routeNetwork returns the account's service network from its authoritative
 // bridge type, or "" when the bridge does not name a usable network.
-func routeNetwork(account *Account) string {
+func routeNetwork(account *wire.Account) string {
 	if account.Bridge == nil {
 		return ""
 	}
@@ -62,7 +63,7 @@ func routeNetwork(account *Account) string {
 // authoritative bridge proof for the source. A successful HTTP response is
 // insufficient when it names another account, has no usable bridge, or does
 // not confirm an active connection.
-func accountRouteProofFailure(account *Account, expectedAccountID string) string {
+func accountRouteProofFailure(account *wire.Account, expectedAccountID string) string {
 	if account == nil {
 		return "account_lookup_failed"
 	}

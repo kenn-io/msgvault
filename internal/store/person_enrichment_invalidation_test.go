@@ -173,7 +173,7 @@ func TestPersonEnrichmentEmploymentAdvancesGenerationAndPreservesFreshCompanyWor
 		Class: personenrichment.FailureInvalidOutput, Message: "stale person generation",
 	}))
 	run, _, err := f.store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "employment-current-company", RequestedAt: f.now,
+		Kind: "scheduled", RequestedBy: "employment-current-company", RequestedAt: f.now,
 	})
 	require.NoError(err)
 	lease, err := f.store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
@@ -271,7 +271,7 @@ func TestPersonEnrichmentClaimedPublicationFencesBeginAndPreservesExactWork(t *t
 		DueAt: f.now,
 	}))
 	run, _, err := f.store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "claimed-publication-fence", RequestedAt: f.now,
+		Kind: "scheduled", RequestedBy: "claimed-publication-fence", RequestedAt: f.now,
 	})
 	require.NoError(err)
 	lease, err := f.store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
@@ -419,7 +419,7 @@ func claimUnboundInvalidationWork(
 		DueAt: f.now,
 	}))
 	run, _, err := f.store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: suffix, RequestedAt: f.now,
+		Kind: "scheduled", RequestedBy: suffix, RequestedAt: f.now,
 	})
 	require.NoError(t, err)
 	lease, err := f.store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
@@ -480,7 +480,7 @@ func prepareCurrentEnrichmentResult(
 	t.Helper()
 	person := enrichmentInvalidationPerson(t, f.store, f.person.ID)
 	run, _, err := f.store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "invalidation-" + suffix, RequestedAt: f.now,
+		Kind: "scheduled", RequestedBy: "invalidation-" + suffix, RequestedAt: f.now,
 	})
 	require.NoError(t, err)
 	lease, err := f.store.ClaimWork(t.Context(), personenrichment.ClaimOptions{

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-26"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -235,6 +235,8 @@ lists follow the same **Person** filter.
 
 ## Read messages
 
+A **Draft** chip marks an unsent draft in search results and in threads.
+
 Open a `/messages/<id>` link to jump straight to that message in the reader.
 CLI `search --json` and `show-message --json` responses include a `web_url`
 whenever the selected daemon has an HTTP address. That link uses the daemon's
@@ -339,7 +341,8 @@ names the zone above the results.
   People page.
 - **Around** shows the entries just before and after one entry. Select
   **Around** on any row, or enter a date. **Before** and **After** set how many
-  neighbors to show, up to 50 each.
+  neighbors to show, up to 50 each. Your daily notes for the date you chose and
+  the days shown are listed too, and don't count toward **Before** or **After**.
 
 A row's title opens the message, or the transcript of a meeting that has one.
 **Conversation** opens the whole thread. A row whose message has hidden text
@@ -409,10 +412,19 @@ identify people pictured in an image.
 To describe image or video content, or to search with a JPEG, PNG, or WebP
 query image, turn on **Visual search**. With built-in local photo search, text
 descriptions search archived photos on your computer without a hosted account,
-while searching by a query image requires a hosted visual provider. Visual
-search requires the separate
-[visual index](/docs/usage/vector-search/#visual-attachment-search); ordinary
-filename browsing does not use that provider.
+while searching by a query image requires a hosted visual provider, and **Query
+image** appears only with one.
+
+With built-in local photo search, your first image search downloads the photo
+models, about 650 MB, as a line beside the search box says. Until photos are
+indexed, a notice says whether the models are downloading or photos are being
+indexed, and the list shows files that match your other filters. The notice does
+not update by itself; press Enter to search again.
+
+Files shows **Set up** instead of **Visual search** until a hosted provider's
+separate [visual index](/docs/usage/vector-search/#visual-attachment-search) is
+ready, or after you retire a local one. Ordinary filename browsing does not use
+that provider.
 
 On a phone-width window, **Visual search** lives inside **Filter**, and **Clear
 filters** clears the visual query and query image there too.
@@ -645,9 +657,10 @@ hides the view and gives you eight seconds to select **Undo** before removing
 it for every connected browser.
 
 An incompatible view stays dimmed with its reason in the tooltip, and its menu
-offers only **Delete**. Updates and deletions carry the record revision. If
-another browser changes the view first, msgvault reports a conflict or restores
-the row after a failed deletion.
+offers only **Delete**. A view filtered to specific accounts is dimmed once you
+remove all of them; while any remain, it shows their items. Updates and
+deletions carry the record revision. If another browser changes the view first,
+msgvault reports a conflict or restores the row after a failed deletion.
 
 The daemon validates new definitions against the saved view vocabulary. Schema
 3 preserves local date bounds, schema 2 uses UTC dates, and schema 1 views keep
@@ -663,6 +676,10 @@ Sources displays a table with **Source**, **Status**, **Last good sync**, and
 sign-in, Paused, Queued, Cancelled, or Never synced. Contacts accounts appear in their own
 group. Sources stays usable while contacts status loads, and contacts-only runs
 keep polling.
+
+The Sources table hides sources retired by a merge.
+Unmerged history-only sources stay visible. To inspect merge history, run
+[`msgvault account list --include-retired`](cli-reference.md#list-accounts).
 
 Select any source to open its panel and inspect its Schedule, Next sync, and
 attachment rules. Once a source fails three or more syncs in a row, its panel
@@ -756,7 +773,10 @@ email address it belongs to, then select **Import**; it runs
 
 A notice at the top of Sources follows the import while you use other pages.
 Select **Cancel** to stop it; importing the same file again resumes where it
-stopped. When the import ends, the notice shows the importer's summary, or
+stopped. Reloading or closing the page also stops the import, so the browser
+asks first. If you leave, a source row marked Cancelled says how to resume,
+including which email address to use; if there's no such row, import the file
+again. When the import ends, the notice shows the importer's summary, or
 its error with what it imported before failing, and Sources reloads. After a
 failure, select **Add source** to reopen the form with the file and address filled in.
 
@@ -830,7 +850,7 @@ The **Staged deletions** workspace lists batches by creation date, message
 count, and status. Select a row to see its account and inspect its description,
 summary, execution counts, and failed message IDs; if the account cannot be
 read, the panel shows "Account unavailable". **Cancel batch** appears for
-staged or running batches and asks for confirmation before cancelling. Turn on
+staged, running, or failed batches and asks for confirmation before cancelling. Turn on
 **Show cancelled** to include cancelled batches in page history. When there are
 no batches, the workspace says "Nothing staged". The sidebar entry appears
 while a listed batch is pending, running, or failed, and **Go to Staged
@@ -986,6 +1006,12 @@ it from the browser.
 Credentials carry a separate revision from `config.toml`. When you change both
 an endpoint or model and its credential, save the endpoint or model first, then
 save the credential. This binds the key to the destination it was entered for.
+
+A key from an environment variable is also bound to its server. If you move the
+text or visual embedding endpoint to another server, Settings clears its
+`api_key_env`. A person-enrichment provider always names a variable, so Settings
+refuses to move it while the daemon has that key. To use an environment key with
+the new server, edit `config.toml` on the daemon's computer.
 
 ### CardDAV contacts
 

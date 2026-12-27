@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
-	"go.kenn.io/msgvault/internal/tui"
+	tuisettings "go.kenn.io/msgvault/internal/tui/settings"
 )
 
 func TestPersonProviderCodexEnrollRejectsNoninteractiveBeforeLogin(t *testing.T) {
@@ -24,7 +24,7 @@ func TestPersonProviderCodexEnrollRejectsNoninteractiveBeforeLogin(t *testing.T)
 	opened := false
 	command := newPersonProviderCodexEnrollCommand(codexEnrollDeps{
 		isTerminal: func(*cobra.Command) bool { return false },
-		openBackend: func(context.Context) (tui.PeopleInferenceBackend, func(), error) {
+		openBackend: func(context.Context) (tuisettings.PeopleInferenceBackend, func(), error) {
 			opened = true
 			return nil, nil, nil
 		},
@@ -49,7 +49,7 @@ func TestPersonProviderCodexEnrollRejectsBlankPolicyBeforeLogin(t *testing.T) {
 	opened := false
 	command := newPersonProviderCodexEnrollCommand(codexEnrollDeps{
 		isTerminal: func(*cobra.Command) bool { return true },
-		openBackend: func(context.Context) (tui.PeopleInferenceBackend, func(), error) {
+		openBackend: func(context.Context) (tuisettings.PeopleInferenceBackend, func(), error) {
 			opened = true
 			return nil, nil, nil
 		},
@@ -148,7 +148,7 @@ func testPersonProviderCodexEnrollDaemonJourney(t *testing.T, consentAnswer stri
 	backend := newTUISettingsBackend(newTUISettingsDaemonClient(t, server))
 	command := newPersonProviderCodexEnrollCommand(codexEnrollDeps{
 		isTerminal: func(*cobra.Command) bool { return true },
-		openBackend: func(context.Context) (tui.PeopleInferenceBackend, func(), error) {
+		openBackend: func(context.Context) (tuisettings.PeopleInferenceBackend, func(), error) {
 			return backend, func() {}, nil
 		},
 		pollInterval: time.Millisecond,
@@ -205,7 +205,7 @@ func testPersonProviderCodexEnrollDaemonJourney(t *testing.T, consentAnswer stri
 func TestChooseCodexEnrollmentModelPromptsForAvailableChoice(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	models := []tui.CodexModelChoice{{ID: "gpt-test", DefaultReasoningEffort: "medium", ReasoningEfforts: []string{"low", "medium"}}}
+	models := []tuisettings.CodexModelChoice{{ID: "gpt-test", DefaultReasoningEffort: "medium", ReasoningEfforts: []string{"low", "medium"}}}
 	var output bytes.Buffer
 	model, effort, err := chooseCodexEnrollmentModel(&output, bufio.NewReader(strings.NewReader("gpt-test\nlow\n")), models, "", "")
 	require.NoError(err)

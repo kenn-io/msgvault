@@ -11,4 +11,24 @@ export type GetTextStatsParams = {
    * Search query
    */
   search_query?: string;
+  /**
+   * Sender phone/address filter
+   */
+  contact_phone?: string;
+  /**
+   * Sender display-name filter
+   */
+  contact_name?: string;
+  /**
+   * Source type filter
+   */
+  source_type?: string;
+  /**
+   * Label filter
+   */
+  label?: string;
+  /**
+   * Named time period
+   */
+  time_period?: string;
 };

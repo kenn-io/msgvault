@@ -31,6 +31,12 @@ describe('explore labels', () => {
     expect(filterValueLabel('source', 'unattributed:7')).toBe('unattributed:7');
   });
 
+  it('names each entry of a saved conversation scope', () => {
+    expect(filterDimensionLabel('conversation_scope')).toBe('Sources or conversations');
+    expect(filterValueLabel('conversation_scope', 'source:2')).toBe('Source 2');
+    expect(filterValueLabel('conversation_scope', 'conversation:812')).toBe('Conversation 812');
+  });
+
   it('labels every filter dimension the API defines', () => {
     for (const dimension of Object.values(FilterDimensions)) {
       const label = filterDimensionLabel(dimension);
@@ -55,7 +61,7 @@ describe('explore labels', () => {
     expect(fileTypeLabel('application/octet-stream', 'other', 'report.DOCX')).toBe('DOCX');
     expect(fileTypeLabel('application/octet-stream', 'other', 'archive.sqlite3')).toBe('SQLITE3');
     expect(fileTypeLabel('text/plain', 'text', 'notes.pdf')).toBe('Text');
-    for (const name of ['Meeting notes. Final', '.bashrc']) {
+    for (const name of ['Meeting notes. Final', '.bashrc', '.pdf']) {
       expect(fileTypeLabel('application/octet-stream', 'other', name)).toBe('File');
     }
     expect(fileTypeLabel(undefined, undefined)).toBe('File');

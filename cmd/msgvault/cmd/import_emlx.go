@@ -33,9 +33,19 @@ var (
 	importEmlxNoBuildCache       bool
 )
 
+// refuseBlankImportEmlx also checks the legacy <identifier> <mail-dir> form. A
+// blank identifier there would import every account.
+func refuseBlankImportEmlx(cmd *cobra.Command, args []string) error {
+	if len(args) == 2 {
+		return refuseBlankSelector("identifier", "account", "identifier")(cmd, args)
+	}
+	return refuseBlankFlags("account", "identifier")(cmd, args)
+}
+
 var importEmlxCmd = &cobra.Command{
-	Use:   "import-emlx [mail-dir]",
-	Short: "Import Apple Mail .emlx files into msgvault",
+	Use:     "import-emlx [mail-dir]",
+	PreRunE: refuseBlankImportEmlx,
+	Short:   "Import Apple Mail .emlx files into msgvault",
 	Long: `Import Apple Mail .emlx files into msgvault.
 
 By default, auto-discovers accounts from Apple Mail's V10 directory layout
@@ -424,6 +434,7 @@ func importAutoAccounts(
 		grandTotal.FilesUnchanged += summary.FilesUnchanged
 		grandTotal.PartialFiles += summary.PartialFiles
 		grandTotal.AttachmentsRestored += summary.AttachmentsRestored
+		grandTotal.AttachmentsUnresolved += summary.AttachmentsUnresolved
 		grandTotal.Errors += summary.Errors
 		if summary.HardErrors {
 			grandTotal.HardErrors = true
@@ -500,6 +511,9 @@ func printImportStats(out io.Writer, summary importer.EmlxImportSummary) {
 	)
 	if summary.FilesUnchanged > 0 {
 		_, _ = fmt.Fprintf(out, "  Unchanged:      %d files (content reads avoided)\n", summary.FilesUnchanged)
+	}
+	if summary.AttachmentsUnresolved > 0 {
+		_, _ = fmt.Fprintf(out, "  Unresolved attachment placeholders (files read this run): %d\n", summary.AttachmentsUnresolved)
 	}
 	if summary.PartialFiles > 0 {
 		_, _ = fmt.Fprintf(out,
