@@ -19,6 +19,12 @@ func DBPathForTest(s *Store) string {
 	return s.dbPath
 }
 
+// RefreshPhoneSenderFTSPagesForTest is RefreshPhoneSenderFTSContext with a
+// small page.
+func RefreshPhoneSenderFTSPagesForTest(ctx context.Context, s *Store, phone, messageType string, pageSize int) error {
+	return s.refreshPhoneSenderFTSPages(ctx, phone, messageType, pageSize)
+}
+
 var pgTestStore func(*testing.T) *Store
 
 // SetPGTestStoreForTest lets package store_test provide testutil's clone fixture,

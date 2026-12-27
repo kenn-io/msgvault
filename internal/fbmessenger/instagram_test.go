@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,9 +154,11 @@ func TestImportInstagramFixtureAndReplay(t *testing.T) {
 		assert.Equal(int64(1), total, term)
 	}
 
-	// Rebuilding FTS preserves conversation-title search for Instagram messages.
-	_, err = st.RebuildFTSContext(t.Context(), nil)
-	require.NoError(err)
+	// Rebuilding FTS preserves sender and conversation-title search for Instagram messages.
+	// Lumen is in no conversation title, so only the sender entry can match.
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Lumen Example")
+	assert.NotEmpty(before["Lumen Example"])
+	assert.Equal(before, after)
 	_, total, err := st.SearchMessagesQueryContext(t.Context(), &search.Query{TextTerms: []string{"circle"}}, 0, 10)
 	require.NoError(err)
 	assert.Equal(int64(1), total)
@@ -222,6 +225,9 @@ func TestImportInstagramMediaRecoveryAndContainment(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(1, summary.MediaMissing)
 	assert.Equal(rejected, summary.MediaRejected)
+	count, items := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.EqualValues(rejected, count)
+	assert.Len(items, rejected)
 	assert.Equal(1, summary.AttachmentsStored)
 
 	// Supplying the missing media later fills the slot without modifying already-stored media.
@@ -322,7 +328,9 @@ func TestImportInstagramFailedShardsAndSkippedBadThread(t *testing.T) {
 	require.NoError(os.WriteFile(filepath.Join(badDir, "message_2.json"), []byte(`{"thread_path":"inbox/two","messages":[]}`), 0600))
 
 	// Good thread with one valid shard, one corrupt shard, one missing-messages shard, and one unsupported sibling.
-	instagramTestShard(t, root, "b_good", instagramTestRecord("valid", 1730500000123))
+	record := instagramTestRecord("valid", 1730500000123)
+	record["photos"] = []map[string]string{{"uri": ""}, {"uri": "your_instagram_activity/messages/inbox/b_good"}}
+	instagramTestShard(t, root, "b_good", record)
 	goodDir := filepath.Join(root, "your_instagram_activity", "messages", "inbox", "b_good")
 	require.NoError(os.WriteFile(filepath.Join(goodDir, "message_2.json"), []byte(`{"messages":[`), 0600))
 	require.NoError(os.WriteFile(filepath.Join(goodDir, "message_3.json"), []byte(`{"title":"No messages"}`), 0600))
@@ -341,6 +349,16 @@ func TestImportInstagramFailedShardsAndSkippedBadThread(t *testing.T) {
 	require.ErrorIs(summary.FailedFiles[0].Err, ErrCorruptJSON)
 	assert.Equal("your_instagram_activity/messages/inbox/b_good/message_3.json", summary.FailedFiles[1].Path)
 	require.ErrorContains(summary.FailedFiles[1].Err, "missing messages array")
+	count, messages := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.EqualValues(6, count)
+	assert.ElementsMatch([]string{
+		"your_instagram_activity/messages/inbox/a_bad: conversation paths conflict between message files",
+		"your_instagram_activity/messages/inbox/b_good/message_final.json: expected message_<N>.json",
+		"your_instagram_activity/messages/inbox/b_good/message_1.json: attachment has no path",
+		"your_instagram_activity/messages/inbox/b_good: not a regular file",
+		summary.FailedFiles[0].Path + ": " + summary.FailedFiles[0].Err.Error(),
+		summary.FailedFiles[1].Path + ": missing messages array",
+	}, messages)
 }
 
 func TestImportInstagramReplayPreservesPriorSender(t *testing.T) {
@@ -779,4 +797,25 @@ func TestImportInstagramDeletedAccounts(t *testing.T) {
 	assert.Zero(t, replay.Errors)
 	assert.Zero(t, replay.MessagesAdded)
 	check()
+}
+
+func TestImportInstagramFailedCopyKeepsMessages(t *testing.T) {
+	st, root := testutil.NewTestStore(t), t.TempDir()
+	record := instagramTestRecord("photo", 1730500000123)
+	record["photos"] = []map[string]string{{"uri": "photo.jpg"}}
+	instagramTestShard(t, root, "circle", record, instagramTestRecord("later", 1730500001123))
+	file := filepath.Join(root, "photo.jpg")
+	require.NoError(t, os.WriteFile(file, []byte("photo"), 0600))
+	var logs strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	summary, err := ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: root, Account: "example", SelfName: "Nova Example", AttachmentsDir: file, Logger: logger})
+	require.NoError(t, err)
+	assert.Contains(t, logs.String(), `level=WARN msg="instagram: store media failed" uri=photo.jpg err=`)
+	assert.EqualValues(t, 2, summary.MessagesAdded)
+	assert.Zero(t, summary.AttachmentsStored)
+	count, items := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.EqualValues(t, 1, count)
+	require.Len(t, items, 1)
+	assert.Contains(t, items[0], "photo.jpg: ")
+	assert.NotContains(t, items[0], root)
 }

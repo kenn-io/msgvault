@@ -1,4 +1,4 @@
-package cmd
+package daemonsettings
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-func (b *tuiDaemonSettingsBackend) StartCodexLogin(ctx context.Context, name string) (tuisettings.CodexDeviceLogin, error) {
+func (b *Backend) StartCodexLogin(ctx context.Context, name string) (tuisettings.CodexDeviceLogin, error) {
 	if name == "" {
 		return tuisettings.CodexDeviceLogin{}, errors.New("codex profile name is required")
 	}
@@ -36,7 +36,7 @@ func (b *tuiDaemonSettingsBackend) StartCodexLogin(ctx context.Context, name str
 	}, nil
 }
 
-func (b *tuiDaemonSettingsBackend) PollCodexLogin(ctx context.Context, session string) (tuisettings.CodexLoginPoll, error) {
+func (b *Backend) PollCodexLogin(ctx context.Context, session string) (tuisettings.CodexLoginPoll, error) {
 	client, err := b.peopleInferenceClient()
 	if err != nil {
 		return tuisettings.CodexLoginPoll{}, err
@@ -66,7 +66,7 @@ func (b *tuiDaemonSettingsBackend) PollCodexLogin(ctx context.Context, session s
 	}
 }
 
-func (b *tuiDaemonSettingsBackend) CancelCodexLogin(ctx context.Context, session string) error {
+func (b *Backend) CancelCodexLogin(ctx context.Context, session string) error {
 	client, err := b.peopleInferenceClient()
 	if err != nil {
 		return err
@@ -84,7 +84,7 @@ func (b *tuiDaemonSettingsBackend) CancelCodexLogin(ctx context.Context, session
 	return nil
 }
 
-func (b *tuiDaemonSettingsBackend) ListCodexModels(ctx context.Context, session string) ([]tuisettings.CodexModelChoice, error) {
+func (b *Backend) ListCodexModels(ctx context.Context, session string) ([]tuisettings.CodexModelChoice, error) {
 	client, err := b.peopleInferenceClient()
 	if err != nil {
 		return nil, err
@@ -111,7 +111,7 @@ func (b *tuiDaemonSettingsBackend) ListCodexModels(ctx context.Context, session 
 	return models, nil
 }
 
-func (b *tuiDaemonSettingsBackend) SaveCodexProfile(
+func (b *Backend) SaveCodexProfile(
 	ctx context.Context, session string, request tuisettings.CodexProfileRequest,
 ) (string, error) {
 	client, err := b.peopleInferenceClient()

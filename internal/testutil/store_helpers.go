@@ -11,13 +11,30 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
+
+// LatestImportErrors returns the total and the messages visible on Sources.
+func LatestImportErrors(t *testing.T, st *store.Store, sourceID int64) (int64, []string) {
+	t.Helper()
+	run, err := st.GetLatestSync(sourceID)
+	require.NoError(t, err)
+	require.NotNil(t, run)
+	items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, store.SyncRunItemErrorDisplayLimit)
+	require.NoError(t, err)
+	var messages []string
+	for _, item := range items {
+		messages = append(messages, item.ErrorMessage)
+	}
+	return run.ErrorsCount, messages
+}
 
 // InsertSourceWithID simulates an older archive reusing a removed source's ID.
 func InsertSourceWithID(t *testing.T, st *store.Store, id int64, kind, identifier string) {
@@ -343,4 +360,46 @@ func CreateIndexedSourceMessage(ctx context.Context, st *store.Store, identifier
 		return nil, 0, fmt.Errorf("index fixture message: %w", err)
 	}
 	return source, id, nil
+}
+
+// InsertPersonUIDAlias records a retired person UID without a merge or delete.
+func InsertPersonUIDAlias(t *testing.T, st *store.Store, retiredUID string, survivingPersonID *int64, reason string) {
+	t.Helper()
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO person_uid_aliases
+		(retired_uid, surviving_person_id, reason) VALUES (?, ?, ?)`), retiredUID, survivingPersonID, reason)
+	require.NoError(t, err)
+}
+
+// PersonUIDAliasExists reports whether the archive stores an alias for a
+// retired person UID, including one without a surviving person.
+func PersonUIDAliasExists(t *testing.T, st *store.Store, retiredUID string) bool {
+	t.Helper()
+	var exists bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT EXISTS (SELECT 1 FROM person_uid_aliases WHERE retired_uid = ?)`), retiredUID).Scan(&exists))
+	return exists
+}
+
+// SearchAroundFTSRebuild returns the source message IDs that a text search for
+// each term finds before and after rebuilding the search index, cold
+// conversations included.
+func SearchAroundFTSRebuild(t *testing.T, st *store.Store, terms ...string) (before, after map[string][]string) {
+	t.Helper()
+	require.True(t, st.FTS5Available(), "full-text search")
+	find := func() map[string][]string {
+		found := make(map[string][]string, len(terms))
+		for _, term := range terms {
+			results, _, err := st.SearchMessagesQueryContext(t.Context(), &search.Query{TextTerms: []string{term}, IncludeCold: true}, 0, 100)
+			require.NoError(t, err)
+			for _, result := range results {
+				found[term] = append(found[term], result.SourceMessageID)
+			}
+			slices.Sort(found[term])
+		}
+		return found
+	}
+	before = find()
+	_, err := st.RebuildFTSContext(t.Context(), nil)
+	require.NoError(t, err)
+	return before, find()
 }

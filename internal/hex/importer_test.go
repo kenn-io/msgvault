@@ -307,7 +307,7 @@ func TestRemoteEquivalenceReceiptsAndRecordingRecovery(t *testing.T) {
 		id := messageID(t, st, sum.SourceID, "remote")
 		raw, err := st.GetMessageRaw(id)
 		must.NoError(err)
-		reader, err := Open(t.Context(), opts.MeetingsDir)
+		reader, err := Open(t.Context(), opts.MeetingsDir, true)
 		must.NoError(err)
 		scan, err := reader.ListMeetings(t.Context())
 		must.NoError(err)

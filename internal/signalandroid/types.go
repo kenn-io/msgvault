@@ -79,6 +79,7 @@ func DefaultOptions() ImportOptions {
 
 // ImportSummary reports what an import did.
 type ImportSummary struct {
+	failures           []store.ImportError
 	Duration           time.Duration
 	SourceID           int64
 	ChatsProcessed     int64

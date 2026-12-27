@@ -43,6 +43,7 @@ import (
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/syncalert"
+	"go.kenn.io/msgvault/internal/synctechsms"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/chunkmatch"
 	"go.kenn.io/msgvault/internal/vector/embed"
@@ -2525,7 +2526,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 			return SourceStatus{}, err
 		}
 	}
-	if mail || source.SourceType == "discord_package" {
+	if mail || source.SourceType == "discord_package" || source.SourceType == synctechsms.SourceType {
 		summary, err := statusStore.SummarizeUnresolved(ctx, source.ID)
 		if err != nil {
 			return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)

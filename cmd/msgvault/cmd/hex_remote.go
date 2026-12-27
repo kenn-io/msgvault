@@ -29,7 +29,7 @@ func runHexClientAdd(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	meetings := source.EffectiveMeetingsDir()
-	if err := probeHexMeetings(cmd.Context(), meetings); err != nil {
+	if err := probeHexMeetings(cmd.Context(), source); err != nil {
 		return err
 	}
 	client, _, err := OpenHTTPStore(cmd.Context())

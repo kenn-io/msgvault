@@ -705,6 +705,10 @@ MMS, call logs, and MMS attachments from local XML or ZIP backup files.
 An MMS among three or more people, including you, is archived as a group chat.
 If a received MMS does not say who sent it, msgvault shows no sender.
 
+For local and Google Drive backups, msgvault skips individual MMS attachments over 25 MiB and continues importing the messages and smaller files.
+The conversation shows the file as **Not archived**, and **Sources** lists affected messages by date and phone number when available.
+If an earlier import stopped at a large attachment, import the backup again to pick up the messages it missed.
+
 If the backup lists your own number in national form, such as `07700900000` for
 `+447700900000`, msgvault counts it as another person. A one-to-one picture
 message can then show as a group chat.
