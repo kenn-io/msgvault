@@ -705,11 +705,34 @@ func TestBuiltinVisualScheduledOffline(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("x"), 0o600))
 	}
 	const script = `#!/bin/sh
-if [ "$1" = --data-dir ]; then shift 2; fi
-[ "$1" = --resolve-model ] || exit 1
-printf '%s|%s\n' "$LLAMA_CACHE" "$*" >> "$PROBES"
-[ "$3" = --offline ] || exit 3
-case "$2" in
+orig="$*"
+model=""
+offline=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --data-dir)
+      [ "$#" -ge 2 ] || exit 1
+      shift 2
+      ;;
+    --resolve-model)
+      shift
+      [ "$#" -ge 1 ] || exit 1
+      model="$1"
+      shift
+      ;;
+    --offline)
+      offline=1
+      shift
+      ;;
+    *)
+      exit 1
+      ;;
+  esac
+done
+[ -n "$model" ] || exit 1
+printf '%s|%s\n' "$LLAMA_CACHE" "$orig" >> "$PROBES"
+[ "$offline" = 1 ] || exit 3
+case "$model" in
   nomic-embed-multimodal-v1.5) exit "$PHOTO_EXIT" ;;
   *) exit "$TEXT_EXIT" ;;
 esac
@@ -760,14 +783,14 @@ esac
 			t.Cleanup(func() { <-sched.Stop().Done() })
 			require.NoError(t, registerVisualJob(sched, vf, f.cfg))
 			jobErr := sched.TriggerJob("multimodal-attachments")
-			textProbe := "--resolve-model " + embedassets.DefaultTextHFRef + " --offline\n"
+			textProbe := "--resolve-model " + embedassets.DefaultTextHFRef + " --data-dir " + dir + " --offline\n"
 			want := cache + "|" + textProbe
 			if tc.textExit != "0" && !tc.explicitCache {
 				// Kit also checks the inherited cache for existing models.
 				want += "|" + textProbe
 			}
 			if tc.textExit == "0" {
-				want += cache + "|--resolve-model nomic-embed-multimodal-v1.5 --offline\n"
+				want += cache + "|--data-dir " + dir + " --resolve-model nomic-embed-multimodal-v1.5 --offline\n"
 			}
 			got, err := os.ReadFile(log)
 			require.NoError(t, err)
