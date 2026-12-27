@@ -716,6 +716,11 @@ esac
 `
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "kennembed"), []byte(script), 0o700))
 	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	t.Setenv("LLAMA_CACHE", "")
+	t.Setenv("HF_HUB_CACHE", "")
+	t.Setenv("HUGGINGFACE_HUB_CACHE", "")
+	t.Setenv("HF_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	oldDir, oldEndpoint, oldTransport := localEmbeddingsDir, localEmbeddingEndpoint, http.DefaultTransport
 	t.Cleanup(func() {
 		localEmbeddingsDir, localEmbeddingEndpoint, http.DefaultTransport = oldDir, oldEndpoint, oldTransport
@@ -748,7 +753,9 @@ esac
 			require.NoError(t, registerVisualJob(sched, vf, f.cfg))
 			jobErr := sched.TriggerJob("multimodal-attachments")
 			want := "--resolve-model " + embedassets.DefaultTextHFRef + " --offline\n"
-			if tc.textExit == "0" {
+			if tc.textExit == "1" {
+				want += want // Retry in the legacy cache.
+			} else {
 				want += "--resolve-model nomic-embed-multimodal-v1.5 --offline\n"
 			}
 			got, err := os.ReadFile(log)
