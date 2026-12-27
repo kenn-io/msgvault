@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/muesli"
@@ -104,13 +105,13 @@ func TestMuesliBuildCacheRefreshesThroughRegisteredSource(t *testing.T) {
 		sources         []source
 		failAfterCommit bool
 		wantErrCode     string
-		wantBuilds      []buildCacheMode
+		wantBuilds      []daemonanalytics.RefreshMode
 		wantArchive     int
 	}{
-		{"earlier source committed before a later failure", []source{{"recorder", true}, {"unregistered", true}}, false, "source_not_found", []buildCacheMode{buildCacheModeAuto}, 1},
+		{"earlier source committed before a later failure", []source{{"recorder", true}, {"unregistered", true}}, false, "source_not_found", []daemonanalytics.RefreshMode{daemonanalytics.RefreshAuto}, 1},
 		{"nothing committed before a failure", []source{{"unregistered", true}, {"recorder", true}}, false, "source_not_found", nil, 0},
-		{"empty unregistered source comes first", []source{{"unregistered", false}, {"recorder", false}}, false, "", []buildCacheMode{buildCacheModeAuto}, 0},
-		{"upload committed but its response failed", []source{{"recorder", true}}, true, "internal_error", []buildCacheMode{buildCacheModeAuto}, 1},
+		{"empty unregistered source comes first", []source{{"unregistered", false}, {"recorder", false}}, false, "", []daemonanalytics.RefreshMode{daemonanalytics.RefreshAuto}, 0},
+		{"upload committed but its response failed", []source{{"recorder", true}}, true, "internal_error", []daemonanalytics.RefreshMode{daemonanalytics.RefreshAuto}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
@@ -123,8 +124,8 @@ func TestMuesliBuildCacheRefreshesThroughRegisteredSource(t *testing.T) {
 			serverCfg.Server.APIKey = "synthetic-owner-key"
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			modes := make(chan buildCacheMode, 10)
-			jobs := newCacheBuildJobs(ctx, nil, func(_ context.Context, mode buildCacheMode) error { modes <- mode; return nil })
+			modes := make(chan daemonanalytics.RefreshMode, 10)
+			jobs := daemonanalytics.NewJobs(ctx, nil, nil, func(_ context.Context, mode daemonanalytics.RefreshMode) error { modes <- mode; return nil })
 			adapter := &storeAPIAdapter{store: st, config: serverCfg, cacheJobs: jobs, logger: slog.New(slog.DiscardHandler)}
 			router := api.NewServer(serverCfg, adapter, nil, adapter.logger).Router()
 			handler := router
@@ -185,9 +186,9 @@ func TestMuesliBuildCacheRefreshesThroughRegisteredSource(t *testing.T) {
 			cancel()
 			wait, stop := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
 			defer stop()
-			require.True(jobs.waitContext(wait))
+			require.True(jobs.WaitContext(wait))
 			close(modes)
-			var builds []buildCacheMode
+			var builds []daemonanalytics.RefreshMode
 			for mode := range modes {
 				builds = append(builds, mode)
 			}

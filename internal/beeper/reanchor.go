@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
@@ -1266,7 +1267,7 @@ func candidateFromPair(arch *archivedEvidence, live *wire.Message) *CandidateAnc
 		LiveSortKey:             live.SortKey,
 		Timestamp:               live.Timestamp.UTC(),
 		SenderID:                senderID,
-		Preview:                 textutil.PrefixRunes(textutil.SanitizeTerminal(strings.TrimSpace(bodyText(live))), 80),
+		Preview:                 textcut.PrefixRunes(textutil.SanitizeTerminal(strings.TrimSpace(bodyText(live))), 80),
 	}
 }
 

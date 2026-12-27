@@ -543,7 +543,7 @@ func (a *storeAPIAdapter) runCLIReplyDraft(
 		return err
 	}
 	reply, err := imaplib.BuildReplyWithOptions(target.raw, from, intent.Body, imaplib.ReplyOptions{
-		ReplyAll: intent.ReplyAll, SelfAddresses: selfAddresses,
+		ReplyAll: intent.ReplyAll, SelfAddresses: selfAddresses, Sent: a.store.MessageSentConfirmed(ctx, target.parent.ID),
 	}, time.Now(), "")
 	if err != nil {
 		return draftReplyError("invalid_reply_metadata", err)

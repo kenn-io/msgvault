@@ -36,9 +36,9 @@ func TestPersonDatesRoundTripPartialPrecision(t *testing.T) {
 		require.NoError(err)
 		assert.Equal(test.date, stored.Date)
 	}
-	dates, err := st.ListPersonDatesContext(ctx, personID, true)
+	profile, err := st.GetPersonProfileContext(ctx, personID)
 	require.NoError(err)
-	assert.Len(dates, 5)
+	assert.Len(profile.Dates, 5)
 }
 
 func TestPersonDateDayOnlyRoundTrips(t *testing.T) {
@@ -59,10 +59,10 @@ func TestPersonDateDayOnlyRoundTrips(t *testing.T) {
 	assert.Equal(dayOnly, stored.Date)
 	assert.Equal("---12", stored.Date.String())
 
-	dates, err := st.ListPersonDatesContext(ctx, personID, true)
+	profile, err := st.GetPersonProfileContext(ctx, personID)
 	require.NoError(err)
-	require.Len(dates, 1)
-	assert.Equal(dayOnly, dates[0].Date)
+	require.Len(profile.Dates, 1)
+	assert.Equal(dayOnly, profile.Dates[0].Date)
 }
 
 func TestPersonDateAcceptsTextValueAndCalendarScale(t *testing.T) {

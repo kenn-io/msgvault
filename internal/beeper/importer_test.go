@@ -948,7 +948,10 @@ func TestImportSecondRunIncremental(t *testing.T) {
 	assert := assert.New(t)
 
 	f := beepertest.New(t)
-	f.AddChat(e2eChat())
+	ch := e2eChat()
+	// Keep the old history outside the next sync's reconciliation window.
+	ch.LastActivity = time.Now().Add(-time.Hour).UTC()
+	f.AddChat(ch)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1036,6 +1039,75 @@ func TestImportLimitIsSharedAcrossIncrementalAndReconcile(t *testing.T) {
 	var finalTotal int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type = 'beeper'`).Scan(&finalTotal))
 	assert.Equal(88, finalTotal, "the next run must resume the pages left by the limit")
+}
+
+// A quiet chat drops out of activity-filtered listings once another chat moves
+// the watermark past it, so a finished chat that stops at the limit must be
+// revisited for its own sake.
+// serial: changes tailScanInterval.
+func TestImportFinishedQuietChatResumesAfterLimit(t *testing.T) {
+	const quiet, busy = "!quiet:example.test", "!busy:example.test"
+	for name, tc := range map[string]struct {
+		archived int  // messages in the quiet chat when its first sync finished
+		tailScan bool // the resuming run also performs the daily history probe
+	}{
+		"archived chat":                   {archived: 5},
+		"archived chat during tail probe": {archived: 5, tailScan: true},
+		"empty chat":                      {archived: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			now := time.Now().UTC().Truncate(time.Second)
+			f := beepertest.New(t)
+			history := budgetTestChat(quiet, 65, now.Add(-72*time.Hour))
+			arriving := history.Msgs[tc.archived : tc.archived+60]
+			history.Msgs = history.Msgs[:tc.archived:tc.archived]
+			history.LastActivity = now.Add(-96 * time.Hour)
+			f.AddChat(history)
+			f.AddChat(budgetTestChat(busy, 1, now.Add(-96*time.Hour)))
+			imp, _, done := newTestImporter(t, f)
+			defer done()
+			opts := ImportOptions{AccountID: "signal", NoMedia: true}
+			_, err := imp.Import(t.Context(), opts)
+			require.NoError(err)
+
+			for _, m := range arriving {
+				f.AppendMsg(quiet, m)
+			}
+			f.AppendMsg(busy, beepertest.Message{
+				ID: "busy-new", SortKey: 1, Timestamp: now, Text: "today",
+				SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
+			})
+			limited := opts
+			limited.Limit = 25
+			sum, err := imp.Import(t.Context(), limited)
+			require.NoError(err)
+			require.EqualValues(41, sum.MessagesAdded, "two pages of the quiet chat and the busy chat's message")
+
+			if tc.tailScan {
+				oldInterval := tailScanInterval
+				t.Cleanup(func() { tailScanInterval = oldInterval })
+				tailScanInterval = 0
+			}
+			sum, err = imp.Import(t.Context(), opts)
+			require.NoError(err)
+			assert.EqualValues(20, sum.MessagesAdded, "the next run must fetch what the limit left behind")
+			assert.Zero(sum.MessagesUpdated, "resuming must not rewrite archived messages")
+			assert.Equal(tc.archived+62, countBeeperMessages(t, imp))
+			if tc.tailScan {
+				return
+			}
+
+			f.ResetRequests()
+			_, err = imp.Import(t.Context(), opts)
+			require.NoError(err)
+			for _, req := range f.Requests() {
+				path, _, _ := strings.Cut(req, "?")
+				assert.NotEqual("/v1/chats/"+quiet, path, "a caught-up quiet chat must not be visited again")
+			}
+		})
+	}
 }
 
 func TestImportResumeAfterLimit(t *testing.T) {
@@ -2309,7 +2381,7 @@ func TestImportTailScanThrottled(t *testing.T) {
 	f := beepertest.New(t)
 	f.AddChat(&beepertest.Chat{
 		ID: "!quiet:beeper.local", AccountID: "signal", Network: "Signal", Title: "Quiet", Type: "single",
-		LastActivity: base,
+		LastActivity: time.Now().UTC(), // Keep the old message outside reconciliation so a backward request means a tail probe.
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
 		Msgs: []beepertest.Message{
 			{ID: "q1", SortKey: 1, Timestamp: base, Text: "hello", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
@@ -2686,4 +2758,79 @@ func TestImportWatermarkHeldOnFetchError(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT COUNT(*) FROM messages WHERE source_id = ? AND source_message_id = 'b99'`), src.ID).Scan(&count))
 	require.Equal(1, count, "the missed message must be archived once the fetch heals")
+}
+
+func TestImportRechecksFailedReplyOnResume(t *testing.T) {
+	f := beepertest.New(t)
+	f.PageSize = 1
+	ch := recentChat()
+	reply := &ch.Msgs[4]
+	reply.IsSender, reply.SenderID, reply.SenderName = true, "@me:beeper.local", "Test User"
+	reply.SendStatus = "FAIL_RETRIABLE"
+	f.AddChat(ch)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", Limit: 1})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, sum.MessagesProcessed)
+	const query = "SELECT is_sent FROM messages WHERE source_message_id='s4'"
+	var sent bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), query).Scan(&sent))
+	require.False(t, sent)
+
+	reply.SendStatus = "SUCCESS"
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(t, err)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), query).Scan(&sent))
+	assert.True(t, sent)
+}
+
+func TestImportRechecksFailedReply(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		count int
+		age   time.Duration
+	}{
+		{"busy chat", maxReconcilePages, time.Hour},
+		{"delayed sync", 1, 25 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := beepertest.New(t)
+			f.PageSize = 1
+			ch := recentChat()
+			base := time.Now().UTC().Truncate(time.Second).Add(-tc.age)
+			ch.Msgs = nil
+			for i := range tc.count {
+				ch.Msgs = append(ch.Msgs, beepertest.Message{ID: strconv.Itoa(i), SortKey: i, Timestamp: base.Add(time.Duration(i) * time.Second), Text: "reply", IsSender: true, SenderID: "@me:beeper.local"})
+			}
+			ch.LastActivity = ch.Msgs[tc.count-1].Timestamp
+			ch.Msgs[0].SendStatus = "FAIL_RETRIABLE"
+			f.AddChat(ch)
+			imp, st, done := newTestImporter(t, f)
+			defer done()
+			for _, status := range []string{"FAIL_RETRIABLE", "SUCCESS"} {
+				ch.Msgs[0].SendStatus = status
+				_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+				require.NoError(t, err)
+				var sent bool
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT is_sent FROM messages WHERE source_message_id='0'").Scan(&sent))
+				assert.Equal(t, status == "SUCCESS", sent)
+			}
+		})
+	}
+}
+
+func TestImportDisconnectedEmptyAccount(t *testing.T) {
+	f := beepertest.New(t)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	src, err := st.GetOrCreateSource("beeper", "signal")
+	require.NoError(t, err)
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.ErrorIs(t, err, ErrAccountNotConnected)
+	require.NoError(t, st.SetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(src.ID), "paused"))
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.ErrorIs(t, err, ErrAccountNotConnected)
+	require.ErrorContains(t, err, "msgvault source beeper sync --account signal")
 }

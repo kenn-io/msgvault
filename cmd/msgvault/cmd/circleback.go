@@ -171,8 +171,9 @@ func runAddCirclebackLocal(cmd *cobra.Command, args []string) error {
 }
 
 var syncCirclebackCmd = &cobra.Command{
-	Use:   "sync-circleback [identifier]",
-	Short: "Sync Circleback meetings, notes, and transcripts",
+	Use:     "sync-circleback [identifier]",
+	PreRunE: refuseBlankFlags("after"),
+	Short:   "Sync Circleback meetings, notes, and transcripts",
 	Long: `Sync meetings, notes, action items, and transcripts from Circleback.
 
 Incremental by default: each run searches from 48 hours before the last

@@ -9,8 +9,8 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/textimport"
-	"go.kenn.io/msgvault/internal/textutil"
 	"howett.net/plist"
 )
 
@@ -234,5 +234,5 @@ func extractKeyedArchiverText(data []byte) (string, bool) {
 // snippet returns the first n characters of s, suitable for message preview.
 func snippet(s string, maxLen int) string {
 	s = strings.ReplaceAll(s, "\uFFFC", " ")
-	return textutil.PrefixRunes(strings.Join(strings.Fields(s), " "), maxLen)
+	return textcut.PrefixRunes(strings.Join(strings.Fields(s), " "), maxLen)
 }

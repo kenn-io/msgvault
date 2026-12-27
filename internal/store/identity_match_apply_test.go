@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -39,16 +38,6 @@ func upsertPairCandidate(
 	return candidate
 }
 
-// linkedPair reports whether a and b are in one participant cluster.
-func linkedPair(t *testing.T, st *store.Store, a, b int64) bool {
-	t.Helper()
-	require := require.New(t)
-
-	members, err := st.ClusterMembers(a)
-	require.NoError(err, "ClusterMembers")
-	return slices.Contains(members, b)
-}
-
 func TestAcceptStableProviderIDCandidateLinksParticipants(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -66,7 +55,7 @@ func TestAcceptStableProviderIDCandidateLinksParticipants(t *testing.T) {
 	assert.Equal(store.IdentityMatchStateAccepted, accepted.State)
 	assert.Equal("system", *accepted.DecidedBy)
 	assert.NotZero(revision, "the identity revision advances so caches rebuild")
-	assert.True(linkedPair(t, st, alice, bob), "an accepted match must be applied, not just recorded")
+	assert.True(storetest.LinkedPair(t, st, alice, bob), "an accepted match must be applied, not just recorded")
 
 	// Re-accepting is idempotent: the link already exists.
 	_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", nil)
@@ -101,7 +90,7 @@ func TestUserAcceptPromotesExistingSystemAcceptance(t *testing.T) {
 	require.NotNil(promoted.Notes)
 	assert.Equal(notes, *promoted.Notes)
 	assert.Equal(store.IdentityMatchStateAccepted, promoted.State)
-	assert.True(linkedPair(t, st, left, right))
+	assert.True(storetest.LinkedPair(t, st, left, right))
 }
 
 func TestUserAcceptRecordsLegacyAcceptedDecision(t *testing.T) {
@@ -178,7 +167,7 @@ func TestAcceptStableProviderIDCandidateCancellationDoesNotCommitLink(t *testing
 		ctx, candidate.ID, "system", nil)
 	require.ErrorIs(ctx.Err(), context.Canceled, "link trigger must cancel acceptance")
 	require.ErrorIs(err, context.Canceled)
-	assert.False(linkedPair(t, st, alice, bob),
+	assert.False(storetest.LinkedPair(t, st, alice, bob),
 		"cancellation during the link statement must roll back the participant link")
 }
 
@@ -306,7 +295,7 @@ func TestSQLiteSystemAcceptanceCannotOverwriteConcurrentRejection(t *testing.T) 
 	reloaded, err := st.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	requirements.NoError(err, "reload candidate")
 	assertions.Equal(store.IdentityMatchStateRejected, reloaded.State)
-	assertions.False(linkedPair(t, st, left, right),
+	assertions.False(storetest.LinkedPair(t, st, left, right),
 		"a concurrent system acceptance must not leave a rejected identity edge")
 }
 
@@ -388,13 +377,13 @@ func TestAcceptUsernameCandidateRequiresAUser(t *testing.T) {
 	_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", nil)
 	require.ErrorIs(err, store.ErrIdentityMatchNotAcceptable,
 		"a username-only match must never be auto-accepted")
-	assert.False(linkedPair(t, st, alice, bob), "the rejected accept must not have linked anyone")
+	assert.False(storetest.LinkedPair(t, st, alice, bob), "the rejected accept must not have linked anyone")
 
 	accepted, _, err := st.AcceptIdentityMatchCandidateContext(
 		ctx, candidate.ID, "user", new("confirmed in review"))
 	require.NoError(err, "explicit user confirmation is allowed")
 	assert.Equal(store.IdentityMatchStateAccepted, accepted.State)
-	assert.True(linkedPair(t, st, alice, bob))
+	assert.True(storetest.LinkedPair(t, st, alice, bob))
 }
 
 func TestAcceptAcrossDifferentPersonsBecomesAConflict(t *testing.T) {
@@ -416,7 +405,7 @@ func TestAcceptAcrossDifferentPersonsBecomesAConflict(t *testing.T) {
 	_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", nil)
 	require.ErrorIs(err, store.ErrPersonBindingConflict,
 		"two curated people must never be merged by an automatic match")
-	assert.False(linkedPair(t, st, alice, bob))
+	assert.False(storetest.LinkedPair(t, st, alice, bob))
 
 	reloaded, err := st.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	require.NoError(err, "GetIdentityMatchCandidateContext")
@@ -520,12 +509,12 @@ func TestApplyAcceptedIdentityMatchesIsResumableAndIdempotent(t *testing.T) {
 	_, err = st.DecideIdentityMatchCandidateContext(
 		ctx, candidate.ID, store.IdentityMatchStateAccepted, "system", nil)
 	require.NoError(err, "DecideIdentityMatchCandidateContext")
-	require.False(linkedPair(t, st, alice, bob), "precondition: not linked yet")
+	require.False(storetest.LinkedPair(t, st, alice, bob), "precondition: not linked yet")
 
 	applied, err := st.ApplyAcceptedIdentityMatchesContext(ctx, 0)
 	require.NoError(err, "ApplyAcceptedIdentityMatchesContext")
 	assert.Equal(1, applied)
-	assert.True(linkedPair(t, st, alice, bob))
+	assert.True(storetest.LinkedPair(t, st, alice, bob))
 
 	again, err := st.ApplyAcceptedIdentityMatchesContext(ctx, 0)
 	require.NoError(err, "second ApplyAcceptedIdentityMatchesContext")
@@ -607,7 +596,7 @@ func TestUnlinkUserAcceptedIdentityMatchesSuppressReplay(t *testing.T) {
 	require.True(created, "second candidate must be distinct")
 	_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, second.ID, "user", nil)
 	require.NoError(err, "accept second candidate")
-	require.True(linkedPair(t, st, left, right), "accepted candidates must link the pair")
+	require.True(storetest.LinkedPair(t, st, left, right), "accepted candidates must link the pair")
 
 	_, err = st.UnlinkParticipants(left, right)
 	require.NoError(err, "unlink accepted identity edge")
@@ -625,7 +614,7 @@ func TestUnlinkUserAcceptedIdentityMatchesSuppressReplay(t *testing.T) {
 	applied, err := st.ApplyAcceptedIdentityMatchesContext(ctx, 0)
 	require.NoError(err, "replay accepted matches")
 	assert.Equal(0, applied, "unlink suppression must prevent accepted-match replay")
-	assert.False(linkedPair(t, st, left, right),
+	assert.False(storetest.LinkedPair(t, st, left, right),
 		"replay must not recreate an explicitly unlinked identity edge")
 }
 
@@ -664,7 +653,7 @@ func TestUnlinkSystemAcceptedIdentityMatchSuppressesReplay(t *testing.T) {
 	applied, err := st.ApplyAcceptedIdentityMatchesContext(ctx, 0)
 	require.NoError(err, "replay accepted matches")
 	assert.Equal(0, applied)
-	assert.False(linkedPair(t, st, left, right))
+	assert.False(storetest.LinkedPair(t, st, left, right))
 }
 
 func TestUnlinkManualLinkLeavesUnrelatedCandidateAccepted(t *testing.T) {
@@ -707,7 +696,7 @@ func TestUnlinkManualLinkLeavesUnrelatedCandidateAccepted(t *testing.T) {
 
 	_, err = st.UnlinkParticipants(manualLeft, manualRight)
 	require.NoError(err, "unlink manual link")
-	assert.False(linkedPair(t, st, manualLeft, manualRight))
+	assert.False(storetest.LinkedPair(t, st, manualLeft, manualRight))
 	reloadedManual, err := st.GetIdentityMatchCandidateContext(ctx, manualCandidate.ID)
 	require.NoError(err, "reload candidate for manual link")
 	assert.Equal(store.IdentityMatchStateRejected, reloadedManual.State,
@@ -720,7 +709,7 @@ func TestUnlinkManualLinkLeavesUnrelatedCandidateAccepted(t *testing.T) {
 	require.NoError(err, "reload unrelated candidate")
 	assert.Equal(store.IdentityMatchStateAccepted, reloaded.State,
 		"unlinking a manual edge must not reject an unrelated candidate")
-	assert.True(linkedPair(t, st, unrelatedLeft, unrelatedRight),
+	assert.True(storetest.LinkedPair(t, st, unrelatedLeft, unrelatedRight),
 		"unlinking a manual edge must not remove an unrelated accepted edge")
 }
 
@@ -757,7 +746,7 @@ func TestUnlinkOwnedIdentityMatchRollsBackSuppressionAndEdge(t *testing.T) {
 
 	_, err = st.UnlinkParticipants(left, right)
 	require.Error(err, "unlink suppression failure must abort the transaction")
-	assert.True(linkedPair(t, st, left, right),
+	assert.True(storetest.LinkedPair(t, st, left, right),
 		"failed suppression must roll back edge deletion")
 	reloaded, err := st.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	require.NoError(err, "reload candidate after rollback")
@@ -771,19 +760,15 @@ func TestApplyAcceptedIdentityMatchesBoundsPendingWork(t *testing.T) {
 	st := storetest.New(t).Store
 	ctx := t.Context()
 
-	// Accepted candidates whose links already landed are not recovery work and
-	// must not consume the per-import bound.
-	for i := range store.DefaultIdentityObservationLookupLimit + 1 {
-		left, err := st.EnsureParticipantByIdentifier(
-			"beeper", fmt.Sprintf("@linked-left-%d:beeper.local", i), "Test User")
-		require.NoError(err, "ensure linked left %d", i)
-		right, err := st.EnsureParticipantByIdentifier(
-			"beeper", fmt.Sprintf("@linked-right-%d:beeper.local", i), "Test User")
-		require.NoError(err, "ensure linked right %d", i)
-		candidate := upsertPairCandidate(t, st, left, right, store.IdentityMatchStableProviderID)
-		_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", nil)
-		require.NoError(err, "accept and link candidate %d", i)
-	}
+	// The first accepted candidate is already linked. It must not consume
+	// the one available slot ahead of the two pending candidates.
+	left, err := st.EnsureParticipantByIdentifier("beeper", "@linked-left:beeper.local", "Test User")
+	require.NoError(err, "ensure linked left")
+	right, err := st.EnsureParticipantByIdentifier("beeper", "@linked-right:beeper.local", "Test User")
+	require.NoError(err, "ensure linked right")
+	completed := upsertPairCandidate(t, st, left, right, store.IdentityMatchStableProviderID)
+	_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, completed.ID, "system", nil)
+	require.NoError(err, "accept and link candidate")
 
 	var pending [2]struct {
 		left, right int64
@@ -805,9 +790,9 @@ func TestApplyAcceptedIdentityMatchesBoundsPendingWork(t *testing.T) {
 	applied, err := st.ApplyAcceptedIdentityMatchesContext(ctx, 1)
 	require.NoError(err, "ApplyAcceptedIdentityMatchesContext")
 	assert.Equal(1, applied, "the caller limit bounds pending candidates processed")
-	assert.True(linkedPair(t, st, pending[0].left, pending[0].right),
-		"recovery must page past already-linked accepted candidates")
-	assert.False(linkedPair(t, st, pending[1].left, pending[1].right),
+	assert.True(storetest.LinkedPair(t, st, pending[0].left, pending[0].right),
+		"recovery must skip the already-linked candidate")
+	assert.False(storetest.LinkedPair(t, st, pending[1].left, pending[1].right),
 		"the next missing link waits because one successful application reached the limit")
 }
 

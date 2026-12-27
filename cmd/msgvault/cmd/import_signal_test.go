@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -87,9 +86,9 @@ func TestImportSignalRejectsRemoteLocalFiles(t *testing.T) {
 }
 
 func TestImportSignalRefreshesCacheAfterPartialFailure(t *testing.T) {
-	useRealCacheRebuild(t)
 	assert, require := assert.New(t), require.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
+	refreshes := recordCacheRebuilds(t, cfg)
 	command := &cobra.Command{Use: "import-signal"}
 	command.SetContext(withStoreResolverConfig(t, cfg))
 	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(command.Context(), invocationFromCommand(command))
@@ -101,16 +100,11 @@ func TestImportSignalRefreshesCacheAfterPartialFailure(t *testing.T) {
 	signalfixture.Write(t, dir, signalfixture.Current, 0)
 	err = runSignalImport(command, dir, importSignalFlags{phone: signalfixture.OwnPhone})
 	require.ErrorContains(err, "stats failure")
-	db, err := sql.Open("duckdb", "")
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(db.Close()) })
-	var count int
-	require.NoError(db.QueryRowContext(t.Context(), `SELECT count(*) FROM read_parquet(?, hive_partitioning=true)`, filepath.Join(cfg.AnalyticsDir(), "messages", "**", "*.parquet")).Scan(&count))
 	st, err = store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	var archived int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&archived))
 	require.Positive(archived)
-	assert.Equal(archived, count)
+	assert.Equal([]int{archived}, *refreshes)
 }

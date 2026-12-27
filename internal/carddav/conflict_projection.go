@@ -5,8 +5,8 @@ import (
 	"time"
 	"unicode"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -171,6 +171,6 @@ func normalizePublicCardDAVText(value string) string {
 }
 
 func capPublicCardDAVText(value string) (string, bool) {
-	prefix := textutil.PrefixBytes(value, maxPublicCardDAVValueBytes)
+	prefix := textcut.PrefixBytes(value, maxPublicCardDAVValueBytes)
 	return prefix, len(prefix) < len(value)
 }

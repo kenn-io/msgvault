@@ -64,6 +64,30 @@ describe('Past runs', () => {
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Build visual index' }).disabled).toBe(false);
   });
 
+  it('says the photo models are downloading after Build visual index', async () => {
+    const message = 'Downloading photo models (about 650 MB). Photos are indexed once the download finishes.';
+    const client = createAPIClient(async input => {
+      const path = new URL((input as Request).url).pathname;
+      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
+      if (path === '/api/v1/operations/runs') return Response.json({ runs: [run], membership_revision: 1, unavailable_kinds: [] });
+      if (path === `/api/v1/operations/runs/${run.id}`) return Response.json({ ...run, supported_actions: ['visual_build'] });
+      if (path === '/api/v1/multimodal/status') return Response.json({ ...visualStatus, local: true });
+      if (path === '/api/v1/multimodal/build') return Response.json({ error: 'visual_models_downloading', message }, { status: 503 });
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const controller = new OperationsController(client); controllers.push(controller);
+    const onAnnounce = vi.fn();
+    render(RunHistoryDialog, { client, controller,
+      state: { ...defaultOperationsState(), operationRunID: run.id },
+      onNavigate: vi.fn(), onclose: vi.fn(), onConfigure: vi.fn(), onAnnounce });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Build visual index' }));
+    await vi.waitFor(() => expect(onAnnounce).toHaveBeenCalledWith(message.replace(' MB', '\u00a0MB')));
+    expect(screen.getByRole('status').textContent).toBe(message.replace(' MB', '\u00a0MB'));
+    expect(screen.queryByRole('alert')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await vi.waitFor(() => expect(screen.queryByText(message)).toBeNull());
+  });
+
   it.each([
     { provider: 'hosted', status: () => Response.json({ ...visualStatus, local: false }), warned: true },
     { provider: 'built-in', status: () => Response.json({ ...visualStatus, local: true }), warned: false },
@@ -92,7 +116,7 @@ describe('Past runs', () => {
     await tick();
     await vi.waitFor(() => expect(screen.queryByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.') !== null).toBe(warned));
     if (warned) expect(screen.getByRole('button', { name: 'Build visual index', description: 'Sends attachments to your search provider. With Voyage, also sends part of the message text.' })).toBe(button);
-    else expect(button.getAttribute('aria-describedby')).toBeNull();
+    else expect(screen.getByRole('button', { name: 'Build visual index', description: 'Downloads any missing photo models (about 650\u00a0MB).' })).toBe(button);
     await fireEvent.click(button);
     await vi.waitFor(() => expect(body).toEqual({ consent: warned }));
   });

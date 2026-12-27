@@ -64,7 +64,7 @@ var (
 func Write(tb testing.TB, dir string, layout Layout, offset int64) string {
 	tb.Helper()
 	path := filepath.Join(dir, "database.sqlite")
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
 	require.NoError(tb, err)
 	defer func() { require.NoError(tb, db.Close()) }()
 
@@ -183,7 +183,7 @@ func Write(tb testing.TB, dir string, layout Layout, offset int64) string {
 func WritePNIOnly(tb testing.TB, dir string, layout Layout) string {
 	tb.Helper()
 	path := Write(tb, dir, layout, 0)
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
 	require.NoError(tb, err)
 	defer func() { require.NoError(tb, db.Close()) }()
 	pni := DanaPNI

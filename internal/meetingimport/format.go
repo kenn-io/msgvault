@@ -154,9 +154,9 @@ func buildBody(title string, meeting NormalizedMeeting) string {
 }
 
 func formatWhen(start time.Time, end *time.Time) string {
-	line := "When: " + start.UTC().Format("2006-01-02 15:04")
+	line := "When: " + start.UTC().Format("2006-01-02 15:04 MST")
 	if end != nil {
-		line += " - " + end.UTC().Format("15:04")
+		line += " - " + end.UTC().Format("15:04 MST")
 	}
 	return line
 }

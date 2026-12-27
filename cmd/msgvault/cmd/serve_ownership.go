@@ -13,6 +13,7 @@ import (
 	"github.com/gofrs/flock"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -78,7 +79,7 @@ func (o *serveOwnership) SetStartupPhase(phase string) error {
 	return o.setRuntimeMetadata(runtimeStartupPhase, phase)
 }
 
-func (o *serveOwnership) SetStartupCacheBuildOutcome(outcome startupCacheBuildOutcome) error {
+func (o *serveOwnership) SetStartupCacheBuildOutcome(outcome daemonanalytics.Outcome) error {
 	if o == nil {
 		return nil
 	}
@@ -87,7 +88,7 @@ func (o *serveOwnership) SetStartupCacheBuildOutcome(outcome startupCacheBuildOu
 	if o.closed {
 		return nil
 	}
-	if outcome == startupCacheBuildOutcomeFatal {
+	if outcome == daemonanalytics.OutcomeFatal {
 		if err := writeDurableStartupCacheBuildOutcome(o.dataDir, o.record, outcome); err != nil {
 			return err
 		}

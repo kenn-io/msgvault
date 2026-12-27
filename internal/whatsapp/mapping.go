@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // isGroupChat returns true if the chat represents a group conversation.
@@ -54,7 +54,7 @@ func mapMessage(msg waMessage, caption sql.NullString, conversationID, sourceID 
 	}
 
 	text := cmp.Or(msg.TextData.String, caption.String)
-	snippet := sql.NullString{String: textutil.PrefixRunes(text, 100), Valid: text != ""}
+	snippet := sql.NullString{String: textcut.PrefixRunes(text, 100), Valid: text != ""}
 
 	return store.Message{
 		ConversationID:          conversationID,

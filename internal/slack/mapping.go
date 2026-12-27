@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // messageType is the msgvault message_type for all Slack-archived messages.
@@ -410,7 +410,7 @@ func mapMessage(m *Message, channelID string, conversationID, storeSourceID int6
 		SentAt:          sql.NullTime{Time: t, Valid: !t.IsZero()},
 		ReceivedAt:      sql.NullTime{Time: t, Valid: !t.IsZero()},
 		IsFromMe:        isFromMe,
-		Snippet:         sql.NullString{String: textutil.PrefixRunes(text, 100), Valid: text != ""},
+		Snippet:         sql.NullString{String: textcut.PrefixRunes(text, 100), Valid: text != ""},
 		SizeEstimate:    messageSizeEstimate(m, text),
 		HasAttachments:  len(m.Files) > 0,
 		AttachmentCount: len(m.Files),

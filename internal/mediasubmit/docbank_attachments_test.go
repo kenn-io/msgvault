@@ -53,6 +53,8 @@ func newMirrorRig(t *testing.T) *mirrorRig {
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(blobs.Close()) })
 	srv := httptest.NewServer(http.HandlerFunc(r.serve))
+	// Keep bodyless replies out of the shared pool that other tests close.
+	srv.Config.SetKeepAlivesEnabled(false)
 	t.Cleanup(srv.Close)
 	client, err := docbankmedia.NewClient(srv.URL, nil)
 	require.NoError(err)

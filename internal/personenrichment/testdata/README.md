@@ -29,8 +29,8 @@ accessed 2026-08-22.
 - `sixtyfour_start.json` covers the opaque task ID and uppercase start status.
 - `sixtyfour_pending.json` covers a non-terminal poll response.
 - `sixtyfour_complete.json` covers requested structured data, the documented
-  global confidence score, deprecated empty findings, and a whole-US-cent
-  charge.
+  global confidence score, the credit charge, and the deprecated
+  whole-US-cent charge.
 - `sixtyfour_error.json` covers a lowercase terminal job status and safe error
   field.
 
@@ -39,7 +39,8 @@ The fixtures contain no real person and no credential.
 
 The named official page and its OpenAPI response schema do not document a
 returned identity envelope, provider person ID, canonical URL, freshness,
-source/citation, or provider/model version fields. Fixtures and the strict wire
-codec omit those fields rather than inventing trust metadata. Consequently, a
-first-time result with no independently verified prior provider ID remains
-identity-rejected and auditable; it cannot project automatically.
+source/citation, or provider/model version fields. Fixtures and the adapter
+omit those fields rather than inventing trust metadata. The adapter asks
+for `name` and `company` in the structured data instead. A first-time result
+is accepted when both match the request and confidence is at least 900;
+otherwise it remains identity-rejected and auditable.

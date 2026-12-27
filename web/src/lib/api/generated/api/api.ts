@@ -2875,7 +2875,7 @@ export const unlinkMessageTask = (
   );
 };
 /**
- * @summary Consent and run one bounded visual attachment embedding pass
+ * @summary Start photo model setup or run one visual attachment embedding pass
  */
 export const startVisualAttachmentBuild = (
   visualBuildRequest: VisualBuildRequest,

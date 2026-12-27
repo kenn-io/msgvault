@@ -73,6 +73,23 @@ func TestSyncStateMergePreservesExplicitDoneReset(t *testing.T) {
 		"a newer checkpoint can reopen a previously completed chat for backfill")
 }
 
+func TestSyncStateMergeTakesCheckpointNewerPending(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	base := NewSyncState()
+	base.EnsureChat("!caught-up:x").NewerPending = true
+	base.EnsureChat("!limited:x")
+
+	checkpoint := NewSyncState()
+	checkpoint.EnsureChat("!caught-up:x")
+	checkpoint.EnsureChat("!limited:x").NewerPending = true
+
+	base.Merge(checkpoint)
+
+	assert.False(base.Chats["!caught-up:x"].NewerPending, "the checkpoint already fetched the newer messages")
+	assert.True(base.Chats["!limited:x"].NewerPending, "the checkpoint still has newer messages to fetch")
+}
+
 func TestSyncStateMergeNil(t *testing.T) {
 	t.Parallel()
 	base := NewSyncState()

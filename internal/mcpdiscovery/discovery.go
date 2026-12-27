@@ -30,8 +30,14 @@ func Publish(directory, address, token, backendURL string) (func() error, error)
 		return nil, fmt.Errorf("MCP discovery: %w", err)
 	}
 	store := daemon.RuntimeStore{Dir: directory, Prefix: "mcp"}
-	rec := daemon.NewRuntimeRecord(service, "", daemon.Endpoint{Network: "tcp", Address: address})
-	rec.Metadata = map[string]string{"url": "http://" + address + "/mcp", "backend_url": backendURL}
+	endpoint := daemon.Endpoint{Network: daemon.NetworkTCP, Address: address}
+	// A client may send a wildcard address such as 0.0.0.0 to its HTTP proxy.
+	baseURL, err := endpoint.LocalBaseURL()
+	if err != nil {
+		return nil, fmt.Errorf("MCP discovery: %w", err)
+	}
+	rec := daemon.NewRuntimeRecord(service, "", endpoint)
+	rec.Metadata = map[string]string{"url": baseURL + "/mcp", "backend_url": backendURL}
 	tokenPath := ""
 	if token != "" {
 		file, err := os.CreateTemp(directory, "mcp-token-*")

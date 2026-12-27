@@ -521,6 +521,7 @@ func newMCPDaemonClient(t *testing.T, handler http.HandlerFunc) *daemonclient.Cl
 		URL:           srv.URL,
 		APIKey:        "key",
 		AllowInsecure: true,
+		HTTPClient:    srv.Client(),
 	})
 	require.NoError(t, err)
 	return client
