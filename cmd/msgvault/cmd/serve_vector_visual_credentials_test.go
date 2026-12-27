@@ -719,6 +719,7 @@ esac
 	for _, key := range []string{"LLAMA_CACHE", "HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"} {
 		t.Setenv(key, "")
 	}
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	cache := filepath.Join(dir, "hf") + " "
 	oldDir, oldEndpoint, oldTransport := localEmbeddingsDir, localEmbeddingEndpoint, http.DefaultTransport
 	t.Cleanup(func() {
@@ -752,7 +753,7 @@ esac
 			require.NoError(t, registerVisualJob(sched, vf, f.cfg))
 			jobErr := sched.TriggerJob("multimodal-attachments")
 			want := cache + "--resolve-model " + embedassets.DefaultTextHFRef + " --offline\n"
-			if tc.textExit != "0" {
+			if tc.textExit == "1" {
 				// Kit also probes the old cache before requesting a download.
 				want += " --resolve-model " + embedassets.DefaultTextHFRef + " --offline\n"
 			} else {
