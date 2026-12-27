@@ -467,10 +467,12 @@ test-pg-shipped: require-test-db
 	$(MAKE) test-pg-shipped-unsharded
 	$(MAKE) test-shards
 
-# test-pg-shipped minus SHARDED_TEST_PKGS and any additional CI exclusions.
+# test-pg-shipped minus SHARDED_TEST_PKGS and any additional CI exclusions. It
+# leaves out packages whose tests never look for a database; `make test` runs them.
 test-pg-shipped-unsharded: require-test-db
 	@excluded=$$(go list $(SHARDED_TEST_PKGS) $(EXCLUDE_PKGS) | sed 's/^/-e /' | tr '\n' ' '); \
-	$(call gotestsum,pg-shipped-unsharded,$$(go list ./... | grep -vxF $$excluded),-timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)")
+	packages=$$(scripts/pg-test-packages.sh "$(BUILD_TAGS)") || exit 1; \
+	$(call gotestsum,pg-shipped-unsharded,$$(echo "$$packages" | grep -vxF $$excluded),-timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)")
 
 test-pg-packages: require-test-db
 	$(call gotestsum,pg-packages,$(PKGS),-timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)")
