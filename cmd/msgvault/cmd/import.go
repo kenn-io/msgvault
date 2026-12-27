@@ -386,43 +386,16 @@ func (p *ImportCLIProgress) OnError(err error) {
 	fmt.Printf("\nWarning: %s\n", textutil.SanitizeTerminal(err.Error()))
 }
 
-// Deprecated: "import --type whatsapp" forwards to "import-whatsapp".
-// Remove after one release cycle.
-var importType string
-
+// importCmd groups the per-format import commands. configureImportGroup sets
+// its help text and argument check.
 var importCmd = &cobra.Command{
-	Use:        "import [path]",
-	Short:      "Import messages (deprecated: use import-whatsapp)",
-	Deprecated: "use import-whatsapp instead",
-	Hidden:     true,
-	Args:       cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
-		}
-		if strings.ToLower(importType) != "whatsapp" {
-			return fmt.Errorf(
-				"unsupported import type %q; use import-whatsapp",
-				importType,
-			)
-		}
-		fmt.Fprintln(os.Stderr,
-			"Warning: 'import --type whatsapp' is deprecated."+
-				" Use 'import-whatsapp' instead.")
-		return runWhatsAppImport(cmd, args[0])
+	Use: "import",
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		return cmd.Help()
 	},
 }
 
 func init() {
-	// import-whatsapp (canonical)
 	rootCmd.AddCommand(importWhatsappCmd)
-
-	// Deprecated "import --type whatsapp" alias
-	importCmd.Flags().StringVar(&importType, "type", "", "import source type")
-	importCmd.Flags().StringVar(&importPhone, "phone", "", "your phone number in E.164 format")
-	importCmd.Flags().StringVar(&importMediaDir, "media-dir", "", "path to decrypted Media folder")
-	importCmd.Flags().StringVar(&importContacts, "contacts", "", "path to contacts .vcf file")
-	importCmd.Flags().IntVar(&importLimit, "limit", 0, "limit number of messages")
-	importCmd.Flags().StringVar(&importDisplayName, "display-name", "", "display name for the phone owner")
 	rootCmd.AddCommand(importCmd)
 }
