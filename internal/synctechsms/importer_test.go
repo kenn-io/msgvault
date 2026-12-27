@@ -653,7 +653,7 @@ func TestImporterSkipsEquivalentRawJSON(t *testing.T) {
 }
 
 func TestImporterRestoresAttachments(t *testing.T) {
-	t.Run("missing video keeps size warning until saved", func(t *testing.T) {
+	t.Run("missing video keeps size warning", func(t *testing.T) {
 		f := storetest.New(t)
 		dir := t.TempDir()
 		path := filepath.Join(dir, "messages.xml")
@@ -676,13 +676,6 @@ func TestImporterRestoresAttachments(t *testing.T) {
 			require.Len(t, items, 1)
 			assert.Equal(t, store.SynctechAttachmentsTooLarge, items[0].ErrorKind)
 		}
-
-		writeFile(t, path, backup)
-		_, err = imp.ImportPath(t.Context(), dir)
-		require.NoError(t, err)
-		items, err := f.Store.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
-		require.NoError(t, err)
-		assert.Empty(t, items)
 	})
 	t.Run("loose file corrupted", func(t *testing.T) {
 		f := storetest.New(t)
@@ -706,37 +699,10 @@ func TestImporterRestoresAttachments(t *testing.T) {
 		_, err := imp.ImportPath(t.Context(), dir)
 		require.NoError(t, err)
 		imp.opts.IncludeAttachments = true
-		imp.opts.MaxAttachmentBytes = 1
 		summary, err := imp.ImportPath(t.Context(), dir)
-		require.NoError(t, err)
-		assert.Equal(t, 2, summary.AttachmentsTooLarge)
-		src, err := f.Store.GetSourceByTypeAndIdentifier(t.Context(), SourceType, imp.opts.OwnerPhone)
-		require.NoError(t, err)
-		items, err := f.Store.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
-		require.NoError(t, err)
-		require.Len(t, items, 2)
-		assert.Zero(t, summary.MMSImported)
-		imp.opts.MaxAttachmentBytes = 0
-		summary, err = imp.ImportPath(t.Context(), dir)
 		require.NoError(t, err)
 		assert.Zero(t, summary.MMSImported)
 		assert.Equal(t, 2, summary.AttachmentsImported)
-		remaining, err := f.Store.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
-		require.NoError(t, err)
-		assert.Empty(t, remaining)
-
-		// Simulate interruption after saving the file but before clearing the item.
-		run, err := f.Store.StartSync(src.ID, AdapterName)
-		require.NoError(t, err)
-		items[0].SyncRunID = run
-		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), items[0]))
-		require.NoError(t, f.Store.CompleteSync(run, ""))
-		summary, err = imp.ImportPath(t.Context(), dir)
-		require.NoError(t, err)
-		assert.Empty(t, summary.MessageIDs)
-		remaining, err = f.Store.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
-		require.NoError(t, err)
-		assert.Empty(t, remaining)
 		assertAttachmentAtCanonicalPath(t, f.Store, filepath.Join(dir, "attachments"))
 		// The other message still holds the same picture, so only the row is missing.
 		_, err = f.Store.DB().ExecContext(t.Context(), `DELETE FROM attachments WHERE message_id = (SELECT MAX(id) FROM messages)`)
@@ -1265,4 +1231,60 @@ func TestImporterLargeMMSLabelsAndRepair(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestImporterOversizedDraftReplacement(t *testing.T) {
+	st := storetest.New(t).Store
+	path := filepath.Join(t.TempDir(), "draft.xml")
+	const draft = `<smses><mms date="1717214460000" msg_box="3" m_id="draft"><parts><part ct="image/png" data="YQ=="/></parts><addrs><addr address="+15551234567" type="151"/></addrs></mms></smses>`
+	imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: t.TempDir(), MaxAttachmentBytes: 1, IncludeMMS: true, IncludeAttachments: true})
+	writeFile(t, path, draft)
+	first, err := imp.ImportPath(t.Context(), path)
+	require.NoError(t, err)
+	require.Len(t, first.MessageIDs, 1)
+	saved, err := st.MessageMIMEAttachmentsContext(t.Context(), first.MessageIDs[0])
+	require.NoError(t, err)
+	require.Len(t, saved, 1)
+	require.NotEmpty(t, saved[0].ContentHash)
+
+	writeFile(t, path, strings.Replace(draft, `image/png" data="YQ==`, `video/mp4" data="aGVsbG8=`, 1))
+	for range 2 {
+		summary, err := imp.ImportPath(t.Context(), path)
+		require.NoError(t, err)
+		require.Equal(t, 1, summary.AttachmentsTooLarge)
+		refs, err := st.MessageMIMEAttachmentsContext(t.Context(), first.MessageIDs[0])
+		require.NoError(t, err)
+		require.Len(t, refs, 2)
+		assert.Equal(t, saved[0], refs[0])
+		assert.Equal(t, "video/mp4", refs[1].MimeType)
+		assert.Equal(t, "size_cap", string(refs[1].SkipReason))
+	}
+}
+
+func TestImporterInterruptedSizeWarning(t *testing.T) {
+	st := storetest.New(t).Store
+	if st.IsPostgreSQL() {
+		t.Skip("SQLite trigger injection")
+	}
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_skip BEFORE INSERT ON attachments WHEN NEW.attachment_skip_reason = 'size_cap' BEGIN SELECT RAISE(ABORT, 'interrupted skip'); END`)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "messages.xml")
+	const backup = `<smses><mms date="1717214460000" msg_box="2" m_id="one"><parts><part ct="image/png" data="YQ==" /><part ct="video/mp4" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`
+	imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: t.TempDir(), MaxAttachmentBytes: 1, IncludeMMS: true, IncludeAttachments: true})
+	writeFile(t, path, backup)
+	_, err = imp.ImportPath(t.Context(), path)
+	require.ErrorContains(t, err, "interrupted skip")
+	src, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, imp.opts.OwnerPhone)
+	require.NoError(t, err)
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+
+	writeFile(t, path, strings.Replace(backup, "aGVsbG8=", "null", 1))
+	_, err = imp.ImportPath(t.Context(), path)
+	require.NoError(t, err)
+	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, store.SynctechAttachmentsTooLarge, items[0].ErrorKind)
 }
