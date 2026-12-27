@@ -1418,7 +1418,11 @@ func TestSetupProvidersLocalSkipsVoyage(t *testing.T) {
 			f.writeVisualManifest(t, filepath.Join(f.dir, setupVoyageManifestName), voyage.CapabilityQueryText)
 			output, err := f.run(t, "providers", "--local-embeddings")
 			require.NoError(t, err, output)
-			assert.Contains(t, output, "msgvault setup providers")
+			if enabled {
+				assert.Contains(t, output, "msgvault setup providers to finish setting up Voyage picture search")
+			} else {
+				assert.Contains(t, output, "msgvault setup providers to enable Voyage picture search")
+			}
 			loaded := f.load(t)
 			assert.True(t, loaded.Vector.Embeddings.LocalOnly)
 			assert.Equal(t, enabled, loaded.Vector.Multimodal.Enabled)

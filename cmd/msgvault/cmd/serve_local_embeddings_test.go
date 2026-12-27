@@ -1530,6 +1530,11 @@ func TestGraniteMigrationPublishesBeforeMarkerCleanup(t *testing.T) {
 }
 
 func TestGraniteMigrationFromOllama(t *testing.T) {
+	t.Run("keep consent", func(t *testing.T) { testGraniteMigrationFromOllama(t, false) })
+	t.Run("revoke before retry", func(t *testing.T) { testGraniteMigrationFromOllama(t, true) })
+}
+
+func testGraniteMigrationFromOllama(t *testing.T, revoke bool) {
 	f := stockNomicFixture(t)
 	path := f.cfg.ConfigFilePath()
 	snapshot, err := config.ReadConfigFile(path)
@@ -1561,6 +1566,11 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, endpoint, restored.Vector.Embeddings.Endpoint)
 	assert.False(t, restored.Vector.Embeddings.LocalOnly)
+	if revoke {
+		revoked, err := f.store.RevokePersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
+		require.NoError(t, err)
+		require.True(t, revoked)
+	}
 	f.controller.runner = f.runner
 	require.NoError(t, f.controller.Start(f.ctx, report))
 	_, migrated, err := f.controller.settledSettings(f.ctx)
@@ -1571,7 +1581,7 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 	require.NoError(t, err)
 	active, err := f.store.HasActivePersonSemanticEmbeddingConsent(f.ctx, local.Fingerprint)
 	require.NoError(t, err)
-	assert.True(t, active)
+	assert.Equal(t, !revoke, active)
 }
 
 func TestGraniteMigrationLeavesOtherProvidersAlone(t *testing.T) {

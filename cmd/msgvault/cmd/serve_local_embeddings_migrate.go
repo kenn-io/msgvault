@@ -152,11 +152,6 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 			return err
 		}
 	} else {
-		if !loaded.Vector.Embeddings.LocalOnly && stockBuiltinNomic(loaded.Vector.Embeddings) {
-			if err := carryPersonConsent(ctx, c.store, loaded.Vector, next.Vector); err != nil {
-				return fmt.Errorf("carry people search consent: %w", err)
-			}
-		}
 		vecCfg.Embeddings.Endpoint, err = c.graniteEndpoint(ctx, report, embedlocal.Granite30MModel, alreadyActive)
 		if err != nil {
 			return err
@@ -172,6 +167,11 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 	}
 	edited, committed := false, config.ConfigFile{}
 	finish := func() error {
+		if server == "" && !loaded.Vector.Embeddings.LocalOnly && stockBuiltinNomic(loaded.Vector.Embeddings) {
+			if err := carryPersonConsent(ctx, c.store, loaded.Vector, next.Vector); err != nil {
+				return fmt.Errorf("carry people search consent: %w", err)
+			}
+		}
 		if err := c.publishText(ctx, vf, &state, nil); err != nil {
 			return err
 		}

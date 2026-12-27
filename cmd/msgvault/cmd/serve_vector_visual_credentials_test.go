@@ -707,7 +707,7 @@ func TestBuiltinVisualScheduledOffline(t *testing.T) {
 	const script = `#!/bin/sh
 if [ "$1" = --data-dir ]; then shift 2; fi
 [ "$1" = --resolve-model ] || exit 1
-echo "$@" >> "$PROBES"
+echo "$LLAMA_CACHE $@" >> "$PROBES"
 [ "$3" = --offline ] || exit 3
 case "$2" in
   nomic-embed-multimodal-v1.5) exit "$PHOTO_EXIT" ;;
@@ -716,6 +716,10 @@ esac
 `
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "kennembed"), []byte(script), 0o700))
 	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	for _, key := range []string{"LLAMA_CACHE", "HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"} {
+		t.Setenv(key, "")
+	}
+	cache := filepath.Join(dir, "hf") + " "
 	oldDir, oldEndpoint, oldTransport := localEmbeddingsDir, localEmbeddingEndpoint, http.DefaultTransport
 	t.Cleanup(func() {
 		localEmbeddingsDir, localEmbeddingEndpoint, http.DefaultTransport = oldDir, oldEndpoint, oldTransport
@@ -747,9 +751,12 @@ esac
 			t.Cleanup(func() { <-sched.Stop().Done() })
 			require.NoError(t, registerVisualJob(sched, vf, f.cfg))
 			jobErr := sched.TriggerJob("multimodal-attachments")
-			want := "--resolve-model " + embedassets.DefaultTextHFRef + " --offline\n"
-			if tc.textExit == "0" {
-				want += "--resolve-model nomic-embed-multimodal-v1.5 --offline\n"
+			want := cache + "--resolve-model " + embedassets.DefaultTextHFRef + " --offline\n"
+			if tc.textExit != "0" {
+				// Kit also probes the old cache before requesting a download.
+				want += " --resolve-model " + embedassets.DefaultTextHFRef + " --offline\n"
+			} else {
+				want += cache + "--resolve-model nomic-embed-multimodal-v1.5 --offline\n"
 			}
 			got, err := os.ReadFile(log)
 			require.NoError(t, err)

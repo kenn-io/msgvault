@@ -527,6 +527,9 @@ func planSetupProviders(loaded *config.Config, detection setupDetection, options
 	if options.localEmbeddings && !options.yes && visual.Gate == gateVoyage {
 		visual = setupLanePlan{Lane: visual.Lane, Label: visual.Label, Action: planActionSkip,
 			Reason: "run msgvault setup providers to enable Voyage picture search", next: []string{"msgvault setup providers"}}
+		if loaded.Vector.Multimodal.Enabled {
+			visual.Reason = "run msgvault setup providers to finish setting up Voyage picture search"
+		}
 	}
 	if options.embeddingServer != "" {
 		visual = planServerVisual(loaded, options)
