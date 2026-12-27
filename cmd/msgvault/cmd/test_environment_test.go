@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,6 +35,16 @@ import (
 var runningInCI = os.Getenv("CI") != ""
 
 func TestMain(m *testing.M) {
+	// Set the child process's timezone before tests start HTTP servers or workers.
+	// TZ alone does not select time.Local on Windows.
+	if zone := os.Getenv(localTimezoneTestEnv); zone != "" {
+		location, err := time.LoadLocation(zone)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "load test timezone:", err)
+			os.Exit(1)
+		}
+		time.Local = location
+	}
 	if os.Getenv("GO_HELPER_MODE") == "mail-checkpoint" {
 		TestHelperProcess(nil)
 	}
