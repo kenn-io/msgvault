@@ -123,7 +123,7 @@ for (const theme of ['light', 'dark'] as const) {
 
     await selectWorkspace(page, 'Sources');
     await page.getByRole('button', { name: 'Details for Synthetic import' }).click();
-    await page.getByText('1 item failed', { exact: true }).click();
+    await page.getByText('1 failed item listed', { exact: true }).click();
     await expect(page.getByText('Malformed MIME header')).toBeVisible();
     await assertNoViolations(page, `Sources row detail ${theme}`);
 
