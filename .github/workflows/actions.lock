@@ -15,39 +15,39 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'kenn-io/actions@c239e3d074628aec8bf7396f82ca4e09c175270e'
         - 'kenn-io/actions@e7ba4b0b573de976989328726cdcc83f8a463367'
-        - 'kenn-io/kit@v0.73.1'
+        - 'kenn-io/kit@v0.74.0'
         - 'step-security/setup-bun@v2.1.3'
     '.github/workflows/codex-isolation-pr.yml': []
     '.github/workflows/codex-isolation.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
-        - 'kenn-io/kit@v0.73.1'
+        - 'kenn-io/kit@v0.74.0'
     '.github/workflows/docker-pr.yml': []
     '.github/workflows/docker.yml':
         - 'actions/checkout@v7.0.1'
-        - 'kenn-io/kit@v0.73.1'
+        - 'kenn-io/kit@v0.74.0'
         - 'step-security/docker-build-push-action@v7.4.0'
         - 'step-security/setup-buildx-action@v4.4.1'
         - 'step-security/setup-bun@v2.1.3'
     '.github/workflows/docs.yml':
         - 'actions/checkout@v7.0.1'
         - 'astral-sh/setup-uv@v10.3.3'
-        - 'kenn-io/kit@v0.73.1'
+        - 'kenn-io/kit@v0.74.0'
     '.github/workflows/frontend-shell-pr.yml': []
     '.github/workflows/frontend-shell.yml':
         - 'actions/checkout@v7.0.1'
-        - 'kenn-io/kit@v0.73.1'
+        - 'kenn-io/kit@v0.74.0'
         - 'step-security/setup-bun@v2.1.3'
     '.github/workflows/property-discovery.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
         - 'actions/upload-artifact@v7.0.2'
-        - 'kenn-io/kit@v0.73.1'
+        - 'kenn-io/kit@v0.74.0'
     '.github/workflows/race.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
-        - 'kenn-io/kit@v0.73.1'
+        - 'kenn-io/kit@v0.74.0'
     '.github/workflows/sibling-pins.yml':
         - 'kenn-io/actions@main'
     '.github/workflows/workflow-validation-pr.yml': []
@@ -118,9 +118,9 @@ dependencies:
         uses:
             - 'actions/checkout@v7.0.1'
             - 'actions/setup-go@v7.0.0'
-    'kenn-io/kit@v0.73.1':
-        ref: 'v0.73.1'
-        commit: 'sha1-a04e1cd18b9e092796e2a20fca989e2db0c92fbe'
+    'kenn-io/kit@v0.74.0':
+        ref: 'v0.74.0'
+        commit: 'sha1-481672562c1ab586cf7ba8dd3abb888780402bbe'
         owner_id: 259885253
         repo_id: 1238000987
     'step-security/docker-build-push-action@v7.4.0':
