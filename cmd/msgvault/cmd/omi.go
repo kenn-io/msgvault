@@ -128,8 +128,9 @@ Examples:
 }
 
 var syncOmiCmd = &cobra.Command{
-	Use:   "sync-omi [identifier]",
-	Short: "Sync Omi meeting conversations and transcripts",
+	Use:     "sync-omi [identifier]",
+	PreRunE: refuseBlankFlags("after"),
+	Short:   "Sync Omi meeting conversations and transcripts",
 	Long: `Sync meeting conversations and transcripts from Omi.
 
 Each source gets a resumable pass of up to five minutes. Run the same

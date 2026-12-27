@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/loops"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
+	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -70,7 +71,9 @@ func loopOperationFixture(t *testing.T) (*storetest.Fixture, *daemonMCPOperation
 	f.PersistEmail(storetest.EmailSpec{Thread: "owed", From: storetest.OwnerAddress, To: []string{"alex@example.test"}, Body: "Hello", SentAt: now.Add(-10 * 24 * time.Hour)})
 	anchor := f.PersistEmail(storetest.EmailSpec{Thread: "owed", From: "alex@example.test", To: []string{storetest.OwnerAddress}, Body: "Can you send the contract?", SentAt: now.Add(-5 * 24 * time.Hour)})
 	f.PersistEmail(storetest.EmailSpec{Thread: "asked", From: storetest.OwnerAddress, To: []string{"sam@example.test"}, Body: "Are you free?", SentAt: now.Add(-20 * 24 * time.Hour)})
-	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: config.NewDefaultConfig(), Store: &storeAPIAdapter{store: f.Store}, Logger: slog.New(slog.DiscardHandler)}))
+	sched := scheduler.New(nil)
+	require.NoError(t, sched.AddAccount(f.Source.Identifier, "0 6 * * *"))
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: config.NewDefaultConfig(), Store: &storeAPIAdapter{store: f.Store}, Scheduler: &schedulerAdapter{scheduler: sched}, Logger: slog.New(slog.DiscardHandler)}))
 	return f, backend, anchor
 }
 
@@ -104,9 +107,9 @@ func assertLoopRefusal(t *testing.T, result *mcpserver.OperationResult, code str
 }
 
 func TestMCPLoopsSDKDecisionsAndList(t *testing.T) {
-	local := time.Local
-	time.Local = time.UTC
-	t.Cleanup(func() { time.Local = local })
+	if runInTimezoneProcess(t, "UTC") {
+		return
+	}
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	f, backend, anchor := loopOperationFixture(t)
@@ -131,6 +134,9 @@ func TestMCPLoopsSDKDecisionsAndList(t *testing.T) {
 	}
 	list := loopToolOutput[generated.LoopListResponse](t, call("list_open_loops", nil))
 	requirements.Len(list.Items, 2)
+	requirements.Len(list.BehindSources, 1)
+	assertions.Equal(new(f.Source.ID), list.BehindSources[0].SourceID)
+	assertions.Nil(list.BehindSources[0].LastSyncedAt)
 	kinds := []string{}
 	for _, item := range list.Items {
 		kinds = append(kinds, string(item.Kind))
@@ -219,9 +225,6 @@ func TestMCPLoopArgumentValidationAndDateResolution(t *testing.T) {
 }
 
 func TestMCPLoopCivilDateApprovalAndWrite(t *testing.T) {
-	originalLocal := time.Local
-	t.Cleanup(func() { time.Local = originalLocal })
-
 	for _, tc := range []struct {
 		zone, date, now, want string
 	}{
@@ -229,9 +232,11 @@ func TestMCPLoopCivilDateApprovalAndWrite(t *testing.T) {
 		{"Pacific/Apia", "2011-12-30", "2011-12-29T00:00:00Z", ""},
 	} {
 		t.Run(tc.zone, func(t *testing.T) {
+			if runInTimezoneProcess(t, tc.zone) {
+				return
+			}
 			loc, err := time.LoadLocation(tc.zone)
 			require.NoError(t, err)
-			time.Local = loc
 			now, err := time.Parse(time.RFC3339, tc.now)
 			require.NoError(t, err)
 

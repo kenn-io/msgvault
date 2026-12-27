@@ -10,8 +10,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -475,7 +475,7 @@ func (imp *importer) message(ctx context.Context, kind string, r row) error {
 		Message: message, Conversation: &store.ConversationPersistData{SourceConversationID: thread, ConversationType: convType, Title: title, Participants: members, PreserveExistingParticipants: true, PreserveExistingType: convType != "group_chat"},
 		BodyText: sql.NullString{String: body, Valid: true}, Metadata: &sql.NullString{String: string(metadata), Valid: true},
 		RawMIME: raw, RawFormat: rawFormat, Recipients: recipientSets, LabelIDs: labelIDs, PreserveLabels: label == "",
-		FTS: &store.FTSDoc{Subject: subject, Body: body, FromAddr: sender.Name, ToAddrs: strings.Join(toNames, " ")},
+		IndexStoredFTS: true,
 	})
 	if err != nil {
 		return err
@@ -524,11 +524,7 @@ func postBody(commentary string) string {
 }
 
 func snippet(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if utf8.RuneCountInString(s) > 200 {
-		return string([]rune(s)[:200])
-	}
-	return s
+	return textcut.PrefixRunes(strings.Join(strings.Fields(s), " "), 200)
 }
 
 // splitURLs splits a list of links. A comma or semicolon separates links

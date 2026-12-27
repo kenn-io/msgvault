@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // Detection contains each current counterparty's unanswered turn.
@@ -406,5 +406,5 @@ func summary(m store.LoopMessage) string {
 	if text == "" {
 		text = strings.TrimSpace(m.Snippet)
 	}
-	return textutil.PrefixRunes(text, 200)
+	return textcut.PrefixRunes(text, 200)
 }

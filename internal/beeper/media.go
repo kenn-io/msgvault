@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // defaultMaxMediaBytes caps individual attachment downloads (config
@@ -66,7 +66,7 @@ type attachmentMetadata struct {
 
 func truncateUTF8(s string, maxBytes int) (string, bool) {
 	s = strings.ToValidUTF8(s, "\uFFFD")
-	prefix := textutil.PrefixBytes(s, maxBytes)
+	prefix := textcut.PrefixBytes(s, maxBytes)
 	return prefix, len(prefix) < len(s)
 }
 
@@ -615,6 +615,23 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 			sum.AttachmentsPending++
 			sum.FetchErrors++
 			sum.Errors++
+			continue
+		}
+		if m.IsDeleted {
+			// Beeper returns a deleted message without its attachments, so
+			// replacing the rows would drop media already archived. Mark the
+			// deletion first: clearing the markers takes the message out of
+			// later backfills, so a failed mark must leave them retryable.
+			if derr := imp.store.MarkMessageDeletedContext(ctx, src.ID, item.SourceMessageID); derr != nil {
+				sum.AttachmentsPending++
+				sum.Errors++
+				continue
+			}
+			imp.recordItem(syncID, item.SourceMessageID, "attachment", store.SyncRunItemStatusSkipped, "beeper_media_source_deleted", nil)
+			if rerr := imp.clearPendingMarkers(ctx, item.MessageID); rerr != nil {
+				sum.Errors++
+			}
+			sum.MessagesProcessed++
 			continue
 		}
 		itemOpts := opts

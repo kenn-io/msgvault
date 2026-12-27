@@ -252,12 +252,10 @@ func (s *Store) RecordContactObservationContext(
 		return s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, fn)
 	}
 	err = recordTx(ctx, func(tx *loggedTx) error {
-		// Normal source removal takes this source-scoped lock before it
-		// recomputes generated conflicts and deletes the source. An importer for
-		// that source must finish its observation/candidate transaction before
-		// the cleanup snapshot, or start after the source has gone and fail its
-		// foreign key check. Serialized removal gets the same exclusion from its
-		// table locks.
+		// Observation writers for one source take turns on this source-scoped
+		// lock. Source removal is kept out by its table locks: an importer
+		// finishes this transaction before the cleanup reads the rows, or
+		// starts after the source has gone and fails its foreign key check.
 		if input.SourceID != nil {
 			if err := s.lockProfileIdentityKeyTxContext(
 				ctx, tx, "source-contact-observation", *input.SourceID,
@@ -844,37 +842,6 @@ func currentParticipantObservationsTx(ctx context.Context, tx *loggedTx, ids []i
 		observations = append(observations, rows...)
 	}
 	return observations, nil
-}
-
-func (s *Store) FindObservationsByAddressContext(
-	ctx context.Context, query ContactPointQuery,
-) ([]ParticipantContactObservation, error) {
-	if !query.AddressKind.Valid() {
-		return nil, ErrInvalidContactAddressKind
-	}
-	query.ScopeKind = trimmedOrNil(query.ScopeKind)
-	query.ScopeValue = trimmedOrNil(query.ScopeValue)
-	service, hasService, err := s.resolveOptionalCommunicationServiceContext(ctx, query.ServiceSlug)
-	if err != nil {
-		return nil, err
-	}
-	var serviceID any
-	if hasService {
-		serviceID = service.ID
-	}
-	return s.queryParticipantObservationsContext(ctx, participantObservationSelect+`
-		WHERE o.address_kind = ?
-		  AND (o.service_id = ? OR (o.service_id IS NULL AND CAST(? AS BIGINT) IS NULL))
-		  AND (o.scope_kind = ? OR (o.scope_kind IS NULL AND CAST(? AS TEXT) IS NULL))
-		  AND (o.scope_value = ? OR (o.scope_value IS NULL AND CAST(? AS TEXT) IS NULL))
-		  AND o.normalized_value = ?
-		  AND o.active_until IS NULL AND o.superseded_at IS NULL
-		ORDER BY o.participant_id, o.id`,
-		query.AddressKind, serviceID, serviceID,
-		stringValue(query.ScopeKind), stringValue(query.ScopeKind),
-		stringValue(query.ScopeValue), stringValue(query.ScopeValue),
-		query.NormalizedValue,
-	)
 }
 
 func (s *Store) SupersedeParticipantObservationContext(

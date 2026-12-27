@@ -187,6 +187,9 @@ func TestClientRichDraftWhitespaceAndDecorations(t *testing.T) {
 		{"removed terminal newline", "Hello\n", "<p>Hello</p>", "Hello", "<p>Hello</p>"},
 		{"removed explicit terminal break", "Hello\n", "<p>Hello<br></p>", "Hello", "<p>Hello</p>"},
 		{"retained explicit terminal break", "Hello\n", "<p>Hello<br></p>", "Hi\n", "<p>Hi<br></p>"},
+		{"retained double terminal break", "Hello there\n\n", "<div>Hello there<br><br></div>", "Hello friend\n\n", "<div>Hello friend<br><br></div>"},
+		{"retained double terminal break crlf", "Hello there\r\n\r\n", "<div>Hello there<br><br></div>", "Hello friend\r\n\r\n", "<div>Hello friend<br><br></div>"},
+		{"retained double terminal break paragraph", "Hello\n\n", "<p>Hello<br><br></p>", "Hi\n\n", "<p>Hi<br><br></p>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
@@ -519,7 +522,47 @@ func TestDraftHTMLReversedListDeletion(t *testing.T) {
 	assert.Equal(t, "<ol reversed start=\"3\"><li>A</li><li value=\"1\">C</li></ol>", got)
 }
 
-func TestDraftHTMLAppendAfterBoldLine(t *testing.T) {
-	_, err := editDraftHTML("<p><b>Note</b></p><p>Bye</p>", "*Note*\n\nBye", "*Note* more\n\nBye")
-	require.ErrorContains(t, err, "touches formatting")
+func TestDraftHTMLInsertions(t *testing.T) {
+	const linked = `<p>see <a href="https://x.test"><b>docs</b></a></p>`
+	const list = "<ul><li><b>Plan</b></li></ul>"
+	const touches, differ = "touches formatting", "alternatives differ"
+	for _, tc := range []struct{ markup, plain, edited, want, refused string }{
+		{"<p><b>Monday</b> works</p>", "*Monday* works", "Next *Monday* works", "<p>Next <b>Monday</b> works</p>", ""},
+		{list, "- *Plan*", "- New *Plan*", "<ul><li>New <b>Plan</b></li></ul>", ""},
+		{"<p><strong>Monday</strong></p>", "*Monday*", "*Monday*!", "<p><strong>Monday</strong>!</p>", ""},
+		{linked, "see *docs* <https://x.test>", "see *docs* <https://x.test>, today", `<p>see <a href="https://x.test"><b>docs</b></a>, today</p>`, ""},
+		{"<p><b>Note</b></p><p>Bye</p>", "*Note*\n\nBye", "*Note* more\n\nBye", "<p><b>Note</b> more</p><p>Bye</p>", ""},
+		{`<p><wbr><b>Note</b></p>`, "*Note*", "*Note* more", `<p><wbr><b>Note</b> more</p>`, ""},
+		{"<p><b>B</b> c</p>", "*B* c", "*B* so c", "<p><b>B</b> so c</p>", ""},
+		{"<ul><li><b>B</b></li></ul>", "- *B*", "-  *B*", "", touches},
+		{"<ul><li><b>B</b></li></ul>", "- *B*", "-  new*B*", "", touches},
+		{`<div dir="ltr">` + list + "</div>", "- *Plan*", "Agenda:\n- *Plan*", `<div dir="ltr">Agenda:<br>` + list + "</div>", ""},
+		{"<ol><li><span>1.</span> Plan</li></ol>", "1. Plan", "1. Ship", "<ol><li><span>1.</span> Ship</li></ol>", ""},
+		{"<ol><li><span>1.</span>\r\n Plan</li></ol>", "1. Plan", "1. Ship", "<ol><li><span>1.</span>\n Ship</li></ol>", ""},
+		{"<p><b><i>B</i></b></p>", "*B*", "*B* c", "", touches},
+		{"<p><b>B</i></b></p>", "*B*", "*B* c", "", touches},
+		{`<p><a href="https://x.test"><b>B</b> </a></p>`, "*B*", "*B* c", "", touches},
+		{"<p><b>Hi</b><span></span> there</p>", "*Hi* there", "*Hi*,  there", "<p><b>Hi</b><span></span>,&#160; there</p>", ""},
+		{`<p><b><a href="https://x.test">site</a></b> more</p>`, "*site* <https://x.test> more", "*site* now<https://x.test> more", "", touches},
+		{"<p><b>B</b></p>", "*B*", "*B**", "", touches},
+		{"<p><b>B</b></p>", "*B*", "*B*\n*", "", touches},
+		{"<ol><li>1.</li><li>Plan</li></ol>", "1. Plan", "2. Ship", "", differ},
+		{"<ol><li>1. </li><li>Plan</li></ol>", "1. \nPlan", "2. \nPlan", "", differ},
+		{"<ol><li>1. Plan</li></ol>", "1. Plan", "1. ", "", differ},
+		{"<ol><li>1. Plan</li></ol><p>Bye</p>", "1. Plan\nBye", "1. \nBye", "", differ},
+		{"<ol><li><span>1.</span> Plan</li></ol>", "1. Plan", "1. ", "", differ},
+		{"<ol><li></li></ol><p>1. Plan</p>", "1. Plan", "2. Ship", "", differ},
+		{"<p><s><wbr></wbr><b>B</b></s></p>", "*B*", "*B* c", "", touches},
+		{"<p><span/><b>B</b></span></p>", "*B*", "*B* c", "", touches},
+		{`<p>see <a href="https://x.test"><b>docs</b></a> today</p>`, "see *docs* <https://x.test> today", "see *docs*! <https://x.test> today", "", touches},
+		{`<p><b>B</b><img alt="logo"></p>`, "*B* [image: logo]", "*B* [image: logo] c", "", touches},
+		{"<p><b>B</b></p>", "*B* ", "*B* new", "", touches},
+	} {
+		got, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
+		if tc.refused != "" {
+			assert.ErrorContains(t, err, tc.refused, tc.markup+tc.edited)
+		} else if assert.NoError(t, err, tc.edited) {
+			assert.Equal(t, tc.want, got, tc.edited)
+		}
+	}
 }

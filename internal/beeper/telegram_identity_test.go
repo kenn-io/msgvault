@@ -48,7 +48,7 @@ func TestLinkTelegramUser(t *testing.T) {
 			require.NoError(err)
 			assert.ElementsMatch([]int64{participant, bridge, secondBridge}, members)
 
-			require.NoError(st.RemoveSource(export.ID))
+			require.NoError(testutil.RemoveSource(st, export.ID))
 			assert.False(linked(t, st, participant, bridge))
 			assert.False(linked(t, st, bridge, secondBridge))
 		})

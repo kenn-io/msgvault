@@ -287,7 +287,7 @@ func TestPersonMatchBlockingPreservesScopedCandidateDecisions(t *testing.T) {
 				} {
 					_, err := st.RecordContactObservationContext(t.Context(), item.participantID,
 						store.ParticipantContactObservationInput{
-							SourceID: &item.sourceID, ConversationID: new(fullObservationTestRoom(t, st, item.sourceID)), AddressKind: store.ContactAddressEmail,
+							SourceID: &item.sourceID, ConversationID: new(storetest.FullObservationRoom(t, st, item.sourceID)), AddressKind: store.ContactAddressEmail,
 							ServiceSlug: new("slack"), ScopeKind: new("workspace"), ScopeValue: &scope,
 							OriginalValue: "scoped@example.test", ProviderUserID: new("shared-provider-id"),
 							Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},

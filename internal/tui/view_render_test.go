@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/tui/actions"
 	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
@@ -1382,4 +1383,104 @@ func TestTextTimelineMarksDrafts(t *testing.T) {
 	view := tuitest.StripANSI(model.textTimelineView())
 	assert.Contains(t, view, "[DRAFT] Me")
 	assert.NotContains(t, view, "[DRAFT] Ann")
+}
+
+func TestTextTimelineShowsRepliesAndReactions(t *testing.T) {
+	dinner, gone := int64(1), int64(99)
+	model := NewBuilder().WithSize(100, 24).Build()
+	model.textState.messages = []query.MessageSummary{
+		{ID: 1, FromName: "Ann", Snippet: "Dinner on Friday?"},
+		{ID: 2, FromName: "Ann", Snippet: "Cancel Saturday?", Reactions: []store.MessageReaction{
+			{Type: "emoji", Value: "👎"}, {Type: "emoji", Value: "👍"}, {Type: "emoji", Value: "👍"},
+		}},
+		{ID: 3, FromName: "Bo", Snippet: "yes", ReplyToMessageID: &dinner},
+		{ID: 4, FromName: "Bo", Snippet: "sure", ReplyToMessageID: &gone},
+	}
+
+	view := tuitest.StripANSI(model.textTimelineView())
+	assert.Contains(t, view, "↳ replying to Ann: Dinner on Friday?")
+	assert.Contains(t, view, "Reactions: 👎 👍 ×2")
+	assert.Contains(t, view, "↳ replying to an earlier message")
+}
+
+func TestTextTimelineShowsReactionsWhenImportedListIsOffscreen(t *testing.T) {
+	for _, source := range []string{"fbmessenger", "instagram"} {
+		t.Run(source, func(t *testing.T) {
+			model := NewBuilder().WithSize(40, 11).Build()
+			model.textState.messages = []query.MessageSummary{{
+				ID: 1, MessageType: source, Snippet: strings.Repeat("a", 170) + "\n\n[reacted: 👍 (Ann)]",
+				Reactions: []store.MessageReaction{{Type: "emoji", Value: "👍"}},
+			}}
+			view := tuitest.StripANSI(model.textTimelineView())
+			assert.Contains(t, view, "Reactions: 👍")
+		})
+	}
+}
+
+func TestTextTimelineKeepsImportedReactorNamesAlongsideSummary(t *testing.T) {
+	model := NewBuilder().WithSize(100, 24).Build()
+	model.textState.messages = []query.MessageSummary{{
+		ID: 1, MessageType: "instagram", BodyText: "Dinner?\n\n[reacted: 👍 (Ann)]",
+		Reactions: []store.MessageReaction{{Type: "emoji", Value: "👍"}},
+	}}
+	view := tuitest.StripANSI(model.textTimelineView())
+	assert.Contains(t, view, "Reactions: 👍")
+	assert.Contains(t, view, "Ann")
+}
+
+func TestTextTimelineShowsImportedReactionsWhenPreviewCutsThem(t *testing.T) {
+	model := NewBuilder().WithSize(100, 24).Build()
+	model.textState.messages = []query.MessageSummary{{
+		ID: 1, MessageType: "fbmessenger", Snippet: strings.Repeat("a", 185) + "\n\n[reacted: no ",
+		Reactions: []store.MessageReaction{{Type: "emoji", Value: "no"}},
+	}}
+	view := tuitest.StripANSI(model.textTimelineView())
+	assert.Contains(t, view, "[reacted: ")
+	assert.Contains(t, view, "Reactions: no")
+}
+
+func TestTextTimelineKeepsLastMessageTextOnScreen(t *testing.T) {
+	first := int64(1)
+	many := make([]store.MessageReaction, 60)
+	for i := range many {
+		many[i] = store.MessageReaction{Type: "emoji", Value: "👍"}
+	}
+	distinct := make([]store.MessageReaction, 60)
+	for i := range distinct {
+		distinct[i] = store.MessageReaction{Type: "emoji", Value: fmt.Sprintf("r%02d", i)}
+	}
+	tests := []struct {
+		name      string
+		last      query.MessageSummary
+		reactions string
+	}{
+		{"long body", query.MessageSummary{
+			BodyText: strings.Repeat(" a long answer", 120), Reactions: []store.MessageReaction{{Type: "emoji", Value: "👎"}},
+		}, "Reactions: 👎"},
+		{"reply with reaction and file", query.MessageSummary{
+			ReplyToMessageID: &first, Reactions: many[:1],
+			HasAttachments: true, AttachmentCount: 1, AttachmentNames: []string{"a.jpg"},
+		}, "Reactions: 👍"},
+		{"repeated reactions", query.MessageSummary{Reactions: many}, "Reactions: 👍 ×60"},
+		{"distinct reactions", query.MessageSummary{Reactions: distinct}, "Reactions: r00 r01"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			model := NewBuilder().WithSize(80, 11).Build()
+			for i := range 13 {
+				model.textState.messages = append(model.textState.messages,
+					query.MessageSummary{ID: int64(i + 1), FromName: "Ann", Snippet: "hi"})
+			}
+			last := tt.last
+			last.ID, last.FromName = 14, "Bo"
+			last.BodyText = "yes cancel it" + last.BodyText
+			model.textState.messages = append(model.textState.messages, last)
+			model.textState.cursor = 13
+
+			view := tuitest.StripANSI(model.textTimelineView())
+			assert.Contains(t, view, "▶  Bo")
+			assert.Contains(t, view, "yes cancel it")
+			assert.Contains(t, view, tt.reactions)
+		})
+	}
 }

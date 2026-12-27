@@ -132,13 +132,10 @@ func TestCalendarEventsRFC3339Bounds(t *testing.T) {
 }
 
 func TestCalendarEventsDateBoundsSkippedMidnight(t *testing.T) {
+	if runInTimezoneProcess(t, "America/Sao_Paulo") {
+		return
+	}
 	assert, require := assert.New(t), require.New(t)
-	t.Setenv("TZ", "America/Sao_Paulo")
-	zone, err := time.LoadLocation("America/Sao_Paulo")
-	require.NoError(err)
-	previous := time.Local
-	time.Local = zone
-	t.Cleanup(func() { time.Local = previous })
 	fake := &calendarEventsFakeClient{}
 	cmd := newCalendarEventsCommand(func(context.Context) (calendarEventsClient, func(), error) { return fake, func() {}, nil })
 	cmd.SetOut(&bytes.Buffer{})
@@ -175,13 +172,10 @@ func TestCalendarEventsInvalidBounds(t *testing.T) {
 }
 
 func TestCalendarEventsSkippedMidnightWindow(t *testing.T) {
+	if runInTimezoneProcess(t, "America/Sao_Paulo") {
+		return
+	}
 	assertions, requirements := assert.New(t), require.New(t)
-	t.Setenv("TZ", "America/Sao_Paulo")
-	zone, err := time.LoadLocation("America/Sao_Paulo")
-	requirements.NoError(err)
-	previous := time.Local
-	time.Local = zone
-	t.Cleanup(func() { time.Local = previous })
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("gcal", "calendar@example.com")
 	requirements.NoError(err)
@@ -239,13 +233,10 @@ func TestCalendarEventsSkippedMidnightWindow(t *testing.T) {
 }
 
 func TestCalendarEventsSkippedDateWindow(t *testing.T) {
+	if runInTimezoneProcess(t, "Pacific/Apia") {
+		return
+	}
 	assertions, requirements := assert.New(t), require.New(t)
-	t.Setenv("TZ", "Pacific/Apia")
-	zone, err := time.LoadLocation("Pacific/Apia")
-	requirements.NoError(err)
-	previous := time.Local
-	time.Local = zone
-	t.Cleanup(func() { time.Local = previous })
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("gcal", "calendar@example.com")
 	requirements.NoError(err)

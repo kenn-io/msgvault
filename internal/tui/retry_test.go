@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/contactform"
 	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
@@ -182,8 +183,8 @@ func TestBriefRejectNeedsABriefOnScreen(t *testing.T) {
 
 	assert.Nil(cmd)
 	assert.Empty(backend.rejectRequests)
-	assert.Equal(peopleOverlayBriefCommand, model.peopleState.form.overlay)
-	assert.Equal("No brief on screen to reject.", model.peopleState.form.notice)
+	assert.Equal(contactform.BriefCommand, model.peopleState.form.Overlay)
+	assert.Equal("No brief on screen to reject.", model.peopleState.form.Notice)
 }
 
 func TestNotesSaveFailureNamesCtrlSAndSkipsRetryForRefusals(t *testing.T) {
@@ -205,16 +206,16 @@ func TestNotesSaveFailureNamesCtrlSAndSkipsRetryForRefusals(t *testing.T) {
 
 	model, save := sendKey(t, model, ctrlS)
 	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributeSetMsg](t, save))
-	assert.Equal("Save failed: daemon unavailable. Ctrl+S to retry.", model.peopleState.form.notice)
+	assert.Equal("Save failed: daemon unavailable. Ctrl+S to retry.", model.peopleState.form.Notice)
 
 	// Signing in again fixes an expired credential, so the same draft can save.
 	model, save = sendKey(t, model, ctrlS)
 	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributeSetMsg](t, save))
-	assert.Contains(model.peopleState.form.notice, "Ctrl+S to retry.")
+	assert.Contains(model.peopleState.form.Notice, "Ctrl+S to retry.")
 
 	model, save = sendKey(t, model, ctrlS)
 	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributeSetMsg](t, save))
-	assert.NotContains(model.peopleState.form.notice, "retry")
+	assert.NotContains(model.peopleState.form.Notice, "retry")
 	require.Len(backend.setRequests, 3)
 	assert.Equal("x", *backend.setRequests[2].Value.Text)
 }
@@ -249,8 +250,8 @@ func TestNotesSaveFailureWrapsInsideTheTerminal(t *testing.T) {
 				t.Helper()
 				model := peopleAttributesModel(backend)
 				model, _ = sendKey(t, model, key('n'))
-				model.peopleState.form.nameInput.SetValue("Custom field")
-				model.peopleState.form.fieldFocus = peopleFieldFocusSave
+				model.peopleState.form.NameInput.SetValue("Custom field")
+				model.peopleState.form.FieldFocus = contactform.FocusSave
 				model, create := sendKey(t, model, keyEnter())
 				return sendMsg(t, model, tuitest.CommandMessage[peopleFieldCreatedMsg](t, create))
 			},
@@ -262,7 +263,7 @@ func TestNotesSaveFailureWrapsInsideTheTerminal(t *testing.T) {
 			})
 			model.width, model.height = 80, 40
 			if tc.key != "" {
-				require.Contains(t, model.peopleState.form.notice, tc.key+" to retry.")
+				require.Contains(t, model.peopleState.form.Notice, tc.key+" to retry.")
 			}
 
 			view := tuitest.StripANSI(model.View().Content)
@@ -306,10 +307,10 @@ func TestRetryKeyOnTheOverviewStaysOffWhileItWouldRunTheBriefCommand(t *testing.
 				}
 				model := runPeopleBriefCommandForTest(t, peopleBriefModel(backend, testPersonBrief()), "brief generate")
 				require.Equal(t, peopleBriefCommandGenerate, model.peopleState.briefRetry.command)
-				model.peopleState.relationshipErr = errors.New("calendar unavailable")
+				model.peopleState.relationship.Err = errors.New("calendar unavailable")
 				return model
 			},
-			lines:  Model.peopleOverviewRelationshipLines,
+			lines:  Model.peopleContactTabLines,
 			shown:  "calendar unavailable",
 			hidden: "[r retry]",
 			why:    "r would run the brief command, not reload the calendar",

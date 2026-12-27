@@ -60,9 +60,6 @@ __pycache__/
 # Claude Code
 .claude/
 
-# Testify migration coverage baseline
-.testify-coverage/
-
 # Hegel property-test examples
 .hegel/
 

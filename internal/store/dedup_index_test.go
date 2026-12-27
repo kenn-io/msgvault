@@ -30,6 +30,9 @@ func TestGetDuplicateGroupMessages_UsesRFC822Index(t *testing.T) {
 	).Scan(&idxCount))
 	assert.Equal(1, idxCount, "idx_messages_rfc822_message_id should be created by InitSchema")
 
+	imapPlan := explainPlan(t, s, messageIDsByRFC822IDQuery, 1, "scan@example.test")
+	assert.Contains(imapPlan, "idx_messages_rfc822_message_id (rfc822_message_id=?)")
+
 	plan := explainPlan(t, s,
 		`SELECT id FROM messages WHERE rfc822_message_id = ?`, "some-id")
 	assert.Contains(plan, "idx_messages_rfc822_message_id",

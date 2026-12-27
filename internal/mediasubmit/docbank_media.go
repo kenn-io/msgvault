@@ -21,12 +21,12 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/kit/pack"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -1476,7 +1476,7 @@ func usableMediaFilename(filename string) string {
 	if len(ext) > 16 {
 		ext = ""
 	}
-	return textutil.PrefixBytes(filename, maxMediaFilenameBytes-len(ext)) + ext
+	return textcut.PrefixBytes(filename, maxMediaFilenameBytes-len(ext)) + ext
 }
 
 func selectedMediaMetadata(filename, mediaType string) (string, string) {
