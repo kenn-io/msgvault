@@ -15,6 +15,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -119,6 +120,7 @@ func testSetupPGSchema(t *testing.T, db *sql.DB) {
 			PRIMARY KEY (message_id, label_id)
 		);`)
 	require.NoError(t, err, "create main schema")
+	require.NoError(t, store.EnsurePostgresFoldFunction(t.Context(), db), "install msgvault_fold")
 }
 
 // seedOneMessage inserts a single live message (id=1) into the main

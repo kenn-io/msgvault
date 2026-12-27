@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
@@ -85,8 +86,8 @@ func TestBuildCacheExportsColdLexicalButNotRelationships(t *testing.T) {
 		assertions.EqualValues(1, physical.Rows[0][0], "Cold archival children: "+dataset)
 	}
 
-	jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error { return nil })
-	result, _, err = runDaemonSQLQueryWithJobs(t.Context(), c, s, e, "SELECT COUNT(*) FROM messages", daemonSQLQueryOptions{archiveOnly: true}, jobs)
+	jobs := daemonanalytics.NewJobs(t.Context(), nil, nil, func(context.Context, daemonanalytics.RefreshMode) error { return nil })
+	result, _, err = daemonanalytics.RunSQL(t.Context(), c, s, e, "SELECT COUNT(*) FROM messages", daemonanalytics.QueryOptions{ArchiveOnly: true}, jobs)
 	requirements.NoError(err)
 	requirements.NotNil(result)
 	assertions.EqualValues(1, result.Rows[0][0])

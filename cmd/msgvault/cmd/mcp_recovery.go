@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
 )
@@ -104,7 +105,7 @@ func mcpDaemonResolver(invocation *invocation, keyChanged func(error)) func(cont
 		// Reattach the original invocation so a replacement daemon honors flags
 		// such as --config while retaining the request's cancellation chain.
 		resolveCtx := withInvocation(ctx, invocation)
-		runtime, _, err := ensureLocalDaemonRuntimeWithStartupCacheIntent(resolveCtx, &cfg, startupCacheBuildIntentNone)
+		runtime, _, err := ensureLocalDaemonRuntimeWithStartupCacheIntent(resolveCtx, &cfg, daemonanalytics.IntentNone)
 		if err != nil {
 			return daemonclient.LocalDaemonEndpoint{}, err
 		}

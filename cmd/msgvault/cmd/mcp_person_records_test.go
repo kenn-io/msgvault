@@ -186,8 +186,16 @@ func TestPersonRecordDisclosure(t *testing.T) {
 		args["etag"] = etag
 		disclosure, err := backend.OperationDisclosure(t.Context(), "patch_person_record", args)
 		require.NoError(t, err)
-		assert.Contains(t, disclosure, "Old address")
-		assert.Contains(t, disclosure, `"active_until":"2020-01-01T00:00:00Z"`)
+		var disclosed struct {
+			Current generated.StructuredPersonProfile `json:"current"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(disclosure), &disclosed))
+		require.Len(t, disclosed.Current.Addresses, 1)
+		address := disclosed.Current.Addresses[0]
+		require.NotNil(t, address.FreeText)
+		assert.Equal(t, "Old address", *address.FreeText)
+		require.NotNil(t, address.Envelope.ActiveUntil)
+		assert.Equal(t, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), address.Envelope.ActiveUntil.UTC())
 		patched, err := backend.ExecuteOperation(t.Context(), "patch_person_record", args)
 		require.NoError(t, err)
 		require.False(t, patched.IsError)

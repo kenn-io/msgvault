@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/tui"
+	"go.kenn.io/msgvault/internal/tui/daemonsettings"
 	tuisettings "go.kenn.io/msgvault/internal/tui/settings"
 )
 
@@ -362,7 +363,7 @@ func openTUIBackendWithLocal(ctx context.Context, forceLocal bool) (*tuiBackend,
 	return &tuiBackend{
 		engine:   engine,
 		client:   st,
-		settings: newTUISettingsBackend(st),
+		settings: daemonsettings.New(st),
 		info:     info,
 		cleanup:  func() { _ = engine.Close() },
 	}, nil

@@ -574,9 +574,9 @@ var readOnlyPostRoutePatterns = []string{
 	"/api/v1/files/search",
 	"/api/v1/files/suggest",
 	"/api/v1/people/{id}/files/suggest",
-	// Visual attachment search reads the committed vector index and calls
-	// the embedding provider; it mutates nothing, and gating it would hold
-	// pure reads (and the mutation gate) hostage to provider latency.
+	// Keep provider calls outside the archive gate. A first search can
+	// download photo models in the background and queue indexing, which
+	// takes the gate through the scheduler.
 	"/api/v1/search/attachments/visual",
 	"/api/v1/files/groups",
 	"/api/v1/participants/completions",

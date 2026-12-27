@@ -1,6 +1,7 @@
 package analytics
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -418,4 +419,76 @@ func TestIdentityCandidateNarrowingSaturationFallsBackExactly(t *testing.T) {
 	generic, err := engine.SearchPeople(t.Context(), request)
 	require.NoError(err)
 	assert.Equal(generic, saturatedFallback)
+}
+
+func TestMailingListFilterLimitsPeopleAndRelationships(t *testing.T) {
+	t.Parallel()
+	builder := parquettest.NewBuilder(t).WithRelationshipIndex()
+	sourceID := builder.AddSource("owner@owner.example")
+	owner := builder.AddParticipant("owner@owner.example", "owner.example", "Owner")
+	builder.AddOwnerParticipant(sourceID, owner)
+	alice := builder.AddParticipant("alice@alpha.example", "alpha.example", "Alice")
+	bob := builder.AddParticipant("bob@beta.example", "beta.example", "Bob")
+	list := "<list@example.test>"
+	at := time.Date(2026, 7, 20, 10, 0, 0, 0, time.UTC)
+	mail := func(from int64, listID *string) int64 {
+		id := builder.AddMessage(parquettest.MessageOpt{SourceID: sourceID, MessageType: "email", SentAt: at, ListID: listID})
+		builder.AddFrom(id, from, "")
+		builder.AddTo(id, owner, "Owner")
+		return id
+	}
+	onList := mail(alice, &list)
+	mail(alice, nil)
+	mail(bob, nil)
+	engine := buildEngine(builder)
+
+	for _, tc := range []struct {
+		name   string
+		filter query.Context
+	}{
+		{"list", query.Context{MailingLists: []string{"<LIST@example.test>"}}},
+		{"narrowed to a list", query.Context{AdditionalMailingListGroups: [][]string{{"<LIST@example.test>"}}}},
+		{"list in one account", query.Context{SourceIDs: []int64{sourceID}, MailingLists: []string{"<LIST@example.test>"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			explore := query.ExploreRequest{Context: tc.filter}
+
+			people, err := engine.SearchPeople(t.Context(), query.PersonSearchRequest{Explore: explore})
+			require.NoError(err)
+			activity := map[int64]int64{}
+			for _, row := range people.Rows {
+				activity[row.ID] = row.ActivityCount
+			}
+			assert.Equal(map[int64]int64{owner: 1, alice: 1}, activity)
+
+			domains, err := engine.SearchDomains(t.Context(), query.DomainSearchRequest{Explore: explore})
+			require.NoError(err)
+			var names []string
+			for _, row := range domains.Rows {
+				names = append(names, row.Domain)
+			}
+			assert.ElementsMatch([]string{"owner.example", "alpha.example"}, names)
+
+			relationships, err := engine.Relationships(t.Context(), query.RelationshipsRequest{
+				Context: tc.filter, ShowAll: true, Now: at.AddDate(0, 0, 1), Limit: 10,
+			})
+			require.NoError(err)
+			require.Len(relationships.Rows, 1)
+			assert.Equal(alice, relationships.Rows[0].CanonicalID)
+
+			person, err := engine.GetPerson(t.Context(), alice, tc.filter, nil)
+			require.NoError(err)
+			require.NotNil(person)
+			assert.EqualValues(1, person.ActivityCount)
+
+			timeline, err := engine.RelationshipTimeline(t.Context(), query.RelationshipTimelineRequest{
+				CanonicalID: alice, Limit: 10, Context: tc.filter,
+			})
+			require.NoError(err)
+			require.Len(timeline.Rows, 1)
+			assert.Equal("message:"+strconv.FormatInt(onList, 10), timeline.Rows[0].Key)
+		})
+	}
 }

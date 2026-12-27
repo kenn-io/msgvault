@@ -6,14 +6,13 @@ import type {
   OperationRunSummary as GeneratedOperationRunSummary,
   OperationRunSummaryKind as GeneratedOperationKind,
   OperationRunSummaryLane as GeneratedOperationLane,
-  OperationRunSummaryState as GeneratedOperationState,
   OperationStatusResponse as GeneratedOperationStatusResponse,
   OperationUnavailableKind as GeneratedOperationUnavailableKind,
 } from '../api/generated/models';
 import type { ExploreURLState } from '../explore/models';
 
 export type OperationAction = GeneratedOperationAction;
-export type OperationActionOutcome = 'succeeded' | 'conflict' | 'failed' | 'discarded';
+export type OperationActionOutcome = 'succeeded' | 'pending' | 'conflict' | 'failed' | 'discarded';
 export type OperationKind = GeneratedOperationKind;
 export type OperationLane = GeneratedOperationLane;
 export type OperationLaneStatus = GeneratedOperationLaneStatus;
@@ -21,7 +20,6 @@ export type OperationRunDetail = GeneratedOperationRunDetail;
 export type OperationRunSummary = GeneratedOperationRunSummary;
 export type OperationRunsResponse = GeneratedOperationRunsResponse;
 export type OperationStatusResponse = GeneratedOperationStatusResponse;
-export type OperationState = GeneratedOperationState;
 export type OperationUnavailableKind = GeneratedOperationUnavailableKind;
 
 export type OperationsURLState = Pick<ExploreURLState,
@@ -59,4 +57,5 @@ export interface OperationsSnapshot {
   readonly actionPending: OperationAction | null;
   readonly actionConflict: string | null;
   readonly actionError: string | null;
+  readonly actionNotice: string | null;
 }

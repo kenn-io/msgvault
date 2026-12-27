@@ -40,8 +40,8 @@ func TestPersonEnrichmentBackendParityMatrix(t *testing.T) {
 			KeyID: digest.KeyID, Digest: digest.Digest,
 			Reason: store.PersonEnrichmentSuppressionDeletion, Actor: "parity-test",
 		}
-		requirements.NoError(st.InsertPersonEnrichmentSuppressionsContext(t.Context(), []store.PersonEnrichmentSuppressionInput{input}))
-		requirements.NoError(st.InsertPersonEnrichmentSuppressionsContext(t.Context(), []store.PersonEnrichmentSuppressionInput{input}),
+		requirements.NoError(st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), input.KeyID, []store.PersonEnrichmentSuppressionInput{input}))
+		requirements.NoError(st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), input.KeyID, []store.PersonEnrichmentSuppressionInput{input}),
 			"the exact tuple and immutable audit metadata are idempotent")
 
 		participantID, err := st.EnsureParticipant(

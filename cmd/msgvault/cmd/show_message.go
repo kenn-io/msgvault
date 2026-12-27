@@ -37,8 +37,9 @@ This command displays the full message including headers, body, labels,
 and attachment information. Use --json for programmatic output, including
 a web_url that opens the message in the selected daemon browser UI.
 
-Use --body-only to print just body text. Add --strip-quoted to remove quoted
+Use --body-only to print just body text. In email, --strip-quoted removes quoted
 lines, complete single-line dated reply headers above them, and "-- " signatures.
+Chats and other messages stay as written.
 Inline replies, uncertain wrapped headers, and complete URLs are preserved.
 Only ">" quoting and English "On ... wrote:" headers are recognized; Outlook
 "Original Message" blocks and other languages stay as written.
@@ -357,6 +358,6 @@ func init() {
 	rootCmd.AddCommand(showMessageCmd)
 	showMessageCmd.Flags().BoolVar(&showMessageJSON, flagJSON, false, "Output as JSON")
 	showMessageCmd.Flags().BoolVar(&showMessageBodyOnly, "body-only", false, "Print only the text body")
-	showMessageCmd.Flags().BoolVar(&showMessageStripQuoted, "strip-quoted", false, "Remove quoted history and conventional signatures")
+	showMessageCmd.Flags().BoolVar(&showMessageStripQuoted, "strip-quoted", false, "Remove quoted history and conventional signatures from email")
 	showMessageCmd.MarkFlagsMutuallyExclusive("body-only", flagJSON)
 }

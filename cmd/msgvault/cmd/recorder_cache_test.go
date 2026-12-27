@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/hex"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/muesli"
@@ -53,13 +54,13 @@ func TestRecorderRemoteDefaultUnchangedSkipAndExplicitRefresh(t *testing.T) {
 			cfg.Analytics.AutoBuildCache = false
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			modes := make(chan buildCacheMode, 2)
-			jobs := newCacheBuildJobs(ctx, nil, func(_ context.Context, mode buildCacheMode) error { modes <- mode; return nil })
+			modes := make(chan daemonanalytics.RefreshMode, 2)
+			jobs := daemonanalytics.NewJobs(ctx, nil, nil, func(_ context.Context, mode daemonanalytics.RefreshMode) error { modes <- mode; return nil })
 			t.Cleanup(func() {
 				cancel()
 				wait, stop := context.WithTimeout(context.WithoutCancel(t.Context()), serveLifecycleTestTimeout)
 				defer stop()
-				must.True(jobs.waitContext(wait))
+				must.True(jobs.WaitContext(wait))
 			})
 			adapter := &storeAPIAdapter{store: st, config: cfg, cacheJobs: jobs}
 			_, _, err := tc.send(t.Context(), adapter, "register", "", false, false)
@@ -72,7 +73,7 @@ func TestRecorderRemoteDefaultUnchangedSkipAndExplicitRefresh(t *testing.T) {
 			must.NoError(err)
 			check.False(changed)
 			check.Equal([]string{tc.key}, automatic, "unchanged imports do not request another automatic refresh")
-			must.True(jobs.waitContext(t.Context()))
+			must.True(jobs.WaitContext(t.Context()))
 			check.Empty(modes, "automatic refresh does not use the explicit refresh job queue")
 			changed, _, err = tc.send(t.Context(), adapter, "upsert", "Edited", true, false)
 			must.NoError(err)
@@ -85,10 +86,10 @@ func TestRecorderRemoteDefaultUnchangedSkipAndExplicitRefresh(t *testing.T) {
 			check.Equal([]string{tc.key}, automatic, "explicit refresh uses the job queue rather than the automatic hook")
 			wait, stop := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
 			defer stop()
-			must.True(jobs.waitContext(wait))
+			must.True(jobs.WaitContext(wait))
 			select {
 			case mode := <-modes:
-				check.Equal(buildCacheModeAuto, mode)
+				check.Equal(daemonanalytics.RefreshAuto, mode)
 			default:
 				must.FailNow("explicit cache refresh was not queued")
 			}

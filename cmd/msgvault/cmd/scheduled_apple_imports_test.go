@@ -21,9 +21,10 @@ import (
 )
 
 func TestScheduledIMessageReportsUnreadableText(t *testing.T) {
-	local := time.Local
-	time.Local = time.FixedZone("test eastern", -5*60*60)
-	t.Cleanup(func() { time.Local = local })
+	// IANA's Etc/GMT+5 is a fixed UTC-05:00 zone.
+	if runInTimezoneProcess(t, "Etc/GMT+5") {
+		return
+	}
 	require := require.New(t)
 	assert := assert.New(t)
 	cfg := config.NewDefaultConfig()

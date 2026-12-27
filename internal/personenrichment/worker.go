@@ -228,11 +228,13 @@ func (w *Worker) processWithLeaseRenewal(ctx context.Context, lease WorkLease) e
 		}
 	}()
 
-	processErr := w.processLease(leaseContext, lease, tokens)
+	// Losing the lease stops attempts and provider calls, never a write releasing it.
+	lease.held = leaseContext
+	processErr := w.processLease(ctx, lease, tokens)
 	cancel()
 	renewErr := <-renewDone
-	if renewErr != nil {
-		return renewErr
+	if processErr != nil && renewErr != nil {
+		return errors.Join(processErr, renewErr)
 	}
 	return processErr
 }
@@ -362,7 +364,7 @@ func (w *Worker) beginAndStart(
 		return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "policy")
 	}
 	attempt, _, err := tokens.Begin(func(token LeaseToken) (*DurableAttempt, bool, error) {
-		return w.work.BeginAttempt(ctx, token, AttemptStart{
+		return w.work.BeginAttempt(lease.held, token, AttemptStart{
 			RunID: lease.RunID, PersonID: lease.PersonID, ProfileFingerprint: lease.ProfileFingerprint,
 			PayloadHash: hashes.PayloadHash, RequestHash: hashes.RequestHash,
 			PersonRevision: input.PersonRevision, Trigger: lease.Trigger,
@@ -438,7 +440,7 @@ func (w *Worker) resumeAttempt(
 				safeFailure(FailureTerminal, 0, "", "retry limit reached"))
 		}
 		attempt, _, err := tokens.Begin(func(token LeaseToken) (*DurableAttempt, bool, error) {
-			return w.work.BeginAttempt(ctx, token, AttemptStart{
+			return w.work.BeginAttempt(lease.held, token, AttemptStart{
 				RunID: lease.RunID, PersonID: lease.PersonID, ProfileFingerprint: lease.ProfileFingerprint,
 				PayloadHash: hashes.PayloadHash, RequestHash: hashes.RequestHash,
 				PersonRevision: input.PersonRevision, Trigger: lease.Trigger,
@@ -481,7 +483,7 @@ func (w *Worker) startAttempt(
 	provider Provider,
 	knownIDs []string,
 ) error {
-	if err := w.work.AuthorizeAttemptDispatch(ctx, lease.Token); err != nil {
+	if err := w.work.AuthorizeAttemptDispatch(lease.held, lease.Token); err != nil {
 		if errors.Is(err, ErrSuppressed) {
 			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureSuppressed, 0, "", "enrichment suppressed before dispatch"))
@@ -492,11 +494,11 @@ func (w *Worker) startAttempt(
 		}
 		return fmt.Errorf("authorize person enrichment dispatch: %w", err)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, config.RequestTimeout)
+	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)
 	started, err := provider.Start(callCtx, request)
 	cancel()
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if lease.held.Err() != nil {
+		return lease.held.Err()
 	}
 	if err != nil {
 		return w.persistProviderFailure(ctx, lease, config, err, true)
@@ -592,7 +594,7 @@ func (w *Worker) pollAttempt(
 		GeneratedSchemaHash: active.GeneratedSchemaHash,
 		ProgramFingerprint:  active.ProgramFingerprint, Targets: cloneDurableAttemptTargets(active.Targets),
 	}
-	if err := w.work.AuthorizeAttemptPoll(ctx, lease.Token); err != nil {
+	if err := w.work.AuthorizeAttemptPoll(lease.held, lease.Token); err != nil {
 		switch {
 		case errors.Is(err, ErrSuppressed):
 			return w.work.MarkTerminal(ctx, lease.Token,
@@ -604,11 +606,11 @@ func (w *Worker) pollAttempt(
 			return fmt.Errorf("authorize person enrichment poll: %w", err)
 		}
 	}
-	callCtx, cancel := context.WithTimeout(ctx, config.RequestTimeout)
+	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)
 	result, err := provider.Poll(callCtx, pollInput)
 	cancel()
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if lease.held.Err() != nil {
+		return lease.held.Err()
 	}
 	if err != nil {
 		return w.persistProviderFailure(ctx, lease, config, err, false)

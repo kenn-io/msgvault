@@ -108,6 +108,54 @@ func TestImportChatsEndToEnd(t *testing.T) {
 	assert.Equal(1, cnt)
 }
 
+func TestImportNamesUntitledChatsWithSignInAlias(t *testing.T) {
+	var onlySelf atomic.Bool
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = io.WriteString(w, `{"value":[{"id":"group","chatType":"group"},{"id":"named","chatType":"group","topic":"Project"},{"id":"direct","chatType":"oneOnOne"}]}`)
+		case r.URL.Path == "/chats/direct/members":
+			_, _ = io.WriteString(w, `{"value":[
+				{"userId":"user-0","tenantId":"home","displayName":"Me"},
+				{"userId":"guest","tenantId":"external","email":"alias@example.com"}
+			]}`)
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			if onlySelf.Load() {
+				_, _ = io.WriteString(w, `{"value":[{"userId":"user-0","displayName":"Me"}]}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"value":[
+				{"userId":"user-0","email":"primary@example.com","displayName":"Me"},
+				{"userId":"user-1","displayName":"Priya Nair"},
+				{"userId":"user-2","displayName":"Ana Gomez"},
+				{"userId":"user-3","displayName":"Priya Nair"}
+			]}`)
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = io.WriteString(w, `{"value":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "alias@example.com"})
+	require.NoError(t, err)
+	titles, err := st.ConversationTitlesBatchContext(t.Context(), sum.SourceID, []string{"group", "named", "direct"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"group": "Ana Gomez, Priya Nair, Priya Nair", "named": "Project", "direct": ""}, titles)
+
+	onlySelf.Store(true)
+	_, err = imp.Import(t.Context(), ImportOptions{Email: "alias@example.com"})
+	require.NoError(t, err)
+	updated, err := st.ConversationTitlesBatchContext(t.Context(), sum.SourceID, []string{"group"})
+	require.NoError(t, err)
+	assert.Equal(t, titles["group"], updated["group"])
+}
+
 func TestImportChatsPopulatesConversationParticipantsAndStats(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -3424,6 +3472,9 @@ func TestSyncImportsSelfChat(t *testing.T) {
 
 	src, err := st.GetOrCreateSource("teams", "me@example.com")
 	require.NoError(err)
+	titles, err := st.ConversationTitlesBatchContext(t.Context(), src.ID, []string{SelfChatID})
+	require.NoError(err)
+	assert.Equal("Notes to self", titles[SelfChatID])
 	sourceMessageID := chatSourceMessageID(SelfChatID, "n1")
 	msgs, err := st.MessageExistsBatch(src.ID, []string{sourceMessageID})
 	require.NoError(err)

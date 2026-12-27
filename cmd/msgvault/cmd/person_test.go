@@ -326,7 +326,7 @@ func TestPersonMergeCommandsUseConfiguredRemote(t *testing.T) {
 			}
 			assertions.Equal(int64(9), body.AbsorbedPersonID)
 			_, _ = fmt.Fprintf(w, `{"person":%s,"merge":%s,"review_candidates":[],
-				"identity_revision":42,"cache_state":"ready"}`,
+				"identity_revision":42,"cache_state":"ready","carddav_publish_opt_out":true}`,
 				personJSON, mergeJSON)
 		case "POST /api/v1/people/7/split":
 			assertions.Equal(`"person-7-r4"`, r.Header.Get("If-Match"))
@@ -402,6 +402,7 @@ func TestPersonMergeCommandsUseConfiguredRemote(t *testing.T) {
 		"--survivor-revision", "3", "--absorbed-revision", "2",
 		"--idempotency-key", "remote-merge")
 	assertions.Contains(mergeOutput, "Merge: 12")
+	assertions.Contains(mergeOutput, "CardDAV sync won't add or update the merged person. To publish them, run msgvault person publish 7")
 	assertions.Contains(mergeOutput, "Absorbed UID: absorbed-uid")
 	assertions.Contains(mergeOutput, "Identity revision: 42")
 	assertions.Contains(mergeOutput, "Cache state: ready")
