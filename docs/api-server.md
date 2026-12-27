@@ -235,7 +235,11 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.155.0**.
+it is separate from the binary release version. The current schema is **6.0.0**.
+
+Schema 6.0.0 returns decimal columns from `POST /api/v1/query` and
+`POST /api/v1/query/archive` as JSON numbers instead of objects with `Width`,
+`Scale`, and `Value`. Decimals nested in list or struct columns remain objects.
 
 Schema 5.155.0 adds `retired`, which marks a source merged into another source, to two routes:
 

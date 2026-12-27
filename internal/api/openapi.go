@@ -155,7 +155,6 @@ import (
 // when set, the response contains only the group whose key equals it exactly
 // (any rank), and total_count reports the matched-row count (0 or 1). Clients
 // use it to hydrate a selected group without paging the ranked listing.
-// Additive (minor bump): omitting the field preserves the ranked listing.
 // 1.32.0 adds durable person profiles: promote an observed participant
 // cluster (201 on creation, 200 on idempotent re-promotion), list/get stable
 // profiles, update the display-name override and delete a profile with
@@ -549,7 +548,8 @@ import (
 // 5.153.0 adds draft status, replies, edits, reactions, and file names to message reads.
 // 5.154.0 adds sort=date|relevance to CLI search.
 // 5.155.0 marks sources retired by a merge in source status and CLI accounts.
-const APISchemaVersion = "5.155.0"
+// 6.0.0 returns top-level DuckDB decimals from both SQL query endpoints as JSON numbers.
+const APISchemaVersion = "6.0.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
