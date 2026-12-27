@@ -23,7 +23,7 @@ import (
 // takes the next major.
 // Record each bump with a summary in internal/api/testdata/api-version-contracts.
 // See docs/development.md#api-schema-version-maintenance. Do not add entries here.
-const APISchemaVersion = "5.155.0"
+const APISchemaVersion = "6.0.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

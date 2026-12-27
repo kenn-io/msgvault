@@ -337,7 +337,7 @@ func TestOwnerAndMissingSourceRefusedBeforeContent(t *testing.T) {
 	_, err = NewImporter(st, f).Import(t.Context(), ImportOptions{Identifier: "personal", AccountEmail: "user@example.com"})
 	require.Error(err)
 	assert.Empty(f.read)
-	require.NoError(st.RemoveSource(src.ID))
+	require.NoError(testutil.RemoveSource(st, src.ID))
 	_, err = NewImporter(st, f).Import(t.Context(), ImportOptions{Identifier: "personal", AccountEmail: "user@example.com"})
 	require.Error(err)
 	assert.Contains(err.Error(), "add-plaud")

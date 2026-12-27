@@ -13,7 +13,7 @@ import type {
 import type { ExploreURLState } from '../explore/models';
 
 export type OperationAction = GeneratedOperationAction;
-export type OperationActionOutcome = 'succeeded' | 'conflict' | 'failed' | 'discarded';
+export type OperationActionOutcome = 'succeeded' | 'pending' | 'conflict' | 'failed' | 'discarded';
 export type OperationKind = GeneratedOperationKind;
 export type OperationLane = GeneratedOperationLane;
 export type OperationLaneStatus = GeneratedOperationLaneStatus;
@@ -59,4 +59,5 @@ export interface OperationsSnapshot {
   readonly actionPending: OperationAction | null;
   readonly actionConflict: string | null;
   readonly actionError: string | null;
+  readonly actionNotice: string | null;
 }

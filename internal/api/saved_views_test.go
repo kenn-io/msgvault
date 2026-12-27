@@ -503,7 +503,7 @@ func TestSavedViewRemovedAccount(t *testing.T) {
 	view := createRunTestView(t, st, "Work", `{"filters":[{"field":"source_id","operator":"in","values":["2"]}]}`)
 	identity := createRunTestView(t, st, "Identity", `{"filters":[{"field":"account","operator":"eq","values":["`+store.VirtualIdentityKey(work.ID, "work@example.com")+`"]}]}`)
 	both := createRunTestView(t, st, "Both", `{"filters":[{"field":"source","operator":"in","values":["1","2"]}]}`)
-	require.NoError(t, st.RemoveSource(work.ID))
+	require.NoError(t, testutil.RemoveSource(st, work.ID))
 
 	const reason = "an account filter in this view matches no accounts in the archive"
 	path := savedViewsPath + "/" + strconv.FormatInt(view.ID, 10)

@@ -182,6 +182,13 @@ Format `start` and `end` with Google's `dateTime` (RFC3339) or `date`
 (all-day `YYYY-MM-DD`) and an optional `timeZone`; all-day `end` is exclusive.
 Each guest uses `email` plus optional `displayName`, `optional`, and `resource`,
 and the endpoint rejects caller-supplied RSVP state, organizer, and self flags.
+For an `update` with `scope` `all` that names an occurrence by `event_id` or
+`original_start`, `start` and `end` on that occurrence's date change the time and
+length of every meeting, and the series keeps its first date. A `start` on the
+first meeting's date is also accepted. For a later occurrence, any other `start`
+date returns 400. These dates are compared in the time zone of the series, even
+if `start` names another `timeZone`. Without an occurrence, `start` and `end`
+apply to the series as given.
 Reminders take `useDefault` and `overrides`, where each override specifies a
 `method` (`popup` or `email`) and `minutes` from `0` to `40320`.
 
@@ -235,7 +242,14 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.155.0**.
+it is separate from the binary release version. The current schema is **6.0.0**.
+
+Schema 6.0.0 returns decimal columns from `POST /api/v1/query` and
+`POST /api/v1/query/archive` as JSON numbers instead of objects with `Width`,
+`Scale`, and `Value`. Decimals nested in list or struct columns remain objects.
+
+It also keeps the first date of a calendar series when an `update` with
+`scope: "all"` [names a later occurrence](#calendar-control).
 
 Schema 5.155.0 adds `retired`, which marks a source merged into another source, to two routes:
 
@@ -272,6 +286,7 @@ Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person 
 Schema 5.137.0 adds optional `reply_to_message_id` to [message details](#get-apiv1messagesid) and `GET /api/v1/cli/message`.
 
 Schema 5.136.0 accepts `{"consent":false}` on `POST /api/v1/multimodal/build` only when the daemon uses the built-in model.
+If the built-in models are missing, the daemon starts downloading them in the background and returns 503 `visual_models_downloading` with the download size in `message`. Indexing starts after the download.
 For a hosted provider, the daemon returns 400 `visual_consent_required` before starting a build.
 Send `{"consent":true}` only after the user confirms that attachments, and for Voyage part of the message text, may be sent to the provider.
 
@@ -2498,6 +2513,8 @@ for what counts as a loop.
 | `truncated` | More loops are open than `limit` returned. |
 | `coverage_incomplete` | The request stopped before checking all history, because it read 1,000 new messages or ran out of time. Items come only from conversations checked in full. Call again to continue; saved results carry over. |
 | `skipped_unparseable` | Stored emails that couldn't be parsed. A reply in one of them may have answered a listed loop. |
+| `behind_sources` | [Accounts that are behind](usage/open-loops.md#accounts-that-are-behind), or `[]`. `person_id` doesn't narrow it. Each has `source_type`, `identifier`, `hint` (what to run or where to look, or why the first sync failed), and, when known, `source_id`, `display_name`, and `last_synced_at`. `source_id` is omitted for a scheduled account that isn't in the archive yet; `identifier` is then the account or the name of its sync job. `last_synced_at` is when a message sync last completed, even a partial one or a manual `import-synctech-sms` of calls only, and is omitted if none has. |
+| `behind_sources_unknown` | The daemon couldn't read sync times or schedules. `behind_sources` is then `[]`, but accounts may still be behind. The daemon log has the error. |
 
 A list doesn't wait for backups or syncs. While one is running, the list still
 answers, but saves nothing new for the next request. A smaller `limit` doesn't

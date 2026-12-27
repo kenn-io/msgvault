@@ -398,6 +398,10 @@ func daemonRuntimeCompatibilityError(rt *DaemonRuntime) error {
 }
 
 func apiSchemaCompatibilityError(peerVersion string) error {
+	return compareAPISchemas(peerVersion, api.APISchemaVersion)
+}
+
+func compareAPISchemas(peerVersion, clientVersion string) error {
 	if peerVersion == "" {
 		// Every daemon that writes a runtime record or serves authenticated
 		// health has reported its schema version since the daemon-only
@@ -406,20 +410,20 @@ func apiSchemaCompatibilityError(peerVersion string) error {
 		return fmt.Errorf(
 			"daemon does not report an API schema version, so it predates schema "+
 				"2.0.0 and is incompatible with this CLI (schema %s); upgrade the daemon",
-			api.APISchemaVersion)
+			clientVersion)
 	}
 	peerMajor, ok := apiSchemaMajor(peerVersion)
 	if !ok {
 		return fmt.Errorf("daemon API schema version %q is invalid", peerVersion)
 	}
-	currentMajor, ok := apiSchemaMajor(api.APISchemaVersion)
+	currentMajor, ok := apiSchemaMajor(clientVersion)
 	if !ok {
-		return fmt.Errorf("client API schema version %q is invalid", api.APISchemaVersion)
+		return fmt.Errorf("client API schema version %q is invalid", clientVersion)
 	}
 	if peerMajor != currentMajor {
 		return fmt.Errorf(
 			"daemon API schema version %q is incompatible with client API schema version %q",
-			peerVersion, api.APISchemaVersion,
+			peerVersion, clientVersion,
 		)
 	}
 	// The CLI and its daemon ship in the same release. A newer daemon of the
@@ -427,10 +431,10 @@ func apiSchemaCompatibilityError(peerVersion string) error {
 	// schema version may widen results or actions. Additive changes need no
 	// version bump, so a daemon with the same version may still lack routes
 	// and fields this CLI has.
-	if !daemonclient.APISchemaVersionAtLeast(peerVersion, api.APISchemaVersion) {
+	if !daemonclient.APISchemaVersionAtLeast(peerVersion, clientVersion) {
 		return fmt.Errorf(
 			"daemon API schema version %q is older than this CLI's API schema %s; upgrade the daemon",
-			peerVersion, api.APISchemaVersion,
+			peerVersion, clientVersion,
 		)
 	}
 	return nil

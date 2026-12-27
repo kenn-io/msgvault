@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
+	"github.com/mooijtech/go-pst/v6/pkg/properties"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mime"
@@ -32,6 +34,89 @@ func openIntegrationStore(t *testing.T) *store.Store {
 	tmp := t.TempDir()
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
 	return st
+}
+
+func TestImportPst_RecipientAddressesWithoutHeaders(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	extract := extractPstMessage
+	t.Cleanup(func() { extractPstMessage = extract })
+	var address string
+	extractPstMessage = func(msg *pstlib.Message, folder string, limit int64) (*pstreader.MessageEntry, error) {
+		if props, ok := msg.Properties.(*properties.Message); ok {
+			// Use the original To header as an independent source for the search.
+			if original, err := mail.ReadMessage(strings.NewReader(props.GetTransportMessageHeaders())); err == nil {
+				to, err := original.Header.AddressList("To")
+				if err == nil && len(to) == 1 && to[0].Name != "" && !strings.Contains(props.GetDisplayTo(), "@") {
+					address = to[0].Address
+				}
+			}
+			props.TransportMessageHeaders = nil
+		}
+		return extract(msg, folder, limit)
+	}
+
+	_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "work@example.test", AttachmentsDir: t.TempDir()})
+	require.NoError(t, err)
+	require.NotEmpty(t, address)
+	hits, _, err := st.SearchMessagesQuery(search.Parse("to:"+address), 0, 10)
+	require.NoError(t, err)
+	assert.Len(t, hits, 1)
+
+	var placeholders int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_recipients WHERE recipient_type IN ('to', 'cc', 'bcc') AND email_address LIKE '%@pst.invalid'`).Scan(&placeholders))
+	assert.Zero(t, placeholders)
+}
+
+func importModifiedRecipientTable(t *testing.T, modify func([]byte)) *store.Store {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	modify(data)
+	path := filepath.Join(t.TempDir(), "modified.pst")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+
+	extract := extractPstMessage
+	t.Cleanup(func() { extractPstMessage = extract })
+	extractPstMessage = func(msg *pstlib.Message, folder string, limit int64) (*pstreader.MessageEntry, error) {
+		if props, ok := msg.Properties.(*properties.Message); ok {
+			props.TransportMessageHeaders = nil
+		}
+		return extract(msg, folder, limit)
+	}
+	st := testutil.NewTestStore(t)
+	summary, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "work@example.test", AttachmentsDir: t.TempDir()})
+	require.NoError(t, err)
+	assert.Equal(t, int64(17), summary.MessagesAdded)
+	assert.Zero(t, summary.Errors)
+	return st
+}
+
+func TestImportPst_DamagedRecipientTable(t *testing.T) {
+	importModifiedRecipientTable(t, func(data []byte) {
+		// Corrupt the first recipient heap's allocation map offset.
+		data[95104] = 0
+	})
+}
+
+func TestImportPst_String8RecipientAddress(t *testing.T) {
+	const address = "casey@example.test"
+	st := importModifiedRecipientTable(t, func(data []byte) {
+		// support.pst uses permuted bytes. Keep the original 46-byte cell size.
+		alphabet := make([]byte, 256)
+		for i := range alphabet {
+			alphabet[i] = byte(i)
+		}
+		decoded := new(pstlib.HeapOnNodeReader).DecodeCompressibleEncryption(alphabet)
+		const column, cell = 466770, 467459
+		require.Equal(t, byte(pstlib.PropertyTypeString), decoded[data[column]])
+		data[column] = byte(bytes.IndexByte(decoded, byte(pstlib.PropertyTypeString8)))
+		for i, b := range []byte(fmt.Sprintf("%-46s", address)) {
+			data[cell+i] = byte(bytes.IndexByte(decoded, b))
+		}
+	})
+	hits, _, err := st.SearchMessagesQuery(search.Parse("bcc:"+address), 0, 10)
+	require.NoError(t, err)
+	assert.Len(t, hits, 1)
 }
 
 // TestImportPst_SupportPST imports the real support.pst fixture and asserts

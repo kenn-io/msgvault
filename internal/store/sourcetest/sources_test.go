@@ -296,7 +296,7 @@ func TestStore_RemoveSource(t *testing.T) {
 	}
 
 	// Remove source
-	err = f.Store.RemoveSource(f.Source.ID)
+	err = testutil.RemoveSource(f.Store, f.Source.ID)
 	require.NoError(err, "RemoveSource")
 
 	// Verify source is gone
@@ -335,7 +335,7 @@ func TestStore_RemoveSource(t *testing.T) {
 func TestStore_RemoveSource_NotFound(t *testing.T) {
 	st := testutil.NewTestStore(t)
 
-	err := st.RemoveSource(99999)
+	err := testutil.RemoveSource(st, 99999)
 	require.Error(t, err, "RemoveSource should error for nonexistent ID")
 }
 
@@ -372,7 +372,7 @@ func TestStore_RemoveSourceRemovesObservationIdentityCandidates(t *testing.T) {
 		{
 			name: "maintenance",
 			remove: func(_ context.Context, st *store.Store, sourceID int64) error {
-				return st.RemoveSource(sourceID)
+				return testutil.RemoveSource(st, sourceID)
 			},
 		},
 		{
@@ -455,7 +455,7 @@ func TestStore_RemoveSourceRecomputesGeneratedIdentityMatchSupport(t *testing.T)
 		{
 			name: "maintenance",
 			remove: func(_ context.Context, st *store.Store, sourceID int64) error {
-				return st.RemoveSource(sourceID)
+				return testutil.RemoveSource(st, sourceID)
 			},
 		},
 		{
@@ -797,7 +797,7 @@ func TestStore_RemoveSourceRecomputesGeneratedObservationConflicts(t *testing.T)
 			assert.Equal(store.IdentityMatchParticipant, candidates[0].LeftKind)
 			assert.Equal(store.IdentityMatchParticipant, candidates[0].RightKind)
 
-			require.NoError(f.Store.RemoveSource(f.Source.ID))
+			require.NoError(testutil.RemoveSource(f.Store, f.Source.ID))
 			candidates, err = f.Store.ListIdentityMatchCandidatesContext(ctx, nil, 10, 0)
 			require.NoError(err)
 			assert.Empty(candidates)
@@ -829,12 +829,12 @@ func TestStore_RemoveSourceKeepsGeneratedConflictWithOtherSourceSupport(t *testi
 		}
 	}
 
-	require.NoError(f.Store.RemoveSource(f.Source.ID))
+	require.NoError(testutil.RemoveSource(f.Store, f.Source.ID))
 	candidates, err := f.Store.ListIdentityMatchCandidatesContext(ctx, nil, 10, 0)
 	require.NoError(err)
 	require.Len(candidates, 1, "the second source still supports both endpoints")
 
-	require.NoError(f.Store.RemoveSource(otherSource.ID))
+	require.NoError(testutil.RemoveSource(f.Store, otherSource.ID))
 	candidates, err = f.Store.ListIdentityMatchCandidatesContext(ctx, nil, 10, 0)
 	require.NoError(err)
 	require.Empty(candidates)
@@ -874,7 +874,7 @@ func TestStore_RemoveUnrelatedSourceKeepsGeneratedUsernameConflict(t *testing.T)
 		}
 	}
 
-	require.NoError(f.Store.RemoveSource(f.Source.ID))
+	require.NoError(testutil.RemoveSource(f.Store, f.Source.ID))
 	candidates, err := f.Store.ListIdentityMatchCandidatesContext(ctx, nil, 10, 0)
 	require.NoError(err)
 	require.Len(candidates, 1)
@@ -919,7 +919,7 @@ func TestStore_RemoveUnrelatedSourceKeepsSupportedPolymorphicEvidence(t *testing
 	)
 	require.NoError(err)
 
-	require.NoError(f.Store.RemoveSource(f.Source.ID))
+	require.NoError(testutil.RemoveSource(f.Store, f.Source.ID))
 	reloaded, err := f.Store.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	require.NoError(err)
 	require.Len(reloaded.Evidence, 1)
@@ -929,7 +929,7 @@ func TestStore_RemoveUnrelatedSourceKeepsSupportedPolymorphicEvidence(t *testing
 func TestStoreRemoveSourceDemotesPromotedObservationConflict(t *testing.T) {
 	for name, remove := range map[string]func(context.Context, *store.Store, int64) error{
 		"maintenance": func(_ context.Context, st *store.Store, sourceID int64) error {
-			return st.RemoveSource(sourceID)
+			return testutil.RemoveSource(st, sourceID)
 		},
 		"serialized": func(ctx context.Context, st *store.Store, sourceID int64) error {
 			_, _, err := st.RemoveSourceSerialized(ctx, sourceID)
@@ -1024,7 +1024,7 @@ func TestStore_RemoveSourceKeepsConflictsBetweenOtherParticipants(t *testing.T) 
 	require.NoError(err)
 	require.Len(candidates, 3, "three participants require a complete conflict graph")
 
-	require.NoError(f.Store.RemoveSource(sources[0]))
+	require.NoError(testutil.RemoveSource(f.Store, sources[0]))
 	candidates, err = f.Store.ListIdentityMatchCandidatesContext(ctx, nil, 10, 0)
 	require.NoError(err)
 	require.Len(candidates, 1)
@@ -1058,7 +1058,7 @@ func TestStore_RemoveSource_CascadesConversations(t *testing.T) {
 	require.NoError(err, "ReplaceMessageRecipients")
 
 	// Remove source
-	err = f.Store.RemoveSource(f.Source.ID)
+	err = testutil.RemoveSource(f.Store, f.Source.ID)
 	require.NoError(err, "RemoveSource")
 
 	// Verify conversations are gone
@@ -1600,7 +1600,7 @@ func TestSourceIDsSurviveRemoval(t *testing.T) {
 		require.NoError(t, err)
 		last = src
 	}
-	require.NoError(t, st.RemoveSource(last.ID))
+	require.NoError(t, testutil.RemoveSource(st, last.ID))
 	next, err := st.GetOrCreateSource("mbox", "d")
 	require.NoError(t, err)
 	assert.Greater(t, next.ID, last.ID)

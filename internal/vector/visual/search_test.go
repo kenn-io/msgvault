@@ -130,6 +130,14 @@ func TestSearchCursorSurvivesDeletionAndRejectsQueryMismatch(t *testing.T) {
 	_, err = service.Search(t.Context(), SearchQuery{Text: "different", Limit: 1, Cursor: first.NextCursor})
 	requirements.ErrorIs(err, ErrInvalidCursor)
 	assertions.Equal(queriesBeforeMismatch, provider.queries)
+
+	service.SetSetup(func(context.Context) error {
+		assertions.Fail("a stale page must not start setup")
+		return ErrSearchNotReady
+	})
+	service.ExpectFingerprint("replacement")
+	_, err = service.Search(t.Context(), SearchQuery{Text: "diagram", Limit: 1, Cursor: first.NextCursor})
+	requirements.ErrorIs(err, ErrInvalidCursor)
 }
 
 func TestSearchServicePassesResolvedPersonScopeAndHydratesProvenance(t *testing.T) {

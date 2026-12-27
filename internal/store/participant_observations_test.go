@@ -351,10 +351,7 @@ func TestDuplicateUsernameUnderDifferentStableIDsBecomesAConflict(t *testing.T) 
 	require.NoError(err)
 	assert.True(second.Conflicting)
 	assert.NotNil(second.CandidateID)
-	found, err := st.FindObservationsByAddressContext(ctx, store.ContactPointQuery{
-		AddressKind: store.ContactAddressUsername, ServiceSlug: new("x"),
-		NormalizedValue: "shared",
-	})
+	found, err := st.FindObservationsByServiceValueContext(ctx, store.ContactAddressUsername, "x", "shared", 10)
 	require.NoError(err)
 	assert.Len(found, 2)
 	candidates, err := st.ListIdentityMatchCandidatesContext(

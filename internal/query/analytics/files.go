@@ -21,6 +21,16 @@ var fileMIMEFamilies = map[query.FileMIMEFamily]struct{}{
 	query.FileMIMEText: {}, query.FileMIMEDocument: {}, query.FileMIMEArchive: {}, query.FileMIMEOther: {},
 }
 
+// ValidateFileSearchFilters checks the sort and MIME families without reading
+// the cache and returns the sort expression for SearchFiles.
+func ValidateFileSearchFilters(request query.FileSearchRequest) (string, error) {
+	order, err := fileSearchOrder(request.Sort)
+	if err != nil {
+		return "", err
+	}
+	return order, validateFileMIMEFamilies(request.MIMEFamilies)
+}
+
 // SearchFiles projects attachment facts only from the committed analytical cache.
 func (e *Engine) SearchFiles(ctx context.Context, request query.FileSearchRequest) (*query.FileSearchResponse, error) {
 	if e.AnalyticsDir() == "" {
@@ -33,11 +43,8 @@ func (e *Engine) SearchFiles(ctx context.Context, request query.FileSearchReques
 	if err != nil {
 		return nil, err
 	}
-	order, err := fileSearchOrder(request.Sort)
+	order, err := ValidateFileSearchFilters(request)
 	if err != nil {
-		return nil, err
-	}
-	if err := validateFileMIMEFamilies(request.MIMEFamilies); err != nil {
 		return nil, err
 	}
 	if err := validatePersonFileScope(request.Person); err != nil {

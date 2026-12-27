@@ -306,10 +306,9 @@ func TestSplitPersonMerge_ExactReversal(t *testing.T) {
 	require.NoError(err)
 	require.Len(relationships, 1)
 	assert.Equal(result.SourcePerson.ID, relationships[0].CounterpartPersonID)
-	alias, err := f.store.ResolveRetiredPersonUIDContext(ctx, f.absorbedUID)
+	alias, err := f.store.GetPersonByUIDContext(ctx, f.absorbedUID)
 	require.NoError(err)
-	require.NotNil(alias.SurvivingPersonID)
-	assert.Equal(result.NewPerson.ID, *alias.SurvivingPersonID)
+	assert.Equal(result.NewPerson.ID, alias.ID)
 }
 
 func TestSplitPersonMerge_CardDAVConflictBaseline(t *testing.T) {
@@ -1487,10 +1486,9 @@ func TestSplitPersonMerge_LaterMergeIsPartialAfterEarlierSurvivorLineageSplit(t 
 	require.NoError(err)
 	require.Len(thirdProfile.Names, 1)
 	assert.Equal(thirdName.Envelope.ID, thirdProfile.Names[0].Envelope.ID)
-	alias, err := st.ResolveRetiredPersonUIDContext(ctx, thirdUID)
+	alias, err := st.GetPersonByUIDContext(ctx, thirdUID)
 	require.NoError(err)
-	require.NotNil(alias.SurvivingPersonID)
-	assert.Equal(laterSplit.NewPerson.ID, *alias.SurvivingPersonID)
+	assert.Equal(laterSplit.NewPerson.ID, alias.ID)
 	var nameOwner int64
 	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT person_id
 		FROM person_names WHERE id = ?`), secondName.Envelope.ID).Scan(&nameOwner))
@@ -2885,10 +2883,9 @@ func TestSplitPersonMerge_Partial(t *testing.T) {
 	newProfile, err := f.store.GetPersonProfileContext(ctx, result.NewPerson.ID)
 	require.NoError(err)
 	assert.Empty(newProfile.Names)
-	alias, err := f.store.ResolveRetiredPersonUIDContext(ctx, f.absorbedUID)
+	alias, err := f.store.GetPersonByUIDContext(ctx, f.absorbedUID)
 	require.NoError(err)
-	require.NotNil(alias.SurvivingPersonID)
-	assert.Equal(result.SourcePerson.ID, *alias.SurvivingPersonID)
+	assert.Equal(result.SourcePerson.ID, alias.ID)
 }
 
 func TestSplitPersonMerge_PartialRejectsAcceptedCandidateAcrossBoundary(t *testing.T) {
