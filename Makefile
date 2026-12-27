@@ -252,6 +252,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/tui \
 	./internal/tui/actions \
 	./internal/tui/contactform \
+	./internal/tui/daemonsettings \
 	./internal/tui/directory \
 	./internal/tui/relationship \
 	./internal/tui/render \

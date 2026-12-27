@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/tui/daemonsettings"
 	tuisettings "go.kenn.io/msgvault/internal/tui/settings"
 )
 
@@ -43,7 +44,7 @@ func defaultCodexEnrollDeps() codexEnrollDeps {
 			if err != nil {
 				return nil, nil, err
 			}
-			return newTUISettingsBackend(client), func() { _ = client.Close() }, nil
+			return daemonsettings.New(client), func() { _ = client.Close() }, nil
 		},
 		isTerminal:   commandStdinIsTerminal,
 		pollInterval: time.Second,
