@@ -257,6 +257,7 @@ func TestImportReportsMediaCopyErrors(t *testing.T) {
 	assert.Zero(t, summary.MediaMissing)
 	require.Len(t, progress.errors, 2)
 	assert.Contains(t, progress.errors[0], "report.pdf")
+	assert.Contains(t, progress.errors[0], "create attachments dir")
 	count, messages := testutil.LatestImportErrors(t, st, summary.SourceID)
 	assert.Equal(t, summary.Errors, count)
 	assert.ElementsMatch(t, progress.errors, messages)
@@ -282,6 +283,10 @@ func TestImportRollsBackAttachmentAfterCountFailure(t *testing.T) {
 	require.Len(t, progress.errors, 1)
 	assert.Contains(t, progress.errors[0], "document-message")
 	assert.Contains(t, progress.errors[0], "count rejected")
+	_, items := testutil.LatestImportErrors(t, st, summary.SourceID)
+	require.Len(t, items, 1)
+	assert.Contains(t, items[0], "report.pdf: ")
+	assert.Contains(t, items[0], "count rejected")
 
 	var marked bool
 	var count int
@@ -586,4 +591,42 @@ func TestImportMediaCacheRevision(t *testing.T) {
 	run()
 	after, _, _ := sticker()
 	assert.Equal(t, before, after)
+}
+
+func TestImportUnreadableChatRows(t *testing.T) {
+	path, opts := createStoredMediaFixture(t)
+	db, err := sql.Open("sqlite3", path)
+	require.NoError(t, err)
+	createReactionTables(t, db)
+	_, err = db.ExecContext(t.Context(), `
+		UPDATE message_media SET file_size = 'bad' WHERE message_row_id = 100;
+		INSERT INTO message_add_on VALUES (1, 100, NULL, 1);
+		INSERT INTO message_add_on_reaction VALUES (1, '👍', 'bad');`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	st := testutil.NewTestStore(t)
+	summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+	require.NoError(t, err)
+	count, items := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.EqualValues(t, 2, count)
+	details := strings.Join(items, "\n")
+	assert.Contains(t, details, "15555550101@s.whatsapp.net: scan media:")
+	assert.Contains(t, details, "15555550101@s.whatsapp.net: scan reaction:")
+}
+
+func TestImportCannotRecordFailures(t *testing.T) {
+	path, opts := createStoredMediaFixture(t)
+	opts.MaxMediaFileSize = 1
+	st := testutil.NewSQLiteTestStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `
+		CREATE TRIGGER reject_item BEFORE INSERT ON sync_run_items
+		BEGIN SELECT RAISE(ABORT, 'item rejected'); END;`)
+	require.NoError(t, err)
+	summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+	assert.ErrorContains(t, err, "item rejected")
+	run, err := st.GetLatestSync(summary.SourceID)
+	require.NoError(t, err)
+	require.NotNil(t, run)
+	assert.Equal(t, store.SyncStatusFailed, run.Status)
+	assert.EqualValues(t, 2, run.ErrorsCount)
 }

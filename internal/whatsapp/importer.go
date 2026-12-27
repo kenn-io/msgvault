@@ -35,7 +35,7 @@ func NewImporter(s *store.Store, progress ImportProgress) *Importer {
 }
 
 // Import detects the WhatsApp database schema and imports its messages.
-func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOptions) (*ImportSummary, error) {
+func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOptions) (_ *ImportSummary, retErr error) {
 	startTime := time.Now()
 	summary := &ImportSummary{}
 
@@ -92,7 +92,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	}
 
 	// Ensure we complete/fail the sync run on exit.
-	var syncErr error
 	defer func() {
 		// Save the group last so it stays visible even on a canceled run.
 		if unknownReactions > 0 {
@@ -106,10 +105,12 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			message := fmt.Errorf("%d %s in %d %s from members whose number isn't in the backup", unknownReactions, reactions, len(unknownChats), chats)
 			summary.failures = append(summary.failures, store.ImportFailure{Err: message})
 		}
-		_ = imp.store.RecordImportFailuresContext(context.WithoutCancel(ctx), syncID, summary.failures)
+		if err := imp.store.RecordImportFailuresContext(context.WithoutCancel(ctx), syncID, summary.failures); err != nil {
+			retErr = errors.Join(retErr, err)
+		}
 		checkpoint()
-		if syncErr != nil {
-			_ = imp.store.FailSync(syncID, syncErr.Error())
+		if retErr != nil {
+			_ = imp.store.FailSync(syncID, retErr.Error())
 		} else {
 			_ = imp.store.CompleteSync(syncID, "")
 		}
@@ -120,7 +121,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	// Create participant for the phone owner (self).
 	selfParticipantID, err := ensureSelf(ctx, imp.store, source.ID, opts)
 	if err != nil {
-		syncErr = err
 		return nil, fmt.Errorf("ensure self participant: %w", err)
 	}
 	summary.Participants++
@@ -128,14 +128,12 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	// Fetch all chats from WhatsApp DB.
 	chats, err := fetchChats(ctx, waDB)
 	if err != nil {
-		syncErr = err
 		return nil, fmt.Errorf("fetch chats: %w", err)
 	}
 
 	// Load lid → phone mapping for resolving "lid" senders.
 	lidMap, err := fetchLidMap(ctx, waDB)
 	if err != nil {
-		syncErr = err
 		return nil, fmt.Errorf("fetch lid map: %w", err)
 	}
 
@@ -160,7 +158,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 		// Clear reply map per chat to prevent unbounded growth.
 		clear(keyIDToMsgID)
 		if ctx.Err() != nil {
-			syncErr = ctx.Err()
 			return nil, ctx.Err()
 		}
 
@@ -237,7 +234,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 		for {
 			if ctx.Err() != nil {
-				syncErr = ctx.Err()
 				return nil, ctx.Err()
 			}
 
@@ -274,7 +270,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			}
 			stored, err := imp.store.StoredMessagesContext(ctx, source.ID, "whatsapp_json", keyIDs)
 			if err != nil {
-				syncErr = err
 				return nil, fmt.Errorf("load stored messages: %w", err)
 			}
 
@@ -282,6 +277,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			mediaMap, err := fetchMedia(ctx, waDB, msgRowIDs)
 			if err != nil {
 				summary.Errors++
+				summary.failures = append(summary.failures, store.ImportFailure{Name: sourceConvID, Err: err})
 				imp.progress.OnError(fmt.Errorf("fetch media: %w", err))
 				mediaMap = make(map[int64]waMedia)
 			}
@@ -289,6 +285,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			reactionMap, err := fetchReactions(ctx, waDB, msgRowIDs)
 			if err != nil {
 				summary.Errors++
+				summary.failures = append(summary.failures, store.ImportFailure{Name: sourceConvID, Err: err})
 				imp.progress.OnError(fmt.Errorf("fetch reactions: %w", err))
 				reactionMap = make(map[int64][]waReaction)
 			}
@@ -404,7 +401,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					if starredLabelID == 0 {
 						starredLabelID, err = imp.store.EnsureLabel(ctx, source.ID, "STARRED", "STARRED", "system")
 						if err != nil {
-							syncErr = err
 							return nil, fmt.Errorf("ensure starred label: %w", err)
 						}
 					}
@@ -442,6 +438,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 						updated, err := imp.storeMedia(ctx, messageID, write, inserted)
 						if err != nil {
 							summary.Errors++
+							summary.failures = append(summary.failures, store.ImportFailure{Name: write.Filename, Err: err})
 							imp.progress.OnError(fmt.Errorf("upsert attachment for message %s: %w", waMsg.KeyID, err))
 						}
 						recount = !inserted && !updated
@@ -473,7 +470,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					}
 					if replyToMsgID > 0 {
 						if err := imp.setReplyTo(ctx, messageID, replyToMsgID); err != nil {
-							syncErr = err
 							return nil, fmt.Errorf("link reply: %w", err)
 						}
 					}
@@ -579,7 +575,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	// errors, past the cancellation checks above. Report it so the run is
 	// not recorded as completed.
 	if err := ctx.Err(); err != nil {
-		syncErr = err
 		return nil, err
 	}
 

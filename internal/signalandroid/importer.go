@@ -543,20 +543,19 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 	}
 	r.imp.progress.OnChatStart(sourceConvID, progressTitle, 0)
 
+	memberCtx := ctx
 	members := []int64{r.selfRecipientID}
 	if convType == "group_chat" {
 		groupMembers, err := fetchGroupMembers(ctx, r.db, chat.GroupID)
 		if err != nil {
 			r.summary.Errors++
+			r.summary.failures = append(r.summary.failures, store.ImportFailure{Name: progressTitle, Err: err})
 			r.imp.progress.OnError(fmt.Errorf("members of %s: %w", progressTitle, err))
 			return nil
 		}
 		members = append(members, groupMembers...)
 	} else {
 		members = append(members, thread.RecipientID)
-	}
-	memberCtx := ctx
-	if convType == "direct_chat" {
 		// Finish recording the two cached direct-chat members even if ctx was
 		// just canceled so the newly ensured conversation is not left empty.
 		memberCtx = context.WithoutCancel(ctx)

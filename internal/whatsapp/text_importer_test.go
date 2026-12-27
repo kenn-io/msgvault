@@ -520,3 +520,14 @@ func TestTextImportMediaUnreadable(t *testing.T) {
 	assert.Contains(t, items[0], "loop.jpg: ")
 	assert.NotContains(t, items[0], opts.MediaDir)
 }
+
+func TestTextImportMediaSaveFailure(t *testing.T) {
+	opts := textOptions()
+	opts.MediaDir = t.TempDir()
+	opts.AttachmentsDir = filepath.Join(t.TempDir(), "blocked")
+	require.NoError(t, os.WriteFile(opts.AttachmentsDir, nil, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(opts.MediaDir, "photo.jpg"), []byte("photo"), 0600))
+	p := textFile(t, "13/6/26, 10:00 - Mira: <attached: photo.jpg>")
+	_, err := importTextForTest(t.Context(), NewImporter(testutil.NewTestStore(t), nil), p, opts)
+	require.ErrorContains(t, err, "create attachments dir")
+}

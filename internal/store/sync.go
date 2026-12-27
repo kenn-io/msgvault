@@ -1113,16 +1113,16 @@ type ImportFailure struct {
 }
 
 func (f ImportFailure) Error() string {
-	err := f.Err
-	if e, ok := errors.AsType[*os.PathError](err); ok {
-		err = e.Err
-	} else if e, ok := errors.AsType[*os.LinkError](err); ok {
-		err = e.Err
+	message := f.Err.Error()
+	if e, ok := errors.AsType[*os.PathError](f.Err); ok {
+		message = strings.Replace(message, e.Error(), e.Err.Error(), 1)
+	} else if e, ok := errors.AsType[*os.LinkError](f.Err); ok {
+		message = strings.Replace(message, e.Error(), e.Err.Error(), 1)
 	}
 	if f.Name == "" {
-		return err.Error()
+		return message
 	}
-	return f.Name + ": " + err.Error()
+	return f.Name + ": " + message
 }
 
 // RecordImportFailuresContext saves display-only failures outside mail retry phases.

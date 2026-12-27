@@ -127,12 +127,9 @@ func importTextMedia(ctx context.Context, st *store.Store, blobs *attachmentstor
 		if recorded != "" {
 			restored, err := restoreTextMedia(ctx, st, opts.AttachmentsDir, f, recorded)
 			if err := errors.Join(err, f.Close()); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				report(err)
-				summary.MediaSkipped++
-			} else if restored {
+				return err
+			}
+			if restored {
 				summary.MediaStored++
 			} else {
 				report(errors.New("differs from the archived file, which is missing"))
@@ -148,12 +145,7 @@ func importTextMedia(ctx context.Context, st *store.Store, blobs *attachmentstor
 			continue
 		}
 		if err := errors.Join(err, closeErr); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			report(err)
-			summary.MediaSkipped++
-			continue
+			return err
 		}
 		mimeType := mime.TypeByExtension(path.Ext(ref))
 		if mimeType == "" {
