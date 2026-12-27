@@ -127,7 +127,6 @@ type emlxRun struct {
 	cp                store.Checkpoint
 	occurrences       *emlxOccurrenceImporter
 	checkpointBlocked bool
-	detailAttempts    int
 	lastMbox          int
 	lastPath          string
 	lastFile          string
@@ -264,10 +263,6 @@ func (r *emlxRun) resumeCounters(ctx context.Context, st *store.Store, sourceID 
 }
 
 func (r *emlxRun) nameFailure(ctx context.Context, id, message string) {
-	if r.detailAttempts >= store.SyncRunItemErrorDisplayLimit {
-		return
-	}
-	r.detailAttempts++
 	// Keep the detail for a counted error even if the import was interrupted.
 	err := r.st.RecordSyncRunItemContext(context.WithoutCancel(ctx), store.SyncRunItem{
 		SyncRunID: r.syncID, Phase: "emlx", Status: store.SyncRunItemStatusError,

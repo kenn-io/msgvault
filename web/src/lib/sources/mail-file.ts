@@ -29,20 +29,13 @@ export function mailFileNotFound(message: string): string | undefined {
   return `Can't find ${JSON.parse(quoted) as string} at that location. Check the path, or use Look in Downloads.`;
 }
 
-const RESULT_LINE = /^Result: added=(\d+) with_errors=(true|false) file=(\S*)$/m;
-
-/** Whether that same first `Result:` line says the importer reported errors. */
-export function importReportedErrors(stdout: string): boolean {
-  return RESULT_LINE.exec(stdout)?.[2] === 'true';
-}
-
 /**
  * One sentence from the `Result:` line `import-mbox` and `import-pst` print right after their header (printImportResult in
  * cmd/msgvault/cmd/import_mbox.go), or undefined when there is none. Only the first match counts, since text from the
  * imported file prints later. The importer percent-encodes the file's base name; one that isn't UTF-8 shows encoded.
  */
 export function importSummary(stdout: string): string | undefined {
-  const result = stdout.match(RESULT_LINE);
+  const result = stdout.match(/^Result: added=(\d+) with_errors=(true|false) file=(\S*)$/m);
   if (!result) return undefined;
   const added = Number(result[1]);
   let file = result[3];

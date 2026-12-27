@@ -94,7 +94,7 @@ describe('SourcesWorkspace', () => {
         if (url.pathname === '/api/v1/sources/status') return Response.json({ sources: imported ? [source({ source_type: 'mbox' })] : [] });
         if (url.pathname === '/api/v1/cli/run') {
           imported = true;
-          return new Response('{"type":"stdout","data":"Import complete (with errors).\\nResult: added=3 with_errors=true file=a.mbox\\n  Added:          3 messages\\n"}\n{"type":"stderr","data":"Error: bad message\\n"}\n{"type":"failed","error":"exit status 1"}\n');
+          return new Response('{"type":"stdout","data":"Import complete (with errors).\\nResult: added=3 with_errors=true file=a.mbox\\n  Added:          3 messages\\n"}\n{"type":"stderr","data":"Error: import completed with 1 error\\n"}\n{"type":"failed","error":"exit status 1"}\n');
         }
       });
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
@@ -102,11 +102,24 @@ describe('SourcesWorkspace', () => {
       await screen.findByRole('button', { name: 'Details for Archive' });
       screen.getByText('Added 3 new messages from “a.mbox”. The importer reported errors. See Details.');
       expect(screen.queryByText('exit status 1')).toBeNull();
-      expect(screen.getByText(/Added: +3 messages[^]*Error: bad message/).closest('details')?.open).toBe(false);
+      expect(screen.getByText(/Added: +3 messages[^]*Error: import completed with 1 error/).closest('details')?.open).toBe(false);
       expect(screen.queryByLabelText('File location')).toBeNull();
       await fireEvent.click(screen.getByRole('button', { name: 'Add source…' }));
       expect((await screen.findByLabelText('File location') as HTMLInputElement).value).toBe('/mail/a.mbox');
       expect((screen.getByLabelText('Email address') as HTMLInputElement).value).toBe('reader@example.com');
+    });
+
+    it.each([
+      { cause: 'walk folders: unreadable root folder', events: '{"type":"stderr","data":"Error: walk folders: unreadable root folder\\n"}\n{"type":"failed","error":"exit status 1"}\n' },
+      { cause: 'signal: killed', events: '{"type":"error","error":"signal: killed"}\n' },
+    ])('keeps the reason of another failure as the notice after a summary reporting errors: $cause', async ({ cause, events }) => {
+      const fetchFn = api([], (url) => {
+        if (url.pathname === '/api/v1/cli/run') return new Response(`{"type":"stdout","data":"Import failed.\\nResult: added=0 with_errors=true file=a.pst\\n"}\n${events}`);
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport('/mail/a.pst');
+      await screen.findByText(cause);
+      expect(screen.queryByText(/The importer reported errors/)).toBeNull();
     });
 
     it('keeps an import running when Sources closes and shows it on return', async () => {
