@@ -1262,14 +1262,17 @@ func (s *Store) GetMessageIDByRFC822ID(ctx context.Context, sourceID int64, rfc8
 	return ids[0], nil
 }
 
-// GetMessageIDsByRFC822ID returns current rows in archive order, including reused IDs.
-func (s *Store) GetMessageIDsByRFC822ID(ctx context.Context, sourceID int64, rfc822ID string) ([]int64, error) {
-	return s.queryIDs(ctx, nil, `SELECT id FROM messages
-		 WHERE source_id = ? AND rfc822_message_id = ?
+// Unary plus keeps SQLite on the Message-ID index before the archive has statistics.
+const messageIDsByRFC822IDQuery = `SELECT id FROM messages
+		 WHERE +source_id = ? AND rfc822_message_id = ?
 		   AND NOT EXISTS (
 		     SELECT 1 FROM source_merge_archive_only_messages am
 		     WHERE am.message_id = messages.id
-		   ) ORDER BY id`, sourceID, rfc822ID)
+		   ) ORDER BY id`
+
+// GetMessageIDsByRFC822ID returns current rows in archive order, including reused IDs.
+func (s *Store) GetMessageIDsByRFC822ID(ctx context.Context, sourceID int64, rfc822ID string) ([]int64, error) {
+	return s.queryIDs(ctx, nil, messageIDsByRFC822IDQuery, sourceID, rfc822ID)
 }
 
 // RFC822MessageIDsContext returns the Message-IDs of current email copies.
