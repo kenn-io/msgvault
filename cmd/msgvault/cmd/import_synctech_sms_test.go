@@ -1,14 +1,21 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/synctechsms"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestImportSynctechSMSRequiresOwnerPhone(t *testing.T) {
@@ -43,7 +50,14 @@ func TestImportSynctechSMSCommandRuns(t *testing.T) {
 	cmd.SetContext(testCtx)
 	cmd.AddCommand(newImportSynctechSMSCmd())
 	cmd.SetArgs([]string{"import-synctech-sms", "--owner-phone", "+15550000001", input})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
 	require.NoError(t, cmd.Execute(), "Execute")
+	require.NotContains(t, out.String(), "attachments left out")
+	out.Reset()
+	require.NoError(t, os.WriteFile(input, []byte(largeMMSBackup()), 0o600))
+	require.NoError(t, cmd.Execute())
+	require.Contains(t, out.String(), "Messages with attachments left out for being over 25 MiB: 1")
 }
 
 func TestImportSynctechSMSNoBackup(t *testing.T) {
@@ -149,4 +163,80 @@ func TestSynctechSMSRejectsEmptySourceOwnerPhone(t *testing.T) {
 	cmd.SetArgs([]string{"import-synctech-sms", "backup", "--owner-phone", phone})
 	err = cmd.Execute()
 	require.ErrorContains(err, "--owner-phone must be an E.164 phone number")
+}
+
+func largeMMSBackup() string {
+	var xml strings.Builder
+	xml.WriteString(`<smses count="7"><sms address="+15551234567" date="1717214400000" type="1" body="first"/><mms date="1717214460000" msg_box="1" m_id="video"><parts><part ct="video/mp4" cl="video.mp4" data="`)
+	xml.WriteString(base64.StdEncoding.EncodeToString(make([]byte, 26<<20)))
+	xml.WriteString(`"/></parts><addrs><addr address="+15551234567" type="137"/></addrs></mms>`)
+	for n := range 5 {
+		fmt.Fprintf(&xml, `<sms address="+15551234567" date="%d" type="1" body="later %d"/>`, 1717214500000+n, n)
+	}
+	xml.WriteString("</smses>")
+	return xml.String()
+}
+
+func TestSynctechLargeMMSBackup(t *testing.T) {
+	backup := largeMMSBackup()
+	for _, mode := range []string{"file", "drive"} {
+		t.Run(mode, func(t *testing.T) {
+			st := storetest.New(t).Store
+			opts := synctechsms.ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: t.TempDir(), IncludeSMS: true, IncludeMMS: true, IncludeAttachments: true}
+			imp := synctechsms.NewImporter(st, opts)
+			src, err := st.GetOrCreateSource(synctechsms.SourceType, opts.OwnerPhone)
+			require.NoError(t, err)
+			dir := t.TempDir()
+			path := filepath.Join(dir, "sms.xml")
+			run := func() (synctechsms.ImportSummary, error) { return imp.ImportPath(t.Context(), path) }
+			if mode == "drive" {
+				client := fakeSynctechDriveClient{downloads: map[string]string{"first": backup, "second": backup + "\n"}}
+				for _, id := range []string{"first", "second"} {
+					client.files = append(client.files, synctechsms.DriveFile{ID: id, Name: id + ".xml", Checksum: id, ModifiedTime: time.Now().Add(-time.Hour)})
+				}
+				run = func() (synctechsms.ImportSummary, error) {
+					return imp.ImportDriveFolder(t.Context(), client, src.ID, "folder", "1m", dir)
+				}
+			} else {
+				require.NoError(t, os.WriteFile(path, []byte(backup), 0o600))
+			}
+			summary, err := run()
+			require.NoError(t, err)
+			require.Equal(t, 6, summary.SMSImported)
+			require.Equal(t, 1, summary.MMSImported)
+			require.Equal(t, 1, summary.AttachmentsTooLarge)
+			require.Len(t, summary.MessageIDs, 7)
+			require.Equal(t, store.SyncStatusCompleted, getOnlySyncRun(t, st, src.ID).Status)
+			refs, err := st.MessageMIMEAttachmentsContext(t.Context(), summary.MessageIDs[1])
+			require.NoError(t, err)
+			require.Len(t, refs, 1)
+			require.Equal(t, attachmentpolicy.StateSkipped, refs[0].State)
+			require.Equal(t, attachmentpolicy.SkipSizeCap, refs[0].SkipReason)
+			require.Equal(t, "video.mp4", refs[0].Filename)
+			require.Equal(t, "video/mp4", refs[0].MimeType)
+			require.Equal(t, 26<<20, refs[0].Size)
+			require.Empty(t, refs[0].ContentHash)
+			require.Empty(t, refs[0].StoragePath)
+			check := func() {
+				t.Helper()
+				assertSourceMessageCount(t, st, src.ID, 7)
+				pending, err := st.SummarizeUnresolved(t.Context(), src.ID)
+				require.NoError(t, err)
+				require.Equal(t, []store.UnresolvedItemGroup{{Cause: "attachments_too_large", Count: 1, Examples: []string{"+15551234567 · 2024-06-01"}}}, pending.Groups)
+			}
+			check()
+			if mode == "drive" {
+				require.Equal(t, 2, summary.FilesImported)
+			}
+			summary, err = run()
+			require.NoError(t, err)
+			require.Empty(t, summary.MessageIDs)
+			if mode == "drive" {
+				require.Zero(t, summary.FilesSeen)
+			} else {
+				require.Equal(t, 1, summary.AttachmentsTooLarge)
+			}
+			check()
+		})
+	}
 }

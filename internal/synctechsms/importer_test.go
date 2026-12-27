@@ -266,14 +266,12 @@ func TestImporterReturnsMMSMessageIDWhenAttachmentImportFails(t *testing.T) {
 
 	imp := NewImporter(f.Store, ImportOptions{
 		OwnerPhone:         "+15550000001",
-		AttachmentsDir:     filepath.Join(dir, "attachments"),
-		MaxAttachmentBytes: 1,
 		IncludeMMS:         true,
 		IncludeAttachments: true,
 	})
 	summary, err := imp.ImportPath(t.Context(), dir)
 	require.Error(err, "ImportPath")
-	assert.Contains(err.Error(), "exceeds maximum size", "ImportPath error")
+	assert.Contains(err.Error(), "attachments directory is required", "ImportPath error")
 
 	assertMessageCount(t, f.Store, 1)
 	require.Len(summary.MessageIDs, 1, "summary message IDs")
@@ -679,13 +677,35 @@ func TestImporterRestoresAttachments(t *testing.T) {
 		imp.opts.IncludeAttachments = true
 		imp.opts.MaxAttachmentBytes = 1
 		summary, err := imp.ImportPath(t.Context(), dir)
-		require.ErrorContains(t, err, "exceeds maximum size")
+		require.NoError(t, err)
+		assert.Equal(t, 2, summary.AttachmentsTooLarge)
+		src, err := f.Store.GetSourceByTypeAndIdentifier(t.Context(), SourceType, imp.opts.OwnerPhone)
+		require.NoError(t, err)
+		items, err := f.Store.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+		require.NoError(t, err)
+		require.Len(t, items, 2)
 		assert.Zero(t, summary.MMSImported)
 		imp.opts.MaxAttachmentBytes = 0
 		summary, err = imp.ImportPath(t.Context(), dir)
 		require.NoError(t, err)
 		assert.Zero(t, summary.MMSImported)
 		assert.Equal(t, 2, summary.AttachmentsImported)
+		remaining, err := f.Store.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+		require.NoError(t, err)
+		assert.Empty(t, remaining)
+
+		// Simulate interruption after saving the file but before clearing the item.
+		run, err := f.Store.StartSync(src.ID, AdapterName)
+		require.NoError(t, err)
+		items[0].SyncRunID = run
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), items[0]))
+		require.NoError(t, f.Store.CompleteSync(run, ""))
+		summary, err = imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		assert.Empty(t, summary.MessageIDs)
+		remaining, err = f.Store.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+		require.NoError(t, err)
+		assert.Empty(t, remaining)
 		assertAttachmentAtCanonicalPath(t, f.Store, filepath.Join(dir, "attachments"))
 		// The other message still holds the same picture, so only the row is missing.
 		_, err = f.Store.DB().ExecContext(t.Context(), `DELETE FROM attachments WHERE message_id = (SELECT MAX(id) FROM messages)`)
@@ -1177,5 +1197,41 @@ func TestImporterMMSMissingFrom(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, st.ReplaceMessageRecipientSetContext(ctx, summary.MessageIDs[0], store.RecipientSet{Type: "from", ParticipantIDs: []int64{me}}))
 		}
+	}
+}
+
+func TestImporterLargeMMSLabelsAndRepair(t *testing.T) {
+	for _, tc := range []struct{ name, box, addresses, label string }{
+		{"received", "1", `<addr address="12345" type="137"/>`, "12345 · 2024-06-01"},
+		{"sent", "2", `<addr address="insert-address-token" type="137"/><addr address="+15550000001" type="151"/><addr address="+15551234567" type="151"/><addr address="+15551234568" type="130"/>`, "+15551234567, +15551234568 · 2024-06-01"},
+		{"unknown", "1", `<addr address="+15550000001" type="151"/>`, "2024-06-01"},
+		{"email", "1", `<addr address="person@example.com" type="137"/>`, "2024-06-01"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := storetest.New(t).Store
+			path := filepath.Join(t.TempDir(), "messages.xml")
+			writeFile(t, path, `<smses><mms date="1717214460000" msg_box="`+tc.box+`" m_id="mixed"><parts><part ct="video/mp4" data="aGVsbG8="/><part ct="image/png" data="YQ=="/></parts><addrs>`+tc.addresses+`</addrs></mms></smses>`)
+			imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: t.TempDir(), MaxAttachmentBytes: 1, IncludeMMS: true, IncludeAttachments: true})
+			summary, err := imp.ImportPath(t.Context(), path)
+			require.NoError(t, err)
+			assert.Equal(t, 1, summary.AttachmentsImported)
+			require.Len(t, summary.MessageIDs, 1)
+			src, err := st.GetMessageSourceContext(t.Context(), summary.MessageIDs[0])
+			require.NoError(t, err)
+			pending, err := st.SummarizeUnresolved(t.Context(), src.ID)
+			require.NoError(t, err)
+			require.Len(t, pending.Groups, 1)
+			assert.Equal(t, []string{tc.label}, pending.Groups[0].Examples)
+			if tc.name == "received" {
+				_, err = st.DB().ExecContext(t.Context(), "DELETE FROM attachments WHERE attachment_skip_reason = 'size_cap'")
+				require.NoError(t, err)
+				summary, err = imp.ImportPath(t.Context(), path)
+				require.NoError(t, err)
+				require.Len(t, summary.MessageIDs, 1)
+				refs, err := st.MessageMIMEAttachmentsContext(t.Context(), summary.MessageIDs[0])
+				require.NoError(t, err)
+				assert.Len(t, refs, 2)
+			}
+		})
 	}
 }

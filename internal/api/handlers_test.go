@@ -10670,3 +10670,25 @@ func TestConversationSearchUnavailable(t *testing.T) {
 		assert.Contains(t, w.Body.String(), "conversation_search_unavailable")
 	}
 }
+
+func TestHandleSourceStatusLargeMMS(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
+	source, err := st.GetOrCreateSource("synctech_sms", "+15550000001")
+	require.NoError(t, err)
+	run, err := st.StartSync(source.ID, "synctech-sms")
+	require.NoError(t, err)
+	const label = "+15551234567 · 2024-06-01"
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "m1", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: store.SynctechAttachmentsTooLarge, ErrorMessage: label}))
+	require.NoError(t, st.CompleteSync(run, ""))
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp SourceStatusResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+	require.Len(t, resp.Sources, 1)
+	pending := resp.Sources[0].Unresolved
+	require.NotNil(t, pending)
+	assert.Equal(t, int64(1), pending.Total)
+	assert.Equal(t, []UnresolvedGroup{{Cause: "attachments_too_large", Count: 1, Examples: []string{label}}}, pending.Groups)
+}
