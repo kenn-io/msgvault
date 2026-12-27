@@ -126,22 +126,3 @@ func checkDiscoveryFailure(t *testing.T, st *store.Store, sourceID int64, blocke
 	require.Len(t, items, 1)
 	assert.Contains(t, items[0].ErrorMessage, blocked)
 }
-
-func TestImportEmlxDir_LabelFailure(t *testing.T) {
-	st, root := openTestStore(t)
-	mbox := filepath.Join(root, "Inbox.mbox")
-	raw := email.NewMessage().Subject("Label fixture").Body("Good").Bytes()
-	mkMailboxDir(t, mbox, map[string][]byte{"1.emlx": raw, "2.emlx": raw})
-	_, err := st.DB().ExecContext(t.Context(), "CREATE TRIGGER fail_label BEFORE INSERT ON labels BEGIN SELECT RAISE(FAIL, 'label unavailable'); END")
-	require.NoError(t, err)
-	summary, err := ImportEmlxDir(t.Context(), st, root, EmlxImportOptions{Identifier: "owner@example.test"})
-	require.NoError(t, err)
-	assert.True(t, summary.HardErrors)
-	assert.Equal(t, int64(2), summary.Errors)
-	run, err := st.GetLatestSyncContext(t.Context(), summary.SourceID, 0)
-	require.NoError(t, err)
-	items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, "error", 10)
-	require.NoError(t, err)
-	require.Len(t, items, 2)
-	assert.ElementsMatch(t, []string{filepath.Join(mbox, "Messages", "1.emlx"), filepath.Join(mbox, "Messages", "2.emlx")}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
-}

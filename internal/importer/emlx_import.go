@@ -127,6 +127,8 @@ type emlxRun struct {
 	cp                store.Checkpoint
 	occurrences       *emlxOccurrenceImporter
 	checkpointBlocked bool
+	detailAttempts    int
+	detailErr         error
 	lastMbox          int
 	lastPath          string
 	lastFile          string
@@ -263,13 +265,17 @@ func (r *emlxRun) resumeCounters(ctx context.Context, st *store.Store, sourceID 
 }
 
 func (r *emlxRun) nameFailure(ctx context.Context, id, message string) {
+	if r.detailAttempts >= store.SyncRunItemErrorDisplayLimit {
+		return
+	}
+	r.detailAttempts++
 	// Keep the detail for a counted error even if the import was interrupted.
 	err := r.st.RecordSyncRunItemContext(context.WithoutCancel(ctx), store.SyncRunItem{
 		SyncRunID: r.syncID, Phase: "emlx", Status: store.SyncRunItemStatusError,
 		SourceMessageID: textutil.SanitizeUTF8(id), ErrorKind: "emlx_file", ErrorMessage: textutil.SanitizeUTF8(message),
 	})
-	if err != nil {
-		r.log.Warn("failed to record EMLX error", "error", err)
+	if err != nil && r.detailErr == nil {
+		r.detailErr = fmt.Errorf("record EMLX error for %s: %w", textutil.SanitizeUTF8(message), err)
 	}
 }
 
@@ -279,13 +285,6 @@ func (r *emlxRun) nameFileFailure(ctx context.Context, file string, err error) {
 		path = file
 	}
 	r.nameFailure(ctx, file, path+": "+strings.TrimPrefix(err.Error(), "emlx: "))
-}
-
-func (r *emlxRun) failFiles(ctx context.Context, files []string, message string, err error) {
-	for _, file := range files {
-		r.reportHard(message, err)
-		r.nameFileFailure(ctx, file, err)
-	}
 }
 
 func reportDiscoveryErrors(ctx context.Context, run *emlxRun, err error) {
@@ -306,7 +305,7 @@ func (r *emlxRun) importMailbox(ctx context.Context, sourceID int64, mboxIdx int
 	labelID, err := r.st.EnsureLabel(ctx, sourceID, mb.Label, mb.Label, "user")
 	if err != nil {
 		if ctx.Err() == nil {
-			r.failFiles(ctx, mb.Files, "failed to ensure label", fmt.Errorf("label %q: %w", mb.Label, err))
+			r.reportHard("failed to ensure label", fmt.Errorf("label %q: %w", mb.Label, err))
 		}
 		return
 	}
@@ -316,7 +315,7 @@ func (r *emlxRun) importMailbox(ctx context.Context, sourceID int64, mboxIdx int
 		chunk, err := r.occurrences.prefetch(ctx, files, mb.Label, labelID)
 		if err != nil {
 			if ctx.Err() == nil {
-				r.failFiles(ctx, files, "failed to read EMLX receipts", err)
+				r.reportHard("failed to read EMLX receipts", err)
 				r.checkpointBlocked = true
 			}
 			continue
@@ -405,6 +404,9 @@ func (r *emlxRun) finish(ctx context.Context, sourceID int64) (*EmlxImportSummar
 	}
 	if err := r.saveCheckpoint(); err != nil {
 		r.reportSoft("failed to save final checkpoint", err)
+	}
+	if r.detailErr != nil {
+		return r.summary, r.detailErr
 	}
 	if r.summary.HardErrors {
 		if err := r.st.FailSync(r.syncID, fmt.Sprintf("completed with %d errors", r.cp.ErrorsCount)); err != nil {
