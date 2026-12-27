@@ -53,7 +53,7 @@ func carryPersonConsent(ctx context.Context, st personProviderStore, from, to ve
 		return err
 	}
 	if !from.Embeddings.LocalOnly {
-		// A retry after publication failed must not undo a built-in revocation.
+		// A retry must not undo a built-in revocation.
 		status, err := st.GetPersonSemanticEmbeddingConsentStatus(ctx, local.Fingerprint)
 		if err != nil || status.Active || status.LastRevoked != nil {
 			return err
@@ -174,6 +174,10 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 	}
 	edited, committed := false, config.ConfigFile{}
 	finish := func() error {
+		// Serve the active index even if transferring consent needs a retry.
+		if err := c.publishText(ctx, vf, &state, nil); err != nil {
+			return err
+		}
 		source := loaded.Vector
 		// After an interrupted activation the saved recipe already names Granite.
 		// Reconstruct the original policy and check its live grant on every retry.
@@ -184,9 +188,6 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 			if err := carryPersonConsent(ctx, c.store, source, next.Vector); err != nil {
 				return fmt.Errorf("carry people search consent: %w", err)
 			}
-		}
-		if err := c.publishText(ctx, vf, &state, nil); err != nil {
-			return err
 		}
 		return clearGraniteMigration(loaded.ConfigFilePath(), committed)
 	}

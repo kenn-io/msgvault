@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/jobctx"
@@ -1537,7 +1538,11 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 	t.Run("built-in consent revoked before retry", func(t *testing.T) { testGraniteMigrationFromOllama(t, "builtin", true) })
 }
 
-func testGraniteMigrationFromOllama(t *testing.T, revoke string, interrupt bool) {
+func ollamaNomicConsentFixture(t *testing.T) (*localActivationFixture, vector.SemanticPersonEmbeddingProfile) {
+	t.Helper()
+	if _, err := embedassets.CurrentBundleAsset(); err != nil {
+		t.Skip("no built-in bundle on this platform")
+	}
 	f := stockNomicFixture(t)
 	path := f.cfg.ConfigFilePath()
 	snapshot, err := config.ReadConfigFile(path)
@@ -1550,15 +1555,37 @@ func testGraniteMigrationFromOllama(t *testing.T, revoke string, interrupt bool)
 	require.NoError(t, err)
 	loaded, err := f.cfg.ReloadConfigFile(saved)
 	require.NoError(t, err)
-	if !stockBuiltinNomic(loaded.Vector.Embeddings) {
-		t.Skip("no built-in bundle on this platform")
-	}
 	profile, err := loaded.Vector.SemanticPersonEmbeddingProfile()
 	require.NoError(t, err)
 	_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, profile)
 	require.NoError(t, err)
 	_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
+	return f, profile
+}
+
+func TestGraniteMigrationPublishesOnConsentFailure(t *testing.T) {
+	f, _ := ollamaNomicConsentFixture(t)
+	_, err := f.store.DB().ExecContext(f.ctx, "CREATE TRIGGER fail_consent BEFORE INSERT ON provider_consents BEGIN SELECT RAISE(ABORT, 'consent write failed'); END")
+	require.NoError(t, err)
+	report := func(api.LocalEmbeddingsStatus) {}
+	require.ErrorContains(t, f.controller.Start(f.ctx, report), "consent write failed")
+	require.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
+	require.NoError(t, err)
+	require.NotEmpty(t, results)
+	_, err = f.store.DB().ExecContext(f.ctx, "DROP TRIGGER fail_consent")
+	require.NoError(t, err)
+	require.NoError(t, f.controller.Start(f.ctx, report))
+	local, err := f.handle.vf.Cfg.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	active, err := f.store.HasActivePersonSemanticEmbeddingConsent(f.ctx, local.Fingerprint)
+	require.NoError(t, err)
+	assert.True(t, active)
+}
+
+func testGraniteMigrationFromOllama(t *testing.T, revoke string, interrupt bool) {
+	f, profile := ollamaNomicConsentFixture(t)
 	report := func(api.LocalEmbeddingsStatus) {}
 	if interrupt {
 		f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
@@ -1575,7 +1602,7 @@ func testGraniteMigrationFromOllama(t *testing.T, revoke string, interrupt bool)
 		require.ErrorContains(t, f.controller.Start(f.ctx, report), "activation failed")
 		_, restored, err := f.controller.settledSettings(f.ctx)
 		require.NoError(t, err)
-		assert.Equal(t, endpoint, restored.Vector.Embeddings.Endpoint)
+		assert.Equal(t, "http://localhost:11434/v1", restored.Vector.Embeddings.Endpoint)
 		assert.False(t, restored.Vector.Embeddings.LocalOnly)
 	}
 	if revoke == "builtin" {
