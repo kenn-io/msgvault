@@ -159,10 +159,10 @@ func TestMeetingsCommandsUseDaemonResultsAndFilters(t *testing.T) {
 }
 
 func TestMeetingActionsShowTheDayTheMeetingHappened(t *testing.T) {
-	previous := time.Local
-	time.Local = time.FixedZone("computer", 14*3600)
-	t.Cleanup(func() { time.Local = previous })
-	// The fixture's "Planning review" starts 2026-03-10 10:00 UTC.
+	// UTC+14 puts the fixture's 10:00 UTC meeting on the following day.
+	if runInTimezoneProcess(t, "Pacific/Kiritimati") {
+		return
+	}
 	client, _ := newMeetingCommandClient(t)
 
 	for _, tc := range []struct{ name, config, want string }{
