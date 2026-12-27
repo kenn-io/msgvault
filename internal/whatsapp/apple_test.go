@@ -402,6 +402,8 @@ func TestImportAppleType7DuplicateStanzas(t *testing.T) {
 	assert.Equal(int64(1), summary.MessagesAdded)
 	assert.Equal(int64(4), summary.MessagesSkipped)
 	assert.Equal(int64(1), summary.Errors)
+	count, _ := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.Equal(summary.Errors, count)
 
 	var sourceMessageIDs []string
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT source_message_id FROM messages ORDER BY source_message_id`)

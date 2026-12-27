@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/signalfixture"
 )
@@ -43,6 +44,7 @@ func TestImportRejectsDuplicateAttachmentFiles(t *testing.T) {
 			assert.Equal(int64(1), summary.Errors)
 			require.Len(progress.errors, 1)
 			require.ErrorContains(progress.errors[0], "multiple attachment files")
+			assert.Equal(progress.errors[0].Error(), signalImportError(t, st, summary))
 			assert.Equal(int64(2), summary.AttachmentsMissing)
 			assert.Equal(tc.wantStored, summary.AttachmentsStored)
 			assert.Equal(int(tc.wantStored), countRows(t, st, `SELECT COUNT(*) FROM attachments`))
@@ -200,7 +202,7 @@ func TestLongTextSizeLimit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			st, dir := testutil.NewSQLiteTestStore(t), t.TempDir()
+			st, dir := testutil.NewTestStore(t), t.TempDir()
 			path := signalfixture.Write(t, dir, signalfixture.Current, 0)
 			changeFixture(t, dir, `INSERT INTO attachment (_id, message_id, content_type) VALUES (503, 300, 'text/x-signal-plain')`)
 			require.NoError(os.WriteFile(filepath.Join(dir, "Attachment_503_-1.bin"), []byte("Carol here archivedsuffix"), 0o600))
@@ -213,7 +215,14 @@ func TestLongTextSizeLimit(t *testing.T) {
 			assert.Equal(tc.missing, summary.AttachmentsMissing)
 			assert.Equal(tc.errors, summary.Errors)
 			assert.Equal(tc.body, importedMessages(t, st)[id].body)
-			assert.Equal(tc.searchCount, countRows(t, st, `SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'archivedsuffix'`))
+			if tc.errors > 0 {
+				assert.Equal("Attachment_503_-1.bin: 25 bytes (max 24)", signalImportError(t, st, summary))
+			} else {
+				assert.Empty(signalImportError(t, st, summary))
+			}
+			if !st.IsPostgreSQL() {
+				assert.Equal(tc.searchCount, countRows(t, st, `SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'archivedsuffix'`))
+			}
 		})
 	}
 }
@@ -238,6 +247,13 @@ func TestUnavailableAttachmentKeepsMessage(t *testing.T) {
 			assert.Equal(expectedMessages(), importedMessages(t, st))
 			assert.Equal(int64(2), summary.AttachmentsMissing)
 			assert.Equal(int64(1), summary.Errors)
+			msg := signalImportError(t, st, summary)
+			assert.Contains(msg, "Attachment_500_-1.bin: ")
+			assert.NotContains(msg, dir)
+			assert.NotContains(msg, opts.AttachmentsDir)
+			if !storageFailure {
+				assert.Equal("Attachment_500_-1.bin: 11 bytes (max 3)", msg)
+			}
 		})
 	}
 }
@@ -334,3 +350,71 @@ type onStartProgress struct {
 }
 
 func (p onStartProgress) OnStart() { p.onStart() }
+
+func signalImportError(t *testing.T, st *store.Store, summary *ImportSummary) string {
+	t.Helper()
+	count, messages := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.Equal(t, summary.Errors, count)
+	require.Len(t, messages, int(count))
+	if len(messages) == 0 {
+		return ""
+	}
+	return messages[0]
+}
+
+func TestImportUnreadableAttachment(t *testing.T) {
+	st, dir := testutil.NewTestStore(t), t.TempDir()
+	path := signalfixture.Write(t, dir, signalfixture.Current, 0)
+	changeFixture(t, dir, `UPDATE attachment SET file_name='IMG_0042.jpg' WHERE _id=500`)
+	file := filepath.Join(dir, "Attachment_500_-1.bin")
+	require.NoError(t, os.Chmod(file, 0))
+	if f, err := os.Open(file); err == nil {
+		_ = f.Close()
+		t.Skip("file still readable")
+	}
+	opts := DefaultOptions()
+	opts.Phone, opts.AttachmentFilesDir, opts.AttachmentsDir = signalfixture.OwnPhone, dir, t.TempDir()
+	summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, expectedMessages(), importedMessages(t, st))
+	assert.Equal(t, "IMG_0042.jpg: permission denied", signalImportError(t, st, summary))
+}
+
+func TestImportAttachmentDirectoryEntries(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		keepFile bool
+	}{
+		{"folder only", false},
+		{"regular file and folder", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, dir := testutil.NewTestStore(t), t.TempDir()
+			path := signalfixture.Write(t, dir, signalfixture.Current, 0)
+			if !tc.keepFile {
+				require.NoError(t, os.Remove(filepath.Join(dir, "Attachment_500_-1.bin")))
+			}
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "Attachment_500_1.bin"), 0700))
+			opts := DefaultOptions()
+			opts.Phone, opts.AttachmentFilesDir, opts.AttachmentsDir = signalfixture.OwnPhone, dir, t.TempDir()
+			summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+			require.NoError(t, err)
+			if tc.keepFile {
+				assert.EqualValues(t, 1, summary.AttachmentsStored)
+				assert.Empty(t, signalImportError(t, st, summary))
+			} else {
+				assert.Equal(t, "Attachment_500_1.bin: not a regular file", signalImportError(t, st, summary))
+			}
+		})
+	}
+}
+
+func TestImportUnreadableAttachmentDirectory(t *testing.T) {
+	st, dir := testutil.NewTestStore(t), t.TempDir()
+	path := signalfixture.Write(t, dir, signalfixture.Current, 0)
+	opts := DefaultOptions()
+	opts.Phone, opts.AttachmentFilesDir, opts.AttachmentsDir = signalfixture.OwnPhone, path, t.TempDir()
+	_, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+	require.ErrorContains(t, err, "read attachment directory")
+	assert.Zero(t, countRows(t, st, "SELECT COUNT(*) FROM sync_runs"))
+}

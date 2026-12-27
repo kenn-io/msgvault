@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"go.kenn.io/msgvault/internal/export"
@@ -80,10 +81,33 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	scoped := *imp
 	scoped.store = imp.store.ScopedToSync(source.ID, syncID)
 	imp = &scoped
+	var unknownReactions int
+	unknownChats := make(map[int64]struct{})
+	checkpoint := func() {
+		_ = imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+			MessagesProcessed: summary.MessagesProcessed,
+			MessagesAdded:     summary.MessagesAdded,
+			ErrorsCount:       summary.Errors,
+		})
+	}
 
 	// Ensure we complete/fail the sync run on exit.
 	var syncErr error
 	defer func() {
+		// Save the group last so it stays visible even on a canceled run.
+		if unknownReactions > 0 {
+			reactions, chats := "reactions", "chats"
+			if unknownReactions == 1 {
+				reactions = "reaction"
+			}
+			if len(unknownChats) == 1 {
+				chats = "chat"
+			}
+			message := fmt.Errorf("%d %s in %d %s from members whose number isn't in the backup", unknownReactions, reactions, len(unknownChats), chats)
+			summary.failures = append(summary.failures, store.ImportFailure{Err: message})
+		}
+		_ = imp.store.RecordImportFailuresContext(context.WithoutCancel(ctx), syncID, summary.failures)
+		checkpoint()
 		if syncErr != nil {
 			_ = imp.store.FailSync(syncID, syncErr.Error())
 		} else {
@@ -152,6 +176,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 		conversationID, err := imp.store.EnsureConversationWithTypeContext(ctx, source.ID, sourceConvID, convType, title)
 		if err != nil {
 			summary.Errors++
+			summary.failures = append(summary.failures, store.ImportFailure{Name: sourceConvID, Err: err})
 			imp.progress.OnError(fmt.Errorf("ensure conversation %s: %w", sourceConvID, err))
 			continue
 		}
@@ -231,6 +256,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			messages, err := fetchMessages(ctx, waDB, chat.RowID, afterID, remaining)
 			if err != nil {
 				summary.Errors++
+				summary.failures = append(summary.failures, store.ImportFailure{Name: sourceConvID, Err: err})
 				imp.progress.OnError(fmt.Errorf("fetch messages for chat %s after %d: %w", sourceConvID, afterID, err))
 				break
 			}
@@ -479,6 +505,8 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							}
 							if phone == "" {
 								summary.Errors++
+								unknownReactions++
+								unknownChats[chat.RowID] = struct{}{}
 								imp.progress.OnError(fmt.Errorf("skipped reaction on message %d: unknown sender", r.MessageRowID))
 								continue
 							}
@@ -520,10 +548,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 			// Update sync run progress counters (for monitoring, not resume).
 			// Resume is not implemented yet — re-running is safe due to upsert dedup.
-			_ = imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
-				MessagesProcessed: summary.MessagesProcessed,
-				MessagesAdded:     summary.MessagesAdded,
-			})
+			checkpoint()
 
 			imp.progress.OnProgress(summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesSkipped)
 
@@ -547,6 +572,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	// written before a cancel stay committed, so refresh them even when the
 	// import is stopping.
 	if err := imp.store.RecomputeConversationStatsContext(context.WithoutCancel(ctx), source.ID); err != nil {
+		summary.Errors++
 		imp.progress.OnError(fmt.Errorf("recompute conversation stats: %w", err))
 	}
 	// A cancel during the last chat's queries or writes ends its loops as
@@ -589,14 +615,27 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 
 	var file *os.File
 	var info os.FileInfo
-	var err error
+	report := func(err error) {
+		failure := store.ImportFailure{Name: relPath, Err: err}
+		summary.Errors++
+		summary.failures = append(summary.failures, failure)
+		imp.progress.OnError(failure)
+	}
+	var err, readErr error
 	for _, candidate := range candidates {
 		if file, info, err = fileutil.OpenRegularInDir(opts.MediaDir, candidate); err == nil {
 			break
 		}
+		if readErr == nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			readErr = err
+		}
 	}
 	if err != nil {
-		summary.MediaMissing++
+		if readErr != nil {
+			report(readErr)
+		} else {
+			summary.MediaMissing++
+		}
 		return "", "", 0
 	}
 	defer func() { _ = file.Close() }()
@@ -607,13 +646,13 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 	}
 	if info.Size() > maxSize {
 		summary.MediaOversized++
+		report(fmt.Errorf("%d bytes (max %d)", info.Size(), maxSize))
 		return "", "", 0
 	}
 
 	relStoragePath, contentHash, storedSize, err := export.StoreAttachmentFromFile(ctx, opts.AttachmentsDir, file, maxSize)
 	if err != nil {
-		summary.Errors++
-		imp.progress.OnError(fmt.Errorf("copy media file %q: %w", relPath, err))
+		report(err)
 		// contentHash is non-empty when hashing succeeded but storage failed;
 		// callers use it to attach metadata to the unstored attachment row.
 		return "", contentHash, 0

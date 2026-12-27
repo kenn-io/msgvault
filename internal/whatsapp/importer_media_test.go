@@ -32,7 +32,7 @@ func TestHandleMediaFile(t *testing.T) {
 	media := func(rel string) waMedia {
 		return waMedia{FilePath: sql.NullString{String: rel, Valid: true}}
 	}
-	imp := &Importer{}
+	imp := NewImporter(nil, nil)
 
 	t.Run("stores media at canonical content-addressed path", func(t *testing.T) {
 		require := require.New(t)
@@ -101,7 +101,8 @@ func TestHandleMediaFile(t *testing.T) {
 		summary := &ImportSummary{}
 		_, hash, _ := imp.handleMediaFile(t.Context(), media("docs/secret.txt"), opts, summary)
 		assert.Empty(t, hash)
-		assert.Equal(t, int64(1), summary.MediaMissing)
+		assert.Zero(t, summary.MediaMissing)
+		assert.EqualValues(t, 1, summary.Errors)
 	})
 
 	t.Run("returns empty for missing media file", func(t *testing.T) {
@@ -119,7 +120,8 @@ func TestHandleMediaFile(t *testing.T) {
 		opts.MediaDir = filepath.Join(opts.MediaDir, "photo.jpg")
 		summary := &ImportSummary{}
 		imp.handleMediaFile(t.Context(), media("Images/photo.jpg"), opts, summary)
-		assert.Equal(t, int64(1), summary.MediaMissing)
+		assert.Zero(t, summary.MediaMissing)
+		assert.EqualValues(t, 1, summary.Errors)
 	})
 
 	t.Run("returns empty for oversized media file", func(t *testing.T) {
@@ -184,15 +186,62 @@ func createStoredMediaFixture(t *testing.T) (string, ImportOptions) {
 	}
 }
 
+func TestImportMediaReadFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		loop, directory, fallback bool
+		missing, copied, failures int64
+	}{
+		{name: "absent", missing: 1, copied: 1},
+		{name: "directory", directory: true, copied: 1, failures: 1},
+		{name: "unreadable", loop: true, copied: 1, failures: 1},
+		{name: "readable fallback", loop: true, fallback: true, copied: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, opts := createStoredMediaFixture(t)
+			report := filepath.Join(opts.MediaDir, "WhatsApp Documents", "report.pdf")
+			require.NoError(t, os.Remove(report))
+			if tc.directory {
+				require.NoError(t, os.Mkdir(report, 0o700))
+			}
+			if tc.loop {
+				if err := os.Symlink("report.pdf", report); err != nil {
+					t.Skip(err)
+				}
+			}
+			if tc.fallback {
+				require.NoError(t, os.WriteFile(filepath.Join(opts.MediaDir, "report.pdf"), []byte("report"), 0o600))
+			}
+			st := testutil.NewTestStore(t)
+			summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+			require.NoError(t, err)
+			assert.EqualValues(t, tc.missing, summary.MediaMissing)
+			assert.EqualValues(t, tc.copied, summary.MediaCopied)
+			assert.Equal(t, tc.failures, summary.Errors)
+			count, items := testutil.LatestImportErrors(t, st, summary.SourceID)
+			assert.Equal(t, summary.Errors, count)
+			require.Len(t, items, int(tc.failures))
+			if tc.failures > 0 {
+				assert.Contains(t, items[0], filepath.FromSlash("Media/WhatsApp Documents/report.pdf")+": ")
+				assert.NotContains(t, items[0], opts.MediaDir)
+			}
+		})
+	}
+}
+
 func TestImportReportsOversizedMedia(t *testing.T) {
 	waDBPath, opts := createStoredMediaFixture(t)
 	opts.MaxMediaFileSize = int64(len("sticker bytes"))
-	summary, err := NewImporter(testutil.NewSQLiteTestStore(t), nil).Import(t.Context(), waDBPath, opts)
+	st := testutil.NewTestStore(t)
+	summary, err := NewImporter(st, nil).Import(t.Context(), waDBPath, opts)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, summary.MediaOversized)
 	assert.EqualValues(t, 1, summary.MediaCopied)
 	assert.Zero(t, summary.MediaMissing)
-	assert.Zero(t, summary.Errors)
+	assert.EqualValues(t, 1, summary.Errors)
+	count, messages := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.Equal(t, summary.Errors, count)
+	assert.Equal(t, []string{filepath.FromSlash("Media/WhatsApp Documents/report.pdf") + ": 14 bytes (max 13)"}, messages)
 }
 
 func TestImportReportsMediaCopyErrors(t *testing.T) {
@@ -200,14 +249,20 @@ func TestImportReportsMediaCopyErrors(t *testing.T) {
 	opts.AttachmentsDir = filepath.Join(t.TempDir(), "blocked")
 	require.NoError(t, os.WriteFile(opts.AttachmentsDir, nil, 0o600))
 	progress := &importProgressRecorder{}
-	summary, err := NewImporter(testutil.NewSQLiteTestStore(t), progress).Import(t.Context(), waDBPath, opts)
+	st := testutil.NewTestStore(t)
+	summary, err := NewImporter(st, progress).Import(t.Context(), waDBPath, opts)
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, summary.Errors)
 	assert.Zero(t, summary.MediaCopied)
 	assert.Zero(t, summary.MediaMissing)
 	require.Len(t, progress.errors, 2)
 	assert.Contains(t, progress.errors[0], "report.pdf")
-	assert.Contains(t, progress.errors[0], "create attachments dir")
+	count, messages := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.Equal(t, summary.Errors, count)
+	assert.ElementsMatch(t, progress.errors, messages)
+	for _, message := range messages {
+		assert.NotContains(t, message, opts.AttachmentsDir)
+	}
 	assert.Contains(t, progress.errors[1], "sticker.webp")
 }
 

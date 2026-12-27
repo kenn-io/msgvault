@@ -381,7 +381,7 @@ func OpenAttachmentSource(srcPath string, maxSize int64) (*os.File, error) {
 		return nil, &os.PathError{Op: "open attachment source", Path: srcPath, Err: errors.New("not a regular file")}
 	}
 	if maxSize > 0 && linfo.Size() > maxSize {
-		return nil, fmt.Errorf("attachment source %q is %d bytes (max %d)", srcPath, linfo.Size(), maxSize)
+		return nil, &os.PathError{Op: "open attachment source", Path: srcPath, Err: fmt.Errorf("%d bytes (max %d)", linfo.Size(), maxSize)}
 	}
 
 	return os.Open(srcPath)

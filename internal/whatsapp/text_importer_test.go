@@ -222,10 +222,19 @@ func TestTextImportMediaCompletion(t *testing.T) {
 	stored, err := os.ReadFile(filepath.Join(opts.AttachmentsDir, storagePath))
 	require.NoError(err)
 	assert.Equal("fictional pressed flower", string(stored))
+	media := opts.MediaDir
 	opts.MediaDir = ""
 	s, err = importTextForTest(t.Context(), imp, p, opts)
 	require.NoError(err)
 	assert.Equal(1, s.MediaStored)
+	require.NoError(os.Remove(filepath.Join(opts.AttachmentsDir, storagePath)))
+	opts.MediaDir = media
+	s, err = importTextForTest(t.Context(), imp, p, opts)
+	require.NoError(err)
+	assert.Equal(1, s.MediaMissing)
+	count, items := testutil.LatestImportErrors(t, st, s.SourceID)
+	assert.EqualValues(1, count)
+	assert.Equal([]string{"flower.txt: differs from the archived file, which is missing"}, items)
 }
 
 func TestTextImportIPhoneDocument(t *testing.T) {
@@ -265,6 +274,11 @@ func TestTextImportMediaContainment(t *testing.T) {
 	s, err := importTextForTest(t.Context(), imp, textFile(t, text), opts)
 	require.NoError(err)
 	assert.Equal(4, s.MediaSkipped)
+	count, items := testutil.LatestImportErrors(t, st, s.SourceID)
+	assert.EqualValues(4, count)
+	require.Len(items, 4)
+	assert.Contains(items, "../outside.txt: invalid export path")
+	assert.Contains(items, "directory: not a regular file")
 	assert.Zero(textCount(t, st, "attachments"))
 	large, err := os.Create(filepath.Join(opts.MediaDir, "large.txt"))
 	require.NoError(err)
@@ -273,6 +287,9 @@ func TestTextImportMediaContainment(t *testing.T) {
 	s, err = importTextForTest(t.Context(), imp, textFile(t, "13/6/26, 10:04 - Mira: large.txt (file attached)"), opts)
 	require.NoError(err)
 	assert.Equal(1, s.MediaOversized)
+	count, items = testutil.LatestImportErrors(t, st, s.SourceID)
+	assert.EqualValues(1, count)
+	assert.Equal([]string{"large.txt: exceeds 100 MiB"}, items)
 }
 
 func TestTextImportPartialCancelAndRetry(t *testing.T) {
@@ -484,4 +501,22 @@ func TestTextImportNoticesAfterContactSave(t *testing.T) {
 	s, err := importTextForTest(t.Context(), imp, textFile(t, saved), textOptions())
 	require.NoError(t, err)
 	assert.Zero(t, s.Added)
+}
+
+func TestTextImportMediaUnreadable(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	opts := textOptions()
+	opts.MediaDir, opts.AttachmentsDir = t.TempDir(), t.TempDir()
+	require.NoError(t, os.Symlink("loop.jpg", filepath.Join(opts.MediaDir, "loop.jpg")))
+	require.NoError(t, os.WriteFile(filepath.Join(opts.MediaDir, "photo.jpg"), []byte("photo"), 0600))
+	p := textFile(t, "13/6/26, 10:00 - Mira: <attached: loop.jpg>\n13/6/26, 10:01 - Mira: <attached: photo.jpg>\n13/6/26, 10:02 - Mira: <attached: absent.jpg>\n")
+	s, err := importTextForTest(t.Context(), NewImporter(st, nil), p, opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, s.MediaStored)
+	assert.Equal(t, 1, s.MediaMissing)
+	count, items := testutil.LatestImportErrors(t, st, s.SourceID)
+	assert.EqualValues(t, 1, count)
+	require.Len(t, items, 1)
+	assert.Contains(t, items[0], "loop.jpg: ")
+	assert.NotContains(t, items[0], opts.MediaDir)
 }

@@ -5,6 +5,8 @@ package whatsapp
 import (
 	"database/sql"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // waChat represents a chat/conversation from the WhatsApp jid + chat tables.
@@ -135,6 +137,7 @@ func DefaultOptions() ImportOptions {
 
 // ImportSummary holds statistics from a completed import.
 type ImportSummary struct {
+	failures          []store.ImportFailure
 	Duration          time.Duration
 	SourceID          int64
 	ChatsProcessed    int64
