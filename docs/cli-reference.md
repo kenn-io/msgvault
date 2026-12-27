@@ -4694,9 +4694,8 @@ msgvault verify <email> [flags]
 Sample verification checks for nonempty raw MIME that can be decoded and parsed.
 Empty, missing, unreadable, or unparseable samples count toward `sample_errors`
 instead of `sample_verified`. Raw MIME coverage counts stored rows without
-certifying their contents. After printing the report, `verify` exits 1 if any
-sampled copy is missing, empty, or unreadable. Malformed MIME alone doesn't
-change the exit status.
+certifying their contents. `verify` exits 1 if a sampled copy is missing, empty,
+or unreadable. Malformed MIME alone does not change the exit status.
 
 ---
 

@@ -89,8 +89,8 @@ This command:
 3. Checks how many messages have raw MIME data stored
 4. Samples random messages and verifies their raw MIME is nonempty and parses as MIME
 
-The command prints its report, then exits 1 if a sampled copy is missing,
-empty, or unreadable. Malformed MIME alone does not change the exit status.
+Exits 1 if a sampled copy is missing, empty, or unreadable. Malformed MIME
+alone does not change the exit status.
 
 Examples:
   msgvault verify you@gmail.com
