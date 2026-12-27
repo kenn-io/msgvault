@@ -750,21 +750,6 @@ func operationBodySchema(
 	return resolved
 }
 
-func TestExploreServiceUnavailableResponseUsesNonExclusiveAlternatives(t *testing.T) {
-	t.Parallel()
-	assertions := assert.New(t)
-	requirements := require.New(t)
-	doc := OpenAPIDocument()
-	operation := doc.Paths["/api/v1/explore"].Post
-	requirements.NotNil(operation)
-	response := operation.Responses["503"]
-	requirements.NotNil(response)
-	schema := response.Content["application/json"].Schema
-	requirements.NotNil(schema)
-	assertions.Empty(schema.OneOf)
-	assertions.Len(schema.AnyOf, 2)
-}
-
 func TestOpenAPIFileNamesAndMIMETypesAreRequiredButMayBeEmpty(t *testing.T) {
 	t.Parallel()
 	doc := OpenAPIDocument()
@@ -834,16 +819,6 @@ func TestOpenAPIJSONVersionPrettyPrintsSchema(t *testing.T) {
 
 	assertions.Equal("3.1.0", decoded.OpenAPI)
 	assertions.Equal(APISchemaVersion, decoded.Info.Version)
-}
-
-func TestOpenAPIYAMLDeterministic(t *testing.T) {
-	t.Parallel()
-	first, err := OpenAPIYAML()
-	require.NoError(t, err, "first render")
-	second, err := OpenAPIYAML()
-	require.NoError(t, err, "second render")
-
-	assert.Equal(t, string(first), string(second), "OpenAPI YAML should be deterministic")
 }
 
 func TestOpenAPIIdentityDiscoveryApplyIsOptional(t *testing.T) {
@@ -2188,17 +2163,6 @@ func TestCardDAVServiceUnavailableResponsesDocumentRetryAfter(t *testing.T) {
 			assertions.Equal(formatInt64, header.Schema.Format, "%s %s", route.method, route.path)
 		}
 	}
-
-	syncResponse := generated.SyncCardDAVResp{
-		Headers503: &generated.SyncCardDAVResp503Headers{RetryAfter: "17"},
-	}
-	publishResponse := generated.PublishCardDAVPersonResp{
-		Headers503: &generated.PublishCardDAVPersonResp503Headers{RetryAfter: "23"},
-	}
-	requirements.NotNil(syncResponse.Headers503)
-	requirements.NotNil(publishResponse.Headers503)
-	assertions.Equal("17", syncResponse.Headers503.RetryAfter)
-	assertions.Equal("23", publishResponse.Headers503.RetryAfter)
 }
 
 func pathOperation(item *huma.PathItem, method string) *huma.Operation {

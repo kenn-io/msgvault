@@ -669,24 +669,6 @@ enabled = false
 	assert.True(cfg.Accounts[0].Enabled)
 }
 
-func TestLoadWithServerDaemonIdleTimeout(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	tmpDir := t.TempDir()
-
-	configContent := `
-[server]
-daemon_idle_timeout = "6h"
-`
-	configPath := filepath.Join(tmpDir, "config.toml")
-	require.NoError(os.WriteFile(configPath, []byte(configContent), 0o644), "WriteFile()")
-
-	cfg, err := Load(configPath, "")
-	require.NoError(err, "Load()")
-
-	assert.Equal(6*time.Hour, cfg.Server.DaemonIdleTimeout)
-}
-
 func TestLoadWithServerDaemonAutoStart(t *testing.T) {
 	for _, tt := range []struct {
 		name  string

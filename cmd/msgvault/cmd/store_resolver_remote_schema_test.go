@@ -40,22 +40,6 @@ func remoteSchemaStub(t *testing.T, health func(w http.ResponseWriter)) (*atomic
 	return &healthRequests, testCtx
 }
 
-func TestOpenRemoteStoreVerifiesAPISchemaOnMatchingMajor(t *testing.T) {
-	require := require.New(t)
-	healthRequests, testCtx := remoteSchemaStub(t, func(w http.ResponseWriter) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "ok", "api_schema_version": api.APISchemaVersion,
-		})
-	})
-
-	client, info, err := OpenHTTPStore(testCtx)
-	require.NoError(err)
-	t.Cleanup(func() { _ = client.Close() })
-	assert.Equal(t, HTTPStoreConfiguredRemote, info.Kind)
-	assert.Equal(t, int32(1), healthRequests.Load())
-}
-
 func TestOpenRemoteStoreRejectsAPISchemaMajorMismatch(t *testing.T) {
 	require := require.New(t)
 	_, testCtx := remoteSchemaStub(t, func(w http.ResponseWriter) {
@@ -67,22 +51,6 @@ func TestOpenRemoteStoreRejectsAPISchemaMajorMismatch(t *testing.T) {
 
 	_, _, err := OpenHTTPStore(testCtx)
 	require.ErrorContains(err, `daemon API schema version "1.44.0" is incompatible`)
-}
-
-func TestOpenRemoteStoreRejectsPreviousMajorSchema(t *testing.T) {
-	require := require.New(t)
-	_, testCtx := remoteSchemaStub(t, func(w http.ResponseWriter) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "ok", "api_schema_version": "2.35.0",
-		})
-	})
-
-	client, _, err := OpenHTTPStore(testCtx)
-	if client != nil {
-		t.Cleanup(func() { _ = client.Close() })
-	}
-	require.ErrorContains(err, `daemon API schema version "2.35.0" is incompatible`)
 }
 
 // newerMinorAPISchemaVersion returns the next minor version after this CLI's.

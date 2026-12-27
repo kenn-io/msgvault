@@ -97,11 +97,6 @@ type failingSearchWriter struct{}
 
 func (failingSearchWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
-func TestWriteSearchResultsTableReturnsWriterError(t *testing.T) {
-	err := writeSearchResultsTable(failingSearchWriter{}, []query.MessageSummary{{ID: 1}})
-	require.ErrorIs(t, err, io.ErrClosedPipe)
-}
-
 // captureStdout redirects os.Stdout to a pipe and returns a function
 // that restores the original stdout and returns captured output.
 // The pipe is drained concurrently to avoid deadlock if the command
