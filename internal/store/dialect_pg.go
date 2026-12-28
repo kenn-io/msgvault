@@ -1492,9 +1492,7 @@ func (d *PostgreSQLDialect) EnsureTriggers(q querier) error {
 		                 JOIN messages m ON m.id = a.message_id
 		                 WHERE a.message_id = vp.message_id
 		                   AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
-		                   AND a.attachment_role = 'standalone'
-		                   AND a.role_source IN ('mime_disposition', 'provider_explicit',
-		                                         'importer_semantics', 'raw_mime_repair')
+		                   AND ` + VisualRoleWhere("a") + `
 		                   AND (LOWER(COALESCE(a.content_hash, '')) = vp.blob_hash
 		                        OR ((a.content_hash IS NULL OR a.content_hash = '')
 		                            AND LOWER(a.storage_path) =
@@ -1509,9 +1507,7 @@ func (d *PostgreSQLDialect) EnsureTriggers(q querier) error {
 		                        SUBSTRING(vp.blob_hash FROM 1 FOR 2) || '/' || vp.blob_hash));
 		     END IF;
 		     IF TG_OP <> 'DELETE'
-		        AND NEW.attachment_role = 'standalone'
-		        AND NEW.role_source IN ('mime_disposition', 'provider_explicit',
-		                                'importer_semantics', 'raw_mime_repair')
+		        AND ` + VisualRoleWhere("NEW") + `
 		        AND EXISTS (SELECT 1 FROM messages m WHERE m.id = NEW.message_id
 		                    AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL) THEN
 		         INSERT INTO visual_obsolete_tokens (generation_id, vector_token)
@@ -1637,7 +1633,7 @@ func (d *PostgreSQLDialect) EnsureTriggers(q querier) error {
 		     INSERT INTO visual_publications
 		         (generation_id, message_id, blob_hash, media_input_key,
 		          source_fence, attachment_role, role_source, state)
-     SELECT vg.id, a.message_id,
+		     SELECT DISTINCT vg.id, a.message_id,
 		            CASE WHEN LOWER(COALESCE(a.content_hash, '')) ~ '^[0-9a-f]{64}$'
 		                 THEN LOWER(a.content_hash)
 		                 ELSE SUBSTRING(a.storage_path FROM 4) END,
@@ -1645,9 +1641,7 @@ func (d *PostgreSQLDialect) EnsureTriggers(q querier) error {
 		     FROM attachments a JOIN visual_generations vg
 		          ON vg.state IN ('building', 'active')
 		     WHERE a.message_id = NEW.id
-		       AND a.attachment_role = 'standalone'
-		       AND a.role_source IN ('mime_disposition', 'provider_explicit',
-		                             'importer_semantics', 'raw_mime_repair')
+		       AND ` + VisualRoleWhere("a") + `
 		       AND (LOWER(COALESCE(a.content_hash, '')) ~ '^[0-9a-f]{64}$'
 		            OR (COALESCE(a.content_hash, '') = ''
 		                AND COALESCE(a.storage_path, '') ~ '^[0-9a-f]{2}/[0-9a-f]{64}$'

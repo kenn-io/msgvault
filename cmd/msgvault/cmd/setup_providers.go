@@ -939,7 +939,7 @@ func gateDisclosure(gate string, plan *setupProvidersPlan) string {
 			lines = append(lines, "  - one curated, non-sensitive attribute document per person")
 		}
 		if plan.laneOn(laneVisualSearch) && laneProvider(plan, laneVisualSearch) == "voyage" {
-			lines = append(lines, "  - eligible image and video attachment bytes with bounded message context, after `msgvault multimodal build --yes`")
+			lines = append(lines, "  - eligible image and video attachments and photos in email bodies, with bounded message context, after `msgvault multimodal build --yes`")
 		}
 	case gateOpenAI:
 		lines = append(lines, "OpenAI ("+setupOpenAIEndpoint+") receives:")
@@ -1634,7 +1634,7 @@ func planServerVisual(loaded *config.Config, options setupProvidersOptions) setu
 		}
 	}
 	lane.Action, lane.Gate, lane.Provider, lane.Model = planActionEnable, gateServer, "kit", candidate.Model
-	lane.Reason = "sends eligible images and video to " + serverEmbedURL(options.embeddingServer) + "; videos over 120 seconds are not indexed; the photo index rebuilds"
+	lane.Reason = "sends eligible attachments, photos in email bodies, and video to " + serverEmbedURL(options.embeddingServer) + "; videos over 120 seconds are not indexed; the photo index rebuilds"
 	if candidate.APIKeyEnv == "" && m.APIKeyEnv != "" {
 		lane.Reason += "; api_key_env " + m.APIKeyEnv + " is cleared"
 	}

@@ -1001,6 +1001,10 @@ same generation; see
 
 Visual search finds archived images and videos from a text description, returning the attachment and its containing message. Searching by a similar image requires a hosted provider. When search by meaning is enabled and `[vector.multimodal]` leaves `enabled`, `provider`, `endpoint`, `model`, `api_key_env`, and `capabilities_file` unset (with images enabled and video and GIFs off), [local photo search](#start-local-photo-search) is available on Apple Silicon Macs, Linux, and Windows. It indexes JPEG, PNG, and WebP photos up to 20 MiB and 64 megapixels on this computer, and needs no separate `multimodal build --yes` step. Set `enabled = false` under `[vector.multimodal]` to keep local photo search off. Attachments in conversations classified as `cold` under [conversation archive tiers](../configuration.md#conversation-archive-tiers) are excluded from visual embedding and cleaned up if a room later becomes `cold`.
 
+Visual search includes photos in the body of an email, except GIFs, images under 240 pixels on the shorter side (such as small logos), and [remote images](remote-images.md) that msgvault downloaded. The same limits apply to attachments with a `Content-ID` header, which some mail apps add. Other attachments have no minimum size.
+
+For mail imported before v0.20.0, run `msgvault repair-attachment-roles` first to [identify photos in email bodies](../cli-reference.md#repair-attachment-roles). With a hosted provider, then run `msgvault multimodal build --yes`. Photos whose role the command can't determine stay out of visual search.
+
 To switch to a hosted provider, set `provider = "voyage"` or choose Vertex or a service that implements Kit's embedding API in `[vector.multimodal]`. Kit and Vertex accept JPEG, PNG, WebP, and MP4 up to 120 seconds, with a 20 MiB file limit. Vertex does not extract audio. Voyage uses a capability manifest to determine which formats it can send, and supports animated GIFs as a separate opt-in. Voyage sends bounded containing-message text with eligible attachments; Kit and Vertex send the media alone. Providers receive the text used as a query; hosted providers also receive images used as queries.
 
 ### Start local photo search
@@ -1042,7 +1046,7 @@ msgvault multimodal status --json
 
 Review the Voyage manifest before enabling visual search. The manifest must be accessible on the daemon host. To configure the lane manually, set `enabled = true` and `capabilities_file` under `[vector.multimodal]`.
 
-Running `multimodal build --yes` records consent for the current generation and builds the index. If interrupted, run `multimodal resume` to continue. Changes to the generation or Voyage capability evidence require consent again. `multimodal status` reports coverage, stale items, retryable work, and pending changes.
+Running `multimodal build --yes` records consent for the current generation and builds the index. If interrupted, run `multimodal resume` to continue. Changes to the generation or Voyage capability evidence require consent again. After an upgrade, attachments keep indexing. To add photos in email bodies, rerun the build or select **Build visual index** in the web app. `multimodal status` reports coverage, stale items, retryable work, and pending changes.
 
 ### Search and maintain
 

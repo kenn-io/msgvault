@@ -1977,7 +1977,7 @@ func TestEmbeddingServerDryRunJSONDisclosesEffects(t *testing.T) {
 	assert.Contains(t, reasons[laneTextSearch], "semantic search is unavailable until it finishes")
 	assert.Contains(t, reasons[laneTextSearch], "stored credential for vector.embeddings will be removed")
 	assert.Contains(t, reasons[laneTextSearch], "msgvault credentials set vector.embeddings --stdin")
-	assert.Contains(t, reasons[laneVisualSearch], "https://server.example/v1/embed")
+	assert.Contains(t, reasons[laneVisualSearch], "sends eligible attachments, photos in email bodies, and video to https://server.example/v1/embed")
 	assert.Contains(t, reasons[laneVisualSearch], "120 seconds")
 	assert.Contains(t, reasons[laneVisualSearch], "rebuilds")
 	snapshot, err = providercredentials.Read(tokens)
@@ -2278,7 +2278,9 @@ func TestVoyageDisclosureListsAttachmentsOnlyWhenVoyageIndexesThem(t *testing.T)
 		t.Run(provider, func(t *testing.T) {
 			plan := &setupProvidersPlan{Lanes: []setupLanePlan{{Lane: laneVisualSearch, Action: planActionKeep, Provider: provider}}}
 
-			assert.Equal(t, sends, strings.Contains(gateDisclosure(gateVoyage, plan), "attachment bytes"))
+			disclosure := gateDisclosure(gateVoyage, plan)
+			assert.Equal(t, sends, strings.Contains(disclosure, "image and video attachments"))
+			assert.Equal(t, sends, strings.Contains(disclosure, "photos in email bodies"))
 		})
 	}
 }

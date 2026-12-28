@@ -27,8 +27,8 @@ import (
 //
 // Replace the next line with each bump. If two branches take the same version
 // and the schema stays the same, only this line makes Git report a conflict.
-// 6.0.0 returns DuckDB decimals as JSON numbers and keeps the first date of a retimed calendar series.
-const APISchemaVersion = "6.0.0"
+// 7.0.0 extends visual search upload consent to photos in email bodies.
+const APISchemaVersion = "7.0.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
