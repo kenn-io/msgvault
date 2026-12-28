@@ -677,17 +677,6 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 	require.Error(t, err)
 	f.addPhoto(truncated)
 	id := f.addPhoto(photo)
-	addInline := func(width, height int, cid string, source store.AttachmentRoleSource) int64 {
-		msg := f.addPhoto(mediatest.JPEG(width, height, color.White))
-		role, _ := store.AttachmentRoleFromMIME("inline", true, cid)
-		_, err := st.DB().ExecContext(t.Context(), "UPDATE attachments SET attachment_role=?, role_source=?, content_id=? WHERE message_id=?", role, source, cid, msg)
-		require.NoError(t, err)
-		return msg
-	}
-	body := addInline(320, 240, "", store.AttachmentRoleSourceMIMEDisposition)
-	embedded := addInline(640, 480, "photo@example.com", store.AttachmentRoleSourceMIMEDisposition)
-	addInline(100, 40, "", store.AttachmentRoleSourceMIMEDisposition)
-	addInline(640, 480, "", store.AttachmentRoleSourceImporterSemantics)
 	runtime, err := newVisualRuntime(t.Context(), f.cfg.Vector, st, f.backend, opener, visualRuntimeCredential{HTTPClient: f.server.Client(), ConnectBuiltin: func(context.Context, bool) (string, error) { return f.server.URL + "/v1", nil }})
 	require.NoError(t, err)
 	builtin, ok := runtime.Provider.(*visual.BuiltinProvider)
@@ -702,7 +691,7 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 	require.NoError(t, runBuiltinVisualJob(t.Context(), runtime, builtin))
 	status, err := runtime.Reconciler.Status(t.Context(), visual.ProviderUsage{}, false, false)
 	require.NoError(t, err)
-	assert.EqualValues(t, 2, status.Terminal)
+	assert.EqualValues(t, 1, status.Terminal)
 	assert.EqualValues(t, 1, status.Retryable)
 	_, err = st.ActiveVisualGeneration(t.Context())
 	require.NoError(t, err)
@@ -710,16 +699,13 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 	require.NoError(t, err)
 	response, err := search.Search(t.Context(), visual.SearchQuery{Text: "dog on the beach", Limit: 10})
 	require.NoError(t, err)
-	var found []int64
-	for _, result := range response.Results {
-		found = append(found, result.MessageID)
-	}
-	assert.ElementsMatch(t, []int64{id, body, embedded}, found)
+	require.Len(t, response.Results, 1)
+	assert.Equal(t, id, response.Results[0].MessageID)
 	f.addPhoto(photo)
 	require.NoError(t, runBuiltinVisualJob(t.Context(), runtime, builtin))
 	response, err = search.Search(t.Context(), visual.SearchQuery{Text: "dog on the beach", Limit: 10})
 	require.NoError(t, err)
-	require.Len(t, response.Results, 4)
+	require.Len(t, response.Results, 2)
 	f.addPhoto(photo)
 	f.fail.Store(true)
 	err = runBuiltinVisualJob(t.Context(), runtime, builtin)

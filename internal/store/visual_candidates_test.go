@@ -54,7 +54,7 @@ func TestVisualCandidateCatalogFailsClosedAndRecoversTrustedCASHash(t *testing.T
 	writeVisualAttachment(t, f, messageID, "legacy-source", hash, hash[:2]+"/"+hash,
 		store.AttachmentRoleStandalone, store.AttachmentRoleSourceLegacyAPI)
 	writeVisualAttachment(t, f, messageID, "inline", hash, hash[:2]+"/"+hash,
-		store.AttachmentRoleInline, store.AttachmentRoleSourceMIMEDisposition)
+		store.AttachmentRoleInline, store.AttachmentRoleSourceImporterSemantics)
 	writeVisualAttachment(t, f, messageID, "missing", "", "provider:pending:1",
 		store.AttachmentRoleStandalone, store.AttachmentRoleSourceProviderExplicit)
 
@@ -65,7 +65,7 @@ func TestVisualCandidateCatalogFailsClosedAndRecoversTrustedCASHash(t *testing.T
 	require.Len(page.Candidates, 1)
 	assert.Equal(hash, page.Candidates[0].Owner.BlobHash)
 	assert.Equal(int64(2), page.Counts.UnknownRoleOccurrences)
-	assert.Zero(page.Counts.IneligibleOccurrences)
+	assert.Equal(int64(1), page.Counts.IneligibleOccurrences)
 	assert.Equal(int64(2), page.Counts.StandaloneOccurrences)
 	assert.Equal(int64(1), page.Counts.UnavailableOccurrences)
 }

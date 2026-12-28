@@ -433,13 +433,19 @@ func TestOperationStatusAdvertisesOnlySafeTypedActions(t *testing.T) {
 	controller.cfg.CardDAV.Username = "old-user"
 	controller.mu.Unlock()
 
+	consented := false
 	srv.SetVisualOperations(func(context.Context, operations.PassScope) error { return nil }, func(context.Context, operations.PassScope) error { return nil },
 		nil, func(context.Context, bool) (visual.Status, error) {
 			return visual.Status{
-				Generation:             store.VisualGeneration{State: store.VisualGenerationActive, Consented: true},
+				Generation:             store.VisualGeneration{State: store.VisualGenerationActive, Consented: consented},
 				ReconciliationComplete: true, JournalLag: 1,
 			}, nil
 		}, nil)
+	w = doGet(t.Context(), srv, "/api/v1/operations/status")
+	require.NoError(json.Unmarshal(w.Body.Bytes(), &body))
+	assert.Equal([]operations.ActionID{operations.ActionVisualBuild}, body.Lanes[6].SupportedActions)
+
+	consented = true
 	w = doGet(t.Context(), srv, "/api/v1/operations/status")
 	require.NoError(json.Unmarshal(w.Body.Bytes(), &body))
 	assert.Equal([]operations.ActionID{operations.ActionVisualResume}, body.Lanes[6].SupportedActions)

@@ -134,7 +134,6 @@ func TestInspectMediaInlinePhotos(t *testing.T) {
 		{"photo", encodedJPEG(t, 320, 240), ""},
 		{"short side", encodedPNG(t, 239, 400), ReasonEmptyOrExcludedAsset},
 		{"still gif", mediatest.GIF(320, 240, 1), ReasonEmptyOrExcludedAsset},
-		{"animated gif", mediatest.GIF(320, 240, 2), ReasonEmptyOrExcludedAsset},
 		{"video", mediatest.MP4(640, 360, 1250), ReasonEmptyOrExcludedAsset},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

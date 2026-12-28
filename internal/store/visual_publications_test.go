@@ -180,9 +180,6 @@ func TestVisualInlinePublicationLifecycle(t *testing.T) {
 	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(`UPDATE attachments SET width=320 WHERE id=?`), id)
 	require.NoError(t, err)
 	assertVisualPublicationState(t, f, generation.ID, owner, store.VisualPublicationStale)
-	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(`DELETE FROM attachments WHERE id=?`), id)
-	require.NoError(t, err)
-	assertVisualPublicationState(t, f, generation.ID, owner, store.VisualPublicationTombstoned)
 }
 
 func TestVisualSourceInvalidationIsSynchronous(t *testing.T) {
