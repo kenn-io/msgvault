@@ -1560,10 +1560,14 @@ func makeMediaRetryDue(t *testing.T, s *store.Store, messageID int64) {
 }
 
 func TestImportLegacyMediaDiscoveryResumesBudget(t *testing.T) {
-	const budget = 100
-	oldBudget := legacyMediaDiscoveryBudget
+	const budget = 2
+	oldBudget, oldPageSize := legacyMediaDiscoveryBudget, legacyMediaDiscoveryPageSize
 	legacyMediaDiscoveryBudget = budget
-	t.Cleanup(func() { legacyMediaDiscoveryBudget = oldBudget })
+	legacyMediaDiscoveryPageSize = budget
+	t.Cleanup(func() {
+		legacyMediaDiscoveryBudget = oldBudget
+		legacyMediaDiscoveryPageSize = oldPageSize
+	})
 
 	for _, scenario := range []string{"complete", "temporary", "scope", "full"} {
 		t.Run(scenario, func(t *testing.T) {

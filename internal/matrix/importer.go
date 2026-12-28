@@ -100,6 +100,9 @@ type SyncState struct {
 	// CheckedCreate records room IDs whose m.room.create state has already
 	// been inspected, avoiding repeated state lookups on incremental syncs.
 	CheckedCreate []string `json:"checked_create,omitempty"`
+	// RoomUpgradesInitialized records that upgrade discovery has already
+	// inspected joined rooms for configured room filters.
+	RoomUpgradesInitialized bool `json:"room_upgrades_initialized,omitempty"`
 }
 
 type roomSelection struct {
@@ -643,6 +646,29 @@ func (imp *Importer) readRoomCreatePredecessor(ctx context.Context, roomID id.Ro
 	return "", true, nil
 }
 
+func (imp *Importer) followPredecessors(ctx context.Context, state *SyncState, checkedCreate map[string]bool) error {
+	// A room can be replaced twice between two syncs, and the account may have
+	// left the rooms before the last one. Ask them for their own predecessors.
+	// A server can refuse that; such a room is not asked again.
+	older := slices.Sorted(maps.Keys(state.RoomUpgrades))
+	for i := 0; i < len(older); i++ {
+		room := older[i]
+		if checkedCreate[room] {
+			continue
+		}
+		checkedCreate[room] = true
+		pred, _, readErr := imp.readRoomCreatePredecessor(ctx, id.RoomID(room))
+		if readErr != nil {
+			return readErr
+		}
+		if pred != "" {
+			state.recordUpgrade(pred, room, true)
+			older = append(older, pred)
+		}
+	}
+	return nil
+}
+
 func roomMatchesKnown(room string, knownRooms map[string]bool, upgrades map[string][]string) bool {
 	if room == "" {
 		return false
@@ -723,24 +749,11 @@ func (imp *Importer) resolveRoomSelection(
 	}
 
 	if hasFilters {
-		// A room can be replaced twice between two syncs, and the account may have
-		// left the rooms before the last one. Ask them for their own predecessors.
-		// A server can refuse that; such a room is not asked again.
-		older := slices.Sorted(maps.Keys(state.RoomUpgrades))
-		for i := 0; i < len(older); i++ {
-			room := older[i]
-			if checkedCreate[room] {
-				continue
-			}
-			checkedCreate[room] = true
-			pred, _, readErr := imp.readRoomCreatePredecessor(ctx, id.RoomID(room))
-			if readErr != nil {
-				return nil, nil, readErr
-			}
-			if pred != "" {
-				state.recordUpgrade(pred, room, true)
-				older = append(older, pred)
-			}
+		if err := imp.followPredecessors(ctx, state, checkedCreate); err != nil {
+			return nil, nil, err
+		}
+		if state.NextBatch == "" {
+			state.RoomUpgradesInitialized = true
 		}
 	}
 
@@ -759,8 +772,9 @@ func (imp *Importer) resolveRoomSelection(
 	}
 
 	// Incremental /sync omits quiet joined rooms. If a configured filter entry
-	// is not in knownRooms yet, ask /joined_rooms before failing.
-	if state.NextBatch != "" && hasUnmatchedConfigured() {
+	// is not in knownRooms yet, or saved sync progress predates upgrade
+	// discovery, ask /joined_rooms before validating filters.
+	if hasFilters && state.NextBatch != "" && (!state.RoomUpgradesInitialized || hasUnmatchedConfigured()) {
 		joined, joinedErr := imp.runtime.Client.JoinedRooms(ctx)
 		var httpErr mautrix.HTTPError
 		switch {
@@ -772,8 +786,9 @@ func (imp *Importer) resolveRoomSelection(
 					unchecked = append(unchecked, roomID)
 				}
 			}
-			if hasUnmatchedConfigured() {
+			if !state.RoomUpgradesInitialized || hasUnmatchedConfigured() {
 				slices.Sort(unchecked)
+				checkedAll := true
 				for _, roomID := range unchecked {
 					pred, checked, readErr := imp.readRoomCreatePredecessor(ctx, roomID)
 					if readErr != nil {
@@ -784,11 +799,20 @@ func (imp *Importer) resolveRoomSelection(
 					}
 					if pred != "" {
 						state.recordUpgrade(pred, roomID.String(), true)
+						if err := imp.followPredecessors(ctx, state, checkedCreate); err != nil {
+							return nil, nil, err
+						}
 					}
-					if !hasUnmatchedConfigured() {
+					if state.RoomUpgradesInitialized && !hasUnmatchedConfigured() {
+						checkedAll = false
 						break
 					}
 				}
+				if checkedAll {
+					state.RoomUpgradesInitialized = true
+				}
+			} else {
+				state.RoomUpgradesInitialized = true
 			}
 		case errors.Is(joinedErr, mautrix.MNotFound) || (errors.As(joinedErr, &httpErr) && httpErr.IsStatus(http.StatusNotFound)):
 			// Minimal mock servers may not serve /joined_rooms.

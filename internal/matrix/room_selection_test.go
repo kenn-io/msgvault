@@ -412,6 +412,71 @@ func TestSelectedMatrixRoomBringsItsQuietReplacement(t *testing.T) {
 	assert.Contains(t, ids, "$s2")
 }
 
+// A selected room upgraded twice between syncs still brings its quiet joined
+// replacement when the intermediate room's creation record is readable.
+func TestSelectedMatrixRoomBringsQuietTwoHopReplacement(t *testing.T) {
+	t.Parallel()
+	req := require.New(t)
+	f := newMatrixSelectionFixture(t)
+	room := func(events ...any) map[string]any {
+		return map[string]any{"timeline": map[string]any{"events": events}}
+	}
+	var answers []map[string]any
+	f.syncHandler = func(string) map[string]any {
+		join := answers[0]
+		answers = answers[1:]
+		return map[string]any{"next_batch": "b1", "rooms": map[string]any{"join": join}}
+	}
+	opts := ImportOptions{UserID: "@archive:example.org", NoMedia: true, Rooms: []string{"!public:example.org"}}
+	answers = []map[string]any{{"!public:example.org": room(matrixMsgEvent("$pub", "public", 1000))}}
+	_, err := NewImporter(f.store, &Runtime{Client: f.client}).Import(t.Context(), opts)
+	req.NoError(err)
+
+	f.joinedRooms = []string{"!public:example.org", "!v3:example.org"}
+	f.createStates["!v3:example.org"] = map[string]any{"room_version": "11", "predecessor": map[string]any{"room_id": "!v2:example.org", "event_id": "$t2"}}
+	f.createStates["!v2:example.org"] = map[string]any{"room_version": "11", "predecessor": map[string]any{"room_id": "!v1:example.org", "event_id": "$t1"}}
+	opts.Rooms = append(opts.Rooms, "!v1:example.org")
+	answers = []map[string]any{{}, {}, {"!v3:example.org": room(matrixMsgEvent("$s3", "s3", 2000))}}
+	_, err = NewImporter(f.store, &Runtime{Client: f.client}).Import(t.Context(), opts)
+	req.NoError(err)
+
+	ids, err := f.store.MessageExistsBatch(f.sourceID, []string{"$s3"})
+	req.NoError(err)
+	assert.Contains(t, ids, "$s3")
+}
+
+// Saved sync progress from before upgrade discovery already recognizes an
+// archived room, but still discovers and imports its quiet joined replacement.
+func TestLegacySyncStateDiscoversQuietReplacementForArchivedRoom(t *testing.T) {
+	t.Parallel()
+	req := require.New(t)
+	f := newMatrixSelectionFixture(t)
+	room := func(events ...any) map[string]any {
+		return map[string]any{"timeline": map[string]any{"events": events}}
+	}
+	syncID, err := f.store.StartSync(f.sourceID, SourceType)
+	req.NoError(err)
+	_, err = f.store.EnsureConversationWithType(f.sourceID, "!v1:example.org", "channel", "v1")
+	req.NoError(err)
+	req.NoError(f.store.CompleteSync(syncID, `{"next_batch":"b1","rooms":{"!v1:example.org":{"backfill_done":true}},"selection":{"rooms":["!v1:example.org"]}}`))
+
+	f.joinedRooms = []string{"!v2:example.org"}
+	f.createStates["!v2:example.org"] = map[string]any{"room_version": "11", "predecessor": map[string]any{"room_id": "!v1:example.org", "event_id": "$t1"}}
+	answers := []map[string]any{{}, {"!v2:example.org": room(matrixMsgEvent("$s2", "s2", 2000))}}
+	f.syncHandler = func(string) map[string]any {
+		join := answers[0]
+		answers = answers[1:]
+		return map[string]any{"next_batch": "b2", "rooms": map[string]any{"join": join}}
+	}
+	opts := ImportOptions{UserID: "@archive:example.org", NoMedia: true, Rooms: []string{"!v1:example.org"}}
+	_, err = NewImporter(f.store, &Runtime{Client: f.client}).Import(t.Context(), opts)
+	req.NoError(err)
+
+	ids, err := f.store.MessageExistsBatch(f.sourceID, []string{"$s2"})
+	req.NoError(err)
+	assert.Contains(t, ids, "$s2")
+}
+
 func TestMatrixRoomOfAnotherAccountDoesNotStopSync(t *testing.T) {
 	t.Parallel()
 	f := newMatrixSelectionFixture(t)
