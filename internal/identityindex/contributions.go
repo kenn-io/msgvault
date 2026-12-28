@@ -10,7 +10,7 @@ import (
 // materializeContributions keeps the compact logical and daily scoring grains
 // across append builds. Only new activity edges are reduced on an append;
 // global rankings still read the small daily contribution table.
-func (b *builder) materializeContributions(ctx context.Context, activity string, effectiveAt time.Time) error {
+func (b builder) materializeContributions(ctx context.Context, activity string, effectiveAt time.Time) error {
 	reuseContributions := b.opts.Mode == ModeIncremental &&
 		datasetContainsParquet(b.opts.CommittedRoot, DatasetLogicalContributions) &&
 		datasetContainsParquet(b.opts.CommittedRoot, DatasetTemperatureContributions)
@@ -40,15 +40,10 @@ func (b *builder) materializeContributions(ctx context.Context, activity string,
 				buildRelationshipTemperatureDailySQL(delta, groups, effectiveAt),
 			)
 		}
-		logicalSQL = buildLogicalActivityMaterializationSQL(delta)
-		// A chat can change the anchor and totals for an existing conversation.
-		query := "SELECT NOT EXISTS (SELECT 1 FROM " + deltaActivityBuildRelation + " WHERE is_chat)"
-		if err := b.db.QueryRowContext(ctx, query).Scan(&b.appendLogical); err != nil {
-			return fmt.Errorf("inspect new chat activity: %w", err)
-		}
-		if !b.appendLogical {
-			logicalSQL = mergeLogicalContributionsSQL(b.committed(DatasetLogicalContributions), logicalSQL)
-		}
+		logicalSQL = mergeLogicalContributionsSQL(
+			b.committed(DatasetLogicalContributions),
+			buildLogicalActivityMaterializationSQL(delta),
+		)
 	}
 	if err := b.materializeBuildTable(ctx, temperatureBuildRelation,
 		temperatureSQL, "relationship_temperature_daily"); err != nil {
@@ -58,9 +53,6 @@ func (b *builder) materializeContributions(ctx context.Context, activity string,
 		return err
 	}
 	paths := []string{parquetDatasetGlob(b.opts.OutputRoot, DatasetLogicalContributions)}
-	if b.appendLogical {
-		paths = append(paths, b.committed(DatasetLogicalContributions))
-	}
 	if _, err := b.db.ExecContext(ctx, "CREATE TEMP VIEW "+logicalBuildRelation+" AS SELECT * FROM "+readParquetRelation(paths, false)); err != nil {
 		return fmt.Errorf("read logical contributions: %w", err)
 	}

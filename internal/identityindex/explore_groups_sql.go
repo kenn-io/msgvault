@@ -175,7 +175,7 @@ func (b builder) buildDomainMembersSQL() string {
  SELECT d.conversation_id, d.domains * m.messages > ` + strconv.Itoa(maxExpandedDomainRows) + ` AS is_large
  FROM (SELECT conversation_id, COUNT(*) AS domains FROM conversation_domains GROUP BY conversation_id) d
  JOIN (SELECT conversation_id, COUNT(*) AS messages FROM ` + stats.messages + ` GROUP BY conversation_id) m USING (conversation_id)
--- Filtering empty domains inside the recipient join is several times slower.
+-- Materialize first to keep the empty-domain filter out of the recipient join.
 ), members AS MATERIALIZED (
  SELECT ` + senderDomain + ` AS domain, ` + filterMessage + ` AS kind, m.id::BIGINT AS id
  FROM ` + stats.messages + ` m LEFT JOIN ` + stats.participants + ` p ON p.id = m.sender_id

@@ -20,7 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
 
-func TestBuildAutoAppendsEmailContributionsThenDeletes(t *testing.T) {
+func TestBuildAutoKeepsEmailContributionsInOneFile(t *testing.T) {
 	c, st := cachetest.SingleMessageStore(t)
 	path, dir := c.DatabaseDSN(), c.AnalyticsDir()
 	_, err := st.DB().ExecContext(t.Context(), `
@@ -30,8 +30,6 @@ func TestBuildAutoAppendsEmailContributionsThenDeletes(t *testing.T) {
 	_, err = Build(t.Context(), path, dir, true)
 	require.NoError(t, err)
 	logical := filepath.Join(dir, identityindex.DatasetLogicalContributions)
-	original := cacheParquetFiles(t, logical)
-	require.Len(t, original, 1)
 	for id := 2; id <= 3; id++ {
 		_, err = st.DB().ExecContext(t.Context(), `
 			INSERT INTO messages(id, source_id, source_message_id, conversation_id, message_type, sent_at, sender_id)
@@ -39,14 +37,8 @@ func TestBuildAutoAppendsEmailContributionsThenDeletes(t *testing.T) {
 		require.NoError(t, err)
 		_, err = BuildAuto(t.Context(), path, dir)
 		require.NoError(t, err)
-		current := cacheParquetFiles(t, logical)
-		require.Len(t, current, id)
-		require.Contains(t, current, "data.parquet")
-		assert.True(t, os.SameFile(original["data.parquet"], current["data.parquet"]))
+		require.Len(t, cacheParquetFiles(t, logical), 1)
 	}
-	require.NoError(t, st.MarkMessageDeletedContext(t.Context(), 1, "message-2"))
-	_, err = BuildAuto(t.Context(), path, dir)
-	require.NoError(t, err)
 	checkCacheAgainstFull(t, path, dir)
 }
 

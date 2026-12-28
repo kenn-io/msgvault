@@ -62,7 +62,6 @@ const (
 
 // BuildResult contains marker data derived alongside the index.
 type BuildResult struct {
-	AppendedLogicalContributions        bool
 	ConversationParticipantsFingerprint string
 	Stats                               CacheStatsSummary
 	Activity                            ActivityStats
@@ -174,7 +173,6 @@ func Build(
 		}
 	}
 	return BuildResult{
-		AppendedLogicalContributions:        b.appendLogical,
 		ConversationParticipantsFingerprint: fingerprint,
 		Stats:                               stats,
 		Activity:                            activityStats,
@@ -268,13 +266,12 @@ var baseIdentityDatasets = []string{
 }
 
 type builder struct {
-	appendLogical       bool
 	hasConversationTier bool
 	db                  sqlExecutor
 	opts                BuildOptions
 }
 
-func (b *builder) stageSummaries(ctx context.Context, activity string, effectiveAt time.Time, repair contributionRepair) error {
+func (b builder) stageSummaries(ctx context.Context, activity string, effectiveAt time.Time, repair contributionRepair) error {
 	if repair.enabled {
 		return b.repairSummaries(ctx, activity, effectiveAt, repair)
 	}
