@@ -803,6 +803,23 @@ func TestHardDeletedMessagesLedgerTheirVectorTokens(t *testing.T) {
 		"cascade deletion must ledger the token for the backend sweep")
 }
 
+func TestScopeEntrySeedsRepeatedInlinePhotoOnce(t *testing.T) {
+	f := storetest.New(t)
+	messageID := f.CreateMessage("repeated-inline-photo")
+	hash := strings.Repeat("d4", 32)
+	for _, part := range []string{"part:1", "part:2"} {
+		writeVisualAttachment(t, f, messageID, part, hash, hash[:2]+"/"+hash,
+			store.AttachmentRoleInline, store.AttachmentRoleSourceMIMEDisposition)
+	}
+	generation := createVisualGeneration(t, f)
+
+	require.NoError(t, updateVisualMessageType(t.Context(), f, messageID, "chat"))
+	owner := store.VisualOwner{MessageID: messageID, BlobHash: hash, MediaInputKey: "original"}
+	publication, err := f.Store.GetVisualPublication(t.Context(), generation.ID, owner)
+	require.NoError(t, err)
+	assert.Equal(t, store.VisualPublicationStale, publication.State)
+}
+
 func TestScopeEntrySeedSkipsNonCanonicalOwners(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

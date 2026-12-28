@@ -1633,7 +1633,7 @@ func (d *PostgreSQLDialect) EnsureTriggers(q querier) error {
 		     INSERT INTO visual_publications
 		         (generation_id, message_id, blob_hash, media_input_key,
 		          source_fence, attachment_role, role_source, state)
-     SELECT vg.id, a.message_id,
+		     SELECT DISTINCT vg.id, a.message_id,
 		            CASE WHEN LOWER(COALESCE(a.content_hash, '')) ~ '^[0-9a-f]{64}$'
 		                 THEN LOWER(a.content_hash)
 		                 ELSE SUBSTRING(a.storage_path FROM 4) END,
