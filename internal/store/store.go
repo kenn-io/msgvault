@@ -168,6 +168,9 @@ type Store struct {
 	sourceMergeBatchSizeOverride          int
 	activityContactLockChunkOverride      int
 	docbankAttachmentPageSizeOverride     int
+	directoryInitialChunkOverride         int
+	personTierPageSizeOverride            int
+	employmentPageSizeOverride            int
 	maxMeetingRawBytesOverride            int64
 	meetingSuggestionCandidateCapOverride int
 	personNetworkMaxNodesOverride         int

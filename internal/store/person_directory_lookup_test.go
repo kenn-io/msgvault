@@ -194,13 +194,17 @@ func TestDirectoryPeopleAddressLookupUnicodeParity(t *testing.T) {
 func TestDirectoryPeopleAddressLookupRefillsSparsePagesInEveryOrder(t *testing.T) {
 	require := Require.New(t)
 	st := testutil.NewTestStore(t)
-	seedDirectoryLookupPeople(t, st, 0, 2561)
+	// Even after several doublings, each match still requires another fetch.
+	st.SetDirectoryInitialChunkForTest(2)
+	const gap = 17
+	const last = 4 * gap
+	seedDirectoryLookupPeople(t, st, 0, last+1)
 	var matches []int64
-	for index := 0; index <= 2560; index += 640 {
+	for index := 0; index <= last; index += gap {
 		personID := int64(index + 1)
 		matches = append(matches, personID)
 		original := "+12025550123"
-		if index == 2560 {
+		if index == last {
 			// Only the normalized value contains the searched fragment.
 			original = "+1 (202) 555-0123"
 		}
@@ -292,9 +296,9 @@ func TestDirectoryPeopleAddressMissStatementsGrowLogarithmically(t *testing.T) {
 	assert := Assert.New(t)
 	st := testutil.NewTestStore(t)
 	baseline := map[string]int{}
-	// A page of one starts with a chunk of 16 people. The chunk doubles, so 20
-	// people take two chunks and 160 people take four.
-	const small, large = 20, 160
+	// Chunks of 2, 4, 8 and 16 cover three people in two fetches and twenty in four.
+	st.SetDirectoryInitialChunkForTest(2)
+	const small, large = 3, 20
 	for _, size := range []int{small, large} {
 		first := 0
 		if size == large {

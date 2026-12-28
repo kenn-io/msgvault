@@ -148,7 +148,9 @@ func TestPersonVCardSnapshotRetainsEmploymentsBeyondOnePage(t *testing.T) {
 		Name: "Example Org", Kind: store.OrganizationKindCompany,
 	})
 	require.NoError(err)
-	total := store.DefaultEmploymentPageSize + 1
+	const pageSize = 2
+	st.SetEmploymentPageSizeForTest(pageSize)
+	const total = pageSize + 1
 	created := make([]store.Employment, 0, total)
 	for i := range total {
 		employment, addErr := st.AddEmploymentContext(ctx, store.EmploymentInput{
@@ -181,12 +183,12 @@ func TestPersonVCardSnapshotRetainsEmploymentsBeyondOnePage(t *testing.T) {
 		ctx, store.EmploymentFilter{PersonID: person.ID},
 	)
 	require.NoError(err)
-	assert.Len(firstPage, store.DefaultEmploymentPageSize)
+	assert.Len(firstPage, pageSize)
 	secondPage, err := st.ListEmploymentsContext(ctx, store.EmploymentFilter{
-		PersonID: person.ID, Limit: 10, Offset: store.DefaultEmploymentPageSize,
+		PersonID: person.ID, Limit: 10, Offset: pageSize,
 	})
 	require.NoError(err)
-	require.Len(secondPage, total-store.DefaultEmploymentPageSize)
+	require.Len(secondPage, total-pageSize)
 
 	// The last row sorts past the first page: every other employment shares its
 	// ordering keys, so the listing falls back to ascending id.

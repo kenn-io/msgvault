@@ -71,11 +71,17 @@ func ForcePostgreSQLDeadlock(
 	return writeErr
 }
 
+// PostgreSQLWaitingLockCount counts blocked writers touching this fixture.
+// Roles without CREATEDB run each test in a separate schema of the same database.
 func PostgreSQLWaitingLockCount(t *testing.T, st *store.Store) int {
 	t.Helper()
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `
-		SELECT COUNT(*) FROM pg_stat_activity
-		WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&count))
+		SELECT COUNT(*) FROM pg_stat_activity a
+		WHERE a.datname = current_database() AND a.wait_event_type = 'Lock'
+		  AND EXISTS (
+		    SELECT 1 FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+		    WHERE l.pid = a.pid AND c.relnamespace = current_schema()::regnamespace
+		  )`).Scan(&count))
 	return count
 }

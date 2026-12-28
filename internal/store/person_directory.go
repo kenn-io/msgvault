@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -309,7 +310,8 @@ func (s *Store) selectDirectoryPeopleTx(ctx context.Context, tx *loggedTx, query
 	if after != nil {
 		rawAfter = &directoryRawCandidateCursor{quality: after.Quality, sortKey: after.SortKey, orderName: after.OrderKey, personID: after.PersonID}
 	}
-	target, chunkSize := query.limit+1, directoryRawCandidateChunkSize(query.limit)
+	target := query.limit + 1
+	chunkSize := cmp.Or(s.directoryInitialChunkOverride, directoryRawCandidateChunkSize(query.limit))
 	verified := make([]directoryPersonCandidate, 0, target)
 	for query.all || len(verified) < target {
 		raw, err := s.selectDirectoryRawCandidateChunkTx(ctx, tx, querySQL, args, rawAfter, chunkSize, query.sort)
