@@ -242,11 +242,46 @@ func ValidateConfigTableEdits(snapshot ConfigFile, edits []TableEdit) error {
 	return err
 }
 
-// PreviewConfigEdits validates targeted key edits and returns the candidate without publishing it.
-func PreviewConfigEdits(snapshot ConfigFile, edits []Edit) (ConfigFile, error) {
-	return previewConfigTransform(snapshot, func(content []byte) ([]byte, error) {
-		return applyTargetedEdits(content, edits)
-	})
+// CaseInsensitiveKeyRemovals builds removal edits for keys matching table.name case-insensitively.
+func CaseInsensitiveKeyRemovals(keys toml.MetaData, table, name string, keepCanonical bool) []Edit {
+	var removes []Edit
+	for _, key := range keys.Keys() {
+		if len(key) != 2 || !strings.EqualFold(key[0], table) || !strings.EqualFold(key[1], name) {
+			continue
+		}
+		if keepCanonical && key[0] == table && key[1] == name {
+			continue
+		}
+		removes = append(removes, Edit{Key: key[0] + "." + key[1], Remove: true})
+	}
+	return removes
+}
+
+// PreviewConfigTableEditsAfter applies optional key removals before validating table edits.
+func PreviewConfigTableEditsAfter(snapshot ConfigFile, removes []Edit, edits []TableEdit) (ConfigFile, error) {
+	if len(removes) > 0 {
+		cleaned, err := previewConfigTransform(snapshot, func(content []byte) ([]byte, error) {
+			return applyTargetedEdits(content, removes)
+		})
+		if err != nil {
+			return ConfigFile{}, err
+		}
+		snapshot = cleaned
+	}
+	return PreviewConfigTableEdits(snapshot, edits)
+}
+
+// EditConfigTablesAfter applies optional key removals before persisting table edits.
+func EditConfigTablesAfter(path, expectedETag string, removes []Edit, edits []TableEdit) (ConfigFile, error) {
+	etag := expectedETag
+	if len(removes) > 0 {
+		updated, err := EditConfigFile(path, etag, removes)
+		if err != nil {
+			return ConfigFile{}, err
+		}
+		etag = updated.ETag
+	}
+	return EditConfigTables(path, etag, edits)
 }
 
 // PreviewConfigTableEdits validates table edits and returns the candidate without publishing it.

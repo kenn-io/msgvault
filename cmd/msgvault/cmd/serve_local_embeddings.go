@@ -303,20 +303,6 @@ func (c *localEmbeddingsController) publishText(ctx context.Context, vf *vectorF
 	return publishTextVectorFeatures(ctx, c.store, c.server, c.scheduler, vf, state)
 }
 
-func vectorEnabledRemovalEdits(keys toml.MetaData, nonCanonicalOnly bool) []config.Edit {
-	var removes []config.Edit
-	for _, key := range keys.Keys() {
-		if len(key) != 2 || !strings.EqualFold(key[0], tomlTableVector) || !strings.EqualFold(key[1], "enabled") {
-			continue
-		}
-		if nonCanonicalOnly && key[0] == tomlTableVector && key[1] == "enabled" {
-			continue
-		}
-		removes = append(removes, config.Edit{Key: key[0] + "." + key[1], Remove: true})
-	}
-	return removes
-}
-
 func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.LocalEmbeddingsStatus), startup bool, named *embedlocal.Server) (result error) {
 	// Bound accepted setup work independently of the HTTP request.
 	runtimeCtx := ctx
@@ -403,19 +389,14 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if lane.Action != planActionEnable {
 		return errors.New(lane.Reason)
 	}
+	var clearDisabled, clearMixedCase []config.Edit
+	if loaded.Vector.ExplicitlyDisabled() {
+		clearDisabled = config.CaseInsensitiveKeyRemovals(configKeys, tomlTableVector, "enabled", false)
+		clearMixedCase = config.CaseInsensitiveKeyRemovals(configKeys, tomlTableVector, "enabled", true)
+	}
 	nextConfig := loaded
 	if len(lane.edits) != 0 {
-		baseSnapshot := snapshot
-		if loaded.Vector.ExplicitlyDisabled() {
-			if removes := vectorEnabledRemovalEdits(configKeys, false); len(removes) > 0 {
-				cleaned, err := config.PreviewConfigEdits(snapshot, removes)
-				if err != nil {
-					return err
-				}
-				baseSnapshot = cleaned
-			}
-		}
-		candidate, err := config.PreviewConfigTableEdits(baseSnapshot, lane.edits)
+		candidate, err := config.PreviewConfigTableEditsAfter(snapshot, clearDisabled, lane.edits)
 		if err != nil {
 			return err
 		}
@@ -534,23 +515,10 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	}
 	if !startup && (!retry || live == nil) {
 		var editErr error
-		if named != nil {
-			if loaded.Vector.ExplicitlyDisabled() {
-				// The shared server applies while the setting is absent, also after a restart.
-				_, editErr = config.EditConfigFile(loaded.ConfigFilePath(), snapshot.ETag, vectorEnabledRemovalEdits(configKeys, false))
-			}
-		} else {
-			etag := snapshot.ETag
-			if loaded.Vector.ExplicitlyDisabled() {
-				if removes := vectorEnabledRemovalEdits(configKeys, true); len(removes) > 0 {
-					var updated config.ConfigFile
-					updated, editErr = config.EditConfigFile(loaded.ConfigFilePath(), etag, removes)
-					etag = updated.ETag
-				}
-			}
-			if editErr == nil {
-				_, editErr = config.EditConfigTables(loaded.ConfigFilePath(), etag, lane.edits)
-			}
+		if named != nil && len(clearDisabled) > 0 {
+			_, editErr = config.EditConfigFile(loaded.ConfigFilePath(), snapshot.ETag, clearDisabled)
+		} else if named == nil {
+			_, editErr = config.EditConfigTablesAfter(loaded.ConfigFilePath(), snapshot.ETag, clearMixedCase, lane.edits)
 		}
 		if editErr != nil {
 			if live == nil {
