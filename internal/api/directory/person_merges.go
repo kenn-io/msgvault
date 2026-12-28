@@ -13,6 +13,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
 const (
@@ -274,7 +275,7 @@ func (s *Handler) handleGetPersonMergeSnapshot(w http.ResponseWriter, r *http.Re
 	}
 	digest := sha256.Sum256(snapshot.JSON)
 	if hex.EncodeToString(digest[:]) != snapshot.SHA256 {
-		s.writePersonMergeError(w, store.ErrPersonMergeSnapshotCorrupt)
+		s.writePersonMergeError(w, personmerge.ErrSnapshotCorrupt)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -356,9 +357,9 @@ func (s *Handler) writePersonMergeError(w http.ResponseWriter, err error) {
 			"The candidate or current person value changed; reload and retry")
 	case errors.Is(err, store.ErrPersonSplitParticipants):
 		apiwire.WriteError(w, http.StatusBadRequest, "person_split_invalid_participants", err.Error())
-	case errors.Is(err, store.ErrPersonMergeInvalid):
+	case errors.Is(err, personmerge.ErrInvalid):
 		apiwire.WriteError(w, http.StatusBadRequest, "person_merge_invalid", err.Error())
-	case errors.Is(err, store.ErrPersonMergeSnapshotCorrupt):
+	case errors.Is(err, personmerge.ErrSnapshotCorrupt):
 		s.Logger.Error("person merge snapshot integrity failure", "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "person_merge_snapshot_corrupt",
 			"Person merge snapshot failed integrity verification")

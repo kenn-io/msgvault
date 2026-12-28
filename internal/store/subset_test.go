@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/store/subsetfixture"
 )
 
@@ -59,7 +60,7 @@ func TestSubsetPersonMergePacketRebuildsDerivedActivity(t *testing.T) {
 	require.NoError(source.DB().QueryRowContext(ctx, source.Rebind(`SELECT
 		snapshot_blob, snapshot_sha256 FROM person_merges WHERE id = ?`),
 		merged.Merge.ID).Scan(&snapshotBlob, &snapshotSHA256))
-	snapshot, err := decodePersonMergeSnapshot(snapshotBlob, snapshotSHA256)
+	snapshot, err := personmerge.Decode(snapshotBlob, snapshotSHA256)
 	require.NoError(err)
 	snapshotTables := make([]string, 0, len(snapshot.Rows))
 	for _, row := range snapshot.Rows {

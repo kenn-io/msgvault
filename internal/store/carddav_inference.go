@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -492,7 +493,7 @@ func contactFallbackCandidates(
 			}
 			if value != "" {
 				candidates = append(candidates, fallbackFullNameCandidate{
-					Table: personContactPointsTableName, RowID: point.Envelope.ID, Value: value,
+					Table: personmerge.PersonContactPointsTableName, RowID: point.Envelope.ID, Value: value,
 					Inferred: provenanceIsInferred(point.Envelope.Source),
 				})
 			}
@@ -824,7 +825,7 @@ func (s *Store) personHasPendingUpdateInferenceTx(
 func inferredContactRows(projection personInferenceExportProjection) map[string]map[int64]bool {
 	byTable := map[string]map[int64]bool{}
 	for table, components := range map[string][]personInferenceExportComponent{
-		personNamesTableName: projection.Names, personContactPointsTableName: projection.ContactPoints,
+		personNamesTableName: projection.Names, personmerge.PersonContactPointsTableName: projection.ContactPoints,
 		personAddressesTableName: projection.Addresses,
 	} {
 		byTable[table] = make(map[int64]bool)

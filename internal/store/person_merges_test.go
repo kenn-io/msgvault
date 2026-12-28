@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -461,7 +462,7 @@ func TestPersonMerge_Snapshot(t *testing.T) {
 		SET snapshot_blob = ? WHERE id = ?`), []byte("corrupt"), f.merge.Merge.ID)
 	require.NoError(t, err)
 	_, err = f.store.GetPersonMergeSnapshotContext(ctx, f.merge.Merge.ID)
-	require.ErrorIs(t, err, store.ErrPersonMergeSnapshotCorrupt)
+	require.ErrorIs(t, err, personmerge.ErrSnapshotCorrupt)
 }
 
 func TestPersonMerge_LabelReadStates(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
 // SQLiteTimestampLayout is the Go layout matching strftime('%Y-%m-%d %H:%M:%f').
@@ -2031,8 +2032,8 @@ func (d *SQLiteDialect) LegacyColumnMigrations() []ColumnMigration {
 		{`ALTER TABLE participant_identifiers ADD COLUMN scope_value TEXT`, "pi_scope_value"},
 		{sqliteParticipantLinkIdentityMatchCandidateMigration, "participant_links.identity_match_candidate_id"},
 		{sqliteIdentityMatchObservationConflictOriginMigration, identityMatchObservationConflictOriginMigrationDesc},
-		{sqliteIdentityMatchCandidateSourcesMigration, identityMatchCandidateSourcesTableName},
-		{sqliteIdentityMatchEvidenceSourcesMigration, identityMatchEvidenceSourcesTableName},
+		{sqliteIdentityMatchCandidateSourcesMigration, personmerge.IdentityMatchCandidateSourcesTableName},
+		{sqliteIdentityMatchEvidenceSourcesMigration, personmerge.IdentityMatchEvidenceSourcesTableName},
 		{sqliteIdentityMatchPreConflictStateMigration, "identity_match_candidates.pre_conflict_state"},
 		{sqliteIdentityMatchApplicationPendingMigration, "identity_match_candidates.application_pending"},
 		{`ALTER TABLE embedding_changes ADD COLUMN old_message_type TEXT`, "embedding_changes.old_message_type"},

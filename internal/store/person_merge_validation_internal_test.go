@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
 func TestPersonMergeRequestValidation(t *testing.T) {
@@ -36,7 +37,7 @@ func TestPersonMergeRequestValidation(t *testing.T) {
 			tc.mutate(&request)
 			err := request.validate()
 			require.Error(t, err)
-			assert.ErrorIs(t, err, ErrPersonMergeInvalid)
+			assert.ErrorIs(t, err, personmerge.ErrInvalid)
 		})
 	}
 	require.NoError(t, valid.validate())
@@ -73,7 +74,7 @@ func TestPersonSplitRequestValidation(t *testing.T) {
 			tc.mutate(&request)
 			err := request.validate()
 			require.Error(err)
-			assert.ErrorIs(err, ErrPersonMergeInvalid)
+			assert.ErrorIs(err, personmerge.ErrInvalid)
 		})
 	}
 

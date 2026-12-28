@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
 func TestPersonMergeHTTPErrorMapping(t *testing.T) {
@@ -23,7 +24,7 @@ func TestPersonMergeHTTPErrorMapping(t *testing.T) {
 		wantStatus int
 		wantCode   string
 	}{
-		{name: "invalid merge", err: store.ErrPersonMergeInvalid,
+		{name: "invalid merge", err: personmerge.ErrInvalid,
 			wantStatus: http.StatusBadRequest, wantCode: "person_merge_invalid"},
 		{name: "missing merge", err: store.ErrPersonMergeNotFound,
 			wantStatus: http.StatusNotFound, wantCode: "person_merge_not_found"},
@@ -43,7 +44,7 @@ func TestPersonMergeHTTPErrorMapping(t *testing.T) {
 			wantStatus: http.StatusConflict, wantCode: "person_merge_candidate_state_changed"},
 		{name: "missing candidate", err: store.ErrPersonMergeCandidateNotFound,
 			wantStatus: http.StatusNotFound, wantCode: "person_merge_candidate_not_found"},
-		{name: "snapshot", err: store.ErrPersonMergeSnapshotCorrupt,
+		{name: "snapshot", err: personmerge.ErrSnapshotCorrupt,
 			wantStatus: http.StatusInternalServerError, wantCode: "person_merge_snapshot_corrupt"},
 		{name: "internal", err: errors.New("private driver detail"),
 			wantStatus: http.StatusInternalServerError, wantCode: "person_merge_failed"},

@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -1379,7 +1380,7 @@ func reservePersonMergePacketIDs(ctx context.Context, tx *sql.Tx) error {
 		if err := snapshotRows.Scan(&blob, &sha256); err != nil {
 			return fmt.Errorf("scan copied person merge snapshot: %w", err)
 		}
-		snapshot, err := decodePersonMergeSnapshot(blob, sha256)
+		snapshot, err := personmerge.Decode(blob, sha256)
 		if err != nil {
 			return fmt.Errorf("reserve copied person merge snapshot IDs: %w", err)
 		}
@@ -1526,7 +1527,7 @@ func personMergePacketRowsComplete(ctx context.Context, tx *sql.Tx, mergeID int6
 	); err != nil {
 		return false, fmt.Errorf("load person merge packet snapshot: %w", err)
 	}
-	snapshot, err := decodePersonMergeSnapshot(snapshotBlob, snapshotSHA256)
+	snapshot, err := personmerge.Decode(snapshotBlob, snapshotSHA256)
 	if err != nil {
 		return false, fmt.Errorf("verify person merge packet %d snapshot: %w", mergeID, err)
 	}
@@ -1580,7 +1581,7 @@ func personMergePacketRowsComplete(ctx context.Context, tx *sql.Tx, mergeID int6
 			}
 			continue
 		}
-		if row.table == personMergeReviewCandidatesTableName {
+		if row.table == personmerge.ReviewCandidatesTableName {
 			if !row.currentID.Valid {
 				return false, nil
 			}
@@ -1597,7 +1598,7 @@ func personMergePacketRowsComplete(ctx context.Context, tx *sql.Tx, mergeID int6
 			}
 			continue
 		}
-		if row.table == personRelationshipReviewsTableName && row.currentID.Valid {
+		if row.table == personmerge.PersonRelationshipReviewsTableName && row.currentID.Valid {
 			var dependenciesComplete int
 			err := tx.QueryRowContext(ctx, `SELECT 1 FROM src.person_relationship_reviews review
 				WHERE review.id = ?
@@ -1618,10 +1619,10 @@ func personMergePacketRowsComplete(ctx context.Context, tx *sql.Tx, mergeID int6
 			}
 		}
 		if row.splitID.Valid || row.action == "deleted_snapshot" || row.action == "recomputed" ||
-			row.provenance == string(personMergeProvenanceDerived) {
+			row.provenance == string(personmerge.Derived) {
 			continue
 		}
-		spec, ok := personMergeTableRegistry[row.table]
+		spec, ok := personmerge.Lookup(row.table)
 		if !ok {
 			return false, fmt.Errorf("validate person merge packet: unregistered table %q", row.table)
 		}
@@ -1657,7 +1658,7 @@ type personMergePacketRow struct {
 // journal, but remain in snapshot_blob with their full historical contents.
 func personMergeSnapshotRowsComplete(
 	ctx context.Context,
-	tx *sql.Tx, snapshot personMergeSnapshot, packetRows []personMergePacketRow,
+	tx *sql.Tx, snapshot personmerge.Snapshot, packetRows []personMergePacketRow,
 ) (bool, error) {
 	lineagePeople := make(map[int64]struct{}, len(snapshot.Persons))
 	for _, person := range snapshot.Persons {
@@ -1694,7 +1695,7 @@ func personMergeSnapshotRowsComplete(
 
 func personMergeSnapshotRowPresent(
 	ctx context.Context,
-	tx *sql.Tx, row personMergeSnapshotRow, journal personMergePacketRow, hasJournal bool,
+	tx *sql.Tx, row personmerge.Row, journal personMergePacketRow, hasJournal bool,
 ) (bool, error) {
 	if hasJournal && journal.action == "deleted_snapshot" {
 		return true, nil
@@ -1729,7 +1730,7 @@ func personMergeSnapshotRowPresent(
 			if !errors.Is(err, sql.ErrNoRows) {
 				return false, fmt.Errorf("validate snapshot person merge dependency: %w", err)
 			}
-		case personMergeReviewCandidatesTableName:
+		case personmerge.ReviewCandidatesTableName:
 			id, ok, err := personMergeSnapshotSingleIntegerKey(key, "id")
 			if err != nil {
 				return false, err
@@ -1748,7 +1749,7 @@ func personMergeSnapshotRowPresent(
 				return false, fmt.Errorf("validate snapshot review candidate dependency: %w", err)
 			}
 		default:
-			spec, ok := personMergeTableRegistry[row.TableName]
+			spec, ok := personmerge.Lookup(row.TableName)
 			if !ok {
 				return false, fmt.Errorf("validate person merge snapshot: unregistered table %q", row.TableName)
 			}
@@ -1772,14 +1773,14 @@ func personMergeSnapshotRowPresent(
 
 func personMergeSnapshotDependenciesComplete(
 	ctx context.Context,
-	tx *sql.Tx, row personMergeSnapshotRow, lineagePeople map[int64]struct{},
+	tx *sql.Tx, row personmerge.Row, lineagePeople map[int64]struct{},
 ) (bool, error) {
-	spec, ok := personMergeTableRegistry[row.TableName]
+	spec, ok := personmerge.Lookup(row.TableName)
 	if !ok {
 		return false, fmt.Errorf("validate person merge snapshot dependencies: unregistered table %q", row.TableName)
 	}
 	for _, reference := range spec.PersonReferences {
-		if reference.Kind == personMergeReferencePolymorphic &&
+		if reference.Kind == personmerge.Polymorphic &&
 			personSplitSnapshotRowText(row, reference.KindColumn) != reference.KindValue {
 			continue
 		}
@@ -1801,11 +1802,11 @@ func personMergeSnapshotDependenciesComplete(
 		{table: "relationship_types", column: "relationship_type_id"},
 		{table: "attribute_definitions", column: "definition_id"},
 	} {
-		usesCatalog := (row.TableName == personRelationshipsTableName &&
+		usesCatalog := (row.TableName == personmerge.PersonRelationshipsTableName &&
 			catalog.table == "relationship_types") ||
-			((row.TableName == personAttributeValuesTableName ||
+			((row.TableName == personmerge.PersonAttributeValuesTableName ||
 				row.TableName == "organization_attribute_values" ||
-				row.TableName == personMergeReviewCandidatesTableName) &&
+				row.TableName == personmerge.ReviewCandidatesTableName) &&
 				catalog.table == "attribute_definitions")
 		if !usesCatalog {
 			continue
@@ -1823,31 +1824,31 @@ func personMergeSnapshotDependenciesComplete(
 	dependencies := map[string][]struct {
 		column, table string
 	}{
-		personRelationshipsTableName:       {{"relationship_type_id", "relationship_types"}},
-		personRelationshipReviewsTableName: {{"accepted_relationship_id", personRelationshipsTableName}},
-		personAttributeValuesTableName:     {{"definition_id", "attribute_definitions"}},
+		personmerge.PersonRelationshipsTableName:       {{"relationship_type_id", "relationship_types"}},
+		personmerge.PersonRelationshipReviewsTableName: {{"accepted_relationship_id", personmerge.PersonRelationshipsTableName}},
+		personmerge.PersonAttributeValuesTableName:     {{"definition_id", "attribute_definitions"}},
 		"organization_attribute_values": {
 			{"organization_id", "organizations"}, {"definition_id", "attribute_definitions"},
 		},
-		personMergeReviewCandidatesTableName: {
+		personmerge.ReviewCandidatesTableName: {
 			{"merge_id", "selected_person_merges"},
 			{"definition_id", "attribute_definitions"},
-			{"survivor_value_id", personAttributeValuesTableName},
-			{"absorbed_value_id", personAttributeValuesTableName},
-			{"resolution_value_id", personAttributeValuesTableName},
+			{"survivor_value_id", personmerge.PersonAttributeValuesTableName},
+			{"absorbed_value_id", personmerge.PersonAttributeValuesTableName},
+			{"resolution_value_id", personmerge.PersonAttributeValuesTableName},
 		},
 		"identity_match_candidate_redirects": {
-			{"retired_candidate_id", identityMatchCandidatesTableName},
-			{"surviving_candidate_id", identityMatchCandidatesTableName},
+			{"retired_candidate_id", personmerge.IdentityMatchCandidatesTableName},
+			{"surviving_candidate_id", personmerge.IdentityMatchCandidatesTableName},
 		},
-		identityMatchCandidateSourcesTableName: {
-			{"candidate_id", identityMatchCandidatesTableName}, {sourceIDColumnName, "sources"},
+		personmerge.IdentityMatchCandidateSourcesTableName: {
+			{"candidate_id", personmerge.IdentityMatchCandidatesTableName}, {sourceIDColumnName, "sources"},
 		},
-		identityMatchEvidenceTableName: {
-			{"candidate_id", identityMatchCandidatesTableName},
+		personmerge.IdentityMatchEvidenceTableName: {
+			{"candidate_id", personmerge.IdentityMatchCandidatesTableName},
 		},
-		identityMatchEvidenceSourcesTableName: {
-			{"evidence_id", identityMatchEvidenceTableName}, {sourceIDColumnName, "sources"},
+		personmerge.IdentityMatchEvidenceSourcesTableName: {
+			{"evidence_id", personmerge.IdentityMatchEvidenceTableName}, {sourceIDColumnName, "sources"},
 		},
 		"employments": {
 			{"organization_id", "organizations"}, {"address_id", "organization_addresses"},
@@ -1864,7 +1865,7 @@ func personMergeSnapshotDependenciesComplete(
 		}
 	}
 
-	if row.TableName == identityMatchCandidatesTableName {
+	if row.TableName == personmerge.IdentityMatchCandidatesTableName {
 		for _, side := range []string{"left", "right"} {
 			kind := personSplitSnapshotRowText(row, side+"_kind")
 			id, present := personMergeSnapshotIntegerColumn(row, side+"_id")
@@ -1874,7 +1875,7 @@ func personMergeSnapshotDependenciesComplete(
 			table := map[string]string{
 				"person": "persons", "participant": "participants",
 				"observation":   "participant_contact_observations",
-				"contact_point": personContactPointsTableName,
+				"contact_point": personmerge.PersonContactPointsTableName,
 			}[kind]
 			if table == "" {
 				return false, nil
@@ -1890,7 +1891,7 @@ func personMergeSnapshotDependenciesComplete(
 			}
 		}
 	}
-	for _, table := range []string{personContactPointsTableName, identityMatchCandidatesTableName} {
+	for _, table := range []string{personmerge.PersonContactPointsTableName, personmerge.IdentityMatchCandidatesTableName} {
 		if row.TableName != table {
 			continue
 		}
@@ -1941,7 +1942,7 @@ func personMergeSnapshotCatalogIDPreserved(
 	return destinationID == sourceID, nil
 }
 
-func personMergeSnapshotIntegerColumn(row personMergeSnapshotRow, name string) (int64, bool) {
+func personMergeSnapshotIntegerColumn(row personmerge.Row, name string) (int64, bool) {
 	for _, column := range row.Columns {
 		if column.Name == name && column.Value.Integer != nil {
 			return *column.Value.Integer, true
@@ -1951,7 +1952,7 @@ func personMergeSnapshotIntegerColumn(row personMergeSnapshotRow, name string) (
 }
 
 func personMergeSnapshotSingleIntegerKey(encoded, name string) (int64, bool, error) {
-	var key []personMergeSnapshotColumn
+	var key []personmerge.Column
 	if err := json.Unmarshal([]byte(encoded), &key); err != nil {
 		return 0, false, fmt.Errorf("decode person merge snapshot row key: %w", err)
 	}
@@ -2064,7 +2065,7 @@ func reconcileSubsetCommunicationServices(ctx context.Context, tx *sql.Tx, inclu
 				where: `participant_id IN (SELECT id FROM participants)`,
 			},
 			subsetServiceReference{
-				table: identityMatchCandidatesTableName,
+				table: personmerge.IdentityMatchCandidatesTableName,
 				where: subsetSourceIdentityMatchCandidateWhere,
 			},
 		)
@@ -2282,7 +2283,7 @@ func copySubsetRelationships(ctx context.Context, tx *sql.Tx) error {
 	// that predates it has no column to read, and its rows carry no resource.
 	edgeResourceUID, err := sourceColumnExpression(
 		ctx,
-		tx, personRelationshipsTableName, "source_resource_uid", "edge")
+		tx, personmerge.PersonRelationshipsTableName, "source_resource_uid", "edge")
 	if err != nil {
 		return err
 	}
@@ -2503,23 +2504,23 @@ func copyStructuredProfiles(ctx context.Context, tx *sql.Tx) (int64, error) {
 			return 0, fmt.Errorf("copy observation room support: %w", err)
 		}
 	}
-	hasCandidates, err := sourceTableExists(ctx, tx, identityMatchCandidatesTableName)
+	hasCandidates, err := sourceTableExists(ctx, tx, personmerge.IdentityMatchCandidatesTableName)
 	if err != nil {
 		return 0, fmt.Errorf("check identity match candidate schema: %w", err)
 	}
 	if hasCandidates {
 		if err := copyByNameWithCommunicationServiceMap(
 			ctx,
-			tx, identityMatchCandidatesTableName, subsetSourceIdentityMatchCandidateWhere,
+			tx, personmerge.IdentityMatchCandidatesTableName, subsetSourceIdentityMatchCandidateWhere,
 		); err != nil {
 			return 0, fmt.Errorf("copy identity_match_candidates: %w", err)
 		}
-		hasEvidence, err := sourceTableExists(ctx, tx, identityMatchEvidenceTableName)
+		hasEvidence, err := sourceTableExists(ctx, tx, personmerge.IdentityMatchEvidenceTableName)
 		if err != nil {
 			return 0, fmt.Errorf("check identity match evidence schema: %w", err)
 		}
 		if hasEvidence {
-			if _, err := copyByName(ctx, tx, identityMatchEvidenceTableName,
+			if _, err := copyByName(ctx, tx, personmerge.IdentityMatchEvidenceTableName,
 				`candidate_id IN (SELECT id FROM identity_match_candidates)`); err != nil {
 				return 0, fmt.Errorf("copy identity_match_evidence: %w", err)
 			}
@@ -2531,11 +2532,11 @@ func copyStructuredProfiles(ctx context.Context, tx *sql.Tx) (int64, error) {
 			ownerKey   string
 		}{
 			{
-				table: identityMatchCandidateSourcesTableName, ownerTable: identityMatchCandidatesTableName,
+				table: personmerge.IdentityMatchCandidateSourcesTableName, ownerTable: personmerge.IdentityMatchCandidatesTableName,
 				ownerKey: "candidate_id",
 			},
 			{
-				table: identityMatchEvidenceSourcesTableName, ownerTable: identityMatchEvidenceTableName,
+				table: personmerge.IdentityMatchEvidenceSourcesTableName, ownerTable: personmerge.IdentityMatchEvidenceTableName,
 				ownerKey: "evidence_id",
 			},
 		}
@@ -2629,7 +2630,7 @@ var vcardMappingOwnerTables = map[string]struct{}{
 	"participants": {}, "persons": {}, "person_names": {}, "person_contact_points": {},
 	"person_addresses": {}, "person_dates": {}, "person_categories": {},
 	"person_media": {}, "person_attribute_values": {}, "employments": {},
-	personRelationshipsTableName: {}, "person_relationship_reviews": {},
+	personmerge.PersonRelationshipsTableName: {}, "person_relationship_reviews": {},
 }
 
 // releaseVCardMappingsToMissingOwners drops, from every copied envelope, the
