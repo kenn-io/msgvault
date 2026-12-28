@@ -861,23 +861,18 @@ func (s *Server) operationVisualAdvertisement(ctx context.Context) (bool, []oper
 	if err != nil || status.Generation.State == store.VisualGenerationRetired {
 		return true, []operations.ActionID{}
 	}
-	switch {
-	case !status.Generation.Consented:
-		if build != nil {
-			return true, []operations.ActionID{operations.ActionVisualBuild}
-		}
-	case status.Generation.State == store.VisualGenerationBuilding:
-		if run != nil {
-			return true, []operations.ActionID{operations.ActionVisualResume}
-		}
-	case status.Generation.State == store.VisualGenerationActive:
-		complete := status.ReconciliationComplete && status.JournalLag == 0 && status.Stale == 0 &&
-			status.Converged == status.ConvergenceTotal
-		if !complete && run != nil {
-			return true, []operations.ActionID{operations.ActionVisualResume}
-		}
+	actions := []operations.ActionID{}
+	generation := status.Generation
+	if !generation.Consented && build != nil {
+		actions = append(actions, operations.ActionVisualBuild)
 	}
-	return true, []operations.ActionID{}
+	complete := status.ReconciliationComplete && status.JournalLag == 0 && status.Stale == 0 &&
+		status.Converged == status.ConvergenceTotal
+	if run != nil && (generation.Consented || generation.ConsentPolicyFingerprint != "") &&
+		(generation.State == store.VisualGenerationBuilding || (generation.State == store.VisualGenerationActive && !complete)) {
+		actions = append(actions, operations.ActionVisualResume)
+	}
+	return true, actions
 }
 
 func operationRelatedStatus(kind operations.Kind) *operations.RelatedStatusID {

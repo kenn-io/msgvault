@@ -34,6 +34,7 @@ import (
 	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/parquettest"
@@ -93,7 +94,9 @@ func TestSetupVisualConsentMatchesCurrentGenerationAndManifest(t *testing.T) {
 	changedFingerprint, err := policy.Fingerprint(changed)
 	require.NoError(err)
 	changedFingerprint = c.Vector.MultimodalPolicyFingerprint(changedFingerprint)
-	vf := &visualFeatures{Archive: st, Generation: generation, PolicyFingerprint: changedFingerprint}
+	vf := &visualFeatures{Archive: st, Generation: generation, PolicyFingerprint: changedFingerprint,
+		Reconciler: newVectorInitVisualReconciler(t, st, generation.ID, "visual-test/consent"),
+	}
 	require.ErrorContains(requireVisualConsent(t.Context(), vf), "changed since you consented")
 	require.NoError(st.ConsentVisualGeneration(t.Context(), generation.ID, changedFingerprint))
 	require.NoError(requireVisualConsent(t.Context(), vf))
@@ -461,7 +464,7 @@ func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 			require.NoError(t, err)
 			assert.Len(t, response.Results, 2)
 
-			srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: st}, Logger: testDiscardLogger()})
+			srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, OperationHistoryReader: st, Store: &storeAPIAdapter{store: st}, Logger: testDiscardLogger()})
 			sched := scheduler.New(nil)
 			t.Cleanup(func() {
 				assert.NoError(t, srv.Shutdown(context.WithoutCancel(ctx)))
@@ -480,6 +483,12 @@ func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 				Filename: "attached.png", MIMEType: "image/png", StoragePath: attachment[:2] + "/" + attachment, ContentHash: attachment,
 				Size: int64(len(opener[attachment])), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceMIMEDisposition, SourcePartKey: "part:2",
 			}))
+			status := httptest.NewRecorder()
+			srv.Router().ServeHTTP(status, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/operations/status", nil))
+			require.Equal(t, http.StatusOK, status.Code)
+			var body api.OperationStatusResponse
+			require.NoError(t, json.Unmarshal(status.Body.Bytes(), &body))
+			assert.Equal(t, []operations.ActionID{operations.ActionVisualBuild, operations.ActionVisualResume}, body.Lanes[6].SupportedActions)
 			require.NoError(t, sched.TriggerJob("multimodal-attachments"))
 			require.Equal(t, 3, documentRequests)
 			response, err = search.Search(ctx, visual.SearchQuery{Text: "beach at sunset", Limit: 5})

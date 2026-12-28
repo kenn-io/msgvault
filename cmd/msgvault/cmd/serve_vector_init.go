@@ -345,12 +345,9 @@ func requireVisualConsent(ctx context.Context, vf *visualFeatures) error {
 		return errors.New("visual generation requires explicit hosted-processing consent")
 	}
 	if generation.ConsentPolicyFingerprint == vf.PolicyFingerprint {
-		if vf.Reconciler != nil {
-			return vf.Reconciler.IncludeInlinePhotos(ctx, vf.PolicyFingerprint)
-		}
-		return nil
+		return vf.Reconciler.IncludeInlinePhotos(ctx, vf.PolicyFingerprint)
 	}
-	if vf.ProviderFingerprint == "" || generation.ConsentPolicyFingerprint != vf.ProviderFingerprint || !vf.Reconciler.StandaloneOnly() {
+	if generation.ConsentPolicyFingerprint != vf.ProviderFingerprint {
 		return errors.New("the provider settings changed since you consented; run `msgvault multimodal build --yes` to consent again")
 	}
 	return nil

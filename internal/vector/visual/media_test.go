@@ -146,6 +146,15 @@ func TestInspectMediaInlinePhotos(t *testing.T) {
 			assert.Equal(t, tc.want == "", got.Eligible)
 		})
 	}
+	t.Run("video only", func(t *testing.T) {
+		photo := occurrenceWithRole(store.AttachmentRoleInline)
+		photo.RoleSource = store.AttachmentRoleSourceMIMEDisposition
+		policy := fullyAuthorizedPolicy()
+		policy.IncludeImages = false
+		got, err := InspectMedia(t.Context(), memoryOpener{openErr: ErrContentUnavailable}, photo, policy)
+		require.NoError(t, err)
+		assert.Equal(t, ReasonRoleIneligible, got.Reason)
+	})
 	remote := occurrenceWithRole(store.AttachmentRoleInline)
 	remote.RoleSource = store.AttachmentRoleSourceImporterSemantics
 	got, err := InspectMedia(t.Context(), memoryOpener{data: encodedPNG(t, 640, 480)}, remote, fullyAuthorizedPolicy())

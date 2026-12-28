@@ -125,7 +125,9 @@ func (s *Store) ListVisualCandidates(
 			page.Counts.IneligibleOccurrences++
 			continue
 		}
-		page.Counts.StandaloneOccurrences++
+		if candidate.Role == AttachmentRoleStandalone {
+			page.Counts.StandaloneOccurrences++
+		}
 		hash, ok := canonicalVisualBlobHash(contentHash, storagePath)
 		if !ok {
 			page.Counts.UnavailableOccurrences++

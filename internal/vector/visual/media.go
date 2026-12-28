@@ -119,7 +119,8 @@ func InspectMedia(
 	if occurrence.Role == store.AttachmentRoleUnknown || !store.AuthoritativeVisualRoleSource(occurrence.RoleSource) {
 		return Eligibility{Reason: ReasonRoleUnknown}, nil
 	}
-	if !store.EligibleVisualRole(occurrence.Role, occurrence.RoleSource) {
+	if !store.EligibleVisualRole(occurrence.Role, occurrence.RoleSource) ||
+		(occurrence.Role == store.AttachmentRoleInline && !policy.IncludeImages) {
 		return Eligibility{Reason: ReasonRoleIneligible}, nil
 	}
 	hash := strings.ToLower(occurrence.BlobHash)

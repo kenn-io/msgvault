@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -67,7 +67,8 @@ type Reconciler struct {
 	opener  StreamOpener
 	config  ReconcileConfig
 
-	standaloneOnly     atomic.Bool
+	scopeMu            sync.Mutex
+	standaloneOnly     bool
 	scanStandaloneOnly bool
 	// scanCursor resumes FullReconcile's bounded candidate scan across
 	// passes so each pass advances the frontier instead of rescanning (and
@@ -197,31 +198,34 @@ func NewReconciler(archive *store.Store, opener StreamOpener, config ReconcileCo
 	if config.Now == nil {
 		config.Now = func() time.Time { return time.Now().UTC() }
 	}
-	r := &Reconciler{archive: archive, opener: opener, config: config}
-	r.standaloneOnly.Store(config.StandaloneOnly)
-	return r, nil
+	return &Reconciler{archive: archive, opener: opener, config: config, standaloneOnly: config.StandaloneOnly}, nil
 }
 
-func (r *Reconciler) StandaloneOnly() bool {
-	return r.standaloneOnly.Load()
+func (r *Reconciler) attachmentsOnly() bool {
+	r.scopeMu.Lock()
+	defer r.scopeMu.Unlock()
+	return r.standaloneOnly
 }
 
 func (r *Reconciler) listCandidates(ctx context.Context, filter store.VisualCandidateFilter) (store.VisualCandidatePage, error) {
-	filter.StandaloneOnly = r.StandaloneOnly()
+	filter.StandaloneOnly = r.attachmentsOnly()
 	return r.archive.ListVisualCandidates(ctx, filter)
 }
 
 // IncludeInlinePhotos restarts even a partially completed scan when consent
 // expands without a change to the attachment journal's baseline.
 func (r *Reconciler) IncludeInlinePhotos(ctx context.Context, policy string) error {
-	if !r.StandaloneOnly() {
+	r.scopeMu.Lock()
+	defer r.scopeMu.Unlock()
+	if !r.standaloneOnly {
 		return nil
 	}
-	if _, err := r.archive.SyncVisualGenerationCapabilityFingerprint(ctx, r.config.GenerationID, r.config.ConsumerKey, policy); err != nil {
-		return err
+	r.standaloneOnly = false
+	_, err := r.archive.SyncVisualGenerationCapabilityFingerprint(ctx, r.config.GenerationID, r.config.ConsumerKey, policy)
+	if err != nil {
+		r.standaloneOnly = true
 	}
-	r.standaloneOnly.Store(false)
-	return nil
+	return err
 }
 
 // otherWorkersActive reports whether any unexpired claim exists beyond the
@@ -252,7 +256,7 @@ func (r *Reconciler) FullReconcile(ctx context.Context) (ReconcileResult, error)
 	if err != nil {
 		return ReconcileResult{}, err
 	}
-	standaloneOnly := r.StandaloneOnly()
+	standaloneOnly := r.attachmentsOnly()
 	if consumer.BaselineSequence != r.scanBaseline || standaloneOnly != r.scanStandaloneOnly {
 		r.scanStandaloneOnly = standaloneOnly
 		r.scanCursor = 0
@@ -314,6 +318,12 @@ func (r *Reconciler) FullReconcile(ctx context.Context) (ReconcileResult, error)
 	} else if busy {
 		// Another worker still holds claims; leave the baseline open so its
 		// work is re-scheduled if it dies, and let a later pass complete.
+		return result, nil
+	}
+	// Keep opt-in from reopening the scan between the scope check and completion.
+	r.scopeMu.Lock()
+	defer r.scopeMu.Unlock()
+	if standaloneOnly != r.standaloneOnly {
 		return result, nil
 	}
 	if !consumer.ReconciliationComplete {
