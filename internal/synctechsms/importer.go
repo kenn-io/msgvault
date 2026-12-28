@@ -350,7 +350,7 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 		// the IDs earlier imports gave them.
 		srcIDPart = mmsPartsText(mms, true)
 	}
-	msgID := stableID("mms", srcIDPart, mms.Timestamp.String(), sortedKey(participantIDs))
+	msgID := stableID("mms", srcIDPart, recordTime(mms.Timestamp, mms.RawAttrs), sortedKey(participantIDs))
 	var preloaded *store.StoredMessage
 	if mms.MessageID.String == "" {
 		msgID, preloaded, err = i.resolveMMSKey(ctx, sourceID, mms, srcIDPart, participantIDs, senderID, ownerID, batch)
@@ -429,7 +429,7 @@ func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, t
 	keySender := cmp.Or(senderID, ownerID)
 	senderKey := strconv.FormatInt(keySender, 10)
 	ids := func(text string) []string {
-		parts := []string{"mms", text, mms.Timestamp.String(), sortedKey(participantIDs)}
+		parts := []string{"mms", text, recordTime(mms.Timestamp, mms.RawAttrs), sortedKey(participantIDs)}
 		return []string{stableID(parts...), stableID(append(parts, senderKey)...)}
 	}
 	keys := ids(text)
@@ -454,7 +454,7 @@ func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, t
 
 func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call, batch *recordBatch) (*store.MessagePersistData, bool, error) {
 	remoteAddress := callParticipantAddress(call)
-	msgID := stableID("call", remoteAddress, call.Timestamp.String(), fmt.Sprint(call.Type), strconv.Itoa(call.DurationSeconds))
+	msgID := stableID("call", remoteAddress, recordTime(call.Timestamp, call.RawAttrs), fmt.Sprint(call.Type), strconv.Itoa(call.DurationSeconds))
 	if batch.keys[msgID] {
 		if err := batch.flush(ctx, i.store); err != nil {
 			return nil, false, err
@@ -648,8 +648,15 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 				continue
 			}
 			identity := i.mmsAttachmentIdentity(part, index)
-			state, reason := i.leftOut(part)
-			skipped := state != ""
+			if part.Damaged {
+				if !slices.ContainsFunc(refs, func(ref store.AttachmentRef) bool {
+					return ref.SourcePartKey == identity.SourcePartKey && (ref.ContentHash != "" || ref.State == attachmentpolicy.StateUnavailable)
+				}) {
+					return false, nil
+				}
+				continue
+			}
+			skipped := i.tooLarge(part)
 			if !skipped {
 				hash := sha256.Sum256(part.Data)
 				identity.ContentHash = hex.EncodeToString(hash[:])
@@ -657,7 +664,7 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 			found := false
 			for _, ref := range refs {
 				if ref.SourcePartKey == identity.SourcePartKey && ref.Filename == identity.Filename && ref.MimeType == identity.MIMEType && int64(ref.Size) == identity.Size && ref.ContentHash == identity.ContentHash {
-					found = !skipped || (ref.State == state && ref.SkipReason == reason)
+					found = !skipped || (ref.State == attachmentpolicy.StateSkipped && ref.SkipReason == attachmentpolicy.SkipSizeCap)
 					break
 				}
 			}
@@ -914,7 +921,7 @@ func callTypeLabel(t CallType) string {
 
 func (i *Importer) mmsAttachmentIdentity(part MMSPart, index int) store.AttachmentWrite {
 	key := fmt.Sprintf("synctech:mms:%d", index)
-	if state, _ := i.leftOut(part); state != "" {
+	if i.tooLarge(part) {
 		key += ":skipped"
 	}
 	return store.AttachmentWrite{
@@ -931,19 +938,6 @@ func (i *Importer) tooLarge(part MMSPart) bool {
 		limit = DefaultMaxAttachmentBytes
 	}
 	return int64(len(part.Data)) > limit
-}
-
-// leftOut returns the state and reason of a part whose file cannot be
-// archived, or an empty state.
-func (i *Importer) leftOut(part MMSPart) (attachmentpolicy.DownloadState, attachmentpolicy.SkipReason) {
-	switch {
-	case part.Damaged:
-		return attachmentpolicy.StateUnavailable, attachmentpolicy.SkipSourceUnavailable
-	case i.tooLarge(part):
-		return attachmentpolicy.StateSkipped, attachmentpolicy.SkipSizeCap
-	default:
-		return "", ""
-	}
 }
 
 func (i *Importer) attachmentLabel(mms MMS) string {
@@ -988,17 +982,34 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 	if err := i.store.DB().QueryRowContext(ctx, i.store.Rebind(`SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?`), sourceID, sourceMessageID).Scan(&messageID); err != nil {
 		return 0, fmt.Errorf("lookup MMS message for attachments: %w", err)
 	}
-	kind := ""
-	if slices.ContainsFunc(mms.Parts, i.tooLarge) {
-		kind = store.SynctechAttachmentsTooLarge
-	} else if slices.ContainsFunc(mms.Parts, func(p MMSPart) bool { return p.Damaged }) {
-		kind = store.SynctechAttachmentsDamaged
+	refs, err := i.store.MessageMIMEAttachmentsContext(ctx, messageID)
+	if err != nil {
+		return 0, err
 	}
-	if kind != "" {
-		if err := i.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
-			SyncRunID: i.syncID, SourceMessageID: sourceMessageID, Phase: "ingest", Status: store.SyncRunItemStatusError,
-			ErrorKind: kind, ErrorMessage: i.attachmentLabel(mms),
-		}); err != nil {
+	stored := make(map[string]bool)
+	placeholder := false
+	for _, ref := range refs {
+		stored[ref.SourcePartKey] = ref.ContentHash != ""
+		placeholder = placeholder || ref.State == attachmentpolicy.StateUnavailable
+	}
+	item := store.SyncRunItem{
+		SyncRunID: i.syncID, SourceMessageID: sourceMessageID, Phase: "ingest", Status: store.SyncRunItemStatusError,
+		ErrorMessage: i.attachmentLabel(mms),
+	}
+	if slices.ContainsFunc(mms.Parts, i.tooLarge) {
+		item.ErrorKind = store.SynctechAttachmentsTooLarge
+	}
+	for idx, part := range mms.Parts {
+		if item.ErrorKind == "" && part.Damaged && !stored[i.mmsAttachmentIdentity(part, idx).SourcePartKey] {
+			item.ErrorKind = store.SynctechAttachmentsDamaged
+		}
+	}
+	if item.ErrorKind == "" {
+		// This backup has every file that an earlier one had damaged.
+		item.Status, item.ErrorMessage = store.SyncRunItemStatusResolved, ""
+	}
+	if item.ErrorKind != "" || placeholder {
+		if err := i.store.RecordSyncRunItemContext(ctx, item); err != nil {
 			return 0, err
 		}
 	}
@@ -1010,8 +1021,17 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 		identity := i.mmsAttachmentIdentity(part, idx)
 		identity.Role = store.AttachmentRoleStandalone
 		identity.RoleSource = store.AttachmentRoleSourceImporterSemantics
-		if state, reason := i.leftOut(part); state != "" {
-			identity.State, identity.SkipReason = state, reason
+		if part.Damaged {
+			// The intact file has the same key, so it replaces this record, and
+			// a file from an earlier backup stays.
+			identity.State, identity.SkipReason = attachmentpolicy.StateUnavailable, attachmentpolicy.SkipSourceUnavailable
+			if err := i.store.UpsertAttachmentRecordPreservingStored(ctx, messageID, identity); err != nil {
+				return count, fmt.Errorf("mark damaged attachment: %w", err)
+			}
+			continue
+		}
+		if i.tooLarge(part) {
+			identity.State, identity.SkipReason = attachmentpolicy.StateSkipped, attachmentpolicy.SkipSizeCap
 			if err := i.store.UpsertAttachmentRecord(ctx, messageID, identity); err != nil {
 				return count, fmt.Errorf("mark skipped attachment: %w", err)
 			}

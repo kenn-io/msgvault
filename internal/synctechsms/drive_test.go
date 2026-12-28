@@ -56,12 +56,13 @@ func TestDriveImportContinuesPastBadFiles(t *testing.T) {
 	client := &fakeDrive{contents: map[string]string{}}
 	client.add("undownloadable.xml", "")
 	client.add("garbage.zip", "not a ZIP file")
+	client.add("no-root.xml", "<?xml version='1.0'?><sms")
 	client.add("truncated.xml", `<smses><sms address="+15551234567" date="1717214400000" type="1" body="saved" /><sms addr`)
 	client.add("good.xml", `<smses><sms address="+15551234567" date="1717214500000" type="1" body="newer" /></smses>`)
 	imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
 
 	summary, err := imp.ImportDriveFolder(t.Context(), client, src.ID, "folder", "1m", t.TempDir())
-	for _, name := range []string{"undownloadable.xml", "garbage.zip", "truncated.xml"} {
+	for _, name := range []string{"undownloadable.xml", "garbage.zip", "no-root.xml", "truncated.xml"} {
 		require.ErrorContains(t, err, name)
 	}
 	assert.NotContains(t, err.Error(), "good.xml")
@@ -74,7 +75,7 @@ func TestDriveImportContinuesPastBadFiles(t *testing.T) {
 	client.downloads = nil
 	_, err = imp.ImportDriveFolder(t.Context(), client, src.ID, "folder", "1m", t.TempDir())
 	require.Error(t, err)
-	assert.Equal(t, []string{"undownloadable.xml", "garbage.zip", "truncated.xml"}, client.downloads)
+	assert.Equal(t, []string{"undownloadable.xml", "garbage.zip", "no-root.xml", "truncated.xml"}, client.downloads)
 	assertMessageCount(t, st, 2)
 }
 
