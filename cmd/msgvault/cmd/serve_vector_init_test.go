@@ -726,7 +726,7 @@ func startVisualHTTPServer(t *testing.T, name string, configure func(*visualFeat
 	})
 	srv := api.NewServerWithOptions(api.ServerOptions{
 		Config: c, Store: &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler),
-		VectorStatus: api.VectorStatusInitializing,
+		VectorStatus: api.VectorStatusInitializing, OperationHistoryReader: st,
 	})
 	sched := scheduler.New(nil)
 	handle := startVectorInit(testCtx, st, "/tmp/msgvault.db", nil, srv, sched)
@@ -737,6 +737,41 @@ func startVisualHTTPServer(t *testing.T, name string, configure func(*visualFeat
 		handle.CloseFeatures(testDiscardLogger())
 	})
 	return srv, st
+}
+
+func TestVisualHTTPChangedHostedPolicyOffersBuild(t *testing.T) {
+	srv, _ := startVisualHTTPServer(t, "changed-policy", func(vf *visualFeatures) {
+		vf.PolicyFingerprint = "new-policy"
+		require.NoError(t, vf.Archive.ConsentVisualGeneration(t.Context(), vf.Generation.ID, "old-policy"))
+		_, err := vf.Archive.ActivateVisualGeneration(t.Context(), vf.Generation.ID, 0)
+		require.NoError(t, err)
+	})
+	router := srv.Router()
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/multimodal/status", nil))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var status visual.Status
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &status))
+	assert.Equal(t, store.VisualGenerationActive, status.Generation.State)
+	assert.False(t, status.Generation.Consented)
+
+	response = httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/operations/status", nil))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var body api.OperationStatusResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	assert.Equal(t, []operations.ActionID{operations.ActionVisualBuild}, body.Lanes[6].SupportedActions)
+}
+
+func TestRequireVisualConsentBuiltinAfterPolicyChange(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	generation, err := st.EnsureVisualGeneration(t.Context(), store.VisualGenerationSpec{
+		Fingerprint: "local-photos", Model: "local", Dimension: 1024,
+	})
+	require.NoError(t, err)
+	require.NoError(t, st.ConsentVisualGeneration(t.Context(), generation.ID, "old-policy"))
+	vf := &visualFeatures{Archive: st, Generation: generation, PolicyFingerprint: "new-policy", Provider: &visual.BuiltinProvider{}}
+	require.NoError(t, requireVisualConsent(t.Context(), vf))
 }
 
 func TestVisualHTTPBuildConsent(t *testing.T) {

@@ -436,7 +436,7 @@ func TestOperationStatusAdvertisesOnlySafeTypedActions(t *testing.T) {
 	srv.SetVisualOperations(func(context.Context, operations.PassScope) error { return nil }, func(context.Context, operations.PassScope) error { return nil },
 		nil, func(context.Context, bool) (visual.Status, error) {
 			return visual.Status{
-				Generation:             store.VisualGeneration{State: store.VisualGenerationActive},
+				Generation:             store.VisualGeneration{State: store.VisualGenerationActive, Consented: true},
 				ReconciliationComplete: true, JournalLag: 1,
 			}, nil
 		}, nil)
@@ -447,7 +447,7 @@ func TestOperationStatusAdvertisesOnlySafeTypedActions(t *testing.T) {
 	srv.SetVisualOperations(func(context.Context, operations.PassScope) error { return nil }, func(context.Context, operations.PassScope) error { return nil },
 		nil, func(context.Context, bool) (visual.Status, error) {
 			return visual.Status{
-				Generation:             store.VisualGeneration{State: store.VisualGenerationActive},
+				Generation:             store.VisualGeneration{State: store.VisualGenerationActive, Consented: true},
 				ReconciliationComplete: true, Converged: 2, ConvergenceTotal: 2,
 			}, nil
 		}, nil)

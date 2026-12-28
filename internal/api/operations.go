@@ -858,25 +858,24 @@ func (s *Server) operationVisualAdvertisement(ctx context.Context) (bool, []oper
 		return false, []operations.ActionID{}
 	}
 	status, err := statusFn(ctx, false)
-	if err != nil {
+	if err != nil || status.Generation.State == store.VisualGenerationRetired {
 		return true, []operations.ActionID{}
 	}
-	switch status.Generation.State {
-	case store.VisualGenerationBuilding:
-		if status.Generation.Consented && run != nil {
-			return true, []operations.ActionID{operations.ActionVisualResume}
-		}
-		if !status.Generation.Consented && build != nil {
+	switch {
+	case !status.Generation.Consented:
+		if build != nil {
 			return true, []operations.ActionID{operations.ActionVisualBuild}
 		}
-	case store.VisualGenerationActive:
+	case status.Generation.State == store.VisualGenerationBuilding:
+		if run != nil {
+			return true, []operations.ActionID{operations.ActionVisualResume}
+		}
+	case status.Generation.State == store.VisualGenerationActive:
 		complete := status.ReconciliationComplete && status.JournalLag == 0 && status.Stale == 0 &&
 			status.Converged == status.ConvergenceTotal
 		if !complete && run != nil {
 			return true, []operations.ActionID{operations.ActionVisualResume}
 		}
-	case store.VisualGenerationRetired:
-		// Retired generations advertise no action until a new build is configured.
 	}
 	return true, []operations.ActionID{}
 }

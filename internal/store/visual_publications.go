@@ -509,8 +509,7 @@ func (s *Store) PrepareVisualPublication(
 	ctx context.Context,
 	prepared PreparedVisualPublication,
 ) (string, error) {
-	if !prepared.Role.valid() || !prepared.RoleSource.valid() ||
-		!EligibleVisualRole(prepared.Role, prepared.RoleSource) {
+	if !EligibleVisualRole(prepared.Role, prepared.RoleSource) {
 		return "", errors.New("prepared visual publication requires authoritative role")
 	}
 	token, err := newVisualVectorToken()

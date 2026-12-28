@@ -38,7 +38,7 @@ func TestVisualCandidateCatalogUsesMessageScopedOwners(t *testing.T) {
 	assert.Equal(store.VisualOriginalMediaInputKey, page.Candidates[0].Owner.MediaInputKey)
 	assert.Less(page.Candidates[0].RepresentativeAttachmentID,
 		page.Candidates[1].RepresentativeAttachmentID)
-	assert.Equal(int64(3), page.Counts.EligibleRoleOccurrences)
+	assert.Equal(int64(3), page.Counts.StandaloneOccurrences)
 }
 
 func TestVisualCandidateCatalogFailsClosedAndRecoversTrustedCASHash(t *testing.T) {
@@ -66,7 +66,7 @@ func TestVisualCandidateCatalogFailsClosedAndRecoversTrustedCASHash(t *testing.T
 	assert.Equal(hash, page.Candidates[0].Owner.BlobHash)
 	assert.Equal(int64(2), page.Counts.UnknownRoleOccurrences)
 	assert.Zero(page.Counts.IneligibleOccurrences)
-	assert.Equal(int64(3), page.Counts.EligibleRoleOccurrences)
+	assert.Equal(int64(3), page.Counts.StandaloneOccurrences)
 	assert.Equal(int64(1), page.Counts.UnavailableOccurrences)
 }
 

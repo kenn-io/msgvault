@@ -41,10 +41,10 @@ type VisualCandidate struct {
 }
 
 type VisualCandidateCounts struct {
-	EligibleRoleOccurrences int64
-	UnknownRoleOccurrences  int64
-	IneligibleOccurrences   int64
-	UnavailableOccurrences  int64
+	StandaloneOccurrences  int64
+	UnknownRoleOccurrences int64
+	IneligibleOccurrences  int64
+	UnavailableOccurrences int64
 }
 
 type VisualCandidatePage struct {
@@ -124,7 +124,7 @@ func (s *Store) ListVisualCandidates(
 			page.Counts.IneligibleOccurrences++
 			continue
 		}
-		page.Counts.EligibleRoleOccurrences++
+		page.Counts.StandaloneOccurrences++
 		hash, ok := canonicalVisualBlobHash(contentHash, storagePath)
 		if !ok {
 			page.Counts.UnavailableOccurrences++
