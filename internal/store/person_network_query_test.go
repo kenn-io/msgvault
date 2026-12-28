@@ -113,10 +113,20 @@ func TestPersonNetworkLayerQueryProbesAdjacencyIndexes(t *testing.T) {
 			}
 			require.NoError(rows.Err())
 			plan := strings.Join(details, "\n")
+			// SQLite 3.55 reports an index-only lookup as COVERING INDEX, and it
+			// can probe current source edges through the partial unique index.
+			plan = strings.ReplaceAll(plan, "USING COVERING INDEX", "USING INDEX")
 			assert.NotContains(plan, "SCAN person_relationships")
 			assert.NotContains(plan, "SCAN employments")
 			for _, probe := range test.wantProbes {
-				assert.Contains(plan, probe)
+				if probe == "SEARCH relationship USING INDEX idx_person_relationships_source_current_edge (source_person_id=?)" {
+					assert.True(
+						strings.Contains(plan, probe) ||
+							strings.Contains(plan, "SEARCH relationship USING INDEX idx_person_relationships_active_unique (source_person_id=?)"),
+						plan)
+					continue
+				}
+				assert.Contains(plan, strings.ReplaceAll(probe, "USING COVERING INDEX", "USING INDEX"))
 			}
 		})
 	}
