@@ -31,7 +31,6 @@ var (
 	ErrPersonMergeCandidateNotFound = errors.New("person merge candidate not found")
 	ErrPersonSplitRevision          = errors.New("person split revision conflict")
 	ErrPersonSplitIdempotency       = errors.New("person split idempotency conflict")
-	ErrPersonSplitParticipants      = errors.New("invalid person split participants")
 	ErrPersonSplitOwnership         = errors.New("person merge is not owned by source person")
 	ErrPersonSplitReviewed          = errors.New("person merge has accepted review candidates")
 )
@@ -869,9 +868,7 @@ func (s *Store) recordPersonMergePostRowsTx(
 		if !ok {
 			return fmt.Errorf("%w: unregistered merge table %q", personmerge.ErrInvalid, entry.table)
 		}
-		where, args, err := personSplitCurrentRowWhere(spec, personSplitJournalRow{
-			currentRowID: entry.currentID, currentKey: entry.currentKey,
-		})
+		where, args, err := personmerge.CurrentRowWhere(spec, entry.currentID, entry.currentKey)
 		if err != nil {
 			return err
 		}
@@ -885,7 +882,7 @@ func (s *Store) recordPersonMergePostRowsTx(
 			selectColumns = "id, survivor_person_id, state, reviewed_at"
 		}
 		currentRows, err := personmerge.CaptureQuery(ctx, tx, spec,
-			`SELECT `+selectColumns+` FROM `+personSplitIdentifier(entry.table)+` WHERE `+where,
+			`SELECT `+selectColumns+` FROM `+personmerge.QuoteIdentifier(entry.table)+` WHERE `+where,
 			args, absorbedID)
 		if err != nil {
 			return err
@@ -940,7 +937,7 @@ func syncPersonMergeRowPersonRefsTx(
 	}
 	for _, reference := range spec.PersonReferences {
 		if reference.Kind == personmerge.Polymorphic &&
-			personSplitSnapshotRowText(row, reference.KindColumn) != reference.KindValue {
+			personmerge.RowText(row, reference.KindColumn) != reference.KindValue {
 			continue
 		}
 		personID, ok := personmerge.RowInteger(row, reference.IDColumn)
@@ -1545,14 +1542,12 @@ func (s *Store) rebasePriorPersonMergeReferenceBaselinesTx(
 		if !row.currentRowID.Valid && !row.currentRowKey.Valid {
 			continue
 		}
-		where, args, err := personSplitCurrentRowWhere(spec, personSplitJournalRow{
-			currentRowID: row.currentRowID, currentKey: row.currentRowKey,
-		})
+		where, args, err := personmerge.CurrentRowWhere(spec, row.currentRowID, row.currentRowKey)
 		if err != nil {
 			return err
 		}
 		current, err := personmerge.CaptureQuery(ctx, tx, spec,
-			`SELECT * FROM `+personSplitIdentifier(row.table)+` WHERE `+where, args, absorbedID)
+			`SELECT * FROM `+personmerge.QuoteIdentifier(row.table)+` WHERE `+where, args, absorbedID)
 		if err != nil {
 			return err
 		}
