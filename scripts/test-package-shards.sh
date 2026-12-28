@@ -14,6 +14,8 @@
 #
 # Usage: scripts/test-package-shards.sh <package> [shards=4] [tags] [timeout=60m] [suite]
 # TEST_SKIP, a -test.skip pattern, leaves out tests the caller runs elsewhere.
+# TEST_PART=<index>/<count> runs one of several equal parts of the package, so
+# that machines can split it. Every part starts <shards> processes.
 # Mirrors scripts/test-package-shards.ps1, which the Windows lanes use.
 set -euo pipefail
 
@@ -21,6 +23,13 @@ package=${1:?package (e.g. ./internal/store)}
 shard_count=${2:-4}
 tags=${3:-}
 timeout=${4:-60m}
+part=${TEST_PART:-1/1}
+if ! [[ $part =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
+	echo "Invalid TEST_PART: $part" >&2
+	exit 2
+fi
+part_index=${BASH_REMATCH[1]}
+part_count=${BASH_REMATCH[2]}
 
 package_info=$(go list ${tags:+-tags "$tags"} -f '{{.Dir}}{{"\t"}}{{.ImportPath}}' "$package")
 IFS=$'\t' read -r package_dir import_path <<<"$package_info"
@@ -64,12 +73,22 @@ if [ "${#test_names[@]}" -eq 0 ]; then
 	exit 0
 fi
 
-active_shards=$shard_count
+active_shards=$((shard_count * part_count))
 if [ "${#test_names[@]}" -lt "$active_shards" ]; then
 	active_shards=${#test_names[@]}
 fi
 
-echo "Running ${#test_names[@]} tests from $package in $active_shards shards"
+# Deal tests to the shards of every part, then run only this part's shards.
+own_shards=()
+for ((i = part_index - 1; i < active_shards; i += part_count)); do
+	own_shards+=("$i")
+done
+if [ "${#own_shards[@]}" -eq 0 ]; then
+	echo "No tests for part $part of $package"
+	exit 0
+fi
+
+echo "Running part $part of ${#test_names[@]} tests from $package in ${#own_shards[@]} shards"
 
 for ((i = 0; i < active_shards; i++)); do
 	: >"$work/shard-$i.names"
@@ -103,7 +122,7 @@ else
 fi
 
 pids=()
-for ((i = 0; i < active_shards; i++)); do
+for i in "${own_shards[@]}"; do
 	# Test names are Go identifiers: no regex metacharacters to escape.
 	pattern="^($(paste -sd '|' "$work/shard-$i.names"))$"
 	# The time keyword reports the shard's wall clock for its package line
@@ -115,7 +134,7 @@ for ((i = 0; i < active_shards; i++)); do
 			--raw-command -- "$work/test2json" -t -p "$import_path" \
 			"$test_binary" -test.v=test2json -test.shuffle=on "-test.run=$pattern" ${TEST_SKIP:+"-test.skip=$TEST_SKIP"} "-test.timeout=$timeout" >"$work/shard-$i.out" 2>&1; } 2>"$work/shard-$i.time"
 	) &
-	pids+=($!)
+	pids[i]=$!
 done
 
 # Each shard's results end with the package line go test prints, so a reader
@@ -129,7 +148,7 @@ elapsed() {
 mkdir -p "${json%/*}"
 : >"$json"
 failed=0
-for ((i = 0; i < active_shards; i++)); do
+for i in "${own_shards[@]}"; do
 	count=$(( $(wc -l <"$work/shard-$i.names") ))
 	status=0
 	wait "${pids[$i]}" || status=$?

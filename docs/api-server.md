@@ -4371,6 +4371,33 @@ The server is built for local use by default:
 !!! warning
     Exposing the server on a network without authentication gives anyone on that network access to your entire email archive. Keep authentication enabled when binding to non-loopback addresses.
 
+### Use an API key on a shared computer
+
+Without an API key, the daemon cannot tell who sends a request from its own
+computer. It blocks web pages of other sites, but it treats other local
+requests as yours. Another user account can then read and change your archive,
+and can use the daemon to read files that only your account can open. The same
+can apply to requests that arrive through a proxy, an SSH tunnel, or a container
+that shares the computer's network.
+
+If any of these apply to you, set an API key. Create a key file that only you
+can read, next to `config.toml`:
+
+```bash
+(umask 077 && openssl rand -hex 32 > server-api-key)
+```
+
+Then add it to `config.toml` and restart the daemon:
+
+```toml
+[server]
+api_key_file = "server-api-key"
+```
+
+msgvault commands that use this `config.toml` find the key themselves. The Web
+UI asks for it when you sign in, and your own scripts must
+[send it](#authentication).
+
 ### Restricted agent reads
 
 Agent requests authenticate with `X-Msgvault-Agent-Token` instead of the owner
@@ -4580,13 +4607,21 @@ a binary type that sniffing misses, and they do not detect non-English text
 such as `Tu código es 482913`. Lists and threads classify a message whose body
 exists only in its original MIME using subject, snippet, title, and filenames.
 
-Search rows are masked in place without changing membership or counts.
+Lists mask rows in place without changing membership or counts. A search that
+uses the text, subject, or attachment names of messages leaves a message with
+verification content out of its results, counts, and statistics, so that a match
+cannot confirm a guessed code.
+
+The daemon checks new and changed messages for this in the background while
+agent access is on. Until a message was checked, these searches leave it out as
+well. After an upgrade, or when you turn on agent access, the whole archive is
+checked once, and agents without `verification.read` can miss messages until that
+is done. Your own searches are not affected.
 
 Without `verification.read`, `draft-reply` refuses a parent that contains
 verification content with `not_permitted`, draft reads return only the metadata
 of a draft that contains it in its text or in a text attachment, and
 `draft-edit` refuses to change such a mail draft.
 
-Search can still confirm a withheld value through exact or prefix queries; a
-later slice covers this known limit. Grant `verification.read` only when the
-delegated reader should receive verification content.
+Grant `verification.read` only when the delegated reader should receive
+verification content.

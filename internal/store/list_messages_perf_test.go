@@ -255,6 +255,8 @@ func TestConversationWindow_UsesConversationTimelineIndex(t *testing.T) {
 				_, beforeArgs := conversationSegmentCounts(before)
 				_, afterArgs := conversationSegmentCounts(after)
 				countPlan := explainPlan(t, s, countSQL, append(beforeArgs, afterArgs...)...)
+				// SQLite 3.55 reports an index-only lookup as COVERING INDEX.
+				countPlan = strings.ReplaceAll(countPlan, "USING COVERING INDEX", "USING INDEX")
 				assertions.Contains(countPlan, "SEARCH m USING INDEX idx_messages_conversation_timeline")
 				assertions.NotContains(countPlan, "SCAN m")
 				assertions.NotContains(countPlan, "TEMP B-TREE")
@@ -264,6 +266,7 @@ func TestConversationWindow_UsesConversationTimelineIndex(t *testing.T) {
 				beforeArgs = append(beforeArgs, int64(1000))
 				beforeArgs = append(beforeArgs, afterArgs...)
 				plan := explainPlan(t, s, hydrateSQL, beforeArgs...)
+				plan = strings.ReplaceAll(plan, "USING COVERING INDEX", "USING INDEX")
 				assertions.Contains(plan, "SEARCH m USING INDEX idx_messages_conversation_timeline")
 				assertions.NotContains(plan, "SCAN m")
 			})

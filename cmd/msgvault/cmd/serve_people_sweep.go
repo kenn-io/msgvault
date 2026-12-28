@@ -106,9 +106,9 @@ func newProductionPersonSweepWorker(
 	if err != nil {
 		return nil, err
 	}
-	sweepConfig := cfg.People.Sweep
+	sweepConfig, tiers := cfg.People.Sweep, cfg.People.Tiers
 	return &peoplesweep.Worker{
-		Config: sweepConfig, Store: st, Source: st,
+		Tiers: &tiers, Config: sweepConfig, Store: st, Source: st,
 		Context: peoplesweep.NewContextRetriever(st), Sink: st,
 		Runner: runner, Catalog: st, Brief: st, Archive: st,
 		SenderAuthPins: cfg.SenderAuth.Pins(),

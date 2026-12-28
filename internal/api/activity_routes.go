@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -65,7 +66,7 @@ func registerActivityRoutes(api huma.API) {
 			"getPersonContactState", http.MethodGet, "/people/{id}/contact-state",
 			"Get computed contact state for a person", withServer((*Server).handlePersonContactState),
 			func(api huma.API) map[string]*huma.Response {
-				return jsonResponsesFor[store.ContactState](api)
+				return apiwire.JSONResponsesFor[store.ContactState](api)
 			},
 			[]int{400, 401, 403, 404, 500, 503},
 		},
@@ -73,7 +74,7 @@ func registerActivityRoutes(api huma.API) {
 			"listPersonActivityDays", http.MethodGet, "/people/{id}/days",
 			"List calendar days intersecting a person", withServer((*Server).handlePersonDays),
 			func(api huma.API) map[string]*huma.Response {
-				return jsonResponsesFor[store.PersonDaysPage](api)
+				return apiwire.JSONResponsesFor[store.PersonDaysPage](api)
 			},
 			[]int{400, 401, 403, 404, 500, 503},
 		},
@@ -81,7 +82,7 @@ func registerActivityRoutes(api huma.API) {
 			"getPersonActivityDay", http.MethodGet, "/people/{id}/days/{date}",
 			"Get one person's activity and notes for a day", withServer((*Server).handlePersonDay),
 			func(api huma.API) map[string]*huma.Response {
-				return jsonResponsesFor[store.PersonDayPage](api)
+				return apiwire.JSONResponsesFor[store.PersonDayPage](api)
 			},
 			[]int{400, 401, 403, 404, 500, 503},
 		},
@@ -89,7 +90,7 @@ func registerActivityRoutes(api huma.API) {
 			"getActivityDay", http.MethodGet, "/days/{date}",
 			"Get people, activity, and notes for a day", withServer((*Server).handleDay),
 			func(api huma.API) map[string]*huma.Response {
-				return jsonResponsesFor[store.DayPage](api)
+				return apiwire.JSONResponsesFor[store.DayPage](api)
 			},
 			[]int{400, 401, 403, 500, 503},
 		},
@@ -97,7 +98,7 @@ func registerActivityRoutes(api huma.API) {
 			"listDayEntries", http.MethodGet, "/days/{date}/entries",
 			"List authored entries for a day", withServer((*Server).handleDayEntries),
 			func(api huma.API) map[string]*huma.Response {
-				return jsonResponsesFor[DailyNoteEntriesResponse](api)
+				return apiwire.JSONResponsesFor[DailyNoteEntriesResponse](api)
 			},
 			[]int{400, 401, 403, 500, 503},
 		},
@@ -108,34 +109,34 @@ func registerActivityRoutes(api huma.API) {
 		op.Responses = route.response(api)
 		addActivityErrorResponses(api, op.Responses, route.errors...)
 		op.Parameters = activityRouteParameters(route.id)
-		registerRawHumaRoute(api, op, route.handler)
+		apiwire.RegisterRawRoute(api, op, route.handler)
 	}
 
 	create := rawAPIV1Operation(
 		"createDayEntry", http.MethodPost, "/days/{date}/entries",
 		"Create an authored entry for a day")
 	create.Errors = []int{400, 401, 403, 404, 413, 415, 500, 503}
-	create.RequestBody = jsonRequestBodyFor[CreateDailyNoteEntryRequest](api)
-	create.Responses = jsonResponsesFor[store.DailyNoteEntry](api, http.StatusCreated)
+	create.RequestBody = apiwire.JSONRequestBodyFor[CreateDailyNoteEntryRequest](api)
+	create.Responses = apiwire.JSONResponsesFor[store.DailyNoteEntry](api, http.StatusCreated)
 	addActivityErrorResponses(api, create.Responses, create.Errors...)
 	create.Parameters = activityRouteParameters(create.OperationID)
-	registerRawHumaRoute(api, create, withServer((*Server).handleCreateDayEntry))
+	apiwire.RegisterRawRoute(api, create, withServer((*Server).handleCreateDayEntry))
 
 	remove := rawAPIV1Operation(
 		"deleteDayEntry", http.MethodDelete, "/days/entries/{id}",
 		"Delete an authored daily entry")
 	remove.Errors = []int{400, 401, 403, 404, 500, 503}
-	remove.Responses = rawHumaResponses(http.StatusNoContent)
+	remove.Responses = apiwire.RawHumaResponses(http.StatusNoContent)
 	addActivityErrorResponses(api, remove.Responses, remove.Errors...)
 	remove.Parameters = activityRouteParameters(remove.OperationID)
-	registerRawHumaRoute(api, remove, withServer((*Server).handleDeleteDayEntry))
+	apiwire.RegisterRawRoute(api, remove, withServer((*Server).handleDeleteDayEntry))
 }
 
 func addActivityErrorResponses(
 	api huma.API, responses map[string]*huma.Response, statuses ...int,
 ) {
 	for _, status := range statuses {
-		responses[httpStatusKey(status)] = errorResponseFor(api)
+		responses[apiwire.HTTPStatusKey(status)] = apiwire.ErrorResponseFor(api)
 	}
 }
 
@@ -179,26 +180,26 @@ func activityRouteParameters(operationID string) []*huma.Param {
 }
 
 func activityPathIDParam() *huma.Param {
-	parameter := pathIntegerParam("Positive durable identifier")
+	parameter := apiwire.PathIntegerParam("Positive durable identifier")
 	minimum := float64(1)
 	parameter.Schema.Minimum = &minimum
 	return parameter
 }
 
 func activityDateParam(name, description string) *huma.Param {
-	location := queryParamLocation
+	location := apiwire.QueryParamLocation
 	required := false
 	if name == activityDateField {
-		location = pathKey
+		location = apiwire.PathKey
 		required = true
 	}
-	parameter := param(name, location, huma.TypeString, description, required)
+	parameter := apiwire.Param(name, location, huma.TypeString, description, required)
 	parameter.Schema.Pattern = `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`
 	return parameter
 }
 
 func activityLimitParam(name, description string) *huma.Param {
-	parameter := queryIntegerParam(name, description)
+	parameter := apiwire.QueryIntegerParam(name, description)
 	minimum := float64(1)
 	maximum := float64(store.ActivityMaxLimit)
 	parameter.Schema.Minimum = &minimum
@@ -208,7 +209,7 @@ func activityLimitParam(name, description string) *huma.Param {
 }
 
 func activityOffsetParam(name, description string) *huma.Param {
-	parameter := queryIntegerParam(name, description)
+	parameter := apiwire.QueryIntegerParam(name, description)
 	minimum := float64(0)
 	parameter.Schema.Minimum = &minimum
 	parameter.Schema.Default = 0
@@ -218,7 +219,7 @@ func activityOffsetParam(name, description string) *huma.Param {
 func (s *Server) activityStore(w http.ResponseWriter) (ActivityStore, bool) {
 	activityStore, ok := s.store.(ActivityStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "service_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "service_unavailable",
 			"dated activity is unavailable")
 	}
 	return activityStore, ok
@@ -282,7 +283,7 @@ func (s *Server) handlePersonContactState(w http.ResponseWriter, r *http.Request
 		s.writeActivityError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, state)
+	apiwire.WriteJSON(w, http.StatusOK, state)
 }
 
 func (s *Server) handlePersonDays(w http.ResponseWriter, r *http.Request) {
@@ -327,7 +328,7 @@ func (s *Server) handlePersonDays(w http.ResponseWriter, r *http.Request) {
 		s.writeActivityError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, page)
+	apiwire.WriteJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) handlePersonDay(w http.ResponseWriter, r *http.Request) {
@@ -358,7 +359,7 @@ func (s *Server) handlePersonDay(w http.ResponseWriter, r *http.Request) {
 		s.writeActivityError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, page)
+	apiwire.WriteJSON(w, http.StatusOK, page)
 }
 
 func activityDualPages(r *http.Request) (int, int, int, int, error) {
@@ -412,7 +413,7 @@ func (s *Server) handleDay(w http.ResponseWriter, r *http.Request) {
 		s.writeActivityError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, page)
+	apiwire.WriteJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) handleDayEntries(w http.ResponseWriter, r *http.Request) {
@@ -445,7 +446,7 @@ func (s *Server) handleDayEntries(w http.ResponseWriter, r *http.Request) {
 	if entries == nil {
 		entries = []store.DailyNoteEntry{}
 	}
-	writeJSON(w, http.StatusOK, DailyNoteEntriesResponse{Entries: entries})
+	apiwire.WriteJSON(w, http.StatusOK, DailyNoteEntriesResponse{Entries: entries})
 }
 
 func (s *Server) handleCreateDayEntry(w http.ResponseWriter, r *http.Request) {
@@ -459,39 +460,39 @@ func (s *Server) handleCreateDayEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.ContentLength > maxDailyNoteRequestBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large",
+		apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "request_too_large",
 			"daily entry request is too large")
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxDailyNoteRequestBytes))
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large",
+			apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "request_too_large",
 				"daily entry request is too large")
 			return
 		}
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid daily entry request")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "invalid daily entry request")
 		return
 	}
 	decoder := jsontext.NewDecoder(bytes.NewReader(body), json.RejectUnknownMembers(true))
 
 	var request *CreateDailyNoteEntryRequest
 	if err := json.UnmarshalDecode(decoder, &request); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid daily entry request")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "invalid daily entry request")
 		return
 	}
 	if request == nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid daily entry request")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "invalid daily entry request")
 		return
 	}
 	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "bad_request",
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request",
 			"daily entry request must contain one JSON object")
 		return
 	}
 	for _, personID := range request.PersonIDs {
 		if personID <= 0 {
-			writeError(w, http.StatusBadRequest, "bad_request",
+			apiwire.WriteError(w, http.StatusBadRequest, "bad_request",
 				"person_ids must contain only positive IDs")
 			return
 		}
@@ -505,7 +506,7 @@ func (s *Server) handleCreateDayEntry(w http.ResponseWriter, r *http.Request) {
 		s.writeActivityError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, entry)
+	apiwire.WriteJSON(w, http.StatusCreated, entry)
 }
 
 func (s *Server) handleDeleteDayEntry(w http.ResponseWriter, r *http.Request) {
@@ -526,19 +527,19 @@ func (s *Server) handleDeleteDayEntry(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeActivityError(w http.ResponseWriter, err error) {
-	if s.writeIfContextError(w, err) {
+	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
 	switch {
 	case errors.Is(err, store.ErrPersonNotFound),
 		errors.Is(err, store.ErrDailyNoteEntryNotFound):
-		writeError(w, http.StatusNotFound, "not_found", "resource not found")
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", "resource not found")
 	case errors.Is(err, store.ErrInvalidActivityRequest),
 		errors.Is(err, store.ErrDailyNoteDateRequired),
 		errors.Is(err, store.ErrDailyNoteBodyRequired):
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid activity request")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "invalid activity request")
 	default:
-		writeError(w, http.StatusInternalServerError, "internal_error",
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error",
 			"dated activity request failed")
 	}
 }

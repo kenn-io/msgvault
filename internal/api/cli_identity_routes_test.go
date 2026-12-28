@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/accountops"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/fastmail"
 	"go.kenn.io/msgvault/internal/gmail"
@@ -673,7 +674,7 @@ func TestCLIIdentityDiscoverRejectsExplicitZeroSourceID(t *testing.T) {
 			srv.Router().ServeHTTP(resp, req)
 
 			require.Equal(t, http.StatusBadRequest, resp.Code, "body: %s", resp.Body.String())
-			var got ErrorResponse
+			var got apiwire.ErrorResponse
 			require.NoError(t, json.NewDecoder(resp.Body).Decode(&got))
 			assert.Contains(t, got.Message, "source ID must be positive")
 		})
@@ -720,7 +721,7 @@ func TestCLIIdentityDiscoverClassifiesContextErrorsBeforeStreaming(t *testing.T)
 			srv.Router().ServeHTTP(resp, req)
 
 			require.Equal(t, http.StatusServiceUnavailable, resp.Code, "body: %s", resp.Body.String())
-			var got ErrorResponse
+			var got apiwire.ErrorResponse
 			require.NoError(t, json.NewDecoder(resp.Body).Decode(&got))
 			assert.Equal(t, test.wantCode, got.Error)
 		})
@@ -868,7 +869,7 @@ func TestCLIIdentityListRejectsSourceIDWithAccount(t *testing.T) {
 	srv.Router().ServeHTTP(resp, req)
 
 	require.Equal(http.StatusBadRequest, resp.Code, "body: %s", resp.Body.String())
-	var got ErrorResponse
+	var got apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(resp.Body).Decode(&got))
 	assert.Contains(t, got.Message, "mutually exclusive")
 }
@@ -890,7 +891,7 @@ func TestCLIIdentityListRejectsExplicitNonPositiveSourceID(t *testing.T) {
 			srv.Router().ServeHTTP(resp, req)
 
 			require.Equal(t, http.StatusBadRequest, resp.Code, "body: %s", resp.Body.String())
-			var got ErrorResponse
+			var got apiwire.ErrorResponse
 			require.NoError(t, json.NewDecoder(resp.Body).Decode(&got))
 			assert.Contains(t, got.Message, "source ID must be positive")
 		})
@@ -1001,7 +1002,7 @@ func TestCLIIdentityMutationsRejectExplicitNonPositiveSourceIDWithoutMutation(t 
 			resp := doCLIIdentityRequest(t, srv, test.method, test.body)
 
 			requirements.Equal(http.StatusBadRequest, resp.Code, "body: %s", resp.Body.String())
-			var got ErrorResponse
+			var got apiwire.ErrorResponse
 			requirements.NoError(json.NewDecoder(resp.Body).Decode(&got))
 			assertions.Contains(got.Message, "source ID must be positive")
 			identities, listErr := st.ListAccountIdentities(source.ID)

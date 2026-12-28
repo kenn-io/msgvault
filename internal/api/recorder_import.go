@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/store"
@@ -21,24 +22,24 @@ type recorderImportErrors struct {
 
 func serveRecorderImport[Q, R any](s *Server, w http.ResponseWriter, r *http.Request, path string, e recorderImportErrors, decode func(io.Reader, int64) (Q, error), importer func(context.Context, Q) (R, error), created func(R) bool) {
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || media != applicationJSONMediaType {
-		writeError(w, 415, "unsupported_media_type", "Content-Type must be application/json")
+	if err != nil || media != apiwire.JSONMediaType {
+		apiwire.WriteError(w, 415, "unsupported_media_type", "Content-Type must be application/json")
 		return
 	}
 	request, err := decode(r.Body, meetingimport.MaxRequestBytes)
 	switch {
 	case errors.Is(err, e.large):
-		writeError(w, 413, "request_too_large", e.name+" transfer exceeds 16 MiB")
+		apiwire.WriteError(w, 413, "request_too_large", e.name+" transfer exceeds 16 MiB")
 		return
 	case errors.Is(err, e.malformed):
-		writeError(w, 400, "bad_request", "Invalid "+e.name+" transfer JSON")
+		apiwire.WriteError(w, 400, "bad_request", "Invalid "+e.name+" transfer JSON")
 		return
 	case err != nil:
-		writeError(w, 422, "validation_failed", e.name+" transfer failed validation")
+		apiwire.WriteError(w, 422, "validation_failed", e.name+" transfer failed validation")
 		return
 	}
 	if importer == nil {
-		writeError(w, 503, "service_unavailable", e.name+" import is unavailable")
+		apiwire.WriteError(w, 503, "service_unavailable", e.name+" import is unavailable")
 		return
 	}
 	gateCtx, cancel := context.WithTimeout(r.Context(), operationGateWaitLimit)
@@ -58,37 +59,37 @@ func serveRecorderImport[Q, R any](s *Server, w http.ResponseWriter, r *http.Req
 	if created(result) {
 		status = http.StatusCreated
 	}
-	writeJSON(w, status, result)
+	apiwire.WriteJSON(w, status, result)
 }
 func (s *Server) writeRecorderImportError(w http.ResponseWriter, err error, e recorderImportErrors, recording bool) {
-	if s.writeIfContextError(w, err) {
+	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
 	if recording {
 		switch {
 		case errors.Is(err, meetingarchive.ErrRecordingTooLarge):
-			writeError(w, 413, "recording_too_large", meetingarchive.ErrRecordingTooLarge.Error())
+			apiwire.WriteError(w, 413, "recording_too_large", meetingarchive.ErrRecordingTooLarge.Error())
 		case errors.Is(err, e.validation), errors.Is(err, meetingarchive.ErrRecordingChanged):
-			writeError(w, 422, "record_validation_failed", "Recording failed validation; sync again")
+			apiwire.WriteError(w, 422, "record_validation_failed", "Recording failed validation; sync again")
 		case errors.Is(err, store.ErrSourceNotFound):
-			writeError(w, 404, "source_not_found", e.name+" source is not registered")
+			apiwire.WriteError(w, 404, "source_not_found", e.name+" source is not registered")
 		default:
-			writeError(w, 500, "internal_error", e.name+" recording import failed")
+			apiwire.WriteError(w, 500, "internal_error", e.name+" recording import failed")
 		}
 		return
 	}
 	switch {
 	case errors.Is(err, e.record):
-		writeError(w, 422, "record_validation_failed", e.name+" meeting failed validation")
+		apiwire.WriteError(w, 422, "record_validation_failed", e.name+" meeting failed validation")
 	case errors.Is(err, e.validation):
-		writeError(w, 422, "validation_failed", e.name+" transfer failed validation")
+		apiwire.WriteError(w, 422, "validation_failed", e.name+" transfer failed validation")
 	case errors.Is(err, store.ErrSourceNotFound):
-		writeError(w, 404, "source_not_found", e.name+" source is not registered; run msgvault add-"+strings.ToLower(e.name)+" first")
+		apiwire.WriteError(w, 404, "source_not_found", e.name+" source is not registered; run msgvault add-"+strings.ToLower(e.name)+" first")
 	default:
 		if s.logger != nil {
 			s.logger.Error(e.name+" import failed", "error_class", "internal")
 		}
-		writeError(w, 500, "internal_error", e.name+" import failed")
+		apiwire.WriteError(w, 500, "internal_error", e.name+" import failed")
 	}
 }
 
@@ -107,7 +108,7 @@ func serveRecorderRecording[U any](s *Server, w http.ResponseWriter, r *http.Req
 		allowed = allowed || kind == media
 	}
 	if err != nil || !allowed {
-		writeError(w, 415, "unsupported_media_type", "Content-Type must be "+strings.Join(mediaTypes, " or "))
+		apiwire.WriteError(w, 415, "unsupported_media_type", "Content-Type must be "+strings.Join(mediaTypes, " or "))
 		return
 	}
 	query := r.URL.Query()
@@ -119,7 +120,7 @@ func serveRecorderRecording[U any](s *Server, w http.ResponseWriter, r *http.Req
 	}
 	upload, normalizeErr := normalize(recorderRecordingClaims{Source: meetingimport.Source{Identifier: query.Get("identifier"), AccountEmail: query.Get("account_email")}, MessageID: id, Size: size, Hash: query.Get("sha256"), MIMEType: media, Track: query.Get("track"), NoBuildCache: skip})
 	if idErr != nil || sizeErr != nil || err != nil || normalizeErr != nil {
-		writeError(w, 422, "record_validation_failed", "Recording metadata failed validation")
+		apiwire.WriteError(w, 422, "record_validation_failed", "Recording metadata failed validation")
 		return
 	}
 	if capBytes <= 0 {
@@ -130,7 +131,7 @@ func serveRecorderRecording[U any](s *Server, w http.ResponseWriter, r *http.Req
 		return
 	}
 	if importer == nil {
-		writeError(w, 503, "service_unavailable", e.name+" recording import is unavailable")
+		apiwire.WriteError(w, 503, "service_unavailable", e.name+" recording import is unavailable")
 		return
 	}
 	staged, err := stage(r.Context(), upload, r.Body, capBytes)
@@ -156,7 +157,7 @@ func serveRecorderRecording[U any](s *Server, w http.ResponseWriter, r *http.Req
 	if changed {
 		status = "updated"
 	}
-	writeJSON(w, http.StatusOK, struct {
+	apiwire.WriteJSON(w, http.StatusOK, struct {
 		Status    string `json:"status"`
 		SourceID  int64  `json:"source_id"`
 		MessageID int64  `json:"message_id"`

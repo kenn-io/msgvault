@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestDiscoverBackupFilesFromDirectory(t *testing.T) {
@@ -35,6 +36,30 @@ func TestDiscoverBackupFilesFromZip(t *testing.T) {
 	require.NoError(t, err, "DiscoverBackupFiles")
 	require.Len(t, files, 2)
 	assert.NotNil(t, files[0].Opener, "zip file opener is nil")
+}
+
+func TestImportReportsDamagedFileAfterOthers(t *testing.T) {
+	files := map[string]string{
+		"a-damaged.xml": `<?xml version="1.0"?><sms`,
+		"b-good.xml":    `<smses><sms address="+15551234567" date="1717214400000" type="1" body="saved" /></smses>`,
+		"c-other.xml":   `<feed></feed>`,
+	}
+	folder := t.TempDir()
+	for name, body := range files {
+		writeFile(t, filepath.Join(folder, name), body)
+	}
+	zipPath := filepath.Join(t.TempDir(), "backup.zip")
+	createZip(t, zipPath, files)
+	for name, path := range map[string]string{"folder": folder, "zip": zipPath} {
+		t.Run(name, func(t *testing.T) {
+			st := storetest.New(t).Store
+			summary, err := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true}).ImportPath(t.Context(), path)
+			require.ErrorContains(t, err, "a-damaged.xml")
+			assert.NotContains(t, err.Error(), "c-other.xml", "XML of another kind is not a damaged backup")
+			assert.Equal(t, 1, summary.FilesImported)
+			assertMessageCount(t, st, 1)
+		})
+	}
 }
 
 func TestDiscoverRejectsEncryptedZip(t *testing.T) {

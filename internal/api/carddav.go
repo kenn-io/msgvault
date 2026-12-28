@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/operations"
@@ -1103,25 +1104,25 @@ func registerCardDAVRoutes(api huma.API) {
 	authorize.Description = "Start sign-in from the msgvault Web UI. The Origin header must match the redirect_uri origin, and redirect_uri must be the Web UI's root URL. For terminal authorization, use msgvault carddav authorize-google."
 	authorize.Parameters = append(authorize.Parameters, &huma.Param{Name: "Origin", In: "header", Required: true,
 		Description: "Origin of the msgvault Web UI, matching redirect_uri", Schema: &huma.Schema{Type: huma.TypeString}})
-	authorize.RequestBody = jsonRequestBodyFor[CardDAVGoogleAuthorizeRequest](api)
-	authorize.Responses = jsonResponsesFor[CardDAVGoogleAuthorizeResponse](api)
-	addErrorResponses(api, authorize.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
+	authorize.RequestBody = apiwire.JSONRequestBodyFor[CardDAVGoogleAuthorizeRequest](api)
+	authorize.Responses = apiwire.JSONResponsesFor[CardDAVGoogleAuthorizeResponse](api)
+	apiwire.AddErrorResponses(api, authorize.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
 	addCardDAVRetryAfterHeader(authorize.Responses)
-	registerRawHumaRoute(api, authorize, withServer((*Server).handleGoogleCardDAVAuthorize))
+	apiwire.RegisterRawRoute(api, authorize, withServer((*Server).handleGoogleCardDAVAuthorize))
 	registerAPIV1RawHumaNDJSONRouteWithRequest[CardDAVGoogleSignInRequest, mailSignInEvent](api, "startGoogleCardDAVSignIn", http.MethodPost, "/carddav/google/sign-in", "Sign in to Google Contacts through the daemon's loopback callback", withServer((*Server).handleGoogleCardDAVSignIn))
 	registerCardDAVJSONRouteWithRequest[CardDAVGoogleCallbackRequest, StatusMessageResponse](api, "completeGoogleCardDAVAuthorization", http.MethodPost, "/carddav/google/callback", "Complete Google Contacts authorization", withServer((*Server).handleGoogleCardDAVCallback), http.StatusBadRequest, http.StatusServiceUnavailable)
 	registerCardDAVJSONRoute[CardDAVConnectionsResponse](api, "listCardDAVConnections", http.MethodGet, "/carddav/connections", "List saved CardDAV connections", withServer((*Server).handleCardDAVConnections), http.StatusInternalServerError, http.StatusServiceUnavailable)
 	registerCardDAVJSONRoute[CardDAVStatusResponse](api, "getCardDAVStatus", http.MethodGet, "/carddav/status", "Get CardDAV synchronization status", withServer((*Server).handleCardDAVStatus), http.StatusInternalServerError, http.StatusServiceUnavailable)
 	runs := rawAPIV1Operation("listCardDAVRuns", http.MethodGet, "/carddav/runs", "List CardDAV synchronization runs")
-	limit := queryIntegerParam("limit", "Maximum runs to return (default 25, max 100)")
+	limit := apiwire.QueryIntegerParam("limit", "Maximum runs to return (default 25, max 100)")
 	minimum, maximum := float64(1), float64(100)
 	limit.Schema.Minimum, limit.Schema.Maximum = &minimum, &maximum
-	before := queryIntegerParam("before_id", "Return runs with IDs lower than this cursor")
+	before := apiwire.QueryIntegerParam("before_id", "Return runs with IDs lower than this cursor")
 	before.Schema.Minimum = &minimum
 	runs.Parameters = append(runs.Parameters, limit, before, cardDAVConnectionParam())
-	runs.Responses = jsonResponsesFor[CardDAVRunsResponse](api)
-	addErrorResponses(api, runs.Responses, http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, runs, withServer((*Server).handleCardDAVRuns))
+	runs.Responses = apiwire.JSONResponsesFor[CardDAVRunsResponse](api)
+	apiwire.AddErrorResponses(api, runs.Responses, http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, runs, withServer((*Server).handleCardDAVRuns))
 	registerCardDAVJSONRouteWithRequest[CardDAVAccountRequest, CardDAVAccountResponse](api, "testCardDAVAccount", http.MethodPost, "/carddav/account/test", "Test a CardDAV account", withServer((*Server).handleCardDAVAccountTest), http.StatusBadRequest, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
 	registerCardDAVJSONRouteWithRequest[CardDAVAccountRequest, CardDAVAccountResponse](api, "saveCardDAVAccount", http.MethodPut, "/carddav/account", "Discover and save a CardDAV account", withServer((*Server).handleCardDAVAccountSave), http.StatusBadRequest, http.StatusConflict, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable)
 	registerCardDAVJSONRoute[CardDAVBooksResponse](api, "listCardDAVBooks", http.MethodGet, "/carddav/books", "List CardDAV address books", withServer((*Server).handleCardDAVBooks), http.StatusInternalServerError, http.StatusServiceUnavailable)
@@ -1139,22 +1140,22 @@ func registerCardDAVRoutes(api huma.API) {
 
 func (s *Server) handleCardDAVStatus(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil {
-		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV status is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV status is unavailable")
 		return
 	}
 	name, present, err := cardDAVQueryConnection(r)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
 		return
 	}
 	status, err := s.cardDAV.Status(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, errCardDAVValidation) {
-			writeError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
+			apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
 		} else if errors.Is(err, errCardDAVUnavailable) {
-			writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV status is unavailable")
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV status is unavailable")
 		} else {
-			writeError(w, http.StatusInternalServerError, "carddav_storage_failed", "CardDAV status lookup failed")
+			apiwire.WriteError(w, http.StatusInternalServerError, "carddav_storage_failed", "CardDAV status lookup failed")
 		}
 		return
 	}
@@ -1168,7 +1169,7 @@ func (s *Server) handleCardDAVStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.applyCardDAVSchedules(statuses)
-	writeJSON(w, http.StatusOK, status)
+	apiwire.WriteJSON(w, http.StatusOK, status)
 }
 
 func (s *Server) applyCardDAVSchedules(statuses map[string]*CardDAVStatusResponse) {
@@ -1194,48 +1195,48 @@ func (s *Server) applyCardDAVSchedules(statuses map[string]*CardDAVStatusRespons
 
 func (s *Server) handleCardDAVRuns(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil {
-		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV run history is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV run history is unavailable")
 		return
 	}
 	limit := 25
-	if parsed, present, err := queryInt(r, "limit"); err != nil {
-		s.rejectBadParam(w, err)
+	if parsed, present, err := apiwire.QueryInt(r, "limit"); err != nil {
+		apiwire.RejectBadParam(w, err)
 		return
 	} else if present {
 		if parsed < 1 || parsed > 100 {
-			s.rejectBadParam(w, newParamError("limit", "query parameter \"limit\" must be between 1 and 100"))
+			apiwire.RejectBadParam(w, apiwire.NewParamError("limit", "query parameter \"limit\" must be between 1 and 100"))
 			return
 		}
 		limit = parsed
 	}
 	var beforeID *int64
-	if parsed, present, err := queryInt64(r, "before_id"); err != nil {
-		s.rejectBadParam(w, err)
+	if parsed, present, err := apiwire.QueryInt64(r, "before_id"); err != nil {
+		apiwire.RejectBadParam(w, err)
 		return
 	} else if present {
 		if parsed <= 0 {
-			s.rejectBadParam(w, newParamError("before_id", "query parameter \"before_id\" must be positive"))
+			apiwire.RejectBadParam(w, apiwire.NewParamError("before_id", "query parameter \"before_id\" must be positive"))
 			return
 		}
 		beforeID = &parsed
 	}
 	name, _, err := cardDAVQueryConnection(r)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
 		return
 	}
 	result, err := s.cardDAV.Runs(r.Context(), limit, beforeID, name)
 	if err != nil {
 		if errors.Is(err, errCardDAVValidation) {
-			writeError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
+			apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
 		} else if errors.Is(err, errCardDAVUnavailable) {
-			writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV run history is unavailable")
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV run history is unavailable")
 		} else {
-			writeError(w, http.StatusInternalServerError, "carddav_storage_failed", "CardDAV run history lookup failed")
+			apiwire.WriteError(w, http.StatusInternalServerError, "carddav_storage_failed", "CardDAV run history lookup failed")
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	apiwire.WriteJSON(w, http.StatusOK, result)
 }
 
 func registerCardDAVJSONRoute[Resp any](api huma.API, operationID, method, path, summary string, handler http.HandlerFunc, errorStatuses ...int) {
@@ -1244,26 +1245,26 @@ func registerCardDAVJSONRoute[Resp any](api huma.API, operationID, method, path,
 		op.Parameters = append(op.Parameters, cardDAVConnectionParam())
 		errorStatuses = append(errorStatuses, http.StatusBadRequest)
 	}
-	op.Responses = jsonResponsesFor[Resp](api)
-	addErrorResponses(api, op.Responses, errorStatuses...)
+	op.Responses = apiwire.JSONResponsesFor[Resp](api)
+	apiwire.AddErrorResponses(api, op.Responses, errorStatuses...)
 	addCardDAVRetryAfterHeader(op.Responses)
-	registerRawHumaRoute(api, op, handler)
+	apiwire.RegisterRawRoute(api, op, handler)
 }
 
 func registerCardDAVJSONRouteWithRequest[Req, Resp any](api huma.API, operationID, method, path, summary string, handler http.HandlerFunc, errorStatuses ...int) {
 	op := rawAPIV1Operation(operationID, method, path, summary)
-	op.RequestBody = jsonRequestBodyFor[Req](api)
-	op.Responses = jsonResponsesFor[Resp](api)
-	addErrorResponses(api, op.Responses, errorStatuses...)
+	op.RequestBody = apiwire.JSONRequestBodyFor[Req](api)
+	op.Responses = apiwire.JSONResponsesFor[Resp](api)
+	apiwire.AddErrorResponses(api, op.Responses, errorStatuses...)
 	addCardDAVRetryAfterHeader(op.Responses)
-	registerRawHumaRoute(api, op, handler)
+	apiwire.RegisterRawRoute(api, op, handler)
 }
 
 func cardDAVIDOperation(operationID, method, path, parameter, summary string) huma.Operation {
 	op := rawAPIV1Operation(operationID, method, path, summary)
 	minimum := float64(1)
-	op.Parameters = append(op.Parameters, &huma.Param{Name: parameter, In: pathKey, Required: true,
-		Schema: &huma.Schema{Type: huma.TypeInteger, Format: formatInt64, Minimum: &minimum}})
+	op.Parameters = append(op.Parameters, &huma.Param{Name: parameter, In: apiwire.PathKey, Required: true,
+		Schema: &huma.Schema{Type: huma.TypeInteger, Format: apiwire.FormatInt64, Minimum: &minimum}})
 	return op
 }
 
@@ -1271,27 +1272,27 @@ func registerCardDAVIDJSONRoute[Resp any](api huma.API, operationID, method, pat
 	op := cardDAVIDOperation(operationID, method, path, parameter, summary)
 	if operationID == "unpublishCardDAVPerson" {
 		minimum := float64(1)
-		op.Parameters = append(op.Parameters, &huma.Param{Name: "expected_address_book_id", In: queryParamLocation,
+		op.Parameters = append(op.Parameters, &huma.Param{Name: "expected_address_book_id", In: apiwire.QueryParamLocation,
 			Description: "Require the current write target and any existing publication to match this book or return carddav_publication_changed. For an unpublished person, record an exclusion from automatic publication.",
-			Schema:      &huma.Schema{Type: huma.TypeInteger, Format: formatInt64, Minimum: &minimum}})
+			Schema:      &huma.Schema{Type: huma.TypeInteger, Format: apiwire.FormatInt64, Minimum: &minimum}})
 	}
-	op.Responses = jsonResponsesFor[Resp](api)
-	addErrorResponses(api, op.Responses, errorStatuses...)
+	op.Responses = apiwire.JSONResponsesFor[Resp](api)
+	apiwire.AddErrorResponses(api, op.Responses, errorStatuses...)
 	addCardDAVRetryAfterHeader(op.Responses)
-	registerRawHumaRoute(api, op, handler)
+	apiwire.RegisterRawRoute(api, op, handler)
 }
 
 func registerCardDAVIDJSONRouteWithRequest[Req, Resp any](api huma.API, operationID, method, path, parameter, summary string, handler http.HandlerFunc, errorStatuses ...int) {
 	op := cardDAVIDOperation(operationID, method, path, parameter, summary)
-	op.RequestBody = jsonRequestBodyFor[Req](api)
-	op.Responses = jsonResponsesFor[Resp](api)
-	addErrorResponses(api, op.Responses, errorStatuses...)
+	op.RequestBody = apiwire.JSONRequestBodyFor[Req](api)
+	op.Responses = apiwire.JSONResponsesFor[Resp](api)
+	apiwire.AddErrorResponses(api, op.Responses, errorStatuses...)
 	addCardDAVRetryAfterHeader(op.Responses)
-	registerRawHumaRoute(api, op, handler)
+	apiwire.RegisterRawRoute(api, op, handler)
 }
 
 func addCardDAVRetryAfterHeader(responses map[string]*huma.Response) {
-	response := responses[httpStatusKey(http.StatusServiceUnavailable)]
+	response := responses[apiwire.HTTPStatusKey(http.StatusServiceUnavailable)]
 	if response == nil {
 		return
 	}
@@ -1302,7 +1303,7 @@ func addCardDAVRetryAfterHeader(responses map[string]*huma.Response) {
 	response.Headers["Retry-After"] = &huma.Param{
 		Description: "Seconds until CardDAV retry is safe",
 		Schema: &huma.Schema{
-			Type: huma.TypeInteger, Format: formatInt64, Minimum: &minimum,
+			Type: huma.TypeInteger, Format: apiwire.FormatInt64, Minimum: &minimum,
 		},
 	}
 }
@@ -1311,30 +1312,30 @@ func decodeCardDAV(w http.ResponseWriter, r *http.Request, dst any) bool {
 	dec := jsontext.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20), json.RejectUnknownMembers(true))
 
 	if err := json.UnmarshalDecode(dec, dst); err != nil {
-		writeError(w, 400, "bad_request", "Invalid JSON request")
+		apiwire.WriteError(w, 400, "bad_request", "Invalid JSON request")
 		return false
 	}
 	if err := json.UnmarshalDecode(dec, &struct{}{}); !errors.Is(err, io.EOF) {
-		writeError(w, 400, "bad_request", "Invalid JSON request")
+		apiwire.WriteError(w, 400, "bad_request", "Invalid JSON request")
 		return false
 	}
 	return true
 }
 func (s *Server) cardDAVService(w http.ResponseWriter) CardDAVOperations {
 	if s.cardDAV == nil {
-		writeError(w, 503, "carddav_unavailable", "CardDAV is not configured")
+		apiwire.WriteError(w, 503, "carddav_unavailable", "CardDAV is not configured")
 		return nil
 	}
 	service := s.cardDAV.globalOperations()
 	if service == nil {
-		writeError(w, 503, "carddav_unavailable", "CardDAV is not configured")
+		apiwire.WriteError(w, 503, "carddav_unavailable", "CardDAV is not configured")
 		return nil
 	}
 	return service
 }
 func (s *Server) handleCardDAVAccountTest(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil {
-		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV setup is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV setup is unavailable")
 		return
 	}
 	var req CardDAVAccountRequest
@@ -1346,11 +1347,11 @@ func (s *Server) handleCardDAVAccountTest(w http.ResponseWriter, r *http.Request
 		s.writeCardDAVAccountError(w, err, "CardDAV discovery failed")
 		return
 	}
-	writeJSON(w, 200, result)
+	apiwire.WriteJSON(w, 200, result)
 }
 func (s *Server) handleCardDAVAccountSave(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil {
-		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV setup is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV setup is unavailable")
 		return
 	}
 	var req CardDAVAccountRequest
@@ -1363,7 +1364,7 @@ func (s *Server) handleCardDAVAccountSave(w http.ResponseWriter, r *http.Request
 		s.writeCardDAVAccountError(w, err, "CardDAV discovery or save failed")
 		return
 	}
-	writeJSON(w, 200, result)
+	apiwire.WriteJSON(w, 200, result)
 }
 
 func (s *Server) writeCardDAVAccountError(
@@ -1372,28 +1373,28 @@ func (s *Server) writeCardDAVAccountError(
 	var statusErr *carddav.StatusError
 	switch {
 	case errors.Is(err, config.ErrDuplicateCardDAVAccount):
-		writeError(w, http.StatusBadRequest, "bad_request", "This CardDAV account already belongs to another connection. Use carddav connections or CardDAV settings to find and restore it.")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "This CardDAV account already belongs to another connection. Use carddav connections or CardDAV settings to find and restore it.")
 	case errors.Is(err, carddav.ErrGoogleAuthorizationRequired):
-		writeError(w, http.StatusBadGateway, "google_authorization_required", "Check the selected OAuth app's client settings. Connect Google in CardDAV settings, or run msgvault carddav authorize-google with your account email and OAuth app, then try again")
+		apiwire.WriteError(w, http.StatusBadGateway, "google_authorization_required", "Check the selected OAuth app's client settings. Connect Google in CardDAV settings, or run msgvault carddav authorize-google with your account email and OAuth app, then try again")
 	case errors.Is(err, carddav.ErrMicrosoftAuthorizationRequired):
-		writeError(w, http.StatusBadGateway, "microsoft_authorization_required", "Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection.")
+		apiwire.WriteError(w, http.StatusBadGateway, "microsoft_authorization_required", "Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection.")
 	case errors.Is(err, errCardDAVValidation):
-		writeError(w, http.StatusBadRequest, "bad_request", message)
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", message)
 	case errors.Is(err, store.ErrCardDAVCredentialChangePending),
 		errors.Is(err, store.ErrCardDAVIdentityChangeOwned),
 		errors.Is(err, config.ErrConfigConflict):
-		writeError(w, http.StatusConflict, "conflict", message)
+		apiwire.WriteError(w, http.StatusConflict, "conflict", message)
 	case errors.As(err, &statusErr) &&
 		(statusErr.StatusCode == http.StatusTooManyRequests || statusErr.RetryAfter > 0):
 		setCardDAVRetryAfterHeader(w, statusErr.RetryAfter)
-		writeError(w, http.StatusServiceUnavailable, "carddav_retry_after", message)
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_retry_after", message)
 	case errors.Is(err, errCardDAVUpstream):
 		if diagnostic, ok := errors.AsType[*carddav.DiscoveryOriginError](err); ok {
 			message = diagnostic.Error()
 		}
-		writeError(w, http.StatusBadGateway, "carddav_upstream_failed", message)
+		apiwire.WriteError(w, http.StatusBadGateway, "carddav_upstream_failed", message)
 	default:
-		writeError(w, http.StatusInternalServerError, "carddav_storage_failed", message)
+		apiwire.WriteError(w, http.StatusInternalServerError, "carddav_storage_failed", message)
 	}
 }
 
@@ -1404,54 +1405,54 @@ func (s *Server) writeCardDAVOperationError(
 	var networkErr net.Error
 	switch {
 	case errors.Is(err, carddav.ErrICloudReconnectRequired):
-		writeError(w, http.StatusConflict, "carddav_icloud_reconnect_required", carddav.ErrICloudReconnectRequired.Error())
+		apiwire.WriteError(w, http.StatusConflict, "carddav_icloud_reconnect_required", carddav.ErrICloudReconnectRequired.Error())
 	case errors.Is(err, carddav.ErrGoogleAuthorizationRequired):
-		writeError(w, http.StatusBadGateway, "google_authorization_required", "Check the selected OAuth app's client settings. Connect Google in CardDAV settings, or run msgvault carddav authorize-google with your account email and OAuth app, then try again")
+		apiwire.WriteError(w, http.StatusBadGateway, "google_authorization_required", "Check the selected OAuth app's client settings. Connect Google in CardDAV settings, or run msgvault carddav authorize-google with your account email and OAuth app, then try again")
 	case errors.Is(err, carddav.ErrMicrosoftAuthorizationRequired):
-		writeError(w, http.StatusBadGateway, "microsoft_authorization_required", "Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection.")
+		apiwire.WriteError(w, http.StatusBadGateway, "microsoft_authorization_required", "Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection.")
 	case errors.Is(err, carddav.ErrConnectionUnavailable):
-		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV connection is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV connection is unavailable")
 	case errors.Is(err, errCardDAVValidation):
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
 	case errors.Is(err, carddav.ErrInvalidResolutionChoice):
-		writeError(w, http.StatusBadRequest, "bad_request", message)
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", message)
 	case errors.Is(err, carddav.ErrCardDAVPreviewTooLarge):
-		writeError(w, http.StatusRequestEntityTooLarge, "carddav_preview_too_large", "CardDAV publication preview exceeds the 32 MiB limit")
+		apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "carddav_preview_too_large", "CardDAV publication preview exceeds the 32 MiB limit")
 	case errors.Is(err, carddav.ErrMicrosoftContactTooLarge):
 		message := operations.FixedPublicError(operations.PublicErrorMicrosoftContactTooLarge).Message
 		if tooLarge, ok := errors.AsType[*carddav.ContactTooLargeError](err); ok {
 			message = operations.MicrosoftContactTooLargeMessage(tooLarge.PersonID)
 		}
-		writeError(w, http.StatusRequestEntityTooLarge, "microsoft_contact_too_large", message)
+		apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "microsoft_contact_too_large", message)
 	case errors.Is(err, store.ErrCardDAVAddressBookNotFound),
 		errors.Is(err, store.ErrCardDAVPublicationNotFound),
 		errors.Is(err, store.ErrCardDAVConflictNotFound),
 		errors.Is(err, store.ErrPersonNotFound):
-		writeError(w, http.StatusNotFound, "not_found", message)
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", message)
 	case errors.Is(err, store.ErrCardDAVRemoteProtected):
-		writeError(w, http.StatusConflict, "carddav_remote_protected", "The remote card would overwrite a value added in msgvault or another address book. Keep local, or restore that value in the address book and sync again.")
+		apiwire.WriteError(w, http.StatusConflict, "carddav_remote_protected", "The remote card would overwrite a value added in msgvault or another address book. Keep local, or restore that value in the address book and sync again.")
 	case errors.Is(err, store.ErrCardDAVRemoteInvalid):
-		writeError(w, http.StatusConflict, "carddav_remote_invalid", "The remote card has values that cannot be published, such as an invalid preference or location. Fix them in the address book and sync again, or keep local.")
+		apiwire.WriteError(w, http.StatusConflict, "carddav_remote_invalid", "The remote card has values that cannot be published, such as an invalid preference or location. Fix them in the address book and sync again, or keep local.")
 	case errors.Is(err, store.ErrCardDAVConflictStale):
-		writeError(w, http.StatusConflict, "carddav_conflict_stale", "CardDAV conflict changed; refresh before trying again")
+		apiwire.WriteError(w, http.StatusConflict, "carddav_conflict_stale", "CardDAV conflict changed; refresh before trying again")
 	case errors.Is(err, carddav.ErrCardDAVConflictPending):
-		writeError(w, http.StatusConflict, "carddav_conflict_pending", "Resolve the existing CardDAV conflict before trying again")
+		apiwire.WriteError(w, http.StatusConflict, "carddav_conflict_pending", "Resolve the existing CardDAV conflict before trying again")
 	case errors.Is(err, store.ErrCardDAVResourceAmbiguous):
-		writeError(w, http.StatusConflict, "carddav_resource_ambiguous", "This person has more than one card in this address book. Split the merge that added the extra one (History, or msgvault person split). If there isn't one, delete the extra card and sync.")
+		apiwire.WriteError(w, http.StatusConflict, "carddav_resource_ambiguous", "This person has more than one card in this address book. Split the merge that added the extra one (History, or msgvault person split). If there isn't one, delete the extra card and sync.")
 	case errors.Is(err, store.ErrCardDAVPublicationPending):
-		writeError(w, http.StatusConflict, "carddav_publication_pending", "CardDAV publication is pending; refresh before trying again")
+		apiwire.WriteError(w, http.StatusConflict, "carddav_publication_pending", "CardDAV publication is pending; refresh before trying again")
 	case errors.Is(err, store.ErrCardDAVInferenceReviewRequired):
-		writeError(w, http.StatusConflict, "carddav_inference_review_required", "Inferred profile changes need review; preview the publication and approve it with the returned token")
+		apiwire.WriteError(w, http.StatusConflict, "carddav_inference_review_required", "Inferred profile changes need review; preview the publication and approve it with the returned token")
 	case errors.Is(err, store.ErrCardDAVPublicationChanged):
-		writeError(w, http.StatusConflict, "carddav_publication_changed", "CardDAV publication changed; read it again before retrying")
+		apiwire.WriteError(w, http.StatusConflict, "carddav_publication_changed", "CardDAV publication changed; read it again before retrying")
 	case errors.Is(err, store.ErrCardDAVPublishPolicyNeedsWriteTarget), errors.Is(err, store.ErrCardDAVInvalidPublishPolicy):
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 	case errors.Is(err, store.ErrCardDAVRolesChanged):
-		writeError(w, http.StatusConflict, "carddav_roles_changed", "CardDAV address book roles changed; read the books again before retrying")
+		apiwire.WriteError(w, http.StatusConflict, "carddav_roles_changed", "CardDAV address book roles changed; read the books again before retrying")
 	case errors.Is(err, store.ErrCardDAVReviewStale):
-		writeError(w, http.StatusConflict, "carddav_review_stale", "CardDAV publication review is stale; preview again before approving")
+		apiwire.WriteError(w, http.StatusConflict, "carddav_review_stale", "CardDAV publication review is stale; preview again before approving")
 	case errors.Is(err, store.ErrCardDAVChatHandlesTarget):
-		writeError(w, http.StatusBadRequest, "bad_request", "chat_handles requires write_target and subscribed")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "chat_handles requires write_target and subscribed")
 	case errors.Is(err, store.ErrCardDAVStalePlan),
 		errors.Is(err, store.ErrCardDAVSyncActive),
 		errors.Is(err, store.ErrCardDAVWriteTargetSubscribed),
@@ -1459,7 +1460,7 @@ func (s *Server) writeCardDAVOperationError(
 		errors.Is(err, store.ErrCardDAVRoleChangePending),
 		errors.Is(err, store.ErrCardDAVPublicationMismatch),
 		errors.Is(err, store.ErrCardDAVNoWriteTarget):
-		writeError(w, http.StatusConflict, "conflict", message)
+		apiwire.WriteError(w, http.StatusConflict, "conflict", message)
 	case errors.Is(err, store.ErrCardDAVRetryAfter):
 		var delay time.Duration
 		if errors.As(err, &statusErr) {
@@ -1470,15 +1471,15 @@ func (s *Server) writeCardDAVOperationError(
 			}
 		}
 		setCardDAVRetryAfterHeader(w, delay)
-		writeError(w, http.StatusServiceUnavailable, "carddav_retry_after", message)
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_retry_after", message)
 	case errors.As(err, &statusErr) &&
 		(statusErr.StatusCode == http.StatusTooManyRequests || statusErr.RetryAfter > 0):
 		setCardDAVRetryAfterHeader(w, statusErr.RetryAfter)
-		writeError(w, http.StatusServiceUnavailable, "carddav_retry_after", message)
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_retry_after", message)
 	case errors.As(err, &statusErr), errors.As(err, &networkErr):
-		writeError(w, http.StatusBadGateway, "carddav_upstream_failed", message)
+		apiwire.WriteError(w, http.StatusBadGateway, "carddav_upstream_failed", message)
 	default:
-		writeError(w, http.StatusInternalServerError, "carddav_storage_failed", message)
+		apiwire.WriteError(w, http.StatusInternalServerError, "carddav_storage_failed", message)
 	}
 }
 
@@ -1492,12 +1493,12 @@ func bookResponse(b store.CardDAVAddressBook) CardDAVBookResponse {
 }
 func (s *Server) handleCardDAVBooks(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil {
-		writeError(w, 503, "carddav_unavailable", "CardDAV settings are unavailable")
+		apiwire.WriteError(w, 503, "carddav_unavailable", "CardDAV settings are unavailable")
 		return
 	}
 	name, present, err := cardDAVQueryConnection(r)
 	if err != nil {
-		writeError(w, 400, "bad_request", "Invalid connection selector")
+		apiwire.WriteError(w, 400, "bad_request", "Invalid connection selector")
 		return
 	}
 	var books []store.CardDAVAddressBook
@@ -1514,7 +1515,7 @@ func (s *Server) handleCardDAVBooks(w http.ResponseWriter, r *http.Request) {
 				} else if s.cardDAV.hasConfiguredConnection(name) {
 					books = []store.CardDAVAddressBook{}
 				} else {
-					writeError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
+					apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
 					return
 				}
 			} else {
@@ -1531,7 +1532,7 @@ func (s *Server) handleCardDAVBooks(w http.ResponseWriter, r *http.Request) {
 		books, err = service.ListBooks(r.Context())
 	}
 	if err != nil {
-		writeError(w, 500, "carddav_failed", "CardDAV book lookup failed")
+		apiwire.WriteError(w, 500, "carddav_failed", "CardDAV book lookup failed")
 		return
 	}
 	out := CardDAVBooksResponse{Books: make([]CardDAVBookResponse, 0, len(books))}
@@ -1539,7 +1540,7 @@ func (s *Server) handleCardDAVBooks(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV.store != nil {
 		names, err = s.cardDAV.accountNames(r.Context())
 		if err != nil {
-			writeError(w, 500, "carddav_failed", "CardDAV book lookup failed")
+			apiwire.WriteError(w, 500, "carddav_failed", "CardDAV book lookup failed")
 			return
 		}
 	}
@@ -1548,7 +1549,7 @@ func (s *Server) handleCardDAVBooks(w http.ResponseWriter, r *http.Request) {
 		response.Connection = names[book.AccountID]
 		out.Books = append(out.Books, response)
 	}
-	writeJSON(w, 200, out)
+	apiwire.WriteJSON(w, 200, out)
 }
 
 func cardDAVPositivePathID(r *http.Request, name string) (int64, error) {
@@ -1600,7 +1601,7 @@ func (s *Server) rejectCardDAVDuringArchiveUpgrade(w http.ResponseWriter) bool {
 	if !s.archiveUpgradePending() {
 		return false
 	}
-	writeError(w, http.StatusServiceUnavailable, "carddav_paused_for_upgrade", "CardDAV changes are paused until the archive upgrade finishes. Try again after it finishes; if this continues, check the daemon log.")
+	apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_paused_for_upgrade", "CardDAV changes are paused until the archive upgrade finishes. Try again after it finishes; if this continues, check the daemon log.")
 	return true
 }
 
@@ -1624,26 +1625,26 @@ func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) 
 	}
 	id, err := cardDAVPositivePathID(r, "id")
 	if err != nil {
-		writeError(w, 400, "bad_request", err.Error())
+		apiwire.WriteError(w, 400, "bad_request", err.Error())
 		return
 	}
 	var req CardDAVBookRolesRequest
-	fields, ok := decodeEntityRequestFields(w, r, &req, "CardDAV book roles")
+	fields, ok := apiwire.DecodeEntityRequestFields(w, r, &req, "CardDAV book roles")
 	if !ok {
 		return
 	}
-	if isJSONNull(fields["chat_handles"]) {
-		writeError(w, http.StatusBadRequest, "bad_request", "chat_handles must be a boolean")
+	if apiwire.IsJSONNull(fields["chat_handles"]) {
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "chat_handles must be a boolean")
 		return
 	}
 	if req.WriteTarget == nil || req.Subscribed == nil || req.LookupSource == nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "write_target, subscribed, and lookup_source are required")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "write_target, subscribed, and lookup_source are required")
 		return
 	}
 	roles := carddav.BookRoles{WriteTarget: *req.WriteTarget, Subscribed: *req.Subscribed, LookupSource: *req.LookupSource, PublishPolicy: req.PublishPolicy, ChatHandles: req.ChatHandles}
 	if e := req.Expected; e != nil {
 		if e.Subscribed == nil || e.LookupSource == nil || e.WriteTargetBookID == nil || *e.WriteTargetBookID < 0 {
-			writeError(w, http.StatusBadRequest, "bad_request", "expected needs subscribed, lookup_source, and a write_target_book_id of 0 or more")
+			apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "expected needs subscribed, lookup_source, and a write_target_book_id of 0 or more")
 			return
 		}
 		roles.Expected = &store.CardDAVBookRoleExpectation{IsSubscribed: *e.Subscribed, IsLookupSource: *e.LookupSource, WriteTargetBookID: *e.WriteTargetBookID}
@@ -1660,11 +1661,11 @@ func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) 
 	}
 	for _, b := range books {
 		if b.ID == id {
-			writeJSON(w, 200, bookResponse(b))
+			apiwire.WriteJSON(w, 200, bookResponse(b))
 			return
 		}
 	}
-	writeError(w, 404, "not_found", "CardDAV book not found")
+	apiwire.WriteError(w, 404, "not_found", "CardDAV book not found")
 }
 func addressBookIdentityResponse(book carddav.AddressBookIdentity) CardDAVAddressBookIdentityResponse {
 	return CardDAVAddressBookIdentityResponse{ID: book.ID, Name: book.Name}
@@ -1688,7 +1689,7 @@ func (s *Server) handleCardDAVPublication(w http.ResponseWriter, r *http.Request
 	}
 	id, err := cardDAVPositivePathID(r, "person_id")
 	if err != nil {
-		writeError(w, 400, "bad_request", err.Error())
+		apiwire.WriteError(w, 400, "bad_request", err.Error())
 		return
 	}
 	p, err := svc.PublicationView(r.Context(), id)
@@ -1696,7 +1697,7 @@ func (s *Server) handleCardDAVPublication(w http.ResponseWriter, r *http.Request
 		s.writeCardDAVOperationError(w, err, "CardDAV publication lookup failed")
 		return
 	}
-	writeJSON(w, 200, publicationResponse(p))
+	apiwire.WriteJSON(w, 200, publicationResponse(p))
 }
 func (s *Server) mutatePublication(w http.ResponseWriter, r *http.Request, mutate func(CardDAVOperations, int64) error) {
 	svc := s.cardDAVService(w)
@@ -1705,7 +1706,7 @@ func (s *Server) mutatePublication(w http.ResponseWriter, r *http.Request, mutat
 	}
 	id, err := cardDAVPositivePathID(r, "person_id")
 	if err != nil {
-		writeError(w, 400, "bad_request", err.Error())
+		apiwire.WriteError(w, 400, "bad_request", err.Error())
 		return
 	}
 	defer s.refreshCardDAVIdentityChanges(r.Context())()
@@ -1715,10 +1716,10 @@ func (s *Server) mutatePublication(w http.ResponseWriter, r *http.Request, mutat
 	}
 	p, err := svc.PublicationView(r.Context(), id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "carddav_failed", "CardDAV publication lookup failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "carddav_failed", "CardDAV publication lookup failed")
 		return
 	}
-	writeJSON(w, 200, publicationResponse(p))
+	apiwire.WriteJSON(w, 200, publicationResponse(p))
 }
 func (s *Server) handleCardDAVPublish(w http.ResponseWriter, r *http.Request) {
 	s.mutatePublication(w, r, func(svc CardDAVOperations, id int64) error { return svc.PublishPerson(r.Context(), id) })
@@ -1728,7 +1729,7 @@ func (s *Server) handleCardDAVUnpublish(w http.ResponseWriter, r *http.Request) 
 	if query := r.URL.Query(); query.Has("expected_address_book_id") {
 		value, err := strconv.ParseInt(query.Get("expected_address_book_id"), 10, 64)
 		if err != nil || value <= 0 {
-			writeError(w, http.StatusBadRequest, "bad_request", "expected_address_book_id must be positive")
+			apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "expected_address_book_id must be positive")
 			return
 		}
 		expected = value
@@ -1743,7 +1744,7 @@ func (s *Server) handleCardDAVPublicationApprove(w http.ResponseWriter, r *http.
 		return
 	}
 	if req.ApprovalToken == "" {
-		writeError(w, 400, "bad_request", "approval_token is required; preview the publication to obtain one")
+		apiwire.WriteError(w, 400, "bad_request", "approval_token is required; preview the publication to obtain one")
 		return
 	}
 	s.mutatePublication(w, r, func(svc CardDAVOperations, id int64) error {
@@ -1757,7 +1758,7 @@ func (s *Server) handleCardDAVPublicationPreview(w http.ResponseWriter, r *http.
 	}
 	id, err := cardDAVPositivePathID(r, "person_id")
 	if err != nil {
-		writeError(w, 400, "bad_request", err.Error())
+		apiwire.WriteError(w, 400, "bad_request", err.Error())
 		return
 	}
 	preview, err := svc.PreviewPublication(r.Context(), id)
@@ -1765,7 +1766,7 @@ func (s *Server) handleCardDAVPublicationPreview(w http.ResponseWriter, r *http.
 		s.writeCardDAVOperationError(w, err, "CardDAV publication preview failed")
 		return
 	}
-	writeJSON(w, 200, CardDAVPublicationPreviewResponse{
+	apiwire.WriteJSON(w, 200, CardDAVPublicationPreviewResponse{
 		PersonID: preview.PersonID, AddressBook: addressBookIdentityResponse(preview.AddressBook),
 		Kind: preview.Kind, VCard: preview.VCard, ApprovalToken: preview.ApprovalToken,
 		ReviewRequired: preview.ReviewRequired, ConflictID: preview.ConflictID,
@@ -1800,14 +1801,14 @@ func (s *Server) handleCardDAVConflicts(w http.ResponseWriter, r *http.Request) 
 	}
 	items, err := svc.ListConflictViews(r.Context())
 	if err != nil {
-		writeError(w, 500, "carddav_failed", "CardDAV operation failed")
+		apiwire.WriteError(w, 500, "carddav_failed", "CardDAV operation failed")
 		return
 	}
 	out := CardDAVConflictsResponse{Conflicts: make([]CardDAVConflictResponse, 0, len(items))}
 	for _, c := range items {
 		out.Conflicts = append(out.Conflicts, conflictResponse(c))
 	}
-	writeJSON(w, 200, out)
+	apiwire.WriteJSON(w, 200, out)
 }
 func (s *Server) handleCardDAVConflict(w http.ResponseWriter, r *http.Request) {
 	svc := s.cardDAVService(w)
@@ -1816,7 +1817,7 @@ func (s *Server) handleCardDAVConflict(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := cardDAVPositivePathID(r, "id")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
 	conflict, err := svc.GetConflictView(r.Context(), id)
@@ -1824,7 +1825,7 @@ func (s *Server) handleCardDAVConflict(w http.ResponseWriter, r *http.Request) {
 		s.writeCardDAVOperationError(w, err, "CardDAV conflict lookup failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, conflictDetailResponse(*conflict))
+	apiwire.WriteJSON(w, http.StatusOK, conflictDetailResponse(*conflict))
 }
 func (s *Server) handleCardDAVResolve(w http.ResponseWriter, r *http.Request) {
 	svc := s.cardDAVService(w)
@@ -1833,7 +1834,7 @@ func (s *Server) handleCardDAVResolve(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := cardDAVPositivePathID(r, "id")
 	if err != nil {
-		writeError(w, 400, "bad_request", err.Error())
+		apiwire.WriteError(w, 400, "bad_request", err.Error())
 		return
 	}
 	var req CardDAVResolveRequest
@@ -1841,7 +1842,7 @@ func (s *Server) handleCardDAVResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.ExpectedReviewRevision != nil && *req.ExpectedReviewRevision < 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "expected_review_revision must be 0 or more")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "expected_review_revision must be 0 or more")
 		return
 	}
 	defer s.refreshCardDAVIdentityChanges(r.Context())()
@@ -1849,11 +1850,11 @@ func (s *Server) handleCardDAVResolve(w http.ResponseWriter, r *http.Request) {
 		s.writeCardDAVOperationError(w, err, "CardDAV conflict resolution failed")
 		return
 	}
-	writeJSON(w, 200, CardDAVConflictResolutionResponse{ID: id, Status: store.CardDAVConflictResolved, Resolution: req.Choice})
+	apiwire.WriteJSON(w, 200, CardDAVConflictResolutionResponse{ID: id, Status: store.CardDAVConflictResolved, Resolution: req.Choice})
 }
 func (s *Server) handleCardDAVSync(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil {
-		writeError(w, 503, "carddav_unavailable", "CardDAV settings are unavailable")
+		apiwire.WriteError(w, 503, "carddav_unavailable", "CardDAV settings are unavailable")
 		return
 	}
 	var req CardDAVSyncRequest
@@ -1874,14 +1875,14 @@ func (s *Server) handleCardDAVSync(w http.ResponseWriter, r *http.Request) {
 	}
 	// Sync can fail for several people, so it keeps the fixed message.
 	if errors.Is(err, carddav.ErrMicrosoftContactTooLarge) {
-		writeError(w, http.StatusRequestEntityTooLarge, "microsoft_contact_too_large", operations.FixedPublicError(operations.PublicErrorMicrosoftContactTooLarge).Message)
+		apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "microsoft_contact_too_large", operations.FixedPublicError(operations.PublicErrorMicrosoftContactTooLarge).Message)
 		return
 	}
 	if err != nil {
 		s.writeCardDAVOperationError(w, err, "CardDAV synchronization failed")
 		return
 	}
-	writeJSON(w, 200, result)
+	apiwire.WriteJSON(w, 200, result)
 }
 
 func (s *Server) refreshCardDAVIdentityChanges(ctx context.Context) func() {

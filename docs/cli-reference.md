@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-26"
+last_edited: "2026-12-27"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -3133,7 +3133,8 @@ that can cause network requests during email imports.
 
 ## import-mbox
 
-Import a local MBOX archive into msgvault.
+Import a local MBOX archive into msgvault. If a message is unreadable or too
+large, msgvault imports the remaining messages, prints the error count, and exits 1.
 
 ```bash
 msgvault import-mbox <identifier> <export-file>
@@ -3213,6 +3214,8 @@ Messages larger than 128 MiB fail with an error and stay unimported.
 
 Import Apple Mail `.emlx` files into msgvault. You can auto-discover accounts
 from macOS `Accounts4.sqlite` or pass explicit arguments.
+
+If any files fail, msgvault keeps the messages it imported and exits 1.
 
 ```bash
 # Auto-discover accounts (reads ~/Library/Accounts/Accounts4.sqlite)
@@ -4691,8 +4694,8 @@ msgvault verify <email> [flags]
 Sample verification checks for nonempty raw MIME that can be decoded and parsed.
 Empty, missing, unreadable, or unparseable samples count toward `sample_errors`
 instead of `sample_verified`. Raw MIME coverage counts stored rows without
-certifying their contents. Sample errors show up in the summary and do not by
-themselves cause a nonzero exit status.
+certifying their contents. `verify` exits 1 if a sampled copy is missing, empty,
+or unreadable. Malformed MIME alone does not change the exit status.
 
 ---
 
@@ -7771,7 +7774,7 @@ files are still there:
 ```bash
 notmuch new
 notmuch search --exclude=false --output=messages '*' > present.txt
-msgvault deletion mark-missing present.txt --source-id 1 --dry-run
+msgvault deletion mark-missing present.txt --source-id 1 --notmuch --dry-run
 ```
 
 `--dry-run` lists the ID, date, and subject of every message that would be
@@ -7779,17 +7782,28 @@ marked. A real run lists the first 20. To clear a wrong mark before you run
 `msgvault gc`, pass the ID to `msgvault deletion mark --undo --ids`, or run
 again with a complete listing.
 
-Messages without a Message-ID are never marked, and neither are messages whose
-Message-ID is longer than 189 bytes and not in the listing, because notmuch
-lists those under a hash. History kept only in the archive after a source merge
-is neither counted nor marked. The run refuses to mark more than
-`--max-fraction` of the source's live messages, so a truncated listing cannot
-mark everything; a refused run changes nothing.
+Long, malformed, and non-UTF-8 Message-IDs are matched under the name that
+notmuch gives them as well as under their own. These messages are skipped
+rather than marked:
+
+- Messages without a usable Message-ID. With `--notmuch`, those from a Maildir
+  are compared by the hash that notmuch lists them under. Use it only for a
+  listing from `notmuch search`: any other listing cannot name these messages,
+  so all of them would be marked.
+- Messages without a From, To, and Subject, because notmuch does not list them.
+- Messages whose raw copy is needed for the comparison but is not in the
+  archive.
+
+History kept only in the archive after a source merge is neither counted
+nor marked. The run refuses to mark more than `--max-fraction` of the source's
+live messages, so a truncated listing cannot mark everything; a refused run
+changes nothing.
 
 | Flag | Default | Description |
 |---|---|---|
 | `--source-id` | (required) | Source to compare (see `msgvault account list`) |
 | `--dry-run` | `false` | List every message that would be marked, without changing anything |
+| `--notmuch` | `false` | The listing is from `notmuch search`; also mark messages without a usable Message-ID |
 | `--max-fraction` | `0.02` | Refuse to mark more than this share of live messages (above `0`, at most `1` for no limit) |
 
 ## gc

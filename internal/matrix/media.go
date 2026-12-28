@@ -89,13 +89,16 @@ func pendingMediaOptions(opts ImportOptions) ImportOptions {
 }
 
 // Count archived message rows, including text-only messages, rather than media downloads.
-var legacyMediaDiscoveryBudget = 10_000
+var (
+	legacyMediaDiscoveryBudget   = 10_000
+	legacyMediaDiscoveryPageSize = 100
+)
 
 func (imp *Importer) discoverLegacyMedia(ctx context.Context, sourceID int64, state *SyncState, opts ImportOptions) (bool, error) {
 	after := state.MediaDiscoveryAfter
 	complete := !state.MediaDiscoveryIncomplete
 	for scanned := 0; scanned < legacyMediaDiscoveryBudget; {
-		items, err := imp.store.ListMatrixLegacyMediaMessagesContext(ctx, sourceID, after, opts.Rooms, opts.ExcludeRooms, opts.MediaPolicy)
+		items, err := imp.store.ListMatrixLegacyMediaMessagesContext(ctx, sourceID, after, legacyMediaDiscoveryPageSize, opts.Rooms, opts.ExcludeRooms, opts.MediaPolicy)
 		if err != nil {
 			return false, err
 		}
@@ -180,10 +183,11 @@ func (imp *Importer) discoverLegacyMedia(ctx context.Context, sourceID int64, st
 }
 
 func mediaDiscoveryScope(opts ImportOptions) string {
-	if len(opts.Rooms) == 0 && len(opts.ExcludeRooms) == 0 {
+	exclude := combinedExcludeRooms(opts)
+	if len(opts.Rooms) == 0 && len(exclude) == 0 {
 		return ""
 	}
-	filters := [2][]string{slices.Clone(opts.Rooms), slices.Clone(opts.ExcludeRooms)}
+	filters := [2][]string{slices.Clone(opts.Rooms), slices.Clone(exclude)}
 	for i := range filters {
 		slices.Sort(filters[i])
 		filters[i] = slices.Compact(filters[i])

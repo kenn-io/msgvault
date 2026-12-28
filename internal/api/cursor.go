@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -190,7 +191,7 @@ func parseChangesCursorVersion(prefix string) (int, bool) {
 }
 
 func changesCursorError(detail string) error {
-	return newParamError("cursor", `query parameter "cursor" `+detail)
+	return apiwire.NewParamError("cursor", `query parameter "cursor" `+detail)
 }
 
 // queryChangesCursor reads the feed position from a request. An absent or empty

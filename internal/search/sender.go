@@ -58,6 +58,13 @@ func senderMatch(value string) (operator, pattern string, metadata bool) {
 	return "LIKE", "%" + escapeLike(value) + "%", true
 }
 
+// SenderReadsEveryRow reports whether no index serves a from: value because it is
+// a domain or a whole dotted local part, which match inside the stored address.
+func SenderReadsEveryRow(value string) bool {
+	operator, _, metadata := senderMatch(value)
+	return operator != "=" && !metadata
+}
+
 // SenderEligibility returns a predicate that permits matching one participant
 // value. kind is "email", "phone" or "name". A nil function permits every
 // value; callers reading a store that has already filtered values pass nil.

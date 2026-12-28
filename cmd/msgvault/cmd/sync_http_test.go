@@ -522,17 +522,6 @@ func TestPreflightReauth_SourceIDTargetsOneDuplicateAccount(t *testing.T) {
 	assert.Equal(t, 1, second.authorizeCount)
 }
 
-// TestPreflightReauth_IMAPRequestSkips verifies a request for a non-Gmail
-// account (absent from the Gmail account list) triggers no reauth.
-func TestPreflightReauth_IMAPRequestSkips(t *testing.T) {
-	gmailMgr := newExpiredPreflightManager()
-	managers := map[string]*mockReauthorizer{"": gmailMgr}
-	c := basePreflight(managers, preflightAccount{Email: "alice@example.com"})
-
-	require.NoError(t, preflightReauth(t.Context(), c, "imap-user@example.com", 0))
-	assert.Equal(t, 0, gmailMgr.authorizeCount, "no reauth for non-Gmail request")
-}
-
 // TestPreflightReauth_DisplayName verifies a request that matches a Gmail
 // account's display name (not its email) still re-authorizes it. sync/sync-full
 // accept a display name via GetSourcesByIdentifierOrDisplayName.

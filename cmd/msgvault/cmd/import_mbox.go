@@ -289,8 +289,8 @@ Examples:
 
 		cacheErr := rebuildCacheAfterWrite(ctx, dbPath, state)
 
-		if hadHardErrors {
-			return errors.Join(fmt.Errorf("import completed with %d errors", totalErrors), cacheErr)
+		if hadHardErrors || totalErrors > 0 && !interrupted {
+			return errors.Join(fmt.Errorf("import completed with %d %s", totalErrors, plural(totalErrors, "error", "errors")), cacheErr)
 		}
 		if cacheErr != nil {
 			return cacheErr

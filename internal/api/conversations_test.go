@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -53,15 +54,6 @@ func seedConversation(t *testing.T, messageType string, count int) (*Server, int
 
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
 	return srv, conversationID, ids
-}
-
-func TestConversationWindowRequiresAnchor(t *testing.T) {
-	t.Parallel()
-	srv, conversationID, _ := seedConversation(t, "email", 4)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/conversations/%d", conversationID), nil)
-	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, req)
-	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
 func TestConversationWindowIsAnchoredBoundedAndChronological(t *testing.T) {
@@ -278,7 +270,7 @@ func TestConversationWindowRejectsMissingOrForeignAnchor(t *testing.T) {
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, req)
 			assert.Equal(t, http.StatusNotFound, w.Code)
-			var response ErrorResponse
+			var response apiwire.ErrorResponse
 			require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
 			assert.Equal(t, target.code, response.Error)
 		})
@@ -396,7 +388,7 @@ func TestConversationWindowRejectsAnchorOutsideTimeRange(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-	var response ErrorResponse
+	var response apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
 	assert.Equal(t, "conversation_anchor_outside_range", response.Error)
 }

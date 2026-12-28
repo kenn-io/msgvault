@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/loops/freshness"
 	"go.kenn.io/msgvault/internal/store"
@@ -63,10 +64,10 @@ type SnoozeLoopRequest struct {
 func registerLoopRoutes(api huma.API) {
 	list := rawAPIV1Operation("listLoops", http.MethodGet, "/loops", "List conversations waiting on a reply")
 	list.Errors = []int{400, 401, 403, 500, 503}
-	list.Responses = jsonResponsesFor[LoopListResponse](api)
+	list.Responses = apiwire.JSONResponsesFor[LoopListResponse](api)
 	addActivityErrorResponses(api, list.Responses, list.Errors...)
 	list.Parameters = loopListParameters()
-	registerRawHumaRoute(api, list, withServer((*Server).handleListLoops))
+	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListLoops))
 
 	for _, action := range []struct {
 		id, path, summary string
@@ -80,33 +81,33 @@ func registerLoopRoutes(api huma.API) {
 		op := rawAPIV1Operation(action.id, http.MethodPost, action.path, action.summary)
 		op.Errors = []int{400, 401, 403, 404, 413, 415, 500, 503}
 		if action.body {
-			op.RequestBody = jsonRequestBodyFor[SnoozeLoopRequest](api)
+			op.RequestBody = apiwire.JSONRequestBodyFor[SnoozeLoopRequest](api)
 		}
-		op.Responses = jsonResponsesFor[LoopDecisionResponse](api)
+		op.Responses = apiwire.JSONResponsesFor[LoopDecisionResponse](api)
 		addActivityErrorResponses(api, op.Responses, op.Errors...)
 		op.Responses["503"].Description = "Open loops unavailable, or loop_scan_incomplete: retry to continue checking retained evidence"
 		op.Responses["503"].Headers = map[string]*huma.Param{"Retry-After": {Description: "Seconds before retrying an incomplete evidence scan", Schema: &huma.Schema{Type: huma.TypeString}}}
-		id := pathNamedIntegerParam("message_id", "ID of the message that anchors the loop")
+		id := apiwire.PathNamedIntegerParam("message_id", "ID of the message that anchors the loop")
 		minimum := float64(1)
 		id.Schema.Minimum = &minimum
 		op.Parameters = []*huma.Param{id}
 		if action.id != "reopenLoop" {
-			op.Parameters = append(op.Parameters, queryIntegerArrayParam("question_message_ids",
+			op.Parameters = append(op.Parameters, apiwire.QueryIntegerArrayParam("question_message_ids",
 				"The list item's question_message_ids; only these are marked. Omit to cover every question visible now."))
 		}
-		registerRawHumaRoute(api, op, action.handler)
+		apiwire.RegisterRawRoute(api, op, action.handler)
 	}
 }
 
 func loopListParameters() []*huma.Param {
 	bounded := func(name, doc string, def, maximum int) *huma.Param {
-		p := queryIntegerParam(name, doc)
+		p := apiwire.QueryIntegerParam(name, doc)
 		lo, hi := float64(1), float64(maximum)
 		p.Schema.Minimum, p.Schema.Maximum, p.Schema.Default = &lo, &hi, def
 		return p
 	}
 	return []*huma.Param{
-		queryIntegerParam("person_id", "Only loops with this person"),
+		apiwire.QueryIntegerParam("person_id", "Only loops with this person"),
 		bounded("limit", "Maximum loops to return", loops.DefaultLimit, loops.MaxLimit),
 	}
 }
@@ -114,7 +115,7 @@ func loopListParameters() []*huma.Param {
 func (s *Server) loopStore(w http.ResponseWriter) (loops.Store, bool) {
 	loopStore, ok := s.store.(loops.Store)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "loops_unavailable", "Open loops are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "loops_unavailable", "Open loops are unavailable")
 	}
 	return loopStore, ok
 }
@@ -147,7 +148,7 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "person_id and limit must be valid")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "person_id and limit must be valid")
 		return
 	}
 	now := s.clockNow().UTC()
@@ -159,7 +160,7 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := loops.List(r.Context(), &gatedLoopEvidence{Store: loopStore, gate: s.operationGate}, opts, now)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list open loops")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to list open loops")
 		return
 	}
 	response := loopListResponse(result)
@@ -180,7 +181,7 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 		response.Items = append(response.Items, item)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 	if result.CoverageIncomplete || result.Unchecked {
 		s.startLoopEvidence(loopStore, opts.PersonID)
 	}
@@ -278,49 +279,49 @@ func (s *Server) applyLoopDecision(
 	}
 	id, err := strconv.ParseInt(r.PathValue("message_id"), 10, 64)
 	if err != nil || id < 1 {
-		writeError(w, http.StatusBadRequest, "invalid_request", "message_id must be a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "message_id must be a positive integer")
 		return
 	}
 	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "query string could not be parsed")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "query string could not be parsed")
 		return
 	}
 	var questions []int64
 	if takesQuestions {
-		questions, _, err = queryInt64s(r, "question_message_ids")
+		questions, _, err = apiwire.QueryInt64s(r, "question_message_ids")
 		if err == nil && slices.ContainsFunc(questions, func(q int64) bool { return q < 1 }) {
 			err = store.ErrInvalidActivityRequest
 		}
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_request", "question_message_ids must be positive integers")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "question_message_ids must be positive integers")
 			return
 		}
 		// The anchor is the oldest listed question; leaving it out would
 		// report a decision on a question that stays open.
 		if len(questions) > 0 && !slices.Contains(questions, id) {
-			writeError(w, http.StatusBadRequest, "invalid_request", "question_message_ids must include message_id")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "question_message_ids must include message_id")
 			return
 		}
 	}
-	if body != nil && !decodeEntityRequest(w, r, body, "loop") {
+	if body != nil && !apiwire.DecodeEntityRequest(w, r, body, "loop") {
 		return
 	}
 	decision, err := apply(loopStore, id, questions)
 	switch {
 	case errors.Is(err, errSnoozeNotFuture):
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, loops.ErrEvidenceIncomplete):
 		w.Header().Set("Retry-After", "1")
-		writeError(w, http.StatusServiceUnavailable, "loop_scan_incomplete", "More history remains. Retry this action to continue checking.")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "loop_scan_incomplete", "More history remains. Retry this action to continue checking.")
 	case errors.Is(err, loops.ErrNotOpen):
-		writeError(w, http.StatusNotFound, "loop_not_found", "That message does not anchor an open loop")
+		apiwire.WriteError(w, http.StatusNotFound, "loop_not_found", "That message does not anchor an open loop")
 	case errors.Is(err, loops.ErrDecisionNotFound):
-		writeError(w, http.StatusNotFound, "loop_decision_not_found", "That message has no done or snooze decision")
+		apiwire.WriteError(w, http.StatusNotFound, "loop_decision_not_found", "That message has no done or snooze decision")
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to update the loop")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to update the loop")
 	default:
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, LoopDecisionResponse{
+		apiwire.WriteJSON(w, http.StatusOK, LoopDecisionResponse{
 			AnchorMessageID: decision.AnchorMessageID, State: decision.State, SnoozedUntil: decision.SnoozedUntil,
 		})
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
@@ -830,7 +831,7 @@ func TestChangesEndpoint_RejectsMalformedCursor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := doGet(t.Context(), srv, tc.target)
 			require.Equalf(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-			env := decodeErrorEnvelope(t, w)
+			env := apitest.DecodeErrorEnvelope(t, w)
 			assert.Equal(t, tc.wantCode, env.Error, "error code")
 			assert.NotContains(t, w.Body.String(), `"messages"`,
 				"an unusable cursor must not fall back to the beginning of the archive: "+
@@ -939,7 +940,7 @@ func TestChangesEndpoint_RejectsACursorFromAnotherArchive(t *testing.T) {
 	require.Equalf(http.StatusBadRequest, w.Code,
 		"a cursor from another archive must be rejected, not silently honoured: %s",
 		w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("invalid_cursor", env.Error, "error code")
 	assert.Contains(env.Message, "archive",
 		"the message must say the cursor belongs to a different archive")
@@ -1042,7 +1043,7 @@ func TestChangesEndpoint_UnavailableWhenStoreLacksSupport(t *testing.T) {
 	w := doGet(t.Context(), srv, changesTarget("", 0))
 
 	require.Equalf(http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("feature_unavailable", env.Error, "error code")
 }
 
@@ -1114,7 +1115,7 @@ func TestChangesEndpoint_StoreFailureIsA500WithTheDetailOnlyInTheLog(t *testing.
 	w := doGet(t.Context(), srv, changesTarget("", 10))
 
 	require.Equalf(http.StatusInternalServerError, w.Code, "body: %s", w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("internal_error", env.Error, "error code")
 	assert.NotContains(w.Body.String(), "pg_read_all_stats",
 		"the store's message names database internals and an operator's remedy; a "+
@@ -1140,7 +1141,7 @@ func TestChangesEndpoint_MalformedWatermarkIsA500WithoutACursor(t *testing.T) {
 	w := doGet(t.Context(), srv, changesTarget("", 10))
 
 	require.Equalf(http.StatusInternalServerError, w.Code, "body: %s", w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("internal_error", env.Error)
 	assert.NotContains(w.Body.String(), `"next_cursor"`,
 		"corrupt cursor state must stop the feed instead of publishing a synthetic position")
@@ -1167,7 +1168,7 @@ func TestChangesEndpoint_CanceledRequestIsNotReportedAsAServerFault(t *testing.T
 	w := doGet(t.Context(), srv, changesTarget("", 10))
 
 	require.Equalf(http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("query_canceled", env.Error, "error code")
 	assert.NotContains(logs.String(), "changed messages query failed",
 		"an abandoned request must not raise an error an operator will go looking "+
@@ -1210,7 +1211,7 @@ func TestChangesEndpoint_UnavailableWhenTheStoreCannotIdentifyItsArchive(t *test
 	w := doGet(t.Context(), srv, changesTarget("", 10))
 
 	require.Equalf(http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("feature_unavailable", env.Error, "error code")
 	assert.NotContains(w.Body.String(), `"next_cursor"`,
 		"an unbound cursor must never be published")
@@ -1257,7 +1258,7 @@ func TestChangesEndpoint_UnreadableArchiveIdentityIsA500WithTheDetailOnlyInTheLo
 	w := doGet(t.Context(), srv, changesTarget("", 10))
 
 	require.Equalf(http.StatusInternalServerError, w.Code, "body: %s", w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("internal_error", env.Error, "error code")
 	assert.NotContains(w.Body.String(), "migration ledger",
 		"the response must not carry the archive's internals")
@@ -1346,7 +1347,7 @@ func TestChangesEndpoint_CanceledRequestDoesNotBlockInArchiveIdentity(t *testing
 	}
 
 	require.Equalf(http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("query_canceled", env.Error,
 		"an abandoned request is not a server fault, so it gets the same defined "+
 			"refusal as one cancelled inside the feed query")

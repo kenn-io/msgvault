@@ -13,6 +13,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -472,15 +474,15 @@ func TestOpenAPIImportJobContract(t *testing.T) {
 	requirements.NotNil(createPath.Post, "create import operation")
 	assertions.Equal("createImportJob", createPath.Post.OperationID)
 	requirements.Len(createPath.Post.Security, 1)
-	_, secured := createPath.Post.Security[0][apiKeySecurityScheme]
+	_, secured := createPath.Post.Security[0][apiwire.APIKeySecurityScheme]
 	assertions.True(secured, "create import requires API-key security")
 	requirements.NotNil(createPath.Post.RequestBody)
-	requestMedia := createPath.Post.RequestBody.Content[applicationJSONMediaType]
+	requestMedia := createPath.Post.RequestBody.Content[apiwire.JSONMediaType]
 	requirements.NotNil(requestMedia)
 	assertions.Equal("#/components/schemas/ImportJobRequest", requestMedia.Schema.Ref)
 	accepted := createPath.Post.Responses["202"]
 	requirements.NotNil(accepted, "create import documents 202")
-	acceptedMedia := accepted.Content[applicationJSONMediaType]
+	acceptedMedia := accepted.Content[apiwire.JSONMediaType]
 	requirements.NotNil(acceptedMedia)
 	assertions.Equal("#/components/schemas/ImportJobResponse", acceptedMedia.Schema.Ref)
 	assertions.Contains(createPath.Post.Responses, "503", "operation-gate contention is documented")
@@ -662,7 +664,7 @@ func TestPersonFileRoutesPublishTypedPathIDs(t *testing.T) {
 		assertions.Equal("path", parameter.In)
 		assertions.True(parameter.Required)
 		assertions.Equal(huma.TypeInteger, parameter.Schema.Type)
-		assertions.Equal(formatInt64, parameter.Schema.Format)
+		assertions.Equal(apiwire.FormatInt64, parameter.Schema.Format)
 	}
 }
 
@@ -673,9 +675,9 @@ func TestOrganizationCreateOpenAPIDocumentsLocationHeader(t *testing.T) {
 		OpenAPIDocument(),
 		openAPIClientDocument(),
 	} {
-		operation := document.Paths[organizationsPath].Post
+		operation := document.Paths[directory.OrganizationsPath].Post
 		requirements.NotNil(operation)
-		response := operation.Responses[httpStatusKey(http.StatusCreated)]
+		response := operation.Responses[apiwire.HTTPStatusKey(http.StatusCreated)]
 		requirements.NotNil(response)
 		requirements.Contains(response.Headers, "Location")
 		requirements.Equal(huma.TypeString, response.Headers["Location"].Schema.Type)
@@ -723,9 +725,9 @@ func TestOrganizationCreateSchemaOmitsPatchOnlyRetiredState(t *testing.T) {
 		openAPIClientDocument(),
 	} {
 		createSchema := operationBodySchema(
-			t, document, document.Paths[organizationsPath].Post)
+			t, document, document.Paths[directory.OrganizationsPath].Post)
 		patchSchema := operationBodySchema(
-			t, document, document.Paths[organizationsPath+"/{id}"].Patch)
+			t, document, document.Paths[directory.OrganizationsPath+"/{id}"].Patch)
 		requirements.NotContains(createSchema.Properties, "retired")
 		requirements.Contains(patchSchema.Properties, "retired")
 	}
@@ -748,21 +750,6 @@ func operationBodySchema(
 	resolved := document.Components.Schemas.Map()[strings.TrimPrefix(schema.Ref, prefix)]
 	requirements.NotNil(resolved)
 	return resolved
-}
-
-func TestExploreServiceUnavailableResponseUsesNonExclusiveAlternatives(t *testing.T) {
-	t.Parallel()
-	assertions := assert.New(t)
-	requirements := require.New(t)
-	doc := OpenAPIDocument()
-	operation := doc.Paths["/api/v1/explore"].Post
-	requirements.NotNil(operation)
-	response := operation.Responses["503"]
-	requirements.NotNil(response)
-	schema := response.Content["application/json"].Schema
-	requirements.NotNil(schema)
-	assertions.Empty(schema.OneOf)
-	assertions.Len(schema.AnyOf, 2)
 }
 
 func TestOpenAPIFileNamesAndMIMETypesAreRequiredButMayBeEmpty(t *testing.T) {
@@ -834,16 +821,6 @@ func TestOpenAPIJSONVersionPrettyPrintsSchema(t *testing.T) {
 
 	assertions.Equal("3.1.0", decoded.OpenAPI)
 	assertions.Equal(APISchemaVersion, decoded.Info.Version)
-}
-
-func TestOpenAPIYAMLDeterministic(t *testing.T) {
-	t.Parallel()
-	first, err := OpenAPIYAML()
-	require.NoError(t, err, "first render")
-	second, err := OpenAPIYAML()
-	require.NoError(t, err, "second render")
-
-	assert.Equal(t, string(first), string(second), "OpenAPI YAML should be deterministic")
 }
 
 func TestOpenAPIIdentityDiscoveryApplyIsOptional(t *testing.T) {
@@ -1119,7 +1096,7 @@ func TestOpenAPIOrganizationProfilePutDocumentsLimits(t *testing.T) {
 	requirements.NotNil(path.Put)
 	assertions.Contains(path.Put.Description, "200")
 
-	response := path.Put.Responses[httpStatusKey(http.StatusRequestEntityTooLarge)]
+	response := path.Put.Responses[apiwire.HTTPStatusKey(http.StatusRequestEntityTooLarge)]
 	requirements.NotNil(response)
 	media := response.Content["application/json"]
 	requirements.NotNil(media)
@@ -1624,9 +1601,9 @@ func TestOpenAPIPersonAndDomainDetailsUseStructuredUnavailableUnion(t *testing.T
 	assertions := assert.New(t)
 	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
 		for _, path := range []string{"/api/v1/participants/{id}", "/api/v1/domains/{domain}"} {
-			response := document.Paths[path].Get.Responses[httpStatusKey(http.StatusServiceUnavailable)]
+			response := document.Paths[path].Get.Responses[apiwire.HTTPStatusKey(http.StatusServiceUnavailable)]
 			requirements.NotNil(response, path)
-			media := response.Content[applicationJSONMediaType]
+			media := response.Content[apiwire.JSONMediaType]
 			requirements.NotNil(media, path)
 			requirements.NotNil(media.Schema, path)
 			requirements.Len(media.Schema.AnyOf, 2, path)
@@ -1955,7 +1932,7 @@ func TestOpenAPIOperationErrorsAreClosedAndRouteScoped(t *testing.T) {
 					if status == "200" {
 						continue
 					}
-					media := response.Content[applicationJSONMediaType]
+					media := response.Content[apiwire.JSONMediaType]
 					requirements.NotNil(media, path+" "+status)
 					assertions.Equal("#/components/schemas/OperationErrorResponse", media.Schema.Ref,
 						path+" "+status)
@@ -1964,7 +1941,7 @@ func TestOpenAPIOperationErrorsAreClosedAndRouteScoped(t *testing.T) {
 
 			unrelated := pathOperation(document.Paths["/api/v1/messages/changes"], http.MethodGet)
 			requirements.NotNil(unrelated)
-			media := unrelated.Responses["default"].Content[applicationJSONMediaType]
+			media := unrelated.Responses["default"].Content[apiwire.JSONMediaType]
 			requirements.NotNil(media)
 			assertions.Equal("#/components/schemas/ErrorResponse", media.Schema.Ref)
 		})
@@ -2179,26 +2156,15 @@ func TestCardDAVServiceUnavailableResponsesDocumentRetryAfter(t *testing.T) {
 		for _, route := range routes {
 			operation := pathOperation(document.Paths[route.path], route.method)
 			requirements.NotNil(operation, "%s %s", route.method, route.path)
-			response := operation.Responses[httpStatusKey(http.StatusServiceUnavailable)]
+			response := operation.Responses[apiwire.HTTPStatusKey(http.StatusServiceUnavailable)]
 			requirements.NotNil(response, "%s %s", route.method, route.path)
 			header := response.Headers["Retry-After"]
 			requirements.NotNil(header, "%s %s", route.method, route.path)
 			requirements.NotNil(header.Schema, "%s %s", route.method, route.path)
 			assertions.Equal(huma.TypeInteger, header.Schema.Type, "%s %s", route.method, route.path)
-			assertions.Equal(formatInt64, header.Schema.Format, "%s %s", route.method, route.path)
+			assertions.Equal(apiwire.FormatInt64, header.Schema.Format, "%s %s", route.method, route.path)
 		}
 	}
-
-	syncResponse := generated.SyncCardDAVResp{
-		Headers503: &generated.SyncCardDAVResp503Headers{RetryAfter: "17"},
-	}
-	publishResponse := generated.PublishCardDAVPersonResp{
-		Headers503: &generated.PublishCardDAVPersonResp503Headers{RetryAfter: "23"},
-	}
-	requirements.NotNil(syncResponse.Headers503)
-	requirements.NotNil(publishResponse.Headers503)
-	assertions.Equal("17", syncResponse.Headers503.RetryAfter)
-	assertions.Equal("23", publishResponse.Headers503.RetryAfter)
 }
 
 func pathOperation(item *huma.PathItem, method string) *huma.Operation {

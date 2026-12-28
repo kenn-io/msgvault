@@ -74,11 +74,16 @@ bind_addr = "127.0.0.1"
 api_port = 8080
 ```
 
-The default loopback deployment is trusted. When an API key is active and a
-request is not loopback-trusted, `/` still loads the public shell and the UI
-prompts you for the key. A successful login creates an expiring, in-memory
-browser session that ends on daemon restart, logout, expiry, or API-key
-activation. Existing bearer-key API clients work the same way as before.
+Without an API key, the daemon treats every program on its computer as you. This
+is convenient if only you use the computer. If other people have an account on
+it, or a proxy, tunnel, or container passes requests on to the daemon,
+[set an API key](api-server.md#use-an-api-key-on-a-shared-computer).
+
+When an API key is active and a request is not loopback-trusted, `/` still loads
+the public shell and the UI prompts you for the key. A successful login creates
+an expiring, in-memory browser session that ends on daemon restart, logout,
+expiry, or API-key activation. Existing bearer-key API clients work the same way
+as before.
 
 ## Remote access and HTTPS
 

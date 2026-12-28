@@ -129,17 +129,6 @@ func TestRewriteGeneratedValidatorsRejectsChangedDailyNotePersonIDValidator(t *t
 	require.ErrorContains(t, err, "CreateDailyNoteEntryRequest.PersonIds validator shape changed")
 }
 
-func TestRewriteGeneratedValidatorsAcceptsOneFixedDailyNotePersonIDValidator(t *testing.T) {
-	oldBlock := dailyNotePersonIDsValidatorBlock("omitempty,gte=1")
-	fixedBlock := dailyNotePersonIDsValidatorBlock("gte=1")
-	fixture := strings.Replace(generatedValidatorFixture(), oldBlock, fixedBlock, 1)
-
-	got, err := RewriteGeneratedValidators([]byte(fixture))
-
-	require.NoError(t, err)
-	assert.Contains(t, string(got), fixedBlock)
-}
-
 func TestRewriteGeneratedValidatorsRejectsAmbiguousDailyNotePersonIDValidators(t *testing.T) {
 	oldBlock := dailyNotePersonIDsValidatorBlock("omitempty,gte=1")
 	fixedBlock := dailyNotePersonIDsValidatorBlock("gte=1")

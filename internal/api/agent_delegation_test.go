@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	msgexport "go.kenn.io/msgvault/internal/export"
@@ -315,6 +316,7 @@ func TestDelegatedOperationAllowlistIsClosed(t *testing.T) {
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	t.Cleanup(srv.agentGrants.Close)
+	require.NoError(t, testutil.CheckMessageCodes(t.Context(), st))
 	_, secret, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionSearchRead, agentgrant.PermissionMessageRead, agentgrant.PermissionAttachmentRead, agentgrant.PermissionStatsRead, agentgrant.PermissionCalendarEventRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
 	requirements.NoError(err)
 	reads := delegatedReads(src.Identifier, id, note, attachmentID, hash)
@@ -583,7 +585,7 @@ func TestDelegatedDraftAcquiresOperationGate(t *testing.T) { //nolint:parallelte
 		}
 		assert.False(gate.HasRequestWaiters(),
 			"delegated non-draft-reply must not register as a gate waiter")
-		var resp ErrorResponse
+		var resp apiwire.ErrorResponse
 		require.NoError(json.NewDecoder(w.Body).Decode(&resp))
 		assert.Equal("command_not_allowed", resp.Error,
 			"delegated non-draft-reply must return command_not_allowed")

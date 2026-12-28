@@ -14,8 +14,9 @@ import (
 )
 
 // ImportDriveFolder imports a Drive folder's stable, not yet imported backup
-// files under its own sync run. On failure the summary still counts what was
-// saved.
+// files under its own sync run. A file that cannot be downloaded or read does
+// not hold back later ones, but the run still fails. On failure the summary
+// still counts what was saved.
 func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, sourceID int64, folderID, stableAfter, stagingDir string) (summary ImportSummary, retErr error) {
 	syncID, err := i.store.StartSync(sourceID, AdapterName)
 	if err != nil {
@@ -53,7 +54,7 @@ func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, so
 	}
 	imp := NewImporter(st, i.opts)
 	imp.syncID = syncID
-	var importErr error
+	var fileErrs []error
 	for _, file := range selected {
 		fileSummary, err := imp.importDriveFile(ctx, client, sourceID, file, stagingDir)
 		summary.FilesSeen += fileSummary.FilesSeen
@@ -66,10 +67,13 @@ func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, so
 		summary.AttachmentsTooLarge += fileSummary.AttachmentsTooLarge
 		summary.MessageIDs = append(summary.MessageIDs, fileSummary.MessageIDs...)
 		if err != nil {
-			importErr = err
-			break
+			fileErrs = append(fileErrs, fmt.Errorf("%s: %w", file.Name, err))
+			if _, ok := errors.AsType[*backupFileError](err); !ok || ctx.Err() != nil {
+				break
+			}
 		}
 	}
+	importErr := errors.Join(fileErrs...)
 	if summary.FilesImported > 0 || len(summary.MessageIDs) > 0 {
 		// Records commit one at a time, so a cancel or failure partway
 		// through a file, even the first, still leaves saved messages whose
@@ -124,7 +128,11 @@ func (i *Importer) importDriveFile(ctx context.Context, client DriveClient, sour
 		item.Status = "failed"
 		item.ErrorMessage = sql.NullString{String: err.Error(), Valid: true}
 		_ = i.store.UpsertSourceImportItem(ctx, item)
-		return ImportSummary{}, err
+		// The next download would meet the same problem of the local disk.
+		if _, local := errors.AsType[*os.PathError](err); local {
+			return ImportSummary{}, err
+		}
+		return ImportSummary{}, &backupFileError{err}
 	}
 	summary, err := i.ImportPathIntoSource(ctx, sourceID, staged)
 	if err != nil {

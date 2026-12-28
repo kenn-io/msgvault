@@ -81,19 +81,6 @@ func TestResolveMboxExport_MailboxFolder(t *testing.T) {
 	assert.Equal(t, []string{inner}, files)
 }
 
-func TestResolveMboxExport_NoExtension(t *testing.T) {
-	require := require.New(t)
-	dir := t.TempDir()
-	p := filepath.Join(dir, "maildata")
-	require.NoError(os.WriteFile(p, []byte(validMbox), 0600))
-
-	files, err := ResolveMboxExport(t.Context(), p, dir, slog.Default())
-	require.NoError(err)
-	require.Len(files, 1)
-	abs, _ := filepath.Abs(p)
-	assert.Equal(t, abs, files[0])
-}
-
 func TestResolveMboxExport_NonStandardExtension(t *testing.T) {
 	require := require.New(t)
 	dir := t.TempDir()

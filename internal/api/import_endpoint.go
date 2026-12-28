@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiimport"
 )
 
@@ -31,9 +32,9 @@ type importEndpoint[Req, Resp any] struct {
 
 func registerImportRoute[Req, Resp any](api huma.API, e importEndpoint[Req, Resp]) {
 	op := rawAPIV1Operation(e.operationID, http.MethodPost, strings.TrimPrefix(e.path, "/api/v1"), e.summary)
-	op.RequestBody = jsonRequestBodyFor[Req](api)
+	op.RequestBody = apiwire.JSONRequestBodyFor[Req](api)
 	e.hardenSchemas(api.OpenAPI())
-	op.Responses = jsonResponsesFor[Resp](api, http.StatusOK, http.StatusCreated)
+	op.Responses = apiwire.JSONResponsesFor[Resp](api, http.StatusOK, http.StatusCreated)
 	op.Errors = []int{
 		http.StatusBadRequest,
 		http.StatusUnauthorized,
@@ -43,15 +44,15 @@ func registerImportRoute[Req, Resp any](api huma.API, e importEndpoint[Req, Resp
 		http.StatusInternalServerError,
 		http.StatusServiceUnavailable,
 	}
-	registerRawHumaRoute(api, op, func(w http.ResponseWriter, r *http.Request) {
+	apiwire.RegisterRawRoute(api, op, func(w http.ResponseWriter, r *http.Request) {
 		handleImport(servingServer(r.Context()), w, r, e)
 	})
 }
 
 func handleImport[Req, Resp any](s *Server, w http.ResponseWriter, r *http.Request, e importEndpoint[Req, Resp]) {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != applicationJSONMediaType {
-		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type",
+	if err != nil || mediaType != apiwire.JSONMediaType {
+		apiwire.WriteError(w, http.StatusUnsupportedMediaType, "unsupported_media_type",
 			"Content-Type must be application/json")
 		return
 	}
@@ -59,14 +60,14 @@ func handleImport[Req, Resp any](s *Server, w http.ResponseWriter, r *http.Reque
 	req, err := e.decode(r)
 	switch {
 	case errors.Is(err, apiimport.ErrRequestTooLarge):
-		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large",
+		apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "request_too_large",
 			e.noun+" import request exceeds 16 MiB")
 		return
 	case errors.Is(err, apiimport.ErrMalformedRequest):
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid "+strings.ToLower(e.noun)+" import JSON")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid "+strings.ToLower(e.noun)+" import JSON")
 		return
 	case err != nil:
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid "+strings.ToLower(e.noun)+" import request")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid "+strings.ToLower(e.noun)+" import request")
 		return
 	}
 	if err := e.validate(req); err != nil {
@@ -75,13 +76,13 @@ func handleImport[Req, Resp any](s *Server, w http.ResponseWriter, r *http.Reque
 		if detail, ok := apiimport.ValidationDetail(err); ok {
 			message += ": " + detail
 		}
-		writeError(w, http.StatusUnprocessableEntity, "validation_failed", message)
+		apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", message)
 		return
 	}
 
 	importItem, ok := e.importer(s)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "service_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "service_unavailable",
 			e.noun+" import is unavailable")
 		return
 	}
@@ -100,11 +101,11 @@ func handleImport[Req, Resp any](s *Server, w http.ResponseWriter, r *http.Reque
 
 	result, err := importItem(r.Context(), req)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		if errors.Is(err, apiimport.ErrUnavailable) {
-			writeError(w, http.StatusServiceUnavailable, "service_unavailable",
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "service_unavailable",
 				e.noun+" import is unavailable")
 			return
 		}
@@ -112,7 +113,7 @@ func handleImport[Req, Resp any](s *Server, w http.ResponseWriter, r *http.Reque
 			s.logger.Error(strings.ToLower(e.noun)+" import failed",
 				append(e.logFields(req), "error_class", "internal")...)
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error",
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error",
 			e.noun+" import failed")
 		return
 	}
@@ -121,5 +122,5 @@ func handleImport[Req, Resp any](s *Server, w http.ResponseWriter, r *http.Reque
 	if result.Status == apiimport.StatusCreated {
 		status = http.StatusCreated
 	}
-	writeJSON(w, status, e.respond(result))
+	apiwire.WriteJSON(w, status, e.respond(result))
 }

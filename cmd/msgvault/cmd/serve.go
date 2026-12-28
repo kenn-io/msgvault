@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"go.kenn.io/msgvault/internal/api/idletrack"
 	"io"
 	"log/slog"
 	"maps"
@@ -24,11 +23,14 @@ import (
 	"syscall"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/idletrack"
+
 	"github.com/cenkalti/backoff/v7"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/bland"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/carddav"
@@ -682,6 +684,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	if err := registerFilenameDiscoveryJob(sched, s); err != nil {
 		return fmt.Errorf("schedule filename discovery: %w", err)
+	}
+	if cfg.Server.AgentAccess {
+		if err := registerMessageCodeCheckJob(sched, s); err != nil {
+			return fmt.Errorf("schedule sign-in code checks: %w", err)
+		}
 	}
 	if err := configureBeeperMediaJob(ctx, mediaSched, operationGate, s, blobStore,
 		filepath.Join(cfg.Data.DataDir, "tmp", "beeper-media"), cfg.AttachmentsDir(), cfg.Integrations.Docbank, logger); err != nil {
@@ -2130,7 +2137,7 @@ func (a *storeAPIAdapter) ProfilePeersContext(
 var _ api.MessageStore = (*storeAPIAdapter)(nil)
 var _ api.CtxMessageStore = (*storeAPIAdapter)(nil)
 var _ api.MessageIdentityStore = (*storeAPIAdapter)(nil)
-var _ api.PersonFactStore = (*storeAPIAdapter)(nil)
+var _ directory.PersonFactStore = (*storeAPIAdapter)(nil)
 var _ api.PersonBriefStore = (*storeAPIAdapter)(nil)
 var _ api.MeetingImporter = (*storeAPIAdapter)(nil)
 var _ api.MessageImporter = (*storeAPIAdapter)(nil)
@@ -2159,17 +2166,17 @@ var _ api.ContextCLIDedupDeleteStore = (*storeAPIAdapter)(nil)
 var _ api.CLIDeletionPurgeStore = (*storeAPIAdapter)(nil)
 var _ api.IdentityLinkStore = (*storeAPIAdapter)(nil)
 var _ api.IdentityMatchStore = (*storeAPIAdapter)(nil)
-var _ api.PersonProfileStore = (*storeAPIAdapter)(nil)
+var _ directory.PersonProfileStore = (*storeAPIAdapter)(nil)
 var _ api.PersonCompletionStore = (*storeAPIAdapter)(nil)
-var _ api.PersonTrackingStore = (*storeAPIAdapter)(nil)
-var _ api.PersonNetworkStore = (*storeAPIAdapter)(nil)
-var _ api.PersonProfileValueStore = (*storeAPIAdapter)(nil)
-var _ api.CommunicationServiceStore = (*storeAPIAdapter)(nil)
-var _ api.AttributeDefinitionStore = (*storeAPIAdapter)(nil)
-var _ api.PersonAttributeStore = (*storeAPIAdapter)(nil)
-var _ api.PersonRelationshipStore = (*storeAPIAdapter)(nil)
-var _ api.OrganizationStore = (*storeAPIAdapter)(nil)
-var _ api.EmploymentStore = (*storeAPIAdapter)(nil)
+var _ directory.PersonTrackingStore = (*storeAPIAdapter)(nil)
+var _ directory.PersonNetworkStore = (*storeAPIAdapter)(nil)
+var _ directory.PersonProfileValueStore = (*storeAPIAdapter)(nil)
+var _ directory.CommunicationServiceStore = (*storeAPIAdapter)(nil)
+var _ directory.AttributeDefinitionStore = (*storeAPIAdapter)(nil)
+var _ directory.PersonAttributeStore = (*storeAPIAdapter)(nil)
+var _ directory.PersonRelationshipStore = (*storeAPIAdapter)(nil)
+var _ directory.OrganizationStore = (*storeAPIAdapter)(nil)
+var _ directory.EmploymentStore = (*storeAPIAdapter)(nil)
 var _ api.IdentityCacheRefresher = (*storeAPIAdapter)(nil)
 var _ api.ClusterLookupStore = (*storeAPIAdapter)(nil)
 var _ api.ConversationWindowStore = (*storeAPIAdapter)(nil)
