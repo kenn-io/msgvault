@@ -215,7 +215,7 @@ func TestStartDaemonAnalyticsInitializerPublishesFatalDuckDBOutcome(t *testing.T
 	stubStartupCacheBuild(t, func(context.Context, daemonanalytics.Intent) error {
 		return sentinel
 	})
-	owner, err := claimServeOwnership(t.Context(), c, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(t.Context(), c, 8123, "v-test")
 	requirements.NoError(err, "claim serve ownership")
 	t.Cleanup(func() { requirements.NoError(owner.Close(), "close serve ownership") })
 

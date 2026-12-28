@@ -51,7 +51,7 @@ function settingsDoc(overrides: Setting = {}) {
         label: 'Density', restart_required: false, options: ['compact', 'comfortable'] }),
       setting('web.default_search_mode', 'browser', 'string', 'full_text', {
         label: 'Default search mode', restart_required: false, options: ['full_text', 'semantic', 'hybrid'] }),
-      setting('server.api_port', 'server', 'integer', 0, { label: 'API port', read_only: true, validation: { off: { value: '0', label: 'The daemon picks a free port' } } }),
+      setting('server.api_port', 'server', 'integer', 0, { label: 'API port', read_only: true, validation: { off: { value: '0', label: 'The daemon reuses the last automatic port if available' } } }),
       setting('server.bind_addr', 'server', 'string', '127.0.0.1', { label: 'Bind address', read_only: true }),
       setting('server.api_key', 'server', 'secret', undefined, {
         label: 'API key', read_only: true, secret: { configured: true, source: 'environment', hint: 'abc…xyz' } }),
@@ -779,7 +779,7 @@ describe('SettingsWorkspace', () => {
     const config = screen.getByText('Set in config.toml').closest('details')!;
     expect(within(config).getByText('Bind address')).toBeDefined();
     expect(within(config).getByText('127.0.0.1')).toBeDefined();
-    expect(within(config).getByText('The daemon picks a free port')).toBeDefined();
+    expect(within(config).getByText('The daemon reuses the last automatic port if available')).toBeDefined();
     expect(within(advanced).getByLabelText('Builder threads')).toBeDefined();
   });
 
@@ -1079,7 +1079,7 @@ it('warns before a hosted visual build and refreshes the Overview row afterward'
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   const name = 'Build visual index, Visual search';
-  const description = 'Sends attachments to your search provider. With Voyage, also sends part of the message text.';
+  const description = 'Sends attachments and photos in email bodies to your search provider. With Voyage, also sends part of the message text.';
   const button = await screen.findByRole('button', { name, description });
   expect(screen.getByText(description)).toBeDefined();
   await fireEvent.click(button);
@@ -1102,11 +1102,11 @@ it('requests a built-in visual build without consent and warns if the provider b
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   const description = 'Downloads any missing photo models (about 650\u00a0MB).';
   const button = await screen.findByRole('button', { name: 'Build visual index, Visual search', description });
-  expect(screen.queryByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.')).toBeNull();
+  expect(screen.queryByText('Sends attachments and photos in email bodies to your search provider. With Voyage, also sends part of the message text.')).toBeNull();
   await fireEvent.click(button);
   await waitFor(() => expect(body).toEqual({ consent: false }));
   await screen.findByText('Your search provider changed. Start again to confirm the upload.');
-  await screen.findByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.');
+  await screen.findByText('Sends attachments and photos in email bodies to your search provider. With Voyage, also sends part of the message text.');
 });
 
 it('says the photo models are downloading after Build visual index', async () => {

@@ -295,6 +295,7 @@ func TestCopySubset_UpgradedAuxiliaryColumnOrder(t *testing.T) {
 
 		`DROP INDEX IF EXISTS idx_conversations_type`,
 		`DROP TRIGGER IF EXISTS trg_embedding_changes_conversation_title`,
+		`DROP TRIGGER IF EXISTS trg_message_code_checks_title`,
 		`DROP TRIGGER IF EXISTS trg_activity_queue_conversation_type_update`,
 		`DROP TRIGGER IF EXISTS trg_chat_members_messages_update`,
 		`DROP TRIGGER IF EXISTS trg_chat_members_messages_delete`,

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
@@ -32,7 +33,7 @@ type MediaAttachmentSearch struct {
 	Degradations  []string                    `json:"degradations"`
 	Results       []MediaAttachmentResult     `json:"results"`
 	Truncated     bool                        `json:"truncated"`
-	Error         *ErrorResponse              `json:"error,omitempty"`
+	Error         *apiwire.ErrorResponse      `json:"error,omitempty"`
 }
 
 // docbankCallContext uses remoteCtx when the caller already bounded Docbank
@@ -65,7 +66,7 @@ func (reader *DocbankAttachmentReader) searchFencedAttachments(ctx, remoteCtx co
 	}
 	versions, err := reader.Store.DocumentSearchVersions(ctx, reader.Destination, scope)
 	if err != nil {
-		response.Error = &ErrorResponse{Error: "server_error", Message: "Attachment search is unavailable."}
+		response.Error = &apiwire.ErrorResponse{Error: "server_error", Message: "Attachment search is unavailable."}
 		return response, err
 	}
 	profile, actual, err := searchProfile(mode, reader.SearchProfile)
@@ -132,7 +133,7 @@ func (reader *DocbankAttachmentReader) searchFencedAttachments(ctx, remoteCtx co
 		slices.SortStableFunc(hits, func(a, b docbankmedia.SearchHit) int { return cmp.Compare(a.Rank, b.Rank) })
 	}
 	if err := reader.visible(ctx, &response, hits, limit, resolve); err != nil {
-		response.Error = &ErrorResponse{Error: "server_error", Message: "Attachment search is unavailable."}
+		response.Error = &apiwire.ErrorResponse{Error: "server_error", Message: "Attachment search is unavailable."}
 		return response, err
 	}
 	return response, nil
@@ -162,7 +163,7 @@ func (reader *DocbankAttachmentReader) searchFolderAttachments(ctx, remoteCtx co
 	response := MediaAttachmentSearch{Results: []MediaAttachmentResult{}, RequestedMode: mode, ActualMode: "unavailable", Coverage: docbankmedia.SearchCoverage{State: "unknown"}, Degradations: []string{}}
 	hasVisible, err := reader.Store.HasVisibleDocumentSearchVersion(ctx, reader.Destination)
 	if err != nil {
-		response.Error = &ErrorResponse{Error: "server_error", Message: "Attachment search is unavailable."}
+		response.Error = &apiwire.ErrorResponse{Error: "server_error", Message: "Attachment search is unavailable."}
 		return response, err
 	}
 	profile, actual, err := searchProfile(mode, reader.SearchProfile)
@@ -199,7 +200,7 @@ func (reader *DocbankAttachmentReader) searchFolderAttachments(ctx, remoteCtx co
 	applyAttachmentSearchReport(&response, mode, report, true)
 	response.Truncated = report.Truncated
 	if err := reader.visible(ctx, &response, report.Results, limit, resolve); err != nil {
-		response.Error = &ErrorResponse{Error: "server_error", Message: "Attachment search is unavailable."}
+		response.Error = &apiwire.ErrorResponse{Error: "server_error", Message: "Attachment search is unavailable."}
 		return response, err
 	}
 	if report.Truncated && len(response.Results) < limit {
@@ -256,14 +257,14 @@ func (reader *DocbankAttachmentReader) visible(ctx context.Context, response *Me
 
 // attachmentSearchError reuses recordings' rejected-query code.
 // Other failures keep Docbank's code.
-func attachmentSearchError(err error) *ErrorResponse {
+func attachmentSearchError(err error) *apiwire.ErrorResponse {
 	_, failure := mediaSearchFailure(err)
 	if remote, ok := errors.AsType[*docbankmedia.HTTPError](err); ok {
 		switch remote.Reason {
 		case "processing_profile_unavailable":
 			failure.Error = remote.Reason
 		case "processing_consent_required":
-			return &ErrorResponse{Error: remote.Reason, Message: "Attachment search is unavailable."}
+			return &apiwire.ErrorResponse{Error: remote.Reason, Message: "Attachment search is unavailable."}
 		}
 	}
 	if failure.Error == "media_search_mode_unavailable" || failure.Error == "processing_profile_unavailable" {
@@ -271,7 +272,7 @@ func attachmentSearchError(err error) *ErrorResponse {
 		return &failure
 	}
 	if failure.Error == "invalid_media_search" {
-		return &ErrorResponse{Error: failure.Error, Message: "Attachment search rejected this query."}
+		return &apiwire.ErrorResponse{Error: failure.Error, Message: "Attachment search rejected this query."}
 	}
-	return &ErrorResponse{Error: docbankmedia.ErrorCode(err), Message: "Attachment search is unavailable."}
+	return &apiwire.ErrorResponse{Error: docbankmedia.ErrorCode(err), Message: "Attachment search is unavailable."}
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/explorecatalog"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/savedview"
@@ -50,11 +51,11 @@ func registerRunSavedViewRoute(api huma.API) {
 	run := rawAPIV1Operation("runSavedView", http.MethodPost, "/saved-views/{id}/run",
 		"Run a shared analytical Saved View through its canonical Explore definition")
 	addSavedViewIDParameter(&run)
-	run.RequestBody = jsonRequestBodyFor[RunSavedViewRequest](api)
-	run.Responses = jsonResponsesFor[RunSavedViewResponse](api)
-	addErrorResponses(api, run.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusConflict)
-	run.Responses[httpStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
-	registerRawHumaRoute(api, run, withServer((*Server).handleRunSavedView))
+	run.RequestBody = apiwire.JSONRequestBodyFor[RunSavedViewRequest](api)
+	run.Responses = apiwire.JSONResponsesFor[RunSavedViewResponse](api)
+	apiwire.AddErrorResponses(api, run.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusConflict)
+	run.Responses[apiwire.HTTPStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
+	apiwire.RegisterRawRoute(api, run, withServer((*Server).handleRunSavedView))
 }
 
 // handleRunSavedView executes a Saved View by handing its canonical request to
@@ -76,7 +77,7 @@ func (s *Server) handleRunSavedView(w http.ResponseWriter, r *http.Request) {
 		request.Limit = runSavedViewMaxLimit
 	}
 	if request.Limit < 1 || request.Limit > runSavedViewMaxLimit {
-		writeError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", runSavedViewMaxLimit))
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", runSavedViewMaxLimit))
 		return
 	}
 	view, err := s.savedViewStore.GetSavedView(r.Context(), id)
@@ -108,7 +109,7 @@ func (s *Server) handleRunSavedView(w http.ResponseWriter, r *http.Request) {
 	}
 	page.SavedView = savedViewResponse(view, nil)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, page)
+	apiwire.WriteJSON(w, http.StatusOK, page)
 }
 
 type preparedSavedView struct {
@@ -234,7 +235,7 @@ func (s *Server) dispatchSavedViewExplore(
 ) ([]query.SavedViewScopeCount, bool) {
 	encoded, err := json.Marshal(body, json.Deterministic(true))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "saved_view_run_failed", "Saved View request could not be encoded")
+		apiwire.WriteError(w, http.StatusInternalServerError, "saved_view_run_failed", "Saved View request could not be encoded")
 		return nil, false
 	}
 	internal := r.Clone(r.Context())
@@ -247,7 +248,7 @@ func (s *Server) dispatchSavedViewExplore(
 		return nil, false
 	}
 	if err := json.Unmarshal(capture.body.Bytes(), result); err != nil {
-		writeError(w, http.StatusInternalServerError, "saved_view_run_failed", "Saved View result could not be decoded")
+		apiwire.WriteError(w, http.StatusInternalServerError, "saved_view_run_failed", "Saved View result could not be decoded")
 		return nil, false
 	}
 	return capture.scopeCounts, true

@@ -281,7 +281,7 @@ var settingsMetadata = map[string]settingMetadata{
 // write a valid value; it never restates what the setting does, and it
 // never spells out a bound that Minimum, Maximum, or Off already carry.
 var settingsValidation = map[string]SettingValidation{
-	"server.api_port":                withOff(numberRange(1, 65_535), "The daemon picks a free port", "8080"),
+	"server.api_port":                withOff(numberRange(1, 65_535), "The daemon reuses the last automatic port if available", "8080"),
 	"server.daemon_idle_timeout":     withOffValue(durationValidation("30s, 15m, or 2h"), "0s", "Never stops for being idle", "20m"),
 	"analytics.min_rebuild_interval": withOffValue(durationValidation("15m or 2h"), "0s", "Rebuilds can run back to back", "15m"),
 	"analytics.builder_memory_limit": withOffValue(sizeValidation("512MiB or 2GB"), "", "No limit", "512MiB"),

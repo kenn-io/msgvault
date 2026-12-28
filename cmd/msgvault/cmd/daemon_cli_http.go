@@ -112,15 +112,19 @@ func runDaemonCLICommandHTTPWithEnv(
 		// Draft stderr already contains the structured failure result or fixed code.
 		cmd.SilenceErrors = true
 	}
+	if runErr == nil && !paused && manualSyncCLICommand(args) {
+		reportCLISyncFinished(cmd, st)
+	}
+	return daemonCLIResult(cmd, stderr, runErr)
+}
+
+func daemonCLIResult(cmd *cobra.Command, stderr *childStderr, runErr error) error {
 	if runErr != nil && strings.Contains(runErr.Error(), cliSubprocessExitSentinel) {
 		// The daemon subprocess already streamed its real error to our
 		// stderr and exited non-zero. Propagate a non-zero exit without
 		// letting cobra print a second, redundant error line.
 		cmd.SilenceErrors = true
 		return proxiedChildError{stderr: stderr}
-	}
-	if runErr == nil && !paused && manualSyncCLICommand(args) {
-		reportCLISyncFinished(cmd, st)
 	}
 	return runErr
 }

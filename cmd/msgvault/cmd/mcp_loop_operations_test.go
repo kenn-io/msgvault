@@ -107,9 +107,9 @@ func assertLoopRefusal(t *testing.T, result *mcpserver.OperationResult, code str
 }
 
 func TestMCPLoopsSDKDecisionsAndList(t *testing.T) {
-	local := time.Local
-	time.Local = time.UTC
-	t.Cleanup(func() { time.Local = local })
+	if runInTimezoneProcess(t, "UTC") {
+		return
+	}
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	f, backend, anchor := loopOperationFixture(t)
@@ -225,9 +225,6 @@ func TestMCPLoopArgumentValidationAndDateResolution(t *testing.T) {
 }
 
 func TestMCPLoopCivilDateApprovalAndWrite(t *testing.T) {
-	originalLocal := time.Local
-	t.Cleanup(func() { time.Local = originalLocal })
-
 	for _, tc := range []struct {
 		zone, date, now, want string
 	}{
@@ -235,9 +232,11 @@ func TestMCPLoopCivilDateApprovalAndWrite(t *testing.T) {
 		{"Pacific/Apia", "2011-12-30", "2011-12-29T00:00:00Z", ""},
 	} {
 		t.Run(tc.zone, func(t *testing.T) {
+			if runInTimezoneProcess(t, tc.zone) {
+				return
+			}
 			loc, err := time.LoadLocation(tc.zone)
 			require.NoError(t, err)
-			time.Local = loc
 			now, err := time.Parse(time.RFC3339, tc.now)
 			require.NoError(t, err)
 

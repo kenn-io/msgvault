@@ -98,8 +98,14 @@ func (s *Store) FilenameCandidatesContext(ctx context.Context, query filenamedis
 		return set, nil
 	}
 	budget, pageSize := filenamePostingBudget, filenamePostingPage
+	candidateLimit := filenameCandidateBudget
+	if s.filenameCandidateLimitOverride > 0 {
+		candidateLimit = s.filenameCandidateLimitOverride
+	}
 	if filenameScopeFilters(scope) {
 		budget, pageSize = filenameScopedPostingBudget, filenameScopedPostingPage
+	} else if s.filenamePostingLimitOverride > 0 {
+		budget, pageSize = s.filenamePostingLimitOverride, s.filenamePostingPageOverride
 	}
 	conditions, scopeArgs := s.filenameScopeConditions(scope)
 	inScope := s.filenameAttachmentScopeExists("p.attachment_id", conditions)
@@ -108,7 +114,7 @@ func (s *Store) FilenameCandidatesContext(ctx context.Context, query filenamedis
 		rank filenamediscovery.Rank
 	}
 	var matches []candidate
-	seen := make(map[int64]struct{}, filenameCandidateBudget)
+	seen := make(map[int64]struct{}, candidateLimit)
 streams:
 	for _, stream := range filenameCandidateStreams(query, generation) {
 		lastKey, lastID := filenameKeyCeiling, int64(math.MaxInt64)
@@ -151,9 +157,9 @@ streams:
 		}
 		return cmp.Compare(b.id, a.id)
 	})
-	if len(matches) > filenameCandidateBudget {
+	if len(matches) > candidateLimit {
 		set.CandidateLimitReached = true
-		matches = matches[:filenameCandidateBudget]
+		matches = matches[:candidateLimit]
 	}
 	for _, match := range matches {
 		set.IDs = append(set.IDs, match.id)

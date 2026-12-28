@@ -193,7 +193,7 @@ x86-64-v3 instructions (AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE) on Windows and
 Linux AMD64. `internal/cpucheck` stops msgvault with a message on CPUs without
 them. Two CI jobs check this under emulation:
 
-- The Windows job runs the built `msgvault.exe` under Intel SDE as a Core 2
+- The `build-windows` job runs the built `msgvault.exe` under Intel SDE as a Core 2
   and as a Sandy Bridge CPU, and checks the message and exit code.
 - A Linux job runs the AMD64 executable under QEMU as a Core 2 (Penryn) and
   as a Sandy Bridge, and checks the same. It then runs the standalone check
@@ -248,30 +248,45 @@ exception without CGO or native-driver tags).
   because trimmed builds cannot fall back to `GOROOT`'s zone database and
   Windows has no system database.
 
-### Property tests (rapid)
+### Property tests (Hegel)
 
 Use properties for contracts over synthetic inputs, such as parsers and rollups.
-Write them with [rapid](https://pkg.go.dev/pgregory.net/rapid), the only
+Write them with [Hegel](https://pkg.go.dev/hegel.dev/go/hegel), the only
 property library in the repository: exercise production entry points and use
-testify directly with `*rapid.T`.
+testify directly with `*hegel.T`.
 
-`*rapid.T` is not a `*testing.T`. Fixture helpers that need `TempDir` or
-`Cleanup` take the enclosing test's `t`, so their cleanup runs when the whole
-test ends. Helpers that only assert and read a context can accept a small
-interface that both types satisfy.
+Hegel ships engines for Linux and Windows on amd64 and arm64, and for macOS on
+arm64. It has none for macOS on amd64. Put properties in a `*_property_test.go`
+file that starts with the build constraint the existing ones use, and keep
+deterministic tests and shared helpers in files without it.
 
-Each run uses a fresh random seed and 100 cases per property. rapid has no
-per-test case count, so keep each case cheap enough to run 100 times. Add
-`-rapid.checks=N` for a larger budget. When a property fails, rapid shrinks the
-input, prints the seed, and writes a fail file under the package's
-`testdata/rapid/` directory (ignored by Git). To replay it, rerun the same test
-with the printed `-rapid.failfile=...` or `-rapid.seed=...` flag. Turn useful
-shrunk inputs into ordinary regression cases.
+`*hegel.T` implements `testing.TB`, so shared helpers can take that interface.
+Its `TempDir`, `Cleanup`, and `Context` belong to the enclosing test, so cleanup
+runs when the whole test ends, not after each case. A failed `assert` ends the
+case at once, as `require` does. `t.Run` is not supported inside a property.
+
+Each property runs 100 cases, so keep each case cheap. Pass
+`hegel.WithTestCases(n)` when one property needs a different number. Set
+`HEGEL_TEST_CASES=N` for a larger budget in one run; it does not change a
+property that passes `WithTestCases`. `go test -short` runs 10 cases.
+
+Local runs use a fresh random seed. When Hegel detects CI (`CI=true`, for
+example), it uses a fixed seed, so pull request checks repeat the same inputs.
+`HEGEL_SEED=N` selects a seed in both.
+
+When a property fails, Hegel shrinks the input, prints the drawn values, and
+ends the report with a `hegel.WithReplay("...")` option. Add that option to the
+`hegel.Test` call to run only that input, and remove it after the fix, because a
+replay that no longer fails is an error. Local runs also save the failure in the
+package's `.hegel/` directory (ignored by Git) and try it first next time. CI
+saves nothing there. Turn useful shrunk inputs into ordinary regression cases.
 
 A weekly or manually dispatched property-discovery workflow runs
 `TestPropertyAnnualTemperatureRollups` and `TestPropertyMessageIDContract`
-with 10,000 cases each and keeps the seed, commit, test log, and fail files for 14 days
-when it fails.
+with 10,000 cases each and a fresh seed. When it fails, it keeps the seed,
+commit, and test log, which contains the replay option, for 14 days. To repeat
+the whole run, check out that commit and set the recorded `HEGEL_SEED` and
+`HEGEL_TEST_CASES`.
 
 ### Timing waits
 
@@ -413,10 +428,10 @@ file; a missing file keeps round-robin assignment. Unlisted tests get the median
 recorded duration, and removed tests are ignored. Each successful shard line
 reports its summed top-level test-seconds. Refresh
 `internal/store/testdata/shard-weights-postgres.txt` from a recent successful
-main run's `test-postgres-sharded (store)` job with:
+main run's three `test-postgres-sharded (store-*)` jobs with:
 
 ```bash
-gh run view -R kenn-io/msgvault --job <job-id> --log | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
+for job in <job-id> <job-id> <job-id>; do gh run view -R kenn-io/msgvault --job "$job" --log; done | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
 ```
 
 Make targets, shard scripts, and CI's whole-package test steps run Go tests in
@@ -443,11 +458,16 @@ looks for breakage between separately green pull requests:
 
 - `checks`: Linux lint, API contract, generated artifact, and vulnerability checks.
 - The Linux SQLite test suite: `test` and the three `test-sharded` jobs.
-- `frontend` and `web-e2e`.
+- `frontend`, `web-browser`, and `web-e2e`.
 - `release-linux-smoke` and `standalone-linux-runtime` for amd64 only.
-- `test-postgres-sharded (store)`, which runs the PostgreSQL schema, migration,
+- `test-postgres-sharded (store-1)` to `(store-3)`, which run the PostgreSQL schema, migration,
   and upgrade tests. The SQLite suite covers the same tests on SQLite, including
   `TestSchemaVersionContract`.
+
+Pull requests split the slowest jobs across runners with `TEST_PART=<index>/<count>`,
+which `make test-unsharded`, `make test-pg-shipped-unsharded`, and
+`scripts/test-package-shards.sh` read. The jobs that save the shared Go caches
+run whole on `main`, because each trims its cache to the packages it built.
 
 Windows, arm64, pgvector, and the other PostgreSQL jobs skip merge groups. The
 PostgreSQL CLI and API shards, the follow-up checks for the PostgreSQL library
@@ -871,7 +891,7 @@ WHERE EXISTS (
 | `charmbracelet/lipgloss` | TUI styling |
 | `mattn/go-sqlite3` | SQLite with CGO (FTS5) |
 | `duckdb/duckdb-go/v2` | DuckDB driver for Parquet |
-| `pgregory.net/rapid` | Property generation and shrinking for Go tests |
+| `hegel.dev/go/hegel` | Property generation and shrinking for Go tests |
 | `gogs/chardet` | Character set detection |
 | `golang.org/x/text` | Text encoding conversion |
 

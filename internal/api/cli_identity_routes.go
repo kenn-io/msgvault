@@ -6,6 +6,7 @@ import (
 	"reflect"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/identityops"
 )
 
@@ -62,7 +63,7 @@ type cliIdentityImportOutput struct {
 }
 
 func registerCLIIdentityHumaRoutes(api huma.API) {
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID: "listCLIIdentities",
 		Method:      http.MethodGet,
 		Path:        "/cli/identities",
@@ -80,7 +81,7 @@ func registerCLIIdentityHumaRoutes(api huma.API) {
 		return &cliIdentitiesOutput{Body: resp}, nil
 	})
 
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "addCLIIdentity",
 		Method:           http.MethodPost,
 		Path:             "/cli/identities",
@@ -97,7 +98,7 @@ func registerCLIIdentityHumaRoutes(api huma.API) {
 		return &cliIdentityAddOutput{Body: result}, nil
 	})
 
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "removeCLIIdentity",
 		Method:           http.MethodDelete,
 		Path:             "/cli/identities",
@@ -114,7 +115,7 @@ func registerCLIIdentityHumaRoutes(api huma.API) {
 		return &cliIdentityRemoveOutput{Body: result}, nil
 	})
 
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "importCLIIdentities",
 		Method:           http.MethodPost,
 		Path:             "/cli/identities/import",

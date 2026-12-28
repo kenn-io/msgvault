@@ -203,7 +203,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if err != nil {
 		return err
 	}
-	digest, marker, err := graniteMigrationDigest(snapshot)
+	digest, marker, err := config.GraniteMigrationDigest(snapshot)
 	if err != nil {
 		return err
 	}
@@ -212,19 +212,15 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if marker != nil && (marker["settings"] != digest || nemotron && !loaded.Vector.Enabled) {
 		// An independent settings change supersedes the request, including
 		// disabling search after an interrupted activation.
-		return clearGraniteMigration(loaded.ConfigFilePath(), snapshot)
+		return config.ClearGraniteMigration(loaded.ConfigFilePath(), snapshot)
 	}
 	if nemotron || loaded.Vector.Enabled && (recovery || stockBuiltinNomic(loaded.Vector.Embeddings)) {
 		if nemotron {
 			if err := checkNemotronBackend(loaded); err != nil {
 				return err
 			}
-		}
-		if nemotron && !recovery {
-			// An invalid policy cannot have a matching consent; disabled people
-			// search commonly has no retention or training posture configured.
-			profile, profileErr := loaded.Vector.SemanticPersonEmbeddingProfile()
-			if profileErr == nil {
+			// Disabled people search may have no policy.
+			if profile, err := loaded.Vector.SemanticPersonEmbeddingProfile(); !recovery && err == nil {
 				active, err := c.store.HasActivePersonSemanticEmbeddingConsent(ctx, profile.Fingerprint)
 				if err != nil {
 					return fmt.Errorf("check people search consent: %w", err)
@@ -232,6 +228,10 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 				if active {
 					return errNemotronPeopleConsent
 				}
+			}
+		} else if !recovery && loaded.Vector.People.Enabled {
+			if revoked, err := builtinPersonConsentRevoked(ctx, c.store, loaded.Vector); err != nil || revoked {
+				return err
 			}
 		}
 		err := c.migrateTextIndex(ctx, report, snapshot, loaded, marker, recovery)
@@ -329,7 +329,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if retry {
 		// Building the live recipe with --setup-if-needed would retire
 		// a paused replacement. Resume the requested migration instead.
-		_, marker, err := graniteMigrationDigest(snapshot)
+		_, marker, err := config.GraniteMigrationDigest(snapshot)
 		if err != nil {
 			return err
 		}

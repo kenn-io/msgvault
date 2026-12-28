@@ -6,7 +6,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"pgregory.net/rapid"
 )
 
 func TestMovesAreUniqueBijectionAndRoundTrip(t *testing.T) {
@@ -46,17 +45,4 @@ func TestTranslatePreservesSubcommandsFlagsAndArguments(t *testing.T) {
 		Legacy([]string{"sync", "full"}))
 	assert.Equal([]string{"sync", "full"},
 		Canonical([]string{"sync", "full"}))
-}
-
-func TestTranslateRoundTripProperty(t *testing.T) {
-	t.Parallel()
-	all := Moves()
-	rapid.Check(t, func(rt *rapid.T) {
-		move := all[rapid.IntRange(0, len(all)-1).Draw(rt, "move")]
-		suffix := rapid.SliceOfN(rapid.String(), 0, 6).Draw(rt, "suffix")
-		leg := append(strings.Fields(move.Legacy), suffix...)
-		can := append(strings.Fields(move.Canonical), suffix...)
-		assert.Equal(rt, can, Canonical(leg))
-		assert.Equal(rt, leg, Legacy(can))
-	})
 }

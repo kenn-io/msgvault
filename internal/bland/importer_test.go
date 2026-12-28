@@ -62,13 +62,16 @@ func (f *fixture) serve(t *testing.T) *httptest.Server {
 			}
 			calls := []jsontext.Value{}
 			for _, id := range ids[offset:min(offset+limit, len(ids))] {
-				row := listRow(id, f.calls[id])
+				row := listRow(t, id, f.calls[id])
 				if raw, ok := f.rows[id]; ok {
 					row = jsontext.Value(raw)
 				}
 				calls = append(calls, row)
 			}
-			b, _ := json.Marshal(map[string]any{"calls": calls, "count": len(calls), "total_count": len(ids)})
+			b, err := json.Marshal(map[string]any{"calls": calls, "count": len(calls), "total_count": len(ids)})
+			if !assertions.NoError(err) {
+				return
+			}
 			_, _ = w.Write(b)
 		case strings.HasPrefix(r.URL.Path, "/v1/calls/"):
 			id := strings.TrimPrefix(r.URL.Path, "/v1/calls/")
@@ -127,7 +130,8 @@ func (f *fixture) serve(t *testing.T) *httptest.Server {
 }
 
 // listRow keeps only the fields Bland documents for a call list row.
-func listRow(id, detail string) jsontext.Value {
+func listRow(t *testing.T, id, detail string) jsontext.Value {
+	t.Helper()
 	row := map[string]jsontext.Value{}
 	_ = json.Unmarshal([]byte(detail), &row)
 	for key := range row {
@@ -140,7 +144,8 @@ func listRow(id, detail string) jsontext.Value {
 	if _, ok := row["call_id"]; !ok {
 		row["call_id"] = jsontext.Value(strconv.Quote(id))
 	}
-	b, _ := json.Marshal(row, json.Deterministic(true))
+	b, err := json.Marshal(row, json.Deterministic(true))
+	assert.NoError(t, err)
 	return b
 }
 

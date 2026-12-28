@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestConversationPolicyMergeIntoColdInvalidatesTransferredFullWork(t *testing.T) {
@@ -225,7 +226,7 @@ func TestConversationPolicySourceLifecyclePreservesIndependentSupport(t *testing
 			full, err := s.EnsureConversation(t.Context(), independent.ID, "remaining", "Remaining Full")
 			requirements.NoError(err)
 			requirements.NoError(s.SetConversationPolicyOverride(t.Context(), independent.ID, "remaining", conversationpolicy.Full))
-			input := policyObservationInput(from, &room)
+			input := storetest.PolicyObservationInput(from, &room)
 			transferred, err := s.RecordContactObservationContext(t.Context(), pid, input)
 			requirements.NoError(err)
 			input.SourceID = &independent.ID

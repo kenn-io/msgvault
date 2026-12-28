@@ -61,6 +61,9 @@ func TestImporterBackfillsJoinedRoomAndPersistsCheckpoint(t *testing.T) {
 	count, err := st.CountMessagesForSource(source.ID)
 	require.NoError(err)
 	assert.Equal(int64(5), count)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Member")
+	assert.NotEmpty(before["Member"])
+	assert.Equal(before, after)
 	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$one", "$delete-me", "$encrypted", "$reply", "$image", "$orphan-reply"})
 	require.NoError(err)
 	body, err := st.GetMessageBodyText(t.Context(), messageIDs["$one"])
@@ -1534,6 +1537,10 @@ func TestImporterCatchesUpRoomAddedBackToSelection(t *testing.T) {
 						return
 					}
 					_, _ = w.Write([]byte(`{"next_batch":"returned"}`))
+					return
+				}
+				if phase == 1 && !tc.archived {
+					_, _ = w.Write([]byte(`{"next_batch":"phase-1","rooms":{"join":{"!room:example.org":{"timeline":{"events":[]}}}}}`))
 					return
 				}
 				_, _ = fmt.Fprintf(w, `{"next_batch":"phase-%d"}`, phase)

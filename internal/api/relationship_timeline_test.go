@@ -14,6 +14,7 @@ import (
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
@@ -232,7 +233,7 @@ func TestRelationshipTimelineResolvesSourceScopedIdentityBeforeAnalyzerWork(t *t
 		]
 	}`)
 	requirements.Equal(http.StatusBadRequest, invalid.Code, invalid.Body.String())
-	var apiErr ErrorResponse
+	var apiErr apiwire.ErrorResponse
 	requirements.NoError(json.Unmarshal(invalid.Body.Bytes(), &apiErr))
 	assertions.Equal("invalid_identity_filter", apiErr.Error)
 	assertions.Equal("identity filter is malformed, unconfirmed, or does not match the selected source", apiErr.Message)
@@ -336,10 +337,7 @@ func TestRelationshipTimelineRejectsBadParticipantID(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	now := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
-	engine, _ := newRelationshipTimelineDuckDBFixture(t, now)
-	srv := newTestServerWithEngine(t, engine)
-
+	srv := newTestServerWithEngine(t, &querytest.MockEngine{})
 	response := postExploreJSON(t, srv, "/api/v1/relationships/0/timeline", `{}`)
 	require.Equal(http.StatusBadRequest, response.Code, response.Body.String())
 	assert.Contains(response.Body.String(), "invalid_participant_id")

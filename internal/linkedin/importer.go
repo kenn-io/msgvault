@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // SourceType separates local member exports from bridged or live sources.
@@ -167,8 +168,7 @@ func Import(ctx context.Context, st *store.Store, root string, opts Options) (su
 }
 
 func digest(parts ...string) string {
-	data, _ := json.Marshal(parts)
-	return fmt.Sprintf("%x", sha256.Sum256(data))
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(textutil.JSONStrings(parts...))))
 }
 
 func (imp *importer) participant(ctx context.Context, a actor) (int64, error) {
@@ -458,7 +458,10 @@ func (imp *importer) message(ctx context.Context, kind string, r row) error {
 	if err != nil {
 		return err
 	}
-	metadata, _ := json.Marshal(map[string]string{"kind": kind, "post_url": post, "visibility": r["visibility"]})
+	metadata, err := json.Marshal(map[string]string{"kind": kind, "post_url": post, "visibility": r["visibility"]})
+	if err != nil {
+		return fmt.Errorf("encode message metadata: %w", err)
+	}
 	self := false
 	if sender.URL != "" {
 		canonical, _ := ProfileURL(sender.URL)
@@ -475,7 +478,7 @@ func (imp *importer) message(ctx context.Context, kind string, r row) error {
 		Message: message, Conversation: &store.ConversationPersistData{SourceConversationID: thread, ConversationType: convType, Title: title, Participants: members, PreserveExistingParticipants: true, PreserveExistingType: convType != "group_chat"},
 		BodyText: sql.NullString{String: body, Valid: true}, Metadata: &sql.NullString{String: string(metadata), Valid: true},
 		RawMIME: raw, RawFormat: rawFormat, Recipients: recipientSets, LabelIDs: labelIDs, PreserveLabels: label == "",
-		FTS: &store.FTSDoc{Subject: subject, Body: body, FromAddr: sender.Name, ToAddrs: strings.Join(toNames, " ")},
+		IndexStoredFTS: true,
 	})
 	if err != nil {
 		return err

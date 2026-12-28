@@ -187,6 +187,7 @@ func ImportSlackdump(
 			opts:                   importer.opts,
 			toRecipients:           toRecipients,
 			filesHandledExternally: true,
+			indexStoredRows:        true,
 		}
 		cc.opts.MediaConversation = attachmentpolicy.Conversation{
 			Type:             conversationType(conversation),

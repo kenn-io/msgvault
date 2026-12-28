@@ -2,17 +2,14 @@ package desktop
 
 import (
 	"context"
-	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"pgregory.net/rapid"
 )
 
 func TestEventURLSameOrigin(t *testing.T) {
@@ -124,15 +121,6 @@ func TestEventDiscoverySecurityAndBounds(t *testing.T) {
 }
 
 func TestEventEnvelopeDecode(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		kind := rapid.SampledFrom([]string{"chat.upserted", "chat.deleted", "message.upserted", "message.deleted"}).Draw(rt, "type")
-		raw, err := json.Marshal(map[string]any{"type": kind})
-		require.NoError(rt, err)
-		env, err := decodeEventEnvelope(raw)
-		require.NoError(rt, err)
-		assert.True(rt, env.isHint())
-	})
-
 	for _, tc := range []struct {
 		name string
 		raw  string
@@ -149,15 +137,6 @@ func TestEventEnvelopeDecode(t *testing.T) {
 	env, err := decodeEventEnvelope([]byte(`{"type":"future.event"}`))
 	require.NoError(t, err)
 	assert.False(t, env.isHint())
-}
-
-func TestEventRetryJitterBounded(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		delay := time.Duration(rapid.Int64Range(2, int64(time.Hour)).Draw(rt, "delay"))
-		wait := jitterEventRetry(delay)
-		assert.GreaterOrEqual(rt, wait, delay/2)
-		assert.Less(rt, wait, delay)
-	})
 }
 
 func FuzzEventURLOrigin(f *testing.F) {

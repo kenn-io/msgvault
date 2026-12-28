@@ -73,20 +73,20 @@ MsgVault rebuilds the message index at its next start.
 Setting `[vector] enabled = false` in `config.toml` keeps search by meaning off
 even when a shared embedding server lists MsgVault.
 
-The built-in server uses Granite 30M. Existing setups using the standard built-in Nomic recipe migrate automatically at startup. Meaning search continues using Nomic while the Granite index builds. If the build fails, it retries at the next start. Custom built-in recipes and Ollama, OpenAI, Voyage, and named-server setups keep their models.
+The built-in server uses Granite 30M. At startup, MsgVault switches the default Nomic settings to Granite, including Ollama on localhost or 127.0.0.1 at port 11434 unless you use an Intel Mac. Meaning search continues using Nomic while the Granite index builds. If the build fails, it retries at the next start. Custom recipes, other Ollama setups, hosted providers, and named servers keep their models.
 
-One people-search consent covers every built-in model. Revoking it covers them all. Other embedding servers require their own consent.
+Your people-search consent carries over when MsgVault moves an Ollama setup to Granite. If you revoked consent for built-in models but consented to Ollama, MsgVault leaves you on Ollama while people search is on, until you consent again. If people search is off, you move to Granite and must consent again before using people search. One consent covers every built-in model. Revoking it covers them all, plus Nomic on local Ollama at the default addresses above without an API key. Other embedding servers require their own consent.
 
 The Granite index covers roughly the first 31,000 characters of very long messages. Keyword search can still find text beyond that point.
 
-If Ollama already serves `granite-embedding:30m`, **Turn on** uses it, and an
-existing Ollama configuration stays on Ollama. When you open the Web UI from
+If Ollama already serves `granite-embedding:30m`, **Turn on** uses it, and keeps
+that model on Ollama. When you open the Web UI from
 a remote address, the download line names the daemon host. You can also click
 the **Turn on** hint below full-text search results to open **Settings**.
 
 **Turn on** skips missing optional NVIDIA GPU packs. To add them, run
 `msgvault setup providers --local-embeddings` while no local embedding server
-is running. It shows the download size and asks before downloading.
+is running. It shows the download size and proceeds without asking.
 
 ## Use Nemotron for message search
 
@@ -167,8 +167,8 @@ search separately after the switch.
 ## Prerequisites
 
 1. **An embedding provider.** Run `msgvault setup providers --local-embeddings`
-   to install and start the shared local server after confirming any missing
-   downloads. That option works even if you do not have a running endpoint yet.
+   to install and start the shared local server and download missing
+   files without a prompt. That option works even if you do not have a running endpoint yet.
    To move existing text (and eligible visual) search to a running Kit
    embedding server in one step, run
    `msgvault setup providers --embedding-server URL --embedding-model MODEL --embedding-dimensions N`
@@ -1003,6 +1003,10 @@ same generation; see
 
 Visual search finds archived images and videos from a text description, returning the attachment and its containing message. Searching by a similar image requires a hosted provider. When search by meaning is enabled and `[vector.multimodal]` leaves `enabled`, `provider`, `endpoint`, `model`, `api_key_env`, and `capabilities_file` unset (with images enabled and video and GIFs off), [local photo search](#start-local-photo-search) is available on Apple Silicon Macs, Linux, and Windows. It indexes JPEG, PNG, and WebP photos up to 20 MiB and 64 megapixels on this computer, and needs no separate `multimodal build --yes` step. Set `enabled = false` under `[vector.multimodal]` to keep local photo search off. Attachments in conversations classified as `cold` under [conversation archive tiers](../configuration.md#conversation-archive-tiers) are excluded from visual embedding and cleaned up if a room later becomes `cold`.
 
+Visual search includes photos in the body of an email, except GIFs, images under 240 pixels on the shorter side (such as small logos), and [remote images](remote-images.md) that msgvault downloaded. The same limits apply to attachments with a `Content-ID` header, which some mail apps add. Other attachments have no minimum size.
+
+For mail imported before v0.20.0, run `msgvault repair-attachment-roles` first to [identify photos in email bodies](../cli-reference.md#repair-attachment-roles). With a hosted provider, then run `msgvault multimodal build --yes`. Photos whose role the command can't determine stay out of visual search.
+
 To switch to a hosted provider, set `provider = "voyage"` or choose Vertex or a service that implements Kit's embedding API in `[vector.multimodal]`. Kit and Vertex accept JPEG, PNG, WebP, and MP4 up to 120 seconds, with a 20 MiB file limit. Vertex does not extract audio. Voyage uses a capability manifest to determine which formats it can send, and supports animated GIFs as a separate opt-in. Voyage sends bounded containing-message text with eligible attachments; Kit and Vertex send the media alone. Providers receive the text used as a query; hosted providers also receive images used as queries.
 
 ### Start local photo search
@@ -1044,7 +1048,7 @@ msgvault multimodal status --json
 
 Review the Voyage manifest before enabling visual search. The manifest must be accessible on the daemon host. To configure the lane manually, set `enabled = true` and `capabilities_file` under `[vector.multimodal]`.
 
-Running `multimodal build --yes` records consent for the current generation and builds the index. If interrupted, run `multimodal resume` to continue. Changes to the generation or Voyage capability evidence require consent again. `multimodal status` reports coverage, stale items, retryable work, and pending changes.
+Running `multimodal build --yes` records consent for the current generation and builds the index. If interrupted, run `multimodal resume` to continue. Changes to the generation or Voyage capability evidence require consent again. After an upgrade, attachments keep indexing. To add photos in email bodies, rerun the build or select **Build visual index** in the web app. `multimodal status` reports coverage, stale items, retryable work, and pending changes.
 
 ### Search and maintain
 

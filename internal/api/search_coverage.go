@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/vector"
@@ -53,11 +54,11 @@ type SearchCoverageResponse struct {
 func registerSearchCoverageRoute(api huma.API) {
 	op := rawAPIV1Operation("getSearchCoverage", http.MethodPost, "/search/coverage", "Get semantic index coverage for an analytical context")
 	op.Tags = []string{"Exploration"}
-	op.RequestBody = jsonRequestBodyFor[SearchCoverageRequest](api)
-	op.Responses = jsonResponsesFor[SearchCoverageResponse](api)
-	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	op.Responses[httpStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
-	registerRawHumaRoute(api, op, withServer((*Server).handleSearchCoverage))
+	op.RequestBody = apiwire.JSONRequestBodyFor[SearchCoverageRequest](api)
+	op.Responses = apiwire.JSONResponsesFor[SearchCoverageResponse](api)
+	apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
+	op.Responses[apiwire.HTTPStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleSearchCoverage))
 }
 
 func (s *Server) handleSearchCoverage(w http.ResponseWriter, r *http.Request) {
@@ -69,7 +70,7 @@ func (s *Server) handleSearchCoverage(w http.ResponseWriter, r *http.Request) {
 	canonicalizeExploreRequest(&canonical)
 	ctx, err := exploreContext(canonical.Filters)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 		return
 	}
 	if err := s.resolveExploreIdentityContext(r.Context(), canonical.Filters, &ctx); err != nil {
@@ -89,7 +90,7 @@ func (s *Server) handleSearchCoverage(w http.ResponseWriter, r *http.Request) {
 		// this endpoint while semantic search is disabled or initializing).
 		response.Status, response.Detail = coverage.status, coverage.detail
 		response.Actions = s.searchCoverageActions(coverage.status, coverage.fullBuildAvailable)
-		writeJSON(w, http.StatusOK, response)
+		apiwire.WriteJSON(w, http.StatusOK, response)
 		return
 	}
 	explorer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
@@ -140,7 +141,7 @@ func (s *Server) handleSearchCoverage(w http.ResponseWriter, r *http.Request) {
 			response.Status = SearchCoverageUnavailable
 			response.Detail = "Filtered semantic coverage could not be read"
 			response.Actions = s.searchCoverageActions(SearchCoverageUnavailable, false)
-			writeJSON(w, http.StatusOK, response)
+			apiwire.WriteJSON(w, http.StatusOK, response)
 			return
 		}
 		s.writeExploreError(r.Context(), w, err)
@@ -150,7 +151,7 @@ func (s *Server) handleSearchCoverage(w http.ResponseWriter, r *http.Request) {
 		r.Context(), backend, cfg, coverage.resolvedStatus, coverage.detail,
 	)
 	if !sameCoverageGeneration(coverage.resolvedStatus, *generation, currentStatus, current) {
-		writeError(w, http.StatusServiceUnavailable, "vector_generation_changed",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_generation_changed",
 			"Vector generation changed while coverage was computed; retry")
 		return
 	}
@@ -219,7 +220,7 @@ func (s *Server) writeSearchCoverageCounts(
 		response.Status = SearchCoverageReady
 	}
 	response.Actions = s.searchCoverageActions(response.Status, coverage.fullBuildAvailable)
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 // searchCoverageCacheKey identifies one coverage computation: the canonical

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
@@ -53,19 +54,19 @@ func (s *Server) resolveDirectMeetingScope(
 		return meetingScopeResolution{}, false
 	}
 	if personProvided.present && participantProvided.present {
-		writeError(w, http.StatusBadRequest, "invalid_meeting_scope",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_scope",
 			"person_id and participant_id are mutually exclusive")
 		return meetingScopeResolution{}, false
 	}
 	if (personProvided.present || participantProvided.present) && fieldPresent(fields, "participant_ids") {
-		writeError(w, http.StatusBadRequest, "invalid_meeting_scope",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_scope",
 			"a singular person reference cannot be combined with participant_ids")
 		return meetingScopeResolution{}, false
 	}
 
 	if raw, ok := fields["domains"]; ok {
-		if isJSONNull(raw) || len(request.Domains) == 0 || len(request.Domains) > 100 {
-			writeError(w, http.StatusBadRequest, "invalid_meeting_scope",
+		if apiwire.IsJSONNull(raw) || len(request.Domains) == 0 || len(request.Domains) > 100 {
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_scope",
 				"domains must contain between 1 and 100 values")
 			return meetingScopeResolution{}, false
 		}
@@ -73,7 +74,7 @@ func (s *Server) resolveDirectMeetingScope(
 		for _, domain := range request.Domains {
 			domain = strings.ToLower(strings.TrimSpace(domain))
 			if domain == "" {
-				writeError(w, http.StatusBadRequest, "invalid_meeting_scope", "domains must not contain empty values")
+				apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_scope", "domains must not contain empty values")
 				return meetingScopeResolution{}, false
 			}
 			resolved.Scope.Domains = append(resolved.Scope.Domains, domain)
@@ -82,7 +83,7 @@ func (s *Server) resolveDirectMeetingScope(
 		resolved.Scope.Domains = slices.Compact(resolved.Scope.Domains)
 	}
 	if request.After != nil && request.Before != nil && !request.After.Before(*request.Before) {
-		writeError(w, http.StatusBadRequest, "invalid_meeting_scope", "after must be before before")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_scope", "after must be before before")
 		return meetingScopeResolution{}, false
 	}
 	resolved.Scope.After = request.After
@@ -91,7 +92,7 @@ func (s *Server) resolveDirectMeetingScope(
 		switch request.Deletion {
 		case "any", "active", "deleted":
 		default:
-			writeError(w, http.StatusBadRequest, "invalid_meeting_scope",
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_scope",
 				"deletion must be any, active, or deleted")
 			return meetingScopeResolution{}, false
 		}
@@ -124,8 +125,8 @@ func meetingPositiveField(
 	if !present {
 		return meetingOptionalPositive{}
 	}
-	if isJSONNull(raw) || value < 1 || value > maxPublicMeetingID {
-		writeError(w, http.StatusBadRequest, "invalid_meeting_scope",
+	if apiwire.IsJSONNull(raw) || value < 1 || value > maxPublicMeetingID {
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_scope",
 			name+" must be a positive JavaScript-safe integer")
 		return meetingOptionalPositive{present: true, invalid: true}
 	}
@@ -143,8 +144,8 @@ func validateOptionalMeetingIDs(
 	if !present {
 		return true
 	}
-	if isJSONNull(raw) || values == nil {
-		writeError(w, http.StatusBadRequest, "invalid_meeting_scope", name+" must be an array")
+	if apiwire.IsJSONNull(raw) || values == nil {
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_scope", name+" must be an array")
 		return false
 	}
 	return validateMeetingIDs(w, name, *values, allowEmpty)
@@ -161,8 +162,8 @@ func validateMeetingIDList(
 	if !present {
 		return true
 	}
-	if isJSONNull(raw) {
-		writeError(w, http.StatusBadRequest, "invalid_meeting_scope", name+" must be an array")
+	if apiwire.IsJSONNull(raw) {
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_scope", name+" must be an array")
 		return false
 	}
 	return validateMeetingIDs(w, name, values, allowEmpty)
@@ -170,13 +171,13 @@ func validateMeetingIDList(
 
 func validateMeetingIDs(w http.ResponseWriter, name string, values []int64, allowEmpty bool) bool {
 	if (!allowEmpty && len(values) == 0) || len(values) > 100 {
-		writeError(w, http.StatusBadRequest, "invalid_meeting_scope",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_scope",
 			fmt.Sprintf("%s must contain between %d and 100 values", name, map[bool]int{true: 0, false: 1}[allowEmpty]))
 		return false
 	}
 	for _, id := range values {
 		if id < 1 || id > maxPublicMeetingID {
-			writeError(w, http.StatusBadRequest, "invalid_meeting_scope",
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_scope",
 				name+" must contain only positive JavaScript-safe integers")
 			return false
 		}
@@ -205,7 +206,7 @@ func (s *Server) resolveMeetingExploreScope(
 	selectionRequest := query.ExploreSelectionRequest{}
 	if selection != nil {
 		if selection.Mode != "explicit" && selection.Mode != "all_matching" {
-			writeError(w, http.StatusBadRequest, "invalid_selection", "selection mode must be explicit or all_matching")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_selection", "selection mode must be explicit or all_matching")
 			return meetingScopeResolution{}, false
 		}
 		predicate = selection.Predicate
@@ -215,14 +216,14 @@ func (s *Server) resolveMeetingExploreScope(
 		selectionRequest.ExcludedKeys = selection.Exclusions
 		if selection.Mode == "explicit" {
 			if len(selection.RowKeys) == 0 {
-				writeError(w, http.StatusBadRequest, "invalid_selection", "explicit selection requires row_keys")
+				apiwire.WriteError(w, http.StatusBadRequest, "invalid_selection", "explicit selection requires row_keys")
 				return meetingScopeResolution{}, false
 			}
 			selectionRequest.IncludedKeys = selection.RowKeys
 		}
 	}
 	if expectedRevision == "" {
-		writeError(w, http.StatusBadRequest, "invalid_selection", "cache_revision is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_selection", "cache_revision is required")
 		return meetingScopeResolution{}, false
 	}
 	prepared, err := prepareExplorePredicate(predicate)
@@ -232,7 +233,7 @@ func (s *Server) resolveMeetingExploreScope(
 	}
 	if prepared.request.SearchMode == exploreSearchModeSemantic || prepared.request.SearchMode == exploreSearchModeHybrid {
 		if snapshotID == "" {
-			writeError(w, http.StatusBadRequest, "candidate_snapshot_required",
+			apiwire.WriteError(w, http.StatusBadRequest, "candidate_snapshot_required",
 				"Semantic and hybrid meeting scope requires the server-issued candidate snapshot")
 			return meetingScopeResolution{}, false
 		}
@@ -250,7 +251,7 @@ func (s *Server) resolveMeetingExploreScope(
 	selectionRequest.Explore = prepared.query
 	meetingResolver, ok := s.queryEngineForContext(ctx).(query.ExploreMeetingResolver)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "meetings_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "meetings_unavailable",
 			"Meeting intelligence requires a committed analytical cache")
 		return meetingScopeResolution{}, false
 	}
@@ -264,21 +265,21 @@ func (s *Server) resolveMeetingExploreScope(
 		return meetingScopeResolution{}, false
 	}
 	if expectedRevision != result.CacheRevision {
-		writeError(w, http.StatusConflict, "archive_revision_changed",
+		apiwire.WriteError(w, http.StatusConflict, "archive_revision_changed",
 			"The committed analytical cache changed; resolve the meeting scope again")
 		return meetingScopeResolution{}, false
 	}
 	if !sameSearchProvenance(expectedProvenance, result.SearchProvenance) {
-		writeError(w, http.StatusConflict, "search_revision_changed",
+		apiwire.WriteError(w, http.StatusConflict, "search_revision_changed",
 			"The search index revision changed; resolve the meeting scope again")
 		return meetingScopeResolution{}, false
 	}
 	if result.LimitExceeded {
 		if contextExport {
-			writeError(w, http.StatusBadRequest, "meeting_selection_too_large",
+			apiwire.WriteError(w, http.StatusBadRequest, "meeting_selection_too_large",
 				"Meeting context accepts at most 100 meetings")
 		} else {
-			writeError(w, http.StatusConflict, "meeting_scope_too_large",
+			apiwire.WriteError(w, http.StatusConflict, "meeting_scope_too_large",
 				"Explore meeting scope exceeds 10000 meetings; narrow the predicate")
 		}
 		return meetingScopeResolution{}, false
@@ -288,18 +289,18 @@ func (s *Server) resolveMeetingExploreScope(
 		slices.Sort(uniqueKeys)
 		uniqueKeys = slices.Compact(uniqueKeys)
 		if result.SelectedCount != int64(len(uniqueKeys)) {
-			writeError(w, http.StatusBadRequest, "selection_not_all_meetings",
+			apiwire.WriteError(w, http.StatusBadRequest, "selection_not_all_meetings",
 				"Every explicit Explore row must still exist and be a meeting")
 			return meetingScopeResolution{}, false
 		}
 	}
 	if contextExport && result.SelectedCount != int64(len(result.MessageIDs)) {
-		writeError(w, http.StatusBadRequest, "selection_not_all_meetings",
+		apiwire.WriteError(w, http.StatusBadRequest, "selection_not_all_meetings",
 			"Meeting context selections may contain only meetings")
 		return meetingScopeResolution{}, false
 	}
 	if contextExport && (result.MeetingCount < 1 || result.MeetingCount > 100) {
-		writeError(w, http.StatusBadRequest, "meeting_selection_too_large",
+		apiwire.WriteError(w, http.StatusBadRequest, "meeting_selection_too_large",
 			"Meeting context requires between 1 and 100 meetings")
 		return meetingScopeResolution{}, false
 	}

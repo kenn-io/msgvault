@@ -794,9 +794,9 @@ func TestScopedSourceWriteMatchesStartSyncLockOrder(t *testing.T) {
 	syncID := f.StartSync()
 	scoped := f.Store.ScopedToSync(f.Source.ID, syncID)
 
-	writeErr := forcePostgreSQLDeadlock(t.Context(), t, f.Store,
-		postgreSQLRowLock{table: "sources", id: f.Source.ID},
-		postgreSQLRowLock{table: "sync_runs", id: syncID},
+	writeErr := storetest.ForcePostgreSQLDeadlock(t.Context(), t, f.Store,
+		storetest.PostgreSQLRowLock{Table: "sources", ID: f.Source.ID},
+		storetest.PostgreSQLRowLock{Table: "sync_runs", ID: syncID},
 		func(ctx context.Context) error {
 			return scoped.UpdateSourceDisplayNameContext(ctx, f.Source.ID, "Updated Source")
 		})

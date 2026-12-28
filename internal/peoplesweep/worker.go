@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/persontiers"
 )
 
 const (
@@ -348,6 +349,7 @@ type WorkStore interface {
 }
 
 type ClaimSink interface {
+	RecheckPersonSweepEvidence(ctx context.Context, lease Lease, generation personfacts.GenerationInput) (ApplyMutationMetadata, error)
 	ApplyPersonSweep(ctx context.Context, request ApplyRequest) (ApplyResult, error)
 	ApplyPersonSweepStatusOnly(ctx context.Context, request StatusOnlyApplyRequest) (Lease, error)
 	PersonSweepEvidenceStatusesApplied(
@@ -393,6 +395,8 @@ type PersonRunResult struct {
 }
 
 type Worker struct {
+	// Tiers supplies the exclusions sweeps share with the tier rules. Nil uses the defaults.
+	Tiers   *persontiers.Config
 	Config  Config
 	Store   WorkStore
 	Source  AssemblySource
@@ -424,6 +428,7 @@ func canonicalProviderIdentity(value string) bool {
 }
 
 func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error) {
+	ctx = WithSweepTiers(ctx, w.Tiers)
 	profile, catalog, now, err := w.ready(ctx)
 	if err != nil {
 		return RunResult{}, err
@@ -571,6 +576,7 @@ func (w *Worker) RunPerson(
 func (w *Worker) RunPersonBrief(
 	ctx context.Context, runID string, lease Lease, mode RunMode, brief BriefMode,
 ) (PersonRunResult, error) {
+	ctx = WithSweepTiers(ctx, w.Tiers)
 	profile, catalog, resolvedAt, err := w.ready(ctx)
 	if err != nil {
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
@@ -594,6 +600,11 @@ func (w *Worker) runPerson(
 ) (PersonRunResult, error) {
 	ctx, releaseLease := w.holdLease(ctx, lease)
 	defer releaseLease()
+	recheck, err := w.Sink.RecheckPersonSweepEvidence(withBriefEmailPins(ctx, w.briefEmailPins()), lease,
+		statusGeneration(lease.PersonID, profile, catalog, resolvedAt))
+	if err != nil {
+		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
+	}
 	plan, err := w.planPersonBrief(ctx, lease.PersonID, briefMode, profile, resolvedAt)
 	if err != nil {
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
@@ -717,7 +728,7 @@ func (w *Worker) runPerson(
 		}
 		if err := w.Store.StartPersonSweepAttempt(ctx, StartAttempt{ID: attemptID, RunID: runID,
 			PersonID: lease.PersonID, LeaseFence: lease.Fence, Mode: mode,
-			CursorEnvelope: envelope, EnvelopeHash: hash, StartedAt: resolvedAt}); err != nil {
+			CursorEnvelope: envelope, EnvelopeHash: hash, StartedAt: resolvedAt, Recheck: recheck}); err != nil {
 			return w.failClaim(ctx, lease, attemptID, err)
 		}
 		attemptStarted, attemptEnvelopeHash = true, hash
@@ -737,17 +748,11 @@ func (w *Worker) runPerson(
 		if renewed == nil {
 			return w.finalizeFailure(ctx, lease, attemptID, nil, nil, ErrLeaseLost, resolvedAt)
 		}
+		generation := statusGeneration(lease.PersonID, profile, catalog, resolvedAt)
+		generation.SourceCursors = sourceCursors
+		generation.EvidenceStatusChanges = changes
 		applied, err := w.Sink.ApplyPersonSweepStatusOnly(ctx, StatusOnlyApplyRequest{
-			AttemptID: attemptID, Lease: *renewed, CompletedAt: w.now(), Generation: personfacts.GenerationInput{
-				PersonID: lease.PersonID, SourceCursors: sourceCursors, ProgramID: ExtractionProgramID,
-				ProgramVersion: ExtractionProgramVersion, ProgramFingerprint: ProgramFingerprint(),
-				CatalogFingerprint: catalog.Fingerprint, Provider: StatusOnlyProvider,
-				ProviderVersion: StatusOnlyProviderVersion, Model: StatusOnlyModel,
-				ModelVersion: StatusOnlyModelVersion, ResolvedAt: resolvedAt,
-				Policy: personfacts.PolicyContext{AllowSensitive: profile.AllowSensitive,
-					ProviderPolicyFingerprint: profile.Fingerprint},
-				EvidenceStatusChanges: changes,
-			},
+			AttemptID: attemptID, Lease: *renewed, CompletedAt: w.now(), Generation: generation,
 		})
 		if err != nil {
 			return w.finalizeFailure(ctx, *renewed, attemptID, nil, nil, err, resolvedAt)
@@ -865,7 +870,7 @@ func (w *Worker) runPerson(
 			if err := w.Store.CompleteIdlePersonSweep(ctx, lease, ProgramFingerprint(), catalog.Fingerprint); err != nil {
 				return PersonRunResult{}, failAttemptOrClaim(err)
 			}
-			return PersonRunResult{PersonID: lease.PersonID}, nil
+			return PersonRunResult{PersonID: lease.PersonID, ProjectedWrites: recheck.ProjectionRowsWritten}, nil
 		}
 		return PersonRunResult{}, failAttemptOrClaim(
 			errors.New("person sweep assembly has no cursor progress"))
@@ -1658,4 +1663,16 @@ func (a *sweepCallAccounting) record(
 	})
 	a.totalUsage = accountedTotal
 	return nil
+}
+
+func statusGeneration(personID int64, profile ProviderProfile, catalog personfacts.Catalog, resolvedAt time.Time) personfacts.GenerationInput {
+	return personfacts.GenerationInput{
+		PersonID: personID, ProgramID: ExtractionProgramID,
+		ProgramVersion: ExtractionProgramVersion, ProgramFingerprint: ProgramFingerprint(),
+		CatalogFingerprint: catalog.Fingerprint, Provider: StatusOnlyProvider,
+		ProviderVersion: StatusOnlyProviderVersion, Model: StatusOnlyModel,
+		ModelVersion: StatusOnlyModelVersion, ResolvedAt: resolvedAt,
+		Policy: personfacts.PolicyContext{AllowSensitive: profile.AllowSensitive,
+			ProviderPolicyFingerprint: profile.Fingerprint},
+	}
 }

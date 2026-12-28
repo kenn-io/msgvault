@@ -242,7 +242,10 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **6.0.0**.
+it is separate from the binary release version. The current schema is **7.0.0**.
+
+Schema 7.0.0 extends visual upload consent to photos in email bodies.
+Sending `{"consent":true}` on `POST /api/v1/multimodal/build` now covers them as well as attachments.
 
 Schema 6.0.0 returns decimal columns from `POST /api/v1/query` and
 `POST /api/v1/query/archive` as JSON numbers instead of objects with `Width`,
@@ -288,7 +291,7 @@ Schema 5.137.0 adds optional `reply_to_message_id` to [message details](#get-api
 Schema 5.136.0 accepts `{"consent":false}` on `POST /api/v1/multimodal/build` only when the daemon uses the built-in model.
 If the built-in models are missing, the daemon starts downloading them in the background and returns 503 `visual_models_downloading` with the download size in `message`. Indexing starts after the download.
 For a hosted provider, the daemon returns 400 `visual_consent_required` before starting a build.
-Send `{"consent":true}` only after the user confirms that attachments, and for Voyage part of the message text, may be sent to the provider.
+Send `{"consent":true}` only after the user confirms that attachments and photos in email bodies, and for Voyage part of the message text, may be sent to the provider.
 
 Schema 5.131.0 adds `local` to visual attachment status, which is true when the built-in model indexes attachments on the daemon's computer.
 
@@ -4373,6 +4376,33 @@ The server is built for local use by default:
 !!! warning
     Exposing the server on a network without authentication gives anyone on that network access to your entire email archive. Keep authentication enabled when binding to non-loopback addresses.
 
+### Use an API key on a shared computer
+
+Without an API key, the daemon cannot tell who sends a request from its own
+computer. It blocks web pages of other sites, but it treats other local
+requests as yours. Another user account can then read and change your archive,
+and can use the daemon to read files that only your account can open. The same
+can apply to requests that arrive through a proxy, an SSH tunnel, or a container
+that shares the computer's network.
+
+If any of these apply to you, set an API key. Create a key file that only you
+can read, next to `config.toml`:
+
+```bash
+(umask 077 && openssl rand -hex 32 > server-api-key)
+```
+
+Then add it to `config.toml` and restart the daemon:
+
+```toml
+[server]
+api_key_file = "server-api-key"
+```
+
+msgvault commands that use this `config.toml` find the key themselves. The Web
+UI asks for it when you sign in, and your own scripts must
+[send it](#authentication).
+
 ### Restricted agent reads
 
 Agent requests authenticate with `X-Msgvault-Agent-Token` instead of the owner
@@ -4411,7 +4441,7 @@ schedules go in `[[accounts]]` sections.
 
 | Key | Default | Description |
 |---|---|---|
-| `api_port` | `0` (auto-select) | Port the server listens on; `0` picks an open port at startup and clients discover it automatically. Set a fixed port for remote/NAS deployments. |
+| `api_port` | `0` (auto-select) | With `0`, msgvault reuses the last automatic port if available. Otherwise it picks and saves a new one. Clients discover the port automatically. Set a fixed port for remote/NAS deployments. |
 | `bind_addr` | `127.0.0.1` | Bind address |
 | `api_key` | — | API key for authentication |
 | `agent_access` | `false` | Enable restricted agent grants; requires an effective API key and a daemon restart after changes |
@@ -4487,7 +4517,7 @@ if not, setup downloads the local model when needed. Both save the
 message-search configuration. Setup then publishes the provider to the running
 daemon and builds the message index. Setup skips missing optional NVIDIA GPU
 packs. To add them, run `msgvault setup providers --local-embeddings` while no
-local embedding server is running; it shows the download size and asks first.
+local embedding server is running; it shows the download size and proceeds without asking.
 Poll `GET` for completion; setup continues after the HTTP
 connection closes. If a saved, enabled provider failed at startup, `POST`
 retries the current saved settings and key. A disabled custom provider stays
@@ -4582,13 +4612,21 @@ a binary type that sniffing misses, and they do not detect non-English text
 such as `Tu código es 482913`. Lists and threads classify a message whose body
 exists only in its original MIME using subject, snippet, title, and filenames.
 
-Search rows are masked in place without changing membership or counts.
+Lists mask rows in place without changing membership or counts. A search that
+uses the text, subject, or attachment names of messages leaves a message with
+verification content out of its results, counts, and statistics, so that a match
+cannot confirm a guessed code.
+
+The daemon checks new and changed messages for this in the background while
+agent access is on. Until a message was checked, these searches leave it out as
+well. After an upgrade, or when you turn on agent access, the whole archive is
+checked once, and agents without `verification.read` can miss messages until that
+is done. Your own searches are not affected.
 
 Without `verification.read`, `draft-reply` refuses a parent that contains
 verification content with `not_permitted`, draft reads return only the metadata
 of a draft that contains it in its text or in a text attachment, and
 `draft-edit` refuses to change such a mail draft.
 
-Search can still confirm a withheld value through exact or prefix queries; a
-later slice covers this known limit. Grant `verification.read` only when the
-delegated reader should receive verification content.
+Grant `verification.read` only when the delegated reader should receive
+verification content.

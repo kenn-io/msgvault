@@ -23,7 +23,7 @@ func TestEngineListMessagesPreservesDeletedAt(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/v1/messages/filter", r.URL.Path, "path")
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 			"count":    1,
 			"has_more": false,
 			"offset":   0,
@@ -42,7 +42,7 @@ func TestEngineListMessagesPreservesDeletedAt(t *testing.T) {
 					"deleted_at": deletedAt,
 				},
 			},
-		})
+		}))
 	}))
 	defer srv.Close()
 
@@ -1533,7 +1533,7 @@ func TestEngineGetMessageCarriesAttachmentContentHash(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal("/api/v1/messages/42", r.URL.Path, "path")
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 			"id":         42,
 			"subject":    "Attachment",
 			"from":       "alice@example.com",
@@ -1548,7 +1548,7 @@ func TestEngineGetMessageCarriesAttachmentContentHash(t *testing.T) {
 					"content_hash": "abc123",
 				},
 			},
-		})
+		}))
 	}))
 	defer srv.Close()
 
@@ -1572,7 +1572,7 @@ func TestEngineGetMessageSummariesByIDs_CarriesFromAndAttachmentCount(t *testing
 	assert := assert.New(t)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 			"id":         42,
 			"subject":    "Hello",
 			"from":       "alice@example.com",
@@ -1587,7 +1587,7 @@ func TestEngineGetMessageSummariesByIDs_CarriesFromAndAttachmentCount(t *testing
 				{"filename": "b.txt", "mime_type": "text/plain", "size": 50},
 			},
 			"hidden_text_present": true,
-		})
+		}))
 	}))
 	defer srv.Close()
 
@@ -1648,14 +1648,14 @@ func TestEngineSearchSerializesMessageTypes(t *testing.T) {
 		assert.Contains(gotQuery, "message_type:sms", "q should preserve parsed message_type filters")
 		assert.Contains(gotQuery, "lunch", "q should preserve text terms")
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 			"messages": []map[string]any{},
 			"count":    0,
 			"has_more": false,
 			"offset":   0,
 			"limit":    10,
 			"query":    gotQuery,
-		})
+		}))
 	}))
 	defer srv.Close()
 
@@ -1725,14 +1725,14 @@ func TestEngineSearchForwardsMessageTypeOnlyTerms(t *testing.T) {
 		assert.Equal("/api/v1/search/deep", r.URL.Path, "path")
 		assert.Equal("message_type:sms", r.URL.Query().Get("q"), "q")
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 			"query":    r.URL.Query().Get("q"),
 			"messages": []map[string]any{},
 			"count":    0,
 			"has_more": false,
 			"offset":   0,
 			"limit":    10,
-		})
+		}))
 	}))
 	defer srv.Close()
 

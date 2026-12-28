@@ -631,6 +631,15 @@ func (c *Config) AnyLaneEnabled() bool {
 	return c.Enabled || c.Multimodal.Enabled
 }
 
+// MultimodalPolicyFingerprint reopens the scan and renews consent when
+// more media becomes eligible, without replacing existing vectors.
+func (c *Config) MultimodalPolicyFingerprint(provider string) string {
+	if provider == "" || !c.Multimodal.ImagesEnabled() {
+		return provider
+	}
+	return provider + ":inline-photos-v1"
+}
+
 // MultimodalGenerationFingerprint identifies only model-input policy. It
 // deliberately excludes the API-key environment variable, schedules, and the
 // enabled switch so operational changes cannot force a paid rebuild. Provider

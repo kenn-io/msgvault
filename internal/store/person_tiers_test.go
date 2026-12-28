@@ -72,7 +72,7 @@ func newTierPeople(t *testing.T) tierPeople {
 	owner := f.EnsureParticipant("owner@example.com", "Owner", "example.com")
 	p := tierPeople{f: f}
 	save := func(name string, mail []tierMail) int64 {
-		person := mustPromotedPerson(t.Context(), t, f.Store, name+"@example.com", name)
+		person := storetest.MustPromotedPerson(t.Context(), t, f.Store, name+"@example.com", name)
 		seedTierMail(t, f, person.ParticipantIDs[0], owner, mail)
 		return person.ID
 	}
@@ -137,14 +137,16 @@ func TestPreviewPersonTiersReadsMoreSavedPeopleThanOnePage(t *testing.T) {
 	assert := assert.New(t)
 	f := storetest.New(t)
 	// Bare profiles with no participants fill the first page.
-	for i := range 500 {
+	const pageSize = 2
+	f.Store.SetPersonTierPageSizeForTest(pageSize)
+	for i := range pageSize {
 		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO persons (vcard_uid) VALUES (?)`), fmt.Sprintf("bulk-%d", i))
 		require.NoError(err)
 	}
 	owner := f.EnsureParticipant("owner@example.com", "Owner", "example.com")
 	require.NoError(f.Store.AddAccountIdentity(f.Source.ID, "owner@example.com", "manual"))
-	// The last saved person sits on the second page of 500.
-	late := mustPromotedPerson(t.Context(), t, f.Store, "late@example.com", "late")
+	// The last saved person sits on the second page.
+	late := storetest.MustPromotedPerson(t.Context(), t, f.Store, "late@example.com", "late")
 	seedTierMail(t, f, late.ParticipantIDs[0], owner, alternating(-1, -2, -3, -4, -5, -6, -7, -8))
 	projectTierSignals(t, f, "UTC", 25)
 	preview, err := f.Store.PreviewPersonTiersContext(t.Context(), tierOptions())
@@ -249,7 +251,7 @@ func TestPersonTiersCountSentMailThatKeptDraftEvidence(t *testing.T) {
 	f := storetest.New(t)
 	require.NoError(f.Store.AddAccountIdentity(f.Source.ID, "owner@example.com", "manual"))
 	owner := f.EnsureParticipant("owner@example.com", "Owner", "example.com")
-	person := mustPromotedPerson(t.Context(), t, f.Store, "sent@example.com", "sent")
+	person := storetest.MustPromotedPerson(t.Context(), t, f.Store, "sent@example.com", "sent")
 	seedTierMail(t, f, person.ParticipantIDs[0], owner, alternating(-1, -2, -3, -4, -5, -6, -7, -8))
 	labels, err := f.Store.EnsureLabelsBatch(t.Context(), f.Source.ID, map[string]store.LabelInfo{
 		"Drafts": {Name: "Drafts", Type: "system", SystemRole: store.LabelSystemRoleDrafts},

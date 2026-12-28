@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/explorecatalog"
@@ -313,7 +314,7 @@ func TestRunSavedViewRejectsInvalidStoredDefinitions(t *testing.T) {
 			view := createRunTestView(t, st, name, state)
 			response, _ := runSavedView(t, srv, view.ID, `{}`)
 			assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
-			var failure ErrorResponse
+			var failure apiwire.ErrorResponse
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &failure))
 			assert.Equal(t, "invalid_saved_view", failure.Error)
 		})

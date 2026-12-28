@@ -44,7 +44,7 @@ func TestIssueAgentTokenRoundTripReadsIDForRevoke(t *testing.T) {
 		issueBody = string(body)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 			"id":          wantID,
 			"label":       "round-trip-test",
 			"permissions": []string{"draft.create"},
@@ -54,7 +54,7 @@ func TestIssueAgentTokenRoundTripReadsIDForRevoke(t *testing.T) {
 			"created_at": time.Now().UTC().Format(time.RFC3339),
 			"secret":     wantSecret,
 			"daemon_url": "",
-		})
+		}))
 	})
 	mux.HandleFunc("/api/v1/agent-tokens/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete {

@@ -19,6 +19,12 @@ func DBPathForTest(s *Store) string {
 	return s.dbPath
 }
 
+// RefreshPhoneSenderFTSPagesForTest is RefreshPhoneSenderFTSContext with a
+// small page.
+func RefreshPhoneSenderFTSPagesForTest(ctx context.Context, s *Store, phone, messageType string, pageSize int) error {
+	return s.refreshPhoneSenderFTSPages(ctx, phone, messageType, pageSize)
+}
+
 var pgTestStore func(*testing.T) *Store
 
 // SetPGTestStoreForTest lets package store_test provide testutil's clone fixture,
@@ -64,6 +70,21 @@ func MessagesTableColumns(s *Store) ([]string, error) {
 		cols = append(cols, name)
 	}
 	return cols, rows.Err()
+}
+
+func (s *Store) SetEmailReplyBatchSizeForTest(size int) {
+	s.emailReplyBatchSizeOverride = size
+}
+
+// SetFilenameCandidateLimitsForTest keeps the posting and distinct-ID boundaries independent.
+func (s *Store) SetFilenameCandidateLimitsForTest(candidates, postings, page int) {
+	s.filenameCandidateLimitOverride = candidates
+	s.filenamePostingLimitOverride = postings
+	s.filenamePostingPageOverride = page
+}
+
+func (s *Store) SetFilenameProvenanceLimitForTest(limit int) {
+	s.filenameProvenanceLimitOverride = limit
 }
 
 // SetFTS5AvailableForTest flips the cached availability flag. Tests use this
@@ -130,6 +151,21 @@ func (s *Store) SetActivityContactLockChunkForTest(size int) {
 // SendingDocbankAttachments in tests.
 func (s *Store) SetDocbankAttachmentPageSizeForTest(size int) {
 	s.docbankAttachmentPageSizeOverride = size
+}
+
+// SetDirectoryInitialChunkForTest changes the first batch of raw directory candidates.
+func (s *Store) SetDirectoryInitialChunkForTest(size int) {
+	s.directoryInitialChunkOverride = size
+}
+
+// SetPersonTierPageSizeForTest changes the number of people read per tier preview page.
+func (s *Store) SetPersonTierPageSizeForTest(size int) {
+	s.personTierPageSizeOverride = size
+}
+
+// SetEmploymentPageSizeForTest changes the default size of paged employment queries.
+func (s *Store) SetEmploymentPageSizeForTest(size int) {
+	s.employmentPageSizeOverride = size
 }
 
 // SetPersonNetworkBoundsForTest overrides the node and edge limits for

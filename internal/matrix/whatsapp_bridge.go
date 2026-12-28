@@ -761,21 +761,17 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 		message.SizeEstimate = existing.SizeEstimate
 	}
 	bodyText := sql.NullString{String: body, Valid: true}
-	fromAddr := senderPhone
-	if fromMe {
-		fromAddr = imp.login.Phone
-	}
 	data := &store.MessagePersistData{
 		Message: &message, BodyText: bodyText, RawMIME: raw, RawFormat: whatsAppBridgeRawFormat,
 		PreserveLabels: true, Edited: edit != nil,
-		FTS: &store.FTSDoc{Body: body, FromAddr: fromAddr},
+		IndexStoredFTS: true,
 	}
 	writeExtras, err := imp.prepareExtras(ctx, msg, convID, evt, edit)
 	if err != nil {
 		return err
 	}
 	if exists && existing.Matches(&message, raw) {
-		unchanged, err := imp.store.MessageContentMatchesContext(ctx, existing.ID, bodyText, *data.FTS)
+		unchanged, err := imp.store.StoredMessageContentMatchesContext(ctx, existing.ID, bodyText)
 		if err != nil {
 			return err
 		}

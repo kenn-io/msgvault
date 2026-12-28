@@ -225,7 +225,7 @@ func TestDaemonRuntimePIDNamespaceHelper(t *testing.T) {
 		})
 	}
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	owner, err := claimServeOwnership(ctx, cfg, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(ctx, cfg, 8123, "v-test")
 	requirements.NoError(err, "serve starts over the dead sibling record")
 	if mode == "restart" {
 		t.Cleanup(func() { requirements.NoError(owner.Close()) })

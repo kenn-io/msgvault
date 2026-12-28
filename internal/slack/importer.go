@@ -6,12 +6,16 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/namematch"
 	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -51,9 +55,14 @@ type convScope struct {
 	// filesHandledExternally lets the offline Slackdump importer preserve the
 	// shared message mapping while replacing file rows from exported bytes.
 	filesHandledExternally bool
-	mediaQueue             *[]pageMedia
-	batchProcessed         *[]string
-	budgetUsed             int
+	// indexStoredRows builds search entries from the saved rows. It suits the
+	// Slackdump importer, which writes one message at a time and may keep saved
+	// recipients that the export omits. API pages leave it unset, because it
+	// disables their PostgreSQL batch writes.
+	indexStoredRows bool
+	mediaQueue      *[]pageMedia
+	batchProcessed  *[]string
+	budgetUsed      int
 	// channelUnreadable is set when a reply fetch finds the conversation
 	// unreadable. A walk that sees it must stop without certifying
 	// coverage, because the threads it queued were dropped unfetched.
@@ -252,8 +261,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		state.PrincipalID = imp.ownerID
 	}
 	if opts.RevalidatePrincipal && state.PrincipalID != opts.UserID {
-		state = NewSyncState()
-		state.RepairPending = true
+		state = state.resetForRepair()
 	}
 	if opts.Full {
 		// --full starts a repair SESSION, not a one-shot: the reset is
@@ -265,8 +273,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		// repairs converge across runs of any kind instead of restarting
 		// at the newest page forever.
 		if !state.RepairPending {
-			state = NewSyncState()
-			state.RepairPending = true
+			state = state.resetForRepair()
 		}
 	}
 
@@ -322,17 +329,23 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		imp.opts.NoMedia = true
 	}
 
-	var convs []Conversation
+	var allConvs []Conversation
 	imp.channelNames = make(map[string]string)
 	err = imp.client.AllConversations(ctx, func(c Conversation) error {
 		imp.channelNames[c.ID] = c.Name
-		if includeConversation(&c, &opts) {
-			convs = append(convs, c)
-		}
+		allConvs = append(allConvs, c)
 		return nil
 	})
 	if err != nil {
 		return sum, fmt.Errorf("enumerate slack conversations: %w", err)
+	}
+	severalWorkspaces, err := imp.store.HasSeveralAccounts(ctx, sourceTypeSlack)
+	if err != nil {
+		return sum, fmt.Errorf("list Slack workspaces: %w", err)
+	}
+	convs, err := resolveConversationSelection(allConvs, &opts, state, severalWorkspaces)
+	if err != nil {
+		return sum, err
 	}
 	for _, id := range opts.ChannelIDs {
 		if _, listed := imp.channelNames[id]; !listed {
@@ -526,6 +539,193 @@ func includeConversation(c *Conversation, opts *ImportOptions) bool {
 		return true
 	}
 	return slices.Contains(opts.IncludeChannels, c.Name)
+}
+
+// resolveConversationSelection resolves configured channel include/exclude
+// names against the workspace's listed channels (matching current names,
+// Slack's previous_names, and channel IDs remembered in state) and rejects
+// unmatched names before any conversation is archived. With several workspaces
+// it only warns, because the name may belong to another one.
+func resolveConversationSelection(all []Conversation, opts *ImportOptions, state *SyncState, severalWorkspaces bool) ([]Conversation, error) {
+	var channels []Conversation
+	var channelNames []string
+	for _, c := range all {
+		if c.IsIM || c.IsMpim {
+			continue
+		}
+		channels = append(channels, c)
+		if c.Name != "" {
+			channelNames = append(channelNames, c.Name)
+		}
+	}
+	slices.Sort(channelNames)
+	channelNames = slices.Compact(channelNames)
+
+	nextExcluded := make(map[string][]string, len(opts.ExcludeChannels))
+	excludedIDs := make(map[string]bool)
+	var unknownExclude []string
+	seenExclude := make(map[string]bool, len(opts.ExcludeChannels))
+	for _, name := range opts.ExcludeChannels {
+		if seenExclude[name] {
+			continue
+		}
+		seenExclude[name] = true
+		remembered := state.ExcludedChannelIDs[name]
+		matched := matchSlackChannelName(name, channels, remembered)
+		if len(matched) > 0 {
+			merged := mergeSortedUnique(remembered, matched)
+			nextExcluded[name] = merged
+			for _, id := range merged {
+				excludedIDs[id] = true
+			}
+		} else if len(remembered) > 0 {
+			// Previously matched channel is no longer listed (e.g. left or
+			// deleted); keep remembering its ID in case the user rejoins.
+			kept := slices.Clone(remembered)
+			nextExcluded[name] = kept
+			for _, id := range kept {
+				excludedIDs[id] = true
+			}
+		} else {
+			unknownExclude = append(unknownExclude, name)
+		}
+	}
+
+	nextIncluded := make(map[string][]string, len(opts.IncludeChannels))
+	includedIDs := make(map[string]bool)
+	var unknownInclude []string
+	seenInclude := make(map[string]bool, len(opts.IncludeChannels))
+	for _, name := range opts.IncludeChannels {
+		if seenInclude[name] {
+			continue
+		}
+		seenInclude[name] = true
+		remembered := state.IncludedChannelIDs[name]
+		matched := matchSlackChannelName(name, channels, remembered)
+		if len(matched) > 0 {
+			merged := mergeSortedUnique(remembered, matched)
+			nextIncluded[name] = merged
+			for _, id := range merged {
+				includedIDs[id] = true
+			}
+		} else {
+			unknownInclude = append(unknownInclude, name)
+		}
+	}
+
+	if len(unknownExclude) > 0 || len(unknownInclude) > 0 {
+		unknown := unknownSlackChannelsError(unknownExclude, unknownInclude, channelNames)
+		if !severalWorkspaces {
+			return nil, unknown
+		}
+		slog.Warn("Slack channel filter matches nothing in this workspace", "team", opts.TeamID, "error", unknown)
+	}
+
+	if len(nextExcluded) == 0 {
+		state.ExcludedChannelIDs = nil
+	} else {
+		state.ExcludedChannelIDs = nextExcluded
+	}
+	if len(nextIncluded) == 0 {
+		state.IncludedChannelIDs = nil
+	} else {
+		state.IncludedChannelIDs = nextIncluded
+	}
+
+	var convs []Conversation
+	for _, c := range all {
+		if opts.ChannelIDs != nil && !slices.Contains(opts.ChannelIDs, c.ID) {
+			continue
+		}
+		if c.IsIM {
+			if !opts.ExcludeDMs {
+				convs = append(convs, c)
+			}
+			continue
+		}
+		if c.IsMpim {
+			if !opts.ExcludeGroupDMs {
+				convs = append(convs, c)
+			}
+			continue
+		}
+		if c.IsPrivate && opts.ExcludePrivateChannels {
+			continue
+		}
+		if excludedIDs[c.ID] {
+			continue
+		}
+		if len(opts.IncludeChannels) > 0 && !includedIDs[c.ID] {
+			continue
+		}
+		convs = append(convs, c)
+	}
+	return convs, nil
+}
+
+func matchSlackChannelName(name string, channels []Conversation, remembered []string) []string {
+	if name == "" {
+		return nil
+	}
+	var ids []string
+	for _, c := range channels {
+		if c.Name == name || slices.Contains(c.PreviousNames, name) || slices.Contains(remembered, c.ID) {
+			ids = append(ids, c.ID)
+		}
+	}
+	return ids
+}
+
+func mergeSortedUnique(a, b []string) []string {
+	merged := make([]string, 0, len(a)+len(b))
+	merged = append(merged, a...)
+	merged = append(merged, b...)
+	slices.Sort(merged)
+	return slices.Compact(merged)
+}
+
+func unknownSlackChannelsError(unknownExclude, unknownInclude, available []string) error {
+	var parts []string
+	if len(unknownExclude) > 0 {
+		parts = append(parts, formatUnknownSlackChannels("exclude_channels", unknownExclude, available))
+	}
+	if len(unknownInclude) > 0 {
+		parts = append(parts, formatUnknownSlackChannels("channels", unknownInclude, available))
+	}
+	return errors.New(strings.Join(parts, "; "))
+}
+
+func formatUnknownSlackChannels(setting string, missing, available []string) string {
+	entries := make([]string, 0, len(missing))
+	for _, name := range missing {
+		suggestions := suggestSlackChannelNames(name, available)
+		if len(suggestions) > 0 {
+			entries = append(entries, fmt.Sprintf("%q (did you mean %s?)", name, strings.Join(suggestions, ", ")))
+		} else {
+			entries = append(entries, strconv.Quote(name))
+		}
+	}
+	noun := "channel"
+	if len(missing) > 1 {
+		noun = "channels"
+	}
+	return fmt.Sprintf("unknown Slack %s in %s: %s", noun, setting, strings.Join(entries, ", "))
+}
+
+func suggestSlackChannelNames(want string, available []string) []string {
+	norm := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(want), "#"))
+	if norm == "" {
+		return nil
+	}
+	allowTypo := utf8.RuneCountInString(norm) > 1
+	var suggestions []string
+	for _, candidate := range available {
+		lc := strings.ToLower(candidate)
+		if lc == norm || strings.Contains(lc, norm) || (allowTypo && namematch.AtMostOne(lc, norm)) {
+			suggestions = append(suggestions, strconv.Quote(candidate))
+		}
+	}
+	return suggestions
 }
 
 // syncConversation ensures the conversation row and membership, then walks
@@ -1564,6 +1764,14 @@ func (imp *Importer) prepareSlackMessage(
 			replyLinked = true
 		}
 	}
+	var fts *store.FTSDoc
+	if !cc.indexStoredRows {
+		from, to, err := imp.searchAddresses(ctx, m, senderPID, recipients)
+		if err != nil {
+			return preparedSlackMessage{}, err
+		}
+		fts = &store.FTSDoc{Body: text, FromAddr: from, ToAddrs: to}
+	}
 	return preparedSlackMessage{
 		data: &store.MessagePersistData{
 			Message:        &msg,
@@ -1574,10 +1782,8 @@ func (imp *Importer) prepareSlackMessage(
 			Reactions:      reactions,
 			Edited:         m.Edited != nil,
 			PreserveLabels: true,
-			FTS: &store.FTSDoc{
-				Body:     text,
-				FromAddr: imp.res.displayName(m.User),
-			},
+			FTS:            fts,
+			IndexStoredFTS: cc.indexStoredRows,
 			OnFTSError: func(ftsErr error) error {
 				if errors.Is(ftsErr, context.Canceled) || errors.Is(ftsErr, context.DeadlineExceeded) {
 					return ftsErr
@@ -1621,20 +1827,55 @@ func (imp *Importer) recordProcessedMessage(cc *convScope, smid string, wasExist
 	}
 }
 
+// searchAddresses returns the sender and direct-recipient text that a search
+// index rebuild derives from the stored rows. Addresses come from the resolved
+// participants: the directory also lists ones that a cold room or an identity
+// conflict kept out of the archive.
+func (imp *Importer) searchAddresses(ctx context.Context, m *Message, senderPID int64, recipients []store.RecipientSet) (from, to string, err error) {
+	var toIDs []int64
+	for _, set := range recipients {
+		if set.Type == "to" {
+			toIDs = set.ParticipantIDs
+		}
+	}
+	fields, err := imp.res.searchFields(ctx, append([]int64{senderPID}, toIDs...))
+	if err != nil {
+		return "", "", err
+	}
+	if senderPID != 0 {
+		name := imp.senderName(m)
+		if name == "" {
+			name = fields[senderPID].DisplayName
+		}
+		from = strings.TrimSpace(name + " " + fields[senderPID].SenderAddress)
+	}
+	addresses := make([]string, 0, len(toIDs))
+	for _, id := range toIDs {
+		if address := fields[id].RecipientAddress; address != "" {
+			addresses = append(addresses, address)
+		}
+	}
+	return from, strings.Join(addresses, " "), nil
+}
+
+// senderName returns the directory name, or the name a bot posted under.
+func (imp *Importer) senderName(m *Message) string {
+	if name := imp.res.displayName(m.User); name != "" {
+		return name
+	}
+	return m.Username
+}
+
 // buildMessageRecipients constructs the sender, direct-chat, and mention
 // recipient sets for PersistMessageContext. Newly inserted messages omit empty
 // sets because they have no prior rows to clear.
 func (imp *Importer) buildMessageRecipients(ctx context.Context, room int64, m *Message, senderPID int64, toRecipients []messageRecipient, wasExisting bool) ([]store.RecipientSet, error) {
 	var sets []store.RecipientSet
 	if senderPID != 0 {
-		senderName := imp.res.displayName(m.User)
-		if senderName == "" {
-			senderName = m.Username
-		}
 		sets = append(sets, store.RecipientSet{
 			Type:           "from",
 			ParticipantIDs: []int64{senderPID},
-			DisplayNames:   []string{senderName},
+			DisplayNames:   []string{imp.senderName(m)},
 		})
 	} else if wasExisting {
 		sets = append(sets, store.RecipientSet{Type: "from"})

@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"go.kenn.io/msgvault/internal/api/idletrack"
 	"io"
 	"log/slog"
 	"maps"
@@ -24,11 +23,15 @@ import (
 	"syscall"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/idletrack"
+
 	"github.com/cenkalti/backoff/v7"
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/bland"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/carddav"
@@ -90,7 +93,7 @@ var serveCmd = &cobra.Command{
 	Long: `Run msgvault as a long-running daemon that syncs email accounts on schedule.
 
 The daemon runs in the foreground and performs:
-  - HTTP API server (auto-selects an open port unless [server] api_port is set)
+  - HTTP API server (reuses the previous port when available unless [server] api_port is set)
   - Scheduled incremental syncs based on account config
   - Automatic cache rebuilds after each sync
 
@@ -236,9 +239,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 	state.liveMailClients = true
 	// Resolve the interface before reserving a listener. Credential creation
 	// waits until this process owns the daemon lock.
-	configured := state.cfg
-	cfg, _, err := restartServeConfig(cmd, state)
-	if err != nil {
+	cfg := state.cfg
+	if _, err := cfg.ResolveServerBindAddress(); err != nil {
 		return err
 	}
 	logger := state.logger
@@ -263,13 +265,18 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if bindAddr == "" {
 		bindAddr = defaultDaemonBindAddr
 	}
-	port, err := restartListenPort(cfg.Server.APIPort)
+	// Only the owner may replace a busy saved port. Release the listener first.
+	ownership, err := acquireServeLocks(cmd.Context(), cfg)
 	if err != nil {
-		return err
+		return fmt.Errorf("claim daemon ownership: %w", err)
 	}
-	apiListener, err := listenServeAPI(cmd.Context(), bindAddr, port)
+	defer func() {
+		if err := ownership.Close(); err != nil {
+			logger.Warn("release daemon ownership failed", "error", err)
+		}
+	}()
+	apiListener, err := listenServeAPI(cmd.Context(), bindAddr, cfg.Server.APIPort, cfg.Data.DataDir)
 	if err != nil {
-		_ = os.Remove(restartPortPath(cfg.Data.DataDir))
 		return err
 	}
 	logger.Info("Server listener bound", "address", apiListener.Addr().String(), "bind_source", cfg.BindAddressSource())
@@ -280,19 +287,14 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 	}()
 
-	// Record the ACTUAL bound port, not cfg.Server.APIPort: when api_port is
-	// unset (0) the listener binds an ephemeral port, and this is the port
-	// clients discover through the daemon runtime record.
 	boundPort, err := listenerPort(apiListener)
 	if err != nil {
 		return err
 	}
 
-	ownership, err := claimServeOwnership(cmd.Context(), cfg, bindAddr, boundPort, Version)
-	if err != nil {
-		return fmt.Errorf("claim daemon ownership: %w", err)
+	if err := ownership.publishRuntime(cfg, bindAddr, boundPort, Version); err != nil {
+		return err
 	}
-	_ = os.Remove(restartPortPath(cfg.Data.DataDir))
 	if !cfg.Server.HasCredentialSource() && !cfg.Server.AllowInsecure && cfg.Server.AuthenticationKey() != "" {
 		logger.Info("Server API credential is persisted", "path", cfg.ServerKeyFilePath())
 	}
@@ -308,9 +310,6 @@ func runServe(cmd *cobra.Command, args []string) error {
 	defer func() {
 		stopHeartbeat()
 		<-heartbeatDone
-		if err := ownership.Close(); err != nil {
-			logger.Warn("release daemon ownership failed", "error", err)
-		}
 	}()
 	telemetryReporter := telemetry.NewReporterOrDisabled(telemetry.Options{
 		DataDir: cfg.Data.DataDir, Version: Version, Commit: Commit,
@@ -363,7 +362,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("init schema: %w", err)
 	}
-	if err := carryLocalPersonConsent(cmd.Context(), s, cfg.Vector); err != nil {
+	if err := carryStartupPersonConsent(cmd.Context(), s, cfg.Vector); err != nil {
 		return fmt.Errorf("carry people search consent: %w", err)
 	}
 	failedUnfinishedImports, err := s.FailUnfinishedSyncOperationsContext(cmd.Context())
@@ -682,6 +681,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	if err := registerFilenameDiscoveryJob(sched, s); err != nil {
 		return fmt.Errorf("schedule filename discovery: %w", err)
+	}
+	if cfg.Server.AgentAccess {
+		if err := registerMessageCodeCheckJob(sched, s); err != nil {
+			return fmt.Errorf("schedule sign-in code checks: %w", err)
+		}
 	}
 	if err := configureBeeperMediaJob(ctx, mediaSched, operationGate, s, blobStore,
 		filepath.Join(cfg.Data.DataDir, "tmp", "beeper-media"), cfg.AttachmentsDir(), cfg.Integrations.Docbank, logger); err != nil {
@@ -1327,13 +1331,13 @@ func runServe(cmd *cobra.Command, args []string) error {
 					}
 				}
 			}
-			if err := validateRestartListener(fresh, configured, bindAddr, boundPort); err != nil {
+			if err := validateRestartListener(fresh, cfg, bindAddr, boundPort); err != nil {
 				return err
 			}
 			if err := precheckVectorFeatures(fresh.DatabaseDSN(), fresh); err != nil {
 				return err
 			}
-			return recordRestart(ctx, state, boundPort)
+			return recordRestart(ctx, state, fresh, boundPort)
 		},
 		Scheduler:                     schedAdapter,
 		CardDAV:                       cardDAVController,
@@ -1613,7 +1617,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			cardDAVReconcileErr = errors.New("CardDAV schedule reconciliation did not stop during shutdown")
 		}
 	}
-	shutdownErr := errors.Join(mcpInitErr, cardDAVReconcileErr, metaWebhooks.Shutdown(shutdownCtx), shutdownServeRuntime(shutdownCtx, cmd.OutOrStdout(), apiServer, serveSchedulers{sched, mediaSched}, operationGate, state.restart.Load() != nil))
+	shutdownErr := errors.Join(mcpInitErr, cardDAVReconcileErr, metaWebhooks.Shutdown(shutdownCtx), shutdownServeRuntime(shutdownCtx, cmd.OutOrStdout(), apiServer, serveSchedulers{sched, mediaSched}, operationGate, state.restart.Load()))
 	if !cacheJobs.WaitContext(shutdownCtx) {
 		logger.Warn("analytics cache build did not stop within the shutdown drain timeout")
 		shutdownErr = errors.Join(shutdownErr, errors.New("analytics cache build did not stop during shutdown"))
@@ -1664,12 +1668,6 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if serverStartupErr != nil {
 		return fmt.Errorf("API server: %w", serverStartupErr)
 	}
-	if state.restart.Load() != nil {
-		if err := os.WriteFile(restartPortPath(cfg.Data.DataDir), []byte(net.JoinHostPort(bindAddr, strconv.Itoa(boundPort))), 0o600); err != nil {
-			return fmt.Errorf("save restart listener: %w", err)
-		}
-	}
-
 	return nil
 }
 
@@ -1800,23 +1798,9 @@ func restartListenerChangedError(setting string) error {
 	return fmt.Errorf("%s changed; msgvault is still running. Restore the old value, or restart msgvault on its computer and open the new address", setting)
 }
 
-func restartListenPort(configPort int) (int, error) {
-	restartPort := os.Getenv(restartPortEnv)
-	_ = os.Unsetenv(restartPortEnv)
-	if configPort != 0 {
-		return configPort, nil
-	}
-	if restartPort == "" {
-		return 0, nil
-	}
-	port, err := strconv.Atoi(restartPort)
-	if err != nil {
-		return 0, fmt.Errorf("invalid restart port: %w", err)
-	}
-	return port, nil
-}
+func servePortPath(dataDir string) string { return filepath.Join(dataDir, "serve.port") }
 
-func listenServeAPI(ctx context.Context, bindAddr string, port int) (net.Listener, error) {
+func listenServeAPI(ctx context.Context, bindAddr string, port int, dataDir string) (net.Listener, error) {
 	resolved, err := resolveServeBind(bindAddr)
 	if err != nil {
 		return nil, err
@@ -1826,7 +1810,7 @@ func listenServeAPI(ctx context.Context, bindAddr string, port int) (net.Listene
 		bindAddr = defaultDaemonBindAddr
 	}
 	addr := net.JoinHostPort(bindAddr, strconv.Itoa(port))
-	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	ln, err := daemon.ListenWithSavedPort(ctx, addr, servePortPath(dataDir), nil)
 	if err != nil {
 		if port != 0 {
 			return nil, fmt.Errorf(
@@ -2130,7 +2114,7 @@ func (a *storeAPIAdapter) ProfilePeersContext(
 var _ api.MessageStore = (*storeAPIAdapter)(nil)
 var _ api.CtxMessageStore = (*storeAPIAdapter)(nil)
 var _ api.MessageIdentityStore = (*storeAPIAdapter)(nil)
-var _ api.PersonFactStore = (*storeAPIAdapter)(nil)
+var _ directory.PersonFactStore = (*storeAPIAdapter)(nil)
 var _ api.PersonBriefStore = (*storeAPIAdapter)(nil)
 var _ api.MeetingImporter = (*storeAPIAdapter)(nil)
 var _ api.MessageImporter = (*storeAPIAdapter)(nil)
@@ -2159,17 +2143,17 @@ var _ api.ContextCLIDedupDeleteStore = (*storeAPIAdapter)(nil)
 var _ api.CLIDeletionPurgeStore = (*storeAPIAdapter)(nil)
 var _ api.IdentityLinkStore = (*storeAPIAdapter)(nil)
 var _ api.IdentityMatchStore = (*storeAPIAdapter)(nil)
-var _ api.PersonProfileStore = (*storeAPIAdapter)(nil)
+var _ directory.PersonProfileStore = (*storeAPIAdapter)(nil)
 var _ api.PersonCompletionStore = (*storeAPIAdapter)(nil)
-var _ api.PersonTrackingStore = (*storeAPIAdapter)(nil)
-var _ api.PersonNetworkStore = (*storeAPIAdapter)(nil)
-var _ api.PersonProfileValueStore = (*storeAPIAdapter)(nil)
-var _ api.CommunicationServiceStore = (*storeAPIAdapter)(nil)
-var _ api.AttributeDefinitionStore = (*storeAPIAdapter)(nil)
-var _ api.PersonAttributeStore = (*storeAPIAdapter)(nil)
-var _ api.PersonRelationshipStore = (*storeAPIAdapter)(nil)
-var _ api.OrganizationStore = (*storeAPIAdapter)(nil)
-var _ api.EmploymentStore = (*storeAPIAdapter)(nil)
+var _ directory.PersonTrackingStore = (*storeAPIAdapter)(nil)
+var _ directory.PersonNetworkStore = (*storeAPIAdapter)(nil)
+var _ directory.PersonProfileValueStore = (*storeAPIAdapter)(nil)
+var _ directory.CommunicationServiceStore = (*storeAPIAdapter)(nil)
+var _ directory.AttributeDefinitionStore = (*storeAPIAdapter)(nil)
+var _ directory.PersonAttributeStore = (*storeAPIAdapter)(nil)
+var _ directory.PersonRelationshipStore = (*storeAPIAdapter)(nil)
+var _ directory.OrganizationStore = (*storeAPIAdapter)(nil)
+var _ directory.EmploymentStore = (*storeAPIAdapter)(nil)
 var _ api.IdentityCacheRefresher = (*storeAPIAdapter)(nil)
 var _ api.ClusterLookupStore = (*storeAPIAdapter)(nil)
 var _ api.ConversationWindowStore = (*storeAPIAdapter)(nil)

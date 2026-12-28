@@ -164,10 +164,18 @@ type Store struct {
 	rfc822IDBackfillBatchSizeOverride int
 	// Zero means "use the production limit"; tests shrink these so paging and
 	// cap paths run against small fixtures.
+	emailReplyBatchSizeOverride           int
 	filenameDiscoveryBatchSizeOverride    int
+	filenameCandidateLimitOverride        int
+	filenamePostingLimitOverride          int
+	filenamePostingPageOverride           int
+	filenameProvenanceLimitOverride       int
 	sourceMergeBatchSizeOverride          int
 	activityContactLockChunkOverride      int
 	docbankAttachmentPageSizeOverride     int
+	directoryInitialChunkOverride         int
+	personTierPageSizeOverride            int
+	employmentPageSizeOverride            int
 	maxMeetingRawBytesOverride            int64
 	meetingSuggestionCandidateCapOverride int
 	personNetworkMaxNodesOverride         int

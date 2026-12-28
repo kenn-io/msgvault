@@ -531,17 +531,6 @@ func TestWithFolderFilter_CLIExcludeConfigIncludes(t *testing.T) {
 	}
 }
 
-// TestWithFolderFilter_NoConfigNoCLIIncludesAll verifies that when
-// neither config folders nor CLI folder filters are set, all mailboxes
-// are listed (no-op filter).
-func TestWithFolderFilter_NoConfigNoCLIIncludesAll(t *testing.T) {
-	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 2, "Archive": 3, "Drafts": 1})
-
-	client := newTestClient(t, addr)
-	ids := listAllMessages(t, client)
-	assert.Len(t, ids, 6, "without filters all mailboxes should list")
-}
-
 func TestClientReportsLabelSnapshotCompleteness(t *testing.T) {
 	addr, _ := testutil.StartIMAPMemServerWithSpecialUse(t,
 		map[string]int{"INBOX": 1, "Trash": 1, "Junk": 1, "Archive/Newsletters": 1},

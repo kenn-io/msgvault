@@ -17,6 +17,8 @@ import (
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/calsync"
 	"go.kenn.io/msgvault/internal/config"
@@ -89,7 +91,7 @@ func TestExploreResourceLimitExplainsRecovery(t *testing.T) {
 			assertions := assert.New(t)
 			response := postExploreJSON(t, srv, path, `{ "limit": 100 }`)
 			assertions.Equal(http.StatusServiceUnavailable, response.Code)
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
 			assertions.Equal("query_resource_exhausted", body.Error, response.Body.String())
 			assertions.Contains(body.Message, "analytics.query_memory_limit")
@@ -888,7 +890,7 @@ type recordingMessageIdentityTestStore interface {
 	fileMetadataCatalog
 	visualRevisionSource
 	ClusterLookupStore
-	PersonProfileStore
+	directory.PersonProfileStore
 	relationshipDirectoryStore
 	sharedProfileStore
 	ConversationPolicyRevision(ctx context.Context) (int64, error)

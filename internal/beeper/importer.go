@@ -1244,7 +1244,10 @@ func (m chatMembership) policyCount(policy attachmentpolicy.Policy) int {
 func (imp *Importer) ensureConversation(
 	ctx context.Context, syncID, sourceID int64, ch *wire.Chat, opts ImportOptions, sum *ImportSummary,
 ) (int64, bool, chatMembership, error) {
-	listingSignature := rosterSignature(ch, opts.AccountID)
+	listingSignature, err := rosterSignature(ch, opts.AccountID)
+	if err != nil {
+		return 0, false, chatMembership{}, err
+	}
 	detail := ch
 	detailFailed := false
 	membershipComplete := !ch.Participants.HasMore
@@ -1317,8 +1320,12 @@ func (imp *Importer) ensureConversation(
 	if err != nil {
 		return 0, false, chatMembership{}, err
 	}
+	signature, err := rosterSignature(detail, opts.AccountID)
+	if err != nil {
+		return 0, false, chatMembership{}, err
+	}
 	if opts.skipRoster {
-		if opts.rosterState != nil && opts.rosterState.Verified && opts.rosterState.ListingSignature == listingSignature && opts.rosterState.Signature == rosterSignature(detail, opts.AccountID) {
+		if opts.rosterState != nil && opts.rosterState.Verified && opts.rosterState.ListingSignature == listingSignature && opts.rosterState.Signature == signature {
 			keys := imp.rosterKeys(detail.Participants.Items)
 			settled, err := imp.refreshRosterProof(ctx, sourceID, convID, rosterProvider(ch.ID), detail, detail.Participants.Items, keys, opts.AccountID, routeEvidence, membership, opts.rosterState)
 			if err != nil {
@@ -1350,7 +1357,6 @@ func (imp *Importer) ensureConversation(
 	if work == nil {
 		work = &rosterWork{}
 	}
-	signature := rosterSignature(detail, opts.AccountID)
 	if work.Signature != signature {
 		work.Signature = signature
 		work.Phase = rosterPhaseMembers
@@ -1438,7 +1444,11 @@ func (imp *Importer) ensureConversation(
 		if err := ctx.Err(); err != nil {
 			return convID, false, membership, err
 		}
-		if verifyErr == nil && (verified == nil || verified.ID != ch.ID || verified.Participants.HasMore || rosterSignature(verified, opts.AccountID) != signature) {
+		var verifiedSignature string
+		if verifyErr == nil && verified != nil {
+			verifiedSignature, verifyErr = rosterSignature(verified, opts.AccountID)
+		}
+		if verifyErr == nil && (verified == nil || verified.ID != ch.ID || verified.Participants.HasMore || verifiedSignature != signature) {
 			verifyErr = errors.New("beeper roster changed or became incomplete during verification")
 			work.DetailBacked = true
 		}
@@ -2501,7 +2511,7 @@ func (imp *Importer) persistMessage(ctx context.Context, cc *chatScope, m *wire.
 	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, sql.NullString{String: bodyHTML, Valid: bodyHTML != ""}); err != nil {
 		return err
 	}
-	if err := imp.store.UpsertFTSContext(ctx, messageID, "", text, m.SenderName, "", ""); err != nil {
+	if err := imp.store.IndexStoredMessageWithSenderNameContext(ctx, messageID, m.SenderName); err != nil {
 		sum.Errors++
 	}
 	if m.EditedTimestamp != nil && !m.EditedTimestamp.IsZero() {
@@ -3217,7 +3227,7 @@ func (cc *chatScope) directlyInvolvesOwner(m *wire.Message) bool {
 		return slices.ContainsFunc(m.Mentions, func(id string) bool { return cc.self[id] })
 	}
 	// Legacy messages omit mentions and can quote the parent's links.
-	text := plainText(m.Text)
+	text := textWithoutTags(m.Text)
 	for id := range cc.self {
 		if strings.Contains(text, "(https://matrix.to/#/"+id+")") {
 			return true

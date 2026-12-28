@@ -2,11 +2,12 @@ package cmd
 
 import (
 	"context"
-	"go.kenn.io/msgvault/internal/api"
+
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/store"
 )
 
-var _ api.ContactRouteStore = (*storeAPIAdapter)(nil)
+var _ directory.ContactRouteStore = (*storeAPIAdapter)(nil)
 
 func (a *storeAPIAdapter) FindContactCandidatesContext(ctx context.Context, q store.ContactCandidateQuery) (*store.ContactCandidatePage, error) {
 	return a.store.FindContactCandidatesContext(ctx, q)

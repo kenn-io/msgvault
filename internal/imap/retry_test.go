@@ -589,7 +589,7 @@ func TestConnectRetry_STARTTLSHandshakeProtocolFailureIsTerminal(t *testing.T) {
 	serverTLSConfig.MinVersion = tls.VersionTLS13
 	addr, accepted := startRetryMemServer(t, "starttls", nil, serverTLSConfig)
 	client := newRetryClient(t, addr, "starttls")
-	client.tlsConfig.MaxVersion = tls.VersionTLS12
+	client.tlsConfig.MaxVersion = serverTLSConfig.MinVersion - 1 // the server refuses every version the client offers
 	retryNotified := false
 	client.connectRetryNotify = func(error, time.Duration) {
 		retryNotified = true

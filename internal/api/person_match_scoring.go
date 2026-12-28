@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/personmatch"
 	"go.kenn.io/msgvault/internal/personmatchworker"
 	"go.kenn.io/msgvault/internal/store"
@@ -79,9 +80,9 @@ type personMatchRunStore interface {
 func registerPersonMatchScoringRoutes(api huma.API) {
 	status := rawAPIV1Operation("getPersonMatchScoringStatus", http.MethodGet,
 		"/identity/scoring/status", "Get identity scoring configuration and consent status")
-	status.Responses = jsonResponsesFor[PersonMatchScoringStatus](api)
-	addErrorResponses(api, status.Responses, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, status, withServer((*Server).handlePersonMatchScoringStatus))
+	status.Responses = apiwire.JSONResponsesFor[PersonMatchScoringStatus](api)
+	apiwire.AddErrorResponses(api, status.Responses, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, status, withServer((*Server).handlePersonMatchScoringStatus))
 	for _, action := range []string{"consent", "revoke"} {
 		summary := "Grant identity scoring consent"
 		if action == "revoke" {
@@ -89,38 +90,38 @@ func registerPersonMatchScoringRoutes(api huma.API) {
 		}
 		op := rawAPIV1Operation("personMatchScoring"+strings.ToUpper(action[:1])+action[1:], http.MethodPost,
 			"/identity/scoring/"+action, summary)
-		op.RequestBody = jsonRequestBodyFor[PersonMatchConsentDecisionRequest](api)
+		op.RequestBody = apiwire.JSONRequestBodyFor[PersonMatchConsentDecisionRequest](api)
 		op.RequestBody.Required = true
-		op.Responses = jsonResponsesFor[PersonMatchConsentDecisionResponse](api)
-		addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
+		op.Responses = apiwire.JSONResponsesFor[PersonMatchConsentDecisionResponse](api)
+		apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
 		if action == "consent" {
-			registerRawHumaRoute(api, op, withServer((*Server).handlePersonMatchScoringConsent))
+			apiwire.RegisterRawRoute(api, op, withServer((*Server).handlePersonMatchScoringConsent))
 		} else {
-			registerRawHumaRoute(api, op, withServer((*Server).handlePersonMatchScoringRevoke))
+			apiwire.RegisterRawRoute(api, op, withServer((*Server).handlePersonMatchScoringRevoke))
 		}
 	}
 	run := rawAPIV1Operation("runPersonMatchScoring", http.MethodPost,
 		"/identity/scoring/run", "Score and journal a bounded batch of identity suggestions")
-	run.RequestBody = jsonRequestBodyFor[PersonMatchScoringRequest](api)
+	run.RequestBody = apiwire.JSONRequestBodyFor[PersonMatchScoringRequest](api)
 	run.RequestBody.Required = true
-	run.Responses = jsonResponsesFor[PersonMatchScoringResponse](api)
-	addErrorResponses(api, run.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, run, withServer((*Server).handlePersonMatchScoringRun))
+	run.Responses = apiwire.JSONResponsesFor[PersonMatchScoringResponse](api)
+	apiwire.AddErrorResponses(api, run.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, run, withServer((*Server).handlePersonMatchScoringRun))
 	history := rawAPIV1Operation("listPersonMatchJudgments", http.MethodGet,
 		"/identity/scoring/history", "List redacted identity scoring judgments")
 	history.Parameters = append(history.Parameters,
-		queryIntegerParam("candidate_id", "Optional candidate ID; zero lists all"),
-		queryIntegerParam("limit", "Maximum judgments"),
-		queryIntegerParam("before_id", "Older judgments with ID below this cursor"))
-	history.Responses = jsonResponsesFor[PersonMatchJudgmentHistoryResponse](api)
-	addErrorResponses(api, history.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, history, withServer((*Server).handlePersonMatchScoringHistory))
+		apiwire.QueryIntegerParam("candidate_id", "Optional candidate ID; zero lists all"),
+		apiwire.QueryIntegerParam("limit", "Maximum judgments"),
+		apiwire.QueryIntegerParam("before_id", "Older judgments with ID below this cursor"))
+	history.Responses = apiwire.JSONResponsesFor[PersonMatchJudgmentHistoryResponse](api)
+	apiwire.AddErrorResponses(api, history.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, history, withServer((*Server).handlePersonMatchScoringHistory))
 }
 
 func (s *Server) personMatchScoringStore(w http.ResponseWriter) (personMatchConsentStore, bool) {
 	st, ok := s.store.(personMatchConsentStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "feature_unavailable", "Identity scoring store is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "feature_unavailable", "Identity scoring store is unavailable")
 	}
 	return st, ok
 }
@@ -177,10 +178,10 @@ func (s *Server) handlePersonMatchScoringStatus(w http.ResponseWriter, r *http.R
 	}
 	status, err := s.personMatchStatus(r.Context(), st)
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "scoring_status_unavailable", "Identity scoring status is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "scoring_status_unavailable", "Identity scoring status is unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, status)
+	apiwire.WriteJSON(w, http.StatusOK, status)
 }
 
 func (s *Server) handlePersonMatchScoringConsent(w http.ResponseWriter, r *http.Request) {
@@ -205,21 +206,21 @@ func (s *Server) handlePersonMatchScoringConsentDecision(w http.ResponseWriter, 
 	if grant {
 		status, statusErr := s.personMatchStatus(r.Context(), st)
 		if statusErr != nil {
-			writeError(w, http.StatusServiceUnavailable, "scoring_status_unavailable", "Identity scoring status is unavailable")
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "scoring_status_unavailable", "Identity scoring status is unavailable")
 			return
 		}
 		if !status.Enabled || status.Disclosure == nil {
-			writeError(w, http.StatusConflict, "scoring_disabled", "Enable valid identity scoring configuration before recording consent")
+			apiwire.WriteError(w, http.StatusConflict, "scoring_disabled", "Enable valid identity scoring configuration before recording consent")
 			return
 		}
 		if body.DisclosureFingerprint == "" || body.DisclosureFingerprint != status.DisclosureFingerprint {
-			writeError(w, http.StatusConflict, "disclosure_changed", "Read the current disclosure fingerprint before deciding")
+			apiwire.WriteError(w, http.StatusConflict, "disclosure_changed", "Read the current disclosure fingerprint before deciding")
 			return
 		}
 		_, changed, err = st.GrantPersonMatchConsentContext(r.Context(), *status.Disclosure, apiPersonMatchConsentActor, s.beginIdentityScoringMutation)
 	} else {
 		if !validPersonMatchDisclosureFingerprint(body.DisclosureFingerprint) {
-			writeError(w, http.StatusBadRequest, "invalid_disclosure_fingerprint", "A valid disclosure fingerprint is required")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_disclosure_fingerprint", "A valid disclosure fingerprint is required")
 			return
 		}
 		changed, err = st.RevokePersonMatchConsentContext(r.Context(), body.DisclosureFingerprint, apiPersonMatchConsentActor, s.beginIdentityScoringMutation)
@@ -229,10 +230,10 @@ func (s *Server) handlePersonMatchScoringConsentDecision(w http.ResponseWriter, 
 			writeOperationGateBusy(w, r, s.operationGate)
 			return
 		}
-		writeError(w, http.StatusServiceUnavailable, "consent_unavailable", "Identity scoring consent could not be recorded")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "consent_unavailable", "Identity scoring consent could not be recorded")
 		return
 	}
-	writeJSON(w, http.StatusOK, PersonMatchConsentDecisionResponse{
+	apiwire.WriteJSON(w, http.StatusOK, PersonMatchConsentDecisionResponse{
 		DisclosureFingerprint: body.DisclosureFingerprint, ConsentActive: grant, Changed: changed,
 	})
 }
@@ -248,7 +249,7 @@ func validPersonMatchDisclosureFingerprint(fingerprint string) bool {
 func (s *Server) personMatchRunStore(w http.ResponseWriter) (personMatchRunStore, bool) {
 	st, ok := s.store.(personMatchRunStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "feature_unavailable", "Identity scoring journal is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "feature_unavailable", "Identity scoring journal is unavailable")
 	}
 	return st, ok
 }
@@ -265,22 +266,22 @@ func (s *Server) handlePersonMatchScoringRun(w http.ResponseWriter, r *http.Requ
 	}
 	status, err := s.personMatchStatus(r.Context(), st)
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "scoring_status_unavailable", "Identity scoring status is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "scoring_status_unavailable", "Identity scoring status is unavailable")
 		return
 	}
 	if !status.Ready {
-		writeError(w, http.StatusConflict, status.Blocker, "Identity scoring is not ready")
+		apiwire.WriteError(w, http.StatusConflict, status.Blocker, "Identity scoring is not ready")
 		return
 	}
 	if body.Limit == 0 {
 		body.Limit = s.cfg.People.IdentityScoring.BatchSize
 	}
 	if body.Limit < 1 {
-		writeError(w, http.StatusBadRequest, "invalid_limit", "Limit must be at least 1")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", "Limit must be at least 1")
 		return
 	}
 	if body.Limit > s.cfg.People.IdentityScoring.BatchSize {
-		writeError(w, http.StatusBadRequest, "invalid_limit", "Limit exceeds configured batch size")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", "Limit exceeds configured batch size")
 		return
 	}
 	worker := personmatchworker.Worker{Store: gatedPersonMatchStore{personMatchRunStore: st, beginMutation: s.beginIdentityScoringMutation}, Config: s.cfg.People.IdentityScoring, Endpoint: s.personMatchScoringEndpoint}
@@ -307,7 +308,7 @@ func (s *Server) handlePersonMatchScoringRun(w http.ResponseWriter, r *http.Requ
 			response.Error = &PersonMatchBatchError{Code: code, Message: "Scoring stopped because the archive is busy or shutting down; completed results are retained in history"}
 		}
 	}
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 // Scoring releases the archive gate for network I/O while retaining its
@@ -360,36 +361,36 @@ func (s *Server) handlePersonMatchScoringHistory(w http.ResponseWriter, r *http.
 	if !ok {
 		return
 	}
-	candidateID, _, err := queryInt(r, "candidate_id")
+	candidateID, _, err := apiwire.QueryInt(r, "candidate_id")
 	if err != nil || candidateID < 0 {
-		writeError(w, http.StatusBadRequest, "invalid_candidate_id", "Candidate ID must be nonnegative")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_candidate_id", "Candidate ID must be nonnegative")
 		return
 	}
-	limit, present, err := queryInt(r, "limit")
+	limit, present, err := apiwire.QueryInt(r, "limit")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_limit", "Limit must be an integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", "Limit must be an integer")
 		return
 	}
 	if !present {
 		limit = 100
 	}
 	if limit < 1 || limit > 100 {
-		writeError(w, http.StatusBadRequest, "invalid_limit", "Limit must be 1–100")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", "Limit must be 1–100")
 		return
 	}
-	beforeID, _, err := queryInt(r, "before_id")
+	beforeID, _, err := apiwire.QueryInt(r, "before_id")
 	if err != nil || beforeID < 0 {
-		writeError(w, http.StatusBadRequest, "invalid_before_id", "Before ID must be nonnegative")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_before_id", "Before ID must be nonnegative")
 		return
 	}
 	judgments, err := st.ListIdentityMatchJudgmentsContext(r.Context(), int64(candidateID), limit, int64(beforeID))
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "history_unavailable", "Identity scoring history is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "history_unavailable", "Identity scoring history is unavailable")
 		return
 	}
 	response := PersonMatchJudgmentHistoryResponse{Judgments: judgments, Limit: limit, CandidateID: int64(candidateID)}
 	if len(judgments) == limit {
 		response.NextBeforeID = &judgments[len(judgments)-1].ID
 	}
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }

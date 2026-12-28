@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
@@ -138,7 +139,7 @@ func TestPersonFactEvidenceHTTPFiltersByID(t *testing.T) {
 	base := fmt.Sprintf("/api/v1/people/%d/fact-evidence?evidence_id=%d", personID, rows[1].ID)
 	response := doRequest(t, srv.Router(), http.MethodGet, base, nil, nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var body PersonFactEvidenceResponse
+	var body directory.PersonFactEvidenceResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
 	require.Len(t, body.Evidence, 1)
 	assert.Equal(t, rows[1].ID, body.Evidence[0].ID)
@@ -165,7 +166,7 @@ func TestPersonFactHistoryHTTPFiltersRealEmploymentTargetWithColonKey(t *testing
 		fmt.Sprintf("/api/v1/people/%d/fact-evidence?target=%s", personID, url.QueryEscape(encoded)),
 		nil, nil)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
-	var body PersonFactEvidenceResponse
+	var body directory.PersonFactEvidenceResponse
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 	assertions.Len(body.Evidence, 1)
 }
@@ -323,7 +324,7 @@ func TestPersonFactEvidenceHTTPVisibleOnlyFollowsCurrentSensitivity(t *testing.T
 		response := doRequest(t, srv.Router(), http.MethodGet,
 			fmt.Sprintf("/api/v1/people/%d/fact-evidence%s", personID, query), nil, nil)
 		requirements.Equal(http.StatusOK, response.Code, response.Body.String())
-		var body PersonFactEvidenceResponse
+		var body directory.PersonFactEvidenceResponse
 		requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 		return len(body.Evidence)
 	}
@@ -567,13 +568,13 @@ func TestPersonFactSummaryAndFilteredDecisionsHTTP(t *testing.T) {
 
 	response = doRequest(t, srv.Router(), http.MethodGet, path+"/fact-decisions?limit=1&claim_key="+url.QueryEscape(claimKey), nil, nil)
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
-	var decisions PersonFactDecisionsResponse
+	var decisions directory.PersonFactDecisionsResponse
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &decisions))
 	require.Len(decisions.Decisions, 1)
 	decision := decisions.Decisions[0]
 	assert.Equal(claimKey, decision.ClaimKey)
 	require.NotNil(decision.ScoreMaxima)
-	assert.Equal(PersonFactScoreBreakdown(*personfacts.ScoreMaxima(personfacts.ResolverVersionV1)), *decision.ScoreMaxima)
+	assert.Equal(directory.PersonFactScoreBreakdown(*personfacts.ScoreMaxima(personfacts.ResolverVersionV1)), *decision.ScoreMaxima)
 	var decisionValues struct {
 		Decisions []struct {
 			ClaimValue string `json:"claim_value"`
