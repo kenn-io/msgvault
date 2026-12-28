@@ -38,10 +38,41 @@ func (e *Engine) AddNewMail(ctx context.Context, page *query.ExploreResponse, li
 		return 0, err
 	}
 
-	if err := e.keepCachedCounterparts(ctx, fresh.Rows); err != nil {
+	if ok, err := e.prepareNewMail(ctx, fresh.Rows, page.CacheRevision); err != nil || !ok {
 		return 0, err
 	}
 	return mergeNewMail(page, fresh.Rows, limit), nil
+}
+
+// A purge and resync can give a cached key a new archive ID. Keep the
+// entire cached list if that key occurs on any page, including later ones.
+func (e *Engine) prepareNewMail(ctx context.Context, rows []query.EntryRow, revision string) (bool, error) {
+	if len(rows) == 0 {
+		return false, nil
+	}
+	release, err := e.AcquireCacheRead(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	state, err := cachepub.ReadCacheSyncState(e.AnalyticsDir())
+	if err != nil || state.Revision() != revision {
+		return false, err
+	}
+	keys := make([]string, len(rows))
+	for i, row := range rows {
+		keys[i] = row.Key
+	}
+	var overlap bool
+	err = e.DB().QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM (SELECT id AS message_id, source_id, source_message_id FROM messages)
+			WHERE `+query.SQLMessageEntryKeyExpr("")+` IN (SELECT UNNEST(?::VARCHAR[]))
+		)`, keys).Scan(&overlap)
+	if err != nil || overlap {
+		return false, err
+	}
+	return true, e.keepCachedCounterparts(ctx, rows)
 }
 
 // Open person reads the published cache. A first-time sender may not have
@@ -56,11 +87,6 @@ func (e *Engine) keepCachedCounterparts(ctx context.Context, rows []query.EntryR
 	if len(ids) == 0 {
 		return nil
 	}
-	release, err := e.AcquireCacheRead(ctx)
-	if err != nil {
-		return err
-	}
-	defer release()
 	people, err := e.DB().QueryContext(ctx, "SELECT id FROM participants WHERE id IN (SELECT UNNEST(?::BIGINT[]))", ids)
 	if err != nil {
 		return err
@@ -83,17 +109,10 @@ func (e *Engine) keepCachedCounterparts(ctx context.Context, rows []query.EntryR
 }
 
 func mergeNewMail(page *query.ExploreResponse, fresh []query.EntryRow, limit int) int {
-	// A purge and resync can give the same provider key a new archive ID.
-	cached := make(map[string]bool, len(page.Rows))
-	for _, row := range page.Rows {
-		cached[row.Key] = true
-	}
 	rows := slices.Clone(page.Rows)
 	for _, row := range fresh {
-		if !cached[row.Key] {
-			row.NotInCache = true
-			rows = append(rows, row)
-		}
+		row.NotInCache = true
+		rows = append(rows, row)
 	}
 	// Match exploreEntryOrder, including ties across sources.
 	slices.SortFunc(rows, func(a, b query.EntryRow) int {

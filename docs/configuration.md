@@ -1550,8 +1550,10 @@ refuses to run against it.
 On SQLite, open or reload **Messages** without filters or a search, newest
 first, to see newly saved email before the cache updates. If more than 500
 emails have arrived since the last build, the whole batch waits for the next
-build. Email dated earlier than the first page also waits. You can open any
-email you see. To select new email for bulk actions, reload after the cache updates.
+build. The batch also waits if it includes an email you purged and synced
+again while its old copy was still in the cache. Email dated earlier than the
+first page also waits. To select new email for bulk actions, reload after the
+cache updates.
 
 In `auto` mode on SQLite without a usable cache, **Messages** serves live
 archive rows while the cache rebuilds and after a failed build, showing a

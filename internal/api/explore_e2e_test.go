@@ -1511,15 +1511,6 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 	require.NoError(t, err)
 	check(page(`{}`), 3, 4, 2, 1, 3, backdated)
 
-	// Resync with a newer date: the cached copy still wins by key.
-	filter := store.PurgeFilter{MessageIDs: []int64{2}}
-	plan, err := st.PlanPurgeContext(t.Context(), filter)
-	require.NoError(t, err)
-	_, err = st.ExecutePurgeContext(t.Context(), filter, plan.Total, plan.Digest)
-	require.NoError(t, err)
-	require.Greater(t, add("m2", "email", now.Add(time.Hour), room), state.LastMessageID)
-	check(page(`{}`), 3, 4, 2, 1, 3, backdated)
-
 	for i := range 101 {
 		add(fmt.Sprintf("batch-%d", i), "email", now.Add(time.Minute), room)
 	}
@@ -1544,4 +1535,47 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 		assert.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
 		assert.Contains(t, conflict.Body.String(), "archive_revision_changed")
 	}
+}
+
+func TestExploreResyncedMailWaitsForPublication(t *testing.T) {
+	t.Parallel()
+	_, dir := newExploreDuckDBFixtureWithDir(t)
+	path := filepath.Join(t.TempDir(), "archive.db")
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	source, err := st.GetOrCreateSource("gmail", "archive-a@example.com")
+	require.NoError(t, err)
+	engine, err := analytics.Open(t.Context(), dir, path, st.DB())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	srv := newTestServerWithEngine(t, engine)
+	room, err := st.EnsureConversationWithType(source.ID, "thread", "email", "Thread")
+	require.NoError(t, err)
+	add := func(key string, hour int) {
+		t.Helper()
+		_, err := st.UpsertMessage(&store.Message{SourceID: source.ID, SourceMessageID: key, MessageType: "email", ConversationID: room,
+			SentAt: sql.NullTime{Time: time.Date(2026, 7, 18, hour, 0, 0, 0, time.UTC), Valid: true}})
+		require.NoError(t, err)
+	}
+	add("m1", 10)
+	add("m2", 11)
+	add("m3", 9)
+	page := func(limit int) []query.EntryRow {
+		t.Helper()
+		response := postExploreJSON(t, srv, "/api/v1/explore", fmt.Sprintf(`{"limit":%d}`, limit))
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var result ExploreHTTPResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+		return result.Rows
+	}
+	cached := page(2)
+	require.Len(t, cached, 2)
+	filter := store.PurgeFilter{MessageIDs: []int64{1}}
+	plan, err := st.PlanPurgeContext(t.Context(), filter)
+	require.NoError(t, err)
+	_, err = st.ExecutePurgeContext(t.Context(), filter, plan.Total, plan.Digest)
+	require.NoError(t, err)
+	add("m1", 13)
+	assert.Equal(t, cached[:1], page(1), "the old key is on the next page")
+	add("new", 12)
+	assert.Equal(t, cached, page(2), "the whole batch waits even when the old key is on this page")
 }
