@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/docbank/document/voyage/voyagetest"
 	"go.kenn.io/kit/agentsetup"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -1322,6 +1323,7 @@ func TestSetupProvidersLocalDownloadTransaction(t *testing.T) {
 		{name: "decline", tty: true, input: "no\n"},
 		{name: "implicit nonterminal", args: []string{"--yes", "--json"}},
 		{name: "yes alone", tty: true, args: []string{"--yes"}},
+		{name: "explicit nonterminal", args: []string{"--local-embeddings"}, enabled: true},
 		{name: "explicit yes", args: []string{"--local-embeddings", "--yes"}, enabled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1352,12 +1354,24 @@ func TestSetupProvidersLocalDownloadTransaction(t *testing.T) {
 }
 
 func TestSetupProvidersExplicitLocalSwitch(t *testing.T) {
-	for _, model := range []string{"nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5", "other-model"} {
-		t.Run(model, func(t *testing.T) {
+	for _, tc := range []struct {
+		model string
+		tty   bool
+	}{
+		{"nomic-embed-text", false},
+		{"nomic-embed-text:latest", false},
+		{"nomic-embed-text:v1.5", false},
+		{"other-model", true},
+		{"other-model", false},
+	} {
+		t.Run(fmt.Sprintf("%s/terminal=%t", tc.model, tc.tty), func(t *testing.T) {
+			model := tc.model
 			assert, require := assert.New(t), require.New(t)
 			content := setupProvidersMinimalConfig + "\n[chat]\nserver = \"http://ollama.example.com:11434\"\n"
 			content += fmt.Sprintf("\n[vector]\nenabled = true\n[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = %q\ndimension = 768\nmax_input_chars = 1000\ndocument_prefix = \"document: \"\nquery_prefix = \"query: \"\n", model)
 			fixture := newSetupProvidersFixture(t, content)
+			fixture.tty = tc.tty
+			fixture.confirm = true
 			before := fixture.load(t).Vector.GenerationFingerprint()
 			deps := fixture.deps(t)
 			deps.localEndpoint = func(_ context.Context, opts embedlocal.Options) (string, error) {
@@ -1367,8 +1381,13 @@ func TestSetupProvidersExplicitLocalSwitch(t *testing.T) {
 			command := newSetupProvidersCommand(deps)
 			var output bytes.Buffer
 			command.SetOut(&output)
-			command.SetErr(io.Discard)
-			command.SetArgs([]string{"--local-embeddings", "--yes", "--json"})
+			command.SetErr(&output)
+			command.SetIn(strings.NewReader(""))
+			args := []string{"--local-embeddings"}
+			if model != "other-model" {
+				args = append(args, "--yes", "--json")
+			}
+			command.SetArgs(args)
 			require.NoError(command.ExecuteContext(t.Context()))
 			after := fixture.load(t)
 			assert.True(after.Vector.Embeddings.LocalOnly)
@@ -1381,41 +1400,35 @@ func TestSetupProvidersExplicitLocalSwitch(t *testing.T) {
 				assert.Equal(1000, after.Vector.Embeddings.MaxInputChars)
 				assert.Equal(before, after.Vector.GenerationFingerprint())
 				build = "msgvault embeddings build --yes"
+			} else {
+				assert.Contains(output.String(), "search by meaning is unavailable until you rebuild the index")
+				assert.Contains(output.String(), "295000000 bytes")
+				assert.NotContains(output.String(), "[y/N]")
 			}
 			assert.Contains(output.String(), build)
 		})
 	}
 }
 
-func TestSetupProvidersDifferentModelLocalSwitchNeedsConfirmation(t *testing.T) {
-	for _, tty := range []bool{true, false} {
-		t.Run(fmt.Sprintf("terminal=%t", tty), func(t *testing.T) {
-			assert, require := assert.New(t), require.New(t)
-			fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig+`
-[vector]
-enabled = true
-[vector.embeddings]
-endpoint = "http://127.0.0.1:11434/v1"
-model = "other-model"
-dimension = 768
-`)
-			fixture.tty = tty
-			fixture.input = strings.NewReader("n\n")
-			before := fixture.readConfig(t)
-			output, err := fixture.run(t, "providers", "--local-embeddings")
-			if tty {
-				require.NoError(err, output)
-				assert.Contains(output, "Semantic search stays unavailable until `msgvault embeddings build --full-rebuild --yes` finishes.")
-				assert.Contains(output, "Enable the local lanes? [y/N]:")
-			} else {
-				require.ErrorContains(err, "--yes")
-			}
-			assert.Equal(before, fixture.readConfig(t))
+func TestSetupProvidersLocalSkipsVoyage(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
+			f := newSetupProvidersFixture(t, setupProvidersMinimalConfig+fmt.Sprintf("\n[vector.multimodal]\nprovider = \"voyage\"\nenabled = %t\n", enabled))
+			f.env[setupVoyageKeyEnv] = setupProvidersTestKey
+			f.writeVisualManifest(t, filepath.Join(f.dir, setupVoyageManifestName), voyage.CapabilityQueryText)
+			output, err := f.run(t, "providers", "--local-embeddings")
+			require.NoError(t, err, output)
+			assert.Contains(t, output, "msgvault setup providers to set up Voyage picture search")
+			loaded := f.load(t)
+			assert.True(t, loaded.Vector.Embeddings.LocalOnly)
+			assert.Equal(t, enabled, loaded.Vector.Multimodal.Enabled)
+			assert.Empty(t, loaded.Vector.Multimodal.CapabilitiesFile)
+			assert.False(t, setupConsentFromStore(t.Context(), loaded, f.store).Visual)
 		})
 	}
 }
 
-func TestSetupProvidersDeclinedLocalSwitchKeepsSavedProvider(t *testing.T) {
+func TestSetupProvidersFailedLocalSwitchKeepsSavedProvider(t *testing.T) {
 	for _, jsonOutput := range []bool{false, true} {
 		t.Run(fmt.Sprintf("json=%t", jsonOutput), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -1437,11 +1450,11 @@ training_posture = "declared"
 			deps := fixture.deps(t)
 			deps.localInstall = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
 				approved, err := opts.Confirm(ctx, 295000000)
-				require.False(approved)
+				require.True(approved)
 				if err != nil {
 					return embedlocal.Installation{}, fmt.Errorf("confirm download: %w", err)
 				}
-				return embedlocal.Installation{}, errors.New("download declined")
+				return embedlocal.Installation{}, errors.New("disk full")
 			}
 			command := newSetupProvidersCommand(deps)
 			var output bytes.Buffer
@@ -1462,11 +1475,12 @@ training_posture = "declared"
 				for _, lane := range result.Plan {
 					if lane.Lane == laneTextSearch {
 						assert.Equal(planActionPending, lane.Action)
-						assert.Contains(lane.Reason, "download needs confirmation")
+						assert.Contains(lane.Reason, "disk full")
 					}
 				}
 			} else {
-				assert.Contains(output.String(), "Download? [y/N]:")
+				assert.Contains(output.String(), "295000000 bytes")
+				assert.Contains(output.String(), "disk full")
 				assert.NotContains(output.String(), "msgvault documents vectors build")
 			}
 		})
@@ -1747,7 +1761,7 @@ dimension = 1024
 				text := plan.Lanes[0]
 				assert.Equal(t, planActionEnable, text.Action, text.Reason)
 				assert.Empty(t, text.edits)
-				values := serverRecipeEdit(nemotronRecipe(loaded.Vector.Embeddings, plan.server)).Values
+				values := config.ServerRecipeEdit(nemotronRecipe(loaded.Vector.Embeddings, plan.server)).Values
 				assert.Equal(t, "kit", values["api_format"])
 				assert.Equal(t, tc.model, values["model"])
 				assert.Equal(t, tc.dimensions, values["dimension"])
@@ -1755,7 +1769,7 @@ dimension = 1024
 				assert.Equal(t, tc.query, values["query_prefix"])
 				snapshot, err := config.ReadConfigFile(loaded.ConfigFilePath())
 				require.NoError(t, err)
-				candidate, err := config.PreviewConfigTableEdits(snapshot, []config.TableEdit{serverRecipeEdit(nemotronRecipe(loaded.Vector.Embeddings, plan.server))})
+				candidate, err := config.PreviewConfigTableEdits(snapshot, []config.TableEdit{config.ServerRecipeEdit(nemotronRecipe(loaded.Vector.Embeddings, plan.server))})
 				require.NoError(t, err)
 				next, err := loaded.ReloadConfigFile(candidate)
 				require.NoError(t, err)
@@ -2196,6 +2210,7 @@ func nomicBuiltinConfig(mutate func(*vector.EmbeddingsConfig)) *config.Config {
 }
 
 func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
+	_, bundleErr := embedassets.CurrentBundleAsset()
 	info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
 	require.True(t, ok)
 	for _, tc := range []struct {
@@ -2206,6 +2221,12 @@ func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 	}{
 		{"fresh setup", config.NewDefaultConfig(), false, true},
 		{"enabled stock Nomic", nomicBuiltinConfig(nil), true, false},
+		{"Ollama localhost", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.LocalOnly, e.Endpoint = false, "http://localhost:11434/v1" }), bundleErr == nil, false},
+		{"Ollama IPv4", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.LocalOnly, e.Endpoint = false, "http://127.0.0.1:11434/v1" }), bundleErr == nil, false},
+		{"custom port", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.LocalOnly, e.Endpoint = false, "http://localhost:11435/v1" }), false, false},
+		{"Ollama prefix", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) {
+			e.LocalOnly, e.Endpoint, e.QueryPrefix = false, "http://localhost:11434/v1", "find: "
+		}), false, false},
 		{"latest spelling", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Model = "nomic-embed-text:latest" }), false, false},
 		{"custom prefix", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.QueryPrefix = "find: " }), false, true},
 		{"custom window", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.MaxInputChars = 3000 }), false, false},

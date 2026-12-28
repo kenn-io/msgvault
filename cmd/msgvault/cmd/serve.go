@@ -365,7 +365,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("init schema: %w", err)
 	}
-	if err := carryLocalPersonConsent(cmd.Context(), s, cfg.Vector); err != nil {
+	if err := carryStartupPersonConsent(cmd.Context(), s, cfg.Vector); err != nil {
 		return fmt.Errorf("carry people search consent: %w", err)
 	}
 	failedUnfinishedImports, err := s.FailUnfinishedSyncOperationsContext(cmd.Context())
