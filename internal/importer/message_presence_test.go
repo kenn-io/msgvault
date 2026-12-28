@@ -314,10 +314,11 @@ func TestPlanMissingSkipsMessagesWithoutRawWhenRawIsNeeded(t *testing.T) {
 // notmuch never lists these files, so a listing cannot show that they are gone.
 func TestPlanMissingKeepsMailThatNotmuchDoesNotList(t *testing.T) {
 	for name, raw := range map[string]string{
-		"no From, To, or Subject":           "Received: by example.com\r\n\r\nBody.\r\n",
-		"the same with a Message-ID":        "Message-ID: <kept@example.com>\r\n\r\nBody.\r\n",
-		"empty Subject, folded other field": "Subject:\r\nReceived:\r\n by example.com\r\n\r\nSubject: body\r\n",
-		"mbox form":                         "From alice\r\nFrom: alice@example.com\r\n\r\nBody.\r\n",
+		"no From, To, or Subject":             "Received: by example.com\r\n\r\nBody.\r\n",
+		"the same with a Message-ID":          "Message-ID: <kept@example.com>\r\n\r\nBody.\r\n",
+		"malformed multipart with Message-ID": "Message-ID: <kept@example.com>\r\nContent-Type: multipart mixed; boundary=outer\r\n\r\n--outer--\r\n",
+		"empty Subject, folded other field":   "Subject:\r\nReceived:\r\n by example.com\r\n\r\nSubject: body\r\n",
+		"mbox form":                           "From alice\r\nFrom: alice@example.com\r\n\r\nBody.\r\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			st, tmp := openTestStore(t)
@@ -369,4 +370,26 @@ func TestDeriveNotmuchIDsLeadingMboxFromLine(t *testing.T) {
 	got := deriveNotmuchIDs(raw)
 	assert.True(t, got.hasHeader)
 	assert.Equal(t, "café@example.com", got.notmuchID)
+}
+
+func TestPlanMissingPlainListingKeepsLiteralIDPrefix(t *testing.T) {
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "mail")
+	email.Maildir(t, root)
+	longLiteral := "id:" + strings.Repeat("a", 190) + "@example.com"
+	raw := "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: literal id prefix\r\nMessage-ID: <" + longLiteral + ">\r\n\r\nBody.\r\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "new", "kept"), []byte(raw), 0o600))
+	_, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{Identifier: "alice@example.com"})
+	require.NoError(t, err)
+	src, err := st.GetOrCreateSource("maildir", "alice@example.com")
+	require.NoError(t, err)
+	listed, err := ReadMessageIDs(strings.NewReader(longLiteral+"\n"), false)
+	require.NoError(t, err)
+
+	plan, err := PlanMissingByMessageID(t.Context(), st, src.ID, listed, 1)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, plan.Live)
+	assert.Zero(t, plan.Unverifiable)
+	assert.Empty(t, plan.Missing)
 }

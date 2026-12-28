@@ -75,6 +75,11 @@ func ReadMessageIDs(r io.Reader, notmuch bool) (MessagePresenceListing, error) {
 		if id := presenceKey(trimmed); id != "" {
 			listing.IDs[id] = struct{}{}
 		}
+		if !notmuch && hadPrefix {
+			if raw := presenceKey(line); raw != "" {
+				listing.IDs[raw] = struct{}{}
+			}
+		}
 	}
 	return listing, scanner.Err()
 }

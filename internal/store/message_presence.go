@@ -8,6 +8,8 @@ import (
 
 // SourceMessagePresence is one archived message of a source with its RFC 822
 // Message-ID (empty when the message has none) and deleted-from-source state.
+// NoSubject is true when the stored subject is empty or the synthetic
+// "(MIME parse error)" fallback added during MIME recovery.
 type SourceMessagePresence struct {
 	ID              int64
 	RFC822MessageID string
@@ -21,7 +23,7 @@ type SourceMessagePresence struct {
 // never held it.
 func (s *Store) ListSourceMessagePresence(ctx context.Context, sourceID int64) ([]SourceMessagePresence, error) {
 	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(`
-		SELECT id, COALESCE(rfc822_message_id, ''), COALESCE(subject, '') = '', deleted_from_source_at IS NOT NULL
+		SELECT id, COALESCE(rfc822_message_id, ''), COALESCE(subject, '') IN ('', '(MIME parse error)'), deleted_from_source_at IS NOT NULL
 		FROM messages
 		WHERE source_id = ? AND deleted_at IS NULL
 		  AND NOT EXISTS (
