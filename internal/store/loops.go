@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -162,8 +163,9 @@ func (s *Store) LoopConversationsContext(ctx context.Context, q LoopQuery) iter.
 			yield(LoopConversation{}, err)
 			return
 		}
-		for start := 0; start < len(heads); start += loopChunkConversations {
-			end := min(start+loopChunkConversations, len(heads))
+		chunkSize := cmp.Or(s.loopChunkConversationsOverride, loopChunkConversations)
+		for start := 0; start < len(heads); start += chunkSize {
+			end := min(start+chunkSize, len(heads))
 			chunk, err := s.loopChunk(ctx, heads[start:end], owners)
 			if err != nil {
 				yield(LoopConversation{}, err)

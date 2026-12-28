@@ -143,7 +143,7 @@ func (w *emailWalk) scan(ctx context.Context, afterID, throughID int64) error {
 		afterID = item.MessageID
 		if w.checkpointing {
 			w.afterID = afterID
-			if w.sum.MessagesScanned%emailCheckpointRows == 0 {
+			if w.sum.MessagesScanned%int64(emailCheckpointRows) == 0 {
 				if err := w.checkpoint(ctx); err != nil {
 					return err
 				}
