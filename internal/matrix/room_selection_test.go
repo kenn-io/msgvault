@@ -479,25 +479,30 @@ func TestLegacySyncStateDiscoversQuietReplacementForArchivedRoom(t *testing.T) {
 
 func TestMatrixRoomOfAnotherAccountDoesNotStopSync(t *testing.T) {
 	t.Parallel()
-	f := newMatrixSelectionFixture(t)
-	_, err := f.store.GetOrCreateSource(SourceType, "@other:example.org")
-	require.NoError(t, err)
-	f.syncHandler = func(string) map[string]any {
-		return map[string]any{"next_batch": "b1", "rooms": map[string]any{"join": map[string]any{
-			"!general:example.org": map[string]any{"timeline": map[string]any{"events": []any{matrixMsgEvent("$g1", "hello", 1000)}}},
-			"!private:example.org": map[string]any{"timeline": map[string]any{"events": []any{matrixMsgEvent("$p1", "secret", 1000)}}},
-		}}}
+	for name, room := range map[string]string{"room elsewhere": "!elsewhere:example.org", "empty entry": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newMatrixSelectionFixture(t)
+			_, err := f.store.GetOrCreateSource(SourceType, "@other:example.org")
+			require.NoError(t, err)
+			f.syncHandler = func(string) map[string]any {
+				return map[string]any{"next_batch": "b1", "rooms": map[string]any{"join": map[string]any{
+					"!general:example.org": map[string]any{"timeline": map[string]any{"events": []any{matrixCreateEvent("!older:example.org"), matrixMsgEvent("$g1", "hello", 1000)}}},
+					"!private:example.org": map[string]any{"timeline": map[string]any{"events": []any{matrixMsgEvent("$p1", "secret", 1000)}}},
+				}}}
+			}
+
+			_, err = NewImporter(f.store, &Runtime{Client: f.client}).Import(t.Context(), ImportOptions{
+				UserID: "@archive:example.org", NoMedia: true,
+				Rooms: []string{room}, ExcludeRooms: []string{"!other-private:example.org"},
+			})
+
+			require.NoError(t, err)
+			count, err := f.store.CountMessagesForSourceContext(t.Context(), f.sourceID)
+			require.NoError(t, err)
+			assert.Zero(t, count, "a selection that matches nothing here must not mean every room")
+		})
 	}
-
-	_, err = NewImporter(f.store, &Runtime{Client: f.client}).Import(t.Context(), ImportOptions{
-		UserID: "@archive:example.org", NoMedia: true,
-		Rooms: []string{"!elsewhere:example.org"}, ExcludeRooms: []string{"!other-private:example.org"},
-	})
-
-	require.NoError(t, err)
-	count, err := f.store.CountMessagesForSourceContext(t.Context(), f.sourceID)
-	require.NoError(t, err)
-	assert.Zero(t, count, "a selection that matches nothing here must not mean every room")
 }
 
 // An administrator of a selected room can name any room as its replacement.

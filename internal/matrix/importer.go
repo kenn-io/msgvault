@@ -554,7 +554,8 @@ func expandRoomUpgrades(rooms []string, upgrades map[string][]string) []string {
 	seen := make(map[string]bool, len(rooms))
 	queue := make([]string, 0, len(rooms))
 	for _, room := range rooms {
-		if room == "" || seen[room] {
+		// An empty entry stays: without it, the list could mean every room.
+		if seen[room] {
 			continue
 		}
 		seen[room] = true
