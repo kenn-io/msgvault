@@ -328,15 +328,23 @@ func TestBuildIncrementalWritesActivityDeltaAndRebuildsCompactPopulation(t *test
 		SELECT activity_count FROM read_parquet(?) WHERE canonical_id = 2
 	`, relationshipParquetGlob(stagedRoot, DatasetPeople)).Scan(&activityCount))
 	assertions.Equal(int64(2), activityCount)
-	assertIncrementalContributionsMatchFullReduction(t, db, committedRoot, stagedRoot,
+	assertIncrementalContributionsMatchFullReduction(t, db, committedRoot, stagedRoot, result,
 		time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC), groups)
-	assertIncrementalDatasetsMatchFullBuild(t, db, committedRoot, stagedRoot,
+	assertIncrementalDatasetsMatchFullBuild(t, db, committedRoot, stagedRoot, result,
 		time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC), groups)
 }
 
-func assertIncrementalDatasetsMatchFullBuild(
+func incrementalDataset(committedRoot, stagedRoot, dataset string, result BuildResult) string {
+	paths := []string{relationshipParquetGlob(stagedRoot, dataset)}
+	if dataset == DatasetLogicalContributions && result.AppendedLogicalContributions {
+		paths = append(paths, relationshipParquetGlob(committedRoot, dataset))
+	}
+	return readParquetRelation(paths, false)
+}
+
+func fullBuildFromIncrementalFixture(
 	t *testing.T, db duckdbutil.DB, committedRoot, stagedRoot string, effectiveAt time.Time, groups ...string,
-) {
+) string {
 	t.Helper()
 	groupRelation := "(SELECT NULL::BIGINT AS message_id, NULL::BIGINT AS group_id WHERE false)"
 	if len(groups) > 0 {
@@ -363,13 +371,20 @@ func assertIncrementalDatasetsMatchFullBuild(
 		EffectiveAt: effectiveAt, MeetingGroups: groupRelation,
 	})
 	require.NoError(t, err)
+	return fullRoot
+}
+
+func assertIncrementalDatasetsMatchFullBuild(
+	t *testing.T, db duckdbutil.DB, committedRoot, stagedRoot string, result BuildResult, effectiveAt time.Time, groups ...string,
+) {
+	t.Helper()
+	fullRoot := fullBuildFromIncrementalFixture(t, db, committedRoot, stagedRoot, effectiveAt, groups...)
 	for _, dataset := range []string{
 		DatasetPeople, DatasetDomains, DatasetExploreGroupTotals, DatasetDomainMembers, DatasetRelationshipDaily,
 		DatasetLogicalContributions, DatasetTemperatureContributions,
 	} {
 		t.Run(dataset+" matches full build", func(t *testing.T) {
-			incremental := "read_parquet('" +
-				quoteSQLString(relationshipParquetGlob(stagedRoot, dataset)) + "')"
+			incremental := incrementalDataset(committedRoot, stagedRoot, dataset, result)
 			full := "read_parquet('" +
 				quoteSQLString(relationshipParquetGlob(fullRoot, dataset)) + "')"
 			var differences int64
@@ -385,7 +400,7 @@ func assertIncrementalDatasetsMatchFullBuild(
 }
 
 func assertIncrementalContributionsMatchFullReduction(
-	t *testing.T, db duckdbutil.DB, committedRoot, stagedRoot string, effectiveAt time.Time, groups ...string,
+	t *testing.T, db duckdbutil.DB, committedRoot, stagedRoot string, result BuildResult, effectiveAt time.Time, groups ...string,
 ) {
 	t.Helper()
 	groupRelation := "(SELECT NULL::BIGINT AS message_id, NULL::BIGINT AS group_id WHERE false)"
@@ -407,7 +422,7 @@ func assertIncrementalContributionsMatchFullReduction(
 			expectedTable := "expected_" + check.name
 			_, err := db.ExecContext(t.Context(), "CREATE TEMP TABLE "+expectedTable+" AS "+check.expected)
 			require.NoError(t, err)
-			actual := "read_parquet('" + quoteSQLString(relationshipParquetGlob(stagedRoot, check.dataset)) + "')"
+			actual := incrementalDataset(committedRoot, stagedRoot, check.dataset, result)
 			var differences int64
 			err = db.QueryRowContext(t.Context(), `SELECT count(*) FROM (
 				(SELECT * FROM `+actual+` EXCEPT ALL SELECT * FROM `+expectedTable+`)
@@ -433,6 +448,41 @@ func testExpandedActivity(baseRoot string, activityRoots ...string) string {
 		base("participant_clusters"), base("owner_participants"))
 }
 
+func TestBuildIncrementalEmailConfirmsOldChatDomain(t *testing.T) {
+	committed, db := writeRelationshipBaseFixture(t, false)
+	setChatRelationshipFixture(t, db, committed, 100, 2026, false)
+	// The export hides the chat member's address until an email confirms it.
+	old := moveRelationshipDatasetAside(t, committed, "participants")
+	writeRelationshipParquet(t, db, committed, "participants", `
+		SELECT * REPLACE (IF(id = 4, '', email_address) AS email_address, IF(id = 4, '', domain) AS domain)
+		FROM `+readParquetRelation([]string{relationshipParquetGlob(old, "participants")}, false))
+	_, err := Build(t.Context(), db, BuildOptions{Mode: ModeFull, StagedBaseRoot: committed, OutputRoot: committed})
+	require.NoError(t, err)
+
+	staged, stagedDB := writeRelationshipBaseFixture(t, false)
+	rewriteRelationshipFixtureIDs(t, stagedDB, staged, 200, 20)
+	replaceRelationshipParquet(t, db, staged, "conversation_participants", `
+		SELECT 10::BIGINT AS conversation_id, 4::BIGINT AS participant_id`)
+	replaceRelationshipParquet(t, db, staged, "message_recipients", `
+		SELECT 200::BIGINT AS message_id, 4::BIGINT AS participant_id, 'to' AS recipient_type, 'Member' AS display_name`)
+	at := time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC)
+	_, err = Build(t.Context(), db, BuildOptions{
+		Mode: ModeIncremental, CommittedRoot: committed, StagedBaseRoot: staged, OutputRoot: staged, EffectiveAt: at,
+	})
+	require.NoError(t, err)
+	full := fullBuildFromIncrementalFixture(t, db, committed, staged, at)
+	filterRows := func(root string) string {
+		var rows string
+		require.NoError(t, db.QueryRowContext(t.Context(), `
+			SELECT string_agg(domain || ':' || id, ',' ORDER BY domain, id)
+			FROM read_parquet(?) WHERE kind = 0`, relationshipParquetGlob(root, DatasetDomainMembers)).Scan(&rows))
+		return rows
+	}
+	want := filterRows(full)
+	require.Contains(t, want, "community.test:100")
+	assert.Equal(t, want, filterRows(staged))
+}
+
 func TestBuildIncrementalChatContributionsMatchFullReductionAcrossYears(t *testing.T) {
 	for _, tc := range []struct {
 		name                      string
@@ -454,14 +504,14 @@ func TestBuildIncrementalChatContributionsMatchFullReductionAcrossYears(t *testi
 			stagedRoot, stagedDB := writeRelationshipBaseFixture(t, false)
 			rewriteRelationshipFixtureIDs(t, stagedDB, stagedRoot, 200, 10)
 			setChatRelationshipFixture(t, stagedDB, stagedRoot, 200, tc.stagedYear, true)
-			_, err = Build(t.Context(), db, BuildOptions{
+			result, err := Build(t.Context(), db, BuildOptions{
 				Mode: ModeIncremental, CommittedRoot: committedRoot,
 				StagedBaseRoot: stagedRoot, OutputRoot: stagedRoot,
 				EffectiveAt: effectiveAt,
 			})
 			require.NoError(t, err)
-			assertIncrementalContributionsMatchFullReduction(t, db, committedRoot, stagedRoot, effectiveAt)
-			assertIncrementalDatasetsMatchFullBuild(t, db, committedRoot, stagedRoot, effectiveAt)
+			assertIncrementalContributionsMatchFullReduction(t, db, committedRoot, stagedRoot, result, effectiveAt)
+			assertIncrementalDatasetsMatchFullBuild(t, db, committedRoot, stagedRoot, result, effectiveAt)
 		})
 	}
 }
@@ -479,13 +529,13 @@ func TestBuildIncrementalRecomputesNewlyEligibleOldTemperatureFacts(t *testing.T
 	rewriteRelationshipFixtureIDs(t, stagedDB, stagedRoot, 201, 10)
 	setChatRelationshipFixture(t, stagedDB, stagedRoot, 201, 2027, false)
 	effectiveAt := time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC)
-	_, err = Build(t.Context(), db, BuildOptions{
+	result, err := Build(t.Context(), db, BuildOptions{
 		Mode: ModeIncremental, CommittedRoot: committedRoot,
 		StagedBaseRoot: stagedRoot, OutputRoot: stagedRoot,
 		EffectiveAt: effectiveAt,
 	})
 	require.NoError(t, err)
-	assertIncrementalContributionsMatchFullReduction(t, db, committedRoot, stagedRoot, effectiveAt)
+	assertIncrementalContributionsMatchFullReduction(t, db, committedRoot, stagedRoot, result, effectiveAt)
 }
 
 func TestBuildIncrementalChatInheritsParticipantlessHistory(t *testing.T) {
@@ -517,13 +567,13 @@ func TestBuildIncrementalChatInheritsParticipantlessHistory(t *testing.T) {
 	setChatRelationshipFixture(t, stagedDB, stagedRoot, 200, 2027, false)
 	replaceRelationshipParquet(t, stagedDB, stagedRoot, "conversation_participants", `
 		SELECT 0::BIGINT AS conversation_id, 0::BIGINT AS participant_id WHERE false`)
-	_, err = Build(t.Context(), db, BuildOptions{
+	result, err := Build(t.Context(), db, BuildOptions{
 		Mode: ModeIncremental, CommittedRoot: committedRoot,
 		StagedBaseRoot: stagedRoot, OutputRoot: stagedRoot,
 		EffectiveAt: effectiveAt,
 	})
 	require.NoError(t, err)
-	assertIncrementalContributionsMatchFullReduction(t, db, committedRoot, stagedRoot, effectiveAt)
+	assertIncrementalContributionsMatchFullReduction(t, db, committedRoot, stagedRoot, result, effectiveAt)
 }
 
 func setChatRelationshipFixture(t *testing.T, db duckdbutil.DB, root string, messageID int64, year int, fromMe bool) {
@@ -827,6 +877,26 @@ func TestValidateRejectsDuplicateActivityGrain(t *testing.T) {
 		RequiredOutputDatasets: RequiredDatasets,
 	})
 	require.ErrorContains(t, err, "duplicate message/canonical/domain keys")
+}
+
+func TestValidateRejectsIncorrectSourceTotals(t *testing.T) {
+	root, db := writeRelationshipBaseFixture(t, false)
+	_, err := Build(t.Context(), db, BuildOptions{
+		Mode: ModeFull, StagedBaseRoot: root, OutputRoot: root,
+	})
+	require.NoError(t, err)
+
+	oldRoot := moveRelationshipDatasetAside(t, root, DatasetPeople)
+	source := quoteSQLString(relationshipParquetGlob(oldRoot, DatasetPeople))
+	writeRelationshipParquet(t, db, root, DatasetPeople, `
+		SELECT * REPLACE (activity_count + 1 AS activity_count)
+		FROM read_parquet('`+source+`')`)
+
+	err = Validate(t.Context(), db, ValidationOptions{
+		OutputRoot:             root,
+		RequiredOutputDatasets: RequiredDatasets,
+	})
+	require.ErrorContains(t, err, "source rollups do not decompose identity totals")
 }
 
 func TestValidateRejectsInvalidRelationshipTemperatureSummary(t *testing.T) {
@@ -1230,9 +1300,9 @@ func TestBuildAppendRepairDatasetsMatchFullBuild(t *testing.T) {
 	_, err = db.ExecContext(t.Context(), `CREATE TEMP TABLE repair_roster AS SELECT * FROM read_parquet(?) UNION SELECT * FROM read_parquet(?)`, relationshipParquetGlob(committedRoot, "conversation_participants"), relationshipParquetGlob(stagedRoot, "conversation_participants"))
 	require.NoError(t, err)
 	replaceRelationshipParquet(t, db, stagedRoot, "conversation_participants", "SELECT * FROM repair_roster")
-	_, err = Build(t.Context(), db, BuildOptions{Mode: ModeAppendRepair, CommittedRoot: committedRoot, StagedBaseRoot: stagedRoot, OutputRoot: stagedRoot})
+	result, err := Build(t.Context(), db, BuildOptions{Mode: ModeAppendRepair, CommittedRoot: committedRoot, StagedBaseRoot: stagedRoot, OutputRoot: stagedRoot})
 	require.NoError(t, err)
-	assertIncrementalDatasetsMatchFullBuild(t, db, committedRoot, stagedRoot, time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC))
+	assertIncrementalDatasetsMatchFullBuild(t, db, committedRoot, stagedRoot, result, time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC))
 }
 
 func TestBuildAcceptsValuesFarOutsideTheOrdinaryRange(t *testing.T) {

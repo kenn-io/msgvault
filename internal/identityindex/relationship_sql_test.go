@@ -249,20 +249,17 @@ func TestBuildIncrementalAppendLeavesUntouchedEntriesUnchanged(t *testing.T) {
 	}
 	requirements.NoError(os.Rename(sentinel, filepath.Join(committedRoot, DatasetLogicalContributions, "000.parquet")))
 
-	_, err = Build(t.Context(), db, BuildOptions{
+	result, err := Build(t.Context(), db, BuildOptions{
 		Mode: ModeIncremental, CommittedRoot: committedRoot,
 		StagedBaseRoot: stagedRoot, OutputRoot: stagedRoot,
 	})
 	requirements.NoError(err)
 
-	outGlob := relationshipParquetGlob(stagedRoot, DatasetLogicalContributions)
-	var changed int64
-	requirements.NoError(db.QueryRowContext(t.Context(), `
-		SELECT count(*) FROM (
-			SELECT * FROM read_parquet(?) EXCEPT SELECT * FROM read_parquet(?))`,
-		relationshipParquetGlob(committedRoot, DatasetLogicalContributions), outGlob).Scan(&changed))
-	assert.Zero(t, changed, "committed entries the append does not touch must survive unchanged")
-	assert.Equal(t, int64(76), relationshipParquetCount(t, db, stagedRoot, DatasetLogicalContributions))
+	assert.Equal(t, int64(15), relationshipParquetCount(t, db, stagedRoot, DatasetLogicalContributions))
+	var withOwner bool
+	rows := incrementalDataset(committedRoot, stagedRoot, DatasetLogicalContributions, result)
+	requirements.NoError(db.QueryRowContext(t.Context(), "SELECT with_owner FROM "+rows+" WHERE entry_key = 'message:900'").Scan(&withOwner))
+	assert.False(t, withOwner)
 }
 
 // BenchmarkBuildIncrementalAppend grows the committed archive while keeping

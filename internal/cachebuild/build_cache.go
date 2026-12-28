@@ -1604,6 +1604,10 @@ func buildCacheLockedAttempt(
 	if err != nil {
 		return nil, export.retryWithoutReuse(ctx, fmt.Errorf("build identity index: %w", err))
 	}
+	if derived.AppendedLogicalContributions {
+		delete(publicationPlan.Replace, identityindex.DatasetLogicalContributions)
+		publicationPlan.Append[identityindex.DatasetLogicalContributions] = true
+	}
 	reportRelationshipActivityStats(derived.Activity)
 
 	fmt.Printf("  %-25s %s\n", "Total:", time.Since(buildStart).Round(time.Millisecond))

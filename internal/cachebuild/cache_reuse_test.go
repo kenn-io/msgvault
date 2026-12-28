@@ -20,6 +20,36 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
 
+func TestBuildAutoAppendsEmailContributionsThenDeletes(t *testing.T) {
+	c, st := cachetest.SingleMessageStore(t)
+	path, dir := c.DatabaseDSN(), c.AnalyticsDir()
+	_, err := st.DB().ExecContext(t.Context(), `
+		INSERT INTO participants(id, email_address, domain) VALUES (1, 'sender@example.org', 'example.org');
+		UPDATE messages SET sender_id = 1 WHERE id = 1`)
+	require.NoError(t, err)
+	_, err = Build(t.Context(), path, dir, true)
+	require.NoError(t, err)
+	logical := filepath.Join(dir, identityindex.DatasetLogicalContributions)
+	original := cacheParquetFiles(t, logical)
+	require.Len(t, original, 1)
+	for id := 2; id <= 3; id++ {
+		_, err = st.DB().ExecContext(t.Context(), `
+			INSERT INTO messages(id, source_id, source_message_id, conversation_id, message_type, sent_at, sender_id)
+			VALUES (?, 1, ?, 1, 'email', '2024-01-02 00:00:00', 1)`, id, "message-"+strconv.Itoa(id))
+		require.NoError(t, err)
+		_, err = BuildAuto(t.Context(), path, dir)
+		require.NoError(t, err)
+		current := cacheParquetFiles(t, logical)
+		require.Len(t, current, id)
+		require.Contains(t, current, "data.parquet")
+		assert.True(t, os.SameFile(original["data.parquet"], current["data.parquet"]))
+	}
+	require.NoError(t, st.MarkMessageDeletedContext(t.Context(), 1, "message-2"))
+	_, err = BuildAuto(t.Context(), path, dir)
+	require.NoError(t, err)
+	checkCacheAgainstFull(t, path, dir)
+}
+
 func TestScheduledCalendarRefreshReusesUnchangedPartitions(t *testing.T) {
 	for _, tc := range []struct{ name, csv string }{{"scanner", ""}, {"csv", "1"}} {
 		t.Run(tc.name, func(t *testing.T) {
