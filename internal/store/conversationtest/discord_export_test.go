@@ -65,7 +65,8 @@ func TestDiscordExportPagesMetadataAndLoadsBodiesByPrimaryKey(t *testing.T) {
 		t, st, source.ID, "100", "general", `{"discord_channel_type":0}`,
 	)
 	start := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
-	const messageCount = 257
+	st.SetDiscordExportPageSizeForTest(2)
+	const messageCount = 3
 	for i := range messageCount {
 		insertDiscordExportMessage(
 			t, st, source.ID, conversationID, fmt.Sprintf("message-%03d", i), start,
@@ -88,8 +89,10 @@ func TestDiscordExportPagesMetadataAndLoadsBodiesByPrimaryKey(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Len(got, 1)
 	requirements.Len(got[0].Messages, messageCount)
-	requirements.Equal("Full body 000", got[0].Messages[0].Content)
-	requirements.Equal("Full body 256", got[0].Messages[messageCount-1].Content)
+	for i, message := range got[0].Messages {
+		requirements.Equal(fmt.Sprintf("message-%03d", i), message.ID)
+		requirements.Equal(fmt.Sprintf("Full body %03d", i), message.Content)
+	}
 
 	var messageSelectionStatements []string
 	var bodyLookupStatements []string
@@ -109,7 +112,9 @@ func TestDiscordExportPagesMetadataAndLoadsBodiesByPrimaryKey(t *testing.T) {
 		requirements.NotContains(statement, "message_bodies")
 	}
 	requirements.Len(bodyLookupStatements, messageCount)
-	requirements.Contains(bodyLookupStatements[0], "WHERE message_id =")
+	for _, statement := range bodyLookupStatements {
+		requirements.Contains(statement, "WHERE message_id =")
+	}
 }
 
 func insertDiscordExportConversation(

@@ -21,7 +21,10 @@ func TestEmailFullWalkCheckpointWork(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("outlook", "archive@example.net")
 	require.NoError(err)
-	const rows = 256
+	const rows = 16
+	previousInterval := emailCheckpointRows
+	emailCheckpointRows = rows / 2
+	t.Cleanup(func() { emailCheckpointRows = previousInterval })
 	for i := range rows {
 		archiveCurrentEmail(t, st, src, strconv.Itoa(i))
 	}
@@ -53,7 +56,10 @@ func TestEmailFullWalkCheckpointWork(t *testing.T) {
 	reads := strings.Count(logs.String(), `"kind":"query`)
 	t.Logf("rows=%d scanned=%d reads=%d elapsed=%s", rows,
 		first.MessagesScanned+second.MessagesScanned, reads, time.Since(start))
+	assert.Equal(int64(rows/2), first.MessagesScanned)
+	assert.Equal(int64(rows/2), second.MessagesScanned)
 	assert.Equal(int64(rows), first.MessagesScanned+second.MessagesScanned)
+	assert.Equal(rows+1, strings.Count(logs.String(), "SELECT m.id, m.conversation_id, (SELECT r.raw_data FROM message_raw r"), "one email scan per row plus exhaustion")
 	assert.LessOrEqual(reads, 2*rows+16, "resume adds bounded ledger reads, not a prefix rescan")
 	if !st.IsPostgreSQL() {
 		var after int64
