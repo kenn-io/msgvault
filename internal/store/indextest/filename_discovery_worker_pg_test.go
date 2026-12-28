@@ -23,7 +23,7 @@ func TestFilenameDiscoveryPostgresLateCommit(t *testing.T) {
 	message := f.CreateMessage("filename-late-commit")
 	first := storetest.CreateJournalAttachment(t, f, message, "part:1", "a")
 	second := storetest.CreateJournalAttachment(t, f, message, "part:2", "b")
-	before := filenameReady(t, f.Store)
+	before := storetest.FilenameReady(t, f.Store)
 	a, err := f.Store.DB().BeginTx(t.Context(), nil)
 	require.NoError(err)
 	t.Cleanup(func() { _ = a.Rollback() })
@@ -90,7 +90,7 @@ func TestFilenameDiscoveryWriterFenceBeforeSyncGeneration(t *testing.T) {
 	}
 	message := f.CreateMessage("filename-sync-fence")
 	id := storetest.CreateJournalAttachment(t, f, message, "part:1", "a")
-	before := filenameReady(t, f.Store)
+	before := storetest.FilenameReady(t, f.Store)
 	// Committed journal work makes the pass reach its fences; an idle pass
 	// returns before taking either one.
 	added := storetest.CreateJournalAttachment(t, f, message, "part:2", "b")

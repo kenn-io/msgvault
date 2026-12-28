@@ -18,7 +18,7 @@ func TestFilenameDiscoveryBootstrapReadyWorkReschedule(t *testing.T) {
 
 	f := storetest.New(t)
 	storetest.CreateJournalAttachment(t, f, f.CreateMessage("filename-ready-work"), "part:1", "a")
-	old := filenameReady(t, f.Store)
+	old := storetest.FilenameReady(t, f.Store)
 	require.NoError(f.Store.ResetFilenameDiscoveryContext(t.Context()))
 	scan, err := f.Store.FilenameDiscoveryBatchContext(t.Context())
 	require.NoError(err)
@@ -45,7 +45,7 @@ func TestFilenameDiscoveryIdlePassNeedsNoWriter(t *testing.T) {
 	f := storetest.New(t)
 	message := f.CreateMessage("filename-idle-writer")
 	storetest.CreateJournalAttachment(t, f, message, "part:1", "a")
-	ready := filenameReady(t, f.Store)
+	ready := storetest.FilenameReady(t, f.Store)
 	drained, err := f.Store.FilenameDiscoveryBatchContext(t.Context())
 	require.NoError(err)
 	require.False(drained.More)

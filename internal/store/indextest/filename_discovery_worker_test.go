@@ -36,7 +36,7 @@ func TestFilenameDiscoveryBootstrapCancellation(t *testing.T) {
 	assert.Zero(status.Generation)
 	_, err = f.Store.GetAttachmentChangeConsumer(t.Context(), "filename-discovery/v1")
 	require.ErrorIs(err, store.ErrAttachmentChangeConsumerMissing)
-	ready := filenameReady(t, f.Store)
+	ready := storetest.FilenameReady(t, f.Store)
 	assert.Equal("synthetic.pdf", filenameEntryName(t, f.Store, ready.Generation, id))
 	require.ErrorIs(f.Store.ResetFilenameDiscoveryContext(ctx), context.Canceled)
 	unchanged, err := f.Store.FilenameDiscoveryStatusContext(t.Context())
@@ -74,22 +74,6 @@ func filenameReopen(t *testing.T, s *store.Store) *store.Store {
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, reopened.Close()) })
 	return reopened
-}
-
-func filenameReady(t *testing.T, s *store.Store) store.FilenameDiscoveryStatus {
-	t.Helper()
-	// This is a fixture drain of bounded calls, never a production drain loop.
-	for range 100 {
-		batch, err := s.FilenameDiscoveryBatchContext(t.Context())
-		require.NoError(t, err)
-		assert.LessOrEqual(t, batch.Processed, 500)
-		if batch.Status.Phase == "ready" {
-			return batch.Status
-		}
-		require.True(t, batch.More)
-	}
-	require.FailNow(t, "fixture never became ready within 100 bounded calls")
-	return store.FilenameDiscoveryStatus{}
 }
 
 func filenameEntries(t *testing.T, s *store.Store, generation int64) int {
@@ -165,7 +149,7 @@ func (counter *filenameWriteCounter) disable() {
 	counter.enabled.Store(false)
 }
 
-// A 500-item source page and replay page must batch projection writes across
+// A five-item source page and replay page must batch projection writes across
 // attachment occurrences. Per-attachment SQL makes ordinary filenames issue
 // thousands of sequential statements inside one bounded transaction.
 func TestFilenameDiscoveryBatchUsesSetBasedWrites(t *testing.T) {
@@ -177,8 +161,8 @@ func TestFilenameDiscoveryBatchUsesSetBasedWrites(t *testing.T) {
 	message := f.CreateMessage("filename-batch-writes")
 	insert, err := f.Store.DB().BeginTx(t.Context(), nil)
 	require.NoError(err)
-	ids := make([]int64, 0, 500)
-	for i := range 500 {
+	ids := make([]int64, 0, 5)
+	for i := range 5 {
 		var id int64
 		err = insert.QueryRowContext(t.Context(), f.Store.Rebind(`INSERT INTO attachments
 			(message_id, filename, storage_path) VALUES(?,?, '') RETURNING id`),
@@ -195,19 +179,19 @@ func TestFilenameDiscoveryBatchUsesSetBasedWrites(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(f.Store.Close()) })
 
+	f.Store.SetFilenameDiscoveryBatchSizeForTest(5)
 	counter := watchFilenameWrites(t, f.Store)
 	counter.resetAndEnable()
 	bootstrap, err := f.Store.FilenameDiscoveryBatchContext(t.Context())
 	counter.disable()
 	require.NoError(err)
-	assert.Equal(500, bootstrap.Processed)
-	assert.Equal(500, filenameEntries(t, f.Store, bootstrap.Status.Generation))
+	assert.Equal(5, bootstrap.Processed)
+	assert.Equal(5, filenameEntries(t, f.Store, bootstrap.Status.Generation))
 	assert.Equal("report-0000.pdf", filenameEntryName(t, f.Store, bootstrap.Status.Generation, ids[0]))
-	assert.Positive(counter.entryInserts.Load(), "the authorizer observed entry writes")
-	assert.LessOrEqual(counter.entryInserts.Load(), int64(8), "entries use a bounded number of multi-row inserts")
+	assert.Equal(int64(1), counter.entryInserts.Load(), "entries use a bounded number of multi-row inserts")
 	assert.LessOrEqual(counter.entryDeletes.Load(), int64(1), "a new generation has no prior entries to delete")
-	assert.LessOrEqual(counter.tokenInserts.Load(), int64(20), "token writes span the whole page")
-	assert.LessOrEqual(counter.deleteInserts.Load(), int64(50), "deletion-key writes span the whole page")
+	assert.Equal(int64(1), counter.tokenInserts.Load(), "token writes span the whole page")
+	assert.Equal(int64(1), counter.deleteInserts.Load(), "deletion-key writes span the whole page")
 
 	for range 2 {
 		_, err = f.Store.FilenameDiscoveryBatchContext(t.Context())
@@ -230,13 +214,12 @@ func TestFilenameDiscoveryBatchUsesSetBasedWrites(t *testing.T) {
 	replay, err := f.Store.FilenameDiscoveryBatchContext(t.Context())
 	counter.disable()
 	require.NoError(err)
-	assert.Equal(500, replay.Processed)
+	assert.Equal(5, replay.Processed)
 	assert.Equal("renamed-0000.pdf", filenameEntryName(t, f.Store, ready.Generation, ids[0]))
-	assert.Positive(counter.entryInserts.Load(), "the authorizer observed replay writes")
-	assert.LessOrEqual(counter.entryInserts.Load(), int64(8), "replay entries use a bounded number of multi-row inserts")
-	assert.LessOrEqual(counter.entryDeletes.Load(), int64(8), "replay removes entries in bounded batches")
-	assert.LessOrEqual(counter.tokenInserts.Load(), int64(20), "replay token writes span the whole page")
-	assert.LessOrEqual(counter.deleteInserts.Load(), int64(50), "replay deletion-key writes span the whole page")
+	assert.Equal(int64(1), counter.entryInserts.Load(), "replay entries use a bounded number of multi-row inserts")
+	assert.Equal(int64(1), counter.entryDeletes.Load(), "replay removes entries in bounded batches")
+	assert.Equal(int64(1), counter.tokenInserts.Load(), "replay token writes span the whole page")
+	assert.Equal(int64(1), counter.deleteInserts.Load(), "replay deletion-key writes span the whole page")
 }
 
 // Moving scan_end, rescanning completed pages, or publishing ready before
@@ -290,7 +273,7 @@ func TestFilenameDiscoveryBootstrapResume(t *testing.T) {
 	assert.Equal("catchup", status.Phase)
 	assert.Greater(status.CatchupFence, status.Baseline)
 	assert.Equal("report-0000.pdf", filenameEntryName(t, f.Store, status.Generation, firstID))
-	ready := filenameReady(t, f.Store)
+	ready := storetest.FilenameReady(t, f.Store)
 	assert.Equal("changed.pdf", filenameEntryName(t, f.Store, ready.Generation, firstID))
 	assert.Equal("synthetic.pdf", filenameEntryName(t, f.Store, ready.Generation, later))
 	assert.Equal(14, filenameEntries(t, f.Store, ready.Generation))
@@ -310,7 +293,7 @@ func TestFilenameDiscoveryApplyAckAtomic(t *testing.T) {
 
 	f := storetest.New(t)
 	id := storetest.CreateJournalAttachment(t, f, f.CreateMessage("filename-atomic"), "part:1", "a")
-	before := filenameReady(t, f.Store)
+	before := storetest.FilenameReady(t, f.Store)
 	consumer, err := f.Store.GetAttachmentChangeConsumer(t.Context(), "filename-discovery/v1")
 	require.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET filename=? WHERE id=?`), "updated.pdf", id)
@@ -363,6 +346,7 @@ func TestFilenameDiscoveryBootstrapFiniteCatchup(t *testing.T) {
 	require := require.New(t)
 
 	f := storetest.New(t)
+	f.Store.SetFilenameDiscoveryBatchSizeForTest(2)
 	message := f.CreateMessage("filename-finite-catchup")
 	storetest.CreateJournalAttachment(t, f, message, "part:initial", "a")
 	first, err := f.Store.FilenameDiscoveryBatchContext(t.Context())
@@ -376,7 +360,7 @@ func TestFilenameDiscoveryBootstrapFiniteCatchup(t *testing.T) {
 	assert.True(consumer.ReconciliationComplete, "journal replay eligibility is separate from API readiness")
 	tx, err := f.Store.DB().BeginTx(t.Context(), nil)
 	require.NoError(err)
-	for i := range 501 {
+	for i := range 3 {
 		_, err = tx.ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO attachments
 			(message_id, filename, storage_path) VALUES (?, ?, '')`), message, fmt.Sprintf("later-%04d.pdf", i))
 		require.NoError(err)
@@ -392,13 +376,13 @@ func TestFilenameDiscoveryBootstrapFiniteCatchup(t *testing.T) {
 	assert.Equal(1, filenameEntries(t, f.Store, ready.Status.Generation))
 	next, err := f.Store.FilenameDiscoveryBatchContext(t.Context())
 	require.NoError(err)
-	assert.Equal(500, next.Processed)
+	assert.Equal(2, next.Processed)
 	assert.True(next.More)
-	assert.Equal(501, filenameEntries(t, f.Store, ready.Status.Generation))
+	assert.Equal(3, filenameEntries(t, f.Store, ready.Status.Generation))
 	last, err := f.Store.FilenameDiscoveryBatchContext(t.Context())
 	require.NoError(err)
 	assert.Equal(1, last.Processed)
-	assert.Equal(502, filenameEntries(t, f.Store, ready.Status.Generation))
+	assert.Equal(4, filenameEntries(t, f.Store, ready.Status.Generation))
 }
 
 func TestFilenameDiscoveryAttachmentLifecycle(t *testing.T) {
@@ -414,7 +398,7 @@ func TestFilenameDiscoveryAttachmentLifecycle(t *testing.T) {
 	other, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), "synthetic-other/v1")
 	require.NoError(err)
 	require.NoError(f.Store.CompleteAttachmentChangeReconciliation(t.Context(), other.ConsumerKey, other.BaselineSequence))
-	ready := filenameReady(t, f.Store)
+	ready := storetest.FilenameReady(t, f.Store)
 	assert.Equal("synthetic.pdf", filenameEntryName(t, f.Store, ready.Generation, id), "bootstrap includes hidden/source-deleted occurrences")
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET deleted_at=NULL WHERE id=?`), message)
 	require.NoError(err)
@@ -534,13 +518,13 @@ func TestFilenameDiscoveryBootstrapConcurrentAndResetGC(t *testing.T) {
 	status, err = f.Store.FilenameDiscoveryStatusContext(t.Context())
 	require.NoError(err)
 	assert.Equal(10, filenameEntries(t, f.Store, status.Generation), "serialized invocations process separate pages")
-	ready := filenameReady(t, f.Store)
+	ready := storetest.FilenameReady(t, f.Store)
 	require.NoError(f.Store.ResetFilenameDiscoveryContext(t.Context()))
 	reset, err := f.Store.FilenameDiscoveryStatusContext(t.Context())
 	require.NoError(err)
 	assert.Equal(ready.Generation+1, reset.Generation)
 	assert.Equal(13, filenameEntries(t, f.Store, ready.Generation), "reset never clears a whole generation")
-	newReady := filenameReady(t, f.Store)
+	newReady := storetest.FilenameReady(t, f.Store)
 	assert.Equal(13, filenameEntries(t, f.Store, newReady.Generation))
 	// Interleave a ready event with old-generation GC and require both to make
 	// progress through bounded invocations, without wall-clock thresholds.
@@ -569,7 +553,7 @@ func TestFilenameDiscoveryMissingConsumerRecovery(t *testing.T) {
 
 	f := storetest.New(t)
 	id := storetest.CreateJournalAttachment(t, f, f.CreateMessage("filename-consumer-recovery"), "part:1", "a")
-	ready := filenameReady(t, f.Store)
+	ready := storetest.FilenameReady(t, f.Store)
 	_, err := f.Store.DB().ExecContext(t.Context(), `DELETE FROM attachment_change_consumers WHERE consumer_key='filename-discovery/v1'`)
 	require.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET filename=? WHERE id=?`), "recovered.pdf", id)
@@ -580,7 +564,7 @@ func TestFilenameDiscoveryMissingConsumerRecovery(t *testing.T) {
 	assert.NotEqual("ready", batch.Status.Phase, "a missing checkpoint requires finite bootstrap and catchup")
 	assert.True(batch.More)
 	assert.Equal(1, filenameEntries(t, f.Store, ready.Generation), "recovery leaves bounded old-generation cleanup to maintenance")
-	recovered := filenameReady(t, f.Store)
+	recovered := storetest.FilenameReady(t, f.Store)
 	assert.Equal("recovered.pdf", filenameEntryName(t, f.Store, recovered.Generation, id))
 	consumer, err := f.Store.GetAttachmentChangeConsumer(t.Context(), "filename-discovery/v1")
 	require.NoError(err)
@@ -596,7 +580,7 @@ func TestFilenameDiscoverySurvivingConsumerEmptyState(t *testing.T) {
 
 	f := storetest.New(t)
 	id := storetest.CreateJournalAttachment(t, f, f.CreateMessage("filename-state-recovery"), "part:1", "a")
-	ready := filenameReady(t, f.Store)
+	ready := storetest.FilenameReady(t, f.Store)
 	_, err := f.Store.DB().ExecContext(t.Context(), `DELETE FROM filename_discovery_state`)
 	require.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET filename=? WHERE id=?`), "current.pdf", id)
@@ -606,7 +590,7 @@ func TestFilenameDiscoverySurvivingConsumerEmptyState(t *testing.T) {
 	assert.Greater(batch.Status.Generation, ready.Generation, "recovery must not reuse a populated generation")
 	assert.NotEqual("ready", batch.Status.Phase)
 	assert.True(batch.More)
-	recovered := filenameReady(t, f.Store)
+	recovered := storetest.FilenameReady(t, f.Store)
 	assert.Equal("current.pdf", filenameEntryName(t, f.Store, recovered.Generation, id))
 	assert.Equal(1, filenameEntries(t, f.Store, recovered.Generation))
 }
@@ -633,7 +617,7 @@ func TestFilenameDiscoveryAttachmentLifecycleAllRoles(t *testing.T) {
 	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET deleted_at=CURRENT_TIMESTAMP,
   deleted_from_source_at=CURRENT_TIMESTAMP WHERE id=?`), message)
 	require.NoError(err)
-	ready := filenameReady(t, f.Store)
+	ready := storetest.FilenameReady(t, f.Store)
 	assert.Equal(len(ids), filenameEntries(t, f.Store, ready.Generation))
 	for i, id := range ids {
 		assert.Equal(fmt.Sprintf("role-%d.pdf", i), filenameEntryName(t, f.Store, ready.Generation, id))
@@ -658,7 +642,7 @@ func TestFilenameDiscoveryLimitsTypoRows(t *testing.T) {
 		ContentHash: strings.Repeat("c", 64), StoragePath: "cc/" + strings.Repeat("c", 64),
 		Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:long",
 	}))
-	ready := filenameReady(t, f.Store)
+	ready := storetest.FilenameReady(t, f.Store)
 	count := func(table string) (rows int) {
 		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
 			`SELECT COUNT(*) FROM `+table+` WHERE generation = ?`), ready.Generation).Scan(&rows))

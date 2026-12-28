@@ -103,7 +103,7 @@ func TestFilenameSuggestionAllRolesAndSenderSuppression(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	f, _, members := filenamePersonFixture(t, 2)
+	f, _, members := storetest.FilenamePersonFixture(t, 2)
 	var conv, message, id int64
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`INSERT INTO conversations(source_id,source_conversation_id,conversation_type) VALUES(?,'multi-role','direct_chat') RETURNING id`), f.Source.ID).Scan(&conv))
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`INSERT INTO messages(source_id,conversation_id,source_message_id,message_type,sender_id) VALUES(?,?,'multi-role','email',?) RETURNING id`), f.Source.ID, conv, members[0]).Scan(&message))

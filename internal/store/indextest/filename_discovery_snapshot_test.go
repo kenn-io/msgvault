@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 type filenamePersonAdapter struct{ s *store.Store }
@@ -24,7 +25,7 @@ func TestFilenameSuggestionSnapshot(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	f, ids := filenameCandidateFixture(t, []string{"report.pdf"})
+	f, ids := storetest.FilenameCandidateFixture(t, []string{"report.pdf"})
 	s := f.Store
 	first, err := s.EnsureParticipant("first@example.test", "First Example", "example.test")
 	require.NoError(err)
@@ -42,7 +43,7 @@ func TestFilenameSuggestionSnapshot(t *testing.T) {
 	var account string
 	require.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT account_address FROM messages WHERE id=?`), message).Scan(&account))
 	require.Equal("first@example.test", account)
-	filenameReady(t, s)
+	storetest.FilenameReady(t, s)
 	writer, err := store.OpenForTest(t.Context(), filenameLocation(t, s))
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(writer.Close()) })
@@ -85,7 +86,7 @@ func TestFilenameSuggestionSnapshot(t *testing.T) {
 	require.NoError(<-changed)
 	// Reconcile through a physically separate writer while the original reader
 	// holds its authority era. Revision is also part of that original snapshot.
-	filenameReady(t, writer)
+	storetest.FilenameReady(t, writer)
 	again, err := resolver.Resolve(ctx, filenamePersonAdapter{s}, resolver.Reference{Kind: resolver.ReferencePerson, ID: person.ID}, nil)
 	require.NoError(err)
 	assert.Equal(resolved, again)

@@ -16,16 +16,16 @@ func TestDocbankAttachmentProcessingLargeBacklog(t *testing.T) {
 	assert := assert.New(t)
 	f := storetest.New(t)
 	ctx := t.Context()
-	documents := make([]storetest.DocumentAttachment, 1000)
+	documents := make([]storetest.DocumentAttachment, 10)
 	for i := range documents {
 		documents[i] = storetest.DocumentAttachment{MIMEType: "application/pdf", VersionID: fmt.Sprintf("%064x", 0xabcdef+i)}
 	}
 	f.SeedDocumentAttachments(f.CreateMessage("backlog"), documents)
-	for i := range 50 {
+	for i := range 6 {
 		hash := fmt.Sprintf("%064x", 0xabcdef+i)
 		d := store.DocbankAttachmentProcessing{ContentHash: hash, VersionID: hash, Fingerprint: "fp", Outcome: "extracted", JobID: hash}
 		var next time.Time
-		if i < 25 {
+		if i < 5 {
 			d.Outcome = "requested"
 			next = time.Now().Add(-time.Minute)
 		}
@@ -34,17 +34,17 @@ func TestDocbankAttachmentProcessingLargeBacklog(t *testing.T) {
 	seen := make(map[string]bool)
 	unasked, requested := 0, 0
 	for {
-		files, err := f.Store.DocbankAttachmentsToProcess(ctx, "attachments", "fp", 20)
+		files, err := f.Store.DocbankAttachmentsToProcess(ctx, "attachments", "fp", 4)
 		require.NoError(err)
 		if len(files) == 0 {
 			break
 		}
 		if len(seen) == 0 {
-			require.Len(files, 20)
-			for _, d := range files[:5] {
-				require.Empty(d.Outcome, "unasked files run before slow polls can exhaust the pass budget")
+			require.Len(files, 4)
+			require.Empty(files[0].Outcome, "unasked files run before slow polls can exhaust the pass budget")
+			for _, file := range files[1:] {
+				assert.Equal("requested", file.Outcome)
 			}
-			assert.Equal("requested", files[5].Outcome)
 		}
 		batchUnasked := 0
 		for i, d := range files {
@@ -55,6 +55,7 @@ func TestDocbankAttachmentProcessingLargeBacklog(t *testing.T) {
 				d.Outcome = "extracted"
 				require.NoError(f.Store.RecordDocbankAttachmentProcessing(ctx, "attachments", d, time.Time{}))
 			} else {
+				assert.Empty(d.Outcome)
 				assert.Equal(batchUnasked, i, "unasked files come first")
 				batchUnasked++
 				unasked++
@@ -64,19 +65,19 @@ func TestDocbankAttachmentProcessingLargeBacklog(t *testing.T) {
 				require.NoError(f.Store.RecordDocbankAttachmentProcessing(ctx, "attachments", d, time.Now().Add(time.Minute)))
 			}
 		}
-		assert.LessOrEqual(batchUnasked, 5, "discovery leaves room for due polls")
+		assert.LessOrEqual(batchUnasked, 1, "discovery leaves room for due polls")
 	}
-	assert.Equal(950, unasked)
-	assert.Equal(25, requested)
-	for i := range 25 {
+	assert.Equal(4, unasked)
+	assert.Equal(5, requested)
+	for i := range 5 {
 		hash := fmt.Sprintf("%064x", 0xabcdef+i)
 		require.NoError(f.Store.RecordDocbankAttachmentProcessing(ctx, "attachments", store.DocbankAttachmentProcessing{
 			ContentHash: hash, Fingerprint: "fp", Outcome: "requested", JobID: hash,
 		}, time.Now().Add(-time.Minute)))
 	}
-	files, err := f.Store.DocbankAttachmentsToProcess(ctx, "attachments", "fp", 20)
+	files, err := f.Store.DocbankAttachmentsToProcess(ctx, "attachments", "fp", 4)
 	require.NoError(err)
-	assert.Len(files, 20, "polls use the whole batch after unasked files are exhausted")
+	assert.Len(files, 4, "polls use the whole batch after unasked files are exhausted")
 }
 
 func TestDocbankAttachmentProcessingSelectionAndCounts(t *testing.T) {

@@ -72,6 +72,17 @@ func MessagesTableColumns(s *Store) ([]string, error) {
 	return cols, rows.Err()
 }
 
+// SetFilenameCandidateLimitsForTest keeps the posting and distinct-ID boundaries independent.
+func (s *Store) SetFilenameCandidateLimitsForTest(candidates, postings, page int) {
+	s.filenameCandidateLimitOverride = candidates
+	s.filenamePostingLimitOverride = postings
+	s.filenamePostingPageOverride = page
+}
+
+func (s *Store) SetFilenameProvenanceLimitForTest(limit int) {
+	s.filenameProvenanceLimitOverride = limit
+}
+
 // SetFTS5AvailableForTest flips the cached availability flag. Tests use this
 // to exercise the guarantee that RebuildFTS works even when FTS5 looks
 // unavailable — the symptom that motivates a rebuild in the first place.
