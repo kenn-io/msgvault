@@ -71,7 +71,8 @@ wait_until() {
 tmux -f /dev/null set-option -g default-terminal "tmux-256color" \; \
     set-option -ga terminal-overrides ",*:Tc" \; \
     new-session -d -s "$SESSION" -x 120 -y 40
-tmux send-keys -t "$SESSION" "export COLORTERM=truecolor TZ=UTC LC_ALL=C.UTF-8" Enter
+# The default prompt depends on the container user and can show the container ID.
+tmux send-keys -t "$SESSION" "export COLORTERM=truecolor TZ=UTC LC_ALL=C.UTF-8 PS1='$ '" Enter
 sleep 0.3
 
 # =====================
@@ -311,16 +312,16 @@ capture "tui-deletion"
 send "n"
 sleep 0.5
 send "q"
-sleep 1
+wait_until "Are you sure you want to quit"
+send "y"
+wait_until '^\$[[:space:]]*$'
 
 # =====================
 # CLI Screenshots
 # =====================
 echo "==> CLI screenshots"
 
-# Set up a clean prompt and export MSGVAULT_HOME so it doesn't appear in commands
-send "export PS1='$ '" Enter
-sleep 0.3
+# Export MSGVAULT_HOME so it doesn't appear in commands
 send "export MSGVAULT_HOME=/data" Enter
 sleep 0.3
 send "clear" Enter
