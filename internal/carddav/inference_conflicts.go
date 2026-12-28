@@ -79,8 +79,12 @@ func (s *Service) conflictPublicationPlanUnlocked(ctx context.Context, conflictI
 		return nil, plan, err
 	}
 	plan.Body, plan.EnvelopeMetadata = envelope.StoredBody, metadata
-	plan.Fence = store.CardDAVConflictReviewFence(source, plan.Body)
-	plan.ApprovalToken = store.CardDAVReviewToken(plan.Fence)
+	if plan.Fence, err = store.CardDAVConflictReviewFence(source, plan.Body); err != nil {
+		return nil, plan, err
+	}
+	if plan.ApprovalToken, err = store.CardDAVReviewToken(plan.Fence); err != nil {
+		return nil, plan, err
+	}
 	return source, plan, nil
 }
 

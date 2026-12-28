@@ -477,25 +477,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			hydrated.Warnings = append(hydrated.Warnings, "provider temporarily omitted the "+section.name+"; preserved the archived "+section.name)
 		}
 		if len(hydrated.keptRawTrees) > 0 {
-			var discovery map[string]jsontext.Value
-			var notes map[string]jsontext.Value
-			var children map[string]jsontext.Value
-			if json.Unmarshal(hydrated.Discovery.Raw, &discovery) == nil && json.Unmarshal(discovery["meeting_notes"], &notes) == nil && json.Unmarshal(notes["children"], &children) == nil {
-				for name := range hydrated.keptRawTrees {
-					var id string
-					switch name {
-					case "summary":
-						id = hydrated.Discovery.MeetingNotes.Children.SummaryBlockID
-					case "notes":
-						id = hydrated.Discovery.MeetingNotes.Children.NotesBlockID
-					case sectionTranscript:
-						id = hydrated.Discovery.MeetingNotes.Children.TranscriptBlockID
-					}
-					children[name+"_block_id"], _ = json.Marshal(id)
-				}
-				notes["children"], _ = json.Marshal(children, json.Deterministic(true))
-				discovery["meeting_notes"], _ = json.Marshal(notes, json.Deterministic(true))
-				hydrated.Discovery.Raw, _ = json.Marshal(discovery, json.Deterministic(true))
+			if err := hydrated.restoreKeptBlockIDs(); err != nil {
+				sum.Errors++
+				hardErrors = append(hardErrors, fmt.Errorf("meeting %s: keep archived sections: %w", id, err))
+				continue
 			}
 		}
 		if hydrated.AttendeeResolutionDegraded {

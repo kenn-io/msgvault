@@ -95,8 +95,9 @@ func TestArtifactApprovalRejectsConcurrentPostgresInference(t *testing.T) {
 				require.NoError(err)
 				source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), personID)
 				require.NoError(err)
-				fence := store.CardDAVPendingReviewFence(source)
-				plan := store.CardDAVPendingCreateApprovalPlan{Fence: fence, Body: source.Publication.OutgoingBody, ApprovalToken: store.CardDAVReviewToken(fence)}
+				fence, err := store.CardDAVPendingReviewFence(source)
+				require.NoError(err)
+				plan := store.CardDAVPendingCreateApprovalPlan{Fence: fence, Body: source.Publication.OutgoingBody, ApprovalToken: carddavfixture.ReviewToken(t, fence)}
 				approve = func(ctx context.Context) error {
 					_, err := st.ApprovePendingCardDAVCreateContext(ctx, plan)
 					return err

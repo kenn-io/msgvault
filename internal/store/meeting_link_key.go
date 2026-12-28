@@ -1,11 +1,11 @@
 package store
 
 import (
-	"encoding/json/v2"
 	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/meetingcontent"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // meetingLinkKey is a tuple so provider identifiers cannot collide through separators.
@@ -20,8 +20,7 @@ func canonicalMeetingKey(kind, namespace, value string, at *time.Time) meetingLi
 }
 
 func (k meetingLinkKey) text() string {
-	value, _ := json.Marshal(k)
-	return string(value)
+	return textutil.JSONStrings(k[:]...)
 }
 
 func deriveMeetingLinkKey(content meetingcontent.Content) meetingLinkKey {

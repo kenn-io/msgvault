@@ -6,3 +6,4 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-noto-color-emoji \
     imagemagick \
     && rm -rf /var/lib/apt/lists/*
+USER 1000:1000

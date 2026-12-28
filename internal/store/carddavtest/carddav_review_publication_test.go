@@ -13,6 +13,17 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 )
 
+// An ETag header need not be valid UTF-8. Such a fence once encoded to nothing,
+// so its token approved every other artifact with such an ETag.
+func TestReviewTokenBindsFenceWithInvalidUTF8ETag(t *testing.T) {
+	etag := "\"caf\xe9\""
+	reviewed := store.CardDAVReviewArtifactFence{Kind: store.CardDAVReviewCurrent, PersonID: 1, BodySHA256: "reviewed", RemoteETag: &etag}
+	changed := reviewed
+	changed.BodySHA256 = "changed"
+	assert.NotEqual(t, carddavfixture.ReviewToken(t, reviewed), carddavfixture.ReviewToken(t, changed))
+	assert.NotEqual(t, store.CardDAVBodySHA256(nil), carddavfixture.ReviewToken(t, reviewed))
+}
+
 func TestOptOutUnpublishedRejectsChangedPublicationOrTarget(t *testing.T) {
 	for _, change := range []string{"publication", "target"} {
 		t.Run(change, func(t *testing.T) {

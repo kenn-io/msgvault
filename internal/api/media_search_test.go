@@ -102,9 +102,9 @@ func newMediaSearchFixture(t *testing.T) *mediaSearchFixture {
 				return
 			}
 			assert.NotContains(t, request, "content_version_ids")
-			_ = json.NewEncoder(w).Encode(struct {
+			assert.NoError(t, json.NewEncoder(w).Encode(struct {
 				Fence docbankmedia.SearchFence `json:"fence"`
-			}{docbankmedia.SearchFence{VaultUID: "00000000-0000-4000-8000-000000000010", ContentVersionIDs: []string{}}})
+			}{docbankmedia.SearchFence{VaultUID: "00000000-0000-4000-8000-000000000010", ContentVersionIDs: []string{}}}))
 		case "/api/v1/search", "/api/v1/search/validate":
 			var request docbankmedia.SearchRequest
 			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&request)) {
@@ -138,7 +138,7 @@ func newMediaSearchFixture(t *testing.T) *mediaSearchFixture {
 				if f.documentStatus != 0 {
 					w.WriteHeader(f.documentStatus)
 					if f.documentReason != "" {
-						_ = json.NewEncoder(w).Encode(map[string]any{"title": http.StatusText(f.documentStatus), "status": f.documentStatus, "code": f.documentReason, "detail": "synthetic private detail"})
+						assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"title": http.StatusText(f.documentStatus), "status": f.documentStatus, "code": f.documentReason, "detail": "synthetic private detail"}))
 					}
 					return
 				}
@@ -150,7 +150,7 @@ func newMediaSearchFixture(t *testing.T) *mediaSearchFixture {
 				} else {
 					report.Results = slices.Clone(report.Results)
 				}
-				_ = json.NewEncoder(w).Encode(report)
+				assert.NoError(t, json.NewEncoder(w).Encode(report))
 				return
 			}
 			f.requests = append(f.requests, request)
@@ -165,7 +165,7 @@ func newMediaSearchFixture(t *testing.T) *mediaSearchFixture {
 			if f.duringSearch != nil {
 				f.duringSearch()
 			}
-			_ = json.NewEncoder(w).Encode(f.report)
+			assert.NoError(t, json.NewEncoder(w).Encode(f.report))
 		default:
 			f.docbank.server.Config.Handler.ServeHTTP(w, r)
 		}

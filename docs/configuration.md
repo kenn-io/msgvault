@@ -3000,8 +3000,8 @@ workflow, see [Vector Search](/docs/usage/vector-search/).
 #### `[vector.embeddings]`
 
 Text embeddings use either a configured endpoint or the shared local
-`kennembed` server. To install the local server (after confirming any missing
-downloads), run `msgvault setup providers --local-embeddings`. When msgvault
+`kennembed` server. To install the local server and download missing files
+without a prompt, run `msgvault setup providers --local-embeddings`. When msgvault
 has no text embedding provider of its own configured on a SQLite archive, it
 also follows a shared embedding server recorded for msgvault by another app:
 msgvault enables it on next start, rebuilds the message index when that server
