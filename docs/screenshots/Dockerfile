@@ -17,21 +17,18 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # Stage 2: Screenshot runtime with freeze + tmux
 FROM debian:bookworm-slim
 
+# fonts-liberation renders the screenshots (mobile-compatible fallback chain).
+# Install it with fontconfig: on rootless Docker with fuse-overlayfs, a later
+# step cannot replace the font cache that this one writes.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
     tmux \
     fontconfig \
+    fonts-liberation \
     ca-certificates \
     curl \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install fonts for screenshot rendering (mobile-compatible fallback chain)
-# On rootless Docker with fuse-overlayfs, the first fc-cache cannot replace the
-# cache from the previous step. The second run succeeds.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    fonts-liberation \
     && rm -rf /var/lib/apt/lists/* && \
-    { fc-cache -f || fc-cache -f; }
+    fc-cache -f
 
 # Install freeze (arch-aware)
 RUN FREEZE_VERSION="0.2.2" && \
