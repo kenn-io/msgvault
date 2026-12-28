@@ -15,11 +15,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 type chatQuerier interface {
 	contextStatementQuerier
-	QueryContext(ctx context.Context, query string, args ...any) (*loggedRows, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sqltrace.Rows, error)
 }
 
 // ChatPairSelection binds an explicit reviewed pair to the evidence in its preview.

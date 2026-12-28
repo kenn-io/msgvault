@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -1079,8 +1080,8 @@ func cancelAfterCommittedMessage(t *testing.T, st *store.Store, opts ImportOptio
 	previous := slog.Default()
 	slog.SetDefault(slog.New(handler))
 	defer slog.SetDefault(previous)
-	store.ConfigureSQLLogging(store.SQLLogOptions{SlowMs: -1})
-	defer store.ConfigureSQLLogging(store.SQLLogOptions{})
+	sqltrace.Configure(sqltrace.Options{SlowMs: -1})
+	defer sqltrace.Configure(sqltrace.Options{})
 	return Import(ctx, st, opts)
 }
 

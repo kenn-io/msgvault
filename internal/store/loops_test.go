@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil/email"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
@@ -947,8 +948,8 @@ func TestLoopConversationPagingReadsHeadsOnce(t *testing.T) {
 
 	var logs bytes.Buffer
 	previous := slog.Default()
-	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
-	t.Cleanup(func() { store.ConfigureSQLLogging(store.SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	yielded := make(map[int64]bool)

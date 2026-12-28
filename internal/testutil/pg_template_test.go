@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // requirePostgresTestURL returns the configured PostgreSQL test URL, skipping
@@ -241,8 +242,8 @@ func TestPostgresFixtureIssuesNoDDLOnceTemplateExists(t *testing.T) {
 	assert := assert.New(t)
 	requireTemplate(t, requirePostgresTestURL(t))
 
-	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true, MaxStmtChars: 10_000})
-	t.Cleanup(func() { store.ConfigureSQLLogging(store.SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true, MaxStmtChars: 10_000})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 	var logged bytes.Buffer
 	previousLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})))

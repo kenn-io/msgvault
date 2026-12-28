@@ -45,6 +45,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/tasklinks"
@@ -114,7 +115,7 @@ type ctxMessageSearcher interface {
 
 // CtxMessageStore is an optional extension of MessageStore for stores that
 // accept a context on the non-search read paths. Request handlers prefer it so
-// the request_id carried on r.Context() (via store.WithRequestID) reaches every
+// the request_id carried on r.Context() (via sqltrace.WithRequestID) reaches every
 // request-owned SQL query for slow/error logging, and so an abandoned request
 // cancels the underlying queries. Shared stats refreshes retain the initiating
 // request's ID but use the server lifetime for cancellation. Stores that predate
@@ -1629,7 +1630,7 @@ func requestIDMiddleware(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), requestIDKey{}, id)
 		// Also stash it where the SQL logger reads it, so a "sql slow"
 		// line can be correlated with this request's "http request" line.
-		ctx = store.WithRequestID(ctx, id)
+		ctx = sqltrace.WithRequestID(ctx, id)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

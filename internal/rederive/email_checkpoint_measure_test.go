@@ -11,7 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -28,10 +28,10 @@ func TestEmailFullWalkCheckpointWork(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
+	sqltrace.Configure(sqltrace.Options{FullTrace: true})
 	t.Cleanup(func() {
 		slog.SetDefault(previous)
-		store.ConfigureSQLLogging(store.SQLLogOptions{})
+		sqltrace.Configure(sqltrace.Options{})
 	})
 	start := time.Now()
 	var before int64

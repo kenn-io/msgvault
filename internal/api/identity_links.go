@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // IdentityLinkStore mutates the participant link graph. Implemented by the
@@ -105,7 +106,7 @@ func (r *identityCacheRefresher) refresh(
 	if lifetimeCtx.Err() != nil {
 		return identityCacheStateStale
 	}
-	requestID := store.RequestIDFromContext(reqCtx)
+	requestID := sqltrace.RequestIDFromContext(reqCtx)
 
 	r.mu.Lock()
 	if r.doneCh == nil {
@@ -175,7 +176,7 @@ func (r *identityCacheRefresher) waitForResult(
 	if err := lifetimeCtx.Err(); err != nil {
 		return 0, err
 	}
-	requestID := store.RequestIDFromContext(reqCtx)
+	requestID := sqltrace.RequestIDFromContext(reqCtx)
 
 	r.mu.Lock()
 	if r.doneCh == nil {
@@ -274,7 +275,7 @@ func (r *identityCacheRefresher) runOnce(
 
 	runBase := lifetimeCtx
 	if requestID != "" {
-		runBase = store.WithRequestID(runBase, requestID)
+		runBase = sqltrace.WithRequestID(runBase, requestID)
 	}
 	timeoutCtx, cancelTimeout := context.WithTimeout(runBase, DaemonLongRequestTimeout)
 	defer cancelTimeout()

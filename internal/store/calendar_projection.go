@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json/v2"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 const messageTypeCalendarEvent = "calendar_event"
@@ -57,7 +59,7 @@ func ParseCalendarProjection(metadata, originalDate string) *CalendarProjection 
 // AllDayDates returns the civil start dates for all-day events on a result page.
 func (s *Store) AllDayDates(ctx context.Context, ids []int64) (map[int64]string, error) {
 	dates := make(map[int64]string)
-	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, m.metadata, COALESCE(e.original_start_date, '') FROM messages m LEFT JOIN calendar_events e ON e.message_id = m.id WHERE m.message_type = 'calendar_event' AND m.metadata IS NOT NULL AND m.id IN (%s)`, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, m.metadata, COALESCE(e.original_start_date, '') FROM messages m LEFT JOIN calendar_events e ON e.message_id = m.id WHERE m.message_type = 'calendar_event' AND m.metadata IS NOT NULL AND m.id IN (%s)`, func(rows *sqltrace.Rows) error {
 		var id int64
 		var metadata, originalDate string
 		if err := rows.Scan(&id, &metadata, &originalDate); err != nil {

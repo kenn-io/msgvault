@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 func TestTransactionBeginFailureLogLevel(t *testing.T) {
@@ -26,7 +27,7 @@ func TestTransactionBeginFailureLogLevel(t *testing.T) {
 					assert, require := assert.New(t), require.New(t)
 					db := openLoggedMem(t)
 					st := &Store{db: db}
-					ctx := WithRequestID(t.Context(), "test-request")
+					ctx := sqltrace.WithRequestID(t.Context(), "test-request")
 					wantLevel := slog.LevelWarn.String()
 					var wantErr error
 					switch failure {

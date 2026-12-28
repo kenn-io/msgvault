@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/emailattribution"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // Account attribution maps each email and calendar row to the confirmed
@@ -1077,7 +1078,7 @@ func (s *Store) applyLabelOutboundFlipsTx(f *labelOutboundFlips) error {
 	slices.Sort(ids)
 	after := make(map[int64]string, len(ids))
 	err := queryInChunksContext(ctx, tx, ids, []any{f.sourceID},
-		outboundEvidenceByLabelQuery("l.id IN (%s)"), func(rows *loggedRows) error {
+		outboundEvidenceByLabelQuery("l.id IN (%s)"), func(rows *sqltrace.Rows) error {
 			var id int64
 			var sent string
 			if err := rows.Scan(&id, &sent); err != nil {
@@ -1118,7 +1119,7 @@ func (s *Store) applyLabelOutboundFlipsTx(f *labelOutboundFlips) error {
 		SELECT m.id FROM messages m
 		WHERE m.source_id = ?
 		  AND EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id IN (%s))`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
 				return fmt.Errorf("scan label member: %w", err)
@@ -1210,7 +1211,7 @@ func (s *Store) markAccountAttributionPendingForAddressesTx(
 		return nil, nil
 	}
 	ids := make(map[int64]struct{})
-	scan := func(rows *loggedRows) error {
+	scan := func(rows *sqltrace.Rows) error {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return fmt.Errorf("scan account attribution target: %w", err)
@@ -1299,7 +1300,7 @@ func (s *Store) deriveAccountAttributionAfterCommit(ctx context.Context, sourceI
 	}
 }
 
-func scanIDsTx(ctx context.Context, tx *loggedTx, scan func(*loggedRows) error, query string, args ...any) error {
+func scanIDsTx(ctx context.Context, tx *loggedTx, scan func(*sqltrace.Rows) error, query string, args ...any) error {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("find account attribution targets: %w", err)
@@ -1328,7 +1329,7 @@ func participantFallbackMessageIDsTx(
 		sourceFilter, prefix = "m.source_id = ? AND ", []any{*sourceID}
 	}
 	var out []int64
-	scan := func(rows *loggedRows) error {
+	scan := func(rows *sqltrace.Rows) error {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return fmt.Errorf("scan participant fallback message: %w", err)
@@ -1405,7 +1406,7 @@ func (s *Store) RepairAccountAttributionContext(
 	return s.deriveAccountAttributionPagesContext(ctx, sourceID, progress,
 		func(tx *loggedTx, after int64, limit int) ([]int64, error) {
 			var ids []int64
-			err := scanIDsTx(ctx, tx, func(rows *loggedRows) error {
+			err := scanIDsTx(ctx, tx, func(rows *sqltrace.Rows) error {
 				var id int64
 				if err := rows.Scan(&id); err != nil {
 					return err
