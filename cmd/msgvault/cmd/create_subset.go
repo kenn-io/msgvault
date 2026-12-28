@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/subsetcopy"
 )
 
 var createSubsetCmd = &cobra.Command{
@@ -137,7 +138,7 @@ func runCreateSubset(cmd *cobra.Command, args []string) error {
 	}
 
 	result, err := store.CopySubsetWithOptions(cmd.Context(), srcDBPath, dstDir, subsetRows,
-		store.CopySubsetOptions{
+		subsetcopy.Options{
 			IncludeIdentity:       subsetIncludeIdentity,
 			IncludeAttributes:     subsetIncludeAttributes,
 			IncludeProfiles:       subsetIncludeProfiles,

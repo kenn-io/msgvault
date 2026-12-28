@@ -15,6 +15,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/subsetcopy"
 
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
@@ -132,7 +133,7 @@ func TestSubsetCompletePersonMergePacket(t *testing.T) {
 	sourceIdentityRevision, err := source.IdentityRevision()
 	require.NoError(err)
 	require.NoError(source.Close())
-	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -188,7 +189,7 @@ func TestSubsetIncludesFullySplitPersonMergePacket(t *testing.T) {
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
-	copyResult, err := store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	copyResult, err := store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -231,7 +232,7 @@ func TestSubsetPersonMergePacketCanSplitAfterNewPersonCreation(t *testing.T) {
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
-	copyResult, err := store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	copyResult, err := store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -296,7 +297,7 @@ func TestSubsetPersonMergePacketReservesRestorableRowIDs(t *testing.T) {
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
-	copyResult, err := store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	copyResult, err := store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -354,7 +355,7 @@ func TestSubsetCorruptPersonMergeSnapshotIsReported(t *testing.T) {
 	require.NoError(source.Close())
 
 	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, filepath.Join(t.TempDir(), "subset"), 4,
-		store.CopySubsetOptions{
+		subsetcopy.Options{
 			IncludeIdentity: true, IncludeProfiles: true,
 			IncludeAttributes: true, IncludeVCardResources: true,
 		})
@@ -383,7 +384,7 @@ func TestSubsetPersonMergePacketWithAbsorbedTrackingIsComplete(t *testing.T) {
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
-	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -423,7 +424,7 @@ func TestSubsetPersonMergePacketWithAbsorbedSplitResultIsOmitted(t *testing.T) {
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
-	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -484,7 +485,7 @@ func TestSubsetPersonMergePacketWithRemappedDefinitionIsOmitted(t *testing.T) {
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
-	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -545,7 +546,7 @@ func TestSubsetPersonMergePacketWithRemappedRelationshipTypeIsOmitted(t *testing
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
-	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -612,7 +613,7 @@ func TestSubsetPersonMergePacketWithRemappedOrganizationDefinitionIsOmitted(t *t
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
-	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -667,7 +668,7 @@ func TestSubsetPersonMergePacketWithRemappedServiceIsOmitted(t *testing.T) {
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
-	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -688,7 +689,7 @@ func TestSubsetIncompletePersonMergePacketIsOmitted(t *testing.T) {
 	destinationDir := filepath.Join(t.TempDir(), "subset")
 	sourcePath := createTestSourceDB(t, sourceDir, 4)
 	fixture := seedSubsetPersonMerge(t, sourcePath, true)
-	_, err := store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	_, err := store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -717,7 +718,7 @@ func TestSubsetMergeAliasIsOmittedWithoutAttributes(t *testing.T) {
 	sourcePath := createTestSourceDB(t, t.TempDir(), 4)
 	fixture := seedSubsetPersonMerge(t, sourcePath, false)
 	destinationDir := filepath.Join(t.TempDir(), "subset")
-	result, err := store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	result, err := store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true, IncludeVCardResources: true,
 	})
 	require.NoError(err)
@@ -769,7 +770,7 @@ func TestSubsetPersonMergePacketWithMissingRelationshipDependencyIsOmitted(t *te
 	absorbedUID := absorbed.VCardUID
 	require.NoError(st.Close())
 
-	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -816,7 +817,7 @@ func TestSubsetPersonMergePacketWithUnchangedHiddenRelationshipIsOmitted(t *test
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
-	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -883,7 +884,7 @@ func TestSubsetPersonMergePacketWithMissingRelationshipReviewDependencyIsOmitted
 			require.NoError(source.Close())
 
 			destinationDir := filepath.Join(t.TempDir(), "subset")
-			_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+			_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 				IncludeIdentity: true, IncludeProfiles: true,
 				IncludeAttributes: true, IncludeVCardResources: true,
 			})
@@ -930,7 +931,7 @@ func TestSubsetPersonMergePacketWithOmittedPriorMergeIsOmitted(t *testing.T) {
 	require.NoError(err)
 	require.NoError(st.Close())
 
-	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -1001,7 +1002,7 @@ func TestSubsetPersonMergePacketWithOmittedSplitOwnerIsOmitted(t *testing.T) {
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
-	result, err := store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	result, err := store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -1038,7 +1039,7 @@ func TestSubsetPersonMergePacketsPruneAliasDependenciesToFixedPoint(t *testing.T
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
-	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true,
 		IncludeAttributes: true, IncludeVCardResources: true,
 	})
@@ -1155,7 +1156,7 @@ func TestCopySubsetPreservesSourceMessagingRouteFailure(t *testing.T) {
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
-	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 5, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 5, subsetcopy.Options{
 		IncludeIdentity: true,
 	})
 	require.NoError(err)
@@ -1622,7 +1623,7 @@ func TestCopySubsetExcludesPersonEnrichmentSuppressionAndOperations(t *testing.T
 	require.NoError(sourceDB.Close())
 
 	dstDir := filepath.Join(t.TempDir(), "dst")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, subsetcopy.Options{
 		IncludeProfiles: true, IncludeAttributes: true,
 	})
 	require.NoError(err)
@@ -1980,7 +1981,7 @@ func TestCopySubsetPreservesStructuredProfileHistoryAndDependencies(t *testing.T
 	require.NoError(source.Close())
 
 	dstDir := filepath.Join(t.TempDir(), "dst")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 1, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 1, subsetcopy.Options{
 		IncludeProfiles: true,
 	})
 	require.NoError(err)
@@ -2080,7 +2081,7 @@ func TestCopySubsetPreservesIdentityMatchSourceSupport(t *testing.T) {
 	require.NoError(source.Close())
 
 	dstDir := filepath.Join(t.TempDir(), "dst")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, subsetcopy.Options{
 		IncludeProfiles: true,
 	})
 	require.NoError(err)
@@ -2169,7 +2170,7 @@ func TestCopySubsetOmitsConservativeIdentitySourceMetadata(t *testing.T) {
 	require.NoError(source.Close())
 
 	dstDir := filepath.Join(t.TempDir(), "dst")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, subsetcopy.Options{
 		IncludeProfiles: true,
 	})
 	require.NoError(err)
@@ -2273,7 +2274,7 @@ func TestCopySubsetPreservesConservativeSupportForIncludedSources(t *testing.T) 
 	require.NoError(source.Close())
 
 	dstDir := filepath.Join(t.TempDir(), "dst")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, subsetcopy.Options{
 		IncludeProfiles: true,
 	})
 	require.NoError(err)
@@ -2372,7 +2373,7 @@ func TestCopySubset_AttributesRequireExplicitOptIn(t *testing.T) {
 		"shared subsets must not copy current or historical person attribute values by default")
 
 	attributesDir := filepath.Join(t.TempDir(), "attributes")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, attributesDir, 5, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, attributesDir, 5, subsetcopy.Options{
 		IncludeAttributes: true,
 	})
 	require.NoError(err)
@@ -2442,7 +2443,7 @@ func TestCopySubsetPreservesRawLegacySeedCollision(t *testing.T) {
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "legacy-seed-collision")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, destinationDir, 5, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, destinationDir, 5, subsetcopy.Options{
 		IncludeAttributes: true,
 	})
 	require.NoError(err)
@@ -2499,7 +2500,7 @@ func TestCopySubsetResolvesCombinedRawSeedIdentityCollision(t *testing.T) {
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "combined-seed-collision")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, destinationDir, 5, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, destinationDir, 5, subsetcopy.Options{
 		IncludeAttributes: true,
 	})
 	require.NoError(err)
@@ -2528,7 +2529,7 @@ func TestCopySubset_AttributesDefaultLegacySensitivityToFalse(t *testing.T) {
 	require.NoError(db.Close())
 
 	dstDir := filepath.Join(t.TempDir(), "legacy-attributes")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 3, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 3, subsetcopy.Options{
 		IncludeAttributes: true,
 	})
 	require.NoError(err)
@@ -2597,7 +2598,7 @@ func TestCopySubset_RecordReferencesFollowIdentityPolicy(t *testing.T) {
 		"record references to excluded identities must not dangle in the subset")
 
 	identityDir := filepath.Join(t.TempDir(), "identity")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, identityDir, 5, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, identityDir, 5, subsetcopy.Options{
 		IncludeIdentity:   true,
 		IncludeAttributes: true,
 	})
@@ -4071,7 +4072,7 @@ func TestCopySubset_UpgradedParticipantLinkColumnOrder(t *testing.T) {
 	`).Scan(&sourceCreatedAt), "read source participant link timestamp")
 	require.NoError(sourceDB.Close(), "close source timestamp check")
 	dstDir := filepath.Join(t.TempDir(), "dst")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, subsetcopy.Options{
 		IncludeProfiles: true,
 	})
 	require.NoError(err, "copy upgraded participant links")
@@ -4099,7 +4100,7 @@ func TestCopySubset_ExcludesParticipantLinkOwnershipWithoutProfiles(t *testing.T
 	candidateID := seedAcceptedSubsetParticipantLink(t, srcDB)
 	dstDir := filepath.Join(t.TempDir(), "dst")
 
-	_, err := store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, store.CopySubsetOptions{})
+	_, err := store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, subsetcopy.Options{})
 	require.NoError(err, "copy without profiles")
 
 	dstDB, err := sql.Open(sqliteutil.DriverName(), filepath.Join(dstDir, "msgvault.db"))
@@ -4129,7 +4130,7 @@ func TestCopySubset_PreservesParticipantLinkOwnershipWithProfiles(t *testing.T) 
 	candidateID := seedAcceptedSubsetParticipantLink(t, srcDB)
 	dstDir := filepath.Join(t.TempDir(), "dst")
 
-	_, err := store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, store.CopySubsetOptions{
+	_, err := store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, subsetcopy.Options{
 		IncludeProfiles: true,
 	})
 	require.NoError(err, "copy with profiles")
@@ -4164,7 +4165,7 @@ func TestCopySubsetKeepsMatchedMembersWithProfiles(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, source.Close())
 			dstDir := filepath.Join(t.TempDir(), "dst")
-			_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, store.CopySubsetOptions{IncludeProfiles: profiles})
+			_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, subsetcopy.Options{IncludeProfiles: profiles})
 			require.NoError(t, err)
 
 			copied, err := sql.Open(sqliteutil.DriverName(), filepath.Join(dstDir, "msgvault.db"))
@@ -4225,7 +4226,7 @@ func TestCopySubsetPreservesRelationshipsAndDecisionLedgerWithProfiles(t *testin
 	require.NoError(source.Close())
 
 	dstDir := filepath.Join(t.TempDir(), "dst")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, store.CopySubsetOptions{IncludeProfiles: true})
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, subsetcopy.Options{IncludeProfiles: true})
 	require.NoError(err)
 	destination, err := store.Open(filepath.Join(dstDir, "msgvault.db"))
 	require.NoError(err)
@@ -4338,7 +4339,7 @@ func TestCopySubset_ProfilesIncludeEmploymentsAndOrganizations(t *testing.T) {
 	require.NoError(source.Close())
 
 	dstDir := filepath.Join(t.TempDir(), "dst")
-	copied, err := store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, store.CopySubsetOptions{
+	copied, err := store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, subsetcopy.Options{
 		IncludeProfiles: true, IncludeAttributes: true,
 	})
 	require.NoError(err)
@@ -4451,7 +4452,7 @@ func TestCopySubset_OrganizationRecordReferencesFollowIdentityPolicy(t *testing.
 	require.NoError(source.Close())
 
 	boundedDir := filepath.Join(t.TempDir(), "bounded")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, boundedDir, 5, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, boundedDir, 5, subsetcopy.Options{
 		IncludeProfiles: true, IncludeAttributes: true,
 	})
 	require.NoError(err)
@@ -4468,7 +4469,7 @@ func TestCopySubset_OrganizationRecordReferencesFollowIdentityPolicy(t *testing.
 		"organization references to excluded identities must not dangle in the subset")
 
 	identityDir := filepath.Join(t.TempDir(), "identity")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, identityDir, 5, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, identityDir, 5, subsetcopy.Options{
 		IncludeIdentity: true, IncludeProfiles: true, IncludeAttributes: true,
 	})
 	require.NoError(err)
@@ -4513,7 +4514,7 @@ func TestCopySubsetVCardResourcesRequireExplicitOptIn(t *testing.T) {
 
 	// An opaque body carries data classes the structured options gate
 	// separately, so nothing short of its own opt-in may copy it.
-	requireResourcesWithheld := func(name string, options store.CopySubsetOptions) {
+	requireResourcesWithheld := func(name string, options subsetcopy.Options) {
 		dir := filepath.Join(t.TempDir(), name)
 		_, err := store.CopySubsetWithOptions(t.Context(), srcDB, dir, 1, options)
 		require.NoError(err, name)
@@ -4526,22 +4527,22 @@ func TestCopySubsetVCardResourcesRequireExplicitOptIn(t *testing.T) {
 		require.ErrorIs(err, store.ErrVCardResourceNotFound, name)
 		assert.False(testutil.PersonUIDAliasExists(t, subset, "retired-bob"), name)
 	}
-	requireResourcesWithheld("default", store.CopySubsetOptions{})
-	requireResourcesWithheld("profiles", store.CopySubsetOptions{IncludeProfiles: true})
+	requireResourcesWithheld("default", subsetcopy.Options{})
+	requireResourcesWithheld("profiles", subsetcopy.Options{IncludeProfiles: true})
 
 	// Bodies without the profiles they project into is not a subset that
 	// can be built, and the caller must hear that rather than get an
 	// archive with the resources quietly missing.
 	orphanDir := filepath.Join(t.TempDir(), "resources-without-profiles")
 	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, orphanDir, 1,
-		store.CopySubsetOptions{IncludeVCardResources: true})
+		subsetcopy.Options{IncludeVCardResources: true})
 	require.ErrorIs(err, store.ErrSubsetVCardResourcesRequireProfiles)
 	_, statErr := os.Stat(filepath.Join(orphanDir, "msgvault.db"))
 	require.ErrorIs(statErr, os.ErrNotExist,
 		"a refused subset must leave no database behind")
 
 	resourcesDir := filepath.Join(t.TempDir(), "resources")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, resourcesDir, 1, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, resourcesDir, 1, subsetcopy.Options{
 		IncludeProfiles: true, IncludeVCardResources: true,
 	})
 	require.NoError(err)
@@ -4597,7 +4598,7 @@ func TestCopySubsetVCardResourcesFollowProfileBoundary(t *testing.T) {
 	require.NoError(source.Close())
 
 	dstDir := filepath.Join(t.TempDir(), "resources")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 1, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 1, subsetcopy.Options{
 		IncludeProfiles: true, IncludeVCardResources: true,
 	})
 	require.NoError(err)
@@ -4712,7 +4713,7 @@ func TestCopySubsetReleasesVCardMappingsToOwnersLeftBehind(t *testing.T) {
 	require.NoError(source.Close())
 
 	dstDir := filepath.Join(t.TempDir(), "resources")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 1, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 1, subsetcopy.Options{
 		IncludeProfiles: true, IncludeVCardResources: true,
 	})
 	require.NoError(err)
@@ -4775,7 +4776,7 @@ func TestCopySubsetCopiesRelationshipsFromSourcesWithoutResourceColumn(t *testin
 	require.NoError(source.Close())
 
 	dstDir := filepath.Join(t.TempDir(), "dst")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, store.CopySubsetOptions{IncludeProfiles: true})
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, subsetcopy.Options{IncludeProfiles: true})
 	require.NoError(err, "profiles copy from a pre-upgrade source")
 	destination, err := store.Open(filepath.Join(dstDir, "msgvault.db"))
 	require.NoError(err)
@@ -4848,7 +4849,7 @@ func TestCopySubsetReleasesReviewMappingsWhoseAcceptedEdgeWasFiltered(t *testing
 	require.NoError(source.Close())
 
 	dstDir := filepath.Join(t.TempDir(), "resources")
-	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 1, store.CopySubsetOptions{
+	_, err = store.CopySubsetWithOptions(t.Context(), srcDB, dstDir, 1, subsetcopy.Options{
 		IncludeProfiles: true, IncludeVCardResources: true,
 	})
 	require.NoError(err)
