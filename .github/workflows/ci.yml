@@ -290,7 +290,8 @@ jobs:
       - name: Restore Go caches
         uses: $/.github/actions/go-cache-restore
         with:
-          group: linux-checks
+          # Another linter version cannot use the old results, so it needs a key of its own.
+          group: linux-checks-${{ hashFiles('.custom-gcl.yml') }}
           trim: "true"
           extra-path: .git/golangci-lint-cache
 
@@ -1071,7 +1072,8 @@ jobs:
       - name: Restore Go caches
         uses: $/.github/actions/go-cache-restore
         with:
-          group: windows-lint
+          # Another linter version cannot use the old results, so it needs a key of its own.
+          group: windows-lint-${{ hashFiles('.custom-gcl.yml') }}
           trim: "true"
           extra-path: ${{ env.GOLANGCI_LINT_CACHE }}
 
