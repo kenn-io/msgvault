@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-26"
+last_edited: "2026-12-28"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -910,7 +910,7 @@ it and asks for confirmation before building.
 Settings is organized into eight categories: **Overview**, **Appearance**,
 **Search by meaning**, **People**, **Connections**, **Contacts**, **Sources**,
 and **Advanced**. **Appearance** holds theme, density, and default search mode.
-**Search by meaning** has **Turn on** like **Overview**, configures text and visual embeddings, and displays any
+**Search by meaning** has **Turn on** and **Turn off** like **Overview**, configures text and visual embeddings, and displays any
 shared local embedding server recorded for msgvault when no dedicated provider
 is configured. **People** holds **People lookups**, named enrichment providers,
 People sweep profiles, **Fields kept updated** (the fields **Keep this profile

@@ -58,7 +58,7 @@ func (s *Server) handleDisableLocalEmbeddings(w http.ResponseWriter, r *http.Req
 	controller := s.localEmbeddings
 	if controller == nil || s.importsClosed || s.localDisabling {
 		s.importMu.Unlock()
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "unavailable", "Local search setup is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "unavailable", "Search by meaning can't be turned off right now. Try again in a moment.")
 		return
 	}
 	s.localDisabling = true

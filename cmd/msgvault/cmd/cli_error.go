@@ -284,7 +284,7 @@ func hintForAPICode(code string) string {
 	case "draft_not_found":
 		return "check the draft ID returned by 'msgvault draft reply' or 'msgvault draft compose'"
 	case "vector_not_enabled":
-		return "run 'msgvault setup providers' and check 'msgvault embeddings status'"
+		return "choose Turn on beside Search by meaning in Settings, or run 'msgvault setup providers'"
 	case "index_stale", "index_building", "index_scope_mismatch":
 		return "check 'msgvault embeddings status'; build the search index with 'msgvault embeddings build'"
 	case "draft_disabled", "invalid_mailbox":

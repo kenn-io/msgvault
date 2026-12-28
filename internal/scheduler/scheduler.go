@@ -502,7 +502,7 @@ const embedJobName = jobctx.ScheduledEmbeddingLabel
 // continuation behind any waiting work.
 const indexingPassRuntime = 5 * time.Minute
 
-var errEmbeddingOff = errors.New("search by meaning is off")
+var errEmbeddingOff = errors.New("search by meaning is off; choose Turn on in Settings to build its index")
 
 // EmbeddingContext stops a manual build even if it is still waiting for the archive.
 func (s *Scheduler) EmbeddingContext(ctx context.Context) (context.Context, func()) {

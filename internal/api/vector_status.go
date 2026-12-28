@@ -606,6 +606,6 @@ func (s *Server) writeVectorUnavailable(w http.ResponseWriter) {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "index_stale", errMsg)
 	default:
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled",
-			"vector search is not configured on this server")
+			"vector search is off or not configured on this server")
 	}
 }

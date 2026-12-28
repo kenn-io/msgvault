@@ -166,7 +166,7 @@ func testManagedGateWait(t *testing.T, disable bool) {
 	}
 	if disable {
 		require.NoError(t, sched.SetEmbedJob(nil, "", false))
-		require.EqualError(t, <-result, "search by meaning is off")
+		require.EqualError(t, <-result, "search by meaning is off; choose Turn on in Settings to build its index")
 	} else {
 		cancel()
 		require.ErrorIs(t, <-result, context.Canceled)
