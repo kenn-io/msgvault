@@ -58,6 +58,7 @@ func TestAgentReadsThroughMCPSDK(t *testing.T) {
 	owner, err := daemonclient.New(daemonclient.Config{URL: server.URL, APIKey: "owner", AllowInsecure: true})
 	requirements.NoError(err)
 	t.Cleanup(func() { _ = owner.Close() })
+	requirements.NoError(testutil.CheckMessageCodes(t.Context(), st))
 	grant, err := owner.IssueAgentToken(t.Context(), "reader", []string{"search.read", "stats.read", "message.read"}, []int64{src.ID}, nil, nil, time.Time{})
 	requirements.NoError(err)
 	agent, err := daemonclient.New(daemonclient.Config{URL: server.URL, AgentToken: grant.Secret, AllowInsecure: true})

@@ -359,3 +359,121 @@ func testImportAppleLidToPhoneKeepsColdPolicy(t *testing.T, onlyNew bool) {
 	assert.Equal(t, phoneJID, oldConv)
 	assert.Equal(t, "cold", oldTier)
 }
+
+func TestImportPhoneFirstWithLimitKeepsMappedLidColdPolicy(t *testing.T) {
+	const lidJID, phoneJID = "987654321012345@lid", "12025550125@s.whatsapp.net"
+	const tables = `
+		CREATE TABLE jid (_id INTEGER PRIMARY KEY, user TEXT, server TEXT, raw_string TEXT);
+		CREATE TABLE chat (_id INTEGER PRIMARY KEY, jid_row_id INTEGER UNIQUE, hidden INTEGER, subject TEXT, sort_timestamp INTEGER);
+		CREATE TABLE message (_id INTEGER PRIMARY KEY, chat_row_id INTEGER, from_me INTEGER, key_id TEXT, sender_jid_row_id INTEGER, timestamp INTEGER, message_type INTEGER, text_data TEXT, status INTEGER, starred INTEGER);
+		CREATE TABLE message_media (message_row_id INTEGER PRIMARY KEY, mime_type TEXT, media_caption TEXT, file_size INTEGER, file_path TEXT, width INTEGER, height INTEGER, media_duration INTEGER);
+		INSERT INTO jid VALUES (4, '12025550125', 's.whatsapp.net', '12025550125@s.whatsapp.net'), (6, '987654321012345', 'lid', '987654321012345@lid');
+		INSERT INTO chat VALUES (30, 6, 0, NULL, 1000);`
+
+	for _, tc := range []struct {
+		name     string
+		dstFull  bool
+		wantTier string
+	}{
+		{"inherits cold when phone sorts first and hits limit", false, "cold"},
+		{"preserves explicit full on phone chat", true, "full"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			opts := DefaultOptions()
+			opts.Phone = "+12025550123"
+			importBackup := func(rows string, limit int) int64 {
+				path := filepath.Join(t.TempDir(), "msgstore.db")
+				db, err := sql.Open("sqlite3", path)
+				require.NoError(t, err)
+				_, err = db.ExecContext(t.Context(), tables+rows)
+				require.NoError(t, err)
+				require.NoError(t, db.Close())
+				runOpts := opts
+				runOpts.Limit = limit
+				summary, err := NewImporter(st, nil).Import(t.Context(), path, runOpts)
+				require.NoError(t, err)
+				require.Zero(t, summary.Errors)
+				return summary.SourceID
+			}
+
+			source := importBackup(`INSERT INTO message VALUES (100, 30, 0, 'msg-old', 6, 1700000001000, 0, 'first private message', 0, 0);`, 0)
+			require.NoError(t, st.SetConversationPolicyOverride(t.Context(), source, lidJID, conversationpolicy.Cold))
+			if tc.dstFull {
+				_, err := st.EnsureConversationWithTypeContext(t.Context(), source, phoneJID, "direct_chat", "")
+				require.NoError(t, err)
+				require.NoError(t, st.SetConversationPolicyOverride(t.Context(), source, phoneJID, conversationpolicy.Full))
+			}
+
+			// Phone chat (10) sorts ahead of the mapped @lid chat (30) and Limit=1 stops before chat 30 is visited.
+			importBackup(`
+				CREATE TABLE jid_map (lid_row_id INTEGER PRIMARY KEY, jid_row_id INTEGER);
+				INSERT INTO jid_map VALUES (6, 4);
+				INSERT INTO chat VALUES (10, 4, 0, NULL, 5000);
+				INSERT INTO message VALUES (101, 10, 0, 'msg-phone-new', 4, 1700000003000, 0, 'new phone message', 0, 0);
+				INSERT INTO message VALUES (102, 30, 0, 'msg-lid-new', 6, 1700000002000, 0, 'unreached lid message', 0, 0);`, 1)
+
+			conv, tier := whatsappMessageTier(t, st, source, "msg-phone-new")
+			assert.Equal(t, phoneJID, conv)
+			assert.Equal(t, tc.wantTier, tier)
+		})
+	}
+}
+
+func TestImportApplePhoneFirstWithLimitKeepsMappedLidColdPolicy(t *testing.T) {
+	const lidJID, phoneJID = "999999999999999@lid", "15555550102@s.whatsapp.net"
+	for _, tc := range []struct {
+		name     string
+		dstFull  bool
+		wantTier string
+	}{
+		{"inherits cold when phone sorts first and hits limit", false, "cold"},
+		{"preserves explicit full on phone chat", true, "full"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chatPath := filepath.Join(t.TempDir(), "ChatStorage.sqlite")
+			execAppleFixture(t, chatPath, appleFixtureSchema+`
+				INSERT INTO ZWACHATSESSION VALUES
+					(3, '999999999999999@lid', 'LID Test', 0, 700000020);
+				INSERT INTO ZWAMESSAGE VALUES
+					(5, 3, NULL, 'lid-in', 0, 700000004, 'lid prototype text', 0, '999999999999999@lid');
+			`)
+			st := testutil.NewTestStore(t)
+			opts := DefaultOptions()
+			opts.Phone = "+15555550100"
+
+			summary, err := NewImporter(st, nil).Import(t.Context(), chatPath, opts)
+			require.NoError(t, err)
+			require.Zero(t, summary.Errors)
+			require.NoError(t, st.SetConversationPolicyOverride(t.Context(), summary.SourceID, lidJID, conversationpolicy.Cold))
+			if tc.dstFull {
+				_, err := st.EnsureConversationWithTypeContext(t.Context(), summary.SourceID, phoneJID, "direct_chat", "")
+				require.NoError(t, err)
+				require.NoError(t, st.SetConversationPolicyOverride(t.Context(), summary.SourceID, phoneJID, conversationpolicy.Full))
+			}
+
+			// Add LID.sqlite and a phone chat session that sorts ahead of the @lid chat session.
+			createAppleLIDFixture(t, filepath.Dir(chatPath))
+			db, err := sql.Open("sqlite3", chatPath)
+			require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), `
+				INSERT INTO ZWACHATSESSION VALUES
+					(1, '15555550102@s.whatsapp.net', 'Phone Test', 0, 700000050);
+				INSERT INTO ZWAMESSAGE VALUES
+					(12, 1, NULL, 'phone-in-new', 0, 700000050, 'new phone text', 0, '15555550102@s.whatsapp.net'),
+					(13, 3, NULL, 'lid-in-new', 0, 700000025, 'unreached lid text', 0, '999999999999999@lid');
+			`)
+			require.NoError(t, err)
+			require.NoError(t, db.Close())
+
+			opts.Limit = 1
+			summary2, err := NewImporter(st, nil).Import(t.Context(), chatPath, opts)
+			require.NoError(t, err)
+			require.Zero(t, summary2.Errors)
+
+			conv, tier := whatsappMessageTier(t, st, summary.SourceID, "phone-in-new")
+			assert.Equal(t, phoneJID, conv)
+			assert.Equal(t, tc.wantTier, tier)
+		})
+	}
+}

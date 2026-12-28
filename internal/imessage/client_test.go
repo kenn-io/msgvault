@@ -1732,13 +1732,16 @@ func TestImportRenamedChatGUIDKeepsColdPolicy(t *testing.T) {
 		newGUID = "any;-;+15555550102"
 	)
 	for _, tc := range []struct {
-		name           string
-		saved, resumed bool
+		name                           string
+		saved, resumed, after, dstFull bool
 	}{
-		{"saved", true, false},
-		{"configured", false, false},
-		{"saved, resumed", true, true},
-		{"configured, resumed", false, true},
+		{"saved", true, false, false, false},
+		{"configured", false, false, false, false},
+		{"saved, resumed", true, true, false, false},
+		{"configured, resumed", false, true, false, false},
+		{"saved, date filtered", true, false, true, false},
+		{"configured, date filtered", false, false, true, false},
+		{"date filtered preserves explicit full", true, false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, db := testutil.NewIMessageChatDB(t)
@@ -1791,13 +1794,26 @@ func TestImportRenamedChatGUIDKeepsColdPolicy(t *testing.T) {
 			`, newGUID)
 			require.NoError(t, err)
 
-			client2, err := NewClient(t.Context(), path)
+			if tc.dstFull {
+				_, err = st.EnsureConversationWithTypeContext(t.Context(), src.ID, newGUID, "direct_chat", "")
+				require.NoError(t, err)
+				require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, newGUID, conversationpolicy.Full))
+			}
+
+			var clientOpts []ClientOption
+			if tc.after {
+				// Message 1 is at 725760000s after Apple epoch (2001-01-01); message 3 is 60s later.
+				clientOpts = append(clientOpts, WithAfterDate(time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC).Add(725760045*time.Second)))
+			}
+			client2, err := NewClient(t.Context(), path, clientOpts...)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = client2.Close() })
 			wantConv1 := newGUID
+			if tc.resumed || tc.after {
+				wantConv1 = oldGUID
+			}
 			if tc.resumed {
 				client2.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
-				wantConv1 = oldGUID
 			}
 			_, err = client2.Import(t.Context(), st, src.ID)
 			require.NoError(t, err)
@@ -1815,19 +1831,23 @@ func TestImportRenamedChatGUIDKeepsColdPolicy(t *testing.T) {
 				return convKey, tier
 			}
 
+			wantTier2 := "cold"
+			if tc.dstFull {
+				wantTier2 = "full"
+			}
 			conv1, tier1 := tierOf("1")
 			conv2, tier2 := tierOf("3")
 			assert.Equal(t, wantConv1, conv1)
 			assert.Equal(t, newGUID, conv2)
 			assert.Equal(t, "cold", tier1)
-			assert.Equal(t, "cold", tier2)
+			assert.Equal(t, wantTier2, tier2)
 
 			_, err = st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
 			require.NoError(t, err)
 			_, tier1After := tierOf("1")
 			_, tier2After := tierOf("3")
 			assert.Equal(t, "cold", tier1After)
-			assert.Equal(t, "cold", tier2After)
+			assert.Equal(t, wantTier2, tier2After)
 		})
 	}
 }

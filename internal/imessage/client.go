@@ -1013,10 +1013,10 @@ func marshalMessageRaw(msg *messageRow, body string) ([]byte, error) {
 // renamed. A resumed import does not read the older messages again, so the
 // newest archived one shows which conversation the chat had before. Reactions
 // and other events are not archived as messages, so it can be some rows back.
-func (c *Client) keepRenamedChatExcluded(ctx context.Context, s *store.Store, sourceID, chatROWID, convID int64) error {
+func (c *Client) keepRenamedChatExcluded(ctx context.Context, s *store.Store, sourceID, chatROWID, maxROWID, convID int64) error {
 	rows, err := c.db.QueryContext(ctx,
 		`SELECT message_id FROM chat_message_join WHERE chat_id = ? AND message_id <= ? ORDER BY message_id DESC`,
-		chatROWID, c.afterROWID)
+		chatROWID, maxROWID)
 	if err != nil {
 		return fmt.Errorf("find earlier messages of chat %d: %w", chatROWID, err)
 	}
@@ -1095,9 +1095,15 @@ func (c *Client) ensureConversation(
 	if err != nil {
 		return 0, false, err
 	}
-	if c.afterROWID > 0 && msg.ChatROWID != nil {
-		if err := c.keepRenamedChatExcluded(ctx, s, sourceID, *msg.ChatROWID, convID); err != nil {
-			return 0, false, err
+	if msg.ChatROWID != nil {
+		bound := c.afterROWID
+		if bound == 0 && msg.ROWID > 1 {
+			bound = msg.ROWID - 1
+		}
+		if bound > 0 {
+			if err := c.keepRenamedChatExcluded(ctx, s, sourceID, *msg.ChatROWID, bound, convID); err != nil {
+				return 0, false, err
+			}
 		}
 	}
 	// Purge trusts the stored roster size, so refresh it for every chat the run sees.

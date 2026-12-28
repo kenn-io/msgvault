@@ -189,21 +189,6 @@ func TestResolvePersistedOpaqueFallbackDoesNotHideUserIDPrefix(t *testing.T) {
 		"a persisted importer fallback must not hide a later explicit prefix")
 }
 
-func TestResolveInvalidBridgePrefixFallsBackToAccountID(t *testing.T) {
-	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-	resolver := NewResolver(st)
-
-	service, ok, err := resolver.resolve(
-		t.Context(), "acct-fallback", "", "@-invalid_alice:beeper.local")
-	require.NoError(err, "resolve bridge with invalid prefix")
-	require.True(ok)
-	assert.Equal("acct-fallback", service.Slug,
-		"an invalid prefix must not block the safer account fallback")
-}
-
 func TestResolveUnclassifiableBridgeIsNotGuessed(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

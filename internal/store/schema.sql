@@ -4668,3 +4668,14 @@ CREATE TABLE IF NOT EXISTS delivery_policy_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_delivery_policy_audit_latest
     ON delivery_policy_audit(person_uid, scope, revision DESC);
+
+-- Whether a message contains a sign-in code, for searches by agents that may not
+-- see codes. A result counts only while content_changed_at is that of the
+-- message. NULL marks a message to check again after a change that does not move
+-- that stamp.
+CREATE TABLE IF NOT EXISTS message_code_checks (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    has_code BOOLEAN NOT NULL DEFAULT TRUE,
+    content_changed_at DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_message_code_checks_pending ON message_code_checks(message_id) WHERE content_changed_at IS NULL;

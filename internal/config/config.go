@@ -1413,8 +1413,15 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		}
 	}
 	cfg.Backup.Repo = expandPath(cfg.Backup.Repo)
+	for i := range cfg.SynctechSMS.Sources {
+		cfg.SynctechSMS.Sources[i].Path = expandPath(cfg.SynctechSMS.Sources[i].Path)
+	}
 	for i := range cfg.Hex {
-		cfg.Hex[i].MeetingsDir = expandPath(cfg.Hex[i].MeetingsDir)
+		dir, err := absoluteHexDir(cfg.Hex[i].MeetingsDir, cfg.HomeDir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve Hex meetings_dir: %w", err)
+		}
+		cfg.Hex[i].resolvedMeetingsDir = dir
 	}
 	for i := range cfg.Muesli {
 		cfg.Muesli[i].DBPath = expandPath(cfg.Muesli[i].DBPath)
@@ -1425,6 +1432,18 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		app.ServiceAccountKey = expandPath(app.ServiceAccountKey)
 		cfg.OAuth.Apps[name] = app
 	}
+
+	// Resolve relative database paths against the absolute config directory
+	// regardless of --home or working directory, so each run opens the same
+	// archive and Save() does not rewrite a relative path twice.
+	configDir := cfg.HomeDir
+	if path != "" {
+		configDir = filepath.Dir(path)
+	}
+	if absDir, err := filepath.Abs(configDir); err == nil {
+		configDir = absDir
+	}
+	cfg.Data.DatabaseURL = resolveDatabaseURL(cfg.Data.DatabaseURL, configDir)
 
 	// When --config is used, resolve relative paths against the config file's
 	// directory so behavior doesn't depend on the working directory.
@@ -1442,9 +1461,6 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 			cfg.WhatsAppApple[i].Path = resolveRelative(cfg.WhatsAppApple[i].Path, cfg.HomeDir)
 		}
 		cfg.Backup.Repo = resolveRelative(cfg.Backup.Repo, cfg.HomeDir)
-		for i := range cfg.Hex {
-			cfg.Hex[i].MeetingsDir = resolveRelative(cfg.Hex[i].MeetingsDir, cfg.HomeDir)
-		}
 		for i := range cfg.Muesli {
 			cfg.Muesli[i].DBPath = resolveRelative(cfg.Muesli[i].DBPath, cfg.HomeDir)
 			cfg.Muesli[i].ContactsPath = resolveRelative(cfg.Muesli[i].ContactsPath, cfg.HomeDir)
@@ -3175,6 +3191,15 @@ func resolveRelative(path, base string) string {
 		return path
 	}
 	return filepath.Join(base, path)
+}
+
+// resolveDatabaseURL expands ~ in a SQLite file path and joins a relative one
+// with base. Connection URLs, file: URIs, and :memory: are returned unchanged.
+func resolveDatabaseURL(dsn, base string) string {
+	if strings.Contains(dsn, "://") || strings.HasPrefix(dsn, "file:") || strings.HasPrefix(dsn, ":memory:") {
+		return dsn
+	}
+	return resolveRelative(expandPath(dsn), base)
 }
 
 // expandPath expands ~ to the user's home directory.

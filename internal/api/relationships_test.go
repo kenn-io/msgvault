@@ -989,9 +989,7 @@ func TestRelationshipsRejectsOutOfRangeLimit(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
-	srv := newTestServerWithEngine(t, newRelationshipsDuckDBFixture(t, now))
-
+	srv := newTestServerWithEngine(t, &querytest.MockEngine{})
 	response := postExploreJSON(t, srv, "/api/v1/relationships", fmt.Sprintf(`{"limit":%d}`, exploreMaxLimit+1))
 	require.Equal(http.StatusBadRequest, response.Code, response.Body.String())
 	assert.Contains(response.Body.String(), "invalid_limit")

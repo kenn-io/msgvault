@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-24"
+last_edited: "2026-12-27"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -91,8 +91,10 @@ msgvault loops reopen 4521
 
 `list` prints **Waiting on you** and **Waiting on them** sections, oldest first,
 showing the age, person, subject, and message ID for each loop. It adds a note
-when `--limit` cuts the list, when it cannot read stored messages, or when more
-history remains. The daemon keeps checking in the background and reuses
+when `--limit` cuts the list, when it cannot read stored messages, when more
+history remains, when
+[accounts are behind](usage/open-loops.md#accounts-that-are-behind), or when it
+cannot check that. The daemon keeps checking in the background and reuses
 completed work on later requests, while JSON output sets `coverage_incomplete`.
 If the daemon stops or its background pass times out, a later incomplete request
 starts another pass. When nothing is open, `list` prints `No open loops.` If you
@@ -165,10 +167,6 @@ token permissions, and MCP tool names stay unchanged.
 New CLI clients keep sending the existing flat wire names to daemons so they
 work with older daemons. New daemons accept both flat and grouped command paths
 before authorization and dispatch.
-
-The legacy `import <path> --type whatsapp` form still works. If the relative
-path matches a format subcommand name, write `./whatsapp` instead of `whatsapp`
-so Cobra does not select the `whatsapp` subcommand.
 
 ## Error recovery and exit codes
 
@@ -2599,7 +2597,7 @@ msgvault sync-beeper --full
 | Flag | Default | Description |
 |---|---|---|
 | `--account` | all registered | Beeper accountID to sync (repeatable) |
-| `--limit` | `0` | Max messages per chat this run (0 = no limit; limited backfills resume next run) |
+| `--limit` | `0` | Max messages per chat this run, checked after each page of about 20 (0 = no limit; limited chats resume next run) |
 | `--full` | `false` | Ignore stored cursors and re-fetch every message (repairs rows in place) |
 | `--no-media` | `false` | Skip attachment downloads for this run |
 
@@ -3021,7 +3019,7 @@ msgvault calendar conflicts <calendar-id> --account <name|email> --from <start> 
 | `--add-attendee` | Update | Add guest emails while preserving existing guests and RSVP state; cannot combine with `--attendees` |
 | `--rrule` | Create/update | Repeatable RRULE; explicit empty clears recurrence |
 | `--reminder` | Create/update | Repeatable `popup:minutes` or `email:minutes` (0–40320, at most five); `default` or `none` cannot combine with overrides |
-| `--scope` | Update/delete/respond | `single` (default), `all`, or `future`; future supports update/delete only |
+| `--scope` | Update/delete/respond | `single` (default), `all`, or `future`; future supports update/delete only. With `all`, `--from` and `--to` on the date of the selected occurrence [change the time of every meeting](usage/calendar.md#control-events) and keep the first date of the series |
 | `--original-start` | Update/delete/respond | Original occurrence start, RFC3339 or all-day date; required for single on a series ID and future edits |
 | `--destination` | Move | Required calendar ID or configured alias; standalone events only |
 | `--status` | Respond | Required self RSVP: `accepted`, `declined`, or `tentative` |
@@ -3135,7 +3133,8 @@ that can cause network requests during email imports.
 
 ## import-mbox
 
-Import a local MBOX archive into msgvault.
+Import a local MBOX archive into msgvault. If a message is unreadable or too
+large, msgvault imports the remaining messages, prints the error count, and exits 1.
 
 ```bash
 msgvault import-mbox <identifier> <export-file>
@@ -3215,6 +3214,8 @@ Messages larger than 128 MiB fail with an error and stay unimported.
 
 Import Apple Mail `.emlx` files into msgvault. You can auto-discover accounts
 from macOS `Accounts4.sqlite` or pass explicit arguments.
+
+If any files fail, msgvault keeps the messages it imported and exits 1.
 
 ```bash
 # Auto-discover accounts (reads ~/Library/Accounts/Accounts4.sqlite)
@@ -4693,8 +4694,8 @@ msgvault verify <email> [flags]
 Sample verification checks for nonempty raw MIME that can be decoded and parsed.
 Empty, missing, unreadable, or unparseable samples count toward `sample_errors`
 instead of `sample_verified`. Raw MIME coverage counts stored rows without
-certifying their contents. Sample errors show up in the summary and do not by
-themselves cause a nonzero exit status.
+certifying their contents. `verify` exits 1 if a sampled copy is missing, empty,
+or unreadable. Malformed MIME alone does not change the exit status.
 
 ---
 
@@ -6376,7 +6377,9 @@ backend must support orphan pruning.
 Build, inspect, and search the optional visual attachment index. When search by
 meaning is enabled and [`[vector.multimodal]`](configuration.md#vectormultimodal)
 is otherwise unconfigured (and does not set `enabled = false`), built-in local
-photo search runs automatically on schedule without a separate consent command.
+photo search needs no separate consent command. Your first `multimodal search`
+or `multimodal build` downloads its models, about 650 MB. New photos are then
+indexed on schedule.
 Hosted providers (`voyage`, `kit`, `vertex`) require `[vector.multimodal]`
 configuration and explicit consent via `multimodal build --yes`; Voyage also
 requires a probed capability manifest. See
@@ -6385,7 +6388,7 @@ requires a probed capability manifest. See
 | Subcommand | Purpose |
 |---|---|
 | `probe --seeds <dir> --output <file> --yes` | Send synthetic fixtures to Voyage and write a capability manifest. `--output` (alias `--out`) requires a new file path. `--fixtures` keeps the generated fixtures instead of using a temporary directory. |
-| `build [--yes]` | Build the visual index. Hosted providers require `--yes`, which records consent for the configured generation. |
+| `build [--yes]` | Build the visual index. Hosted providers require `--yes`, which records consent for the configured generation. If the built-in models are missing, the command reports the download size and exits with an error. The daemon downloads the models and indexes photos in the background. |
 | `resume` | Continue a consented build. |
 | `status [--json]` | Report generation state and coverage. |
 | `retry --message <id> --hash <sha256>` | Retry one attachment occurrence. |

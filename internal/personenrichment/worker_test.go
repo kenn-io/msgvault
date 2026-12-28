@@ -519,7 +519,7 @@ func TestWorkerSuppressesBeforeCredentialLookupOrProviderConstruction(t *testing
 		personenrichment.SuppressionPublicProfileURL, []string{"https://profiles.example.test/worker-person"})
 	requirements.NoError(err)
 	digest := f.hasher.Digest(f.profile.ProviderNamespace, normalized.Class, normalized.NormalizationVersion, normalized.Value)
-	requirements.NoError(f.store.InsertPersonEnrichmentSuppressionsContext(t.Context(), []store.PersonEnrichmentSuppressionInput{{
+	requirements.NoError(f.store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID, []store.PersonEnrichmentSuppressionInput{{
 		ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
 		NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID, Digest: digest.Digest,
 		Reason: store.PersonEnrichmentSuppressionOptOut, Actor: "test",
@@ -734,7 +734,7 @@ func TestWorkerDoesNotStartProviderAfterAuthorityRemovalCommits(t *testing.T) {
 				digest := f.hasher.Digest(f.profile.ProviderNamespace, normalized.Class,
 					normalized.NormalizationVersion, normalized.Value)
 				remove = func() error {
-					return f.store.InsertPersonEnrichmentSuppressionsContext(t.Context(),
+					return f.store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
 						[]store.PersonEnrichmentSuppressionInput{{
 							ProviderNamespace:    digest.ProviderNamespace,
 							IdentifierClass:      digest.IdentifierClass,
@@ -751,7 +751,7 @@ func TestWorkerDoesNotStartProviderAfterAuthorityRemovalCommits(t *testing.T) {
 				digest := f.hasher.Digest(f.profile.ProviderNamespace, normalized.Class,
 					normalized.NormalizationVersion, normalized.Value)
 				remove = func() error {
-					return f.store.InsertPersonEnrichmentSuppressionsContext(t.Context(),
+					return f.store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
 						[]store.PersonEnrichmentSuppressionInput{{
 							ProviderNamespace:    digest.ProviderNamespace,
 							IdentifierClass:      digest.IdentifierClass,
@@ -864,7 +864,7 @@ func TestWorkerAuthorizedDispatchPreventsConcurrentAuthorityMutation(t *testing.
 				digest := f.hasher.Digest(f.profile.ProviderNamespace, normalized.Class,
 					normalized.NormalizationVersion, normalized.Value)
 				mutate = func() error {
-					return f.store.InsertPersonEnrichmentSuppressionsContext(t.Context(),
+					return f.store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
 						[]store.PersonEnrichmentSuppressionInput{{
 							ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
 							NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID,
@@ -1589,6 +1589,7 @@ type renewAfterSave struct {
 
 	releasing atomic.Bool
 	stale     chan struct{}
+	staleOnce sync.Once
 }
 
 func (s *renewAfterSave) RenewLease(
@@ -1597,7 +1598,10 @@ func (s *renewAfterSave) RenewLease(
 	err := s.WorkStore.RenewLease(ctx, token, until)
 	// An earlier stale renewal overlaps BeginAttempt and is retried.
 	if errors.Is(err, store.ErrStaleLease) && s.releasing.Load() {
-		context.AfterFunc(ctx, func() { close(s.stale) })
+		// Retrying with a newly bound token can observe another stale lease.
+		s.staleOnce.Do(func() {
+			context.AfterFunc(ctx, func() { close(s.stale) })
+		})
 	}
 	return err
 }
@@ -2484,7 +2488,7 @@ func TestWorkerAsyncPollFencesConsentAndRechecksReturnedSuppression(t *testing.T
 	insertDisclosedSuppression := func(f *workerFixture) error {
 		digest := f.hasher.Digest(f.profile.ProviderNamespace, disclosed.Class,
 			disclosed.NormalizationVersion, disclosed.Value)
-		return f.store.InsertPersonEnrichmentSuppressionsContext(t.Context(),
+		return f.store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
 			[]store.PersonEnrichmentSuppressionInput{{
 				ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
 				NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID, Digest: digest.Digest,
@@ -2540,7 +2544,7 @@ func TestWorkerAsyncPollFencesConsentAndRechecksReturnedSuppression(t *testing.T
 					return err
 				}
 				digest := f.hasher.Digest(f.profile.ProviderNamespace, normalized.Class, normalized.NormalizationVersion, normalized.Value)
-				return f.store.InsertPersonEnrichmentSuppressionsContext(t.Context(), []store.PersonEnrichmentSuppressionInput{{
+				return f.store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID, []store.PersonEnrichmentSuppressionInput{{
 					ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
 					NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID, Digest: digest.Digest,
 					Reason: store.PersonEnrichmentSuppressionOptOut, Actor: "test",

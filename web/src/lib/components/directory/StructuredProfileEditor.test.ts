@@ -96,6 +96,33 @@ describe('StructuredProfileEditor', () => {
   });
 
   it.each([
+    { edit: 'the number changes', label: 'Contact value', value: '+15550199', number: '+15550199', uri: undefined },
+    { edit: 'only the service changes', label: 'Service', value: 'whatsapp', number: '+15550100', uri: 'tel:+15550100' },
+  ])('sends a contact link for the saved value when $edit', async ({ label, value, number, uri }) => {
+    const { controller, requests } = requestHarness();
+    const current = {
+      person_id: 7,
+      address_kind: 'phone',
+      original_value: '+15550100',
+      identity_key: 'old-phone-key', normalized_value: '+15550100',
+      normalization: 'phone',
+      normalization_version: 1,
+      service_slug: 'signal',
+      uri: 'tel:+15550100',
+      envelope: { id: 12, ordinal: 2, source: 'carddav_import', created_at: when, updated_at: when, vcard: {} },
+    } satisfies PersonContactPoint;
+    render(StructuredProfileEditor, { controller, section: 'contact_points', current });
+
+    await fireEvent.input(screen.getByLabelText(label), { target: { value } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save contact point' }));
+
+    await waitFor(() => expect(requests).toHaveLength(1));
+    const body = (await requests[0]!.clone().json()) as { contact_points: { add: Array<Record<string, unknown>> } };
+    expect(body.contact_points.add[0]).toMatchObject({ original_value: number });
+    expect(body.contact_points.add[0]!.uri).toBe(uri);
+  });
+
+  it.each([
     {
       section: 'names' as const,
       label: 'Formatted name',
@@ -425,7 +452,6 @@ describe('StructuredProfileEditor', () => {
               service_slug: 'slack',
               scope_kind: 'workspace',
               scope_value: 'T-SYNTHETIC',
-              uri: 'https://example.test/alice',
               envelope: { source: 'user', ordinal: 4 },
             },
           ],

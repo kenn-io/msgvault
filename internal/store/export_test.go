@@ -19,6 +19,12 @@ func DBPathForTest(s *Store) string {
 	return s.dbPath
 }
 
+// RefreshPhoneSenderFTSPagesForTest is RefreshPhoneSenderFTSContext with a
+// small page.
+func RefreshPhoneSenderFTSPagesForTest(ctx context.Context, s *Store, phone, messageType string, pageSize int) error {
+	return s.refreshPhoneSenderFTSPages(ctx, phone, messageType, pageSize)
+}
+
 var pgTestStore func(*testing.T) *Store
 
 // SetPGTestStoreForTest lets package store_test provide testutil's clone fixture,
@@ -470,6 +476,14 @@ func LastSuccessfulSyncQueryForTest(filterByType bool) string {
 // ApplyAcceptedIdentityMatchSnapshotForTest applies a previously read candidate.
 func (s *Store) ApplyAcceptedIdentityMatchSnapshotForTest(ctx context.Context, candidate *IdentityMatchCandidate, actor string) error {
 	_, _, _, err := s.applyAcceptedIdentityMatchCandidateContext(ctx, candidate, actor) //nolint:dogsled // This helper exposes only the error.
+	return err
+}
+
+// RemoveSource removes a source the way production does, for tests that do not
+// need the sync and packed-attachment results. testutil has the same helper for
+// other packages.
+func (s *Store) RemoveSource(sourceID int64) error {
+	_, _, err := s.RemoveSourceSerialized(context.Background(), sourceID)
 	return err
 }
 

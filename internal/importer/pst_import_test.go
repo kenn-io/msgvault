@@ -83,7 +83,7 @@ func TestImportPst_RequiresIdentifier(t *testing.T) {
 	_, err := ImportPst(t.Context(), st, "any.pst", PstImportOptions{
 		Identifier: "",
 	})
-	require.Error(t, err, "expected error for empty identifier")
+	require.ErrorContains(t, err, "identifier is required")
 }
 
 // TestPstCheckpoint_RoundTrip verifies that savePstCheckpoint stores a checkpoint

@@ -378,10 +378,10 @@ func TestCardDAVInferenceMigrationV2AllowsRepairOfMalformedCurrentInferredAddres
 	require.NoError(err)
 	_, err = st.db.Exec(`UPDATE person_addresses SET extended_components = ? WHERE id = ?`, "apartment\rline", address.Envelope.ID)
 	require.NoError(err)
-	addresses, err := st.ListPersonAddressesContext(t.Context(), personID, true)
+	profile, err := st.GetPersonProfileContext(t.Context(), personID)
 	require.NoError(err)
-	require.Len(addresses, 1)
-	_, _, err = addresses[0].VCardProjection()
+	require.Len(profile.Addresses, 1)
+	_, _, err = profile.Addresses[0].VCardProjection()
 	require.Error(err, "publication projection must still reject malformed stored values")
 
 	_, err = st.db.Exec(`DELETE FROM applied_migrations WHERE name = ?`, migrationCardDAVInferenceExportStateV2)

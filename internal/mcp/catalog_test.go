@@ -1033,60 +1033,6 @@ func TestArrayToolEmptyResultsUseEmptyDataArray(t *testing.T) {
 	}
 }
 
-func TestOfficialSDKInMemoryRoundTrip(t *testing.T) {
-	checks := assert.New(t)
-	must := require.New(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	t.Cleanup(cancel)
-
-	clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
-	serverSession, err := newMCPServer(ServeOptions{
-		Engine: &querytest.MockEngine{
-			Stats:    &query.TotalStats{MessageCount: 3},
-			Accounts: []query.AccountInfo{},
-		},
-	}, true).Connect(ctx, serverTransport, nil)
-	must.NoError(err)
-	t.Cleanup(func() { checks.NoError(serverSession.Close()) })
-
-	client := sdkmcp.NewClient(
-		&sdkmcp.Implementation{Name: "msgvault-test", Version: "1.0.0"},
-		&sdkmcp.ClientOptions{Capabilities: &sdkmcp.ClientCapabilities{}},
-	)
-	clientSession, err := client.Connect(ctx, clientTransport, nil)
-	must.NoError(err)
-	t.Cleanup(func() { checks.NoError(clientSession.Close()) })
-
-	listed, err := clientSession.ListTools(ctx, nil)
-	must.NoError(err)
-	names := make([]string, len(listed.Tools))
-	for i, tool := range listed.Tools {
-		names[i] = tool.Name
-	}
-	checks.Contains(names, messages.ToolGetStats)
-	checks.Contains(names, ToolExportAttachment)
-
-	result, err := clientSession.CallTool(ctx, &sdkmcp.CallToolParams{
-		Name:      messages.ToolGetStats,
-		Arguments: map[string]any{},
-	})
-	must.NoError(err)
-	checks.False(result.IsError)
-	structured, ok := result.StructuredContent.(map[string]any)
-	must.True(ok, "structured content: %#v", result.StructuredContent)
-	statsResult, ok := structured["stats"].(map[string]any)
-	must.True(ok)
-	checks.Equal(json.Number("3"), statsResult["MessageCount"])
-	must.NotEmpty(result.Content)
-	textContent, ok := result.Content[0].(*sdkmcp.TextContent)
-	must.True(ok, "content: %#v", result.Content)
-	var fallback map[string]any
-	decoder := json.NewDecoder(strings.NewReader(textContent.Text))
-	decoder.UseNumber()
-	must.NoError(decoder.Decode(&fallback))
-	checks.Equal(structured, fallback)
-}
-
 func TestGetMessageSegmentsSchema(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

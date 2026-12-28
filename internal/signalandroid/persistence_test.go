@@ -430,6 +430,9 @@ func TestRerunPreservesGroupRecipients(t *testing.T) {
 				require.NoError(err)
 				assert.Equal(int64(1), summary.Errors)
 				assert.Zero(countRows(t, st, `SELECT COUNT(*) FROM messages`), "leave the chat's messages unarchived until its roster can be read")
+				_, items := testutil.LatestImportErrors(t, st, summary.SourceID)
+				require.Len(items, 1)
+				assert.Contains(items[0], "Example Group: query group membership:")
 				changeFixture(t, dir, `ALTER TABLE unreadable_membership RENAME TO group_membership`)
 			case "changed membership":
 				changeFixture(t, dir,

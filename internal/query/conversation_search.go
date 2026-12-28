@@ -42,7 +42,7 @@ type ConversationSearcher interface {
 func (e *SQLiteEngine) SearchConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
 	return e.withConversationSnapshot(ctx, func(ctx context.Context) (*SearchFastResult, error) {
 		conditions, args, join := e.buildSearchQueryParts(ctx, q)
-		conditions, args = e.appendIncomingScope(ctx, conditions, args)
+		conditions, args = e.appendSearchScope(ctx, conditions, args, q)
 		terms := q.TextTerms
 		if q.HasOR() {
 			// Branches match independently, with no shared FTS score.

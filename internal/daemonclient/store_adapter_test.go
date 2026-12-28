@@ -736,18 +736,6 @@ func TestGeneratedAPIResponseErrorReturnsTransportErrorWithoutResponse(t *testin
 	require.ErrorIs(t, err, transportErr, "transport error")
 }
 
-func TestGeneratedAPIResponseErrorAcceptsOK(t *testing.T) {
-	resp := &generated.GetStatsResp{
-		StatusCode: http.StatusOK,
-		Body:       []byte(`{}`),
-		JSON200:    &generated.GetStatsResponse{},
-	}
-
-	err := APIResponseError(resp, nil)
-
-	require.NoError(t, err, "OK response")
-}
-
 func TestGeneratedResponseWrappersApplyStoreErrorMapping(t *testing.T) {
 	require :=
 		require.

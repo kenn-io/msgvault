@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.kenn.io/kit/embedlocal"
@@ -181,11 +182,34 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 		return
 	}
 	cfg, logger := state.cfg, state.logger
+	builtin, _ := vf.Visual.Provider.(*visual.BuiltinProvider)
+	if err := registerVisualJob(sched, vf.Visual, cfg); err != nil {
+		logger.Error("register multimodal job failed", "error", err)
+	}
+	setup := builtinVisualSetup(apiServer, sched, builtin, logger)
 	searchService, searchErr := visual.NewSearchService(s, vf.Visual.Provider, vf.Visual.Backend,
 		cfg.Vector.Multimodal.ImageQueriesEnabled())
 	if searchErr == nil {
 		searchService.ExpectFingerprint(vf.Visual.Generation.Fingerprint)
 		searchService.SetScopeCheck(vf.Visual.ScopeCheck)
+		if builtin != nil {
+			searchService.SetSetup(func(ctx context.Context) error {
+				generation, err := vf.Visual.Archive.GetVisualGeneration(ctx, vf.Visual.Generation.ID)
+				if err != nil {
+					return err
+				}
+				if generation.State == store.VisualGenerationRetired {
+					return visual.ErrSearchNotReady
+				}
+				if err := setup(ctx, "Search again once ready."); err != nil {
+					return err
+				}
+				if _, err := sched.StartJob("multimodal-attachments", false); err != nil {
+					return err
+				}
+				return visual.SetupError("Indexing photos. Search again once ready.")
+			})
+		}
 	}
 	if searchErr != nil {
 		logger.Error("configure multimodal search failed", "error", searchErr)
@@ -193,6 +217,14 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 		apiServer.SetVisualSearch(searchService)
 	}
 	build := func(runCtx context.Context, scope operations.PassScope) error {
+		if builtin != nil {
+			if _, err := currentVisualGeneration(runCtx, vf.Visual); err != nil {
+				return err
+			}
+			if err := setup(runCtx, "Photos are indexed once the download finishes."); err != nil {
+				return err
+			}
+		}
 		return runVisualOperation(runCtx, vf.Visual, scope, func(ctx context.Context) (visual.WorkerResult, error) {
 			if err := vf.Visual.Archive.ConsentVisualGeneration(
 				ctx, vf.Visual.Generation.ID, vf.Visual.PolicyFingerprint); err != nil {
@@ -248,24 +280,57 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 		}
 		return vf.Visual.Backend.DeleteTokens(retireCtx, visualTokens)
 	})
-	if err := registerVisualJob(sched, vf.Visual, cfg); err != nil {
-		logger.Error("register multimodal job failed", "error", err)
+}
+
+// builtinVisualSetup returns nil when the caller can index immediately. While
+// models download, its message ends with what the caller should expect next.
+func builtinVisualSetup(server *api.Server, sched *scheduler.Scheduler, builtin *visual.BuiltinProvider, logger *slog.Logger) func(context.Context, string) error {
+	var pending atomic.Bool
+	return func(ctx context.Context, next string) error {
+		if err := builtin.Connect(ctx); !errors.Is(err, visual.ErrModelsMissing) {
+			return err
+		}
+		message := "Downloading photo models (about 650 MB). "
+		if builtin.DownloadFailed() {
+			message = "The last photo model download failed. Trying again (about 650 MB). "
+		}
+		if pending.CompareAndSwap(false, true) && !server.StartPhotoDownload(func(ctx context.Context) {
+			defer pending.Store(false)
+			if err := builtin.Download(ctx); err != nil {
+				logger.Error("download photo models failed", "error", err)
+				return
+			}
+			if _, err := sched.StartJob("multimodal-attachments", false); err != nil {
+				logger.Error("start photo indexing failed", "error", err)
+			}
+		}) {
+			return visual.ErrSearchNotReady
+		}
+		return visual.SetupError(message + next)
 	}
+}
+
+func currentVisualGeneration(ctx context.Context, vf *visualFeatures) (store.VisualGeneration, error) {
+	generation, err := vf.Archive.GetVisualGeneration(ctx, vf.Generation.ID)
+	if err != nil {
+		return store.VisualGeneration{}, err
+	}
+	// A retired generation is never revisited: letting the installed resume
+	// and retry callbacks run against it would repopulate vectors that
+	// activation can never expose and upload media for nothing.
+	if generation.State != store.VisualGenerationBuilding && generation.State != store.VisualGenerationActive {
+		return store.VisualGeneration{}, errors.New("the configured visual generation is retired; restart the daemon to begin a new build")
+	}
+	return generation, nil
 }
 
 // requireVisualConsent verifies durable hosted-processing consent AND that it
 // was recorded against the docbank policy fingerprint of the manifest now in
 // force. A re-probed manifest changes the fingerprint and needs new consent.
 func requireVisualConsent(ctx context.Context, vf *visualFeatures) error {
-	generation, err := vf.Archive.GetVisualGeneration(ctx, vf.Generation.ID)
+	generation, err := currentVisualGeneration(ctx, vf)
 	if err != nil {
 		return err
-	}
-	// A retired generation is never revisited: letting the installed resume
-	// and retry callbacks run against it would repopulate vectors that
-	// activation can never expose and upload media for nothing.
-	if generation.State != store.VisualGenerationBuilding && generation.State != store.VisualGenerationActive {
-		return errors.New("the configured visual generation is retired; restart the daemon to begin a new build")
 	}
 	if !generation.Consented {
 		return errors.New("visual generation requires explicit hosted-processing consent")
@@ -503,7 +568,11 @@ func registerVisualJob(sched *scheduler.Scheduler, vf *visualFeatures, cfg *conf
 			return err
 		}
 		if builtin, ok := vf.Provider.(*visual.BuiltinProvider); ok {
-			return runBuiltinVisualJob(ctx, vf, builtin)
+			err := runBuiltinVisualJob(ctx, vf, builtin)
+			if generation.State == store.VisualGenerationBuilding && errors.Is(err, visual.ErrModelsMissing) {
+				return nil
+			}
+			return err
 		}
 		// Consent (bound to the manifest in force) gates every scheduled
 		// pass; before it is recorded the schedule is a silent no-op.
@@ -517,7 +586,7 @@ func registerVisualJob(sched *scheduler.Scheduler, vf *visualFeatures, cfg *conf
 		sched.SetVisualPostSyncJob(runScheduled)
 	}
 	schedule := cfg.Vector.Multimodal.Schedule.Cron
-	if schedule == "" {
+	if _, builtin := vf.Provider.(*visual.BuiltinProvider); schedule == "" && !builtin {
 		return nil
 	}
 	return sched.AddJob(scheduler.Job{Name: "multimodal-attachments", Schedule: schedule, Preemptible: true, Run: func(ctx context.Context) error {

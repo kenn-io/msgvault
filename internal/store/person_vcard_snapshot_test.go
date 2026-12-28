@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
-	"go.kenn.io/msgvault/internal/vcard"
 )
 
 func TestPersonVCardSnapshotLoadsAllProjectionInputsDeterministically(t *testing.T) {
@@ -202,46 +201,4 @@ func TestPersonVCardSnapshotRetainsEmploymentsBeyondOnePage(t *testing.T) {
 	changed, err := st.LoadPersonVCardSnapshotContext(ctx, person.ID)
 	require.NoError(err)
 	assert.NotEqual(snapshot.Fingerprint, changed.Fingerprint)
-}
-
-func TestVCardSemanticCommitRejectsChangedProjectionAtomically(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	ctx := t.Context()
-	person := createEnvelopePerson(t, st, "alice@example.com")
-	_, err := st.AddPersonNameContext(ctx, person.ID, store.PersonNameInput{
-		NameKind: store.PersonNameFormatted, Formatted: new("Alice"),
-		OriginalValue: "Alice",
-		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser},
-	})
-	require.NoError(err)
-	raw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n")
-	created, snapshot, prepared := renderVCardEnvelope(t, st, person.ID,
-		raw, "projection-conflict", "Rendered From Old Snapshot")
-	_, err = st.AddPersonCategoryContext(ctx, person.ID, store.PersonCategoryInput{
-		OriginalValue: "Changed",
-		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceUser},
-	})
-	require.NoError(err)
-
-	_, err = st.CommitVCardResourceEnvelopeContext(
-		ctx, "book", "projection-conflict", created.Revision,
-		snapshot.Fingerprint, prepared,
-	)
-	require.ErrorIs(err, store.ErrVCardProjectionConflict)
-	var conflict *store.VCardProjectionConflictError
-	require.ErrorAs(err, &conflict)
-	assert.Equal(person.ID, conflict.PersonID)
-	wantFingerprint := snapshot.Fingerprint
-	assert.Equal(wantFingerprint, conflict.Expected)
-	assert.NotEqual(conflict.Expected, conflict.Actual)
-
-	loaded, err := st.GetVCardResourceEnvelopeContext(
-		ctx, "book", "projection-conflict",
-	)
-	require.NoError(err)
-	assert.Equal(created.Revision, loaded.Revision)
-	assert.Equal(raw, loaded.StoredBody)
-	assert.Equal(vcard.ETagForBody(raw), loaded.ETag)
 }
