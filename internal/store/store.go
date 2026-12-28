@@ -166,6 +166,8 @@ type Store struct {
 	// Zero means "use the production limit"; tests shrink these so paging and
 	// cap paths run against small fixtures.
 	emailReplyBatchSizeOverride           int
+	discordExportPageSizeOverride         int
+	loopChunkConversationsOverride        int
 	filenameDiscoveryBatchSizeOverride    int
 	filenameCandidateLimitOverride        int
 	filenamePostingLimitOverride          int
