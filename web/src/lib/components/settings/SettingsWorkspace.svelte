@@ -25,7 +25,7 @@
   } from '../../api/generated/models';
   import { createExploreAPI } from '../../explore/api';
   import { settingsNavigationTarget, type CardDAVSettingsRequest, type SettingsNavigationTarget } from '../../carddav/navigation';
-  import type { SavedAppearance } from '../../theme/preferences.svelte';
+  import { appearance, type DensityPreference, type ThemePreference } from '../../theme/preferences.svelte';
   import { PeopleInferenceController } from '../../settings/people-inference-controller.svelte';
   import { runOperationAction } from '../../operations/actions';
   import type { OperationsController } from '../../operations/controller.svelte';
@@ -68,6 +68,12 @@
   import SettingsOverview from './SettingsOverview.svelte';
   import InlineNotice from '../common/InlineNotice.svelte';
 
+  // Theme and density live in this browser, so they apply at once and stay
+  // out of Save changes.
+  const browserField = { group: 'browser', kind: 'string', description: '', restart_required: false } as const;
+  const THEME_FIELD: SettingState = { ...browserField, key: 'theme', label: 'Theme', options: ['system', 'light', 'dark'] };
+  const DENSITY_FIELD: SettingState = { ...browserField, key: 'density', label: 'Density', options: ['compact', 'comfortable'] };
+
   type SecretUpdate = { action: 'set'; value: string } | { action: 'clear' };
   type SettingUpdate = GeneratedSettingUpdate;
   type ProviderSetting = GeneratedPersonEnrichmentProviderSetting;
@@ -85,7 +91,7 @@
     onSources = () => undefined,
     onOpenStatus = () => undefined,
     onCardDAVRequestConsumed = () => undefined,
-    onAppearanceSaved = () => undefined,
+    onSearchModeSaved = () => undefined,
     onStatusChange = () => undefined,
     onDirectoryChange,
     onOpenPerson,
@@ -100,7 +106,7 @@
     onOpenStatus?: (authority: OperationStatusAuthority) => void;
     onCategoryChange?: (categoryID: string) => void;
     onCardDAVRequestConsumed?: (key: number) => void;
-    onAppearanceSaved?: (saved: SavedAppearance) => void;
+    onSearchModeSaved?: (mode: string) => void;
     onStatusChange?: () => void;
     onDirectoryChange?: () => void | Promise<void>;
     onOpenPerson?: (personID: number) => void;
@@ -513,21 +519,6 @@
     return isDirty(key) || Object.entries(EDITED_WITH).some(([other, owner]) => owner === key && isDirty(other));
   }
 
-  const APPEARANCE_FIELDS: Readonly<Record<string, keyof SavedAppearance>> = {
-    'web.theme': 'theme',
-    'web.density': 'density',
-    'web.default_search_mode': 'defaultSearchMode',
-  };
-  function savedAppearance(saved: readonly SettingState[], keys: ReadonlySet<string>): SavedAppearance | undefined {
-    const result: SavedAppearance = {};
-    for (const setting of saved) {
-      const field = Object.hasOwn(APPEARANCE_FIELDS, setting.key) ? APPEARANCE_FIELDS[setting.key] : undefined;
-      const value = setting.value && 'string' in setting.value ? setting.value.string : undefined;
-      if (field && keys.has(setting.key) && typeof value === 'string') result[field] = value;
-    }
-    return Object.keys(result).length > 0 ? result : undefined;
-  }
-
   async function saveSettings() {
     if (configSaving || dirtyCount === 0) return;
     const updates: SettingUpdate[] = [
@@ -561,8 +552,11 @@
       credentialETag = response.headers.get('Credential-ETag') ?? result.credential_etag ?? credentialETag;
       discardChanges();
       void Promise.all([focusCategoryHeading(), inference.load()]);
-      const appearance = savedAppearance(result.settings, new Set(updates.map(({ key }) => key)));
-      if (appearance) onAppearanceSaved(appearance);
+      const searchMode = result.settings.find(({ key }) => key === 'web.default_search_mode')?.value;
+      if (searchMode && 'string' in searchMode && typeof searchMode.string === 'string' &&
+        updates.some(({ key }) => key === 'web.default_search_mode')) {
+        onSearchModeSaved(searchMode.string);
+      }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : "Can't save settings.";
     } finally {
@@ -733,6 +727,15 @@
   </fieldset>
 {/snippet}
 
+{#snippet browserControl(field: SettingState, value: string, onchange: (value: unknown) => void)}
+  <div class="setting">
+    <span class="setting__label">{field.label}</span>
+    <div class="setting__control">
+      <SettingField setting={field} label={field.label} {value} {onchange} />
+    </div>
+  </div>
+{/snippet}
+
 {#snippet featureStatus(rows: typeof features)}
   {#if operationStatus.statusError}
     <EmptyState title="Can't load status"><Button label="Retry" onclick={refreshFeatureStatus} /></EmptyState>
@@ -831,7 +834,17 @@
               {@render featureStatus(features.filter(row => row.id === 'message_embedding').map(row => row.action?.kind === 'settings' ? { ...row, action: undefined } : row))}
             {/if}
 
-            {@render blocks(layout.blocks)}
+            {#if activeId === 'browser'}
+              <div class="rows">
+                <div class="fields">
+                  {@render browserControl(THEME_FIELD, appearance.theme, (value) => appearance.setTheme(value as ThemePreference))}
+                  {@render browserControl(DENSITY_FIELD, appearance.density, (value) => appearance.setDensity(value as DensityPreference))}
+                </div>
+                {@render blocks(layout.blocks)}
+              </div>
+            {:else}
+              {@render blocks(layout.blocks)}
+            {/if}
 
             {#if activeId === 'people_catalog'}
               <section class="block" aria-label="Providers">

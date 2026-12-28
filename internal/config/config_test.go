@@ -473,10 +473,9 @@ func TestWebAndTaskIntegrationConfig(t *testing.T) {
 	require := require.New(t)
 	cfg := NewDefaultConfig()
 	assert.Equal("full_text", cfg.Web.DefaultSearchMode)
-	assert.Equal("system", cfg.Web.Theme)
-	assert.Equal("compact", cfg.Web.Density)
 
 	path := filepath.Join(t.TempDir(), "config.toml")
+	// theme and density now live in the browser; files that still set them load.
 	content := "[web]\n" +
 		"default_search_mode = \"hybrid\"\n" +
 		"theme = \"dark\"\n" +
@@ -490,8 +489,6 @@ func TestWebAndTaskIntegrationConfig(t *testing.T) {
 	loaded, err := Load(path, "")
 	require.NoError(err)
 	assert.Equal("hybrid", loaded.Web.DefaultSearchMode)
-	assert.Equal("dark", loaded.Web.Theme)
-	assert.Equal("comfortable", loaded.Web.Density)
 	assert.True(loaded.Integrations.Tasks.Enabled)
 	assert.Equal("https://tasks.example.com", loaded.Integrations.Tasks.Endpoint)
 	assert.Equal("test-secret", loaded.Integrations.Tasks.APIKey)
@@ -525,8 +522,6 @@ func TestWebConfigRejectsInvalidValues(t *testing.T) {
 		value string
 	}{
 		{key: "default_search_mode", value: "magic"},
-		{key: "theme", value: "sepia"},
-		{key: "density", value: "roomy"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.key, func(t *testing.T) {

@@ -144,7 +144,6 @@ describe('application foundation', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     searchModePreference.reset();
-    sessionStorage.removeItem('msgvault.appearance.override');
     document.documentElement.classList.remove('dark');
     window.history.replaceState(null, '', '/');
   });
@@ -231,7 +230,7 @@ describe('application foundation', () => {
       }
       if (path === '/api/v1/settings') {
         return Response.json({
-          settings: [{ key: 'web.density', value: { string: 'comfortable' } }],
+          settings: [],
           pending_restart: false,
         });
       }
@@ -250,7 +249,6 @@ describe('application foundation', () => {
     await fireEvent.click(retry);
     expect(await screen.findByRole('main', { name: 'Messages' })).toBeDefined();
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
-    await waitFor(() => expect(document.documentElement.dataset.density).toBe('comfortable'));
   });
   it('routes an unauthorized bootstrap to login, not the connection error state', async () => {
     const session = createSessionController(async () =>
@@ -292,7 +290,7 @@ describe('application foundation', () => {
           plain_http_warning: false,
         });
       }
-      if (request.method === 'GET') return settingsResponse('system', '"etag-a"');
+      if (request.method === 'GET') return settingsResponse('full_text', '"etag-a"');
       if (path === '/api/v1/telemetry/events') return Response.json({ status: 'disabled' }, { status: 202 });
       if (path === '/api/v1/settings' && request.method === 'PATCH') {
         return Response.json({ error: 'unauthorized', message: 'Session expired' }, { status: 401 });
@@ -304,13 +302,14 @@ describe('application foundation', () => {
     await session.bootstrap();
     await fireEvent.click(await screen.findByRole('button', { name: 'Settings' }));
     await fireEvent.click(await screen.findByRole('button', { name: 'Appearance' }));
-    await chooseSelectOption(await screen.findByLabelText('Theme'), 'Dark');
+    await chooseSelectOption(await screen.findByLabelText('Search opens in'), 'Best match');
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(await screen.findByRole('form', { name: 'Log in' })).toBeDefined();
   });
-  it('loads appearance once after interactive login while a session override wins', async () => {
+  it('shows the saved appearance before login and loads browser defaults once after it', async () => {
     window.history.replaceState(null, '', '/');
-    sessionStorage.setItem('msgvault.appearance.override', JSON.stringify({ theme: 'light' }));
+    localStorage.setItem('msgvault.appearance.theme', 'dark');
+    localStorage.setItem('msgvault.appearance.density', 'comfortable');
     let settingsRequests = 0;
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = input instanceof Request ? input : new Request(input);
@@ -331,10 +330,7 @@ describe('application foundation', () => {
       if (path === '/api/v1/settings') {
         settingsRequests += 1;
         return Response.json({
-          settings: [
-            { key: 'web.theme', value: { string: 'dark' } },
-            { key: 'web.density', value: { string: 'comfortable' } },
-          ],
+          settings: [],
           pending_restart: false,
         });
       }
@@ -346,11 +342,11 @@ describe('application foundation', () => {
     const session = createSessionController(fetchFn);
     render(App, { session });
     expect(await screen.findByRole('form', { name: 'Log in' })).toBeDefined();
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(document.documentElement.dataset.density).toBe('comfortable');
     await fireEvent.input(screen.getByLabelText('API key'), { target: { value: 'test-key' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
-    await waitFor(() => expect(document.documentElement.dataset.density).toBe('comfortable'));
-    expect(document.documentElement.classList.contains('dark')).toBe(false);
-    expect(settingsRequests).toBe(1);
+    await waitFor(() => expect(settingsRequests).toBe(1));
     await new Promise((resolve) => setTimeout(resolve));
     expect(settingsRequests).toBe(1);
   });
@@ -458,43 +454,20 @@ describe('application foundation', () => {
       window.history.replaceState(null, '', '/');
     },
   );
-  it('applies a saved theme and density to the open tab', async () => {
-    sessionStorage.removeItem('msgvault.appearance.override');
+  it('applies a theme and density picked in Settings at once, in Display too', async () => {
     await openAppearance(appearanceDaemon());
     await chooseSelectOption(screen.getByLabelText('Theme'), 'Dark');
     await chooseSelectOption(screen.getByLabelText('Density'), 'Comfortable');
-    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(document.documentElement.classList.contains('dark')).toBe(true));
-    expect(document.documentElement.dataset.density).toBe('comfortable');
-  });
-  it('keeps a saved theme when the browser-defaults load finishes after the save', async () => {
-    sessionStorage.removeItem('msgvault.appearance.override');
-    const daemon = appearanceDaemon();
-    let releaseFirstLoad: (() => void) | undefined;
-    let settingsReads = 0;
-    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
-      const request = input instanceof Request ? input : new Request(input, init);
-      const path = new URL(request.url).pathname;
-      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes() });
-      if (path === '/api/v1/sources/status') return Response.json({ sources: [] });
-      if (path === '/api/v1/settings' && request.method === 'GET' && ++settingsReads === 2) {
-        // The browser-defaults load reads the daemon before the save, then stalls.
-        const stale = await daemon(request.clone());
-        const body = await stale.json();
-        body.settings.find((setting: { key: string }) => setting.key === 'web.density').value = { string: 'comfortable' };
-        await new Promise<void>((resolve) => { releaseFirstLoad = resolve; });
-        return Response.json(body);
-      }
-      return daemon(request);
-    });
-    await openAppearance(fetchFn);
-    await chooseSelectOption(screen.getByLabelText('Theme'), 'Dark');
-    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(document.documentElement.classList.contains('dark')).toBe(true));
-    await waitFor(() => expect(releaseFirstLoad).toBeDefined());
-    releaseFirstLoad?.();
-    await waitFor(() => expect(document.documentElement.dataset.density).toBe('comfortable'));
     expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(document.documentElement.dataset.density).toBe('comfortable');
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
+    expect(screen.getByRole('menuitemradio', { name: 'Dark' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('menuitemradio', { name: 'Comfortable' }).getAttribute('aria-checked')).toBe('true');
+    await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Light' }));
+    expect(screen.getByRole('combobox', { name: /^Theme/ }).textContent).toContain('Light');
+    expect(localStorage.getItem('msgvault.appearance.theme')).toBe('light');
+    expect(localStorage.getItem('msgvault.appearance.density')).toBe('comfortable');
   });
   it('keeps the open view mode when the browser-defaults load finishes after a saved search mode', async () => {
     searchModePreference.reset();
@@ -511,8 +484,6 @@ describe('application foundation', () => {
         const stale = await daemon(request.clone());
         const body = await stale.json();
         body.settings.find((setting: { key: string }) => setting.key === 'web.default_search_mode').value = { string: 'semantic' };
-        // An unsaved density change shows when the late load has been applied.
-        body.settings.find((setting: { key: string }) => setting.key === 'web.density').value = { string: 'comfortable' };
         await new Promise<void>((resolve) => { releaseDefaultsLoad = resolve; });
         return Response.json(body);
       }
@@ -525,7 +496,7 @@ describe('application foundation', () => {
     await waitFor(() => expect(localStorage.getItem(SEARCH_MODE_PREFERENCE_KEY)).toBe('hybrid'));
     await waitFor(() => expect(releaseDefaultsLoad).toBeDefined());
     releaseDefaultsLoad?.();
-    await waitFor(() => expect(document.documentElement.dataset.density).toBe('comfortable'));
+    await new Promise((resolve) => setTimeout(resolve));
     expect(screen.getByRole('radio', { name: 'Full text' }).getAttribute('aria-checked')).toBe('true');
     expect(window.location.search).toBe(before);
     expect(localStorage.getItem(SEARCH_MODE_PREFERENCE_KEY)).toBe('hybrid');
@@ -551,7 +522,7 @@ describe('application foundation', () => {
       if (path === '/api/session') {
         return Response.json({ auth_mode: 'loopback', https: false, plain_http_warning: false });
       }
-      if (path === '/api/v1/settings') return settingsResponse('system', '"etag-carddav"');
+      if (path === '/api/v1/settings') return settingsResponse('full_text', '"etag-carddav"');
       if (path === '/api/v1/people/directory')
         return Response.json({
           people: [
@@ -671,18 +642,18 @@ describe('application foundation', () => {
     window.history.replaceState(null, '', '/');
   });
 });
-function settingsResponse(theme: string, etag: string, pendingRestart = false): Response {
+function settingsResponse(mode: string, etag: string, pendingRestart = false): Response {
   return Response.json(
     {
       groups: [{ id: 'browser', label: 'Appearance', description: 'How the web app looks.' }],
       settings: [
         {
-          key: 'web.theme',
+          key: 'web.default_search_mode',
           group: 'browser',
-          label: 'Theme',
+          label: 'Default search mode',
           kind: 'string',
-          value: { string: theme },
-          options: ['system', 'light', 'dark'],
+          value: { string: mode },
+          options: ['full_text', 'semantic', 'hybrid'],
           restart_required: true,
         },
       ],
@@ -692,30 +663,12 @@ function settingsResponse(theme: string, etag: string, pendingRestart = false): 
   );
 }
 function appearanceDaemon() {
-  const current = { theme: 'system', density: 'compact', mode: 'full_text' };
+  const current = { mode: 'full_text' };
   const document = () =>
     Response.json(
       {
         groups: [{ id: 'browser', label: 'Appearance', description: 'How the web app looks.' }],
         settings: [
-          {
-            key: 'web.theme',
-            group: 'browser',
-            label: 'Theme',
-            kind: 'string',
-            value: { string: current.theme },
-            options: ['system', 'light', 'dark'],
-            restart_required: false,
-          },
-          {
-            key: 'web.density',
-            group: 'browser',
-            label: 'Density',
-            kind: 'string',
-            value: { string: current.density },
-            options: ['compact', 'comfortable'],
-            restart_required: false,
-          },
           {
             key: 'web.default_search_mode',
             group: 'browser',
@@ -739,8 +692,6 @@ function appearanceDaemon() {
     if (path === '/api/v1/settings' && request.method === 'PATCH') {
       const body = (await request.json()) as { updates: Array<{ key: string; value: { string: string } }> };
       for (const { key, value } of body.updates) {
-        if (key === 'web.theme') current.theme = value.string;
-        if (key === 'web.density') current.density = value.string;
         if (key === 'web.default_search_mode') current.mode = value.string;
       }
       return document();

@@ -1,5 +1,5 @@
 import { stubOperationStatus } from './kit-ui';
-import { setKitTheme, setTemporaryDensity } from './kit-ui';
+import { setKitTheme, setDensity } from './kit-ui';
 import { expect, test, type Page } from '@playwright/test';
 import { meetingAction, meetingActions, meetingMetrics } from '../src/lib/meetings/fixtures.test-support';
 import { exploreHistoryState } from './explore-state';
@@ -391,7 +391,7 @@ for (const facet of ['person', 'domain'] as const) {
       }
       await page.goto('/?workspace=relationships');
       // Comfortable density exercises the wrapped meeting summary at phone width.
-      if (width === 420) await setTemporaryDensity(page, 'Comfortable');
+      if (width === 420) await setDensity(page, 'Comfortable');
       if (facet === 'domain') await page.getByRole('radio', { name: 'Domains', exact: true }).click();
       await page.getByRole('grid', { name: 'People results' }).getByText(facet === 'person' ? 'Alice Example' : 'example.com', { exact: true }).click();
       const grid = page.getByRole('grid', { name: 'Messages results' });

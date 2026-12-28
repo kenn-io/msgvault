@@ -8,7 +8,6 @@
     FlashBanner,
     showFlash,
     dismissFlash,
-    getThemeMode,
     IconButton,
     PageHeader,
     Setting,
@@ -57,11 +56,7 @@
   } from '../../carddav/navigation';
   import { createCommandRegistry, type CommandHandlers } from '../../commands/registry';
   import { PALETTE_ACTIONS } from '../../commands/palette';
-  import {
-    createAppearancePreferences,
-    type AppearanceDefaults,
-    type ThemePreference,
-  } from '../../theme/preferences.svelte';
+  import { appearance } from '../../theme/preferences.svelte';
   import ContextBar from '../explore/ContextBar.svelte';
   import GroupTable from '../explore/GroupTable.svelte';
   import SaveViewDialog from '../saved-views/SaveViewDialog.svelte';
@@ -93,7 +88,6 @@
   import Bookmark from '@lucide/svelte/icons/bookmark';
   import Copy from '@lucide/svelte/icons/copy';
   import Palette from '@lucide/svelte/icons/palette';
-  import Rows3 from '@lucide/svelte/icons/rows-3';
   import Search from '@lucide/svelte/icons/search';
   import Users from '@lucide/svelte/icons/users';
   import Group from '@lucide/svelte/icons/group';
@@ -127,7 +121,6 @@
       () => Promise<void>,
       (personID: number) => void
     ]>;
-    appearanceDefaults?: AppearanceDefaults;
     searchModeDefault?: ExploreSearchMode;
     onLogout?: () => void;
   }
@@ -136,7 +129,6 @@
     state: providedState = undefined,
     enabled = true,
     settings = undefined,
-    appearanceDefaults = { theme: 'system', density: 'compact' },
     searchModeDefault = undefined,
     onLogout = undefined,
   }: Props = $props();
@@ -405,7 +397,6 @@
     exploreState.commitSearch(query, mode);
   }
   const selection = new ExploreSelectionState();
-  const appearance = createAppearancePreferences(untrack(() => appearanceDefaults));
   const relationshipsController = new RelationshipsController(
     untrack(() => client),
     () => Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -652,10 +643,6 @@
   // mode. Capture the initial value so ordinary URL commits do not turn into
   // repeated page-one reloads merely because the initial epoch is positive.
   let appliedDirectoryReviewContext = untrack(() => ({ epoch: exploreState.restorationEpoch, active: false }));
-  $effect(() => {
-    const defaults = appearanceDefaults;
-    untrack(() => appearance.setDefaults(defaults));
-  });
   // URL restoration is shell-owned, just like Relationships' target
   // hydration below. DirectoryWorkspace also supports isolated mounting for
   // component tests, but normal app navigation reaches the controller here.
@@ -669,11 +656,6 @@
       void directoryReviewController.settleDecision();
       if (active) directoryReviewController.applyURLState({ identityState }, historyRestoration);
     });
-  });
-  $effect(() => {
-    const mode = getThemeMode();
-    if (mode === appearance.current.theme) return;
-    untrack(() => appearance.setTemporary({ theme: mode as ThemePreference }));
   });
   $effect(() => {
     const mode = searchModeDefault;
@@ -1134,8 +1116,7 @@
     ...[...NAVIGATION_ITEMS, SETTINGS_ITEM, DELETIONS_ITEM].map(({ id, label, icon }) => ({ id: `go:${id}`, label, icon, section: 'Go to', run: () => openWorkspaceTab(id) })),
     { id: 'go:duplicates', label: 'Possible duplicates', icon: Copy, section: 'Go to', run: () => commitNavigation({ workspace: 'relationships', peopleDuplicates: true, identityState: 'candidate' }) },
     ...shellData.views.filter(view => !viewIncompatibility(view)).map(view => ({ id: `view:${view.id}`, label: view.name, icon: Bookmark, section: 'Saved views', run: () => void openSavedView(viewState(view)) })),
-    { id: 'display', label: 'Display', icon: Palette, section: 'Appearance', run: () => { displayOpen = true; } },
-    ...(['theme', 'density'] as const).filter(kind => appearance.temporary[kind] !== undefined).map(kind => ({ id: `display:reset-${kind}`, label: `Use Settings ${kind}`, icon: kind === 'theme' ? Palette : Rows3, section: 'Appearance', run: () => appearance.clearTemporary(kind) }))
+    { id: 'display', label: 'Display', icon: Palette, section: 'Appearance', run: () => { displayOpen = true; } }
   ]);
   const paletteCommands: PaletteCommand[] = $derived([
     ...shellCommands.filter(command => command.section !== 'Appearance'),
@@ -1353,7 +1334,6 @@
     editableScopeCleanup = undefined;
     keyboardHelpScopeCleanup?.();
     keyboardHelpScopeCleanup = undefined;
-    appearance.destroy();
     relationshipsController.destroy();
     directoryController.destroy();
     timelineController.destroy();
@@ -1426,12 +1406,10 @@
       <div class="app-top-bar__end" aria-label="Appearance controls">
         <DisplayMenu
           bind:open={displayOpen}
-          theme={appearance.current.theme}
-          density={appearance.current.density}
-          overridden={appearance.current.overridden}
-          onThemeChange={(theme) => appearance.setTemporary({ theme })}
-          onDensityChange={(density) => appearance.setTemporary({ density })}
-          onUseDefaults={() => appearance.clearTemporary()}
+          theme={appearance.theme}
+          density={appearance.density}
+          onThemeChange={appearance.setTheme}
+          onDensityChange={appearance.setDensity}
           columns={displayState?.current.presentation === 'table' && displayState.current.groupingChain.length === 0 ? displayState.current.columns : undefined}
           onColumnsChange={(columns) => { beforeCommit(); displayState?.replaceTransient({ columns }); }}
           readerPosition={displayResultsWidth >= 960 ? readerPosition.value : undefined}

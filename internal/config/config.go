@@ -82,19 +82,12 @@ const (
 	WebSearchModeFullText = "full_text"
 	WebSearchModeSemantic = "semantic"
 	WebSearchModeHybrid   = "hybrid"
-	WebThemeSystem        = "system"
-	WebThemeLight         = "light"
-	WebThemeDark          = "dark"
-	WebDensityCompact     = "compact"
-	WebDensityComfortable = "comfortable"
 	windowsOS             = "windows"
 )
 
 // WebConfig stores browser-owned defaults that do not affect the CLI or TUI.
 type WebConfig struct {
 	DefaultSearchMode string `toml:"default_search_mode"`
-	Theme             string `toml:"theme"`
-	Density           string `toml:"density"`
 }
 
 func (w *WebConfig) ApplyDefaults() {
@@ -102,25 +95,11 @@ func (w *WebConfig) ApplyDefaults() {
 	if w.DefaultSearchMode == "" {
 		w.DefaultSearchMode = WebSearchModeFullText
 	}
-	w.Theme = strings.ToLower(strings.TrimSpace(w.Theme))
-	if w.Theme == "" {
-		w.Theme = WebThemeSystem
-	}
-	w.Density = strings.ToLower(strings.TrimSpace(w.Density))
-	if w.Density == "" {
-		w.Density = WebDensityCompact
-	}
 }
 
 func (w *WebConfig) Validate() error {
 	if !slices.Contains([]string{WebSearchModeFullText, WebSearchModeSemantic, WebSearchModeHybrid}, w.DefaultSearchMode) {
 		return fmt.Errorf("invalid [web] default_search_mode %q", w.DefaultSearchMode)
-	}
-	if !slices.Contains([]string{WebThemeSystem, WebThemeLight, WebThemeDark}, w.Theme) {
-		return fmt.Errorf("invalid [web] theme %q", w.Theme)
-	}
-	if !slices.Contains([]string{WebDensityCompact, WebDensityComfortable}, w.Density) {
-		return fmt.Errorf("invalid [web] density %q", w.Density)
 	}
 	return nil
 }
@@ -1124,8 +1103,6 @@ func NewDefaultConfig() *Config {
 		},
 		Web: WebConfig{
 			DefaultSearchMode: WebSearchModeFullText,
-			Theme:             WebThemeSystem,
-			Density:           WebDensityCompact,
 		},
 		Search: SearchConfig{DefaultDeletionScope: string(search.DeletionScopeActive)},
 		Integrations: IntegrationsConfig{

@@ -38,10 +38,7 @@ test.beforeEach(async ({ page }) => {
     json: { auth_mode: 'loopback', https: false, plain_http_warning: false }
   }));
   await page.route('**/api/v1/settings', (route) => route.fulfill({ json: {
-    settings: [
-      { key: 'web.theme', value: { string: 'light' } },
-      { key: 'web.density', value: { string: 'compact' } }
-    ], pending_restart: false
+    settings: [], pending_restart: false
   } }));
   await page.route('**/api/v1/explore', (route) => route.fulfill({ json: {
     rows: [1, 2, 3].map(entry), total_count: 3, cache_revision: 'shell-navigation', search_provenance: {}

@@ -45,10 +45,6 @@ function settingsDoc(overrides: Setting = {}) {
       { id: 'visual', label: 'Visual attachment search', description: 'Hosted providers receive your images. The built-in model keeps them on your server. Semantic search must also be on.' }
     ] }],
     settings: [
-      setting('web.theme', 'browser', 'string', 'system', {
-        label: 'Theme', restart_required: false, options: ['system', 'light', 'dark'] }),
-      setting('web.density', 'browser', 'string', 'compact', {
-        label: 'Density', restart_required: false, options: ['compact', 'comfortable'] }),
       setting('web.default_search_mode', 'browser', 'string', 'full_text', {
         label: 'Default search mode', restart_required: false, options: ['full_text', 'semantic', 'hybrid'] }),
       setting('server.api_port', 'server', 'integer', 0, { label: 'API port', read_only: true, validation: { off: { value: '0', label: 'The daemon picks a free port' } } }),
@@ -172,7 +168,7 @@ it('shows the restart cue before saving only while a restart-required draft is p
   doc.settings.push(setting('log.enabled', 'server', 'boolean', false, { restart_required: true }));
   const { client, operationsController, onStatusChange, seen } = fixture(doc);
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser' });
-  await chooseSelectOption(await screen.findByLabelText('Theme'), 'Dark');
+  await chooseSelectOption(await screen.findByLabelText('Search opens in'), 'Best match');
   const footer = screen.getByText('1 unsaved change').parentElement!;
   expect(within(footer).queryByText('Restart required after saving.')).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
@@ -1174,8 +1170,8 @@ it.each(['full_text', 'semantic'])('offers approved search defaults and preserve
   const doc = settingsDoc();
   doc.settings.find(item => item.key === 'web.default_search_mode')!.value = typed(stored);
   const { client, operationsController, onStatusChange, seen } = fixture(doc);
-  const onAppearanceSaved = vi.fn();
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser', onAppearanceSaved });
+  const onSearchModeSaved = vi.fn();
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser', onSearchModeSaved });
   const trigger = await screen.findByRole('combobox', { name: /^Search opens in:/ });
   expect(trigger.textContent).toContain(stored === 'semantic' ? 'Semantic' : 'Exact words');
   expect(screen.queryByText('1 unsaved change')).toBeNull();
@@ -1188,10 +1184,11 @@ it.each(['full_text', 'semantic'])('offers approved search defaults and preserve
   expect(semantic).toBeNull();
   await fireEvent.click(screen.getByRole('option', { name: 'Best match' }));
   await chooseSelectOption(screen.getByLabelText('Theme'), 'Dark');
+  expect(screen.getByText('1 unsaved change')).toBeDefined();
   await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await waitFor(() => expect(screen.queryByText(/^\d+ unsaved changes?/)).toBeNull());
-  expect(seen.find(request => request.method === 'PATCH')?.body).toEqual({ updates: [{ key: 'web.default_search_mode', value: { string: 'hybrid' } }, { key: 'web.theme', value: { string: 'dark' } }] });
-  expect(onAppearanceSaved).toHaveBeenCalledWith({ defaultSearchMode: 'hybrid', theme: 'dark' });
+  expect(seen.find(request => request.method === 'PATCH')?.body).toEqual({ updates: [{ key: 'web.default_search_mode', value: { string: 'hybrid' } }] });
+  expect(onSearchModeSaved).toHaveBeenCalledWith('hybrid');
 });
 
 it('keeps edited People search details visible when switching the feature off', async () => {
@@ -1503,7 +1500,7 @@ it.each(['http', 'network'] as const)('turns on local search once and keeps unre
     return Response.json(localStatus({ enabled, provider: enabled ? 'builtin' : '', phase, running: phase !== 'idle' }));
   });
   render(SettingsWorkspace, { client, operationsController, category: 'browser' });
-  await chooseSelectOption(await screen.findByLabelText('Theme'), 'Dark');
+  await chooseSelectOption(await screen.findByLabelText('Search opens in'), 'Best match');
   await fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
   const turnOn = await screen.findByRole('button', { name: 'Turn on' });
   await fireEvent.click(turnOn);

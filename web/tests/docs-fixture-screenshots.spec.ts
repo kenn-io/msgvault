@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { captureScreenshot } from './docs-fixture-screenshot';
-import { selectWorkspace, setKitTheme, setTemporaryDensity } from './kit-ui';
+import { selectWorkspace, setKitTheme, setDensity } from './kit-ui';
 
 const outputDir = process.env.MSGVAULT_DOCS_SCREENSHOT_OUTPUT ?? '';
 
@@ -32,7 +32,7 @@ test.describe('documentation fixture capture', () => {
       for (const density of ['comfortable', 'compact'] as const) {
         await page.goto(exploreURL('everything'));
         await setKitTheme(page, theme);
-        await setTemporaryDensity(page, density === 'compact' ? 'Compact' : 'Comfortable');
+        await setDensity(page, density === 'compact' ? 'Compact' : 'Comfortable');
         await expect(page.locator('html')).toHaveAttribute('data-density', density);
         const grid = await waitForOverview(page);
         const firstRow = grid.locator('[data-row-key]').first();
@@ -47,7 +47,7 @@ test.describe('documentation fixture capture', () => {
     ] as const) {
       await page.goto(exploreURL('everything'));
       await setKitTheme(page, theme);
-      await setTemporaryDensity(page, density === 'compact' ? 'Compact' : 'Comfortable');
+      await setDensity(page, density === 'compact' ? 'Compact' : 'Comfortable');
       await waitForOverview(page);
       await selectWorkspace(page, 'People');
       await expect(page.getByRole('main', { name: 'People' })).toBeVisible();

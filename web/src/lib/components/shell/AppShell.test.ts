@@ -1219,27 +1219,16 @@ describe('AppShell', () => {
     state.destroy();
   });
 
-  it('uses Display for temporary appearance and restores Settings defaults', async () => {
+  it('keeps a Display theme and density pick for the next visit', async () => {
     const state = new ExploreState(window);
-    const rendered = render(AppShell, { client: createAPIClient(vi.fn()), state, enabled: false, appearanceDefaults: { theme: 'dark', density: 'compact' } });
+    const rendered = render(AppShell, { client: createAPIClient(vi.fn()), state, enabled: false });
     await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
-    await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Light' }));
-    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Dark' }));
     await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Comfortable' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
-    for (const kind of ['theme', 'density']) {
-      await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-      await fireEvent.click(await screen.findByRole('option', { name: `Use Settings ${kind}` }));
-      expect(document.documentElement.classList.contains('dark')).toBe(true);
-      expect(document.documentElement.dataset.density).toBe(kind === 'theme' ? 'comfortable' : 'compact');
-    }
-    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
-    await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Light' }));
-    await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Comfortable' }));
-    await fireEvent.click(screen.getByRole('menuitem', { name: 'Use Settings defaults' }));
-    expect(screen.queryByRole('menuitem', { name: 'Use Settings defaults' })).toBeNull();
     expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(document.documentElement.dataset.density).toBe('compact');
+    expect(document.documentElement.dataset.density).toBe('comfortable');
+    expect(screen.queryByRole('menuitem', { name: 'Use Settings defaults' })).toBeNull();
+    expect(localStorage.getItem('msgvault.appearance.density')).toBe('comfortable');
     rendered.unmount(); state.destroy();
   });
 

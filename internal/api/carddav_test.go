@@ -438,9 +438,9 @@ func TestCardDAVAccountSavePreservesConcurrentNonCardDAVConfigEdits(t *testing.T
 
 	before, err := config.ReadConfigFile(cfg.ConfigFilePath())
 	require.NoError(err)
-	_, err = config.EditConfigFile(cfg.ConfigFilePath(), before.ETag, []config.Edit{{Key: "web.theme", Value: "dark"}})
+	_, err = config.EditConfigFile(cfg.ConfigFilePath(), before.ETag, []config.Edit{{Key: "web.default_search_mode", Value: "hybrid"}})
 	require.NoError(err)
-	assert.Equal(config.WebThemeSystem, cfg.Web.Theme, "the daemon snapshot should remain stale for this regression")
+	assert.Equal(config.WebSearchModeFullText, cfg.Web.DefaultSearchMode, "the daemon snapshot should remain stale for this regression")
 
 	_, err = controller.Save(t.Context(), CardDAVAccountRequest{
 		BaseURL: "https://new.example/dav", Username: "new-user", Password: "new-password",
@@ -450,7 +450,7 @@ func TestCardDAVAccountSavePreservesConcurrentNonCardDAVConfigEdits(t *testing.T
 
 	persisted, err := config.Load(cfg.ConfigFilePath(), "")
 	require.NoError(err)
-	assert.Equal(config.WebThemeDark, persisted.Web.Theme)
+	assert.Equal(config.WebSearchModeHybrid, persisted.Web.DefaultSearchMode)
 	assert.Equal(config.CardDAVConfig{
 		BaseURL: "https://new.example/dav", Username: "new-user", Enabled: false, Schedule: "0 4 * * *",
 	}, persisted.CardDAV)

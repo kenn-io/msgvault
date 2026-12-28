@@ -25,7 +25,7 @@ export async function selectWorkspace(page: Page, label: string): Promise<void> 
     .click();
 }
 
-export async function setTemporaryDensity(
+export async function setDensity(
   page: Page,
   density: 'Compact' | 'Comfortable'
 ): Promise<void> {

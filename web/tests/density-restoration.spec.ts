@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { setTemporaryDensity } from './kit-ui';
+import { setDensity } from './kit-ui';
 import { messagesScroller } from './messages-grid';
 
 const total = 300;
@@ -10,10 +10,7 @@ test.beforeEach(async ({ page }) => {
     json: { auth_mode: 'loopback', https: false, plain_http_warning: false }
   }));
   await page.route('**/api/v1/settings', (route) => route.fulfill({ json: {
-    settings: [
-      { key: 'web.theme', value: { string: 'light' } },
-      { key: 'web.density', value: { string: 'compact' } }
-    ], pending_restart: false
+    settings: [], pending_restart: false
   } }));
 });
 
@@ -31,7 +28,7 @@ test('Everything preserves a deep focused row across density changes', async ({ 
   await expect(grid).toHaveAttribute('aria-activedescendant', /message-3a-250/);
   await expect(grid.getByText('Synthetic subject 250')).toBeVisible();
 
-  await setTemporaryDensity(page, 'Comfortable');
+  await setDensity(page, 'Comfortable');
 
   await expect(grid).toHaveAttribute('aria-activedescendant', /message-3a-250/);
   await expect(grid.getByRole('row', { name: /Synthetic subject 250\b/ })).toHaveCSS('height', '46px');
@@ -51,7 +48,7 @@ test('Group preserves a deep focused row across density changes', async ({ page 
   await expect(grid).toHaveAttribute('aria-activedescendant', /source-3A250/);
   await expect(grid.getByText('Source 250')).toBeVisible();
 
-  await setTemporaryDensity(page, 'Comfortable');
+  await setDensity(page, 'Comfortable');
 
   await expect(grid).toHaveAttribute('aria-activedescendant', /source-3A250/);
   await expect(grid.getByText('Source 250').locator('xpath=ancestor::*[@role="row"]')).toHaveCSS('height', '46px');
@@ -68,7 +65,7 @@ test('Files preserves a deep focused row across density changes', async ({ page 
   await expect(grid).toHaveAttribute('aria-activedescendant', 'file-row-250');
   await expect(grid.getByText('file-250.pdf')).toBeVisible();
 
-  await setTemporaryDensity(page, 'Comfortable');
+  await setDensity(page, 'Comfortable');
 
   await expect(grid).toHaveAttribute('aria-activedescendant', 'file-row-250');
   await expect(grid.getByText('file-250.pdf').locator('xpath=ancestor::*[@role="row"]')).toHaveCSS('height', '46px');
@@ -114,7 +111,7 @@ test.describe('phone width', () => {
     for (const workspace of ['everything', 'files', 'groups'] as const) {
       test(`${workspace} fits phone rows at ${density} density`, async ({ page }) => {
         await page.addInitScript((density) => {
-          sessionStorage.setItem('msgvault.appearance.override', JSON.stringify({ density }));
+          localStorage.setItem('msgvault.appearance.density', density);
         }, density);
         await page.route('**/api/v1/explore', route => route.fulfill({ json: {
           rows: [{ ...entry(1), preview: 'A long excerpt '.repeat(30), has_attachments: true, attachment_count: 1, attachment_size: 2048 }],

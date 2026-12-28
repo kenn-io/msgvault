@@ -32,7 +32,7 @@ type settingMetadata struct {
 var settingsGroups = []SettingGroup{
 	{
 		ID: "browser", Label: "Appearance",
-		Description: "How the web app looks and which search mode it opens in.",
+		Description: "Which search mode the web app opens in.",
 	},
 	{
 		ID: "server", Label: "Daemon",
@@ -112,8 +112,6 @@ var settingsMetadata = map[string]settingMetadata{
 	"carddav.provider":        {"CardDAV provider", "Google Contacts or a server using a password.", "carddav"},
 	"carddav.oauth_app":       {"CardDAV OAuth app", "Named Google OAuth application used for contacts.", "carddav"},
 	"web.default_search_mode": {"Default search mode", "Used when a tab opens without a search mode in its link. Your current search keeps its mode.", ""},
-	"web.theme":               {"Theme", "Light, dark, or follow the system.", ""},
-	"web.density":             {"Density", "Spacing of tables and toolbars.", ""},
 
 	"server.bind_addr":           {"Bind address", "Address the daemon listens on.", "listener"},
 	"server.api_port":            {"API port", "Port the daemon listens on.", "listener"},
