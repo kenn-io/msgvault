@@ -789,8 +789,10 @@ describe('EverythingTable', () => {
     for (const select of [() => fireEvent.click(header()), () => fireEvent.keyDown(grid, { key: 'a' })]) {
       await select();
       expect([...selection.explicitKeys]).toEqual(['message:2', 'message:4', 'message:5']);
-      expect([header().checked, header().indeterminate]).toEqual([true, false]);
-      selection.clear();
+      await waitFor(() => expect([header().checked, header().indeterminate]).toEqual([false, true]));
+      await fireEvent.click(header());
+      expect(selection.count).toBe(0);
+      await waitFor(() => expect([header().checked, header().indeterminate]).toEqual([false, false]));
     }
 
     await fireEvent.click(await screen.findByRole('checkbox', { name: 'Select Synthetic subject 2' }));

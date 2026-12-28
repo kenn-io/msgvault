@@ -246,6 +246,8 @@
   const someLoadedSelected = $derived(
     selectableKeys.some((key) => selection?.isSelected(key))
   );
+  // A full tick would claim the rows that can't be selected.
+  const headerChecked = $derived(allLoadedSelected && selectableKeys.length === rows.length);
   const selectionMode = $derived(selection?.mode === 'all_matching' || (selection?.count ?? 0) > 0);
 
   // How each column takes its width. The text columns share the spare width
@@ -517,8 +519,8 @@
       {#if selection}
         <TableHeaderCell width={32} resizable={false} class="selection-header">
           <SelectionCheckbox
-            checked={allLoadedSelected}
-            mixed={!allLoadedSelected && someLoadedSelected}
+            checked={headerChecked}
+            mixed={!headerChecked && someLoadedSelected}
             label={allLoadedSelected ? 'Unselect all loaded items' : 'Select all loaded items'}
             inGrid
             onToggle={toggleLoadedSelection}
