@@ -129,6 +129,14 @@ type SyncState struct {
 	// rides on needs no lineage marker: resume selection is newest-blob-
 	// wins (see loadResumeState), so the reset state simply supersedes.
 	RepairPending bool `json:"repair_pending,omitzero"`
+	// ExcludedChannelIDs maps each configured exclude_channels name to the
+	// Slack channel IDs it has matched, so an excluded channel stays excluded
+	// after a rename. Entries are kept while the name remains configured.
+	ExcludedChannelIDs map[string][]string `json:"excluded_channel_ids,omitempty"`
+	// IncludedChannelIDs maps each configured channels name to the Slack
+	// channel IDs it has matched, so a selected channel keeps syncing after
+	// a rename. Entries are kept while the name remains configured.
+	IncludedChannelIDs map[string][]string `json:"included_channel_ids,omitempty"`
 }
 
 // HistoryPass is traversal progress, separate from each channel's coverage.
@@ -144,6 +152,27 @@ type HistoryPass struct {
 
 func NewSyncState() *SyncState {
 	return &SyncState{Conversations: map[string]*ConvState{}}
+}
+
+// resetForRepair starts a clean repair state while keeping remembered channel
+// ID mappings so renamed channels keep their configured selection across
+// --full or principal revalidation runs.
+func (s *SyncState) resetForRepair() *SyncState {
+	next := NewSyncState()
+	next.RepairPending = true
+	if len(s.ExcludedChannelIDs) > 0 {
+		next.ExcludedChannelIDs = make(map[string][]string, len(s.ExcludedChannelIDs))
+		for name, ids := range s.ExcludedChannelIDs {
+			next.ExcludedChannelIDs[name] = append([]string(nil), ids...)
+		}
+	}
+	if len(s.IncludedChannelIDs) > 0 {
+		next.IncludedChannelIDs = make(map[string][]string, len(s.IncludedChannelIDs))
+		for name, ids := range s.IncludedChannelIDs {
+			next.IncludedChannelIDs[name] = append([]string(nil), ids...)
+		}
+	}
+	return next
 }
 
 func LoadSyncState(blob string) (*SyncState, error) {
