@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/fileutil"
 )
 
 var errRestart = errors.New("daemon restart requested")
@@ -27,10 +28,12 @@ func recordRestart(ctx context.Context, state *invocation, fresh *config.Config,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Keep the current port if the user removed a fixed api_port before
-	// clicking Restart now or if serve.port is missing.
+	// The replacement reads the automatic port from the new configuration's data directory.
 	if fresh.Server.APIPort == 0 {
-		if err := atomicfile.WriteFile(servePortPath(state.cfg.Data.DataDir), []byte(strconv.Itoa(port)+"\n")); err != nil {
+		if err := fileutil.SecureMkdirAll(fresh.Data.DataDir, 0o700); err != nil {
+			return fmt.Errorf("create data directory: %w", err)
+		}
+		if err := atomicfile.WriteFile(servePortPath(fresh.Data.DataDir), []byte(strconv.Itoa(port)+"\n")); err != nil {
 			return fmt.Errorf("save server port: %w", err)
 		}
 	}

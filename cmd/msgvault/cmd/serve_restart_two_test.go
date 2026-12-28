@@ -51,6 +51,7 @@ func TestServeRestartKeepsListener(t *testing.T) {
 func testServeRestartKeepsListener(t *testing.T, overridden, clearPort bool) {
 	t.Helper()
 	home := t.TempDir()
+	dataDir := home
 	configPath := filepath.Join(home, "config.toml")
 	configBindAddr := "127.0.0.1"
 	var configPortLine string
@@ -102,7 +103,7 @@ func testServeRestartKeepsListener(t *testing.T, overridden, clearPort bool) {
 				assert.Fail(t, "serve did not stop")
 			}
 		})
-		runtime, ready, err := waitForDaemonRuntime(ctx, home, 45*time.Second, daemonRuntimeReady, done)
+		runtime, ready, err := waitForDaemonRuntime(ctx, dataDir, 45*time.Second, daemonRuntimeReady, done)
 		require.NoError(t, err)
 		require.True(t, ready)
 		address := "http://" + net.JoinHostPort(runtime.Host, strconv.Itoa(runtime.Port))
@@ -132,6 +133,10 @@ func testServeRestartKeepsListener(t *testing.T, overridden, clearPort bool) {
 		}
 		if cycle == 1 && !overridden {
 			testServeRestartRejectsInvalidConfig(t, configPath, config, address, replaced)
+			if !clearPort {
+				dataDir = filepath.Join(home, "new-data")
+				config = strings.Replace(config, fmt.Sprintf("data_dir = %q", home), fmt.Sprintf("data_dir = %q", dataDir), 1)
+			}
 			config = strings.Replace(config, "[analytics]", invalidEnrichment+"\n[analytics]", 1)
 			require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
 		}
