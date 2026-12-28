@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"testing"
 	"time"
+
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -669,7 +670,7 @@ func TestCardDAVTombstonePreparationAndPullUseCanonicalPostgresLockOrder(t *test
 	var lockedBookID int64
 	require.NoError(blocker.QueryRowContext(ctx,
 		`SELECT id FROM carddav_address_books WHERE id = $1 FOR UPDATE`, book.ID).Scan(&lockedBookID))
-	waitingBefore := postgreSQLWaitingLockCount(t, st)
+	waitingBefore := storetest.PostgreSQLWaitingLockCount(t, st)
 
 	pullDone := make(chan error, 1)
 	go func() {
@@ -677,7 +678,7 @@ func TestCardDAVTombstonePreparationAndPullUseCanonicalPostgresLockOrder(t *test
 		pullDone <- pullErr
 	}()
 	require.Eventually(func() bool {
-		return postgreSQLWaitingLockCount(t, st) >= waitingBefore+1
+		return storetest.PostgreSQLWaitingLockCount(t, st) >= waitingBefore+1
 	}, 5*time.Second, 10*time.Millisecond, "pull did not wait on the held book lock")
 
 	prepareDone := make(chan error, 1)
@@ -687,7 +688,7 @@ func TestCardDAVTombstonePreparationAndPullUseCanonicalPostgresLockOrder(t *test
 		prepareDone <- prepareErr
 	}()
 	require.Eventually(func() bool {
-		return postgreSQLWaitingLockCount(t, st) >= waitingBefore+2
+		return storetest.PostgreSQLWaitingLockCount(t, st) >= waitingBefore+2
 	}, 5*time.Second, 10*time.Millisecond, "preparation did not wait behind the pull lock order")
 	require.NoError(blocker.Commit())
 
@@ -743,7 +744,7 @@ func TestCardDAVKeepRemoteAndPullUseCanonicalPostgresLockOrder(t *testing.T) {
 	var lockedBookID int64
 	require.NoError(blocker.QueryRowContext(ctx,
 		`SELECT id FROM carddav_address_books WHERE id = $1 FOR UPDATE`, book.ID).Scan(&lockedBookID))
-	waitingBefore := postgreSQLWaitingLockCount(t, st)
+	waitingBefore := storetest.PostgreSQLWaitingLockCount(t, st)
 
 	pullDone := make(chan error, 1)
 	go func() {
@@ -756,7 +757,7 @@ func TestCardDAVKeepRemoteAndPullUseCanonicalPostgresLockOrder(t *testing.T) {
 		pullDone <- pullErr
 	}()
 	require.Eventually(func() bool {
-		return postgreSQLWaitingLockCount(t, st) >= waitingBefore+1
+		return storetest.PostgreSQLWaitingLockCount(t, st) >= waitingBefore+1
 	}, 5*time.Second, 10*time.Millisecond, "pull did not wait on the held book lock")
 
 	resolveDone := make(chan error, 1)
@@ -768,7 +769,7 @@ func TestCardDAVKeepRemoteAndPullUseCanonicalPostgresLockOrder(t *testing.T) {
 		resolveDone <- resolveErr
 	}()
 	require.Eventually(func() bool {
-		return postgreSQLWaitingLockCount(t, st) >= waitingBefore+2
+		return storetest.PostgreSQLWaitingLockCount(t, st) >= waitingBefore+2
 	}, 5*time.Second, 10*time.Millisecond, "resolution did not wait behind the pull book lock")
 	require.NoError(blocker.Commit())
 

@@ -108,8 +108,8 @@ func TestPersonReadsIncludeCardDAVBindings(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
 	ctx := t.Context()
-	boundID := mustPerson(t, f, "bound-person@example.invalid", "Bound Person")
-	unboundID := mustPerson(t, f, "unbound-person@example.invalid", "Unbound Person")
+	boundID := storetest.MustNamedPersonID(t, f, "bound-person@example.invalid", "Bound Person")
+	unboundID := storetest.MustNamedPersonID(t, f, "unbound-person@example.invalid", "Unbound Person")
 	books := discoverTwoCardDAVBooks(t, f.Store)
 	bindCardDAVResource(t, f.Store, books[1], boundID, boundRemoteUID)
 

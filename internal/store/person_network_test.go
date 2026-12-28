@@ -363,7 +363,7 @@ func TestGetPersonNetworkContextIncludesEndedRowsOnlyWhenRequested(t *testing.T)
 	root := createNetworkPerson(t, f.Store, "Root")
 	peer := createNetworkPerson(t, f.Store, "Peer")
 	organization := createNetworkOrganization(t, f.Store, "Example Works")
-	ended := partialDate(2024, 0, 0)
+	ended := storetest.PartialDate(2024, 0, 0)
 	_, err := f.Store.AddPersonRelationshipContext(t.Context(), store.PersonRelationshipInput{
 		SourcePersonID: root.ID, TargetPersonID: peer.ID, TypeSlug: "friend",
 		EndDate: &ended, Source: store.ProvenanceUser, Actor: "test",

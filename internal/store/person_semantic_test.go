@@ -23,8 +23,8 @@ func TestPersonSemanticDocumentRendersCuratedCurrentTextExactly(t *testing.T) {
 	assert := assert.New(t)
 	f := storetest.New(t)
 	ctx := t.Context()
-	personID := mustPerson(t, f, "semantic-person@example.invalid", "Synthetic Person")
-	counterpartID := mustPerson(t, f, "semantic-counterpart@example.invalid", "Synthetic Counterpart")
+	personID := storetest.MustNamedPersonID(t, f, "semantic-person@example.invalid", "Synthetic Person")
+	counterpartID := storetest.MustNamedPersonID(t, f, "semantic-counterpart@example.invalid", "Synthetic Counterpart")
 
 	currentName, err := f.Store.AddPersonNameContext(ctx, personID, store.PersonNameInput{
 		NameKind: store.PersonNameNickname, Formatted: new("  Alias\nPerson  "),
@@ -204,8 +204,8 @@ func TestPersonSemanticDocumentIsStableAcrossInsertionOrderAndCanonicalJSON(t *t
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
-	firstID := mustPerson(t, f, "semantic-order-a@example.invalid", "Same Person")
-	secondID := mustPerson(t, f, "semantic-order-b@example.invalid", "Same Person")
+	firstID := storetest.MustNamedPersonID(t, f, "semantic-order-a@example.invalid", "Same Person")
+	secondID := storetest.MustNamedPersonID(t, f, "semantic-order-b@example.invalid", "Same Person")
 
 	createSemanticAttribute(t, f, "semantic_json", "Structured data",
 		store.AttributeValueJSON, store.AttributeFieldJSON, true, false)
@@ -258,8 +258,8 @@ func TestPersonSemanticDocumentIsStableAcrossInsertionOrderAndCanonicalJSON(t *t
 
 func TestPersonSemanticDocumentIncludesEveryAllowedTypedAttributeKind(t *testing.T) {
 	f := storetest.New(t)
-	personID := mustPerson(t, f, "semantic-types@example.invalid", "Typed Person")
-	targetID := mustPerson(t, f, "semantic-types-target@example.invalid", "Target Person")
+	personID := storetest.MustNamedPersonID(t, f, "semantic-types@example.invalid", "Typed Person")
+	targetID := storetest.MustNamedPersonID(t, f, "semantic-types-target@example.invalid", "Target Person")
 
 	tests := []struct {
 		slug, label string
@@ -306,7 +306,7 @@ func TestPersonSemanticDocumentMutationListAndDeletion(t *testing.T) {
 		"semantic-empty@example.invalid", "observed-only", "example.invalid")
 	emptyPerson, _, err := f.Store.CreatePersonFromParticipantWithDisplayNameContext(ctx, emptyParticipant, new(""))
 	require.NoError(err)
-	populatedID := mustPerson(t, f, "semantic-list@example.invalid", "Before Mutation")
+	populatedID := storetest.MustNamedPersonID(t, f, "semantic-list@example.invalid", "Before Mutation")
 
 	empty, err := f.Store.LoadPersonSemanticDocumentContext(ctx, emptyPerson.ID)
 	require.NoError(err)
@@ -345,10 +345,10 @@ func TestResolvePersonSemanticCandidatesReturnsOnlyCurrentRootsInCandidateOrder(
 	require := require.New(t)
 	f := storetest.New(t)
 	ctx := t.Context()
-	firstID := mustPerson(t, f, "semantic-candidate-first@example.invalid", "Synthetic First")
-	secondID := mustPerson(t, f, "semantic-candidate-second@example.invalid", "Synthetic Second")
-	deletedID := mustPerson(t, f, "semantic-candidate-deleted@example.invalid", "Synthetic Deleted")
-	lastID := mustPerson(t, f, "semantic-candidate-last@example.invalid", "Synthetic Last")
+	firstID := storetest.MustNamedPersonID(t, f, "semantic-candidate-first@example.invalid", "Synthetic First")
+	secondID := storetest.MustNamedPersonID(t, f, "semantic-candidate-second@example.invalid", "Synthetic Second")
+	deletedID := storetest.MustNamedPersonID(t, f, "semantic-candidate-deleted@example.invalid", "Synthetic Deleted")
+	lastID := storetest.MustNamedPersonID(t, f, "semantic-candidate-last@example.invalid", "Synthetic Last")
 	emptyParticipant := f.EnsureParticipant(
 		"semantic-candidate-empty@example.invalid", "observed-only", "example.invalid")
 	emptyPerson, _, err := f.Store.CreatePersonFromParticipantWithDisplayNameContext(ctx, emptyParticipant, new(""))
@@ -399,8 +399,8 @@ func TestPersonSemanticScanFailsButResolverSkipsOneUnrenderablePerson(t *testing
 	assert := assert.New(t)
 	f := storetest.New(t)
 	ctx := t.Context()
-	badID := mustPerson(t, f, "semantic-bad@example.invalid", "Broken Projection")
-	goodID := mustPerson(t, f, "semantic-good@example.invalid", "Healthy Projection")
+	badID := storetest.MustNamedPersonID(t, f, "semantic-bad@example.invalid", "Broken Projection")
+	goodID := storetest.MustNamedPersonID(t, f, "semantic-good@example.invalid", "Healthy Projection")
 	setSemanticTextAttribute(t, f, badID, store.AttributeSlugAskMeAbout, "distributed systems")
 
 	goodDocument, err := f.Store.LoadPersonSemanticDocumentContext(ctx, goodID)
@@ -435,7 +435,7 @@ func TestPersonSemanticDocumentCapsExactHashedUTF8Bytes(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
-	personID := mustPerson(t, f, "semantic-cap@example.invalid", "before cap")
+	personID := storetest.MustNamedPersonID(t, f, "semantic-cap@example.invalid", "before cap")
 	person, err := f.Store.GetPersonContext(t.Context(), personID)
 	require.NoError(err)
 	longName := strings.Repeat("雪", store.MaxPersonSemanticDocumentBytes)
@@ -456,7 +456,7 @@ func createSemanticAttribute(
 	searchable, sensitive bool,
 ) {
 	t.Helper()
-	input := personTextDefinition(slug)
+	input := storetest.PersonTextDefinition(slug)
 	input.UniversalID = "person-semantic-test-" + slug
 	input.Label = label
 	input.ValueType = valueType
@@ -493,11 +493,11 @@ func TestResolvePersonSemanticCandidatesInOrganizationRevalidatesMembershipAndRe
 
 	f := storetest.New(t)
 	st, ctx := f.Store, t.Context()
-	org := mustOrganization(t, st, "Scoped Semantic Company")
+	org := storetest.MustOrganization(t, st, "Scoped Semantic Company")
 	var candidates []store.PersonSemanticCandidate
 	var want []int64
 	for i, state := range []string{"current", "outsider", "stale", "current"} {
-		id := mustPerson(t, f, fmt.Sprintf("semantic-scope-%d@example.invalid", i), "Same Name")
+		id := storetest.MustNamedPersonID(t, f, fmt.Sprintf("semantic-scope-%d@example.invalid", i), "Same Name")
 		if state != "outsider" {
 			_, err := st.AddEmploymentContext(ctx, store.EmploymentInput{PersonID: id, OrganizationID: org.ID, Source: store.ProvenanceUser})
 			must.NoError(err)
@@ -527,9 +527,9 @@ func TestResolvePersonSemanticCandidatesInOrganizationRevalidatesMembershipAndRe
 	{
 		f := storetest.New(t)
 		ctx, st := t.Context(), f.Store
-		id := mustPerson(t, f, "semantic-identical@example.invalid", "Same Name")
-		first := mustOrganization(t, st, "Same Company")
-		second := mustOrganization(t, st, "Same Company")
+		id := storetest.MustNamedPersonID(t, f, "semantic-identical@example.invalid", "Same Name")
+		first := storetest.MustOrganization(t, st, "Same Company")
+		second := storetest.MustOrganization(t, st, "Same Company")
 		employment, err := st.AddEmploymentContext(ctx, store.EmploymentInput{PersonID: id, OrganizationID: first.ID, Source: store.ProvenanceUser})
 		must.NoError(err)
 		doc, err := st.LoadPersonSemanticDocumentContext(ctx, id)

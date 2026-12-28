@@ -2,9 +2,10 @@ package store_test
 
 import (
 	"fmt"
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"testing"
 	"time"
+
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -380,7 +381,7 @@ func TestCardDAVSetBookRolesUnsubscribePreservesUserLinkedImports(t *testing.T) 
 		PersonIDs: []int64{dailyNotePersonID},
 	})
 	require.NoError(err)
-	definition := personTextDefinition("carddav_preserved_note")
+	definition := storetest.PersonTextDefinition("carddav_preserved_note")
 	definition.UniversalID = "test-carddav-preserved-note"
 	_, err = st.CreateAttributeDefinitionContext(t.Context(), definition)
 	require.NoError(err)
@@ -1943,7 +1944,7 @@ func TestCardDAVPublishPolicyFollowsBookRoles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "all", books[0].PublishPolicy)
 
-	person := mustPromotedPerson(ctx, t, st, "removed@example.com", "Removed")
+	person := storetest.MustPromotedPerson(ctx, t, st, "removed@example.com", "Removed")
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO carddav_publication_optouts
 		(address_book_id, person_id) VALUES (?, ?)`), first, person.ID)
 	require.NoError(t, err)

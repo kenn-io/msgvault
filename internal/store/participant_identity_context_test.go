@@ -297,9 +297,9 @@ func TestChatProfileNewEmail(t *testing.T) {
 					(person_id,address_kind,original_value,normalized_value,source) VALUES (?,'email',?,?,'user')`), owner.ID, newEmail, newEmail)
 				require.NoError(err)
 			case "Matrix card":
-				matrixCuratedContact(f, store.ContactAddressEmail, "Dana@BÜCHER.Example")
+				storetest.MatrixCuratedContact(f, store.ContactAddressEmail, "Dana@BÜCHER.Example")
 			case "Matrix observation":
-				matrixObservedContact(f, store.ContactAddressEmail, "Dana@BÜCHER.Example")
+				storetest.MatrixObservedContact(f, store.ContactAddressEmail, "Dana@BÜCHER.Example")
 			case "other observation", "linked observation":
 				id, err := st.EnsureParticipant("other@example.org", "Other", "example.org")
 				require.NoError(err)

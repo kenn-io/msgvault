@@ -17,7 +17,7 @@ func TestPersonMediaStoresInlineBytesWithHashAndSize(t *testing.T) {
 	assert := assert.New(t)
 	st := storetest.New(t).Store
 	ctx := t.Context()
-	personID := newTestPerson(t, st)
+	personID := storetest.NewPerson(t, st)
 	payload := bytes.Repeat([]byte{0x89, 0x50, 0x4e, 0x47}, 64)
 	digest := sha256.Sum256(payload)
 	stored, err := st.AddPersonMediaContext(ctx, personID, store.PersonMediaInput{
@@ -43,7 +43,7 @@ func TestPersonMediaStoresURIReferenceWithoutBytes(t *testing.T) {
 	assert := assert.New(t)
 	st := storetest.New(t).Store
 	ctx := t.Context()
-	personID := newTestPerson(t, st)
+	personID := storetest.NewPerson(t, st)
 	stored, err := st.AddPersonMediaContext(ctx, personID, store.PersonMediaInput{
 		MediaKind: store.PersonMediaPhoto, URI: new("https://example.com/alice.png"),
 		MediaType: new("image/png"),
@@ -61,7 +61,7 @@ func TestPersonMediaHoldsAllFourVCardMediaKinds(t *testing.T) {
 	assert := assert.New(t)
 	st := storetest.New(t).Store
 	ctx := t.Context()
-	personID := newTestPerson(t, st)
+	personID := storetest.NewPerson(t, st)
 	for _, kind := range []store.PersonMediaKind{
 		store.PersonMediaPhoto, store.PersonMediaLogo, store.PersonMediaSound, store.PersonMediaKey,
 	} {
@@ -84,7 +84,7 @@ func TestPersonMediaHoldsAllFourVCardMediaKinds(t *testing.T) {
 func TestPersonMediaValidation(t *testing.T) {
 	require := require.New(t)
 	st := storetest.New(t).Store
-	personID := newTestPerson(t, st)
+	personID := storetest.NewPerson(t, st)
 	ctx := t.Context()
 	_, err := st.AddPersonMediaContext(ctx, personID, store.PersonMediaInput{
 		MediaKind: "avatar", Data: []byte("synthetic"),

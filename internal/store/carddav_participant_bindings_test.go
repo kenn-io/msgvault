@@ -1,10 +1,11 @@
 package store_test
 
 import (
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"strconv"
 	"strings"
 	"testing"
+
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	Assert "github.com/stretchr/testify/assert"   //nolint:importas // Keep constructors available in nested assertion scopes.
 	Require "github.com/stretchr/testify/require" //nolint:importas // Keep constructors available in nested assertion scopes.
@@ -410,7 +411,7 @@ func TestCardDAVParticipantBindingBeeperIMessageCloud(t *testing.T) {
 	applyParticipantBindingCards(t, st, account, book, card)
 	require.ElementsMatch([]int64{ghost, plain}, bindingCardPerson(t, st, book, card.Href).ParticipantIDs)
 	require.True(bindingOwned(t, st, ghost))
-	assert.Zero(tableRowCount(t, st, "participant_links"))
+	assert.Zero(storetest.TableRowCount(t, st, "participant_links"))
 
 	// Multiple observations for one anchor must not repeat the component
 	// lookups for other participants holding the same phone.

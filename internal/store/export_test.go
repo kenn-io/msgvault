@@ -138,6 +138,21 @@ func (s *Store) SetDocbankAttachmentPageSizeForTest(size int) {
 	s.docbankAttachmentPageSizeOverride = size
 }
 
+// SetDirectoryInitialChunkForTest changes the first batch of raw directory candidates.
+func (s *Store) SetDirectoryInitialChunkForTest(size int) {
+	s.directoryInitialChunkOverride = size
+}
+
+// SetPersonTierPageSizeForTest changes the number of people read per tier preview page.
+func (s *Store) SetPersonTierPageSizeForTest(size int) {
+	s.personTierPageSizeOverride = size
+}
+
+// SetEmploymentPageSizeForTest changes the default size of paged employment queries.
+func (s *Store) SetEmploymentPageSizeForTest(size int) {
+	s.employmentPageSizeOverride = size
+}
+
 // SetPersonNetworkBoundsForTest overrides the node and edge limits for
 // GetPersonNetworkContext in tests.
 func (s *Store) SetPersonNetworkBoundsForTest(maxNodes, maxEdges int) {
