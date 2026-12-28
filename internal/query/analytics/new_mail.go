@@ -38,7 +38,7 @@ func (e *Engine) AddNewMail(ctx context.Context, page *query.ExploreResponse, li
 		return 0, err
 	}
 
-	if overlap, err := e.hasCachedMail(ctx, fresh.Rows); err != nil || overlap {
+	if overlap, err := e.hasCachedMail(ctx, fresh.Rows, state.LastMessageID); err != nil || overlap {
 		return 0, err
 	}
 	return mergeNewMail(page, fresh.Rows, limit), nil
@@ -46,7 +46,8 @@ func (e *Engine) AddNewMail(ctx context.Context, page *query.ExploreResponse, li
 
 // A purge and resync can give a cached key a new archive ID. Keep the
 // entire cached list if that key occurs on any page, including later ones.
-func (e *Engine) hasCachedMail(ctx context.Context, rows []query.EntryRow) (bool, error) {
+// Ignore newer IDs if another cache was published after reading the page.
+func (e *Engine) hasCachedMail(ctx context.Context, rows []query.EntryRow, lastMessageID int64) (bool, error) {
 	release, err := e.AcquireCacheRead(ctx)
 	if err != nil {
 		return false, err
@@ -60,8 +61,8 @@ func (e *Engine) hasCachedMail(ctx context.Context, rows []query.EntryRow) (bool
 	err = e.DB().QueryRowContext(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM (SELECT id AS message_id, source_id, source_message_id FROM messages)
-			WHERE `+query.SQLMessageEntryKeyExpr("")+` IN (SELECT UNNEST(?::VARCHAR[]))
-		)`, keys).Scan(&overlap)
+			WHERE message_id <= ? AND `+query.SQLMessageEntryKeyExpr("")+` IN (SELECT UNNEST(?::VARCHAR[]))
+		)`, lastMessageID, keys).Scan(&overlap)
 	return overlap, err
 }
 
