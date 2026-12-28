@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/textcut"
+	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -37,8 +39,9 @@ func newImportWhatsAppCmd() *cobra.Command {
 	var format string
 	var textOpts whatsapp.TextOptions
 	command := &cobra.Command{
-		Use:   "import-whatsapp <file>",
-		Short: "Import WhatsApp messages from a database or per-chat text export",
+		Use:     "import-whatsapp <file>",
+		PreRunE: refuseBlankFlags("after", "before"),
+		Short:   "Import WhatsApp messages from a database or per-chat text export",
 		Long: `Import messages from an Android msgstore.db or an Apple
 ChatStorage.sqlite database. Apple imports include text and URL messages
 from direct and group chats and link replies to quoted messages in the archive.
@@ -355,14 +358,14 @@ func (p *ImportCLIProgress) OnProgress(processed, added, skipped int64) {
 		rate = float64(added) / elapsed.Seconds()
 	}
 
-	elapsedStr := formatCLIProgressDuration(elapsed, cliProgressDurationSpaced)
+	elapsedStr := cliprogress.FormatDuration(elapsed, cliprogress.DurationSpaced)
 
 	chatStr := ""
 	if p.currentChat != "" {
 		// Truncate long chat names and sanitize to prevent terminal injection.
 		name := textutil.SanitizeTerminal(p.currentChat)
 		if len(name) > 30 {
-			name = name[:27] + "..."
+			name = textcut.PrefixBytes(name, 27) + "..."
 		}
 		chatStr = " | Chat: " + name
 	}
@@ -383,43 +386,16 @@ func (p *ImportCLIProgress) OnError(err error) {
 	fmt.Printf("\nWarning: %s\n", textutil.SanitizeTerminal(err.Error()))
 }
 
-// Deprecated: "import --type whatsapp" forwards to "import-whatsapp".
-// Remove after one release cycle.
-var importType string
-
+// importCmd groups the per-format import commands. configureImportGroup sets
+// its help text and argument check.
 var importCmd = &cobra.Command{
-	Use:        "import [path]",
-	Short:      "Import messages (deprecated: use import-whatsapp)",
-	Deprecated: "use import-whatsapp instead",
-	Hidden:     true,
-	Args:       cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
-		}
-		if strings.ToLower(importType) != "whatsapp" {
-			return fmt.Errorf(
-				"unsupported import type %q; use import-whatsapp",
-				importType,
-			)
-		}
-		fmt.Fprintln(os.Stderr,
-			"Warning: 'import --type whatsapp' is deprecated."+
-				" Use 'import-whatsapp' instead.")
-		return runWhatsAppImport(cmd, args[0])
+	Use: "import",
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		return cmd.Help()
 	},
 }
 
 func init() {
-	// import-whatsapp (canonical)
 	rootCmd.AddCommand(importWhatsappCmd)
-
-	// Deprecated "import --type whatsapp" alias
-	importCmd.Flags().StringVar(&importType, "type", "", "import source type")
-	importCmd.Flags().StringVar(&importPhone, "phone", "", "your phone number in E.164 format")
-	importCmd.Flags().StringVar(&importMediaDir, "media-dir", "", "path to decrypted Media folder")
-	importCmd.Flags().StringVar(&importContacts, "contacts", "", "path to contacts .vcf file")
-	importCmd.Flags().IntVar(&importLimit, "limit", 0, "limit number of messages")
-	importCmd.Flags().StringVar(&importDisplayName, "display-name", "", "display name for the phone owner")
 	rootCmd.AddCommand(importCmd)
 }

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // Import preserves first-imported snapshots, repairs media from the original
@@ -123,6 +123,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	}
 	var ids []string
 	var existing map[string]store.StoredMessage
+	exportNames := map[string]bool{}
 	knownEmails := map[string]bool{}
 	var peerEmail string
 	for i := range info.Members {
@@ -145,6 +146,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		}
 		// Batch lookup stays bounded by one JSON file, without archive-wide ID maps.
 		for _, record := range envelope.Messages {
+			claimExportNames(exportNames, record)
 			var m message
 			if json.Unmarshal(record, &m) == nil && m.ID != "" {
 				ids = append(ids, m.ID)
@@ -236,8 +238,9 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			if len(stored.Raw) == 0 {
 				return false, fmt.Errorf("googlechat: unsupported or unreadable stored raw format for %q", m.ID)
 			}
-			// Repair the archived slots using their original provider references.
-			// A later edit/reordering must not attach a different file by index.
+			// Repair the archived slots using their original provider references,
+			// unless this export reuses a name. A later edit/reordering must not
+			// attach a different file by index.
 			original := stored.Raw
 			var archived message
 			if err := json.Unmarshal(original, &archived); err != nil {
@@ -254,7 +257,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 				summary.ReactionsSupplied++
 			}
 			var mediaSummary ImportSummary
-			writes, err := mediaWrites(ctx, st, reader, group, id, &archived, opts, &mediaSummary)
+			writes, err := mediaWrites(ctx, st, reader, group, id, &archived, m.Files, exportNames, opts, &mediaSummary)
 			if err != nil {
 				return false, err
 			}
@@ -286,13 +289,11 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		email, _ := NormalizeOwner(m.Creator.Email)
 		var refs []store.ConversationParticipantRef
 		var recipients []store.RecipientSet
-		var toAddr string
 		if sender != 0 {
 			refs = append(refs, store.ConversationParticipantRef{ParticipantID: sender, Role: "member"})
 			recipients = append(recipients, store.RecipientSet{Type: "from", ParticipantIDs: []int64{sender}, DisplayNames: []string{m.Creator.Name}, EmailAddresses: []string{email}})
 			if ownerID != 0 && dmPeerRoot != "" && emailGroups[email] == dmPeerRoot {
 				recipients = append(recipients, store.RecipientSet{Type: "to", ParticipantIDs: []int64{ownerID}, DisplayNames: []string{ownerName}, EmailAddresses: []string{owner}})
-				toAddr = owner
 			}
 		}
 		metadata, err := json.Marshal(struct {
@@ -304,7 +305,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			return false, err
 		}
 		var mediaSummary ImportSummary
-		writes, err := mediaWrites(ctx, st, reader, group, 0, &m, opts, &mediaSummary)
+		writes, err := mediaWrites(ctx, st, reader, group, 0, &m, nil, nil, opts, &mediaSummary)
 		if err != nil {
 			return false, err
 		}
@@ -316,12 +317,12 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		if len(reactions) > 0 {
 			snapshot = &reactions
 		}
-		snippet := textutil.PrefixRunes(strings.TrimSpace(m.Text), 200)
+		snippet := textcut.PrefixRunes(strings.TrimSpace(m.Text), 200)
 		id, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
 			Reactions:    snapshot,
 			Message:      &store.Message{SourceID: sourceID, SourceMessageID: m.ID, MessageType: store.MessageTypeGoogleChat, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, SenderID: sql.NullInt64{Int64: sender, Valid: sender != 0}, IsFromMe: sender != 0 && email == owner, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(record))},
 			Conversation: &store.ConversationPersistData{SourceConversationID: group, ConversationType: kind, Title: info.Name, Participants: refs, PreserveExistingParticipants: true, PreserveExistingType: kind != "group_chat"},
-			RawMIME:      record, RawFormat: "google_chat_json", BodyText: sql.NullString{String: m.Text, Valid: m.Text != ""}, Metadata: &sql.NullString{String: string(metadata), Valid: true}, Recipients: recipients, MIMEAttachmentReplacement: replacement, FTS: &store.FTSDoc{Body: m.Text, FromAddr: email, ToAddrs: toAddr},
+			RawMIME:      record, RawFormat: "google_chat_json", BodyText: sql.NullString{String: m.Text, Valid: m.Text != ""}, Metadata: &sql.NullString{String: string(metadata), Valid: true}, Recipients: recipients, MIMEAttachmentReplacement: replacement, IndexStoredFTS: true,
 		})
 		if err != nil {
 			return false, fmt.Errorf("googlechat: persist message: %w", err)

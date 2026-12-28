@@ -34,18 +34,29 @@ type ftsEnvelopeExpressions struct {
 }
 
 // storedFTSEnvelopeSQL keeps archive comparison, repair, and backfill on the
-// same stored subject, sender fallback, and recipient selection.
+// same stored subject, sender fallback, and recipient selection. Every chat
+// type indexes the sender's name and address, so importers that build their own
+// FTSDoc must supply both or a rebuild changes what a search finds.
 // The enclosing query must alias messages as m.
 func storedFTSEnvelopeSQL(aggregate string) ftsEnvelopeExpressions {
 	recipients := func(kind string) string {
 		address := "COALESCE(NULLIF(mr.email_address, ''), " + identityindex.SenderAddressExpr("mr", "p") + ", p.phone_number)"
 		return fmt.Sprintf("COALESCE((SELECT %s(%s, ' ') FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id = m.id AND mr.recipient_type = '%s'), '')", aggregate, address, kind)
 	}
+	envelopeAddress := `(SELECT NULLIF(mr.email_address, '') FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'from' LIMIT 1)`
 	return ftsEnvelopeExpressions{
 		subject: "COALESCE(m.subject, CASE WHEN m.message_type IN ('fbmessenger', 'instagram') THEN (SELECT c.title FROM conversations c WHERE c.id = m.conversation_id) END, '')",
-		fromAddr: `COALESCE(CASE WHEN m.message_type IN ('slack', 'teams', 'inline', 'facebook_comments', 'instagram_comments', 'facebook_messages', 'instagram_messages', 'instagram_mentions', 'discord') THEN (SELECT TRIM(mr.display_name || ' ' || ` + recipients("from") + `) FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'from' AND mr.display_name != '' LIMIT 1) END, CASE WHEN m.message_type != 'email' AND m.message_type IS NOT NULL AND m.message_type != ''
-			THEN COALESCE((SELECT NULLIF(mr.email_address, '') FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'from' LIMIT 1), (SELECT COALESCE(p.phone_number, p.email_address) FROM participants p WHERE p.id = m.sender_id)) END, ` + recipients("from") + `)`,
-		toAddrs: `CASE WHEN m.message_type = 'discord' THEN COALESCE((SELECT ` + aggregate + `(mr.display_name, ' ') FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'mention'), '') ELSE ` + recipients("to") + ` END`,
+		fromAddr: `CASE
+			WHEN COALESCE(m.message_type, '') IN ('', 'email') THEN ` + recipients("from") + `
+			WHEN m.message_type IN ('calendar_event', 'meeting_transcript') THEN COALESCE(` + envelopeAddress + `, (SELECT COALESCE(p.phone_number, p.email_address) FROM participants p WHERE p.id = m.sender_id), ` + recipients("from") + `)
+			ELSE TRIM(COALESCE(
+				(SELECT mr.display_name FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'from' AND mr.display_name != '' LIMIT 1),
+				(SELECT p.display_name FROM participants p WHERE p.id = m.sender_id), '')
+				|| ' ' || COALESCE(` + envelopeAddress + `,
+				(SELECT NULLIF(TRIM(COALESCE(p.phone_number, '') || ' ' || COALESCE(p.email_address, '')), '') FROM participants p WHERE p.id = m.sender_id),
+				` + recipients("from") + `))
+			END`,
+		toAddrs: `CASE WHEN m.message_type = 'discord' THEN COALESCE((SELECT ` + aggregate + `(mr.display_name, ' ') FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'mention'), '') WHEN m.message_type = 'linkedin' THEN COALESCE((SELECT ` + aggregate + `(mr.display_name, ' ') FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'to'), '') ELSE ` + recipients("to") + ` END`,
 		ccAddrs: recipients("cc"),
 	}
 }

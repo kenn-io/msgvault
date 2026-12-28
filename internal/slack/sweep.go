@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -33,6 +34,7 @@ const (
 
 // sweepTarget is a done conversation eligible for reply archiving.
 type sweepTarget struct {
+	retention    conversationpolicy.Tier
 	convID       int64
 	title        string
 	toRecipients []messageRecipient
@@ -546,7 +548,7 @@ func (imp *Importer) recordSweepDebt(ctx context.Context, syncID int64, hits []S
 		cc := &convScope{
 			channelID: cid, title: target.title, convID: target.convID, sourceID: imp.sourceID,
 			syncID: syncID, opts: imp.opts, cs: state.Conversations[cid],
-			toRecipients: target.toRecipients, budgetUsed: budget.used,
+			retention: target.retention, toRecipients: target.toRecipients, budgetUsed: budget.used,
 		}
 		if err := imp.drainPendingThreads(ctx, cc, sum); err != nil {
 			return err

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -51,6 +52,25 @@ func TestVerifyUsesConfiguredRemoteHTTPAndPreservesOutput(t *testing.T) {
 	assert.Equal(int32(1), requests.Load(), "HTTP requests")
 	assert.JSONEq("{\"email\":\"alice@example.com\"}\n", stdout.String())
 	assert.Equal("verify warning\n", stderr.String())
+}
+
+func TestVerifyHTTPReportsChildErrorOnce(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = fmt.Fprintf(w, `{"type":"stderr","data":"Error: 1 checked message has no readable stored copy\n"}
+{"type":"error","error":%q}
+`, cliSubprocessExitSentinel)
+	}))
+	t.Cleanup(server.Close)
+
+	resetVerifyFlagsForTest(t)
+	var stderr bytes.Buffer
+	cmd := &cobra.Command{Use: verifyCmd.Use, Args: verifyCmd.Args, RunE: verifyCmd.RunE, SilenceUsage: true}
+	cmd.SetContext(configureRemoteSyncTest(t, server.URL))
+	cmd.SetArgs([]string{"alice@example.com"})
+	cmd.SetErr(&stderr)
+	assert.Equal(t, 1, ExitCode(cmd.Execute()))
+	assert.Equal(t, "Error: 1 checked message has no readable stored copy\n", stderr.String())
 }
 
 func resetVerifyFlagsForTest(t *testing.T) {

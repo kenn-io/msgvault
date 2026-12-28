@@ -28,6 +28,9 @@ export async function runOperationAction(
   if (result.error?.error === 'visual_consent_required') {
     return { outcome: 'failed', message: 'Your search provider changed. Start again to confirm the upload.' };
   }
+  if (result.error?.error === 'visual_models_downloading') {
+    return { outcome: 'pending', message: result.error.message?.replace(' MB', '\u00a0MB') };
+  }
   if (!result.response.ok) return { outcome: 'failed', message: 'Unable to start the operation.' };
   if (action === 'carddav_sync' && result.data && 'status' in result.data &&
     (result.data.status === 'partial' || result.data.status === 'failed')) {

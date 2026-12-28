@@ -88,7 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -168,20 +168,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Check for test reruns
-        if: always()
-        id: check-reruns
-        shell: bash
-        run: |
-          for report in gotestsum/*-reruns.txt; do
-            if [ -s "$report" ]; then
-              echo "reruns=true" >> "$GITHUB_OUTPUT"
-              break
-            fi
-          done
-
       - name: Upload test events
-        if: failure() || github.run_attempt > 1 || steps.check-reruns.outputs.reruns == 'true'
+        if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-cli-e2e-${{ matrix.goarch }}-attempt-${{ github.run_attempt }}
@@ -201,7 +189,7 @@ jobs:
       # renovate: datasource=docker
       DEBIAN_IMAGE: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
     steps:
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -244,7 +232,7 @@ jobs:
       # Registering a binfmt_misc handler needs a privileged container.
       options: --privileged
     steps:
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       - uses: actions/download-artifact@v8.0.2
         with:
@@ -306,7 +294,7 @@ jobs:
           trim: "true"
           extra-path: .git/golangci-lint-cache
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       - name: Install SQLite development headers
         run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev
@@ -352,6 +340,16 @@ jobs:
   test:
     needs: [changes, affected]
     if: *go-changed
+    name: test (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Split the packages across runners, except on main: its job trims the
+        # shared Go cache to what it used, then saves it. A manual run splits them
+        # too, so that it can test a change to these jobs before it merges.
+        include: &two-parts ${{ fromJSON(github.event_name != 'push' && github.event_name != 'schedule' && '[{"part":1,"parts":2},{"part":2,"parts":2}]' || '[{"part":1,"parts":1}]') }}
+    env:
+      TEST_PART: ${{ matrix.part }}/${{ matrix.parts }}
     runs-on: &linux-runner ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 38
     steps:
@@ -368,10 +366,13 @@ jobs:
           group: linux-test
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
-      - name: Install SQLite development headers
-        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev
+      # Most test programs contain all of DuckDB, so linking takes much of the time.
+      # mold's libexec directory holds an `ld`, which gcc finds through the PATH.
+      # The other Linux test jobs do the same.
+      - name: Install SQLite development headers and linker
+        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev mold && echo /usr/libexec/mold >> "$GITHUB_PATH"
 
       # Go's test cache keys repo files by mtime.
       # Checkout rewrites them, so derive stable times from file contents.
@@ -379,14 +380,18 @@ jobs:
         name: Stabilize tracked file times
         run: go run ./scripts/stable-mtimes
 
-      # test-sharded runs the Makefile's SHARDED_TEST_PKGS; test-unsharded runs the rest of `make test`.
+      - name: Test scripts
+        if: matrix.part == 1
+        run: make test-benchmark-first-start
+
+      # test-sharded runs the Makefile's SHARDED_TEST_PKGS and internal/query/analytics; this runs the rest of `make test`.
       - name: Test
-        run: make test-benchmark-first-start test-unsharded TEST_TIMEOUT=17m
+        run: make test-unsharded EXCLUDE_PKGS=./internal/query/analytics TEST_TIMEOUT=17m
 
       # These tests skip on the overlay filesystem of the merge queue's
       # Namespace runners, which cannot encode file handles. tmpfs can.
       - name: Test file handle identity on tmpfs
-        if: github.event_name == 'merge_group'
+        if: github.event_name == 'merge_group' && matrix.part == 1
         run: go test -tags "fts5 sqlite_vec" -exec "env TMPDIR=/dev/shm" -run WithoutBirthTime -v ./internal/config
 
       - name: Compare with affected tests
@@ -397,27 +402,19 @@ jobs:
           variant: linux
           packages: ${{ needs.affected.outputs.packages }}
           reports: gotestsum/*.json
-          suite: linux
-
-      - name: Check for test reruns
-        if: always()
-        id: check-unsharded-reruns
-        shell: bash
-        run: |
-          if [ -s gotestsum/unsharded-reruns.txt ]; then
-            echo "reruns=true" >> "$GITHUB_OUTPUT"
-          fi
+          suite: linux-${{ matrix.part }}
 
       - name: Upload test events
-        if: failure() || github.run_attempt > 1 || steps.check-unsharded-reruns.outputs.reruns == 'true'
+        if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: gotestsum-unsharded-attempt-${{ github.run_attempt }}
+          name: gotestsum-unsharded-${{ matrix.part }}-attempt-${{ github.run_attempt }}
           path: gotestsum/unsharded.json
           retention-days: 14
           if-no-files-found: ignore
 
       - name: Test build without vector backends
+        if: matrix.part == 1
         run: |
           go tool gotestsum --format testname --format-icons text --jsonfile gotestsum/vector-stub.json --rerun-fails=2 --rerun-fails-report gotestsum/vector-stub-reruns.txt \
             --packages ./cmd/msgvault/cmd -- \
@@ -445,8 +442,8 @@ jobs:
       - name: Save Go caches
         uses: $/.github/actions/go-cache-save
 
-  # Each package in SHARDED_TEST_PKGS runs in four processes. The CLI
-  # runner runs the command and cache builder shards in sequence.
+  # Each package here runs in four processes. The store and API runners each
+  # run a second package afterwards.
   test-sharded:
     needs: [changes, affected]
     if: *go-changed
@@ -461,13 +458,15 @@ jobs:
             test_timeout: 15m
           - name: store
             package: ./internal/store
+            package2: ./internal/query/analytics
             # This deadline covers every test in a shard, not one test.
             # Leave room for the growing database suite and cold-cache setup.
             job_timeout: 32
             test_timeout: 25m
           - name: api
             package: ./internal/api
-            job_timeout: 13
+            package2: ./internal/cachebuild
+            job_timeout: 22
             test_timeout: 5m
     runs-on: *linux-runner
     timeout-minutes: ${{ matrix.job_timeout }}
@@ -488,7 +487,7 @@ jobs:
         with:
           group: linux-test
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       - name: Set API contract base
         if: ${{ matrix.name == 'api' }}
@@ -513,7 +512,7 @@ jobs:
           echo "MSGVAULT_API_CONTRACT_BASE=$BASE_SHA" >> "$GITHUB_ENV"
 
       - name: Install test dependencies
-        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap
+        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap mold && echo /usr/libexec/mold >> "$GITHUB_PATH"
 
       # Without pwsh the PowerShell argument tests skip. GitHub-hosted images
       # include it; the merge queue's Namespace image only has its apt source.
@@ -548,9 +547,9 @@ jobs:
           TEST_SKIP: ${{ env.PID_NAMESPACE_TESTS }}
         run: scripts/test-package-shards.sh "${{ matrix.package }}" 4 "fts5 sqlite_vec" "${{ matrix.test_timeout }}" "sharded-${{ matrix.name }}"
 
-      - name: Test cache builder in isolated shards (SQLite)
-        if: ${{ !cancelled() && matrix.name == 'cli' }}
-        run: scripts/test-package-shards.sh ./internal/cachebuild 4 "fts5 sqlite_vec" 15m sharded-cachebuild
+      - name: Test second package in isolated shards
+        if: ${{ !cancelled() && matrix.package2 }}
+        run: scripts/test-package-shards.sh "${{ matrix.package2 }}" 4 "fts5 sqlite_vec" 15m "sharded-${{ matrix.name }}-2"
 
       - name: Compare with affected tests
         if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
@@ -589,7 +588,7 @@ jobs:
           group: macos
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       - name: Set API contract base
         shell: bash
@@ -598,20 +597,8 @@ jobs:
       - name: Test
         run: make test TEST_TIMEOUT=39m
 
-      - name: Check for test reruns
-        if: always()
-        id: check-reruns
-        shell: bash
-        run: |
-          for report in gotestsum/*-reruns.txt; do
-            if [ -s "$report" ]; then
-              echo "reruns=true" >> "$GITHUB_OUTPUT"
-              break
-            fi
-          done
-
       - name: Upload test events
-        if: failure() || github.run_attempt > 1 || steps.check-reruns.outputs.reruns == 'true'
+        if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-macos-attempt-${{ github.run_attempt }}
@@ -625,6 +612,39 @@ jobs:
   frontend:
     needs: changes
     if: &web-changed ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'frontend')) }}
+    runs-on: *linux-runner
+    timeout-minutes: 33
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.0
+
+      - uses: step-security/setup-bun@v2.1.3
+        with:
+          bun-version-file: web/package.json
+
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
+
+      - name: Install frontend dependencies
+        run: DOWNLOAD_RETRY='kit-retry 3 5' make web-install
+
+      - name: Check and test frontend
+        run: make web-check web-test
+
+      - name: Upload Vitest report
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vitest-unit-attempt-${{ github.run_attempt }}
+          path: web/test-results/vitest/unit.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+  web-browser:
+    needs: changes
+    if: *web-changed
     runs-on: *linux-runner
     timeout-minutes: 33
     steps:
@@ -648,7 +668,7 @@ jobs:
         with:
           bun-version-file: web/package.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       - name: Install frontend dependencies
         run: DOWNLOAD_RETRY='kit-retry 3 5' make web-install
@@ -682,18 +702,6 @@ jobs:
           done
           echo 'Browser server did not become ready within 120 attempts.' >&2
           exit 1
-
-      - name: Check and test frontend
-        run: make web-check web-test
-
-      - name: Upload Vitest report
-        if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: vitest-unit-attempt-${{ github.run_attempt }}
-          path: web/test-results/vitest/unit.json
-          retention-days: 14
-          if-no-files-found: ignore
 
       # The e2e specs generate their archive fixture by running a Go test;
       # compile it here so the first Playwright test doesn't pay the cold
@@ -760,14 +768,14 @@ jobs:
         with:
           bun-version-file: web/package.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       - name: Install frontend dependencies
         run: DOWNLOAD_RETRY='kit-retry 3 5' make web-install
 
       - *start-browser-server
 
-      # See the frontend job: warm the cgo fixture compile outside test timeouts.
+      # See the web-browser job: warm the cgo fixture compile outside test timeouts.
       - name: Precompile e2e archive fixture
         run: go test -tags "fts5 sqlite_vec" -run '^$' -count=1 ./internal/query/analytics
 
@@ -832,13 +840,18 @@ jobs:
   # them before it can be queued; see docs/development.md#ci-and-the-merge-queue.
   test-windows:
     needs: [changes, affected]
+    name: test-windows (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: *two-parts
     if: &go-changed-outside-queue ${{ github.event_name != 'merge_group' && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go')) }}
     runs-on: windows-latest
     timeout-minutes: 47
     steps:
       - uses: actions/checkout@v7.0.1
 
-      # Reuse these scratch paths in all five Windows jobs.
+      # Reuse these scratch paths in every Windows job.
       - &windows-go-paths
         name: Set cache and scratch paths
         shell: pwsh
@@ -861,7 +874,7 @@ jobs:
           group: windows
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       # sqlite-vec's CGo bindings #include <sqlite3.h>, which isn't on
       # the default include path. Install it from MSYS2 and point
@@ -881,6 +894,118 @@ jobs:
         shell: bash
         run: kit-retry 3 5 C:/msys64/usr/bin/pacman.exe -S --noconfirm --needed mingw-w64-x86_64-sqlite3
 
+      - *stable-mtimes
+
+      - name: Test
+        shell: pwsh
+        env: &windows-test-env
+          CGO_ENABLED: "1"
+          CGO_CFLAGS: "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
+          CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
+        run: |
+          $separatePackages = @(
+            "go.kenn.io/msgvault/cmd/msgvault/cmd"
+            "go.kenn.io/msgvault/internal/api"
+            "go.kenn.io/msgvault/internal/backupapp"
+            "go.kenn.io/msgvault/internal/beeper"
+            "go.kenn.io/msgvault/internal/cachebuild"
+            "go.kenn.io/msgvault/internal/carddav"
+            "go.kenn.io/msgvault/internal/chatwoot"
+            "go.kenn.io/msgvault/internal/circleback"
+            "go.kenn.io/msgvault/internal/daemonanalytics"
+            "go.kenn.io/msgvault/internal/deletion"
+            "go.kenn.io/msgvault/internal/discord"
+            "go.kenn.io/msgvault/internal/evalcmd"
+            "go.kenn.io/msgvault/internal/identitycmd"
+            "go.kenn.io/msgvault/internal/imazingcsv"
+            "go.kenn.io/msgvault/internal/importer"
+            "go.kenn.io/msgvault/internal/matrix"
+            "go.kenn.io/msgvault/internal/mcp"
+            "go.kenn.io/msgvault/internal/mediasubmit"
+            "go.kenn.io/msgvault/internal/muesli"
+            "go.kenn.io/msgvault/internal/omi"
+            "go.kenn.io/msgvault/internal/peoplesweep"
+            "go.kenn.io/msgvault/internal/query"
+            "go.kenn.io/msgvault/internal/query/analytics"
+            "go.kenn.io/msgvault/internal/query/cachepub"
+            "go.kenn.io/msgvault/internal/query/parquettest"
+            "go.kenn.io/msgvault/internal/query/parquetviews"
+            "go.kenn.io/msgvault/internal/rederive"
+            "go.kenn.io/msgvault/internal/repaircmd"
+            "go.kenn.io/msgvault/internal/slack"
+            "go.kenn.io/msgvault/internal/store"
+            "go.kenn.io/msgvault/internal/sync"
+            "go.kenn.io/msgvault/internal/teams"
+            "go.kenn.io/msgvault/internal/vector/embed"
+            "go.kenn.io/msgvault/internal/vector/sqlitevec"
+            "go.kenn.io/msgvault/scripts"
+            "go.kenn.io/msgvault/scripts/contextual-retrieval-eval"
+          )
+          $packages = go list -tags "fts5 sqlite_vec" ./... |
+            Where-Object { $_ -notin $separatePackages }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $packages = @(for ($i = ${{ matrix.part }} - 1; $i -lt $packages.Count; $i += ${{ matrix.parts }}) { $packages[$i] })
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows.json --rerun-fails=0 --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows.json" `
+            --packages "$packages" -- -shuffle=on -timeout 20m -tags "fts5 sqlite_vec"
+
+      - name: Upload test events
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: gotestsum-windows-${{ matrix.part }}-attempt-${{ github.run_attempt }}
+          path: gotestsum/*.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Compare with affected tests
+        if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
+        continue-on-error: true
+        uses: kenn-io/actions/affected-tests/check@c239e3d074628aec8bf7396f82ca4e09c175270e
+        with:
+          variant: windows
+          packages: ${{ needs.affected.outputs.packages }}
+          reports: gotestsum/*.json
+          suite: windows-${{ matrix.part }}
+
+      - name: Print slowest tests
+        if: always()
+        shell: bash
+        run: |
+          for f in gotestsum/*.json; do
+            [ -f "$f" ] || continue
+            go tool gotestsum tool slowest --jsonfile "$f" --num 10 || true
+          done
+
+      - name: Save Go caches
+        uses: $/.github/actions/go-cache-save
+
+  build-windows:
+    needs: changes
+    if: *go-changed-outside-queue
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - *windows-go-paths
+
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # The Windows test job owns and saves this group; this job only reads it.
+      - name: Restore Go caches
+        uses: $/.github/actions/go-cache-restore
+        with:
+          group: windows
+
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
+
+      - name: Install SQLite development headers
+        shell: bash
+        run: kit-retry 3 5 C:/msys64/usr/bin/pacman.exe -S --noconfirm --needed mingw-w64-x86_64-sqlite3
+
       - name: Build
         shell: pwsh
         env:
@@ -888,8 +1013,6 @@ jobs:
           CGO_CFLAGS: "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
         run: go build -tags "fts5 sqlite_vec" -o msgvault.exe ./cmd/msgvault
-
-      - *stable-mtimes
 
       # The bundled Windows DuckDB library runs x86-64-v3 instructions from
       # C++ constructors, before Go starts. internal/cpucheck must name the
@@ -923,88 +1046,10 @@ jobs:
           check pnr "msgvault: this CPU is not supported. Missing: AVX, AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE."
           check snb "msgvault: this CPU is not supported. Missing: AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE."
 
-      - name: Test
-        shell: pwsh
-        env: &windows-test-env
-          CGO_ENABLED: "1"
-          CGO_CFLAGS: "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
-          CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
-        run: |
-          $separatePackages = @(
-            "go.kenn.io/msgvault/cmd/msgvault/cmd"
-            "go.kenn.io/msgvault/internal/api"
-            "go.kenn.io/msgvault/internal/backupapp"
-            "go.kenn.io/msgvault/internal/beeper"
-            "go.kenn.io/msgvault/internal/cachebuild"
-            "go.kenn.io/msgvault/internal/carddav"
-            "go.kenn.io/msgvault/internal/chatwoot"
-            "go.kenn.io/msgvault/internal/circleback"
-            "go.kenn.io/msgvault/internal/deletion"
-            "go.kenn.io/msgvault/internal/discord"
-            "go.kenn.io/msgvault/internal/imazingcsv"
-            "go.kenn.io/msgvault/internal/importer"
-            "go.kenn.io/msgvault/internal/matrix"
-            "go.kenn.io/msgvault/internal/mcp"
-            "go.kenn.io/msgvault/internal/mediasubmit"
-            "go.kenn.io/msgvault/internal/muesli"
-            "go.kenn.io/msgvault/internal/omi"
-            "go.kenn.io/msgvault/internal/peoplesweep"
-            "go.kenn.io/msgvault/internal/query"
-            "go.kenn.io/msgvault/internal/query/analytics"
-            "go.kenn.io/msgvault/internal/query/cachepub"
-            "go.kenn.io/msgvault/internal/query/parquettest"
-            "go.kenn.io/msgvault/internal/query/parquetviews"
-            "go.kenn.io/msgvault/internal/rederive"
-            "go.kenn.io/msgvault/internal/slack"
-            "go.kenn.io/msgvault/internal/store"
-            "go.kenn.io/msgvault/internal/sync"
-            "go.kenn.io/msgvault/internal/teams"
-            "go.kenn.io/msgvault/internal/vector/embed"
-            "go.kenn.io/msgvault/internal/vector/sqlitevec"
-            "go.kenn.io/msgvault/scripts"
-            "go.kenn.io/msgvault/scripts/contextual-retrieval-eval"
-          )
-          $packages = go list -tags "fts5 sqlite_vec" ./... |
-            Where-Object { $_ -notin $separatePackages }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows.json --rerun-fails=0 --rerun-fails-report gotestsum/windows-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows.json" `
-            --packages "$packages" -- -shuffle=on -timeout 20m -tags "fts5 sqlite_vec"
-
-      - name: Upload test events
-        if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: gotestsum-windows-attempt-${{ github.run_attempt }}
-          path: gotestsum/*.json
-          retention-days: 14
-          if-no-files-found: ignore
-
-      - name: Compare with affected tests
-        if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
-        continue-on-error: true
-        uses: kenn-io/actions/affected-tests/check@c239e3d074628aec8bf7396f82ca4e09c175270e
-        with:
-          variant: windows
-          packages: ${{ needs.affected.outputs.packages }}
-          reports: gotestsum/*.json
-          suite: windows
-
-      - name: Print slowest tests
-        if: always()
-        shell: bash
-        run: |
-          for f in gotestsum/*.json; do
-            [ -f "$f" ] || continue
-            go tool gotestsum tool slowest --jsonfile "$f" --num 10 || true
-          done
-
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: msgvault-windows-amd64
           path: msgvault.exe
-
-      - name: Save Go caches
-        uses: $/.github/actions/go-cache-save
 
   lint-windows:
     needs: changes
@@ -1027,7 +1072,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       - name: Install SQLite development headers
         shell: bash
@@ -1076,7 +1121,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       - name: Set API contract base
         shell: bash
@@ -1093,20 +1138,8 @@ jobs:
           CGO_CFLAGS: "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
         run: >-
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-slow.json --rerun-fails=0 --rerun-fails-report gotestsum/windows-slow-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows-slow.json"
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-slow.json --rerun-fails=0 --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows-slow.json"
           --packages "./internal/api ./internal/importer ./scripts" -- -shuffle=on -timeout 9m -tags "fts5 sqlite_vec"
-
-      - name: Check for test reruns
-        if: always()
-        id: check-reruns
-        shell: bash
-        run: |
-          for report in gotestsum/*-reruns.txt; do
-            if [ -s "$report" ]; then
-              echo "reruns=true" >> "$GITHUB_OUTPUT"
-              break
-            fi
-          done
 
       - name: Compare with affected tests
         if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
@@ -1119,7 +1152,7 @@ jobs:
           suite: windows-slow
 
       - name: Upload test events
-        if: failure() || github.run_attempt > 1 || steps.check-reruns.outputs.reruns == 'true'
+        if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-windows-slow-attempt-${{ github.run_attempt }}
@@ -1137,12 +1170,12 @@ jobs:
         include:
           # A 4-core runner is already saturated by one package's shards, so the
           # two slowest packages each split across 3 runners.
-          - { name: cli-1, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 1, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/peoplesweep ./internal/mcp ./internal/matrix ./internal/discord ./internal/omi ./internal/teams ./internal/imazingcsv ./internal/backupapp ./internal/muesli ./internal/rederive ./internal/circleback ./internal/carddav }
-          - { name: cli-2, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 2, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/deletion ./internal/beeper ./internal/mediasubmit ./scripts/contextual-retrieval-eval ./internal/chatwoot ./internal/slack }
+          - { name: cli-1, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 1, parts: 3, timeout: 36m, job_timeout: 64 }
+          - { name: cli-2, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 2, parts: 3, timeout: 36m, job_timeout: 64 }
           - { name: cli-3, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 3, parts: 3, timeout: 36m, job_timeout: 64 }
-          - { name: store-1, package: ./internal/store, part: 1, parts: 3, timeout: 30m, job_timeout: 38 }
-          - { name: store-2, package: ./internal/store, part: 2, parts: 3, timeout: 30m, job_timeout: 38 }
-          - { name: store-3, package: ./internal/store, part: 3, parts: 3, timeout: 30m, job_timeout: 58 }
+          - { name: store-1, package: ./internal/store, part: 1, parts: 3, timeout: 30m, job_timeout: 58, extra_packages: ./internal/peoplesweep ./internal/mcp ./internal/matrix ./internal/discord ./internal/omi ./internal/teams ./internal/imazingcsv ./internal/backupapp ./internal/muesli ./internal/rederive ./internal/circleback ./internal/carddav }
+          - { name: store-2, package: ./internal/store, part: 2, parts: 3, timeout: 30m, job_timeout: 58, extra_packages: ./internal/deletion ./internal/beeper ./internal/mediasubmit ./scripts/contextual-retrieval-eval ./internal/chatwoot ./internal/slack }
+          - { name: store-3, package: ./internal/store, part: 3, parts: 3, timeout: 30m, job_timeout: 58, extra_packages: ./internal/evalcmd ./internal/daemonanalytics ./internal/repaircmd ./internal/identitycmd }
           - name: sync-vector-embed
             job_timeout: 66
             package: ./internal/sync
@@ -1170,7 +1203,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       - name: Install SQLite development headers
         shell: bash
@@ -1202,7 +1235,7 @@ jobs:
         shell: pwsh
         env: *windows-test-env
         run: |
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-additional.json --rerun-fails=0 --rerun-fails-report gotestsum/windows-additional-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows-additional.json" `
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-additional.json --rerun-fails=0 --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows-additional.json" `
             --packages "${{ matrix.extra_packages }}" -- -shuffle=on -timeout 20m -tags "fts5 sqlite_vec"
 
       - name: Compare with affected tests
@@ -1243,7 +1276,7 @@ jobs:
         with:
           group: windows
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       - name: Install SQLite development headers
         shell: bash
@@ -1275,6 +1308,12 @@ jobs:
   # so this code would otherwise have zero CI coverage.
   test-pgvector:
     needs: changes
+    name: test-pgvector (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # cli runs the command package's shards; library runs everything else.
+        name: [library, cli]
     if: *go-changed-outside-queue
     runs-on: ubuntu-latest
     timeout-minutes: 109
@@ -1297,7 +1336,7 @@ jobs:
         with:
           group: linux-test
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -1331,7 +1370,7 @@ jobs:
           exit 1
 
       - name: Install test dependencies
-        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap
+        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap mold && echo /usr/libexec/mold >> "$GITHUB_PATH"
 
       - name: Enable pgvector extension
         run: |
@@ -1343,42 +1382,34 @@ jobs:
       # binaries open connections to the one service container at once. See
       # the Makefile comment for the arithmetic.
       - name: Test (pgvector-tagged)
+        if: matrix.name == 'library'
         run: >-
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/pgvector.json --rerun-fails=0 --rerun-fails-report gotestsum/pgvector-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/pgvector.json"
-          --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/..." --
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/pgvector.json --rerun-fails=0 --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/pgvector.json"
+          --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/... ./internal/evalcmd ./internal/daemonanalytics ./internal/repaircmd ./internal/identitycmd" --
           -shuffle=on -timeout 82m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1
 
-      - name: Check for test reruns
-        if: always()
-        id: check-pgvector-reruns
-        shell: bash
-        run: |
-          if [ -s gotestsum/pgvector-reruns.txt ]; then
-            echo "reruns=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Upload test events
-        if: failure() || github.run_attempt > 1 || steps.check-pgvector-reruns.outputs.reruns == 'true'
+        if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: gotestsum-pgvector-attempt-${{ github.run_attempt }}
+          name: gotestsum-pgvector-${{ matrix.name }}-attempt-${{ github.run_attempt }}
           path: gotestsum/pgvector.json
           retention-days: 14
           if-no-files-found: ignore
 
       - name: Test package in isolated shards (pgvector-tagged)
-        if: ${{ !cancelled() && steps.postgres.outcome == 'success' }}
+        if: matrix.name == 'cli'
         run: scripts/test-package-shards.sh ./cmd/msgvault/cmd 4 "fts5 sqlite_vec pgvector" 18m pgvector-cli
 
       - name: Test cache builder in isolated shards (pgvector)
-        if: ${{ !cancelled() && steps.postgres.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.name == 'library' && steps.postgres.outcome == 'success' }}
         run: scripts/test-package-shards.sh ./internal/cachebuild 4 "fts5 sqlite_vec pgvector" 18m pgvector-cachebuild
 
       - name: Upload test events
         if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: gotestsum-pgvector-cli-attempt-${{ github.run_attempt }}
+          name: gotestsum-pgvector-shards-${{ matrix.name }}-attempt-${{ github.run_attempt }}
           path: |
             gotestsum/pgvector-cli.json
             gotestsum/pgvector-cachebuild.json
@@ -1386,6 +1417,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Test store cold-policy vector cleanup (pgvector-tagged)
+        if: matrix.name == 'library'
         run: go test -timeout 60m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1 ./internal/store -run '^(TestVisualColdPolicyCleanupAllGenerations|TestVisualColdPolicyDeletionPreservesCurrentAndAllowsAbort|TestVisualColdPolicyNativeTokensWithOneConnection|TestPostgresColdPolicyNativeLanesSerializePublicationAndTransition)$'
 
       - name: Show PostgreSQL logs on failure
@@ -1396,12 +1428,19 @@ jobs:
   # Tests using testutil.NewTestStore read MSGVAULT_TEST_DB and switch backends without recompiling.
   test-postgres:
     needs: changes
+    name: test-postgres (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Main runs one part for the same reason as the test job.
+        include: ${{ fromJSON(github.event_name != 'push' && github.event_name != 'schedule' && '[{"part":1,"parts":3},{"part":2,"parts":3},{"part":3,"parts":3}]' || '[{"part":1,"parts":1}]') }}
     if: *go-changed-outside-queue
     runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
       # renovate: datasource=docker
       PG_IMAGE: postgres:18
+      TEST_PART: ${{ matrix.part }}/${{ matrix.parts }}
       PG_PASSWORD: msgvault_test
       PG_TMPFS: "/var/lib/postgresql:rw,size=4g"
       MSGVAULT_TEST_DB: postgres://msgvault_test:msgvault_test@localhost:5432/msgvault_test?sslmode=disable
@@ -1419,7 +1458,7 @@ jobs:
           group: linux-postgres
           trim: "true"
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -1427,8 +1466,8 @@ jobs:
         id: postgres
         run: *start-postgres
 
-      - name: Install SQLite development headers
-        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev
+      - name: Install SQLite development headers and linker
+        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev mold && echo /usr/libexec/mold >> "$GITHUB_PATH"
 
       - *stable-mtimes
 
@@ -1445,23 +1484,11 @@ jobs:
       - name: Test (PostgreSQL)
         run: make test-pg-shipped-unsharded TEST_TIMEOUT=24m EXCLUDE_PKGS="${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && env.PG_MOVED_PKGS || '' }}"
 
-      - name: Check for test reruns
-        if: always()
-        id: check-reruns
-        shell: bash
-        run: |
-          for report in gotestsum/*-reruns.txt; do
-            if [ -s "$report" ]; then
-              echo "reruns=true" >> "$GITHUB_OUTPUT"
-              break
-            fi
-          done
-
       - name: Upload test events
-        if: failure() || github.event_name == 'workflow_dispatch' || github.run_attempt > 1 || steps.check-reruns.outputs.reruns == 'true'
+        if: failure() || github.event_name == 'workflow_dispatch' || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: gotestsum-pg-shipped-unsharded-attempt-${{ github.run_attempt }}
+          name: gotestsum-pg-shipped-unsharded-${{ matrix.part }}-attempt-${{ github.run_attempt }}
           path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
@@ -1485,18 +1512,19 @@ jobs:
       matrix:
         # Merge groups keep store, which holds the PostgreSQL schema, migration,
         # and upgrade tests. `include` cannot drop an entry, so per-job
-        # settings are expressions below. api also runs the follow-up checks;
+        # settings are expressions below. library runs the follow-up checks and
         # pg_extra runs PG_MOVED_PKGS instead of a sharded package.
-        name: ${{ fromJSON(github.event_name == 'merge_group' && '["store"]' || '["cli", "store", "api", "pg_extra"]') }}
+        name: ${{ fromJSON(github.event_name == 'merge_group' && '["store-1", "store-2", "store-3"]' || '["cli", "store-1", "store-2", "store-3", "api", "library", "pg_extra"]') }}
     runs-on: *linux-runner
-    timeout-minutes: ${{ matrix.name == 'store' && 84 || matrix.name == 'api' && 30 || 36 }}
+    timeout-minutes: ${{ startsWith(matrix.name, 'store') && 40 || 36 }}
     env:
       # renovate: datasource=docker
       PG_IMAGE: postgres:18
       PG_PASSWORD: msgvault_test
       # Store stays on disk: tmpfs slowed its tests in paired CI runs.
-      PG_TMPFS: "${{ matrix.name != 'store' && '/var/lib/postgresql:rw,size=4g' || '' }}"
+      PG_TMPFS: "${{ !startsWith(matrix.name, 'store') && '/var/lib/postgresql:rw,size=4g' || '' }}"
       MSGVAULT_TEST_DB: postgres://msgvault_test:msgvault_test@localhost:5432/msgvault_test?sslmode=disable
+      TEST_PART: ${{ matrix.name == 'store-1' && '1/3' || matrix.name == 'store-2' && '2/3' || matrix.name == 'store-3' && '3/3' || '1/1' }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -1510,7 +1538,7 @@ jobs:
         with:
           group: linux-postgres
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
       - uses: $/.github/actions/docker-hub-mirror
 
@@ -1524,7 +1552,7 @@ jobs:
         run: *set-api-contract-base
 
       - name: Install test dependencies
-        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap
+        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap mold && echo /usr/libexec/mold >> "$GITHUB_PATH"
 
       - name: Stabilize tracked file times
         if: ${{ matrix.name == 'pg_extra' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
@@ -1533,16 +1561,19 @@ jobs:
       # Shipped build (no pgvector tag) against a stock postgres:16 image, as
       # in test-postgres above.
       - name: Test package in isolated shards (PostgreSQL)
-        if: ${{ matrix.name != 'pg_extra' }}
-        id: postgres-shards
+        if: ${{ matrix.name != 'pg_extra' && matrix.name != 'library' }}
         env:
-          SHARD_PACKAGE: ${{ matrix.name == 'cli' && './cmd/msgvault/cmd' || format('./internal/{0}', matrix.name) }}
-          SHARD_TIMEOUT: ${{ matrix.name == 'store' && '71m' || matrix.name == 'cli' && '18m' || '8m' }}
+          SHARD_PACKAGE: ${{ matrix.name == 'cli' && './cmd/msgvault/cmd' || matrix.name == 'api' && './internal/api' || './internal/store' }}
+          SHARD_TIMEOUT: ${{ startsWith(matrix.name, 'store') && '30m' || matrix.name == 'cli' && '18m' || '8m' }}
         run: scripts/test-package-shards.sh "$SHARD_PACKAGE" 4 "fts5 sqlite_vec" "$SHARD_TIMEOUT" "postgres-sharded-${{ matrix.name }}"
 
       # Merge groups skip the unsharded PostgreSQL job that normally runs these tests.
+      - name: Test packages beside the store (PostgreSQL)
+        if: github.event_name == 'merge_group' && matrix.name == 'store-1'
+        run: make test-pg-packages PKGS="./internal/store/savedcontact ./internal/store/storerecords ./internal/store/conversationtest ./internal/store/messagetest ./internal/store/sourcetest" TEST_TIMEOUT=24m
+
       - name: Test store integration with providers and API (PostgreSQL)
-        if: github.event_name == 'merge_group' && matrix.name == 'store'
+        if: github.event_name == 'merge_group' && matrix.name == 'store-1'
         run: |
           tests=(
             TestPersonSweepAttributesImazingCSVOutgoingMessagesToPerson
@@ -1556,7 +1587,7 @@ jobs:
             ./internal/imazingcsv ./internal/importer ./internal/telegram ./internal/api
 
       - name: Test cache builder in isolated shards (PostgreSQL)
-        if: ${{ !cancelled() && matrix.name == 'cli' }}
+        if: ${{ !cancelled() && matrix.name == 'api' }}
         run: scripts/test-package-shards.sh ./internal/cachebuild 4 "fts5 sqlite_vec" 18m postgres-sharded-cachebuild
 
       - name: Upload test events
@@ -1572,16 +1603,8 @@ jobs:
         if: ${{ matrix.name == 'pg_extra' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
         run: make test-pg-packages PKGS="$PG_MOVED_PKGS" TEST_TIMEOUT=24m
 
-      - name: Check for additional test reruns
-        if: always() && matrix.name == 'pg_extra'
-        id: check-pg-packages-reruns
-        run: |
-          if [ -s gotestsum/pg-packages-reruns.txt ]; then
-            echo "reruns=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Upload additional test events
-        if: ${{ matrix.name == 'pg_extra' && (failure() || github.event_name == 'workflow_dispatch' || github.run_attempt > 1 || steps.check-pg-packages-reruns.outputs.reruns == 'true') }}
+        if: ${{ matrix.name == 'pg_extra' && (failure() || github.event_name == 'workflow_dispatch' || github.run_attempt > 1) }}
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-pg-packages-attempt-${{ github.run_attempt }}
@@ -1590,20 +1613,11 @@ jobs:
           if-no-files-found: ignore
 
       - name: Test PostgreSQL library without CGO
-        if: ${{ !cancelled() && matrix.name == 'api' && steps.postgres-shards.outcome != 'skipped' }}
+        if: ${{ !cancelled() && matrix.name == 'library' && steps.postgres.outcome == 'success' }}
         run: make test-pg-nocgo TEST_TIMEOUT=5m
 
-      - name: Check for test reruns
-        if: always()
-        id: check-pg-nocgo-reruns
-        shell: bash
-        run: |
-          if [ -s gotestsum/pg-nocgo-reruns.txt ]; then
-            echo "reruns=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Upload test events
-        if: ${{ matrix.name == 'api' && (failure() || github.run_attempt > 1 || steps.check-pg-nocgo-reruns.outputs.reruns == 'true') }}
+        if: ${{ matrix.name == 'library' && (failure() || github.run_attempt > 1) }}
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-pg-nocgo-attempt-${{ github.run_attempt }}
@@ -1611,13 +1625,13 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-      # Run store concurrency tests after the API package test, away from the store package shard.
+      # Run store concurrency tests away from the store package shards.
       # Five repetitions catch intermittent lost updates and uniqueness races.
       - name: Concurrency tests (-count=5)
-        if: ${{ !cancelled() && matrix.name == 'api' && steps.postgres-shards.outcome != 'skipped' }}
+        if: ${{ !cancelled() && matrix.name == 'library' && steps.postgres.outcome == 'success' }}
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/store-concurrency.json --rerun-fails=2 --rerun-fails-report gotestsum/store-concurrency-reruns.txt
-          --packages ./internal/store -- -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
+          --packages "./internal/store ./internal/store/messagetest ./internal/store/sourcetest" -- -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
 
       - name: Check for test reruns
         if: always()
@@ -1629,7 +1643,7 @@ jobs:
           fi
 
       - name: Upload test events
-        if: ${{ matrix.name == 'api' && (failure() || github.run_attempt > 1 || steps.check-store-concurrency-reruns.outputs.reruns == 'true') }}
+        if: ${{ matrix.name == 'library' && (failure() || github.run_attempt > 1 || steps.check-store-concurrency-reruns.outputs.reruns == 'true') }}
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-store-concurrency-attempt-${{ github.run_attempt }}

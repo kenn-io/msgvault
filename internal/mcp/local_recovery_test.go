@@ -85,3 +85,12 @@ func TestRemoteDaemonUnavailableCodeKeepsExistingClassification(t *testing.T) {
 	result := mcptest.RunToolExpectError(t, messages.ToolSearchPersonFiles, h.SearchPersonFiles, map[string]any{"person_id": float64(7)})
 	assertions.Equal("person file search failed: "+remote.Error(), mcptest.ResultText(t, result))
 }
+
+func TestDaemonBusyReportsRunningOperation(t *testing.T) {
+	busy := &daemonclient.OperationInProgressError{Message: "msgvault import-mbox has been running for 19s"}
+	result, err := messages.DependencyError("save deletion manifest", fmt.Errorf("backend request: %w", busy))
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.True(t, result.IsError)
+	assert.Equal(t, "daemon busy: msgvault import-mbox has been running for 19s; retry later", mcptest.ResultText(t, result))
+}

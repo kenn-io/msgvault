@@ -265,8 +265,7 @@ func (e *Engine) exploreGroups(ctx context.Context, request query.ExploreGroupRe
 
 func canUseExploreGroupTotals(request query.ExploreGroupRequest) bool {
 	return (request.Dimension == "participant" || request.Dimension == "domain") && request.GroupKey == "" &&
-		identityRequestIsUnfiltered(request.Explore) && len(request.Explore.Context.MailingLists) == 0 &&
-		len(request.Explore.Context.AdditionalMailingListGroups) == 0 && !request.Explore.SentOnly && !request.Explore.PersonInteractionsOnly
+		identityRequestIsUnfiltered(request.Explore) && !request.Explore.SentOnly && !request.Explore.PersonInteractionsOnly
 }
 
 func (e *Engine) exploreGroupPeopleSQL(spec groupExpressions, dimension string) string {
@@ -515,6 +514,13 @@ func (e *Engine) expandParticipantFilterClusters(ctx context.Context, explore qu
 			return explore, err
 		}
 		explore.Context.AdditionalParticipantGroups[i] = expandedGroup
+	}
+	if _, _, err := validateRelationshipTimezone(explore.Context.Timezone); err != nil {
+		return explore, err
+	}
+	explore.Context, err = e.WithAllDayIDs(ctx, explore.Context, 0)
+	if err != nil {
+		return explore, err
 	}
 	return explore, nil
 }

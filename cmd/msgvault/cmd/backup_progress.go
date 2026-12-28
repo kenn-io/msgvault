@@ -13,6 +13,7 @@ import (
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/backup"
+	"go.kenn.io/msgvault/internal/cliprogress"
 )
 
 // backupProgressTickInterval throttles how often backupProgressRenderer
@@ -28,11 +29,11 @@ var backupProgressTickInterval = 2 * time.Second
 const backupProgressPlainHeartbeatInterval = 30 * time.Second
 
 // backupProgressBarStyle draws the backup progress bar with solid/light
-// unicode block glyphs, reusing formatCLIProgressBar's existing bar-drawing
-// logic from progress_bar.go (the repo's established percent-bar helper;
+// unicode block glyphs, reusing cliprogress.FormatBar's existing bar-drawing
+// logic from package cliprogress (the repo's established percent-bar helper;
 // only the fill glyphs differ from its ASCII default).
-var backupProgressBarStyle = cliProgressBarStyle{
-	Width:  cliProgressBarWidth,
+var backupProgressBarStyle = cliprogress.BarStyle{
+	Width:  cliprogress.BarWidth,
 	Filled: "█",
 	Empty:  "░",
 }
@@ -194,7 +195,7 @@ func (r *backupProgressRenderer) render(ev backup.ProgressEvent) {
 		return
 	}
 
-	bar := formatCLIProgressBar(pct, backupProgressBarStyle)
+	bar := cliprogress.FormatBar(pct, backupProgressBarStyle)
 	line := fmt.Sprintf("  %-14s %s %3.0f%%  %s%s%s", label, bar, pct, counts, extra, r.elapsedSuffix())
 	if indeterminate {
 		line = fmt.Sprintf("  %-14s in progress%s", label, r.elapsedSuffix())

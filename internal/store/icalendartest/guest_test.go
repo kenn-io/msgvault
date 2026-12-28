@@ -1,6 +1,7 @@
 package icalendartest
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -107,6 +109,31 @@ func TestICalendarMoveOccurrenceAfterAddingGuest(t *testing.T) {
 	var conversations int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE source_id = ?"), source).Scan(&conversations))
 	assert.Equal(t, 1, conversations)
+}
+
+// The moved date was first saved next to its series, and arrives alone after
+// the series gained a guest.
+func TestICalendarMovedDateAloneAfterSeriesGainsGuest(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source := icsSource(t, st)
+	family := string(calendarFamilyDocument())
+	series, _, ok := strings.Cut(family, "END:VEVENT\r\n")
+	require.True(t, ok)
+	series += "END:VEVENT\r\nEND:VCALENDAR\r\n"
+	header, _, ok := strings.Cut(family, "BEGIN:VEVENT")
+	require.True(t, ok)
+	moved := header + family[strings.LastIndex(family, "BEGIN:VEVENT"):]
+	withGuest := strings.NewReplacer("DTSTAMP:", "ORGANIZER:mailto:owner@example.com\r\nATTENDEE:mailto:guest@example.com\r\nSEQUENCE:1\r\nDTSTAMP:")
+	for _, raw := range []string{family, withGuest.Replace(series), withGuest.Replace(moved)} {
+		_, err := importICalendarForTest(t, st, source, []byte(raw))
+		require.NoError(t, err)
+	}
+	require.Len(t, emailEvents(t, st, source), 2)
+	from := time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
+	require.NoError(t, err)
+	require.Len(t, page.Occurrences, 1)
+	assert.Equal(t, 14, page.Occurrences[0].Start.UTC().Hour())
 }
 
 func TestICalendarAddGuestCancelledDate(t *testing.T) {
@@ -263,6 +290,8 @@ func TestICalendarGuestChangesFollowEditedDates(t *testing.T) {
 		return "DTSTART:20270303T" + hour + "0000Z\r\nRECURRENCE-ID:20270303T120000Z"
 	}
 	plain := event("", "0", series) + event("", "0", edit("14"))
+	// Only the moved date names an organizer.
+	mixed := event("", "0", series) + event(organizer, "0", edit("14"))
 	guest := event(organizer, "1", series) + event(organizer, "0", edit("14"))
 	for name, tc := range map[string]struct {
 		imports []string
@@ -270,6 +299,8 @@ func TestICalendarGuestChangesFollowEditedDates(t *testing.T) {
 		hour    int
 	}{
 		"date moved again after the guest leaves": {[]string{event("", "0", series), event(organizer, "1", series) + event(organizer, "1", edit("14")), event("", "2", series) + event("", "2", edit("16"))}, "confirmed", 16},
+		"series gains the moved date's organizer": {[]string{mixed, event(organizer, "1", series)}, "confirmed", 14},
+		"old complete file after a newer one":     {[]string{mixed, event(organizer, "1", series) + event(organizer, "0", edit("14")), mixed}, "confirmed", 14},
 		"date cancelled after an old file":        {[]string{plain, guest, plain, event(organizer, "2", "STATUS:CANCELLED\r\n"+edit("14"))}, "cancelled", 12},
 		"only the date revised, old file again":   {[]string{plain, event(organizer, "0", series) + event(organizer, "1", edit("14")), plain, event(organizer, "2", "STATUS:CANCELLED\r\n"+edit("14"))}, "cancelled", 12},
 	} {
@@ -388,4 +419,121 @@ func TestICalendarCancelEditedDateWithNewOrganizer(t *testing.T) {
 	event := page.Occurrences[0]
 	assert.Equal(t, "Moved occurrence", event.Subject)
 	assert.True(t, from.Add(14*time.Hour).Equal(event.Start))
+}
+
+func TestICalendarRoomAttendeesAreNotParticipants(t *testing.T) {
+	assertions, requirements := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	source := icsSource(t, st)
+	raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER:mailto:organizer@example.com\r\nATTENDEE:mailto:guest@example.org\r\nATTENDEE;CUTYPE=ROOM:mailto:conference@example.org")
+	_, err := importICalendarForTest(t, st, source, raw)
+	requirements.NoError(err)
+	for _, tc := range []struct {
+		email string
+		want  int
+	}{
+		{"organizer@example.com", 1}, {"guest@example.org", 1},
+		{"conference@example.org", 0},
+	} {
+		var count int
+		requirements.NoError(st.DB().QueryRow(st.Rebind(`SELECT COUNT(*) FROM participants WHERE email_address=?`), tc.email).Scan(&count))
+		assertions.Equal(tc.want, count, tc.email)
+	}
+}
+
+func TestICalendarAttendeeEmailSearch(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source := icsSource(t, st)
+	for i, attendee := range []string{
+		"ATTENDEE:mailto:robin@example.org",
+		"ATTENDEE;EMAIL=robin@example.org:urn:uuid:1234",
+		"ATTENDEE;EMAIL=^'robin^'@example.org:urn:uuid:3456",
+		`ATTENDEE;EMAIL="^'robin guest^'@example.org":urn:uuid:5678`,
+	} {
+		raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER:mailto:host@example.org\r\n"+attendee)
+		raw = []byte(strings.Replace(string(raw), "family@example.com", fmt.Sprintf("event%d@example.com", i), 1))
+		_, err := importICalendarForTest(t, st, source, raw)
+		require.NoError(t, err)
+	}
+	for _, tc := range []struct {
+		email, query string
+		count        int
+	}{
+		{"robin@example.org", "to:robin@example.org", 3},
+		{"robin guest@example.org", `to:"robin guest"`, 1},
+	} {
+		var count int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM message_recipients r JOIN participants p ON p.id=r.participant_id WHERE p.email_address=? AND r.recipient_type='to'`), tc.email).Scan(&count))
+		assert.Equal(t, tc.count, count)
+		_, total, err := st.SearchMessagesQueryContext(t.Context(), search.Parse(tc.query), 0, 10)
+		require.NoError(t, err)
+		assert.EqualValues(t, tc.count, total)
+	}
+	raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER;EMAIL=host@example.org:urn:uuid:host\r\nATTENDEE;EMAIL=host@example.org:urn:uuid:host")
+	raw = []byte(strings.Replace(string(raw), "family@example.com", "organizer@example.com", 1))
+	_, err := importICalendarForTest(t, st, source, raw)
+	require.NoError(t, err)
+	_, total, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("to:host@example.org"), 0, 10)
+	require.NoError(t, err)
+	assert.Zero(t, total)
+	st = testutil.NewTestStore(t)
+	source = icsSource(t, st)
+	raw = calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER;EMAIL=host@example.org:https://example.org/users/A\r\nATTENDEE;EMAIL=guest@example.org:https://example.org/users/a")
+	raw = []byte(strings.Replace(string(raw), "family@example.com", "case-sensitive@example.com", 1))
+	_, err = importICalendarForTest(t, st, source, raw)
+	require.NoError(t, err)
+	_, total, err = st.SearchMessagesQueryContext(t.Context(), search.Parse("to:guest@example.org"), 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+}
+
+func TestICalendarNominalDurationUnexpandable(t *testing.T) {
+	for _, tc := range []struct{ name, props string }{
+		{"nominal duration", "DTSTART;TZID=America/New_York:20270313T090000\r\nDURATION:P1D"},
+		{"spring gap", "DTSTART;TZID=America/New_York:20270314T023000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := require.New(t)
+			st := testutil.NewTestStore(t)
+			source := icsSource(t, st)
+			_, err := importICalendarForTest(t, st, source, calendarDocument("REQUEST", tc.props+"\r\nRRULE:FREQ=DAILY;COUNT=3"))
+			r.NoError(err)
+			from := time.Date(2027, 3, 13, 0, 0, 0, 0, time.UTC)
+			page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 4))
+			r.NoError(err)
+			r.Len(page.Unexpandable, 1)
+			r.Empty(page.Occurrences)
+			r.Contains(page.Unexpandable[0].Reason, "unsupported")
+		})
+	}
+}
+
+// A calendar server links a moved date to its series across organizers.
+func TestICalendarMovedOccurrenceWithGuestKeepsSeriesLink(t *testing.T) {
+	assertions, requirements := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	source := icsSource(t, st)
+	raw := strings.Replace(string(calendarFamilyDocument()), "RECURRENCE-ID:", "ORGANIZER:mailto:host@example.org\r\nATTENDEE:mailto:guest@example.org\r\nRECURRENCE-ID:", 1)
+	header, _, found := strings.Cut(raw, "BEGIN:VEVENT")
+	requirements.True(found)
+	edit := raw[strings.LastIndex(raw, "BEGIN:VEVENT"):]
+	series := strings.TrimSuffix(strings.TrimPrefix(raw, header), edit)
+	later := header + series + strings.NewReplacer("RECURRENCE-ID:", "SEQUENCE:2\r\nRECURRENCE-ID:", "T140000Z", "T150000Z").Replace(edit)
+	from := time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
+	for _, step := range []struct {
+		document string
+		hour     int
+	}{{raw, 14}, {later, 15}} {
+		prepared, err := store.PrepareCalendarResource([]byte(step.document), "")
+		requirements.NoError(err)
+		_, err = st.PersistICalendarContext(t.Context(), source, prepared)
+		requirements.NoError(err)
+		page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
+		requirements.NoError(err)
+		requirements.Len(page.Occurrences, 1)
+		assertions.Equal(step.hour, page.Occurrences[0].Start.UTC().Hour())
+	}
+	var conversations int
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE source_id=?`), source).Scan(&conversations))
+	assertions.Equal(1, conversations)
 }

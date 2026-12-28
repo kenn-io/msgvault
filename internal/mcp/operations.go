@@ -39,7 +39,7 @@ type OperationResult struct {
 
 // OperationRefusalError exposes a fixed safe code selected by the owning adapter;
 // provider diagnostics and response messages must never populate Code.
-type OperationRefusalError struct{ Code string }
+type OperationRefusalError struct{ Code, Text string }
 
 func (e *OperationRefusalError) Error() string { return e.Code }
 
@@ -184,6 +184,9 @@ func (d operationalDefinition) bind(backend OperationBackend, downloads *downloa
 						return nil, jsonErr
 					}
 					result.IsError = true
+					if refusal.Text != "" {
+						result.Text = refusal.Text
+					}
 					return result, nil
 				}
 				return nil, contract.NewInternalError("read operation disclosure", err)

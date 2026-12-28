@@ -16,6 +16,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/fileutil"
@@ -189,6 +190,9 @@ func (c *Controller) StageForDeletionContext(
 	if len(targets) == 0 {
 		if dctx.AllMatches {
 			return nil, errors.New("no deletable messages match the current filter or search")
+		}
+		if len(dctx.AggregateSelection) > 0 {
+			return nil, errors.New("can only stage mail still in\na Gmail or Microsoft Graph source")
 		}
 		return nil, errors.New("no messages selected")
 	}
@@ -612,7 +616,7 @@ func (c *Controller) ExportAttachments(detail *query.MessageDetail, selection ma
 	if subject == "" {
 		subject = "attachments"
 	}
-	subject = textutil.PrefixBytes(export.SanitizeFilename(subject), 50)
+	subject = textcut.PrefixBytes(export.SanitizeFilename(subject), 50)
 	zipFilename := fmt.Sprintf("%s_%d.zip", subject, detail.ID)
 
 	return retryableAction(func() ExportResultMsg {

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/icholy/digest"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/msgvault/internal/httpretry"
 	"go.kenn.io/msgvault/internal/netguard"
@@ -226,7 +227,7 @@ func logRequestFailure(ctx context.Context, method string, status int, body []by
 	const excerptLimit = 512
 	excerpt := strings.TrimSpace(string(body))
 	if len(excerpt) > excerptLimit {
-		excerpt = excerpt[:excerptLimit] + "..."
+		excerpt = textcut.PrefixBytes(excerpt, excerptLimit) + "..."
 	}
 	excerpt = strings.ToValidUTF8(excerpt, "")
 	if !isAbsentStatusCode(status) && status != http.StatusPreconditionFailed {

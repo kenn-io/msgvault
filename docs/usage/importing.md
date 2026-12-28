@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-23"
+last_edited: "2026-12-27"
 title: Importing Local Email
 description: Bring local email archives into msgvault, or backfill older Gmail and IMAP messages.
 ---
@@ -460,7 +460,34 @@ source, msgvault stores it once and attaches labels from each location.
 PST imports namespace source message IDs with a stable archive fingerprint, so
 importing multiple PST files into the same source does not collide on Outlook
 EntryIDs that are only unique inside a single archive. Rerunning the same PST
-file is idempotent, and it resumes from checkpoints by default.
+file is idempotent, and it resumes from checkpoints by default. If you
+first imported it with `--no-attachments`, a rerun without that flag doesn't add
+the attachments.
+
+Importing a later export of the same mailbox under the same identifier adds new
+mail and missing attachments. An email matches one already imported from a PST
+when their Message-ID, date, sender, subject, and text are the same and either
+one's files are all in the other's. It isn't added again. It gets the folder's
+label, and the attachments it lacks, for example after `--no-attachments`, are
+added to it without losing saved ones. Importing a PST again keeps attachments
+added since. With `[sync] archive_remote_images` on, missing remote images are
+still fetched. `--no-attachments` adds neither attachments nor images.
+
+An inline text or HTML file that has no name is saved as an attachment called
+`attachment`.
+
+An email whose subject or text differs is kept as a separate email. So is one
+that matches otherwise when each copy has a file the other lacks: msgvault can't
+tell whether they are the same email, and combining them could put one email's
+files on another. You may then see the same email twice.
+
+A later export that can't read some attachments lists them under "Not imported",
+even if the saved email already has them. Entries for the first PST stay listed
+until that PST is imported again with `--no-resume`.
+
+A message is also added again if it has no date, or no Message-ID that msgvault
+can save (missing, malformed, or over 2,600 bytes). If an earlier import stored
+wrong dates, run `msgvault repair-dates --apply` first.
 
 ### Repeat Apple Mail imports
 
@@ -471,8 +498,8 @@ added late still gets imported. If a file's attachment or search-index work
 failed earlier, msgvault retries it before trusting its receipt. Removing files
 from Apple Mail's cache leaves their archived messages and labels untouched.
 
-Problems with individual files count as errors without failing the whole run,
-and the next import retries those files. See
+If a file fails, msgvault continues with the others and exits 1.
+The next import retries failed files. See
 [import-emlx](../cli-reference.md#import-emlx) for what counts as an error.
 
 To redo every file under the selected directory even when its content already
@@ -528,6 +555,8 @@ Import complete.
 ```
 
 ## Error handling
+
+MBOX and Apple Mail imports exit 1 if the summary reports any errors.
 
 Check the final error count along with the number of messages added. The
 importers recover usable headers and content from malformed MIME where they

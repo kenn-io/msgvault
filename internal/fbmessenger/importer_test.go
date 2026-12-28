@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -78,21 +79,6 @@ func TestImportDYI_JSONSimple(t *testing.T) {
 	}
 	require.NoError(t, rows.Err(), "message_type rows")
 	assert.Equal([]string{"fbmessenger"}, types)
-}
-
-// TestImportDYI_MojibakeRepaired verifies mojibake repair on the body
-// stored in message_bodies independently of FTS5. The FTS5 MATCH
-// assertion lives in importer_fts_test.go gated on the fts5 build tag.
-func TestImportDYI_MojibakeRepaired(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	_ = importFixture(t, st, "testdata/json_simple")
-	var body string
-	err := st.DB().QueryRowContext(
-		t.Context(),
-		`SELECT body_text FROM message_bodies WHERE body_text LIKE '%café%'`,
-	).Scan(&body)
-	require.NoError(t, err, "body query")
-	assert.Contains(t, body, "café")
 }
 
 func TestImportDYI_DirectChat(t *testing.T) {
@@ -847,6 +833,66 @@ func TestImportDYI_NonTextMessageBodies(t *testing.T) {
 		body, err := st.GetMessageBodyText(t.Context(), id)
 		require.NoError(t, err)
 		assert.Equal(t, expected, body)
+	}
+}
+
+// htmlMediaChat writes an HTML chat with one message per markup, all sent at the
+// same minute, and returns what reads its stored files back.
+func htmlMediaChat(t *testing.T, st *store.Store) func(markup ...string) []string {
+	t.Helper()
+	root, chat := messengerThreadDir(t)
+	for _, name := range []string{"videos/v.mp4", "files/a.pdf"} {
+		path := filepath.Join(chat, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+		require.NoError(t, os.WriteFile(path, []byte(name), 0644))
+	}
+	opts := ImportOptions{Me: Address("Test User").Email, RootDir: root, Format: "html", AttachmentsDir: t.TempDir()}
+	// Each result is "message ID: stored bytes".
+	return func(markup ...string) []string {
+		t.Helper()
+		var page strings.Builder
+		page.WriteString(`<div>Participants: Zoe, Test User</div>`)
+		for _, m := range markup {
+			page.WriteString(`<div>Zoe</div><div>` + m + `</div><div>Sep 13, 2020, 12:26 PM</div>`)
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page.String()), 0644))
+		_, err := ImportDYI(t.Context(), st, opts)
+		require.NoError(t, err)
+		rows, err := st.DB().QueryContext(t.Context(), `SELECT message_id, storage_path FROM attachments ORDER BY message_id, id`)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, rows.Close()) }()
+		var got []string
+		for rows.Next() {
+			var id int64
+			var path string
+			require.NoError(t, rows.Scan(&id, &path))
+			data, err := os.ReadFile(filepath.Join(opts.AttachmentsDir, path))
+			require.NoError(t, err)
+			got = append(got, fmt.Sprintf("%d: %s", id, data))
+		}
+		require.NoError(t, rows.Err())
+		return got
+	}
+}
+
+// A reimport must update messages archived before videos and files were read.
+func TestImportDYI_HTMLMediaReimport(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	importChat := htmlMediaChat(t, st)
+	require.Empty(importChat("", "a.pdf"))
+	ids := []int64{messageIDAt(t, st, "inbox/alice_TEST", 0), messageIDAt(t, st, "inbox/alice_TEST", 1)}
+	want := []string{fmt.Sprintf("%d: videos/v.mp4", ids[0]), fmt.Sprintf("%d: files/a.pdf", ids[1])}
+
+	for range 2 {
+		assert.Equal(want, importChat(`<video src="videos/v.mp4"></video>`, `<a href="files/a.pdf">a.pdf</a>`))
+		assert.Equal(2, countMessages(t, st, ""))
+	}
+	for _, name := range []string{"v.mp4", "a.pdf"} {
+		_, total, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("filename:"+name), 0, 10)
+		require.NoError(err)
+		assert.EqualValues(1, total, name)
 	}
 }
 

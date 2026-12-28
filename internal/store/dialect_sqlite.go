@@ -686,6 +686,7 @@ func (d *SQLiteDialect) EnsureTriggers(q querier) error {
 		        UPDATE messages SET content_changed_at = %s WHERE id = NEW.id;
 		    END`, now))
 	}
+	stmts = append(stmts, messageCodeCheckSQLiteTriggers()...)
 	stmts = append(stmts,
 		`DROP TRIGGER IF EXISTS trg_messages_content_changed_at`,
 		// UPDATE OF scopes to the columns the statement names; the value guard
@@ -1981,6 +1982,7 @@ func (d *SQLiteDialect) LegacyColumnMigrations() []ColumnMigration {
 		{`ALTER TABLE meeting_details ADD COLUMN link_key TEXT`, "meeting_details.link_key"},
 		{`ALTER TABLE calendar_events ADD COLUMN ical_uid TEXT NOT NULL DEFAULT ''`, "calendar_events.ical_uid"},
 		{`ALTER TABLE person_fact_decisions ADD COLUMN outcome TEXT`, "person_fact_decisions.outcome"},
+		{`ALTER TABLE person_fact_evidence ADD COLUMN cited_message_id INTEGER`, "person_fact_evidence.cited_message_id"},
 		{`ALTER TABLE carddav_sync_runs ADD COLUMN binding_conflicts INTEGER CHECK (binding_conflicts IS NULL OR binding_conflicts >= 0)`, "carddav_sync_runs.binding_conflicts"},
 		{`ALTER TABLE person_participants ADD COLUMN match_owned BOOLEAN NOT NULL DEFAULT FALSE`, "person_participants.match_owned"},
 		{`ALTER TABLE person_participants ADD COLUMN carddav_owned BOOLEAN NOT NULL DEFAULT FALSE`, "person_participants.carddav_owned"},

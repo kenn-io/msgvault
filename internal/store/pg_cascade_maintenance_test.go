@@ -15,22 +15,28 @@ import (
 
 func cascadeMaintenanceFixture(t *testing.T) (*Store, int64, int64, int64) {
 	t.Helper()
-	require := require.New(t)
 	skipUnlessPostgresInternal(t)
 	st := newPGStoreInternal(t)
-	source, err := st.GetOrCreateSource("gmail", "cascade@example.test")
+	sourceID, messageID, attachmentID := addCascadeMessage(t, st, "cascade@example.test")
+	return st, sourceID, messageID, attachmentID
+}
+
+func addCascadeMessage(tb propertyTB, st *Store, identifier string) (sourceID, messageID, attachmentID int64) {
+	tb.Helper()
+	require := require.New(tb)
+	source, err := st.GetOrCreateSource("gmail", identifier)
 	require.NoError(err)
-	var conversationID, messageID, attachmentID int64
-	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO conversations
+	var conversationID int64
+	require.NoError(st.DB().QueryRowContext(tb.Context(), `INSERT INTO conversations
 		(source_id, source_conversation_id) VALUES ($1, 'cascade') RETURNING id`, source.ID).Scan(&conversationID))
-	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO messages
+	require.NoError(st.DB().QueryRowContext(tb.Context(), `INSERT INTO messages
 		(source_id, conversation_id, source_message_id) VALUES ($1, $2, 'cascade') RETURNING id`,
 		source.ID, conversationID).Scan(&messageID))
-	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO attachments
+	require.NoError(st.DB().QueryRowContext(tb.Context(), `INSERT INTO attachments
 		(message_id, content_hash, attachment_role, role_source, source_part_key)
 		VALUES ($1, $2, 'standalone', 'importer_semantics', 'part') RETURNING id`,
 		messageID, strings.Repeat("a", 64)).Scan(&attachmentID))
-	return st, source.ID, messageID, attachmentID
+	return source.ID, messageID, attachmentID
 }
 
 // A real maintenance transaction must block DML on every previously omitted
@@ -204,6 +210,7 @@ func TestCascadeWritersTakeMaintenanceGate(t *testing.T) {
 // finish. Without the writer gate, adding child tables creates a lock cycle.
 func TestRecordingInsertDrainsBeforeMaintenance(t *testing.T) {
 	st, sourceID, messageID, _ := cascadeMaintenanceFixture(t)
+	pauseRecordingInserts(t, st)
 	recordingBatchDrainsBeforeMaintenance(t, st, sourceID, messageID, []RecordingReferenceInput{
 		{RouteKey: "route", RefSHA256: "hash", OccurrenceJSON: `{}`},
 	})
@@ -291,6 +298,9 @@ func TestAttachmentInvalidationDrainsBeforeMaintenance(t *testing.T) {
 
 func TestRecordingBatchDrainsBeforeMaintenanceProperty(t *testing.T) {
 	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
+	pauseRecordingInserts(t, st)
+	sources := 0
 	rapid.Check(t, func(rt *rapid.T) {
 		count := rapid.IntRange(1, 8).Draw(rt, "count")
 		salt := rapid.Uint64().Draw(rt, "salt")
@@ -301,16 +311,27 @@ func TestRecordingBatchDrainsBeforeMaintenanceProperty(t *testing.T) {
 				RefSHA256: fmt.Sprintf("hash-%x", salt), OccurrenceJSON: `{}`,
 			}
 		}
-		st, sourceID, messageID, _ := cascadeMaintenanceFixture(t)
+		sources++
+		sourceID, messageID, _ := addCascadeMessage(rt, st, fmt.Sprintf("cascade-%d@example.test", sources))
 		recordingBatchDrainsBeforeMaintenance(rt, st, sourceID, messageID, refs)
 	})
+}
+
+// pauseRecordingInserts makes each insert of a recording reference wait for an
+// advisory lock.
+func pauseRecordingInserts(t *testing.T, st *Store) {
+	t.Helper()
+	_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION pause_recording_insert() RETURNS trigger AS $$
+		BEGIN PERFORM pg_advisory_xact_lock(678901); RETURN NEW; END; $$ LANGUAGE plpgsql;
+		CREATE TRIGGER pause_recording_insert BEFORE INSERT ON recording_references
+		FOR EACH ROW EXECUTE FUNCTION pause_recording_insert()`)
+	require.NoError(t, err)
 }
 
 func recordingBatchDrainsBeforeMaintenance(tb propertyTB, st *Store, sourceID, messageID int64, refs []RecordingReferenceInput) {
 	tb.Helper()
 	require := require.New(tb)
 	assert := assert.New(tb)
-	defer func() { require.NoError(st.Close()) }()
 	ctx, cancel := context.WithTimeout(tb.Context(), 20*time.Second)
 	defer cancel()
 	blocker, err := st.DB().Conn(ctx)
@@ -321,11 +342,6 @@ func recordingBatchDrainsBeforeMaintenance(tb propertyTB, st *Store, sourceID, m
 	defer func() { _, _ = blocker.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock(678901)") }()
 	var blockerPID int
 	require.NoError(blocker.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&blockerPID))
-	_, err = st.DB().ExecContext(ctx, `CREATE FUNCTION pause_recording_insert() RETURNS trigger AS $$
-		BEGIN PERFORM pg_advisory_xact_lock(678901); RETURN NEW; END; $$ LANGUAGE plpgsql;
-		CREATE TRIGGER pause_recording_insert BEFORE INSERT ON recording_references
-		FOR EACH ROW EXECUTE FUNCTION pause_recording_insert()`)
-	require.NoError(err)
 	done := make(chan error, 1)
 	go func() { done <- st.ReconcileRecordingReferences(ctx, "destination", messageID, true, refs) }()
 	writerPID := waitForPostgresBlocker(tb, st.DB(), blockerPID)

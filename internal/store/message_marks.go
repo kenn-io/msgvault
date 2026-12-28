@@ -103,7 +103,7 @@ func draftColumnsSQL(dialect Dialect) string {
 	return `(src.source_type NOT IN ('signal', 'synctech_sms') AND (` + deletedDraftSQL(dialect) + ` OR NOT COALESCE(m.is_sent, TRUE) OR ` + draftEvidenceInSchemaSQL("", "m", "src") + ` OR
  (src.source_type='maildir' AND EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id=ml.label_id
  WHERE ml.message_id=m.id AND l.source_id=m.source_id AND l.label_type='system' AND l.source_label_id='DRAFT')))
- AND NOT ` + sentConfirmedSQL(dialect, "", "m", "src") + `),
+ AND NOT ` + SentConfirmedSQL(dialect, "", "m", "src") + `),
 		CASE WHEN ` + text + ` THEN (SELECT raw_data FROM message_raw WHERE message_id = m.id) END,
 		CASE WHEN ` + text + ` THEN (SELECT compression FROM message_raw WHERE message_id = m.id) END`
 }

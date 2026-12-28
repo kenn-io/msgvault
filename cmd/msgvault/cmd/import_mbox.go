@@ -13,7 +13,9 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/fsname"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
@@ -83,7 +85,7 @@ Examples:
 		}
 
 		identifier := args[0]
-		exportPath := config.ExpandTilde(config.UnquoteWindowsPath(args[1]))
+		exportPath := config.ExpandTilde(fsname.UnquoteWindowsPath(args[1]))
 
 		// Handle Ctrl+C gracefully (save checkpoint and exit cleanly).
 		ctx, cancel := context.WithCancel(cmd.Context())
@@ -283,12 +285,12 @@ Examples:
 		}
 		_, _ = fmt.Fprintf(out, "  Labels updated: %d messages\n", totalLabelsUpdated)
 		_, _ = fmt.Fprintf(out, "  Errors:         %d\n", totalErrors)
-		_, _ = fmt.Fprintf(out, "  Bytes:          %.2f MB\n", float64(totalBytes)/(1024*1024))
+		_, _ = fmt.Fprintf(out, "  Bytes:          %s\n", export.FormatBytesLong(totalBytes))
 
 		cacheErr := rebuildCacheAfterWrite(ctx, dbPath, state)
 
-		if hadHardErrors {
-			return errors.Join(fmt.Errorf("import completed with %d errors", totalErrors), cacheErr)
+		if hadHardErrors || totalErrors > 0 && !interrupted {
+			return errors.Join(fmt.Errorf("import completed with %d %s", totalErrors, plural(totalErrors, "error", "errors")), cacheErr)
 		}
 		if cacheErr != nil {
 			return cacheErr

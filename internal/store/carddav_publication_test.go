@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ func TestPublicationVersionUsesV4OnlyWhenItIsTheOnlyAdvertisedVersion(t *testing
 func TestCardDAVPublicationStateSourceDoesNotCopyMutationEvidence(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, _, book := newCardDAVResourceStore(t)
+	st, _, book := storetest.NewCardDAVStore(t)
 	var personID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name)
 		VALUES ('safe-source-person', 'Safe Source Person') RETURNING id`).Scan(&personID))
@@ -50,7 +51,7 @@ func TestCardDAVPublicationPreparePersistsExactCreateIntent(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	var personID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name)
 		VALUES ('local-person', 'Local Person') RETURNING id`).Scan(&personID))
@@ -76,7 +77,7 @@ func TestDeletePersonRejectsCardDAVPublicationState(t *testing.T) {
 		t.Run(fmt.Sprintf("pending=%t", pending), func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			st, account, book := newCardDAVResourceStore(t)
+			st, account, book := storetest.NewCardDAVStore(t)
 			remote := remoteResource(book.CanonicalURL+"published.vcf", "published", "Published",
 				"published@example.test", `"one"`)
 			_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
@@ -117,7 +118,7 @@ func TestCardDAVPublicationPrepareNoopsWhenMappedSemanticHashMatches(t *testing.
 	assert := assert.New(t)
 	require := require.New(t)
 
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	input := remoteResource(book.CanonicalURL+"same.vcf", "same", "Same", "same@example.test", `"one"`)
 	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
@@ -151,7 +152,7 @@ func TestCardDAVPublicationCommitMarksExistingLocalResourceByOrderingEvidence(t 
 	assert := assert.New(t)
 	require := require.New(t)
 
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	remote := remoteResource(book.CanonicalURL+"published.vcf", "published", "Published",
 		"published@example.test", `"one"`)
 	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
@@ -195,7 +196,7 @@ func TestCardDAVPublicationRejectsAmbiguousMappedResource(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	first := remoteResource(book.CanonicalURL+"first.vcf", "10000000-0000-4000-8000-000000000001", "Duplicate",
 		"duplicate@example.test", `"one"`)
 	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
@@ -234,7 +235,7 @@ func TestCardDAVPublicationThrottleRollbackRestoresMappedRevisionAndPreservesLon
 	assert := assert.New(t)
 	require := require.New(t)
 
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	input := remoteResource(book.CanonicalURL+"local-person.vcf", "local-person", "Local Person", "local@example.test", `"one"`)
 	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -440,6 +441,9 @@ func (e *DuckDBEngine) QuerySQL(
 		for i, v := range vals {
 			if b, ok := v.([]byte); ok {
 				vals[i] = string(b)
+			} else if text, ok := duckdbutil.DecimalText(v); ok {
+				// A raw JSON number keeps digits that float64 would round.
+				vals[i] = jsontext.Value(text)
 			}
 		}
 		if size += sqlValueSize(vals); size > maxSQLResultBytes {
@@ -636,10 +640,15 @@ func (e *DuckDBEngine) ParquetPath(table string) string {
 	return filepath.Join(e.analyticsDir, table, "*.parquet")
 }
 
+// foldedLike matches column against a bound LIKE pattern under the shared text rule.
+func foldedLike(column string) string {
+	return parquetviews.FoldExpression(column) + ` LIKE msgvault_fold(?) ESCAPE '\'`
+}
+
 // filenameCondition matches msg rows with an attachment name ILIKE the bound pattern.
 // It reads the cached Parquet.
 func (e *DuckDBEngine) filenameCondition() string {
-	return fmt.Sprintf(`EXISTS (SELECT 1 FROM read_parquet('%s') fa WHERE CAST(fa.message_id AS BIGINT) = msg.id AND `+parquetviews.FoldExpression("CAST(fa.filename AS VARCHAR)")+` LIKE msgvault_fold(?) ESCAPE '\')`, e.ParquetPath("attachments"))
+	return fmt.Sprintf(`EXISTS (SELECT 1 FROM read_parquet('%s') fa WHERE CAST(fa.message_id AS BIGINT) = msg.id AND `+foldedLike("CAST(fa.filename AS VARCHAR)")+`)`, e.ParquetPath("attachments"))
 }
 
 // HasCol returns true if the named column exists in the Parquet schema for the given table.
@@ -776,11 +785,11 @@ func (e *DuckDBEngine) parquetCTEs() string {
 	return e.parquetCTEsWithCold(false)
 }
 
-// Lexical discovery admits only Full, or persisted Full and Cold when requested.
+// Even with retained history, exclude chats exported without policy state (NULL).
 func (e *DuckDBEngine) parquetCTEsWithCold(includeCold bool) string {
 	tierFilter := "conversation_tier='full'"
 	if includeCold {
-		tierFilter = "conversation_tier IN ('full','cold')"
+		tierFilter = "conversation_tier IS NOT NULL"
 	}
 	return parquetviews.BuildCTEs(e.ParquetGlob(), e.ParquetPath, e.HasCol, tierFilter)
 }
@@ -846,14 +855,14 @@ func escapeILIKE(s string) string {
 
 func aggregateTextSearchParts(termPattern string) ([]string, []any) {
 	return []string{
-		`msg.subject ILIKE ? ESCAPE '\'`,
-		`COALESCE(msg.snippet, '') ILIKE ? ESCAPE '\'`,
+		foldedLike("msg.subject"),
+		foldedLike("COALESCE(msg.snippet, '')"),
 		`EXISTS (
 			SELECT 1 FROM mr mr_search
 			JOIN p p_search ON p_search.id = mr_search.participant_id
 			WHERE mr_search.message_id = msg.id
 			  AND mr_search.recipient_type = 'from'
-			  AND (` + identityindex.SenderAddressExpr("mr_search", "p_search") + ` ILIKE ? ESCAPE '\' OR COALESCE(p_search.display_name, '') ILIKE ? ESCAPE '\')
+			  AND (` + foldedLike(identityindex.SenderAddressExpr("mr_search", "p_search")) + ` OR ` + foldedLike("COALESCE(p_search.display_name, '')") + `)
 		)`,
 	}, []any{termPattern, termPattern, termPattern, termPattern}
 }
@@ -881,12 +890,11 @@ func (e *DuckDBEngine) buildAggregateSearchConditions(q *search.Query, keyColumn
 
 	// Text terms: always search subject + sender, plus the view's grouping
 	// key columns when provided (e.g., label name in Labels view).
-	// Uses ILIKE for performance on Parquet scans.
 	for _, term := range q.TextTerms {
 		termPattern := "%" + escapeILIKE(term) + "%"
 		parts, termArgs := aggregateTextSearchParts(termPattern)
 		for _, col := range keyColumns {
-			parts = append(parts, "COALESCE("+col+`, '') ILIKE ? ESCAPE '\'`)
+			parts = append(parts, foldedLike("COALESCE("+col+", '')"))
 			termArgs = append(termArgs, termPattern)
 		}
 		conditions = append(conditions, "("+strings.Join(parts, " OR ")+")")
@@ -896,7 +904,7 @@ func (e *DuckDBEngine) buildAggregateSearchConditions(q *search.Query, keyColumn
 		termPattern := "%" + escapeILIKE(term) + "%"
 		parts, termArgs := aggregateTextSearchParts(termPattern)
 		for _, col := range keyColumns {
-			parts = append(parts, "COALESCE("+col+`, '') ILIKE ? ESCAPE '\'`)
+			parts = append(parts, foldedLike("COALESCE("+col+", '')"))
 			termArgs = append(termArgs, termPattern)
 		}
 		conditions = append(conditions, "NOT COALESCE("+strings.Join(parts, " OR ")+", FALSE)")
@@ -941,7 +949,7 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 	// subject: filter
 	for _, subj := range q.SubjectTerms {
 		subjPattern := "%" + escapeILIKE(subj) + "%"
-		conditions = append(conditions, parquetviews.FoldExpression("msg.subject")+" LIKE msgvault_fold(?) ESCAPE '\\'")
+		conditions = append(conditions, foldedLike("msg.subject"))
 		args = append(args, subjPattern)
 	}
 
@@ -982,7 +990,7 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 		// Use OR so label:arrow label:inbox shows both matching labels.
 		var labelParts []string
 		for _, label := range q.Labels {
-			labelParts = append(labelParts, parquetviews.FoldExpression(labelKeyCol)+` LIKE msgvault_fold(?) ESCAPE '\'`)
+			labelParts = append(labelParts, foldedLike(labelKeyCol))
 			args = append(args, "%"+escapeILIKE(label)+"%")
 		}
 		conditions = append(conditions, "("+strings.Join(labelParts, " OR ")+")")
@@ -1146,7 +1154,7 @@ func (e *DuckDBEngine) buildStatsSearchConditions(q *search.Query, groupBy ViewT
 		for _, term := range q.TextTerms {
 			termPattern := "%" + escapeILIKE(term) + "%"
 			parts, termArgs := aggregateTextSearchParts(termPattern)
-			parts = append(parts, `COALESCE(lbl_rs.name, '') ILIKE ? ESCAPE '\'`)
+			parts = append(parts, foldedLike("COALESCE(lbl_rs.name, '')"))
 			termArgs = append(termArgs, termPattern)
 			labelRowConditions = append(labelRowConditions,
 				"("+strings.Join(parts, " OR ")+")")
@@ -1155,7 +1163,7 @@ func (e *DuckDBEngine) buildStatsSearchConditions(q *search.Query, groupBy ViewT
 		for _, term := range q.Exclude.TextTerms {
 			termPattern := "%" + escapeILIKE(term) + "%"
 			parts, termArgs := aggregateTextSearchParts(termPattern)
-			parts = append(parts, `COALESCE(lbl_rs.name, '') ILIKE ? ESCAPE '\'`)
+			parts = append(parts, foldedLike("COALESCE(lbl_rs.name, '')"))
 			termArgs = append(termArgs, termPattern)
 			labelRowConditions = append(labelRowConditions,
 				"NOT COALESCE("+strings.Join(parts, " OR ")+", FALSE)")
@@ -1200,7 +1208,7 @@ func (e *DuckDBEngine) buildStatsSearchConditions(q *search.Query, groupBy ViewT
 				termPattern := "%" + escapeILIKE(term) + "%"
 				parts, termArgs := aggregateTextSearchParts(termPattern)
 				for _, col := range keyColumns {
-					parts = append(parts, "COALESCE("+col+`, '') ILIKE ? ESCAPE '\'`)
+					parts = append(parts, foldedLike("COALESCE("+col+", '')"))
 					termArgs = append(termArgs, termPattern)
 				}
 				cond := "(" + strings.Join(parts, " OR ") + ")"
@@ -1304,10 +1312,11 @@ func timeExpr(g TimeGranularity) string {
 
 // aggViewDef defines the varying parts of an aggregate query for each view type.
 type aggViewDef struct {
-	keyExpr    string // SQL expression returned as the grouping key (e.g. "p.email_address")
-	groupExpr  string // SQL expression used to group key-equivalent rows
-	joinClause string // JOIN clause specific to this view
-	nullGuard  string // WHERE condition to exclude NULL keys
+	groupByMessage bool
+	keyExpr        string // SQL expression returned as the grouping key (e.g. "p.email_address")
+	groupExpr      string // SQL expression used to group key-equivalent rows
+	joinClause     string // JOIN clause specific to this view
+	nullGuard      string // WHERE condition to exclude NULL keys
 	// keyColumns for buildWhereClause search filtering (passed through to buildAggregateSearchConditions)
 	keyColumns []string
 }
@@ -1368,10 +1377,10 @@ func getViewDef(view ViewType, granularity TimeGranularity, tablePrefix string) 
 	case ViewRecipientNames:
 		nameExpr := parquetviews.RecipientNameExpr(mrAlias, pAlias)
 		return aggViewDef{
-			keyExpr:    nameExpr,
-			joinClause: fmt.Sprintf("JOIN mr %s ON %s.message_id = msg.id AND %s.recipient_type IN ('to', 'cc', 'bcc')\n\t\t\t\tJOIN p %s ON %s.id = %s.participant_id", mrAlias, mrAlias, mrAlias, pAlias, pAlias, mrAlias),
-			nullGuard:  nameExpr + " != ''",
-			keyColumns: aggregateNameKeyColumns(mrAlias, pAlias),
+			keyExpr:        nameExpr,
+			joinClause:     fmt.Sprintf("JOIN mr %s ON %s.message_id = msg.id AND %s.recipient_type IN ('to', 'cc', 'bcc')\n\t\t\t\tJOIN p %s ON %s.id = %s.participant_id", mrAlias, mrAlias, mrAlias, pAlias, pAlias, mrAlias),
+			groupByMessage: true,
+			keyColumns:     aggregateNameKeyColumns(mrAlias, pAlias),
 		}, nil
 	case ViewDomains:
 		return aggViewDef{
@@ -1417,8 +1426,12 @@ func (e *DuckDBEngine) runAggregation(ctx context.Context, def aggViewDef, where
 		limit = 100
 	}
 
+	from := "msg"
 	fullWhere := whereClause
-	if def.nullGuard != "" {
+	if def.groupByMessage {
+		from, def.joinClause, def.keyExpr, fullWhere = recipientNameMessages(
+			from, "msg", def.keyExpr, def.joinClause, fullWhere)
+	} else if def.nullGuard != "" {
 		fullWhere += " AND " + def.nullGuard
 	}
 	groupExpr := def.keyExpr
@@ -1437,7 +1450,7 @@ func (e *DuckDBEngine) runAggregation(ctx context.Context, def aggViewDef, where
 				CAST(COALESCE(SUM(att.attachment_size), 0) AS BIGINT) as attachment_size,
 				CAST(COALESCE(SUM(att.attachment_count), 0) AS BIGINT) as attachment_count,
 				COUNT(*) OVER() as total_unique
-			FROM msg
+			FROM %s
 			%s
 			LEFT JOIN att ON att.message_id = msg.id
 			WHERE %s
@@ -1445,7 +1458,7 @@ func (e *DuckDBEngine) runAggregation(ctx context.Context, def aggViewDef, where
 		)
 		%s
 		LIMIT ?
-	`, e.parquetCTEs(), def.keyExpr, def.joinClause, fullWhere, groupExpr, e.sortClause(opts))
+	`, e.parquetCTEs(), def.keyExpr, from, def.joinClause, fullWhere, groupExpr, e.sortClause(opts))
 
 	args = append(args, limit)
 	return e.executeAggregateQuery(ctx, query, args)
@@ -1964,29 +1977,7 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 
 	where, args := e.buildFilterConditions(filter)
 
-	// Build ORDER BY
-	var orderBy string
-	switch filter.Sorting.Field {
-	case MessageSortByDate:
-		orderBy = "msg.sent_at"
-	case MessageSortBySize:
-		orderBy = "msg.size_estimate"
-	case MessageSortBySubject:
-		orderBy = "msg.subject"
-	default:
-		orderBy = "msg.sent_at"
-	}
-	if filter.Sorting.Direction == SortDesc {
-		orderBy += " DESC"
-	} else {
-		orderBy += " ASC"
-	}
-	// Append the unique PK as a tiebreaker so messages sharing the primary
-	// sort key (e.g. identical sent_at) get a total, stable order — otherwise
-	// LIMIT/OFFSET pagination can drop or duplicate rows across pages. Applied
-	// to both the pagination-determining CTE order and the outer in-page order
-	// below (both consume this orderBy). [C3]
-	orderBy += ", msg.id DESC"
+	orderBy := duckDBMessageOrderBy("msg", filter.Sorting)
 
 	limit := filter.Pagination.Limit
 	if limit == 0 {
@@ -2730,9 +2721,36 @@ func (e *DuckDBEngine) dropSearchCache() {
 	e.searchCacheStats = nil
 }
 
+func duckDBMessageOrderBy(alias string, sorting MessageSorting) string {
+	// Build ORDER BY
+	var orderBy string
+	switch sorting.Field {
+	case MessageSortByDate:
+		orderBy = alias + ".sent_at"
+	case MessageSortBySize:
+		orderBy = alias + ".size_estimate"
+	case MessageSortBySubject:
+		orderBy = alias + ".subject"
+	default:
+		orderBy = alias + ".sent_at"
+	}
+	if sorting.Direction == SortDesc {
+		orderBy += " DESC"
+	} else {
+		orderBy += " ASC"
+	}
+	// Append the unique PK as a tiebreaker so messages sharing the primary
+	// sort key (e.g. identical sent_at) get a total, stable order — otherwise
+	// LIMIT/OFFSET pagination can drop or duplicate rows across pages. Applied
+	// to both the pagination-determining CTE order and the outer in-page order
+	// below (both consume this orderBy). [C3]
+	orderBy += ", " + alias + ".id DESC"
+	return orderBy
+}
+
 // searchPageFromCache executes Phase 3 (paginated results) from the cached temp table.
 // Returns a SearchFastResult with cached count and stats.
-func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset int, includeStats, includeCold bool) (*SearchFastResult, error) {
+func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset int, includeStats, includeCold bool, sorting MessageSorting) (*SearchFastResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -2744,11 +2762,12 @@ func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset in
 		}
 		return result, nil
 	}
+	orderBy := duckDBMessageOrderBy("sm", sorting)
 	pageQuery := fmt.Sprintf(`
 		WITH %s,
 		page AS (
 			SELECT sm.id FROM %s sm
-			ORDER BY sm.sent_at DESC, sm.id DESC
+			ORDER BY %s
 			LIMIT ? OFFSET ?
 		),
 		msg_labels AS (
@@ -2785,8 +2804,8 @@ func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset in
 		LEFT JOIN direct_sender ds ON ds.message_id = sm.id
 		LEFT JOIN msg_labels mlbl ON mlbl.message_id = sm.id
 		LEFT JOIN conv c ON c.id = sm.conversation_id
-		ORDER BY sm.sent_at DESC, sm.id DESC
-	`, e.parquetCTEsWithCold(includeCold), e.searchCacheTable, duckDBSenderCTEs("page"), e.searchCacheTable)
+		ORDER BY %s
+	`, e.parquetCTEsWithCold(includeCold), e.searchCacheTable, orderBy, duckDBSenderCTEs("page"), e.searchCacheTable, orderBy)
 
 	rows, err := e.db.QueryContext(ctx, pageQuery, limit, offset)
 	if err != nil {
@@ -2968,7 +2987,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold)
+		return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold, filter.Sorting)
 	}
 
 	// Cache miss — drop old cache and materialize fresh.
@@ -3043,7 +3062,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	e.searchCacheKey = cacheKey
 
 	// Phase 3: Paginated results from cached temp table.
-	return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold)
+	return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold, filter.Sorting)
 }
 
 // buildSearchConditions builds WHERE conditions for search queries.
@@ -3052,12 +3071,9 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 func (e *DuckDBEngine) buildSearchConditions(q *search.Query, filter MessageFilter) ([]string, []any) {
 	filterWhere, filterArgs := e.buildFilterConditions(filter)
 	conditions, args := e.buildSearchCriteria(q)
-	if e.HasCol(parquetviews.DatasetMessages, "conversation_tier") {
-		if q.IncludeCold {
-			conditions = append(conditions, "msg.conversation_tier IN ('full','cold')")
-		} else {
-			conditions = append(conditions, "msg.conversation_tier='full'")
-		}
+	// Keep default and include:cold searches distinct in the conditions-based cache key.
+	if !q.IncludeCold && e.HasCol(parquetviews.DatasetMessages, "conversation_tier") {
+		conditions = append(conditions, "msg.conversation_tier='full'")
 	}
 	return append([]string{filterWhere}, conditions...), append(filterArgs, args...)
 }
@@ -3073,25 +3089,24 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 	// without consulting message bodies (fast path). The EXISTS branch includes
 	// all from rows as well as recipients because msg_sender retains only one
 	// display sender for result hydration.
-	// Uses ILIKE for performance on Parquet scans.
 	duckDBMetadataTextCond := func(term string) (string, []any) {
 		termPattern := "%" + escapeILIKE(term) + "%"
 		cond := `(
-				msg.subject ILIKE ? ESCAPE '\' OR
-				COALESCE(msg.snippet, '') ILIKE ? ESCAPE '\' OR
-				COALESCE(ms.from_email, ds.from_email, '') ILIKE ? ESCAPE '\' OR
-				COALESCE(ms.from_name, ds.from_name, '') ILIKE ? ESCAPE '\' OR
-				COALESCE(ms.from_phone, ds.from_phone, '') ILIKE ? ESCAPE '\' OR
+				` + foldedLike("msg.subject") + ` OR
+				` + foldedLike("COALESCE(msg.snippet, '')") + ` OR
+				` + foldedLike("COALESCE(ms.from_email, ds.from_email, '')") + ` OR
+				` + foldedLike("COALESCE(ms.from_name, ds.from_name, '')") + ` OR
+				` + foldedLike("COALESCE(ms.from_phone, ds.from_phone, '')") + ` OR
 				EXISTS (
 					SELECT 1
 					FROM mr mr_meta
 					JOIN p p_meta ON p_meta.id = mr_meta.participant_id
 					WHERE mr_meta.message_id = msg.id
 					  AND (
-						COALESCE(p_meta.email_address, '') ILIKE ? ESCAPE '\' OR
-						COALESCE(p_meta.display_name, '') ILIKE ? ESCAPE '\' OR
-						COALESCE(p_meta.phone_number, '') ILIKE ? ESCAPE '\' OR
-						COALESCE(mr_meta.display_name, '') ILIKE ? ESCAPE '\'
+						` + foldedLike("COALESCE(p_meta.email_address, '')") + ` OR
+						` + foldedLike("COALESCE(p_meta.display_name, '')") + ` OR
+						` + foldedLike("COALESCE(p_meta.phone_number, '')") + ` OR
+						` + foldedLike("COALESCE(mr_meta.display_name, '')") + `
 					  )
 				)
 			)`
@@ -3121,7 +3136,7 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 	// Subject filter
 	if len(q.SubjectTerms) > 0 {
 		for _, term := range q.SubjectTerms {
-			conditions = append(conditions, parquetviews.FoldExpression("msg.subject")+" LIKE msgvault_fold(?) ESCAPE '\\'")
+			conditions = append(conditions, foldedLike("msg.subject"))
 			args = append(args, "%"+escapeILIKE(term)+"%")
 		}
 	}

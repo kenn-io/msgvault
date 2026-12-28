@@ -9,10 +9,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"sort"
 	"strings"
 
-	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/store"
@@ -30,20 +28,18 @@ const fusedANNChunksPerMessage = 8
 // postgresFTSRankExpression keeps recipient (C) and body (D) weights equal
 // after the versioned search_fts layout separates those fields. The array is
 // ordered D, C, B, A per PostgreSQL's ts_rank_cd contract.
-func postgresFTSRankExpression(vectorExpr, queryArg string) string {
+func postgresFTSRankExpression(rankFunc, queryArg string) string {
 	return fmt.Sprintf(
-		"ts_rank_cd(ARRAY[0.1, 0.1, 0.4, 1.0]::real[], %s, to_tsquery('simple', %s), 32)",
-		vectorExpr, queryArg,
+		"%s(ARRAY[0.1, 0.1, 0.4, 1.0]::real[], m.search_fts, to_tsquery('simple', %s), 32)",
+		rankFunc, queryArg,
 	)
 }
 
 // FusedSearch runs the single-query hybrid CTE against pgvector.
 // Mirrors sqlitevec.FusedSearch (spec §5.3) but built around
-// to_tsquery + ts_rank_cd on the inline messages.search_fts
+// to_tsquery and frequency ranking on the inline messages.search_fts
 // column and pgvector's `<=>` cosine-distance operator. The FTS
-// argument is rendered from req.FTSTerms via
-// querydialect.PostgreSQL.BuildFTSTerm (ordered phrases with a final prefix) so
-// the BM25 leg prefix-matches the same term set SQLite does. The
+// predicates match any word or intact phrase. The
 // 'simple' text-search configuration matches what
 // FTSUpsert in internal/store/dialect_pg.go writes
 // into search_fts, so query-time tokens line up with stored tokens (no
@@ -141,11 +137,7 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
 		}
 
 		if useFTS {
-			// Use the shared phrase predicate before applying the pool limit.
-			_, tsArg := querydialect.PostgreSQL{}.BuildFTSTerm(req.FTSTerms)
-			ftsArg := bind(tsArg)
-			ftsRank := postgresFTSRankExpression("m.search_fts", ftsArg)
-			ftsPredicate := sqldialect.PostgreSQLSearchPredicate(ftsArg, req.FTSTerms)
+			ftsPredicate, ftsRank, columns, rarity := hybridFTS(req.FTSTerms, bind)
 			kp1Arg := bind(kPlus1)
 			kArg := bind(req.KPerSignal)
 			// Empty filter: scan messages directly with an inline liveness
@@ -162,18 +154,21 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
  %s AND m.id NOT IN (SELECT message_id FROM fused)))`, kArg, ftsFrom, ftsPredicate, ftsLive)
 			ctes = append(ctes,
 				fmt.Sprintf(`fts_pool AS (
-    SELECT m.id AS message_id,
-           %s AS bm25
-      FROM messages m
-%s     WHERE %s
-%s     ORDER BY bm25 DESC
+    SELECT message_id, bm25, %s AS rarity
+      FROM (
+        SELECT m.id AS message_id, %s AS bm25%s
+          FROM messages m
+%s         WHERE %s
+%s         OFFSET 0
+      ) AS matched
+     ORDER BY rarity DESC, bm25 DESC, message_id ASC
      LIMIT %s
-)`, ftsRank, ftsFrom, ftsPredicate, ftsLive, kp1Arg),
+)`, rarity, ftsRank, columns, ftsFrom, ftsPredicate, ftsLive, kp1Arg),
 				fmt.Sprintf(`fts_ranked AS (
     SELECT message_id, bm25,
-           ROW_NUMBER() OVER (ORDER BY bm25 DESC, message_id ASC) AS rnk
+           ROW_NUMBER() OVER (ORDER BY rarity DESC, bm25 DESC, message_id ASC) AS rnk
       FROM fts_pool
-     ORDER BY bm25 DESC, message_id ASC
+     ORDER BY rarity DESC, bm25 DESC, message_id ASC
      LIMIT %s
 )`, kArg))
 		}
@@ -430,11 +425,7 @@ func applyFilterClauses(f vector.Filter, bind func(any) string, eligible search.
 	return buildPGFilterFragment(f, bind, eligible)
 }
 
-// applySubjectBoost re-ranks hits whose subject contains any of the
-// supplied (already-lowercased) terms as a case-insensitive
-// substring. Mirrors sqlitevec.applySubjectBoost; a failed subject
-// lookup degrades gracefully to "unboosted ordering" rather than
-// failing the search.
+// Keep the original order if subject lookup fails.
 func (b *Backend) applySubjectBoost(ctx context.Context, hits []vector.FusedHit, subjectTerms []string, boost float64) {
 	if len(hits) == 0 || len(subjectTerms) == 0 || boost <= 1.0 {
 		return
@@ -448,29 +439,7 @@ func (b *Backend) applySubjectBoost(ctx context.Context, hits []vector.FusedHit,
 		slog.Default().Warn("pgvector: applySubjectBoost: subject hydration failed, returning unboosted order", "err", err)
 		return
 	}
-	for i := range hits {
-		subj := subjects[hits[i].MessageID]
-		if subj == "" {
-			continue
-		}
-		lower := strings.ToLower(subj)
-		for _, term := range subjectTerms {
-			if term == "" {
-				continue
-			}
-			if strings.Contains(lower, term) {
-				hits[i].RRFScore *= boost
-				hits[i].SubjectBoosted = true
-				break
-			}
-		}
-	}
-	sort.SliceStable(hits, func(i, j int) bool {
-		if hits[i].RRFScore != hits[j].RRFScore {
-			return hits[i].RRFScore > hits[j].RRFScore
-		}
-		return hits[i].MessageID < hits[j].MessageID
-	})
+	vector.BoostSubjects(hits, subjects, subjectTerms, boost)
 }
 
 // batchGetSubjects loads m.subject for the given ids in one query.
@@ -502,4 +471,27 @@ func (b *Backend) batchGetSubjects(ctx context.Context, ids []int64) (map[int64]
 		return nil, fmt.Errorf("iterate subjects: %w", err)
 	}
 	return out, nil
+}
+
+// PostgreSQL's rank accounts for frequency within a message, not across
+// messages. Count each term before limiting the pool so rare matches win.
+func hybridFTS(terms []string, bind func(any) string) (predicate, rank, columns, rarity string) {
+	var queries, matches, weights []string
+	for _, term := range terms {
+		q := sqldialect.TSQuery([]string{term}, "", " & ")
+		queries = append(queries, q)
+		match := "(" + sqldialect.PostgreSQLSearchPredicate(bind(q), []string{term}) + ")"
+		matches = append(matches, match)
+		column := fmt.Sprintf("term_matches[%d]", len(matches))
+		weights = append(weights, fmt.Sprintf("CASE WHEN %[1]s THEN ln(1 + count(*) OVER ()::float8 / NULLIF(count(*) FILTER (WHERE %[1]s) OVER (), 0)) ELSE 0 END", column))
+	}
+	predicate = "(" + strings.Join(matches, " OR ") + ")"
+	query := bind(strings.Join(queries, " | "))
+	if len(matches) == 1 {
+		return predicate, postgresFTSRankExpression("ts_rank_cd", query), "", "0::float8"
+	}
+	// Expand a toasted vector once per message, not once per term.
+	columns = ", (SELECT ARRAY[" + strings.Join(matches, ", ") + "] FROM (SELECT m.search_fts || ''::tsvector AS search_fts, m.search_fts_fields OFFSET 0) m) AS term_matches"
+	// Rank alternatives by frequency without computing covers across the whole disjunction.
+	return predicate, postgresFTSRankExpression("ts_rank", query), columns, strings.Join(weights, " + ")
 }

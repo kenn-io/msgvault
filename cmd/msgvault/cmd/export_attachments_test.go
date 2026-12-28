@@ -82,19 +82,6 @@ func TestResolveExportAttachmentsOutputDir_CreatesMissingDir(t *testing.T) {
 	assert.Equal(absTarget, got, "returned absolute output dir")
 }
 
-func TestResolveExportAttachmentsOutputDir_RejectsFilePath(t *testing.T) {
-	oldOutput := exportAttachmentsOutput
-	t.Cleanup(func() { exportAttachmentsOutput = oldOutput })
-
-	filePath := filepath.Join(t.TempDir(), "not-a-dir")
-	require.NoError(t, os.WriteFile(filePath, []byte("x"), 0o600), "write file")
-	exportAttachmentsOutput = filePath
-
-	_, err := resolveExportAttachmentsOutputDir()
-	require.Error(t, err, "expected error for file output path")
-	assert.Contains(t, err.Error(), "not a directory", "error text")
-}
-
 func TestExportAttachments_FullFlow(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

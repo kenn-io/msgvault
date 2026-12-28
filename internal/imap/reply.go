@@ -9,6 +9,7 @@ import (
 	"fmt"
 	stdmime "mime"
 	"net/mail"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -38,6 +39,7 @@ type ReplyDraft struct {
 type ReplyOptions struct {
 	ReplyAll      bool
 	SelfAddresses []string
+	Sent          bool // The archive shows the account sent the parent.
 }
 
 // ComposeOptions describes a new plain-text message.
@@ -137,17 +139,114 @@ func messageIDList(id string) []string {
 	return []string{id}
 }
 
+var surname = regexp.MustCompile(`("(?:\\.|[^"\\])*"|\((?:(?:\\.|[^()\\])*\)|.*))|(^|[,;])[^,;<>"@()]+,(\s*(?:"[^"]+"|[^,;<>"@()\s])(?:"[^"]*"|[^,;<>"@()])*<)`) // Quoted text, comment, or "Smith,".
+
+// parseAddresses retries a list with each "Smith, Bob <...>" read as Bob, and returns what it parsed.
+func parseAddresses(value string) ([]*mail.Address, string, error) {
+	addresses, err := parentAddressParser.ParseList(value)
+	if err != nil {
+		value = surname.ReplaceAllString(value, "$1$2$3")
+		addresses, err = parentAddressParser.ParseList(value)
+	}
+	return addresses, value, err //nolint:wrapcheck // Callers replace it with their own message.
+}
+
+// HeaderAddresses reads repeated address headers, refusing partial recovery of a damaged list.
+func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
+	var result []*mail.Address
+	invalid := fmt.Errorf("the original message's %s line has an entry that is not a readable email address", name)
+	for _, value := range headerValues(header, name) {
+		if value = strings.TrimSpace(value); value == "" || name == "To" && value == "<>" {
+			continue
+		}
+		addresses, value, err := parseAddresses(value)
+		if err != nil {
+			clean, balanced := msgmime.StripAddressDecorations(value)
+			if !balanced {
+				return nil, invalid
+			}
+			addresses = nil
+			for _, token := range strings.FieldsFunc(clean, func(r rune) bool { return r == ',' || r == ';' }) {
+				token = strings.TrimSpace(token)
+				if token == "" {
+					continue
+				}
+				address, err := parentAddressParser.Parse(token)
+				if prefix, rest, ok := strings.Cut(token, "<"); err != nil && ok {
+					inner, closed := strings.CutSuffix(rest, ">")
+					if !closed || strings.Contains(prefix, "@") && len(strings.Fields(prefix)) > 1 {
+						return nil, invalid
+					}
+					address, err = mail.ParseAddress(strings.TrimSpace(inner))
+				}
+				if err != nil {
+					return nil, invalid
+				}
+				addresses = append(addresses, address)
+			}
+			if len(addresses) == 0 {
+				return nil, invalid
+			}
+		}
+		for _, address := range addresses {
+			if validateAddress(address) != nil {
+				return nil, invalid
+			}
+		}
+		result = append(result, addresses...)
+	}
+	return result, nil
+}
+
 func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, options ReplyOptions) (to, cc []*mail.Address, err error) {
+	excluded := make(map[string]struct{}, len(options.SelfAddresses)+1)
+	excluded[store.NormalizeIdentifierForCompare(from.Address)] = struct{}{}
+	for _, address := range options.SelfAddresses {
+		parsed, parseErr := mail.ParseAddress(strings.TrimSpace(address))
+		key := strings.TrimSpace(address)
+		if parseErr == nil && parsed != nil {
+			key = parsed.Address
+		}
+		if key != "" {
+			excluded[store.NormalizeIdentifierForCompare(key)] = struct{}{}
+		}
+	}
+	self := func(address *mail.Address) bool {
+		_, ok := excluded[store.NormalizeIdentifierForCompare(address.Address)]
+		return ok
+	}
+	other := func(a *mail.Address) bool { return !self(a) }
+	var parentTo, parentCc []*mail.Address
+	loadRecipients := func() (err error) {
+		if parentTo, err = HeaderAddresses(header, "To"); err != nil || !options.ReplyAll {
+			return err
+		}
+		parentCc, err = HeaderAddresses(header, "Cc")
+		return err
+	}
 	replyTo, absent := header.Get("Reply-To"), header["Reply-To"] == nil
+	if options.Sent && !absent {
+		if sender := trailingAddress(header.Get("From")); sender != nil && self(sender) {
+			if err := loadRecipients(); err != nil {
+				return nil, nil, err
+			}
+			if slices.ContainsFunc(parentTo, other) || slices.ContainsFunc(parentCc, other) {
+				replyTo = sender.String()
+			}
+		}
+	}
 	if replyTo == "" {
 		replyTo = header.Get("From")
 	}
-	primary, parseErr := parentAddressParser.ParseList(replyTo)
+	primary, _, parseErr := parseAddresses(replyTo)
+	if !absent && header.Get("Reply-To") == "" { // A blank Reply-To gets no retry on From.
+		primary, parseErr = parentAddressParser.ParseList(replyTo)
+	}
 	if parseErr != nil && absent {
 		// Only recover From, and only to an address the archive reads there.
-		sender, err := parentAddressParser.Parse(replyTo[max(strings.LastIndexByte(replyTo, '<'), 0):])
+		sender := trailingAddress(replyTo)
 		archived, archiveErr := msgmime.Parse(parentRaw)
-		if err != nil || archiveErr != nil || !slices.ContainsFunc(archived.From, func(a msgmime.Address) bool { return strings.EqualFold(a.Email, sender.Address) }) {
+		if sender == nil || archiveErr != nil || !slices.ContainsFunc(archived.From, func(a msgmime.Address) bool { return strings.EqualFold(a.Email, sender.Address) }) {
 			return nil, nil, errors.New("parent has invalid From or Reply-To")
 		}
 		primary, parseErr = []*mail.Address{sender}, nil
@@ -161,30 +260,19 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		}
 	}
 	if !options.ReplyAll {
-		return primary, nil, nil
-	}
-
-	parentTo, err := parseDraftHeaderAddresses(header, "To", false)
-	if err != nil {
-		return nil, nil, err
-	}
-	parentCc, err := parseDraftHeaderAddresses(header, "Cc", false)
-	if err != nil {
-		return nil, nil, err
-	}
-	excluded := make(map[string]struct{}, len(options.SelfAddresses)+1)
-	excluded[store.NormalizeIdentifierForCompare(from.Address)] = struct{}{}
-	for _, address := range options.SelfAddresses {
-		parsed, parseErr := mail.ParseAddress(strings.TrimSpace(address))
-		key := strings.TrimSpace(address)
-		if parseErr == nil && parsed != nil {
-			key = parsed.Address
+		if slices.ContainsFunc(primary, other) {
+			return primary, nil, nil
 		}
-		if key != "" {
-			excluded[store.NormalizeIdentifierForCompare(key)] = struct{}{}
+		if !absent {
+			sender := trailingAddress(header.Get("From"))
+			if sender == nil || !self(sender) {
+				return primary, nil, nil
+			}
 		}
 	}
-
+	if err := loadRecipients(); err != nil {
+		return nil, nil, err
+	}
 	seen := make(map[string]struct{}, len(primary)+len(parentTo)+len(parentCc))
 	appendVisible := func(dst []*mail.Address, addresses []*mail.Address) []*mail.Address {
 		for _, address := range addresses {
@@ -208,6 +296,14 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		return appendVisible(nil, primary), nil, nil
 	}
 	return to, cc, nil
+}
+
+// trailingAddress reads from the last "<", ignoring a display name that
+// may be malformed, such as an unquoted "Smith, Ann". It returns nil when no
+// address can be read there.
+func trailingAddress(value string) *mail.Address {
+	address, _ := parentAddressParser.Parse(value[max(strings.LastIndexByte(value, '<'), 0):])
+	return address
 }
 
 func newReplyMessageID() (string, error) {
@@ -252,7 +348,7 @@ func validHeaderValue(value string) bool {
 }
 
 func decodeHeader(value string) string {
-	decoded, err := new(stdmime.WordDecoder).DecodeHeader(value)
+	decoded, err := parentAddressParser.WordDecoder.DecodeHeader(value)
 	if err != nil {
 		return value
 	}
@@ -589,4 +685,20 @@ func parseDraftRouting(header mail.Header, currentRaw []byte) (draftRouting, err
 
 func (r draftRouting) writeHeaders(raw *bytes.Buffer) {
 	raw.Write(r.raw)
+}
+
+// SetSenderName adds a valid inferred name to the From header and ignores unusable names.
+func (d *ReplyDraft) SetSenderName(name string) error {
+	if name == "" || !validHeaderValue(name) {
+		return nil
+	}
+	before, rest, ok := bytes.Cut(d.Raw, []byte("\r\nFrom: "))
+	line, after, end := bytes.Cut(rest, []byte("\r\n"))
+	from, err := mail.ParseAddress(string(line)) // Parsed.From lowercases the address.
+	if !ok || !end || err != nil {
+		return errors.New("missing draft From header")
+	}
+	from.Name, d.Parsed.From[0].Name = name, name
+	d.Raw = fmt.Appendf(slices.Clip(before), "\r\nFrom: %s\r\n%s", from.String(), after)
+	return nil
 }

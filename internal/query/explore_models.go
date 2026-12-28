@@ -95,6 +95,10 @@ type Context struct {
 	After                       *time.Time     `json:"after,omitempty"`
 	Before                      *time.Time     `json:"before,omitempty"`
 	Deletion                    DeletionFilter `json:"deletion,omitempty"`
+	// Timezone is the viewer's IANA zone behind After and Before. When set,
+	// all-day calendar events match those bounds by their own date.
+	Timezone  string `json:"timezone,omitempty"`
+	allDayIDs []int64
 }
 
 type DeletionFilter string

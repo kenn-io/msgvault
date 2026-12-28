@@ -82,7 +82,7 @@ func (r *participantResolver) identifierForUser(userID string) string {
 	return beeperidentity.Fallback(r.accountID, userID)
 }
 
-func (r *participantResolver) resolveUserForPolicy(ctx context.Context, u *wire.User, room int64) (int64, error) {
+func (r *participantResolver) resolveUserForPolicy(ctx context.Context, u *wire.User, room int64, member bool) (int64, error) {
 	if u == nil || u.ID == "" {
 		return 0, nil
 	}
@@ -95,7 +95,7 @@ func (r *participantResolver) resolveUserForPolicy(ctx context.Context, u *wire.
 	if _, err := r.adoptLegacyIdentifier(ctx, u.ID, identifier); err != nil {
 		return 0, err
 	}
-	identity := store.ConversationParticipantIdentity{IdentifierType: participantIdentifierType, IdentifierValue: identifier, DisplayName: u.FullName}
+	identity := store.ConversationParticipantIdentity{IdentifierType: participantIdentifierType, IdentifierValue: identifier, DisplayName: u.FullName, RefreshDisplayName: member}
 	if strings.HasPrefix(u.PhoneNumber, "+") {
 		identity.Phone = u.PhoneNumber
 	} else if strings.Contains(u.Email, "@") {
@@ -238,13 +238,13 @@ func (r *participantResolver) resolveIDForPolicy(ctx context.Context, userID, di
 	if user, ok := r.messageUsers[userID]; ok {
 		delete(r.messageUsers, userID)
 		r.forgetUser(userID)
-		return r.resolveUserForPolicy(ctx, &user, room)
+		return r.resolveUserForPolicy(ctx, &user, room, true)
 	}
 	identifier := r.identifierForUser(userID)
 	_, rich := r.rich[identifier]
 	_, cached := r.fallback[identifier]
 	if userID != "" && !rich && !cached {
-		return r.resolveUserForPolicy(ctx, &wire.User{ID: userID, FullName: displayName}, room)
+		return r.resolveUserForPolicy(ctx, &wire.User{ID: userID, FullName: displayName}, room, false)
 	}
 	return r.resolveIDFallback(ctx, userID, displayName)
 }

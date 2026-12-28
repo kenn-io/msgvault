@@ -802,6 +802,8 @@ CREATE TABLE IF NOT EXISTS person_fact_evidence (
     authority         TEXT NOT NULL
                            CHECK (authority IN ('authoritative', 'ordinary', 'aggregator')),
     source_ref        TEXT NOT NULL DEFAULT '',
+    -- The archive message source_ref cites, so a message move finds its people.
+    cited_message_id  BIGINT,
     source_url        TEXT NOT NULL DEFAULT '',
     subject_person_id BIGINT,
     subject_ref       TEXT NOT NULL DEFAULT '',
@@ -4130,6 +4132,12 @@ CREATE TABLE IF NOT EXISTS conversation_policy_people_refresh (
  conversation_id BIGINT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
  policy_revision BIGINT NOT NULL
 );
+-- Messages that moved across the Full boundary. A queued message follows its
+-- current room, so a later move before the drain cannot lose it.
+CREATE TABLE IF NOT EXISTS conversation_policy_people_refresh_messages (
+ message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ policy_revision BIGINT NOT NULL
+);
 
 -- Contact delivery authorization is separate from draft state and provider credentials.
 -- Absent rows default to draft_only. Policies cascade with persons; audit is retained by UID.
@@ -4163,3 +4171,14 @@ CREATE TABLE IF NOT EXISTS delivery_policy_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_delivery_policy_audit_latest
     ON delivery_policy_audit(person_uid, scope, revision DESC);
+
+-- Whether a message contains a sign-in code, for searches by agents that may not
+-- see codes. A result counts only while content_changed_at is that of the
+-- message. NULL marks a message to check again after a change that does not move
+-- that stamp.
+CREATE TABLE IF NOT EXISTS message_code_checks (
+    message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    has_code BOOLEAN NOT NULL DEFAULT TRUE,
+    content_changed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_message_code_checks_pending ON message_code_checks(message_id) WHERE content_changed_at IS NULL;

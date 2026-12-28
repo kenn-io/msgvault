@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/chatresume"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const syncType = "import-telegram"
@@ -343,7 +343,7 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 }
 
 func (m *Message) persistData(sourceID int64, key string) *store.MessagePersistData {
-	snippet := textutil.PrefixRunes(strings.TrimSpace(m.Text), 200)
+	snippet := textcut.PrefixRunes(strings.TrimSpace(m.Text), 200)
 	return &store.MessagePersistData{
 		Message: &store.Message{
 			SourceID:        sourceID,
@@ -356,7 +356,8 @@ func (m *Message) persistData(sourceID int64, key string) *store.MessagePersistD
 		BodyText:  sql.NullString{String: m.Text, Valid: m.Text != ""},
 		RawMIME:   m.RawPayload,
 		RawFormat: m.RawFormat,
-		FTS:       &store.FTSDoc{Body: m.Text},
+		// An edit keeps the archived sender, whatever the export now says.
+		IndexStoredFTS: true,
 	}
 }
 

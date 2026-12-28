@@ -167,6 +167,7 @@ func TestAgentReadAuthorization(t *testing.T) {
 		t.Run(tc.path, func(t *testing.T) {
 			requirements := require.New(t)
 
+			require.NoError(t, testutil.CheckMessageCodes(t.Context(), st))
 			_, secret, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.Permission(tc.permission)}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
 			requirements.NoError(err)
 			for _, access := range []struct {
@@ -238,6 +239,7 @@ func TestAgentReadAuthorization(t *testing.T) {
 		}
 		assertions.Equal(bodies[1], bodies[0], pair[0])
 	}
+	require.NoError(t, testutil.CheckMessageCodes(t.Context(), st))
 	_, multiToken, _, err := srv.agentGrants.Issue("multiple sources", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}, {ID: other.ID, Type: other.SourceType, Identifier: other.Identifier}}, time.Time{})
 	requirements.NoError(err)
 	for _, path := range []string{"/api/v1/cli/search?q=glacier", "/api/v1/cli/search?q=glacier&collection=mixed"} {
@@ -287,6 +289,7 @@ func TestAgentReadSourceFilterPrecedence(t *testing.T) {
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	t.Cleanup(srv.agentGrants.Close)
+	require.NoError(t, testutil.CheckMessageCodes(t.Context(), st))
 	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead, agentgrant.PermissionStatsRead}, refs, time.Time{})
 	requirements.NoError(err)
 	requests := 0
@@ -643,6 +646,31 @@ func TestAgentTokenSelf(t *testing.T) {
 
 	requireErrorCode(t, get("X-Api-Key", "owner"), http.StatusBadRequest, "agent_token_required")
 	assertions.Equal(http.StatusUnauthorized, get(apiprotocol.AgentTokenHeader, "not-a-token").Code)
+}
+
+func TestAgentReadRetiredAccountWithoutSuccessor(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	old, err := st.GetOrCreateSource("beeper", "old-bridge")
+	require.NoError(t, err)
+	current, err := st.GetOrCreateSource("beeper", "current-bridge")
+	require.NoError(t, err)
+	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: old.ID, IntoSourceID: current.ID})
+	require.NoError(t, err)
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Logger: testLogger()})
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	_, reader, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: old.ID, Type: old.SourceType, Identifier: old.Identifier}}, time.Time{})
+	require.NoError(t, err)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/accounts", nil)
+	r.Header.Set(apiprotocol.AgentTokenHeader, reader)
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, r)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var accounts cliAccountsResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &accounts))
+	require.Len(t, accounts.Accounts, 1)
+	assert.Equal(t, old.ID, accounts.Accounts[0].ID)
+	assert.True(t, accounts.Accounts[0].Retired)
+	assert.Zero(t, accounts.Accounts[0].MergedIntoSourceID)
 }
 
 func TestAgentReadScopeCounts(t *testing.T) {
@@ -1039,6 +1067,7 @@ func TestAgentReadUsesFallbackWhileFTSSearchNotReady(t *testing.T) {
 	requirements.NoError(seed.InitSchemaContext(ctx))
 	src, msgID, err := testutil.CreateIndexedSourceMessage(ctx, seed, "agent-fts@example.test", "msg-agent-fts", "AgentFallbackSubject", "AgentBodyOnlyNeedle")
 	requirements.NoError(err)
+	require.NoError(t, testutil.CheckMessageCodes(t.Context(), seed))
 	_, err = seed.DB().ExecContext(ctx, `
 		DROP TABLE IF EXISTS messages_fts;
 		DELETE FROM archive_metadata WHERE key = 'metadata_fts_version';
@@ -1394,6 +1423,7 @@ func testContactDetailsOfOtherAccounts(t *testing.T, recorded string) {
 			requirements.NoError(err)
 		}
 	}
+	require.NoError(t, testutil.CheckMessageCodes(t.Context(), st))
 	cfg := &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
 	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
 	withEngine := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Engine: engine, Logger: testLogger()})

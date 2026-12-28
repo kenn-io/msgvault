@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -19,12 +20,14 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/inlinecache"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	msgexport "go.kenn.io/msgvault/internal/export"
 	imapclient "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/loops/freshness"
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/oauth"
@@ -40,6 +43,7 @@ import (
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/syncalert"
+	"go.kenn.io/msgvault/internal/synctechsms"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/chunkmatch"
 	"go.kenn.io/msgvault/internal/vector/embed"
@@ -133,6 +137,7 @@ type SourceStatus struct {
 	SourceType            string         `json:"source_type"`
 	Identifier            string         `json:"identifier"`
 	DisplayName           *string        `json:"display_name"`
+	Retired               bool           `json:"retired,omitzero" doc:"This source was merged into another source."`
 	LastSyncAt            *string        `json:"last_sync_at"`
 	UpdatedAt             string         `json:"updated_at"`
 	ActiveSync            *SyncRunStatus `json:"active_sync"`
@@ -1666,20 +1671,15 @@ func (s *Server) executeHybridSearch(
 	reqCtx := r.Context()
 	freeText := strings.Join(parsed.TextTerms, " ")
 
-	subjectTerms := make([]string, 0, len(parsed.TextTerms))
-	for _, t := range parsed.TextTerms {
-		subjectTerms = append(subjectTerms, strings.ToLower(t))
-	}
-
 	fetchLimit := offset + pageSize + 1
 	maxPage := vectorCfg.Search.MaxPageSizeHybridClamp()
 	req := hybrid.SearchRequest{
-		Mode:         hybrid.Mode(mode),
-		FreeText:     freeText,
-		Filter:       filter,
-		Limit:        fetchLimit,
-		SubjectTerms: subjectTerms,
-		Explain:      explain,
+		Mode:     hybrid.Mode(mode),
+		FreeText: freeText,
+		Filter:   filter,
+		Limit:    fetchLimit,
+		Terms:    parsed.TextTerms,
+		Explain:  explain,
 	}
 
 	scoped := !filter.IsEmpty()
@@ -1778,8 +1778,9 @@ func (s *Server) executeHybridSearch(
 		if writeHydrationError(w, err) {
 			return "", true
 		}
-		s.logger.Warn("hydrate hybrid hits failed", "ids", len(hitIDs), "error", err)
-		summaries = nil
+		s.logger.Error("hydrate hybrid hits failed", "ids", len(hitIDs), "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "search failed")
+		return "", true
 	}
 	marked := make([]MessageSummary, len(summaries))
 	for i, m := range summaries {
@@ -2053,8 +2054,9 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 		if s.writeSearchDeadlineOrCancelError(ctx, w, err, "similar_search", "similar", scoped, limit, diag) {
 			return
 		}
-		s.logger.Warn("hydrate similar hits failed", "ids", len(wantIDs), "error", err)
-		summaries = nil
+		s.logger.Error("hydrate similar hits failed", "ids", len(wantIDs), "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "similar search failed")
+		return
 	}
 	byID := make(map[int64]APIMessage, len(summaries))
 	for _, msg := range summaries {
@@ -2258,29 +2260,13 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	scheduledSources := make(map[int64][]AccountStatus)
-	if s.scheduler != nil && slices.ContainsFunc(sources, func(source *store.Source) bool {
-		return s.sourceScheduling(source.SourceType, source.Identifier, sources).kind == sourceScheduleAccount
-	}) {
-		resolver, ok := s.store.(scheduleSourceResolver)
-		if !ok {
+	schedules, _, err := s.accountSchedules(r.Context())
+	if err != nil {
+		if r.Context().Err() == nil {
+			s.logger.Error("failed to resolve scheduled source", "error", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
-			return
 		}
-		for _, scheduled := range s.scheduler.Status() {
-			matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), scheduled.Email)
-			if err != nil {
-				if r.Context().Err() == nil {
-					s.logger.Error("failed to resolve scheduled source", "error", err)
-					writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
-				}
-				return
-			}
-			matches, _ = scheduler.SelectSyncSources(matches, scheduled.Email)
-			for _, match := range matches {
-				scheduledSources[match.ID] = append(scheduledSources[match.ID], scheduled)
-			}
-		}
+		return
 	}
 	failing := s.syncAlertSnapshot().Failing
 	statuses := make([]SourceStatus, 0, len(sources))
@@ -2288,7 +2274,7 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return
 		}
-		status, err := s.sourceStatus(r.Context(), statusStore, source, sources, scheduledSources[source.ID])
+		status, err := s.sourceStatus(r.Context(), statusStore, source, sources, schedules[source.ID])
 		if err != nil {
 			if r.Context().Err() != nil {
 				return
@@ -2309,9 +2295,94 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, SourceStatusResponse{Sources: statuses})
 }
 
-// sourceScheduling restricts the singleton Messages job to its import target.
+// accountSchedules returns the scheduled accounts that sync each source, and
+// the scheduled accounts that have no source yet.
+func (s *Server) accountSchedules(ctx context.Context) (schedules map[int64][]AccountStatus, missing []AccountStatus, err error) {
+	if s.scheduler == nil {
+		return nil, nil, nil
+	}
+	accounts := s.scheduler.Status()
+	if len(accounts) == 0 {
+		return nil, nil, nil
+	}
+	resolver, ok := s.store.(scheduleSourceResolver)
+	if !ok {
+		return nil, nil, errors.New("store cannot resolve scheduled sources")
+	}
+	schedules = make(map[int64][]AccountStatus)
+	for _, scheduled := range accounts {
+		matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(ctx, scheduled.Email)
+		if err != nil {
+			return nil, nil, err
+		}
+		matches, retired := scheduler.SelectSyncSources(matches, scheduled.Email)
+		if len(matches) == 0 && !retired {
+			missing = append(missing, scheduled)
+		}
+		for _, match := range matches {
+			schedules[match.ID] = append(schedules[match.ID], scheduled)
+		}
+	}
+	return schedules, missing, nil
+}
+
+// scheduledSources reports which sources an account or generic job syncs, and
+// the scheduled ones with no source yet: some importers fail before creating one.
+func (s *Server) scheduledSources(ctx context.Context, sources []*store.Source) (scheduled map[int64]bool, missing []freshness.LoopBehindSource, err error) {
+	schedules, accounts, err := s.accountSchedules(ctx)
+	if err != nil || s.scheduler == nil {
+		return nil, nil, err
+	}
+	addMissing := func(sourceType, identifier, lastError string) {
+		hint := "Its scheduled sync hasn't saved anything yet."
+		if lastError != "" {
+			// Sources cannot show this account, so its error appears nowhere else.
+			hint = "Its scheduled sync failed: " + lastError
+		}
+		missing = append(missing, freshness.LoopBehindSource{SourceType: sourceType, Identifier: identifier, Hint: hint})
+	}
+	for _, account := range accounts {
+		// The scheduler syncs an account without a source as Gmail.
+		addMissing(sourceTypeGmail, account.Email, account.LastError)
+	}
+	hasSource := make(map[string]bool, len(sources))
+	for _, source := range sources {
+		if job, ok := SchedulerJobNameForSource(source.SourceType, source.Identifier); ok {
+			hasSource[job] = true
+		}
+	}
+	for _, job := range s.scheduler.JobStatus() {
+		if job.Name == InlineJobName {
+			// This job syncs every account in the config, so check each one.
+			for _, account := range s.cfg.Inline.Accounts {
+				if !slices.ContainsFunc(sources, func(source *store.Source) bool {
+					return source.SourceType == sourceTypeInline && source.Identifier == account.Identifier
+				}) {
+					addMissing(sourceTypeInline, account.Identifier, job.LastError)
+				}
+			}
+		} else if !hasSource[job.Name] {
+			kind, identifier, _ := strings.Cut(job.Name, ":")
+			addMissing(strings.ReplaceAll(kind, "-", "_"), cmp.Or(identifier, job.Name), job.LastError)
+		}
+	}
+	scheduled = make(map[int64]bool, len(sources))
+	for _, source := range sources {
+		scheduling := s.sourceScheduling(source.SourceType, source.Identifier, sources)
+		scheduled[source.ID] = len(schedules[source.ID]) > 0 ||
+			scheduling.kind == sourceScheduleGeneric && s.scheduler.IsJobScheduled(scheduling.jobName)
+	}
+	return scheduled, missing, nil
+}
+
+// sourceScheduling restricts the singleton Messages job to its import target
+// and the singleton Inline job to the accounts in the config.
 func (s *Server) sourceScheduling(sourceType, identifier string, sources []*store.Source) sourceScheduleClassification {
 	scheduling := classifySourceScheduling(sourceType, identifier)
+	if sourceType == sourceTypeInline && s.cfg.GetInlineAccount(identifier) == nil {
+		// Inline accounts can be scheduled, but no job syncs this one.
+		return sourceScheduleClassification{kind: sourceScheduleGeneric}
+	}
 	if sourceType != "apple_messages" {
 		return scheduling
 	}
@@ -2346,6 +2417,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		ID:         source.ID,
 		SourceType: source.SourceType,
 		Identifier: source.Identifier,
+		Retired:    source.MergedIntoSourceID != 0,
 		UpdatedAt:  source.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 	if source.DisplayName.Valid {
@@ -2390,7 +2462,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 	switch {
 	case scheduling.kind == sourceScheduleNonSchedulable:
 		status.SyncUnavailableReason = "source_not_schedulable"
-	case source.MergedIntoSourceID != 0:
+	case status.Retired:
 		clearScheduledStatus(&status)
 		status.SyncUnavailableReason = "source_not_schedulable"
 	case source.HistoryOnly:
@@ -2448,7 +2520,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 			return SourceStatus{}, err
 		}
 	}
-	if mail || source.SourceType == "discord_package" {
+	if mail || source.SourceType == "discord_package" || source.SourceType == synctechsms.SourceType {
 		summary, err := statusStore.SummarizeUnresolved(ctx, source.ID)
 		if err != nil {
 			return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)
@@ -5556,12 +5628,12 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 		return engine.GetMessageRaw(ctx, id)
 	}
 
-	entry, err := s.inlineCache.parsed(r.Context(), id, loadRaw)
+	entry, err := s.inlineCache.Parsed(r.Context(), id, loadRaw)
 	if err != nil {
 		switch {
 		case isEngineUnsupported(err):
 			writeError(w, http.StatusNotImplemented, "not_supported", "Inline MIME parts are not available on this engine")
-		case errors.Is(err, errInlineRawNotFound):
+		case errors.Is(err, inlinecache.ErrRawNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "Message raw data not found")
 		default:
 			s.logger.Error("failed to get raw MIME for inline part", "error", err, "id", id, "cid", cidParam)
@@ -5569,30 +5641,30 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if entry.err != nil {
+	if entry.Err != nil {
 		switch {
-		case errors.Is(entry.err, errInlineRawTooLarge):
+		case errors.Is(entry.Err, inlinecache.ErrRawTooLarge):
 			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Message too large to render inline images")
-		case errors.Is(entry.err, errInlineTooManyParts):
+		case errors.Is(entry.Err, inlinecache.ErrTooManyParts):
 			writeError(w, http.StatusUnprocessableEntity, "too_many_inline_parts", "Message has too many inline parts to render")
 		default:
-			s.logger.Error("failed to parse MIME for inline part", "error", entry.err, "id", id, "cid", cidParam)
+			s.logger.Error("failed to parse MIME for inline part", "error", entry.Err, "id", id, "cid", cidParam)
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to parse message")
 		}
 		return
 	}
 
-	part, ok := entry.parts[cidParam]
+	part, ok := entry.Lookup(cidParam)
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "Inline part not found")
 		return
 	}
-	ct := strings.ToLower(strings.TrimSpace(part.contentType))
+	ct := strings.ToLower(strings.TrimSpace(part.ContentType))
 	if !strings.HasPrefix(ct, "image/") || strings.HasPrefix(ct, "image/svg") {
 		writeError(w, http.StatusUnsupportedMediaType, "unsupported_type", "Inline content type not permitted")
 		return
 	}
-	if len(part.content) > maxInlinePartBytes {
+	if len(part.Content) > inlinecache.MaxPartBytes {
 		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Inline part exceeds size cap")
 		return
 	}
@@ -5600,5 +5672,5 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", "inline")
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = w.Write(part.content)
+	_, _ = w.Write(part.Content)
 }

@@ -5,11 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/config"
@@ -329,7 +330,7 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 		dayCounts := make(map[string]int, len(dates))
 		upcomingCount := 0
 		for _, occ := range occPage.Occurrences {
-			if strings.EqualFold(occ.Status, "cancelled") || occ.DeletedFromSource {
+			if omittedOccurrence(occ) {
 				continue
 			}
 			upcomingEligible := includeUpcoming && occurrenceEffectiveTime(occ, loc).After(now)
@@ -451,17 +452,11 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 			out.LoopsSkippedUnparseable = loopRes.SkippedUnparseable
 		}
 		for _, d := range dates {
-			notes, err := src.Store.ListDailyNoteEntriesContext(ctx, d, maxNotesPerDay+1, 0)
+			notes, err := dailyNoteEntries(ctx, src, d, loc, out)
 			if err != nil {
 				return err
 			}
-			if len(notes) > maxNotesPerDay {
-				out.Truncated = true
-				notes = notes[:maxNotesPerDay]
-			}
-			for _, n := range notes {
-				notesByDay[d] = append(notesByDay[d], noteToEntry(n, loc))
-			}
+			notesByDay[d] = notes
 		}
 	} else {
 		out.OmittedSections = append(out.OmittedSections, "open_loops", "notes")
@@ -476,6 +471,22 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 		out.Days = append(out.Days, Day{Date: d, Meetings: m, Bursts: b, Notes: n})
 	}
 	return nil
+}
+
+func dailyNoteEntries(ctx context.Context, src Sources, date string, loc *time.Location, out *Timeline) ([]Entry, error) {
+	notes, err := src.Store.ListDailyNoteEntriesContext(ctx, date, maxNotesPerDay+1, 0)
+	if err != nil {
+		return nil, err
+	}
+	if len(notes) > maxNotesPerDay {
+		out.Truncated = true
+		notes = notes[:maxNotesPerDay]
+	}
+	var entries []Entry
+	for _, n := range notes {
+		entries = append(entries, noteToEntry(n, loc))
+	}
+	return entries, nil
 }
 
 func buildRelationship(ctx context.Context, src Sources, req Request, loc *time.Location, now time.Time, out *Timeline) error {
@@ -838,7 +849,7 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 			appendCalendarWarnings(out, occPage.Unexpandable)
 			filtered := make([]store.CalendarOccurrence, 0, len(occPage.Occurrences))
 			for _, occ := range occPage.Occurrences {
-				if strings.EqualFold(occ.Status, "cancelled") || occ.DeletedFromSource {
+				if omittedOccurrence(occ) {
 					continue
 				}
 				if anchorEntry != nil && anchorEntry.Kind == "meeting" && occ.Ref == anchorEntry.Ref {
@@ -970,6 +981,18 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		}
 		return cmp.Compare(a.Ref, b.Ref)
 	})
+	if req.Scope.Owner {
+		dates := map[string]bool{cmp.Or(ref.date, anchorDate): true}
+		for _, e := range entries {
+			dates[EntryLocalDate(e, loc)] = true
+		}
+		entries, err = appendNotesByTime(ctx, src, entries, dates, loc, out)
+		if err != nil {
+			return err
+		}
+	} else {
+		out.OmittedSections = append(out.OmittedSections, "notes")
+	}
 	out.History = entries
 	if len(entries) > 0 {
 		out.Window = Window{
@@ -980,6 +1003,23 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		out.Window = Window{From: anchorDate, To: anchorDate}
 	}
 	return nil
+}
+
+// appendNotesByTime adds the daily notes for dates to entries and orders the
+// result by time. The sort is stable, so entries at the same time keep their
+// order and come before notes.
+func appendNotesByTime(ctx context.Context, src Sources, entries []Entry, dates map[string]bool, loc *time.Location, out *Timeline) ([]Entry, error) {
+	for _, date := range slices.Sorted(maps.Keys(dates)) {
+		notes, err := dailyNoteEntries(ctx, src, date, loc, out)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, notes...)
+	}
+	slices.SortStableFunc(entries, func(a, b Entry) int {
+		return entryEffectiveTime(a, loc).Compare(entryEffectiveTime(b, loc))
+	})
+	return entries, nil
 }
 
 func burstToEntry(b store.TimelineBurst, scope Scope) Entry {
@@ -1019,16 +1059,17 @@ func burstToEntry(b store.TimelineBurst, scope Scope) Entry {
 		Open:       filterOpenTargets(open, scope),
 		HiddenText: b.HiddenText,
 		Burst: &BurstEntry{
-			Channel:         string(b.Channel),
-			People:          people,
-			Inbound:         b.Inbound,
-			Outbound:        b.Outbound,
-			MessageCount:    b.MessageCount,
-			FirstAt:         b.FirstAt,
-			LastAt:          b.LastAt,
-			Subject:         strings.TrimSpace(b.Subject),
-			Snippet:         snippet,
-			AnchorMessageID: b.AnchorMessageID,
+			Channel:           string(b.Channel),
+			ConversationTitle: conversationTitle(b.ConversationType, b.ConversationTitle, people),
+			People:            people,
+			Inbound:           b.Inbound,
+			Outbound:          b.Outbound,
+			MessageCount:      b.MessageCount,
+			FirstAt:           b.FirstAt,
+			LastAt:            b.LastAt,
+			Subject:           strings.TrimSpace(b.Subject),
+			Snippet:           snippet,
+			AnchorMessageID:   b.AnchorMessageID,
 		},
 	}
 }
@@ -1065,11 +1106,12 @@ func messageToEntry(m store.TimelineMessage, scope Scope, anchor bool) Entry {
 		Anchor:     anchor,
 		HiddenText: m.HiddenText,
 		Message: &MessageEntry{
-			Channel:   string(m.Channel),
-			Direction: string(m.Direction),
-			People:    people,
-			Subject:   strings.TrimSpace(m.Subject),
-			Snippet:   snippet,
+			Channel:           string(m.Channel),
+			ConversationTitle: conversationTitle(m.ConversationType, m.ConversationTitle, people),
+			Direction:         string(m.Direction),
+			People:            people,
+			Subject:           strings.TrimSpace(m.Subject),
+			Snippet:           snippet,
 		},
 	}
 }
@@ -1112,6 +1154,7 @@ func meetingToEntry(occ store.CalendarOccurrence, transcriptIDs []int64, scope S
 			StartDate:           startDate,
 			EndDate:             endDate,
 			Status:              occ.Status,
+			EventType:           occ.EventType,
 			Attendees:           attendees,
 			LinkedTranscriptIDs: transcriptIDs,
 		},
@@ -1215,6 +1258,9 @@ func maskBursts(ctx context.Context, src Sources, bursts []store.TimelineBurst) 
 	}
 	for i := range bursts {
 		if withheld[bursts[i].AnchorMessageID] {
+			if bursts[i].ConversationTitle != "" {
+				bursts[i].ConversationTitle = verification.Masked
+			}
 			bursts[i].Subject = verification.Masked
 			bursts[i].Snippet = verification.Masked
 		}
@@ -1231,6 +1277,9 @@ func maskMessage(ctx context.Context, src Sources, msg *store.TimelineMessage) e
 		return fmt.Errorf("%w: %w", ErrVerificationUnavailable, err)
 	}
 	if withheld[msg.ID] {
+		if msg.ConversationTitle != "" {
+			msg.ConversationTitle = verification.Masked
+		}
 		msg.Subject = verification.Masked
 		msg.Snippet = verification.Masked
 	}
@@ -1402,6 +1451,33 @@ func appendCalendarWarnings(out *Timeline, unexpandable []store.CalendarUnexpand
 	}
 }
 
+// conversationTitle returns the chat name that identifies an entry: a group's
+// or channel's, or another chat's when no person is known. Email has none, and
+// neither does a name that only repeats the listed people.
+func conversationTitle(conversationType, title string, people []Person) string {
+	switch strings.ToLower(conversationType) {
+	case "group_chat", "channel":
+	case "direct_chat", "chat":
+		if len(people) > 0 {
+			return ""
+		}
+	default:
+		return ""
+	}
+	name := clipText(title, maxSnippetRunes).Text
+	if len(people) > 0 && name == joinPeople(people) {
+		return ""
+	}
+	return name
+}
+
+// omittedOccurrence reports whether a calendar occurrence is left out of
+// timeline lists: it is off, or it records where the owner works.
+func omittedOccurrence(occ store.CalendarOccurrence) bool {
+	return strings.EqualFold(occ.Status, "cancelled") || occ.DeletedFromSource ||
+		occ.EventType == store.CalendarEventTypeWorkingLocation
+}
+
 func displayFallback(name, address string) string {
 	if trimmed := strings.TrimSpace(name); trimmed != "" {
 		return trimmed
@@ -1415,9 +1491,11 @@ func displayFallback(name, address string) string {
 func clipText(raw string, maxRunes int) UntrustedText {
 	cleaned := strings.ToValidUTF8(raw, "\uFFFD")
 	cleaned = strings.Join(strings.Fields(cleaned), " ")
-	if maxRunes <= 0 || utf8.RuneCountInString(cleaned) <= maxRunes {
+	if maxRunes <= 0 {
 		return UntrustedText{Text: cleaned}
 	}
-	runes := []rune(cleaned)
-	return UntrustedText{Text: string(runes[:maxRunes]) + "…", Truncated: true}
+	if short := textcut.PrefixRunes(cleaned, maxRunes); short != cleaned {
+		return UntrustedText{Text: short + "…", Truncated: true}
+	}
+	return UntrustedText{Text: cleaned}
 }

@@ -45,7 +45,7 @@ If you already have OAuth configured, you can skip that step during the flow. Wh
 - Prompts for the remote hostname or IP and port.
 - Generates a random API key.
 - Creates `<MSGVAULT_HOME>/nas-bundle`.
-- Writes a server-ready `config.toml`, including `[activity]` with the timezone you choose and `[oauth]` when OAuth credentials are configured.
+- Writes a server-ready `config.toml`, including `[activity]` when you choose a timezone or your config already sets one, and `[oauth]` when OAuth credentials are configured.
 - Copies `client_secret.json` into the bundle when OAuth credentials are configured.
 - Writes a `docker-compose.yml` for deployment.
 - Prints the command for uploading the OAuth token once the account is added.

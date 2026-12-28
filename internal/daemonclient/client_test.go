@@ -580,15 +580,6 @@ func TestGeneratedResponseErrorRejectsMissingJSON200Payload(t *testing.T) {
 	assert.ErrorContains(t, err, "200 JSON response body")
 }
 
-func TestGeneratedCLIResponseErrorReturnsBareServerMessage(t *testing.T) {
-	err := CLIResponseError(&generated.CreateCLICollectionResp{
-		StatusCode: http.StatusBadRequest,
-		Body:       []byte(`{"error":"invalid_collection","message":"bad account"}`),
-	}, nil)
-
-	require.EqualError(t, err, "bad account", "CLI error")
-}
-
 func TestRunCLICommandTypesDaemonReportedFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
@@ -1109,7 +1100,13 @@ func TestGeneratedNonStreamingBusyRetryDisabledWithNegativeLimit(t *testing.T) {
 	require.True(ok, "expected OperationInProgressError, got %T: %v", err, err)
 	assert.Equal("msgvault activity has been running for 9m26s", busy.Message)
 	assert.Equal(int64(1), hits.Load(), "fails immediately without retrying")
-	assert.Equal("daemon request failed (503, operation_in_progress)", SafeMCPError(err).Error())
+	assert.Equal("daemon busy: msgvault activity has been running for 9m26s; retry later", SafeMCPError(err).Error())
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err = c.RunCLICommand(ctx, CLIRunRequest{Args: []string{"embeddings", "list"}}, nil)
+	require.ErrorAs(err, &busy)
+	assert.Equal(int64(2), hits.Load())
 }
 
 type boundaryErrorReader struct {

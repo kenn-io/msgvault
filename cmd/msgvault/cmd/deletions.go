@@ -18,12 +18,13 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
@@ -33,7 +34,6 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 var listDeletionsJSON bool
@@ -105,9 +105,9 @@ func runListDeletionsForManager(mgr *deletion.Manager, w io.Writer) error {
 		}
 		_, _ = fmt.Fprintf(w, "\n%s:\n", status)
 		// Batch IDs are the key users feed to show-deletion/delete-staged,
-		// so never truncate them; tabwriter keeps the columns aligned even
+		// so never truncate them; the table writer keeps the columns aligned even
 		// when IDs vary in length.
-		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		tw := newTableWriter(w)
 		_, _ = fmt.Fprintln(tw, "  ID\tStatus\tMessages\tCreated")
 		_, _ = fmt.Fprintln(tw, "  --\t------\t--------\t-------")
 		for _, m := range manifests {
@@ -999,8 +999,10 @@ func newDeleteStagedScopeEscalation(
 }
 
 var deleteStagedCmd = &cobra.Command{
-	Use:   "delete-staged [batch-id]",
-	Short: "Execute staged deletions",
+	Use:     "delete-staged [batch-id]",
+	PreRunE: refuseBlankSelector("batch ID", "account"),
+	Short:   "Execute staged deletions",
+	Args:    cobra.MaximumNArgs(1),
 	Long: `Execute staged deletion batches.
 
 Without a batch ID, runs pending and in-progress batches. If there are none,
@@ -1743,9 +1745,9 @@ func (p *CLIDeletionProgress) OnProgress(processed, succeeded, failed int) {
 	processedThisRun := processed - p.resumeOffset
 	if processedThisRun > 0 && processed < p.total {
 		remaining := time.Duration(float64(elapsed) / float64(processedThisRun) * float64(p.total-processed))
-		eta = formatCLIProgressDuration(remaining, cliProgressDurationCompactMinutes) + " remaining"
+		eta = cliprogress.FormatDuration(remaining, cliprogress.DurationCompactMinutes) + " remaining"
 	} else if processed >= p.total {
-		eta = formatCLIProgressDuration(elapsed, cliProgressDurationCompactMinutes) + " elapsed"
+		eta = cliprogress.FormatDuration(elapsed, cliprogress.DurationCompactMinutes) + " elapsed"
 	} else {
 		eta = "calculating..."
 	}
@@ -1763,9 +1765,9 @@ func (p *CLIDeletionProgress) OnProgress(processed, succeeded, failed int) {
 }
 
 func (p *CLIDeletionProgress) progressBar(pct float64, width int) string {
-	style := cliDeletionProgressStyle
+	style := cliprogress.DeletionStyle
 	style.Width = width
-	return formatCLIProgressBar(pct, style)
+	return cliprogress.FormatBar(pct, style)
 }
 
 func (p *CLIDeletionProgress) OnComplete(succeeded, failed int) {
@@ -1777,10 +1779,10 @@ func (p *CLIDeletionProgress) OnComplete(succeeded, failed int) {
 	}
 	if failed == 0 {
 		fmt.Printf("  Done: %d deleted in %s\n",
-			succeeded, formatCLIProgressDuration(elapsed, cliProgressDurationCompactMinutes))
+			succeeded, cliprogress.FormatDuration(elapsed, cliprogress.DurationCompactMinutes))
 	} else {
 		fmt.Printf("  Done: %d deleted, %d failed in %s\n",
-			succeeded, failed, formatCLIProgressDuration(elapsed, cliProgressDurationCompactMinutes))
+			succeeded, failed, cliprogress.FormatDuration(elapsed, cliprogress.DurationCompactMinutes))
 	}
 }
 
@@ -1789,7 +1791,7 @@ func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return textutil.PrefixBytes(s, maxLen-3) + "..."
+	return textcut.PrefixBytes(s, maxLen-3) + "..."
 }
 
 func limitManifests(manifests []*deletion.Manifest, maxN int) []*deletion.Manifest {

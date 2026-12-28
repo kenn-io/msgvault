@@ -1679,6 +1679,8 @@ func TestEngineSearchDeepForwardsCompleteViewFilter(t *testing.T) {
 			return
 		}
 		assertions.Equal("/api/v1/search/deep", r.URL.Path)
+		assertions.Equal("size", r.URL.Query().Get("sort"))
+		assertions.Equal("asc", r.URL.Query().Get("direction"))
 		assertions.Equal("needle", r.URL.Query().Get("q"))
 		assertions.Equal("Alice", r.URL.Query().Get("sender_name"))
 		assertions.Equal("Bob", r.URL.Query().Get("recipient_name"))
@@ -1700,6 +1702,7 @@ func TestEngineSearchDeepForwardsCompleteViewFilter(t *testing.T) {
 	engine := NewEngineAdapter(store)
 
 	result, err := engine.SearchDeepWithStats(t.Context(), search.Parse("needle"), query.MessageFilter{
+		Sorting:           query.MessageSorting{Field: query.MessageSortBySize, Direction: query.SortAsc},
 		SenderName:        "Alice",
 		RecipientName:     "Bob",
 		Domain:            "example.com",

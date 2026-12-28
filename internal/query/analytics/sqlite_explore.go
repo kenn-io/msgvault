@@ -133,6 +133,12 @@ func (e *LiveExploreEngine) ArchiveEmpty(ctx context.Context) (bool, error) {
 
 // Explore lists current archive rows while auto mode has no analytical cache.
 func (e *LiveExploreEngine) Explore(ctx context.Context, request query.ExploreRequest) (*query.ExploreResponse, error) {
+	if needsLocalDateFilter(request.Context) {
+		if _, _, err := validateRelationshipTimezone(request.Context.Timezone); err != nil {
+			return nil, err
+		}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
+	}
 	if len(request.Context.ParticipantIDs) > 0 || len(request.Context.AdditionalParticipantGroups) > 0 ||
 		request.SentOnly || request.PersonInteractionsOnly || request.Search.Mode == query.SearchSemantic || request.Search.Mode == query.SearchHybrid {
 		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
@@ -513,4 +519,8 @@ func (e *LiveExploreEngine) Close() error {
 		r.store = nil
 	}
 	return errors.Join(connErr, readerErr)
+}
+
+func needsLocalDateFilter(c query.Context) bool {
+	return c.Timezone != "" && c.Timezone != "UTC" && (c.After != nil || c.Before != nil)
 }

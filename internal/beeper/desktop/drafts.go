@@ -48,7 +48,7 @@ func (c *Client) SetDraft(ctx context.Context, chatID string, text *string) (*wi
 		return nil, err
 	}
 	var chat wire.Chat
-	if err := json.Unmarshal(data, &chat); err != nil {
+	if err := decodeJSON(data, &chat); err != nil {
 		return nil, &WriteError{Err: err}
 	}
 	return &chat, nil

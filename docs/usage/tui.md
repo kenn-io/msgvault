@@ -107,6 +107,8 @@ Press `t` to group messages by time period. If a year, month, or day already fil
   </figure>
 </div>
 
+Year, month, and day groups use UTC in both Email and Texts, while mail and chat dates in lists and opened messages use your [display time zone](/docs/configuration/#activity). In New York, an email sent June 30 at 8:15 PM shows as June 30 but is in the July 1 group. To find messages by local date, [search with a UTC offset](/docs/usage/searching/#quotes-dates-and-pasted-addresses).
+
 ## Text messages
 
 Press `m` to switch modes. If no text/chat engine is available, the TUI skips Texts, while Meetings stays in the cycle even before you configure a meeting source. See [Text Messages](/docs/usage/text-messages/) for local chat imports, [Microsoft Teams](/docs/usage/teams/) for Teams sync, and [Discord](/docs/usage/discord/) for guild channel and thread sync.
@@ -138,7 +140,7 @@ Meetings mode disables selection and deletion keys. Meeting sync is read-only, a
 
 People brings your contact directory into the terminal. Press `/` to search names and identifiers, `Enter` to open a person, and `Tab` or `Shift+Tab` to move between their detail tabs. Each person's view pulls together their profile information, attributes, inboxes, meetings, files, and dated activity. See [People, Profiles, and Source Identities](/docs/usage/people/) for curation, tracking, and provider setup.
 
-The Relationship calendar groups days in your system's named timezone. If your system zone can't be named, such as on Windows, it falls back to UTC and displays "UTC" next to the year. Dated activity lists show local time.
+People dates and the Relationship calendar use your [display time zone](/docs/configuration/#activity). If the system zone can't be named, the calendar falls back to UTC and displays "UTC" next to the year. For first and latest interactions and brief citations, People labels midnight UTC dates with UTC (for example, `2026-12-15 UTC`) because they may represent all-day events. This also applies to messages sent and timed events starting at exactly midnight UTC.
 
 ### Person briefs
 

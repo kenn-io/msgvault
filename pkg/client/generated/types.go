@@ -1233,6 +1233,7 @@ type CalendarOccurrence struct {
 	DeletedFromSource bool       `json:"deleted_from_source"`
 	End               time.Time  `json:"end" validate:"required"`
 	EndDate           string     `json:"end_date" validate:"omitempty"`
+	EventType         *string    `json:"event_type,omitzero"`
 	MessageID         int64      `json:"message_id"`
 	Ref               *string    `json:"ref,omitzero"`
 	SeriesMessageID   int64      `json:"series_message_id"`
@@ -2612,6 +2613,7 @@ type CliAccountResponse struct {
 	MessageCount       int64            `json:"message_count"`
 	OauthApp           *string          `json:"oauth_app,omitzero"`
 	ReanchorRequired   bool             `json:"reanchor_required"`
+	Retired            bool             `json:"retired"`
 	SourceDeletedCount int64            `json:"source_deleted_count"`
 	Type               string           `json:"type" validate:"required"`
 	VirtualAccounts    []VirtualAccount `json:"virtual_accounts,omitempty"`
@@ -5620,6 +5622,9 @@ type ExploreHTTPRequest struct {
 	// SearchMode Search mode; pipe OR is full_text only
 	SearchMode *ExploreHTTPRequestSearchMode `json:"search_mode,omitempty"`
 	Sort       []ExploreSort                 `json:"sort,omitempty"`
+
+	// Timezone IANA timezone of the after and before filters; all-day calendar events then match by their own date
+	Timezone *string `json:"timezone,omitzero"`
 }
 
 func (e ExploreHTTPRequest) Validate() error {
@@ -8103,6 +8108,27 @@ func (l LocalEmbeddingsStatus) Validate() error {
 	return errors
 }
 
+type LoopBehindSource struct {
+	DisplayName *string `json:"display_name,omitzero"`
+
+	// Hint What to run or where to look, or why the first sync failed
+	Hint string `json:"hint" validate:"required"`
+
+	// Identifier The account, or the name of its sync job if no account is saved yet
+	Identifier string `json:"identifier" validate:"required"`
+
+	// LastSyncedAt When a message sync last completed, or omitted if none has. A partial sync counts, and so does a manual SMS import of calls only.
+	LastSyncedAt *time.Time `json:"last_synced_at,omitempty"`
+
+	// SourceID Omitted until a sync has saved the account in the archive
+	SourceID   *int64 `json:"source_id,omitempty"`
+	SourceType string `json:"source_type" validate:"required"`
+}
+
+func (l LoopBehindSource) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(l))
+}
+
 type LoopCounterparty struct {
 	Address       string `json:"address"`
 	DisplayName   string `json:"display_name"`
@@ -8186,6 +8212,12 @@ func (l LoopItem) Validate() error {
 }
 
 type LoopListResponse struct {
+	// BehindSources Email and chat accounts with an enabled sync schedule that never synced or last synced over 36 hours ago, so newer messages may be missing. person_id does not narrow this list.
+	BehindSources []LoopBehindSource `json:"behind_sources" validate:"required"`
+
+	// BehindSourcesUnknown True when sync times or schedules could not be read. behind_sources is then empty, but accounts may still be behind.
+	BehindSourcesUnknown bool `json:"behind_sources_unknown"`
+
 	// CoverageIncomplete True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue
 	CoverageIncomplete bool       `json:"coverage_incomplete"`
 	Items              []LoopItem `json:"items" validate:"required"`
@@ -8199,6 +8231,16 @@ type LoopListResponse struct {
 
 func (l LoopListResponse) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(l.BehindSources, "required"); err != nil {
+		errors = errors.Append("BehindSources", err)
+	}
+	for i, item := range l.BehindSources {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("BehindSources[%d]", i), err)
+			}
+		}
+	}
 	if err := typesValidator.Var(l.Items, "required"); err != nil {
 		errors = errors.Append("Items", err)
 	}
@@ -11959,6 +12001,7 @@ type PeopleInferenceProfileSetting struct {
 	Selected             bool     `json:"selected"`
 	SourceSince          string   `json:"source_since" validate:"required"`
 	SourceUntil          *string  `json:"source_until,omitzero"`
+	SupplierLabel        *string  `json:"supplier_label,omitzero"`
 	TrainingPosture      string   `json:"training_posture" validate:"required"`
 }
 
@@ -11983,6 +12026,8 @@ type PeopleInferenceSettingsResponse struct {
 	RunningEnabled        bool                            `json:"running_enabled"`
 	RunningFingerprint    *string                         `json:"running_fingerprint,omitzero"`
 	RunningName           *string                         `json:"running_name,omitzero"`
+	SharedLabel           *string                         `json:"shared_label,omitzero"`
+	SharedModel           *string                         `json:"shared_model,omitzero"`
 }
 
 func (p PeopleInferenceSettingsResponse) Validate() error {
@@ -13498,6 +13543,7 @@ type PersonEnrichmentProviderSetting struct {
 	MaxRetries            int64                               `json:"max_retries"`
 	Mode                  *string                             `json:"mode,omitzero"`
 	Name                  string                              `json:"name" validate:"required"`
+	Notice                *string                             `json:"notice,omitzero"`
 	NumResults            *int64                              `json:"num_results,omitempty"`
 	PollEndpoint          *string                             `json:"poll_endpoint,omitzero"`
 	PollInterval          string                              `json:"poll_interval" validate:"required"`
@@ -15020,11 +15066,12 @@ func (p PersonMergeRequiredError) Validate() error {
 }
 
 type PersonMergeResult struct {
-	CacheState       PersonMergeResultCacheState  `json:"cache_state" validate:"required"`
-	IdentityRevision int64                        `json:"identity_revision"`
-	Merge            PersonMerge                  `json:"merge"`
-	Person           Person                       `json:"person"`
-	ReviewCandidates []PersonMergeReviewCandidate `json:"review_candidates" validate:"required"`
+	CacheState           PersonMergeResultCacheState  `json:"cache_state" validate:"required"`
+	CarddavPublishOptOut *bool                        `json:"carddav_publish_opt_out,omitempty"`
+	IdentityRevision     int64                        `json:"identity_revision"`
+	Merge                PersonMerge                  `json:"merge"`
+	Person               Person                       `json:"person"`
+	ReviewCandidates     []PersonMergeReviewCandidate `json:"review_candidates" validate:"required"`
 }
 
 func (p PersonMergeResult) Validate() error {
@@ -18015,18 +18062,21 @@ func (s SourceReference) Validate() error {
 }
 
 type SourceStatus struct {
-	ActiveSync            *SyncRunStatus     `json:"active_sync,omitempty"`
-	CanSync               bool               `json:"can_sync"`
-	ConsecutiveFailures   *int64             `json:"consecutive_failures,omitempty"`
-	DisplayName           *string            `json:"display_name" validate:"required"`
-	FailingSince          *string            `json:"failing_since,omitzero"`
-	ID                    int64              `json:"id"`
-	Identifier            string             `json:"identifier" validate:"required"`
-	LastSuccessfulSync    *SyncRunStatus     `json:"last_successful_sync,omitempty"`
-	LastSyncAt            *string            `json:"last_sync_at" validate:"required"`
-	LatestSync            *SyncRunStatus     `json:"latest_sync,omitempty"`
-	NeedsSignIn           *bool              `json:"needs_sign_in,omitempty"`
-	NextSyncAt            *string            `json:"next_sync_at" validate:"required"`
+	ActiveSync          *SyncRunStatus `json:"active_sync,omitempty"`
+	CanSync             bool           `json:"can_sync"`
+	ConsecutiveFailures *int64         `json:"consecutive_failures,omitempty"`
+	DisplayName         *string        `json:"display_name" validate:"required"`
+	FailingSince        *string        `json:"failing_since,omitzero"`
+	ID                  int64          `json:"id"`
+	Identifier          string         `json:"identifier" validate:"required"`
+	LastSuccessfulSync  *SyncRunStatus `json:"last_successful_sync,omitempty"`
+	LastSyncAt          *string        `json:"last_sync_at" validate:"required"`
+	LatestSync          *SyncRunStatus `json:"latest_sync,omitempty"`
+	NeedsSignIn         *bool          `json:"needs_sign_in,omitempty"`
+	NextSyncAt          *string        `json:"next_sync_at" validate:"required"`
+
+	// Retired This source was merged into another source.
+	Retired               *bool              `json:"retired,omitempty"`
 	Schedule              *string            `json:"schedule,omitzero"`
 	Scheduled             bool               `json:"scheduled"`
 	SchedulerLastError    *string            `json:"scheduler_last_error,omitzero"`
@@ -19198,16 +19248,17 @@ func (t TimelineAnchor) Validate() error {
 }
 
 type TimelineBurstEntry struct {
-	AnchorMessageID int64                 `json:"anchor_message_id"`
-	Channel         string                `json:"channel" validate:"required"`
-	FirstAt         time.Time             `json:"first_at" validate:"required"`
-	Inbound         int64                 `json:"inbound"`
-	LastAt          time.Time             `json:"last_at" validate:"required"`
-	MessageCount    int64                 `json:"message_count"`
-	Outbound        int64                 `json:"outbound"`
-	People          []TimelinePerson      `json:"people,omitempty"`
-	Subject         *string               `json:"subject,omitzero"`
-	UntrustedText   TimelineUntrustedText `json:"untrusted_text"`
+	AnchorMessageID   int64                 `json:"anchor_message_id"`
+	Channel           string                `json:"channel" validate:"required"`
+	ConversationTitle *string               `json:"conversation_title,omitzero"`
+	FirstAt           time.Time             `json:"first_at" validate:"required"`
+	Inbound           int64                 `json:"inbound"`
+	LastAt            time.Time             `json:"last_at" validate:"required"`
+	MessageCount      int64                 `json:"message_count"`
+	Outbound          int64                 `json:"outbound"`
+	People            []TimelinePerson      `json:"people,omitempty"`
+	Subject           *string               `json:"subject,omitzero"`
+	UntrustedText     TimelineUntrustedText `json:"untrusted_text"`
 }
 
 func (t TimelineBurstEntry) Validate() error {
@@ -19418,6 +19469,7 @@ type TimelineMeetingEntry struct {
 	Attendees           []TimelinePerson      `json:"attendees,omitempty"`
 	End                 time.Time             `json:"end" validate:"required"`
 	EndDate             *string               `json:"end_date,omitzero"`
+	EventType           *string               `json:"event_type,omitzero"`
 	LinkedTranscriptIds []int64               `json:"linked_transcript_ids,omitempty"`
 	Start               time.Time             `json:"start" validate:"required"`
 	StartDate           *string               `json:"start_date,omitzero"`
@@ -19452,11 +19504,12 @@ func (t TimelineMeetingEntry) Validate() error {
 }
 
 type TimelineMessageEntry struct {
-	Channel       string                `json:"channel" validate:"required"`
-	Direction     string                `json:"direction" validate:"required"`
-	People        []TimelinePerson      `json:"people,omitempty"`
-	Subject       *string               `json:"subject,omitzero"`
-	UntrustedText TimelineUntrustedText `json:"untrusted_text"`
+	Channel           string                `json:"channel" validate:"required"`
+	ConversationTitle *string               `json:"conversation_title,omitzero"`
+	Direction         string                `json:"direction" validate:"required"`
+	People            []TimelinePerson      `json:"people,omitempty"`
+	Subject           *string               `json:"subject,omitzero"`
+	UntrustedText     TimelineUntrustedText `json:"untrusted_text"`
 }
 
 func (t TimelineMessageEntry) Validate() error {

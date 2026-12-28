@@ -336,10 +336,7 @@ func TestRelationshipTimelineRejectsBadParticipantID(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	now := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
-	engine, _ := newRelationshipTimelineDuckDBFixture(t, now)
-	srv := newTestServerWithEngine(t, engine)
-
+	srv := newTestServerWithEngine(t, &querytest.MockEngine{})
 	response := postExploreJSON(t, srv, "/api/v1/relationships/0/timeline", `{}`)
 	require.Equal(http.StatusBadRequest, response.Code, response.Body.String())
 	assert.Contains(response.Body.String(), "invalid_participant_id")

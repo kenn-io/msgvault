@@ -53,25 +53,13 @@ type MediaSearchResponse struct {
 	Results                []MediaSearchResult         `json:"results"`
 }
 
-// participantClusterExpander is implemented by analytics engines that expand
-// Explore participant filters through committed identity clusters.
-type participantClusterExpander interface {
-	ExpandParticipantClusterMembers(ctx context.Context, ids []int64) ([]int64, error)
-}
-
 // participantScope selects participantID's identity cluster with the
 // membership Explore's Person filter matches unless directions narrow it.
 // Engines without committed clusters fall back to the archive's current links.
 func (s *Server) participantScope(
 	ctx context.Context, st *store.Store, participantID int64, directions []personscope.Direction,
 ) (*personscope.Scope, error) {
-	var members []int64
-	var err error
-	if clusters, ok := s.queryEngineForContext(ctx).(participantClusterExpander); ok {
-		members, err = clusters.ExpandParticipantClusterMembers(ctx, []int64{participantID})
-	} else {
-		members, err = st.ClusterMembers(participantID)
-	}
+	members, err := personscope.ExpandMembers(ctx, s.queryEngineForContext(ctx), st, []int64{participantID})
 	if err != nil {
 		return nil, fmt.Errorf("expand participant %d identity cluster: %w", participantID, err)
 	}

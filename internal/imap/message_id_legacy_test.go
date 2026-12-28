@@ -37,10 +37,10 @@ func TestLegacyMessageIDPreservedAcrossIMAPFetchPaths(t *testing.T) {
 			client := Client{selectedUIDValidity: 1}
 			message := fetchMessageBufferWithoutEnvelope(header)
 			var unidentified []imapapi.UID
-			identities := make(map[string]bool)
+			identities := make(map[string]int)
 			client.recordMessageIDResults("INBOX", identities, &unidentified, []*imapclient.FetchMessageBuffer{message})
 			assert.Empty(unidentified)
-			assert.True(identities[tt.want])
+			assert.Equal(1, identities[tt.want])
 			require.Len(client.observedMemberships, 1)
 			assert.Equal(tt.want, client.observedMemberships[0].RFC822MessageID)
 

@@ -6,10 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/store/syncstatus"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -27,7 +31,7 @@ const (
 	// SyncTypeWebhook marks a run that applied pushed changes between polling
 	// syncs. It does not cover the source, so it says nothing about whether
 	// polling works.
-	SyncTypeWebhook = "webhook"
+	SyncTypeWebhook = syncstatus.SyncTypeWebhook
 
 	SyncRunItemStatusError    = "error"
 	SyncRunItemStatusSkipped  = "skipped"
@@ -1102,6 +1106,38 @@ func (s *Store) PinSyncHandoffCursorContext(ctx context.Context, syncID int64, c
 	})
 }
 
+// ImportError identifies an item left out of a local import.
+type ImportError struct {
+	Name string
+	Err  error
+}
+
+func (f ImportError) Error() string {
+	message := f.Err.Error()
+	if e, ok := errors.AsType[*os.PathError](f.Err); ok {
+		message = strings.Replace(message, e.Error(), e.Err.Error(), 1)
+	} else if e, ok := errors.AsType[*os.LinkError](f.Err); ok {
+		message = strings.Replace(message, e.Error(), e.Err.Error(), 1)
+	}
+	if f.Name == "" {
+		return message
+	}
+	return f.Name + ": " + message
+}
+
+// RecordImportFailuresContext saves display-only failures outside mail retry phases.
+func (s *Store) RecordImportFailuresContext(ctx context.Context, syncID int64, failures []ImportError) error {
+	for _, failure := range failures {
+		if err := s.RecordSyncRunItemContext(ctx, SyncRunItem{
+			SyncRunID: syncID, SourceMessageID: uuid.NewString(), Phase: "import",
+			Status: SyncRunItemStatusError, ErrorKind: "import_error", ErrorMessage: textutil.SanitizeTerminal(failure.Error()),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // RecordSyncRunItem records a per-item outcome. Gmail also uses acquisition
 // errors as retry debt, so callers must not advance past an acquisition whose
 // error could not be recorded.
@@ -1183,10 +1219,10 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 		args = append(args, status)
 	}
 	if status == SyncRunItemStatusError {
-		// Recognize the synthetic marker text without hiding genuine
-		// failures, even if a later attempt repaired the files.
-		// A PST import's pending save ("#saving") is no failure once it settles.
-		query += ` AND NOT (
+		// Hide settled synthetic markers and PST "#saving" entries, not genuine
+		// failures, even if repaired. A saved SyncTech message with a file left
+		// out isn't a failure either; Sources lists it as unresolved.
+		query += ` AND COALESCE(error_kind, '') <> '` + SynctechAttachmentsTooLarge + `' AND NOT (
 			(COALESCE(error_kind, '') IN ('attachment_error', 'remote_image_error', 'attachment_remote_image_error')
 			  AND COALESCE(error_message, '') = ?
 			  OR source_message_id LIKE '%#saving')
@@ -1405,7 +1441,11 @@ func (s *Store) CompleteSyncResolvingContext(ctx context.Context, syncID int64, 
 		completionStore.optimizeAfterSync(ctx)
 		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
-	return completionStore.finalizeSyncExecution(syncID, err)
+	result := completionStore.finalizeSyncExecution(syncID, err)
+	if err == nil {
+		completionStore.AttachSavedContacts(ctx)
+	}
+	return result
 }
 
 // CompleteSyncAndUpdateSourceCursor atomically publishes a source cursor and
@@ -1510,7 +1550,11 @@ func (s *Store) completeSyncAndUpdateSourceContext(
 		completionStore.optimizeAfterSync(ctx)
 		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
-	return completionStore.finalizeSyncExecution(syncID, err)
+	result := completionStore.finalizeSyncExecution(syncID, err)
+	if err == nil {
+		completionStore.AttachSavedContacts(ctx)
+	}
+	return result
 }
 
 // clearSupersededSyncCursors performs best-effort maintenance after the terminal record is durable.

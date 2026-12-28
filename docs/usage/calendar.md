@@ -20,7 +20,7 @@ events if you opt in to write consent and source permissions.
 
 You can list archived events across Google Calendar, Microsoft 365/Outlook.com,
 and CalDAV calendar syncs, imported iCalendar files, and invitations extracted from archived
-email. To import an iCalendar
+email. Those in Gmail, Outlook, or server-marked Drafts folders appear only when sent. To import an iCalendar
 file, run `msgvault import-ics calendar.ics --identifier personal-calendar`;
 see the [import reference](../cli-reference.md#import-ics) for details.
 
@@ -28,6 +28,9 @@ see the [import reference](../cli-reference.md#import-ics) for details.
 msgvault calendar events --from 2027-03-01 --to 2027-04-01
 msgvault calendar events --from 2027-03-01 --to 2027-04-01 --json
 ```
+
+JSON output includes the type Google Calendar gives an event as `event_type`,
+such as `workingLocation` or `focusTime`.
 
 Repeating events expand into individual occurrences. Edited occurrences appear
 at their new times, cancelled occurrences show `cancelled`, and a deleted
@@ -346,6 +349,25 @@ targeting a series ID, or pass an instance ID to select that occurrence
 directly. Use `--scope all` to target the series master. Passing
 `--scope future --original-start ...` truncates the original series and creates
 a replacement when updating, or only truncates it when deleting.
+
+To change the time of a whole series, pick any of its meetings and give the new
+time on that meeting's date. Every meeting gets the new time and length, and the
+series keeps its first date. For example, this moves a weekly 09:00 meeting to
+10:00 from its first meeting on:
+
+```bash
+msgvault calendar update team INSTANCE_ID --account you@example.com --scope all \
+  --from 2027-03-15T10:00 --to 2027-03-15T11:00 --tz Europe/London --dry-run
+```
+
+You can also give the date of the first meeting. If you picked a later meeting,
+any other date is refused. Dates are compared in the time zone of the series,
+even if you pass another `--tz`. To move the series to other dates, pass the
+series ID without `--original-start`; `--from` then sets the start of the series.
+
+If you pass another `--tz` with a time near midnight, a clock change between the
+two meetings can put the picked one a day before or after the date you gave. The
+first meeting still keeps its date. Check the planned start with `--dry-run`.
 
 With future scope:
 

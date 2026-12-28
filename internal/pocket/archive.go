@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/store"
@@ -23,7 +24,7 @@ type evidence struct {
 	Owner      *RecordingOwner        `json:"owner,omitempty"`
 }
 
-func buildSnapshot(ctx context.Context, st *store.Store, sourceID int64, account Account, rec Recording) (meetingarchive.Snapshot, error) {
+func buildSnapshot(ctx context.Context, st *store.Store, sourceID int64, account Account, rec Recording, loc *time.Location) (meetingarchive.Snapshot, error) {
 	content, err := Normalize(rec)
 	if err != nil {
 		return meetingarchive.Snapshot{}, err
@@ -82,14 +83,14 @@ func buildSnapshot(ctx context.Context, st *store.Store, sourceID int64, account
 			content.DurationSeconds = previous.Content.DurationSeconds
 			content.DurationBasis = previous.Content.DurationBasis
 		}
-		if strings.TrimSpace(rec.Title) == "" {
+		if strings.TrimSpace(rec.Title) == "" && previous.Title != "Pocket recording" { // an old placeholder
 			rec.Title = previous.Title
 		}
 		if rec.StartedAt.IsZero() {
 			rec.StartedAt = previous.StartedAt
 		}
 	}
-	return makeSnapshot(sourceID, account, rec, content)
+	return makeSnapshot(sourceID, account, rec, content, loc)
 }
 
 func mergeRecordingOwner(current, previous *RecordingOwner) *RecordingOwner {
@@ -116,12 +117,12 @@ func mergeRecordingOwner(current, previous *RecordingOwner) *RecordingOwner {
 	return &merged
 }
 
-func makeSnapshot(sourceID int64, account Account, rec Recording, content meetingcontent.Content) (meetingarchive.Snapshot, error) {
+func makeSnapshot(sourceID int64, account Account, rec Recording, content meetingcontent.Content, loc *time.Location) (meetingarchive.Snapshot, error) {
 	title := strings.TrimSpace(rec.Title)
 	if title == "" {
-		title = "Pocket recording"
+		title = meetingarchive.UntitledName(rec.StartedAt, loc)
 	}
-	raw, err := json.Marshal(evidence{Version: 1, Recording: rec.Raw, Content: content, Title: title, StartedAt: rec.StartedAt, RecordedAt: rec.RecordedAt, Owner: rec.Owner}, json.Deterministic(true))
+	raw, err := json.Marshal(evidence{Version: 1, Recording: rec.Raw, Content: content, Title: strings.TrimSpace(rec.Title), StartedAt: rec.StartedAt, RecordedAt: rec.RecordedAt, Owner: rec.Owner}, json.Deterministic(true))
 	if err != nil {
 		return meetingarchive.Snapshot{}, err
 	}
@@ -155,11 +156,7 @@ func makeSnapshot(sourceID int64, account Account, rec Recording, content meetin
 	}
 	body.WriteString(content.Transcript.Text)
 	text := strings.TrimSpace(body.String())
-	snippet := []rune(text)
-	if len(snippet) > 200 {
-		snippet = snippet[:200]
-	}
-	snapshot := meetingarchive.Snapshot{SourceID: sourceID, AccountEmail: account.Email, SourceMessageID: rec.ID, SourceConversationID: rec.ID, Title: title, StartedAt: rec.StartedAt, Body: text, Snippet: string(snippet), Raw: raw, RawFormat: "pocket_json", Metadata: metadata}
+	snapshot := meetingarchive.Snapshot{SourceID: sourceID, AccountEmail: account.Email, SourceMessageID: rec.ID, SourceConversationID: rec.ID, Title: title, StartedAt: rec.StartedAt, Body: text, Snippet: textcut.PrefixRunes(text, 200), Raw: raw, RawFormat: "pocket_json", Metadata: metadata}
 	if rec.Owner != nil && strings.TrimSpace(rec.Owner.Email) != "" {
 		snapshot.Organizer = &meetingarchive.Person{Email: rec.Owner.Email, Name: rec.Owner.Name}
 	}

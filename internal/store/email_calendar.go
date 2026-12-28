@@ -48,11 +48,20 @@ func (s *Store) refreshCommittedEmailCalendar(ctx context.Context, id int64, raw
 	if item.RawDecodeError != nil {
 		return item.RawDecodeError
 	}
-	if !bytes.Equal(item.RawData, raw) {
+	if raw != nil && !bytes.Equal(item.RawData, raw) {
 		return nil
 	}
 	_, err = s.RefreshArchivedEmailCalendarContext(ctx, sourceID, item, parsed)
 	return err
+}
+
+// RefreshSavedEmailCalendarContext derives invitations from another copy of a
+// saved email, which may hold ones the saved MIME lacks.
+func (s *Store) RefreshSavedEmailCalendarContext(ctx context.Context, id int64, parsed *mime.Message) error {
+	if len(parsed.CalendarParts) == 0 {
+		return nil
+	}
+	return s.refreshCommittedEmailCalendar(ctx, id, nil, parsed)
 }
 
 // upsertEmailRaw records an invitation derive in the raw write transaction.
@@ -62,6 +71,21 @@ func upsertEmailRaw(q querier, messageID int64, rawData []byte, format string) e
 	}
 	_, err := q.Exec(`INSERT INTO email_calendar_pending (message_id) VALUES (?) ON CONFLICT (message_id) DO NOTHING`, messageID)
 	return err
+}
+
+// UnsentMessagesContext finds messages stored as unsent.
+func (s *Store) UnsentMessagesContext(ctx context.Context, sourceID int64, keys []string) (map[string]bool, error) {
+	unsent := make(map[string]bool)
+	err := queryInChunksContext(ctx, s.db, keys, []any{sourceID},
+		"SELECT m.source_message_id FROM messages m WHERE m.is_sent=FALSE AND m.source_id=? AND m.source_message_id IN (%s)", func(rows *loggedRows) error {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				return err
+			}
+			unsent[key] = true
+			return nil
+		})
+	return unsent, err
 }
 
 // RetryPendingEmailCalendarsContext retries invitation derives left by raw writes.
@@ -146,14 +170,19 @@ func (s *Store) RefreshArchivedEmailCalendarContext(ctx context.Context, sourceI
 			return err
 		}
 		var kind string
+		var unsent bool
 		q := boundQuerier{ctx: ctx, q: tx}
-		if err := q.QueryRow(`SELECT COALESCE(message_type,'') FROM messages WHERE id=? AND source_id=?`, item.MessageID, sourceID).Scan(&kind); err != nil {
+		if err := q.QueryRow(`SELECT COALESCE(m.message_type,''), `+s.activityUnsentSQL()+` OR (`+deletedDraftSQL(s.dialect)+` AND NOT `+SentConfirmedSQL(s.dialect, "", "m", "src")+`) FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id=? AND m.source_id=?`, item.MessageID, sourceID).Scan(&kind, &unsent); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
 			return err
 		}
 		if IsEmailMessageType(kind) && len(parsed.CalendarParts) > 0 {
+			if unsent {
+				// Keep the pending flag: a folder change alone can send a draft without rewriting its MIME.
+				return nil
+			}
 			var err error
 			summary, err = s.persistEmailCalendarPartsWith(ctx, tx, item.MessageID, sourceID, parsed)
 			if err != nil {

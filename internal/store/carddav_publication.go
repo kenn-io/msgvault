@@ -1063,7 +1063,7 @@ const cardDAVPublicationHeld = `EXISTS (
 )`
 
 func (s *Store) ListCardDAVAutoPublishPersonIDsContext(ctx context.Context, accountID int64) ([]int64, error) {
-	return s.cardDAVPersonIDs(ctx, nil, `SELECT p.id`+cardDAVAutoPublishCandidates+`
+	return s.queryIDs(ctx, nil, `SELECT p.id`+cardDAVAutoPublishCandidates+`
 		AND b.account_id = ? AND NOT (`+cardDAVPublicationHeld+`) ORDER BY p.id`, accountID)
 }
 
@@ -1086,10 +1086,10 @@ func (s *Store) ListCardDAVPublicationPersonIDsContext(ctx context.Context, acco
     SELECT 1 FROM carddav_address_books WHERE account_id = ? AND is_write_target = TRUE AND is_subscribed = TRUE))`
 		args = append(args, accountID, accountID)
 	}
-	return s.cardDAVPersonIDs(ctx, []int64{}, query+` ORDER BY person_id`, args...)
+	return s.queryIDs(ctx, []int64{}, query+` ORDER BY person_id`, args...)
 }
 
-func (s *Store) cardDAVPersonIDs(ctx context.Context, ids []int64, query string, args ...any) ([]int64, error) {
+func (s *Store) queryIDs(ctx context.Context, ids []int64, query string, args ...any) ([]int64, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
