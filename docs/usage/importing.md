@@ -86,7 +86,8 @@ as is when the run can't read all of it.
 `import-pst` exits 1 when it finishes with errors or anything listed under
 "Not imported", even if an earlier run left it out. The mail it did import
 stays in the archive. Skipping a folder with `--skip-folder` isn't an error,
-but anything an earlier run left out of that folder still counts.
+but the run still exits 1 if an earlier run left out anything, from any folder,
+that's still listed.
 
 The importer keeps existing transport threading headers and fills in missing
 `Message-ID`, `In-Reply-To`, and `References` fields from the PST's stored
