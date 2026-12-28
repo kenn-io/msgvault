@@ -1,24 +1,34 @@
 package vcard
 
 import (
+	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 var ErrResourceOwnershipMismatch = errors.New("vCard resource ownership cannot be matched unambiguously")
 
 // semanticKeys returns the semantic identity of each property in the envelope.
+// A legacy value may hold bytes in a declared charset, which JSON text cannot
+// carry, so such a value is keyed by its base64 form.
 func semanticKeys(envelope ResourceEnvelope) ([]string, error) {
 	keys := make([]string, len(envelope.PropertyTree))
 	for i, occurrence := range envelope.PropertyTree {
-		encoded, err := json.Marshal(NormalizeSemanticProperty(envelope.RenderMetadata.StoredVersion, occurrence.Property), json.Deterministic(true))
+		property := NormalizeSemanticProperty(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+		prefix := ""
+		if !utf8.ValidString(property.RawValue) {
+			prefix = "base64:"
+			property.RawValue = base64.StdEncoding.EncodeToString([]byte(property.RawValue))
+		}
+		encoded, err := json.Marshal(property, json.Deterministic(true))
 		if err != nil {
 			return nil, fmt.Errorf("encode vCard property %s: %w", occurrence.Property.Name, err)
 		}
-		keys[i] = string(encoded)
+		keys[i] = prefix + string(encoded)
 	}
 	return keys, nil
 }
