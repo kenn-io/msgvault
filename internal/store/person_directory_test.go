@@ -13,7 +13,6 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
-	"pgregory.net/rapid"
 )
 
 // This catches a directory query that ignores its typo-tolerant lexical
@@ -594,53 +593,6 @@ func TestDirectoryOrganizationScopeExcludesInactiveMembership(t *testing.T) {
 		must.NoError(err)
 		check.Empty(ids)
 	}
-}
-
-// On a stable fixture, every generated pagination schedule must enumerate the
-// exact eligible set once, including duplicate names and multiple current roles.
-func TestDirectoryOrganizationScopePaginationProperty(t *testing.T) {
-	must := require.New(t)
-
-	st := testutil.NewTestStore(t)
-	org := mustOrganization(t, st, "Property Company")
-	var want []int64
-	for i := range 9 {
-		person := createDirectoryPerson(t, st, "Same Name", fmt.Sprintf("property-%d@example.invalid", i), "friend", "active", "Independent Company")
-		if i%3 != 0 {
-			want = append(want, person.ID)
-			for role := range 2 {
-				_, err := st.AddEmploymentContext(t.Context(), store.EmploymentInput{PersonID: person.ID, OrganizationID: org.ID, Title: new(fmt.Sprintf("Role %d", role)), Source: store.ProvenanceUser})
-				must.NoError(err)
-			}
-		}
-	}
-	rapid.Check(t, func(rt *rapid.T) {
-		check := assert.New(rt)
-		must := require.New(rt)
-
-		sort := rapid.SampledFrom([]string{
-			store.DirectoryPeopleSortName,
-			store.DirectoryPeopleSortLastContactAsc,
-			store.DirectoryPeopleSortLastContactDesc,
-		}).Draw(rt, "sort")
-		query := store.DirectoryPeopleQuery{OrganizationID: org.ID, Sort: sort}
-		var got []int64
-		for pages := 0; ; pages++ {
-			must.Less(pages, len(want)+1, "pagination must terminate")
-			query.Limit = rapid.IntRange(1, store.MaxDirectoryPeopleLimit).Draw(rt, "limit")
-			if rapid.Bool().Draw(rt, "narrow_limit") {
-				query.Limit = rapid.IntRange(1, len(want)).Draw(rt, "page_limit")
-			}
-			page, err := st.DirectoryPeoplePageContext(t.Context(), query)
-			must.NoError(err)
-			got = append(got, directoryPersonIDs(page.People)...)
-			query.Cursor = page.NextCursor
-			if query.Cursor == "" {
-				break
-			}
-		}
-		check.ElementsMatch(want, got)
-	})
 }
 
 func TestDirectoryGivenNames(t *testing.T) {

@@ -84,9 +84,9 @@ require (
 	google.golang.org/api v0.319.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
+	hegel.dev/go/hegel v0.11.5
 	howett.net/plist v1.0.1
 	maunium.net/go/mautrix v0.32.0
-	pgregory.net/rapid v1.3.0
 	rsc.io/qr v0.2.0
 )
 

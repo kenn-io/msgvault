@@ -1,3 +1,5 @@
+//go:build (linux && !android && (amd64 || arm64)) || (darwin && !ios && arm64) || (windows && (amd64 || arm64))
+
 package cmd
 
 import (
@@ -10,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"pgregory.net/rapid"
+	"hegel.dev/go/hegel"
 
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/scheduler"
@@ -50,10 +52,10 @@ func TestEmailPushFailureDiagnosticsRedactionProperty(t *testing.T) {
 	bindings, err := emailPushBindings(t.Context(), cfg, st, s, slog.New(slog.DiscardHandler))
 	requirements.NoError(err)
 	t.Cleanup(func() { <-s.Stop().Done() })
-	rapid.Check(t, func(rt *rapid.T) {
-		assertions := assert.New(rt)
-		requirements := require.New(rt)
-		secret := "synthetic-provider:" + rapid.String().Draw(rt, "secret")
+	hegel.Test(t, func(ht *hegel.T) {
+		assertions := assert.New(ht)
+		requirements := require.New(ht)
+		secret := "synthetic-provider:" + hegel.Draw(ht, hegel.Text())
 		for _, tc := range []struct {
 			cause  error
 			reason string
