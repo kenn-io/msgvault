@@ -93,7 +93,7 @@ export const appearance = {
   }
 };
 
-/** Applies the saved appearance and follows other tabs' changes until the returned function runs. */
+/** Applies the saved appearance and returns a function that stops the theme subscription. */
 export function startAppearance(): () => void {
   initTheme({ storageKey: THEME_STORAGE_KEY });
   applyDensity();
