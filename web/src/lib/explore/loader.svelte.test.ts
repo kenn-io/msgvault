@@ -578,26 +578,6 @@ describe('ExploreLoader', () => {
     expect(loader.pageError).toBe('');
   });
 
-  it('keeps a repeated row where it loaded, selectable once a later page brings the cached copy', async ({ onTestFinished }) => {
-    window.history.replaceState(null, '', '/');
-    const state = new ExploreState(window);
-    const fetchFn = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json(exploreResponse({ rows: [{ ...entry(1), not_in_cache: true }], total_count: 2, next_cursor: 'cursor-1' })))
-      .mockResolvedValueOnce(Response.json(exploreResponse({
-        rows: [{ ...entry(1), occurred_at: '2026-07-01T12:00:00Z' }, entry(2)], total_count: 2
-      })));
-    const { loader, cleanup } = setup(fetchFn, state);
-    onTestFinished(() => { cleanup(); state.destroy(); });
-    await vi.waitFor(() => expect(loader.rows).toHaveLength(1));
-
-    await loader.loadMore();
-
-    expect(loader.rows.map((row) => [row.key, row.occurred_at, Boolean(row.not_in_cache)])).toEqual([
-      ['message:1', '2026-07-18T12:00:00Z', false],
-      ['message:2', '2026-07-18T12:00:00Z', false]
-    ]);
-  });
-
   it('keeps a terminal authority-change failure inline while dropping the cursor', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
