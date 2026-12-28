@@ -6664,10 +6664,20 @@ Run `msgvault agent setup` to install skills and connect the MCP server for Clau
 for structured output, or `--print` to print manual MCP commands.
 
 Setup registers `msgvault mcp`, and the agent starts it with its own
-environment. If `MSGVAULT_HOME` is set when you run setup, setup saves that
-folder's full path in the agent's MCP configuration, so the agent opens the same
-archive. After you move the folder, set `MSGVAULT_HOME` to its new path and run
-`msgvault agent setup` again.
+environment. Claude Code passes `MSGVAULT_HOME` on, so setup records nothing for
+it. Codex doesn't, so if `MSGVAULT_HOME` is set when you run setup, setup records
+that folder in the Codex entry.
+
+After you move the folder, set `MSGVAULT_HOME` to its new path and run
+`msgvault agent setup` again. With the new path set, `msgvault agent setup --check`
+reports an entry with a different path as outdated.
+
+Running setup without `MSGVAULT_HOME` keeps the recorded folder. To move back to
+the default folder, run setup once with the variable set to it:
+
+```bash
+MSGVAULT_HOME=~/.msgvault msgvault agent setup
+```
 
 ## skills
 
