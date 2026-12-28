@@ -186,6 +186,10 @@
     return () => recording.cancel();
   });
 
+  // The cache's total leaves out loaded mail it doesn't have yet.
+  const listedCount = $derived(loader.result?.totalCount === undefined ? undefined
+    : loader.result.totalCount + loader.rows.filter((row) => row.not_in_cache).length);
+
   const countLabel = $derived.by(() => {
     const result = loader.result;
     if (loader.loading) return 'Counting…';
@@ -194,8 +198,8 @@
       const shown = loader.rows.length;
       return `${shown.toLocaleString()} ${shown === 1 ? 'result' : 'results'} shown`;
     }
-    if (result.totalCount === undefined) return '';
-    const count = result.totalCount;
+    if (listedCount === undefined) return '';
+    const count = listedCount;
     const [one, many] = exploreState.current.groupingChain.length > 0 ? ['group', 'groups'] : ['item', 'items'];
     return `${count.toLocaleString()} ${count === 1 ? one : many}`;
   });
@@ -887,7 +891,7 @@
                 loading={loader.loading}
                 loadingMore={loader.loadingMore}
                 hasMore={Boolean(loader.nextCursor)}
-                totalCount={loader.result?.totalCount}
+                totalCount={listedCount}
                 generation={loader.resultGeneration}
                 unavailable={loader.unavailable}
                 error={loader.error && (searchMessage ?? loader.error)}
@@ -925,7 +929,7 @@
                 loading={loader.loading}
                 loadingMore={loader.loadingMore}
                 hasMore={Boolean(loader.nextCursor)}
-                totalCount={loader.result?.totalCount}
+                totalCount={listedCount}
                 generation={loader.resultGeneration}
                 unavailable={loader.unavailable}
                 error={loader.error && (searchMessage ?? loader.error)}

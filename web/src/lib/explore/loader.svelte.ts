@@ -373,8 +373,9 @@ export class ExploreLoader {
       const followingCursor = loaded.result.nextCursor;
       if (this.pageKind === 'entries') {
         const entryResult = loaded.result as ExploreResult;
+        // Keep the first copy: new mail listed ahead of the cache can return on a later page with an older date.
         const merged = new Map(this.rows.map((row) => [row.key, row]));
-        for (const row of entryResult.rows) merged.set(row.key, row);
+        for (const row of entryResult.rows) if (!merged.has(row.key)) merged.set(row.key, row);
         this.rows = [...merged.values()];
         this.nextCursor = followingCursor;
         this.result = { ...entryResult, rows: this.rows, nextCursor: followingCursor };
