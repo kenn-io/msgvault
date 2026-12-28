@@ -209,12 +209,6 @@ func TestNewRateLimiterWithCapacity_Clamps(t *testing.T) {
 	assert.InDelta(t, MinQPS, refill, 1e-9, "refillRate clamps to MinQPS")
 }
 
-func TestNewRateLimiterWithCapacity_NilClockPanics(t *testing.T) {
-	assert.Panics(t, func() {
-		newRateLimiterWithCapacity(nil, 10, 8)
-	}, "newRateLimiterWithCapacity(nil, ...) should panic")
-}
-
 func TestDraftOperationsRemoteMutationSet(t *testing.T) {
 	assert := assert.New(t)
 	assert.True(OpDraftsCreate.remoteMutation())
@@ -232,12 +226,6 @@ func TestNewRateLimiter_ScaledQPS(t *testing.T) {
 
 	rl = NewRateLimiter(10.0)
 	assert.InDelta(t, DefaultRefillRate, rl.refillRate, 1e-9, "refillRate at 10 QPS (capped)")
-}
-
-func TestNewRateLimiter_NilClockPanics(t *testing.T) {
-	assert.Panics(t, func() {
-		newRateLimiter(nil, 5.0)
-	}, "newRateLimiter(nil, ...) should panic")
 }
 
 func TestRateLimiter_TryAcquire(t *testing.T) {

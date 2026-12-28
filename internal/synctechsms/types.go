@@ -6,6 +6,7 @@ import (
 )
 
 const (
+	DefaultMaxAttachmentBytes = 25 << 20
 	AdapterName               = "synctech-sms"
 	SourceType                = "synctech_sms"
 	ParticipantIdentifierType = "synctech_sms"
@@ -178,6 +179,7 @@ type ImportSummary struct {
 	MMSImported         int
 	CallsImported       int
 	AttachmentsImported int
+	AttachmentsTooLarge int
 	UnpairedSurrogates  int
 	MessageIDs          []int64
 }

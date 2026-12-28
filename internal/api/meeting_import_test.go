@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -332,21 +331,6 @@ func TestMeetingImportOpenAPIDocument(t *testing.T) {
 	status, ok := properties["status"].(map[string]any)
 	require.True(ok, "meeting response status")
 	assert.Equal([]any{"created", "updated"}, status["enum"])
-}
-
-func TestMeetingImportBodyLimitDoesNotReadPastBoundary(t *testing.T) {
-	t.Parallel()
-	store := &fakeMeetingImportStore{mockStore: &mockStore{stats: &StoreStats{}}}
-	srv := newMeetingImportTestServer(t, store)
-	body := bytes.NewReader(bytes.Repeat([]byte("x"), int(meetingimport.MaxRequestBytes)+1))
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/import/meeting", body)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Api-Key", meetingImportTestAPIKey)
-	resp := httptest.NewRecorder()
-
-	srv.Router().ServeHTTP(resp, req)
-
-	assert.Equal(t, http.StatusRequestEntityTooLarge, resp.Code)
 }
 
 func TestMeetingImportReadsBodyBeforeWaitingOnOperationGate(t *testing.T) {

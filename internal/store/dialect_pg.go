@@ -990,6 +990,39 @@ func (d *PostgreSQLDialect) EnsureTriggers(q querier) error {
 		`CREATE TRIGGER trg_message_bodies_content_changed_del
 		     AFTER DELETE ON message_bodies FOR EACH ROW
 		     EXECUTE FUNCTION bump_message_content_changed_at_del()`,
+		// Changes that a sign-in code check must see, but that do not move
+		// content_changed_at.
+		`CREATE OR REPLACE FUNCTION recheck_message_codes() RETURNS trigger AS $$
+		 BEGIN
+		     IF TG_TABLE_NAME = 'conversations' THEN
+		         UPDATE message_code_checks SET content_changed_at = NULL
+		          WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = NEW.id);
+		         RETURN NULL;
+		     END IF;
+		     IF TG_OP <> 'INSERT' THEN
+		         UPDATE message_code_checks SET content_changed_at = NULL
+		          WHERE message_id = OLD.message_id;
+		     END IF;
+		     IF TG_OP <> 'DELETE' THEN
+		         UPDATE message_code_checks SET content_changed_at = NULL
+		          WHERE message_id = NEW.message_id;
+		     END IF;
+		     RETURN NULL;
+		 END;
+		 $$ LANGUAGE plpgsql`,
+		`DROP TRIGGER IF EXISTS trg_message_code_checks_title ON conversations`,
+		`CREATE TRIGGER trg_message_code_checks_title
+		     AFTER UPDATE OF title ON conversations FOR EACH ROW
+		     WHEN (OLD.title IS DISTINCT FROM NEW.title)
+		     EXECUTE FUNCTION recheck_message_codes()`,
+		`DROP TRIGGER IF EXISTS trg_message_code_checks_attachments ON attachments`,
+		`CREATE TRIGGER trg_message_code_checks_attachments
+		     AFTER INSERT OR UPDATE OF filename, message_id OR DELETE ON attachments FOR EACH ROW
+		     EXECUTE FUNCTION recheck_message_codes()`,
+		`DROP TRIGGER IF EXISTS trg_message_code_checks_voice ON voice_transcripts`,
+		`CREATE TRIGGER trg_message_code_checks_voice
+		     AFTER INSERT OR UPDATE OF transcript_text, message_id OR DELETE ON voice_transcripts FOR EACH ROW
+		     EXECUTE FUNCTION recheck_message_codes()`,
 		// Source mutations share this transaction-level advisory lock. Contextual
 		// activation takes its exclusive form before reading the journal clock, so
 		// neither side can hold a source row while waiting for the other side.
@@ -2365,7 +2398,7 @@ var exclusiveLockTables = []string{
 	"attachments", "labels", "participants", "participant_identifiers", "reactions", "reaction_source_events",
 	// Ungated attachment updates invalidate publications through triggers.
 	// Drain attachments before fencing those trigger writes.
-	"visual_publications", "visual_work_claims",
+	"visual_publications", "visual_work_claims", "message_code_checks",
 	"matrix_encrypted_events", "matrix_megolm_claims", "matrix_pending_edits",
 	"participant_contact_observations", identityMatchCandidatesTableName, identityMatchCandidateSourcesTableName,
 	identityMatchEvidenceTableName, identityMatchEvidenceSourcesTableName,

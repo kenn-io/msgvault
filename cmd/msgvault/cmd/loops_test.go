@@ -98,9 +98,9 @@ func TestLoopsListRejectsBadFlags(t *testing.T) {
 }
 
 func TestLoopsDoneAndSnooze(t *testing.T) {
-	local := time.Local
-	time.Local = time.UTC
-	t.Cleanup(func() { time.Local = local })
+	if runInTimezoneProcess(t, "UTC") {
+		return
+	}
 	assert := assert.New(t)
 	require := require.New(t)
 	ctx, anchor, _ := loopsDaemon(t)

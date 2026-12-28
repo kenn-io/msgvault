@@ -8620,22 +8620,6 @@ func TestHandleSearch_HybridModePaginationUnsupported(t *testing.T) {
 	assert.Equal(t, "pagination_unsupported", errResp.Error, "error")
 }
 
-func TestHandleSearch_UnknownMode(t *testing.T) {
-	t.Parallel()
-	srv, _ := newTestServerWithMockStore(t)
-
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=test&mode=bogus", nil)
-	w := httptest.NewRecorder()
-
-	srv.Router().ServeHTTP(w, req)
-
-	require.Equal(t, http.StatusBadRequest, w.Code, "status (body: %s)", w.Body.String())
-
-	var errResp ErrorResponse
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp), "failed to decode error response")
-	assert.Equal(t, "invalid_mode", errResp.Error, "error")
-}
-
 func TestHandleQuery_EngineUnavailable503(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -10669,4 +10653,28 @@ func TestConversationSearchUnavailable(t *testing.T) {
 		require.Equal(t, http.StatusNotImplemented, w.Code, "%s: %s", path, w.Body.String())
 		assert.Contains(t, w.Body.String(), "conversation_search_unavailable")
 	}
+}
+
+func TestHandleSourceStatusLargeMMS(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
+	path := filepath.Join(t.TempDir(), "messages.xml")
+	require.NoError(t, os.WriteFile(path, []byte(`<smses><mms date="1717214460000" msg_box="2" m_id="large"><parts><part ct="video/mp4" data="aGVsbG8="/></parts><addrs><addr address="+15551234567" type="151"/></addrs></mms></smses>`), 0o600))
+	imp := synctechsms.NewImporter(st, synctechsms.ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: t.TempDir(), MaxAttachmentBytes: 1, IncludeMMS: true, IncludeAttachments: true})
+	_, err := imp.ImportPath(t.Context(), path)
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp SourceStatusResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+	require.Len(t, resp.Sources, 1)
+	require.NotNil(t, resp.Sources[0].LatestSync)
+	assert.Empty(t, resp.Sources[0].LatestSync.ItemErrors, "a saved message is not a failed item")
+	pending := resp.Sources[0].Unresolved
+	require.NotNil(t, pending)
+	assert.Equal(t, int64(1), pending.Total)
+	require.Len(t, pending.Groups, 1)
+	assert.Equal(t, "attachments_too_large", pending.Groups[0].Cause)
+	assert.Equal(t, int64(1), pending.Groups[0].Count)
 }

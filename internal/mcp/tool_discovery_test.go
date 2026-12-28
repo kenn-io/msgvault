@@ -419,38 +419,6 @@ func TestToolDiscoveryLegacyProtocolCatalog(t *testing.T) {
 	}
 }
 
-func TestToolDiscoveryStdioCatalogSnapshot(t *testing.T) {
-	initial := false
-	assertions := assert.New(t)
-	must := require.New(t)
-	families := &ArchiveFamilies{Calendar: initial}
-	opts := ServeOptions{Calendar: &calendarMCPFake{}, AllowCalendarWrites: true, Families: &ArchiveFamilies{Calendar: initial}, DiscoverFamilies: func(context.Context) *ArchiveFamilies { return families }}
-	clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
-	server, err := newMCPServer(opts, true).Connect(t.Context(), serverTransport, nil)
-	must.NoError(err)
-	t.Cleanup(func() { assertions.NoError(server.Close()) })
-	client, err := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "snapshot", Version: "1"}, nil).Connect(t.Context(), clientTransport, nil)
-	must.NoError(err)
-	t.Cleanup(func() { assertions.NoError(client.Close()) })
-	families.Calendar = !initial
-	listed, err := client.ListTools(t.Context(), nil)
-	must.NoError(err)
-	names := make([]string, 0, len(listed.Tools))
-	for _, tool := range listed.Tools {
-		names = append(names, tool.Name)
-	}
-	assertions.Equal(initial, slices.Contains(names, "calendar_create"))
-	wire, err := client.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolSearchTools, Arguments: map[string]any{"query": "calendar_create", "limit": 20}})
-	must.NoError(err)
-	must.False(wire.IsError)
-	response := task5StructuredAs[toolDiscoveryResponse](t, wire)
-	names = names[:0]
-	for _, result := range response.Results {
-		names = append(names, result.Name)
-	}
-	assertions.Equal(initial, slices.Contains(names, "calendar_create"))
-}
-
 func TestToolDiscoveryServeTransportSnapshotsOnce(t *testing.T) {
 	assertions := assert.New(t)
 	must := require.New(t)

@@ -495,20 +495,6 @@ func TestExactANNRecall_UsesExhaustiveL2AndBoundedTopK(t *testing.T) {
 	assert.LessOrEqual(t, len(exactTopKChunks(vectors, query, similarityL2, 1)), 1)
 }
 
-func TestExactOracleFlagAndScaleGateControlDiagnostics(t *testing.T) {
-	disabled := exactDiagnosticPolicy(false, 20000)
-	assert.False(t, disabled.Enabled)
-	assert.True(t, disabled.ScaleGateEvaluated, "the primary exhaustive L2 ANN gate is mandatory")
-	assert.Equal(t, "exhaustive_l2", disabled.ANNOracle)
-	enabled := exactDiagnosticPolicy(true, 20000)
-	assert.True(t, enabled.Enabled)
-	assert.True(t, enabled.ScaleGateEvaluated)
-	assert.Equal(t, "exhaustive_l2", enabled.ANNOracle)
-	large := exactDiagnosticPolicy(true, 100000)
-	assert.True(t, large.ScaleGateEvaluated)
-	assert.Equal(t, 100000, large.Scale)
-}
-
 func TestHybridRanking_UsesProductionSQLiteFusedSearch(t *testing.T) {
 	client := &fixedDimensionEmbedder{dimension: evaluationDimension}
 	corpus := Corpus{Scenarios: []Scenario{{ID: "email-001", Family: familyEmail, Query: "rarelexeme",

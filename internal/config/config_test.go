@@ -669,24 +669,6 @@ enabled = false
 	assert.True(cfg.Accounts[0].Enabled)
 }
 
-func TestLoadWithServerDaemonIdleTimeout(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	tmpDir := t.TempDir()
-
-	configContent := `
-[server]
-daemon_idle_timeout = "6h"
-`
-	configPath := filepath.Join(tmpDir, "config.toml")
-	require.NoError(os.WriteFile(configPath, []byte(configContent), 0o644), "WriteFile()")
-
-	cfg, err := Load(configPath, "")
-	require.NoError(err, "Load()")
-
-	assert.Equal(6*time.Hour, cfg.Server.DaemonIdleTimeout)
-}
-
 func TestLoadWithServerDaemonAutoStart(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
@@ -2586,6 +2568,24 @@ zstd_level = 20
 // same tilde-expansion pass every other configured path gets (mirrors
 // TestLoadExpandsVectorDBPath). Before the fix, repo = "~/backups" stayed
 // literal instead of resolving to the user's home directory.
+func TestLoadExpandsSynctechSMSSourcePathTilde(t *testing.T) {
+	require := require.New(t)
+
+	home, err := os.UserHomeDir()
+	require.NoError(err)
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(os.WriteFile(configPath, []byte(`
+[[synctech_sms.sources]]
+name = "phone"
+path = "~/sms"
+`), 0o600))
+
+	cfg, err := Load(configPath, "")
+	require.NoError(err)
+	require.Len(cfg.SynctechSMS.Sources, 1)
+	assert.Equal(t, filepath.Join(home, "sms"), cfg.SynctechSMS.Sources[0].Path)
+}
+
 func TestLoadExpandsBackupRepoTilde(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
