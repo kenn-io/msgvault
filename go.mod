@@ -17,7 +17,7 @@ require (
 	github.com/asg017/sqlite-vec-go-bindings v0.1.6
 	github.com/aymanbagabas/go-udiff v0.4.1
 	github.com/aymerick/douceur v0.2.0
-	github.com/cenkalti/backoff/v7 v7.0.3
+	github.com/cenkalti/backoff/v4 v4.3.0
 	github.com/cenkalti/backoff/v7 v7.0.3
 	github.com/charmbracelet/ultraviolet v0.0.0-20261216112014-4a8c41abade1
 	github.com/charmbracelet/x/ansi v0.12.1
@@ -54,7 +54,7 @@ require (
 	github.com/mattn/go-isatty v0.0.24
 	github.com/mattn/go-runewidth v0.0.33
 	github.com/mattn/go-sqlite3 v1.14.55
-	github.com/mmcdole/gofeed/v2 v2.0.1
+	github.com/mmcdole/gofeed v1.5.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/mooijtech/go-pst/v6 v6.0.2
 	github.com/netresearch/go-cron v0.18.0
@@ -137,6 +137,7 @@ require (
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/godzie44/go-uring v0.0.0-20220926161041-69611e8b13d5 // indirect
+	github.com/golang-jwt/jwt/v4 v4.5.2 // indirect
 	github.com/golangci/rowserrcheck v0.0.0-20261201160644-0dcc322030bc // indirect
 	github.com/google/flatbuffers v25.12.19+incompatible // indirect
 	github.com/google/go-github/v88 v88.0.0 // indirect
@@ -208,8 +209,8 @@ require (
 	github.com/xo/terminfo v1.0.0 // indirect
 	github.com/yaronf/httpsign v0.6.2 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
+	github.com/yuin/goldmark v1.8.6 // indirect
 	github.com/yuin/goldmark-emoji v1.0.5 // indirect
-	github.com/yuin/goldmark/v2 v2.2.0 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	github.com/zeebo/xxh3 v1.1.0 // indirect
 	go.duckdb.org/libduckdb/darwin-amd64 v0.20001.0 // indirect

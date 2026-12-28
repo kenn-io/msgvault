@@ -14,7 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/v2/parser"
+	"github.com/yuin/goldmark/v2/renderer/html"
 )
 
 func TestRenderSummaryOnly(t *testing.T) {
@@ -411,9 +412,10 @@ func TestRenderMarkdownPreservesSourceMessageIDInCodeSpan(t *testing.T) {
 			require.NotEmpty(t, line)
 			assert.Equal(t, label+tc.wantSource, line)
 
-			var html bytes.Buffer
-			require.NoError(t, goldmark.Convert([]byte(line), &html))
-			match := regexp.MustCompile(`(?s)<code>(.*?)</code>`).FindAllStringSubmatch(html.String(), -1)
+			var page bytes.Buffer
+			source := []byte(line)
+			require.NoError(t, html.New().Render(&page, source, parser.New().Parse(source)))
+			match := regexp.MustCompile(`(?s)<code>(.*?)</code>`).FindAllStringSubmatch(page.String(), -1)
 			require.Len(t, match, 1)
 			assert.Equal(t, tc.id, stdhtml.UnescapeString(match[0][1]))
 		})
