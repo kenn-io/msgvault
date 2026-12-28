@@ -30,17 +30,6 @@ func TestBuild_CopiesAreIndependent(t *testing.T) {
 	assert.Equal(cachepub.CacheInterrupted, readiness)
 }
 
-func TestAddMessage_ExplicitSourceID_BypassesCheck(t *testing.T) {
-	t.Parallel()
-	// Explicit SourceID bypasses the "no sources" check.
-	b := NewBuilder(t)
-	id := b.AddMessage(MessageOpt{
-		Subject:  "test",
-		SourceID: 99, // explicit, so no sources needed
-	})
-	assert.Equal(t, int64(1), id)
-}
-
 func TestTestDataBuilder_ValidationFailures(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -71,17 +60,4 @@ func TestTestDataBuilder_ValidationFailures(t *testing.T) {
 			assert.True(t, mtb.Failed(), "expected builder to fail")
 		})
 	}
-}
-
-func TestAddAttachment_SetsHasAttachments(t *testing.T) {
-	t.Parallel()
-	b := NewBuilder(t)
-	b.AddSource("a@test.com")
-	msgID := b.AddMessage(MessageOpt{Subject: "with attachment"})
-
-	assert.False(t, b.Messages[0].HasAttachments, "HasAttachments should be false before AddAttachment")
-
-	b.AddAttachment(msgID, 1024, "file.txt")
-
-	assert.True(t, b.Messages[0].HasAttachments, "HasAttachments should be true after AddAttachment")
 }

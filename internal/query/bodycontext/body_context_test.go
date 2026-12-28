@@ -64,6 +64,40 @@ func TestValidBodyContextPrefixIsRuneSafe(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "abc", prefix)
 	assert.True(t, truncated)
+
+	prefix, truncated, err = validBodyContextPrefix([]byte("abc👨‍👩‍👧"), 10)
+	require.NoError(t, err)
+	assert.Equal(t, "abc", prefix, "half an emoji must not be kept")
+	assert.True(t, truncated)
+}
+
+func TestBodyContextByteSliceStartsOnWholeCharacter(t *testing.T) {
+	t.Parallel()
+	const family = "👨‍👩‍👧"
+	snippet, truncated := bodyContextByteSlice(family+"tail", 4, 4+len(family))
+	assert.Equal(t, family, snippet)
+	assert.True(t, truncated)
+}
+
+func TestBodyContextSnippetsStayInSizeAfterHugeCharacter(t *testing.T) {
+	t.Parallel()
+	body := "e" + strings.Repeat("\u0301", 1000) + strings.Repeat("a", 100) + "match"
+	start := strings.Index(body, "match")
+	snippets, _ := bodyContextSnippets(body, []bodyContextSpan{{start: start, end: start + len("match")}})
+	require.Len(t, snippets, 1)
+	assert.Contains(t, snippets[0], "match")
+	assert.LessOrEqual(t, len(snippets[0]), SnippetBytes)
+}
+
+func TestBodyContextSnippetsKeepTheWholeMatch(t *testing.T) {
+	t.Parallel()
+	// The window at the end of the body starts inside 界.
+	body := strings.Repeat("a", 299) + "界" + strings.Repeat("b", 293) + " match"
+	start := strings.Index(body, "match")
+	snippets, truncated := bodyContextSnippets(body, []bodyContextSpan{{start: start, end: start + len("match")}})
+	require.Len(t, snippets, 1)
+	assert.True(t, strings.HasSuffix(snippets[0], " match"), "got %q", snippets[0])
+	assert.True(t, truncated)
 }
 
 func TestBodyContextSnippetsCapsDistantMatches(t *testing.T) {

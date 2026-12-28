@@ -962,19 +962,6 @@ func TestSearchMessageBodies_DenseNativeMarkersStayBounded(t *testing.T) {
 	}
 }
 
-func TestSearchMessageBodies_HybridModeNotConfigured(t *testing.T) {
-	// Handlers constructed without a hybridEngine must reject
-	// mode=hybrid (and mode=vector) with a vector_not_enabled error.
-	h := newTestHandlers(&querytest.MockEngine{})
-
-	r := mcptest.RunToolExpectError(t, "semantic_search_messages", h.SemanticSearchMessages, map[string]any{
-		"query": "meeting notes",
-		"mode":  SearchModeHybrid,
-	})
-	txt := mcptest.ResultText(t, r)
-	assert.Contains(t, txt, "vector_not_enabled", "expected 'vector_not_enabled' error, got: %s")
-}
-
 // TestSemanticSearchMessages_DefaultsToHybrid guards the roborev fix: a
 // semantic_search_messages call with no mode must default to hybrid (not
 // keyword) and therefore return vector_not_enabled when vector search is
@@ -1642,6 +1629,65 @@ func TestBodyByteSlice(t *testing.T) {
 		assert.Equal(3, adjStart2)
 		assert.Equal("😀b", text2)
 		assert.Equal(8, adjEnd2)
+	})
+
+	t.Run("window ends on a whole character", func(t *testing.T) {
+		assert := assert.New(t)
+		body := "ab👨‍👩‍👧"
+		text, adjStart, adjEnd := bodyByteSliceRange(body, 0, 9)
+		assert.Equal("ab", text)
+		assert.Equal(0, adjStart)
+		assert.Equal(2, adjEnd)
+	})
+
+	t.Run("centered excerpt starts on a whole character", func(t *testing.T) {
+		assert := assert.New(t)
+		const family = "👨‍👩‍👧"
+		// The 300-byte window around the match starts inside the emoji.
+		body := strings.Repeat("a", 10) + family + strings.Repeat("b", 133) + "match" + strings.Repeat("c", 300)
+		page, _, err := findTermMatches(t.Context(), body, "match", 0, 1)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		assert.True(strings.HasPrefix(page[0].Snippet, "bbb"), "got %q", page[0].Snippet)
+		assert.Contains(page[0].Snippet, "match")
+	})
+
+	t.Run("centered excerpt keeps the whole match", func(t *testing.T) {
+		// The window at the end of the body starts inside 界.
+		body := strings.Repeat("a", 299) + "界" + strings.Repeat("b", 293) + " match"
+		page, _, err := findTermMatches(t.Context(), body, "match", 0, 1)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		assert.True(t, strings.HasSuffix(page[0].Snippet, " match"), "got %q", page[0].Snippet)
+	})
+
+	t.Run("centered excerpt stays in its size after a huge character", func(t *testing.T) {
+		assert := assert.New(t)
+		body := "e" + strings.Repeat("\u0301", 1000) + strings.Repeat("a", 100) + "match"
+		page, _, err := findTermMatches(t.Context(), body, "match", 0, 1)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		assert.Contains(page[0].Snippet, "match")
+		assert.LessOrEqual(len(page[0].Snippet), searchContextChars)
+	})
+
+	t.Run("centered excerpt starts at a match inside an emoji", func(t *testing.T) {
+		tail := strings.Repeat("a", 282)
+		page, _, err := findTermMatches(t.Context(), "👨‍👩‍👧"+tail+" after", "👩‍👧"+tail, 0, 1)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		assert.Equal(t, "👨‍👩‍👧"+tail, page[0].Snippet)
+	})
+
+	t.Run("centered excerpt ends after a match that stops inside an emoji", func(t *testing.T) {
+		const family = "👨‍👩‍👧"
+		// The match through the whole emoji is exactly searchContextChars bytes.
+		head := strings.Repeat("x", searchContextChars-len(family))
+		body := strings.Repeat("a", 100) + head + family + strings.Repeat("b", 100)
+		page, _, err := findTermMatches(t.Context(), body, head+"👨", 0, 1)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		assert.Equal(t, head+family, page[0].Snippet)
 	})
 
 	t.Run("tiny window returns one rune", func(t *testing.T) {

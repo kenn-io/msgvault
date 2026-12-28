@@ -323,6 +323,13 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 			ParticipantCount: roster.policyCount(opts.MediaPolicy),
 		}
 
+		if ch.Topic == "" && merr == nil {
+			if title := chatMemberTitle(members, imp.res.self); title != "" {
+				if err := imp.store.SetConversationTitle(ctx, sourceID, convID, title); err != nil {
+					return fmt.Errorf("name chat %s: %w", ch.ID, err)
+				}
+			}
+		}
 		if retention == conversationpolicy.Skip {
 			continue
 		}
@@ -440,8 +447,23 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 	return nil
 }
 
+// The address used to sign in can be an alias of the roster address.
+func chatMemberTitle(members []ChatMember, self string) string {
+	var names []string
+	for _, m := range members {
+		if m.UserID == self {
+			continue
+		}
+		if name := strings.TrimSpace(m.DisplayName); name != "" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return strings.Join(names, ", ")
+}
+
 func chatLabel(ch Chat) string {
-	if topic := strings.TrimSpace(textutil.SanitizeTerminal(ch.Topic)); topic != "" {
+	if topic := strings.TrimSpace(textutil.SanitizeTerminal(ch.Topic)); topic != "" && ch.ID != SelfChatID {
 		return topic
 	}
 	chatType := strings.ReplaceAll(conversationType(ch.ChatType), "_", " ")
@@ -503,7 +525,7 @@ func (imp *Importer) selfChat(ctx context.Context, email string) ([]Chat, []Chat
 		return nil, nil, nil, nil
 	}
 	members, rosterErr := imp.selfChatRoster(ctx, page, email)
-	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne"}}, members, rosterErr, nil
+	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne", Topic: "Notes to self"}}, members, rosterErr, nil
 }
 
 // selfChatRoster finds the self chat's sole member in the first user-authored
@@ -1267,13 +1289,6 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 			return messageID, !exists, fmt.Errorf("archive teams message raw: %w", err)
 		}
 	}
-	senderName := ""
-	if id := identityOf(gm.From); id != nil {
-		senderName = id.DisplayName
-	}
-	if err := imp.store.UpsertFTSContext(ctx, messageID, msg.Subject.String, text, senderName, "", ""); err != nil {
-		sum.Errors++
-	}
 
 	// Capture the sender participant ID for filtering "to" rows.
 	senderPID := msg.SenderID.Int64 // 0 if not set
@@ -1310,6 +1325,10 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 		if err := imp.store.ReplaceMessageRecipientsContext(ctx, messageID, "to", toIDs, toNames); err != nil {
 			sum.Errors++
 		}
+	}
+	// The search entry reads the sender and recipients stored above.
+	if err := imp.store.IndexStoredMessageContext(ctx, messageID); err != nil {
+		sum.Errors++
 	}
 
 	// Write "mention" rows.

@@ -33,8 +33,9 @@ func newSyncDiscordCmd(deps discordCommandDeps) *cobra.Command {
 func newSyncDiscordLocalCmd(deps discordCommandDeps) *cobra.Command {
 	opts := syncDiscordOptions{}
 	cmd := &cobra.Command{
-		Use:   "sync-discord [guild-id-or-name]",
-		Short: "Sync registered Discord guild history",
+		Use:     "sync-discord [guild-id-or-name]",
+		PreRunE: refuseBlankSelector("guild", "after"),
+		Short:   "Sync registered Discord guild history",
 		Long: `Sync one registered Discord guild, or every registered guild when no
 argument is supplied. Guilds run sequentially in stable source order, and one
 guild failure does not prevent later guilds from running.`,

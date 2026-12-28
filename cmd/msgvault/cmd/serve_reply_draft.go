@@ -543,7 +543,7 @@ func (a *storeAPIAdapter) runCLIReplyDraft(
 		return err
 	}
 	reply, err := imaplib.BuildReplyWithOptions(target.raw, from, intent.Body, imaplib.ReplyOptions{
-		ReplyAll: intent.ReplyAll, SelfAddresses: selfAddresses,
+		ReplyAll: intent.ReplyAll, SelfAddresses: selfAddresses, Sent: a.store.MessageSentConfirmed(ctx, target.parent.ID),
 	}, time.Now(), "")
 	if err != nil {
 		return draftReplyError("invalid_reply_metadata", err)
@@ -619,7 +619,7 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftParent(ctx context.Context, gra
 			return draftReplyNotPermitted(errors.New("parent content classification is unavailable"))
 		}
 	}
-	if api.HasVerificationContent(parent[0]) {
+	if store.HasVerificationContent(parent[0]) {
 		return draftReplyNotPermitted(errors.New("the message has verification content, which needs verification.read"))
 	}
 	return nil

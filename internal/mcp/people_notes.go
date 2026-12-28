@@ -15,12 +15,12 @@ import (
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // NamedPersonPromoter is optional. Legacy embedders retain the original
@@ -388,16 +388,16 @@ func profileDisplayLabel(profile store.Person) string {
 }
 
 func profileMatchesPeopleQuery(profile store.Person, queryText string) bool {
-	queryText = textutil.FoldAccents(strings.TrimSpace(queryText))
+	queryText = textmatch.Fold(strings.TrimSpace(queryText))
 	if queryText == "" {
 		return true
 	}
-	return strings.Contains(textutil.FoldAccents(profileDisplayLabel(profile)), queryText) ||
-		strings.Contains(textutil.FoldAccents(profile.VCardUID), queryText)
+	return strings.Contains(textmatch.Fold(profileDisplayLabel(profile)), queryText) ||
+		strings.Contains(textmatch.Fold(profile.VCardUID), queryText)
 }
 
 func personSummaryMatchesPeopleQuery(summary query.PersonSummary, queryText string) bool {
-	queryText = textutil.FoldAccents(strings.TrimSpace(queryText))
+	queryText = textmatch.Fold(strings.TrimSpace(queryText))
 	if queryText == "" {
 		return true
 	}
@@ -406,7 +406,7 @@ func personSummaryMatchesPeopleQuery(summary query.PersonSummary, queryText stri
 		values = append(values, identifier.Value, identifier.DisplayValue)
 	}
 	for _, value := range values {
-		if strings.Contains(textutil.FoldAccents(value), queryText) {
+		if strings.Contains(textmatch.Fold(value), queryText) {
 			return true
 		}
 	}

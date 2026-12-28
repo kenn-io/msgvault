@@ -76,6 +76,6 @@ func TestHexImportedAudioSpeaker(t *testing.T) {
 		content := meetingcontent.Decode(RawFormat, raw, nil)
 		require.Len(t, content.Transcript.Segments, 1)
 		assert.Equal(t, tc.speaker, content.Transcript.Segments[0].Speaker)
-		assert.Contains(t, content.Transcript.Text, tc.speaker+": Synthetic speech")
+		assert.Equal(t, "Synthetic speech", content.Transcript.Segments[0].Text)
 	}
 }

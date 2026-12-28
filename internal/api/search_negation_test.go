@@ -1,8 +1,9 @@
-package api
+package api_test
 
 import (
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -23,11 +25,11 @@ func TestHandleSearchUnicodeSubjectHTTP(t *testing.T) {
 	f := storetest.New(t)
 	accent := f.NewMessage().WithSubject("ÉCOLE résumé").Create(t, f.Store)
 	greek := f.NewMessage().WithSubject("ΣΧΟΛΕΙΟ").Create(t, f.Store)
-	srv := NewServerWithOptions(ServerOptions{
+	srv := api.NewServerWithOptions(api.ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Store:  f.Store,
 		Engine: query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()),
-		Logger: testLogger(),
+		Logger: slog.New(slog.DiscardHandler),
 	})
 	for _, tc := range []struct {
 		query string
@@ -46,7 +48,7 @@ func TestHandleSearchUnicodeSubjectHTTP(t *testing.T) {
 			srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, u, nil))
 			require.Equal(http.StatusOK, rec.Code, rec.Body.String())
 
-			var resp SearchResult
+			var resp api.SearchResult
 			require.NoError(json.Unmarshal(rec.Body.Bytes(), &resp))
 			ids := make([]int64, len(resp.Messages))
 			for i, msg := range resp.Messages {
@@ -104,11 +106,11 @@ func TestHandleSearchNegationHTTP(t *testing.T) {
 	require.NoError(err)
 
 	eng := query.NewSQLiteEngine(st.DB())
-	srv := NewServerWithOptions(ServerOptions{
+	srv := api.NewServerWithOptions(api.ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Store:  st,
 		Engine: eng,
-		Logger: testLogger(),
+		Logger: slog.New(slog.DiscardHandler),
 	})
 
 	cases := []struct {
@@ -131,7 +133,7 @@ func TestHandleSearchNegationHTTP(t *testing.T) {
 			srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, u, nil))
 			require.Equal(http.StatusOK, rec.Code, rec.Body.String())
 
-			var resp SearchResult
+			var resp api.SearchResult
 			require.NoError(json.Unmarshal(rec.Body.Bytes(), &resp))
 			got := make([]int64, len(resp.Messages))
 			for i, m := range resp.Messages {
@@ -147,7 +149,7 @@ func TestHandleSearchNegationHTTP(t *testing.T) {
 			srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, u, nil))
 			require.Equal(http.StatusOK, rec.Code, rec.Body.String())
 
-			var resp SearchFastResponse
+			var resp api.SearchFastResponse
 			require.NoError(json.Unmarshal(rec.Body.Bytes(), &resp))
 			got := make([]int64, len(resp.Messages))
 			for i, m := range resp.Messages {

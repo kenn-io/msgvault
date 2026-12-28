@@ -5,6 +5,21 @@ import (
 	"fmt"
 )
 
+const migrationFilenameDiscoveryTextFold = "filename_discovery_text_fold"
+
+// refoldFilenameDiscovery restarts a started index so that maintenance
+// rebuilds its names under the current text folding.
+func (s *Store) refoldFilenameDiscovery(ctx context.Context) error {
+	status, err := s.FilenameDiscoveryStatusContext(ctx)
+	if err != nil {
+		return err
+	}
+	if status.Generation == 0 {
+		return nil
+	}
+	return s.ResetFilenameDiscoveryContext(ctx)
+}
+
 // ensureFilenameDiscoveryInfrastructure creates only empty infrastructure.
 // Maintenance registers its journal consumer and starts a finite generation;
 // schema setup never reads attachments or builds filename postings.

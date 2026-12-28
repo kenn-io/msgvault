@@ -167,14 +167,14 @@ func TestStableMatchRetainsEverySupportingObservationSource(t *testing.T) {
 	assert.Equal(2, evidenceSupport,
 		"evidence support must include both matching observations")
 
-	require.NoError(st.RemoveSource(secondSource))
+	require.NoError(testutil.RemoveSource(st, secondSource))
 	_, err = st.GetIdentityMatchCandidateContext(t.Context(), outcome.AutoResolved[0])
 	require.ErrorIs(err, store.ErrIdentityMatchNotFound,
 		"removing either endpoint observation must invalidate conjunctive support")
 	assert.False(linked(t, st, left, right),
 		"the automatic link must not survive without both matching observations")
 
-	require.NoError(st.RemoveSource(firstSource))
+	require.NoError(testutil.RemoveSource(st, firstSource))
 }
 
 func TestStableMatchRecordsIndependentAssertionsForTheSamePair(t *testing.T) {
@@ -220,11 +220,11 @@ func TestStableMatchRecordsIndependentAssertionsForTheSamePair(t *testing.T) {
 	secondSource := recordAssertion("independent-b", "stable-b")
 	assert.True(linked(t, st, left, right))
 
-	require.NoError(st.RemoveSource(firstSource))
+	require.NoError(testutil.RemoveSource(st, firstSource))
 	assert.True(linked(t, st, left, right),
 		"the second stable assertion must remain accepted and keep the pair linked")
 
-	require.NoError(st.RemoveSource(secondSource))
+	require.NoError(testutil.RemoveSource(st, secondSource))
 	assert.False(linked(t, st, left, right))
 }
 
@@ -269,13 +269,13 @@ func TestStableMatchRetainsAlternateCompleteObservationPair(t *testing.T) {
 	require.NoError(err)
 	require.Len(outcome.AutoResolved, 1)
 
-	require.NoError(st.RemoveSource(leftSources[0]))
+	require.NoError(testutil.RemoveSource(st, leftSources[0]))
 	remaining, err := st.GetIdentityMatchCandidateContext(t.Context(), outcome.AutoResolved[0])
 	require.NoError(err, "the second left observation still forms a complete pair")
 	assert.Equal(store.IdentityMatchStateAccepted, remaining.State)
 	assert.True(linked(t, st, left, right))
 
-	require.NoError(st.RemoveSource(leftSources[1]))
+	require.NoError(testutil.RemoveSource(st, leftSources[1]))
 	_, err = st.GetIdentityMatchCandidateContext(t.Context(), outcome.AutoResolved[0])
 	require.ErrorIs(err, store.ErrIdentityMatchNotFound)
 }
@@ -1106,7 +1106,7 @@ func TestCrossScopeUsernameBecomesAReviewCandidateNotALink(t *testing.T) {
 	assert.Equal("alice", *candidate.NormalizedValue)
 	assert.Nil(candidate.DecidedBy, "nothing has decided it")
 
-	require.NoError(st.RemoveSource(secondWorkspace.SourceID))
+	require.NoError(testutil.RemoveSource(st, secondWorkspace.SourceID))
 	_, err = st.GetIdentityMatchCandidateContext(ctx, candidate.ID)
 	require.ErrorIs(err, store.ErrIdentityMatchNotFound,
 		"a cross-scope candidate requires current observations at both endpoints")
@@ -1197,7 +1197,7 @@ func TestCrossScopeUsernameWithOneUnscopedObservationSurvivesUnrelatedCleanup(t 
 	require.NoError(err)
 	require.Len(outcome.Suggested, 1)
 
-	require.NoError(st.RemoveSource(unrelatedSource))
+	require.NoError(testutil.RemoveSource(st, unrelatedSource))
 	_, err = st.GetIdentityMatchCandidateContext(ctx, outcome.Suggested[0])
 	require.NoError(err, "scoped and unscoped observations are distinct scopes")
 }
@@ -1330,7 +1330,7 @@ func TestCrossScopeEvidenceTracksItsExactObservationPair(t *testing.T) {
 	}
 	require.NotEmpty(staleDetail)
 
-	require.NoError(st.RemoveSource(sourceA))
+	require.NoError(testutil.RemoveSource(st, sourceA))
 	candidate, err := st.GetIdentityMatchCandidateContext(ctx, firstOutcome.Suggested[0])
 	require.NoError(err, "the alternate scope-x/scope-b pair still supports the candidate")
 	var details []string
@@ -1610,7 +1610,7 @@ func TestConversationMembershipEvidenceTracksConversationSources(t *testing.T) {
 	assert.Equal(wantAll, membershipRefs(),
 		"a count change must add only the new immutable conversation evidence")
 
-	require.NoError(st.RemoveSource(firstConversation.sourceID))
+	require.NoError(testutil.RemoveSource(st, firstConversation.sourceID))
 	wantRemaining := []string{secondConversation.ref, thirdConversation.ref}
 	slices.Sort(wantRemaining)
 	assert.Equal(wantRemaining, membershipRefs(),

@@ -3,6 +3,7 @@ package desktop
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -13,10 +14,18 @@ import (
 	"syscall"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/httpretry"
 	"golang.org/x/time/rate"
 )
+
+type transportError struct{ error }
+
+func (e transportError) Unwrap() error { return e.error }
+func (transportError) Hint() string {
+	return "open Beeper Desktop; if it's already open, check [beeper].url in config.toml"
+}
 
 const (
 	maxRetries = 8
@@ -168,8 +177,8 @@ func (c *Client) fetch(ctx context.Context, path string, maxBytes int64, asset b
 		req.Header.Set("Accept", "application/json")
 		resp, err := c.HTTPClient.Do(req)
 		if err != nil {
-			if errors.Is(err, syscall.ECONNREFUSED) {
-				return nil, fmt.Errorf("connect to Beeper Desktop at %s (is Beeper Desktop running?): %w", c.baseURL, err)
+			if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.Errno(10061)) {
+				return nil, transportError{fmt.Errorf("connect to Beeper Desktop at %s (is Beeper Desktop running?): %w", c.baseURL, err)}
 			}
 			return nil, err
 		}
@@ -256,7 +265,7 @@ func errorSnippet(body []byte) string {
 	const limit = 300
 	s := strings.Join(strings.Fields(strings.ToValidUTF8(string(body), "\uFFFD")), " ")
 	if len(s) > limit {
-		s = strings.ToValidUTF8(s[:limit], "") + "..."
+		s = textcut.PrefixBytes(s, limit) + "..."
 	}
 	return s
 }
@@ -267,7 +276,23 @@ func (c *Client) getJSON(ctx context.Context, path string, out any) error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(body, out)
+	return decodeJSON(body, out)
+}
+
+// decodeJSON unmarshals a Beeper reply. JavaScript programs can cut a text in
+// the middle of an emoji and send half of its surrogate pair, which a strict
+// decoder refuses together with the rest of the page. Such a reply gets U+FFFD
+// in place of each half. The reply itself is repaired, not only the decoded
+// strings, because messages archive their part of it and later reads are
+// strict. Any other reply is decoded as sent.
+func decodeJSON(body []byte, out any) error {
+	reply := jsontext.Value(body)
+	if !reply.IsValid() {
+		if err := reply.Format(jsontext.AllowInvalidUTF8(true)); err != nil {
+			return err
+		}
+	}
+	return json.Unmarshal(reply, out)
 }
 
 // ListAccounts returns the chat accounts connected to Beeper Desktop.
@@ -286,7 +311,7 @@ func (c *Client) GetAccount(ctx context.Context, accountID string) (*wire.Accoun
 		return nil, err
 	}
 	var account wire.Account
-	if err := json.Unmarshal(body, &account); err != nil {
+	if err := decodeJSON(body, &account); err != nil {
 		return nil, err
 	}
 	return &account, nil

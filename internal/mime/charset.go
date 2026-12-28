@@ -62,10 +62,7 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) map[*enmime.Part][]by
 	if err != nil {
 		return nil
 	}
-	byID := make(map[string]*enmime.Part)
-	for _, part := range declared.BreadthMatchAll(func(*enmime.Part) bool { return true }) {
-		byID[part.PartID] = part
-	}
+	byID := partsByID(declared)
 	calendars := make(map[*enmime.Part][]byte)
 	for _, part := range candidates {
 		source := byID[part.PartID]
@@ -106,6 +103,15 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) map[*enmime.Part][]by
 		part.Content, part.Charset = []byte(decoded), name
 	}
 	return calendars
+}
+
+// partsByID pairs the parts of two parses of the same message.
+func partsByID(root *enmime.Part) map[string]*enmime.Part {
+	byID := make(map[string]*enmime.Part)
+	for _, part := range root.BreadthMatchAll(func(*enmime.Part) bool { return true }) {
+		byID[part.PartID] = part
+	}
+	return byID
 }
 
 func isUTF8Charset(charset string) bool {

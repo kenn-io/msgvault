@@ -21,7 +21,7 @@ import (
 // serial: verify flags, stdout and http.DefaultTransport are process globals.
 func TestRunVerifyLocalRawSamples(t *testing.T) {
 	resetVerifyFlagsForTest(t)
-	verifySampleSize = 1
+	verifySampleSize = 10
 
 	// Only Gmail profile responses are simulated. Store reopening,
 	// sampling, decompression, MIME parsing and result reporting are real.
@@ -36,12 +36,15 @@ func TestRunVerifyLocalRawSamples(t *testing.T) {
 			Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 	})
 
+	malformed := []byte("Content-Type: multipart/mixed\r\n\r\nmissing boundary")
 	for _, tc := range []struct {
-		name         string
-		raw          []byte
-		wantVerified int
-		wantErrors   int
-		wantError    string
+		name           string
+		raw            []byte
+		wantVerified   int
+		wantErrors     int
+		wantError      string
+		damage         bool
+		extraMalformed int
 	}{
 		{
 			name:         "valid_empty_body",
@@ -54,9 +57,11 @@ func TestRunVerifyLocalRawSamples(t *testing.T) {
 			wantErrors: 1,
 			wantError:  "empty raw MIME",
 		},
+		{name: "damaged", raw: []byte("original"), damage: true, wantErrors: 1, wantError: "db error"},
+		{name: "mixed", extraMalformed: 6, wantErrors: 7, wantError: "missing raw MIME"},
 		{
 			name:       "malformed_mime",
-			raw:        []byte("Content-Type: multipart/mixed\r\n\r\nmissing boundary"),
+			raw:        malformed,
 			wantErrors: 1,
 		},
 	} {
@@ -87,10 +92,24 @@ func TestRunVerifyLocalRawSamples(t *testing.T) {
 			require.NoError(err)
 			conversationID, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Original")
 			require.NoError(err)
-			id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversationID,
-				SourceMessageID: "synthetic-verify", MessageType: store.MessageTypeEmail})
-			require.NoError(err)
-			require.NoError(st.UpsertMessageRaw(id, tc.raw))
+			add := func(i int, raw []byte) int64 {
+				t.Helper()
+				id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversationID,
+					SourceMessageID: fmt.Sprintf("synthetic-verify-%d", i), MessageType: store.MessageTypeEmail})
+				require.NoError(err)
+				if raw != nil {
+					require.NoError(st.UpsertMessageRaw(id, raw))
+				}
+				return id
+			}
+			for i := range tc.extraMalformed {
+				add(i, malformed)
+			}
+			id := add(tc.extraMalformed, tc.raw)
+			if tc.damage {
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE message_raw SET raw_data = ? WHERE message_id = ?"), []byte("damaged"), id)
+				require.NoError(err)
+			}
 			require.NoError(st.Close())
 			command := &cobra.Command{Use: "verify"}
 			command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
@@ -98,9 +117,15 @@ func TestRunVerifyLocalRawSamples(t *testing.T) {
 			capture := captureStdout(t)
 			err = runVerifyLocal(command, []string{"verify@example.test"})
 			output := capture()
-			// Sample errors are reported in the summary, as for missing RAW;
-			// they do not change the command's existing exit-status contract.
-			require.NoError(err)
+			wantFailure := "1 checked message has no readable stored copy"
+			if tc.extraMalformed > 0 {
+				wantFailure = "1 of 7 checked messages has no readable stored copy"
+			}
+			if tc.wantError != "" {
+				require.EqualError(err, wantFailure)
+			} else {
+				require.NoError(err)
+			}
 			var result verifyResult
 			require.NoError(json.Unmarshal([]byte(output), &result))
 			assert.Equal(tc.wantVerified, result.SampleVerified)
@@ -110,8 +135,10 @@ func TestRunVerifyLocalRawSamples(t *testing.T) {
 				capture = captureStdout(t)
 				err = runVerifyLocal(command, []string{"verify@example.test"})
 				output = capture()
-				require.NoError(err)
-				assert.Contains(output, fmt.Sprintf("msg %d: %s", id, tc.wantError))
+				require.EqualError(err, wantFailure)
+				_, details, found := strings.Cut(output, "\n  - msg ")
+				require.True(found, output)
+				assert.True(strings.HasPrefix(details, fmt.Sprintf("%d: %s", id, tc.wantError)), output)
 			}
 		})
 	}

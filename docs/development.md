@@ -193,7 +193,7 @@ x86-64-v3 instructions (AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE) on Windows and
 Linux AMD64. `internal/cpucheck` stops msgvault with a message on CPUs without
 them. Two CI jobs check this under emulation:
 
-- The Windows job runs the built `msgvault.exe` under Intel SDE as a Core 2
+- The `build-windows` job runs the built `msgvault.exe` under Intel SDE as a Core 2
   and as a Sandy Bridge CPU, and checks the message and exit code.
 - A Linux job runs the AMD64 executable under QEMU as a Core 2 (Penryn) and
   as a Sandy Bridge, and checks the same. It then runs the standalone check
@@ -413,10 +413,10 @@ file; a missing file keeps round-robin assignment. Unlisted tests get the median
 recorded duration, and removed tests are ignored. Each successful shard line
 reports its summed top-level test-seconds. Refresh
 `internal/store/testdata/shard-weights-postgres.txt` from a recent successful
-main run's `test-postgres-sharded (store)` job with:
+main run's three `test-postgres-sharded (store-*)` jobs with:
 
 ```bash
-gh run view -R kenn-io/msgvault --job <job-id> --log | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
+for job in <job-id> <job-id> <job-id>; do gh run view -R kenn-io/msgvault --job "$job" --log; done | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
 ```
 
 Make targets, shard scripts, and CI's whole-package test steps run Go tests in
@@ -443,11 +443,16 @@ looks for breakage between separately green pull requests:
 
 - `checks`: Linux lint, API contract, generated artifact, and vulnerability checks.
 - The Linux SQLite test suite: `test` and the three `test-sharded` jobs.
-- `frontend` and `web-e2e`.
+- `frontend`, `web-browser`, and `web-e2e`.
 - `release-linux-smoke` and `standalone-linux-runtime` for amd64 only.
-- `test-postgres-sharded (store)`, which runs the PostgreSQL schema, migration,
+- `test-postgres-sharded (store-1)` to `(store-3)`, which run the PostgreSQL schema, migration,
   and upgrade tests. The SQLite suite covers the same tests on SQLite, including
   `TestSchemaVersionContract`.
+
+Pull requests split the slowest jobs across runners with `TEST_PART=<index>/<count>`,
+which `make test-unsharded`, `make test-pg-shipped-unsharded`, and
+`scripts/test-package-shards.sh` read. The jobs that save the shared Go caches
+run whole on `main`, because each trims its cache to the packages it built.
 
 Windows, arm64, pgvector, and the other PostgreSQL jobs skip merge groups. The
 PostgreSQL CLI and API shards, the follow-up checks for the PostgreSQL library

@@ -382,6 +382,7 @@ type PersonEnrichmentProviderState struct {
 	RequestsToday     int64 `json:"requests_today"`
 	MaxRequestsPerDay int64 `json:"max_requests_per_day"`
 	CostUSDMicros     int64 `json:"cost_usd_micros"`
+	CostEstimated     bool  `json:"cost_estimated,omitzero"`
 	Waiting           int64 `json:"waiting"`
 	Paused            bool  `json:"paused"`
 
@@ -436,9 +437,13 @@ func (s *Store) enrichmentUsage(ctx context.Context, state *PersonEnrichmentProv
  (SELECT COALESCE(SUM(d.cost_charged_usd_micros),0)
  FROM person_enrichment_day_counters d JOIN person_enrichment_profiles p ON p.fingerprint=d.profile_fingerprint
  WHERE p.provider_name=?),
+ EXISTS (SELECT 1 FROM person_enrichment_day_counters d JOIN person_enrichment_profiles p ON p.fingerprint=d.profile_fingerprint
+ WHERE p.provider_name=? AND p.provider_kind=? AND d.cost_charged_usd_micros>0)
+ OR EXISTS (SELECT 1 FROM person_enrichment_attempts a JOIN person_enrichment_profiles p ON p.fingerprint=a.profile_fingerprint
+ WHERE p.provider_name=? AND p.provider_kind=? AND a.actual_cost_usd_micros IS NOT NULL AND a.adapter_version IS NOT NULL),
  (SELECT COUNT(*) FROM person_enrichment_work w WHERE w.profile_fingerprint=? AND
  (w.trigger_mask<>8 OR w.active_attempt_id IS NOT NULL OR w.due_at<=? OR (w.due_at=? AND EXISTS (SELECT 1 FROM person_enrichment_day_counters c WHERE c.profile_fingerprint=w.profile_fingerprint AND c.utc_day=? AND c.requests_started>=?))))
- FROM person_enrichment_day_counters WHERE profile_fingerprint=?`, now.Format(time.DateOnly), state.Name, state.Fingerprint, now, now.Truncate(24*time.Hour).Add(24*time.Hour), now.Format(time.DateOnly), state.MaxRequestsPerDay, state.Fingerprint).Scan(&state.RequestsToday, &state.CostUSDMicros, &state.Waiting)
+ FROM person_enrichment_day_counters WHERE profile_fingerprint=?`, now.Format(time.DateOnly), state.Name, state.Name, personenrichment.ProviderExa, state.Name, personenrichment.ProviderExa, state.Fingerprint, now, now.Truncate(24*time.Hour).Add(24*time.Hour), now.Format(time.DateOnly), state.MaxRequestsPerDay, state.Fingerprint).Scan(&state.RequestsToday, &state.CostUSDMicros, &state.CostEstimated, &state.Waiting)
 	if err != nil {
 		return err
 	}

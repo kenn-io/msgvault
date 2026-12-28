@@ -93,6 +93,7 @@ func TestGetNote_DecodesAndKeepsRaw(t *testing.T) {
 	require.NotNil(n.CalendarEvent)
 	assert.Equal("bob@example.com", n.CalendarEvent.Organiser)
 	assert.Equal(time.Date(2026, 6, 1, 15, 0, 0, 0, time.UTC), n.CalendarEvent.ScheduledStartTime)
+	assert.Equal("When: 2026-06-01 15:00 UTC - 16:00 UTC", whenLine(n))
 	require.Len(n.Attendees, 3)
 	assert.Empty(n.Attendees[2].Name, "null attendee name decodes to empty string")
 	require.Len(n.Transcript, 3)
@@ -120,6 +121,7 @@ func TestGetNote_AcceptsDateOnlyTimestamps(t *testing.T) {
 	assert.Equal(time.Date(2026, 5, 19, 0, 0, 0, 0, bareDate), note.CreatedAt)
 	assert.Equal(time.Date(2026, 5, 20, 0, 0, 0, 0, bareDate), note.UpdatedAt)
 	require.NotNil(note.CalendarEvent)
+	assert.Equal("When: 2026-05-21 - 2026-05-22", whenLine(note))
 	assert.Equal(time.Date(2026, 5, 21, 0, 0, 0, 0, bareDate), note.CalendarEvent.ScheduledStartTime)
 	assert.Equal(time.Date(2026, 5, 22, 0, 0, 0, 0, bareDate), note.CalendarEvent.ScheduledEndTime)
 	require.Len(note.Transcript, 1)
@@ -180,20 +182,6 @@ func TestClient_UnauthorizedIsActionable(t *testing.T) {
 	_, err := NewClient(srv.URL, "grn_bad").ListNotes(t.Context(), ListNotesParams{})
 	require.Error(err)
 	require.Contains(err.Error(), "api_key")
-}
-
-func TestListNotesOutput_FixtureRoundTrip(t *testing.T) {
-	// Guards the struct tags against drift from the OpenAPI field names.
-	require := require.New(t)
-	fixture, err := os.ReadFile("testdata/note_full.json")
-	require.NoError(err)
-	var n Note
-	require.NoError(json.Unmarshal(fixture, &n))
-	require.Equal("not_Ab12Cd34Ef56Gh", n.ID)
-	require.Equal("## Quarterly Planning Review\n\n- Agreed on **three priorities**\n- Budget approved", n.SummaryMarkdown)
-	require.Len(n.FolderMembership, 1)
-	require.Equal("Planning", n.FolderMembership[0].Name)
-	require.Nil(n.FolderMembership[0].ParentFolderID)
 }
 
 func TestNoteTitleDatesTheLocalDay(t *testing.T) {

@@ -78,17 +78,6 @@ func TestBuildCacheMeetingGroupsUseSuppliedSnapshot(t *testing.T) {
 	}
 }
 
-func TestBuildCacheAcceptsSQLiteFileURI(t *testing.T) {
-	tmpDir := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmpDir, "test.db")
-	dbURI := (&url.URL{Scheme: "file", Path: filepath.ToSlash(dbPath)}).String()
-
-	result, err := Build(t.Context(), dbURI, filepath.Join(tmpDir, "analytics"), true)
-
-	require.NoError(t, err, "buildCache with file URI")
-	assert.NotNil(t, result)
-}
-
 // TestBuildCacheLockedAcceptsSQLiteFileURI guards the callers that hold the
 // build lock themselves (repair-dates, repair-encoding, remove-account) and
 // pass the configured DSN straight to buildCacheLocked.

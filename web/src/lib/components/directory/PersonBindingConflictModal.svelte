@@ -7,12 +7,14 @@
     appShortcuts,
     Button,
     Checkbox,
+    getFlashes,
     Modal,
     SegmentedControl,
+    showFlash,
     Spinner,
     type SegmentedControlOption,
   } from '@kenn-io/kit-ui';
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { flushSync, onDestroy, onMount, untrack } from 'svelte';
   import { createBrowserRequestID } from '../../api/request-id';
   import { isRetryableStatus } from '../../directory/controller.svelte';
   import type { APIClient } from '../../api/client';
@@ -43,6 +45,7 @@
   let error = $state<string | null>(null);
   let idempotencyKey = $state<string | null>(null);
   let reloadRequired = $state(false);
+  let publishHint = $state<string | null>(null);
   const busy = $derived(pending && !reloadRequired);
   let requestGeneration = 0;
   let disposed = false;
@@ -63,6 +66,15 @@
     abortController?.abort();
     releaseShortcutScope?.();
   });
+  // The open dialog shows the hint itself, so the flash appears only once it closes.
+  // It stays until dismissed: the duration is the longest a browser timer allows.
+  onDestroy(() => {
+    if (publishHint && !getFlashes().some((flash) => flash.message === publishHint)) showFlash(publishHint, { tone: 'info', durationMs: 2_147_483_647 });
+  });
+  function refusalMessage(refusal: { error?: string; message?: string } | undefined, survivor: Profile): string {
+    if (refusal?.error !== 'person_carddav_published') return refusal?.message ?? 'The people could not be merged.';
+    return `Unpublish these people first (in each profile, More actions → Publish to address book…), then merge. Publish ${profileName(survivor)} afterward.`;
+  }
   function profileName(profile: Profile): string {
     return profile.person.display_name?.trim() || `Person ${profile.person.id}`;
   }
@@ -76,6 +88,13 @@
     confirmed = false;
     idempotencyKey = null;
     error = null;
+  }
+  async function finish(success: PersonMergeSuccess): Promise<void> {
+    try {
+      await onSuccess(success);
+    } catch {
+      error = 'People were merged, but the surrounding view could not be refreshed.';
+    }
   }
   function requestClose(): void {
     if (busy || completed) return;
@@ -160,8 +179,7 @@
     const survivor = profiles.find((profile) => profile.person.id === survivorID);
     const absorbed = profiles.find((profile) => profile.person.id !== survivorID);
     if (!survivor || !absorbed) return;
-    const key = idempotencyKey ?? createBrowserRequestID();
-    idempotencyKey = key;
+    idempotencyKey ??= createBrowserRequestID();
     pending = true;
     error = null;
     abortController = new AbortController();
@@ -175,7 +193,7 @@
           signal: abortController.signal,
           headers: {
             'If-Match': `${survivor.etag}, ${absorbed.etag}`,
-            'Idempotency-Key': key,
+            'Idempotency-Key': idempotencyKey,
           },
         },
       );
@@ -183,15 +201,16 @@
       if (response.data) {
         completed = true;
         const responseETag = response.response.headers.get('ETag');
-        try {
-          await onSuccess({
-            result: response.data,
-            survivor: response.data.person,
-            responseETag: isMatchingPersonETag(responseETag, response.data.person.id) ? responseETag : null,
-          });
-        } catch {
-          error = 'People were merged, but the surrounding view could not be refreshed.';
+        const success: PersonMergeSuccess = {
+          result: response.data,
+          survivor: response.data.person,
+          responseETag: isMatchingPersonETag(responseETag, response.data.person.id) ? responseETag : null,
+        };
+        if (response.data.carddav_publish_opt_out) {
+          publishHint = `CardDAV sync will skip ${profileName({ person: success.survivor, etag: '' })} until you publish them: in their profile, More actions → Publish to address book…`;
+          flushSync();
         }
+        await finish(success);
         return;
       }
       confirmed = false;
@@ -200,7 +219,7 @@
         reloadRequired = true;
         await reloadProfiles(generation, abortController.signal);
       } else {
-        error = response.error?.message ?? 'The people could not be merged.';
+        error = refusalMessage(response.error, survivor);
       }
     } catch (cause) {
       if (disposed || generation !== requestGeneration || abortController.signal.aborted) return;
@@ -263,6 +282,7 @@
       {#if reloadRequired && pending}<p class="loading" role="status"><span aria-hidden="true"><Spinner size={16} /></span> Reloading profiles…</p>{/if}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       {#if completed}<p role="status">People merged.</p>{/if}
+      {#if publishHint}<p role="status">{publishHint}</p>{/if}
     </div>
   </div>
 
@@ -316,6 +336,8 @@
     font-size: var(--font-size-sm);
   }
   .feedback {
+    display: grid;
+    gap: var(--space-4);
     min-height: 20px;
   }
   .loading {

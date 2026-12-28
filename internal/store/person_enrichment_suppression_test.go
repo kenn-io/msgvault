@@ -49,7 +49,7 @@ func TestPersonEnrichmentSuppressionSurvivesProductionPersonDeletion(t *testing.
 	assert.True(created)
 
 	input := enrichmentSuppressionInput()
-	require.NoError(st.InsertPersonEnrichmentSuppressionsContext(t.Context(), []store.PersonEnrichmentSuppressionInput{input}))
+	require.NoError(st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), input.KeyID, []store.PersonEnrichmentSuppressionInput{input}))
 	require.NoError(st.DeletePersonContext(t.Context(), person.ID, person.Revision))
 
 	found, err := st.HasPersonEnrichmentSuppressionContext(t.Context(), suppressionLookup(input))
@@ -93,8 +93,8 @@ func TestPersonEnrichmentSuppressionIsProviderScopedAndMetadataImmutable(t *test
 	st := testutil.NewTestStore(t)
 	input := enrichmentSuppressionInput()
 
-	require.NoError(st.InsertPersonEnrichmentSuppressionsContext(t.Context(), []store.PersonEnrichmentSuppressionInput{input}))
-	require.NoError(st.InsertPersonEnrichmentSuppressionsContext(t.Context(), []store.PersonEnrichmentSuppressionInput{input}))
+	require.NoError(st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), input.KeyID, []store.PersonEnrichmentSuppressionInput{input}))
+	require.NoError(st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), input.KeyID, []store.PersonEnrichmentSuppressionInput{input}))
 
 	var count int
 	require.NoError(st.DB().QueryRowContext(t.Context(),
@@ -109,23 +109,23 @@ func TestPersonEnrichmentSuppressionIsProviderScopedAndMetadataImmutable(t *test
 
 	otherNamespace := input
 	otherNamespace.ProviderNamespace = differentProvider.ProviderNamespace
-	require.NoError(st.InsertPersonEnrichmentSuppressionsContext(
-		t.Context(), []store.PersonEnrichmentSuppressionInput{otherNamespace}))
+	require.NoError(st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+		t.Context(), otherNamespace.KeyID, []store.PersonEnrichmentSuppressionInput{otherNamespace}))
 	found, err = st.HasPersonEnrichmentSuppressionContext(t.Context(), differentProvider)
 	require.NoError(err)
 	assert.True(found)
 
-	colliding := input
-	colliding.Reason = store.PersonEnrichmentSuppressionOptOut
-	err = st.InsertPersonEnrichmentSuppressionsContext(
-		t.Context(), []store.PersonEnrichmentSuppressionInput{colliding})
-	require.ErrorContains(err, "different metadata")
-
-	colliding = input
-	colliding.Actor = "other-admin"
-	err = st.InsertPersonEnrichmentSuppressionsContext(
-		t.Context(), []store.PersonEnrichmentSuppressionInput{colliding})
-	require.ErrorContains(err, "different metadata")
+	// A later request for the same tuple keeps the first request's audit data.
+	repeated := input
+	repeated.Reason, repeated.Actor = store.PersonEnrichmentSuppressionOptOut, "other-admin"
+	require.NoError(st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+		t.Context(), input.KeyID, []store.PersonEnrichmentSuppressionInput{repeated}))
+	rows, err := st.ListPersonEnrichmentSuppressionsContext(t.Context(),
+		store.PersonEnrichmentSuppressionFilter{ProviderNamespace: input.ProviderNamespace, Limit: 10})
+	require.NoError(err)
+	require.Len(rows, 1)
+	assert.Equal(input.Reason, rows[0].Reason)
+	assert.Equal(input.Actor, rows[0].Actor)
 }
 
 func TestPersonEnrichmentSuppressionListRedactsAndBoundsPages(t *testing.T) {
@@ -133,7 +133,7 @@ func TestPersonEnrichmentSuppressionListRedactsAndBoundsPages(t *testing.T) {
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	input := enrichmentSuppressionInput()
-	require.NoError(st.InsertPersonEnrichmentSuppressionsContext(t.Context(), []store.PersonEnrichmentSuppressionInput{input}))
+	require.NoError(st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), input.KeyID, []store.PersonEnrichmentSuppressionInput{input}))
 
 	rows, err := st.ListPersonEnrichmentSuppressionsContext(t.Context(), store.PersonEnrichmentSuppressionFilter{
 		ProviderNamespace: input.ProviderNamespace,
@@ -188,8 +188,8 @@ func TestPersonEnrichmentSuppressionRejectsUnsafeInputs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			input := valid
 			mutate(&input)
-			err := st.InsertPersonEnrichmentSuppressionsContext(
-				t.Context(), []store.PersonEnrichmentSuppressionInput{input})
+			err := st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+				t.Context(), input.KeyID, []store.PersonEnrichmentSuppressionInput{input})
 			require.Error(err)
 		})
 	}

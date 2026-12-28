@@ -268,7 +268,7 @@ func archiveObject(ctx context.Context, st *store.Store, sum *ImportSummary, o a
 		Message: msg, Conversation: &store.ConversationPersistData{SourceConversationID: o.conversation, ConversationType: conversationType, Title: o.title, Participants: participants, PreserveExistingParticipants: true},
 		Metadata: &sql.NullString{String: string(o.metadata), Valid: true}, BodyText: sql.NullString{String: text, Valid: true},
 		RawMIME: o.raw, RawFormat: o.format, Recipients: recipients, PreserveLabels: true,
-		FTS: &store.FTSDoc{Subject: o.subject, Body: text, FromAddr: fromName},
+		IndexStoredFTS: true,
 	}
 	unchanged := false
 	if prior != nil {
@@ -317,7 +317,7 @@ func messageUnchanged(ctx context.Context, st *store.Store, prior store.StoredMe
 		!meetingarchive.JSONEvidenceEqual([]byte(metadata.String), []byte(data.Metadata.String)) {
 		return false, nil
 	}
-	contentMatches, err := st.MessageContentMatchesContext(ctx, prior.ID, data.BodyText, *data.FTS)
+	contentMatches, err := st.StoredMessageContentMatchesContext(ctx, prior.ID, data.BodyText)
 	if err != nil || !contentMatches {
 		return false, err
 	}
