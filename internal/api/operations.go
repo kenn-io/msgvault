@@ -868,7 +868,7 @@ func (s *Server) operationVisualAdvertisement(ctx context.Context) (bool, []oper
 	}
 	complete := status.ReconciliationComplete && status.JournalLag == 0 && status.Stale == 0 &&
 		status.Converged == status.ConvergenceTotal
-	if run != nil && (generation.Consented || generation.ConsentPolicyFingerprint != "") &&
+	if run != nil && generation.Consented &&
 		(generation.State == store.VisualGenerationBuilding || (generation.State == store.VisualGenerationActive && !complete)) {
 		actions = append(actions, operations.ActionVisualResume)
 	}

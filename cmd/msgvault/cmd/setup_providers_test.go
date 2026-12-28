@@ -1963,7 +1963,7 @@ func TestEmbeddingServerDryRunJSONDisclosesEffects(t *testing.T) {
 	assert.Contains(t, reasons[laneTextSearch], "semantic search is unavailable until it finishes")
 	assert.Contains(t, reasons[laneTextSearch], "stored credential for vector.embeddings will be removed")
 	assert.Contains(t, reasons[laneTextSearch], "msgvault credentials set vector.embeddings --stdin")
-	assert.Contains(t, reasons[laneVisualSearch], "https://server.example/v1/embed")
+	assert.Contains(t, reasons[laneVisualSearch], "sends eligible attachments, photos in email bodies, and video to https://server.example/v1/embed")
 	assert.Contains(t, reasons[laneVisualSearch], "120 seconds")
 	assert.Contains(t, reasons[laneVisualSearch], "rebuilds")
 	snapshot, err = providercredentials.Read(tokens)

@@ -771,8 +771,9 @@ func TestRequireVisualConsentBuiltinAfterPolicyChange(t *testing.T) {
 		Fingerprint: "local-photos", Model: "local", Dimension: 1024,
 	})
 	require.NoError(t, err)
+	vf := &visualFeatures{Archive: st, Generation: generation, PolicyFingerprint: "new-policy", ProviderFingerprint: "old-policy", Provider: &visual.BuiltinProvider{}}
+	require.ErrorContains(t, requireVisualConsent(t.Context(), vf), "requires explicit")
 	require.NoError(t, st.ConsentVisualGeneration(t.Context(), generation.ID, "old-policy"))
-	vf := &visualFeatures{Archive: st, Generation: generation, PolicyFingerprint: "new-policy", Provider: &visual.BuiltinProvider{}}
 	require.NoError(t, requireVisualConsent(t.Context(), vf))
 }
 

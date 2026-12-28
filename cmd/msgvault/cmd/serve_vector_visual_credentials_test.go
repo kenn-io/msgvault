@@ -488,7 +488,7 @@ func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 			require.Equal(t, http.StatusOK, status.Code)
 			var body api.OperationStatusResponse
 			require.NoError(t, json.Unmarshal(status.Body.Bytes(), &body))
-			assert.Equal(t, []operations.ActionID{operations.ActionVisualBuild, operations.ActionVisualResume}, body.Lanes[6].SupportedActions)
+			assert.Equal(t, []operations.ActionID{operations.ActionVisualBuild}, body.Lanes[6].SupportedActions)
 			require.NoError(t, sched.TriggerJob("multimodal-attachments"))
 			require.Equal(t, 3, documentRequests)
 			response, err = search.Search(ctx, visual.SearchQuery{Text: "beach at sunset", Limit: 5})

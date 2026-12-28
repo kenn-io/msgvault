@@ -338,9 +338,6 @@ func requireVisualConsent(ctx context.Context, vf *visualFeatures) error {
 	if err != nil {
 		return err
 	}
-	if _, local := vf.Provider.(*visual.BuiltinProvider); local {
-		return nil
-	}
 	if !generation.Consented {
 		return errors.New("visual generation requires explicit hosted-processing consent")
 	}
