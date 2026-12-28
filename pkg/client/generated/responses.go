@@ -1151,6 +1151,14 @@ func (g *GetDomainTimelineErrorResponseJSON503) UnmarshalJSON(data []byte) error
 
 type GetDomainTimelineErrorResponseJSONDefault = ErrorResponse
 
+type DisableLocalEmbeddingsResponse = LocalEmbeddingsStatus
+
+type DisableLocalEmbeddingsErrorResponse = ErrorResponse
+
+type DisableLocalEmbeddingsErrorResponseJSON = ErrorResponse
+
+type DisableLocalEmbeddingsErrorResponseJSONDefault = ErrorResponse
+
 type GetLocalEmbeddingsResponse = LocalEmbeddingsStatus
 
 type GetLocalEmbeddingsErrorResponse = ErrorResponse
@@ -5734,6 +5742,16 @@ type GetDomainTimelineResp struct {
 	JSON409      *GetDomainTimelineErrorResponseJSON
 	JSON503      *GetDomainTimelineErrorResponseJSON503
 	JSONDefault  *GetDomainTimelineErrorResponseJSONDefault
+}
+
+type DisableLocalEmbeddingsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *DisableLocalEmbeddingsResponse
+	JSON401      *DisableLocalEmbeddingsErrorResponse
+	JSON503      *DisableLocalEmbeddingsErrorResponseJSON
+	JSONDefault  *DisableLocalEmbeddingsErrorResponseJSONDefault
 }
 
 type GetLocalEmbeddingsResp struct {

@@ -16,10 +16,11 @@ import (
 )
 
 type localSetupTestController struct {
-	calls   atomic.Int32
-	started chan context.Context
-	release chan struct{}
-	running bool
+	calls    atomic.Int32
+	started  chan context.Context
+	release  chan struct{}
+	running  bool
+	rollback chan struct{}
 }
 
 func (c *localSetupTestController) Inspect(context.Context) (LocalEmbeddingsStatus, error) {
@@ -36,6 +37,8 @@ func TestLocalEmbeddingsReportsStartupRunning(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &status))
 	assert.True(t, status.Running)
 }
+func (*localSetupTestController) Disable(context.Context) error { return nil }
+
 func (c *localSetupTestController) Enable(ctx context.Context, report func(LocalEmbeddingsStatus)) error {
 	c.calls.Add(1)
 	c.started <- ctx
@@ -45,18 +48,24 @@ func (c *localSetupTestController) Enable(ctx context.Context, report func(Local
 		report(LocalEmbeddingsStatus{Phase: "indexing"})
 		return errors.New("build interrupted")
 	case <-ctx.Done():
+		if c.rollback != nil {
+			<-c.rollback
+		}
 		return ctx.Err()
 	}
 }
 
 func TestLocalEmbeddingsJobLifecycle(t *testing.T) {
-	for _, behavior := range []string{"request lifetime", "admission", "startup admission", "retry after failure", "shutdown join"} {
+	for _, behavior := range []string{"request lifetime", "admission", "startup admission", "retry after failure", "turn off", "shutdown join"} {
 		t.Run(behavior, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				checks, must := assert.New(t), require.New(t)
 				srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: &mockStore{}, Logger: testLogger()})
 				defer func() { _ = srv.Shutdown(t.Context()) }()
 				controller := &localSetupTestController{started: make(chan context.Context, 2), release: make(chan struct{})}
+				if behavior == "turn off" {
+					controller.rollback = make(chan struct{})
+				}
 				srv.SetLocalEmbeddings(controller)
 				post := func(ctx context.Context) *httptest.ResponseRecorder {
 					request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/embeddings/local", nil)
@@ -99,6 +108,24 @@ func TestLocalEmbeddingsJobLifecycle(t *testing.T) {
 					synctest.Wait()
 					checks.Empty(status().Error)
 					checks.Equal(int32(2), controller.calls.Load())
+				case "turn off":
+					response := httptest.NewRecorder()
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodDelete, localEmbeddingsEndpointPath, nil))
+					}()
+					synctest.Wait()
+					checks.ErrorIs(jobCtx.Err(), context.Canceled)
+					checks.Equal(http.StatusServiceUnavailable, post(ctx).Code)
+					checks.True(status().Running)
+					close(controller.rollback)
+					<-done
+					must.Equal(http.StatusOK, response.Code)
+					var off LocalEmbeddingsStatus
+					must.NoError(json.Unmarshal(response.Body.Bytes(), &off))
+					checks.False(off.Running)
+					checks.Empty(off.Error)
 				case "shutdown join":
 					must.NoError(srv.Shutdown(t.Context()))
 					must.ErrorIs(jobCtx.Err(), context.Canceled)

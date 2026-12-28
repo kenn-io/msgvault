@@ -14,6 +14,7 @@ const localEmbeddingsEndpointPath = "/api/v1/embeddings/local"
 
 // LocalEmbeddingsController uses the daemon's existing vector runtime and CLI builder.
 type LocalEmbeddingsController interface {
+	Disable(ctx context.Context) error
 	Inspect(ctx context.Context) (LocalEmbeddingsStatus, error)
 	Enable(ctx context.Context, report func(LocalEmbeddingsStatus)) error
 }
@@ -46,6 +47,43 @@ func registerLocalEmbeddingsRoutes(api huma.API) {
 	post.Responses = apiwire.JSONResponsesFor[LocalEmbeddingsStatus](api, http.StatusAccepted)
 	apiwire.AddErrorResponses(api, post.Responses, http.StatusUnauthorized, http.StatusServiceUnavailable)
 	apiwire.RegisterRawRoute(api, post, withServer((*Server).handleEnableLocalEmbeddings))
+	off := rawAPIV1Operation("disableLocalEmbeddings", http.MethodDelete, "/embeddings/local", "Turn off search by meaning")
+	off.Responses = apiwire.JSONResponsesFor[LocalEmbeddingsStatus](api)
+	apiwire.AddErrorResponses(api, off.Responses, http.StatusUnauthorized, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, off, withServer((*Server).handleDisableLocalEmbeddings))
+}
+
+func (s *Server) handleDisableLocalEmbeddings(w http.ResponseWriter, r *http.Request) {
+	s.importMu.Lock()
+	controller := s.localEmbeddings
+	if controller == nil || s.importsClosed || s.localDisabling {
+		s.importMu.Unlock()
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "unavailable", "Local search setup is unavailable")
+		return
+	}
+	s.localDisabling = true
+	done := s.localSetupDone
+	if done != nil {
+		s.localSetupCancel()
+	}
+	s.importMu.Unlock()
+	defer func() {
+		s.importMu.Lock()
+		s.localDisabling = false
+		s.importMu.Unlock()
+	}()
+	if done != nil {
+		<-done // Let an interrupted model change roll back before saving.
+	}
+	err := controller.Disable(r.Context())
+	s.importMu.Lock()
+	s.localSetup.Error = ""
+	s.importMu.Unlock()
+	if err != nil {
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
+		return
+	}
+	s.handleGetLocalEmbeddings(w, r)
 }
 
 func (s *Server) handleGetLocalEmbeddings(w http.ResponseWriter, r *http.Request) {
@@ -95,7 +133,7 @@ func (s *Server) StartLocalEmbeddings(work func(context.Context, func(LocalEmbed
 func (s *Server) startLocalEmbeddings(work func(context.Context, func(LocalEmbeddingsStatus)) error) (LocalEmbeddingsStatus, bool) {
 	s.importMu.Lock()
 	defer s.importMu.Unlock()
-	if s.localEmbeddings == nil || s.importsClosed {
+	if s.localEmbeddings == nil || s.importsClosed || s.localDisabling {
 		return LocalEmbeddingsStatus{}, false
 	}
 	if s.localSetup.Running {
@@ -104,7 +142,9 @@ func (s *Server) startLocalEmbeddings(work func(context.Context, func(LocalEmbed
 	if work == nil {
 		work = s.localEmbeddings.Enable
 	}
-	ok := s.startModelWorkLocked(func(ctx context.Context) {
+	// Published search features keep using ctx after setup finishes.
+	ctx, cancel := context.WithCancel(s.importContext)
+	ok := s.startModelWorkLocked(func(context.Context) {
 		report := func(status LocalEmbeddingsStatus) {
 			s.importMu.Lock()
 			status.Running = true
@@ -113,6 +153,8 @@ func (s *Server) startLocalEmbeddings(work func(context.Context, func(LocalEmbed
 		}
 		err := work(ctx, report)
 		s.importMu.Lock()
+		close(s.localSetupDone)
+		s.localSetupDone, s.localSetupCancel = nil, nil
 		s.localSetup.Running = false
 		s.localSetup.Phase = "idle"
 		if err != nil {
@@ -121,8 +163,10 @@ func (s *Server) startLocalEmbeddings(work func(context.Context, func(LocalEmbed
 		s.importMu.Unlock()
 	})
 	if !ok {
+		cancel()
 		return LocalEmbeddingsStatus{}, false
 	}
+	s.localSetupDone, s.localSetupCancel = make(chan struct{}), cancel
 	s.localSetup = LocalEmbeddingsStatus{Phase: "idle", Running: true}
 	return s.localSetup, true
 }

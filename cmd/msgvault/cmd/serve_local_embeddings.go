@@ -206,6 +206,53 @@ func isOllamaEmbeddingEndpoint(ctx context.Context, endpoint string) bool {
 	return embeddingProviderName(endpoint) == "local" && probeOllamaServer(ctx, server).Catalog
 }
 
+func (c *localEmbeddingsController) Disable(ctx context.Context) error {
+	snapshot, loaded, err := c.settledSettings(ctx)
+	if err != nil {
+		return err
+	}
+	keys, err := toml.Decode(string(snapshot.Content), &map[string]any{})
+	if err != nil {
+		return err
+	}
+	c.handle.mu.Lock()
+	live := c.handle.vf
+	c.handle.mu.Unlock()
+	edits := []config.TableEdit{{Path: []string{tomlTableVector}, Values: map[string]any{"enabled": false}}}
+	// Built-in photos default to on only while text search is enabled.
+	if live != nil && live.Cfg.Multimodal.Enabled && live.Cfg.Multimodal.Provider == "builtin" {
+		photos := map[string]any{}
+		for key, value := range map[string]any{"enabled": true, "provider": "builtin"} {
+			if !keys.IsDefined(tomlTableVector, "multimodal", key) {
+				photos[key] = value
+			}
+		}
+		if len(photos) != 0 {
+			edits = append(edits, config.TableEdit{Path: []string{tomlTableVector, "multimodal"}, Values: photos})
+		}
+	}
+	remove := config.CaseInsensitiveKeyRemovals(keys, tomlTableVector, "enabled", true)
+	saved, err := config.EditConfigTablesAfter(loaded.ConfigFilePath(), snapshot.ETag, remove, edits)
+	if err != nil {
+		return err
+	}
+	loaded, err = c.state.cfg.ReloadConfigFile(saved)
+	if err != nil {
+		return err
+	}
+	cfg := loaded.Vector
+	c.handle.mu.Lock()
+	if live != nil {
+		cfg = live.Cfg
+		cfg.Enabled, cfg.EnabledSet, cfg.Embeddings = false, loaded.Vector.EnabledSet, loaded.Vector.Embeddings
+		c.handle.vf = &vectorFeatures{Cfg: cfg, Backend: live.Backend, Visual: live.Visual, Close: live.Close, configureText: live.configureText}
+	}
+	c.followed, c.followedURL = "", ""
+	c.handle.mu.Unlock()
+	c.server.ClearTextVectorFeatures(cfg)
+	return c.scheduler.SetEmbedJob(nil, "", false)
+}
+
 func (c *localEmbeddingsController) Enable(ctx context.Context, report func(api.LocalEmbeddingsStatus)) (result error) {
 	return c.enable(ctx, report, false, nil)
 }
@@ -377,18 +424,22 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		if err != nil {
 			return fmt.Errorf("read local search settings: %w", err)
 		}
-		deps := defaultSetupProvidersDeps(ctx)
-		deps.lookupEnv = func(string) (string, bool) { return "", false }
-		deps.localEndpoint = localEmbeddingEndpoint
-		var detection setupDetection
-		if named != nil {
-			detection.server = named
-			detection.backend, detection.backendUnavailable = setupVectorBackend(loaded)
+		if !loaded.Vector.Enabled && loaded.Vector.TextProviderConfigured() && !loaded.Vector.Embeddings.LocalOnly {
+			lane = setupLanePlan{Action: planActionEnable, edits: []config.TableEdit{{Path: []string{tomlTableVector}, Values: map[string]any{"enabled": true}}}}
 		} else {
-			detection = detectSetupProviders(ctx, loaded, deps, setupProvidersOptions{localEmbeddings: startup || (!loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly)})
+			deps := defaultSetupProvidersDeps(ctx)
+			deps.lookupEnv = func(string) (string, bool) { return "", false }
+			deps.localEndpoint = localEmbeddingEndpoint
+			var detection setupDetection
+			if named != nil {
+				detection.server = named
+				detection.backend, detection.backendUnavailable = setupVectorBackend(loaded)
+			} else {
+				detection = detectSetupProviders(ctx, loaded, deps, setupProvidersOptions{localEmbeddings: startup || (!loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly)})
+			}
+			detection.configKeys = configKeys
+			lane = planTextSearch(loaded, detection)
 		}
-		detection.configKeys = configKeys
-		lane = planTextSearch(loaded, detection)
 	}
 	if lane.Action == planActionKeep {
 		if status, err := c.Inspect(ctx); err == nil && status.Enabled && status.Provider != "configured" {

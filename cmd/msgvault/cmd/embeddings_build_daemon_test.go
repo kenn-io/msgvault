@@ -127,6 +127,11 @@ func testBuildBelowWatermark(t *testing.T, settings bool) {
 }
 
 func TestManagedEmbeddingsReportsGateWait(t *testing.T) {
+	t.Run("request canceled", func(t *testing.T) { testManagedGateWait(t, false) })
+	t.Run("search turned off", func(t *testing.T) { testManagedGateWait(t, true) })
+}
+
+func testManagedGateWait(t *testing.T, disable bool) {
 	gate := api.NewSerialOperationGate()
 	release, ok := gate.BeginWorkContext(t.Context())
 	require.True(t, ok)
@@ -135,7 +140,10 @@ func TestManagedEmbeddingsReportsGateWait(t *testing.T) {
 	cfg.Vector.Enabled = true
 	cfg.Vector.Embeddings.Endpoint = "https://example.com/v1"
 	cfg.Vector.Embeddings.Model = "test-model"
-	adapter := &storeAPIAdapter{config: cfg, operationGate: gate}
+	cfg.HomeDir, cfg.Data.DataDir = t.TempDir(), t.TempDir()
+	sched := scheduler.New(nil)
+	defer func() { <-sched.Stop().Done() }()
+	adapter := &storeAPIAdapter{config: cfg, operationGate: gate, embeddingsScheduler: sched}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	events := make(chan api.CLIRunEvent, 1)
@@ -156,8 +164,13 @@ func TestManagedEmbeddingsReportsGateWait(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		require.FailNow(t, "gate wait message was not emitted")
 	}
-	cancel()
-	require.ErrorIs(t, <-result, context.Canceled)
+	if disable {
+		require.NoError(t, sched.SetEmbedJob(nil, "", false))
+		require.EqualError(t, <-result, "search by meaning is off")
+	} else {
+		cancel()
+		require.ErrorIs(t, <-result, context.Canceled)
+	}
 }
 
 func TestManagedEmbeddingsBuildWithoutConfirmationAborts(t *testing.T) {

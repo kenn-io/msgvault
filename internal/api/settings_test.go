@@ -38,6 +38,8 @@ func (c sharedProviderController) Inspect(context.Context) (LocalEmbeddingsStatu
 	return LocalEmbeddingsStatus{Provider: c.provider, Enabled: c.provider == "server"}, nil
 }
 
+func (sharedProviderController) Disable(context.Context) error { return nil }
+
 func (sharedProviderController) Enable(context.Context, func(LocalEmbeddingsStatus)) error {
 	return nil
 }
