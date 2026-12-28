@@ -1487,6 +1487,12 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 	}
 	assert.Empty(t, cursor)
 
+	// A duplicate hidden before publication must not use up the one slot.
+	duplicate := add("duplicate", now)
+	_, err := f.st.MergeDuplicates(t.Context(), 4, []int64{duplicate}, "batch-test")
+	require.NoError(t, err)
+	check(page(`{"limit":1}`), 3, 4)
+
 	chat, err := f.st.GetOrCreateSource("whatsapp", "chat@example.com")
 	require.NoError(t, err)
 	direct, err := f.st.EnsureConversationWithType(chat.ID, "direct", "direct_chat", "Direct")

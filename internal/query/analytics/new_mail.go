@@ -89,7 +89,7 @@ func (e *LiveExploreEngine) newMailIDs(ctx context.Context, after int64, limit i
 	email, args := query.SQLiteMessageTypeCondition("m", []string{query.MessageTypeEmail})
 	rows, err := e.QueryContext(ctx, `
 		SELECT m.id FROM messages m
-		WHERE `+email+` AND m.id > ? AND m.sent_at IS NOT NULL
+		WHERE `+email+` AND m.id > ? AND m.sent_at IS NOT NULL AND m.deleted_at IS NULL
 		LIMIT ?`, append(args, after, limit)...)
 	if err != nil {
 		return nil, err
