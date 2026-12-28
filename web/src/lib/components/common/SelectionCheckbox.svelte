@@ -1,6 +1,5 @@
 <script lang="ts">
   import { Checkbox } from '@kenn-io/kit-ui';
-  import { tick } from 'svelte';
 
   interface Props {
     checked: boolean;
@@ -26,13 +25,6 @@
 
   function toggle(): void {
     onToggle(range);
-    // The click flipped the input itself. Put back what the props say, which may not have changed.
-    void tick().then(() => {
-      const input = wrapper.querySelector('input');
-      if (!input) return;
-      input.checked = checked;
-      input.indeterminate = mixed && !checked;
-    });
     // A click focuses the checkbox, where the grid's keys no longer reach.
     if (inGrid) wrapper.closest<HTMLElement>('[role="grid"]')?.focus();
   }
@@ -57,9 +49,8 @@
     event.stopPropagation();
   }}
 >
-  <!-- A function binding keeps Kit from holding on to its own copy of `checked`. -->
   <Checkbox
-    bind:checked={() => checked, () => {}}
+    {checked}
     indeterminate={mixed}
     {disabled}
     ariaLabel={label}
@@ -79,11 +70,5 @@
   .selection-checkbox :global(.kit-checkbox) {
     width: 16px;
     height: 16px;
-  }
-
-  /* Dimmed alone, a disabled box looks unchecked; a gray fill sets it apart. */
-  .selection-checkbox :global(.kit-checkbox--disabled .kit-checkbox__box) {
-    background: var(--text-muted);
-    border-color: var(--text-muted);
   }
 </style>
