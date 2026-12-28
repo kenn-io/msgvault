@@ -1218,7 +1218,7 @@ func (s *Store) personSplitUnsupportedGeneratedCandidatesTx(
 			candidates[row.RowID] = row
 		case personmerge.IdentityMatchCandidateSourcesTableName:
 			candidateID := personSplitSnapshotRowInteger(row, "candidate_id")
-			sourceID := personSplitSnapshotRowInteger(row, sourceIDColumnName)
+			sourceID := personSplitSnapshotRowInteger(row, dbschema.SourceIDColumnName)
 			if candidateID > 0 && sourceID > 0 {
 				supportSources[candidateID] = append(supportSources[candidateID], sourceID)
 			}
@@ -1279,7 +1279,7 @@ func (s *Store) personSplitUnsupportedGeneratedEvidenceTx(
 			evidenceRows[row.RowID] = row
 		case personmerge.IdentityMatchEvidenceSourcesTableName:
 			evidenceID := personSplitSnapshotRowInteger(row, "evidence_id")
-			sourceID := personSplitSnapshotRowInteger(row, sourceIDColumnName)
+			sourceID := personSplitSnapshotRowInteger(row, dbschema.SourceIDColumnName)
 			if evidenceID > 0 && sourceID > 0 {
 				supportSources[evidenceID] = append(supportSources[evidenceID], sourceID)
 			}
@@ -1359,10 +1359,10 @@ var personSplitSnapshotDependencies = map[string][]personSplitSnapshotDependency
 		{column: "relationship_type_id", table: "relationship_types", key: "id"},
 	},
 	personmerge.IdentityMatchCandidateSourcesTableName: {
-		{column: sourceIDColumnName, table: "sources", key: "id"},
+		{column: dbschema.SourceIDColumnName, table: "sources", key: "id"},
 	},
 	personmerge.IdentityMatchEvidenceSourcesTableName: {
-		{column: sourceIDColumnName, table: "sources", key: "id"},
+		{column: dbschema.SourceIDColumnName, table: "sources", key: "id"},
 	},
 }
 

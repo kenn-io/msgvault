@@ -190,28 +190,3 @@ func classifyMessageCodes(messages []APIMessage) []bool {
 	wg.Wait()
 	return found
 }
-
-// messageCodeCheckSQLiteTriggers mark a message for another check after its
-// content changes. The time in content_changed_at is not enough, because a
-// change in the same millisecond as the check does not move it.
-func messageCodeCheckSQLiteTriggers() []string {
-	var statements []string
-	add := func(name, event, messages string) {
-		name = "trg_message_code_checks_" + name
-		statements = append(statements, "DROP TRIGGER IF EXISTS "+name, "CREATE TRIGGER "+name+" AFTER "+event+`
-		    BEGIN
-		        UPDATE message_code_checks SET content_changed_at = NULL WHERE message_id `+messages+`;
-		    END`)
-	}
-	add("subject", "UPDATE OF subject, snippet ON messages FOR EACH ROW WHEN OLD.subject IS NOT NEW.subject OR OLD.snippet IS NOT NEW.snippet", "= NEW.id")
-	add("body_insert", "INSERT ON message_bodies FOR EACH ROW", "= NEW.message_id")
-	add("body_update", "UPDATE ON message_bodies FOR EACH ROW WHEN OLD.body_text IS NOT NEW.body_text OR OLD.body_html IS NOT NEW.body_html", "= NEW.message_id")
-	add("title", "UPDATE OF title ON conversations FOR EACH ROW WHEN OLD.title IS NOT NEW.title",
-		"IN (SELECT id FROM messages WHERE conversation_id = NEW.id)")
-	for _, table := range []struct{ name, column string }{{"attachments", "filename"}, {"voice_transcripts", "transcript_text"}} {
-		add(table.name+"_insert", "INSERT ON "+table.name+" FOR EACH ROW", "= NEW.message_id")
-		add(table.name+"_update", "UPDATE OF "+table.column+", message_id ON "+table.name+" FOR EACH ROW", "IN (OLD.message_id, NEW.message_id)")
-		add(table.name+"_delete", "DELETE ON "+table.name+" FOR EACH ROW", "= OLD.message_id")
-	}
-	return statements
-}

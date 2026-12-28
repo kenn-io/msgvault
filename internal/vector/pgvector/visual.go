@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/filemeta"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
@@ -119,7 +120,7 @@ func (b *VisualBackend) Search(ctx context.Context, request visual.SearchRequest
 		JOIN attachments a ON a.id = vp.representative_attachment_id
 		WHERE vp.generation_id = $1 AND vg.state = 'active' AND vv.dimension = ` + dimension + `
 		  AND vp.state = 'current' AND ` + b.backend.liveMessageWhere("m") + `
-		  AND a.message_id = vp.message_id AND ` + store.VisualRoleWhere("a")
+		  AND a.message_id = vp.message_id AND ` + dbschema.VisualRoleWhere("a")
 	args := []any{int64(request.GenerationID), vectorLiteral(request.Vector), request.Limit}
 	if request.Person != nil {
 		predicate, personArgs := personscope.MessagePredicate(*request.Person, "m", "c")

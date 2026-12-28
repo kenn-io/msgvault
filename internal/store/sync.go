@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/store/syncstatus"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -2257,7 +2258,7 @@ func (s *Store) GetOrCreateSourceContext(ctx context.Context, sourceType, identi
 			return nil, ctx.Err()
 		}
 		slog.Warn("failed to add source to default collection (self-heals on next InitSchema)",
-			sourceIDColumnName, source.ID,
+			dbschema.SourceIDColumnName, source.ID,
 			"identifier", identifier,
 			"error", err,
 		)

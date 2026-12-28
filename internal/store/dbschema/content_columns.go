@@ -1,11 +1,11 @@
-package store
+package dbschema
 
 import (
 	"fmt"
 	"strings"
 )
 
-const sourceIDColumnName = "source_id"
+const SourceIDColumnName = "source_id"
 
 // MessagesContentColumns are the columns of `messages` whose modification means
 // the message changed in a way a reader must see again. This list drives the
@@ -37,7 +37,7 @@ const sourceIDColumnName = "source_id"
 // Adding a column to `messages` without classifying it here or in
 // MessagesNonContentColumns fails TestMessagesColumnClassificationIsExhaustive.
 var MessagesContentColumns = []string{
-	sourceIDColumnName, // ownership changes during archive consolidation
+	SourceIDColumnName, // ownership changes during archive consolidation
 	// source_message_id is NOT immutable, despite reading like a natural key:
 	// UpdateMessageOnDedup (messages.go) rewrites it on a cross-mailbox
 	// RFC822 dedup match and MigrateSourceMessageID rewrites
@@ -128,12 +128,12 @@ func contentChangedTriggerColumnList() string {
 //
 // distinctOp is "IS NOT" for SQLite, "IS DISTINCT FROM" for PostgreSQL.
 func contentChangedValueGuard(distinctOp string) string {
-	return columnValueGuard(MessagesContentColumns, distinctOp)
+	return ColumnValueGuard(MessagesContentColumns, distinctOp)
 }
 
-// columnValueGuard renders `(OLD.a <op> NEW.a OR OLD.b <op> NEW.b ...)` for a
+// ColumnValueGuard renders `(OLD.a <op> NEW.a OR OLD.b <op> NEW.b ...)` for a
 // trigger WHEN clause or plpgsql IF over the given columns.
-func columnValueGuard(columns []string, distinctOp string) string {
+func ColumnValueGuard(columns []string, distinctOp string) string {
 	clauses := make([]string, 0, len(columns))
 	for _, c := range columns {
 		clauses = append(clauses, fmt.Sprintf("OLD.%s %s NEW.%s", c, distinctOp, c))

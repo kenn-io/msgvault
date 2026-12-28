@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 )
 
 // cancelDuringTriggersDialect cancels the initialisation the moment trigger
@@ -18,7 +19,7 @@ type cancelDuringTriggersDialect struct {
 	cancel func()
 }
 
-func (d cancelDuringTriggersDialect) EnsureTriggers(q querier) error {
+func (d cancelDuringTriggersDialect) EnsureTriggers(q dbschema.TriggerDB) error {
 	d.cancel()
 	return d.Dialect.EnsureTriggers(q)
 }
