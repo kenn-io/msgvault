@@ -27,7 +27,8 @@ func recordRestart(ctx context.Context, state *invocation, fresh *config.Config,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Restore the current port for automatic restarts even if serve.port was removed.
+	// Keep the current port if the user removed a fixed api_port before
+	// clicking Restart now or if serve.port is missing.
 	if fresh.Server.APIPort == 0 {
 		if err := atomicfile.WriteFile(servePortPath(state.cfg.Data.DataDir), []byte(strconv.Itoa(port)+"\n")); err != nil {
 			return fmt.Errorf("save server port: %w", err)

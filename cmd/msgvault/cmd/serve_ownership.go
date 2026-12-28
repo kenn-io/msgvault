@@ -45,15 +45,15 @@ func acquireServeLocks(ctx context.Context, cfg *config.Config) (*serveOwnership
 			return nil, err
 		}
 	}
-	// A rejected contender must not mint a key that changes how clients
-	// authenticate to the daemon that already owns this archive.
-	if err := cfg.PrepareServerKey(); err != nil {
-		return nil, errors.Join(err, lock.Close(), daemonLock.Close())
-	}
 	return &serveOwnership{dataDir: cfg.Data.DataDir, daemonLock: daemonLock, lock: lock}, nil
 }
 
 func (o *serveOwnership) publishRuntime(cfg *config.Config, host string, port int, version string) error {
+	// A rejected contender must not mint a key that changes how clients
+	// authenticate to the daemon that already owns this archive.
+	if err := cfg.PrepareServerKey(); err != nil {
+		return err
+	}
 	record, token, err := writeDaemonRuntime(o.dataDir, host, port, version, cfg.Server.AuthenticationKey(), effectiveDaemonIdleTimeout(cfg, nil))
 	if err != nil {
 		return fmt.Errorf("write daemon runtime: %w", err)
