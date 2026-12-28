@@ -117,22 +117,15 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	}
 	provider, server := "", ""
 	if configured {
-		switch {
-		case cfg.Embeddings.LocalOnly:
-			provider = "builtin"
-		case cfg.Enabled && followed != "" && cfg.Embeddings.Endpoint == followed:
-			provider, server = "server", embeddingServerLabel(followedURL)
-		case cfg.Enabled && isOllamaEmbeddingEndpoint(ctx, cfg.Embeddings.Endpoint):
-			provider = "ollama"
-		default:
-			provider = "configured"
-		}
+		provider, server = configuredProvider(ctx, cfg, followed, followedURL)
+	} else if named := c.turnOnServer(ctx); named != nil {
+		provider, server, status.DownloadBytes = "server", embeddingServerLabel(named.URL), 0
 	}
 	if provider == "" && status.OllamaAvailable {
 		provider = "ollama"
 	}
 	// Turning on prefers an existing local Granite 30M model over a download.
-	if !configured && provider != "ollama" && c.ollamaHoldsText(ctx) {
+	if !configured && server == "" && provider != "ollama" && c.ollamaHoldsText(ctx) {
 		provider, status.DownloadBytes = "ollama", 0
 	}
 	if provider == "configured" {
@@ -140,6 +133,28 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	}
 	return api.LocalEmbeddingsStatus{Enabled: cfg.Enabled, Provider: provider, Server: server,
 		DownloadBytes: status.DownloadBytes, Phase: "idle", Running: running, Error: initError}, nil
+}
+
+// configuredProvider names the provider the settings or the followed server supply.
+func configuredProvider(ctx context.Context, cfg vector.Config, followed, followedURL string) (provider, server string) {
+	switch {
+	case cfg.Embeddings.LocalOnly:
+		return "builtin", ""
+	case cfg.Enabled && followed != "" && cfg.Embeddings.Endpoint == followed:
+		return "server", embeddingServerLabel(followedURL)
+	case cfg.Enabled && isOllamaEmbeddingEndpoint(ctx, cfg.Embeddings.Endpoint):
+		return "ollama", ""
+	default:
+		return "configured", ""
+	}
+}
+
+// turnOnServer is the named server Turn on follows when no provider is configured.
+func (c *localEmbeddingsController) turnOnServer(ctx context.Context) *embedlocal.Server {
+	if store.IsPostgresURL(c.dbPath) {
+		return nil
+	}
+	return c.namedServer(ctx)
 }
 
 // ollamaHoldsText reports whether the Ollama server msgvault is set to use runs
@@ -350,8 +365,8 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 			}
 		}
 	}
-	if !startup && !retry && named == nil && !store.IsPostgresURL(c.dbPath) && !loaded.Vector.TextProviderConfigured() {
-		named = c.namedServer(ctx)
+	if !startup && !retry && named == nil && !loaded.Vector.TextProviderConfigured() {
+		named = c.turnOnServer(ctx)
 	}
 	var lane setupLanePlan
 	var configKeys toml.MetaData

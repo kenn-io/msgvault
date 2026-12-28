@@ -1223,7 +1223,7 @@ func TestLocalEmbeddingsStartRespectsExplicitVectorEnabled(t *testing.T) {
 		prepend, listed, raceSet, removeFile, manual, wantEnabled bool
 		wantShared                                                bool
 	}{
-		{name: "table false with shared server", snippet: "\n[vector]\nenabled = false\n", listed: true},
+		{name: "table false with shared server", snippet: "\n[vector]\nenabled = false\n", listed: true, wantShared: true},
 		{name: "disabled Ollama Nomic with shared server", listed: true, snippet: `
 [vector]
 enabled = false
@@ -1235,10 +1235,10 @@ document_prefix = "search_document: "
 query_prefix = "search_query: "
 max_input_chars = 2000
 `},
-		{name: "mixed-case false with shared server", snippet: "\n[vector]\nEnabled = false\n", listed: true},
-		{name: "dotted false with shared server", snippet: "vector.enabled = false\n", prepend: true, listed: true},
+		{name: "mixed-case false with shared server", snippet: "\n[vector]\nEnabled = false\n", listed: true, wantShared: true},
+		{name: "dotted false with shared server", snippet: "vector.enabled = false\n", prepend: true, listed: true, wantShared: true},
 		{name: "table false with shared built-in choice", snippet: "\n[vector]\nenabled = false\n"},
-		{name: "concurrent false during shared lookup", snippet: "\n[vector]\nenabled = false\n", listed: true, raceSet: true},
+		{name: "concurrent false during shared lookup", snippet: "\n[vector]\nenabled = false\n", listed: true, raceSet: true, wantShared: true},
 		{name: "manual Turn on builtin after mixed-case false", snippet: "\n[vector]\nEnabled = false\n", manual: true, wantEnabled: true},
 		{name: "manual Turn on builtin after explicit false", snippet: "\n[vector]\nenabled = false\n", manual: true, wantEnabled: true},
 		{name: "manual Turn on shared server after explicit false", snippet: "\n[vector]\nenabled = false\n", listed: true, manual: true, wantEnabled: true, wantShared: true, wantModel: "shared-model"},
@@ -1261,19 +1261,32 @@ max_input_chars = 2000
 				endpoint, err := localEmbeddingEndpoint(f.ctx, embedlocal.Options{SkipOllama: true})
 				require.NoError(err)
 				named := embedlocal.Server{URL: endpoint, Model: "shared-model", Dimensions: 768, Apps: []string{sharedServerApp}}
+				patchOnLookup := tc.raceSet
 				f.controller.serverFor = func(app string) (embedlocal.Server, bool, error) {
-					if tc.raceSet {
+					if patchOnLookup {
 						patchConfig(t, f, tc.snippet, false)
+						patchOnLookup = false
 					}
 					return named, tc.listed && app == sharedServerApp, nil
 				}
 				f.controller.choice = func() (bool, error) { return true, nil }
-				f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) { return embedlocal.Status{}, nil }
+				if !tc.manual {
+					f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) { return embedlocal.Status{}, nil }
+				}
 				f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 			}
 			before, _ := os.ReadFile(f.cfg.ConfigFilePath())
 			run := f.controller.Start
 			if tc.manual {
+				if tc.wantShared {
+					status, err := f.controller.Inspect(f.ctx)
+					require.NoError(err)
+					assert.False(status.Enabled)
+					assert.Equal("server", status.Provider)
+					assert.Equal(strings.TrimPrefix(f.endpoint.URL, "http://")+"/v1", status.Server)
+					assert.Zero(status.DownloadBytes)
+					assert.Zero(f.inputs.Load())
+				}
 				run = f.controller.Enable
 			}
 			require.NoError(run(f.ctx, func(api.LocalEmbeddingsStatus) {}))
@@ -1283,7 +1296,11 @@ max_input_chars = 2000
 				status, err := f.controller.Inspect(f.ctx)
 				require.NoError(err)
 				assert.False(status.Enabled)
-				assert.Empty(status.Server)
+				if tc.wantShared {
+					assert.Equal(strings.TrimPrefix(f.endpoint.URL, "http://")+"/v1", status.Server)
+				} else {
+					assert.Empty(status.Server)
+				}
 				for _, mode := range []string{"vector", "hybrid"} {
 					req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=orchard&mode="+mode, nil)
 					req.Header.Set("Authorization", "Bearer owner")

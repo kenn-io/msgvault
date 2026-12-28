@@ -269,15 +269,28 @@ func EditConfigTablesAfter(path, expectedETag string, removes []Edit, edits []Ta
 
 func tableEditsAfter(removes []Edit, edits []TableEdit) func([]byte) ([]byte, error) {
 	return func(content []byte) ([]byte, error) {
-		if len(removes) > 0 {
-			var err error
-			content, err = applyTargetedEdits(content, removes)
-			if err != nil {
-				return nil, err
-			}
+		content, err := applyRemovals(content, removes)
+		if err != nil {
+			return nil, err
 		}
 		return applyTableEdits(content, edits)
 	}
+}
+
+// applyRemovals fails when a removal matches nothing, as with a key inside an
+// inline table, so no caller acts on a setting that is still in the file.
+func applyRemovals(content []byte, removes []Edit) ([]byte, error) {
+	for _, remove := range removes {
+		updated, err := applyTargetedEdits(content, []Edit{remove})
+		if err != nil {
+			return nil, err
+		}
+		if bytes.Equal(updated, content) {
+			return nil, fmt.Errorf("%w: %s", ErrAmbiguousConfigTarget, remove.Key)
+		}
+		content = updated
+	}
+	return content, nil
 }
 
 // PreviewConfigTableEdits validates table edits and returns the candidate without publishing it.

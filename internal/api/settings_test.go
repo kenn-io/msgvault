@@ -35,7 +35,7 @@ import (
 type sharedProviderController struct{ provider string }
 
 func (c sharedProviderController) Inspect(context.Context) (LocalEmbeddingsStatus, error) {
-	return LocalEmbeddingsStatus{Provider: c.provider}, nil
+	return LocalEmbeddingsStatus{Provider: c.provider, Enabled: c.provider == "server"}, nil
 }
 
 func (sharedProviderController) Enable(context.Context, func(LocalEmbeddingsStatus)) error {

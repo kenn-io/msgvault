@@ -837,7 +837,7 @@ func (s *Server) sharedTextProvider(ctx context.Context, saved *config.Config) b
 	if err != nil || saved.Vector.ExplicitlyDisabled() {
 		return false
 	}
-	return status.Provider == "server" || (status.Provider == "builtin" && !saved.Vector.TextProviderConfigured())
+	return status.Provider == "server" && status.Enabled || (status.Provider == "builtin" && !saved.Vector.TextProviderConfigured())
 }
 
 // sharedTextProviderSettings are the settings the shared server supplies.
