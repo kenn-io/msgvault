@@ -6664,7 +6664,10 @@ Run `msgvault agent setup` to install skills and connect the MCP server for Clau
 for structured output, or `--print` to print manual MCP commands.
 
 Setup registers `msgvault mcp`, and the agent starts it with its own
-environment.
+environment. If `MSGVAULT_HOME` is set when you run setup, setup saves that
+folder's full path in the agent's MCP configuration, so the agent opens the same
+archive. After you move the folder, set `MSGVAULT_HOME` to its new path and run
+`msgvault agent setup` again.
 
 ## skills
 
