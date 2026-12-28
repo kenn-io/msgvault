@@ -290,6 +290,9 @@ func (c *localEmbeddingsController) settledSettings(ctx context.Context) (config
 }
 
 func (c *localEmbeddingsController) publishText(ctx context.Context, vf *vectorFeatures, state *invocation, named *embedlocal.Server) error {
+	if vf == nil {
+		return errors.New("vector search features did not initialize")
+	}
 	c.handle.mu.Lock()
 	c.handle.vf = vf
 	c.followed, c.followedURL = "", ""
@@ -298,6 +301,20 @@ func (c *localEmbeddingsController) publishText(ctx context.Context, vf *vectorF
 	}
 	c.handle.mu.Unlock()
 	return publishTextVectorFeatures(ctx, c.store, c.server, c.scheduler, vf, state)
+}
+
+func vectorEnabledRemovalEdits(keys toml.MetaData, nonCanonicalOnly bool) []config.Edit {
+	var removes []config.Edit
+	for _, key := range keys.Keys() {
+		if len(key) != 2 || !strings.EqualFold(key[0], tomlTableVector) || !strings.EqualFold(key[1], "enabled") {
+			continue
+		}
+		if nonCanonicalOnly && key[0] == tomlTableVector && key[1] == "enabled" {
+			continue
+		}
+		removes = append(removes, config.Edit{Key: key[0] + "." + key[1], Remove: true})
+	}
+	return removes
 }
 
 func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.LocalEmbeddingsStatus), startup bool, named *embedlocal.Server) (result error) {
@@ -388,7 +405,17 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	}
 	nextConfig := loaded
 	if len(lane.edits) != 0 {
-		candidate, err := config.PreviewConfigTableEdits(snapshot, lane.edits)
+		baseSnapshot := snapshot
+		if loaded.Vector.ExplicitlyDisabled() {
+			if removes := vectorEnabledRemovalEdits(configKeys, false); len(removes) > 0 {
+				cleaned, err := config.PreviewConfigEdits(snapshot, removes)
+				if err != nil {
+					return err
+				}
+				baseSnapshot = cleaned
+			}
+		}
+		candidate, err := config.PreviewConfigTableEdits(baseSnapshot, lane.edits)
 		if err != nil {
 			return err
 		}
@@ -510,16 +537,20 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		if named != nil {
 			if loaded.Vector.ExplicitlyDisabled() {
 				// The shared server applies while the setting is absent, also after a restart.
-				var removes []config.Edit
-				for _, key := range configKeys.Keys() {
-					if len(key) == 2 && strings.EqualFold(key[0], tomlTableVector) && strings.EqualFold(key[1], "enabled") {
-						removes = append(removes, config.Edit{Key: key[0] + "." + key[1], Remove: true})
-					}
-				}
-				_, editErr = config.EditConfigFile(loaded.ConfigFilePath(), snapshot.ETag, removes)
+				_, editErr = config.EditConfigFile(loaded.ConfigFilePath(), snapshot.ETag, vectorEnabledRemovalEdits(configKeys, false))
 			}
 		} else {
-			_, editErr = config.EditConfigTables(loaded.ConfigFilePath(), snapshot.ETag, lane.edits)
+			etag := snapshot.ETag
+			if loaded.Vector.ExplicitlyDisabled() {
+				if removes := vectorEnabledRemovalEdits(configKeys, true); len(removes) > 0 {
+					var updated config.ConfigFile
+					updated, editErr = config.EditConfigFile(loaded.ConfigFilePath(), etag, removes)
+					etag = updated.ETag
+				}
+			}
+			if editErr == nil {
+				_, editErr = config.EditConfigTables(loaded.ConfigFilePath(), etag, lane.edits)
+			}
 		}
 		if editErr != nil {
 			if live == nil {

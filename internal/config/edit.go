@@ -242,12 +242,25 @@ func ValidateConfigTableEdits(snapshot ConfigFile, edits []TableEdit) error {
 	return err
 }
 
+// PreviewConfigEdits validates targeted key edits and returns the candidate without publishing it.
+func PreviewConfigEdits(snapshot ConfigFile, edits []Edit) (ConfigFile, error) {
+	return previewConfigTransform(snapshot, func(content []byte) ([]byte, error) {
+		return applyTargetedEdits(content, edits)
+	})
+}
+
 // PreviewConfigTableEdits validates table edits and returns the candidate without publishing it.
 func PreviewConfigTableEdits(snapshot ConfigFile, edits []TableEdit) (ConfigFile, error) {
+	return previewConfigTransform(snapshot, func(content []byte) ([]byte, error) {
+		return applyTableEdits(content, edits)
+	})
+}
+
+func previewConfigTransform(snapshot ConfigFile, transform func([]byte) ([]byte, error)) (ConfigFile, error) {
 	if snapshot.LogicalPath == "" || snapshot.Path == "" || snapshot.ETag != configETag(snapshot.Content) {
 		return ConfigFile{}, errors.New("config edit snapshot is invalid")
 	}
-	candidate, err := applyTableEdits(snapshot.Content, edits)
+	candidate, err := transform(snapshot.Content)
 	if err != nil {
 		return ConfigFile{}, err
 	}
