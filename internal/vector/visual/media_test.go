@@ -125,6 +125,34 @@ func TestInspectMediaAnimatedGIFRequiresCapability(t *testing.T) {
 	assert.Equal(ReasonProviderFormatUnsupported, got.Reason)
 }
 
+func TestInspectMediaInlinePhotos(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want EligibilityReason
+	}{
+		{"photo", encodedJPEG(t, 320, 240), ""},
+		{"short side", encodedPNG(t, 239, 400), ReasonEmptyOrExcludedAsset},
+		{"still gif", mediatest.GIF(320, 240, 1), ReasonEmptyOrExcludedAsset},
+		{"animated gif", mediatest.GIF(320, 240, 2), ReasonEmptyOrExcludedAsset},
+		{"video", mediatest.MP4(640, 360, 1250), ReasonEmptyOrExcludedAsset},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			occurrence := occurrenceWithRole(store.AttachmentRoleInline)
+			occurrence.RoleSource = store.AttachmentRoleSourceRawMIMERepair
+			got, err := InspectMedia(t.Context(), memoryOpener{data: tc.data}, occurrence, fullyAuthorizedPolicy())
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.Reason)
+			assert.Equal(t, tc.want == "", got.Eligible)
+		})
+	}
+	remote := occurrenceWithRole(store.AttachmentRoleInline)
+	remote.RoleSource = store.AttachmentRoleSourceImporterSemantics
+	got, err := InspectMedia(t.Context(), memoryOpener{data: encodedPNG(t, 640, 480)}, remote, fullyAuthorizedPolicy())
+	require.NoError(t, err)
+	assert.Equal(t, ReasonRoleIneligible, got.Reason)
+}
+
 func TestInspectMediaStableExclusions(t *testing.T) {
 	pngData := encodedPNG(t, 2, 2)
 	tests := []struct {

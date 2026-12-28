@@ -41,10 +41,10 @@ type VisualCandidate struct {
 }
 
 type VisualCandidateCounts struct {
-	StandaloneOccurrences  int64
-	UnknownRoleOccurrences int64
-	IneligibleOccurrences  int64
-	UnavailableOccurrences int64
+	EligibleRoleOccurrences int64
+	UnknownRoleOccurrences  int64
+	IneligibleOccurrences   int64
+	UnavailableOccurrences  int64
 }
 
 type VisualCandidatePage struct {
@@ -64,9 +64,9 @@ type VisualMessageContext struct {
 	ContentStamp string
 }
 
-// ListVisualCandidates returns source-authoritative standalone owners for a
+// ListVisualCandidates returns source-authoritative owners for a
 // bounded message page. A hash match never reaches a different message, and
-// the lowest attachment ID is the deterministic representative occurrence.
+// standalone occurrences take precedence over inline copies, then lowest ID wins.
 func (s *Store) ListVisualCandidates(
 	ctx context.Context,
 	filter VisualCandidateFilter,
@@ -97,7 +97,7 @@ func (s *Store) ListVisualCandidates(
 		JOIN messages m ON m.id = a.message_id
 		WHERE a.message_id IN (`+strings.Join(placeholders, ",")+`)
 		  AND `+(LiveMessagesWhere("m", true)+" AND "+FullMessageWhere("m"))+`
-		ORDER BY a.message_id, a.id`), args...)
+		ORDER BY a.message_id, (a.attachment_role = 'standalone') DESC, a.id`), args...)
 	if err != nil {
 		return VisualCandidatePage{}, fmt.Errorf("list visual candidate occurrences: %w", err)
 	}
@@ -116,15 +116,15 @@ func (s *Store) ListVisualCandidates(
 		); err != nil {
 			return VisualCandidatePage{}, fmt.Errorf("scan visual candidate occurrence: %w", err)
 		}
-		if candidate.Role == AttachmentRoleUnknown || !authoritativeVisualRoleSource(candidate.RoleSource) {
+		if candidate.Role == AttachmentRoleUnknown || !AuthoritativeVisualRoleSource(candidate.RoleSource) {
 			page.Counts.UnknownRoleOccurrences++
 			continue
 		}
-		if candidate.Role != AttachmentRoleStandalone {
+		if !EligibleVisualRole(candidate.Role, candidate.RoleSource) {
 			page.Counts.IneligibleOccurrences++
 			continue
 		}
-		page.Counts.StandaloneOccurrences++
+		page.Counts.EligibleRoleOccurrences++
 		hash, ok := canonicalVisualBlobHash(contentHash, storagePath)
 		if !ok {
 			page.Counts.UnavailableOccurrences++

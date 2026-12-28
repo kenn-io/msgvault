@@ -872,11 +872,12 @@ func newVisualRuntime(
 	mediaPolicy.AuthorizedCapabilities = eligibleVisualCapabilities(
 		provider.AuthorizedCapabilities(), !vecCfg.Multimodal.UsesKit() && vecCfg.Multimodal.MaxContextChars > 0)
 	consumerKey := "visual/" + fingerprint
-	if provider.PolicyFingerprint() != "" {
-		// A changed capability manifest re-opens reconciliation so every
+	policyFingerprint := vecCfg.MultimodalPolicyFingerprint(provider.PolicyFingerprint())
+	if policyFingerprint != "" {
+		// A changed upload policy re-opens reconciliation so every
 		// candidate is re-evaluated under the new upload authority.
 		if _, err := mainStore.SyncVisualGenerationCapabilityFingerprint(
-			ctx, generation.ID, consumerKey, provider.PolicyFingerprint()); err != nil {
+			ctx, generation.ID, consumerKey, policyFingerprint); err != nil {
 			return nil, err
 		}
 	}
@@ -914,7 +915,7 @@ func newVisualRuntime(
 	if err != nil {
 		return nil, err
 	}
-	return &visualFeatures{Archive: mainStore, Backend: visualBackend, Provider: provider, Reconciler: reconciler, Worker: worker, Generation: generation, PolicyFingerprint: provider.PolicyFingerprint(), ScopeCheck: scopeCheck}, nil
+	return &visualFeatures{Archive: mainStore, Backend: visualBackend, Provider: provider, Reconciler: reconciler, Worker: worker, Generation: generation, PolicyFingerprint: policyFingerprint, ScopeCheck: scopeCheck}, nil
 }
 
 // visualScopeCheck re-resolves the configured multimodal account scope and

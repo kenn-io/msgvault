@@ -282,6 +282,7 @@ func setupVisualConsent(ctx context.Context, cfg *config.Config, st *store.Store
 			return false
 		}
 	}
+	policyFingerprint = vecCfg.MultimodalPolicyFingerprint(policyFingerprint)
 	fingerprint := vecCfg.MultimodalGenerationFingerprint()
 	for _, read := range []func(context.Context) (store.VisualGeneration, error){st.ActiveVisualGeneration, st.BuildingVisualGeneration} {
 		generation, err := read(ctx)

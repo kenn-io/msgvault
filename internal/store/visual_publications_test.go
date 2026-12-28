@@ -156,6 +156,35 @@ func TestEnsureVisualGenerationRestartsRetiredPolicyWithoutConsent(t *testing.T)
 	assertions.False(restarted.Consented)
 }
 
+func TestVisualInlinePublicationLifecycle(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	generation := createVisualGeneration(t, f)
+	owner, id, _ := createVisualOwner(t, f, "inline-photo")
+	_, err := f.Store.DB().ExecContext(ctx, f.Store.Rebind(
+		`UPDATE attachments SET attachment_role='inline', role_source='mime_disposition' WHERE id=?`), id)
+	require.NoError(t, err)
+	fence, err := f.Store.AttachmentChangeHighWater(ctx)
+	require.NoError(t, err)
+	claim := claimVisualOwner(t, f, generation.ID, owner, "revision-1", fence)
+	token, err := f.Store.PrepareVisualPublication(ctx, store.PreparedVisualPublication{
+		Claim: claim, RepresentativeAttachmentID: id,
+		Role: store.AttachmentRoleInline, RoleSource: store.AttachmentRoleSourceMIMEDisposition,
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.Store.CheckConversationPolicyVisualTokensTx(ctx, f.Store.DB(), []string{token}))
+	require.NoError(t, f.Store.CommitVisualPublication(ctx, claim, token))
+	current, err := f.Store.VisualPolicyTokensCurrent(ctx, nil, []store.VisualPolicyToken{{GenerationID: generation.ID, Token: token}})
+	require.NoError(t, err)
+	assert.True(t, current[token])
+	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(`UPDATE attachments SET width=320 WHERE id=?`), id)
+	require.NoError(t, err)
+	assertVisualPublicationState(t, f, generation.ID, owner, store.VisualPublicationStale)
+	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(`DELETE FROM attachments WHERE id=?`), id)
+	require.NoError(t, err)
+	assertVisualPublicationState(t, f, generation.ID, owner, store.VisualPublicationTombstoned)
+}
+
 func TestVisualSourceInvalidationIsSynchronous(t *testing.T) {
 	t.Run("attachment metadata change marks current publication stale", func(t *testing.T) {
 		f := storetest.New(t)

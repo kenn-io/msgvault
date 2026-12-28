@@ -336,7 +336,7 @@ func requireVisualConsent(ctx context.Context, vf *visualFeatures) error {
 		return errors.New("visual generation requires explicit hosted-processing consent")
 	}
 	if generation.ConsentPolicyFingerprint != vf.PolicyFingerprint {
-		return errors.New("recorded consent covers a different capability manifest; run `msgvault multimodal build --yes` to consent to the manifest in force")
+		return errors.New("recorded consent does not cover all media this build sends; run `msgvault multimodal build --yes` to continue")
 	}
 	return nil
 }

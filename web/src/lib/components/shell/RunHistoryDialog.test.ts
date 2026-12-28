@@ -114,8 +114,8 @@ describe('Past runs', () => {
     await readStatus.mock.results[0].value;
     readStatus.mockRestore();
     await tick();
-    await vi.waitFor(() => expect(screen.queryByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.') !== null).toBe(warned));
-    if (warned) expect(screen.getByRole('button', { name: 'Build visual index', description: 'Sends attachments to your search provider. With Voyage, also sends part of the message text.' })).toBe(button);
+    await vi.waitFor(() => expect(screen.queryByText('Sends attachments, including photos in email bodies, to your search provider. With Voyage, also sends part of the message text.') !== null).toBe(warned));
+    if (warned) expect(screen.getByRole('button', { name: 'Build visual index', description: 'Sends attachments, including photos in email bodies, to your search provider. With Voyage, also sends part of the message text.' })).toBe(button);
     else expect(screen.getByRole('button', { name: 'Build visual index', description: 'Downloads any missing photo models (about 650\u00a0MB).' })).toBe(button);
     await fireEvent.click(button);
     await vi.waitFor(() => expect(body).toEqual({ consent: warned }));
