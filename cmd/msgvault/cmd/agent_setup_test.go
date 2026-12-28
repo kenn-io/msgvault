@@ -28,8 +28,14 @@ func TestAgentSetupOnlyCodexRecordsEnvironment(t *testing.T) {
 	setTestHome(t, home)
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("GEMINI_CLI_HOME", home)
-	t.Setenv("MSGVAULT_REMOTE_URL", "https://archive.example.com")
-	t.Setenv("MSGVAULT_REMOTE_API_KEY_ENV", "ARCHIVE_TOKEN")
+	remoteVars := []string{
+		"MSGVAULT_REMOTE_URL", "MSGVAULT_REMOTE_ALLOW_INSECURE",
+		"MSGVAULT_REMOTE_API_KEY", "MSGVAULT_REMOTE_API_KEY_FILE", "MSGVAULT_REMOTE_API_KEY_ENV",
+	}
+	for _, name := range remoteVars {
+		t.Setenv(name, "")
+		require.NoError(t, os.Unsetenv(name))
+	}
 	t.Setenv("ARCHIVE_TOKEN", "example-secret")
 	t.Chdir(t.TempDir())
 	cwd, err := os.Getwd()
@@ -37,10 +43,12 @@ func TestAgentSetupOnlyCodexRecordsEnvironment(t *testing.T) {
 	for _, tc := range []struct {
 		name, value string
 		want        map[string]string
+		keySource   string
 	}{
-		{"default", "", nil},
-		{"relative", "mail", map[string]string{"MSGVAULT_HOME": filepath.Join(cwd, "mail")}},
-		{"tilde", "~/my mail", map[string]string{"MSGVAULT_HOME": filepath.Join(home, "my mail")}},
+		{name: "default"},
+		{name: "relative", value: "mail", want: map[string]string{"MSGVAULT_HOME": filepath.Join(cwd, "mail")}, keySource: "env"},
+		{name: "tilde", value: "~/my mail", want: map[string]string{"MSGVAULT_HOME": filepath.Join(home, "my mail")}, keySource: "env"},
+		{name: "remote key from config", keySource: "config"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			claude := t.TempDir()
@@ -48,6 +56,18 @@ func TestAgentSetupOnlyCodexRecordsEnvironment(t *testing.T) {
 			codex := t.TempDir()
 			t.Setenv("CODEX_HOME", codex)
 			t.Setenv("MSGVAULT_HOME", tc.value)
+			var wantVars []string
+			if tc.keySource != "" {
+				t.Setenv("MSGVAULT_REMOTE_URL", "https://archive.example.com")
+				if tc.keySource == "config" {
+					dir := filepath.Join(home, ".msgvault")
+					require.NoError(t, os.MkdirAll(dir, 0o700))
+					require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[remote]\napi_key_env = \"ARCHIVE_TOKEN\"\n"), 0o600))
+				} else {
+					t.Setenv("MSGVAULT_REMOTE_API_KEY_ENV", "ARCHIVE_TOKEN")
+				}
+				wantVars = append(remoteVars, "ARCHIVE_TOKEN")
+			}
 			opts := agentsetup.Options{Agents: []string{"claude", "codex", "gemini"}, SetupCommand: "msgvault agent setup", Items: agentSetupItems}
 			_, err := agentsetup.Run(t.Context(), opts)
 			require.NoError(t, err)
@@ -63,11 +83,7 @@ func TestAgentSetupOnlyCodexRecordsEnvironment(t *testing.T) {
 			require.Contains(t, cfg.Servers, "msgvault")
 			assert.Equal(t, tc.want, cfg.Servers["msgvault"].Env)
 
-			assert.ElementsMatch(t, []string{
-				"MSGVAULT_REMOTE_URL", "MSGVAULT_REMOTE_ALLOW_INSECURE",
-				"MSGVAULT_REMOTE_API_KEY", "MSGVAULT_REMOTE_API_KEY_FILE", "MSGVAULT_REMOTE_API_KEY_ENV",
-				"ARCHIVE_TOKEN",
-			}, cfg.Servers["msgvault"].EnvVars)
+			assert.ElementsMatch(t, wantVars, cfg.Servers["msgvault"].EnvVars)
 
 			for _, path := range []string{filepath.Join(claude, ".claude.json"), filepath.Join(home, ".gemini", "settings.json")} {
 				data, err := os.ReadFile(path)

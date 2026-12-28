@@ -6687,6 +6687,8 @@ also forwards the variable it names. Run setup again if that name changes.
 When you open Codex from a desktop icon, it doesn't inherit your shell
 variables. Configure the server and key in the
 [`[remote]` section of config.toml](configuration.md#remote) instead.
+Use `api_key` or `api_key_file` there. With `api_key_env`, Codex still needs
+the shell variable that holds the key.
 
 If any listed variable is set, even to an empty string, `--print` explains
 why it can't print a Codex command: `codex mcp add` can't forward variables
