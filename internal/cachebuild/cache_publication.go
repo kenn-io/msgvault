@@ -309,7 +309,7 @@ func syncStagedMoveContents(source string) error {
 // Flush each directory up to the analytics root once before committing the
 // marker. An append can create messages/year=2026, so its entry in messages
 // must reach disk too.
-func syncDestinationParents(moves []cachePublishMove, analyticsDir string) error {
+func syncDestinationParents(moves []cachePublishMove, analyticsDir string, flushLimit int) error {
 	root := filepath.Clean(analyticsDir)
 	directories := make(map[string]bool)
 	for _, move := range moves {
@@ -321,6 +321,7 @@ func syncDestinationParents(moves []cachePublishMove, analyticsDir string) error
 		}
 	}
 	var flushes errgroup.Group
+	flushes.SetLimit(flushLimit)
 	for dir := range directories {
 		flushes.Go(func() error { return atomicfile.SyncDir(dir) })
 	}
@@ -360,7 +361,10 @@ func publishCacheWithBeforeMarker(
 	// Rename publishes names, not contents: without flushing the staged
 	// files first, a crash after publication could commit a marker that
 	// references parquet files whose pages never reached disk.
+	// Bound open files by dataset count, even when an append spans many years.
+	flushLimit := len(plan.datasets())
 	var flushes errgroup.Group
+	flushes.SetLimit(flushLimit)
 	for _, move := range moves {
 		flushes.Go(func() error {
 			if err := syncStagedMoveContents(move.source); err != nil {
@@ -432,7 +436,7 @@ func publishCacheWithBeforeMarker(
 			}
 		}
 	}
-	if err := syncDestinationParents(moves, analyticsDir); err != nil {
+	if err := syncDestinationParents(moves, analyticsDir, flushLimit); err != nil {
 		return fmt.Errorf("sync published cache datasets: %w", err)
 	}
 	if beforeMarker != nil {
