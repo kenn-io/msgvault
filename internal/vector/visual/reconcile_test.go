@@ -57,6 +57,7 @@ func TestFullReconcileClaimsExactRevisionAndCompletesBaseline(t *testing.T) {
 
 type optInOpener struct {
 	StreamOpener
+
 	optIn func()
 }
 
