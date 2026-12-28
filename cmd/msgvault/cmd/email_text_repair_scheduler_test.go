@@ -3,6 +3,10 @@ package cmd
 import (
 	"context"
 	"database/sql"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -11,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/api/idletrack"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
@@ -63,26 +68,36 @@ func TestEmailTextRepairSchedulerResumesWithoutExtendingIdleTimeout(t *testing.T
 }
 
 func TestEmailTextRepairSchedulerRebuildsMergedMail(t *testing.T) {
-	require := require.New(t)
-	f := storetest.New(t)
-	id := f.CreateMessage("imported")
-	require.NoError(f.Store.UpsertMessageRaw(id, []byte("Subject: archived\r\n\r\nrepaired")))
-	require.NoError(f.Store.UpsertMessageBody(id, sql.NullString{String: "old", Valid: true}, sql.NullString{}))
-	dest, err := f.Store.GetOrCreateSource(f.Source.SourceType, "live@example.net")
-	require.NoError(err)
-	rederive.Heal(t.Context(), testDiscardLogger(), f.Store, dest)
-	_, err = f.Store.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: f.Source.ID, IntoSourceID: dest.ID})
-	require.NoError(err)
+	for _, label := range []string{"mbox", sourceTypeDiscord} {
+		t.Run(label, func(t *testing.T) {
+			require := require.New(t)
+			f := storetest.New(t)
+			path := filepath.Join(t.TempDir(), "archive.mbox")
+			mail := "From sender@example.net Mon Jan 1 00:00:00 2024\nMessage-ID: <one@example.net>\nSubject: archived\n\nrepaired\n"
+			require.NoError(os.WriteFile(path, []byte(mail), 0o600))
+			summary, err := importer.ImportMbox(t.Context(), f.Store, path, importer.MboxImportOptions{SourceType: label, Identifier: "old@example.net"})
+			require.NoError(err)
+			item, err := f.Store.ScanArchivedEmailContext(t.Context(), summary.SourceID, 0, math.MaxInt64)
+			require.NoError(err)
+			require.NotNil(item)
+			require.NoError(f.Store.UpsertMessageBody(item.MessageID, sql.NullString{String: "old", Valid: true}, sql.NullString{}))
+			dest, err := f.Store.GetOrCreateSource(label, "live@example.net")
+			require.NoError(err)
+			rederive.Heal(t.Context(), testDiscardLogger(), f.Store, dest)
+			_, err = f.Store.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: summary.SourceID, IntoSourceID: dest.ID})
+			require.NoError(err)
 
-	cfg := testConfigValue()
-	cfg.Analytics.AutoBuildCache = false
-	sched, media := newServeSchedulers(nil, testDiscardLogger(), nil, nil, nil)
-	t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
-	require.NoError(registerEmailTextRepairJob(sched, f.Store, testInvocationWithConfig(cfg)))
-	require.NoError(sched.TriggerJob(emailTextRepairJobName))
-	body, err := f.Store.GetMessageBodyText(t.Context(), id)
-	require.NoError(err)
-	assert.Equal(t, "repaired", body)
+			cfg := testConfigValue()
+			cfg.Analytics.AutoBuildCache = false
+			sched, media := newServeSchedulers(nil, testDiscardLogger(), nil, nil, nil)
+			t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
+			require.NoError(registerEmailTextRepairJob(sched, f.Store, testInvocationWithConfig(cfg)))
+			require.NoError(sched.TriggerJob(emailTextRepairJobName))
+			body, err := f.Store.GetMessageBodyText(t.Context(), item.MessageID)
+			require.NoError(err)
+			assert.Equal(t, "repaired", strings.TrimSpace(body))
+		})
+	}
 }
 
 func TestEmailTextRepairSchedulerYieldsToSync(t *testing.T) {

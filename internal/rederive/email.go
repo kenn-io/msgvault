@@ -121,6 +121,8 @@ func retryEmail(ctx context.Context, w *emailWalk) (*Summary, error) {
 }
 
 // scan repairs each retained MIME row with afterID < id <= throughID.
+// Finish the current row and record any failure before honoring cancellation,
+// or a message slower than the job budget would block every later message.
 func (w *emailWalk) scan(ctx context.Context, afterID, throughID int64) error {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -133,9 +135,9 @@ func (w *emailWalk) scan(ctx context.Context, afterID, throughID int64) error {
 		if item == nil {
 			return ctx.Err()
 		}
-		failed, err := w.repairRow(ctx, item)
+		failed, err := w.repairRow(context.WithoutCancel(ctx), item)
 		if err == nil && failed {
-			err = w.record(ctx, item.MessageID)
+			err = w.record(context.WithoutCancel(ctx), item.MessageID)
 		}
 		if err != nil {
 			return err

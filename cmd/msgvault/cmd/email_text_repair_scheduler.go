@@ -23,9 +23,6 @@ func registerEmailTextRepairJob(sched *scheduler.Scheduler, st *store.Store, sta
 				return err
 			}
 			for _, src := range sources {
-				if _, _, ok := rederive.Lookup(src.SourceType); ok {
-					continue // These importers run all their own passes.
-				}
 				if !rederive.HealEmailText(ctx, state.logger, st, src) {
 					continue
 				}
