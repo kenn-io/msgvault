@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go.kenn.io/msgvault/internal/api/idletrack"
 	"io"
 	"log/slog"
 	"net"
@@ -27,12 +26,15 @@ import (
 	"testing/synctest"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/idletrack"
+
 	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/inlinecache"
 	"go.kenn.io/msgvault/internal/apiprotocol"
@@ -8651,7 +8653,7 @@ func TestHandleQuery_EngineUnavailable503(t *testing.T) {
 
 			w := postExploreJSON(t, srv, "/api/v1/query", `{"sql":"SELECT 1"}`)
 			require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
-			resp := decodeErrorEnvelope(t, w)
+			resp := apitest.DecodeErrorEnvelope(t, w)
 			assert.Equal(t, "engine_unavailable", resp.Error)
 			assert.Equal(t, tc.message, resp.Message)
 		})

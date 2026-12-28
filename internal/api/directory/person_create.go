@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"context"
@@ -15,8 +15,8 @@ type StandalonePersonStore interface {
 	CreateStandalonePersonContext(ctx context.Context, input store.PersonCreateInput) (*store.Person, error)
 }
 
-func registerStandalonePersonRoute(api huma.API) {
-	op := rawAPIV1Operation("createStandalonePerson", http.MethodPost, "/people/create",
+func (resolve Routes) RegisterStandalonePersonRoute(api huma.API) {
+	op := apiwire.NewOperation("createStandalonePerson", http.MethodPost, "/people/create",
 		"Create a person without message participants")
 	op.Description = "Creates a durable profile with a new vCard UID and user-curated contact data. " +
 		"With if_exists=return, returns a single matching person without updating it; otherwise refuses existing contacts. " +
@@ -27,17 +27,17 @@ func registerStandalonePersonRoute(api huma.API) {
 	addPersonETagHeader(op.Responses[apiwire.HTTPStatusKey(http.StatusCreated)])
 	apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
 	op.Responses[apiwire.HTTPStatusKey(http.StatusConflict)] = apiwire.JSONResponsesFor[PersonCreateErrorResponse](api, http.StatusConflict)[apiwire.HTTPStatusKey(http.StatusConflict)]
-	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleCreateStandalonePerson))
+	apiwire.RegisterRawRoute(api, op, resolve.bind((*Handler).handleCreateStandalonePerson))
 }
 
-func (s *Server) handleCreateStandalonePerson(w http.ResponseWriter, r *http.Request) {
-	creator, ok := s.store.(StandalonePersonStore)
+func (s *Handler) handleCreateStandalonePerson(w http.ResponseWriter, r *http.Request) {
+	creator, ok := s.Store.(StandalonePersonStore)
 	if !ok {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "person_profiles_unavailable", "Person creation is unavailable")
 		return
 	}
 	var input store.PersonCreateInput
-	if !decodePersonRequest(w, r, &input) {
+	if !DecodePersonRequest(w, r, &input) {
 		return
 	}
 	person, err := creator.CreateStandalonePersonContext(r.Context(), input)

@@ -35,7 +35,7 @@ func registerDeliveryPolicyRoutes(api huma.API) {
 }
 
 func decodeDeliveryPolicyRequest(w http.ResponseWriter, r *http.Request, target any) bool {
-	fields, ok := decodeEntityRequestFields(w, r, target, "delivery policy")
+	fields, ok := apiwire.DecodeEntityRequestFields(w, r, target, "delivery policy")
 	if !ok {
 		return false
 	}

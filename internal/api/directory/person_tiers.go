@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"context"
@@ -21,22 +21,22 @@ type PersonTierStore interface {
 
 var _ PersonTierStore = (*store.Store)(nil)
 
-func registerPersonTierRoutes(api huma.API) {
-	preview := rawAPIV1Operation("previewPersonTiers", http.MethodGet,
+func (resolve Routes) RegisterPersonTierRoutes(api huma.API) {
+	preview := apiwire.NewOperation("previewPersonTiers", http.MethodGet,
 		"/people/tiers", "List saved people in tier 1 or 2")
 	preview.Responses = apiwire.JSONResponsesFor[store.PersonTierPreview](api)
 	apiwire.AddErrorResponses(api, preview.Responses, http.StatusConflict, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, preview, withServer((*Server).handlePreviewPersonTiers))
+	apiwire.RegisterRawRoute(api, preview, resolve.bind((*Handler).handlePreviewPersonTiers))
 
-	explain := rawAPIV1Operation("explainPersonTier", http.MethodGet,
+	explain := apiwire.NewOperation("explainPersonTier", http.MethodGet,
 		"/people/{id}/tier", "Show every count behind one person's tier")
-	addPersonIDParameter(&explain)
+	AddPersonIDParameter(&explain)
 	explain.Responses = apiwire.JSONResponsesFor[store.PersonTierExplanation](api)
 	apiwire.AddErrorResponses(api, explain.Responses, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, explain, withServer((*Server).handleExplainPersonTier))
+	apiwire.RegisterRawRoute(api, explain, resolve.bind((*Handler).handleExplainPersonTier))
 }
 
-func (s *Server) handlePreviewPersonTiers(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handlePreviewPersonTiers(w http.ResponseWriter, r *http.Request) {
 	tiers, options, ok := s.personTierRequest(w)
 	if !ok {
 		return
@@ -50,8 +50,8 @@ func (s *Server) handlePreviewPersonTiers(w http.ResponseWriter, r *http.Request
 	apiwire.WriteJSON(w, http.StatusOK, preview)
 }
 
-func (s *Server) handleExplainPersonTier(w http.ResponseWriter, r *http.Request) {
-	personID, ok := personProfileID(w, r)
+func (s *Handler) handleExplainPersonTier(w http.ResponseWriter, r *http.Request) {
+	personID, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
@@ -71,9 +71,9 @@ func (s *Server) handleExplainPersonTier(w http.ResponseWriter, r *http.Request)
 // personTierRequest reads [people.tiers] and [activity] from the config file
 // as it is now, the same settings a proxied "person tiers" command loads, so
 // the HTTP and CLI answers agree after the owner edits thresholds.
-func (s *Server) personTierRequest(w http.ResponseWriter) (PersonTierStore, store.PersonTierOptions, bool) {
-	tiers, ok := s.store.(PersonTierStore)
-	if !ok || s.cfg == nil {
+func (s *Handler) personTierRequest(w http.ResponseWriter) (PersonTierStore, store.PersonTierOptions, bool) {
+	tiers, ok := s.Store.(PersonTierStore)
+	if !ok || s.Config == nil {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "person_tiers_unavailable", "Person tiers are unavailable")
 		return nil, store.PersonTierOptions{}, false
 	}
@@ -94,22 +94,22 @@ func (s *Server) personTierRequest(w http.ResponseWriter) (PersonTierStore, stor
 	}, true
 }
 
-func (s *Server) currentPersonTierConfig() (*config.Config, error) {
-	snapshot, err := config.ReadConfigFile(s.cfg.ConfigFilePath())
+func (s *Handler) currentPersonTierConfig() (*config.Config, error) {
+	snapshot, err := config.ReadConfigFile(s.Config.ConfigFilePath())
 	if err != nil {
 		return nil, fmt.Errorf("read config for person tiers: %w", err)
 	}
 	if !snapshot.Exists {
-		return s.cfg, nil
+		return s.Config, nil
 	}
-	loaded, err := config.LoadClientConfigFile(snapshot, s.cfg.HomeDir)
+	loaded, err := config.LoadClientConfigFile(snapshot, s.Config.HomeDir)
 	if err != nil {
 		return nil, fmt.Errorf("load config for person tiers: %w", err)
 	}
 	return loaded, nil
 }
 
-func (s *Server) writePersonTierError(w http.ResponseWriter, err error) {
+func (s *Handler) writePersonTierError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrPersonTierRebuilding):
 		apiwire.WriteError(w, http.StatusConflict, "activity_projection_rebuilding", err.Error())

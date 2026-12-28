@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"crypto/sha256"
@@ -16,12 +16,12 @@ import (
 )
 
 const (
-	idempotencyKeyHeaderName       = "Idempotency-Key"
-	newPersonETagOpenAPIHeaderName = "X-New-Person-ETag"
+	IdempotencyKeyHeaderName       = "Idempotency-Key"
+	NewPersonETagOpenAPIHeaderName = "X-New-Person-ETag"
 	apiPersonMergeActor            = "user"
 )
 
-var newPersonETagHeaderName = http.CanonicalHeaderKey(newPersonETagOpenAPIHeaderName)
+var NewPersonETagHeaderName = http.CanonicalHeaderKey(NewPersonETagOpenAPIHeaderName)
 
 type MergePersonRequest struct {
 	AbsorbedPersonID int64 `json:"absorbed_person_id"`
@@ -54,25 +54,25 @@ type PersonMergeProfile struct {
 	ETag   string       `json:"etag"`
 }
 
-func registerPersonMergeRoutes(api huma.API) {
-	merge := rawAPIV1Operation("mergePersons", http.MethodPost, "/people/{id}/merge",
+func (resolve Routes) RegisterPersonMergeRoutes(api huma.API) {
+	merge := apiwire.NewOperation("mergePersons", http.MethodPost, "/people/{id}/merge",
 		"Merge one durable person profile into another")
-	addPersonIDParameter(&merge)
+	AddPersonIDParameter(&merge)
 	addPersonMergeIfMatchParameter(&merge)
-	addIdempotencyKeyParameter(&merge)
+	AddIdempotencyKeyParameter(&merge)
 	merge.RequestBody = apiwire.JSONRequestBodyFor[MergePersonRequest](api)
 	merge.Responses = apiwire.JSONResponsesFor[store.PersonMergeResult](api)
 	addPersonETagHeader(merge.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
 	apiwire.AddErrorResponses(api, merge.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusPreconditionRequired, http.StatusInternalServerError,
 		http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, merge, withServer((*Server).handleMergePersons))
+	apiwire.RegisterRawRoute(api, merge, resolve.bind((*Handler).handleMergePersons))
 
-	split := rawAPIV1Operation("splitPersonMerge", http.MethodPost, "/people/{id}/split",
+	split := apiwire.NewOperation("splitPersonMerge", http.MethodPost, "/people/{id}/split",
 		"Split absorbed participant lineage into a new person")
-	addPersonIDParameter(&split)
+	AddPersonIDParameter(&split)
 	addPersonIfMatchParameter(&split)
-	addIdempotencyKeyParameter(&split)
+	AddIdempotencyKeyParameter(&split)
 	split.RequestBody = apiwire.JSONRequestBodyFor[SplitPersonRequest](api)
 	split.Responses = apiwire.JSONResponsesFor[store.PersonSplitResult](api)
 	addPersonETagHeader(split.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
@@ -80,37 +80,37 @@ func registerPersonMergeRoutes(api huma.API) {
 	apiwire.AddErrorResponses(api, split.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusPreconditionRequired, http.StatusInternalServerError,
 		http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, split, withServer((*Server).handleSplitPersonMerge))
+	apiwire.RegisterRawRoute(api, split, resolve.bind((*Handler).handleSplitPersonMerge))
 
-	list := rawAPIV1Operation("listPersonMerges", http.MethodGet, "/people/{id}/merges",
+	list := apiwire.NewOperation("listPersonMerges", http.MethodGet, "/people/{id}/merges",
 		"List merge history for a durable person")
-	addPersonIDParameter(&list)
+	AddPersonIDParameter(&list)
 	list.Parameters = append(list.Parameters,
 		apiwire.QueryIntegerParam("limit", "Maximum results"),
 		apiwire.QueryIntegerParam("offset", "Results to skip"))
 	list.Responses = apiwire.JSONResponsesFor[PersonMergesResponse](api)
 	apiwire.AddErrorResponses(api, list.Responses, http.StatusNotFound, http.StatusInternalServerError,
 		http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListPersonMerges))
+	apiwire.RegisterRawRoute(api, list, resolve.bind((*Handler).handleListPersonMerges))
 
-	detail := rawAPIV1Operation("getPersonMerge", http.MethodGet, "/person-merges/{merge_id}",
+	detail := apiwire.NewOperation("getPersonMerge", http.MethodGet, "/person-merges/{merge_id}",
 		"Inspect one durable person merge")
 	addMergeIDParameter(&detail)
 	detail.Responses = apiwire.JSONResponsesFor[store.PersonMergeDetail](api)
 	apiwire.AddErrorResponses(api, detail.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusInternalServerError, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, detail, withServer((*Server).handleGetPersonMerge))
+	apiwire.RegisterRawRoute(api, detail, resolve.bind((*Handler).handleGetPersonMerge))
 
-	snapshot := rawAPIV1Operation("getPersonMergeSnapshot", http.MethodGet,
+	snapshot := apiwire.NewOperation("getPersonMergeSnapshot", http.MethodGet,
 		"/person-merges/{merge_id}/snapshot", "Read and verify one person merge snapshot")
 	addMergeIDParameter(&snapshot)
 	snapshot.Responses = apiwire.JSONResponsesFor[store.PersonMergeSnapshotResponse](api)
 	addNoStoreHeader(snapshot.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
 	apiwire.AddErrorResponses(api, snapshot.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusInternalServerError, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, snapshot, withServer((*Server).handleGetPersonMergeSnapshot))
+	apiwire.RegisterRawRoute(api, snapshot, resolve.bind((*Handler).handleGetPersonMergeSnapshot))
 
-	decision := rawAPIV1Operation("decidePersonMergeCandidate", http.MethodPost,
+	decision := apiwire.NewOperation("decidePersonMergeCandidate", http.MethodPost,
 		"/person-merge-candidates/{candidate_id}/decision",
 		"Accept or reject a person merge attribute candidate")
 	addCandidateIDParameter(&decision)
@@ -121,20 +121,20 @@ func registerPersonMergeRoutes(api huma.API) {
 	apiwire.AddErrorResponses(api, decision.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusPreconditionRequired, http.StatusInternalServerError,
 		http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, decision, withServer((*Server).handleDecidePersonMergeCandidate))
+	apiwire.RegisterRawRoute(api, decision, resolve.bind((*Handler).handleDecidePersonMergeCandidate))
 }
 
-func (s *Server) handleMergePersons(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleMergePersons(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileStore(w)
 	if !ok {
 		return
 	}
-	survivorID, ok := personProfileID(w, r)
+	survivorID, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
 	var body MergePersonRequest
-	if !decodeEntityRequest(w, r, &body, "person merge") {
+	if !apiwire.DecodeEntityRequest(w, r, &body, "person merge") {
 		return
 	}
 	if body.AbsorbedPersonID <= 0 || body.AbsorbedPersonID == survivorID {
@@ -146,7 +146,7 @@ func (s *Server) handleMergePersons(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	idempotencyKey, ok := personOperationIdempotencyKey(w, r)
+	idempotencyKey, ok := PersonOperationIdempotencyKey(w, r)
 	if !ok {
 		return
 	}
@@ -165,30 +165,30 @@ func (s *Server) handleMergePersons(w http.ResponseWriter, r *http.Request) {
 		s.writePersonMergeError(w, err)
 		return
 	}
-	result.CacheState = s.refreshIdentityCacheState(r.Context())
-	w.Header().Set(apiwire.ETagHeaderName, personETag(result.Person))
+	result.CacheState = s.RefreshIdentityCache(r.Context())
+	w.Header().Set(apiwire.ETagHeaderName, PersonETag(result.Person))
 	w.Header().Set("Cache-Control", "no-store")
 	apiwire.WriteJSON(w, http.StatusOK, result)
 }
 
-func (s *Server) handleSplitPersonMerge(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleSplitPersonMerge(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileStore(w)
 	if !ok {
 		return
 	}
-	sourceID, ok := personProfileID(w, r)
+	sourceID, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
 	var body SplitPersonRequest
-	if !decodeEntityRequest(w, r, &body, "person split") {
+	if !apiwire.DecodeEntityRequest(w, r, &body, "person split") {
 		return
 	}
 	revision, ok := personIfMatch(w, r, sourceID)
 	if !ok {
 		return
 	}
-	idempotencyKey, ok := personOperationIdempotencyKey(w, r)
+	idempotencyKey, ok := PersonOperationIdempotencyKey(w, r)
 	if !ok {
 		return
 	}
@@ -201,19 +201,19 @@ func (s *Server) handleSplitPersonMerge(w http.ResponseWriter, r *http.Request) 
 		s.writePersonMergeError(w, err)
 		return
 	}
-	result.CacheState = s.refreshIdentityCacheState(r.Context())
-	w.Header().Set(apiwire.ETagHeaderName, personETag(result.SourcePerson))
-	w.Header().Set(newPersonETagHeaderName, personETag(result.NewPerson))
+	result.CacheState = s.RefreshIdentityCache(r.Context())
+	w.Header().Set(apiwire.ETagHeaderName, PersonETag(result.SourcePerson))
+	w.Header().Set(NewPersonETagHeaderName, PersonETag(result.NewPerson))
 	w.Header().Set("Cache-Control", "no-store")
 	apiwire.WriteJSON(w, http.StatusOK, result)
 }
 
-func (s *Server) handleListPersonMerges(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleListPersonMerges(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileStore(w)
 	if !ok {
 		return
 	}
-	personID, ok := personProfileID(w, r)
+	personID, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
@@ -240,7 +240,7 @@ func (s *Server) handleListPersonMerges(w http.ResponseWriter, r *http.Request) 
 	apiwire.WriteJSON(w, http.StatusOK, PersonMergesResponse{Merges: merges, Limit: limit, Offset: offset})
 }
 
-func (s *Server) handleGetPersonMerge(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleGetPersonMerge(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileStore(w)
 	if !ok {
 		return
@@ -258,7 +258,7 @@ func (s *Server) handleGetPersonMerge(w http.ResponseWriter, r *http.Request) {
 	apiwire.WriteJSON(w, http.StatusOK, detail)
 }
 
-func (s *Server) handleGetPersonMergeSnapshot(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleGetPersonMergeSnapshot(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileStore(w)
 	if !ok {
 		return
@@ -282,7 +282,7 @@ func (s *Server) handleGetPersonMergeSnapshot(w http.ResponseWriter, r *http.Req
 	apiwire.WriteJSON(w, http.StatusOK, snapshot)
 }
 
-func (s *Server) handleDecidePersonMergeCandidate(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleDecidePersonMergeCandidate(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileStore(w)
 	if !ok {
 		return
@@ -294,7 +294,7 @@ func (s *Server) handleDecidePersonMergeCandidate(w http.ResponseWriter, r *http
 		return
 	}
 	var body DecidePersonMergeCandidateRequest
-	if !decodeEntityRequest(w, r, &body, "person merge candidate") {
+	if !apiwire.DecodeEntityRequest(w, r, &body, "person merge candidate") {
 		return
 	}
 	if body.PersonID <= 0 {
@@ -321,7 +321,7 @@ func (s *Server) handleDecidePersonMergeCandidate(w http.ResponseWriter, r *http
 	apiwire.WriteJSON(w, http.StatusOK, decision.PersonMergeReviewCandidate)
 }
 
-func (s *Server) writePersonMergeError(w http.ResponseWriter, err error) {
+func (s *Handler) writePersonMergeError(w http.ResponseWriter, err error) {
 	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
@@ -359,17 +359,17 @@ func (s *Server) writePersonMergeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrPersonMergeInvalid):
 		apiwire.WriteError(w, http.StatusBadRequest, "person_merge_invalid", err.Error())
 	case errors.Is(err, store.ErrPersonMergeSnapshotCorrupt):
-		s.logger.Error("person merge snapshot integrity failure", "error", err)
+		s.Logger.Error("person merge snapshot integrity failure", "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "person_merge_snapshot_corrupt",
 			"Person merge snapshot failed integrity verification")
 	default:
-		s.logger.Error("person merge operation failed", "error", err)
+		s.Logger.Error("person merge operation failed", "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "person_merge_failed",
 			"Person merge operation failed")
 	}
 }
 
-func (s *Server) writePersonMergeRequired(
+func (s *Handler) WritePersonMergeRequired(
 	w http.ResponseWriter, r *http.Request, err error,
 ) bool {
 	var conflict *store.PersonBindingConflictError
@@ -382,7 +382,7 @@ func (s *Server) writePersonMergeRequired(
 	if len(personIDs) != 2 {
 		return false
 	}
-	profiles, ok := s.store.(PersonProfileStore)
+	profiles, ok := s.Store.(PersonProfileStore)
 	if !ok {
 		return false
 	}
@@ -395,14 +395,14 @@ func (s *Server) writePersonMergeRequired(
 	for _, personID := range personIDs {
 		person, loadErr := profiles.GetPersonContext(r.Context(), personID)
 		if loadErr != nil {
-			s.logger.Error("load person merge conflict profile", "person_id", personID, "error", loadErr)
+			s.Logger.Error("load person merge conflict profile", "person_id", personID, "error", loadErr)
 			apiwire.WriteError(w, http.StatusInternalServerError, "person_merge_failed",
 				"Person merge profiles could not be loaded")
 			return true
 		}
 		response.Profiles = append(response.Profiles, PersonMergeProfile{
 			Person: *person,
-			ETag:   personETag(*person),
+			ETag:   PersonETag(*person),
 		})
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -410,7 +410,7 @@ func (s *Server) writePersonMergeRequired(
 	return true
 }
 
-func personMergeConflictResponseFor(api huma.API) *huma.Response {
+func PersonMergeConflictResponseFor(api huma.API) *huma.Response {
 	return &huma.Response{
 		Description: http.StatusText(http.StatusConflict),
 		Content: map[string]*huma.MediaType{
@@ -483,8 +483,8 @@ func parsePersonETag(value string) (int64, int64, bool) {
 	return id, revision, idErr == nil && revisionErr == nil && id > 0 && revision > 0
 }
 
-func personOperationIdempotencyKey(w http.ResponseWriter, r *http.Request) (string, bool) {
-	values := r.Header.Values(idempotencyKeyHeaderName)
+func PersonOperationIdempotencyKey(w http.ResponseWriter, r *http.Request) (string, bool) {
+	values := r.Header.Values(IdempotencyKeyHeaderName)
 	if len(values) == 0 || (len(values) == 1 && strings.TrimSpace(values[0]) == "") {
 		apiwire.WriteError(w, http.StatusPreconditionRequired, "idempotency_key_required",
 			"Idempotency-Key is required")
@@ -523,9 +523,9 @@ func addPersonMergeIfMatchParameter(operation *huma.Operation) {
 	})
 }
 
-func addIdempotencyKeyParameter(operation *huma.Operation) {
+func AddIdempotencyKeyParameter(operation *huma.Operation) {
 	operation.Parameters = append(operation.Parameters, &huma.Param{
-		Name: idempotencyKeyHeaderName, In: apiwire.HeaderParamLocation, Required: true,
+		Name: IdempotencyKeyHeaderName, In: apiwire.HeaderParamLocation, Required: true,
 		Description: "Opaque 1..128-byte retry key",
 		Schema:      &huma.Schema{Type: huma.TypeString, MinLength: new(1), MaxLength: new(128)},
 	})
@@ -550,7 +550,7 @@ func addNewPersonETagHeader(response *huma.Response) {
 	if response.Headers == nil {
 		response.Headers = map[string]*huma.Param{}
 	}
-	response.Headers[newPersonETagOpenAPIHeaderName] = &huma.Param{
+	response.Headers[NewPersonETagOpenAPIHeaderName] = &huma.Param{
 		Description: "Strong revision tag for the new person created by a split",
 		Schema:      &huma.Schema{Type: huma.TypeString},
 	}

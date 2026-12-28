@@ -9,6 +9,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/verification"
 )
@@ -20,7 +21,7 @@ type MeetingSuggestionStore interface {
 func registerMeetingSuggestionRoute(api huma.API) {
 	op := rawAPIV1Operation("suggestMeetingLinks", http.MethodGet, "/meetings/suggestions", "Suggest links between meeting notes and calendar events")
 	op.Tags = []string{"Meetings"}
-	limit := contactIntegerParam("limit", 1, 100)
+	limit := directory.ContactIntegerParam("limit", 1, 100)
 	limit.Schema.Default = 10
 	op.Parameters = []*huma.Param{{Name: "ref", In: "query", Required: true, Schema: &huma.Schema{Type: huma.TypeString}}, limit}
 	op.Responses = apiwire.JSONResponsesFor[store.MeetingSuggestionPage](api)

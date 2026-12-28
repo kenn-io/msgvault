@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/calsync"
 	"go.kenn.io/msgvault/internal/config"
@@ -889,7 +890,7 @@ type recordingMessageIdentityTestStore interface {
 	fileMetadataCatalog
 	visualRevisionSource
 	ClusterLookupStore
-	PersonProfileStore
+	directory.PersonProfileStore
 	relationshipDirectoryStore
 	sharedProfileStore
 	ConversationPolicyRevision(ctx context.Context) (int64, error)

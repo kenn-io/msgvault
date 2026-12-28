@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"bytes"
@@ -157,27 +157,27 @@ type PersonMediaInputRequest struct {
 	Envelope      ValueEnvelopeInput    `json:"envelope"`
 }
 
-func registerPersonProfileValueRoutes(api huma.API) {
-	get := rawAPIV1Operation(
+func (resolve Routes) RegisterPersonProfileValueRoutes(api huma.API) {
+	get := apiwire.NewOperation(
 		"getPersonStructuredProfile", http.MethodGet, "/people/{id}/profile",
 		"Get a person's current structured profile",
 	)
 	get.Description = "Returns only current structured values at one person revision. " +
 		"Superseded values and archive observations are available from the separate history endpoint."
-	addPersonIDParameter(&get)
+	AddPersonIDParameter(&get)
 	get.Responses = apiwire.JSONResponsesFor[StructuredPersonProfile](api)
 	addPersonETagHeader(get.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
 	apiwire.AddErrorResponses(api, get.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, get, withServer((*Server).handleGetPersonStructuredProfile))
+	apiwire.RegisterRawRoute(api, get, resolve.bind((*Handler).handleGetPersonStructuredProfile))
 
-	patch := rawAPIV1Operation(
+	patch := apiwire.NewOperation(
 		"patchPersonStructuredProfile", http.MethodPatch, "/people/{id}/profile",
 		"Atomically patch a person's structured profile",
 	)
 	patch.Description = "Applies up to 200 explicit adds and supersedes atomically under If-Match. " +
 		"One patch advances the person revision once. Superseding closes world and transaction time without deletion."
-	addPersonIDParameter(&patch)
+	AddPersonIDParameter(&patch)
 	addPersonIfMatchParameter(&patch)
 	patch.RequestBody = apiwire.JSONRequestBodyFor[PersonProfilePatchRequest](api)
 	patch.Responses = apiwire.JSONResponsesFor[StructuredPersonProfile](api)
@@ -185,28 +185,28 @@ func registerPersonProfileValueRoutes(api huma.API) {
 	apiwire.AddErrorResponses(api, patch.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusPreconditionRequired, http.StatusRequestEntityTooLarge,
 		http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, patch, withServer((*Server).handlePatchPersonStructuredProfile))
+	apiwire.RegisterRawRoute(api, patch, resolve.bind((*Handler).handlePatchPersonStructuredProfile))
 
-	history := rawAPIV1Operation(
+	history := apiwire.NewOperation(
 		"getPersonProfileHistory", http.MethodGet, "/people/{id}/profile/history",
 		"Get a person's structured profile history",
 	)
 	history.Description = "Returns current and superseded structured values plus source-linked observations " +
 		"for every participant bound to the person."
-	addPersonIDParameter(&history)
+	AddPersonIDParameter(&history)
 	history.Responses = apiwire.JSONResponsesFor[store.PersonProfileHistory](api)
 	apiwire.AddErrorResponses(api, history.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, history, withServer((*Server).handleGetPersonProfileHistory))
+	apiwire.RegisterRawRoute(api, history, resolve.bind((*Handler).handleGetPersonProfileHistory))
 
-	mediaContent := rawAPIV1Operation(
+	mediaContent := apiwire.NewOperation(
 		"getPersonProfileMediaContent", http.MethodGet,
 		"/people/{id}/profile/media/{media_id}/content",
 		"Download stored inline content for one person profile media value",
 	)
 	mediaContent.Description = "Returns the exact inline bytes stored for one media value. " +
 		"URI-only values have no local content and return 404."
-	addPersonIDParameter(&mediaContent)
+	AddPersonIDParameter(&mediaContent)
 	mediaContent.Parameters = append(mediaContent.Parameters, apiwire.PathNamedIntegerParam(
 		"media_id", "Structured person profile media value ID",
 	))
@@ -214,15 +214,15 @@ func registerPersonProfileValueRoutes(api huma.API) {
 		http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound,
 		http.StatusInternalServerError, http.StatusServiceUnavailable,
 	)
-	apiwire.RegisterRawRoute(api, mediaContent, withServer((*Server).handleGetPersonProfileMediaContent))
+	apiwire.RegisterRawRoute(api, mediaContent, resolve.bind((*Handler).handleGetPersonProfileMediaContent))
 }
 
-func (s *Server) handleGetPersonStructuredProfile(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleGetPersonStructuredProfile(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileValueStore(w)
 	if !ok {
 		return
 	}
-	id, ok := personProfileID(w, r)
+	id, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
@@ -234,12 +234,12 @@ func (s *Server) handleGetPersonStructuredProfile(w http.ResponseWriter, r *http
 	writePersonStructuredProfile(w, http.StatusOK, profile)
 }
 
-func (s *Server) handlePatchPersonStructuredProfile(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handlePatchPersonStructuredProfile(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileValueStore(w)
 	if !ok {
 		return
 	}
-	id, ok := personProfileID(w, r)
+	id, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
@@ -261,12 +261,12 @@ func (s *Server) handlePatchPersonStructuredProfile(w http.ResponseWriter, r *ht
 	writePersonStructuredProfile(w, http.StatusOK, profile)
 }
 
-func (s *Server) handleGetPersonProfileHistory(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleGetPersonProfileHistory(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileValueStore(w)
 	if !ok {
 		return
 	}
-	id, ok := personProfileID(w, r)
+	id, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
@@ -279,12 +279,12 @@ func (s *Server) handleGetPersonProfileHistory(w http.ResponseWriter, r *http.Re
 	apiwire.WriteJSON(w, http.StatusOK, history)
 }
 
-func (s *Server) handleGetPersonProfileMediaContent(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleGetPersonProfileMediaContent(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileValueStore(w)
 	if !ok {
 		return
 	}
-	personID, ok := personProfileID(w, r)
+	personID, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
@@ -308,7 +308,7 @@ func (s *Server) handleGetPersonProfileMediaContent(w http.ResponseWriter, r *ht
 			apiwire.WriteError(w, http.StatusNotFound, "profile_media_content_unavailable",
 				"Person profile media content is not available")
 		default:
-			s.logger.Error("person profile media read failed", "error", err,
+			s.Logger.Error("person profile media read failed", "error", err,
 				"person_id", personID, "media_id", mediaID)
 			apiwire.WriteError(w, http.StatusInternalServerError, "person_profile_media_failed",
 				"Person profile media content could not be read")
@@ -324,16 +324,17 @@ func (s *Server) handleGetPersonProfileMediaContent(w http.ResponseWriter, r *ht
 	w.Header().Set("Content-Disposition", "attachment")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
+	// #nosec G705 -- Profile media is downloaded as an attachment with MIME sniffing disabled.
 	if _, err := w.Write(data); err != nil {
-		s.logger.Error("person profile media write failed", "error", err,
+		s.Logger.Error("person profile media write failed", "error", err,
 			"person_id", personID, "media_id", mediaID)
 	}
 }
 
-func (s *Server) personProfileValueStore(
+func (s *Handler) personProfileValueStore(
 	w http.ResponseWriter,
 ) (PersonProfileValueStore, bool) {
-	profiles, ok := s.store.(PersonProfileValueStore)
+	profiles, ok := s.Store.(PersonProfileValueStore)
 	if !ok {
 		apiwire.WriteError(
 			w, http.StatusServiceUnavailable, "profile_values_unavailable",
@@ -343,7 +344,7 @@ func (s *Server) personProfileValueStore(
 	return profiles, ok
 }
 
-func (s *Server) writePersonProfileValueError(w http.ResponseWriter, err error) {
+func (s *Handler) writePersonProfileValueError(w http.ResponseWriter, err error) {
 	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
@@ -366,7 +367,7 @@ func (s *Server) writePersonProfileValueError(w http.ResponseWriter, err error) 
 	case errors.Is(err, store.ErrProfileValueNotFound):
 		apiwire.WriteError(w, http.StatusNotFound, "profile_value_not_found", err.Error())
 	default:
-		s.logger.Error("structured person profile operation failed", "error", err)
+		s.Logger.Error("structured person profile operation failed", "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "person_profile_failed", "Person profile operation failed")
 	}
 }
@@ -398,7 +399,7 @@ func isPersonProfileValidationError(err error) bool {
 func writePersonStructuredProfile(
 	w http.ResponseWriter, status int, profile *store.PersonProfile,
 ) {
-	w.Header().Set(apiwire.ETagHeaderName, personETag(profile.Person))
+	w.Header().Set(apiwire.ETagHeaderName, PersonETag(profile.Person))
 	w.Header().Set("Cache-Control", "no-store")
 	apiwire.WriteJSON(w, status, profile)
 }

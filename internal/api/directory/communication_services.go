@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"context"
@@ -35,8 +35,8 @@ type CreateCommunicationServiceRequest struct {
 	ProfileURLTemplate   *string  `json:"profile_url_template,omitzero" nullable:"false"`
 }
 
-func registerCommunicationServiceRoutes(api huma.API) {
-	list := rawAPIV1Operation(
+func (resolve Routes) RegisterCommunicationServiceRoutes(api huma.API) {
+	list := apiwire.NewOperation(
 		"listCommunicationServices", http.MethodGet, "/communication-services",
 		"List communication services",
 	)
@@ -48,9 +48,9 @@ func registerCommunicationServiceRoutes(api huma.API) {
 	})
 	list.Responses = apiwire.JSONResponsesFor[CommunicationServicesResponse](api)
 	apiwire.AddErrorResponses(api, list.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListCommunicationServices))
+	apiwire.RegisterRawRoute(api, list, resolve.bind((*Handler).handleListCommunicationServices))
 
-	create := rawAPIV1Operation(
+	create := apiwire.NewOperation(
 		"createCommunicationService", http.MethodPost, "/communication-services",
 		"Register a communication service",
 	)
@@ -59,10 +59,10 @@ func registerCommunicationServiceRoutes(api huma.API) {
 	create.Responses = apiwire.JSONResponsesFor[store.CommunicationService](api)
 	apiwire.AddErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, create, withServer((*Server).handleCreateCommunicationService))
+	apiwire.RegisterRawRoute(api, create, resolve.bind((*Handler).handleCreateCommunicationService))
 }
 
-func (s *Server) handleListCommunicationServices(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleListCommunicationServices(w http.ResponseWriter, r *http.Request) {
 	servicesStore, ok := s.communicationServiceStore(w)
 	if !ok {
 		return
@@ -83,13 +83,13 @@ func (s *Server) handleListCommunicationServices(w http.ResponseWriter, r *http.
 	apiwire.WriteJSON(w, http.StatusOK, CommunicationServicesResponse{Services: services})
 }
 
-func (s *Server) handleCreateCommunicationService(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleCreateCommunicationService(w http.ResponseWriter, r *http.Request) {
 	servicesStore, ok := s.communicationServiceStore(w)
 	if !ok {
 		return
 	}
 	var request CreateCommunicationServiceRequest
-	if !decodePersonRequest(w, r, &request) {
+	if !DecodePersonRequest(w, r, &request) {
 		return
 	}
 	if request.NormalizationVersion == 0 {
@@ -113,10 +113,10 @@ func (s *Server) handleCreateCommunicationService(w http.ResponseWriter, r *http
 	apiwire.WriteJSON(w, http.StatusOK, service)
 }
 
-func (s *Server) communicationServiceStore(
+func (s *Handler) communicationServiceStore(
 	w http.ResponseWriter,
 ) (CommunicationServiceStore, bool) {
-	services, ok := s.store.(CommunicationServiceStore)
+	services, ok := s.Store.(CommunicationServiceStore)
 	if !ok {
 		apiwire.WriteError(
 			w, http.StatusServiceUnavailable, "communication_services_unavailable",
@@ -126,7 +126,7 @@ func (s *Server) communicationServiceStore(
 	return services, ok
 }
 
-func (s *Server) writeCommunicationServiceError(w http.ResponseWriter, err error) {
+func (s *Handler) writeCommunicationServiceError(w http.ResponseWriter, err error) {
 	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
@@ -140,7 +140,7 @@ func (s *Server) writeCommunicationServiceError(w http.ResponseWriter, err error
 	case errors.Is(err, store.ErrServiceNotFound):
 		apiwire.WriteError(w, http.StatusNotFound, "communication_service_not_found", err.Error())
 	default:
-		s.logger.Error("communication service operation failed", "error", err)
+		s.Logger.Error("communication service operation failed", "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "communication_service_failed", "Communication service operation failed")
 	}
 }

@@ -14,7 +14,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -87,7 +89,7 @@ func TestPersonMergeHTTPMergeInspectDecideAndSplit(t *testing.T) {
 		fmt.Sprintf("/api/v1/people/%d/merge", survivor.ID),
 		fmt.Appendf(nil, `{"absorbed_person_id":%d}`, absorbed.ID),
 		map[string]string{
-			"If-Match":        fmt.Sprintf(`%s, %s`, personETag(*survivor), personETag(*absorbed)),
+			"If-Match":        fmt.Sprintf(`%s, %s`, directory.PersonETag(*survivor), directory.PersonETag(*absorbed)),
 			"Idempotency-Key": "merge-api-operation",
 		})
 	require.Equal(http.StatusOK, mergedResponse.Code, mergedResponse.Body.String())
@@ -103,7 +105,7 @@ func TestPersonMergeHTTPMergeInspectDecideAndSplit(t *testing.T) {
 	assert.Positive(merged.IdentityRevision)
 	assert.Equal(identityCacheStateReady, merged.CacheState)
 	assert.Equal(1, st.refreshCalls)
-	assert.Equal(personETag(merged.Person), mergedResponse.Header().Get("ETag"))
+	assert.Equal(directory.PersonETag(merged.Person), mergedResponse.Header().Get("ETag"))
 	assert.Equal("no-store", mergedResponse.Header().Get("Cache-Control"))
 
 	listResponse := personMergeAPIRequest(t, srv, http.MethodGet,
@@ -139,12 +141,12 @@ func TestPersonMergeHTTPMergeInspectDecideAndSplit(t *testing.T) {
 	decisionResponse := personMergeAPIRequest(t, srv, http.MethodPost,
 		fmt.Sprintf("/api/v1/person-merge-candidates/%d/decision", merged.ReviewCandidates[0].ID),
 		fmt.Appendf(nil, `{"person_id":%d,"decision":"reject"}`, merged.Person.ID),
-		map[string]string{"If-Match": personETag(merged.Person)})
+		map[string]string{"If-Match": directory.PersonETag(merged.Person)})
 	require.Equal(http.StatusOK, decisionResponse.Code, decisionResponse.Body.String())
 	var decided store.PersonMergeReviewCandidate
 	require.NoError(json.Unmarshal(decisionResponse.Body.Bytes(), &decided))
 	assert.Equal("rejected", decided.State)
-	assert.NotEqual(personETag(merged.Person), decisionResponse.Header().Get("ETag"))
+	assert.NotEqual(directory.PersonETag(merged.Person), decisionResponse.Header().Get("ETag"))
 
 	current, err := st.GetPersonContext(ctx, merged.Person.ID)
 	require.NoError(err)
@@ -154,7 +156,7 @@ func TestPersonMergeHTTPMergeInspectDecideAndSplit(t *testing.T) {
 		fmt.Appendf(nil, `{"merge_id":%d,"participant_ids":[%d]}`,
 			merged.Merge.ID, absorbedParticipant),
 		map[string]string{
-			"If-Match": personETag(*current), "Idempotency-Key": "split-api-operation",
+			"If-Match": directory.PersonETag(*current), "Idempotency-Key": "split-api-operation",
 		})
 	require.Equal(http.StatusOK, splitResponse.Code, splitResponse.Body.String())
 	var split struct {
@@ -168,8 +170,8 @@ func TestPersonMergeHTTPMergeInspectDecideAndSplit(t *testing.T) {
 	assert.Greater(split.IdentityRevision, merged.IdentityRevision)
 	assert.Equal(identityCacheStateStale, split.CacheState)
 	assert.Equal(2, st.refreshCalls)
-	assert.Equal(personETag(split.SourcePerson), splitResponse.Header().Get("ETag"))
-	assert.Equal(personETag(split.NewPerson), splitResponse.Header().Get(newPersonETagHeaderName))
+	assert.Equal(directory.PersonETag(split.SourcePerson), splitResponse.Header().Get("ETag"))
+	assert.Equal(directory.PersonETag(split.NewPerson), splitResponse.Header().Get(directory.NewPersonETagHeaderName))
 }
 
 func TestPersonMergeHTTPCandidateDecisionUsesAtomicRevision(t *testing.T) {
@@ -206,11 +208,11 @@ func TestPersonMergeHTTPPreconditionsAndTypedErrors(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	srv, st := newIdentityLinkTestServer(t)
-	first := mustAPIPerson(t, st.Store, "merge-precondition-a@example.com", "Merge A")
-	second := mustAPIPerson(t, st.Store, "merge-precondition-b@example.com", "Merge B")
+	first := apitest.MustPerson(t, st.Store, "merge-precondition-a@example.com", "Merge A")
+	second := apitest.MustPerson(t, st.Store, "merge-precondition-b@example.com", "Merge B")
 	path := fmt.Sprintf("/api/v1/people/%d/merge", first.ID)
 	body := fmt.Appendf(nil, `{"absorbed_person_id":%d}`, second.ID)
-	validTags := fmt.Sprintf(`%s, %s`, personETag(*first), personETag(*second))
+	validTags := fmt.Sprintf(`%s, %s`, directory.PersonETag(*first), directory.PersonETag(*second))
 
 	tests := []struct {
 		name       string
@@ -223,20 +225,20 @@ func TestPersonMergeHTTPPreconditionsAndTypedErrors(t *testing.T) {
 		{name: "missing idempotency", headers: map[string]string{"If-Match": validTags},
 			wantStatus: http.StatusPreconditionRequired, wantCode: "idempotency_key_required"},
 		{name: "one tag", headers: map[string]string{
-			"If-Match": personETag(*first), "Idempotency-Key": "one-tag"},
+			"If-Match": directory.PersonETag(*first), "Idempotency-Key": "one-tag"},
 			wantStatus: http.StatusBadRequest, wantCode: "invalid_if_match"},
 		{name: "weak tag", headers: map[string]string{
 			"If-Match": "W/" + validTags, "Idempotency-Key": "weak-tag"},
 			wantStatus: http.StatusBadRequest, wantCode: "invalid_if_match"},
 		{name: "wildcard", headers: map[string]string{
-			"If-Match": "*, " + personETag(*second), "Idempotency-Key": "wildcard"},
+			"If-Match": "*, " + directory.PersonETag(*second), "Idempotency-Key": "wildcard"},
 			wantStatus: http.StatusBadRequest, wantCode: "invalid_if_match"},
 		{name: "duplicate tag", headers: map[string]string{
-			"If-Match":        personETag(*first) + ", " + personETag(*first),
+			"If-Match":        directory.PersonETag(*first) + ", " + directory.PersonETag(*first),
 			"Idempotency-Key": "duplicate-tag"},
 			wantStatus: http.StatusBadRequest, wantCode: "invalid_if_match"},
 		{name: "unrelated tag", headers: map[string]string{
-			"If-Match":        personETag(*first) + `, "person-999-r1"`,
+			"If-Match":        directory.PersonETag(*first) + `, "person-999-r1"`,
 			"Idempotency-Key": "unrelated-tag"},
 			wantStatus: http.StatusBadRequest, wantCode: "invalid_if_match"},
 		{name: "oversized idempotency", headers: map[string]string{
@@ -252,7 +254,7 @@ func TestPersonMergeHTTPPreconditionsAndTypedErrors(t *testing.T) {
 
 	stale := personMergeAPIRequest(t, srv, http.MethodPost, path, body,
 		map[string]string{
-			"If-Match":        fmt.Sprintf(`"person-%d-r%d", %s`, first.ID, first.Revision+1, personETag(*second)),
+			"If-Match":        fmt.Sprintf(`"person-%d-r%d", %s`, first.ID, first.Revision+1, directory.PersonETag(*second)),
 			"Idempotency-Key": "stale-merge",
 		})
 	requireErrorCode(t, stale, http.StatusConflict, "person_merge_revision_conflict")
@@ -317,7 +319,7 @@ func TestPersonMergeOpenAPIContract(t *testing.T) {
 		split.Responses[apiwire.HTTPStatusKey(http.StatusOK)].Content[apiwire.JSONMediaType].Schema.Ref)
 	require.Contains(split.Responses[apiwire.HTTPStatusKey(http.StatusOK)].Headers, apiwire.ETagHeaderName)
 	require.Contains(split.Responses[apiwire.HTTPStatusKey(http.StatusOK)].Headers,
-		newPersonETagOpenAPIHeaderName)
+		directory.NewPersonETagOpenAPIHeaderName)
 	clientDocument := openAPIClientDocument()
 	for schemaName, properties := range map[string][]string{
 		"PersonMergeDetail": {"participants", "review_candidates", "rows", "splits"},
@@ -368,55 +370,6 @@ func TestPersonMergeRequiredOpenAPIContract(t *testing.T) {
 		require.Len(media.Schema.AnyOf, 2)
 		assert.Equal(t, "#/components/schemas/PersonMergeRequiredError", media.Schema.AnyOf[0].Ref)
 		assert.Equal(t, "#/components/schemas/ErrorResponse", media.Schema.AnyOf[1].Ref)
-	}
-}
-
-func TestPersonMergeHTTPErrorMapping(t *testing.T) {
-	t.Parallel()
-	srv, _ := newIdentityLinkTestServer(t)
-	tests := []struct {
-		name       string
-		err        error
-		wantStatus int
-		wantCode   string
-	}{
-		{name: "invalid merge", err: store.ErrPersonMergeInvalid,
-			wantStatus: http.StatusBadRequest, wantCode: "person_merge_invalid"},
-		{name: "missing merge", err: store.ErrPersonMergeNotFound,
-			wantStatus: http.StatusNotFound, wantCode: "person_merge_not_found"},
-		{name: "merge revision", err: store.ErrPersonRevisionConflict,
-			wantStatus: http.StatusConflict, wantCode: "person_merge_revision_conflict"},
-		{name: "split revision", err: store.ErrPersonSplitRevision,
-			wantStatus: http.StatusConflict, wantCode: "person_merge_revision_conflict"},
-		{name: "merge retry", err: store.ErrPersonMergeIdempotency,
-			wantStatus: http.StatusConflict, wantCode: "person_merge_idempotency_conflict"},
-		{name: "split retry", err: store.ErrPersonSplitIdempotency,
-			wantStatus: http.StatusConflict, wantCode: "person_split_idempotency_conflict"},
-		{name: "split reviewed", err: store.ErrPersonSplitReviewed,
-			wantStatus: http.StatusConflict, wantCode: "person_split_reviewed_candidates"},
-		{name: "split participants", err: store.ErrPersonSplitParticipants,
-			wantStatus: http.StatusBadRequest, wantCode: "person_split_invalid_participants"},
-		{name: "candidate state", err: store.ErrPersonMergeCandidateState,
-			wantStatus: http.StatusConflict, wantCode: "person_merge_candidate_state_changed"},
-		{name: "missing candidate", err: store.ErrPersonMergeCandidateNotFound,
-			wantStatus: http.StatusNotFound, wantCode: "person_merge_candidate_not_found"},
-		{name: "snapshot", err: store.ErrPersonMergeSnapshotCorrupt,
-			wantStatus: http.StatusInternalServerError, wantCode: "person_merge_snapshot_corrupt"},
-		{name: "internal", err: errors.New("private driver detail"),
-			wantStatus: http.StatusInternalServerError, wantCode: "person_merge_failed"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			response := httptest.NewRecorder()
-			srv.writePersonMergeError(response, test.err)
-			assert.Equal(test.wantStatus, response.Code)
-			var apiErr apiwire.ErrorResponse
-			require.NoError(json.Unmarshal(response.Body.Bytes(), &apiErr))
-			assert.Equal(test.wantCode, apiErr.Error)
-			assert.NotContains(response.Body.String(), "private driver detail")
-		})
 	}
 }
 

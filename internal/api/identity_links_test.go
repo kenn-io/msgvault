@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -25,23 +26,23 @@ type identityCacheTestStore interface {
 	IdentityLinkStore
 	ClusterLookupStore
 	IdentityMatchStore
-	PersonProfileStore
-	PersonRelationshipStore
-	PersonAttributeStore
-	PersonFactStore
-	PersonNetworkStore
-	PersonTierStore
-	PersonTrackingStore
+	directory.PersonProfileStore
+	directory.PersonRelationshipStore
+	directory.PersonAttributeStore
+	directory.PersonFactStore
+	directory.PersonNetworkStore
+	directory.PersonTierStore
+	directory.PersonTrackingStore
 	PersonBriefStore
-	OrganizationStore
-	EmploymentStore
-	StandalonePersonStore
-	PersonProfileValueStore
+	directory.OrganizationStore
+	directory.EmploymentStore
+	directory.StandalonePersonStore
+	directory.PersonProfileValueStore
 	PersonCompletionStore
-	ContactRouteStore
-	CommunicationServiceStore
-	AttributeDefinitionStore
-	EmailFamilyStore
+	directory.ContactRouteStore
+	directory.CommunicationServiceStore
+	directory.AttributeDefinitionStore
+	directory.EmailFamilyStore
 	ParticipantIdentityContextStore
 	cardDAVParticipantBindingStore
 }
@@ -353,7 +354,7 @@ func assertPersonMergeRequiredResponse(
 	for index := range want {
 		assert.Equal(want[index].ID, body.Profiles[index].Person.ID)
 		assert.Equal(want[index].Revision, body.Profiles[index].Person.Revision)
-		assert.Equal(personETag(want[index]), body.Profiles[index].ETag)
+		assert.Equal(directory.PersonETag(want[index]), body.Profiles[index].ETag)
 	}
 }
 

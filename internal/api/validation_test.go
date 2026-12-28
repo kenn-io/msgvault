@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
@@ -23,26 +23,6 @@ func doGet(ctx context.Context, srv *Server, target string) *httptest.ResponseRe
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
 	return w
-}
-
-// decodeErrorEnvelope decodes a response body as the standard error envelope and
-// asserts it carries error+message and no huma $schema field.
-func decodeErrorEnvelope(t *testing.T, w *httptest.ResponseRecorder) apiwire.ErrorResponse {
-	t.Helper()
-	assert.Contains(t, w.Header().Get("Content-Type"), "application/json",
-		"error responses must be JSON")
-
-	var raw map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw),
-		"error body must be JSON object: %s", w.Body.String())
-	_, hasSchema := raw["$schema"]
-	assert.False(t, hasSchema, "error envelope must not carry $schema: %s", w.Body.String())
-
-	var env apiwire.ErrorResponse
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env), "decode error envelope")
-	assert.NotEmpty(t, env.Error, "error code present")
-	assert.NotEmpty(t, env.Message, "error message present")
-	return env
 }
 
 func TestFilterBooleans(t *testing.T) {
@@ -112,7 +92,7 @@ func TestInvalidQueryParamsReturn400(t *testing.T) {
 			srv := newTestServerWithEngine(t, &querytest.MockEngine{})
 			w := doGet(t.Context(), srv, tc.target)
 			require.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-			env := decodeErrorEnvelope(t, w)
+			env := apitest.DecodeErrorEnvelope(t, w)
 			assert.Equal(t, tc.wantCode, env.Error, "error code")
 			assert.Contains(t, env.Message, tc.wantParam, "message names the parameter")
 		})
@@ -176,7 +156,7 @@ func TestUnknownAPIPathReturnsJSON404(t *testing.T) {
 			srv := newTestServerWithEngine(t, &querytest.MockEngine{})
 			w := doGet(t.Context(), srv, target)
 			require.Equal(t, http.StatusNotFound, w.Code, "body: %s", w.Body.String())
-			env := decodeErrorEnvelope(t, w)
+			env := apitest.DecodeErrorEnvelope(t, w)
 			assert.Equal(t, "not_found", env.Error)
 		})
 	}
@@ -192,7 +172,7 @@ func TestTypedRouteErrorEnvelopeHasNoSchema(t *testing.T) {
 	// $schema-wrapped huma variant.
 	w := doGet(t.Context(), srv, "/api/v1/cli/identities?account=nosuch@example.com")
 	require.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-	decodeErrorEnvelope(t, w)
+	apitest.DecodeErrorEnvelope(t, w)
 }
 
 func TestQueryEndpointRejectsNonReadOnly(t *testing.T) {
@@ -237,7 +217,7 @@ func TestQueryEndpointRejectsNonReadOnly(t *testing.T) {
 				return
 			}
 			require.Equal(http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-			env := decodeErrorEnvelope(t, w)
+			env := apitest.DecodeErrorEnvelope(t, w)
 			assert.Equal("not_read_only", env.Error)
 			assert.False(ranSQL, "runner must not execute a rejected query")
 		})

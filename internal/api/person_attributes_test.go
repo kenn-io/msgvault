@@ -8,11 +8,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 func personAttributesPath(personID int64) string {
-	return fmt.Sprintf("%s/%d/attributes", peoplePath, personID)
+	return fmt.Sprintf("%s/%d/attributes", directory.PeoplePath, personID)
 }
 
 func newPersonAttributeFixture(t *testing.T) (*Server, int64) {
@@ -26,11 +27,11 @@ func newPersonAttributeFixture(t *testing.T) (*Server, int64) {
 
 func decodePersonAttributes(
 	t *testing.T, body []byte,
-) map[string]PersonAttributeGroup {
+) map[string]directory.PersonAttributeGroup {
 	t.Helper()
-	var response PersonAttributesResponse
+	var response directory.PersonAttributesResponse
 	require.NoError(t, json.Unmarshal(body, &response))
-	grouped := make(map[string]PersonAttributeGroup, len(response.Attributes))
+	grouped := make(map[string]directory.PersonAttributeGroup, len(response.Attributes))
 	for _, group := range response.Attributes {
 		grouped[group.Definition.Slug] = group
 	}
@@ -102,18 +103,18 @@ func TestPersonAttributesHTTPPreferredChannelDoesNotChangeDirectoryObservedChann
 
 	assertObservedEmail := func() {
 		email := personRequest(t, srv, http.MethodGet,
-			peoplePath+"/directory?primary_channel=email", nil, "")
+			directory.PeoplePath+"/directory?primary_channel=email", nil, "")
 		require.Equal(http.StatusOK, email.Code, email.Body.String())
-		var page DirectoryPeopleResponse
+		var page directory.DirectoryPeopleResponse
 		require.NoError(json.Unmarshal(email.Body.Bytes(), &page))
 		require.Len(page.People, 1)
 		assert.Equal(t, person.ID, page.People[0].ID)
 		assert.Equal(t, "email", page.People[0].PrimaryChannel)
 
 		chat := personRequest(t, srv, http.MethodGet,
-			peoplePath+"/directory?primary_channel=chat", nil, "")
+			directory.PeoplePath+"/directory?primary_channel=chat", nil, "")
 		require.Equal(http.StatusOK, chat.Code, chat.Body.String())
-		var chatPage DirectoryPeopleResponse
+		var chatPage directory.DirectoryPeopleResponse
 		require.NoError(json.Unmarshal(chat.Body.Bytes(), &chatPage))
 		assert.Empty(t, chatPage.People)
 	}
@@ -144,7 +145,7 @@ func TestHTTPAppendPersonNoteUsesAtomicStorePath(t *testing.T) {
 	)
 	person, _, err := st.Store.CreatePersonFromParticipant(participant)
 	require.NoError(err)
-	path := fmt.Sprintf("%s/%d/notes/append", peoplePath, person.ID)
+	path := fmt.Sprintf("%s/%d/notes/append", directory.PeoplePath, person.ID)
 
 	first := attributeRequest(t, srv, http.MethodPost, path,
 		[]byte(`{"text":"first fact"}`), "")
@@ -181,7 +182,7 @@ func TestHTTPAppendPersonNoteUsesAtomicStorePath(t *testing.T) {
 	assert.Contains(blank.Body.String(), `"error":"attribute_value_invalid"`)
 
 	missing := attributeRequest(t, srv, http.MethodPost,
-		fmt.Sprintf("%s/%d/notes/append", peoplePath, 999_999),
+		fmt.Sprintf("%s/%d/notes/append", directory.PeoplePath, 999_999),
 		[]byte(`{"text":"missing"}`), "")
 	assert.Equal(http.StatusNotFound, missing.Code, missing.Body.String())
 
@@ -224,7 +225,7 @@ func TestPersonAttributesHTTPClearRejectsStaleExpectedValueID(t *testing.T) {
 	staleClear := attributeRequest(t, srv, http.MethodDelete,
 		fmt.Sprintf("%s?expected_value_id=%d", path, firstWrite.Value.ID), nil, "")
 	require.Equal(http.StatusConflict, staleClear.Code, staleClear.Body.String())
-	var conflict PersonAttributeConflictResponse
+	var conflict directory.PersonAttributeConflictResponse
 	require.NoError(json.Unmarshal(staleClear.Body.Bytes(), &conflict))
 	assert.Equal("attribute_value_conflict", conflict.Error)
 	require.NotNil(conflict.CurrentValueID)

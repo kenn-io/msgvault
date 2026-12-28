@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -38,7 +39,7 @@ func TestAttributeDefinitionsHTTPListsSeedsAndRejectsUniqueness(t *testing.T) {
 	response := attributeRequest(t, srv, http.MethodGet,
 		"/api/v1/attribute-definitions?object_type=person", nil, "")
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
-	var listed AttributeDefinitionsResponse
+	var listed directory.AttributeDefinitionsResponse
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &listed))
 	require.Len(listed.Definitions, len(store.SeededAttributeDefinitions()))
 	assert.NotContains(response.Body.String(), "is_unique")
@@ -103,7 +104,7 @@ func TestAttributeDefinitionsHTTPCreateDerivesSlug(t *testing.T) {
 	require := require.New(t)
 	srv, _ := newIdentityLinkTestServer(t)
 
-	body, err := json.Marshal(CreateAttributeDefinitionRequest{
+	body, err := json.Marshal(directory.CreateAttributeDefinitionRequest{
 		ObjectType: "person", Label: "Favorite color",
 		ValueType: "text", FieldType: "text",
 		Cardinality: "single",
@@ -231,7 +232,7 @@ func TestAttributeDefinitionsHTTPProtectsSeedAndRejectsUnknownFields(t *testing.
 	require.NoError(err)
 	protected := attributeRequest(t, srv, http.MethodDelete,
 		fmt.Sprintf("/api/v1/attribute-definitions/%d", seeded.ID), nil,
-		attributeDefinitionETag(*seeded))
+		directory.AttributeDefinitionETag(*seeded))
 	assert.Equal(http.StatusConflict, protected.Code)
 
 	religion, err := st.GetAttributeDefinitionBySlugContext(t.Context(),
@@ -239,7 +240,7 @@ func TestAttributeDefinitionsHTTPProtectsSeedAndRejectsUnknownFields(t *testing.
 	require.NoError(err)
 	sensitivityPatch := attributeRequest(t, srv, http.MethodPatch,
 		fmt.Sprintf("/api/v1/attribute-definitions/%d", religion.ID),
-		[]byte(`{"is_sensitive":false}`), attributeDefinitionETag(*religion))
+		[]byte(`{"is_sensitive":false}`), directory.AttributeDefinitionETag(*religion))
 	assert.Equal(http.StatusBadRequest, sensitivityPatch.Code, sensitivityPatch.Body.String())
 	assert.Contains(sensitivityPatch.Body.String(), "attribute_invalid")
 

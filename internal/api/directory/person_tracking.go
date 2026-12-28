@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"bytes"
@@ -27,30 +27,30 @@ type PutPersonTrackingRequest struct {
 	Tracked bool `json:"tracked"`
 }
 
-func registerPersonTrackingRoutes(api huma.API) {
-	get := rawAPIV1Operation("getPersonTracking", http.MethodGet,
+func (resolve Routes) RegisterPersonTrackingRoutes(api huma.API) {
+	get := apiwire.NewOperation("getPersonTracking", http.MethodGet,
 		"/people/{id}/tracking", "Get a person's tracking state")
-	addPersonIDParameter(&get)
+	AddPersonIDParameter(&get)
 	get.Responses = apiwire.JSONResponsesFor[store.PersonTracking](api)
 	apiwire.AddErrorResponses(api, get.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, get, withServer((*Server).handleGetPersonTracking))
+	apiwire.RegisterRawRoute(api, get, resolve.bind((*Handler).handleGetPersonTracking))
 
-	set := rawAPIV1Operation("setPersonTracking", http.MethodPut,
+	set := apiwire.NewOperation("setPersonTracking", http.MethodPut,
 		"/people/{id}/tracking", "Replace a person's tracking state")
-	addPersonIDParameter(&set)
+	AddPersonIDParameter(&set)
 	set.RequestBody = apiwire.JSONRequestBodyFor[PutPersonTrackingRequest](api)
 	set.Responses = apiwire.JSONResponsesFor[store.PersonTracking](api)
 	apiwire.AddErrorResponses(api, set.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, set, withServer((*Server).handleSetPersonTracking))
+	apiwire.RegisterRawRoute(api, set, resolve.bind((*Handler).handleSetPersonTracking))
 }
 
-func (s *Server) handleGetPersonTracking(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleGetPersonTracking(w http.ResponseWriter, r *http.Request) {
 	tracking, ok := s.personTrackingStore(w)
 	if !ok {
 		return
 	}
-	personID, ok := personProfileID(w, r)
+	personID, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
@@ -63,17 +63,17 @@ func (s *Server) handleGetPersonTracking(w http.ResponseWriter, r *http.Request)
 	apiwire.WriteJSON(w, http.StatusOK, state)
 }
 
-func (s *Server) handleSetPersonTracking(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleSetPersonTracking(w http.ResponseWriter, r *http.Request) {
 	tracking, ok := s.personTrackingStore(w)
 	if !ok {
 		return
 	}
-	personID, ok := personProfileID(w, r)
+	personID, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
 	var request PutPersonTrackingRequest
-	fields, ok := decodePersonRequestFields(w, r, &request)
+	fields, ok := DecodePersonRequestFields(w, r, &request)
 	if !ok {
 		return
 	}
@@ -95,8 +95,8 @@ func (s *Server) handleSetPersonTracking(w http.ResponseWriter, r *http.Request)
 	apiwire.WriteJSON(w, http.StatusOK, state)
 }
 
-func (s *Server) personTrackingStore(w http.ResponseWriter) (PersonTrackingStore, bool) {
-	tracking, ok := s.store.(PersonTrackingStore)
+func (s *Handler) personTrackingStore(w http.ResponseWriter) (PersonTrackingStore, bool) {
+	tracking, ok := s.Store.(PersonTrackingStore)
 	if !ok {
 		apiwire.WriteError(w, http.StatusServiceUnavailable,
 			"tracking_unavailable", "Person tracking is unavailable")

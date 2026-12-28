@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"context"
@@ -18,22 +18,22 @@ type EmailFamilyStore interface {
 
 var _ EmailFamilyStore = (*store.Store)(nil)
 
-func registerEmailFamilyRoutes(api huma.API) {
-	op := rawAPIV1Operation("getEmailFamily", http.MethodGet, "/messages/{id}/family", "Read the other archived copies, replies and forwards of an email")
+func (resolve Routes) RegisterEmailFamilyRoutes(api huma.API) {
+	op := apiwire.NewOperation("getEmailFamily", http.MethodGet, "/messages/{id}/family", "Read the other archived copies, replies and forwards of an email")
 	op.Parameters = []*huma.Param{apiwire.PathIntegerParam("Live archived email message ID")}
 	op.Responses = apiwire.JSONResponsesFor[store.EmailFamily](api)
 	apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleGetEmailFamily))
+	apiwire.RegisterRawRoute(api, op, resolve.bind((*Handler).handleGetEmailFamily))
 }
 
-func (s *Server) handleGetEmailFamily(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleGetEmailFamily(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id < 1 {
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_message_id", "Message ID must be a positive integer")
 		return
 	}
-	backend, ok := s.store.(EmailFamilyStore)
+	backend, ok := s.Store.(EmailFamilyStore)
 	if !ok {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "email_family_unavailable", "Email family lookup is unavailable")
 		return
@@ -44,7 +44,7 @@ func (s *Server) handleGetEmailFamily(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.logger.Error("email family lookup failed", "error", err)
+		s.Logger.Error("email family lookup failed", "error", err)
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "email_family_unavailable", "Email family lookup is unavailable")
 		return
 	}

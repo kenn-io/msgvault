@@ -218,3 +218,14 @@ func AddErrorResponses(api huma.API, responses map[string]*huma.Response, status
 		responses[HTTPStatusKey(status)] = ErrorResponseFor(api)
 	}
 }
+
+func NewOperation(operationID, method, path, summary string) huma.Operation {
+	return WithAPIKeySecurity(huma.Operation{
+		OperationID: operationID,
+		Method:      method,
+		Path:        path,
+		Tags:        []string{"API"},
+		Summary:     summary,
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusInternalServerError},
+	})
+}

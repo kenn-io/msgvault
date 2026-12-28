@@ -1629,7 +1629,7 @@ func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req CardDAVBookRolesRequest
-	fields, ok := decodeEntityRequestFields(w, r, &req, "CardDAV book roles")
+	fields, ok := apiwire.DecodeEntityRequestFields(w, r, &req, "CardDAV book roles")
 	if !ok {
 		return
 	}

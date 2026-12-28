@@ -59,3 +59,45 @@ func IsSafeMethod(method string) bool {
 func IsJSONNull(value jsontext.Value) bool {
 	return bytes.Equal(bytes.TrimSpace(value), []byte("null"))
 }
+
+// DecodeEntityRequest decodes a strict single-object JSON body, labelling
+// errors with the entity kind so an organization request never reports a
+// person decoding failure.
+func DecodeEntityRequest(w http.ResponseWriter, r *http.Request, target any, entity string) bool {
+	_, ok := DecodeEntityRequestFields(w, r, target, entity)
+	return ok
+}
+
+func DecodeEntityRequestFields(
+	w http.ResponseWriter, r *http.Request, target any, entity string,
+) (map[string]jsontext.Value, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", "Invalid "+entity+" request")
+		return nil, false
+	}
+	decoder := jsontext.NewDecoder(bytes.NewReader(body), json.RejectUnknownMembers(true))
+
+	if err := json.UnmarshalDecode(decoder, target); err != nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", "Invalid "+entity+" request: "+err.Error())
+		return nil, false
+	}
+	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
+		WriteError(w, http.StatusBadRequest, "bad_request",
+			capitalizeASCII(entity)+" request must contain one JSON object")
+		return nil, false
+	}
+	var fields map[string]jsontext.Value
+	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
+		WriteError(w, http.StatusBadRequest, "bad_request", "Invalid "+entity+" request")
+		return nil, false
+	}
+	return fields, true
+}
+
+func capitalizeASCII(s string) string {
+	if s == "" || s[0] < 'a' || s[0] > 'z' {
+		return s
+	}
+	return string(s[0]-'a'+'A') + s[1:]
+}

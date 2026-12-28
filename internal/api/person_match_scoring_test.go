@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personmatchworker"
@@ -245,7 +246,7 @@ func TestPersonMatchScoringConsentRoutesRequireExactDisclosure(t *testing.T) {
 	blockedBeforeConsent := personRequest(t, srv, http.MethodPost, "/api/v1/identity/scoring/run",
 		[]byte(`{"limit":1}`), "")
 	assert.Equal(http.StatusConflict, blockedBeforeConsent.Code)
-	assert.Equal("consent_required", decodeErrorEnvelope(t, blockedBeforeConsent).Error)
+	assert.Equal("consent_required", apitest.DecodeErrorEnvelope(t, blockedBeforeConsent).Error)
 
 	stale := personRequest(t, srv, http.MethodPost, "/api/v1/identity/scoring/consent",
 		[]byte(`{"disclosure_fingerprint":"stale"}`), "")
@@ -296,7 +297,7 @@ func TestPersonMatchScoringRunExplainsBelowMinimumLimit(t *testing.T) {
 	response := personRequest(t, srv, http.MethodPost, "/api/v1/identity/scoring/run",
 		[]byte(`{"limit":-3}`), "")
 	require.Equal(http.StatusBadRequest, response.Code, response.Body.String())
-	envelope := decodeErrorEnvelope(t, response)
+	envelope := apitest.DecodeErrorEnvelope(t, response)
 	assert.Equal("invalid_limit", envelope.Error)
 	assert.Equal("Limit must be at least 1", envelope.Message)
 }

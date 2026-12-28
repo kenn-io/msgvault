@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 )
@@ -293,7 +294,7 @@ func (s *Server) handleGetParticipant(w http.ResponseWriter, r *http.Request) {
 func (s *Server) attachPersonProfile(
 	ctx context.Context, person *query.PersonSummary, id int64, members []int64,
 ) {
-	profiles, ok := s.store.(PersonProfileStore)
+	profiles, ok := s.store.(directory.PersonProfileStore)
 	if !ok {
 		return
 	}

@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"context"
@@ -76,10 +76,10 @@ type AppendPersonNoteRequest struct {
 	Actor      *string  `json:"actor,omitzero" nullable:"false"`
 }
 
-func registerPersonAttributeRoutes(api huma.API) {
-	list := rawAPIV1Operation("listPersonAttributes", http.MethodGet,
+func (resolve Routes) RegisterPersonAttributeRoutes(api huma.API) {
+	list := apiwire.NewOperation("listPersonAttributes", http.MethodGet,
 		"/people/{id}/attributes", "List a person's typed attributes")
-	addPersonIDParameter(&list)
+	AddPersonIDParameter(&list)
 	ordinal := apiwire.QueryIntegerParam("ordinal", "Restrict values to one ordinal within a definition")
 	ordinal.Schema.Minimum = new(float64(0))
 	list.Parameters = append(list.Parameters,
@@ -89,11 +89,11 @@ func registerPersonAttributeRoutes(api huma.API) {
 		apiwire.QueryStringParam("universal_id", "Restrict the response to one portable definition identifier", false))
 	list.Responses = apiwire.JSONResponsesFor[PersonAttributesResponse](api)
 	apiwire.AddErrorResponses(api, list.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListPersonAttributes))
+	apiwire.RegisterRawRoute(api, list, resolve.bind((*Handler).handleListPersonAttributes))
 
-	set := rawAPIV1Operation("setPersonAttribute", http.MethodPut,
+	set := apiwire.NewOperation("setPersonAttribute", http.MethodPut,
 		"/people/{id}/attributes/{slug}", "Set a person's attribute value")
-	addPersonIDParameter(&set)
+	AddPersonIDParameter(&set)
 	addAttributeSlugParameter(&set)
 	set.Parameters = append(set.Parameters,
 		apiwire.QueryBooleanParam("dry_run", "Validate and preview without writing"))
@@ -102,22 +102,22 @@ func registerPersonAttributeRoutes(api huma.API) {
 	apiwire.AddErrorResponses(api, set.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
 	set.Responses[apiwire.HTTPStatusKey(http.StatusConflict)] = personAttributeConflictResponse(api)
-	apiwire.RegisterRawRoute(api, set, withServer((*Server).handleSetPersonAttribute))
+	apiwire.RegisterRawRoute(api, set, resolve.bind((*Handler).handleSetPersonAttribute))
 
-	appendNote := rawAPIV1Operation("appendPersonNote", http.MethodPost,
+	appendNote := apiwire.NewOperation("appendPersonNote", http.MethodPost,
 		"/people/{id}/notes/append", "Append to a person's notes")
-	addPersonIDParameter(&appendNote)
+	AddPersonIDParameter(&appendNote)
 	appendNote.Parameters = append(appendNote.Parameters,
 		apiwire.QueryBooleanParam("dry_run", "Validate and preview without writing"))
 	appendNote.RequestBody = apiwire.JSONRequestBodyFor[AppendPersonNoteRequest](api)
 	appendNote.Responses = apiwire.JSONResponsesFor[store.PersonAttributeWrite](api)
 	apiwire.AddErrorResponses(api, appendNote.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, appendNote, withServer((*Server).handleAppendPersonNote))
+	apiwire.RegisterRawRoute(api, appendNote, resolve.bind((*Handler).handleAppendPersonNote))
 
-	clearOperation := rawAPIV1Operation("clearPersonAttribute", http.MethodDelete,
+	clearOperation := apiwire.NewOperation("clearPersonAttribute", http.MethodDelete,
 		"/people/{id}/attributes/{slug}", "Supersede a person's attribute value")
-	addPersonIDParameter(&clearOperation)
+	AddPersonIDParameter(&clearOperation)
 	addAttributeSlugParameter(&clearOperation)
 	clearOperation.Parameters = append(clearOperation.Parameters,
 		apiwire.QueryIntegerParam("ordinal", "Ordinal for a multi-valued definition"),
@@ -128,7 +128,7 @@ func registerPersonAttributeRoutes(api huma.API) {
 	apiwire.AddErrorResponses(api, clearOperation.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
 	clearOperation.Responses[apiwire.HTTPStatusKey(http.StatusConflict)] = personAttributeConflictResponse(api)
-	apiwire.RegisterRawRoute(api, clearOperation, withServer((*Server).handleClearPersonAttribute))
+	apiwire.RegisterRawRoute(api, clearOperation, resolve.bind((*Handler).handleClearPersonAttribute))
 }
 
 func personAttributeConflictResponse(api huma.API) *huma.Response {
@@ -148,12 +148,12 @@ func addAttributeSlugParameter(operation *huma.Operation) {
 	})
 }
 
-func (s *Server) handleListPersonAttributes(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleListPersonAttributes(w http.ResponseWriter, r *http.Request) {
 	attributes, ok := s.personAttributeStore(w)
 	if !ok {
 		return
 	}
-	personID, ok := personProfileID(w, r)
+	personID, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
@@ -257,7 +257,7 @@ func (s *Server) handleListPersonAttributes(w http.ResponseWriter, r *http.Reque
 	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
-func (s *Server) handleSetPersonAttribute(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleSetPersonAttribute(w http.ResponseWriter, r *http.Request) {
 	attributes, ok := s.personAttributeStore(w)
 	if !ok {
 		return
@@ -300,7 +300,7 @@ func (s *Server) handleSetPersonAttribute(w http.ResponseWriter, r *http.Request
 	apiwire.WriteJSON(w, http.StatusOK, write)
 }
 
-func (s *Server) handleClearPersonAttribute(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleClearPersonAttribute(w http.ResponseWriter, r *http.Request) {
 	attributes, ok := s.personAttributeStore(w)
 	if !ok {
 		return
@@ -326,12 +326,12 @@ func (s *Server) handleClearPersonAttribute(w http.ResponseWriter, r *http.Reque
 	apiwire.WriteJSON(w, http.StatusOK, write)
 }
 
-func (s *Server) handleAppendPersonNote(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleAppendPersonNote(w http.ResponseWriter, r *http.Request) {
 	attributes, ok := s.personAttributeStore(w)
 	if !ok {
 		return
 	}
-	personID, ok := personProfileID(w, r)
+	personID, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
@@ -361,8 +361,8 @@ func (s *Server) handleAppendPersonNote(w http.ResponseWriter, r *http.Request) 
 	apiwire.WriteJSON(w, http.StatusOK, write)
 }
 
-func (s *Server) personAttributeStore(w http.ResponseWriter) (PersonAttributeStore, bool) {
-	attributes, ok := s.store.(PersonAttributeStore)
+func (s *Handler) personAttributeStore(w http.ResponseWriter) (PersonAttributeStore, bool) {
+	attributes, ok := s.Store.(PersonAttributeStore)
 	if !ok {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "attributes_unavailable",
 			"Person attributes are unavailable")
@@ -371,7 +371,7 @@ func (s *Server) personAttributeStore(w http.ResponseWriter) (PersonAttributeSto
 }
 
 func personAttributeTarget(w http.ResponseWriter, r *http.Request) (int64, string, bool) {
-	personID, ok := personProfileID(w, r)
+	personID, ok := PersonProfileID(w, r)
 	if !ok {
 		return 0, "", false
 	}
@@ -389,7 +389,7 @@ type attributeClearParams struct {
 	dryRun                   bool
 }
 
-func (s *Server) attributeClearQuery(w http.ResponseWriter, r *http.Request) (attributeClearParams, bool) {
+func (s *Handler) attributeClearQuery(w http.ResponseWriter, r *http.Request) (attributeClearParams, bool) {
 	var params attributeClearParams
 	dryRun, _, err := apiwire.QueryBool(r, "dry_run")
 	if err != nil {
@@ -430,10 +430,10 @@ func attributeOrdinalQuery(w http.ResponseWriter, r *http.Request) (*int64, bool
 	return &parsed, true
 }
 
-func (s *Server) requirePersonForAttributes(
+func (s *Handler) requirePersonForAttributes(
 	w http.ResponseWriter, r *http.Request, personID int64,
 ) (*store.Person, error) {
-	profiles, ok := s.store.(PersonProfileStore)
+	profiles, ok := s.Store.(PersonProfileStore)
 	if !ok {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "persons_unavailable",
 			"Person profiles are unavailable")

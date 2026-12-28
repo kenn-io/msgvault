@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"bytes"
@@ -98,34 +98,34 @@ type PatchAttributeDefinitionRequest struct {
 	IsActive     *bool   `json:"is_active,omitzero" nullable:"false"`
 }
 
-func registerAttributeDefinitionRoutes(api huma.API) {
-	list := rawAPIV1Operation("listAttributeDefinitions", http.MethodGet,
+func (resolve Routes) RegisterAttributeDefinitionRoutes(api huma.API) {
+	list := apiwire.NewOperation("listAttributeDefinitions", http.MethodGet,
 		"/attribute-definitions", "List portable attribute definitions")
 	list.Parameters = append(list.Parameters,
 		apiwire.QueryStringParam("object_type", "Filter by object type", false),
 		apiwire.QueryBooleanParam("include_hidden", "Include deactivated definitions"))
 	list.Responses = apiwire.JSONResponsesFor[AttributeDefinitionsResponse](api)
 	apiwire.AddErrorResponses(api, list.Responses, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListAttributeDefinitions))
+	apiwire.RegisterRawRoute(api, list, resolve.bind((*Handler).handleListAttributeDefinitions))
 
-	create := rawAPIV1Operation("createAttributeDefinition", http.MethodPost,
+	create := apiwire.NewOperation("createAttributeDefinition", http.MethodPost,
 		"/attribute-definitions", "Create a user attribute definition")
 	create.RequestBody = apiwire.JSONRequestBodyFor[CreateAttributeDefinitionRequest](api)
 	create.Responses = apiwire.JSONResponsesFor[store.AttributeDefinition](api, http.StatusCreated)
 	addAttributeDefinitionETagHeader(create.Responses[apiwire.HTTPStatusKey(http.StatusCreated)])
 	apiwire.AddErrorResponses(api, create.Responses, http.StatusBadRequest,
 		http.StatusConflict, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, create, withServer((*Server).handleCreateAttributeDefinition))
+	apiwire.RegisterRawRoute(api, create, resolve.bind((*Handler).handleCreateAttributeDefinition))
 
-	get := rawAPIV1Operation("getAttributeDefinition", http.MethodGet,
+	get := apiwire.NewOperation("getAttributeDefinition", http.MethodGet,
 		"/attribute-definitions/{id}", "Get one attribute definition")
 	addAttributeDefinitionIDParameter(&get)
 	get.Responses = apiwire.JSONResponsesFor[store.AttributeDefinition](api)
 	addAttributeDefinitionETagHeader(get.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
 	apiwire.AddErrorResponses(api, get.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, get, withServer((*Server).handleGetAttributeDefinition))
+	apiwire.RegisterRawRoute(api, get, resolve.bind((*Handler).handleGetAttributeDefinition))
 
-	patch := rawAPIV1Operation("patchAttributeDefinition", http.MethodPatch,
+	patch := apiwire.NewOperation("patchAttributeDefinition", http.MethodPatch,
 		"/attribute-definitions/{id}", "Update mutable attribute definition fields")
 	addAttributeDefinitionIDParameter(&patch)
 	addAttributeDefinitionIfMatchParameter(&patch)
@@ -134,9 +134,9 @@ func registerAttributeDefinitionRoutes(api huma.API) {
 	addAttributeDefinitionETagHeader(patch.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
 	apiwire.AddErrorResponses(api, patch.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, patch, withServer((*Server).handlePatchAttributeDefinition))
+	apiwire.RegisterRawRoute(api, patch, resolve.bind((*Handler).handlePatchAttributeDefinition))
 
-	remove := rawAPIV1Operation("deleteAttributeDefinition", http.MethodDelete,
+	remove := apiwire.NewOperation("deleteAttributeDefinition", http.MethodDelete,
 		"/attribute-definitions/{id}", "Delete a user attribute definition")
 	addAttributeDefinitionIDParameter(&remove)
 	addAttributeDefinitionIfMatchParameter(&remove)
@@ -144,10 +144,10 @@ func registerAttributeDefinitionRoutes(api huma.API) {
 	remove.Responses["default"] = apiwire.ErrorResponseFor(api)
 	apiwire.AddErrorResponses(api, remove.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, remove, withServer((*Server).handleDeleteAttributeDefinition))
+	apiwire.RegisterRawRoute(api, remove, resolve.bind((*Handler).handleDeleteAttributeDefinition))
 }
 
-func (s *Server) handleListAttributeDefinitions(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleListAttributeDefinitions(w http.ResponseWriter, r *http.Request) {
 	definitions, ok := s.attributeDefinitionStore(w)
 	if !ok {
 		return
@@ -177,7 +177,7 @@ func (s *Server) handleListAttributeDefinitions(w http.ResponseWriter, r *http.R
 	apiwire.WriteJSON(w, http.StatusOK, AttributeDefinitionsResponse{Definitions: listed})
 }
 
-func (s *Server) handleCreateAttributeDefinition(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleCreateAttributeDefinition(w http.ResponseWriter, r *http.Request) {
 	definitions, ok := s.attributeDefinitionStore(w)
 	if !ok {
 		return
@@ -202,7 +202,7 @@ func (s *Server) handleCreateAttributeDefinition(w http.ResponseWriter, r *http.
 	writeAttributeDefinition(w, http.StatusCreated, created)
 }
 
-func (s *Server) handleGetAttributeDefinition(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleGetAttributeDefinition(w http.ResponseWriter, r *http.Request) {
 	definitions, ok := s.attributeDefinitionStore(w)
 	if !ok {
 		return
@@ -219,7 +219,7 @@ func (s *Server) handleGetAttributeDefinition(w http.ResponseWriter, r *http.Req
 	writeAttributeDefinition(w, http.StatusOK, definition)
 }
 
-func (s *Server) handlePatchAttributeDefinition(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handlePatchAttributeDefinition(w http.ResponseWriter, r *http.Request) {
 	definitions, ok := s.attributeDefinitionStore(w)
 	if !ok {
 		return
@@ -257,7 +257,7 @@ func (s *Server) handlePatchAttributeDefinition(w http.ResponseWriter, r *http.R
 	writeAttributeDefinition(w, http.StatusOK, updated)
 }
 
-func (s *Server) handleDeleteAttributeDefinition(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleDeleteAttributeDefinition(w http.ResponseWriter, r *http.Request) {
 	definitions, ok := s.attributeDefinitionStore(w)
 	if !ok {
 		return
@@ -278,10 +278,10 @@ func (s *Server) handleDeleteAttributeDefinition(w http.ResponseWriter, r *http.
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) attributeDefinitionStore(
+func (s *Handler) attributeDefinitionStore(
 	w http.ResponseWriter,
 ) (AttributeDefinitionStore, bool) {
-	definitions, ok := s.store.(AttributeDefinitionStore)
+	definitions, ok := s.Store.(AttributeDefinitionStore)
 	if !ok {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "attributes_unavailable",
 			"Attribute definitions are unavailable")
@@ -289,7 +289,7 @@ func (s *Server) attributeDefinitionStore(
 	return definitions, ok
 }
 
-func (s *Server) writeAttributeError(w http.ResponseWriter, err error) {
+func (s *Handler) writeAttributeError(w http.ResponseWriter, err error) {
 	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
@@ -343,7 +343,7 @@ func (s *Server) writeAttributeError(w http.ResponseWriter, err error) {
 		apiwire.WriteError(w, http.StatusConflict, "attribute_value_conflict",
 			"Attribute value changed; reload and retry")
 	default:
-		s.logger.Error("attribute operation failed", "error", err)
+		s.Logger.Error("attribute operation failed", "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "attribute_failed",
 			"Attribute operation failed")
 	}
@@ -352,12 +352,12 @@ func (s *Server) writeAttributeError(w http.ResponseWriter, err error) {
 func writeAttributeDefinition(
 	w http.ResponseWriter, status int, definition *store.AttributeDefinition,
 ) {
-	w.Header().Set(apiwire.ETagHeaderName, attributeDefinitionETag(*definition))
+	w.Header().Set(apiwire.ETagHeaderName, AttributeDefinitionETag(*definition))
 	w.Header().Set("Cache-Control", "no-store")
 	apiwire.WriteJSON(w, status, definition)
 }
 
-func attributeDefinitionETag(definition store.AttributeDefinition) string {
+func AttributeDefinitionETag(definition store.AttributeDefinition) string {
 	return fmt.Sprintf(`"attribute-definition-%d-r%d"`, definition.ID, definition.Revision)
 }
 
