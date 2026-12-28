@@ -686,6 +686,7 @@ func (d *SQLiteDialect) EnsureTriggers(q querier) error {
 		        UPDATE messages SET content_changed_at = %s WHERE id = NEW.id;
 		    END`, now))
 	}
+	stmts = append(stmts, messageCodeCheckSQLiteTriggers()...)
 	stmts = append(stmts,
 		`DROP TRIGGER IF EXISTS trg_messages_content_changed_at`,
 		// UPDATE OF scopes to the columns the statement names; the value guard

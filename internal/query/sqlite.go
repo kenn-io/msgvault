@@ -1055,7 +1055,7 @@ func (e *SQLiteEngine) buildAggregateStatsSearchParts(
 
 // executeAggregate is the shared implementation for Aggregate and SubAggregate.
 func (e *SQLiteEngine) executeAggregate(ctx context.Context, groupBy ViewType, opts AggregateOptions, filterJoins string, filterConditions []string, args []any) ([]AggregateRow, error) {
-	filterConditions, args = e.appendIncomingScope(ctx, filterConditions, args)
+	filterConditions, args = e.appendSearchScope(ctx, filterConditions, args, search.ParseOR(opts.SearchQuery))
 	dim, err := aggDimensionForView(e.dialect, groupBy, opts.TimeGranularity)
 	if err != nil {
 		return nil, err
@@ -1173,6 +1173,16 @@ func (e *SQLiteEngine) appendIncomingScope(ctx context.Context, conditions []str
 	}
 	predicate, values := sourcescope.IncomingPredicate(ctx, "m.id", "m.source_id", e.dialect.UnicodeLowerExpression)
 	return append(slices.Clone(conditions), predicate), append(slices.Clone(args), values...)
+}
+
+// appendSearchScope is appendIncomingScope for messages that a query selects. A
+// caller who must not see sign-in codes cannot use the text of messages with one.
+func (e *SQLiteEngine) appendSearchScope(ctx context.Context, conditions []string, args []any, q *search.Query) ([]string, []any) {
+	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	if sourcescope.HidesCodes(ctx) && q.TestsContent() {
+		conditions = append(slices.Clone(conditions), sourcescope.CodeFreeCondition("m"))
+	}
+	return conditions, args
 }
 
 // ListMessages retrieves messages matching the filter.
@@ -1627,7 +1637,7 @@ func (e *SQLiteEngine) GetTotalStats(ctx context.Context, opts StatsOptions) (*T
 		}
 	}
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
-	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	conditions, args = e.appendSearchScope(ctx, conditions, args, search.ParseOR(opts.SearchQuery))
 	// Merge search conditions
 	conditions = append(conditions, searchConditions...)
 	args = append(args, searchArgs...)
@@ -2513,7 +2523,7 @@ func (e *SQLiteEngine) Search(ctx context.Context, q *search.Query, limit, offse
 			return page, err
 		}
 	}
-	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	conditions, args = e.appendSearchScope(ctx, conditions, args, q)
 	return e.executeOrderedSearchQuery(ctx, conditions, args, ftsJoin, rank, limit, offset, MessageSorting{})
 }
 
@@ -2565,7 +2575,7 @@ func (e *SQLiteEngine) searchNewestFirst(ctx context.Context, q *search.Query, c
 		store.SQLiteFTSRowIDCondition(conditions[2]),
 	}
 	args = append([]any{window - 1}, args...)
-	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	conditions, args = e.appendSearchScope(ctx, conditions, args, q)
 	page, err := e.executeSearchQuery(ctx, conditions, args, "INDEXED BY idx_messages_sent_at", limit, offset, MessageSorting{})
 	return page, len(page) == limit, err
 }
@@ -2625,7 +2635,7 @@ func (e *SQLiteEngine) bodySearchParts(ctx context.Context, q *search.Query) ([]
 	structured.Exclude.TextTerms = nil
 	conditions, args, ftsJoin := e.buildSearchQueryParts(ctx, &structured)
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
-	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	conditions, args = e.appendSearchScope(ctx, conditions, args, q)
 	expr, arg := e.dialect.BuildFTSBodyTerm(q.TextTerms)
 	conditions = append(conditions, expr)
 	if arg != "" {
@@ -2792,7 +2802,7 @@ func (e *SQLiteEngine) SearchDeep(
 	ctx context.Context, searchQuery *search.Query, filter MessageFilter, limit, offset int,
 ) ([]MessageSummary, error) {
 	conditions, args, ftsJoin := e.buildFilteredDeepSearchQueryParts(ctx, searchQuery, filter)
-	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	conditions, args = e.appendSearchScope(ctx, conditions, args, searchQuery)
 	return e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset, MessageSorting{})
 }
 
@@ -2802,7 +2812,7 @@ func (e *SQLiteEngine) SearchDeepWithStats(
 	ctx context.Context, searchQuery *search.Query, filter MessageFilter, limit, offset int,
 ) (*SearchFastResult, error) {
 	conditions, args, ftsJoin := e.buildFilteredDeepSearchQueryParts(ctx, searchQuery, filter)
-	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	conditions, args = e.appendSearchScope(ctx, conditions, args, searchQuery)
 	var (
 		results  []MessageSummary
 		count    int64
@@ -2837,7 +2847,7 @@ func (e *SQLiteEngine) SearchDeepWithStats(
 func (e *SQLiteEngine) fastSearchParts(ctx context.Context, q *search.Query, filter MessageFilter) ([]string, []any, string) {
 	conditions, args, ftsJoin := e.buildFilteredMetadataSearchQueryParts(ctx, q, filter)
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
-	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	conditions, args = e.appendSearchScope(ctx, conditions, args, q)
 	return conditions, args, ftsJoin
 }
 
