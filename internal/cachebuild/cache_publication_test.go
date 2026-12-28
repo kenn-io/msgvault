@@ -71,6 +71,36 @@ func TestCachePublicationCommitsDatasetsBeforeMarker(t *testing.T) {
 	assertions.Equal(cachepub.CacheReady, cachetest.MustInspectCacheReadiness(t, analyticsDir))
 }
 
+func TestCachePublicationFailedFlushChangesNothing(t *testing.T) {
+	analyticsDir := filepath.Join(t.TempDir(), "analytics")
+	writePublicationTree(t, analyticsDir, "old.parquet")
+	writeCommittedPublicationFixtureState(t, analyticsDir, 1)
+	oldMarker, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
+	require.NoError(t, err)
+
+	staging, err := newCacheStaging(analyticsDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = staging.cleanup() })
+	writePublicationTree(t, staging.root, "new.parquet")
+	buildCacheBeforePublicationMovesHook = func() error {
+		return os.RemoveAll(filepath.Join(staging.root, identityindex.DatasetMeetingGroups))
+	}
+	t.Cleanup(func() { buildCacheBeforePublicationMovesHook = nil })
+
+	stateData, err := json.Marshal(cachepub.CacheSyncState{
+		LastMessageID: 2,
+		LastSyncAt:    time.Date(2026, 7, 15, 11, 0, 0, 0, time.UTC),
+		SchemaVersion: cachepub.CacheSchemaVersion,
+	})
+	require.NoError(t, err)
+	err = publishCache(t.Context(), staging, analyticsDir, cachePublishPlanForMode(true), stateData)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	currentMarker, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
+	require.NoError(t, err)
+	assert.Equal(t, oldMarker, currentMarker)
+	assert.Equal(t, cachepub.CacheReady, cachetest.MustInspectCacheReadiness(t, analyticsDir))
+}
+
 func TestCachePublicationInterruptionLeavesOldMarkerAndDetectableDrift(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
