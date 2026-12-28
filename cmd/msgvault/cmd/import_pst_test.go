@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -178,18 +179,16 @@ func TestImportPstInterruptedRunsMigrationAndPrintsSummary(t *testing.T) {
 	emailSource, err := st.GetOrCreateSource("gmail", "mailbox@example.com")
 	require.NoError(err, "create eligible email source")
 	require.NoError(st.Close(), "close seed store")
-	pstPath, err := filepath.Abs("../../../internal/pst/testdata/support.pst")
-	require.NoError(err, "pst fixture path")
+	pstPath := pstWithUnreadableFolder(t, tmp)
 	importPstSourceType = "pst"
 	importPstNoResume = true
 	importPstCheckpointInterval = 200
 	importPstNoAttachments = true
 
-	// The importer logs this as it reaches the first folder, after the
-	// source exists, so the import stops as an interrupt would.
+	// Interrupt after the importer records the omission so cancellation takes precedence.
 	ctx, cancel := context.WithCancel(testCtx)
 	defer cancel()
-	handler := &cancelOnLogMessageHandler{Handler: slog.DiscardHandler, message: "processing folder", cancel: cancel}
+	handler := &cancelOnLogMessageHandler{Handler: slog.DiscardHandler, message: "message iterator error", cancel: cancel}
 	invocationFromContext(testCtx).logger = slog.New(handler)
 	var stdout bytes.Buffer
 	cmd := &cobra.Command{Use: "import-pst"}
@@ -200,7 +199,8 @@ func TestImportPstInterruptedRunsMigrationAndPrintsSummary(t *testing.T) {
 	err = importPstCmd.RunE(cmd, []string{"archive@example.com", pstPath})
 	require.ErrorIs(ctx.Err(), context.Canceled, "the import must be interrupted")
 	assert.Contains(stdout.String(), "Import interrupted. Run again to resume.", "stdout")
-	require.ErrorIs(err, context.Canceled, "import-pst")
+	assert.Contains(stdout.String(), "Sent Messages: couldn't read the folder's messages")
+	require.ErrorAs(err, new(*mailImportInterruptedError))
 
 	st, err = store.Open(testCfg.DatabaseDSN())
 	require.NoError(err, "open store after import")
@@ -209,6 +209,43 @@ func TestImportPstInterruptedRunsMigrationAndPrintsSummary(t *testing.T) {
 	require.NoError(err, "ListAccountIdentities gmail")
 	require.Len(emailIDs, 1, "the post-import migration must run for the interrupted import")
 	assert.Equal("legacy@example.com", emailIDs[0].Address, "migrated identity address")
+}
+
+func pstWithUnreadableFolder(t *testing.T, tmp string) string {
+	t.Helper()
+	data, err := os.ReadFile("../../../internal/pst/testdata/support.pst")
+	require.NoError(t, err)
+	// Damage the Sent Messages table without breaking the rest of the archive.
+	for i := range 64 {
+		data[467786+i] ^= 0x5a
+	}
+	path := filepath.Join(tmp, "damaged.pst")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	return path
+}
+
+func TestImportPstReturnsErrorForUnreadableFolderAndLaterOmission(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveImportPstState(t))
+	tmp := t.TempDir()
+	path := pstWithUnreadableFolder(t, tmp)
+
+	var stdout bytes.Buffer
+	cmd := &cobra.Command{Use: "import-pst"}
+	cmd.SetContext(withStoreResolverConfig(t, lifecycleTestConfig(tmp)))
+	cmd.SetOut(&stdout)
+	cmd.SetErr(io.Discard)
+	args := []string{"archive@example.com", path}
+	require.ErrorContains(t, importPstCmd.RunE(cmd, args), "import completed with errors")
+	assert.Contains(t, stdout.String(), "Import complete (with errors).")
+	assert.Contains(t, stdout.String(), "Sent Messages: couldn't read the folder's messages")
+
+	// Skipping the folder avoids new errors but leaves the earlier omission unresolved.
+	stdout.Reset()
+	importPstSkipFolders = []string{"Sent Messages"}
+	require.ErrorContains(t, importPstCmd.RunE(cmd, args), "import completed with errors")
+	assert.Contains(t, stdout.String(), "Errors:         0")
+	assert.Contains(t, stdout.String(), "Sent Messages: couldn't read the folder's messages")
 }
 
 func TestImportPstFailurePrintsWhatWasNotImported(t *testing.T) {

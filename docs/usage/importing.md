@@ -83,6 +83,12 @@ attachments, so not with `--no-attachments`, and missing remote images need
 imports the PST's archived messages again too, but keeps an archived message
 as is when the run can't read all of it.
 
+`import-pst` exits 1 when it finishes with errors or anything listed under
+"Not imported", even if an earlier run left it out. The mail it did import
+stays in the archive. Skipping a folder with `--skip-folder` isn't an error,
+but the run still exits 1 if an earlier run left out anything, from any folder,
+that's still listed.
+
 The importer keeps existing transport threading headers and fills in missing
 `Message-ID`, `In-Reply-To`, and `References` fields from the PST's stored
 email metadata (MAPI properties). Because it groups replies by archived email

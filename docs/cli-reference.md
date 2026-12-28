@@ -3322,6 +3322,9 @@ run the import on that host with `--local`.
 The importer preserves PST folder structure as labels, imports email messages,
 and skips non-email items such as calendar entries, contacts, tasks, and notes.
 
+If the import reports errors, or items from this or an earlier run of the same
+PST are still missing, msgvault keeps the messages it imported and exits 1.
+
 | Flag | Default | Description |
 |---|---|---|
 | `--source-type` | `pst` | Source type recorded in database |
