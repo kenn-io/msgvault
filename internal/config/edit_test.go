@@ -852,6 +852,21 @@ func TestConfigEditTablesStillRefusesValueAssignedTable(t *testing.T) {
 	}
 }
 
+func TestConfigEditTablesKeepsVectorOptOutOnFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	before := "[vector]\nEnabled = false\n"
+	require.NoError(t, os.WriteFile(path, []byte(before), 0o600))
+	snapshot, err := ReadConfigFile(path)
+	require.NoError(t, err)
+
+	removes := []Edit{{Key: "vector.Enabled", Remove: true}}
+	_, err = EditConfigTablesAfter(path, snapshot.ETag, removes, []TableEdit{{
+		Path: []string{"vector"}, Values: map[string]any{"enabled": true}, InsertOnly: true,
+	}})
+	require.ErrorIs(t, err, ErrAmbiguousConfigTarget)
+	assert.Equal(t, before, string(mustReadFile(t, path)))
+}
+
 func TestConfigEditTablesInsertOnlyRefusesExistingExactTable(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

@@ -1219,6 +1219,7 @@ max_input_chars = 2000
 		{name: "dotted false with shared server", snippet: "vector.enabled = false\n", prepend: true, listed: true},
 		{name: "table false with shared built-in choice", snippet: "\n[vector]\nenabled = false\n"},
 		{name: "concurrent false during shared lookup", snippet: "\n[vector]\nenabled = false\n", listed: true, raceSet: true},
+		{name: "manual Turn on builtin after mixed-case false", snippet: "\n[vector]\nEnabled = false\n", manual: true, wantEnabled: true},
 		{name: "manual Turn on builtin after explicit false", snippet: "\n[vector]\nenabled = false\n", manual: true, wantEnabled: true},
 		{name: "manual Turn on shared server after explicit false", snippet: "\n[vector]\nenabled = false\n", listed: true, manual: true, wantEnabled: true, wantShared: true, wantModel: "shared-model"},
 		{name: "manual Turn on shared server after mixed-case false", snippet: "\n[vector]\nEnabled = false\n", listed: true, manual: true, wantEnabled: true, wantShared: true, wantModel: "shared-model"},

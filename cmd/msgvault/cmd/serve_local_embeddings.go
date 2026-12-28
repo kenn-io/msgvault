@@ -290,9 +290,6 @@ func (c *localEmbeddingsController) settledSettings(ctx context.Context) (config
 }
 
 func (c *localEmbeddingsController) publishText(ctx context.Context, vf *vectorFeatures, state *invocation, named *embedlocal.Server) error {
-	if vf == nil {
-		return errors.New("vector search features did not initialize")
-	}
 	c.handle.mu.Lock()
 	c.handle.vf = vf
 	c.followed, c.followedURL = "", ""
@@ -352,9 +349,6 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		if err != nil {
 			return err
 		}
-		if startup && (loaded.Vector.TextProviderConfigured() || loaded.Vector.ExplicitlyDisabled()) {
-			return nil
-		}
 	}
 	if !startup && !retry && named == nil && !store.IsPostgresURL(c.dbPath) && !loaded.Vector.TextProviderConfigured() {
 		named = c.namedServer(ctx)
@@ -389,10 +383,9 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if lane.Action != planActionEnable {
 		return errors.New(lane.Reason)
 	}
-	var clearDisabled, clearMixedCase []config.Edit
+	var clearDisabled []config.Edit
 	if loaded.Vector.ExplicitlyDisabled() {
-		clearDisabled = config.CaseInsensitiveKeyRemovals(configKeys, tomlTableVector, "enabled", false)
-		clearMixedCase = config.CaseInsensitiveKeyRemovals(configKeys, tomlTableVector, "enabled", true)
+		clearDisabled = config.CaseInsensitiveKeyRemovals(configKeys, tomlTableVector, "enabled", named == nil)
 	}
 	nextConfig := loaded
 	if len(lane.edits) != 0 {
@@ -518,7 +511,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		if named != nil && len(clearDisabled) > 0 {
 			_, editErr = config.EditConfigFile(loaded.ConfigFilePath(), snapshot.ETag, clearDisabled)
 		} else if named == nil {
-			_, editErr = config.EditConfigTablesAfter(loaded.ConfigFilePath(), snapshot.ETag, clearMixedCase, lane.edits)
+			_, editErr = config.EditConfigTablesAfter(loaded.ConfigFilePath(), snapshot.ETag, clearDisabled, lane.edits)
 		}
 		if editErr != nil {
 			if live == nil {

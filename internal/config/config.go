@@ -1282,23 +1282,17 @@ func loadConfigFileLenient(snapshot ConfigFile, homeDir string, overrides *Runti
 
 // tomlKeyDefinedFold reports whether metadata defines a key matching path
 // case-insensitively, matching BurntSushi/toml's struct field decoding.
-func tomlKeyDefinedFold(metadata toml.MetaData, path ...string) bool {
+func tomlKeyDefinedFold(metadata toml.MetaData, table, name string) bool {
 	for _, key := range metadata.Keys() {
-		if len(key) != len(path) {
-			continue
-		}
-		match := true
-		for i := range path {
-			if !strings.EqualFold(key[i], path[i]) {
-				match = false
-				break
-			}
-		}
-		if match {
+		if tomlKeyMatchesFold(key, table, name) {
 			return true
 		}
 	}
 	return false
+}
+
+func tomlKeyMatchesFold(key toml.Key, table, name string) bool {
+	return len(key) == 2 && strings.EqualFold(key[0], table) && strings.EqualFold(key[1], name)
 }
 
 func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content []byte, overrides *RuntimeOverrides) (*Config, error) {

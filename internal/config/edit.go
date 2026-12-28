@@ -246,7 +246,7 @@ func ValidateConfigTableEdits(snapshot ConfigFile, edits []TableEdit) error {
 func CaseInsensitiveKeyRemovals(keys toml.MetaData, table, name string, keepCanonical bool) []Edit {
 	var removes []Edit
 	for _, key := range keys.Keys() {
-		if len(key) != 2 || !strings.EqualFold(key[0], table) || !strings.EqualFold(key[1], name) {
+		if !tomlKeyMatchesFold(key, table, name) {
 			continue
 		}
 		if keepCanonical && key[0] == table && key[1] == name {
@@ -259,29 +259,25 @@ func CaseInsensitiveKeyRemovals(keys toml.MetaData, table, name string, keepCano
 
 // PreviewConfigTableEditsAfter applies optional key removals before validating table edits.
 func PreviewConfigTableEditsAfter(snapshot ConfigFile, removes []Edit, edits []TableEdit) (ConfigFile, error) {
-	if len(removes) > 0 {
-		cleaned, err := previewConfigTransform(snapshot, func(content []byte) ([]byte, error) {
-			return applyTargetedEdits(content, removes)
-		})
-		if err != nil {
-			return ConfigFile{}, err
-		}
-		snapshot = cleaned
-	}
-	return PreviewConfigTableEdits(snapshot, edits)
+	return previewConfigTransform(snapshot, tableEditsAfter(removes, edits))
 }
 
 // EditConfigTablesAfter applies optional key removals before persisting table edits.
 func EditConfigTablesAfter(path, expectedETag string, removes []Edit, edits []TableEdit) (ConfigFile, error) {
-	etag := expectedETag
-	if len(removes) > 0 {
-		updated, err := EditConfigFile(path, etag, removes)
-		if err != nil {
-			return ConfigFile{}, err
+	return editConfigWithTransform(path, expectedETag, len(removes) > 0 || len(edits) > 0, tableEditsAfter(removes, edits), defaultConfigFileOps())
+}
+
+func tableEditsAfter(removes []Edit, edits []TableEdit) func([]byte) ([]byte, error) {
+	return func(content []byte) ([]byte, error) {
+		if len(removes) > 0 {
+			var err error
+			content, err = applyTargetedEdits(content, removes)
+			if err != nil {
+				return nil, err
+			}
 		}
-		etag = updated.ETag
+		return applyTableEdits(content, edits)
 	}
-	return EditConfigTables(path, etag, edits)
 }
 
 // PreviewConfigTableEdits validates table edits and returns the candidate without publishing it.
