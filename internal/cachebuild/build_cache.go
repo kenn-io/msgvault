@@ -1406,7 +1406,7 @@ func buildCacheLockedAttempt(
 	if !replaceAll {
 		// The staleness decision precedes the pinned snapshot. Recheck the
 		// committed IDs before acknowledging its new unsent fingerprint.
-		coveredFingerprint, err := messageIDsFingerprint(ctx, exportDB, `SELECT message_id FROM tmp_unsent_messages
+		coveredFingerprint, err := identityindex.FingerprintDuckDB(ctx, exportDB, identityindex.FingerprintMessageIDs, `SELECT message_id FROM tmp_unsent_messages
 			WHERE message_id <= ? ORDER BY message_id`, previousState.LastMessageID)
 		if err != nil {
 			return nil, fmt.Errorf("fingerprint covered unsent messages: %w", err)
