@@ -281,7 +281,8 @@ func TestCardDAVInitialContactsCheckRoomSupportAtPrepare(t *testing.T) {
 	require.Len(t, before.InitialContacts, 1)
 	href := before.Book.CanonicalURL + person.VCardUID + ".vcf"
 	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alex Example\r\nEMAIL:chat@example.test\r\nEND:VCARD\r\n")
-	fence := store.CardDAVCurrentReviewFence(before, body, href)
+	fence, err := store.CardDAVCurrentReviewFence(before, body, href)
+	require.NoError(t, err)
 	require.NoError(t, st.SetConversationPolicyOverride(ctx, account.ID, "room", conversationpolicy.Cold))
 	after, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, person.ID)
 	require.NoError(t, err)

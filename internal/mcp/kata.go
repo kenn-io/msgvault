@@ -61,8 +61,11 @@ func kataDefinition[I, O any](name, description string, write bool, call func(co
 		}
 		result, err := call(ctx, h.kata, in)
 		if conflict, ok := errors.AsType[*daemonclient.KataIssueConflictError](err); ok {
-			data, _ := json.Marshal(kataToolResponse[generated.KataIssueConflictResponse]{ContentTrust: "untrusted", Handling: kataHandling,
+			data, err := json.Marshal(kataToolResponse[generated.KataIssueConflictResponse]{ContentTrust: "untrusted", Handling: kataHandling,
 				UntrustedText: generated.KataIssueConflictResponse{ErrorData: "idempotency_conflict", Message: new(conflict.Error()), Issue: &conflict.Issue}})
+			if err != nil {
+				return nil, &contract.InternalError{Operation: "marshal Kata issue conflict", Cause: err}
+			}
 			return contract.ErrorResult(string(data)), nil
 		}
 		if err != nil {

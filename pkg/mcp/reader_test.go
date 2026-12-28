@@ -94,7 +94,8 @@ func TestReaderScopedMCP(t *testing.T) {
 	}
 	payload := func(r *sdkmcp.CallToolResult) map[string]any {
 		t.Helper()
-		encoded, _ := json.Marshal(r)
+		encoded, err := json.Marshal(r)
+		requirements.NoError(err)
 		requirements.False(r.IsError, string(encoded))
 		data, err := json.Marshal(r.StructuredContent)
 		requirements.NoError(err)

@@ -23,8 +23,9 @@ func conflictApprovalPlan(t *testing.T, st *store.Store, id int64) store.CardDAV
 	require.NoError(t, err)
 	metadata, err := vcard.MarshalResourceMetadata(envelope)
 	require.NoError(t, err)
-	fence := store.CardDAVConflictReviewFence(source, envelope.StoredBody)
-	return store.CardDAVConflictLocalApprovalPlan{Fence: fence, Body: envelope.StoredBody, EnvelopeMetadata: metadata, ApprovalToken: store.CardDAVReviewToken(fence)}
+	fence, err := store.CardDAVConflictReviewFence(source, envelope.StoredBody)
+	require.NoError(t, err)
+	return store.CardDAVConflictLocalApprovalPlan{Fence: fence, Body: envelope.StoredBody, EnvelopeMetadata: metadata, ApprovalToken: reviewToken(t, fence)}
 }
 
 func TestConflictReviewRejectsStaleArtifactWithoutRefreshing(t *testing.T) {
@@ -81,8 +82,9 @@ func TestPendingReviewRejectsStaleArtifactWithoutAuthorizing(t *testing.T) {
 			require.NoError(err)
 			source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), personID)
 			require.NoError(err)
-			fence := store.CardDAVPendingReviewFence(source)
-			plan := store.CardDAVPendingCreateApprovalPlan{Fence: fence, Body: source.Publication.OutgoingBody, ApprovalToken: store.CardDAVReviewToken(fence)}
+			fence, err := store.CardDAVPendingReviewFence(source)
+			require.NoError(err)
+			plan := store.CardDAVPendingCreateApprovalPlan{Fence: fence, Body: source.Publication.OutgoingBody, ApprovalToken: reviewToken(t, fence)}
 			switch field {
 			case "body":
 				plan.Body = append(plan.Body, '\n')
@@ -267,8 +269,9 @@ func TestArtifactApprovalRejectsConcurrentPostgresInference(t *testing.T) {
 				require.NoError(err)
 				source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), personID)
 				require.NoError(err)
-				fence := store.CardDAVPendingReviewFence(source)
-				plan := store.CardDAVPendingCreateApprovalPlan{Fence: fence, Body: source.Publication.OutgoingBody, ApprovalToken: store.CardDAVReviewToken(fence)}
+				fence, err := store.CardDAVPendingReviewFence(source)
+				require.NoError(err)
+				plan := store.CardDAVPendingCreateApprovalPlan{Fence: fence, Body: source.Publication.OutgoingBody, ApprovalToken: reviewToken(t, fence)}
 				approve = func(ctx context.Context) error {
 					_, err := st.ApprovePendingCardDAVCreateContext(ctx, plan)
 					return err

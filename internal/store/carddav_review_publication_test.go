@@ -12,6 +12,13 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
+func reviewToken(t *testing.T, fence store.CardDAVReviewArtifactFence) string {
+	t.Helper()
+	token, err := store.CardDAVReviewToken(fence)
+	require.NoError(t, err)
+	return token
+}
+
 func reviewedCurrentPlan(t *testing.T, st *store.Store, personID int64) store.CardDAVReviewedPublicationPlan {
 	t.Helper()
 	source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), personID)
@@ -20,8 +27,20 @@ func reviewedCurrentPlan(t *testing.T, st *store.Store, personID int64) store.Ca
 	plan := store.CardDAVPublicationPlan{PersonID: personID, Desired: true,
 		AddressBookID: source.Book.ID, Href: source.Book.CanonicalURL + source.Person.VCardUID + ".vcf",
 		OutgoingBody: body, OutgoingSemanticHash: "semantic", LocalHash: source.Snapshot.Fingerprint}
-	fence := store.CardDAVCurrentReviewFence(source, body, plan.Href)
-	return store.CardDAVReviewedPublicationPlan{Publication: plan, Fence: fence, ApprovalToken: store.CardDAVReviewToken(fence)}
+	fence, err := store.CardDAVCurrentReviewFence(source, body, plan.Href)
+	require.NoError(t, err)
+	return store.CardDAVReviewedPublicationPlan{Publication: plan, Fence: fence, ApprovalToken: reviewToken(t, fence)}
+}
+
+// An ETag header need not be valid UTF-8. Such a fence once encoded to nothing,
+// so its token approved every other artifact with such an ETag.
+func TestReviewTokenBindsFenceWithInvalidUTF8ETag(t *testing.T) {
+	etag := "\"caf\xe9\""
+	reviewed := store.CardDAVReviewArtifactFence{Kind: store.CardDAVReviewCurrent, PersonID: 1, BodySHA256: "reviewed", RemoteETag: &etag}
+	changed := reviewed
+	changed.BodySHA256 = "changed"
+	assert.NotEqual(t, reviewToken(t, reviewed), reviewToken(t, changed))
+	assert.NotEqual(t, store.CardDAVBodySHA256(nil), reviewToken(t, reviewed))
 }
 
 func TestOptOutUnpublishedRejectsChangedPublicationOrTarget(t *testing.T) {

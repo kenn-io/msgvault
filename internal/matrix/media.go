@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -192,8 +193,8 @@ func mediaDiscoveryScope(opts ImportOptions) string {
 		slices.Sort(filters[i])
 		filters[i] = slices.Compact(filters[i])
 	}
-	encoded, _ := json.Marshal(filters)
-	return fmt.Sprintf("sha256:%x", sha256.Sum256(encoded))
+	encoded := "[" + textutil.JSONStrings(filters[0]...) + "," + textutil.JSONStrings(filters[1]...) + "]"
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(encoded)))
 }
 
 // applyMedia reconciles attachments and estimates with the selected content.

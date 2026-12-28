@@ -1916,8 +1916,13 @@ func (s *Syncer) full(
 	// recovery remains paused and discoverable for catch-up.
 	if reconcilePresence {
 		// Keep the phase discoverable until catch-up publishes the source cursor.
+		cp, err := state.durableCheckpoint()
+		if err != nil {
+			s.failStoppedSync(state.syncID, err)
+			return nil, err
+		}
 		// A canceled run still records its terminal state.
-		if err := s.store.PauseSyncWithCheckpoint(context.WithoutCancel(ctx), state.syncID, state.durableCheckpoint()); err != nil {
+		if err := s.store.PauseSyncWithCheckpoint(context.WithoutCancel(ctx), state.syncID, cp); err != nil {
 			return nil, fmt.Errorf("pause Gmail recovery for catch-up: %w", err)
 		}
 	} else if err := s.completeSyncAndRunHook(ctx, state.syncID, historyIDStr, source, true); err != nil {

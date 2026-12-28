@@ -38,14 +38,14 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 		case "/common/oauth2/v2.0/devicecode":
 			assert.NoError(t, r.ParseForm())
 			assert.Equal(t, "00000000-0000-0000-0000-000000000001", r.Form.Get("client_id"))
-			_ = json.NewEncoder(w).Encode(map[string]any{"device_code": "device", "user_code": "ABCD", "verification_uri": "https://login.example.com/device", "expires_in": 900, "interval": 1})
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"device_code": "device", "user_code": "ABCD", "verification_uri": "https://login.example.com/device", "expires_in": 900, "interval": 1}))
 		case "/common/oauth2/v2.0/token":
 			assert.NoError(t, r.ParseForm())
-			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "synthetic-access", "refresh_token": "synthetic-refresh", "token_type": "Bearer", "expires_in": 3600, "id_token": signed})
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"access_token": "synthetic-access", "refresh_token": "synthetic-refresh", "token_type": "Bearer", "expires_in": 3600, "id_token": signed}))
 		case "/test-tenant/v2.0/.well-known/openid-configuration":
-			_ = json.NewEncoder(w).Encode(map[string]any{"issuer": issuer, "jwks_uri": issuer + "/keys"})
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"issuer": issuer, "jwks_uri": issuer + "/keys"}))
 		case "/test-tenant/v2.0/keys":
-			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]any{"kty": "RSA", "kid": "test-key", "use": "sig", "alg": "RS256", "n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()), "e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes())}}})
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]any{"kty": "RSA", "kid": "test-key", "use": "sig", "alg": "RS256", "n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()), "e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes())}}}))
 		case "/v1.0/me/contactFolders/contacts":
 			assert.Equal(t, "Bearer synthetic-access", r.Header.Get("Authorization"))
 			_, _ = w.Write([]byte(`{"id":"root","displayName":"Contacts"}`))

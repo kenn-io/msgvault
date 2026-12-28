@@ -125,9 +125,12 @@ func newRetentionServer(t *testing.T) (*retentionServer, *httptest.Server) {
 		server.mu.Lock()
 		server.operations = append(server.operations, metadata.OperationID)
 		server.mu.Unlock()
-		data, _ := json.Marshal(map[string]string{"vault_uid": "vault", "source_id": "source",
+		data, err := json.Marshal(map[string]string{"vault_uid": "vault", "source_id": "source",
 			"source_version_id": "version", "content_version_id": "content", "occurrence_id": "occurrence",
 			"operation_id": metadata.OperationID, "operation_state": "succeeded", "coverage_state": "unprocessed"})
+		if !assert.NoError(t, err) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(data)
 	}))

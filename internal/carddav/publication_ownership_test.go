@@ -20,9 +20,12 @@ func TestPublicationOwnershipFollowsServerReorderingAndPreservesResidue(t *testi
 	appendInferenceReviewNote(t, st, personID, "Owned detail")
 	source, plan, err := service.currentPublicationPlan(t.Context(), personID)
 	require.NoError(err)
-	fence := store.CardDAVCurrentReviewFence(source, plan.OutgoingBody, plan.Href)
+	fence, err := store.CardDAVCurrentReviewFence(source, plan.OutgoingBody, plan.Href)
+	require.NoError(err)
+	token, err := store.CardDAVReviewToken(fence)
+	require.NoError(err)
 	pending, err := st.PrepareReviewedCardDAVPublicationContext(t.Context(), store.CardDAVReviewedPublicationPlan{
-		Publication: plan, Fence: fence, ApprovalToken: store.CardDAVReviewToken(fence),
+		Publication: plan, Fence: fence, ApprovalToken: token,
 	})
 	require.NoError(err)
 	reordered := []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nNOTE:Owned detail\r\nPRODID:server\r\nX-REMOTE:Retained\r\nFN:Alice Example\r\nUID:person\r\nEND:VCARD\r\n")
@@ -59,9 +62,12 @@ func TestPublicationOwnershipRejectsAmbiguousDuplicateResponse(t *testing.T) {
 	appendInferenceReviewNote(t, st, personID, "Owned detail")
 	source, plan, err := service.currentPublicationPlan(t.Context(), personID)
 	require.NoError(err)
-	fence := store.CardDAVCurrentReviewFence(source, plan.OutgoingBody, plan.Href)
+	fence, err := store.CardDAVCurrentReviewFence(source, plan.OutgoingBody, plan.Href)
+	require.NoError(err)
+	token, err := store.CardDAVReviewToken(fence)
+	require.NoError(err)
 	pending, err := st.PrepareReviewedCardDAVPublicationContext(t.Context(), store.CardDAVReviewedPublicationPlan{
-		Publication: plan, Fence: fence, ApprovalToken: store.CardDAVReviewToken(fence),
+		Publication: plan, Fence: fence, ApprovalToken: token,
 	})
 	require.NoError(err)
 	duplicated := strings.Replace(string(plan.OutgoingBody), "END:VCARD", "NOTE:Owned detail\r\nEND:VCARD", 1)
