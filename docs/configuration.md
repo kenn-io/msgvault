@@ -1545,7 +1545,17 @@ synced archives. Restart the daemon for `[analytics]` changes to take effect.
 These settings control aggregate views (Senders, Domains, Labels, and Time) on
 SQLite and are ignored when `[data].database_url` points at PostgreSQL, because
 a PostgreSQL backend always uses live SQL for those views and `build-cache`
-refuses to run against it. In `auto` mode on SQLite, **Messages** serves live
+refuses to run against it.
+
+On SQLite, open or reload **Messages** without filters or a search, newest
+first, to see newly saved email before the cache updates. If more than 500
+emails have arrived since the last build, the whole batch waits for the next
+build. The batch also waits if it includes an email you purged and synced
+again while its old copy was still in the cache. Email dated earlier than the
+first page also waits. To select new email for bulk actions, reload after the
+cache updates.
+
+In `auto` mode on SQLite without a usable cache, **Messages** serves live
 archive rows while the cache rebuilds and after a failed build, showing a
 recovery notice if a build fails. Grouping, person filters, semantic search,
 per-row exact-match counts, bulk actions, **Files**, **People/domains**, and

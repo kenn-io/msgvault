@@ -424,11 +424,18 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		end := min(start+prepared.request.Limit, len(result.Rows))
 		result.Rows = result.Rows[start:end]
 	}
-	if prepared.offset > 0 {
+	added := 0
+	if prepared.request.Cursor != "" {
 		cursor, err := s.decodeExploreCursor(prepared.request.Cursor)
 		if err != nil || cursor.Revision != result.CacheRevision {
 			apiwire.WriteError(w, http.StatusConflict, "archive_revision_changed", "Results changed; restart pagination")
 			return
+		}
+	} else if cache, ok := engine.(*analytics.Engine); ok && scope == nil && len(request.Filters) == 0 &&
+		searchSpec.Mode == query.SearchNone && prepared.request.Sort[0].Direction == apiSortDirectionDesc {
+		added, err = cache.AddNewMail(r.Context(), result, prepared.request.Limit)
+		if err != nil {
+			s.logger.Warn("could not add new mail to cached page", "error", err)
 		}
 	}
 	if err := s.hydrateExploreAllDayDates(r.Context(), result.Rows); err != nil {
@@ -506,7 +513,8 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	if semanticPage {
 		totalForPagination = semanticTotal
 	}
-	if nextOffset := prepared.offset + len(result.Rows); nextOffset < totalForPagination {
+	// The cursor counts only cached rows, even when all of page one is new.
+	if nextOffset := prepared.offset + len(result.Rows) - added; nextOffset < totalForPagination {
 		response.NextCursor = s.encodeExploreCursor(exploreCursor{
 			Offset: nextOffset, Request: prepared.requestHash, Revision: result.CacheRevision,
 			SearchRevision: exploreResolvedSearchRevision(searchSpec), Snapshot: snapshotID,
