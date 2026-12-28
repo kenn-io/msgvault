@@ -1,3 +1,3 @@
 ### Improvements
 
-- The web app remembers the theme and table density you pick, in **Display** or in **Settings**, across new tabs and browser restarts. They're no longer set in `config.toml`, so if you set `theme` or `density` under `[web]`, pick them again once in each browser. The pick is remembered per web address, so set a fixed `server.api_port` to keep it across daemon restarts.
+- Pick the web app's theme and table density in **Display** or **Settings**. Your pick applies at once, and your browser remembers it. If you set `theme` or `density` under `[web]` in `config.toml`, they no longer have any effect, so pick them again once in each browser. The browser remembers your pick for each web address, so set a fixed `server.api_port` to keep it when the daemon restarts.

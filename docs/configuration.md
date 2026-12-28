@@ -1306,8 +1306,9 @@ remote daemon.
 ### `[web]`
 
 Set defaults for the daemon-served browser application. You can also change
-these values in **Settings**, while `config.toml` stays authoritative. Theme and
-table density aren't set here: each browser keeps its own.
+these values in **Settings**, while `config.toml` stays authoritative. Pick
+the theme and table density in the web app instead; each browser remembers its
+own.
 
 | Key | Default | Description |
 |---|---|---|
