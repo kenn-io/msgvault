@@ -123,6 +123,9 @@ func testServeRestartKeepsListener(t *testing.T, overridden, clearPort bool) {
 			require.NoError(t, <-done)
 			continue
 		}
+		if cycle == 0 && !overridden && !clearPort {
+			require.NoError(t, os.Remove(servePortPath(home)))
+		}
 		if cycle == 0 && clearPort {
 			config = strings.Replace(config, configPortLine, "", 1)
 			require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))

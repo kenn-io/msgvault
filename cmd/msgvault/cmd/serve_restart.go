@@ -27,8 +27,8 @@ func recordRestart(ctx context.Context, state *invocation, fresh *config.Config,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// A fixed port bypasses the saved port. Seed it when Settings switches to automatic.
-	if state.cfg.Server.APIPort != 0 && fresh.Server.APIPort == 0 {
+	// Restore the current port for automatic restarts even if serve.port was removed.
+	if fresh.Server.APIPort == 0 {
 		if err := atomicfile.WriteFile(servePortPath(state.cfg.Data.DataDir), []byte(strconv.Itoa(port)+"\n")); err != nil {
 			return fmt.Errorf("save server port: %w", err)
 		}

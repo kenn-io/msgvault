@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Msgvault reuses the same web address after a restart or idle shutdown when the port is still available, so bookmarks and browser preferences keep working.
+- Msgvault reuses the previous web address on restart if the port is available. After an idle shutdown, start msgvault again before opening your bookmark.

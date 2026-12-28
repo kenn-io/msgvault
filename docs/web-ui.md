@@ -63,7 +63,7 @@ browser. You can also run `serve` directly and let default startup maintenance
 build a missing or stale cache in the background.
 
 When the daemon starts in the foreground, it prints `API server: http://HOST:PORT`.
-By default, `server.api_port = 0` picks a free port. Local CLI commands find
+By default, `server.api_port = 0` reuses the last automatic port if available. Otherwise, msgvault picks a free port. Local CLI commands find
 that address through the private daemon runtime record under your configured
 msgvault home, while browsers use the printed URL. If you want a stable remote
 bookmark, configure a fixed port:
