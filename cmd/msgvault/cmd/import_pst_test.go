@@ -231,14 +231,14 @@ func TestImportPstReturnsErrorForUnreadableFolderAndLaterOmission(t *testing.T) 
 	cmd.SetOut(&stdout)
 	cmd.SetErr(io.Discard)
 	args := []string{"archive@example.com", path}
-	require.ErrorContains(t, importPstCmd.RunE(cmd, args), "some PST content was not imported")
+	require.ErrorContains(t, importPstCmd.RunE(cmd, args), "import completed with errors")
 	assert.Contains(t, stdout.String(), "Import complete (with errors).")
 	assert.Contains(t, stdout.String(), "Sent Messages: couldn't read the folder's messages")
 
 	// Skipping the folder avoids new errors but leaves the earlier omission unresolved.
 	stdout.Reset()
 	importPstSkipFolders = []string{"Sent Messages"}
-	require.ErrorContains(t, importPstCmd.RunE(cmd, args), "some PST content was not imported")
+	require.ErrorContains(t, importPstCmd.RunE(cmd, args), "import completed with errors")
 	assert.Contains(t, stdout.String(), "Errors:         0")
 	assert.Contains(t, stdout.String(), "Sent Messages: couldn't read the folder's messages")
 }

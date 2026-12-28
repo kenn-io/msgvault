@@ -153,7 +153,7 @@ Examples:
 			return &mailImportInterruptedError{}
 		}
 		if pstImportHasErrors(summary) {
-			return errors.New("some PST content was not imported")
+			return errors.New("import completed with errors")
 		}
 		return nil
 	},
