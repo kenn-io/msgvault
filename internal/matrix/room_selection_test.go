@@ -351,6 +351,90 @@ func TestExcludedMatrixRoomUpgradedTwiceBeforeFullSync(t *testing.T) {
 	check.NotContains(ids, "$s3")
 }
 
+func TestSelectedMatrixRoomUpgradedTwiceBetweenSyncs(t *testing.T) {
+	t.Parallel()
+	for name, full := range map[string]bool{"next sync": false, "full sync": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newMatrixSelectionFixture(t)
+			join := map[string]any{"!v1:example.org": map[string]any{"timeline": map[string]any{"events": []any{matrixMsgEvent("$s1", "s1", 1000)}}}}
+			f.syncHandler = func(string) map[string]any {
+				return map[string]any{"next_batch": "b1", "rooms": map[string]any{"join": join}}
+			}
+			opts := ImportOptions{UserID: "@archive:example.org", NoMedia: true, Rooms: []string{"!v1:example.org"}}
+			_, err := NewImporter(f.store, &Runtime{Client: f.client}).Import(t.Context(), opts)
+			require.NoError(t, err)
+
+			delete(join, "!v1:example.org")
+			join["!v3:example.org"] = map[string]any{"timeline": map[string]any{"events": []any{matrixCreateEvent("!v2:example.org"), matrixMsgEvent("$s3", "s3", 3000)}}}
+			f.createStates["!v2:example.org"] = map[string]any{"room_version": "11", "predecessor": map[string]any{"room_id": "!v1:example.org", "event_id": "$t"}}
+			opts.Full = full
+			_, err = NewImporter(f.store, &Runtime{Client: f.client}).Import(t.Context(), opts)
+			require.NoError(t, err)
+
+			ids, err := f.store.MessageExistsBatch(f.sourceID, []string{"$s3"})
+			require.NoError(t, err)
+			assert.Contains(t, ids, "$s3")
+		})
+	}
+}
+
+// The account selects a room it has left. Only the list of joined rooms shows
+// the room that replaced it, which has no new messages.
+func TestSelectedMatrixRoomBringsItsQuietReplacement(t *testing.T) {
+	t.Parallel()
+	req := require.New(t)
+	f := newMatrixSelectionFixture(t)
+	room := func(events ...any) map[string]any {
+		return map[string]any{"timeline": map[string]any{"events": events}}
+	}
+	var answers []map[string]any
+	f.syncHandler = func(string) map[string]any {
+		join := answers[0]
+		answers = answers[1:]
+		return map[string]any{"next_batch": "b1", "rooms": map[string]any{"join": join}}
+	}
+	opts := ImportOptions{UserID: "@archive:example.org", NoMedia: true, Rooms: []string{"!public:example.org"}}
+	answers = []map[string]any{{"!public:example.org": room(matrixMsgEvent("$pub", "public", 1000))}}
+	_, err := NewImporter(f.store, &Runtime{Client: f.client}).Import(t.Context(), opts)
+	req.NoError(err)
+
+	f.joinedRooms = []string{"!public:example.org", "!v2:example.org"}
+	f.createStates["!v2:example.org"] = map[string]any{"room_version": "11", "predecessor": map[string]any{"room_id": "!v1:example.org", "event_id": "$t"}}
+	opts.Rooms = append(opts.Rooms, "!v1:example.org")
+	// The selected rooms, the changes since the last sync, and the replacement.
+	answers = []map[string]any{{}, {}, {"!v2:example.org": room(matrixMsgEvent("$s2", "s2", 2000))}}
+	_, err = NewImporter(f.store, &Runtime{Client: f.client}).Import(t.Context(), opts)
+	req.NoError(err)
+
+	ids, err := f.store.MessageExistsBatch(f.sourceID, []string{"$s2"})
+	req.NoError(err)
+	assert.Contains(t, ids, "$s2")
+}
+
+func TestMatrixRoomOfAnotherAccountDoesNotStopSync(t *testing.T) {
+	t.Parallel()
+	f := newMatrixSelectionFixture(t)
+	_, err := f.store.GetOrCreateSource(SourceType, "@other:example.org")
+	require.NoError(t, err)
+	f.syncHandler = func(string) map[string]any {
+		return map[string]any{"next_batch": "b1", "rooms": map[string]any{"join": map[string]any{
+			"!general:example.org": map[string]any{"timeline": map[string]any{"events": []any{matrixMsgEvent("$g1", "hello", 1000)}}},
+			"!private:example.org": map[string]any{"timeline": map[string]any{"events": []any{matrixMsgEvent("$p1", "secret", 1000)}}},
+		}}}
+	}
+
+	_, err = NewImporter(f.store, &Runtime{Client: f.client}).Import(t.Context(), ImportOptions{
+		UserID: "@archive:example.org", NoMedia: true,
+		Rooms: []string{"!elsewhere:example.org"}, ExcludeRooms: []string{"!other-private:example.org"},
+	})
+
+	require.NoError(t, err)
+	count, err := f.store.CountMessagesForSourceContext(t.Context(), f.sourceID)
+	require.NoError(t, err)
+	assert.Zero(t, count, "a selection that matches nothing here must not mean every room")
+}
+
 // An administrator of a selected room can name any room as its replacement.
 func TestSelectedMatrixRoomCannotAddAnUnrelatedRoom(t *testing.T) {
 	t.Parallel()

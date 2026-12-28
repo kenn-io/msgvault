@@ -217,3 +217,20 @@ func TestLeftExcludedChannelDoesNotBreakSyncAndStaysExcludedOnRejoin(t *testing.
 	req.NoError(err)
 	check.Equal(0, countChannelMessages(t, imp, "C02"))
 }
+
+// All workspaces share the channel lists, so a name can belong to another one.
+func TestChannelOfAnotherWorkspaceDoesNotStopSync(t *testing.T) {
+	t.Parallel()
+	f := renameSelectionWorkspace(t)
+	imp, opts := testImporter(t, f)
+	_, err := imp.store.GetOrCreateSource(sourceTypeSlack, "T02:UOTHER")
+	require.NoError(t, err)
+	opts.IncludeChannels = []string{"general", "elsewhere"}
+	opts.ExcludeChannels = []string{"hr-private", "other-private"}
+
+	_, err = imp.Import(t.Context(), opts)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, countChannelMessages(t, imp, "C01"))
+	assert.Zero(t, countChannelMessages(t, imp, "C02"))
+}

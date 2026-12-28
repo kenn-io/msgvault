@@ -325,6 +325,44 @@ func TestUnknownTelegramChatsFailBeforeArchiving(t *testing.T) {
 	}
 }
 
+// All accounts share the chat lists. A key of another account must neither stop
+// this one nor leave its selection empty, which would mean every chat.
+func TestTelegramChatOfAnotherAccountDoesNotStopSync(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		chats []string
+		want  int64
+	}{
+		"one chat is here":  {[]string{"user11", "user999"}, 1},
+		"no chat is here":   {[]string{"user999"}, 0},
+		"only an exclusion": {nil, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st, sourceID := newSyncStore(t)
+			_, err := st.GetOrCreateSource(SourceType, "user43")
+			require.NoError(t, err)
+			srv := &migrationServer{
+				dialogs: &tg.MessagesDialogs{
+					Dialogs:  []tg.DialogClass{&tg.Dialog{Peer: &tg.PeerUser{UserID: 11}, TopMessage: 1}},
+					Messages: []tg.MessageClass{tgTextMsg(1, &tg.PeerUser{UserID: 11}, "hi ada")},
+					Users:    []tg.UserClass{&tg.User{ID: 11, FirstName: "Ada"}},
+				},
+				histories: map[string][]tg.MessageClass{"user11": {tgTextMsg(1, &tg.PeerUser{UserID: 11}, "hi ada")}},
+			}
+
+			_, err = Sync(t.Context(), tg.NewClient(srv.invoker(t)), st, sourceID, SyncOptions{
+				Chats: tc.chats, ExcludeChats: []string{"channel998"},
+			})
+
+			require.NoError(t, err)
+			count, err := st.CountMessagesForSourceContext(t.Context(), sourceID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, count)
+		})
+	}
+}
+
 func TestLeftExcludedTelegramGroupWithoutMigrationDoesNotBreakSync(t *testing.T) {
 	t.Parallel()
 	req, check := require.New(t), assert.New(t)

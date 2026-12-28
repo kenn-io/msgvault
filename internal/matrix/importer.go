@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -305,6 +306,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err != nil {
 		return sum, err
 	}
+	if snapshot, err = imp.fetchReplacements(ctx, snapshot, resp, effectiveRooms, effectiveExclude, archivedRooms, state, opts); err != nil {
+		return sum, err
+	}
 	sum.RoomsResolved = true
 	sum.EffectiveRooms = effectiveRooms
 	sum.EffectiveExcludeRooms = expandRoomUpgrades(opts.ExcludeRooms, state.RoomUpgrades)
@@ -437,6 +441,35 @@ func (imp *Importer) importSyncedRooms(ctx context.Context, sourceID, syncID int
 		}
 	}
 	return nil
+}
+
+// fetchReplacements adds rooms that replaced a selected room and were never
+// archived. The selection may only now have learned about them, and a quiet room
+// is in neither response.
+func (imp *Importer) fetchReplacements(ctx context.Context, snapshot, resp *mautrix.RespSync, rooms, exclude, archived []string, state *SyncState, opts ImportOptions) (*mautrix.RespSync, error) {
+	if state.NextBatch == "" {
+		return snapshot, nil
+	}
+	var missing []string
+	for _, room := range rooms {
+		roomID := id.RoomID(room)
+		fetched := resp.Rooms.Join[roomID] != nil || snapshot != nil && snapshot.Rooms.Join[roomID] != nil
+		if !fetched && !slices.Contains(opts.Rooms, room) && !slices.Contains(exclude, room) && !slices.Contains(archived, room) && state.Rooms[room] == nil {
+			missing = append(missing, room)
+		}
+	}
+	if len(missing) == 0 {
+		return snapshot, nil
+	}
+	replacements, err := imp.syncRooms(ctx, "", roomSelection{Rooms: missing})
+	if err != nil || snapshot == nil {
+		return replacements, err
+	}
+	if snapshot.Rooms.Join == nil {
+		snapshot.Rooms.Join = map[id.RoomID]*mautrix.SyncJoinedRoom{}
+	}
+	maps.Copy(snapshot.Rooms.Join, replacements.Rooms.Join)
+	return snapshot, nil
 }
 
 func (imp *Importer) syncRooms(ctx context.Context, since string, selection roomSelection) (*mautrix.RespSync, error) {
@@ -689,7 +722,7 @@ func (imp *Importer) resolveRoomSelection(
 		}
 	}
 
-	if len(opts.ExcludeRooms) > 0 || len(opts.SkipRooms) > 0 {
+	if hasFilters {
 		// A room can be replaced twice between two syncs, and the account may have
 		// left the rooms before the last one. Ask them for their own predecessors.
 		// A server can refuse that; such a room is not asked again.
@@ -792,7 +825,16 @@ func (imp *Importer) resolveRoomSelection(
 	if len(unknownExclude) > 0 || len(unknownInclude) > 0 {
 		available := slices.Collect(maps.Keys(knownRooms))
 		slices.Sort(available)
-		return nil, nil, unknownMatrixRoomsError(unknownExclude, unknownInclude, available)
+		unknown := unknownMatrixRoomsError(unknownExclude, unknownInclude, available)
+		// Accounts share the filters, so the room may belong to another one.
+		severalAccounts, listErr := imp.store.HasSeveralAccounts(ctx, SourceType)
+		if listErr != nil {
+			return nil, nil, fmt.Errorf("list Matrix accounts: %w", listErr)
+		}
+		if !severalAccounts {
+			return nil, nil, unknown
+		}
+		slog.Warn("Matrix room filter matches nothing in this account", "account", opts.UserID, "error", unknown)
 	}
 
 	knownList := slices.Collect(maps.Keys(knownRooms))

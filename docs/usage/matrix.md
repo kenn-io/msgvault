@@ -83,7 +83,8 @@ both lists, the exclude list wins. When an admin upgrades a room to a newer
 room version, msgvault follows the upgrade link so your include or exclude
 setting still applies to the replacement room. If a configured room ID in
 `rooms` or `exclude_rooms` does not match any known room, sync fails before
-archiving messages and names the missing ID. After changing either list, the
+archiving messages and names the missing ID. With several Matrix accounts it
+[only warns](../configuration.md#filters-that-match-nothing). After changing either list, the
 next sync archives available history in newly included rooms, including quiet
 rooms. Restart a running daemon after editing the lists so scheduled syncs use
 them.

@@ -82,7 +82,8 @@ syncs like other groups. When a basic group (`chat<id>`) is upgraded to a
 supergroup (`channel<id>`), msgvault follows the migration so your `chats` or
 `exclude_chats` choice for the old key still applies to the new supergroup. If
 a key in `chats` or `exclude_chats` matches no dialog, sync fails before
-archiving messages and names the missing key. See
+archiving messages and names the missing key. With several Telegram accounts it
+[only warns](../configuration.md#filters-that-match-nothing). See
 [`[telegram]`](../configuration.md#telegram).
 
 ## Sync messages

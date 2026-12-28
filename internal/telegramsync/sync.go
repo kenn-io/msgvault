@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -140,7 +141,11 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 	if err != nil {
 		return summary, err
 	}
-	selected, err := resolveDialogSelection(ctx, api, all, migrations, &state, opts)
+	severalAccounts, err := st.HasSeveralAccounts(ctx, SourceType)
+	if err != nil {
+		return summary, fmt.Errorf("list Telegram accounts: %w", err)
+	}
+	selected, err := resolveDialogSelection(ctx, api, all, migrations, &state, opts, severalAccounts)
 	if paused(summary, err) {
 		return summary, nil
 	}
@@ -443,6 +448,9 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 	}
 }
 
+// resolveDialogSelection applies the configured chat filters. A key that matches
+// nothing stops the sync before anything is archived. With several accounts it
+// only warns, because the key may belong to another one.
 func resolveDialogSelection(
 	ctx context.Context,
 	api *tg.Client,
@@ -450,6 +458,7 @@ func resolveDialogSelection(
 	discovered map[string]string,
 	state *syncState,
 	opts SyncOptions,
+	severalAccounts bool,
 ) ([]Dialog, error) {
 	if len(discovered) > 0 {
 		if state.Migrations == nil {
@@ -523,7 +532,13 @@ func resolveDialogSelection(
 	}
 
 	if len(unknownExclude) > 0 || len(unknownInclude) > 0 {
-		return nil, unknownTelegramChatsError(unknownExclude, unknownInclude, allKeys)
+		unknown := unknownTelegramChatsError(unknownExclude, unknownInclude, allKeys)
+		if !severalAccounts {
+			return nil, unknown
+		}
+		slog.Warn("Telegram chat filter matches nothing in this account", "error", unknown)
+		// An empty selection would mean every chat.
+		effectiveChats = append(effectiveChats, unknownInclude...)
 	}
 
 	slices.Sort(nextKnownExcluded)
