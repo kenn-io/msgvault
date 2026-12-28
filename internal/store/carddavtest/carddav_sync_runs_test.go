@@ -1,4 +1,4 @@
-package store_test
+package carddavtest
 
 import (
 	"errors"
@@ -6,9 +6,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
@@ -180,8 +182,10 @@ func TestCardDAVSyncRunPaginationPreservesPublicHistory(t *testing.T) {
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
-	ids := make([]int64, 0, 103)
-	for range 103 {
+	// Six completed runs and one active run leave a partial fourth page.
+	const completed = 6
+	ids := make([]int64, 0, completed)
+	for range completed {
 		run, err := st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
 		require.NoError(err)
 		ids = append(ids, run.ID)
@@ -194,7 +198,7 @@ func TestCardDAVSyncRunPaginationPreservesPublicHistory(t *testing.T) {
 	var terminalCount, activeCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM carddav_sync_runs WHERE state <> 'running'`)).Scan(&terminalCount))
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM carddav_sync_runs WHERE state = 'running'`)).Scan(&activeCount))
-	assert.Equal(103, terminalCount)
+	assert.Equal(completed, terminalCount)
 	assert.Equal(1, activeCount)
 
 	page1, err := st.ListCardDAVSyncRunsContext(ctx, 2, nil, store.AllCardDAVAccounts)
@@ -216,7 +220,7 @@ func TestCardDAVSyncRunPaginationPreservesPublicHistory(t *testing.T) {
 	gotIDs := make([]int64, 0, len(wantIDs))
 	var cursor *int64
 	for {
-		page, pageErr := st.ListCardDAVSyncRunsContext(ctx, 17, cursor, store.AllCardDAVAccounts)
+		page, pageErr := st.ListCardDAVSyncRunsContext(ctx, 2, cursor, store.AllCardDAVAccounts)
 		require.NoError(pageErr)
 		if len(page) == 0 {
 			break
@@ -225,6 +229,9 @@ func TestCardDAVSyncRunPaginationPreservesPublicHistory(t *testing.T) {
 			gotIDs = append(gotIDs, run.ID)
 		}
 		next := page[len(page)-1].ID
+		if cursor != nil {
+			require.Less(next, *cursor)
+		}
 		cursor = &next
 	}
 	assert.Equal(wantIDs, gotIDs, "exclusive pagination must neither duplicate nor omit retained rows")
@@ -235,18 +242,34 @@ func TestCardDAVSyncRunTerminalTransitionsSurvivePruneFailure(t *testing.T) {
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	if st.IsPostgreSQL() {
-		t.Skip("SQLite trigger supplies the deterministic DELETE failure")
+		t.Skip("SQLite authorizer supplies the deterministic DELETE failure")
 	}
 	ctx := t.Context()
 
-	for range 101 {
-		_, err := st.DB().ExecContext(t.Context(), `INSERT INTO carddav_sync_runs
-			(trigger, full_sync, state, finished_at) VALUES ('manual', FALSE, 'succeeded', CURRENT_TIMESTAMP)`)
-		require.NoError(err)
-	}
-	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_carddav_history_prune
-		BEFORE DELETE ON carddav_sync_runs WHEN OLD.state <> 'running'
-		BEGIN SELECT RAISE(ABORT, 'forced prune failure'); END`)
+	// Reject DELETE at statement preparation, even if no rows would match.
+	// Keep the store on the connection with the authorizer installed.
+	st.DB().SetMaxOpenConns(1)
+	conn, err := st.DB().Conn(ctx)
+	require.NoError(err)
+	var updated, pruned atomic.Bool
+	err = conn.Raw(func(driverConn any) error {
+		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		require.True(ok)
+		sqliteConn.RegisterAuthorizer(func(action int, table, column, _ string) int {
+			if table == "carddav_sync_runs" {
+				switch {
+				case action == sqlite3.SQLITE_DELETE:
+					pruned.Store(true)
+					return sqlite3.SQLITE_DENY
+				case action == sqlite3.SQLITE_UPDATE && column == "state":
+					updated.Store(true)
+				}
+			}
+			return sqlite3.SQLITE_OK
+		})
+		return nil
+	})
+	require.NoError(conn.Close())
 	require.NoError(err)
 
 	run, err := st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
@@ -254,18 +277,21 @@ func TestCardDAVSyncRunTerminalTransitionsSurvivePruneFailure(t *testing.T) {
 	finished, err := st.FinishCardDAVSyncRunContext(ctx, run.ID, store.CardDAVSyncRunFinish{State: store.CardDAVSyncRunSucceeded})
 	require.NoError(err)
 	assert.Equal(store.CardDAVSyncRunSucceeded, finished.State)
+	require.True(updated.Swap(false), "must observe the finish update")
 
 	orphan, err := st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerScheduled})
 	require.NoError(err, "the committed finish must release the active-run constraint")
 	recovered, err := st.RecoverCardDAVSyncRunsContext(ctx)
 	require.NoError(err)
 	assert.Equal(int64(1), recovered)
+	require.True(updated.Load(), "must observe the recovery update")
 
 	var state store.CardDAVSyncRunState
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT state FROM carddav_sync_runs WHERE id = ?`, orphan.ID).Scan(&state))
 	assert.Equal(store.CardDAVSyncRunFailed, state)
 	_, err = st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
 	require.NoError(err, "the committed recovery must release the active-run constraint")
+	assert.False(pruned.Load(), "terminal transitions must never attempt to delete history")
 }
 
 func TestCardDAVSyncRunRecoveryAndSafePublicErrors(t *testing.T) {

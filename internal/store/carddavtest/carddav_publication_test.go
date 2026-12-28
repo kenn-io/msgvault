@@ -1,16 +1,18 @@
-package store_test
+package carddavtest
 
 import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"testing"
 	"time"
+
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -78,7 +80,7 @@ func TestDeletePersonRejectsCardDAVPublicationState(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			st, account, book := storetest.NewCardDAVStore(t)
-			remote := remoteResource(book.CanonicalURL+"published.vcf", "published", "Published",
+			remote := carddavfixture.RemoteResource(book.CanonicalURL+"published.vcf", "published", "Published",
 				"published@example.test", `"one"`)
 			_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
 				AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
@@ -119,7 +121,7 @@ func TestCardDAVPublicationPrepareNoopsWhenMappedSemanticHashMatches(t *testing.
 	require := require.New(t)
 
 	st, account, book := storetest.NewCardDAVStore(t)
-	input := remoteResource(book.CanonicalURL+"same.vcf", "same", "Same", "same@example.test", `"one"`)
+	input := carddavfixture.RemoteResource(book.CanonicalURL+"same.vcf", "same", "Same", "same@example.test", `"one"`)
 	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{input},
@@ -153,7 +155,7 @@ func TestCardDAVPublicationCommitMarksExistingLocalResourceByOrderingEvidence(t 
 	require := require.New(t)
 
 	st, account, book := storetest.NewCardDAVStore(t)
-	remote := remoteResource(book.CanonicalURL+"published.vcf", "published", "Published",
+	remote := carddavfixture.RemoteResource(book.CanonicalURL+"published.vcf", "published", "Published",
 		"published@example.test", `"one"`)
 	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
@@ -197,7 +199,7 @@ func TestCardDAVPublicationRejectsAmbiguousMappedResource(t *testing.T) {
 	require := require.New(t)
 
 	st, account, book := storetest.NewCardDAVStore(t)
-	first := remoteResource(book.CanonicalURL+"first.vcf", "10000000-0000-4000-8000-000000000001", "Duplicate",
+	first := carddavfixture.RemoteResource(book.CanonicalURL+"first.vcf", "10000000-0000-4000-8000-000000000001", "Duplicate",
 		"duplicate@example.test", `"one"`)
 	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
@@ -207,7 +209,7 @@ func TestCardDAVPublicationRejectsAmbiguousMappedResource(t *testing.T) {
 	firstResource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, first.Href)
 	require.NoError(err)
 	require.NotNil(firstResource.PersonID)
-	second := remoteResource(book.CanonicalURL+"second.vcf", first.RemoteUID, "Duplicate",
+	second := carddavfixture.RemoteResource(book.CanonicalURL+"second.vcf", first.RemoteUID, "Duplicate",
 		"duplicate@example.test", `"two"`)
 	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
@@ -236,7 +238,7 @@ func TestCardDAVPublicationThrottleRollbackRestoresMappedRevisionAndPreservesLon
 	require := require.New(t)
 
 	st, account, book := storetest.NewCardDAVStore(t)
-	input := remoteResource(book.CanonicalURL+"local-person.vcf", "local-person", "Local Person", "local@example.test", `"one"`)
+	input := carddavfixture.RemoteResource(book.CanonicalURL+"local-person.vcf", "local-person", "Local Person", "local@example.test", `"one"`)
 	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{input},

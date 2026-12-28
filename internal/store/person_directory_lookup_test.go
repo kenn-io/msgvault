@@ -308,7 +308,7 @@ func TestDirectoryPeopleAddressMissStatementsGrowLogarithmically(t *testing.T) {
 		// Refresh the projection before counting the address search itself.
 		Require.NoError(t, st.RefreshDirectoryProjectionContext(t.Context()))
 		for _, order := range []string{store.DirectoryPeopleSortName, store.DirectoryPeopleSortLastContactAsc, store.DirectoryPeopleSortLastContactDesc} {
-			logs := captureAttachmentQueryLogs(t)
+			logs := storetest.CaptureQueryLogs(t)
 			page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Address: "nobody@nowhere", Sort: order, Limit: 1})
 			Require.NoError(t, err, order)
 			assert.Empty(page.People, order)

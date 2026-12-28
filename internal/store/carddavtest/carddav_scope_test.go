@@ -1,4 +1,4 @@
-package store_test
+package carddavtest
 
 import (
 	"testing"
@@ -8,12 +8,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 )
 
 func TestCardDAVRetryGateRequiresPositiveAccountID(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	_, _, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), cardDAVConcurrentInput("personal@example.com", "shared"))
+	_, _, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), carddavfixture.ConcurrentInput("personal@example.com", "shared"))
 	require.NoError(err)
 	for _, accountID := range []int64{0, -1} {
 		require.ErrorContains(st.SetCardDAVRetryAfterContext(t.Context(), time.Now().Add(time.Minute), accountID), "account ID must be positive")

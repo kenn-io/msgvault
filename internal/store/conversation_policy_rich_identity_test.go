@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestConversationParticipantOriginTransaction(t *testing.T) {
@@ -58,7 +59,7 @@ func TestConversationParticipantOriginTransaction(t *testing.T) {
 		WHERE conversation_id=? AND observation_id IN (
 			SELECT id FROM participant_contact_observations WHERE participant_id=? AND normalized_value=?)`), supportRoom, got.ParticipantID, input.Email).Scan(&missingSupport))
 	assertions.Zero(missingSupport)
-	logs := captureAttachmentQueryLogs(t)
+	logs := storetest.CaptureQueryLogs(t)
 	again, err := s.ResolveConversationParticipantContext(t.Context(), supportRoom, input)
 	requirements.NoError(err)
 	assertions.Equal(resolved, again)

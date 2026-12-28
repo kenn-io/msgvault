@@ -1,4 +1,4 @@
-package store_test
+package carddavtest
 
 import (
 	"os"
@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 )
 
 func TestCardDAVSyncTokenUpgradeSQLite(t *testing.T) {
@@ -71,7 +72,7 @@ func assertCardDAVConflictPendingUpgrade(t *testing.T, st *store.Store) {
 	require.NoError(t, err)
 	require.Len(t, books, 1)
 	book := books[0]
-	remote := remoteResource(
+	remote := carddavfixture.RemoteResource(
 		book.CanonicalURL+"alice.vcf", "remote-alice", "Alice", "alice@example.test", `"one"`,
 	)
 	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
@@ -86,7 +87,7 @@ func assertCardDAVConflictPendingUpgrade(t *testing.T, st *store.Store) {
 	require.NoError(t, err)
 	require.NoError(t, st.DeletePersonContext(t.Context(), person.ID, person.Revision))
 
-	require.NoError(t, recreateE7CardDAVConflicts(t, st))
+	require.NoError(t, carddavfixture.RecreateE7CardDAVConflicts(t, st))
 	var conflictID int64
 	err = st.DB().QueryRowContext(t.Context(), st.Rebind(`INSERT INTO carddav_conflicts (
 		address_book_id, href, base_local_hash, local_hash, base_remote_hash,
@@ -95,7 +96,7 @@ func assertCardDAVConflictPendingUpgrade(t *testing.T, st *store.Store) {
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, TRUE, FALSE) RETURNING id`),
 		book.ID, mapping.Href, mapping.LocalHash, mapping.LocalHash,
 		mapping.RemoteSemanticHash, mapping.RemoteETag, `"two"`, mapping.MappingRevision,
-		remoteResource(mapping.Href, "remote-alice", "Alice Remote", "remote@example.test", `"two"`).RemoteBody,
+		carddavfixture.RemoteResource(mapping.Href, "remote-alice", "Alice Remote", "remote@example.test", `"two"`).RemoteBody,
 	).Scan(&conflictID)
 	require.NoError(t, err, "seed an e7-era unresolved tombstone conflict")
 
@@ -111,7 +112,7 @@ func assertCardDAVConflictPendingUpgrade(t *testing.T, st *store.Store) {
 		SET pending_operation = 'delete' WHERE id = ?`), conflictID)
 	require.Error(t, err, "the upgraded table must enforce the complete pending-intent invariant")
 
-	retained := remoteResource(
+	retained := carddavfixture.RemoteResource(
 		mapping.Href, "remote-alice", "Alice Remote", "remote@example.test", `"two"`,
 	)
 	retained.SemanticHash = "semantic-remote-two"
@@ -136,62 +137,6 @@ func assertCardDAVConflictPendingUpgrade(t *testing.T, st *store.Store) {
 	assert.Equal(t, store.CardDAVMutationDelete, after.PendingOperation)
 	assert.Equal(t, prepared.MappingRevision, after.MappingRevision)
 	assertCardDAVConflictIndexes(t, st)
-}
-
-func recreateE7CardDAVConflicts(t *testing.T, st *store.Store) error {
-	t.Helper()
-	drop := `DROP TABLE carddav_conflicts`
-	if _, err := st.DB().ExecContext(t.Context(), drop); err != nil {
-		return err
-	}
-	id := "INTEGER PRIMARY KEY AUTOINCREMENT"
-	body := "BLOB"
-	timestamp := "DATETIME"
-	integer := "INTEGER"
-	if st.IsPostgreSQL() {
-		id = "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
-		body = "BYTEA"
-		timestamp = "TIMESTAMPTZ"
-		integer = "BIGINT"
-	}
-	ddl := `CREATE TABLE carddav_conflicts (
-		id ` + id + `,
-		address_book_id ` + integer + ` NOT NULL REFERENCES carddav_address_books(id) ON DELETE CASCADE,
-		href TEXT NOT NULL,
-		base_local_hash TEXT NOT NULL,
-		local_hash TEXT NOT NULL,
-		base_remote_hash TEXT NOT NULL,
-		base_remote_etag TEXT NOT NULL,
-		remote_etag TEXT,
-		mapping_revision ` + integer + ` NOT NULL CHECK (mapping_revision > 0),
-		local_body ` + body + `,
-		remote_body ` + body + `,
-		local_tombstone BOOLEAN NOT NULL DEFAULT FALSE,
-		remote_tombstone BOOLEAN NOT NULL DEFAULT FALSE,
-		status TEXT NOT NULL DEFAULT 'unresolved' CHECK (status IN ('unresolved', 'resolved')),
-		resolution TEXT CHECK (resolution IN ('keep_local', 'keep_remote')),
-		resolved_at ` + timestamp + `,
-		created_at ` + timestamp + ` NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		updated_at ` + timestamp + ` NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		CHECK (local_tombstone OR local_body IS NOT NULL),
-		CHECK (remote_tombstone OR remote_body IS NOT NULL),
-		CHECK ((status = 'unresolved' AND resolution IS NULL AND resolved_at IS NULL) OR
-		       (status = 'resolved' AND resolution IS NOT NULL AND resolved_at IS NOT NULL))
-	)`
-	if _, err := st.DB().ExecContext(t.Context(), ddl); err != nil {
-		return err
-	}
-	for _, statement := range []string{
-		`CREATE UNIQUE INDEX idx_carddav_one_unresolved_conflict
-		 ON carddav_conflicts(address_book_id, href) WHERE status = 'unresolved'`,
-		`CREATE INDEX idx_carddav_conflicts_resolved_at
-		 ON carddav_conflicts(status, resolved_at)`,
-	} {
-		if _, err := st.DB().ExecContext(t.Context(), statement); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func assertCardDAVConflictIndexes(t *testing.T, st *store.Store) {

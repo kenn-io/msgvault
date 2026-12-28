@@ -1,4 +1,4 @@
-package store_test
+package carddavtest
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 )
 
 func TestPostgreSQLCardDAVDiscoveryReplacementsSerializeCompleteSnapshots(t *testing.T) {
@@ -33,8 +34,8 @@ func TestPostgreSQLCardDAVDiscoveryReplacementsSerializeCompleteSnapshots(t *tes
 		`SELECT singleton FROM carddav_discovery_lock WHERE singleton = 1 FOR UPDATE`).Scan(&singleton))
 
 	inputs := []store.CardDAVDiscoveryInput{
-		cardDAVConcurrentInput("bob", "snapshot-a"),
-		cardDAVConcurrentInput("carol", "snapshot-b"),
+		carddavfixture.ConcurrentInput("bob", "snapshot-a"),
+		carddavfixture.ConcurrentInput("carol", "snapshot-b"),
 	}
 	errs := make(chan error, 2)
 	for _, input := range inputs {
@@ -74,18 +75,4 @@ func TestPostgreSQLCardDAVDiscoveryReplacementsSerializeCompleteSnapshots(t *tes
 	wantB := []string{"https://contacts.example/snapshot-b/one/", "https://contacts.example/snapshot-b/two/"}
 	assert.True(slices.Equal(wantA, got) || slices.Equal(wantB, got),
 		"final books must be exactly one authoritative snapshot: %v", got)
-}
-
-func cardDAVConcurrentInput(username, prefix string) store.CardDAVDiscoveryInput {
-	return store.CardDAVDiscoveryInput{
-		BaseURL: "https://contacts.example/dav", Username: username,
-		PrincipalURL: "https://contacts.example/principal/" + username + "/",
-		HomeURL:      "https://contacts.example/books/" + username + "/",
-		Books: []store.CardDAVDiscoveredBook{
-			{CanonicalURL: "https://contacts.example/" + prefix + "/one/", DiscoveryIndex: 0,
-				SupportedVCardVersions: []string{"3.0", "4.0"}},
-			{CanonicalURL: "https://contacts.example/" + prefix + "/two/", DiscoveryIndex: 1,
-				SupportedVCardVersions: []string{"3.0", "4.0"}},
-		},
-	}
 }

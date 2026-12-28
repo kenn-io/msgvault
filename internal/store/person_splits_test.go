@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -313,7 +314,7 @@ func TestSplitPersonMerge_ExactReversal(t *testing.T) {
 
 func TestSplitPersonMerge_CardDAVConflictBaseline(t *testing.T) {
 	ctx := t.Context()
-	st, _, book, card := seededCardDAVConflictMapping(t)
+	st, _, book, card := carddavfixture.SeededConflictMapping(t)
 	survivor := storetest.MustPromotedPerson(ctx, t, st, "local@example.test", "Local")
 	absorbed, err := st.GetPersonContext(ctx, *card.PersonID)
 	require.NoError(t, err)
@@ -327,7 +328,7 @@ func TestSplitPersonMerge_CardDAVConflictBaseline(t *testing.T) {
 	baseline, err := st.GetCardDAVResourceContext(ctx, book.ID, card.Href)
 	require.NoError(t, err)
 	require.NotEqual(t, card.LocalHash, baseline.LocalHash)
-	_, err = st.RecordCardDAVConflictContext(ctx, conflictCapture(baseline))
+	_, err = st.RecordCardDAVConflictContext(ctx, carddavfixture.ConflictCapture(baseline))
 	require.NoError(t, err)
 
 	split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
@@ -357,7 +358,7 @@ func TestSplitPersonMerge_ZeroParticipantProfile(t *testing.T) {
 			assert := assert.New(t)
 			ctx := t.Context()
 			st, account, book := storetest.NewCardDAVStore(t)
-			remote := remoteResource(
+			remote := carddavfixture.RemoteResource(
 				book.CanonicalURL+test.name+".vcf",
 				"zero-participant-"+test.name,
 				"CardDAV "+test.name,
@@ -408,7 +409,7 @@ func TestSplitPersonMerge_ZeroParticipantProfile(t *testing.T) {
 			resource, err = st.GetCardDAVResourceContext(ctx, book.ID, remote.Href)
 			require.NoError(err)
 			require.NotNil(resource.PersonID)
-			assert.Equal(mustPersonSnapshot(t, st, *resource.PersonID).Fingerprint, resource.LocalHash)
+			assert.Equal(storetest.MustPersonSnapshot(t, st, *resource.PersonID).Fingerprint, resource.LocalHash)
 			if test.wantResourceOnSource {
 				assert.Equal(split.SourcePerson.ID, *resource.PersonID)
 			} else {
